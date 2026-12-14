@@ -215,12 +215,10 @@ fn step(
     Project -> {
       let log = process.new_subject()
       let kept = tail(model.history, 1)
-      let assert Ok(prepared) =
-        layer.project(
-          context(ledger, log, False, Never, [], ""),
-          model.history,
-          compaction.Prepared([fold, ..kept], Some(observation()), False, 1),
-        )
+      let assert Ok(apply) =
+        layer.read(context(ledger, log, False, Never, [], ""), model.history)
+      let prepared =
+        apply(compaction.Prepared([fold, ..kept], Some(observation()), False, 1))
       drain(log, []) |> should.equal([])
       check_shown(prepared, model, kept)
       model
@@ -407,12 +405,13 @@ fn shown(
   history: List(types.Input),
   kept: List(types.Input),
 ) -> Bool {
-  let assert Ok(prepared) =
-    layer.project(
+  let assert Ok(apply) =
+    layer.read(
       context(ledger, process.new_subject(), False, Never, [], ""),
       history,
-      compaction.Prepared([fold, ..kept], Some(observation()), False, 1),
     )
+  let prepared =
+    apply(compaction.Prepared([fold, ..kept], Some(observation()), False, 1))
   prepared.inputs != [fold, ..kept]
 }
 
@@ -530,7 +529,8 @@ pub fn notes_outlive_another_reading_of_their_rows_test() -> Nil {
   // A provider can omit reasoning, refusal text, or another saved part.
   let projected = list.drop(responses, 2)
   let projected = [types.User("q1"), ..projected]
-  let assert Ok(view) = layer.project(stable, projected, prepared)
+  let assert Ok(apply) = layer.read(stable, projected)
+  let view = apply(prepared)
   assert view.inputs != prepared.inputs
   let assert Ok(_) = layer.compact(stable, responses, prepared)
   assert drain(log, []) == []
@@ -545,7 +545,8 @@ pub fn notes_outlive_another_reading_of_their_rows_test() -> Nil {
         ])
       }),
     )
-  let assert Ok(view) = layer.project(rewritten, responses, prepared)
+  let assert Ok(apply) = layer.read(rewritten, responses)
+  let view = apply(prepared)
   assert view.inputs == prepared.inputs
 }
 

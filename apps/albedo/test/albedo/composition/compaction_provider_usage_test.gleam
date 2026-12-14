@@ -2,6 +2,7 @@
 //// requires the optional native renderer. Projecting tests the decision itself.
 
 import albedo/composition/extensions
+import albedo/model_loop/measured
 import albedo/runtime
 import albedo/session/session_fixture
 import albedo_ext_snapcompact/extension as snapcompact
@@ -89,6 +90,8 @@ pub fn visual_trigger_prefers_provider_count_test() -> Nil {
       ),
     )
   let assert Ok(_) = strategy.project(text_only, small)
+  check_layered_usage(strategy, context, large)
+  check_layered_usage(strategy, text_only, large)
   runtime.stop(host)
 }
 
@@ -100,4 +103,64 @@ fn counted(context: compaction.Context, tokens: Int) -> compaction.Context {
       size.total([size.Measured(tokens, size.CountEndpoint)])
     }),
   )
+}
+
+/// The provider measured a request with notes. Only a genuinely changed
+/// prefix should fall back to the large estimate and reach the trigger.
+fn check_layered_usage(
+  strategy: compaction.Strategy,
+  context: compaction.Context,
+  history: List(types.Input),
+) -> Nil {
+  let fold = types.User("previous fold")
+  let note = types.User("saved notes")
+  let reported =
+    measured.of_reply(
+      Some(types.Usage(900, 100, None, None, None, None, None)),
+      [fold, note, ..history],
+      list.length(history),
+    )
+  let sizing =
+    compaction.Sizing(..context.sizing, request: fn(inputs) {
+      measured.request_size(
+        None,
+        reported,
+        inputs,
+        fn(rest) { size.Estimated(list.length(rest), size.Calibrated(1000)) },
+        fn() {
+          let estimate = context.sizing.request(inputs)
+          size.Estimated(estimate.estimated, size.Calibrated(1000))
+        },
+      )
+    })
+  let context =
+    compaction.Context(..context, sizing:, prior: fn(inputs) {
+      Ok(compaction.Prior([fold], inputs, Some(0)))
+    })
+  let layer =
+    compaction.Notes(
+      "saved",
+      fn(_, _) {
+        Ok(fn(prepared: compaction.Prepared) {
+          let #(folds, tail) = list.split(prepared.inputs, prepared.folds)
+          compaction.Prepared(
+            ..prepared,
+            inputs: list.append(folds, [note, ..tail]),
+          )
+        })
+      },
+      fn(_, _, _) { Error("must not compact") },
+    )
+  let next = list.append(history, [types.User("new")])
+  let assert Ok(shown) = compaction.prepare(strategy, [layer], context, next)
+  assert shown.inputs == [fold, note, ..next]
+  let assert Some(observation) = shown.observation
+  let assert Some(total) = observation.size
+  assert total.measured == 1000
+  assert total.estimated == 1
+  let assert Ok(changed) = compaction.project(strategy, [], context, next)
+  let assert Some(observation) = changed.observation
+  let assert Some(total) = observation.size
+  assert total.measured == 0
+  assert total.estimated > 20_000
 }

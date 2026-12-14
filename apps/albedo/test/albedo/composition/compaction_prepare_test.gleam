@@ -177,9 +177,11 @@ fn run(
     list.map(int_range(scenario.layers), fn(layer) {
       compaction.Notes(
         name: "layer",
-        project: fn(_, _, prepared) {
-          process.send(log, LayerProjected(layer))
-          Ok(add(prepared, layer))
+        read: fn(_, _) {
+          Ok(fn(prepared) {
+            process.send(log, LayerProjected(layer))
+            add(prepared, layer)
+          })
         },
         compact: fn(context, _, prepared) {
           process.send(log, LayerCompacted(layer, context.current))

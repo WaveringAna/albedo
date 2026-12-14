@@ -446,9 +446,9 @@ fn observed_compaction(
   let notes_layer =
     compaction.Notes(
       "ext",
-      fn(_, _, prepared) {
+      fn(_, _) {
         ping()
-        Ok(prepared)
+        Ok(fn(prepared) { prepared })
       },
       fn(_, _, prepared) {
         ping()
@@ -549,7 +549,7 @@ fn assert_compaction_refusals(
 
   let assert [note] = extension.notes(installed)
   let prepared = compaction.Prepared([], None, False, 0)
-  let assert Error(_) = note.project(comp_ctx, [], prepared)
+  let assert Error(_) = note.read(comp_ctx, [])
   let assert Error(_) = note.compact(comp_ctx, [], prepared)
   Nil
 }

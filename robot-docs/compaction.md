@@ -132,6 +132,15 @@ Restoration projects the saved state once. It uses that projection both to check
 what the provider saw and to identify the inputs its usage covered. Preparing
 the live request still runs separately, with sizing and compaction enabled.
 
+For a trigger, use
+[`compaction.projected_size`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam)
+with the strategy's inputs and number of leading folds. `Notes.read` loads saved
+notes once for that projection. Its pure transform must insert the same inputs
+with or without an observation: the strategy sizes them before it has an
+observation, then the SDK applies the transform to the outgoing view. This keeps
+unchanged notes in the measured prefix. Changed or missing notes still break a
+match. Use `sizing.request` directly for auxiliary requests without notes.
+
 Rows are priced by their source session and sequence from the reported usage of
 the calls that wrote and first sent them (`requests.row_costs`). Inputs without
 a known source use estimates, including synthesized inputs with the same content

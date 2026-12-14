@@ -625,13 +625,17 @@ fn shown(context: compaction.Context, survey: Survey) -> Shown {
     Some(archive) ->
       view(context.storage, survey.shape, survey.limit, archive, survey.tail)
   }
+  let folds =
+    list.length(survey.folds) + list.length(current) - list.length(survey.tail)
   Shown(
     current:,
     status:,
-    total: context.sizing.request(list.append(survey.folds, current)),
-    folds: list.length(survey.folds)
-      + list.length(current)
-      - list.length(survey.tail),
+    total: compaction.projected_size(
+      context.sizing,
+      list.append(survey.folds, current),
+      folds,
+    ),
+    folds:,
   )
 }
 
@@ -675,6 +679,9 @@ fn visual_project(
           view.folds,
           fn() {
             use next <- result.map(commit_survey(context, survey, evicted, rest))
+            // The notes layer rewrites its saved inputs after this commit.
+            let sizing = compaction.Sizing(..context.sizing, notes: [])
+            let context = compaction.Context(..context, sizing:)
             let #(view, _, _) =
               surveyed_view(config, context, next, shown(context, next))
             view

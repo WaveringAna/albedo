@@ -197,6 +197,7 @@ fn sizing(
     rows: fn(rows) {
       loop.row_sizes(runtime.ledger(from.host), from.session, route, rows)
     },
+    notes: [],
     history: fn() { preparation.sizing_history(entries) },
     image: fn(width, height) { size.estimate_image(route, width, height) },
   )

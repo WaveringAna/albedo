@@ -257,6 +257,9 @@ pub type Sizing {
     /// has a count endpoint, else what reported usage measured plus an
     /// estimate of what it does not cover.
     request: fn(List(types.Input)) -> size.Total,
+    /// Saved notes for the current projection only. Auxiliary requests and
+    /// row budgets never include them.
+    notes: List(fn(Prepared) -> Prepared),
     /// Rows are measured by their durable occurrence when billed, else estimated.
     rows: fn(List(Row)) -> List(size.Size),
     /// The original request history in order, before any strategy or layer.
@@ -280,6 +283,7 @@ pub fn estimated_sizing(
     fn(inputs) {
       size.total([size.estimate_request(route, instructions, tools, inputs)])
     },
+    [],
     fn(rows) { estimate(row_inputs(rows)) },
     fn() { [] },
     fn(width, height) { size.estimate_image(route, width, height) },
@@ -649,9 +653,10 @@ pub fn tail_budget(
 pub type Notes {
   Notes(
     name: String,
-    /// Adds what the layer keeps to the request, reading only.
-    project: fn(Context, List(types.Input), Prepared) ->
-      Result(Prepared, String),
+    /// Read saved state once. The returned pure transform inserts the same
+    /// inputs for sizing (before an observation exists) and for sending.
+    read: fn(Context, List(types.Input)) ->
+      Result(fn(Prepared) -> Prepared, String),
     /// The same, right after the strategy compacted: the layer may rewrite
     /// what it keeps from the history that just left the request.
     compact: fn(Context, List(types.Input), Prepared) ->
@@ -816,12 +821,11 @@ pub fn prepare_with(
       lifecycle,
     )
   })
-  use view <- result.try(strategy.project(viewing, history))
-  use shown <- result.try(layered(
+  use #(view, shown) <- result.try(project_with_notes(
+    strategy,
     layers,
     viewing,
     history,
-    prepared(view, False),
   ))
   use <- bool.guard(when: !view.due, return: Ok(shown))
   let context = offered(context, shown)
@@ -960,8 +964,46 @@ pub fn project(
   history: List(types.Input),
 ) -> Result(Prepared, String) {
   let viewing = Context(..context, force: False)
-  use view <- result.try(strategy.project(viewing, history))
-  layered(layers, viewing, history, prepared(view, False))
+  use #(_, shown) <- result.map(project_with_notes(
+    strategy,
+    layers,
+    viewing,
+    history,
+  ))
+  shown
+}
+
+/// Measure the same history the provider sees, including the saved notes
+/// after the strategy's folds. A different prefix must still miss the
+/// previous response's measurement.
+pub fn projected_size(
+  sizing: Sizing,
+  inputs: List(types.Input),
+  folds: Int,
+) -> size.Total {
+  let shown = apply_notes(sizing.notes, Prepared(inputs, None, False, folds))
+  sizing.request(shown.inputs)
+}
+
+fn apply_notes(
+  notes: List(fn(Prepared) -> Prepared),
+  prepared: Prepared,
+) -> Prepared {
+  list.fold(notes, prepared, fn(current, apply) { apply(current) })
+}
+
+fn project_with_notes(
+  strategy: Strategy,
+  layers: List(Notes),
+  context: Context,
+  history: List(types.Input),
+) -> Result(#(View, Prepared), String) {
+  use notes <- result.try(
+    list.try_map(layers, fn(layer) { layer.read(context, history) }),
+  )
+  let sizing = Sizing(..context.sizing, notes:)
+  use view <- result.map(strategy.project(Context(..context, sizing:), history))
+  #(view, apply_notes(notes, prepared(view, False)))
 }
 
 fn layered(
@@ -971,7 +1013,8 @@ fn layered(
   prepared: Prepared,
 ) -> Result(Prepared, String) {
   list.try_fold(layers, prepared, fn(prepared, layer) {
-    layer.project(context, history, prepared)
+    use apply <- result.map(layer.read(context, history))
+    apply(prepared)
   })
 }
 

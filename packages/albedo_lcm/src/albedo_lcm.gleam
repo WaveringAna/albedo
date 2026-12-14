@@ -234,7 +234,7 @@ pub fn project(
   })
   let current = list.append(prior.folds, prior.rest)
   let folds = list.length(prior.folds)
-  let total = request_size(context, current)
+  let total = compaction.projected_size(context.sizing, current, folds)
   let measured = size.total_tokens(total)
   let measure = size.describe_total(total)
   case window {

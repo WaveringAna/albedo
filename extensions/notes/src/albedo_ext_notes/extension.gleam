@@ -103,11 +103,11 @@ pub fn extension() -> extension.Extension {
       extension.NotesPlugin(
         compaction.Notes(
           "notes",
+          fn(context, history) { read(context, history, []) },
           fn(context, history, prepared) {
-            apply(context, history, prepared, False)
-          },
-          fn(context, history, prepared) {
-            apply(context, history, prepared, True)
+            let evicted = evicted_prefix(history, prepared.inputs)
+            use apply <- result.map(read(context, history, evicted))
+            apply(prepared)
           },
         ),
       ),
@@ -162,19 +162,17 @@ fn forget_session(
 /// rewritten notes leave the provider's cache of the folds before them. A
 /// failed rewrite keeps the old notes and says so in the observation, so a
 /// compaction already committed never fails.
-fn apply(
+fn read(
   context: compaction.Context,
   history: List(types.Input),
-  prepared: compaction.Prepared,
-  compacted: Bool,
-) -> Result(compaction.Prepared, String) {
+  evicted: List(types.Input),
+) -> Result(fn(compaction.Prepared) -> compaction.Prepared, String) {
   use config <- result.try(load_config())
   use saved <- result.try(load(context.storage, context.session))
-  let evicted = case compacted {
-    True -> evicted_prefix(history, prepared.inputs)
-    False -> []
-  }
-  use <- bool.guard(saved == None && evicted == [], Ok(prepared))
+  use <- bool.guard(
+    saved == None && evicted == [],
+    Ok(fn(prepared) { prepared }),
+  )
   let cut = compaction.cut_of(evicted)
   let users =
     int.max(
@@ -201,25 +199,27 @@ fn apply(
     [] -> Ok(#(saved, None))
     _ -> refresh(config, context, history, evicted, canonical, cut, saved)
   })
-  let inputs = case saved {
-    Some(Saved(text:, ..)) -> {
-      let #(folds, rest) = list.split(prepared.inputs, prepared.folds)
-      list.flatten([folds, [handoff(text)], rest])
+  let sizing = context.sizing
+  let note = option.map(saved, fn(saved) { handoff(saved.text) })
+  Ok(fn(prepared: compaction.Prepared) {
+    let inputs = case note {
+      Some(input) -> {
+        let #(folds, rest) = list.split(prepared.inputs, prepared.folds)
+        list.append(folds, [input, ..rest])
+      }
+      None -> prepared.inputs
     }
-    None -> prepared.inputs
-  }
-  Ok(
     compaction.Prepared(
       ..prepared,
       inputs:,
       observation: option.map(prepared.observation, describe(
         _,
-        context.sizing,
+        sizing,
         saved,
         failure,
       )),
-    ),
-  )
+    )
+  })
 }
 
 fn refresh(

@@ -176,15 +176,15 @@ fn project(
   use saved <- result.try(load_state(own, context.session))
   let #(resumed, invalidated) = resume(saved, context.source, history)
   let current = projection(resumed, history)
-  let total = context.sizing.request(current.inputs)
+  let folded = case resumed {
+    None -> list.length(folds)
+    Some(_) -> list.length(current.summary) + list.length(current.recap)
+  }
+  let total = compaction.projected_size(context.sizing, current.inputs, folded)
   let measured = size.total_tokens(total)
   let measure = size.describe_total(total)
   let view = fn(status, source, capacity, due) {
     let history_source = history_description(status, carries_folds)
-    let folded = case resumed {
-      None -> list.length(folds)
-      Some(_) -> list.length(current.summary) + list.length(current.recap)
-    }
     compaction.View(
       current.inputs,
       Some(compaction.sized_observation(

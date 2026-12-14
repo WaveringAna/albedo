@@ -2850,13 +2850,13 @@ pub fn notes(installed: List(Extension)) -> List(compaction.Notes) {
         Ok(
           compaction.Notes(
             ..value,
-            project: fn(context: compaction.Context, history, prepared) {
+            read: fn(context: compaction.Context, history) {
               use _ <- result.try(storage.require_host(
                 context.storage,
                 "extension.notes",
               ))
               let context = scope_compaction(context, extension)
-              value.project(context, history, prepared)
+              value.read(context, history)
             },
             compact: fn(context: compaction.Context, history, prepared) {
               use _ <- result.try(storage.require_host(
