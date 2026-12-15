@@ -431,3 +431,75 @@ pub fn prepare_follows_its_contract_test() -> Nil {
   })
   |> fn(compactions) { { compactions <= 1 } |> should.be_true }
 }
+
+/// Both fold paths rewrite notes after the strategy's last projection.
+/// Even if the rewrite crosses the trigger, report it without folding again.
+pub fn finished_request_includes_rewritten_notes_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let scenario =
+    Scenario(False, False, True, [], Ok(True), 1, None, False, False)
+  let base = context(scenario, ledger, process.new_subject())
+  let rewritten = types.User(string.repeat("n", 5000))
+  let note =
+    compaction.Notes(
+      "notes",
+      fn(_, _) { Ok(fn(prepared) { add(prepared, 0) }) },
+      fn(_, _, prepared) {
+        Ok(
+          compaction.Prepared(..prepared, inputs: [rewritten, ..prepared.inputs]),
+        )
+      },
+    )
+  let inputs = view_inputs()
+  let total = base.sizing.request(inputs)
+  let observation =
+    compaction.sized_observation(
+      "fake",
+      "compacted",
+      "saved fold",
+      "history",
+      80,
+      Some(1000),
+      total,
+      2,
+      1,
+    )
+  let view = compaction.View(inputs, Some(observation), True, 0)
+  list.each([False, True], fn(planned) {
+    let folds = process.new_subject()
+    let strategy =
+      compaction.Strategy(
+        "fake",
+        fn(_, _) {
+          case planned {
+            False -> Ok(view)
+            True ->
+              Ok(
+                compaction.Planned(inputs, Some(observation), True, 0, fn() {
+                  process.send(folds, Nil)
+                  Ok(view)
+                }),
+              )
+          }
+        },
+        fn(_, _) {
+          process.send(folds, Nil)
+          Ok(True)
+        },
+        True,
+        compaction.no_horizon,
+      )
+    let assert Ok(result) = compaction.prepare(strategy, [note], base, history)
+    let assert Some(final) = result.observation
+    let actual = base.sizing.request([rewritten, ..inputs])
+    assert final.size == Some(actual)
+    assert final.status == "compacted"
+    assert final.trigger_tokens == Some(800)
+    assert string.contains(
+      compaction.describe_source(final.source, final.size),
+      size.describe_total(actual),
+    )
+    assert process.receive(folds, 0) == Ok(Nil)
+    assert process.receive(folds, 0) == Error(Nil)
+  })
+}

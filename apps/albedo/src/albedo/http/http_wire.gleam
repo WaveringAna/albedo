@@ -453,7 +453,10 @@ fn compaction(compacted: context_snapshot.Compaction) -> json.Json {
   json.object([
     #("strategy", json.nullable(compacted.strategy, json.string)),
     #("status", json.string(status)),
-    #("source", json.nullable(compacted.source, json.string)),
+    #(
+      "source",
+      json.nullable(context_snapshot.compaction_source(compacted), json.string),
+    ),
     #("trigger_tokens", json.nullable(compacted.trigger_tokens, json.int)),
     #(
       "input_limit_tokens",

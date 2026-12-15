@@ -305,7 +305,6 @@ fn project(
   use View(inputs:, folds:, rows:) <- result.try(view(context, history))
   let total = lcm.request_size(context, inputs)
   let measured = size.total_tokens(total)
-  let measure = size.describe_total(total)
   let fold_at = fold_at(config, context, history)
   let over = consolidation.trusted(total) >= fold_at
   let guessed = !over && measured >= fold_at
@@ -333,8 +332,7 @@ fn project(
     Some(compaction.Observation(
       strategy: name,
       status:,
-      source: measure
-        <> "; folds at "
+      source: "folds at "
         <> int.to_string(fold_at)
         <> " tokens and keeps "
         <> int.to_string(config.tail_tokens)

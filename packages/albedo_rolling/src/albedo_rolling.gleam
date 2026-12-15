@@ -182,7 +182,6 @@ fn project(
   }
   let total = compaction.projected_size(context.sizing, current.inputs, folded)
   let measured = size.total_tokens(total)
-  let measure = size.describe_total(total)
   let view = fn(status, source, capacity, due) {
     let history_source = history_description(status, carries_folds)
     compaction.View(
@@ -210,7 +209,7 @@ fn project(
       // projection is still the user's standing instruction: honor it.
       Ok(view(
         projection_status(resumed, "unknown"),
-        measure <> "; no configured or catalogued context window",
+        "no configured or catalogued context window",
         None,
         False,
       ))
@@ -244,9 +243,10 @@ fn project(
       }
       let source = case invalidated {
         True ->
-          measure
+          "window from "
+          <> capacity_source
           <> "; transcript changed under the saved cut; saved projection ignored"
-        False -> measure
+        False -> "window from " <> capacity_source
       }
       let source = case over && !due {
         True -> source <> "; no whole history unit can leave the verbatim tail"
@@ -257,7 +257,7 @@ fn project(
           True -> "window_too_small"
           False -> projection_status(resumed, "not_needed")
         },
-        source <> "; window from " <> capacity_source,
+        source,
         Some(capacity),
         due,
       ))

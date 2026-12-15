@@ -141,6 +141,12 @@ observation, then the SDK applies the transform to the outgoing view. This keeps
 unchanged notes in the measured prefix. Changed or missing notes still break a
 match. Use `sizing.request` directly for auxiliary requests without notes.
 
+After an ordinary or planned fold, the SDK measures the final request again only
+if the notes layers changed its inputs. This updates the observation, not the
+trigger decision. Keep the request size out of `Observation.source`.
+`describe_source` renders it from the latest total, including any provider usage
+that replaces an estimate.
+
 Rows are priced by their source session and sequence from the reported usage of
 the calls that wrote and first sent them (`requests.row_costs`). Inputs without
 a known source use estimates, including synthesized inputs with the same content

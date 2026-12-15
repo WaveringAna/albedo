@@ -599,6 +599,8 @@ pub type Observation {
   Observation(
     strategy: String,
     status: String,
+    /// Strategy details only. Render the size from the latest total with
+    /// `describe_source`, since notes or reported usage can change it.
     source: String,
     history_source: String,
     /// The size at which the strategy compacts, as its own trigger decides
@@ -611,6 +613,13 @@ pub type Observation {
     before_items: Option(Int),
     after_items: Option(Int),
   )
+}
+
+pub fn describe_source(source: String, total: Option(size.Total)) -> String {
+  case total {
+    Some(total) -> size.describe_total(total) <> "; " <> source
+    None -> source
+  }
 }
 
 /// Whether this request reached the configured share of the window.
@@ -939,9 +948,10 @@ fn compacted_view(
   view: View,
   changed: Bool,
 ) -> Result(Prepared, String) {
-  case changed {
+  let initial = prepared(view, changed)
+  use shown <- result.map(case changed {
     True ->
-      list.try_fold(layers, prepared(view, True), fn(prepared, layer) {
+      list.try_fold(layers, initial, fn(prepared, layer) {
         layer.compact(context, history, prepared)
       })
     False ->
@@ -949,8 +959,20 @@ fn compacted_view(
         layers,
         Context(..context, force: False, current: None),
         history,
-        prepared(view, False),
+        initial,
       )
+  })
+  // The strategy sized its bare view before the layers could rewrite or
+  // retain their notes. Update the observation, never the fold decision.
+  case shown.observation {
+    Some(observation) if shown.inputs != initial.inputs -> {
+      let total = context.sizing.request(shown.inputs)
+      Prepared(
+        ..shown,
+        observation: Some(Observation(..observation, size: Some(total))),
+      )
+    }
+    _ -> shown
   }
 }
 

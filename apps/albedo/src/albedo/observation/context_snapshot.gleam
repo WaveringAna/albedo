@@ -647,6 +647,11 @@ fn section_json(section: Section) -> json.Json {
   ])
 }
 
+/// A completion can replace the prepared estimate with reported usage.
+pub fn compaction_source(value: Compaction) -> Option(String) {
+  option.map(value.source, context_size.describe_source(_, value.total))
+}
+
 fn compaction_json(value: Compaction) -> json.Json {
   json.object(
     list.flatten([
@@ -661,7 +666,7 @@ fn compaction_json(value: Compaction) -> json.Json {
       events.opt("size", value.total, size.total_json),
       events.opt("input_limit_tokens", value.input_limit_tokens, json.int),
       events.opt("trigger_tokens", value.trigger_tokens, json.int),
-      events.opt("source", value.source, json.string),
+      events.opt("source", compaction_source(value), json.string),
       events.opt("strategy", value.strategy, json.string),
       [#("status", json.string(status_name(value.status)))],
     ]),

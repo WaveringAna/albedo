@@ -1155,9 +1155,19 @@ fn warn_small(
   observation: Option(compaction.Observation),
 ) -> Loop {
   case observation, state.warned_small {
-    Some(compaction.Observation(status: "window_too_small", source:, ..)), False
+    Some(compaction.Observation(
+      status: "window_too_small",
+      source:,
+      size: total,
+      ..,
+    )),
+      False
     -> {
-      let _published = state.publish(view.note("compaction", source))
+      let _published =
+        state.publish(view.note(
+          "compaction",
+          compaction.describe_source(source, total),
+        ))
       Loop(..state, warned_small: True)
     }
     _, _ -> state

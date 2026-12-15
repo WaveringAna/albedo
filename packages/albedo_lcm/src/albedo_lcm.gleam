@@ -236,14 +236,13 @@ pub fn project(
   let folds = list.length(prior.folds)
   let total = compaction.projected_size(context.sizing, current, folds)
   let measured = size.total_tokens(total)
-  let measure = size.describe_total(total)
   case window {
     None ->
       Ok(view(
         current,
         frontier,
         "unknown",
-        measure <> "; no configured or catalogued context window",
+        "no configured or catalogued context window",
         None,
         total,
         option.unwrap(config.trigger_percent, small_window_trigger),
@@ -277,13 +276,8 @@ pub fn project(
           _, _, _ -> "compacted"
         },
         case over && !helps {
-          True ->
-            measure
-            <> "; window from "
-            <> capacity_source
-            <> "; "
-            <> window_too_small
-          False -> measure <> "; window from " <> capacity_source
+          True -> "window from " <> capacity_source <> "; " <> window_too_small
+          False -> "window from " <> capacity_source
         },
         Some(capacity),
         total,
