@@ -1155,7 +1155,11 @@ fn join_existing_profile(
     True, False, _ ->
       case dict.has_key(keys, name) || has_inline_key(profile) {
         True -> profile
-        False -> dict.insert(profile, "accountIds", dyn(signed_in_ids))
+        False ->
+          case signed_in_ids {
+            [] -> profile
+            ids -> dict.insert(profile, "accountIds", dyn(ids))
+          }
       }
   }
   #(name, dyn(next))

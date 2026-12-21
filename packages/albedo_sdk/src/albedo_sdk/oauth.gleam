@@ -87,9 +87,7 @@ pub type Terms {
   Terms(about: String, headline: String, paragraphs: List(String))
 }
 
-/// The loopback redirect, or a provider-polled device authorization flow.
-/// A fixed port fails when busy because the provider allowlists that exact
-/// redirect; otherwise an ephemeral port is used.
+/// with `fixed`, a busy port fails instead of falling back to an ephemeral one.
 pub type Callback {
   Callback(host: String, port: Int, path: String, fixed: Bool)
   Device(
@@ -103,6 +101,8 @@ pub type Callback {
         String,
       ),
   )
+  /// no loopback listener opens. the redirect is `urn:ietf:wg:oauth:2.0:oob`.
+  Paste
 }
 
 /// An RFC 8628 device authorization that the daemon runs: ask `server` for a
@@ -141,11 +141,14 @@ pub type DevicePayload {
 }
 
 /// The sign-in flows `login` offers: a device login only its own, called
-/// "browser"; any other the browser flow, and a manual one unless it names
-/// its authorization server, since a code alone carries no `iss` to check
-/// (RFC 9207).
+/// "browser"; a paste login only the manual one, and none when it names its
+/// authorization server, since the code pasted into its client carries no
+/// `iss` to check (RFC 9207); any other the browser flow, and a manual one
+/// unless it names its authorization server.
 pub fn flows(login: Login) -> List(String) {
   case login.callback, login.issuer {
+    Paste, option.None -> ["manual"]
+    Paste, option.Some(_) -> []
     Device(_), _ -> ["browser"]
     _, option.Some(_) -> ["browser"]
     _, option.None -> ["browser", "manual"]

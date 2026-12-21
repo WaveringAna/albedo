@@ -486,8 +486,15 @@ else, and neither it nor `code#state` from a login whose authorization server
 promised `iss`, since neither carries one. A paste the flow cannot take does not
 end it: the flow reports why as its progress and waits for another. `http_auth`
 passes the flow the request names, and refuses one the login does not offer
-(`oauth.flows`): a device login offers only its own, and a login that names its
-authorization server, as an MCP server's does, no manual flow.
+(`oauth.flows`): a device login offers only its own, a `Paste` login (whose own
+client prints the page and takes the pasted code, opening no listener) only the
+manual flow, and a login that names its authorization server, as an MCP server's
+does, no manual flow.
+
+A `Paste` flow opens no loopback listener: it calls the login's `authorize` for
+the url its client printed, waits for the pasted code as a manual flow does, and
+gives the code to `exchange`, which hands it to that client and reads back what
+the client stored.
 
 Each flow process owns the listening socket of its loopback callback listener,
 [`albedo_oauth/listener`](../packages/albedo_oauth/src/albedo_oauth/listener.gleam),

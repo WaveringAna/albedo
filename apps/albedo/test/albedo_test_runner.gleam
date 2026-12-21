@@ -35,6 +35,8 @@ const timed = [
   "albedo@accounts@oauth_test",
   // Puts a fake ffmpeg first on PATH.
   "albedo@runtime@media_copies_test",
+  // swaps HOME and NEXUS_CLI for the whole VM, which parallel suites would see.
+  "albedo@composition@nexus_sign_in_test",
 ]
 
 /// An eunit test set, encoding as `{inorder, Modules}` and

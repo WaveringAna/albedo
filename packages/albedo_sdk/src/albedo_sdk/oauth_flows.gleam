@@ -762,6 +762,7 @@ fn await_started(
     Ok(StartFailed(reason)) -> {
       let failure = case login.callback, reason {
         oauth.Device(..), reason if reason != "" -> bounded(reason, 4096)
+        oauth.Paste, reason if reason != "" -> bounded(reason, 4096)
         _, _ -> "Could not open the provider callback listener."
       }
       finish(owner, Record(..record, state: "failed", failure: Some(failure)))
@@ -1125,6 +1126,7 @@ fn run_flow(
   let settle = fn(status) { report(owner, direct, id, status) }
   case login.callback {
     oauth.Device(start) -> run_device_flow(login, save, settle, ready, start)
+    oauth.Paste -> run_paste_flow(login, save, settle, ready)
     oauth.Callback(host:, port:, path:, fixed:) ->
       run_callback_flow(
         login,
@@ -1166,6 +1168,66 @@ fn run_device_flow(
     Error(crash) ->
       process.send(ready, StartFailed("sign-in failed: " <> crash))
   }
+}
+
+fn run_paste_flow(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+) -> Nil {
+  let grant =
+    oauth.Grant(
+      redirect: "urn:ietf:wg:oauth:2.0:oob",
+      state: ids.random_hex(16),
+      verifier: "",
+      challenge: "",
+      issuer: None,
+    )
+  case albedo_protect.attempt(fn() { login.authorize(grant) }) {
+    Ok(Ok(url)) -> paste_wait(login, save, settle, ready, grant, url)
+    Ok(Error(reason)) -> process.send(ready, Refused(reason))
+    Error(crash) ->
+      process.send(ready, StartFailed("sign-in failed: " <> crash))
+  }
+}
+
+fn paste_wait(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  ready: Subject(Started),
+  grant: oauth.Grant,
+  url: String,
+) -> Nil {
+  process.send(
+    ready,
+    Ready(url, Some("Open the sign-in page and paste the code it shows.")),
+  )
+  let callbacks: Subject(Dict(String, String)) = process.new_subject()
+  let timeout = process.new_subject()
+  albedo_clock.send_after(timeout, flow_timeout_ms, TimedOut)
+  case wait(grant.state, Manual, login.issuer, callbacks, timeout, settle) {
+    Error(status) -> settle(status)
+    Ok(#(code, issuer)) ->
+      paste_exchange(login, save, settle, grant, code, issuer)
+  }
+}
+
+fn paste_exchange(
+  login: Login,
+  save: Save,
+  settle: fn(Status) -> Nil,
+  grant: oauth.Grant,
+  code: String,
+  issuer: Option(String),
+) -> Nil {
+  settle(Exchanging("exchanging authorization code"))
+  complete_with(login, save, settle, fn() {
+    login.exchange(oauth.Grant(..grant, issuer:), code, fn(text) {
+      settle(Exchanging(text))
+    })
+  })
 }
 
 fn run_callback_flow(

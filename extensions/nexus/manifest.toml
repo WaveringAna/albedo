@@ -46,9 +46,17 @@ packages = [
 ]
 
 [requirements]
+albedo_bytes = { path = "../../packages/albedo_bytes" }
+albedo_env = { path = "../../packages/albedo_env" }
+albedo_file = { path = "../../packages/albedo_file" }
 albedo_model = { path = "../../packages/albedo_model" }
 albedo_models_dev = { path = "../../packages/albedo_models_dev" }
 albedo_openai = { path = "../../packages/albedo_openai" }
+albedo_ports = { path = "../../packages/albedo_ports" }
+albedo_process = { path = "../../packages/albedo_process" }
+albedo_protect = { path = "../../packages/albedo_protect" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+gleam_erlang = { version = ">= 1.3.0 and < 2.0.0" }
+gleam_json = { version = ">= 3.1.0 and < 4.0.0" }
 gleam_stdlib = { version = ">= 1.0.0 and < 2.0.0" }
 gleeunit = { version = ">= 1.0.0 and < 2.0.0" }

@@ -155,6 +155,30 @@ pub fn a_pasted_callback_is_read_as_the_callback_it_is_test() -> Nil {
   assert pasted("c#s1", quiet) == Code("c", None)
 }
 
+pub fn a_paste_login_offers_only_the_manual_flow_test() -> Nil {
+  let login =
+    oauth.Login(
+      "fake",
+      "fake",
+      "",
+      oauth.Model,
+      "fake",
+      oauth.Paste,
+      fn(_) { Ok("") },
+      fn(_, _, _) { Error("unused") },
+      fn(_) { oauth.Account("", "", "", False, None, None, False, None) },
+      None,
+      None,
+    )
+  assert oauth.flows(login) == ["manual"]
+  let named =
+    oauth.Login(
+      ..login,
+      issuer: Some(oauth.Issuer("https://as.example", False)),
+    )
+  assert oauth.flows(named) == []
+}
+
 /// A login that names its authorization server offers no manual flow, so no
 /// client can start one whose code alone skips the `iss` check; a device
 /// login offers only its own.

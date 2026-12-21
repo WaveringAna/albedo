@@ -7,11 +7,36 @@ the picker's catalog and the authority for router tiers.
 - **Requires**: `["models"]`
 - **Uses**: `[]`
 - **Tables**: `[]`
-- **Plugins**: `ModelsPlugin`, `ModelProviderPlugin` (`"nexus"`)
+- **Plugins**: `ModelsPlugin`, `ModelProviderPlugin` (`"nexus"`), `LoginPlugin`
 
 The profile's `baseUrl` is the Fireworks OpenAI-compatible endpoint
 (`https://api.fireworks.ai/inference/v1`). Responses requests are sent gzip
 compressed, as Fireworks accepts gzip and rejects the zstd bodies OpenAI takes.
+
+## Key and sign-in
+
+The Fireworks [nexus CLI](https://github.com/fw-ai-external/nexus-cli) keeps one
+Fireworks key for the machine and prints it through
+`nexus key export --stored-only`. When the CLI is installed (`$NEXUS_CLI`,
+`nexus` on `PATH`, or `~/.local/bin/nexus`) and has a key, a nexus profile on
+the Fireworks endpoint with no key or binding of its own uses that key
+([`cli.gleam`](src/albedo_ext_nexus/cli.gleam)); the export is cached for a
+minute and keyed by the CLI's minted key id, so a key the CLI rotates is picked
+up at once. A profile bound to an account that came from the CLI follows the
+CLI's current key the same way. The account is named from the CLI's
+`~/.nexus/minted-key.json` (`displayName`, `userName`).
+
+Signing in through `/login` runs the CLI's own flow
+([`login.gleam`](src/albedo_ext_nexus/login.gleam)): the daemon starts
+`nexus login --browser --json --no-open --paste-code --force` on a
+pseudo-terminal
+([`albedo_nexus_login.py`](../../python/runtime/services/albedo_nexus_login.py)),
+shows the authorization URL the CLI prints — openable in a browser on any
+machine, tailnet or phone included — and hands the code the page shows back to
+the CLI. `--force` makes every sign-in a refresh: the CLI stores a new key and
+deletes the old one, and the sign-in stores the new key as a nexus key account.
+The CLI's browser-generated keys expire after seven days, so signing in again
+from albedo renews the machine's key.
 
 ## Tiers
 

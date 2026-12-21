@@ -4,6 +4,7 @@
 //// and the rest of the family, chosen as a session tier.
 
 import albedo_ext_nexus/accounts
+import albedo_ext_nexus/login
 import albedo_ext_nexus/tiers
 import albedo_model as types
 import albedo_model/cost
@@ -20,11 +21,9 @@ import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/model_lists
 import albedo_sdk/network_context
-import albedo_sdk/profiles as configuration
 import albedo_sdk/settings
 import albedo_sdk/token_count
 import gleam/bool
-import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -51,6 +50,7 @@ pub fn extension() -> extension.Extension {
         None,
         Some(tiers_for),
       )),
+      extension.LoginPlugin(login.login()),
     ],
     extension.no_initialise,
     tables: [],
@@ -131,7 +131,7 @@ fn lookup(
 
 /// The tiers the endpoint's list offers for the session's model.
 fn tiers_for(context: extension.ModelContext) -> extension.Tiers {
-  case profile_endpoint(context.home, context.profile) {
+  case accounts.profile_endpoint(context.home, context.profile) {
     Error(reason) -> extension.TiersUnknown(reason)
     Ok(endpoint) ->
       case listed_ids(context.home, endpoint, context.keys) {
@@ -162,27 +162,12 @@ fn listed_ids(
   }
 }
 
-fn profile_endpoint(home: String, profile: String) -> Result(String, String) {
-  use url <- result.try(
-    configuration.settings(
-      home,
-      profile,
-      decode.optional_field("baseUrl", "", decode.string, decode.success),
-    )
-    |> result.map(string.trim),
-  )
-  case url {
-    "" -> Error("the nexus profile has no baseUrl")
-    _ -> Ok(model_catalog.root(url))
-  }
-}
-
 fn resolve(
   context: extension.ModelContext,
 ) -> Option(Result(extension.Upstream, String)) {
   use <- bool.guard(context.provider != provider_name, None)
   Some({
-    use _ <- result.try(profile_endpoint(context.home, context.profile))
+    use _ <- result.try(accounts.profile_endpoint(context.home, context.profile))
     let session = case string.trim(context.session) {
       "" -> "albedo"
       id -> id

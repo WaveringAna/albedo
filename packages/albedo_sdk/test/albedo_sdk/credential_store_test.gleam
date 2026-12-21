@@ -453,3 +453,20 @@ pub fn model_list_caches_keep_homes_separate_test() -> Nil {
     })
   })
 }
+
+pub fn an_empty_account_list_leaves_a_profile_unbound_test() -> Nil {
+  with_temp_dir("cred_empty_ids", fn(dir: String) -> Nil {
+    let assert Ok(Nil) =
+      albedo_file.write(albedo_file.join(dir, "config.json"), <<
+        "{\"providers\":{\"openai\":{\"extension\":\"openai\",\"accountIds\":[]}}}":utf8,
+      >>)
+    let assert Ok(Nil) =
+      albedo_file.write(albedo_file.join(dir, "creds.json"), <<
+        "{\"accounts\":{\"openai\":[{\"type\":\"key\",\"apiKey\":\"sk-saved\",\"label\":\"saved\",\"_albedo_account_id\":\"saved-one\"}]}}":utf8,
+      >>)
+    let profile =
+      key_accounts.Profile(dir, "openai", "openai", key_environment.empty())
+    let assert Ok(Some(account)) = key_accounts.select(profile, "session")
+    assert key_accounts.key(account) == "sk-saved"
+  })
+}

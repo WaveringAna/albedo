@@ -300,7 +300,11 @@ fn bind(
   let account_ids = field(saved, "accountIds")
   let id_list = decode.run(account_ids, decode.list(decode.dynamic))
   let listed = rotation(field(saved, "rotation"))
-  case account_id == null, id_list, account_ids == null {
+  let unlisted = case id_list {
+    Ok([]) -> True
+    _ -> account_ids == null
+  }
+  case account_id == null, id_list, unlisted {
     True, Ok([first, ..] as ids), _ -> {
       let ids = case listed {
         First -> [first]
