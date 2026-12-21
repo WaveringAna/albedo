@@ -11,6 +11,7 @@ import albedo_model as types
 import albedo_process/local
 import albedo_sdk/compaction
 import albedo_sdk/transcript
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/reference
 import gleam/int
@@ -151,7 +152,7 @@ pub fn window(
 }
 
 type Cache {
-  Unread
+  Partial(Dict(Int, transcript.Entry))
   Read(Result(List(transcript.Entry), String))
 }
 
@@ -160,7 +161,11 @@ type Cache {
 pub fn with_reads(window: Option(Window), run: fn() -> a) -> a {
   case window {
     None -> run()
-    Some(window) -> local.with_value(window.cache, Unread, run)
+    Some(window) -> {
+      let prefix = window.prefix
+      let known = dict.from_list([#(prefix.count - 1, prefix.last)])
+      local.with_value(window.cache, Partial(known), run)
+    }
   }
 }
 
@@ -188,6 +193,35 @@ fn read_prefix(window: Window) -> Result(List(transcript.Entry), String) {
       read
     }
   }
+}
+
+/// Each request sees just its own matches. The next probe need only fetch
+/// indices that none of the earlier probes asked for.
+fn read_users(
+  window: Window,
+  rows: List(#(Int, Int)),
+) -> Result(Dict(Int, transcript.Entry), String) {
+  let slot = local.get(window.cache)
+  let known = case slot {
+    Some(Partial(known)) -> known
+    _ -> dict.new()
+  }
+  let missing = list.filter(rows, fn(row) { !dict.has_key(known, row.0) })
+  use entries <- result.map(case missing {
+    [] -> Ok(known)
+    _ -> {
+      use read <- result.map(window.rows(list.map(missing, fn(row) { row.1 })))
+      let added =
+        dict.from_list(list.zip(list.map(missing, fn(row) { row.0 }), read))
+      let entries = dict.merge(known, added)
+      case slot {
+        Some(Partial(_)) -> local.put(window.cache, Partial(entries))
+        _ -> Nil
+      }
+      entries
+    }
+  })
+  dict.take(entries, list.map(rows, fn(row) { row.0 }))
 }
 
 /// How many inputs the prefix projects to, its newest included.
@@ -226,18 +260,17 @@ pub fn exact(
     )
   let kept = list.take(items, list.length(items) - shared)
   let rows =
-    list.try_fold(kept, #(0, []), fn(acc, item) {
+    list.try_fold(kept, #(0, dict.new()), fn(acc, item) {
       let #(index, rows) = acc
       case item {
         _ if item == placeholder_input -> Error(Placeholder(index))
-        types.User(_) ->
-          Ok(#(
-            index + 1,
-            list.append(
-              dict.get(users, fingerprint(item)) |> result.unwrap([]),
-              rows,
-            ),
-          ))
+        types.User(_) -> {
+          let hash = fingerprint(item)
+          case dict.get(users, hash) {
+            Ok(matches) -> Ok(#(index + 1, dict.insert(rows, hash, matches)))
+            Error(Nil) -> Ok(#(index + 1, rows))
+          }
+        }
         _ ->
           case dict.get(others, fingerprint(item)) {
             Ok(seq) -> Error(Fingerprint(index, seq))
@@ -250,12 +283,10 @@ pub fn exact(
       let last = list.drop(history, shared) |> list.first |> option.from_result
       Ok(ReadWhole(reason, option.then(last, seq)))
     }
-    Ok(_), Ok(#(_, [])) -> Ok(Matched(history))
-    Ok(_), Ok(#(_, rows)) -> {
-      let rows = list.unique(rows)
-      use read <- result.map(window.rows(list.map(rows, fn(row) { row.1 })))
-      let read =
-        dict.from_list(list.zip(list.map(rows, fn(row) { row.0 }), read))
+    Ok(_), Ok(#(_, groups)) -> {
+      let rows = list.flatten(dict.values(groups))
+      use <- bool.guard(rows == [], Ok(Matched(history)))
+      use read <- result.map(read_users(window, rows))
       let prefix =
         list.take(chronological, count)
         |> list.index_map(fn(entry, index) {

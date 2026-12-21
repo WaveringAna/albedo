@@ -91,7 +91,9 @@ The [model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) shares one
 whole read per window across usage restoration, token counts, summaries and
 requests. The turn process keeps only the rows before the cut or the read error.
 Each caller supplies its current tail, including any new tool results. The
-process drops the cached result when the turn ends.
+process drops the cached result when the turn ends. Before a whole read, each
+probe reuses the user rows earlier probes fetched. Repeated request text looks
+up one group of candidates, including every occurrence in the prefix.
 
 When `exact` refuses a prefix, the warning names the session, cut and last
 history row before the shared suffix (`last_unshared_seq`). `placeholder` and

@@ -16,10 +16,12 @@ import albedo_property
 import albedo_sdk/compaction
 import albedo_sdk/transcript
 import gleam/dynamic/decode
+import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import qcheck.{type Generator}
 
 type Case {
@@ -186,6 +188,67 @@ pub fn a_message_like_a_placeholder_matches_nothing_before_the_cut_test() -> Nil
     types.User("task"),
     types.Assistant("done"),
   ])
+}
+
+/// Different probes may ask for overlapping sets of old messages. They must
+/// match the same rows as a full read, fetching each missing row only once.
+pub fn overlapping_user_matches_read_each_row_once_model_test() -> Nil {
+  let a = types.User("a")
+  let b = types.User("b")
+  let last = types.User("last")
+  let whole = entries([a, b, a, last, types.User("cut")], [1, 2, 3, 4, 5])
+  let key = history_prefix.Key(5, "p", types.ChatCompletions, [], 0)
+  let assert Ok(#(prefix, tail)) = history_prefix.split(whole, key)
+  let held = history_prefix.history(prefix, tail)
+  let probe =
+    qcheck.generic_list(
+      qcheck.from_generators(qcheck.return(a), [
+        qcheck.return(b),
+        qcheck.return(last),
+      ]),
+      qcheck.bounded_int(0, 5),
+    )
+  use probes <- albedo_property.run(
+    100,
+    qcheck.generic_list(probe, qcheck.bounded_int(1, 5)),
+  )
+  let reads = process.new_subject()
+  let window =
+    history_prefix.window(
+      prefix,
+      fn(seqs) {
+        list.try_map(seqs, fn(seq) {
+          process.send(reads, seq)
+          list.drop(whole, seq - 1)
+          |> list.first
+          |> result.replace_error("bad row")
+        })
+      },
+      fn() { Error("unexpected whole read") },
+    )
+  use <- history_prefix.with_reads(Some(window))
+  list.each(probes, fn(items) {
+    let assert Ok(history_prefix.Matched(exact)) =
+      history_prefix.exact(window, held, items)
+    assert provider_request.match_entries(list.reverse(exact), items)
+      == provider_request.match_entries(whole, items)
+  })
+  let wanted = list.flatten(probes)
+  let expected =
+    list.filter_map(list.take(whole, 3), fn(entry) {
+      let assert Some(source) = entry.source
+      case list.contains(wanted, entry.input) {
+        True -> Ok(source.seq)
+        False -> Error(Nil)
+      }
+    })
+  let actual =
+    list.map(expected, fn(_) {
+      let assert Ok(seq) = process.receive(reads, 0)
+      seq
+    })
+  assert list.sort(actual, int.compare) == expected
+  assert process.receive(reads, 0) == Error(Nil)
 }
 
 /// What the loop computes of `shown` over the history held at `cut` is what
