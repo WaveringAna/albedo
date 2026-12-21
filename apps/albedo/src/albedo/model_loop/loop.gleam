@@ -1838,10 +1838,7 @@ pub fn retry_stream(
           || accepted_timeouts > accepted_timeout_retries,
         return: Error(error),
       )
-      let reason = case accepted {
-        True -> "provider went silent after accepting the request"
-        False -> "transient provider request failure"
-      }
+      let reason = model_request.retry_reason(error)
       let delay = int.bitwise_shift_left(250, attempt - 1)
       // Before the retry notice, which discards the attempt's live output.
       let #(salvage_ts, kept) = case salvage(reason) {

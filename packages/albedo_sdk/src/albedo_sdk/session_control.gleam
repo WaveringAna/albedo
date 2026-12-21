@@ -67,12 +67,18 @@ pub type Reply {
   Spawned(member: session_identity.Member)
   Started(info: session_info.Info)
   RunningState(Bool)
+  Retrying(RetryStatus)
   Stopped(Bool)
   Closed
   Switched(model: String, pending: Bool)
   AvailableModels(List(String))
   OfferedTiers(List(#(String, List(String))))
   RestartedKernel(report: json.Json)
+}
+
+/// The next provider attempt and its scheduled start in Unix milliseconds.
+pub type RetryStatus {
+  RetryStatus(attempt: Int, error: String, retry_at_ms: Int)
 }
 
 /// The coordinator, as the host supplies it. It runs in the caller's process
@@ -227,8 +233,17 @@ pub fn stop(control: Control, session: String) -> Result(Bool, String) {
 
 /// A last-known observation. A failed coordinator lookup reports not running.
 pub fn running(control: Control, session: String) -> Bool {
+  activity(control, session).0
+}
+
+/// Read both fields in one call so the retry belongs to the observed turn.
+pub fn activity(
+  control: Control,
+  session: String,
+) -> #(Bool, Option(RetryStatus)) {
   case control(Running(session)) {
-    Ok(RunningState(running)) -> running
-    _ -> False
+    Ok(RunningState(running)) -> #(running, option.None)
+    Ok(Retrying(status)) -> #(True, option.Some(status))
+    _ -> #(False, option.None)
   }
 }

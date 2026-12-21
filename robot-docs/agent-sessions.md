@@ -48,6 +48,14 @@ model changes the tier alone. Parent hooks monitor child replies to enforce
 verification and parent answers unless a background wake is pending
 (`kernel.awaits_wake`).
 
+Live agent snapshots include the next attempt, a short reason and a Unix
+millisecond timestamp during [provider backoff](provider-requests.md).
+[`bus_queues`](../apps/albedo/src/albedo/observation/bus_queues.gleam) reads the
+running owner and retry together. A monotonic deadline ends the backoff even
+when the next attempt produces no output. An immediate empty-reply retry has no
+backoff. The [agents binding](../extensions/agents/README.md) names the snapshot
+fields.
+
 ## Messages and resources
 
 Handle `messages` and `search_messages` read session transcripts, and

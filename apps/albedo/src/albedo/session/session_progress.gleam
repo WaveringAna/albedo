@@ -3,6 +3,7 @@
 
 import albedo/history/conversation
 import albedo/observation/active_output
+import albedo/observation/bus
 import albedo/observation/context_snapshot
 import albedo/observation/events as view
 import albedo/observation/output_pace
@@ -16,6 +17,7 @@ import albedo/session/turn
 import albedo/storage/images
 import albedo/usage/usage
 import albedo_clock
+import albedo_sdk/session_control
 import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/list
@@ -387,7 +389,20 @@ pub fn publish_active(
   case event {
     // A retry starts new message identities, paced afresh; deltas of the
     // failed attempt are published under the old ones first.
-    view.Retry(..) -> {
+    view.Retry(attempt:, reason:, delay_ms:, ..) -> {
+      // The empty-reply nudge is also a Retry, but has no provider backoff.
+      case delay_ms > 0 {
+        False -> Nil
+        True -> {
+          let delay = albedo_clock.delay_ms(delay_ms)
+          let retry_at_ms = albedo_clock.system_ms() + delay
+          bus.retrying(
+            state.info.id,
+            session_control.RetryStatus(attempt:, error: reason, retry_at_ms:),
+            albedo_clock.monotonic_ms() + delay,
+          )
+        }
+      }
       let state = session_state.flush_output(state)
       session_state.emit(
         session_state.State(

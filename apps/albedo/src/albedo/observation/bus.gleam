@@ -4,6 +4,7 @@
 import albedo/observation/bus_queues
 import albedo_bytes/scalars
 import albedo_sdk/letter
+import albedo_sdk/session_control
 import albedo_sdk/session_identity as identity
 
 import gleam/bool
@@ -61,6 +62,20 @@ pub fn forget_running(session: String, owner: process.Pid) -> Nil {
 
 pub fn is_running(session: String) -> Bool {
   bus_queues.running(session)
+}
+
+pub fn retrying(
+  session: String,
+  status: session_control.RetryStatus,
+  until: Int,
+) -> Nil {
+  bus_queues.mark_retrying(session, status, until)
+}
+
+pub fn turn_status(
+  session: String,
+) -> #(Bool, Option(session_control.RetryStatus)) {
+  bus_queues.turn_status(session)
 }
 
 pub fn spawned(member: identity.Member) -> Nil {

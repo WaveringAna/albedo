@@ -28,6 +28,12 @@ the Python client API:
 `PromptSet`, `PromptSource`, `CompactionPolicy`, `prompts.compose`, and
 `prompts.load_files`.
 
+Snapshots from `get`, `children`, `siblings`, and `sessions` report
+`running=True` while waiting to retry a provider request. `retry_error` gives
+the category, `retry_attempt` the next attempt number, and `retry_at_ms` its
+scheduled start in Unix milliseconds. All three are `None` outside backoff. Read
+a new snapshot to refresh them.
+
 ## Starting agents and prompts
 
 `agents.start` and `agents.self.spawn` validate non-empty tasks, accept

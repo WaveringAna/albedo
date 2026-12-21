@@ -455,6 +455,14 @@ fn call(
   method: String,
   args: List(#(String, json.Json)),
 ) -> Result(json.Json, #(String, String)) {
+  call_as(context(world, caller), method, args)
+}
+
+fn call_as(
+  ctx: host.Context,
+  method: String,
+  args: List(#(String, json.Json)),
+) -> Result(json.Json, #(String, String)) {
   let assert Ok(route) =
     agents_extension.extension().plugins
     |> list.find_map(fn(plugin) {
@@ -466,7 +474,7 @@ fn call(
     })
   let assert Ok(arguments) =
     json.parse(json.to_string(json.object(args)), decode.dynamic)
-  route(context(world, caller), method, arguments)
+  route(ctx, method, arguments)
 }
 
 fn context(world: World, caller: String) -> host.Context {
@@ -826,4 +834,67 @@ fn seed_listing(
       False -> Nil
     }
   })
+}
+
+/// Child snapshots include the active provider error, backoff timestamp, and
+/// retry attempt when a child is backing off, and null otherwise.
+pub fn children_snapshot_exposes_retry_status_test() -> Nil {
+  let home = scratch.directory("agents-retry-")
+  let assert Ok(host) =
+    runtime.start_with_config(home <> "/albedo.db", extensions.Config([], []))
+  session_fixture.initialise(host)
+  let family =
+    build(host, home, [
+      Node(Root, True),
+      Node(ChildOf(0), True),
+      Node(ChildOf(0), True),
+    ])
+  let assert [lead, retrying, ready] = family.ids
+  let ctx = context(family.world, lead)
+  let retry_control = fn(op) {
+    case op {
+      control.Running(id) if id == retrying -> {
+        process.send(family.world.asked, op)
+        Ok(
+          control.Retrying(control.RetryStatus(
+            attempt: 4,
+            error: "provider unavailable: 503",
+            retry_at_ms: 1_700_000_002_000,
+          )),
+        )
+      }
+      _ -> ctx.control(op)
+    }
+  }
+  let host_ctx = host.Context(..ctx, control: retry_control)
+  let assert Ok(got) = call_as(host_ctx, "agents.children", [])
+  assert list.length(drain(family.world)) == 2
+  // Existing SDK callers ask only whether a turn is active.
+  assert control.running(retry_control, retrying)
+  let child_decoder = {
+    use id <- decode.field("id", decode.string)
+    use running <- decode.field("running", decode.bool)
+    use retry_error <- decode.field(
+      "retry_error",
+      decode.optional(decode.string),
+    )
+    use retry_at_ms <- decode.field("retry_at_ms", decode.optional(decode.int))
+    use retry_attempt <- decode.field(
+      "retry_attempt",
+      decode.optional(decode.int),
+    )
+    decode.success(#(id, running, retry_error, retry_at_ms, retry_attempt))
+  }
+  let assert Ok(children) =
+    json.parse(json.to_string(got), decode.list(child_decoder))
+  assert list.contains(children, #(
+    retrying,
+    True,
+    Some("provider unavailable: 503"),
+    Some(1_700_000_002_000),
+    Some(4),
+  ))
+  assert list.contains(children, #(ready, True, None, None, None))
+  runtime.stop(host)
+  scratch.cleanup(home)
 }

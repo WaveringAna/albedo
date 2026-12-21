@@ -147,9 +147,11 @@ def _validate_cyber_access(value: str | None) -> str | None:
 @dataclass(frozen=True)
 class Agent:
     """A handle to one agent. `running` and `closed` are set on snapshots
-    from get(), children(), siblings(), and sessions(); None on handles that
-    were not looked up. `cwd`, `model`, `last_active` (unix seconds of its
-    last answer), and `matches` are set only on snapshots from sessions().
+    from get(), children(), siblings(), and sessions(). During provider backoff,
+    `retry_error` describes the failure, `retry_attempt` is the next attempt,
+    and `retry_at_ms` is its scheduled start in Unix milliseconds. All three
+    are None otherwise. `cwd`, `model`, `last_active` (Unix seconds of the last
+    answer), and `matches` are set only on snapshots from sessions().
     `worktree` is the Worktree the agent runs in, or None; closing the agent
     never removes it. `prompts` and `assistant_name` are bounded snapshot metadata.
     `running=False` does not rule out a task waiting for kernel preparation."""
@@ -169,6 +171,9 @@ class Agent:
     worktree: Worktree | None = None
     prompts: Record | None = field(default=None, compare=False)
     assistant_name: str | None = None
+    retry_error: str | None = None
+    retry_at_ms: int | None = None
+    retry_attempt: int | None = None
 
     async def spawn(
         self,
@@ -375,6 +380,9 @@ def _agent(raw: dict[str, object]) -> Agent:
         parent=_agent(parent) if isinstance(parent, dict) else None,
         running=_opt_bool(raw, "running"),
         closed=_opt_bool(raw, "closed"),
+        retry_error=_opt_str(raw, "retry_error"),
+        retry_at_ms=_opt_int(raw, "retry_at_ms"),
+        retry_attempt=_opt_int(raw, "retry_attempt"),
         cwd=_opt_str(raw, "cwd"),
         model=_opt_str(raw, "model"),
         last_active=_opt_int(raw, "last_active"),

@@ -179,6 +179,23 @@ pub fn accepted_timeout(error: types.Error) -> Bool {
   }
 }
 
+/// Retry notices can become history notes. Never include provider payloads.
+pub fn retry_reason(error: types.Error) -> String {
+  case error {
+    types.Timeout(phase, _) ->
+      case types.accepted(phase) {
+        True -> "provider went silent after accepting the request"
+        False -> "provider request timed out " <> types.phase_name(phase)
+      }
+    types.ConnectionError(_) -> "provider connection error"
+    types.Refused(types.Unavailable, Some(code), _) ->
+      "provider unavailable: " <> int.to_string(code)
+    types.Refused(types.Unavailable, None, _) -> "provider unavailable"
+    types.UnexpectedEnd -> "unexpected end of provider stream"
+    _ -> "transient provider request failure"
+  }
+}
+
 pub fn speechless_message(model: String) -> String {
   model
   <> " ended its turn without a reply or a tool call, even when asked again; send a message to continue"

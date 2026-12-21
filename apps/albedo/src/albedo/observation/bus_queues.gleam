@@ -11,9 +11,11 @@
 //// test builds its own with `private` so other tests in the same VM cannot
 //// add events to its queues.
 
+import albedo_clock
 import albedo_process/atomic.{type Atomic}
 import albedo_process/registry.{type Registry}
 import albedo_protect
+import albedo_sdk/session_control
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -23,7 +25,7 @@ import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/erlang/reference.{type Reference}
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 
 const event_limit = 256
 
@@ -477,29 +479,71 @@ pub fn rearm(subscription: Subscription, wake_consumed: Bool) -> Nil {
 
 // ---- running turns and progress ---------------------------------------------------
 
-/// Whether each session is running a turn, as its actor last announced. The
-/// registry reads this instead of asking a session, which may be busy.
+/// The registry reads this row instead of asking a busy session actor.
 pub fn mark_running(session: String, running: Bool) -> Nil {
   case running {
-    True -> registry.register(running_rows(), session, process.self())
+    True -> registry.register(running_rows(), session, #(process.self(), None))
     False -> forget(session, process.self())
   }
 }
 
 pub fn running(session: String) -> Bool {
+  turn_status(session).0
+}
+
+/// Backoff can end long before the next attempt produces its first token.
+pub fn turn_status(
+  session: String,
+) -> #(Bool, Option(session_control.RetryStatus)) {
   case registry.lookup(running_rows(), session) {
-    Ok(owner) -> process.is_alive(owner)
-    Error(Nil) -> False
+    Error(Nil) -> #(False, None)
+    Ok(#(owner, retry)) ->
+      case process.is_alive(owner), retry {
+        False, _ -> #(False, None)
+        True, None -> #(True, None)
+        True, Some(#(until, status)) ->
+          case until > albedo_clock.monotonic_ms() {
+            True -> #(True, Some(status))
+            False -> #(True, None)
+          }
+      }
+  }
+}
+
+/// A delayed retry notice must not overwrite another actor's turn.
+pub fn mark_retrying(
+  session: String,
+  status: session_control.RetryStatus,
+  until: Int,
+) -> Nil {
+  let owner = process.self()
+  case registry.lookup(running_rows(), session) {
+    Ok(#(current, _) as previous) if current == owner -> {
+      let _updated =
+        albedo_protect.attempt(fn() {
+          replace(atom.create("albedo_running"), session, previous, #(
+            owner,
+            Some(#(until, status)),
+          ))
+        })
+      Nil
+    }
+    _ -> Nil
   }
 }
 
 /// Delayed cleanup from a former owner must preserve its replacement.
 pub fn forget(session: String, owner: Pid) -> Nil {
-  let _deleted =
-    albedo_protect.attempt(fn() {
-      delete_object(atom.create("albedo_running"), #(session, owner))
-    })
-  Nil
+  case registry.lookup(running_rows(), session) {
+    Ok(#(current, _) as row) if current == owner -> {
+      let _deleted =
+        albedo_protect.attempt(fn() {
+          delete_object(atom.create("albedo_running"), #(session, row))
+        })
+      Nil
+    }
+    _ -> Nil
+  }
 }
 
 /// Model progress is published by the same session owner as all other live
@@ -557,8 +601,11 @@ fn queue_rows(bus: Bus) -> Registry(Reference, Pending) {
   registry.new(bus.queues)
 }
 
-/// The table `albedo_running`: the owner of each session running a turn.
-fn running_rows() -> Registry(String, Pid) {
+/// `albedo_running` stores one owner and optional backoff per running turn.
+fn running_rows() -> Registry(
+  String,
+  #(Pid, Option(#(Int, session_control.RetryStatus))),
+) {
   registry.new(atom.create("albedo_running"))
 }
 
@@ -602,7 +649,7 @@ fn lookup_pending(bus: Bus, ref: Reference) -> Result(Pending, Nil) {
 }
 
 /// Swap the row for `ref` from exactly `previous` to `next`.
-fn replace(table: Atom, ref: Reference, previous: a, next: a) -> Bool {
+fn replace(table: Atom, ref: key, previous: a, next: a) -> Bool {
   let variable = atom.create("$1")
   let constant = atom.create("const")
   select_replace(table, [

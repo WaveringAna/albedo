@@ -1736,10 +1736,13 @@ fn agent_op(
         assistant_name,
       ),
     )
-    agents.Running(id) -> #(
-      state,
-      Ok(Answered(agents.RunningState(bus.is_running(id)))),
-    )
+    agents.Running(id) -> {
+      let reply = case bus.turn_status(id) {
+        #(_, Some(status)) -> agents.Retrying(status)
+        #(running, None) -> agents.RunningState(running)
+      }
+      #(state, Ok(Answered(reply)))
+    }
     // The registry never waits on a session. Interrupts run in their own
     // processes, and running state comes from the status cache.
     agents.Stop(id) -> {

@@ -167,6 +167,9 @@ def _framework_and_api_symbols(
         # Public Record / dataclass fields read by the model or daemon wire JSON
         agent.started_by,
         agent.last_active,
+        agent.retry_error,
+        agent.retry_at_ms,
+        agent.retry_attempt,
         artifact.versions,
         artifact.created_at,
         artifact.updated_at,
