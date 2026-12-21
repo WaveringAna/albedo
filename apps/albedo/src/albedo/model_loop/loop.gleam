@@ -289,7 +289,7 @@ fn restored_usage(
         <> state.upstream.endpoint,
       Error(Nil),
     )
-    use #(request, prefix) <- result.try(
+    use #(request, prefix, projected) <- result.try(
       rebuilt(state, inputs) |> result.replace_error(Nil),
     )
     let before = requests.row_prefix(previous)
@@ -321,21 +321,6 @@ fn restored_usage(
     // What arrived after the response is not in the provider's numbers. The
     // strategy's projection of the history is what a later request is
     // measured against, so the carried inputs are counted in it.
-    let original = list.map(list.reverse(inputs), fn(entry) { entry.input })
-    use projected <- result.try(
-      runtime.project_view_scoped(
-        state.host,
-        state.prepared,
-        state.model,
-        provider_request.request_source(state.upstream, state.model),
-        Some(state.upstream),
-        provider_request.prompt_text(request_prompt(state)),
-        original,
-        None,
-        None,
-      )
-      |> result.replace_error(Nil),
-    )
     measured.of_reply(
       Some(usage),
       list.take(
@@ -349,44 +334,26 @@ fn restored_usage(
   option.from_result(restored)
 }
 
-/// The request `rebuild` makes of the turn's newest-first `inputs`, with the
-/// window settled for it first, as a turn's request is.
+/// Restore against one saved-state projection. A horizon strategy reads
+/// only the length of the prefix, even if matching fills in its rows.
 fn rebuilt(
   state: Loop,
   inputs: List(transcript.Entry),
-) -> Result(#(types.Request, requests.Prefix), String) {
-  let rebuild = fn(inputs) {
-    provider_request.rebuild(
-      state.host,
-      state.prepared,
-      state.model,
-      state.effort,
-      state.pin,
-      state.upstream,
-      list.reverse(inputs),
-    )
-  }
-  use #(state, inputs) <- result.try(case state.window {
-    None -> Ok(#(state, inputs))
-    Some(_) -> {
-      use projected <- result.try(runtime.project_view_scoped(
-        state.host,
-        state.prepared,
-        state.model,
-        provider_request.request_source(state.upstream, state.model),
-        Some(state.upstream),
-        provider_request.prompt_text(request_prompt(state)),
-        list.map(list.reverse(inputs), fn(entry) { entry.input }),
-        None,
-        None,
-      ))
-      exact(state, inputs, projected.inputs)
-    }
-  })
-  use built <- result.try(rebuild(inputs))
-  use <- bool.guard(when: !reaches_cut(state, built.1), return: Ok(built))
-  use #(_, inputs) <- result.try(read_whole(state, inputs))
-  rebuild(inputs)
+) -> Result(#(types.Request, requests.Prefix, compaction.Prepared), String) {
+  use projected <- result.try(runtime.project_view_scoped(
+    state.host,
+    state.prepared,
+    state.model,
+    provider_request.request_source(state.upstream, state.model),
+    Some(state.upstream),
+    provider_request.prompt_text(request_prompt(state)),
+    list.map(list.reverse(inputs), fn(entry) { entry.input }),
+    None,
+    None,
+  ))
+  use #(state, inputs) <- result.try(exact(state, inputs, projected.inputs))
+  use #(_, _, _, built) <- result.map(build_prepared(state, inputs, projected))
+  #(built.request, built.prefix, projected)
 }
 
 fn converse(
@@ -404,6 +371,39 @@ fn converse(
   respond(state, id, inputs, step, prepared)
 }
 
+/// Build from the same projection even when the rendered suffix requires
+/// replacing the placeholders with the whole prefix.
+fn build_prepared(
+  state: Loop,
+  inputs: List(transcript.Entry),
+  prepared: compaction.Prepared,
+) -> Result(
+  #(Loop, List(transcript.Entry), List(types.Input), provider_request.Built),
+  String,
+) {
+  let entries = list.reverse(inputs)
+  let original = list.map(entries, fn(entry) { entry.input })
+  let pin = provider_request.settled(state.pin, original, prepared.inputs)
+  let built =
+    provider_request.build(
+      state.model,
+      state.effort,
+      state.prepared,
+      state.upstream.images,
+      provider_request.prompt_for(pin, state.prepared),
+      entries,
+      prepared,
+      state.rendered,
+    )
+  case reaches_cut(state, built.prefix) {
+    False -> Ok(#(state, inputs, original, built))
+    True -> {
+      use #(state, inputs) <- result.try(read_whole(state, inputs))
+      build_prepared(state, inputs, prepared)
+    }
+  }
+}
+
 /// Sends the request `prepared` makes of `inputs`, and goes on from its answer.
 fn respond(
   state: Loop,
@@ -412,33 +412,17 @@ fn respond(
   step: Int,
   prepared: compaction.Prepared,
 ) -> Result(Option(String), Failure) {
-  let original_entries = list.reverse(inputs)
-  let original = list.map(original_entries, fn(entry) { entry.input })
-  let history = prepared.inputs
+  use #(state, inputs, original, built) <- result.try(
+    plain(build_prepared(state, inputs, prepared)),
+  )
   let provider_request.Built(
     request:,
-    prefix:,
+    prefix: _,
     original_view: prefix_original,
     sent: history_entries,
     rendered:,
-  ) =
-    provider_request.build(
-      state.model,
-      state.effort,
-      state.prepared,
-      state.upstream.images,
-      provider_request.prompt_for(
-        provider_request.settled(state.pin, original, history),
-        state.prepared,
-      ),
-      original_entries,
-      prepared,
-      state.rendered,
-    )
-  use <- bool.lazy_guard(when: reaches_cut(state, prefix), return: fn() {
-    use #(state, inputs) <- result.try(plain(read_whole(state, inputs)))
-    respond(state, id, inputs, step, prepared)
-  })
+  ) = built
+  let history = prepared.inputs
   let #(state, history) = settle_pin(state, original, history)
   case state.pin {
     Unpinned ->

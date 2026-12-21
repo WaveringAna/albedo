@@ -126,6 +126,9 @@ request carried and their input chain, or nothing when the reply reported no
 usage). A new request continues that measurement only while it starts with the
 same inputs. [The loop](../apps/albedo/src/albedo/model_loop/loop.gleam) keeps
 the value between steps and rebuilds it from the request ledger after a restart.
+Restoration projects the saved state once. It uses that projection both to check
+what the provider saw and to identify the inputs its usage covered. Preparing
+the live request still runs separately, with sizing and compaction enabled.
 
 Rows are priced by their source session and sequence from the reported usage of
 the calls that wrote and first sent them (`requests.row_costs`). Inputs without

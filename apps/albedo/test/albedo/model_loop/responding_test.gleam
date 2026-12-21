@@ -117,14 +117,19 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
     })
   let key = history_prefix.Key(3, "provider", types.Responses, [], 0)
   let assert Ok(#(prefix, tail)) = history_prefix.split(whole, key)
+  let projections = process.new_subject()
   let strategy =
     compaction.Strategy(
       "fixture",
       fn(context: compaction.Context, history) {
+        process.send(projections, "project")
         let tail = list.drop(history, 2)
         list.each(probes, fn(probe) {
-          let _size = context.sizing.request([head(probe), ..tail])
-          Nil
+          let total = context.sizing.request([head(probe), ..tail])
+          case total.measured {
+            42 -> process.send(projections, "restored")
+            _ -> Nil
+          }
         })
         Ok(compaction.View([head(request), ..tail], None, False, 1))
       },
@@ -144,17 +149,33 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
       Request(False, [], Ok(tool_turn("c" <> int.to_string(index))))
     })
     |> list.append([Request(False, [], Ok(text_turn("done")))])
-  use state, events <- scripted(script, plugin)
-  // Restore usage before the first count. The saved head no longer matches,
-  // so the loop must keep the read even when it drops the measurement.
+  // A failed count should fall back to the 42 tokens this reply measured.
+  let first =
+    types.Turn(
+      ..text_turn("first"),
+      usage: Some(types.Usage(40, 2, None, None, None, None, None)),
+    )
+  use state, events <- scripted(
+    [Request(False, [], Ok(first)), ..script],
+    plugin,
+  )
+  let assert Ok(_) = loop.run(state, "prior", list.reverse(whole), 0)
+  // The fixture's commit callback does not attach the replay to the request.
   let assert Ok(_) =
     store_fixture.write(
       runtime.ledger(state.host),
-      "INSERT INTO provider_requests(session,seq,kind,profile,provider,model,
-       started_ms,finished_ms,outcome,head_hash,inputs,input_tokens,output_tokens)
-     VALUES('s',1,'turn','provider','responses:fixture','model',0,1,'ok','old',1,2,1)",
+      "UPDATE provider_requests SET seq=4 WHERE session='s'",
       [],
     )
+  let _ = drain(events, [])
+  let _ = drain(projections, [])
+  let assert [reply] = first.output
+  let added =
+    provider_request.stamped_entries(
+      [types.User("next"), types.Replay(reply)],
+      Some(2),
+    )
+  let tail = list.append(added, tail)
   let window =
     history_prefix.window(prefix, fn(_) { Error("unexpected user read") }, fn() {
       process.send(events, "read")
@@ -165,7 +186,7 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
       ..state.upstream,
       count: Some(fn(_) {
         process.send(events, "count")
-        Ok(10)
+        Error(types.Cancelled)
       }),
     )
   let state = loop.Loop(..state, upstream: route, window: Some(window))
@@ -180,6 +201,10 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
   assert list.count(log, fn(event) { event == "count" })
     == list.length(probes) * { tools + 1 }
   assert list.count(log, fn(event) { event == "responding" }) == tools + 1
+  let projections = drain(projections, [])
+  assert list.count(projections, fn(event) { event == "restored" })
+    == list.count(probes, fn(probe) { probe == request })
+  assert list.count(projections, fn(event) { event == "project" }) == tools + 2
   assert !history_prefix.loaded(window)
 }
 
