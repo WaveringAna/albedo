@@ -1598,12 +1598,21 @@ fn exact(
   items: List(types.Input),
 ) -> Result(#(Loop, List(transcript.Entry)), String) {
   case state.window {
-    Some(window) ->
-      case history_prefix.exact(window, inputs, items) {
-        Ok(Some(inputs)) -> Ok(#(state, inputs))
-        Ok(None) -> read_whole(state, inputs)
-        Error(error) -> Error(error)
+    Some(window) -> {
+      use compared <- result.try(history_prefix.exact(window, inputs, items))
+      case compared {
+        history_prefix.Matched(entries) -> Ok(#(state, entries))
+        history_prefix.ReadWhole(reason, last) -> {
+          log.warning(
+            "history prefix refused session="
+            <> state.session
+            <> " "
+            <> history_prefix.refusal_message(window, reason, last),
+          )
+          read_whole(state, inputs)
+        }
       }
+    }
     None -> Ok(#(state, inputs))
   }
 }

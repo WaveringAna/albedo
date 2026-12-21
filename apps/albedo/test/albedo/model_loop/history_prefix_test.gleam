@@ -212,9 +212,9 @@ fn agrees(
   assert list.length(held) == list.length(whole)
   assert history_prefix.whole(window, held) == Ok(list.reverse(whole))
   case history_prefix.exact(window, held, shown) {
-    Ok(None) -> Nil
+    Ok(history_prefix.ReadWhole(..)) -> Nil
     Error(_) -> panic as "reading rows from memory fails"
-    Ok(Some(exact)) -> {
+    Ok(history_prefix.Matched(exact)) -> {
       let held = list.reverse(exact)
       let inputs = inputs_of(whole)
       assert compaction.common_suffix(inputs_of(held), shown)

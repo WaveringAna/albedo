@@ -87,6 +87,13 @@ together with
 [`history_prefix.exact`](../apps/albedo/src/albedo/model_loop/history_prefix.gleam),
 and keep the cut at a user row: a projection merges nothing across one.
 
+When `exact` refuses a prefix, the warning names the session, cut and last
+history row before the shared suffix (`last_unshared_seq`). `placeholder` and
+`fingerprint` give the zero-based request index. `fingerprint` also gives a
+candidate prefix row, not proof of equality. `reads_differently` gives the tool
+result row and its index from the newest end of the tail. A row without a source
+has seq `none`.
+
 [`triggered`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam) triggers a
 forced compaction regardless of capacity. Otherwise it compares the request's
 size with a percentage of known capacity. Without capacity it does not trigger

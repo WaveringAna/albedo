@@ -11,6 +11,7 @@ import albedo_model as types
 import albedo_sdk/compaction
 import albedo_sdk/transcript
 import gleam/dict.{type Dict}
+import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -37,7 +38,7 @@ pub opaque type Prefix {
     count: Int,
     last: transcript.Entry,
     users: Dict(Int, List(#(Int, Int))),
-    others: Set(Int),
+    others: Dict(Int, Option(Int)),
     cells: Set(String),
   )
 }
@@ -66,10 +67,10 @@ pub fn split(
     -> {
       let inputs = list.map(before, fn(entry) { entry.input })
       let others =
-        list.filter_map(inputs, fn(input) {
-          case input {
+        list.filter_map(before, fn(entry) {
+          case entry.input {
             types.User(_) -> Error(Nil)
-            _ -> Ok(fingerprint(input))
+            input -> Ok(#(fingerprint(input), seq(entry)))
           }
         })
       Ok(#(
@@ -78,7 +79,7 @@ pub fn split(
           list.length(before),
           last,
           users(before),
-          set.from_list(others),
+          dict.from_list(others),
           result_view.cell_calls(inputs),
         ),
         rest,
@@ -146,17 +147,27 @@ pub fn count(window: Window) -> Int {
   window.prefix.count
 }
 
-/// `history` as the loop may compare `items`, what a strategy made of it,
-/// with it: with each user message before the cut that one of them could
-/// match read in. None when the loop must read the whole history instead: an
-/// item could match another input before the cut or is a placeholder, or a
-/// tool result in the history reads as a cell's only because of a python
-/// call before the cut.
+pub type Comparison {
+  Matched(List(transcript.Entry))
+  ReadWhole(reason: Refusal, last_unshared: Option(Int))
+}
+
+pub type Refusal {
+  Placeholder(request_index: Int)
+  Fingerprint(request_index: Int, prefix_seq: Option(Int))
+  ReadsDifferently(tail_index: Int, seq: Option(Int))
+}
+
+fn seq(entry: transcript.Entry) -> Option(Int) {
+  option.map(entry.source, fn(source) { source.seq })
+}
+
+/// The history with possible user matches read in, or why it needs a whole read.
 pub fn exact(
   window: Window,
   history: List(transcript.Entry),
   items: List(types.Input),
-) -> Result(Option(List(transcript.Entry)), String) {
+) -> Result(Comparison, String) {
   let Prefix(count:, users:, others:, cells:, ..) = window.prefix
   let tail = list.take(history, list.length(history) - count)
   let chronological = list.reverse(history)
@@ -167,25 +178,32 @@ pub fn exact(
     )
   let kept = list.take(items, list.length(items) - shared)
   let rows =
-    list.try_fold(kept, [], fn(rows, item) {
+    list.try_fold(kept, #(0, []), fn(acc, item) {
+      let #(index, rows) = acc
       case item {
-        _ if item == placeholder_input -> Error(Nil)
+        _ if item == placeholder_input -> Error(Placeholder(index))
         types.User(_) ->
-          Ok(list.append(
-            dict.get(users, fingerprint(item)) |> result.unwrap([]),
-            rows,
+          Ok(#(
+            index + 1,
+            list.append(
+              dict.get(users, fingerprint(item)) |> result.unwrap([]),
+              rows,
+            ),
           ))
         _ ->
-          case set.contains(others, fingerprint(item)) {
-            True -> Error(Nil)
-            False -> Ok(rows)
+          case dict.get(others, fingerprint(item)) {
+            Ok(seq) -> Error(Fingerprint(index, seq))
+            Error(Nil) -> Ok(#(index + 1, rows))
           }
       }
     })
   case reads_differently(cells, tail), rows {
-    True, _ | _, Error(Nil) -> Ok(None)
-    False, Ok([]) -> Ok(Some(history))
-    False, Ok(rows) -> {
+    Error(reason), _ | _, Error(reason) -> {
+      let last = list.drop(history, shared) |> list.first |> option.from_result
+      Ok(ReadWhole(reason, option.then(last, seq)))
+    }
+    Ok(_), Ok(#(_, [])) -> Ok(Matched(history))
+    Ok(_), Ok(#(_, rows)) -> {
       let rows = list.unique(rows)
       use read <- result.map(window.rows(list.map(rows, fn(row) { row.1 })))
       let read =
@@ -195,24 +213,54 @@ pub fn exact(
         |> list.index_map(fn(entry, index) {
           dict.get(read, index) |> result.unwrap(entry)
         })
-      Some(list.append(tail, list.reverse(prefix)))
+      Matched(list.append(tail, list.reverse(prefix)))
     }
   }
 }
 
-/// Whether a tool result in `tail`, the history from the cut on, reads as a
-/// cell's only because a python call before the cut used its id. A request
-/// renders only its own inputs, so it is never affected.
-fn reads_differently(cells: Set(String), tail: List(transcript.Entry)) -> Bool {
-  let inputs = list.map(tail, fn(entry) { entry.input })
-  let own = result_view.cell_calls(inputs)
-  list.any(inputs, fn(input) {
-    case input {
+/// Stop at a result rendered as a cell only because of a call before the cut.
+fn reads_differently(
+  cells: Set(String),
+  tail: List(transcript.Entry),
+) -> Result(Int, Refusal) {
+  let own = result_view.cell_calls(list.map(tail, fn(entry) { entry.input }))
+  list.try_fold(tail, 0, fn(index, entry) {
+    case entry.input {
       types.ToolOutput(id, _, _) ->
-        set.contains(cells, id) && !set.contains(own, id)
-      _ -> False
+        case set.contains(cells, id) && !set.contains(own, id) {
+          True -> Error(ReadsDifferently(index, seq(entry)))
+          False -> Ok(index + 1)
+        }
+      _ -> Ok(index + 1)
     }
   })
+}
+
+pub fn refusal_message(
+  window: Window,
+  reason: Refusal,
+  last: Option(Int),
+) -> String {
+  let row = fn(seq) { option.map(seq, int.to_string) |> option.unwrap("none") }
+  let detail = case reason {
+    Placeholder(index) -> "placeholder request_index=" <> int.to_string(index)
+    Fingerprint(index, seq) ->
+      "fingerprint request_index="
+      <> int.to_string(index)
+      <> " prefix_seq="
+      <> row(seq)
+    ReadsDifferently(index, seq) ->
+      "reads_differently tail_index="
+      <> int.to_string(index)
+      <> " seq="
+      <> row(seq)
+  }
+  "cut="
+  <> int.to_string(window.prefix.key.cut)
+  <> " reason="
+  <> detail
+  <> " last_unshared_seq="
+  <> row(last)
 }
 
 /// `history`, newest first as `history` built it, with the prefix read
