@@ -29,13 +29,12 @@ fn big(label: String) -> String {
   label <> " " <> string.repeat("memory ", 12_000)
 }
 
-/// Commits `exchanges` user and assistant rows, lets `build` save the
-/// graph over them, compacts, and answers each request the merges sent.
-fn merges(
+/// A host running persistent-agent, with `exchanges` user and assistant
+/// rows committed to its open session, and those rows as history.
+fn started(
   exchanges: Int,
   said: fn(Int) -> String,
-  build: fn(storage.Storage, List(transcript.SourcedEntry)) -> Nil,
-) -> List(compaction.SummaryRequest) {
+) -> #(runtime.Runtime, runtime.Session, List(types.Input)) {
   // Only settled sizes start a consolidation: teach the route the provider
   // counts what the crude measure does.
   let request =
@@ -96,6 +95,18 @@ fn merges(
       session_info.Idle,
       Some("provider"),
     )
+  #(host, opened, history)
+}
+
+/// Commits `exchanges` user and assistant rows, lets `build` save the
+/// graph over them, compacts, and answers each request the merges sent.
+fn merges(
+  exchanges: Int,
+  said: fn(Int) -> String,
+  build: fn(storage.Storage, List(transcript.SourcedEntry)) -> Nil,
+) -> List(compaction.SummaryRequest) {
+  let #(host, opened, history) = started(exchanges, said)
+  let ledger = runtime.ledger(host)
   let assert Ok(rows) = conversation.load_sources(ledger, session)
   build(storage.new(ledger, "lcm-memory", graph.tables), rows)
   let asked = process.new_subject()
@@ -249,4 +260,56 @@ pub fn rows_past_one_request_merge_the_memories_themselves_test() -> Nil {
     )
   assert string.starts_with(request.instructions, "These are your own memories")
   assert string.contains(text(request), "leaf 4")
+}
+
+/// Sizing what a fold could take reads every row after the memories, so a
+/// projection does it only for a request that reaches the fold.
+pub fn only_a_request_over_the_fold_sizes_its_rows_test() -> Nil {
+  let #(host, opened, history) =
+    started(2, fn(n) { "said " <> int.to_string(n) })
+  let project = fn(tokens) {
+    let sized = process.new_subject()
+    let estimated =
+      compaction.estimated_sizing(
+        size.Route("", "model", size.by_bytes),
+        "",
+        [],
+      )
+    let sizing =
+      compaction.Sizing(
+        ..estimated,
+        request: fn(_) {
+          size.total([size.Measured(tokens, size.ReportedUsage)])
+        },
+        rows: fn(rows) {
+          process.send(sized, Nil)
+          estimated.rows(rows)
+        },
+      )
+    let assert Ok(prepared) =
+      runtime.project_view_scoped(
+        host,
+        runtime.prepared(opened),
+        "model",
+        "model",
+        None,
+        "",
+        history,
+        Some(sizing),
+        None,
+      )
+    let assert Some(observation) = prepared.observation
+    #(observation.strategy, observation.status, count(sized, 0))
+  }
+  assert project(1) == #("persistent-agent", "not_needed", 0)
+  // Past any foldTokens, with nothing before the verbatim tail to fold.
+  assert project(20_000_000) == #("persistent-agent", "tail_holds_it", 1)
+  runtime.stop(host)
+}
+
+fn count(sized: process.Subject(Nil), seen: Int) -> Int {
+  case process.receive(sized, 0) {
+    Ok(Nil) -> count(sized, seen + 1)
+    Error(Nil) -> seen
+  }
 }

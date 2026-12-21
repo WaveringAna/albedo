@@ -307,13 +307,16 @@ fn project(
   let measured = size.total_tokens(total)
   let measure = size.describe_total(total)
   let fold_at = fold_at(config, context, history)
-  let foldable = lcm.foldable_tokens(context, rows, config.tail_tokens)
   let over = consolidation.trusted(total) >= fold_at
   let guessed = !over && measured >= fold_at
   // A fold that would take less than one memory's worth frees nothing worth
   // a summary: the pinned prompt, memories and tail already fill the fold.
-  let helps = foldable >= config.chunk_tokens
-  let status = case over, helps, folds {
+  // Size those rows only once the request reaches the fold.
+  let due =
+    over
+    && lcm.foldable_tokens(context, rows, config.tail_tokens)
+    >= config.chunk_tokens
+  let status = case over, due, folds {
     True, False, _ -> "tail_holds_it"
     _, _, 0 -> "not_needed"
     _, _, _ -> "compacted"
@@ -350,7 +353,7 @@ fn project(
       before_items: Some(list.length(history)),
       after_items: Some(list.length(inputs)),
     )),
-    over && helps,
+    due,
     folds,
   ))
 }
