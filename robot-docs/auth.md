@@ -162,7 +162,10 @@ which reflects the shared `needsSignIn` mark, a `suspended` mark on the saved
 credential, or a descriptor's own `needs_sign_in`. Keys never carry them.
 Descriptors report only what the provider said, so never guess an email or plan.
 
-Environment accounts cannot be renamed through `rename_account`. A hand-edited
+Every account in `creds.json` is `saved` in the projection, even a key whose
+credential records where it came from, such as a nexus key read from the CLI.
+Only environment accounts are `env`. Environment accounts cannot be renamed
+through `rename_account`. A hand-edited
 key account without an ID, or without a label and a key that is a string or a
 list of byte values, is left out of the projection rather than failing it. A
 byte-list key keeps the label of its bytes.

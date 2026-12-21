@@ -703,7 +703,10 @@ fn env_key_projection(
   |> list.flat_map(fn(pair) {
     let #(provider, endpoint) = pair
     key_accounts.environment_values(home, provider, endpoint, keys)
-    |> list.filter_map(key_descriptor(provider, _, entries))
+    |> list.filter_map(fn(value) {
+      let source = dict.get(value, "source") |> result.unwrap(dyn("saved"))
+      key_descriptor(provider, source, value, entries)
+    })
   })
   |> usort
 }
@@ -779,15 +782,18 @@ fn key_projection(
 ) -> List(Object) {
   credential_store.values(saved, store)
   |> list.filter(fn(credential) { field(credential, "type") == dyn("key") })
-  |> list.filter_map(key_descriptor(store, _, entries))
+  |> list.filter_map(key_descriptor(store, dyn("saved"), _, entries))
 }
 
-/// The public descriptor of a key account. A hand-edited creds.json can hold
-/// a malformed key account. One without an ID, or without a label and a key
-/// that bytes can be read from, is an error, so the listing skips it rather
-/// than fail for every account.
+/// The public descriptor of a key account, `source` saying whether creds.json
+/// holds it. A key saved there is `saved` even when its own `source` names
+/// where the key came from, such as nexus's `cli`. A hand-edited creds.json
+/// can hold a malformed key account. One without an ID, or without a label
+/// and a key that bytes can be read from, is an error, so the listing skips it
+/// rather than fail for every account.
 fn key_descriptor(
   store: String,
+  source: Dynamic,
   credential: Object,
   entries: List(#(String, Object)),
 ) -> Result(Object, Nil) {
@@ -812,7 +818,7 @@ fn key_descriptor(
         False -> host(endpoint)
       }),
       #("kind", dyn("key")),
-      #("source", dict.get(credential, "source") |> result.unwrap(dyn("saved"))),
+      #("source", source),
       #("endpoint", endpoint),
       #("limited_until", limited_until(credential)),
       #("email", credential_store.null()),

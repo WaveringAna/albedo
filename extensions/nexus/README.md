@@ -46,6 +46,12 @@ the profile. A profile added by hand for the Fireworks endpoint uses the CLI's
 key without signing in again. A profile on any other endpoint never takes the
 CLI's key.
 
+The signed-in account is a saved account: it can be renamed, and signing it out
+removes only albedo's copy. As with any model sign-in, the last sign-out also
+removes the nexus profiles that name no other account and hold no key of their
+own, even one that was running on the CLI's key. The CLI keeps its key, so a
+Fireworks profile added afterwards uses it again.
+
 ## Tiers
 
 Fireworks serves one base model through several router paths, such as

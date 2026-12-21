@@ -28,6 +28,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 
 const authorize_url = "https://app.fireworks.ai/nexus/cli/authorize?state=fake"
 
@@ -461,4 +462,80 @@ pub fn a_custom_endpoint_never_takes_the_cli_key_test() -> Nil {
       )
       == initial_key
   })
+}
+
+/// Signing out of the signed-in account removes it and the profile its first
+/// sign-in made, and leaves the CLI's key and other profiles alone. The CLI's
+/// key still serves the Fireworks endpoint, and signing in again starts over.
+pub fn signing_out_removes_the_saved_account_and_keeps_the_cli_key_test() -> Nil {
+  let flows = service()
+  let login = login.login_with(listing)
+  with_fake_cli(fn(home) {
+    write_file(
+      home <> "/config.json",
+      "{\"active\":\"other\",\"providers\":{\"other\":{\"extension\":\"openai\",\"model\":\"m\",\"protocol\":\"responses\",\"baseUrl\":\"https://example.test/v1\"}}}",
+    )
+    let #(id, flow) = start(flows, home, login)
+    let complete = submit(flows, home, id, login, flow, "good-code")
+    assert field(complete, "state") == "complete"
+    assert profile_names(home) |> list.sort(string.compare)
+      == ["nexus", "other"]
+    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let keys = key_environment.empty()
+    let assert Ok(projected) =
+      auth_accounts.account_projection(home, [login], keys)
+    let assert [account] =
+      list.filter(projected, fn(account) {
+        dict.get(account, "id") == Ok(dynamic.string(public_id))
+      })
+    assert dict.get(account, "source") == Ok(dynamic.string("saved"))
+    let assert Ok(_) =
+      auth_accounts.rename_account(home, [login], public_id, "work", keys)
+    assert auth_accounts.accounts(home, login)
+      |> list.map(fn(account) { account.label })
+      == ["work"]
+    let assert Ok(Nil) =
+      auth_accounts.remove_account(home, [login], public_id, keys)
+    assert auth_accounts.saved_account_ids(home) == []
+    assert profile_names(home) == ["other"]
+    assert saved_text(home, ["active"]) == "other"
+    let assert Ok(cli_key) = albedo_file.read(home <> "/.nexus/fake-key")
+    assert cli_key == bit_array.from_string(fake_key)
+    assert nexus_accounts.discovery_key(home, nexus_cli.endpoint, keys)
+      == fake_key
+    let #(again_id, again_flow) = start(flows, home, login)
+    let again = submit(flows, home, again_id, login, again_flow, "good-code")
+    assert field(again, "state") == "complete"
+    assert profile_names(home) |> list.sort(string.compare)
+      == ["nexus", "other"]
+  })
+}
+
+/// A key the environment holds is listed but cannot be renamed or removed.
+pub fn an_environment_key_cannot_be_changed_test() -> Nil {
+  let variable = "ALBEDO_NEXUS_SIGN_OUT_TEST_KEY"
+  let previous = albedo_env.lookup(variable)
+  let login = login.login_with(listing)
+  with_fake_cli(fn(home) {
+    albedo_env.set(variable, "fw_from-the-environment")
+    write_file(
+      home <> "/config.json",
+      "{\"active\":\"nexus\",\"providers\":{\"nexus\":{\"extension\":\"nexus\",\"model\":\"m\",\"protocol\":\"responses\",\"baseUrl\":\"https://example.test/v1\"}}}",
+    )
+    let keys = key_environment.new([fn(_home, _endpoint) { [variable] }])
+    let id = "env:" <> variable
+    let assert Ok(projected) =
+      auth_accounts.account_projection(home, [login], keys)
+    let assert [account] =
+      list.filter(projected, fn(account) {
+        dict.get(account, "id") == Ok(dynamic.string(id))
+      })
+    assert dict.get(account, "source") == Ok(dynamic.string("env"))
+    let assert Error(#(409, "account_external", _)) =
+      auth_accounts.rename_account(home, [login], id, "mine", keys)
+    let assert Error(#(409, "account_external", _)) =
+      auth_accounts.remove_account(home, [login], id, keys)
+    assert profile_names(home) == ["nexus"]
+  })
+  restore(variable, previous)
 }
