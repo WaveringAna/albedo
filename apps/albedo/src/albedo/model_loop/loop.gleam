@@ -224,6 +224,16 @@ pub fn run(
   inputs: List(transcript.Entry),
   step: Int,
 ) -> Result(Option(String), Failure) {
+  use <- history_prefix.with_reads(state.window)
+  run_step(state, id, inputs, step)
+}
+
+fn run_step(
+  state: Loop,
+  id: String,
+  inputs: List(transcript.Entry),
+  step: Int,
+) -> Result(Option(String), Failure) {
   use _ <- result.try(plain(checkpoint(state)))
   use refreshed <- result.try(plain(state.refresh()))
   let #(state, inputs) = case refreshed {
@@ -701,7 +711,7 @@ fn run_tool_calls(
     |> provider_request.stamped_entries(Some(replay_ts))
   case state.quieted() {
     False ->
-      run(
+      run_step(
         state,
         id,
         model_request.unshift(inputs, [call_replay, results, added, steering]),
@@ -796,7 +806,7 @@ fn stop_or_continue(
   case steering {
     [_, ..] -> {
       state.unquiet()
-      run(state, id, model_request.unshift(inputs, batches), step + 1)
+      run_step(state, id, model_request.unshift(inputs, batches), step + 1)
     }
     [] -> {
       use held <- result.try(plain(stopping(state, output)))
@@ -810,7 +820,7 @@ fn stop_or_continue(
         _ -> {
           state.unquiet()
           let state = Loop(..state, held: state.held + 1)
-          run(
+          run_step(
             state,
             id,
             model_request.unshift(inputs, list.append(batches, [held])),
@@ -1599,6 +1609,9 @@ fn exact(
 ) -> Result(#(Loop, List(transcript.Entry)), String) {
   case state.window {
     Some(window) -> {
+      use <- bool.lazy_guard(history_prefix.loaded(window), fn() {
+        read_whole(state, inputs)
+      })
       use compared <- result.try(history_prefix.exact(window, inputs, items))
       case compared {
         history_prefix.Matched(entries) -> Ok(#(state, entries))
@@ -1696,7 +1709,7 @@ fn go_on(
         )
         |> plain,
       )
-      run(
+      run_step(
         Loop(..state, spent: next - 1, accepted_timeouts:),
         id,
         model_request.unshift(inputs, [list.reverse(kept)]),

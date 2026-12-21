@@ -87,6 +87,12 @@ together with
 [`history_prefix.exact`](../apps/albedo/src/albedo/model_loop/history_prefix.gleam),
 and keep the cut at a user row: a projection merges nothing across one.
 
+The [model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) shares one
+whole read per window across usage restoration, token counts, summaries and
+requests. The turn process keeps only the rows before the cut or the read error.
+Each caller supplies its current tail, including any new tool results. The
+process drops the cached result when the turn ends.
+
 When `exact` refuses a prefix, the warning names the session, cut and last
 history row before the shared suffix (`last_unshared_seq`). `placeholder` and
 `fingerprint` give the zero-based request index. `fingerprint` also gives a

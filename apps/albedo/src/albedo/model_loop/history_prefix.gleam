@@ -8,9 +8,11 @@
 import albedo/history/conversation
 import albedo/kernel/result_view
 import albedo_model as types
+import albedo_process/local
 import albedo_sdk/compaction
 import albedo_sdk/transcript
 import gleam/dict.{type Dict}
+import gleam/erlang/reference
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -50,6 +52,7 @@ pub opaque type Window {
     prefix: Prefix,
     rows: fn(List(Int)) -> Result(List(transcript.Entry), String),
     read: fn() -> Result(List(transcript.Entry), String),
+    cache: local.Key(reference.Reference, Cache),
   )
 }
 
@@ -139,7 +142,52 @@ pub fn window(
   rows: fn(List(Int)) -> Result(List(transcript.Entry), String),
   read: fn() -> Result(List(transcript.Entry), String),
 ) -> Window {
-  Window(prefix, rows, read)
+  Window(
+    prefix,
+    rows,
+    read,
+    local.key("albedo/history_prefix", reference.new()),
+  )
+}
+
+type Cache {
+  Unread
+  Read(Result(List(transcript.Entry), String))
+}
+
+/// Share one read across callbacks that cannot return an updated loop state.
+/// The turn process drops the result on return or exception.
+pub fn with_reads(window: Option(Window), run: fn() -> a) -> a {
+  case window {
+    None -> run()
+    Some(window) -> local.with_value(window.cache, Unread, run)
+  }
+}
+
+pub fn loaded(window: Window) -> Bool {
+  case local.get(window.cache) {
+    Some(Read(Ok(_))) -> True
+    _ -> False
+  }
+}
+
+fn read_prefix(window: Window) -> Result(List(transcript.Entry), String) {
+  case local.get(window.cache) {
+    Some(Read(read)) -> read
+    slot -> {
+      let read =
+        window.read()
+        |> result.map(fn(entries) {
+          list.take_while(entries, before_cut(_, window.prefix.key.cut))
+          |> list.reverse
+        })
+      case slot {
+        Some(_) -> local.put(window.cache, Read(read))
+        None -> Nil
+      }
+      read
+    }
+  }
 }
 
 /// How many inputs the prefix projects to, its newest included.
@@ -269,10 +317,9 @@ pub fn whole(
   window: Window,
   history: List(transcript.Entry),
 ) -> Result(List(transcript.Entry), String) {
-  use entries <- result.map(window.read())
-  let prefix = list.take_while(entries, before_cut(_, window.prefix.key.cut))
+  use prefix <- result.map(read_prefix(window))
   let tail = list.take(history, list.length(history) - window.prefix.count)
-  list.append(tail, list.reverse(prefix))
+  list.append(tail, prefix)
 }
 
 /// A 32-bit hash: two inputs with different fingerprints differ, and a
