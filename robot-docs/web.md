@@ -1513,8 +1513,11 @@ through `modelName`, `effortName`, and `nameCase` in
 [`format.ts`](../web/src/lib/ui/format.ts) for usage rows, agent cards, and the
 yearly recap. Only IDs join the model and its level with a colon. IDs and
 catalog names both remain searchable, and full IDs appear in model row tooltips.
-[Models](models.md#reasoning-defaults) owns persisted choices and provider
-resolution.
+When the model's provider extension reports tiers, the composer's model picker
+draws a tier word and menu beside reasoning
+([`TierBar.svelte`](../web/src/lib/chat/TierBar.svelte)) and reads them from
+`GET /sessions/{id}/tier`. [Models](models.md#reasoning-defaults) owns persisted
+choices and provider resolution.
 
 ## Editor MCP servers
 

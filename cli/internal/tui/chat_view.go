@@ -73,6 +73,8 @@ func (m *ChatModel) chatLayout() chatLayout {
 	switch {
 	case len(m.effortOptions) != 0:
 		l.inputRows = 4 + m.effortVisibleRows()
+	case len(m.tierOptions) != 0:
+		l.inputRows = 4 + m.tierVisibleRows()
 	case m.questions.Focused():
 		l.inputRows = len(m.questions.DockRows(m.chatWidth(), m.Height))
 	default:
@@ -467,15 +469,18 @@ func (m *ChatModel) header(width int) string {
 		workspace = chrome.ScpRelative(chrome.UnderHome(workspace, m.hostHome))
 	}
 	model := m.displayModelName()
+	names := currentModelNameStyle()
 	if m.CyberAccess == "daybreak_blue" {
 		model += " · Daybreak Blue"
+	}
+	if m.Tier != "" {
+		model += names.LevelJoin() + m.Tier
 	}
 	if m.Effort != "" {
 		modelDefault, profile := "", ""
 		if m.modelNameID == m.Model && m.modelNameProfile == m.Provider {
 			modelDefault, profile = m.effortDefault, m.effortProfile
 		}
-		names := currentModelNameStyle()
 		model += names.LevelJoin() + names.ReasoningValue(m.Effort, modelDefault, profile)
 	}
 	if m.Fast {
@@ -616,6 +621,14 @@ func (m *ChatModel) populatePageInput(page *terminalui.Conversation, width int) 
 			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorDescription(), width, "…")),
 			m.effortSelectorView(),
 			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.effortSelectorHint(), width, "")),
+		}
+	case len(m.tierOptions) > 0:
+		page.Input = []string{
+			"",
+			chrome.DefaultStyles.Bold.Render(ansi.Truncate("tier · "+m.selectedTierLabel(), width, "")),
+			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.tierSelectorDescription(), width, "…")),
+			m.tierSelectorView(),
+			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.tierSelectorHint(), width, "")),
 		}
 	case m.questions.Focused():
 		page.Input = m.questions.DockRows(width, m.Height)
@@ -1140,6 +1153,9 @@ func (m *ChatModel) keyHints() []chrome.Hint {
 	}
 	if len(m.effortOptions) > 0 {
 		return []chrome.Hint{{Key: "enter", Does: "apply"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+x", Does: "inherit"}, {Key: "esc", Does: "cancel"}}
+	}
+	if len(m.tierOptions) > 0 {
+		return []chrome.Hint{{Key: "enter", Does: "apply"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "esc", Does: "cancel"}}
 	}
 	return m.defaultKeyHints()
 }

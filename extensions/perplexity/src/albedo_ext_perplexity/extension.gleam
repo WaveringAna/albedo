@@ -40,6 +40,7 @@ pub fn extension() -> extension.Extension {
         provider_name,
         resolve,
         Some(fast_mode),
+        None,
       )),
       extension.SearchPlugin(web_search.Provider(
         provider_name,

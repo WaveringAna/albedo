@@ -37,6 +37,7 @@ pub fn extension() -> extension.Extension {
         provider_name,
         resolve,
         None,
+        None,
       )),
     ],
     extension.no_initialise,

@@ -761,11 +761,11 @@ tables. The host replaces it before an extension's callback runs:
   read. Read it there instead of capturing one in the hook (agents' hook cost
   about 0.3 KB per idle session). See [hook context](hooks.md#hook-context).
 - `extension.service` scopes the `Daemon` its handler receives.
-- `extension.upstream`, `fast_mode`, `cyber_catalog`, and `cyber_access` scope
-  the `ModelContext` for the provider they ask. Profile listings use the saved
-  protocol and request access facts only from a provider that declares
-  `CyberCatalogPlugin`. Child model filtering asks `CyberAccessPlugin` and
-  excludes models without a matching callback.
+- `extension.upstream`, `fast_mode`, `tiers`, `cyber_catalog`, and
+  `cyber_access` scope the `ModelContext` for the provider they ask. Profile
+  listings use the saved protocol and request access facts only from a provider
+  that declares `CyberCatalogPlugin`. Child model filtering asks
+  `CyberAccessPlugin` and excludes models without a matching callback.
 - `extension.compaction` and `extension.notes` scope the `compaction.Context`.
 - `extension.searches` scopes each provider's `web_search.Query`, while
   `extension.session_searches` scopes kernel web search callbacks to the bound
@@ -868,10 +868,10 @@ The SDK also enforces host boundaries at run time when a caller passes a
   before binding the extension's session handle. `extension.service` gates its
   returned `Service.handle` with `storage.require_host` on `daemon.storage`,
   returning an HTTP `403` plain-text refusal when called with an extension
-  handle. `extension.fast_mode`, `extension.cyber_catalog`,
+  handle. `extension.fast_mode`, `extension.tiers`, `extension.cyber_catalog`,
   `extension.cyber_access`, and `extension.upstream` gate `context.storage` with
-  `storage.require_host` (`fast_mode` returns `FastUnknown(reason)`, while the
-  other three return `Error(reason)`).
+  `storage.require_host` (`fast_mode` returns `FastUnknown(reason)`, `tiers`
+  returns `TiersUnknown(reason)`, and the other three return `Error(reason)`).
 - **Session choice renames.**
   `extension.rename_session_choices(ledger, former, name)` is host-only
   (`storage.require_host`), requires non-empty distinct names, and is blocked in

@@ -86,6 +86,10 @@ check_packages() {
 check_model_tools() {
   # A cold build prints dependency logs on stdout and Prettier rewraps
   # the introduction. Compare the tool sections byte for byte.
+  if [ "$(head -n1 docs/model-tools.md)" != "# Model tools" ]; then
+    echo "docs/model-tools.md must start with '# Model tools'" >&2
+    return 1
+  fi
   mkdir -p build
   (
     cd apps/albedo

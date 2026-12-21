@@ -364,6 +364,7 @@ fn resolve_creation(
           stage: session_info.Idle,
           last_assistant_at: None,
           effort: None,
+          tier: None,
           fast: False,
           cyber_access: None,
           prompts: None,
@@ -1113,6 +1114,14 @@ pub fn fast_mode(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_session_actions.fast_mode(registry, id, req)
+}
+
+pub fn tier(
+  registry: Subject(Message),
+  id: String,
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  http_session_actions.tier(registry, id, req)
 }
 
 pub fn delete(

@@ -941,9 +941,12 @@ type commandExecutedMsg struct {
 	SessionID           string
 	Available           []string
 	Gen                 int
+	Tier                string
+	TierResult          *daemon.TierResult
 	EffortChanged       bool
 	WindowChanged       bool
 	LiveOutputSet       bool
+	TierChanged         bool
 }
 
 type profilesLoadedMsg struct {

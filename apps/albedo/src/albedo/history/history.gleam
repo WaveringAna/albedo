@@ -225,6 +225,7 @@ fn fork_in(
     session_info.Idle,
     None,
     source.effort,
+    source.tier,
     source.fast,
     source.cyber_access,
     source.prompts,
@@ -501,6 +502,7 @@ fn insert_session(
     model: source.model,
     protocol: conversation.protocol(source.protocol),
     effort: source.effort,
+    tier: source.tier,
     fast: case source.fast {
       True -> 1
       False -> 0

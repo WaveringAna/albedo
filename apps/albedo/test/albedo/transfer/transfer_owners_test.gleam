@@ -99,6 +99,7 @@ fn ledger(
           session_info.Idle,
           None,
           None,
+          None,
           False,
           None,
           None,

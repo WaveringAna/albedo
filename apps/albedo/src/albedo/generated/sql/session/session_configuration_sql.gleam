@@ -219,6 +219,7 @@ pub type ReadInRow {
     provider: String,
     model: String,
     effort: Option(String),
+    tier: Option(String),
     revision: Int,
     pinned: Int,
     pin_order: Option(Int),
@@ -237,7 +238,7 @@ pub fn read_in(
   id id: String,
 ) -> Result(List(ReadInRow), String) {
   albedo_sqlite.rows(
-    "SELECT name AS name, title AS automatic_name, COALESCE(desired_workspace,cwd) AS workspace, COALESCE(provider,'') AS provider, model AS model, effort AS effort, config_revision AS revision, pinned AS pinned, pin_order AS pin_order, archived AS archived, opens AS opens, context_window AS context_window, fast AS fast, cyber_access AS cyber_access, live_output AS live_output FROM sessions WHERE id=?",
+    "SELECT name AS name, title AS automatic_name, COALESCE(desired_workspace,cwd) AS workspace, COALESCE(provider,'') AS provider, model AS model, effort AS effort, tier AS tier, config_revision AS revision, pinned AS pinned, pin_order AS pin_order, archived AS archived, opens AS opens, context_window AS context_window, fast AS fast, cyber_access AS cyber_access, live_output AS live_output FROM sessions WHERE id=?",
     on: db,
     with: [sqlight.text(id)],
     expecting: {
@@ -247,15 +248,16 @@ pub fn read_in(
       use provider <- decode.field(3, decode.string)
       use model <- decode.field(4, decode.string)
       use effort <- decode.field(5, decode.optional(decode.string))
-      use revision <- decode.field(6, decode.int)
-      use pinned <- decode.field(7, decode.int)
-      use pin_order <- decode.field(8, decode.optional(decode.int))
-      use archived <- decode.field(9, decode.int)
-      use opens <- decode.field(10, decode.int)
-      use context_window <- decode.field(11, decode.optional(decode.int))
-      use fast <- decode.field(12, decode.int)
-      use cyber_access <- decode.field(13, decode.optional(decode.string))
-      use live_output <- decode.field(14, decode.optional(decode.string))
+      use tier <- decode.field(6, decode.optional(decode.string))
+      use revision <- decode.field(7, decode.int)
+      use pinned <- decode.field(8, decode.int)
+      use pin_order <- decode.field(9, decode.optional(decode.int))
+      use archived <- decode.field(10, decode.int)
+      use opens <- decode.field(11, decode.int)
+      use context_window <- decode.field(12, decode.optional(decode.int))
+      use fast <- decode.field(13, decode.int)
+      use cyber_access <- decode.field(14, decode.optional(decode.string))
+      use live_output <- decode.field(15, decode.optional(decode.string))
       decode.success(ReadInRow(
         name:,
         automatic_name:,
@@ -263,6 +265,7 @@ pub fn read_in(
         provider:,
         model:,
         effort:,
+        tier:,
         revision:,
         pinned:,
         pin_order:,
@@ -305,6 +308,7 @@ pub fn save_configuration(
   model model: String,
   protocol protocol: String,
   effort effort: Option(String),
+  tier tier: Option(String),
   fast fast: Int,
   cyber_access cyber_access: Option(String),
   context_window context_window: Option(Int),
@@ -315,7 +319,7 @@ pub fn save_configuration(
   session session: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE sessions SET name=@name,provider=@provider,model=@model,protocol=@protocol,effort=@effort,fast=@fast,cyber_access=@cyber_access,context_window=@context_window,live_output=@live_output,pinned=@pinned,pin_order=@pin_order,archived=@archived,config_revision=config_revision+1 WHERE id=@session",
+    "UPDATE sessions SET name=@name,provider=@provider,model=@model,protocol=@protocol,effort=@effort,tier=@tier,fast=@fast,cyber_access=@cyber_access,context_window=@context_window,live_output=@live_output,pinned=@pinned,pin_order=@pin_order,archived=@archived,config_revision=config_revision+1 WHERE id=@session",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, name),
@@ -323,6 +327,7 @@ pub fn save_configuration(
       sqlight.text(model),
       sqlight.text(protocol),
       sqlight.nullable(sqlight.text, effort),
+      sqlight.nullable(sqlight.text, tier),
       sqlight.int(fast),
       sqlight.nullable(sqlight.text, cyber_access),
       sqlight.nullable(sqlight.int, context_window),
@@ -402,6 +407,7 @@ pub fn upgrade_sessions(
           "live_output",
           "ALTER TABLE sessions ADD COLUMN live_output TEXT CHECK(live_output IS NULL OR live_output IN ('stream','capped','off'));",
         ),
+        #("tier", "ALTER TABLE sessions ADD COLUMN tier TEXT;"),
       ]),
     )
   schema.add_columns(on: db, table:, additions:)

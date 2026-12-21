@@ -600,7 +600,10 @@ type Session struct {
 	ShellCommands []ShellCommand `json:"shell_commands"`
 	SideQuestion  *SideQuestion  `json:"side_question,omitempty" nullable:"true"`
 	Status        SessionStatus  `json:"status"`
-	Usage         Usage          `json:"usage"`
+
+	// Tier The provider extension's tier id for this session. Null follows the provider's default tier.
+	Tier  *string `json:"tier,omitempty" nullable:"true"`
+	Usage Usage   `json:"usage"`
 
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 	Workspace Workspace `json:"workspace"`
@@ -645,6 +648,9 @@ type SessionConfiguration struct {
 	// Revision Opaque identity. Never infer a resource type or route from its contents.
 	Revision  ID                 `json:"revision"`
 	Selection SelectionOverrides `json:"selection"`
+
+	// Tier The provider extension's tier id for this session. Null follows the provider's default tier.
+	Tier *string `json:"tier,omitempty" nullable:"true"`
 
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 	Workspace Workspace `json:"workspace"`
@@ -773,6 +779,9 @@ type SessionPatch struct {
 	// Selection Null map entry clears that override. Null entire map clears all overrides of that kind.
 	Selection PatchField[SelectionPatch] `json:"selection,omitempty"`
 
+	// Tier Choose one of the tiers the provider extension reports for this model; null follows the default tier. Omission preserves the current choice, and changing the model or profile clears it.
+	Tier NullablePatchField[string] `json:"tier,omitempty" nullable:"true"`
+
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 	Workspace PatchField[Workspace] `json:"workspace,omitempty"`
 }
@@ -868,8 +877,26 @@ type SessionSummary struct {
 	RootID ID            `json:"root_id"`
 	Status SessionStatus `json:"status"`
 
+	// Tier The provider extension's tier id for this session. Null follows the provider's default tier.
+	Tier *string `json:"tier,omitempty" nullable:"true"`
+
 	// Workspace Canonical daemon-host location, local or SSH. Clients do not resolve this path locally.
 	Workspace Workspace `json:"workspace"`
+}
+
+// SessionTier defines model for SessionTier.
+type SessionTier struct {
+	Message string `json:"message"`
+	Support struct {
+		Default *string `json:"default,omitempty" nullable:"true"`
+		Detail  *string `json:"detail,omitempty" nullable:"true"`
+		List    []Tier  `json:"list,omitempty"`
+		Source  *string `json:"source,omitempty" nullable:"true"`
+		Status  string  `json:"status"`
+	} `json:"support"`
+
+	// Tier The session's chosen tier id; null follows the provider's default.
+	Tier *string `json:"tier" nullable:"true"`
 }
 
 // ShellCommand defines model for ShellCommand.
@@ -939,6 +966,13 @@ type SizeMeasured struct {
 type TextContent struct {
 	Kind string `json:"kind"`
 	Text string `json:"text"`
+}
+
+// Tier defines model for Tier.
+type Tier struct {
+	Detail *string `json:"detail,omitempty" nullable:"true"`
+	ID     string  `json:"id"`
+	Label  string  `json:"label"`
 }
 
 // ToolActivity defines model for ToolActivity.
@@ -1528,6 +1562,19 @@ func NewGetSessionStatusRequest(server string, sessionID ID) (*http.Request, err
 		return nil, err
 	}
 	queryURL, err := parseOperationURL(server, "/sessions/"+pathParam0+"/status")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewGetSessionTierRequest constructs an http.Request for the GetSessionTier method
+func NewGetSessionTierRequest(server string, sessionID ID) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "session_id", sessionID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/sessions/"+pathParam0+"/tier")
 	if err != nil {
 		return nil, err
 	}

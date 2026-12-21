@@ -142,6 +142,34 @@ pub fn commands() -> List(client.Command) {
       client.form_body(["effort"]),
     ),
     client.Command(
+      "/tier",
+      client.Read,
+      [],
+      client.Operation(
+        ..client.operation_defaults(
+          "getSessionTier",
+          Get,
+          "/sessions/{session_id}/tier",
+          200,
+        ),
+        path: [#("session_id", client.Session("/id"))],
+        result_schema: object_schema(["tier", "support", "message"]),
+      ),
+    ),
+    configuration_edit(
+      "/tier",
+      [
+        field(
+          "tier",
+          "Tier",
+          True,
+          [],
+          "Choose a tier offered by this model's provider, or default.",
+        ),
+      ],
+      client.form_body(["tier"]),
+    ),
+    client.Command(
       "/retitle",
       client.Mutation,
       [],

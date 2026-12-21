@@ -372,6 +372,7 @@ pub fn host_only_extension_extractors_refuse_declared_handles_test() -> Nil {
       model: "m",
       protocol: types.Responses,
       effort: None,
+      tier: None,
       fast: False,
       cyber_access: None,
       keys: key_environment.empty(),
@@ -480,6 +481,7 @@ fn observed_providers(
         ping()
         extension.FastUnavailable("unused")
       }),
+      None,
     )
   #(service, provider)
 }
@@ -1346,6 +1348,7 @@ pub fn count_uses_the_resolved_route_and_restores_the_callers_route_test() -> Ni
       "model",
       types.Responses,
       None,
+      None,
       False,
       None,
       key_environment.empty(),
@@ -1383,6 +1386,7 @@ pub fn count_uses_the_resolved_route_and_restores_the_callers_route_test() -> Ni
           )),
         )
       },
+      None,
       None,
     )
   let ext =

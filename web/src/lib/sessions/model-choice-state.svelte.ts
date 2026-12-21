@@ -89,6 +89,7 @@ class ModelChoiceLane {
         ...(request.choice.model ? { model: request.choice.model } : {}),
         effort: request.choice.effort,
         cyber_access: request.choice.cyber_access,
+        tier: request.choice.tier ?? null,
       };
       const saved = await configureSession(request.sessionId, change, observed);
       if (

@@ -139,6 +139,7 @@ pub fn a_model_changed_after_the_call_restores_nothing_test_() -> albedo_propert
         provider_profile: None,
         model: Some("another-model"),
         effort: None,
+        tier: None,
         fast: None,
         cyber_access: None,
         context_window: None,

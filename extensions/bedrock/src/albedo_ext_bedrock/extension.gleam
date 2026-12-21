@@ -48,6 +48,7 @@ pub fn extension() -> extension.Extension {
         "amazon-bedrock",
         resolve,
         Some(fast_mode),
+        None,
       )),
       extension.ProfileModelPlugin(profile_model()),
     ],

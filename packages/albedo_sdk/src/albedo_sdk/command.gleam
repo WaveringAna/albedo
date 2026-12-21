@@ -161,6 +161,8 @@ pub type StateOp {
   ModelSelect(model: String, provider: Option(String), effort: Option(String))
   EffortGet
   EffortSelect(effort: String)
+  TierGet
+  TierSelect(tier: Option(String))
   CompactAtGet
   CompactAtSet(tokens: Option(Int))
   /// Who named the session, and what it is called.
@@ -245,6 +247,8 @@ pub fn other_session_needs(op: StateOp) -> Option(Capability) {
     | ModelSelect(..)
     | EffortGet
     | EffortSelect(..)
+    | TierGet
+    | TierSelect(..)
     | CompactAtGet
     | CompactAtSet(..)
     | NameGet
@@ -273,6 +277,8 @@ pub fn operation_name(op: StateOp) -> String {
     ModelSelect(..) -> "ModelSelect"
     EffortGet -> "EffortGet"
     EffortSelect(..) -> "EffortSelect"
+    TierGet -> "TierGet"
+    TierSelect(..) -> "TierSelect"
     CompactAtGet -> "CompactAtGet"
     CompactAtSet(..) -> "CompactAtSet"
     NameGet -> "NameGet"
@@ -601,6 +607,7 @@ pub fn prepare_input(
       case operation {
         ModelGet
         | EffortGet
+        | TierGet
         | CompactAtGet
         | NameGet
         | ContextSummary

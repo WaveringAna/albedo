@@ -125,6 +125,7 @@ fn seed_transfer_scope(ledger: store.Store, workspace: String) -> List(String) {
             session_info.Idle,
             None,
             None,
+            None,
             False,
             None,
             None,

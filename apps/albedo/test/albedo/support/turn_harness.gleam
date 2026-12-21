@@ -334,6 +334,16 @@ pub fn provider_extension(
           }
         },
         None,
+        Some(fn(_context) {
+          extension.Tiers(
+            list: [
+              extension.Tier(id: "fast", label: "fast", detail: None),
+              extension.Tier(id: "slow", label: "slow", detail: None),
+            ],
+            default: None,
+            source: "test tiers",
+          )
+        }),
       )),
       ..rules
     ],
@@ -442,6 +452,7 @@ fn boot(
       session_info.Idle,
       None,
       effort,
+      None,
       False,
       None,
       None,
@@ -465,6 +476,7 @@ pub fn child(harness: Harness, name: String) -> String {
       model,
       types.Responses,
       session_info.Idle,
+      None,
       None,
       None,
       False,

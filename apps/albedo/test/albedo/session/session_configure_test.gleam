@@ -91,6 +91,7 @@ fn patch(harness: h.Harness, effort: Option(Option(String))) -> Nil {
         provider_profile: None,
         model: None,
         effort:,
+        tier: None,
         fast: None,
         cyber_access: None,
         context_window: None,
@@ -106,6 +107,23 @@ fn patch(harness: h.Harness, effort: Option(Option(String))) -> Nil {
       None,
     )
   Nil
+}
+
+pub fn a_tier_is_validated_by_the_extension_and_cleared_on_a_model_switch_test() -> Nil {
+  let harness = h.start_with_catalog([], [], catalog())
+  let assert Ok(_) = state(harness, command.TierSelect(Some("fast")))
+  assert configuration(harness).tier == Some("fast")
+  let assert Error(refused) = state(harness, command.TierSelect(Some("nope")))
+  assert string.contains(refused, "does not offer the tier nope")
+  assert configuration(harness).tier == Some("fast")
+  let assert Ok(read) = state(harness, command.TierGet)
+  assert string.contains(read, "\"tier\":\"fast\"")
+  assert string.contains(read, "\"status\":\"supported\"")
+  let assert Ok(_) = select(harness, "second", None)
+  assert configuration(harness).tier == None
+  let assert Ok(_) = state(harness, command.TierSelect(Some("fast")))
+  let assert Ok(_) = state(harness, command.TierSelect(Some("default")))
+  assert configuration(harness).tier == None
 }
 
 pub fn commands_change_only_the_session_and_its_prepared_request_test_() -> albedo_property.Timed {

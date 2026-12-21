@@ -554,6 +554,9 @@ pub type ModelContext {
     model: String,
     protocol: types.Protocol,
     effort: Option(types.Effort),
+    /// The session's chosen tier id, as its provider extension names it;
+    /// None follows the provider's default.
+    tier: Option(String),
     /// Whether this session explicitly requested provider fast mode.
     fast: Bool,
     cyber_access: Option(String),
@@ -730,12 +733,30 @@ pub type FastMode {
   FastUnknown(reason: String)
 }
 
+/// One routing or service tier a model offers: a cheaper capacity pool, a
+/// priority route, or a faster variant. `id` is what a session stores and
+/// what `ModelContext.tier` carries back to the extension.
+pub type Tier {
+  Tier(id: String, label: String, detail: Option(String))
+}
+
+/// What a model's provider offers as tiers right now. `default` is the id a
+/// session gets when it chose none (None when the provider's own default is
+/// not one of the listed ids).
+pub type Tiers {
+  Tiers(list: List(Tier), default: Option(String), source: String)
+  TiersUnavailable(reason: String)
+  TiersUnknown(reason: String)
+}
+
 pub type ModelProvider {
   ModelProvider(
     catalog_provider: String,
     resolve: fn(ModelContext) -> Option(Result(Upstream, String)),
     /// None when this adapter does not implement fast mode.
     fast_mode: Option(fn(ModelContext) -> FastMode),
+    /// None when this adapter offers no selectable tiers.
+    tiers: Option(fn(ModelContext) -> Tiers),
   )
 }
 
@@ -3478,15 +3499,25 @@ pub fn fast_mode(
   installed: List(Extension),
   context: ModelContext,
 ) -> FastMode {
-  case storage.require_host(context.storage, "extension.fast_mode") {
-    Error(reason) -> FastUnknown(reason)
+  with_provider_route(context, "extension.fast_mode", FastUnknown, fn() {
+    check_fast_mode(installed, context)
+  })
+}
+
+/// Run a provider callback under the profile's network route, reporting a
+/// host refusal or an unresolvable route through `unknown`.
+fn with_provider_route(
+  context: ModelContext,
+  call: String,
+  unknown: fn(String) -> a,
+  run: fn() -> a,
+) -> a {
+  case storage.require_host(context.storage, call) {
+    Error(reason) -> unknown(reason)
     Ok(Nil) ->
       case model_route(context) {
-        Error(reason) -> FastUnknown(reason)
-        Ok(route) ->
-          network_context.with_route(route, fn() {
-            check_fast_mode(installed, context)
-          })
+        Error(reason) -> unknown(reason)
+        Ok(route) -> network_context.with_route(route, run)
       }
   }
 }
@@ -3520,6 +3551,47 @@ fn extension_fast_mode(
           Some(check) -> check(scope_model(context, extension))
           None ->
             FastUnavailable("provider extension does not implement fast mode")
+        })
+      _ -> Error(Nil)
+    }
+  })
+}
+
+/// Ask the matching provider extension which tiers this model offers right
+/// now. A provider without a callback reports unavailable; an absent matching
+/// provider reports unknown. The provider callback may resolve credentials.
+pub fn tiers(installed: List(Extension), context: ModelContext) -> Tiers {
+  with_provider_route(context, "extension.tiers", TiersUnknown, fn() {
+    check_tiers(installed, context)
+  })
+}
+
+fn check_tiers(installed: List(Extension), context: ModelContext) -> Tiers {
+  installed
+  |> list.find_map(fn(extension) {
+    use <- bool.guard(
+      when: extension.name != context.provider,
+      return: Error(Nil),
+    )
+    extension_tiers(extension, context)
+  })
+  |> result.unwrap(TiersUnknown(
+    "no enabled model provider extension handles this profile",
+  ))
+}
+
+fn extension_tiers(
+  extension: Extension,
+  context: ModelContext,
+) -> Result(Tiers, Nil) {
+  extension.plugins
+  |> list.find_map(fn(plugin) {
+    case plugin {
+      ModelProviderPlugin(provider) ->
+        Ok(case provider.tiers {
+          Some(check) -> check(scope_model(context, extension))
+          None ->
+            TiersUnavailable("provider extension does not implement tiers")
         })
       _ -> Error(Nil)
     }

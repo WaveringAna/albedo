@@ -145,6 +145,7 @@ type ChatModel struct {
 	modelNameProfile    string
 	CyberAccess         string
 	Effort              string
+	Tier                string
 	Provider            string
 	CopyStatus          string
 	settledToolLabel    string
@@ -168,6 +169,8 @@ type ChatModel struct {
 	userRows      []int
 	effortOptions []string
 	effortLevels  []string
+	tierOptions   []tierChoice
+	tierSource    string
 	// burstRows is the rendered frame of the trailing run of compact entries.
 	// Its key names every input the rows depend on, so a refresh that changes
 	// nothing redraws nothing, and nothing can ask for a stale frame.
@@ -194,6 +197,7 @@ type ChatModel struct {
 	// layoutSidebar is the sidebar width the last layout reserved.
 	layoutSidebar      int
 	effortSelected     int
+	tierSelected       int
 	Generation         int64
 	copyStatusRevision uint64
 	shellOutputRequest uint64
@@ -293,6 +297,7 @@ func NewChatModel(session *daemon.Session, client *daemon.ChatClient) ChatModel 
 		Model:        session.Model,
 		CyberAccess:  session.CyberAccess,
 		Effort:       session.Effort,
+		Tier:         session.Tier,
 		Fast:         session.Fast,
 		Provider:     session.Provider,
 		Glances:      session.Glances,
@@ -940,7 +945,7 @@ func (m *ChatModel) savedIntents() (pendingSessionIntents, bool) {
 
 // applySessionModel keeps the visible chat in step with the daemon's session.
 func (m *ChatModel) applySessionModel(session daemon.Session, windowChanged bool) {
-	m.Model, m.Effort, m.Provider, m.Fast, m.CyberAccess = session.Model, session.Effort, session.Provider, session.Fast, session.CyberAccess
+	m.Model, m.Effort, m.Tier, m.Provider, m.Fast, m.CyberAccess = session.Model, session.Effort, session.Tier, session.Provider, session.Fast, session.CyberAccess
 	if windowChanged {
 		if session.ContextWindow == nil {
 			m.window, m.windowModel = nil, nil
@@ -952,7 +957,7 @@ func (m *ChatModel) applySessionModel(session daemon.Session, windowChanged bool
 }
 
 func (m *ChatModel) applyModelSelection(selection *daemon.ModelSelection) {
-	m.Model, m.Provider, m.Effort, m.CyberAccess = selection.Model, selection.Provider, selection.Effort, selection.CyberAccess
+	m.Model, m.Provider, m.Effort, m.Tier, m.CyberAccess = selection.Model, selection.Provider, selection.Effort, selection.Tier, selection.CyberAccess
 }
 
 func (m *ChatModel) applyContextWindow(window *int64, model string) {
@@ -965,6 +970,46 @@ func (m *ChatModel) applyContextWindow(window *int64, model string) {
 	if model != "" {
 		m.windowModel = &model
 	}
+}
+
+// tierChoice is one row of the /tier selector: the provider default or one of
+// the tiers the extension offers, with its note.
+type tierChoice struct{ Value, Label, Note string }
+
+// openCommandTier opens the selector from what /tier read: default first, then
+// every tier the extension offered for this model, on the session's own tier.
+func (m *ChatModel) openCommandTier(result *daemon.TierResult) {
+	m.tierSource = result.Source
+	defaultLabel := result.Default
+	for _, tier := range result.Available {
+		if tier.ID == result.Default {
+			defaultLabel = tier.Label
+		}
+	}
+	note := "provider default"
+	if defaultLabel != "" {
+		note += ": " + defaultLabel
+	}
+	m.tierOptions = []tierChoice{{Value: "default", Label: "default", Note: note}}
+	for _, tier := range result.Available {
+		m.tierOptions = append(m.tierOptions, tierChoice{Value: tier.ID, Label: tier.Label, Note: tier.Detail})
+	}
+	chosen := result.Session
+	if chosen == "" {
+		chosen = "default"
+	}
+	m.tierSelected = -1
+	for i, option := range m.tierOptions {
+		if option.Value == chosen {
+			m.tierSelected = i
+		}
+	}
+	if m.tierSelected < 0 {
+		m.tierOptions = append(m.tierOptions, tierChoice{Value: result.Session, Label: result.Session, Note: "Unsupported"})
+		m.tierSelected = len(m.tierOptions) - 1
+	}
+	m.TextArea.Reset()
+	m.syncLayout()
 }
 
 // openCommandEffort seeds the selector with defaults reported by /effort.
@@ -1058,6 +1103,9 @@ func (m *ChatModel) refreshStatusAfterChange() tea.Cmd {
 func (m *ChatModel) applyCommandSessionChanges(msg commandExecutedMsg, model string) {
 	if msg.EffortChanged {
 		m.Effort = msg.Effort
+	}
+	if msg.TierChanged {
+		m.Tier = msg.Tier
 	}
 	if msg.WindowChanged {
 		m.applyContextWindow(msg.ContextWindow, model)

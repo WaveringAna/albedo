@@ -776,6 +776,79 @@ func TestEffortSelectorOpensOnTheSessionsTier(t *testing.T) {
 	}
 }
 
+// /tier opens on the tier the session uses and sends the choice back as the
+// command's argument, the way /effort does; escape leaves the composer alone.
+func TestTierSelectorOpensOnTheSessionsTierAndAppliesOnEnter(t *testing.T) {
+	available := []daemon.TierOption{
+		{ID: "standard", Label: "standard"},
+		{ID: "fast", Label: "fast"},
+		{ID: "ultrafast", Label: "ultrafast"},
+	}
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := &daemon.Session{ID: "tier-test", Provider: "nexus", Model: "m", Tier: "ultrafast"}
+	m := NewChatModel(session, daemon.NewChatClient(conn, session.ID))
+	defer m.Close()
+	m.SetSize(70, 20)
+	m.openCommandTier(&daemon.TierResult{Session: "ultrafast", Default: "standard", Source: "the endpoint's /models list", Status: "supported", Available: available})
+	if len(m.tierOptions) != 4 || m.tierOptions[m.tierSelected].Value != "ultrafast" {
+		t.Fatalf("selector opened on %#v", m.tierOptions[m.tierSelected])
+	}
+	m, cmd := m.Update(keyEnter)
+	if cmd == nil {
+		t.Fatal("enter must apply the choice")
+	}
+	if result, ok := cmd().(ChatExecuteCommandMsg); !ok || result.Name != "/tier" || result.Args != "ultrafast" {
+		t.Fatalf("applied wrong choice: %#v", cmd())
+	}
+	// Escape closes the selector and the next key reaches the composer.
+	m.openCommandTier(&daemon.TierResult{Session: "ultrafast", Default: "standard", Status: "supported", Available: available})
+	if _, cmd = m.Update(keyEsc); cmd != nil || len(m.tierOptions) != 0 {
+		t.Fatal("escape must close the selector without applying it")
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 'a', Text: "a"})
+	if m.TextArea.Value() != "a" {
+		t.Fatalf("escape left the selector open: composer %q", m.TextArea.Value())
+	}
+	// The default row sends "default", which clears the session's tier.
+	m.openCommandTier(&daemon.TierResult{Session: "", Default: "standard", Status: "supported", Available: available})
+	if m.tierSelected != 0 {
+		t.Fatalf("an unset tier opened on %#v", m.tierOptions[m.tierSelected])
+	}
+	_, cmd = m.Update(keyEnter)
+	if got := cmd().(ChatExecuteCommandMsg).Args; got != "default" {
+		t.Fatalf("default row sent %q", got)
+	}
+	// Moving down picks the next tier.
+	m.openCommandTier(&daemon.TierResult{Session: "", Default: "standard", Status: "supported", Available: available})
+	m, _ = m.Update(keyDown)
+	_, cmd = m.Update(keyEnter)
+	if got := cmd().(ChatExecuteCommandMsg).Args; got != "standard" {
+		t.Fatalf("down then enter sent %q", got)
+	}
+}
+
+// The tier the daemon reports reaches the active session and the chat header,
+// and a model switch takes the cleared tier the daemon sent with it.
+func TestSessionFactsAndModelSwitchCarryTheTier(t *testing.T) {
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "s", Workspace: "/work", Provider: "nexus", Model: "a", Tier: "ultrafast"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "/work", false, nil)
+	defer app.Chat.Close()
+	if app.Chat.Tier != "ultrafast" {
+		t.Fatalf("chat opened on tier %q", app.Chat.Tier)
+	}
+	app.applyModelSelection(&daemon.ModelSelection{Provider: "nexus", Model: "b", Effort: "inherit", Tier: "", ETag: `"e2"`})
+	if app.ActiveSession.Tier != "" || app.Chat.Tier != "" {
+		t.Fatalf("model switch kept tier %q/%q", app.ActiveSession.Tier, app.Chat.Tier)
+	}
+	read := session
+	read.Model, read.Tier = "b", "fast"
+	app.applySessionFacts(sessionFactsMsg{SessionID: "s", Session: read})
+	if app.ActiveSession.Tier != "fast" || app.Chat.Tier != "fast" {
+		t.Fatalf("facts read left tier %q/%q", app.ActiveSession.Tier, app.Chat.Tier)
+	}
+}
+
 // terminalStyle is how a terminal words an OSC 5522 read reply.
 type terminalStyle struct {
 	// id names the request's id as kitty and ghostty echo it; foot leaves it out.

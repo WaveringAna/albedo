@@ -28,7 +28,7 @@ export type CompactionResult = components['schemas']['CompactionResult'];
 export type Choice = Pick<
   components['schemas']['SessionConfiguration'],
   'provider_profile' | 'model' | 'effort'
-> & { cyber_access?: null | 'daybreak_blue' };
+> & { cyber_access?: null | 'daybreak_blue'; tier?: string | null };
 
 /** Conditional configuration edits preserve an observed validator and surface stale writes. */
 export type SessionConfigPatch = components['schemas']['SessionPatch'];
@@ -497,6 +497,18 @@ export async function readSessionConfiguration(
   });
   const value = unwrap(result);
   return { etag: result.response.headers.get('etag') ?? '', value };
+}
+
+export async function sessionTier(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<components['schemas']['SessionTier']> {
+  return unwrap(
+    await apiClient.GET('/sessions/{session_id}/tier', {
+      params: { path: { session_id: sessionId } },
+      signal,
+    }),
+  );
 }
 
 export async function configureSession(

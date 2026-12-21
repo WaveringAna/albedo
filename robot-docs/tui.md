@@ -257,6 +257,14 @@ through `PATCH /settings/ui`; each row and the detail pane say what `stream`,
 `live_output` under the session's configuration validator, `default` sending
 null, and the menu names each choice's effect and the mode `default` follows.
 
+`/tier` opens a [chat selector](../cli/internal/tui/composer.go) like
+`/effort`'s: `default` (annotated with the provider default) followed by the
+tiers the session's provider extension offers for the model, starting on the
+session's own tier. Up and Down preview, Enter applies the choice to this
+session, and Escape restores the composer. `/tier <id>` chooses one directly,
+and `default` follows the provider default again. The chat header shows a chosen
+tier between the model and its reasoning level.
+
 `model names` picks `ids` (the default), `lowercase`, or `names`. `/config`
 shows each choice as an example of how it formats one model, while `tui.json`
 stores the choice by name. With `ids`, model rows, the chat header, and

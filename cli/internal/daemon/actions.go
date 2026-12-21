@@ -1630,6 +1630,7 @@ func (c *ChatClient) DismissQuestions(ctx context.Context, setID string, revisio
 
 type CommandResult struct {
 	Effort     *EffortResult
+	Tier       *TierResult
 	CompactAt  *CompactAtResult
 	LiveOutput *LiveOutputResult
 	Page       *PageDocument

@@ -31,7 +31,7 @@ import albedo_sdk/store
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
-import gleam/http.{Patch}
+import gleam/http.{Get, Patch}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -270,6 +270,7 @@ pub fn fast_mode(
               provider_profile: None,
               model: None,
               effort: None,
+              tier: None,
               fast: Some(enabled),
               cyber_access: None,
               context_window: None,
@@ -301,6 +302,33 @@ pub fn fast_mode(
         )
       }
       _ -> Error(sdk_http_api.invalid("fast-mode supports GET and PATCH"))
+    }
+  }
+  http_api.answer(outcome)
+}
+
+pub fn tier(
+  registry: Subject(Message),
+  id: String,
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  let outcome = {
+    use _ <- result.try(http_api.json_parameters(req, []))
+    use worker <- result.try(
+      registry.lookup(registry, id) |> result.map_error(refusal.failure),
+    )
+    case req.method {
+      Get -> {
+        use #(body, configuration) <- result.try(
+          session.read_tier_resource(worker)
+          |> result.map_error(refusal.unavailable),
+        )
+        Ok(
+          sdk_http_api.reply(200, body)
+          |> response.set_header("etag", http_configuration.etag(configuration)),
+        )
+      }
+      _ -> Error(sdk_http_api.invalid("tier supports GET"))
     }
   }
   http_api.answer(outcome)

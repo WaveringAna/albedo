@@ -46,6 +46,7 @@ pub type Request {
     timestamp: Int,
   )
   SelectEffort(level: String)
+  SelectTier(tier: option.Option(String))
   SelectContextWindow(tokens: option.Option(Int))
   /// The person's own name for the session; None clears it.
   SelectName(name: option.Option(String))
@@ -86,6 +87,12 @@ pub fn change(
       state,
       candidate,
       diff.fast_changed || diff.model_changed || patch.fast == Some(True),
+      observed_provider,
+    ))
+    use observed_provider <- result.try(validate_tier(
+      state,
+      candidate,
+      diff.tier_changed || diff.model_changed,
       observed_provider,
     ))
     use observed_provider <- result.try(validate_cyber_access(
@@ -155,6 +162,7 @@ type ConfigurationDiff {
   ConfigurationDiff(
     model_changed: Bool,
     fast_changed: Bool,
+    tier_changed: Bool,
     prompts_changed: Bool,
     requires_idle: Bool,
     context_changed: Bool,
@@ -169,23 +177,41 @@ fn configuration_diff(
 ) -> ConfigurationDiff {
   let cyber_changed = candidate.cyber_access != current.cyber_access
   let fast_changed = candidate.fast != current.fast
+  let tier_changed = candidate.tier != current.tier
   let model_changed = model_identity_changed(candidate, current)
   let window_changed = candidate.context_window != current.context_window
   let selection_changed = candidate.selection != current.selection
   let prompts_changed = patch.prompts != None || patch.assistant_name != None
+  let option_changed = fast_changed || tier_changed || cyber_changed
   let requires_idle =
-    selection_changed
-    || prompts_changed
-    || {
-      { model_changed || fast_changed || cyber_changed } && !is_switch(request)
-    }
+    changes_require_idle(
+      selection_changed,
+      prompts_changed,
+      model_changed,
+      option_changed,
+      request,
+    )
   ConfigurationDiff(
     model_changed:,
     fast_changed:,
+    tier_changed:,
     prompts_changed:,
     requires_idle:,
-    context_changed: window_changed || fast_changed || cyber_changed,
+    context_changed: window_changed || option_changed,
   )
+}
+
+fn changes_require_idle(
+  selection_changed: Bool,
+  prompts_changed: Bool,
+  model_changed: Bool,
+  option_changed: Bool,
+  request: Request,
+) -> Bool {
+  selection_changed
+  || prompts_changed
+  || { model_changed || option_changed }
+  && !is_switch(request)
 }
 
 fn model_identity_changed(
@@ -243,12 +269,20 @@ fn reset_model_options(
     True -> config.Configuration(..candidate, fast: False)
     False -> candidate
   }
-  case
+  let candidate = case
     patch.cyber_access,
     candidate.provider_profile != current.provider_profile
     || candidate.model != current.model
   {
     None, True -> config.Configuration(..candidate, cyber_access: None)
+    _, _ -> candidate
+  }
+  case
+    patch.tier,
+    candidate.provider_profile != current.provider_profile
+    || candidate.model != current.model
+  {
+    None, True -> config.Configuration(..candidate, tier: None)
     _, _ -> candidate
   }
 }
@@ -267,7 +301,10 @@ fn validate_requested_model(
   Refusal,
 ) {
   let validate = case request {
-    Conditional(..) | SelectContextWindow(..) | SelectName(..) -> model_changed
+    Conditional(..)
+    | SelectContextWindow(..)
+    | SelectName(..)
+    | SelectTier(..) -> model_changed
     SelectModel(..) | SwitchModel(..) | SelectEffort(..) -> True
   }
   case validate {
@@ -306,6 +343,48 @@ fn validate_fast_mode(
     },
   )
   Ok(Some(provider))
+}
+
+fn validate_tier(
+  state: session_state.State(message),
+  candidate: config.Configuration,
+  changed: Bool,
+  observed_provider: option.Option(configuration.Provider),
+) -> Result(option.Option(configuration.Provider), Refusal) {
+  use <- bool.guard(!changed, Ok(observed_provider))
+  case candidate.tier {
+    None -> Ok(observed_provider)
+    Some(id) -> {
+      use provider <- result.try(
+        configuration.named(state.home, candidate.provider_profile)
+        |> result.map_error(refusal.ProviderUnconfigured),
+      )
+      use offered <- result.try(
+        case
+          session_provider.tiers(
+            state,
+            candidate.provider_profile,
+            candidate.model,
+            provider.protocol,
+            candidate.effort,
+            candidate.tier,
+          )
+        {
+          extension.Tiers(list, _, _) -> Ok(list)
+          extension.TiersUnavailable(reason) ->
+            Error(refusal.TierUnsupported(reason))
+          extension.TiersUnknown(reason) -> Error(refusal.TierUnknown(reason))
+        },
+      )
+      case list.any(offered, fn(item) { item.id == id }) {
+        True -> Ok(Some(provider))
+        False ->
+          Error(refusal.TierUnsupported(
+            "this model does not offer the tier " <> id,
+          ))
+      }
+    }
+  }
 }
 
 fn validate_cyber_access(
@@ -387,6 +466,7 @@ fn apply_saved_configuration(
         model: saved.model,
         protocol: protocol,
         effort: saved.effort,
+        tier: saved.tier,
         fast: saved.fast,
         cyber_access: saved.cyber_access,
       ),
@@ -492,6 +572,7 @@ fn request_patch(
       provider_profile: None,
       model: None,
       effort: None,
+      tier: None,
       fast: None,
       cyber_access: None,
       context_window: None,
@@ -521,6 +602,7 @@ fn request_patch(
     SelectModel(model, provider, effort) ->
       select_model_patch(expected, empty, busy, model, provider, effort)
     SelectEffort(level) -> select_effort_patch(expected, empty, busy, level)
+    SelectTier(tier) -> select_tier_patch(expected, empty, busy, tier)
     SelectName(name) -> Ok(#(expected, config.Patch(..empty, name: Some(name))))
     SelectContextWindow(tokens) ->
       select_context_window_patch(expected, empty, tokens)
@@ -579,6 +661,20 @@ fn select_effort_patch(
       effort: Some(Some(string.trim(string.lowercase(level)))),
     ),
   ))
+}
+
+fn select_tier_patch(
+  expected: config.Version,
+  empty: config.Patch,
+  busy: Bool,
+  tier: option.Option(String),
+) -> Result(#(config.Version, config.Patch), Refusal) {
+  use _ <- result.try(case busy {
+    True ->
+      Error(refusal.Unavailable("switching tier requires an idle session"))
+    False -> Ok(Nil)
+  })
+  Ok(#(expected, config.Patch(..empty, tier: Some(tier))))
 }
 
 fn select_context_window_patch(

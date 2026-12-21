@@ -178,6 +178,7 @@ pub fn zen_reused_upstream_selects_the_lane_for_each_sent_model_test() -> Nil {
             resolved,
             types.ChatCompletions,
             None,
+            None,
             False,
             None,
             key_environment.empty(),

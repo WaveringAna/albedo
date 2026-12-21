@@ -491,7 +491,7 @@ func (m *Workspace) applySessionFacts(msg sessionFactsMsg) tea.Cmd {
 	session := *m.ActiveSession
 	windowChanged := windowTokens(read.ContextWindow) != windowTokens(session.ContextWindow)
 	session.ETag, session.FamilyRevision = read.ETag, read.FamilyRevision
-	session.Model, session.Effort, session.Provider, session.Fast = read.Model, read.Effort, read.Provider, read.Fast
+	session.Model, session.Effort, session.Tier, session.Provider, session.Fast = read.Model, read.Effort, read.Tier, read.Provider, read.Fast
 	session.ContextWindow = read.ContextWindow
 	session.CyberAccess = read.CyberAccess
 	if profile, known := m.Profiles.Providers[session.Provider]; known {

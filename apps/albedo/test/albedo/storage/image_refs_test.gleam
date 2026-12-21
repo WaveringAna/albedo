@@ -210,6 +210,7 @@ fn info(session: String) -> conversation.Info {
     session_info.Idle,
     None,
     None,
+    None,
     False,
     None,
     None,

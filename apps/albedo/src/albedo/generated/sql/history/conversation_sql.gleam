@@ -361,11 +361,12 @@ pub fn create_session(
   cyber_access cyber_access: Option(String),
   last_assistant_at last_assistant_at: Option(Int),
   effort effort: Option(String),
+  tier tier: Option(String),
   created_at created_at: Option(Int),
   activity_at activity_at: Option(Int),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO sessions(id,title,cwd,provider,model,protocol,fast,cyber_access,activity_seq,last_assistant_at,effort,created_at,activity_at) VALUES(@id,@title,@cwd,@provider,@model,@protocol,@fast,@cyber_access,(SELECT COALESCE(MAX(activity_seq),0)+1 FROM sessions),@last_assistant_at,@effort,@created_at,@activity_at)",
+    "INSERT INTO sessions(id,title,cwd,provider,model,protocol,fast,cyber_access,activity_seq,last_assistant_at,effort,tier,created_at,activity_at) VALUES(@id,@title,@cwd,@provider,@model,@protocol,@fast,@cyber_access,(SELECT COALESCE(MAX(activity_seq),0)+1 FROM sessions),@last_assistant_at,@effort,@tier,@created_at,@activity_at)",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, id),
@@ -378,6 +379,7 @@ pub fn create_session(
       sqlight.nullable(sqlight.text, cyber_access),
       sqlight.nullable(sqlight.int, last_assistant_at),
       sqlight.nullable(sqlight.text, effort),
+      sqlight.nullable(sqlight.text, tier),
       sqlight.nullable(sqlight.int, created_at),
       sqlight.nullable(sqlight.int, activity_at),
     ],

@@ -69,6 +69,7 @@ pub type Info {
     stage: Stage,
     last_assistant_at: Option(Int),
     effort: Option(String),
+    tier: Option(String),
     fast: Bool,
     cyber_access: Option(String),
     prompts: Option(prompts.Metadata),

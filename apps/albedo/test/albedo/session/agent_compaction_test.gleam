@@ -235,6 +235,7 @@ fn native() -> extension.Extension {
           }
         },
         None,
+        None,
       )),
     ],
     extension.no_initialise,
@@ -260,6 +261,7 @@ fn begin(
       model,
       types.Responses,
       session_info.Idle,
+      None,
       None,
       None,
       False,
@@ -401,6 +403,7 @@ fn configure(
         provider_profile: profile,
         model:,
         effort: None,
+        tier: None,
         fast: None,
         cyber_access: None,
         context_window: option.map(window, Some),

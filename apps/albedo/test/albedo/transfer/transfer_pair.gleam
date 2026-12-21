@@ -89,6 +89,7 @@ pub fn session(
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

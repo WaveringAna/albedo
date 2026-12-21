@@ -96,6 +96,31 @@ projection keeps each model's `name` through trimming and index reloads.
 Unattributed lookup uses a name only when the reported nonempty names agree.
 Older caches without names still work.
 
+## Tiers
+
+A provider extension can offer routing or service tiers for a model through
+`ModelProvider.tiers` in
+[`albedo_sdk/extension`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam).
+The callback answers `Tiers(list, default, source)` with each offered tier's id,
+label, and optional detail, `TiersUnavailable(reason)` for a provider or model
+without tiers, or `TiersUnknown(reason)` when the list cannot be read. The
+extension decides what a tier means on the wire: the
+[nexus extension](../extensions/nexus/README.md) maps a Fireworks router tier to
+a router model id, while other providers can map one onto a service tier or
+speed field.
+
+A session stores `tier` as an optional tier id; `None` follows the provider's
+default, and `default`, `reset`, and `off` clear it. The
+[model resource](../apps/albedo/src/albedo/http/http_resources.gleam) exposes it
+on the session and its configuration. `GET /sessions/{id}/tier` answers the
+current choice with the extension's support;
+`PATCH /sessions/{id}/configuration` sets or clears it. Setting a tier requires
+the extension to list it, and a model or profile switch clears it unless the
+change names one. The runtime checks the chosen tier again per request and
+refuses a tier the extension no longer offers. `/tier` reads or sets it; the
+terminal header shows the tier and the web model picker draws a tier menu beside
+reasoning. Fast mode remains a separate session toggle.
+
 ## Reasoning defaults
 
 [`ModelInfo`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam) stores

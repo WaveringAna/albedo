@@ -19,6 +19,7 @@ pub type InfoRow {
     stage: String,
     last_assistant_at: Option(Int),
     effort: Option(String),
+    tier: Option(String),
     fast: Int,
     cyber_access: Option(String),
     persona_metadata: Option(String),
@@ -37,11 +38,12 @@ fn info_row_decoder() -> decode.Decoder(InfoRow) {
   use stage <- decode.field(6, decode.string)
   use last_assistant_at <- decode.field(7, decode.optional(decode.int))
   use effort <- decode.field(8, decode.optional(decode.string))
-  use fast <- decode.field(9, decode.int)
-  use cyber_access <- decode.field(10, decode.optional(decode.string))
-  use persona_metadata <- decode.field(11, decode.optional(decode.string))
-  use has_legacy_compaction <- decode.field(12, decode.int)
-  use family_name <- decode.field(13, decode.string)
+  use tier <- decode.field(9, decode.optional(decode.string))
+  use fast <- decode.field(10, decode.int)
+  use cyber_access <- decode.field(11, decode.optional(decode.string))
+  use persona_metadata <- decode.field(12, decode.optional(decode.string))
+  use has_legacy_compaction <- decode.field(13, decode.int)
+  use family_name <- decode.field(14, decode.string)
   decode.success(InfoRow(
     id:,
     title:,
@@ -52,6 +54,7 @@ fn info_row_decoder() -> decode.Decoder(InfoRow) {
     stage:,
     last_assistant_at:,
     effort:,
+    tier:,
     fast:,
     cyber_access:,
     persona_metadata:,
@@ -67,7 +70,7 @@ pub fn info(
   importing importing: String,
 ) -> Result(List(InfoRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), 'new session') AS title, cwd, COALESCE(provider, '') AS provider, model, protocol, stage, last_assistant_at, effort, fast, cyber_access, persona_metadata, CAST(CASE WHEN json_valid(persona_metadata) AND json_type(persona_metadata, '$.id') = 'text' AND json_valid(persona_snapshot) AND json_type(persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, '' AS family_name FROM sessions WHERE id = @id AND stage != @importing",
+    "SELECT id AS id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), 'new session') AS title, cwd, COALESCE(provider, '') AS provider, model, protocol, stage, last_assistant_at, effort, tier, fast, cyber_access, persona_metadata, CAST(CASE WHEN json_valid(persona_metadata) AND json_type(persona_metadata, '$.id') = 'text' AND json_valid(persona_snapshot) AND json_type(persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, '' AS family_name FROM sessions WHERE id = @id AND stage != @importing",
     on: db,
     with: [sqlight.text(id), sqlight.text(importing)],
     expecting: info_row_decoder(),
@@ -80,7 +83,7 @@ pub fn list_sessions(
   importing importing: String,
 ) -> Result(List(InfoRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), 'new session') AS title, cwd, COALESCE(provider, '') AS provider, model, protocol, stage, last_assistant_at, effort, fast, cyber_access, persona_metadata, CAST(CASE WHEN json_valid(persona_metadata) AND json_type(persona_metadata, '$.id') = 'text' AND json_valid(persona_snapshot) AND json_type(persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, '' AS family_name FROM sessions WHERE stage!=@importing ORDER BY activity_seq DESC,rowid DESC",
+    "SELECT id AS id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), 'new session') AS title, cwd, COALESCE(provider, '') AS provider, model, protocol, stage, last_assistant_at, effort, tier, fast, cyber_access, persona_metadata, CAST(CASE WHEN json_valid(persona_metadata) AND json_type(persona_metadata, '$.id') = 'text' AND json_valid(persona_snapshot) AND json_type(persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, '' AS family_name FROM sessions WHERE stage!=@importing ORDER BY activity_seq DESC,rowid DESC",
     on: db,
     with: [sqlight.text(importing)],
     expecting: info_row_decoder(),
@@ -96,7 +99,7 @@ pub fn listing(
 ) -> Result(List(InfoRow), String) {
   albedo_sqlite.rows(
     template.predicates(
-      "SELECT id AS id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), 'new session') AS title, cwd, COALESCE(provider, '') AS provider, model, protocol, stage, last_assistant_at, effort, fast, cyber_access, persona_metadata, CAST(CASE WHEN json_valid(persona_metadata) AND json_type(persona_metadata, '$.id') = 'text' AND json_valid(persona_snapshot) AND json_type(persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, COALESCE((SELECT name FROM session_family WHERE session = sessions.id), '') AS family_name FROM sessions WHERE 1",
+      "SELECT id AS id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), 'new session') AS title, cwd, COALESCE(provider, '') AS provider, model, protocol, stage, last_assistant_at, effort, tier, fast, cyber_access, persona_metadata, CAST(CASE WHEN json_valid(persona_metadata) AND json_type(persona_metadata, '$.id') = 'text' AND json_valid(persona_snapshot) AND json_type(persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, COALESCE((SELECT name FROM session_family WHERE session = sessions.id), '') AS family_name FROM sessions WHERE 1",
       " AND stage != @importing AND (@workspace = '' OR cwd = @workspace) ORDER BY activity_seq DESC, rowid DESC",
       predicates,
     ),

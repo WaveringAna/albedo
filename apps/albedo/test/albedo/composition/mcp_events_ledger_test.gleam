@@ -85,6 +85,7 @@ fn create_session(db: store.Store, id: String) -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

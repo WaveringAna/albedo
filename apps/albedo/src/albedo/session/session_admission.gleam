@@ -441,6 +441,26 @@ pub fn handle_change_model(
 }
 
 @internal
+pub fn handle_read_tier(
+  state: State(message),
+  reply: Subject(
+    Result(#(json.Json, session_configuration.Configuration), String),
+  ),
+) -> actor.Next(State(message), message) {
+  let value = {
+    use body <- result.try(session_provider.read_tier(state))
+    use configuration <- result.map(
+      store.snapshot(runtime.ledger(state.host), session_configuration.read_in(
+        _,
+        state.info.id,
+      )),
+    )
+    #(body, configuration)
+  }
+  session_shared.answer(state, reply, value)
+}
+
+@internal
 pub fn handle_read_fast(
   state: State(message),
   reply: Subject(
@@ -485,6 +505,33 @@ pub fn handle_change_effort(
         json.object([
           #("effort", json.string(effort)),
           #("message", json.string("reasoning effort set to " <> effort)),
+        ])
+      }),
+  )
+}
+
+@internal
+pub fn handle_change_tier(
+  state: State(message),
+  tier: Option(String),
+  reply: Subject(Result(json.Json, String)),
+  signals: Signals(message),
+) -> actor.Next(State(message), message) {
+  let #(state, changed) =
+    session_configure.change(
+      session_shared.stirred(state, signals),
+      session_configure.SelectTier(tier),
+    )
+  session_shared.answer(
+    state,
+    reply,
+    changed
+      |> result.map_error(refusal.explain)
+      |> result.map(fn(saved) {
+        let chosen = option.unwrap(saved.tier, "default")
+        json.object([
+          #("tier", json.nullable(saved.tier, json.string)),
+          #("message", json.string("tier set to " <> chosen)),
         ])
       }),
   )

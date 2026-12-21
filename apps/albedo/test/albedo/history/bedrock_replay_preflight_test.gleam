@@ -131,6 +131,7 @@ fn fake_provider() -> extension.Extension {
           )
         },
         None,
+        None,
       )),
       extension.ProfileModelPlugin(bedrock.profile_model()),
     ],
@@ -150,6 +151,7 @@ fn state(home: String, host: runtime.Runtime) -> session_state.State(Nil) {
       origin,
       types.ChatCompletions,
       session_info.Idle,
+      None,
       None,
       None,
       False,

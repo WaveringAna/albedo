@@ -63,6 +63,7 @@ type (
 		Prompts          *protocol.PromptMetadata `json:"prompts,omitempty"`
 		CyberAccess      string                   `json:"cyber_access,omitempty"`
 		Effort           string                   `json:"effort"`
+		Tier             string                   `json:"tier,omitempty"`
 		Fast             bool                     `json:"fast"`
 		ContextWindow    *int64                   `json:"context_window,omitempty"`
 		Protocol         string                   `json:"-"`
@@ -152,7 +153,7 @@ func (s Session) LastUsage() *Usage {
 
 func sessionValue(wire protocol.Session) Session {
 	location := &Location{Host: wire.Location.Host, User: wire.Location.User, Path: wire.Location.Path, Label: wire.Location.Label}
-	session := Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: location, Model: value(wire.Model), AssistantName: value(wire.AssistantName), Prompts: wire.Prompts, CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Fast: wire.Fast, ContextWindow: wire.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationEtag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), wire: wire}
+	session := Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: location, Model: value(wire.Model), AssistantName: value(wire.AssistantName), Prompts: wire.Prompts, CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Tier: value(wire.Tier), Fast: wire.Fast, ContextWindow: wire.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationEtag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), wire: wire}
 	session.Glances = glancesValue(wire.Glances)
 	session.Moved = movedValue(wire.Moved)
 	session.MovePending = movePendingValue(wire.MovePending)
@@ -537,7 +538,7 @@ func previewItems(ctx context.Context, conn *Connection, id string, entries []pr
 }
 
 func summaryValue(row protocol.SessionSummary) Session {
-	session := sessionValue(protocol.Session{ID: row.ID, Name: row.Name, AutomaticName: row.AutomaticName, Workspace: row.Workspace, Location: row.Location, ParentID: row.ParentID, RootID: row.RootID, Address: row.Address, Depth: row.Depth, Closed: row.Closed, CreatedAt: row.CreatedAt, ActivityAt: row.ActivityAt, ProviderProfile: row.ProviderProfile, Model: row.Model, CyberAccess: row.CyberAccess, Effort: row.Effort, Status: row.Status, Preview: row.Preview, Preferences: row.Preferences, CurrentProgress: row.CurrentProgress, Activity: row.Activity, Cursor: row.Cursor, Moved: row.Moved, MovePending: row.MovePending, Prompts: row.Prompts, AssistantName: row.AssistantName})
+	session := sessionValue(protocol.Session{ID: row.ID, Name: row.Name, AutomaticName: row.AutomaticName, Workspace: row.Workspace, Location: row.Location, ParentID: row.ParentID, RootID: row.RootID, Address: row.Address, Depth: row.Depth, Closed: row.Closed, CreatedAt: row.CreatedAt, ActivityAt: row.ActivityAt, ProviderProfile: row.ProviderProfile, Model: row.Model, CyberAccess: row.CyberAccess, Effort: row.Effort, Tier: row.Tier, Status: row.Status, Preview: row.Preview, Preferences: row.Preferences, CurrentProgress: row.CurrentProgress, Activity: row.Activity, Cursor: row.Cursor, Moved: row.Moved, MovePending: row.MovePending, Prompts: row.Prompts, AssistantName: row.AssistantName})
 	session.ETag = row.ConfigurationEtag
 	return session
 }
@@ -1894,4 +1895,59 @@ func acpHistoryRows(ctx context.Context, conn *Connection, session string, curso
 		return nil, cursor, fieldError("history pagination")
 	}
 	return rows, next, nil
+}
+
+type TierOption struct{ ID, Label, Detail string }
+
+type TierResult struct {
+	Session, Default, Source, Status, Detail, Message, ETag string
+	Available                                               []TierOption
+}
+
+func ReadTier(ctx context.Context, conn *Connection, session Session) (TierResult, error) {
+	var wire protocol.SessionTier
+	err := executeRead(ctx, conn, operation{Name: "read session tier", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetSessionTierRequest(base, session.ID)
+	}, Policy: readRecovery}, func(data []byte) error {
+		return decodeRequired(data, &wire)
+	})
+	if err != nil {
+		return TierResult{}, err
+	}
+	result := TierResult{
+		Session: value(wire.Tier),
+		Default: value(wire.Support.Default),
+		Source:  value(wire.Support.Source),
+		Status:  wire.Support.Status,
+		Detail:  value(wire.Support.Detail),
+		Message: wire.Message,
+		ETag:    session.ETag,
+	}
+	for _, tier := range wire.Support.List {
+		result.Available = append(result.Available, TierOption{ID: tier.ID, Label: tier.Label, Detail: value(tier.Detail)})
+	}
+	return result, nil
+}
+
+func SelectTier(ctx context.Context, conn *Connection, session Session, raw string) (TierResult, error) {
+	choice := strings.TrimSpace(raw)
+	var tier *string
+	switch strings.ToLower(choice) {
+	case "", "default", "reset", "off":
+	default:
+		tier = &choice
+	}
+	etag := session.ETag
+	if etag == "" {
+		configuration, err := GetSessionConfiguration(ctx, conn, session.ID)
+		if err != nil {
+			return TierResult{}, err
+		}
+		etag = configuration.ETag
+	}
+	saved, err := patchSession(ctx, conn, session.ID, etag, protocol.SessionPatch{Tier: nullablePatch(tier)})
+	if err != nil {
+		return TierResult{}, err
+	}
+	return TierResult{Session: value(saved.Value.Tier), Message: "Tier saved.", ETag: saved.ETag}, nil
 }

@@ -349,6 +349,8 @@ func OperationRecovery(operation string) RecoveryPolicy {
 		return RecoveryPolicy("no-automatic-replay")
 	case "getSessionStatus":
 		return RecoveryPolicy("safe-read")
+	case "getSessionTier":
+		return RecoveryPolicy("safe-read")
 	case "generateSessionTitle":
 		return RecoveryPolicy("no-automatic-replay")
 	case "putUpload":

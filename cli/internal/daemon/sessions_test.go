@@ -960,6 +960,76 @@ func TestReadLiveOutputNamesWhoChose(t *testing.T) {
 	}
 }
 
+func tierDaemon(t *testing.T, session any) (*Connection, *[]string) {
+	t.Helper()
+	var requests []string
+	conn := controlledConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		requests = append(requests, r.Method+" "+r.URL.Path+" "+string(body))
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tier": session,
+				"support": map[string]any{
+					"status": "supported",
+					"list": []any{
+						map[string]any{"id": "standard", "label": "standard", "detail": nil},
+						map[string]any{"id": "ultrafast", "label": "ultrafast", "detail": "fastest"},
+					},
+					"default": "standard",
+					"source":  "the endpoint's /models list",
+				},
+				"message": "tier is ultrafast (choose a tier, or clear it for the default).",
+			})
+		default:
+			var patch map[string]any
+			_ = json.Unmarshal(body, &patch)
+			session = patch["tier"]
+			configuration := canonicalConfig("s")
+			configuration["value"].(map[string]any)["tier"] = session
+			configuration["etag"] = `"revision-b"`
+			_ = json.NewEncoder(w).Encode(map[string]any{"resource": configuration, "application": map[string]any{"desired_revision": "desired", "loaded_revision": nil, "needs_reload": false}})
+		}
+	})
+	return conn, &requests
+}
+
+func TestReadTierReportsWhatTheProviderOffers(t *testing.T) {
+	conn, requests := tierDaemon(t, "ultrafast")
+	result, err := ReadTier(t.Context(), conn, Session{ID: "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(*requests, []string{"GET /sessions/s/tier "}) || result.Session != "ultrafast" || result.Default != "standard" || result.Status != "supported" || result.Source != "the endpoint's /models list" {
+		t.Fatalf("requests=%q result=%+v", *requests, result)
+	}
+	if len(result.Available) != 2 || result.Available[1] != (TierOption{ID: "ultrafast", Label: "ultrafast", Detail: "fastest"}) {
+		t.Fatalf("tiers=%+v", result.Available)
+	}
+}
+
+func TestSelectTierSavesAnIdAndClearsWithDefault(t *testing.T) {
+	for _, tc := range []struct {
+		choice, patch string
+		tier          string
+	}{
+		{"ultrafast", `{"tier":"ultrafast"}`, "ultrafast"},
+		{" Default ", `{"tier":null}`, ""},
+		{"off", `{"tier":null}`, ""},
+	} {
+		t.Run(tc.choice, func(t *testing.T) {
+			conn, requests := tierDaemon(t, nil)
+			result, err := SelectTier(t.Context(), conn, Session{ID: "s", ETag: `"revision-a"`}, tc.choice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(*requests, []string{"PATCH /sessions/s/configuration " + tc.patch}) || result.Session != tc.tier || result.ETag != `"revision-b"` || result.Message != "Tier saved." {
+				t.Fatalf("requests=%q result=%+v", *requests, result)
+			}
+		})
+	}
+}
+
 func TestPatchUISavesTheSharedLiveOutput(t *testing.T) {
 	conn, requests := liveOutputDaemon(t, nil, "capped")
 	mode := "off"

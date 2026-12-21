@@ -37,6 +37,7 @@ pub fn extension() -> extension.Extension {
         "google-vertex",
         resolve,
         Some(fast_mode),
+        None,
       )),
     ],
     extension.no_initialise,

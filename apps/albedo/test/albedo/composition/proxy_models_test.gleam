@@ -166,6 +166,7 @@ fn fixture() -> extension.Extension {
           })
         },
         None,
+        None,
       )),
     ],
     extension.no_initialise,
@@ -210,6 +211,7 @@ fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
         provider.extension,
         model,
         provider.protocol,
+        None,
         None,
         False,
         None,

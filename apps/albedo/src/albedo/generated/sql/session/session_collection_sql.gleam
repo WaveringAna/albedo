@@ -62,6 +62,7 @@ pub type PageSessionRow {
     stage: String,
     last_assistant_at: Option(Int),
     effort: Option(String),
+    tier: Option(String),
     fast: Int,
     cyber_access: Option(String),
     context_window: Option(Int),
@@ -146,32 +147,33 @@ fn page_session_row_decoder() -> decode.Decoder(PageSessionRow) {
   use stage <- decode.field(9, decode.string)
   use last_assistant_at <- decode.field(10, decode.optional(decode.int))
   use effort <- decode.field(11, decode.optional(decode.string))
-  use fast <- decode.field(12, decode.int)
-  use cyber_access <- decode.field(13, decode.optional(decode.string))
-  use context_window <- decode.field(14, decode.optional(decode.int))
-  use live_output <- decode.field(15, decode.optional(decode.string))
-  use revision <- decode.field(16, decode.int)
-  use family_revision <- decode.field(17, decode.int)
-  use pinned <- decode.field(18, decode.int)
-  use pin_order <- decode.field(19, decode.optional(decode.int))
-  use archived <- decode.field(20, decode.int)
-  use opens <- decode.field(21, decode.int)
-  use created <- decode.field(22, decode.optional(decode.int))
-  use activity <- decode.field(23, decode.optional(decode.int))
-  use preview_text <- decode.field(24, decode.string)
-  use transcript_count <- decode.field(25, decode.int)
-  use preview_truncated <- decode.field(26, decode.int)
-  use persona_metadata <- decode.field(27, decode.optional(decode.string))
-  use has_legacy_compaction <- decode.field(28, decode.int)
-  use acp <- decode.field(29, decode.int)
-  use moved <- decode.field(30, decode.optional(decode.string))
-  use role <- decode.field(31, decode.string)
-  use started_by <- decode.field(32, decode.optional(decode.string))
-  use peer_closed_at <- decode.field(33, decode.optional(decode.int))
-  use parent <- decode.field(34, decode.optional(decode.string))
-  use family_name <- decode.field(35, decode.optional(decode.string))
-  use family_depth <- decode.field(36, decode.optional(decode.int))
-  use family_closed_at <- decode.field(37, decode.optional(decode.int))
+  use tier <- decode.field(12, decode.optional(decode.string))
+  use fast <- decode.field(13, decode.int)
+  use cyber_access <- decode.field(14, decode.optional(decode.string))
+  use context_window <- decode.field(15, decode.optional(decode.int))
+  use live_output <- decode.field(16, decode.optional(decode.string))
+  use revision <- decode.field(17, decode.int)
+  use family_revision <- decode.field(18, decode.int)
+  use pinned <- decode.field(19, decode.int)
+  use pin_order <- decode.field(20, decode.optional(decode.int))
+  use archived <- decode.field(21, decode.int)
+  use opens <- decode.field(22, decode.int)
+  use created <- decode.field(23, decode.optional(decode.int))
+  use activity <- decode.field(24, decode.optional(decode.int))
+  use preview_text <- decode.field(25, decode.string)
+  use transcript_count <- decode.field(26, decode.int)
+  use preview_truncated <- decode.field(27, decode.int)
+  use persona_metadata <- decode.field(28, decode.optional(decode.string))
+  use has_legacy_compaction <- decode.field(29, decode.int)
+  use acp <- decode.field(30, decode.int)
+  use moved <- decode.field(31, decode.optional(decode.string))
+  use role <- decode.field(32, decode.string)
+  use started_by <- decode.field(33, decode.optional(decode.string))
+  use peer_closed_at <- decode.field(34, decode.optional(decode.int))
+  use parent <- decode.field(35, decode.optional(decode.string))
+  use family_name <- decode.field(36, decode.optional(decode.string))
+  use family_depth <- decode.field(37, decode.optional(decode.int))
+  use family_closed_at <- decode.field(38, decode.optional(decode.int))
   decode.success(PageSessionRow(
     id:,
     info_title:,
@@ -185,6 +187,7 @@ fn page_session_row_decoder() -> decode.Decoder(PageSessionRow) {
     stage:,
     last_assistant_at:,
     effort:,
+    tier:,
     fast:,
     cyber_access:,
     context_window:,
@@ -352,7 +355,7 @@ pub fn page_rows(
   ids ids: String,
 ) -> Result(List(PageSessionRow), String) {
   albedo_sqlite.rows(
-    "SELECT s.id AS id, COALESCE(NULLIF(s.name, ''), NULLIF(s.title, ''), 'new session') AS info_title, s.name AS name, s.title AS automatic_name, s.cwd AS cwd, COALESCE(s.desired_workspace, s.cwd) AS workspace, COALESCE(s.provider, '') AS provider, s.model AS model, s.protocol AS protocol, s.stage AS stage, s.last_assistant_at AS last_assistant_at, s.effort AS effort, s.fast AS fast, s.cyber_access AS cyber_access, s.context_window AS context_window, s.live_output AS live_output, s.config_revision AS revision, s.family_revision AS family_revision, s.pinned AS pinned, s.pin_order AS pin_order, s.archived AS archived, s.opens AS opens, s.created_at AS created, s.activity_at AS activity, s.preview_text AS preview_text, COALESCE(s.transcript_count, 0) AS transcript_count, s.preview_truncated AS preview_truncated, s.persona_metadata AS persona_metadata, CAST(CASE WHEN json_valid(s.persona_metadata) AND json_type(s.persona_metadata, '$.id') = 'text' AND json_valid(s.persona_snapshot) AND json_type(s.persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, s.acp AS acp, s.moved AS moved, s.role AS role, s.started_by AS started_by, s.peer_closed_at AS peer_closed_at, f.parent AS parent, f.name AS family_name, f.depth AS family_depth, f.closed_at AS family_closed_at FROM json_each(@ids) wanted JOIN sessions s ON s.id = wanted.value LEFT JOIN session_family f ON f.session = s.id ORDER BY wanted.key ASC",
+    "SELECT s.id AS id, COALESCE(NULLIF(s.name, ''), NULLIF(s.title, ''), 'new session') AS info_title, s.name AS name, s.title AS automatic_name, s.cwd AS cwd, COALESCE(s.desired_workspace, s.cwd) AS workspace, COALESCE(s.provider, '') AS provider, s.model AS model, s.protocol AS protocol, s.stage AS stage, s.last_assistant_at AS last_assistant_at, s.effort AS effort, s.tier AS tier, s.fast AS fast, s.cyber_access AS cyber_access, s.context_window AS context_window, s.live_output AS live_output, s.config_revision AS revision, s.family_revision AS family_revision, s.pinned AS pinned, s.pin_order AS pin_order, s.archived AS archived, s.opens AS opens, s.created_at AS created, s.activity_at AS activity, s.preview_text AS preview_text, COALESCE(s.transcript_count, 0) AS transcript_count, s.preview_truncated AS preview_truncated, s.persona_metadata AS persona_metadata, CAST(CASE WHEN json_valid(s.persona_metadata) AND json_type(s.persona_metadata, '$.id') = 'text' AND json_valid(s.persona_snapshot) AND json_type(s.persona_snapshot, '$.compaction') = 'object' THEN 1 ELSE 0 END AS INTEGER) AS has_legacy_compaction, s.acp AS acp, s.moved AS moved, s.role AS role, s.started_by AS started_by, s.peer_closed_at AS peer_closed_at, f.parent AS parent, f.name AS family_name, f.depth AS family_depth, f.closed_at AS family_closed_at FROM json_each(@ids) wanted JOIN sessions s ON s.id = wanted.value LEFT JOIN session_family f ON f.session = s.id ORDER BY wanted.key ASC",
     on: db,
     with: [sqlight.text(ids)],
     expecting: page_session_row_decoder(),

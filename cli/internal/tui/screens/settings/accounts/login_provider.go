@@ -85,6 +85,15 @@ var customProviders = []customProvider{
 		Optional:      true,
 	},
 	{
+		ID:            "add-nexus",
+		Label:         "Fireworks",
+		Detail:        "router models with ultrafast, spot and flex tiers",
+		Extension:     "nexus",
+		DefaultName:   "nexus",
+		DefaultURL:    "https://api.fireworks.ai/inference/v1",
+		FixedProtocol: "responses",
+	},
+	{
 		ID:            "add-perplexity",
 		Label:         "Perplexity",
 		Detail:        "agent API and web search",

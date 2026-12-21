@@ -49,6 +49,7 @@ const labels: Record<string, string> = {
   // A profile saved for the extension Albedo no longer has.
   antigravity: 'Antigravity (removed)',
   openai: 'OpenAI-compatible',
+  nexus: 'Fireworks',
   'anthropic-api': 'Anthropic-compatible',
   'opencode-go': 'OpenCode Go',
   'opencode-zen': 'OpenCode Zen',
@@ -77,6 +78,7 @@ export const services: { extension: string; label: string; blurb: string }[] = [
 /** Extensions whose API keys are saved as accounts rather than on the profile. */
 export const keyAccountExtensions = new Set([
   'openai',
+  'nexus',
   'anthropic-api',
   'opencode-go',
   'perplexity',
@@ -105,6 +107,15 @@ const keyForms: ConnectOption[] = [
     extension: 'claude',
     name: 'anthropic',
     protocol: 'chat_completions',
+  },
+  {
+    id: 'nexus',
+    label: 'Fireworks',
+    detail: 'router models with ultrafast, spot and flex tiers',
+    extension: 'nexus',
+    name: 'nexus',
+    endpoint: 'https://api.fireworks.ai/inference/v1',
+    protocol: 'responses',
   },
   {
     id: 'openrouter',

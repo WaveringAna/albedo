@@ -70,6 +70,7 @@ fn session() -> conversation.Info {
     session_info.Idle,
     None,
     None,
+    None,
     False,
     None,
     None,

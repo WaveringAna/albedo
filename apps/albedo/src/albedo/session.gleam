@@ -316,7 +316,11 @@ pub type Message {
   ReadFast(
     Subject(Result(#(json.Json, session_configuration.Configuration), String)),
   )
+  ReadTier(
+    Subject(Result(#(json.Json, session_configuration.Configuration), String)),
+  )
   ChangeEffort(String, Subject(Result(json.Json, String)))
+  ChangeTier(Option(String), Subject(Result(json.Json, String)))
   ReadCompactAt(Subject(Result(json.Json, String)))
   ChangeCompactAt(Option(Int), Subject(Result(json.Json, String)))
   ExtensionChanged(String, Subject(Nil))
@@ -1005,6 +1009,15 @@ pub fn read_fast_resource(
 ) -> Result(#(json.Json, session_configuration.Configuration), String) {
   actor_call.try_call(session, 30_000, ReadFast)
   |> result.replace_error("fast mode status unavailable")
+  |> result.flatten
+}
+
+/// the validator and body must come from the same snapshot
+pub fn read_tier_resource(
+  session: Session,
+) -> Result(#(json.Json, session_configuration.Configuration), String) {
+  actor_call.try_call(session, 30_000, ReadTier)
+  |> result.replace_error("tier status unavailable")
   |> result.flatten
 }
 
@@ -2284,10 +2297,13 @@ fn handle(
     KernelRestarted(stopped, report, reply) ->
       session_shared.answer(state, reply, result.replace(stopped, report))
     ReadFast(reply) -> session_admission.handle_read_fast(state, reply)
+    ReadTier(reply) -> session_admission.handle_read_tier(state, reply)
     ReadEffort(reply) ->
       session_shared.answer(state, reply, session_provider.read_effort(state))
     ChangeEffort(level, reply) ->
       session_admission.handle_change_effort(state, level, reply, signals())
+    ChangeTier(tier, reply) ->
+      session_admission.handle_change_tier(state, tier, reply, signals())
     ReadCompactAt(reply) ->
       session_shared.answer(
         state,
@@ -2824,6 +2840,7 @@ fn read_only(message: Message) -> Bool {
     | ReadSelection(_)
     | ReadEffort(_)
     | ReadFast(_)
+    | ReadTier(_)
     | ReadCompactAt(_)
     | ExtensionChanged(..)
     | ReadName(_)
@@ -2892,6 +2909,11 @@ fn command_op(
     command.EffortGet -> call_json_state(session, ReadEffort)
     command.EffortSelect(level) ->
       call_json_state(session, ChangeEffort(level, _))
+    command.TierGet ->
+      read_tier_resource(session)
+      |> result.map(fn(value) { command.JsonState(value.0) })
+      |> result.map_error(command.Other)
+    command.TierSelect(tier) -> call_json_state(session, ChangeTier(tier, _))
     command.ExtensionChanged(url) ->
       actor_call.try_call(session, 5000, ExtensionChanged(url, _))
       |> result.replace(command.JsonState(json.null()))

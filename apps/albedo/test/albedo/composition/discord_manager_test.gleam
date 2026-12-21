@@ -80,6 +80,7 @@ fn start_gated(
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

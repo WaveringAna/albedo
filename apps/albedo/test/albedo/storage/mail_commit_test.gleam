@@ -32,6 +32,7 @@ pub fn close_before_mail_commit_rolls_back_turn_and_preserves_letter_test() -> N
       session_info.Idle,
       None,
       None,
+      None,
       False,
       None,
       None,

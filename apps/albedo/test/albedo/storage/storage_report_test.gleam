@@ -243,6 +243,7 @@ pub fn a_report_reads_one_snapshot_while_the_store_changes_test() -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

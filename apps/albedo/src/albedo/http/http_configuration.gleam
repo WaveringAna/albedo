@@ -35,6 +35,7 @@ const no_edits =
     provider_profile: None,
     model: None,
     effort: None,
+    tier: None,
     fast: None,
     cyber_access: None,
     context_window: None,
@@ -165,6 +166,7 @@ pub fn change(
       "provider_profile",
       "model",
       "effort",
+      "tier",
       "fast",
       "cyber_access",
       "context_window",
@@ -206,6 +208,7 @@ pub fn change(
           "provider_profile",
           "model",
           "effort",
+          "tier",
           "fast",
           "cyber_access",
           "context_window",
@@ -231,6 +234,10 @@ pub fn change(
           ))
           use effort <- decode.then(optional_edit(
             "effort",
+            decode.optional(sdk_http_api.bounded_string(100, False)),
+          ))
+          use tier <- decode.then(optional_edit(
+            "tier",
             decode.optional(sdk_http_api.bounded_string(100, False)),
           ))
           use fast <- decode.then(optional_edit("fast", decode.bool))
@@ -294,6 +301,7 @@ pub fn change(
               provider,
               model,
               effort,
+              tier,
               fast,
               cyber_access,
               context_window,
@@ -345,6 +353,7 @@ pub fn encode(value: session_configuration.Configuration) -> json.Json {
       model -> json.string(model)
     }),
     #("effort", json.nullable(value.effort, json.string)),
+    #("tier", json.nullable(value.tier, json.string)),
     #("fast", json.bool(value.fast)),
     #("cyber_access", json.nullable(value.cyber_access, json.string)),
     #("context_window", json.nullable(value.context_window, json.int)),

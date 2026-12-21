@@ -219,6 +219,7 @@ fn info(id: String) -> session_info.Info {
     session_info.Idle,
     None,
     None,
+    None,
     False,
     None,
     None,

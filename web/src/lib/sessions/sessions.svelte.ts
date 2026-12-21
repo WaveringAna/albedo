@@ -114,6 +114,7 @@ class Sessions {
             provider_profile: saved.provider_profile,
             model: saved.model,
             effort: saved.effort,
+            tier: saved.tier === undefined ? session.tier : saved.tier,
             fast: saved.fast,
             cyber_access: saved.cyber_access,
             preferences: { ...session.preferences, ...saved.preferences },

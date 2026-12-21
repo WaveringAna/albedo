@@ -406,6 +406,9 @@ func (p SessionPatch) MarshalJSON() ([]byte, error) {
 	if p.Selection.present {
 		fields["selection"] = p.Selection
 	}
+	if p.Tier.present {
+		fields["tier"] = p.Tier
+	}
 	if p.Workspace.present {
 		fields["workspace"] = p.Workspace
 	}

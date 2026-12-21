@@ -43,6 +43,7 @@ pub fn extension() -> extension.Extension {
         provider_name,
         resolve,
         None,
+        None,
       )),
       extension.ProfileModelPlugin(
         extension.ProfileModel(

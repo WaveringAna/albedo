@@ -63,6 +63,7 @@ fn to_info(row: info_sql.InfoRow) -> Result(Info, String) {
       |> result.unwrap(session_info.Interrupted),
     row.last_assistant_at,
     row.effort,
+    row.tier,
     row.fast != 0,
     row.cyber_access,
     option.then(metadata, fn(value) { value.prompts }),

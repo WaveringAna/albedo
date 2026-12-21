@@ -364,6 +364,7 @@ fn created_in(ledger: store.Store, id: String, workspace: String) -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

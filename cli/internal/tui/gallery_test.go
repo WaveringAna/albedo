@@ -439,6 +439,8 @@ func init() {
 		tuishots.State{Name: "effort-selector-model", View: effortSelectorShot("default", "", "high")},
 		tuishots.State{Name: "effort-selector-bypass", View: effortSelectorShot("default", "medium", "high")},
 		tuishots.State{Name: "effort-selector-override", View: effortSelectorShot("high", "medium", "")},
+		tuishots.State{Name: "tier-selector-default", View: tierSelectorShot("")},
+		tuishots.State{Name: "tier-selector-ultrafast", View: tierSelectorShot("ultrafast")},
 		tuishots.State{Name: "blue-chat-saved", View: blueChatShot("daybreak_blue")},
 		tuishots.State{Name: "blue-chat-standard", View: blueChatShot("")},
 		tuishots.State{Name: "pretty-effort-selector", View: withNames(fields.NamesPretty, effortSelectorShot("inherit", "medium", "high"))},
@@ -489,6 +491,28 @@ func effortSelectorShot(choice, modelDefault, profile string) func(int, int) str
 		m.SetSize(width, height)
 		m.effortDefault, m.effortProfile = modelDefault, profile
 		m.openEffortSelector([]string{"low", "medium", "high", "xhigh"})
+		return m.View()
+	}
+}
+
+func tierSelectorShot(sessionTier string) func(int, int) string {
+	return func(width, height int) string {
+		conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+		session := &daemon.Session{ID: "shot-session", Workspace: "/work/albedo", Provider: "nexus", Model: "accounts/fireworks/models/deepseek-v4p1-flash-1214", Tier: sessionTier}
+		m := NewChatModel(session, daemon.NewChatClient(conn, session.ID))
+		defer m.Close()
+		m.SetSize(width, height)
+		m.openCommandTier(&daemon.TierResult{
+			Session: sessionTier, Default: "standard", Source: "the endpoint's /models list", Status: "supported",
+			Available: []daemon.TierOption{
+				{ID: "standard", Label: "standard"},
+				{ID: "fast", Label: "fast"},
+				{ID: "flex-spot", Label: "flex spot"},
+				{ID: "spot", Label: "spot"},
+				{ID: "ultrafast", Label: "ultrafast"},
+				{ID: "us-spot", Label: "us spot"},
+			},
+		})
 		return m.View()
 	}
 }
@@ -625,6 +649,7 @@ func init() {
 				m.refreshViewportContent()
 			})
 		}},
+		tuishots.State{Name: "tier", View: renderTierChatShot},
 		tuishots.State{Name: "transcript-glances", View: func(w, h int) string {
 			return renderTranscriptShot(w, h, shotGlances(), shotConversation()...)
 		}},
@@ -741,8 +766,11 @@ func shotRunning(m *ChatModel) {
 // renderChatShot is the conversation with setup applied after it, laid out
 // again for whatever setup put in the chrome.
 func renderChatShot(width, height int, setup func(*ChatModel)) string {
+	return renderSessionChatShot(&daemon.Session{ID: "s", Workspace: "/Users/dawn/proj/albedo", Model: "claude-opus-5-5", Provider: "claude"}, width, height, setup)
+}
+
+func renderSessionChatShot(session *daemon.Session, width, height int, setup func(*ChatModel)) string {
 	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
-	session := &daemon.Session{ID: "s", Workspace: "/Users/dawn/proj/albedo", Model: "claude-opus-5-5", Provider: "claude"}
 	m := NewChatModel(session, daemon.NewChatClient(conn, session.ID))
 	m.Status.Idle = true
 	m.SetSize(width, height)
@@ -752,6 +780,11 @@ func renderChatShot(width, height int, setup func(*ChatModel)) string {
 	setup(&m)
 	m.SetSize(width, height)
 	return m.View()
+}
+
+func renderTierChatShot(width, height int) string {
+	session := &daemon.Session{ID: "s", Workspace: "/Users/dawn/proj/albedo", Model: "accounts/fireworks/models/deepseek-v4p1-flash-1214", Provider: "nexus", Effort: "high", Tier: "ultrafast"}
+	return renderSessionChatShot(session, width, height, func(*ChatModel) {})
 }
 
 func shotConversation() []transcript.Entry {

@@ -158,6 +158,7 @@ fn apply(
         pending.model,
         provider.protocol,
         candidate.effort,
+        None,
         False,
         None,
       )

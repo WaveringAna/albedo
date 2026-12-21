@@ -1545,6 +1545,46 @@ pub fn fast_mode(
           model,
           protocol,
           effort,
+          None,
+          False,
+          None,
+          key_environment(runtime),
+          extension.unscoped(ledger(runtime)),
+        ),
+      )
+  }
+}
+
+/// Provider/account-specific tier menu, without preparing a session kernel.
+pub fn tiers(
+  runtime: Runtime,
+  session: String,
+  home: String,
+  profile: String,
+  provider: String,
+  model: String,
+  protocol: types.Protocol,
+  effort: Option(String),
+  tier: Option(String),
+) -> extension.Tiers {
+  case
+    resolve_effort(runtime, home, profile, provider, model, effort),
+    enabled_for(runtime, session)
+  {
+    Error(error), _ -> extension.TiersUnknown(effort_error_text(error))
+    _, Error(error) -> extension.TiersUnknown(error)
+    Ok(effort), Ok(selected) ->
+      extension.tiers(
+        selected,
+        extension.ModelContext(
+          home,
+          session,
+          profile,
+          provider,
+          model,
+          protocol,
+          effort,
+          tier,
           False,
           None,
           key_environment(runtime),
@@ -1588,6 +1628,7 @@ pub fn cyber_catalog(
         "",
         protocol,
         None,
+        None,
         False,
         None,
         key_environment(runtime),
@@ -1617,6 +1658,7 @@ pub fn cyber_access(
       provider,
       model,
       protocol,
+      None,
       None,
       False,
       None,
@@ -1926,6 +1968,8 @@ pub type UpstreamError {
   Profile(configuration.Failure)
   FastUnavailable(String)
   FastUnknown(String)
+  TierUnavailable(String)
+  TierUnknown(String)
   Other(String)
 }
 
@@ -1934,7 +1978,43 @@ pub fn upstream_error_text(error: UpstreamError) -> String {
     Profile(failure) -> configuration.explain(failure)
     FastUnavailable(reason) -> "fast mode unavailable: " <> reason
     FastUnknown(reason) -> "cannot verify fast mode: " <> reason
+    TierUnavailable(reason) -> "tier unavailable: " <> reason
+    TierUnknown(reason) -> "cannot verify tier: " <> reason
     Other(reason) -> reason
+  }
+}
+
+fn check_fast(
+  selected: List(extension.Extension),
+  context: extension.ModelContext,
+  fast: Bool,
+) -> Result(Nil, UpstreamError) {
+  use <- bool.guard(when: !fast, return: Ok(Nil))
+  case extension.fast_mode(selected, context) {
+    extension.FastAvailable(_, _) -> Ok(Nil)
+    extension.FastUnavailable(reason) -> Error(FastUnavailable(reason))
+    extension.FastUnknown(reason) -> Error(FastUnknown(reason))
+  }
+}
+
+fn check_tier(
+  selected: List(extension.Extension),
+  context: extension.ModelContext,
+  tier: Option(String),
+) -> Result(Nil, UpstreamError) {
+  case tier {
+    None -> Ok(Nil)
+    Some(id) ->
+      case extension.tiers(selected, context) {
+        extension.Tiers(list, _, _) ->
+          case list.any(list, fn(item) { item.id == id }) {
+            True -> Ok(Nil)
+            False ->
+              Error(TierUnavailable("this model does not offer the tier " <> id))
+          }
+        extension.TiersUnavailable(reason) -> Error(TierUnavailable(reason))
+        extension.TiersUnknown(reason) -> Error(TierUnknown(reason))
+      }
   }
 }
 
@@ -1947,6 +2027,7 @@ pub fn upstream(
   model: String,
   protocol: types.Protocol,
   effort: Option(String),
+  tier: Option(String),
   fast: Bool,
   cyber_access: Option(String),
 ) -> Result(extension.Upstream, UpstreamError) {
@@ -1986,20 +2067,14 @@ pub fn upstream(
       model,
       protocol,
       effort,
+      tier,
       fast,
       cyber_access,
       key_environment(runtime),
       extension.unscoped(ledger(runtime)),
     )
-  use _ <- result.try(case fast {
-    False -> Ok(Nil)
-    True ->
-      case extension.fast_mode(selected, context) {
-        extension.FastAvailable(_, _) -> Ok(Nil)
-        extension.FastUnavailable(reason) -> Error(FastUnavailable(reason))
-        extension.FastUnknown(reason) -> Error(FastUnknown(reason))
-      }
-  })
+  use _ <- result.try(check_fast(selected, context, fast))
+  use _ <- result.try(check_tier(selected, context, tier))
   use _ <- result.try(case cyber_access {
     None -> Ok(Nil)
     Some("daybreak_blue") -> Ok(Nil)

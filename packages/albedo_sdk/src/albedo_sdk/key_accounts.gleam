@@ -419,6 +419,7 @@ type NativeAccount =
 pub fn providers() -> List(String) {
   [
     "openai",
+    "nexus",
     "anthropic-api",
     "opencode-go",
     "perplexity",

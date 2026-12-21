@@ -124,6 +124,7 @@ fn durable_fields(
       model -> json.string(model)
     }),
     #("effort", json.nullable(info.effort, json.string)),
+    #("tier", json.nullable(info.tier, json.string)),
     #("fast", json.bool(info.fast)),
     #("cyber_access", json.nullable(info.cyber_access, json.string)),
     #("preview", session_preview(preview)),

@@ -39,6 +39,7 @@ var AppCommands = []ChatCommand{
 	{Name: "/requests", Description: "show diagnostics for provider requests"},
 	{Name: "/raise-cap", Description: "raise or restore the model context cap"},
 	{Name: "/effort", Description: "choose reasoning effort"},
+	{Name: "/tier", Description: "choose the provider tier"},
 	{Name: "/reload", Description: "apply selected configuration and refresh models"},
 	{Name: "/compact-at", Description: "show or set this session's compaction window"},
 	{Name: "/live-output", Description: "show or choose how this session's replies stream"},

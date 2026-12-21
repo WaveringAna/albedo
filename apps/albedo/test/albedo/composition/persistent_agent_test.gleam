@@ -76,6 +76,7 @@ fn started(
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

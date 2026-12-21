@@ -327,6 +327,7 @@ fn session(ledger: store.Store, id: String) -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,
@@ -1676,6 +1677,8 @@ fn operations() -> List(command.StateOp) {
     command.ModelSelect("m", None, None),
     command.EffortGet,
     command.EffortSelect("high"),
+    command.TierGet,
+    command.TierSelect(None),
     command.CompactAtGet,
     command.CompactAtSet(None),
     command.NameGet,
@@ -1725,6 +1728,8 @@ fn other_session_needs(op: command.StateOp) -> Option(Capability) {
     | command.ModelSelect(..)
     | command.EffortGet
     | command.EffortSelect(..)
+    | command.TierGet
+    | command.TierSelect(..)
     | command.CompactAtGet
     | command.CompactAtSet(..)
     | command.NameGet

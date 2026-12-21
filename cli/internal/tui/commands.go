@@ -68,7 +68,7 @@ func (m *Workspace) handleModelChangedMsg(msg modelChangedMsg) tea.Cmd {
 
 func (m *Workspace) applyModelSelection(selected *daemon.ModelSelection) {
 	m.ActiveSession.Model, m.ActiveSession.CyberAccess = selected.Model, selected.CyberAccess
-	m.ActiveSession.Effort, m.ActiveSession.Provider = selected.Effort, selected.Provider
+	m.ActiveSession.Effort, m.ActiveSession.Tier, m.ActiveSession.Provider = selected.Effort, selected.Tier, selected.Provider
 	m.Chat.applyModelSelection(selected)
 	m.ActiveSession.Protocol = selected.Protocol
 	m.ActiveSession.ETag = selected.ETag
@@ -101,11 +101,14 @@ func (m *Workspace) handleCommandExecutedMsg(msg commandExecutedMsg) tea.Cmd {
 	m.recordModelsETag(msg.ModelsETag)
 	m.ClearNotices()
 	if msg.Err != nil {
-		m.AddError(chrome.OperationError(msg.Err, "Command error: ", msg.Name+" may have run. Check its result before running it again."))
-		return m.refusedConfigurationCmd(msg.Err)
+		return m.handleCommandError(msg)
 	}
 	if msg.Name == "/effort" && !msg.EffortChanged && m.State == AppStateChat {
 		m.Chat.openCommandEffort(msg, m.Profiles)
+		return nil
+	}
+	if msg.Name == "/tier" && !msg.TierChanged && m.State == AppStateChat && msg.TierResult != nil && len(msg.TierResult.Available) > 0 {
+		m.openTierFromCommand(msg.TierResult)
 		return nil
 	}
 	if msg.Page != nil && m.State == AppStateChat && m.ActiveSession != nil {
@@ -114,6 +117,32 @@ func (m *Workspace) handleCommandExecutedMsg(msg commandExecutedMsg) tea.Cmd {
 	m.AddNotice(msg.Message)
 	m.applyCommandSessionUpdates(msg)
 	return nil
+}
+
+func (m *Workspace) handleCommandError(msg commandExecutedMsg) tea.Cmd {
+	if msg.Name == "/tier" && tierBusyError(msg.Err) {
+		m.Chat.AddError("Change tier only while the session is idle.")
+		return nil
+	}
+	m.AddError(chrome.OperationError(msg.Err, "Command error: ", msg.Name+" may have run. Check its result before running it again."))
+	return m.refusedConfigurationCmd(msg.Err)
+}
+
+func (m *Workspace) openTierFromCommand(result *daemon.TierResult) {
+	idle := m.Chat.Status.Idle
+	if m.Chat.connecting() {
+		idle = m.ActiveSession.Status.Idle
+	}
+	if !idle {
+		m.Chat.AddError("Change tier only while the session is idle.")
+		return
+	}
+	m.Chat.openCommandTier(result)
+}
+
+func tierBusyError(err error) bool {
+	apiErr, ok := errors.AsType[*daemon.APIError](err)
+	return ok && apiErr.Code == "session_busy"
 }
 
 func (m *Workspace) matchesCommandResult(msg commandExecutedMsg) bool {
@@ -152,6 +181,13 @@ func (m *Workspace) applyCommandSessionUpdates(msg commandExecutedMsg) {
 	}
 	if msg.WindowChanged {
 		m.ActiveSession.ContextWindow = msg.ContextWindow
+		if msg.ETag != "" {
+			m.ActiveSession.ETag = msg.ETag
+		}
+		m.updateSession(*m.ActiveSession)
+	}
+	if msg.TierChanged {
+		m.ActiveSession.Tier = msg.Tier
 		if msg.ETag != "" {
 			m.ActiveSession.ETag = msg.ETag
 		}
@@ -307,6 +343,15 @@ func invokeSessionCommand(
 			effort, err = daemon.SelectEffort(ctx, conn, snapshot, args)
 		}
 		res.Effort = &effort
+	case "/tier":
+		var tier daemon.TierResult
+		if args == "" {
+			tier, err = daemon.ReadTier(ctx, conn, snapshot)
+		} else {
+			tier, err = daemon.SelectTier(ctx, conn, snapshot, args)
+		}
+		res.Tier = &tier
+		res.Message = tier.Message
 	case "/compact-at":
 		var compactAt daemon.CompactAtResult
 		if strings.TrimSpace(args) == "" {
@@ -424,8 +469,9 @@ func executeCatalogCommand(
 
 func buildCommandExecutedMsg(name, args, sessionID string, gen int, res daemon.CommandResult, acknowledgedModelsETag string) commandExecutedMsg {
 	msg := name + " done"
-	var newEffort string
-	if res.Effort != nil {
+	var newEffort, newTier string
+	switch {
+	case res.Effort != nil:
 		if args == "" {
 			return commandExecutedMsg{Name: name, Available: res.Effort.Available, DefaultEffort: res.Effort.DefaultEffort, DefaultEffortSource: res.Effort.DefaultEffortSource, SessionID: sessionID, Gen: gen}
 		}
@@ -433,21 +479,20 @@ func buildCommandExecutedMsg(name, args, sessionID string, gen int, res daemon.C
 		if res.Effort.Message != "" {
 			msg = res.Effort.Message
 		}
-	} else if res.Message != "" {
+	case res.Tier != nil:
+		if args == "" {
+			return commandExecutedMsg{Name: name, TierResult: res.Tier, SessionID: sessionID, Gen: gen}
+		}
+		newTier = res.Tier.Session
+		if res.Tier.Message != "" {
+			msg = res.Tier.Message
+		}
+	case res.Message != "":
 		msg = res.Message
 	}
 	var contextWindow *int64
 	if res.CompactAt != nil {
 		contextWindow = res.CompactAt.ContextWindow
-	}
-	var etag string
-	switch {
-	case res.Effort != nil:
-		etag = res.Effort.ETag
-	case res.CompactAt != nil:
-		etag = res.CompactAt.ETag
-	case res.LiveOutput != nil:
-		etag = res.LiveOutput.ETag
 	}
 	return commandExecutedMsg{
 		Name:          name,
@@ -456,13 +501,29 @@ func buildCommandExecutedMsg(name, args, sessionID string, gen int, res daemon.C
 		Effort:        newEffort,
 		ContextWindow: contextWindow,
 		ModelsETag:    acknowledgedModelsETag,
-		ETag:          etag,
+		ETag:          commandResultETag(res),
 		EffortChanged: res.Effort != nil,
+		Tier:          newTier,
+		TierChanged:   res.Tier != nil && strings.TrimSpace(args) != "",
 		WindowChanged: res.CompactAt != nil && strings.TrimSpace(args) != "",
 		LiveOutputSet: res.LiveOutput != nil && strings.TrimSpace(args) != "",
 		SessionID:     sessionID,
 		Gen:           gen,
 	}
+}
+
+func commandResultETag(res daemon.CommandResult) string {
+	switch {
+	case res.Effort != nil:
+		return res.Effort.ETag
+	case res.CompactAt != nil:
+		return res.CompactAt.ETag
+	case res.LiveOutput != nil:
+		return res.LiveOutput.ETag
+	case res.Tier != nil:
+		return res.Tier.ETag
+	}
+	return ""
 }
 
 func profilesForSession(profiles config.Profiles, session daemon.Session) config.Settings {

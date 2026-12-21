@@ -922,6 +922,26 @@ export interface paths {
         patch: operations["patchFastMode"];
         trace?: never;
     };
+    "/sessions/{session_id}/tier": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the session's tier and the tiers its model offers
+         * @description The session's chosen tier and the provider extension's current tier list for its model. A provider without tier support reports unsupported; a provider whose list cannot be read reports unknown.
+         */
+        get: operations["getSessionTier"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/sessions/{session_id}": {
         parameters: {
             query?: never;
@@ -4695,6 +4715,8 @@ export interface components {
             model: components["schemas"]["ID"] | null;
             /** @description Saved reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null retains legacy unset behavior. */
             effort: string | null;
+            /** @description The provider extension's tier id for this session. Null follows the provider's default tier. */
+            tier?: string | null;
             fast: boolean;
             /** @enum {string|null} */
             cyber_access?: "daybreak_blue" | null;
@@ -4836,6 +4858,24 @@ export interface components {
             };
             message: string;
         };
+        SessionTier: {
+            /** @description The session's chosen tier id; null follows the provider's default. */
+            tier: string | null;
+            support: {
+                /** @enum {string} */
+                status: "supported" | "unsupported" | "unknown";
+                list?: components["schemas"]["Tier"][];
+                default?: string | null;
+                source?: string | null;
+                detail?: string | null;
+            };
+            message: string;
+        };
+        Tier: {
+            id: string;
+            label: string;
+            detail?: string | null;
+        };
         /**
          * @example {
          *       "id": "01a0fcea-2b00-7000-8000-000000000001",
@@ -4871,6 +4911,8 @@ export interface components {
             model: components["schemas"]["ID"] | null;
             /** @description Saved reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null retains legacy unset behavior. */
             effort: string | null;
+            /** @description The provider extension's tier id for this session. Null follows the provider's default tier. */
+            tier?: string | null;
             /** @description Provider fast-mode setting; defaults off and may affect billing. */
             fast: boolean;
             /**
@@ -4915,6 +4957,8 @@ export interface components {
             model?: components["schemas"]["ID"];
             /** @description Saved reasoning choice. inherit follows the profile override or model default; default bypasses the profile override. Other strings select an explicit supported level. Null restores legacy unset behavior. Omission preserves the current choice. */
             effort?: string | null;
+            /** @description Choose one of the tiers the provider extension reports for this model; null follows the default tier. Omission preserves the current choice, and changing the model or profile clears it. */
+            tier?: string | null;
             /** @description Enable provider fast mode; enabling requires a supported capability and may affect billing. */
             fast?: boolean;
             /**
@@ -10068,6 +10112,38 @@ export interface operations {
             409: components["responses"]["Problem409"];
             412: components["responses"]["Problem412"];
             428: components["responses"]["Problem428"];
+        };
+    };
+    getSessionTier: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tier state and current provider capability. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    Vary: components["headers"]["Vary"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionTier"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            410: components["responses"]["Problem410"];
+            503: components["responses"]["Problem503"];
         };
     };
     getSession: {

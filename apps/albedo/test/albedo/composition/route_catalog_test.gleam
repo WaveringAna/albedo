@@ -201,6 +201,7 @@ fn bound(
       model,
       types.Responses,
       None,
+      None,
       False,
       None,
     )
@@ -248,6 +249,7 @@ fn serving(
           )),
         )
       },
+      None,
       None,
     )),
     ..own.plugins

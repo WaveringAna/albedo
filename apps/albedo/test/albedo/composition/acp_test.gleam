@@ -113,6 +113,7 @@ pub fn isolated() -> Nil {
       "gemini-4-neon",
       types.Responses,
       Some("inherit"),
+      None,
       False,
       None,
     )
@@ -132,6 +133,7 @@ pub fn isolated() -> Nil {
       model,
       types.Responses,
       Some("inherit"),
+      None,
       False,
       None,
     )
@@ -241,6 +243,7 @@ fn info(
     session_info.Idle,
     None,
     effort,
+    None,
     False,
     None,
     None,

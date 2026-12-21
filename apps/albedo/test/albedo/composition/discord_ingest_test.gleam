@@ -213,6 +213,7 @@ fn start() -> #(store.Store, storage.Storage) {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

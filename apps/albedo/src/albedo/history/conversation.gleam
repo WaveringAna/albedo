@@ -1250,6 +1250,7 @@ fn create_in(db: sqlight.Connection, info: Info) -> Result(Nil, String) {
     cyber_access: info.cyber_access,
     last_assistant_at: info.last_assistant_at,
     effort: info.effort,
+    tier: info.tier,
     created_at: Some(usage.now()),
     activity_at: Some(usage.now()),
   )

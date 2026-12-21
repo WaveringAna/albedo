@@ -45,6 +45,7 @@ pub type Configuration {
     provider_profile: String,
     model: String,
     effort: Option(String),
+    tier: Option(String),
     fast: Bool,
     cyber_access: Option(String),
     /// The window compaction measures against, instead of the model's.
@@ -79,6 +80,7 @@ pub type Patch {
     provider_profile: Option(String),
     model: Option(String),
     effort: Option(Option(String)),
+    tier: Option(Option(String)),
     fast: Option(Bool),
     cyber_access: Option(Option(String)),
     context_window: Option(Option(Int)),
@@ -164,6 +166,7 @@ pub fn apply(current: Configuration, patch: Patch) -> Configuration {
     ),
     model: option.unwrap(patch.model, current.model),
     effort: option.unwrap(patch.effort, current.effort),
+    tier: chosen_tier(option.unwrap(patch.tier, current.tier)),
     fast: option.unwrap(patch.fast, current.fast),
     cyber_access: option.unwrap(patch.cyber_access, current.cyber_access),
     context_window: option.unwrap(patch.context_window, current.context_window),
@@ -185,6 +188,18 @@ pub fn apply(current: Configuration, patch: Patch) -> Configuration {
       apply_choices(current.selection.mcp, patch.selection.mcp),
     ),
   )
+}
+
+/// reserved ids: each clears the chosen tier
+fn chosen_tier(tier: Option(String)) -> Option(String) {
+  case tier {
+    Some(id) ->
+      case string.trim(id) {
+        "" | "default" | "reset" | "off" -> None
+        id -> Some(id)
+      }
+    None -> None
+  }
 }
 
 fn apply_choices(
@@ -323,6 +338,7 @@ fn save_configuration_in(
     model: candidate.model,
     protocol: types.protocol_name(protocol),
     effort: candidate.effort,
+    tier: candidate.tier,
     fast: bool_int(candidate.fast),
     cyber_access: candidate.cyber_access,
     context_window: candidate.context_window,
@@ -603,6 +619,7 @@ pub fn read_in(
       let provider = row.provider
       let model = row.model
       let effort = row.effort
+      let tier = row.tier
       let revision = row.revision
       let pinned = row.pinned != 0
       let pin_order = row.pin_order
@@ -620,6 +637,7 @@ pub fn read_in(
         provider,
         model,
         effort,
+        tier,
         fast,
         cyber_access,
         context_window,

@@ -76,6 +76,7 @@ fn host(
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

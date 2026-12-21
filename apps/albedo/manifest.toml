@@ -44,6 +44,7 @@ packages = [
   { name = "albedo_ext_memory", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_clock", "albedo_file", "albedo_sdk", "gleam_erlang", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/memory" },
   { name = "albedo_ext_mistral", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_clock", "albedo_env", "albedo_http", "albedo_model", "albedo_model_stream", "albedo_models_dev", "albedo_openai", "albedo_sdk", "albedo_sse", "gleam_crypto", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/mistral" },
   { name = "albedo_ext_models", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_models_dev", "albedo_sdk", "gleam_erlang", "gleam_stdlib"], source = "local", path = "../../extensions/models" },
+  { name = "albedo_ext_nexus", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_model", "albedo_models_dev", "albedo_openai", "albedo_sdk", "gleam_stdlib"], source = "local", path = "../../extensions/nexus" },
   { name = "albedo_ext_nix", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_sdk", "gleam_stdlib"], source = "local", path = "../../extensions/nix" },
   { name = "albedo_ext_notes", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_model", "albedo_sdk", "albedo_sqlite", "gleam_stdlib", "sqlight"], source = "local", path = "../../extensions/notes" },
   { name = "albedo_ext_openai", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_file", "albedo_http", "albedo_model", "albedo_models_dev", "albedo_openai", "albedo_sdk", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/openai" },
@@ -157,6 +158,7 @@ albedo_ext_mcp = { path = "../../extensions/mcp" }
 albedo_ext_memory = { path = "../../extensions/memory" }
 albedo_ext_mistral = { path = "../../extensions/mistral" }
 albedo_ext_models = { path = "../../extensions/models" }
+albedo_ext_nexus = { path = "../../extensions/nexus" }
 albedo_ext_nix = { path = "../../extensions/nix" }
 albedo_ext_notes = { path = "../../extensions/notes" }
 albedo_ext_openai = { path = "../../extensions/openai" }

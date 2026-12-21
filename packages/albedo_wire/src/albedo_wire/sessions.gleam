@@ -586,6 +586,7 @@ pub type SessionSummary {
     provider_profile: option.Option(common.ID),
     model: option.Option(common.ID),
     effort: option.Option(String),
+    tier: option.Option(String),
     fast: Bool,
     cyber_access: option.Option(SessionSummaryCyberAccess),
     status: SessionStatus,
@@ -640,6 +641,7 @@ pub fn encode_session_summary(value: SessionSummary) -> json.Json {
     ),
     albedo_wire.required("model", json.nullable(value.model, common.encode_id)),
     albedo_wire.required("effort", json.nullable(value.effort, json.string)),
+    albedo_wire.optional("tier", value.tier, json.string),
     albedo_wire.required("fast", json.bool(value.fast)),
     albedo_wire.optional(
       "cyber_access",
@@ -920,6 +922,94 @@ pub fn encode_fast_mode_support(value: FastModeSupport) -> json.Json {
   ])
 }
 
+/// The `SessionTier` schema.
+pub type SessionTier {
+  SessionTier(
+    tier: option.Option(String),
+    support: SessionTierSupport,
+    message: String,
+  )
+}
+
+pub fn encode_session_tier(value: SessionTier) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("tier", json.nullable(value.tier, json.string)),
+    albedo_wire.required("support", encode_session_tier_support(value.support)),
+    albedo_wire.required("message", json.string(value.message)),
+  ])
+}
+
+pub type SessionTierSupportStatus {
+  SessionTierSupportStatusSupported
+  SessionTierSupportStatusUnsupported
+  SessionTierSupportStatusUnknown
+}
+
+pub fn session_tier_support_status_to_string(
+  value: SessionTierSupportStatus,
+) -> String {
+  case value {
+    SessionTierSupportStatusSupported -> "supported"
+    SessionTierSupportStatusUnsupported -> "unsupported"
+    SessionTierSupportStatusUnknown -> "unknown"
+  }
+}
+
+pub fn session_tier_support_status_from_string(
+  value: String,
+) -> Result(SessionTierSupportStatus, Nil) {
+  case value {
+    "supported" -> Ok(SessionTierSupportStatusSupported)
+    "unsupported" -> Ok(SessionTierSupportStatusUnsupported)
+    "unknown" -> Ok(SessionTierSupportStatusUnknown)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_session_tier_support_status(
+  value: SessionTierSupportStatus,
+) -> json.Json {
+  json.string(session_tier_support_status_to_string(value))
+}
+
+pub type SessionTierSupport {
+  SessionTierSupport(
+    status: SessionTierSupportStatus,
+    list: option.Option(List(Tier)),
+    default: option.Option(String),
+    source: option.Option(String),
+    detail: option.Option(String),
+  )
+}
+
+pub fn encode_session_tier_support(value: SessionTierSupport) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required(
+      "status",
+      encode_session_tier_support_status(value.status),
+    ),
+    albedo_wire.optional("list", value.list, fn(item) {
+      json.array(item, encode_tier)
+    }),
+    albedo_wire.optional("default", value.default, json.string),
+    albedo_wire.optional("source", value.source, json.string),
+    albedo_wire.optional("detail", value.detail, json.string),
+  ])
+}
+
+/// The `Tier` schema.
+pub type Tier {
+  Tier(id: String, label: String, detail: option.Option(String))
+}
+
+pub fn encode_tier(value: Tier) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("id", json.string(value.id)),
+    albedo_wire.required("label", json.string(value.label)),
+    albedo_wire.optional("detail", value.detail, json.string),
+  ])
+}
+
 /// The `SessionConfiguration` schema.
 pub type SessionConfiguration {
   SessionConfiguration(
@@ -931,6 +1021,7 @@ pub type SessionConfiguration {
     provider_profile: option.Option(common.ID),
     model: option.Option(common.ID),
     effort: option.Option(String),
+    tier: option.Option(String),
     fast: Bool,
     cyber_access: option.Option(SessionConfigurationCyberAccess),
     context_window: option.Option(Int),
@@ -958,6 +1049,7 @@ pub fn encode_session_configuration(value: SessionConfiguration) -> json.Json {
     ),
     albedo_wire.required("model", json.nullable(value.model, common.encode_id)),
     albedo_wire.required("effort", json.nullable(value.effort, json.string)),
+    albedo_wire.optional("tier", value.tier, json.string),
     albedo_wire.required("fast", json.bool(value.fast)),
     albedo_wire.optional(
       "cyber_access",
@@ -1058,6 +1150,7 @@ pub type SessionPatch {
     provider_profile: option.Option(common.ID),
     model: option.Option(common.ID),
     effort: albedo_wire.Patch(String),
+    tier: albedo_wire.Patch(String),
     fast: option.Option(Bool),
     cyber_access: albedo_wire.Patch(SessionPatchCyberAccess),
     context_window: albedo_wire.Patch(Int),
@@ -1079,6 +1172,7 @@ pub fn session_patch_decoder() -> decode.Decoder(SessionPatch) {
       "provider_profile",
       "model",
       "effort",
+      "tier",
       "fast",
       "cyber_access",
       "context_window",
@@ -1109,6 +1203,11 @@ pub fn session_patch_decoder() -> decode.Decoder(SessionPatch) {
       )
       use effort <- decode.optional_field(
         "effort",
+        albedo_wire.Keep,
+        albedo_wire.patch_decoder(albedo_wire.text_max(100)),
+      )
+      use tier <- decode.optional_field(
+        "tier",
         albedo_wire.Keep,
         albedo_wire.patch_decoder(albedo_wire.text_max(100)),
       )
@@ -1175,6 +1274,7 @@ pub fn session_patch_decoder() -> decode.Decoder(SessionPatch) {
         provider_profile: provider_profile,
         model: model,
         effort: effort,
+        tier: tier,
         fast: fast,
         cyber_access: cyber_access,
         context_window: context_window,
@@ -1834,6 +1934,7 @@ pub type Session {
     provider_profile: option.Option(common.ID),
     model: option.Option(common.ID),
     effort: option.Option(String),
+    tier: option.Option(String),
     fast: Bool,
     cyber_access: option.Option(SessionCyberAccess),
     status: SessionStatus,
@@ -1901,6 +2002,7 @@ pub fn encode_session(value: Session) -> json.Json {
     ),
     albedo_wire.required("model", json.nullable(value.model, common.encode_id)),
     albedo_wire.required("effort", json.nullable(value.effort, json.string)),
+    albedo_wire.optional("tier", value.tier, json.string),
     albedo_wire.required("fast", json.bool(value.fast)),
     albedo_wire.optional(
       "cyber_access",

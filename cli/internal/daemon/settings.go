@@ -1412,7 +1412,7 @@ type CompactAtResult struct {
 	Message, ETag string
 }
 type (
-	ModelSelection        struct{ Provider, Model, Protocol, Effort, ETag, DefaultETag, CyberAccess string }
+	ModelSelection        struct{ Provider, Model, Protocol, Effort, Tier, ETag, DefaultETag, CyberAccess string }
 	ModelSelectionRequest struct {
 		CyberAccess                                    *string // nil leaves mode implicit; empty explicitly selects Standard.
 		Model, Provider, Effort, ETag, AttachmentToken string
@@ -1584,7 +1584,7 @@ func SelectModel(ctx context.Context, conn *Connection, id string, request Model
 		headers.Set("Albedo-Attachment-Token", request.AttachmentToken)
 	}
 	session, err := patchSessionWithHeaders(ctx, conn, id, headers, body)
-	return ModelSelection{Provider: value(session.Value.ProviderProfile), Model: value(session.Value.Model), Effort: value(session.Value.Effort), CyberAccess: value(session.Value.CyberAccess), ETag: session.ETag}, err
+	return ModelSelection{Provider: value(session.Value.ProviderProfile), Model: value(session.Value.Model), Effort: value(session.Value.Effort), Tier: value(session.Value.Tier), CyberAccess: value(session.Value.CyberAccess), ETag: session.ETag}, err
 }
 
 func ChangeModel(ctx context.Context, conn *Connection, id string, request ModelChangeRequest) (ModelSelection, error) {

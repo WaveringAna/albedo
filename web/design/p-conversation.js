@@ -8,6 +8,8 @@ import QuestionScene from './live/QuestionScene.svelte';
 import QuestionSceneSource from './live/QuestionScene.svelte?raw';
 import FaceScene from './live/FaceScene.svelte';
 import FaceSceneSource from './live/FaceScene.svelte?raw';
+import TierScene from './live/TierScene.svelte';
+import TierSceneSource from './live/TierScene.svelte?raw';
 import CodeScene from './live/CodeScene.svelte';
 import CodeSceneSource from './live/CodeScene.svelte?raw';
 
@@ -243,6 +245,31 @@ export default [
     tokens: ['--raised', '--edge', '--focus', '--r-xl'],
     live: { demo: ComposerScene },
     code: [['ComposerScene.svelte', ComposerSceneSource]],
+  },
+  {
+    group: V,
+    id: 'tier',
+    isNew: true,
+    title: 'tier bar',
+    lede: "the provider's tier for this model, a word beside the reasoning level. the extension names the tiers; picking one saves it on the session.",
+    demo: live('demo'),
+    do: [
+      'mark a tier the extension no longer offers',
+      'name the provider default in the menu',
+    ],
+    dont: ['offer a tier the extension did not list'],
+    keys: [
+      ['↑ ↓', 'moves through the menu'],
+      ['Enter', 'picks the tier'],
+      ['Esc', 'closes the menu'],
+    ],
+    a11y: [
+      'the word is a button that names the tier and whether it follows the provider default',
+      'each menu row is a <code>menuitemradio</code> with its checked state',
+    ],
+    tokens: ['--muted', '--danger', '--hover'],
+    live: { demo: TierScene },
+    code: [['TierScene.svelte', TierSceneSource]],
   },
   {
     group: V,

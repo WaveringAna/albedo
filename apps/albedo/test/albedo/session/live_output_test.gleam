@@ -44,6 +44,7 @@ fn with_state(
       session_info.Idle,
       None,
       None,
+      None,
       False,
       None,
       None,

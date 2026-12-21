@@ -125,6 +125,7 @@ fn route_through(
         info.model,
         info.protocol,
         effort,
+        info.tier,
         info.fast,
         info.cyber_access,
       )
@@ -141,6 +142,7 @@ fn route_through(
         other.model,
         other.protocol,
         option.then(effort, fn(_) { other.effort }),
+        option.None,
         False,
         option.None,
       )
@@ -494,6 +496,93 @@ pub fn fast_mode(
         effort,
       )
   }
+}
+
+pub fn tiers(
+  state: session_state.State(message),
+  provider: String,
+  model: String,
+  protocol: albedo_types.Protocol,
+  effort: option.Option(String),
+  tier: option.Option(String),
+) -> extension.Tiers {
+  case configuration.named(state.home, provider) {
+    Error(failure) -> extension.TiersUnknown(configuration.explain(failure))
+    Ok(profile) ->
+      runtime.tiers(
+        state.host,
+        state.info.id,
+        state.home,
+        provider,
+        profile.extension,
+        model,
+        protocol,
+        effort,
+        tier,
+      )
+  }
+}
+
+pub fn read_tier(
+  state: session_state.State(message),
+) -> Result(json.Json, String) {
+  let support =
+    tiers(
+      state,
+      state.info.provider,
+      state.info.model,
+      state.info.protocol,
+      state.info.effort,
+      state.info.tier,
+    )
+  let #(fields, detail) = case support {
+    extension.Tiers(list, default, source) -> #(
+      [
+        #("status", json.string("supported")),
+        #(
+          "list",
+          json.array(list, fn(item) {
+            json.object([
+              #("id", json.string(item.id)),
+              #("label", json.string(item.label)),
+              #("detail", json.nullable(item.detail, json.string)),
+            ])
+          }),
+        ),
+        #("default", json.nullable(default, json.string)),
+        #("source", json.string(source)),
+      ],
+      case list {
+        [] -> "this model offers no tiers"
+        _ -> "choose a tier, or clear it for the default"
+      },
+    )
+    extension.TiersUnavailable(reason) -> #(
+      [
+        #("status", json.string("unsupported")),
+        #("detail", json.string(reason)),
+      ],
+      reason,
+    )
+    extension.TiersUnknown(reason) -> #(
+      [
+        #("status", json.string("unknown")),
+        #("detail", json.string(reason)),
+      ],
+      "support cannot be verified: " <> reason,
+    )
+  }
+  let chosen = case state.info.tier {
+    option.Some(id) -> id
+    option.None -> "default"
+  }
+  Ok(
+    json.object([
+      #("tier", json.nullable(state.info.tier, json.string)),
+      #("support", json.object(fields)),
+      #("message", json.string("tier is " <> chosen <> " (" <> detail <> ").")),
+    ]),
+  )
 }
 
 pub fn read_fast(

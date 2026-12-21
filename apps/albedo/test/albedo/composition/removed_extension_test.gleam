@@ -81,6 +81,7 @@ fn begin(
       session_info.Idle,
       None,
       None,
+      None,
       False,
       None,
       None,
@@ -161,6 +162,7 @@ pub fn isolated() -> Nil {
       "gpt",
       types.Responses,
       None,
+      None,
       False,
       None,
     )
@@ -175,6 +177,7 @@ pub fn isolated() -> Nil {
       "antigravity",
       "gemini-3.5-pro-high",
       types.ChatCompletions,
+      None,
       None,
       False,
       None,

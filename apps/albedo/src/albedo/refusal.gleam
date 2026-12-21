@@ -130,6 +130,8 @@ pub type Refusal {
   EffortInvalid
   FastUnsupported(reason: String)
   FastUnknown(reason: String)
+  TierUnsupported(reason: String)
+  TierUnknown(reason: String)
   QueueFull
   ShellCommandConflict
   ShellCommandBusy
@@ -719,6 +721,18 @@ pub fn failure(refusal: Refusal) -> sdk_http_api.Failure {
         400,
         "fast_unknown",
         "cannot verify fast mode: " <> reason,
+      )
+    TierUnsupported(reason) ->
+      sdk_http_api.Failure(
+        400,
+        "tier_unsupported",
+        "tier unavailable: " <> reason,
+      )
+    TierUnknown(reason) ->
+      sdk_http_api.Failure(
+        400,
+        "tier_unknown",
+        "cannot verify tier: " <> reason,
       )
     QueueFull ->
       sdk_http_api.Failure(429, "queue_full", "the session's inbox is full")

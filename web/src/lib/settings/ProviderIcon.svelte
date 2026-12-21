@@ -33,6 +33,7 @@
   // Which mark an extension, connect option or endpoint gets. The generic
   // OpenAI-compatible extension takes its mark from where it sends.
   const byExtension: Record<string, string> = {
+    nexus: 'compatible',
     'opencode-go': 'opencode',
     'opencode-zen': 'opencode',
     openai: 'compatible',

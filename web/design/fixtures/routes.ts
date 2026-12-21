@@ -137,6 +137,21 @@ const paired: Schema['IrohBrowsers'] = {
   ],
 };
 
+const tiers: Schema['SessionTier'] = {
+  tier: null,
+  message: 'tier is default (choose a tier, or clear it for the default).',
+  support: {
+    status: 'supported',
+    list: [
+      { id: 'standard', label: 'standard', detail: null },
+      { id: 'fast', label: 'fast', detail: null },
+      { id: 'ultrafast', label: 'ultrafast', detail: 'lowest latency' },
+    ],
+    default: 'standard',
+    source: "the provider's tier list",
+  },
+};
+
 const ui: Schema['UISettings'] = {
   thinking: true,
   tools: true,
@@ -183,6 +198,7 @@ const routes: Route[] = [
   ['GET', /^\/sessions\/[^/]+\/catalog$/, () => catalog],
   ['GET', /^\/sessions\/[^/]+\/context$/, () => context],
   ['GET', /^\/sessions\/([^/]+)\/configuration$/, ([id]) => configuration(id)],
+  ['GET', /^\/sessions\/[^/]+\/tier$/, () => tiers],
   [
     'GET',
     /^\/extensions\/questions\/sessions\/([^/]+)$/,

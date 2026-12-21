@@ -509,6 +509,7 @@ fn reused_upstream_refreshes(
       "not-claude",
       types.ChatCompletions,
       None,
+      None,
       False,
       None,
       key_environment.empty(),

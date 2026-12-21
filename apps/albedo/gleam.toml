@@ -64,6 +64,7 @@ albedo_ext_mcp = { path = "../../extensions/mcp" }
 albedo_ext_memory = { path = "../../extensions/memory" }
 albedo_ext_mistral = { path = "../../extensions/mistral" }
 albedo_ext_models = { path = "../../extensions/models" }
+albedo_ext_nexus = { path = "../../extensions/nexus" }
 albedo_ext_nix = { path = "../../extensions/nix" }
 albedo_ext_notes = { path = "../../extensions/notes" }
 albedo_ext_openai = { path = "../../extensions/openai" }

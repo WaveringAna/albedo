@@ -2678,6 +2678,52 @@ paths:
       x-albedo-audience: client
       x-albedo-recovery: refresh-before-edit
       x-albedo-acp-other-clients: refused
+  /sessions/{session_id}/tier:
+    get:
+      operationId: getSessionTier
+      summary: Read the session's tier and the tiers its model offers
+      tags:
+        - sessions
+      description: "The session's chosen tier and the provider extension's
+        current tier list for its model. A provider without tier support reports
+        unsupported; a provider whose list cannot be read reports unknown.
+        "
+      responses:
+        '200':
+          description: Tier state and current provider capability.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Vary:
+              $ref: '#/components/headers/Vary'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionTier'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '410':
+          $ref: '#/components/responses/Problem410'
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
   /sessions/{session_id}:
     get:
       operationId: getSession
@@ -15558,6 +15604,14 @@ components:
             - type: string
               maxLength: 100
             - type: 'null'
+        tier:
+          description:
+            The provider extension's tier id for this session. Null follows the
+            provider's default tier.
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
         fast:
           type: boolean
         cyber_access:
@@ -15817,6 +15871,52 @@ components:
           type: string
       required: [fast, support, message]
       additionalProperties: false
+    SessionTier:
+      type: object
+      properties:
+        tier:
+          description:
+            The session's chosen tier id; null follows the provider's default.
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+        support:
+          type: object
+          properties:
+            status:
+              type: string
+              enum: [supported, unsupported, unknown]
+            list:
+              type: array
+              items:
+                $ref: '#/components/schemas/Tier'
+              maxItems: 100
+            default:
+              type: [string, 'null']
+            source:
+              type: [string, 'null']
+            detail:
+              type: [string, 'null']
+          required: [status]
+          additionalProperties: false
+        message:
+          type: string
+      required: [tier, support, message]
+      additionalProperties: false
+    Tier:
+      type: object
+      properties:
+        id:
+          type: string
+          maxLength: 100
+        label:
+          type: string
+          maxLength: 200
+        detail:
+          type: [string, 'null']
+      required: [id, label]
+      additionalProperties: false
     SessionConfiguration:
       type: object
       properties:
@@ -15855,6 +15955,14 @@ components:
             model default; default bypasses the profile override. Other strings
             select an explicit supported level. Null retains legacy unset
             behavior.
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+        tier:
+          description:
+            The provider extension's tier id for this session. Null follows the
+            provider's default tier.
           anyOf:
             - type: string
               maxLength: 100
@@ -15963,6 +16071,15 @@ components:
             model default; default bypasses the profile override. Other strings
             select an explicit supported level. Null restores legacy unset
             behavior. Omission preserves the current choice.
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+        tier:
+          description: >-
+            Choose one of the tiers the provider extension reports for this
+            model; null follows the default tier. Omission preserves the current
+            choice, and changing the model or profile clears it.
           anyOf:
             - type: string
               maxLength: 100

@@ -373,6 +373,7 @@ fn run_op(world: World, before: Model, after: Model, op: Op) -> #(World, Bool) {
             provider_profile: None,
             model: None,
             effort: None,
+            tier: None,
             fast: None,
             cyber_access: None,
             context_window: None,

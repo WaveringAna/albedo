@@ -45,6 +45,7 @@ pub fn extension() -> extension.Extension {
         "codex",
         resolve,
         Some(fast_mode),
+        None,
       )),
       extension.CyberAccessPlugin(blue_mode),
       extension.CyberCatalogPlugin(blue_catalog),

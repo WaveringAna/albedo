@@ -37,6 +37,7 @@ pub fn extension() -> extension.Extension {
         "anthropic-api",
         resolve,
         Some(fn(_) { extension.FastUnavailable(fast_error) }),
+        None,
       )),
     ],
     extension.no_initialise,

@@ -278,6 +278,7 @@ fn create(ledger: store.Store, id: String) -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

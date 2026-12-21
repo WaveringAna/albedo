@@ -35,6 +35,7 @@ pub fn extension() -> extension.Extension {
         provider_name,
         resolve,
         None,
+        None,
       )),
       extension.QuotaPlugin(
         usage_feed.Source(

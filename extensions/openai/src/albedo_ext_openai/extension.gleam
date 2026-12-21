@@ -58,6 +58,7 @@ pub fn extension() -> extension.Extension {
         "openai",
         resolve,
         Some(fast_mode),
+        None,
       )),
       extension.QuotaPlugin(
         usage_feed.Source(

@@ -32,6 +32,7 @@ import albedo_ext_mcp
 import albedo_ext_memory
 import albedo_ext_mistral
 import albedo_ext_models
+import albedo_ext_nexus
 import albedo_ext_nix
 import albedo_ext_notes
 import albedo_ext_openai
@@ -119,6 +120,7 @@ pub fn declared() -> Config {
     // generic openai endpoint lists its own /models; api.openai.com still
     // gets models.dev's full catalog.
     albedo_ext_codex.extension(),
+    albedo_ext_nexus.extension(),
     albedo_ext_openai.extension(),
     albedo_ext_models.extension(),
     // After every other catalog: it answers for any model id a saved agent
@@ -158,10 +160,11 @@ pub fn declared() -> Config {
     "run", "direnv", "nix", "mbx", "work", "mail", "jj", "git", "worktrees",
     "agents", "personas", "schedule", "files", "memory", "links", "instructions",
     "commands", "skills", "paperclips", "questions", "artifacts", "models",
-    "openai", "codex", "opencode-go", "opencode-zen", "bedrock", "claude",
-    "vertex", "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory",
-    "notes", "remote", "browser", "warm", "exa", "perplexity", "mistral",
-    "github-copilot", "web-search", "mcp", "editor-mcp", "anthropic-api", "acp",
+    "openai", "codex", "nexus", "opencode-go", "opencode-zen", "bedrock",
+    "claude", "vertex", "google-ai-studio", "rolling", "snapcompact-memory",
+    "lcm-memory", "notes", "remote", "browser", "warm", "exa", "perplexity",
+    "mistral", "github-copilot", "web-search", "mcp", "editor-mcp",
+    "anthropic-api", "acp",
   ]
   let names = list.map(installed, fn(item) { item.name })
   Config(installed, list.filter(defaults, list.contains(names, _)))

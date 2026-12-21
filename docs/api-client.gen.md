@@ -640,6 +640,12 @@ ACP sessions: only the editor that holds the attachment.
 
 Recovery: `safe-read`.
 
+## getSessionTier
+
+`GET /sessions/{session_id}/tier`
+
+Recovery: `safe-read`.
+
 ## generateSessionTitle
 
 `POST /sessions/{session_id}/title-generation`

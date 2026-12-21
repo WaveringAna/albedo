@@ -1003,6 +1003,7 @@ fn daemon(
         model,
         provider.protocol,
         None,
+        None,
         False,
         None,
       )
@@ -1116,6 +1117,7 @@ fn daemon_route(
       http_sessions.retitle(registry, id, req)
     Patch, ["sessions", id, "fast-mode"] ->
       http_sessions.fast_mode(registry, id, req)
+    Get, ["sessions", id, "tier"] -> http_sessions.tier(registry, id, req)
     Get, ["sessions", id] ->
       http_sessions.read(config, registry, id, req, http_sessions.Snapshot)
     Patch, ["sessions", id, "configuration"] ->
@@ -1395,6 +1397,7 @@ fn protocol_method(path: List(String)) -> response.Response(mist.ResponseData) {
     ["sessions", _] -> Some("GET, PUT, DELETE")
     ["sessions", _, "configuration"] -> Some("GET, PATCH")
     ["sessions", _, "fast-mode"] -> Some("PATCH")
+    ["sessions", _, "tier"] -> Some("GET")
     ["sessions", _, "compactions", _] -> Some("GET, PUT")
     ["sessions", _, "status"]
     | ["sessions", _, "requests"]

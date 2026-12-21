@@ -269,6 +269,7 @@ fn change(
       provider_profile: None,
       model: edit.model,
       effort: option.map(edit.effort, Some),
+      tier: None,
       fast: None,
       cyber_access: None,
       context_window: None,

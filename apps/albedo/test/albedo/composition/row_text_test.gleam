@@ -152,6 +152,7 @@ pub fn source_page_includes_utc_timestamp_in_header_test() -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,

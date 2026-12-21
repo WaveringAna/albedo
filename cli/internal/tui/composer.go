@@ -139,6 +139,9 @@ func (m *ChatModel) handleOverlayKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	if len(m.effortOptions) > 0 {
 		return m.handleEffortKey(msg), true
 	}
+	if len(m.tierOptions) > 0 {
+		return m.handleTierKey(msg), true
+	}
 	// The question dock owns keys while open, except the ones that scroll
 	// the transcript it asks about.
 	if key := msg.String(); m.questions.Focused() && key != "pgup" && key != "pgdown" {
@@ -197,6 +200,26 @@ func (m *ChatModel) handleEffortKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.syncLayout()
 		if msg.String() == "enter" {
 			return func() tea.Msg { return ChatExecuteCommandMsg{Name: "/effort", Args: level} }
+		}
+	case "ctrl+c":
+		m.Close()
+		return func() tea.Msg { return ChatQuitMsg{} }
+	}
+	return nil
+}
+
+func (m *ChatModel) handleTierKey(msg tea.KeyPressMsg) tea.Cmd {
+	switch msg.String() {
+	case "left", "up":
+		m.tierSelected = max(0, m.tierSelected-1)
+	case "right", "down":
+		m.tierSelected = min(len(m.tierOptions)-1, m.tierSelected+1)
+	case "enter", "esc":
+		choice := m.tierOptions[m.tierSelected].Value
+		m.tierOptions = nil
+		m.syncLayout()
+		if msg.String() == "enter" {
+			return func() tea.Msg { return ChatExecuteCommandMsg{Name: "/tier", Args: choice} }
 		}
 	case "ctrl+c":
 		m.Close()
@@ -501,6 +524,14 @@ func (m *ChatModel) handleMouseClick(msg tea.MouseClickMsg, mouse tea.Mouse, lay
 		}
 		return nil
 	}
+	if len(m.tierOptions) > 0 {
+		visible := m.tierVisibleRows()
+		row := mouse.Y - (layout.editorTop + 3)
+		if row >= 0 && row < visible {
+			m.tierSelected = m.tierWindowStart() + row
+		}
+		return nil
+	}
 	if m.frame != nil && mouse.Y >= layout.editorTop {
 		y := mouse.Y - layout.editorTop
 		if y < layout.editorHeight {
@@ -535,7 +566,7 @@ func wheelDirection(button tea.MouseButton) int {
 
 func (m *ChatModel) handleMouseWheel(msg tea.MouseWheelMsg, mouse tea.Mouse, layout chatLayout, point func() transcript.Point) {
 	dir := wheelDirection(msg.Button)
-	if len(m.effortOptions) == 0 && m.frame != nil {
+	if len(m.effortOptions) == 0 && len(m.tierOptions) == 0 && m.frame != nil {
 		y := mouse.Y - layout.menuTop
 		if m.CommandMenu.ScrollVisible(m.TextArea.Value(), m.composerCursor(), y, dir) {
 			return
@@ -547,6 +578,15 @@ func (m *ChatModel) handleMouseWheel(msg tea.MouseWheelMsg, mouse tea.Mouse, lay
 			m.effortSelected = max(0, m.effortSelected-1)
 		case 1:
 			m.effortSelected = min(len(m.effortOptions)-1, m.effortSelected+1)
+		}
+		return
+	}
+	if len(m.tierOptions) > 0 {
+		switch dir {
+		case -1:
+			m.tierSelected = max(0, m.tierSelected-1)
+		case 1:
+			m.tierSelected = min(len(m.tierOptions)-1, m.tierSelected+1)
 		}
 		return
 	}
@@ -656,7 +696,7 @@ func (m *ChatModel) isRecognizedCommand(input string) bool {
 	switch token {
 	case "/a", "/agents", "/sessions", "/q", "/quit", "/exit", "/new", "/persona", "/personas", "/model", "/extensions",
 		"/plugins", "/tree", "/fork", "/btw", "/quota", "/usage", "/stats", "/wrapped", "/context", "/t", "/thinking", "/v", "/verbose",
-		"/status", "/login", "/accounts", "/mouse", "/skills", "/instructions", "/mcp", "/cd", "/effort", "/compact", "/kernel", "/reload",
+		"/status", "/login", "/accounts", "/mouse", "/skills", "/instructions", "/mcp", "/cd", "/effort", "/tier", "/compact", "/kernel", "/reload",
 		"/work", "/paperclips", "/webhooks", "/discord", "/config", "/settings":
 		return true
 	}
@@ -1652,6 +1692,54 @@ func (m *ChatModel) effortSelectorHint() string {
 		hint += " · ctrl+t " + action
 	}
 	return hint
+}
+
+// Tier choices come from what /tier read, like the effort selector does.
+func (m *ChatModel) tierVisibleRows() int {
+	return min(len(m.tierOptions), max(1, m.Height-10))
+}
+
+func (m *ChatModel) tierWindowStart() int {
+	visible := m.tierVisibleRows()
+	return max(0, min(m.tierSelected-visible/2, len(m.tierOptions)-visible))
+}
+
+func (m *ChatModel) tierSelectorView() string {
+	width := m.chatWidth()
+	visible := m.tierVisibleRows()
+	start := m.tierWindowStart()
+	rows := make([]string, 0, visible)
+	for i := start; i < start+visible; i++ {
+		choice := m.tierOptions[i]
+		label := choice.Label
+		if choice.Note != "" {
+			label += " · " + choice.Note
+		}
+		marker, style := "  ", chrome.DefaultStyles.Muted
+		if i == m.tierSelected {
+			marker, style = "● ", chrome.DefaultStyles.Selected.Bold(true)
+		}
+		rows = append(rows, style.Render(ansi.Truncate(marker+label, width, "…")))
+	}
+	return strings.Join(rows, "\n")
+}
+
+func (m *ChatModel) selectedTierLabel() string {
+	if len(m.tierOptions) == 0 {
+		return "default"
+	}
+	return m.tierOptions[m.tierSelected].Label
+}
+
+func (m *ChatModel) tierSelectorDescription() string {
+	if m.tierSource != "" {
+		return "tiers from " + m.tierSource
+	}
+	return ""
+}
+
+func (m *ChatModel) tierSelectorHint() string {
+	return "↑↓ choose · enter · esc"
 }
 
 func (m *ChatModel) usesAdapterEffortDefault() bool {

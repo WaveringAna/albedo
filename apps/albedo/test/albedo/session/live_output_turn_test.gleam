@@ -32,6 +32,7 @@ fn choose(harness: h.Harness, mode: Option(live_output.Mode)) -> Nil {
         provider_profile: None,
         model: None,
         effort: None,
+        tier: None,
         fast: None,
         cyber_access: None,
         context_window: None,

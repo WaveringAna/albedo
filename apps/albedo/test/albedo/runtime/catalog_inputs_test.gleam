@@ -38,6 +38,7 @@ fn bind(
         provider_profile: None,
         model: None,
         effort: None,
+        tier: None,
         fast: None,
         cyber_access: None,
         context_window: None,

@@ -30,6 +30,7 @@ pub fn create(host: runtime.Runtime, id: String, workspace: String) -> Nil {
         session_info.Idle,
         None,
         None,
+        None,
         False,
         None,
         None,
