@@ -381,7 +381,7 @@
       <span class="line">{accountText(name)}</span>
       <span class="chips">
         <Badge>
-          {profile(name).model}{profile(name).effort
+          {modelName({ id: profile(name).model })}{profile(name).effort
             ? ` · ${profile(name).effort}`
             : ''}
         </Badge>{#if settings.default_profile === name}<Badge tone="accent">
@@ -496,14 +496,16 @@
                     {#if !list.some((model) => model.id === p.model)}<option
                         value={p.model}
                       >
-                        {p.model}
+                        {modelName({ id: p.model })}
                       </option>{/if}
                     {#each list as model (model.id)}<option value={model.id}>
-                        {modelName(model)}
+                        {modelName(model, list)}
                       </option>{/each}
                   </Select>
                 {:else if list === undefined}<Select {id} disabled>
-                    <option>{p.model} (loading the list…)</option>
+                    <option>
+                      {modelName({ id: p.model })} (loading the list…)
+                    </option>
                   </Select>
                 {:else}<Input
                     {id}

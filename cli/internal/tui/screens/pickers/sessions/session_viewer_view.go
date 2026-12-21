@@ -579,7 +579,7 @@ func rowModelCell(s daemon.Session, selected bool, width int, st func(lipgloss.S
 	if selected {
 		ms = lipgloss.NewStyle()
 	}
-	model := cmp.Or(chrome.SingleLine(s.Model), "—")
+	model := chrome.ShortModelID(cmp.Or(chrome.SingleLine(s.Model), "—"))
 	switch {
 	case s.Moved != nil:
 		ms, model = chrome.DefaultStyles.Faint, "↗ "+chrome.SingleLine(s.Moved.Host)
@@ -633,7 +633,7 @@ func (m *Viewer) previewMetaLine(s daemon.Session, now time.Time) string {
 		meta = append(meta, chrome.DefaultStyles.Agent.Render("★ pinned"))
 	}
 	if s.Model != "" {
-		meta = append(meta, chrome.DefaultStyles.Muted.Render(chrome.SingleLine(s.Model)))
+		meta = append(meta, chrome.DefaultStyles.Muted.Render(chrome.ShortModelID(chrome.SingleLine(s.Model))))
 	}
 	if s.Workspace != "" {
 		meta = append(meta, chrome.DefaultStyles.Muted.Render(chrome.SingleLine(folder.SessionPlace(s))))

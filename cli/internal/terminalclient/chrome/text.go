@@ -40,6 +40,15 @@ func PlainLines(text string) []string {
 // PlainText sanitizes multiline text while preserving intentional line breaks.
 func PlainText(text string) string { return strings.Join(PlainLines(text), "\n") }
 
+// ShortModelID is for display only. Requests and search use the full id.
+func ShortModelID(id string) string {
+	_, short, ok := strings.CutLast(id, "/")
+	if !ok || short == "" {
+		return id
+	}
+	return short
+}
+
 const UntitledSession = "Untitled session"
 
 // SessionTitle returns the displayed title for a session.

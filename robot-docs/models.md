@@ -83,6 +83,14 @@ as `label`, falling back to the ID for absent or blank names. Names are
 presentation only, and clients send the original ID when selecting or invoking a
 model.
 
+Clients showing a model's ID, or falling back to it for a model with no display
+name, show only the segment after the last `/`. In a provider's model list, an
+ID whose short form another model of the same provider shares keeps the full ID
+so the rows read apart. The terminal and web clients each format this in their
+own presentation layer
+([`format.go`](../cli/internal/tui/screens/pickers/model/format.go),
+[`modelEffort.ts`](../web/src/lib/ui/modelEffort.ts)).
+
 The Codex and Claude catalogs retain upstream `display_name`. The models.dev
 projection keeps each model's `name` through trimming and index reloads.
 Unattributed lookup uses a name only when the reported nonempty names agree.

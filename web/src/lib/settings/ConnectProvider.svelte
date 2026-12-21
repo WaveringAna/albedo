@@ -377,7 +377,7 @@
                   flow.chooseModel(event.currentTarget.value)}
               >
                 {#each flow.list as model (model.id)}<option value={model.id}>
-                    {modelName(model)}
+                    {modelName(model, flow.list)}
                   </option>{/each}
               </Select>
             {:else}<Input

@@ -63,6 +63,11 @@ export function ago(iso: string | null, now = Date.now()): string {
   return `${Math.round(seconds / 60)}m`;
 }
 
+export function shortModelId(id: string): string {
+  const slash = id.lastIndexOf('/');
+  return slash < 0 || slash === id.length - 1 ? id : id.slice(slash + 1);
+}
+
 /** The workspace's last folder, with home shown as ~ and a remote host before it. */
 export function place(workspace: string): string {
   const remote = /^(?:[^/@]+@)?([^/:~][^/:]*):(\/.*)$/.exec(workspace);

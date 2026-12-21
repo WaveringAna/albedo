@@ -15,7 +15,10 @@ const read = async (path) =>
       'utf8',
     ),
   );
-const usage = moduleURL(await read('usage/usage.ts'));
+const format = moduleURL(await read('ui/format.ts'));
+const usage = moduleURL(
+  (await read('usage/usage.ts')).replace("'../ui/format'", `'${format}'`),
+);
 const {
   badges,
   chronotype,
@@ -39,7 +42,11 @@ const {
   wrappedCards,
   wrappedSeason,
 } = await import(
-  moduleURL((await read('usage/recap.ts')).replace("'./usage'", `'${usage}'`))
+  moduleURL(
+    (await read('usage/recap.ts'))
+      .replace("'./usage'", `'${usage}'`)
+      .replace("'../ui/format'", `'${format}'`),
+  )
 );
 
 const flat = (level) => Array.from({ length: 24 }, () => level);
@@ -444,6 +451,25 @@ test('the jokes are made of the numbers', () => {
   assert.match(words(opus), /^59\.1% of every call/);
   const home = cards.find((card) => card.id === 'home');
   assert.match(words(home), /very meta/);
+  const namespaced = wrappedCards(
+    wrapped({
+      report: report(
+        { provider_calls: 100 },
+        {
+          models: [
+            {
+              model: 'accounts/fireworks/routers/deepseek-v4p1-flash-1214',
+              calls: 100,
+              output_tokens: 1,
+            },
+          ],
+        },
+      ),
+    }),
+  ).find((card) => card.id === 'model');
+  assert.deepEqual(namespaced.headline, {
+    words: 'deepseek-v4p1-flash-1214',
+  });
   // Every card wears a kaomoji, and every word is lowercase.
   for (const card of cards) {
     assert.ok(card.kaomoji, card.id);

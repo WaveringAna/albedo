@@ -87,3 +87,15 @@ func TestFooterTargetsOnlyCompleteBindings(t *testing.T) {
 		}
 	})
 }
+
+func TestShortModelIDDropsOnlyTheNamespacePath(t *testing.T) {
+	for id, want := range map[string]string{
+		"claude-opus-5":                          "claude-opus-5",
+		"accounts/fireworks/routers/ultrafast-1": "ultrafast-1",
+		"accounts/fireworks/models/":             "accounts/fireworks/models/",
+	} {
+		if got := ShortModelID(id); got != want {
+			t.Errorf("ShortModelID(%q) = %q, want %q", id, got, want)
+		}
+	}
+}

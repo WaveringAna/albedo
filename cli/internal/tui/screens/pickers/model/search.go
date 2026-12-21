@@ -40,8 +40,8 @@ func mergeModels(seeds []string, listed []daemon.Model) []daemon.Model {
 // matchModel ranks a model against the search words. Each word must fuzzy
 // match the model's name, id or profile name; typing profile and id together
 // is an exact match too.
-func matchModel(names NameStyle, words []string, profile string, model daemon.Model) (rank pickersearch.Rank, hits []int, ok bool) {
-	rank, hits, ok = pickersearch.Match(words, names.ModelLabel(model), model.ID, profile, model.Label)
+func matchModel(words []string, profile string, model daemon.Model, label string) (rank pickersearch.Rank, hits []int, ok bool) {
+	rank, hits, ok = pickersearch.Match(words, label, model.ID, profile, model.Label)
 	if whole := strings.Join(words, ""); ok && whole != "" && whole == pickersearch.Key(profile+model.ID) {
 		rank[0] = 1
 	}
@@ -90,12 +90,13 @@ func filterCatalogModels(names NameStyle, catalog profileCatalog, words []string
 	var group []scoredModelRow
 	allowCyber := !catalog.loading && !catalog.failed
 	for _, model := range catalog.models {
-		if rank, hits, ok := matchModel(names, words, catalog.name, model); ok {
-			group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, hits: hits}, rank})
+		label := names.ModelLabelAmong(model, catalog.models)
+		if rank, hits, ok := matchModel(words, catalog.name, model, label); ok {
+			group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, label: label, hits: hits}, rank})
 		}
 		if allowCyber && model.CyberStatus == "supported" {
-			if rank, hits, ok := pickersearch.Match(words, names.ModelLabel(model), model.ID, catalog.name, "Daybreak Blue", model.Label); ok {
-				group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, hits: hits, cyberAccess: "daybreak_blue"}, rank})
+			if rank, hits, ok := pickersearch.Match(words, label, model.ID, catalog.name, "Daybreak Blue", model.Label); ok {
+				group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, label: label, hits: hits, cyberAccess: "daybreak_blue"}, rank})
 			}
 		}
 	}

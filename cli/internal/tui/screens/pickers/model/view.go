@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalclient/widgets"
 	"albedo/cli/internal/terminalui"
@@ -30,11 +31,11 @@ func (c modelColumns) cluster() int {
 	return c.slots + 5 + c.label
 }
 
-func (r modelRow) displayName(names NameStyle) string {
+func (r modelRow) displayName() string {
 	if r.cyberAccess == "daybreak_blue" {
-		return names.ModelLabel(r.model) + " · Daybreak Blue"
+		return r.label + " · Daybreak Blue"
 	}
-	return names.ModelLabel(r.model)
+	return r.label
 }
 
 func (m *Picker) layout(width int) modelColumns {
@@ -43,7 +44,7 @@ func (m *Picker) layout(width int) modelColumns {
 		if r.typed {
 			continue
 		}
-		c.name = max(c.name, ansi.StringWidth(r.displayName(m.names)))
+		c.name = max(c.name, ansi.StringWidth(r.displayName()))
 		c.slots = max(c.slots, len(effortSteps(r.model.Efforts)))
 		for _, level := range m.effortLevelsFor(r) {
 			c.label = max(c.label, ansi.StringWidth(m.names.effortChoiceLabel(level)))
@@ -110,11 +111,12 @@ func (m *Picker) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 
 // selection is the session's profile, model and effort for the title.
 func (m *Picker) selection() string {
-	label := m.model
+	label := m.names.ModelLabel(daemon.Model{ID: m.model})
 	modelDefault := ""
-	for _, model := range m.catalog(m.profile).models {
+	models := m.catalog(m.profile).models
+	for _, model := range models {
 		if model.ID == m.model {
-			label = m.names.ModelLabel(model)
+			label = m.names.ModelLabelAmong(model, models)
 			modelDefault = model.DefaultEffort
 			break
 		}
@@ -229,7 +231,7 @@ func (m *Picker) row(r modelRow, selected bool, width int, cols modelColumns) st
 	if r.typed {
 		line += nameStyle.Render(ansi.Truncate(r.model.ID, max(1, width/2), "…")) + chrome.DefaultStyles.Faint.Render("  on "+r.profile)
 	} else {
-		line += widgets.MarkedCell(r.displayName(m.names), r.hits, cols.name, nameStyle)
+		line += widgets.MarkedCell(r.displayName(), r.hits, cols.name, nameStyle)
 		if cols.cluster() > 0 {
 			line += "  " + m.ladder(r, selected, cols)
 		}
@@ -299,11 +301,10 @@ func (m *Picker) ladder(r modelRow, selected bool, cols modelColumns) string {
 // facts are what the catalog knows about a row's model, as label and value.
 func (m *Picker) facts(r modelRow) [][2]string {
 	var facts [][2]string
-	switch label := strings.TrimSpace(r.model.Label); {
-	case label == "" || label == r.model.ID:
-	case m.names == NamesIDs:
-		facts = append(facts, [2]string{"name", label})
-	default:
+	if name := strings.TrimSpace(r.model.Label); name != "" && name != r.model.ID && m.names == NamesIDs {
+		facts = append(facts, [2]string{"name", name})
+	}
+	if r.label != r.model.ID {
 		facts = append(facts, [2]string{"model id", r.model.ID})
 	}
 	if r.model.Context > 0 {
@@ -430,7 +431,7 @@ func (m *Picker) details(width, height int) []string {
 
 func (m *Picker) detailHeaderLines(r modelRow, inner int) []string {
 	var lines []string
-	for _, line := range widgets.WrapText(r.displayName(m.names), inner, 2) {
+	for _, line := range widgets.WrapText(r.displayName(), inner, 2) {
 		lines = append(lines, chrome.DefaultStyles.Bold.Render(line))
 	}
 	meta := []string{chrome.DefaultStyles.Muted.Render(r.profile)}

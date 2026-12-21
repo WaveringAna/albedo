@@ -461,7 +461,7 @@
       key: `${profile}/${model}${blue ? ':daybreak_blue' : ''}`,
       profile,
       model,
-      label: entry?.label || model,
+      label: modelName(entry ?? { id: model }, catalog[profile]),
       efforts: entry ? entry.efforts : null,
       defaultEffort: entry?.default_effort ?? null,
       defaultEffortSource: entry?.default_effort_source ?? null,
@@ -850,10 +850,7 @@
           <span class="bit using">
             {#if picked}
               <span class="fixed">using</span>
-              {@const pickedName = `${modelName({
-                id: picked.model,
-                label: picked.label,
-              })}${picked.cyberAccess ? ' · Daybreak Blue' : ''}`}
+              {@const pickedName = `${picked.label}${picked.cyberAccess ? ' · Daybreak Blue' : ''}`}
               <button
                 type="button"
                 class="pick"
@@ -1136,10 +1133,7 @@
               onclick={() => lockModel(row)}
             >
               <span class="name">
-                {modelName({
-                  id: row.model,
-                  label: row.label,
-                })}{row.cyberAccess ? ' · Daybreak Blue' : ''}
+                {row.label}{row.cyberAccess ? ' · Daybreak Blue' : ''}
               </span>
               <span class="note">{row.profile}</span>
               {#if row.blueReason}<span class="availability">

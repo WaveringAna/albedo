@@ -260,10 +260,11 @@ func (m *ChatModel) modelNameCmd() tea.Cmd {
 }
 
 func (m *ChatModel) displayModelName() string {
+	model := daemon.Model{ID: m.Model}
 	if m.modelNameID == m.Model && m.modelNameProfile == m.Provider {
-		return currentModelNameStyle().ModelLabel(daemon.Model{ID: m.Model, Label: m.modelName})
+		model.Label = m.modelName
 	}
-	return m.Model
+	return currentModelNameStyle().ModelLabel(model)
 }
 
 // clearAction drops the live action row; the next action starts a new one.

@@ -304,6 +304,29 @@ func TestChatModelNameIsBoundToSessionGenerationAndProvider(t *testing.T) {
 	}
 }
 
+func TestChatHeaderShortensModelIDWithoutDisplayName(t *testing.T) {
+	before := fields.CurrentPreferences()
+	t.Cleanup(func() { fields.SetPreferences(before) })
+	p := fields.CurrentPreferences()
+	p.Names = fields.NamesIDs
+	fields.SetPreferences(p)
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	router := "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast"
+	short := "deepseek-v4p1-flash-1214-ultrafast"
+	m := NewChatModel(&daemon.Session{ID: "session", Provider: "work", Model: router, Effort: "high"}, daemon.NewChatClient(conn, "session"))
+	defer m.Close()
+	if got := m.displayModelName(); got != short {
+		t.Fatalf("header before metadata: got %q, want %q", got, short)
+	}
+	m, _ = m.Update(chatModelNameMsg{SessionID: m.SessionID, Generation: m.Generation, Profile: m.Provider, Model: m.Model, Label: router, DefaultEffort: "medium", ProfileEffort: "high"})
+	if got := m.displayModelName(); got != short {
+		t.Fatalf("header with an ID label: got %q, want %q", got, short)
+	}
+	if header := m.header(120); strings.Contains(header, "accounts/") {
+		t.Fatalf("header kept the namespace: %s", header)
+	}
+}
+
 func TestMovedRowsSanitizesHostWorkspaceAndDiagnostics(t *testing.T) {
 	t.Run("moved with failed attach note", func(t *testing.T) {
 		m := newTestChatModel(t, &daemon.Session{ID: "s1", Workspace: "/work"})

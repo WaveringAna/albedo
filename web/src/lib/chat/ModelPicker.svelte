@@ -94,6 +94,7 @@
   // Read the active profile's catalog for its names, levels, and defaults.
   let modelEfforts = $state<{
     profile: string;
+    models: Model[];
     byModel: Map<string, Model>;
     profileEffort: string | null;
     icon: string;
@@ -117,6 +118,7 @@
           icon: provider ? iconFor(provider) : '',
           profile: prof,
           revision,
+          models: list,
           byModel: new Map(list.map((m) => [m.id, m])),
           profileEffort: provider?.effort ?? null,
         };
@@ -127,11 +129,12 @@
 
   const modelLabel = $derived.by(() => {
     if (!shownModel) return 'model';
-    const found =
-      modelEfforts?.profile === shownProfile
-        ? modelEfforts.byModel.get(shownModel)
+    const list =
+      modelEfforts && modelEfforts.profile === shownProfile
+        ? modelEfforts.models
         : undefined;
-    return found ? modelName(found) : shownModel;
+    const found = list?.find((model) => model.id === shownModel);
+    return found ? modelName(found, list) : modelName({ id: shownModel });
   });
 
   const knownEfforts = $derived(

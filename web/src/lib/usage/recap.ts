@@ -1,5 +1,6 @@
 import type { components } from '../api.gen';
 import type { ShareCardSpec } from '../ui/parts/share-card';
+import { shortModelId } from '../ui/format';
 import { countText, percentOf } from './usage';
 
 // The yearly recap's words: the daemon returns facts (GET /wrapped, GET /stats)
@@ -364,7 +365,11 @@ export function shareSummary(state: Wrapped): ShareSummary | null {
     },
   ];
   const top = report.models[0];
-  if (top) figures.push({ label: 'model of the year', value: top.model });
+  if (top)
+    figures.push({
+      label: 'model of the year',
+      value: shortModelId(top.model),
+    });
   const type = report.hours.some((count) => count > 0)
     ? chronotype(report.hours)
     : null;
@@ -553,7 +558,7 @@ export function wrappedCards(state: Wrapped): Card[] {
     cards.push({
       id: 'model',
       kicker: 'model of the year',
-      headline: { words: top.model },
+      headline: { words: shortModelId(top.model) },
       lines: [
         share === null || share >= 100
           ? ['every single call. a loyal year.']

@@ -1504,13 +1504,17 @@ under **settings**, **providers**, **advanced**.
 
 During session creation, selecting a model advances to the task, and its
 reasoning word opens the same menu. Model lists and the composer prefer catalog
-display names, falling back to the API ID. The model names browser preference
-selects IDs, lowercase names, or catalog names everywhere through `modelName`,
-`effortName`, and `nameCase` in
-[`modelEffort.ts`](../web/src/lib/ui/modelEffort.ts). Only IDs join the model
-and its level with a colon. IDs and catalog names both remain searchable, and
-IDs appear in model row tooltips. [Models](models.md#reasoning-defaults) owns
-persisted choices and provider resolution.
+display names, falling back to the model ID's last path segment (see
+[display names](models.md#display-names)); a list keeps the full ID for rows
+whose short ID another model of the same provider shares. The model names
+browser preference selects IDs, lowercase names, or catalog names everywhere
+through `modelName`, `effortName`, and `nameCase` in
+[`modelEffort.ts`](../web/src/lib/ui/modelEffort.ts), with `shortModelId` in
+[`format.ts`](../web/src/lib/ui/format.ts) for usage rows, agent cards, and the
+yearly recap. Only IDs join the model and its level with a colon. IDs and
+catalog names both remain searchable, and full IDs appear in model row tooltips.
+[Models](models.md#reasoning-defaults) owns persisted choices and provider
+resolution.
 
 ## Editor MCP servers
 

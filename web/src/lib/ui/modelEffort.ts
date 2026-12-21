@@ -1,11 +1,21 @@
+import { shortModelId } from './format';
 import { prefs } from './prefs.svelte';
 
-export function modelName(model: {
-  id: string;
-  label?: string | null;
-}): string {
-  if (prefs.modelNames === 'ids' || !model.label) return model.id;
-  return nameCase(model.label);
+type ModelRef = { id: string; label?: string | null };
+
+export function modelName(
+  model: ModelRef,
+  provider?: readonly ModelRef[],
+): string {
+  const label = model.label?.trim();
+  if (prefs.modelNames !== 'ids' && label && label !== model.id)
+    return nameCase(label);
+  const short = shortModelId(model.id);
+  const shared = provider?.some(
+    (other) => other.id !== model.id && shortModelId(other.id) === short,
+  );
+  const name = shared ? model.id : short;
+  return prefs.modelNames === 'ids' ? name : nameCase(name);
 }
 
 export function effortName(level: string): string {

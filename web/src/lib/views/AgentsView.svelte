@@ -17,6 +17,7 @@
   import { busy } from '../transcript/live.svelte';
   import LiveFace from '../LiveFace.svelte';
   import Button from '../ui/parts/Button.svelte';
+  import { shortModelId } from '../ui/format';
   import { pixels, zoomFactor } from '../ui/wheel';
 
   // One family as a tree: active branches growing right, closed folds and
@@ -74,7 +75,7 @@
 
   function shortModel(model: string | null | undefined): string {
     if (!model) return 'no model yet';
-    return model.replace(/^claude-/, '');
+    return shortModelId(model).replace(/^claude-/, '');
   }
 
   function snippetOf(session: Session, hideModel = false): string {

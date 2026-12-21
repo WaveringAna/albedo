@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
 )
 
 // NameStyle controls how model and reasoning names are formatted.
@@ -18,12 +19,32 @@ const (
 	NamesPretty
 )
 
-// ModelLabel formats a model according to the selected name style.
 func (s NameStyle) ModelLabel(model daemon.Model) string {
-	if label := strings.TrimSpace(model.Label); label != "" && s != NamesIDs {
+	return s.ModelLabelAmong(model, nil)
+}
+
+func (s NameStyle) ModelLabelAmong(model daemon.Model, provider []daemon.Model) string {
+	if label := strings.TrimSpace(model.Label); label != "" && label != model.ID && s != NamesIDs {
 		return s.nameCase(label)
 	}
-	return model.ID
+	short := chrome.ShortModelID(model.ID)
+	name := short
+	if sharedShortID(short, model.ID, provider) {
+		name = model.ID
+	}
+	if s == NamesIDs {
+		return name
+	}
+	return s.nameCase(name)
+}
+
+func sharedShortID(short, id string, provider []daemon.Model) bool {
+	for _, other := range provider {
+		if other.ID != id && chrome.ShortModelID(other.ID) == short {
+			return true
+		}
+	}
+	return false
 }
 
 // ReasoningName formats a reasoning level according to the selected name style.

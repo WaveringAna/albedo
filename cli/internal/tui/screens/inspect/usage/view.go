@@ -217,15 +217,16 @@ func (m *Model) dayEntry(day usageDisplayDay, scale int64) widgets.ListRow {
 func (m *Model) lineEntry(line daemon.UsageLine, scale int64) widgets.ListRow {
 	who := usageWho(line, m.today.Lines)
 	provider := usageProviderName(line.Provider)
+	name := chrome.ShortModelID(line.Model)
 	return widgets.ListRow{
 		Key:     usageLineKey(line),
 		Section: usageTodaySection,
-		Name:    line.Model,
+		Name:    name,
 		Desc:    who,
 		Tag:     usageTag(line.UsageTotals, scale),
 		Search:  []string{line.Model, line.Profile, line.Account, line.Provider, provider},
 		Detail: func(width int) []string {
-			return usageDetails(line.Model, who+" · "+provider, line.UsageTotals, width)
+			return usageDetails(name, who+" · "+provider, line.UsageTotals, width)
 		},
 	}
 }

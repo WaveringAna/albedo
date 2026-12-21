@@ -7,12 +7,22 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 
+const moduleURL = (code) =>
+  `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+const format = moduleURL(
+  stripTypeScriptTypes(
+    await readFile(
+      new URL('../../../src/lib/ui/format.ts', import.meta.url),
+      'utf8',
+    ),
+  ),
+);
 const source = stripTypeScriptTypes(
   await readFile(
     new URL('../../../src/lib/usage/usage.ts', import.meta.url),
     'utf8',
   ),
-);
+).replace("'../ui/format'", `'${format}'`);
 const {
   HOT,
   accountCap,
@@ -24,6 +34,7 @@ const {
   isToday,
   limitName,
   limitTitle,
+  lineName,
   lineWho,
   observedAge,
   percentOf,
@@ -37,9 +48,7 @@ const {
   standing,
   totalsOf,
   weekdayName,
-} = await import(
-  `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
-);
+} = await import(moduleURL(source));
 
 const NOW = Date.parse('2026-10-25T18:00:00Z');
 const limit = (extra) => ({
@@ -316,6 +325,20 @@ test('a line says who made the calls, with the account when there is one', () =>
       line({ profile: 'me', account: 'other@example.com' }),
     ]),
     'me · me@example.com',
+  );
+});
+
+test('a usage line names its model without the namespace path', () => {
+  assert.equal(lineName(line({ model: 'claude-opus-5' })), 'claude-opus-5');
+  assert.equal(
+    lineName(
+      line({ model: 'accounts/fireworks/routers/deepseek-v4p1-flash-1214' }),
+    ),
+    'deepseek-v4p1-flash-1214',
+  );
+  assert.equal(
+    lineName(line({ model: 'accounts/fireworks/models/' })),
+    'accounts/fireworks/models/',
   );
 });
 

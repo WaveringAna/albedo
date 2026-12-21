@@ -78,6 +78,7 @@ type modelRow struct {
 	profile, cyberAccess string
 	// hits are the byte offsets of the display name's matched characters.
 	hits  []int
+	label string
 	model daemon.Model
 	typed bool
 }

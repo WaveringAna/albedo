@@ -177,11 +177,13 @@ the model.
 Chat headers and the model picker show model IDs by default. When the
 [terminal preferences](#terminal-preferences) ask for display names, they show
 the catalog's display names instead while keeping the session's API ID
-unchanged. The chat loads names through the
-[session-bound model catalog](../cli/internal/daemon/settings.go) when it opens
-or when its model or provider changes. Late replies must match the chat
+unchanged. An ID shows only its last path segment (`accounts/x/routers/y` reads
+`y`), unless another model of the same provider list shares that segment: the
+model list then keeps the full ID for those rows. The chat loads names through
+the [session-bound model catalog](../cli/internal/daemon/settings.go) when it
+opens or when its model or provider changes. Late replies must match the chat
 generation, session, provider, and model before changing the displayed name, and
-missing names or failed reads fall back to the ID.
+missing names or failed reads fall back to the short ID.
 
 The same catalog read retains model and profile reasoning defaults so inherited
 chat headers show the effective level. Unknown levels display
@@ -258,15 +260,16 @@ null, and the menu names each choice's effect and the mode `default` follows.
 `model names` picks `ids` (the default), `lowercase`, or `names`. `/config`
 shows each choice as an example of how it formats one model, while `tui.json`
 stores the choice by name. With `ids`, model rows, the chat header, and
-reasoning levels show the raw model ID and level joined by a colon, such as
-`gpt-5:xhigh`. With `names`, they show the catalog's display names, such as
-`GPT-5 · Extra high`, and with `lowercase`, they show the same names in
-lowercase. Only `ids` joins the model and its level with a colon.
+reasoning levels show the model ID (shortened as above) and level joined by a
+colon, such as `gpt-5:xhigh`. With `names`, they show the catalog's display
+names, such as `GPT-5 · Extra high`, and with `lowercase`, they show the same
+names in lowercase. Only `ids` joins the model and its level with a colon.
 
 Non-name words such as Default, Previous setting, and Provider default match the
 case of the surrounding names and are capitalized only under `names`. The model
 picker's search still matches both the name and the ID, and its details show
-whichever name the row leaves out.
+whichever name the row leaves out, including the full ID when the row shows a
+short one.
 
 `sessionFilter` holds the tokens the start screen lists under
 (`-is:children -is:empty` unless changed), shown in `/config` as **session

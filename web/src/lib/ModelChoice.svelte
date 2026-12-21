@@ -187,6 +187,7 @@
       scored: {
         profile: string;
         model: Model;
+        name: string;
         hits: number[];
         rank: MatchRank;
         blue: boolean;
@@ -197,11 +198,14 @@
       const scored: {
         profile: string;
         model: Model;
+        name: string;
         hits: number[];
         rank: MatchRank;
         blue: boolean;
       }[] = [];
-      for (const m of rowsOf(p)) {
+      const rows = rowsOf(p);
+      for (const m of rows) {
+        const name = modelName(m, rows);
         for (const blue of [
           false,
           ...(allowBlue && m.cyber_access?.status === 'supported'
@@ -212,7 +216,7 @@
             words,
             p.id,
             m.id,
-            modelName(m),
+            name,
             blue || m.cyber_access?.status === 'unknown',
             m.label ?? '',
           );
@@ -220,6 +224,7 @@
             scored.push({
               profile: p.id,
               model: m,
+              name,
               hits: matched.hits,
               rank: matched.rank,
               blue,
@@ -241,6 +246,7 @@
       items: g.scored.map((s) => ({
         profile: s.profile,
         model: s.model,
+        name: s.name,
         hits: s.hits,
         blue: s.blue,
         flatIndex: idx++,
@@ -361,7 +367,7 @@
         >
           <span class="name">
             <span class="id">
-              {#each splitSegments(modelName(item.model), item.hits) as seg}
+              {#each splitSegments(item.name, item.hits) as seg}
                 {#if seg.hit}<mark>{seg.text}</mark>{:else}{seg.text}{/if}
               {/each}
             </span>

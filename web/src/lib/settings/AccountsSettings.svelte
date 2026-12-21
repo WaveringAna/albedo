@@ -349,13 +349,13 @@
   function optionLabel(name: string): string {
     const profile = profiles[name];
     if (profile.agent?.flavor === 'antigravity')
-      return `Antigravity · ${profile.model}`;
+      return `Antigravity · ${modelName({ id: profile.model })}`;
     const siblings = Object.values(profiles).filter(
       (other) => other.extension === profile.extension,
     ).length;
     return siblings > 1 || generic(profile.extension)
       ? `${serviceLabel(profile.extension)} · ${name}`
-      : `${serviceLabel(profile.extension)} · ${profile.model}`;
+      : `${serviceLabel(profile.extension)} · ${modelName({ id: profile.model })}`;
   }
 
   async function fetchModels(name: string) {

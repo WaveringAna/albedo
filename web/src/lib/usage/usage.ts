@@ -1,4 +1,5 @@
 import type { Quota, UsageSummary } from '../api';
+import { shortModelId } from '../ui/format';
 
 /** The days a caller may ask for: today, the week the window charts, or a month. */
 export type UsageDays = 1 | 7 | 30;
@@ -172,7 +173,7 @@ function accountText(account: string, several: boolean): string | null {
   return several ? account.slice(0, 6) : null;
 }
 
-export const lineName = (line: Line): string => line.model;
+export const lineName = (line: Line): string => shortModelId(line.model);
 
 /**
  * Who made a model's calls: its profile, and its account when that says
