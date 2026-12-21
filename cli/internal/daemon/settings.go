@@ -796,6 +796,7 @@ type Account struct {
 	// NeedsSignIn marks a saved sign-in the provider no longer accepts; it
 	// works again after signing in again.
 	NeedsSignIn bool
+	ExpiresAt   *string
 }
 type SignIns struct {
 	Logins   []SignIn
@@ -813,7 +814,7 @@ type (
 )
 
 func accountValue(w protocol.Account) Account {
-	return Account{Provider: w.Provider, ID: w.ID, Label: w.Label, Detail: w.Detail, Kind: w.Kind, Source: w.Source, Endpoint: w.Endpoint, LimitedUntil: value(w.LimitedUntil), Email: value(w.Email), Plan: value(w.Plan), NeedsSignIn: w.NeedsSignIn, RotatedByProfiles: idsToStrings(w.RotatedByProfiles), Selected: len(w.SelectedByProfiles) > 0, SelectedByProfiles: idsToStrings(w.SelectedByProfiles)}
+	return Account{Provider: w.Provider, ID: w.ID, Label: w.Label, Detail: w.Detail, Kind: w.Kind, Source: w.Source, Endpoint: w.Endpoint, LimitedUntil: value(w.LimitedUntil), Email: value(w.Email), Plan: value(w.Plan), NeedsSignIn: w.NeedsSignIn, ExpiresAt: w.ExpiresAt, RotatedByProfiles: idsToStrings(w.RotatedByProfiles), Selected: len(w.SelectedByProfiles) > 0, SelectedByProfiles: idsToStrings(w.SelectedByProfiles)}
 }
 
 func idsToStrings(ids []protocol.ID) []string {

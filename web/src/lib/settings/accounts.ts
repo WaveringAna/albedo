@@ -147,6 +147,31 @@ export function clock(when: Date, now: number): string {
   );
 }
 
+export function keyExpiry(
+  account: Account,
+  now: number,
+): { at: Date; expired: boolean; relative: string; exact: string } | null {
+  if (!account.expires_at) return null;
+  const at = new Date(account.expires_at);
+  if (Number.isNaN(at.getTime())) return null;
+  const expired = at.getTime() <= now;
+  return {
+    at,
+    expired,
+    relative: expired ? 'key expired' : `key expires ${ahead(at, now)}`,
+    exact: at.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }),
+  };
+}
+
+function ahead(at: Date, now: number): string {
+  const minutes = Math.floor((at.getTime() - now) / 60_000);
+  const words = new Intl.RelativeTimeFormat([], { numeric: 'always' });
+  if (minutes >= 1440) return words.format(Math.floor(minutes / 1440), 'day');
+  if (minutes >= 60) return words.format(Math.floor(minutes / 60), 'hour');
+  if (minutes >= 1) return words.format(minutes, 'minute');
+  return 'in under a minute';
+}
+
 export type Status =
   | { kind: 'ready'; text: string }
   | { kind: 'limited'; text: string; until: Date }
@@ -154,6 +179,8 @@ export type Status =
 
 export function status(account: Account, now: number): Status {
   if (account.needs_sign_in) return { kind: 'sign-in', text: 'needs sign-in' };
+  if (keyExpiry(account, now)?.expired)
+    return { kind: 'sign-in', text: 'key expired' };
   const until = limitEnds(account, now);
   if (until)
     return {
@@ -217,7 +244,10 @@ export function signOutConsequence(
   const rest = signIns(account.provider, accounts).filter(
     (other) => other.id !== account.id,
   );
+  const kept = services.find(
+    (entry) => entry.extension === account.provider,
+  )?.kept;
   return rest.length
     ? `${service} keeps running on ${rest.map((other) => other.label).join(', ')}.`
-    : `${service} models stop working and its setup is removed. Sessions keep their history.`;
+    : `${service} models stop working and its setup is removed. Sessions keep their history.${kept ? ` ${kept}` : ''}`;
 }

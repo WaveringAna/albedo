@@ -714,7 +714,7 @@ func mcpServers(settings daemon.Settings) map[string]config.MCPServer {
 }
 
 func accountLead(a daemon.Account, now time.Time) string {
-	if a.NeedsSignIn {
+	if needsSignIn(a, now) {
 		return chrome.DefaultStyles.Error.Render("✕")
 	}
 	if _, limited := limitedUntil(a, now); limited {
@@ -726,6 +726,9 @@ func accountLead(a daemon.Account, now time.Time) string {
 func accountTag(a daemon.Account, now time.Time) string {
 	if a.NeedsSignIn {
 		return chrome.DefaultStyles.Error.Render("needs sign-in")
+	}
+	if keyExpired(a, now) {
+		return chrome.DefaultStyles.Error.Render("key expired")
 	}
 	until, limited := limitedUntil(a, now)
 	if !limited {

@@ -117,7 +117,7 @@ func newWizardDaemon(t *testing.T, models ...string) (*wizardDaemon, *daemon.Con
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "saved-key", "provider": body["provider"], "label": "", "detail": "", "kind": "key", "source": "saved",
-				"endpoint": body["endpoint"], "limited_until": nil, "email": nil, "plan": nil, "needs_sign_in": false, "selected_by_profiles": []string{}, "rotated_by_profiles": []string{},
+				"endpoint": body["endpoint"], "limited_until": nil, "email": nil, "plan": nil, "needs_sign_in": false, "expires_at": nil, "selected_by_profiles": []string{}, "rotated_by_profiles": []string{},
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/models":
 			items := []any{}

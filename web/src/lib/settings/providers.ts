@@ -70,9 +70,26 @@ export const providerLabel = (extension: string, declared?: string) =>
  * service is called and which models it brings. One table, so the wording is
  * easy to change; it matches the TUI's (cli/internal/tui).
  */
-export const services: { extension: string; label: string; blurb: string }[] = [
+export const services: {
+  extension: string;
+  label: string;
+  blurb: string;
+  note?: string;
+  again?: string;
+  /** appended to the sign-out text, and only when the last account goes. */
+  kept?: string;
+}[] = [
   { extension: 'claude', label: 'Claude', blurb: 'Opus, Sonnet, Haiku' },
   { extension: 'codex', label: 'ChatGPT', blurb: 'Astra, Sol, Terra, Luna' },
+  {
+    extension: 'nexus',
+    label: 'Fireworks Nexus',
+    blurb: 'router models with fast and spot tiers',
+    note: "Signing in replaces the nexus CLI's key. Browser keys last 7 days.",
+    again:
+      'Sign in as the same user to keep your place in the rotation. A different user joins it.',
+    kept: 'The nexus CLI keeps its own key.',
+  },
 ];
 
 /** Extensions whose API keys are saved as accounts rather than on the profile. */

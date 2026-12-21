@@ -33,7 +33,12 @@ type accountService struct{ Extension, Label, Blurb, Plans string }
 var accountServices = []accountService{
 	{Extension: "claude", Label: "Claude", Blurb: "Opus, Sonnet, Haiku", Plans: "Pro or Max"},
 	{Extension: "codex", Label: "ChatGPT", Blurb: "Astra, Sol, Terra, Luna", Plans: "Plus or Pro"},
+	{Extension: "nexus", Label: "Fireworks Nexus", Blurb: "router models with fast and spot tiers", Plans: "nexus CLI"},
 }
+
+const nexusKeyNote = "Signing in replaces the nexus CLI's key. Browser keys last 7 days."
+
+const nexusRenewNote = "Sign in as the same user to keep your place in the rotation. A different user joins it."
 
 // keyBlurb is what the API key group can reach.
 const keyBlurb = "OpenRouter, Mistral, Bedrock…"
@@ -205,6 +210,36 @@ func limitedUntil(a daemon.Account, now time.Time) (time.Time, bool) {
 	return until, true
 }
 
+func keyExpiry(a daemon.Account) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339, deref(a.ExpiresAt))
+	return at, err == nil
+}
+
+func keyExpired(a daemon.Account, now time.Time) bool {
+	at, ok := keyExpiry(a)
+	return ok && !at.After(now)
+}
+
+func needsSignIn(a daemon.Account, now time.Time) bool {
+	return a.NeedsSignIn || keyExpired(a, now)
+}
+
+func timeLeft(d time.Duration) string {
+	count, unit := int(d/time.Minute), "minute"
+	switch {
+	case d < time.Minute:
+		return "under a minute"
+	case d >= 24*time.Hour:
+		count, unit = int(d/(24*time.Hour)), "day"
+	case d >= time.Hour:
+		count, unit = int(d/time.Hour), "hour"
+	}
+	if count != 1 {
+		unit += "s"
+	}
+	return fmt.Sprintf("%d %s", count, unit)
+}
+
 func clock(t time.Time) string { return t.Local().Format("15:04") }
 
 // allLimited reports a service none of whose accounts can run now, at least
@@ -214,7 +249,7 @@ func (g serviceGroup) allLimited(now time.Time) (time.Time, bool) {
 	for _, a := range g.Accounts {
 		until, limited := limitedUntil(a, now)
 		switch {
-		case a.NeedsSignIn, !limited:
+		case needsSignIn(a, now), !limited:
 			return time.Time{}, false
 		case first.IsZero() || until.Before(first):
 			first = until
@@ -275,7 +310,11 @@ func (m *Model) signOutConsequence(a daemon.Account) string {
 	if len(rest) > 0 {
 		return fmt.Sprintf("%s keeps running on %s.", label, strings.Join(rest, ", "))
 	}
-	return label + " models stop working and its setup is removed. Sessions keep their history."
+	consequence := label + " models stop working and its setup is removed. Sessions keep their history."
+	if a.Provider == "nexus" {
+		consequence += " The nexus CLI keeps its own key."
+	}
+	return consequence
 }
 
 // lastOfService reports that signing out leaves its service nothing to run.
@@ -716,6 +755,9 @@ func accountState(a daemon.Account, now time.Time) (dot, short, long string) {
 	if a.NeedsSignIn {
 		return chrome.DefaultStyles.Error.Render("✕"), chrome.DefaultStyles.Error.Render("sign in again"), chrome.DefaultStyles.Error.Render("needs sign-in")
 	}
+	if keyExpired(a, now) {
+		return chrome.DefaultStyles.Error.Render("✕"), chrome.DefaultStyles.Error.Render("key expired"), chrome.DefaultStyles.Error.Render("key expired · sign in again")
+	}
 	if until, limited := limitedUntil(a, now); limited {
 		return chrome.DefaultStyles.Warning.Render("◐"), chrome.DefaultStyles.Warning.Render("back " + clock(until)), chrome.DefaultStyles.Warning.Render("limited until " + clock(until))
 	}
@@ -794,6 +836,7 @@ func (m *Model) accountPane(a daemon.Account, width int) []string {
 	if blurb != "" {
 		lines = append(lines, widgets.FactRows("models", blurb, width)...)
 	}
+	lines = append(lines, keyExpiryRows(a, m.now(), width)...)
 	g, grouped := m.groupOf(a)
 	if grouped && g.rotates() {
 		place := slices.IndexFunc(g.Accounts, func(o daemon.Account) bool { return o.ID == a.ID }) + 1
@@ -812,8 +855,8 @@ func (m *Model) accountPane(a daemon.Account, width int) []string {
 	switch {
 	case a.Source == "env":
 		lines = append(lines, widgets.PaneNote("This account comes from the daemon's environment. Change or remove it there.", width)...)
-	case a.NeedsSignIn:
-		lines = append(lines, widgets.PaneNote(service+" ended this sign-in. Press enter to sign in again and keep this account's place in the rotation. Rotation skips the account until then.", width)...)
+	case needsSignIn(a, m.now()):
+		lines = append(lines, signInAgainNote(a, service, width)...)
 	case grouped && all:
 		lines = append(lines, widgets.PaneNote(fmt.Sprintf("Every %s account is limited. Sessions on %s wait until %s.", service, service, clock(back)), width)...)
 		if other := m.readyServiceBesides(a.Provider); other != "" {
@@ -826,10 +869,25 @@ func (m *Model) accountPane(a daemon.Account, width int) []string {
 	return lines
 }
 
+func keyExpiryRows(a daemon.Account, now time.Time, width int) []string {
+	at, ok := keyExpiry(a)
+	if !ok || !at.After(now) {
+		return nil
+	}
+	return widgets.FactRows("key", "expires in "+timeLeft(at.Sub(now))+" · "+at.Local().Format("Jan 2 15:04"), width)
+}
+
+func signInAgainNote(a daemon.Account, service string, width int) []string {
+	if a.NeedsSignIn {
+		return widgets.PaneNote(service+" ended this sign-in. Press enter to sign in again and keep this account's place in the rotation. Rotation skips the account until then.", width)
+	}
+	return widgets.PaneNote("This key expired. Press enter to sign in again and keep this account's place in the rotation.", width)
+}
+
 // limitNote offers to clear a limited account's limit, which the provider
 // may have lifted before the time it named.
 func limitNote(a daemon.Account, now time.Time, service string, width int) []string {
-	if _, limited := limitedUntil(a, now); !limited || a.NeedsSignIn {
+	if _, limited := limitedUntil(a, now); !limited || needsSignIn(a, now) {
 		return nil
 	}
 	return widgets.PaneNote("ctrl+l clears the limit if "+service+" lifted it early.", width)
@@ -843,7 +901,7 @@ func (m *Model) readyServiceBesides(extension string) string {
 			continue
 		}
 		for _, a := range g.Accounts {
-			if _, limited := limitedUntil(a, m.now()); !limited && !a.NeedsSignIn {
+			if _, limited := limitedUntil(a, m.now()); !limited && !needsSignIn(a, m.now()) {
 				return g.Label
 			}
 		}
@@ -851,15 +909,27 @@ func (m *Model) readyServiceBesides(extension string) string {
 	return ""
 }
 
+func (g serviceGroup) joinNote(subject string) string {
+	if g.Extension == "nexus" {
+		return nexusRenewNote
+	}
+	return fmt.Sprintf("%s joins the rotation as #%d.", subject, len(g.Accounts)+1)
+}
+
 // servicePane is what adding an account to a service says.
 func (m *Model) servicePane(g serviceGroup) func(int) []string {
 	return func(width int) []string {
 		lines := widgets.PaneTitle(g.Label, g.Blurb, width)
-		note := "enter opens " + g.Label + "'s sign-in page in your browser. Nothing else to answer."
+		note := "enter opens the " + g.Label + " sign-in page in your browser. Nothing else to answer."
 		if len(g.Accounts) > 0 {
-			note = fmt.Sprintf("enter opens %s's sign-in page in your browser. The new account joins the rotation as #%d.", g.Label, len(g.Accounts)+1)
+			note = fmt.Sprintf("enter opens the %s sign-in page in your browser. %s", g.Label, g.joinNote("The new account"))
 		}
-		return append(lines, widgets.PaneNote(note, width)...)
+		lines = append(lines, widgets.PaneNote(note, width)...)
+		if g.Extension == "nexus" {
+			lines = append(lines, "")
+			lines = append(lines, widgets.PaneNote(nexusKeyNote, width)...)
+		}
+		return lines
 	}
 }
 
@@ -914,7 +984,7 @@ func (m *Model) pendingPane(width int) []string {
 	case m.reSignIn != "":
 		note += " It keeps its place in the rotation."
 	case len(g.Accounts) > 0:
-		note += fmt.Sprintf(" It joins the rotation as #%d.", len(g.Accounts)+1)
+		note += " " + g.joinNote("It")
 	}
 	return append(lines, widgets.PaneNote(note, width)...)
 }
@@ -969,7 +1039,7 @@ func (m *Model) accountRowHints(account daemon.Account) []chrome.Hint {
 	if account.Source == "env" {
 		return slices.Concat([]chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}, lift, []chrome.Hint{{Key: "esc", Does: "back"}})
 	}
-	if account.NeedsSignIn {
+	if needsSignIn(account, m.now()) {
 		return []chrome.Hint{{Key: "enter", Does: "sign in again"}, {Key: chrome.VerticalKeys, Does: "select"}, {Key: "ctrl+d", Does: "sign out"}, {Key: "esc", Does: "back"}}
 	}
 	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}
@@ -1150,7 +1220,7 @@ func (m *Model) saveRotation(g serviceGroup, order []string, mode string) tea.Cm
 	m.Error, m.Status = "", ""
 	label, detail := rotationMode(mode)
 	m.rotationNote = g.Label + ": " + label + ". " + detail
-	m.listBusy = "saving " + g.Label + "'s rotation…"
+	m.listBusy = "saving the " + g.Label + " rotation…"
 	m.buildChoosePicker()
 	m.Step = StepSaving
 	conn, extension := m.Conn, g.Extension
@@ -1183,7 +1253,7 @@ func (m *Model) chooseAccountsRow(id string) tea.Cmd {
 		return m.signInInline(provider, "")
 	case strings.HasPrefix(id, rowAccount):
 		if a, ok := m.accountByID(strings.TrimPrefix(id, rowAccount)); ok {
-			if a.NeedsSignIn {
+			if needsSignIn(a, m.now()) {
 				return m.signInInline(a.Provider, a.ID)
 			}
 			if m.destination == ToolSignIns && a.Source != "env" {

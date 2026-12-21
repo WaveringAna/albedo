@@ -58,6 +58,17 @@ func init() {
 			m.Accounts[0].NeedsSignIn = true
 			startInline(m, "claude", "me")
 		})},
+		tuishots.State{Name: "nexus-key-expires", View: accountsShot(func(m *Model) { nexusAccount(m, soon(6*24*time.Hour+23*time.Hour)) })},
+		tuishots.State{Name: "nexus-key-expired", View: accountsShot(func(m *Model) { nexusAccount(m, soon(-time.Hour)) })},
+		tuishots.State{Name: "nexus-add-row", View: accountsShot(func(m *Model) {
+			nexusAccount(m, soon(6*24*time.Hour))
+			focusLoginRow(m, rowAdd+"nexus")
+		})},
+		tuishots.State{Name: "nexus-sign-out", View: accountsShot(func(m *Model) { nexusAccount(m, soon(6*24*time.Hour)) }, tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})},
+		tuishots.State{Name: "nexus-signing-in", View: accountsShot(func(m *Model) {
+			nexusAccount(m, soon(6*24*time.Hour))
+			startInline(m, "nexus", "")
+		})},
 		tuishots.State{Name: "api-keys", View: accountsShot(func(m *Model) {
 			or, ms := "https://openrouter.ai/api/v1", "https://api.mistral.ai/v1"
 			m.Accounts = append(m.Accounts[:1:1], m.Accounts[2],
@@ -125,6 +136,13 @@ func accountsFixture() []daemon.Account {
 		{Provider: "claude", ID: "work", Label: "work@studio.io", Email: "work@studio.io", Plan: "Pro", Kind: "model", Source: "saved", LimitedUntil: soon(2 * time.Hour), RotatedByProfiles: []string{"claude"}},
 		{Provider: "codex", ID: "gpt", Label: "regent@hey.com", Plan: "Pro", Kind: "model", Source: "saved"},
 	}
+}
+
+func nexusAccount(m *Model, expires string) {
+	m.SignIns = append(m.SignIns, daemon.SignIn{Provider: "nexus", Label: "Fireworks", Kind: "model", Flows: []string{"manual"}})
+	m.Accounts = append(m.Accounts, daemon.Account{Provider: "nexus", ID: "cli:ana", Label: "ana@example.com", Kind: "model", Source: "saved", Endpoint: new("https://api.fireworks.ai/inference/v1"), ExpiresAt: &expires})
+	m.buildChoosePicker()
+	focusLoginRow(m, rowAccount+"cli:ana")
 }
 
 // accountsSignIns are the sign-ins the daemon offers in the fixtures.

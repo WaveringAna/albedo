@@ -44,6 +44,7 @@
   import {
     allLimited,
     clock,
+    keyExpiry,
     keyName,
     moved,
     rotationModes,
@@ -208,7 +209,10 @@
   );
   const loginFor = (extension: string) =>
     modelLogins.find((provider) => provider.id === extension);
-  const serviceLabel = (id: string) => providerLabel(id, loginFor(id)?.label);
+  const serviceOf = (extension: string) =>
+    services.find((service) => service.extension === extension);
+  const serviceLabel = (id: string) =>
+    serviceOf(id)?.label ?? providerLabel(id, loginFor(id)?.label);
   const leading = services.map((service) => service.extension);
   // The main three first, then any other sign-in service by name.
   const known = $derived([
@@ -281,9 +285,7 @@
   );
   const antigravity = agentForms.find((option) => option.id === 'agy')!;
   const blurb = (extension: string) =>
-    services.find((service) => service.extension === extension)?.blurb ??
-    loginFor(extension)?.detail ??
-    '';
+    serviceOf(extension)?.blurb ?? loginFor(extension)?.detail ?? '';
 
   /** Whether a service has a ready account: where to send someone whose service is all limited. */
   const ready = (extension: string) =>
@@ -437,6 +439,7 @@
   mode: Rotation,
 )}
   {@const state = status(account, now)}
+  {@const expiry = keyExpiry(account, now)}
   {@const login = account.kind === 'model' ? loginFor(account.provider) : null}
   {@const rotating = order.length > 1}
   {@const env = account.source === 'env'}
@@ -592,6 +595,11 @@
           </MenuButton>
         {/if}
       </div>
+      {#if expiry}<p class="expiry" class:expired={expiry.expired}>
+          <time datetime={account.expires_at}>
+            {expiry.expired ? 'expired' : expiry.relative} · {expiry.exact}
+          </time>
+        </p>{/if}
     {/if}
     {#if confirming === account.id}
       <div class="confirm" role="group" aria-label="Confirm sign-out">
@@ -740,6 +748,9 @@
         {#if rotating}<p class="mode">
             {rotationModes.find((mode) => mode.id === rotation.mode)?.detail}.
           </p>{/if}
+        {#if serviceOf(extension)?.note}<p class="mode">
+            {serviceOf(extension)?.note}
+          </p>{/if}
         {#if back}
           <div class="banner warn" role="status">
             <Icon name="triangle-alert" />
@@ -762,7 +773,8 @@
             provider={login}
             title={`Finish signing in to ${label} in your browser`}
             hint={order.length
-              ? `It joins as #${order.length + 1}.`
+              ? (serviceOf(extension)?.again ??
+                `It joins as #${order.length + 1}.`)
               : 'Your browser opened the sign-in page.'}
             ondone={async () => {
               adding = null;
@@ -1416,6 +1428,15 @@
     color: var(--warning);
   }
   .state.sign-in {
+    color: var(--danger);
+  }
+  .expiry {
+    margin: calc(-1 * var(--space-3)) 0 var(--space-3);
+    color: var(--muted);
+    font-size: calc(var(--type-sm) * var(--ui-scale));
+    font-variant-numeric: tabular-nums;
+  }
+  .expiry.expired {
     color: var(--danger);
   }
   .rename label {

@@ -447,9 +447,13 @@ func (m *Model) handleSignInStatusError(msg signInStatusMsg) (Model, tea.Cmd) {
 func (m *Model) completeSignIn(msg signInStatusMsg) (Model, tea.Cmd) {
 	m.LoginID = ""
 	m.profilesStale = true
-	for _, account := range msg.Accounts {
+	for n, account := range msg.Accounts {
 		if i := slices.IndexFunc(m.Accounts, func(a daemon.Account) bool { return a.ID == account.ID }); i >= 0 {
 			m.Accounts[i] = account
+			if n == 0 && m.inline {
+				// only the first account is the one just added.
+				m.reSignIn = account.ID
+			}
 		} else {
 			m.Accounts = append(m.Accounts, account)
 		}

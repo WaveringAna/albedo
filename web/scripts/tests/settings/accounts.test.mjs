@@ -38,6 +38,7 @@ const account = (id, extra = {}) => ({
   source: 'saved',
   endpoint: null,
   limited_until: null,
+  expires_at: null,
   email: null,
   plan: null,
   needs_sign_in: false,
@@ -159,4 +160,58 @@ test('status, and when every account is limited', () => {
   );
   assert.equal(accounts.allLimited([later, past], now), null);
   assert.equal(accounts.allLimited([expired], now), null);
+});
+
+test('a key expiry reads relative and exact, and an expired key needs sign-in', () => {
+  const now = Date.parse('2026-12-21T19:38:01.566Z');
+  const nexus = (expires_at) =>
+    account('n', {
+      provider: 'nexus',
+      endpoint: 'https://api.fireworks.ai/inference/v1',
+      expires_at,
+    });
+  const week = accounts.keyExpiry(nexus('2026-12-28T19:38:01.566Z'), now);
+  assert.equal(week.expired, false);
+  assert.equal(week.relative, 'key expires in 7 days');
+  assert.equal(week.at.toISOString(), '2026-12-28T19:38:01.566Z');
+  assert.ok(week.exact.length > 0);
+  assert.equal(
+    accounts.keyExpiry(nexus('2026-12-21T22:00:00Z'), now).relative,
+    'key expires in 2 hours',
+  );
+  assert.equal(
+    accounts.keyExpiry(nexus('2026-12-21T19:50:00Z'), now).relative,
+    'key expires in 11 minutes',
+  );
+  assert.equal(
+    accounts.keyExpiry(nexus('2026-12-21T19:38:30Z'), now).relative,
+    'key expires in under a minute',
+  );
+  assert.equal(
+    accounts.status(nexus('2026-12-28T19:38:01.566Z'), now).kind,
+    'ready',
+  );
+  const gone = nexus('2026-12-21T19:38:01.566Z');
+  assert.equal(accounts.keyExpiry(gone, now).expired, true);
+  assert.deepEqual(accounts.status(gone, now), {
+    kind: 'sign-in',
+    text: 'key expired',
+  });
+  assert.equal(accounts.keyExpiry(nexus(null), now), null);
+  assert.equal(accounts.keyExpiry(nexus('soon'), now), null);
+  assert.equal(accounts.status(nexus('soon'), now).kind, 'ready');
+  assert.equal(accounts.allLimited([gone], now), null);
+});
+
+test('signing out of the last nexus account says the CLI keeps its key', () => {
+  const nexus = account('n', { provider: 'nexus' });
+  assert.equal(
+    accounts.signOutConsequence(nexus, [nexus]),
+    'Fireworks Nexus models stop working and its setup is removed. Sessions keep their history. The nexus CLI keeps its own key.',
+  );
+  const claude = account('c');
+  assert.equal(
+    accounts.signOutConsequence(claude, [claude]),
+    'Claude models stop working and its setup is removed. Sessions keep their history.',
+  );
 });
