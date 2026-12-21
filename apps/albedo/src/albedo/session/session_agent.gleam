@@ -822,18 +822,6 @@ fn sized(
   let reported = size.total([size.Measured(context.used, size.ReportedUsage)])
   let size = Some(reported)
   case observation {
-    // The strategy described the size it estimated, which the report
-    // replaces.
-    Some(compaction.Observation(size: Some(estimated), ..) as observation) ->
-      compaction.Observation(
-        ..observation,
-        size:,
-        source: string.replace(
-          observation.source,
-          size.describe_total(estimated),
-          size.describe_total(reported),
-        ),
-      )
     Some(observation) -> compaction.Observation(..observation, size:)
     None ->
       compaction.Observation(

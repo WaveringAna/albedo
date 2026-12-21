@@ -132,7 +132,7 @@ fn folding(asks: Subject(Ask)) -> extension.Extension {
             Some(compaction.Observation(
               strategy: "folding",
               status: "not_needed",
-              source: "test",
+              source: "before handoff: " <> size.describe_total(total),
               history_source: "test",
               trigger_tokens: option.map(window, fn(tokens) { tokens / 2 }),
               input_limit_tokens: window,
@@ -620,6 +620,14 @@ pub fn isolated() -> Nil {
   assert string.contains(earlier, "FOLD-zq SUMMARY-zq")
   assert string.contains(earlier, "OLD2-zq")
   assert !string.contains(earlier, "OLD1-zq")
+  let assert Ok(context_snapshot.Ready(compaction: detail, ..)) =
+    session.prepared_context(b.session, None)
+  // The agent measured the conversation, not the strategy's earlier estimate.
+  let assert Some(source) = context_snapshot.compaction_source(detail)
+  assert string.starts_with(
+    source,
+    "from the provider's reported usage; before handoff: no provider numbers",
+  )
   io.println("folded before the agent read it")
 
   // While a cell of a turn still runs, the inspector already shows the size
