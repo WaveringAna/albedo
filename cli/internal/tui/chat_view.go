@@ -74,7 +74,7 @@ func (m *ChatModel) chatLayout() chatLayout {
 	case len(m.effortOptions) != 0:
 		l.inputRows = 4 + m.effortVisibleRows()
 	case len(m.tierOptions) != 0:
-		l.inputRows = 4 + m.tierVisibleRows()
+		l.inputRows = 3 + m.tierVisibleRows()
 	case m.questions.Focused():
 		l.inputRows = len(m.questions.DockRows(m.chatWidth(), m.Height))
 	default:
@@ -626,7 +626,6 @@ func (m *ChatModel) populatePageInput(page *terminalui.Conversation, width int) 
 		page.Input = []string{
 			"",
 			chrome.DefaultStyles.Bold.Render(ansi.Truncate("tier · "+m.selectedTierLabel(), width, "")),
-			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.tierSelectorDescription(), width, "…")),
 			m.tierSelectorView(),
 			chrome.DefaultStyles.Faint.Render(ansi.Truncate(m.tierSelectorHint(), width, "")),
 		}

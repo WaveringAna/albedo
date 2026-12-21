@@ -526,7 +526,7 @@ func (m *ChatModel) handleMouseClick(msg tea.MouseClickMsg, mouse tea.Mouse, lay
 	}
 	if len(m.tierOptions) > 0 {
 		visible := m.tierVisibleRows()
-		row := mouse.Y - (layout.editorTop + 3)
+		row := mouse.Y - (layout.editorTop + 2)
 		if row >= 0 && row < visible {
 			m.tierSelected = m.tierWindowStart() + row
 		}
@@ -1694,7 +1694,6 @@ func (m *ChatModel) effortSelectorHint() string {
 	return hint
 }
 
-// Tier choices come from what /tier read, like the effort selector does.
 func (m *ChatModel) tierVisibleRows() int {
 	return min(len(m.tierOptions), max(1, m.Height-10))
 }
@@ -1729,13 +1728,6 @@ func (m *ChatModel) selectedTierLabel() string {
 		return "default"
 	}
 	return m.tierOptions[m.tierSelected].Label
-}
-
-func (m *ChatModel) tierSelectorDescription() string {
-	if m.tierSource != "" {
-		return "tiers from " + m.tierSource
-	}
-	return ""
 }
 
 func (m *ChatModel) tierSelectorHint() string {

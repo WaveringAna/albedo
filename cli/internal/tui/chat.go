@@ -170,7 +170,6 @@ type ChatModel struct {
 	effortOptions []string
 	effortLevels  []string
 	tierOptions   []tierChoice
-	tierSource    string
 	// burstRows is the rendered frame of the trailing run of compact entries.
 	// Its key names every input the rows depend on, so a refresh that changes
 	// nothing redraws nothing, and nothing can ask for a stale frame.
@@ -972,14 +971,9 @@ func (m *ChatModel) applyContextWindow(window *int64, model string) {
 	}
 }
 
-// tierChoice is one row of the /tier selector: the provider default or one of
-// the tiers the extension offers, with its note.
 type tierChoice struct{ Value, Label, Note string }
 
-// openCommandTier opens the selector from what /tier read: default first, then
-// every tier the extension offered for this model, on the session's own tier.
 func (m *ChatModel) openCommandTier(result *daemon.TierResult) {
-	m.tierSource = result.Source
 	defaultLabel := result.Default
 	for _, tier := range result.Available {
 		if tier.ID == result.Default {
