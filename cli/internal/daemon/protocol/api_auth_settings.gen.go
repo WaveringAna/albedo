@@ -26,13 +26,16 @@ type Account struct {
 	// Email The sign-in's email when the provider reports one; null for keys, environment accounts, and sign-ins that carry no email. New sign-ins take it as their label until renamed.
 	Email *string `json:"email" nullable:"true"`
 
-	// Endpoint The base url a key account sends to; null for sign-in accounts.
+	// Endpoint The base url a key account sends to; null for sign-in accounts other than a key saved from a provider's CLI.
 	Endpoint *string `json:"endpoint" nullable:"true"`
+
+	// ExpiresAt When the credential stops working, as its provider recorded it; null when unknown. Only a nexus key saved from the nexus CLI has one, read from the CLI's record of the key it holds for the same user. Sign in again to renew it.
+	ExpiresAt *string `json:"expires_at" nullable:"true"`
 
 	// ID Opaque identity. Never infer a resource type or route from its contents.
 	ID ID `json:"id"`
 
-	// Kind `key` is an API key: saved in creds.json, or read from the daemon environment on every request when `source` is `env`.
+	// Kind `key` is an API key: saved in creds.json, or read from the daemon environment on every request when `source` is `env`. A key a sign-in saved from its provider's CLI, such as nexus, is `model`.
 	Kind  string `json:"kind"`
 	Label string `json:"label"`
 

@@ -390,6 +390,7 @@ pub fn put_key(
       provider,
       settings_store.object("accounts", settings_store.read(home, "creds.json")),
       entries,
+      [],
     )
     |> list.filter(has_id(_, id))
   {
@@ -672,7 +673,7 @@ fn saved_projection(
     })
   let key_accounts =
     list.flat_map(key_accounts.providers(), fn(store) {
-      key_projection(store, updated, entries)
+      key_projection(store, updated, entries, logins)
     })
   Ok(#(list.append(oauth_accounts, key_accounts), entries))
 }
@@ -705,7 +706,7 @@ fn env_key_projection(
     key_accounts.environment_values(home, provider, endpoint, keys)
     |> list.filter_map(fn(value) {
       let source = dict.get(value, "source") |> result.unwrap(dyn("saved"))
-      key_descriptor(provider, source, value, entries)
+      key_descriptor(provider, source, credential_store.null(), value, entries)
     })
   })
   |> usort
@@ -721,6 +722,24 @@ fn reported(value: option.Option(String), limit: Int) -> Dynamic {
   case value {
     Some(text) if text != "" -> dyn(scalars.take(text, limit))
     _ -> credential_store.null()
+  }
+}
+
+fn expires_at(reported: option.Option(String)) -> Dynamic {
+  case option.map(reported, albedo_clock.parse_rfc3339) {
+    Some(Ok(at)) if at > 0 -> dyn(albedo_clock.format_rfc3339(at))
+    _ -> credential_store.null()
+  }
+}
+
+fn key_expiry(
+  logins: List(Login),
+  store: String,
+  credential: Object,
+) -> Dynamic {
+  case list.find(logins, fn(login) { login.store == store }) {
+    Ok(login) -> expires_at(login.account(dyn(credential)).expires_at)
+    Error(_) -> credential_store.null()
   }
 }
 
@@ -779,21 +798,21 @@ fn key_projection(
   store: String,
   saved: Object,
   entries: List(#(String, Object)),
+  logins: List(Login),
 ) -> List(Object) {
   credential_store.values(saved, store)
   |> list.filter(fn(credential) { field(credential, "type") == dyn("key") })
-  |> list.filter_map(key_descriptor(store, dyn("saved"), _, entries))
+  |> list.filter_map(fn(credential) {
+    let expiry = key_expiry(logins, store, credential)
+    key_descriptor(store, dyn("saved"), expiry, credential, entries)
+  })
 }
 
-/// The public descriptor of a key account, `source` saying whether creds.json
-/// holds it. A key saved there is `saved` even when its own `source` names
-/// where the key came from, such as nexus's `cli`. A hand-edited creds.json
-/// can hold a malformed key account. One without an ID, or without a label
-/// and a key that bytes can be read from, is an error, so the listing skips it
-/// rather than fail for every account.
+/// a key with source `cli` is listed as a `model` account, the rest as `key`.
 fn key_descriptor(
   store: String,
   source: Dynamic,
+  expires: Dynamic,
   credential: Object,
   entries: List(#(String, Object)),
 ) -> Result(Object, Nil) {
@@ -817,10 +836,14 @@ fn key_descriptor(
         True -> dyn("")
         False -> host(endpoint)
       }),
-      #("kind", dyn("key")),
+      #("kind", case credential_store.text(credential, "source") {
+        Ok("cli") -> dyn("model")
+        _ -> dyn("key")
+      }),
       #("source", source),
       #("endpoint", endpoint),
       #("limited_until", limited_until(credential)),
+      #("expires_at", expires),
       #("email", credential_store.null()),
       #("plan", credential_store.null()),
       #("needs_sign_in", dyn(False)),
@@ -1112,14 +1135,19 @@ fn project_oauth_account(
   use meta <- result.try(credential_store.object(meta_raw))
   use meta_label <- result.map(dict.get(meta, "label"))
   let label = dict.get(credential, "label") |> result.unwrap(meta_label)
-  let #(email, plan, refused) = case
+  let #(email, plan, refused, expires) = case
     list.find(logins, fn(login) { login.store == store })
   {
     Ok(login) -> {
       let described = login.account(dyn(credential))
-      #(described.email, described.plan, described.needs_sign_in)
+      #(
+        described.email,
+        described.plan,
+        described.needs_sign_in,
+        described.expires_at,
+      )
     }
-    Error(_) -> #(None, None, False)
+    Error(_) -> #(None, None, False, None)
   }
   meta
   |> dict.insert("id", id)
@@ -1127,6 +1155,7 @@ fn project_oauth_account(
   |> dict.insert("source", dyn("saved"))
   |> dict.insert("endpoint", credential_store.null())
   |> dict.insert("limited_until", limited_until(credential))
+  |> dict.insert("expires_at", expires_at(expires))
   |> dict.insert("email", reported(email, 320))
   |> dict.insert("plan", reported(plan, 64))
   |> dict.insert(

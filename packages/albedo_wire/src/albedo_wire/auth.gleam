@@ -80,6 +80,7 @@ pub type Account {
     source: AccountSource,
     endpoint: option.Option(String),
     limited_until: option.Option(String),
+    expires_at: option.Option(String),
     email: option.Option(String),
     plan: option.Option(String),
     needs_sign_in: Bool,
@@ -100,6 +101,10 @@ pub fn encode_account(value: Account) -> json.Json {
     albedo_wire.required(
       "limited_until",
       json.nullable(value.limited_until, json.string),
+    ),
+    albedo_wire.required(
+      "expires_at",
+      json.nullable(value.expires_at, json.string),
     ),
     albedo_wire.required("email", json.nullable(value.email, json.string)),
     albedo_wire.required("plan", json.nullable(value.plan, json.string)),

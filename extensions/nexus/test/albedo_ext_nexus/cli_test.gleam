@@ -89,7 +89,7 @@ pub fn a_rotated_key_is_read_again_test() -> Nil {
 pub fn a_cli_without_a_key_is_not_an_account_test() -> Nil {
   use home <- with_cli
   write_key(home, "")
-  assert cli.export_key_fresh() |> result.is_error
+  assert cli.held_fresh() |> result.is_error
   let profile =
     key_accounts.Profile(home, "nexus", "nexus", key_environment.empty())
   assert cli.account(profile, cli.endpoint) == None
@@ -106,7 +106,6 @@ pub fn a_missing_cli_is_not_an_account_test() -> Nil {
   Nil
 }
 
-/// The CLI key belongs to the Fireworks endpoint, not to another baseUrl.
 pub fn a_profile_on_another_endpoint_gets_no_cli_key_test() -> Nil {
   use home <- with_cli
   let assert Ok(Nil) =

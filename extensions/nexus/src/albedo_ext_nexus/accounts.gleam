@@ -1,7 +1,3 @@
-//// Nexus account selection and catalog discovery. A nexus profile needs an
-//// API key: explicit bindings, inline keys, and matching environment
-//// variables take precedence.
-
 import albedo_ext_nexus/cli
 import albedo_openai/catalog
 import albedo_sdk/credentials
@@ -20,7 +16,6 @@ const missing_key = "No API key for this profile; add a key in /login"
 
 const user_agent = "albedo"
 
-/// GETs an endpoint's `/models` with a key: the status and body.
 pub type Fetch =
   fn(String, String) -> Result(#(Int, BitArray), String)
 
@@ -44,7 +39,6 @@ pub fn select(
   })
 }
 
-/// The CLI's key only serves the Fireworks endpoint, not another baseUrl.
 fn cli_fallback(
   profile: key_accounts.Profile,
   endpoint: String,
@@ -55,20 +49,24 @@ fn cli_fallback(
   }
 }
 
-/// A profile bound to a key from the CLI follows the CLI's current key, so a
-/// rotated key does not leave it on the revoked copy.
+/// never replace a saved key with a different CLI user's key
 fn follow_cli(
   profile: key_accounts.Profile,
   endpoint: String,
   account: key_accounts.Account,
 ) -> key_accounts.Account {
-  case key_accounts.source(account) {
-    "cli" ->
+  let user = string.trim(key_accounts.text(account, "userName"))
+  case key_accounts.source(account) == "cli" && user != "" {
+    True ->
       case cli_fallback(profile, endpoint) {
-        option.Some(live) -> live
+        option.Some(live) ->
+          case key_accounts.identity(live) == "cli:" <> user {
+            True -> live
+            False -> account
+          }
         option.None -> account
       }
-    _ -> account
+    False -> account
   }
 }
 
@@ -84,8 +82,6 @@ pub fn profile_endpoint(
   |> result.map(endpoint)
 }
 
-/// A profile's endpoint root: Fireworks when it names none, as a profile a
-/// sign-in creates does.
 pub fn endpoint(url: String) -> String {
   case string.trim(url) {
     "" -> catalog.root(cli.endpoint)
@@ -100,7 +96,6 @@ pub fn fetch(
   model_lists.fetch(endpoint, key, user_agent, 45_000)
 }
 
-/// The model ids `endpoint` lists for `key`.
 pub fn listed(
   fetch: Fetch,
   endpoint: String,
@@ -126,6 +121,15 @@ pub fn discovery_key(
       && profile.key != ""
     })
     |> list.map(fn(profile) { profile.key })
+  let official = endpoint == catalog.root(cli.endpoint)
+  let held = case official {
+    True -> option.from_result(cli.held())
+    False -> option.None
+  }
+  let cli_key = case held {
+    option.Some(held) -> [held.key]
+    option.None -> []
+  }
   let saved =
     credentials.keys(home, "nexus")
     |> list.filter(fn(key) {
@@ -134,15 +138,16 @@ pub fn discovery_key(
         _ -> False
       }
     })
-    |> list.map(fn(key) { key.value })
-  let cli_key = case endpoint == catalog.root(cli.endpoint) {
-    True ->
-      case cli.export_key() {
-        Ok(key) -> [key]
-        Error(_) -> []
+    |> list.map(fn(key) {
+      case held {
+        option.Some(held)
+          if key.source == "cli"
+          && key.user != ""
+          && held.account.user == key.user
+        -> held.key
+        _ -> key.value
       }
-    False -> []
-  }
+    })
   list.flatten([
     profiles,
     saved,

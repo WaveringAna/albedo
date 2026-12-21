@@ -161,14 +161,16 @@ value. Each sign-in also carries the `email` and `plan` reported by its login's
 which reflects the shared `needsSignIn` mark, a `suspended` mark on the saved
 credential, or a descriptor's own `needs_sign_in`. Keys never carry them.
 Descriptors report only what the provider said, so never guess an email or plan.
+`expires_at` is when an account's key stops working, as the extension that saved
+it reported it, and `null` when unknown; today only a nexus key read from the
+CLI has one. Clients show an expired key as needing a sign-in.
 
 Every account in `creds.json` is `saved` in the projection, even a key whose
 credential records where it came from, such as a nexus key read from the CLI.
 Only environment accounts are `env`. Environment accounts cannot be renamed
-through `rename_account`. A hand-edited
-key account without an ID, or without a label and a key that is a string or a
-list of byte values, is left out of the projection rather than failing it. A
-byte-list key keeps the label of its bytes.
+through `rename_account`. A hand-edited key account without an ID, or without a
+label and a key that is a string or a list of byte values, is left out of the
+projection rather than failing it. A byte-list key keeps the label of its bytes.
 
 `remove_account` signs an account out and never refuses a saved one. A profile
 pinned to it by `accountId` goes back to automatic selection, and the removed

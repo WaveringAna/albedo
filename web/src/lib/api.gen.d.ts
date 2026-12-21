@@ -6699,7 +6699,7 @@ export interface components {
             label: string;
             detail: string;
             /**
-             * @description `key` is an API key: saved in creds.json, or read from the daemon environment on every request when `source` is `env`.
+             * @description `key` is an API key: saved in creds.json, or read from the daemon environment on every request when `source` is `env`. A key a sign-in saved from its provider's CLI, such as nexus, is `model`.
              * @default model
              * @enum {string}
              */
@@ -6709,10 +6709,12 @@ export interface components {
              * @enum {string}
              */
             source: "saved" | "env";
-            /** @description The base url a key account sends to; null for sign-in accounts. */
+            /** @description The base url a key account sends to; null for sign-in accounts other than a key saved from a provider's CLI. */
             endpoint: string | null;
             /** @description When a rate or usage limit recorded against this account ends; null when it has room. */
             limited_until: string | null;
+            /** @description When the credential stops working, as its provider recorded it; null when unknown. Only a nexus key saved from the nexus CLI has one, read from the CLI's record of the key it holds for the same user. Sign in again to renew it. */
+            expires_at: string | null;
             /** @description The sign-in's email when the provider reports one; null for keys, environment accounts, and sign-ins that carry no email. New sign-ins take it as their label until renamed. */
             email: string | null;
             /** @description The subscription tier the provider reports for a sign-in, such as `Max`, `Pro` or `Plus`; null when unknown. */

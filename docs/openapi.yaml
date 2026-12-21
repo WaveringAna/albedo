@@ -21090,8 +21090,9 @@ components:
           enum: [model, service, key]
           default: model
           description:
-            '`key` is an API key: saved in creds.json, or read from the daemon
-            environment on every request when `source` is `env`.'
+            "`key` is an API key: saved in creds.json, or read from the daemon
+            environment on every request when `source` is `env`. A key a sign-in
+            saved from its provider's CLI, such as nexus, is `model`."
         source:
           type: string
           enum: [saved, env]
@@ -21100,7 +21101,8 @@ components:
             their label names the variable, as `$OPENROUTER_API_KEY`.'
         endpoint:
           description:
-            The base url a key account sends to; null for sign-in accounts.
+            The base url a key account sends to; null for sign-in accounts other
+            than a key saved from a provider's CLI.
           anyOf:
             - type: string
               format: uri
@@ -21110,6 +21112,16 @@ components:
           description:
             When a rate or usage limit recorded against this account ends; null
             when it has room.
+          anyOf:
+            - type: string
+              format: date-time
+            - type: 'null'
+        expires_at:
+          description:
+            When the credential stops working, as its provider recorded it; null
+            when unknown. Only a nexus key saved from the nexus CLI has one,
+            read from the CLI's record of the key it holds for the same user.
+            Sign in again to renew it.
           anyOf:
             - type: string
               format: date-time
@@ -21159,6 +21171,7 @@ components:
           source,
           endpoint,
           limited_until,
+          expires_at,
           email,
           plan,
           needs_sign_in,

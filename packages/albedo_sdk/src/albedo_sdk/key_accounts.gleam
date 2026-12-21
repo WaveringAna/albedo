@@ -293,13 +293,15 @@ fn selected(account: Account) -> Bool {
   selected_native(account.native)
 }
 
-/// The account's identity, the id a profile binds to.
 pub fn identity(account: Account) -> String {
   account.identity
 }
 
-/// Where the credential came from: "cli", "env", "inline", or "" for a
-/// signed-in account.
+pub fn text(account: Account, name: String) -> String {
+  credential_store.text(account.native, name) |> result.unwrap("")
+}
+
+/// an empty source denotes a saved account
 pub fn source(account: Account) -> String {
   credential_store.text(account.native, "source") |> result.unwrap("")
 }
@@ -315,26 +317,20 @@ fn remember(account: Account, session: String) -> Nil {
   remember_native(account.profile.store, session, account.identity)
 }
 
-/// The endpoint captured with this account. Providers still apply their own
-/// transport defaults and endpoint policy when constructing a client.
 pub fn endpoint(account: Account) -> String {
   account.endpoint
 }
 
-/// The secret API key captured with this account. Do not expose it in logs
-/// or use a later account selection to attribute this request.
+/// use the selected snapshot for the entire request. never log its key
 pub fn key(account: Account) -> String {
   account.key
 }
 
-/// The display label captured with this account for request attribution.
 fn label(account: Account) -> String {
   account.label
 }
 
-/// Record a brief or lasting cooldown for the exact snapshot used by a request.
-/// Return the recorded limit, or an error if the credential changed or the
-/// update failed. This does not select a replacement account.
+/// marks this snapshot only, it never picks a replacement account.
 pub fn mark_limited(
   account: Account,
   limit: types.Limit,
@@ -354,7 +350,7 @@ pub fn mark_limited(
   )
 }
 
-/// a provider CLI's key. the credential store never saves it.
+/// this fallback lives only in memory
 pub fn literal(
   profile: Profile,
   identity: String,

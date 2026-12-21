@@ -1,6 +1,3 @@
-//// the key the nexus CLI stored, read through `nexus key export --stored-only`.
-//// nothing here writes it.
-
 import albedo_env
 import albedo_file
 import albedo_ports/subprocess
@@ -17,21 +14,31 @@ pub const endpoint = "https://api.fireworks.ai/inference/v1"
 const cache_ms = 60_000
 
 pub type Minted {
-  Minted(key_id: String, user_name: String, display_name: String)
+  Minted(
+    key_id: String,
+    user_name: String,
+    display_name: String,
+    expires_at: String,
+  )
 }
 
 fn minted_decoder() -> decode.Decoder(Minted) {
   use key_id <- decode.optional_field("keyId", "", decode.string)
   use user_name <- decode.optional_field("userName", "", decode.string)
   use display_name <- decode.optional_field("displayName", "", decode.string)
-  decode.success(Minted(key_id:, user_name:, display_name:))
+  use expires_at <- decode.optional_field(
+    "expiresAt",
+    "",
+    decode.one_of(decode.string, [decode.success("")]),
+  )
+  decode.success(Minted(key_id:, user_name:, display_name:, expires_at:))
 }
 
 pub fn os_home() -> String {
   albedo_env.get("HOME")
 }
 
-/// if NEXUS_CLI is set but doesn't resolve, there's no fallback to PATH.
+/// a bad NEXUS_CLI overrides even a working nexus on PATH
 pub fn locate() -> Result(String, String) {
   case string.trim(albedo_env.get("NEXUS_CLI")) {
     "" -> locate_installed()
@@ -70,15 +77,46 @@ fn key_memo() -> memo.Memo(String) {
   memo.new("albedo_ext_nexus/cli-key", decode.string)
 }
 
-/// keyed by the minted key id: a rotated key is read at once.
-pub fn export_key() -> Result(String, String) {
-  case memo.get(key_memo(), cache_key()) {
-    Ok(key) -> Ok(key)
-    Error(_) -> export_key_fresh()
+pub type Held {
+  Held(key: String, account: CliAccount)
+}
+
+/// rotating the key changes the cache key immediately
+pub fn held() -> Result(Held, String) {
+  let current = minted()
+  case option.map(cache_key(current), memo.get(key_memo(), _)) {
+    Some(Ok(key)) -> Ok(Held(key, account_of(current)))
+    _ -> held_fresh()
   }
 }
 
-pub fn export_key_fresh() -> Result(String, String) {
+/// a login during export can pair the previous key with the new user
+pub fn held_fresh() -> Result(Held, String) {
+  read_held(2)
+}
+
+fn read_held(tries: Int) -> Result(Held, String) {
+  let before = minted()
+  use key <- result.try(export())
+  let after = minted()
+  case before == after, tries > 1 {
+    True, _ -> {
+      case cache_key(after) {
+        Some(slot) -> memo.put_for(key_memo(), slot, key, cache_ms)
+        None -> Nil
+      }
+      Ok(Held(key, account_of(after)))
+    }
+    False, True -> read_held(tries - 1)
+    False, False -> Error("the nexus CLI key changed during export. try again")
+  }
+}
+
+pub fn export_key() -> Result(String, String) {
+  held() |> result.map(fn(held) { held.key })
+}
+
+fn export() -> Result(String, String) {
   use cli <- result.try(locate())
   let #(status, output) =
     subprocess.execute(
@@ -89,18 +127,20 @@ pub fn export_key_fresh() -> Result(String, String) {
     )
   let key = string.trim(output)
   case status == 0 && valid_key(key) {
-    True -> {
-      memo.put_for(key_memo(), cache_key(), key, cache_ms)
-      Ok(key)
-    }
+    True -> Ok(key)
     False -> Error("the nexus CLI has no stored key; run `nexus login`")
   }
 }
 
-fn cache_key() -> String {
-  case minted() {
-    Some(minted) -> os_home() <> ":" <> minted.key_id
-    None -> os_home() <> ":none"
+/// no key id, no slot: two keys without an id can't be told apart.
+fn cache_key(minted: Option(Minted)) -> Option(String) {
+  case minted {
+    Some(minted) ->
+      case string.trim(minted.key_id) {
+        "" -> None
+        id -> Some(os_home() <> ":" <> id)
+      }
+    None -> None
   }
 }
 
@@ -117,18 +157,16 @@ pub fn account(
   profile: key_accounts.Profile,
   at endpoint: String,
 ) -> Option(key_accounts.Account) {
-  case export_key() {
+  case held() {
     Error(_) -> None
-    Ok(key) -> {
-      let account = cli_account()
+    Ok(held) ->
       Some(key_accounts.literal(
         profile,
-        account.identity,
+        held.account.identity,
         endpoint,
-        key,
-        account.label,
+        held.key,
+        held.account.label,
       ))
-    }
   }
 }
 
@@ -136,9 +174,21 @@ pub type CliAccount {
   CliAccount(identity: String, user: String, label: String)
 }
 
-/// the identity is the cli user, not the key. a rotated key keeps the account.
-pub fn cli_account() -> CliAccount {
+pub fn expires_at(user: String) -> Option(String) {
   case minted() {
+    Some(minted) ->
+      case string.trim(minted.user_name), string.trim(minted.expires_at) {
+        "", _ | _, "" -> None
+        holder, at if holder == user -> Some(at)
+        _, _ -> None
+      }
+    None -> None
+  }
+}
+
+/// rotating the key must not change the account id
+fn account_of(minted: Option(Minted)) -> CliAccount {
+  case minted {
     Some(minted) -> {
       let user = string.trim(minted.user_name)
       let name = string.trim(minted.display_name)

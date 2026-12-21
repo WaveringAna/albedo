@@ -91,7 +91,15 @@ pub type Profiles {
 }
 
 pub type Key {
-  Key(value: String, endpoint: Option(String), kind: String, selected: Bool)
+  Key(
+    value: String,
+    endpoint: Option(String),
+    kind: String,
+    selected: Bool,
+    source: String,
+    /// empty when unknown, and a cli key is then never matched by user.
+    user: String,
+  )
 }
 
 /// One credential-overlay config snapshot; malformed entries are not usable.
@@ -135,6 +143,13 @@ pub fn keys(home: String, store: String) -> List(Key) {
       decode.run(saved, decode.at(["type"], decode.string)) |> result.unwrap("")
     let selected =
       decode.run(saved, decode.at(["selected"], decode.bool)) == Ok(True)
+    let source =
+      decode.run(saved, decode.at(["source"], decode.string))
+      |> result.unwrap("")
+    let user =
+      decode.run(saved, decode.at(["userName"], decode.string))
+      |> result.unwrap("")
+      |> string.trim
     decode.run(saved, {
       use value <- decode.field("apiKey", decode.string)
       use endpoint <- decode.optional_field(
@@ -142,7 +157,7 @@ pub fn keys(home: String, store: String) -> List(Key) {
         None,
         decode.optional(decode.string),
       )
-      decode.success(Key(value, endpoint, kind, selected))
+      decode.success(Key(value, endpoint, kind, selected, source, user))
     })
   })
   |> list.filter(fn(key) { key.value != "" })

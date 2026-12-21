@@ -48,6 +48,17 @@ fn fake_cli() -> String {
   "#!/bin/sh\n"
   <> "if [ \"$1\" = \"key\" ] && [ \"$2\" = \"export\" ]; then\n"
   <> "  cat \"$HOME/.nexus/fake-key\"\n"
+  // the CLI rotating its key just after an export: once, or on every export
+  <> "  if [ -f \"$HOME/.nexus/rotate-once\" ]; then\n"
+  <> "    rm \"$HOME/.nexus/rotate-once\"\n"
+  <> "    cp \"$HOME/.nexus/next-key\" \"$HOME/.nexus/fake-key\"\n"
+  <> "    cp \"$HOME/.nexus/next-minted.json\" \"$HOME/.nexus/minted-key.json\"\n"
+  <> "  fi\n"
+  <> "  if [ -f \"$HOME/.nexus/rotate-always\" ]; then\n"
+  <> "    n=$(( $(cat \"$HOME/.nexus/rotate-always\") + 1 ))\n"
+  <> "    printf '%s' \"$n\" > \"$HOME/.nexus/rotate-always\"\n"
+  <> "    printf '{\"keyId\":\"key_r%s\",\"userName\":\"accounts/x1/users/x1\"}' \"$n\" > \"$HOME/.nexus/minted-key.json\"\n"
+  <> "  fi\n"
   <> "  exit 0\n"
   <> "fi\n"
   <> "if [ \"$1\" = \"login\" ]; then\n"
@@ -489,6 +500,7 @@ pub fn signing_out_removes_the_saved_account_and_keeps_the_cli_key_test() -> Nil
         dict.get(account, "id") == Ok(dynamic.string(public_id))
       })
     assert dict.get(account, "source") == Ok(dynamic.string("saved"))
+    assert dict.get(account, "kind") == Ok(dynamic.string("model"))
     let assert Ok(_) =
       auth_accounts.rename_account(home, [login], public_id, "work", keys)
     assert auth_accounts.accounts(home, login)
@@ -531,6 +543,11 @@ pub fn an_environment_key_cannot_be_changed_test() -> Nil {
         dict.get(account, "id") == Ok(dynamic.string(id))
       })
     assert dict.get(account, "source") == Ok(dynamic.string("env"))
+    assert decode.run(
+        dict.get(account, "expires_at") |> result.unwrap(dynamic.string("")),
+        decode.optional(decode.string),
+      )
+      == Ok(None)
     let assert Error(#(409, "account_external", _)) =
       auth_accounts.rename_account(home, [login], id, "mine", keys)
     let assert Error(#(409, "account_external", _)) =
@@ -538,4 +555,216 @@ pub fn an_environment_key_cannot_be_changed_test() -> Nil {
     assert profile_names(home) == ["nexus"]
   })
   restore(variable, previous)
+}
+
+fn minted(home: String, key_id: String, user: String, expires: String) -> Nil {
+  write_file(
+    home <> "/.nexus/minted-key.json",
+    "{\"keyId\":\""
+      <> key_id
+      <> "\",\"userName\":\""
+      <> user
+      <> "\",\"displayName\":\"nexus-cli-test\""
+      <> expires
+      <> "}",
+  )
+}
+
+fn expiry(home: String, login: oauth.Login, id: String) -> Option(String) {
+  let assert Ok(projected) =
+    auth_accounts.account_projection(home, [login], key_environment.empty())
+  let assert [account] =
+    list.filter(projected, fn(account) {
+      dict.get(account, "id") == Ok(dynamic.string(id))
+    })
+  let assert Ok(at) = dict.get(account, "expires_at")
+  decode.run(at, decode.optional(decode.string)) |> result.unwrap(None)
+}
+
+/// The signed-in key shows when the CLI says its key expires, for the CLI's
+/// own user only; a missing or malformed date shows none. After the CLI
+/// rotates its key, the expiry and the model list follow the new key.
+pub fn a_cli_key_shows_the_expiry_the_cli_recorded_test() -> Nil {
+  let flows = service()
+  let login = login.login_with(listing)
+  with_fake_cli(fn(home) {
+    let #(id, flow) = start(flows, home, login)
+    let complete = submit(flows, home, id, login, flow, "good-code")
+    assert field(complete, "state") == "complete"
+    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let user = "accounts/x1/users/x1"
+    minted(home, "key_2", user, ",\"expiresAt\":\"2026-12-28T19:38:01.566Z\"")
+    assert expiry(home, login, public_id) == Some("2026-12-28T19:38:01.566Z")
+    let assert Ok(snapshot) =
+      auth_accounts.auth_snapshot(home, [login], key_environment.empty())
+    assert json.parse(
+        snapshot,
+        decode.at(
+          ["accounts"],
+          decode.list(decode.at(["expires_at"], decode.optional(decode.string))),
+        ),
+      )
+      == Ok([Some("2026-12-28T19:38:01.566Z")])
+    minted(home, "key_2", user, "")
+    assert expiry(home, login, public_id) == None
+    minted(home, "key_2", user, ",\"expiresAt\":\"next week\"")
+    assert expiry(home, login, public_id) == None
+    minted(home, "key_2", user, ",\"expiresAt\":1767000000")
+    assert expiry(home, login, public_id) == None
+    minted(
+      home,
+      "key_9",
+      "accounts/x2/users/x2",
+      ",\"expiresAt\":\"2026-12-28T19:38:01.566Z\"",
+    )
+    assert expiry(home, login, public_id) == None
+    // the CLI rotates its key on its own
+    write_file(home <> "/.nexus/fake-key", rotated_key)
+    minted(home, "key_3", user, ",\"expiresAt\":\"2027-01-04T08:00:00.000Z\"")
+    assert expiry(home, login, public_id) == Some("2027-01-04T08:00:00.000Z")
+    assert nexus_accounts.discovery_key(
+        home,
+        nexus_cli.endpoint,
+        key_environment.empty(),
+      )
+      == rotated_key
+  })
+}
+
+/// A key pasted for the Fireworks endpoint never shows the CLI's expiry,
+/// even while the CLI has one.
+pub fn a_pasted_key_shows_no_expiry_test() -> Nil {
+  let login = login.login_with(listing)
+  with_fake_cli(fn(home) {
+    minted(
+      home,
+      "key_1",
+      "accounts/x1/users/x1",
+      ",\"expiresAt\":\"2026-12-28T19:38:01.566Z\"",
+    )
+    let id = "0190a000-0000-7000-8000-00000000000a"
+    let assert Ok(_) =
+      auth_accounts.put_key(
+        home,
+        "nexus",
+        id,
+        nexus_cli.endpoint,
+        "fw_pasted-key-0000000000",
+        "pasted",
+      )
+    assert expiry(home, login, id) == None
+    let assert Ok(projected) =
+      auth_accounts.account_projection(home, [login], key_environment.empty())
+    assert list.filter_map(projected, dict.get(_, "kind"))
+      == [dynamic.string("key")]
+  })
+}
+
+/// Once the CLI signs in as another user, the account saved for the first
+/// keeps its own key for requests and listing, and shows no expiry. A rename
+/// stays whatever the CLI calls its user.
+pub fn a_cli_signed_in_as_someone_else_never_lends_its_key_test() -> Nil {
+  let flows = service()
+  let login = login.login_with(listing)
+  with_fake_cli(fn(home) {
+    let #(id, flow) = start(flows, home, login)
+    let complete = submit(flows, home, id, login, flow, "good-code")
+    assert field(complete, "state") == "complete"
+    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let keys = key_environment.empty()
+    let assert Ok(_) =
+      auth_accounts.rename_account(home, [login], public_id, "work", keys)
+    write_file(
+      home <> "/config.json",
+      "{\"active\":\"main\",\"providers\":{\"main\":{\"extension\":\"nexus\",\"model\":\"m\",\"protocol\":\"responses\",\"baseUrl\":\"https://api.fireworks.ai/inference/v1\",\"accountId\":\""
+        <> public_id
+        <> "\"}}}",
+    )
+    // the CLI signs in as user B
+    write_file(home <> "/.nexus/fake-key", rotated_key)
+    minted(
+      home,
+      "key_7",
+      "accounts/x2/users/x2",
+      ",\"expiresAt\":\"2026-12-28T19:38:01.566Z\"",
+    )
+    let assert Ok(bound) = nexus_accounts.select(profile(home), "a-vs-b")
+    assert key_accounts.key(bound) == fake_key
+    assert nexus_accounts.discovery_key(home, nexus_cli.endpoint, keys)
+      == fake_key
+    assert expiry(home, login, public_id) == None
+    assert auth_accounts.accounts(home, login)
+      |> list.map(fn(account) { account.label })
+      == ["work"]
+    // user A again, with a renewed key: the account follows it
+    minted(
+      home,
+      "key_8",
+      "accounts/x1/users/x1",
+      ",\"expiresAt\":\"2027-01-04T08:00:00.000Z\"",
+    )
+    let assert Ok(renewed) = nexus_accounts.select(profile(home), "renewed")
+    assert key_accounts.key(renewed) == rotated_key
+    assert nexus_accounts.discovery_key(home, nexus_cli.endpoint, keys)
+      == rotated_key
+    assert expiry(home, login, public_id) == Some("2027-01-04T08:00:00.000Z")
+    assert auth_accounts.accounts(home, login)
+      |> list.map(fn(account) { account.label })
+      == ["work"]
+  })
+}
+
+/// The CLI rotates its key, to another user, right after printing the old
+/// one. The key read then is never paired with the new identity or cached
+/// under the new key's id: the read starts over and binds the new key to its
+/// own user.
+pub fn a_rotation_during_an_export_binds_the_key_to_its_own_user_test() -> Nil {
+  with_fake_cli(fn(home) {
+    write_file(home <> "/.nexus/next-key", rotated_key)
+    write_file(
+      home <> "/.nexus/next-minted.json",
+      "{\"keyId\":\"key_9\",\"userName\":\"accounts/x2/users/x2\",\"displayName\":\"b\"}",
+    )
+    write_file(home <> "/.nexus/rotate-once", "")
+    let assert Ok(held) = nexus_cli.held()
+    assert held.key == rotated_key
+    assert held.account.user == "accounts/x2/users/x2"
+    let assert Ok(cached) = nexus_cli.export_key()
+    assert cached == rotated_key
+    let assert option.Some(live) =
+      nexus_cli.account(profile(home), nexus_cli.endpoint)
+    assert key_accounts.key(live) == rotated_key
+    assert key_accounts.identity(live) == "cli:accounts/x2/users/x2"
+  })
+}
+
+/// A CLI whose key keeps changing under every read yields no key at all.
+pub fn a_cli_that_never_settles_lends_no_key_test() -> Nil {
+  with_fake_cli(fn(home) {
+    write_file(home <> "/.nexus/rotate-always", "0")
+    let assert Error(_) = nexus_cli.held_fresh()
+    assert nexus_cli.account(profile(home), nexus_cli.endpoint) == None
+  })
+}
+
+/// Without a key id the CLI's key is never cached, so a key read for one user
+/// is never handed out with another user's identity.
+pub fn keys_without_an_id_are_never_cached_test() -> Nil {
+  with_fake_cli(fn(home) {
+    write_file(
+      home <> "/.nexus/minted-key.json",
+      "{\"userName\":\"accounts/x1/users/x1\"}",
+    )
+    let assert Ok(first) = nexus_cli.held()
+    assert first.key == initial_key
+    assert first.account.user == "accounts/x1/users/x1"
+    write_file(home <> "/.nexus/fake-key", rotated_key)
+    write_file(
+      home <> "/.nexus/minted-key.json",
+      "{\"keyId\":\"\",\"userName\":\"accounts/x2/users/x2\"}",
+    )
+    let assert Ok(second) = nexus_cli.held()
+    assert second.key == rotated_key
+    assert second.account.user == "accounts/x2/users/x2"
+  })
 }

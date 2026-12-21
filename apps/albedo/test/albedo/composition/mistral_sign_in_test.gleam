@@ -382,7 +382,9 @@ pub fn cancellation_stops_the_poll_worker_without_saving_a_key_test() -> Nil {
       oauth.Device(start),
       fn(_) { Error("unused") },
       fn(_, _, _) { Error("unused") },
-      fn(_) { oauth.Account("key", "key", "", False, None, None, False, None) },
+      fn(_) {
+        oauth.Account("key", "key", "", False, None, None, False, None, None)
+      },
       None,
       None,
     )

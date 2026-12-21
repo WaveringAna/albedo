@@ -2,4 +2,4 @@
 // A paired page compares it with the api_digest GET /server reports.
 
 export const apiDigest =
-  'c24f881f24749c091df98d7e29290f1f2ebdfd746a772e299e90714d9f650e9a';
+  'bf11b2df87416a1ba689fafe6a112f2281549d1f0e302b127484ac5d37fc42e7';

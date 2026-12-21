@@ -162,8 +162,9 @@ fn exchange(
   helper_port.close(active.helper)
   use _ <- result.try(answered)
   progress("reading the key the nexus CLI stored")
-  use key <- result.try(cli.export_key_fresh())
-  let account = cli.cli_account()
+  use held <- result.try(cli.held_fresh())
+  let key = held.key
+  let account = held.account
   Ok(
     dict.from_list([
       #("type", dyn("key")),
@@ -214,5 +215,21 @@ fn account(credential: Dynamic) -> oauth.Account {
       selected: False,
     ),
     email: None,
+    expires_at: cli_expiry(credential, user),
   )
+}
+
+/// The CLI's expiry for its current key, for a key saved from the CLI for the
+/// same user at the Fireworks endpoint. A pasted key, or one for another user,
+/// has none.
+fn cli_expiry(credential: Dynamic, user: String) -> Option(String) {
+  let from_cli = text_field(credential, "source") == Ok("cli")
+  let official =
+    text_field(credential, "endpoint")
+    |> result.map(accounts.endpoint)
+    == Ok(accounts.endpoint(cli.endpoint))
+  case from_cli && official && user != "" {
+    True -> cli.expires_at(user)
+    False -> None
+  }
 }

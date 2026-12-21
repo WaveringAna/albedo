@@ -23,9 +23,15 @@ Fireworks key for the machine and prints it through
 the Fireworks endpoint with no key or binding of its own uses that key
 ([`cli.gleam`](src/albedo_ext_nexus/cli.gleam)); the export is cached for a
 minute and keyed by the CLI's minted key id, so a key the CLI rotates is picked
-up at once. A profile bound to an account that came from the CLI follows the
-CLI's current key the same way. The account is named from the CLI's
-`~/.nexus/minted-key.json` (`displayName`, `userName`).
+up at once; a key without an id is read fresh every time. The export reads
+`~/.nexus/minted-key.json` before and after the key and keeps the key only when
+both reads agree, so a key is never paired with the identity of a key the CLI
+rotated to meanwhile. A profile bound to an account that came from the CLI
+follows the CLI's current key only while the CLI is signed in as that
+account's user, and so does a saved CLI key that a profile without a key or
+binding finds. The account is named from `minted-key.json` (`displayName`,
+`userName`), and its `expires_at` comes from the same file, so clients show when
+the key runs out and list an expired one as needing a sign-in.
 
 Signing in through `/login` runs the CLI's own flow
 ([`login.gleam`](src/albedo_ext_nexus/login.gleam)): the daemon starts

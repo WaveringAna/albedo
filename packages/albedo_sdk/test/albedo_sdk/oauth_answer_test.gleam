@@ -166,7 +166,7 @@ pub fn a_paste_login_offers_only_the_manual_flow_test() -> Nil {
       oauth.Paste,
       fn(_) { Ok("") },
       fn(_, _, _) { Error("unused") },
-      fn(_) { oauth.Account("", "", "", False, None, None, False, None) },
+      fn(_) { oauth.Account("", "", "", False, None, None, False, None, None) },
       None,
       None,
     )
@@ -193,7 +193,7 @@ pub fn a_login_that_names_its_server_offers_no_manual_flow_test() -> Nil {
       oauth.Callback("127.0.0.1", 0, "/cb", False),
       fn(_) { Ok("") },
       fn(_, _, _) { Error("unused") },
-      fn(_) { oauth.Account("", "", "", False, None, None, False, None) },
+      fn(_) { oauth.Account("", "", "", False, None, None, False, None, None) },
       None,
       None,
     )
