@@ -398,11 +398,13 @@ runs:
   then `./test.sh --full units`.
 - [e2e.yml](../.tangled/workflows/e2e.yml) runs `./test.sh --full e2e`.
 
-CI workflows that run Nix configure `https://albedo.cachix.org` and
-`https://tg.cachix.org` for downloads, as does [flake.nix](../flake.nix). Each
-workflow enters only the Nix shell it needs (`ci-checks`, `ci-tests`, `ci-e2e`,
-`ci-perf`, `ci-perf-web`, or targeted `nix shell` tools for `docs` and commit
-checks) rather than the full developer shell. On pushes to `main`, the
+Each Nix workflow sets `accept-flake-config = true` in its VM's `NIX_CONFIG`.
+This accepts [flake.nix](../flake.nix) settings on pull requests as well as
+pushes, without changing local Nix settings. The workflows give
+`https://albedo.cachix.org` and `https://tg.cachix.org` priority for downloads.
+Each workflow enters only the Nix shell it needs (`ci-checks`, `ci-tests`,
+`ci-e2e`, `ci-perf`, `ci-perf-web`, or targeted `nix shell` tools for `docs` and
+commit checks) rather than the full developer shell. On pushes to `main`, the
 [Nix workflow](../.tangled/workflows/nix.yml) uploads the package outputs,
 `albedo-marmot`, `workspace-hex`, and the CI shell closures only to the `albedo`
 cache. Set the Tangled pipeline secret `CACHIX_TOKEN` to a token with write
