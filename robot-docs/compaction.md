@@ -94,6 +94,12 @@ candidate prefix row, not proof of equality. `reads_differently` gives the tool
 result row and its index from the newest end of the tail. A row without a source
 has seq `none`.
 
+Keep the lazy image readers in the
+[turn loader](../apps/albedo/src/albedo/history/conversation_transcript.gleam)
+and [`fold_sources`](../packages/albedo_sdk/src/albedo_sdk/history.gleam)
+identical for the same store. Input equality includes the reader closure, so a
+different reader breaks the shared suffix at the image.
+
 [`triggered`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam) triggers a
 forced compaction regardless of capacity. Otherwise it compares the request's
 size with a percentage of known capacity. Without capacity it does not trigger

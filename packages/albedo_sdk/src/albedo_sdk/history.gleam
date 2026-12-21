@@ -8,9 +8,9 @@
 
 import albedo_model as types
 import albedo_sdk/conversation_text
-import albedo_sdk/core_tables.{Bytes, Text}
-import albedo_sdk/image_codec
+import albedo_sdk/core_tables
 import albedo_sdk/image_fit
+import albedo_sdk/images
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/transcript.{Continue, ImageBefore, ImageFound, Stop}
@@ -45,22 +45,13 @@ fn transcript_of(ledger: storage.Storage) -> core_tables.Transcript {
   storage.core(ledger).transcript
 }
 
-fn payload_in(
-  ledger: storage.Storage,
-  db: sqlight.Connection,
-  hash: String,
-) -> Result(String, Nil) {
-  case storage.core(ledger).images.payload(db, hash) {
-    Ok(Some(Text(data))) -> Ok(data)
-    Ok(Some(Bytes(data))) -> Ok(image_codec.encode_base64(data))
-    _ -> Error(Nil)
-  }
-}
-
+// Only for rows the caller may read. The codec binds each reader to its
+// image hash. Use the turn loader's closure so equal inputs compare equal
+// even when the strategy's handle is scoped to one session.
 fn payload_reader(
   ledger: storage.Storage,
 ) -> fn(String) -> Result(String, Nil) {
-  fn(hash) { storage.snapshot(ledger, fn(db) { payload_in(ledger, db, hash) }) }
+  images.reader(storage.host(storage.ledger(ledger)))
 }
 
 /// Session metadata without allocating or waking a runtime.

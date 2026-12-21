@@ -7,6 +7,7 @@
 //// back wrong. Transcripts with repeated, interleaved and cross-provider rows
 //// are committed to a store and read every way at every user row.
 
+import albedo/context/preparation
 import albedo/history/conversation
 import albedo/model_loop/history_prefix
 import albedo/session/session_history
@@ -14,7 +15,10 @@ import albedo/storage/core_store
 import albedo/support/store_fixture
 import albedo_model as types
 import albedo_property
+import albedo_sdk/history
+import albedo_sdk/projection
 import albedo_sdk/session_info
+import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/dynamic/decode
@@ -248,6 +252,86 @@ fn reopen(
       Some(prefix),
     )
   opened
+}
+
+type TailPart {
+  Upload
+  Tool(images: Int)
+  Reply
+}
+
+pub fn a_fold_reads_the_same_tool_image_as_the_turn_test() -> Nil {
+  check_tail([Tool(1)])
+}
+
+/// A verbatim suffix must stay on the fast path. A repeated reply before
+/// the first image makes a broken suffix look like a prefix match.
+pub fn a_verbatim_fold_tail_never_needs_a_whole_read_model_test() -> Nil {
+  use parts <- albedo_property.run(
+    32,
+    albedo_property.sequence(
+      [
+        #(1, qcheck.return(Upload)),
+        #(2, qcheck.map(qcheck.bounded_int(0, 2), Tool)),
+        #(1, qcheck.return(Reply)),
+      ],
+      1,
+      8,
+    ),
+  )
+  check_tail(parts)
+}
+
+fn check_tail(parts: List(TailPart)) -> Nil {
+  let ledger = store()
+  let assert Ok(image) = types.image("image/png", "aGVsbG8=", 1, 1, 5)
+  let added =
+    parts
+    |> list.index_map(fn(part, index) {
+      let id = "cell" <> int.to_string(index)
+      case part {
+        Upload -> [types.UserImage("look", [image])]
+        Tool(n) -> [
+          call(id),
+          types.ToolOutput(id, "result", list.repeat(image, n)),
+        ]
+        Reply -> [types.Assistant("again")]
+      }
+    })
+    |> list.flatten
+  let #(cut, upper, prefix) =
+    held(ledger, [types.User("old"), types.Assistant("again")], [
+      types.User("task"),
+      types.Assistant("again"),
+      ..added
+    ])
+  let opened = reopen(ledger, upper, cut, prefix)
+  let assert Some(window) = opened.window
+  let strategy =
+    storage.new(ledger, "strategy", [])
+    |> storage.declare([])
+    |> storage.bind("s")
+  let assert Ok(snapshot) = history.snapshot(strategy, "s")
+  let assert Ok(tail) =
+    history.fold_sources(strategy, snapshot, cut, upper, [], fn(acc, row) {
+      transcript.Continue([row.entry, ..acc])
+    })
+  let assert Ok(inputs) =
+    projection.for_model(
+      tail,
+      "p",
+      types.ChatCompletions,
+      preparation.replay_repair,
+    )
+  let shown = [types.User("memory"), ..list.reverse(inputs)]
+  assert history_prefix.exact(window, opened.entries, shown)
+    == Ok(history_prefix.Matched(opened.entries))
+  assert inputs
+    == list.map(list.take(opened.entries, list.length(tail)), fn(entry) {
+      entry.input
+    })
+  let assert Ok(_) = store.close(ledger)
+  Nil
 }
 
 /// Rows that trade places keep every count and length; the prefix does not

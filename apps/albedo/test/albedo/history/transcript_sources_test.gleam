@@ -196,12 +196,7 @@ pub fn ranged_images_equal_full_history_with_later_fits_test() -> Nil {
       [],
       fn(acc, row) { transcript.Continue([row, ..acc]) },
     )
-  // Image reader functions are fresh closures, so compare content fingerprints.
-  list.reverse(range)
-  |> list.map(fn(row) { fingerprint(row.entry.input) })
-  |> should.equal(
-    list.take(full, 3) |> list.map(fn(row) { fingerprint(row.entry.input) }),
-  )
+  assert list.reverse(range) == list.take(full, 3)
   let assert Ok(reused) =
     stored_history.fold_sources(
       storage.host(ledger),
