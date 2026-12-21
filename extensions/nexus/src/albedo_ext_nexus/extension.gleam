@@ -24,7 +24,6 @@ import albedo_sdk/network_context
 import albedo_sdk/settings
 import albedo_sdk/token_count
 import gleam/bool
-import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -58,27 +57,24 @@ pub fn extension() -> extension.Extension {
   )
 }
 
-/// The ids the profile's own endpoint lists at `/models`.
+/// The ids the profile's own endpoint lists at `/models`, Fireworks' when it
+/// names none.
 fn list_models(
   provider: String,
   endpoint: Option(String),
   keys: KeyEnvironment,
 ) -> extension.Listing {
-  case provider, endpoint {
-    "nexus", Some(url) -> {
+  case provider {
+    "nexus" -> {
       let home = settings.home()
-      let endpoint = model_catalog.root(string.trim(url))
-      case endpoint {
-        "" -> extension.Unlisted
-        _ ->
-          extension.Remote(
-            listing_key(home, endpoint, keys),
-            fn() { models(home, endpoint, keys) },
-            [],
-          )
-      }
+      let endpoint = accounts.endpoint(option.unwrap(endpoint, ""))
+      extension.Remote(
+        listing_key(home, endpoint, keys),
+        fn() { models(home, endpoint, keys) },
+        [],
+      )
     }
-    _, _ -> extension.Unlisted
+    _ -> extension.Unlisted
   }
 }
 
@@ -86,34 +82,16 @@ fn listing_key(home: String, endpoint: String, keys: KeyEnvironment) -> String {
   endpoint <> "\u{0000}" <> accounts.discovery_key(home, endpoint, keys)
 }
 
-fn fetch_models(
-  home: String,
-  endpoint: String,
-  keys: KeyEnvironment,
-) -> Result(#(Int, BitArray), String) {
-  let endpoint = model_catalog.root(endpoint)
-  case endpoint {
-    "" -> Error("no endpoint")
-    _ ->
-      model_lists.fetch(
-        endpoint,
-        accounts.discovery_key(home, endpoint, keys),
-        user_agent,
-        45_000,
-      )
-  }
-}
-
 fn models(
   home: String,
   endpoint: String,
   keys: KeyEnvironment,
 ) -> Result(List(String), String) {
-  use #(status, body) <- result.try(fetch_models(home, endpoint, keys))
-  case status {
-    200 -> model_catalog.ids(body, fn(id) { id != "auto" })
-    _ -> Error("endpoint returned HTTP " <> int.to_string(status))
-  }
+  accounts.listed(
+    accounts.fetch,
+    endpoint,
+    accounts.discovery_key(home, endpoint, keys),
+  )
 }
 
 fn lookup(

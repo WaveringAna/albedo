@@ -10,7 +10,8 @@ the picker's catalog and the authority for router tiers.
 - **Plugins**: `ModelsPlugin`, `ModelProviderPlugin` (`"nexus"`), `LoginPlugin`
 
 The profile's `baseUrl` is the Fireworks OpenAI-compatible endpoint
-(`https://api.fireworks.ai/inference/v1`). Responses requests are sent gzip
+(`https://api.fireworks.ai/inference/v1`), which a profile with no `baseUrl`
+also uses. Responses requests are sent gzip
 compressed, as Fireworks accepts gzip and rejects the zstd bodies OpenAI takes.
 
 ## Key and sign-in
@@ -37,6 +38,13 @@ the CLI. `--force` makes every sign-in a refresh: the CLI stores a new key and
 deletes the old one, and the sign-in stores the new key as a nexus key account.
 The CLI's browser-generated keys expire after seven days, so signing in again
 from albedo renews the machine's key.
+
+When no profile uses nexus, the sign-in creates one on the first model the
+new key's endpoint lists, over the Responses API, with no `baseUrl`. When the
+list cannot be read, the account is saved alone and the next sign-in creates
+the profile. A profile added by hand for the Fireworks endpoint uses the CLI's
+key without signing in again. A profile on any other endpoint never takes the
+CLI's key.
 
 ## Tiers
 

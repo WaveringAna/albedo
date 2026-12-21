@@ -21,6 +21,8 @@ import albedo_sdk/oauth
 import albedo_sdk/oauth_flows
 import albedo_web/etag
 import gleam/bit_array
+import gleam/dict
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -82,6 +84,24 @@ fn fake_cli() -> String {
   <> "  done\n"
   <> "fi\n"
   <> "exit 1\n"
+}
+
+const listed_body =
+  "{\"data\":[{\"id\":\"auto\"},{\"id\":\"accounts/fireworks/models/rune\"},{\"id\":\"accounts/fireworks/routers/rune-ultrafast\"}]}"
+
+/// Fireworks' `/models`, listed only to the key the CLI stored.
+fn listing(endpoint: String, key: String) -> Result(#(Int, BitArray), String) {
+  case endpoint == nexus_cli.endpoint && key == fake_key {
+    True -> Ok(#(200, bit_array.from_string(listed_body)))
+    False -> Ok(#(401, <<>>))
+  }
+}
+
+fn unreachable(
+  _endpoint: String,
+  _key: String,
+) -> Result(#(Int, BitArray), String) {
+  Error("the endpoint is unreachable")
 }
 
 fn service() -> oauth_flows.Service {
@@ -229,7 +249,7 @@ fn profile(home: String) -> key_accounts.Profile {
 pub fn a_paste_sign_in_hands_the_code_to_the_cli_and_stores_its_key_test() -> Nil {
   let #(root, _, home) = scratch.fixture()
   let flows = service()
-  let login = login.login()
+  let login = login.login_with(listing)
   let result =
     with_fake_cli(fn(_fake_home) {
       let #(id, flow) = start(flows, home, login)
@@ -259,7 +279,7 @@ pub fn a_paste_sign_in_hands_the_code_to_the_cli_and_stores_its_key_test() -> Ni
 pub fn a_refused_code_fails_the_sign_in_test() -> Nil {
   let #(root, _, home) = scratch.fixture()
   let flows = service()
-  let login = login.login()
+  let login = login.login_with(listing)
   let result =
     with_fake_cli(fn(_fake_home) {
       let #(id, flow) = start(flows, home, login)
@@ -274,7 +294,7 @@ pub fn a_refused_code_fails_the_sign_in_test() -> Nil {
 /// bound or not, and follows the CLI when it rotates the key later.
 pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
   let flows = service()
-  let login = login.login()
+  let login = login.login_with(listing)
   with_fake_cli(fn(home) {
     let base =
       "\"extension\":\"nexus\",\"model\":\"accounts/fireworks/models/rune\",\"protocol\":\"responses\",\"baseUrl\":\"https://api.fireworks.ai/inference/v1\""
@@ -319,5 +339,126 @@ pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
     )
     let assert Ok(rotated) = nexus_accounts.select(profile, "rotated")
     assert key_accounts.key(rotated) == rotated_key
+  })
+}
+
+fn saved_config(home: String) -> Dynamic {
+  let assert Ok(bytes) = albedo_file.read(home <> "/config.json")
+  let assert Ok(config) = json.parse_bits(bytes, decode.dynamic)
+  config
+}
+
+fn profile_names(home: String) -> List(String) {
+  case albedo_file.read(home <> "/config.json") {
+    Error(_) -> []
+    Ok(_) ->
+      decode.run(
+        saved_config(home),
+        decode.optional_field(
+          "providers",
+          [],
+          decode.dict(decode.string, decode.dynamic)
+            |> decode.map(dict.keys),
+          decode.success,
+        ),
+      )
+      |> result.unwrap([])
+  }
+}
+
+fn saved_text(home: String, path: List(String)) -> String {
+  let assert Ok(text) =
+    decode.run(saved_config(home), decode.at(path, decode.string))
+  text
+}
+
+/// No profile uses nexus: the sign-in creates one on the first model the
+/// endpoint lists, over the Responses API, rotating through the new account.
+/// It saves no baseUrl, so it reads Fireworks' models and the CLI's key.
+pub fn a_first_sign_in_creates_a_profile_on_the_listed_model_test() -> Nil {
+  let flows = service()
+  let login = login.login_with(listing)
+  with_fake_cli(fn(home) {
+    let #(id, flow) = start(flows, home, login)
+    let complete = submit(flows, home, id, login, flow, "good-code")
+    assert field(complete, "state") == "complete"
+    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    assert profile_names(home) == ["nexus"]
+    assert saved_text(home, ["active"]) == "nexus"
+    assert saved_text(home, ["providers", "nexus", "extension"]) == "nexus"
+    assert saved_text(home, ["providers", "nexus", "model"])
+      == "accounts/fireworks/models/rune"
+    assert saved_text(home, ["providers", "nexus", "protocol"]) == "responses"
+    assert decode.run(
+        saved_config(home),
+        decode.at(
+          ["providers", "nexus", "accountIds"],
+          decode.list(decode.string),
+        ),
+      )
+      == Ok([public_id])
+    assert nexus_accounts.profile_endpoint(home, "nexus")
+      == Ok(nexus_cli.endpoint)
+    let nexus =
+      key_accounts.Profile(home, "nexus", "nexus", key_environment.empty())
+    let assert Ok(selected) = nexus_accounts.select(nexus, "first")
+    assert key_accounts.key(selected) == fake_key
+    // signing in again keeps the one profile
+    let #(again_id, again_flow) = start(flows, home, login)
+    let again = submit(flows, home, again_id, login, again_flow, "good-code")
+    assert field(again, "state") == "complete"
+    assert profile_names(home) == ["nexus"]
+  })
+}
+
+/// A sign-in whose endpoint lists nothing saves the account alone; signing
+/// in again once it lists models creates the missing profile.
+pub fn a_saved_account_gets_its_profile_on_the_next_sign_in_test() -> Nil {
+  let flows = service()
+  with_fake_cli(fn(home) {
+    let offline = login.login_with(unreachable)
+    let #(id, flow) = start(flows, home, offline)
+    let complete = submit(flows, home, id, offline, flow, "good-code")
+    assert field(complete, "state") == "complete"
+    assert list.length(auth_accounts.saved_account_ids(home)) == 1
+    assert profile_names(home) == []
+    let online = login.login_with(listing)
+    let #(again_id, again_flow) = start(flows, home, online)
+    let again = submit(flows, home, again_id, online, again_flow, "good-code")
+    assert field(again, "state") == "complete"
+    assert list.length(auth_accounts.saved_account_ids(home)) == 1
+    assert profile_names(home) == ["nexus"]
+    assert saved_text(home, ["providers", "nexus", "model"])
+      == "accounts/fireworks/models/rune"
+  })
+}
+
+/// The CLI's key serves a profile that names no endpoint or Fireworks', and
+/// never one that names another endpoint, for requests or for its catalog.
+pub fn a_custom_endpoint_never_takes_the_cli_key_test() -> Nil {
+  with_fake_cli(fn(home) {
+    write_file(
+      home <> "/config.json",
+      "{\"active\":\"plain\",\"providers\":{\"plain\":{\"extension\":\"nexus\",\"model\":\"m\",\"protocol\":\"responses\",\"baseUrl\":\"\"},\"custom\":{\"extension\":\"nexus\",\"model\":\"m\",\"protocol\":\"responses\",\"baseUrl\":\"https://example.test/v1\"}}}",
+    )
+    let plain =
+      key_accounts.Profile(home, "nexus", "plain", key_environment.empty())
+    let assert Ok(selected) = nexus_accounts.select(plain, "plain")
+    assert key_accounts.key(selected) == initial_key
+    let custom =
+      key_accounts.Profile(home, "nexus", "custom", key_environment.empty())
+    let assert Error(_) = nexus_accounts.select(custom, "custom")
+    assert nexus_accounts.discovery_key(
+        home,
+        "https://example.test/v1",
+        key_environment.empty(),
+      )
+      == ""
+    assert nexus_accounts.discovery_key(
+        home,
+        nexus_cli.endpoint,
+        key_environment.empty(),
+      )
+      == initial_key
   })
 }

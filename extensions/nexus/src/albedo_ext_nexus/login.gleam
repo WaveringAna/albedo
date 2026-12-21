@@ -1,6 +1,7 @@
 //// signs in through the nexus CLI. its approval page opens on any machine and the
 //// code shown there is pasted back here.
 
+import albedo_ext_nexus/accounts
 import albedo_ext_nexus/cli
 import albedo_ports
 import albedo_process/local
@@ -14,7 +15,8 @@ import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/json
-import gleam/option.{None, Some}
+import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -42,11 +44,18 @@ fn dyn(value: a) -> Dynamic {
 }
 
 pub fn login() -> oauth.Login {
+  login_with(accounts.fetch)
+}
+
+/// The sign-in, reading the first profile's model with `fetch`.
+pub fn login_with(fetch: accounts.Fetch) -> oauth.Login {
   oauth.Login(
     provider_name,
     "Fireworks",
     "signs in through the nexus CLI and stores its Fireworks key",
-    oauth.Model,
+    oauth.ModelWithCatalog(fn(_home, credential) {
+      first_profile(fetch, credential)
+    }),
     provider_name,
     oauth.Paste,
     authorize,
@@ -165,6 +174,23 @@ fn exchange(
       #("source", dyn("cli")),
     ]),
   )
+}
+
+/// The first model the new key's endpoint lists, over the Responses API
+/// Fireworks serves.
+fn first_profile(
+  fetch: accounts.Fetch,
+  credential: Dynamic,
+) -> Option(#(String, String)) {
+  let endpoint =
+    text_field(credential, "endpoint")
+    |> result.unwrap("")
+    |> accounts.endpoint
+  let key = text_field(credential, "apiKey") |> result.unwrap("")
+  accounts.listed(fetch, endpoint, key)
+  |> result.try(fn(ids) { list.first(ids) |> result.replace_error("") })
+  |> result.map(fn(model) { #(model, "responses") })
+  |> option.from_result
 }
 
 fn account(credential: Dynamic) -> oauth.Account {

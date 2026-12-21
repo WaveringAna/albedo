@@ -7,14 +7,22 @@ import albedo_openai/catalog
 import albedo_sdk/credentials
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
+import albedo_sdk/model_lists
 import albedo_sdk/profiles as configuration
 import gleam/dynamic/decode
+import gleam/int
 import gleam/list
 import gleam/option
 import gleam/result
 import gleam/string
 
 const missing_key = "No API key for this profile; add a key in /login"
+
+const user_agent = "albedo"
+
+/// GETs an endpoint's `/models` with a key: the status and body.
+pub type Fetch =
+  fn(String, String) -> Result(#(Int, BitArray), String)
 
 pub fn select(
   profile: key_accounts.Profile,
@@ -68,17 +76,40 @@ pub fn profile_endpoint(
   home: String,
   profile: String,
 ) -> Result(String, String) {
-  use url <- result.try(
-    configuration.settings(
-      home,
-      profile,
-      decode.optional_field("baseUrl", "", decode.string, decode.success),
-    )
-    |> result.map(string.trim),
+  configuration.settings(
+    home,
+    profile,
+    decode.optional_field("baseUrl", "", decode.string, decode.success),
   )
-  case url {
-    "" -> Error("the nexus profile has no baseUrl")
-    url -> Ok(catalog.root(url))
+  |> result.map(endpoint)
+}
+
+/// A profile's endpoint root: Fireworks when it names none, as a profile a
+/// sign-in creates does.
+pub fn endpoint(url: String) -> String {
+  case string.trim(url) {
+    "" -> catalog.root(cli.endpoint)
+    url -> catalog.root(url)
+  }
+}
+
+pub fn fetch(
+  endpoint: String,
+  key: String,
+) -> Result(#(Int, BitArray), String) {
+  model_lists.fetch(endpoint, key, user_agent, 45_000)
+}
+
+/// The model ids `endpoint` lists for `key`.
+pub fn listed(
+  fetch: Fetch,
+  endpoint: String,
+  key: String,
+) -> Result(List(String), String) {
+  use #(status, body) <- result.try(fetch(endpoint, key))
+  case status {
+    200 -> catalog.ids(body, fn(id) { id != "auto" })
+    _ -> Error("endpoint returned HTTP " <> int.to_string(status))
   }
 }
 
