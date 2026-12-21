@@ -162,7 +162,7 @@ pub fn available(
     concurrently(
       lookup,
       profiles,
-      fn(profile) { listed(lookup, profile) },
+      fn(profile) { choices(lookup, profile) },
       [],
       fn(_) { False },
     )
@@ -341,16 +341,26 @@ fn ready(lookup: Lookup, provider: configuration.Provider) -> Bool {
 }
 
 fn listed(lookup: Lookup, provider: configuration.Provider) -> List(String) {
+  models(lookup, provider, runtime.model_names)
+}
+
+fn choices(lookup: Lookup, provider: configuration.Provider) -> List(String) {
+  models(lookup, provider, fn(host, extension, endpoint) {
+    runtime.model_choices(host, extension, endpoint, [provider.model])
+  })
+}
+
+fn models(
+  lookup: Lookup,
+  provider: configuration.Provider,
+  read: fn(runtime.Runtime, String, Option(String)) -> List(String),
+) -> List(String) {
   let models = case
     session_provider.agent_offers(lookup.host, lookup.home, provider)
   {
     option.Some(offers) -> list.map(offers.models, fn(model) { model.value })
     option.None ->
-      runtime.model_names(
-        lookup.host,
-        provider.extension,
-        endpoint(lookup, provider),
-      )
+      read(lookup.host, provider.extension, endpoint(lookup, provider))
   }
   list.unique([provider.model, ..models])
 }

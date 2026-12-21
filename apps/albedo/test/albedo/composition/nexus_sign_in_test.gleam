@@ -1,8 +1,3 @@
-//// Signing in through the nexus CLI: the flow opens no listener, shows the
-//// CLI's authorize url, hands the pasted code to the CLI, and stores the key
-//// the CLI wrote. The CLI is a script on a pseudo-terminal, as the real one
-//// runs.
-
 import albedo/support/poll
 import albedo/support/scratch
 import albedo/support/uuid
@@ -40,15 +35,11 @@ const fake_key = "fw_fake-key-0123456789"
 
 const rotated_key = "fw_rotated-key-9876543210"
 
-/// A stand-in nexus CLI shaped like the real one: `key export` prints the
-/// stored key, and `login` prints an authorize url and a prompt, takes a
-/// fresh url and the "new code" prompt after a refused code, and prints a
-/// `{code, message}` error object when it fails.
 fn fake_cli() -> String {
   "#!/bin/sh\n"
   <> "if [ \"$1\" = \"key\" ] && [ \"$2\" = \"export\" ]; then\n"
   <> "  cat \"$HOME/.nexus/fake-key\"\n"
-  // the CLI rotating its key just after an export: once, or on every export
+  // the CLI swaps its key after this export has printed the old one
   <> "  if [ -f \"$HOME/.nexus/rotate-once\" ]; then\n"
   <> "    rm \"$HOME/.nexus/rotate-once\"\n"
   <> "    cp \"$HOME/.nexus/next-key\" \"$HOME/.nexus/fake-key\"\n"
@@ -101,7 +92,6 @@ fn fake_cli() -> String {
 const listed_body =
   "{\"data\":[{\"id\":\"auto\"},{\"id\":\"accounts/fireworks/models/rune\"},{\"id\":\"accounts/fireworks/routers/rune-ultrafast\"}]}"
 
-/// Fireworks' `/models`, listed only to the key the CLI stored.
 fn listing(endpoint: String, key: String) -> Result(#(Int, BitArray), String) {
   case endpoint == nexus_cli.endpoint && key == fake_key {
     True -> Ok(#(200, bit_array.from_string(listed_body)))
@@ -154,7 +144,6 @@ fn soon() -> Int {
   albedo_clock.monotonic_ms() + 30_000
 }
 
-/// The sign-in URL the helper reports, once the CLI has printed it.
 fn await_url(
   flows: oauth_flows.Service,
   home: String,
@@ -230,9 +219,6 @@ fn write_file(path: String, text: String) -> Nil {
   Nil
 }
 
-/// Runs `body` with `HOME` at a fresh directory whose `nexus` CLI is
-/// `fake_cli()` and already holds `initial_key`, restoring the environment
-/// and removing the directory.
 fn with_fake_cli(body: fn(String) -> a) -> a {
   let previous_home = albedo_env.lookup("HOME")
   let previous_cli = albedo_env.lookup("NEXUS_CLI")
@@ -277,7 +263,6 @@ pub fn a_paste_sign_in_hands_the_code_to_the_cli_and_stores_its_key_test() -> Ni
       assert key_accounts.key(saved) == fake_key
       assert key_accounts.endpoint(saved) == nexus_cli.endpoint
       assert key_accounts.source(saved) == "cli"
-      // signing in again replaces the same account
       let #(again_id, again_flow) = start(flows, home, login)
       let again = submit(flows, home, again_id, login, again_flow, "good-code")
       assert field(again, "state") == "complete"
@@ -302,8 +287,6 @@ pub fn a_refused_code_fails_the_sign_in_test() -> Nil {
   scratch.cleanup(root)
 }
 
-/// A profile that was using the CLI's key keeps working after a sign-in,
-/// bound or not, and follows the CLI when it rotates the key later.
 pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
   let flows = service()
   let login = login.login_with(listing)
@@ -320,7 +303,6 @@ pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
     let #(id, flow) = start(flows, home, login)
     let complete = submit(flows, home, id, login, flow, "good-code")
     assert field(complete, "state") == "complete"
-    // the profile is left unbound, so the CLI's key still serves it
     let assert Ok(bytes) = albedo_file.read(home <> "/config.json")
     let assert Ok(saved_config) = json.parse_bits(bytes, decode.dynamic)
     assert decode.run(
@@ -334,7 +316,6 @@ pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
     let assert Ok(unbound) = nexus_accounts.select(profile, "unbound")
     assert key_accounts.key(unbound) == fake_key
     assert key_accounts.identity(unbound) == "cli:accounts/x1/users/x1"
-    // a profile bound to the signed-in account uses the CLI's current key
     let assert [public_id] = auth_accounts.saved_account_ids(home)
     write_file(
       home <> "/config.json",
@@ -343,7 +324,6 @@ pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
     let assert Ok(bound) = nexus_accounts.select(profile, "bound")
     assert key_accounts.key(bound) == fake_key
     assert key_accounts.identity(bound) == "cli:accounts/x1/users/x1"
-    // the CLI rotates its key on its own
     write_file(home <> "/.nexus/fake-key", rotated_key)
     write_file(
       home <> "/.nexus/minted-key.json",
@@ -384,9 +364,6 @@ fn saved_text(home: String, path: List(String)) -> String {
   text
 }
 
-/// No profile uses nexus: the sign-in creates one on the first model the
-/// endpoint lists, over the Responses API, rotating through the new account.
-/// It saves no baseUrl, so it reads Fireworks' models and the CLI's key.
 pub fn a_first_sign_in_creates_a_profile_on_the_listed_model_test() -> Nil {
   let flows = service()
   let login = login.login_with(listing)
@@ -415,7 +392,6 @@ pub fn a_first_sign_in_creates_a_profile_on_the_listed_model_test() -> Nil {
       key_accounts.Profile(home, "nexus", "nexus", key_environment.empty())
     let assert Ok(selected) = nexus_accounts.select(nexus, "first")
     assert key_accounts.key(selected) == fake_key
-    // signing in again keeps the one profile
     let #(again_id, again_flow) = start(flows, home, login)
     let again = submit(flows, home, again_id, login, again_flow, "good-code")
     assert field(again, "state") == "complete"
@@ -423,8 +399,31 @@ pub fn a_first_sign_in_creates_a_profile_on_the_listed_model_test() -> Nil {
   })
 }
 
-/// A sign-in whose endpoint lists nothing saves the account alone; signing
-/// in again once it lists models creates the missing profile.
+const router_only_body =
+  "{\"data\":[{\"id\":\"accounts/fireworks/routers/rune-ultrafast\"},{\"id\":\"accounts/fireworks/routers/spot-rune\"}]}"
+
+fn router_only(
+  endpoint: String,
+  key: String,
+) -> Result(#(Int, BitArray), String) {
+  case endpoint == nexus_cli.endpoint && key == fake_key {
+    True -> Ok(#(200, bit_array.from_string(router_only_body)))
+    False -> Ok(#(401, <<>>))
+  }
+}
+
+pub fn a_first_sign_in_takes_the_tier_the_picker_shows_test() -> Nil {
+  let flows = service()
+  let login = login.login_with(router_only)
+  with_fake_cli(fn(home) {
+    let #(id, flow) = start(flows, home, login)
+    let complete = submit(flows, home, id, login, flow, "good-code")
+    assert field(complete, "state") == "complete"
+    assert saved_text(home, ["providers", "nexus", "model"])
+      == "accounts/fireworks/routers/spot-rune"
+  })
+}
+
 pub fn a_saved_account_gets_its_profile_on_the_next_sign_in_test() -> Nil {
   let flows = service()
   with_fake_cli(fn(home) {
@@ -445,8 +444,6 @@ pub fn a_saved_account_gets_its_profile_on_the_next_sign_in_test() -> Nil {
   })
 }
 
-/// The CLI's key serves a profile that names no endpoint or Fireworks', and
-/// never one that names another endpoint, for requests or for its catalog.
 pub fn a_custom_endpoint_never_takes_the_cli_key_test() -> Nil {
   with_fake_cli(fn(home) {
     write_file(
@@ -475,9 +472,6 @@ pub fn a_custom_endpoint_never_takes_the_cli_key_test() -> Nil {
   })
 }
 
-/// Signing out of the signed-in account removes it and the profile its first
-/// sign-in made, and leaves the CLI's key and other profiles alone. The CLI's
-/// key still serves the Fireworks endpoint, and signing in again starts over.
 pub fn signing_out_removes_the_saved_account_and_keeps_the_cli_key_test() -> Nil {
   let flows = service()
   let login = login.login_with(listing)
@@ -523,7 +517,6 @@ pub fn signing_out_removes_the_saved_account_and_keeps_the_cli_key_test() -> Nil
   })
 }
 
-/// A key the environment holds is listed but cannot be renamed or removed.
 pub fn an_environment_key_cannot_be_changed_test() -> Nil {
   let variable = "ALBEDO_NEXUS_SIGN_OUT_TEST_KEY"
   let previous = albedo_env.lookup(variable)
@@ -581,9 +574,6 @@ fn expiry(home: String, login: oauth.Login, id: String) -> Option(String) {
   decode.run(at, decode.optional(decode.string)) |> result.unwrap(None)
 }
 
-/// The signed-in key shows when the CLI says its key expires, for the CLI's
-/// own user only; a missing or malformed date shows none. After the CLI
-/// rotates its key, the expiry and the model list follow the new key.
 pub fn a_cli_key_shows_the_expiry_the_cli_recorded_test() -> Nil {
   let flows = service()
   let login = login.login_with(listing)
@@ -618,7 +608,6 @@ pub fn a_cli_key_shows_the_expiry_the_cli_recorded_test() -> Nil {
       ",\"expiresAt\":\"2026-12-28T19:38:01.566Z\"",
     )
     assert expiry(home, login, public_id) == None
-    // the CLI rotates its key on its own
     write_file(home <> "/.nexus/fake-key", rotated_key)
     minted(home, "key_3", user, ",\"expiresAt\":\"2027-01-04T08:00:00.000Z\"")
     assert expiry(home, login, public_id) == Some("2027-01-04T08:00:00.000Z")
@@ -631,8 +620,6 @@ pub fn a_cli_key_shows_the_expiry_the_cli_recorded_test() -> Nil {
   })
 }
 
-/// A key pasted for the Fireworks endpoint never shows the CLI's expiry,
-/// even while the CLI has one.
 pub fn a_pasted_key_shows_no_expiry_test() -> Nil {
   let login = login.login_with(listing)
   with_fake_cli(fn(home) {
@@ -660,9 +647,6 @@ pub fn a_pasted_key_shows_no_expiry_test() -> Nil {
   })
 }
 
-/// Once the CLI signs in as another user, the account saved for the first
-/// keeps its own key for requests and listing, and shows no expiry. A rename
-/// stays whatever the CLI calls its user.
 pub fn a_cli_signed_in_as_someone_else_never_lends_its_key_test() -> Nil {
   let flows = service()
   let login = login.login_with(listing)
@@ -680,7 +664,6 @@ pub fn a_cli_signed_in_as_someone_else_never_lends_its_key_test() -> Nil {
         <> public_id
         <> "\"}}}",
     )
-    // the CLI signs in as user B
     write_file(home <> "/.nexus/fake-key", rotated_key)
     minted(
       home,
@@ -696,7 +679,6 @@ pub fn a_cli_signed_in_as_someone_else_never_lends_its_key_test() -> Nil {
     assert auth_accounts.accounts(home, login)
       |> list.map(fn(account) { account.label })
       == ["work"]
-    // user A again, with a renewed key: the account follows it
     minted(
       home,
       "key_8",
@@ -714,10 +696,6 @@ pub fn a_cli_signed_in_as_someone_else_never_lends_its_key_test() -> Nil {
   })
 }
 
-/// The CLI rotates its key, to another user, right after printing the old
-/// one. The key read then is never paired with the new identity or cached
-/// under the new key's id: the read starts over and binds the new key to its
-/// own user.
 pub fn a_rotation_during_an_export_binds_the_key_to_its_own_user_test() -> Nil {
   with_fake_cli(fn(home) {
     write_file(home <> "/.nexus/next-key", rotated_key)
@@ -738,7 +716,6 @@ pub fn a_rotation_during_an_export_binds_the_key_to_its_own_user_test() -> Nil {
   })
 }
 
-/// A CLI whose key keeps changing under every read yields no key at all.
 pub fn a_cli_that_never_settles_lends_no_key_test() -> Nil {
   with_fake_cli(fn(home) {
     write_file(home <> "/.nexus/rotate-always", "0")
@@ -747,8 +724,6 @@ pub fn a_cli_that_never_settles_lends_no_key_test() -> Nil {
   })
 }
 
-/// Without a key id the CLI's key is never cached, so a key read for one user
-/// is never handed out with another user's identity.
 pub fn keys_without_an_id_are_never_cached_test() -> Nil {
   with_fake_cli(fn(home) {
     write_file(

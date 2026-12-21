@@ -1196,22 +1196,29 @@ fn catalogue_models(
   profile: Option(String),
 ) -> List(runtime.ListedModel) {
   let asked = list.key_find(parameters, "model") |> option.from_result
-  let offered =
+  let saved =
     option.then(profile, fn(name) {
-      configuration.named(config.home, name)
-      |> option.from_result
-      |> option.then(fn(saved) {
-        // Only a listing asks an agent nothing was reported for. A read
-        // about one model is made often, and must not start a program.
-        case asked {
-          None -> session_provider.asked_agent_offers(host, config.home, saved)
-          Some(_) -> session_provider.agent_offers(host, config.home, saved)
-        }
-      })
+      configuration.named(config.home, name) |> option.from_result
+    })
+  let offered =
+    option.then(saved, fn(saved) {
+      // looking up a single model must never start an agent
+      case asked {
+        None -> session_provider.asked_agent_offers(host, config.home, saved)
+        Some(_) -> session_provider.agent_offers(host, config.home, saved)
+      }
     })
   let models = case offered, asked {
     Some(offers), _ -> agent_models(provider.0, offers, asked)
-    None, None -> runtime.listed_models(host, provider.0, provider.1)
+    None, None -> {
+      let keep = option.map(saved, fn(saved) { [saved.model] })
+      runtime.listed_models(
+        host,
+        provider.0,
+        provider.1,
+        option.unwrap(keep, []),
+      )
+    }
     None, Some(id) -> {
       let info =
         extension.model_info(

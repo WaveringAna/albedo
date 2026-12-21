@@ -1451,6 +1451,22 @@ pub fn model_names(
   )
 }
 
+/// prefer the configured model in `keep` when several ids share a row
+pub fn model_choices(
+  runtime: Runtime,
+  provider: String,
+  endpoint: Option(String),
+  keep: List(String),
+) -> List(String) {
+  extension.provider_model_choices(
+    installed(runtime),
+    provider,
+    endpoint,
+    key_environment(runtime),
+    keep,
+  )
+}
+
 /// Whether `model_names` answers without waiting on a first fetch.
 pub fn model_names_ready(
   runtime: Runtime,
@@ -1478,9 +1494,10 @@ pub fn listed_models(
   runtime: Runtime,
   provider: String,
   endpoint: Option(String),
+  keep: List(String),
 ) -> List(ListedModel) {
   let enabled = global(runtime) |> result.unwrap([])
-  model_names(runtime, provider, endpoint)
+  model_choices(runtime, provider, endpoint, keep)
   |> list.map(fn(id) {
     let info = extension.model_info(enabled, provider, id, endpoint)
     let efforts =
@@ -1555,7 +1572,7 @@ pub fn fast_mode(
   }
 }
 
-/// Provider/account-specific tier menu, without preparing a session kernel.
+/// reads the session's saved selection, not a running kernel.
 pub fn tiers(
   runtime: Runtime,
   session: String,

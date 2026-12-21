@@ -419,10 +419,7 @@ pub fn auth(
   http_api.answer(outcome)
 }
 
-/// The model and protocol of the profile a first model sign-in to
-/// `provider` creates: the first model its catalog lists, as clients pick
-/// when they create one, and the protocol its adapter takes. The sign-in asks
-/// only when no profile uses the extension, outside the settings lock.
+/// the catalog is read when the flow asks for a profile, outside the settings lock.
 fn first_profile(
   host: runtime.Runtime,
   provider: String,
@@ -430,7 +427,7 @@ fn first_profile(
   let installed = runtime.installed(host)
   let keys = runtime.key_environment(host)
   fn() {
-    case extension.provider_model_names(installed, provider, None, keys) {
+    case extension.provider_model_choices(installed, provider, None, keys, []) {
       [model, ..] -> Some(#(model, "chat_completions"))
       [] -> None
     }

@@ -452,6 +452,13 @@ fetch already running for the same entry. The
 models, choose endpoints, and resolve profile efforts. Bedrock reads its API
 mode from the decoded profile supplied by the runtime.
 
+A catalog that accepts more ids than a picker should show wraps its listing in
+`Shown`, whose `choices` picks the shown ids from the listed ones and the ids a
+caller keeps visible. `extension.provider_model_choices` reads those for the
+picker, `agents.models` and a first sign-in's profile. `provider_model_names`,
+which switching models, transfer checks and tiers read, still returns every
+listed id. Both read the same cached fetch.
+
 ### Custom Anthropic, Google AI Studio, and OpenAI-compatible lists
 
 The custom `anthropic-api` provider keeps its own model-list namespace, separate

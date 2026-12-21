@@ -1,8 +1,6 @@
-//// signs in through the nexus CLI. its approval page opens on any machine and the
-//// code shown there is pasted back here.
-
 import albedo_ext_nexus/accounts
 import albedo_ext_nexus/cli
+import albedo_ext_nexus/tiers
 import albedo_ports
 import albedo_process/local
 import albedo_sdk/credential_store
@@ -47,7 +45,6 @@ pub fn login() -> oauth.Login {
   login_with(accounts.fetch)
 }
 
-/// The sign-in, reading the first profile's model with `fetch`.
 pub fn login_with(fetch: accounts.Fetch) -> oauth.Login {
   oauth.Login(
     provider_name,
@@ -177,8 +174,6 @@ fn exchange(
   )
 }
 
-/// The first model the new key's endpoint lists, over the Responses API
-/// Fireworks serves.
 fn first_profile(
   fetch: accounts.Fetch,
   credential: Dynamic,
@@ -189,7 +184,9 @@ fn first_profile(
     |> accounts.endpoint
   let key = text_field(credential, "apiKey") |> result.unwrap("")
   accounts.listed(fetch, endpoint, key)
-  |> result.try(fn(ids) { list.first(ids) |> result.replace_error("") })
+  |> result.try(fn(ids) {
+    list.first(tiers.coalesce(ids, [])) |> result.replace_error("")
+  })
   |> result.map(fn(model) { #(model, "responses") })
   |> option.from_result
 }
@@ -219,9 +216,6 @@ fn account(credential: Dynamic) -> oauth.Account {
   )
 }
 
-/// The CLI's expiry for its current key, for a key saved from the CLI for the
-/// same user at the Fireworks endpoint. A pasted key, or one for another user,
-/// has none.
 fn cli_expiry(credential: Dynamic, user: String) -> Option(String) {
   let from_cli = text_field(credential, "source") == Ok("cli")
   let official =

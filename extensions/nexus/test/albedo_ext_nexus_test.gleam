@@ -8,20 +8,58 @@ pub fn main() -> Nil {
   gleeunit.main()
 }
 
-pub fn split_reads_router_tiers_test() -> Nil {
-  assert tiers.split("accounts/fireworks/models/deepseek-v4p1-flash-1214")
-    == #("deepseek-v4p1-flash-1214", "standard")
-  assert tiers.split(
+pub fn family_reads_router_tiers_test() -> Nil {
+  let fireworks = tiers.Family("fireworks", _)
+  assert tiers.family("accounts/fireworks/models/deepseek-v4p1-flash-1214")
+    == #(fireworks("deepseek-v4p1-flash-1214"), "standard")
+  assert tiers.family(
       "accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast",
     )
-    == #("deepseek-v4p1-flash-1214", "ultrafast")
-  assert tiers.split(
+    == #(fireworks("deepseek-v4p1-flash-1214"), "ultrafast")
+  assert tiers.family(
       "accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot",
     )
-    == #("deepseek-v4p1-flash-1214", "us-spot")
-  assert tiers.split("accounts/fireworks/routers/spot-deepseek-v4-flash")
-    == #("deepseek-v4-flash", "spot")
-  assert tiers.split("firerouter/auto") == #("auto", "standard")
+    == #(fireworks("deepseek-v4p1-flash-1214"), "us-spot")
+  assert tiers.family("accounts/fireworks/routers/spot-deepseek-v4-flash")
+    == #(fireworks("deepseek-v4-flash"), "spot")
+  Nil
+}
+
+pub fn family_reads_no_tier_outside_a_router_path_test() -> Nil {
+  assert tiers.family("accounts/fireworks/models/qwen3-coder-fast")
+    == #(tiers.Family("fireworks", "qwen3-coder-fast"), "standard")
+  assert tiers.family("firerouter/auto-fast")
+    == #(
+      tiers.Family("firerouter/auto-fast", "firerouter/auto-fast"),
+      "standard",
+    )
+  Nil
+}
+
+pub fn coalesce_keeps_one_id_per_family_test() -> Nil {
+  assert tiers.coalesce(
+      [
+        "accounts/fireworks/routers/glm-5-ultrafast",
+        "accounts/fireworks/routers/glm-5",
+        "accounts/fireworks/models/glm-5",
+        "accounts/fireworks/routers/spot-glm-5",
+        "accounts/fireworks/routers/kimi-k2-us-spot",
+        "accounts/fireworks/routers/kimi-k2-flex",
+        "accounts/other/routers/glm-5-fast",
+        "accounts/fireworks/models/qwen3-coder-fast",
+        "accounts/fireworks/models/qwen3-coder",
+        "firerouter/auto",
+      ],
+      [],
+    )
+    == [
+      "accounts/fireworks/models/glm-5",
+      "accounts/fireworks/routers/kimi-k2-flex",
+      "accounts/other/routers/glm-5-fast",
+      "accounts/fireworks/models/qwen3-coder-fast",
+      "accounts/fireworks/models/qwen3-coder",
+      "firerouter/auto",
+    ]
   Nil
 }
 
@@ -50,7 +88,6 @@ pub fn offer_lists_the_family_and_maps_tiers_test() -> Nil {
       "standard",
     )
     == Ok(model)
-  // models/ wins the standard tier over a router with the same base
   assert tiers.model_for(ids, "accounts/fireworks/routers/rune", "standard")
     == Ok("accounts/fireworks/models/rune")
   assert tiers.model_for(ids, model, "max")
@@ -74,5 +111,22 @@ pub fn an_unknown_model_is_unknown_test() -> Nil {
   let ids = ["accounts/fireworks/models/rune"]
   let assert extension.TiersUnknown(_) =
     tiers.offer(ids, "accounts/fireworks/models/other")
+  Nil
+}
+
+pub fn coalesce_shows_a_kept_id_for_its_family_test() -> Nil {
+  let ids = [
+    "accounts/fireworks/models/glm-5",
+    "accounts/fireworks/routers/glm-5-ultrafast",
+    "accounts/fireworks/routers/kimi-k2-flex",
+  ]
+  assert tiers.coalesce(ids, [
+      "accounts/fireworks/routers/glm-5-ultrafast",
+      "accounts/fireworks/routers/unlisted-fast",
+    ])
+    == [
+      "accounts/fireworks/routers/glm-5-ultrafast",
+      "accounts/fireworks/routers/kimi-k2-flex",
+    ]
   Nil
 }

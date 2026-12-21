@@ -1,7 +1,3 @@
-//// Fireworks router tiers: one base model served through router paths such as
-//// `accounts/fireworks/routers/<name>-ultrafast` or `spot-<name>`. The
-//// endpoint's `/models` list is the only authority for which variants exist.
-
 import albedo_sdk/extension
 import gleam/dict
 import gleam/list
@@ -14,26 +10,32 @@ const standard = "standard"
 
 const source = "the endpoint's /models list"
 
-/// Tier tokens a router path may add, longest first so a compound suffix is
-/// read whole.
+/// match `flex-spot` before `spot`
 const suffixes = [
   "flex-spot", "us-spot", "ultrafast", "flex", "spot", "fast", "us",
 ]
 
-/// One selectable tier of a base model: the tier id a session stores and the
-/// endpoint model id that serves it.
 pub type Member {
   Member(tier: String, model: String)
 }
 
-/// The tier a model id names and the base name it belongs to. A plain model
-/// id names the standard tier; `spot-` may lead a router name and a listed
-/// suffix may end one.
-pub fn split(model: String) -> #(String, String) {
-  let name = case string.split(model, "/") {
-    [] -> model
-    parts -> list.last(parts) |> result.unwrap(model)
+pub type Family {
+  Family(namespace: String, base: String)
+}
+
+/// suffixes on `models/` paths belong to the model name
+pub fn family(model: String) -> #(Family, String) {
+  case string.split(model, "/") {
+    ["accounts", account, "routers", name] -> {
+      let #(base, tier) = router_name(name)
+      #(Family(account, base), tier)
+    }
+    ["accounts", account, "models", name] -> #(Family(account, name), standard)
+    _ -> #(Family(model, model), standard)
   }
+}
+
+fn router_name(name: String) -> #(String, String) {
   let #(name, prefix_tier) = case string.starts_with(name, "spot-") {
     True -> #(string.remove_prefix(name, "spot-"), Some("spot"))
     False -> #(name, None)
@@ -52,14 +54,48 @@ pub fn split(model: String) -> #(String, String) {
   #(base, tier)
 }
 
-/// Every variant the endpoint lists for `model`'s base, one per tier id, in
-/// display order. A `models/` id wins over a router with the same tier.
+/// an id in `keep` beats every other tier in its family, even the standard one.
+pub fn coalesce(ids: List(String), keep: List(String)) -> List(String) {
+  let #(order, best) =
+    list.fold(ids, #([], dict.new()), fn(found, id) {
+      let #(order, best) = found
+      let #(family, tier) = family(id)
+      let member = Member(tier:, model: id)
+      case dict.get(best, family) {
+        Error(Nil) -> #([family, ..order], dict.insert(best, family, member))
+        Ok(kept) ->
+          case represents(member, kept, keep) {
+            True -> #(order, dict.insert(best, family, member))
+            False -> found
+          }
+      }
+    })
+  list.reverse(order)
+  |> list.filter_map(fn(family) {
+    dict.get(best, family) |> result.map(fn(member) { member.model })
+  })
+}
+
+fn represents(member: Member, kept: Member, keep: List(String)) -> Bool {
+  case list.contains(keep, member.model), list.contains(keep, kept.model) {
+    True, False -> True
+    False, True -> False
+    _, _ ->
+      case compare_tiers(member.tier, kept.tier) {
+        order.Lt -> True
+        order.Gt -> False
+        order.Eq -> is_models_id(member.model) && !is_models_id(kept.model)
+      }
+  }
+}
+
+/// one id per tier: a `models/` id wins a tie, otherwise the first listed stays.
 fn members(ids: List(String), model: String) -> List(Member) {
-  let #(base, _) = split(model)
+  let #(wanted, _) = family(model)
   ids
   |> list.filter_map(fn(id) {
-    case split(id) {
-      #(other, tier) if other == base -> Ok(Member(tier: tier, model: id))
+    case family(id) {
+      #(other, tier) if other == wanted -> Ok(Member(tier: tier, model: id))
       _ -> Error(Nil)
     }
   })
@@ -97,8 +133,6 @@ fn compare_tiers(a: String, b: String) -> order.Order {
   }
 }
 
-/// The tiers `model` can be sent as, from the endpoint's list. A base with a
-/// single variant offers no choice.
 pub fn offer(ids: List(String), model: String) -> extension.Tiers {
   case members(ids, model) {
     [] ->
@@ -106,11 +140,11 @@ pub fn offer(ids: List(String), model: String) -> extension.Tiers {
         "the endpoint's model list does not include " <> model,
       )
     [_only] -> {
-      let #(_, chosen) = split(model)
+      let #(_, chosen) = family(model)
       extension.Tiers(list: [], default: Some(chosen), source: source)
     }
     group -> {
-      let #(_, chosen) = split(model)
+      let #(_, chosen) = family(model)
       extension.Tiers(
         list: list.map(group, fn(member) {
           extension.Tier(
@@ -126,7 +160,6 @@ pub fn offer(ids: List(String), model: String) -> extension.Tiers {
   }
 }
 
-/// The endpoint model id that serves `tier` for `model`'s base.
 pub fn model_for(
   ids: List(String),
   model: String,

@@ -542,6 +542,11 @@ pub type Listing {
     fetch: fn() -> Result(List(String), String),
     fallback: List(String),
   )
+  /// the picker can hide ids that routing and explicit switches still accept
+  Shown(
+    listing: Listing,
+    choices: fn(List(String), List(String)) -> List(String),
+  )
 }
 
 pub type ModelContext {
@@ -554,8 +559,6 @@ pub type ModelContext {
     model: String,
     protocol: types.Protocol,
     effort: Option(types.Effort),
-    /// The session's chosen tier id, as its provider extension names it;
-    /// None follows the provider's default.
     tier: Option(String),
     /// Whether this session explicitly requested provider fast mode.
     fast: Bool,
@@ -733,16 +736,12 @@ pub type FastMode {
   FastUnknown(reason: String)
 }
 
-/// One routing or service tier a model offers: a cheaper capacity pool, a
-/// priority route, or a faster variant. `id` is what a session stores and
-/// what `ModelContext.tier` carries back to the extension.
+/// sessions store `id`, not the label shown in the picker
 pub type Tier {
   Tier(id: String, label: String, detail: Option(String))
 }
 
-/// What a model's provider offers as tiers right now. `default` is the id a
-/// session gets when it chose none (None when the provider's own default is
-/// not one of the listed ids).
+/// `default` is None when the provider's default is not among the choices
 pub type Tiers {
   Tiers(list: List(Tier), default: Option(String), source: String)
   TiersUnavailable(reason: String)
@@ -755,7 +754,6 @@ pub type ModelProvider {
     resolve: fn(ModelContext) -> Option(Result(Upstream, String)),
     /// None when this adapter does not implement fast mode.
     fast_mode: Option(fn(ModelContext) -> FastMode),
-    /// None when this adapter offers no selectable tiers.
     tiers: Option(fn(ModelContext) -> Tiers),
   )
 }
@@ -3095,31 +3093,48 @@ pub fn model_info(
   }
 }
 
-/// The first enabled catalog that lists this provider or endpoint answers.
+/// an empty listing falls through to the next catalog.
 fn model_names(
   installed: List(Extension),
   provider: String,
   endpoint: Option(String),
   keys: KeyEnvironment,
+  read: fn(String, Listing) -> List(String),
 ) -> List(String) {
   catalogs(installed)
   |> list.fold_until([], fn(_, entry) {
-    case listed(entry.0, { entry.1 }.list(provider, endpoint, keys)) {
+    case read(entry.0, { entry.1 }.list(provider, endpoint, keys)) {
       [] -> list.Continue([])
       names -> list.Stop(names)
     }
   })
 }
 
-/// The ids a listing from the catalog of extension `owner` shows, a remote
-/// one through the host's cache.
+/// a remote list can wait on its first fetch, see `provider_model_names_ready`.
 pub fn listed(owner: String, listing: Listing) -> List(String) {
+  read(owner, listing, None)
+}
+
+fn read(
+  owner: String,
+  listing: Listing,
+  keep: Option(List(String)),
+) -> List(String) {
   case listing {
     Unlisted -> []
     Local(ids) -> ids
     Remote(key, fetch, fallback) ->
       model_lists.ids(owner, key, network_context.carried(fetch), fallback)
+    Shown(listing, choices) -> pick(read(owner, listing, None), choices, keep)
   }
+}
+
+fn pick(
+  ids: List(String),
+  choices: fn(List(String), List(String)) -> List(String),
+  keep: Option(List(String)),
+) -> List(String) {
+  option.map(keep, choices(ids, _)) |> option.unwrap(ids)
 }
 
 /// The remote list behind a provider and endpoint, with the catalog owning it.
@@ -3147,12 +3162,21 @@ fn find_remote_listing(
 ) -> Result(#(String, String, fn() -> Result(List(String), String)), Nil) {
   catalogs(installed)
   |> list.find_map(fn(entry) {
-    case { entry.1 }.list(catalog_provider, endpoint, keys) {
-      Remote(key, fetch, _) ->
-        Ok(#(entry.0, key, network_context.carried(fetch)))
-      _ -> Error(Nil)
-    }
+    remote({ entry.1 }.list(catalog_provider, endpoint, keys))
+    |> result.map(fn(found) {
+      #(entry.0, found.0, network_context.carried(found.1))
+    })
   })
+}
+
+fn remote(
+  listing: Listing,
+) -> Result(#(String, fn() -> Result(List(String), String)), Nil) {
+  case listing {
+    Remote(key, fetch, _) -> Ok(#(key, fetch))
+    Shown(listing, _) -> remote(listing)
+    Unlisted | Local(_) -> Error(Nil)
+  }
 }
 
 /// The first plugin payload `pick` accepts in the extension named `name`.
@@ -3173,9 +3197,31 @@ pub fn provider_model_names(
   endpoint: Option(String),
   keys: KeyEnvironment,
 ) -> List(String) {
+  provider_names(installed, provider, endpoint, keys, listed)
+}
+
+pub fn provider_model_choices(
+  installed: List(Extension),
+  provider: String,
+  endpoint: Option(String),
+  keys: KeyEnvironment,
+  keep: List(String),
+) -> List(String) {
+  provider_names(installed, provider, endpoint, keys, fn(owner, listing) {
+    read(owner, listing, Some(keep))
+  })
+}
+
+fn provider_names(
+  installed: List(Extension),
+  provider: String,
+  endpoint: Option(String),
+  keys: KeyEnvironment,
+  read: fn(String, Listing) -> List(String),
+) -> List(String) {
   network_context.routed(network.Extension(provider), fn() {
     catalog_provider(installed, provider)
-    |> result.map(model_names(installed, _, endpoint, keys))
+    |> result.map(model_names(installed, _, endpoint, keys, read))
     |> result.replace_error("no catalog for this provider")
   })
   |> result.unwrap([])
@@ -3209,13 +3255,18 @@ fn catalog_names_ready(
 ) -> Bool {
   catalogs(installed)
   |> list.find_map(fn(entry) {
-    case { entry.1 }.list(catalog_provider, endpoint, keys) {
-      Unlisted | Local([]) -> Error(Nil)
-      Local(_) -> Ok(True)
-      Remote(key, _, _) -> Ok(model_lists.ready(entry.0, key))
-    }
+    listing_ready(entry.0, { entry.1 }.list(catalog_provider, endpoint, keys))
   })
   |> result.unwrap(True)
+}
+
+fn listing_ready(owner: String, listing: Listing) -> Result(Bool, Nil) {
+  case listing {
+    Unlisted | Local([]) -> Error(Nil)
+    Local(_) -> Ok(True)
+    Remote(key, _, _) -> Ok(model_lists.ready(owner, key))
+    Shown(listing, _) -> listing_ready(owner, listing)
+  }
 }
 
 /// The catalog namespace the extension named `provider` declares.
@@ -3504,8 +3555,6 @@ pub fn fast_mode(
   })
 }
 
-/// Run a provider callback under the profile's network route, reporting a
-/// host refusal or an unresolvable route through `unknown`.
 fn with_provider_route(
   context: ModelContext,
   call: String,
@@ -3557,9 +3606,7 @@ fn extension_fast_mode(
   })
 }
 
-/// Ask the matching provider extension which tiers this model offers right
-/// now. A provider without a callback reports unavailable; an absent matching
-/// provider reports unknown. The provider callback may resolve credentials.
+/// an unknown tier list does not mean the model has no tiers
 pub fn tiers(installed: List(Extension), context: ModelContext) -> Tiers {
   with_provider_route(context, "extension.tiers", TiersUnknown, fn() {
     check_tiers(installed, context)

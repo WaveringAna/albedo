@@ -1,8 +1,3 @@
-//// Nexus: Fireworks router models as a provider. The endpoint's `/models`
-//// list is both the picker's catalog and the authority for router tiers:
-//// one base model served through `routers/<name>-ultrafast`, `spot-<name>`
-//// and the rest of the family, chosen as a session tier.
-
 import albedo_ext_nexus/accounts
 import albedo_ext_nexus/login
 import albedo_ext_nexus/tiers
@@ -39,7 +34,7 @@ const source = "the endpoint's /models list"
 pub fn extension() -> extension.Extension {
   extension.Extension(
     provider_name,
-    "Fireworks router models as a provider, with their router tiers as selectable tiers",
+    "Fireworks models with selectable routing tiers",
     ["models"],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
@@ -57,8 +52,6 @@ pub fn extension() -> extension.Extension {
   )
 }
 
-/// The ids the profile's own endpoint lists at `/models`, Fireworks' when it
-/// names none.
 fn list_models(
   provider: String,
   endpoint: Option(String),
@@ -68,10 +61,13 @@ fn list_models(
     "nexus" -> {
       let home = settings.home()
       let endpoint = accounts.endpoint(option.unwrap(endpoint, ""))
-      extension.Remote(
-        listing_key(home, endpoint, keys),
-        fn() { models(home, endpoint, keys) },
-        [],
+      extension.Shown(
+        extension.Remote(
+          listing_key(home, endpoint, keys),
+          fn() { models(home, endpoint, keys) },
+          [],
+        ),
+        tiers.coalesce,
       )
     }
     _ -> extension.Unlisted
@@ -107,7 +103,6 @@ fn lookup(
   ))
 }
 
-/// The tiers the endpoint's list offers for the session's model.
 fn tiers_for(context: extension.ModelContext) -> extension.Tiers {
   case accounts.profile_endpoint(context.home, context.profile) {
     Error(reason) -> extension.TiersUnknown(reason)
@@ -167,7 +162,7 @@ fn resolve(
             endpoint == ""
               || string.contains(key, "\r")
               || string.contains(key, "\n"),
-            Error("Nexus provider configuration is invalid; run /login"),
+            Error("Check your Nexus profile in /login"),
           )
           Ok(albedo_openai.client(context.protocol, endpoint, key))
         },
@@ -220,7 +215,6 @@ fn resolve(
   })
 }
 
-/// `request` sent as the tier's endpoint model id, when the session chose one.
 fn tier_request(
   context: extension.ModelContext,
   base_url: String,
@@ -243,7 +237,6 @@ fn fireworks(endpoint: String) -> Bool {
   || endpoint == "https://api.fireworks.ai/inference/v1/"
 }
 
-/// Fireworks accepts gzip but rejects the zstd bodies OpenAI accepts.
 fn encoder(
   client: albedo_openai.Client,
 ) -> fn(types.Protocol, types.Request) -> Result(StringTree, types.Error) {
@@ -256,8 +249,6 @@ fn encoder(
   }
 }
 
-/// What a model request says about its sender: albedo's user agent, and the
-/// session in `session-id` when it is plain header text.
 fn identity_headers(session: String) -> List(#(String, String)) {
   let plain =
     session != ""
