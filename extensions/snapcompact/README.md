@@ -48,4 +48,13 @@ renders batches with `sdk/renderer` (`albedo-render`, 30 s timeout) through
 transfer carries saved archive text so the destination re-renders frames on
 demand.
 
+When the archive outgrows its frame budget, the middle drops. The first frame
+and the newest ones stay. Messages the person typed in the dropped part move to
+frames right after the first, up to a quarter of the budget. The newest go in
+first, and one that doesn't fit is skipped. `¶cut:` marks where they end.
+
+The archive is only text, and `generated_openings` is how `bound` tells rows the
+harness wrote from typed ones. Add the opening of each new kind of harness row
+there, or it is kept as if the person typed it.
+
 See [compaction](../../robot-docs/compaction.md).

@@ -80,6 +80,18 @@ const description =
 /// U+2588 FULL BLOCK: the cell that stands for a newline in the archive.
 const newline_cell = "\u{2588}"
 
+/// Typed messages get at most one frame in this many.
+const typed_share = 4
+
+const dropped_mark = "¶cut: the rest of the history here was dropped"
+
+/// The archive is only text, and a user row that opens any other way counts as
+/// typed.
+const generated_openings = [
+  "<mail ", "<system-note", "<system-notice>", "<event ", "<question-request ",
+  "[scheduled ", "[webhook ", "[mcp:",
+]
+
 /// Renders every chunk in one renderer run, so the font is parsed once, and
 /// answers `#(width, height, decoded_bytes, base64)` per frame in order. The
 /// renderer reads `NN.txt` inputs in name order and writes `out/snap-N.png`,
@@ -1045,27 +1057,85 @@ fn archive_text(bytes: BitArray) -> String {
 
 /// Keeps archive text within `limit` frames: the first frame, where the
 /// session's task was set, and the newest after it. Whole frames between them
-/// drop, so the kept frames stay aligned (and cached) across compactions.
+/// drop, so the kept frames stay aligned (and cached) across compactions. What
+/// the person typed in them stays, in frames of its own after the first.
 /// Answers the kept text and how many characters were dropped.
 pub fn bound(shape: Shape, limit: Int, text: String) -> #(String, Int) {
   let pages = paginate(shape, text)
-  let count = list.length(pages)
-  case count > limit {
+  let over = list.length(pages) - limit
+  case over > 0 {
     False -> #(text, 0)
     True -> {
-      let head = case limit > 1 {
-        True -> list.take(pages, 1)
-        False -> []
-      }
-      let newest = list.drop(pages, count - limit + list.length(head))
-      let dropped =
-        pages
-        |> list.drop(list.length(head))
-        |> list.take(count - limit)
-        |> list.fold(0, fn(total, page) { total + scalars.length(page) })
-      #(string.concat(list.append(head, newest)), dropped)
+      let #(head, rest) = list.split(pages, int.min(limit - 1, 1))
+      let typed = typed_frames(shape, rest, over, 0, limit / typed_share)
+      let newest = list.drop(rest, over + list.length(typed))
+      let kept = string.concat(list.flatten([head, typed, newest]))
+      #(kept, scalars.length(text) - scalars.length(kept))
     }
   }
+}
+
+/// Frames of typed messages push out more pages, which can hold typed messages
+/// too.
+fn typed_frames(
+  shape: Shape,
+  pages: List(String),
+  over: Int,
+  frames: Int,
+  most: Int,
+) -> List(String) {
+  let typed =
+    list.take(pages, over + frames)
+    |> string.concat
+    |> typed_messages
+    |> typed_pages(shape, _, most)
+  case list.length(typed) > frames {
+    True -> typed_frames(shape, pages, over, list.length(typed), most)
+    False -> typed
+  }
+}
+
+fn typed_pages(
+  shape: Shape,
+  messages: List(String),
+  most: Int,
+) -> List(String) {
+  let cells = shape.width / int.max(1, shape.advance) * shape.rows
+  let room = most * cells - scalars.length(dropped_mark)
+  let #(kept, used) =
+    list.reverse(messages)
+    |> list.fold(#([], 0), fn(sofar, message) {
+      let message = message <> newline_cell
+      let used = sofar.1 + scalars.length(message)
+      case used > room {
+        True -> sofar
+        False -> #([message, ..sofar.0], used)
+      }
+    })
+  case kept {
+    [] -> []
+    _ -> {
+      let used = used + scalars.length(dropped_mark)
+      // Whole frames keep the ones after them aligned (and cached).
+      let padding = { cells - used % cells } % cells
+      paginate(
+        shape,
+        string.concat(kept) <> dropped_mark <> string.repeat(" ", padding),
+      )
+    }
+  }
+}
+
+fn typed_messages(text: String) -> List(String) {
+  string.split(newline_cell <> text, newline_cell <> "¶")
+  |> list.drop(1)
+  |> list.filter(fn(event) {
+    string.starts_with(event, "user: ")
+    && !list.any(generated_openings, fn(opening) {
+      string.starts_with(event, "user: " <> opening)
+    })
+  })
+  |> list.map(fn(event) { "¶" <> event })
 }
 
 /// Renders or reuses frames for each chunk, keyed by geometry and content so
@@ -1197,7 +1267,7 @@ fn archive_prompt(dropped: Int) -> String {
     _ ->
       " About "
       <> int.to_string(dropped)
-      <> " characters of older history between the first image and the second were dropped to fit the archive budget; transcript.grep and transcript.read reach the original rows."
+      <> " characters of older history after the first image were dropped to fit the archive budget. Messages the user typed there follow the first image and end at ¶cut: (some may be missing). transcript.grep and transcript.read reach the original rows."
   }
   "The images below archive this session's earlier conversation verbatim, as dense fixed-width text a vision model reads directly. Read them like a transcript: each event starts after a solid black block cell, marked ¶user:, ¶ai:, ¶out, or ¶turn:; `[image h w]` notes where a picture was shown. Text wraps at the frame edge."
   <> omitted

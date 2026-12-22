@@ -37,6 +37,76 @@ pub fn bound_keeps_the_first_and_newest_frames_test() -> Nil {
   |> should.equal(#(string.concat(pages), 0))
 }
 
+const cell = "\u{2588}"
+
+fn exchange(said: String) -> String {
+  "¶user: "
+  <> said
+  <> cell
+  <> "¶user: <mail id=\"1\">a letter</mail>"
+  <> cell
+  <> "¶user: <system-note origin=\"compaction notes\">a note</system-note>"
+  <> cell
+  <> "¶user: <system-notice>a notice</system-notice>"
+  <> cell
+  <> "¶ai:"
+  <> cell
+  <> string.repeat("work ", 100)
+}
+
+pub fn a_bound_keeps_what_the_person_typed_test() -> Nil {
+  let shape = snapcompact.Shape(1, 16, 100, 1)
+  let archive = fn(said) { string.join(list.map(said, exchange), cell) }
+  let #(once, _) =
+    snapcompact.bound(
+      shape,
+      12,
+      archive(["start", "no middle dots", "use the remote tool", "ok", "now"]),
+    )
+  // A later compaction only has the kept text to read typed messages from.
+  let #(twice, dropped) =
+    snapcompact.bound(
+      shape,
+      12,
+      once <> cell <> archive(["prose pass first", "thanks", "next"]),
+    )
+  let pages = snapcompact.paginate(shape, twice)
+  list.length(pages) |> should.equal(12)
+  let assert Ok(#(typed, _)) =
+    string.split_once(string.concat(list.drop(pages, 1)), cell <> "¶cut: ")
+  string.split(typed, cell)
+  |> should.equal([
+    "¶user: no middle dots", "¶user: use the remote tool", "¶user: ok",
+    "¶user: now", "¶user: prose pass first", "¶user: thanks",
+  ])
+  { dropped > 0 } |> should.be_true
+}
+
+pub fn a_bound_drops_the_oldest_typed_messages_past_their_share_test() -> Nil {
+  let shape = snapcompact.Shape(1, 16, 100, 1)
+  let archive =
+    list.map(["a", "b", "c", "d", "e"], fn(name) {
+      exchange(name <> string.repeat("!", 40))
+    })
+    |> string.join(cell)
+  // A limit of four frames leaves one for typed messages.
+  let #(kept, _) = snapcompact.bound(shape, 4, archive)
+  let assert [_, typed, ..] = snapcompact.paginate(shape, kept)
+  string.starts_with(typed, "¶user: e!") |> should.be_true
+}
+
+pub fn a_bound_skips_a_typed_message_too_long_to_keep_test() -> Nil {
+  let shape = snapcompact.Shape(1, 16, 100, 1)
+  let archive =
+    ["start", "keep this", string.repeat("pasted ", 60), "next"]
+    |> list.map(exchange)
+    |> string.join(cell)
+  let #(kept, _) = snapcompact.bound(shape, 5, archive)
+  let assert [_, typed, ..] = snapcompact.paginate(shape, kept)
+  string.starts_with(typed, "¶user: keep this" <> cell <> "¶user: next" <> cell)
+  |> should.be_true
+}
+
 pub fn paginate_never_splits_a_multibyte_cell_test() -> Nil {
   let shape = snapcompact.Shape(11, 16, 256, 1)
   // The 23rd cell, which fills the first frame, is the 3-byte newline cell.
