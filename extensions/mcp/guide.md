@@ -15,6 +15,9 @@ in to servers, or edit the `"mcp"` section in `extensions.json`. Server names
 are 1-64 characters of letters, digits, `_`, and `-`, starting with a letter or
 digit.
 
+New sessions use a saved server at once. In a session that is already open, run
+`/reload` to add it.
+
 ### Stdio servers
 
 A stdio server launches a local subprocess:

@@ -82,6 +82,7 @@ class Api:
         None
     ) = None
     owns_resources: Callable[[Callable[[], bool]], None] | None = None
+    host_now: Callable[[str, dict[str, object]], object] | None = None
     cleanups: list[Callable[[], object]] = field(default_factory=list)
 
     def on_shutdown(self, cleanup: Callable[[], object]) -> None:
@@ -127,6 +128,7 @@ def plugin_state(*, host: bool = False) -> Generator[Stub]:
         binding._FILTERS.clear()
         binding._INFLIGHT.clear()
         binding._STATE.host = None
+        binding._STATE.host_now = None
 
 
 def run(call: Any) -> Any:
@@ -648,6 +650,94 @@ def test_a_server_or_tool_named_like_a_binding_is_not_minted() -> None:
     # Everything stays reachable through the catalogue and call().
     assert "events/list" in [row.name for row in run(mcp.tools())]
     assert exports["McpError"] is binding.McpError
+
+
+def booted(stub: Stub) -> tuple[Any, list[tuple[str, object]]]:
+    """The binding over `stub`, whose editor has no servers, and the server
+    each blocking listing asked for."""
+    stub.absent = (*stub.absent, "editor_mcp")
+    looked: list[tuple[str, object]] = []
+
+    def host_now(route: str, args: dict[str, object]) -> object:
+        if route == "mcp.list":
+            looked.append((route, args["server"]))
+        return asyncio.run(stub(route, args))
+
+    exports = run(binding.setup(cast("PythonApi", Api(stub, host_now=host_now))))
+    return exports["mcp"], looked
+
+
+def test_a_name_added_after_boot_is_minted_when_first_used() -> None:
+    # A reload rebinds a running kernel's routes without booting it, so a
+    # binding that minted only at boot would lack the new names (#437).
+    with plugin_state() as stub:
+        stub.answers["mcp.list"] = page([found("docs", "get", 0)])
+        mcp, looked = booted(stub)
+        docs = mcp.docs
+        kept = docs.get
+        assert not hasattr(mcp, "_private")
+        assert not hasattr(docs, "_private")
+        # A keyword is not mintable at boot, so a string probe asks nothing.
+        assert not hasattr(docs, "class")
+        assert looked == []
+
+        stub.answers["mcp.list"] = page(
+            [found("docs", "put", 0), found("late", "echo", 0), found("other", "x", 0)]
+        )
+        # A server's own miss asks only that server.
+        assert docs.put.__qualname__ == "mcp.docs.put"
+        assert mcp.late.echo.__qualname__ == "mcp.late.echo"
+        assert looked == [("mcp.list", "docs"), ("mcp.list", None)]
+        # Names that exist ask nothing, and what was not asked for is not kept.
+        assert mcp.late.echo is mcp.late.echo
+        assert docs.get is kept
+        assert len(looked) == 2
+        assert "other" not in vars(mcp)
+        with pytest.raises(AttributeError, match="no MCP server 'absent'"):
+            _ = mcp.absent
+        with pytest.raises(AttributeError, match="'docs' has no operation 'absent'"):
+            _ = docs.absent
+
+
+def test_a_handle_never_calls_another_server_with_its_identifier() -> None:
+    # `doc-site` and `doc_site` are both legal names with one identifier.
+    with plugin_state() as stub:
+        stub.answers["mcp.list"] = page([found("doc-site", "read", 0)])
+        mcp, _ = booted(stub)
+        site = mcp.doc_site
+
+        class Filtered(Stub):
+            """Answers one server's listing with that server's operations."""
+
+            @override
+            async def __call__(self, route: str, args: dict[str, object]) -> object:
+                listed = [found("doc-site", "read", 0), found("doc_site", "write", 0)]
+                asked = args.get("server")
+                return page([i for i in listed if asked in {None, i["server"]}])
+
+        filtered = Filtered()
+        binding._STATE.host_now = lambda route, args: asyncio.run(filtered(route, args))
+        assert not hasattr(site, "write")
+        assert not hasattr(mcp.doc_site, "write")
+
+    # Servers that share an identifier from the start stay apart too.
+    both = page([found("doc-site", "read", 0), found("doc_site", "write", 0)])
+    stub = Stub({"mcp.list": both, "editor_mcp.list": page([])})
+    site = run(binding.setup(api(stub)))["mcp"].doc_site
+    assert site.name == "doc-site"
+    assert "write" not in vars(site)
+
+
+def test_a_silent_daemon_makes_a_missing_name_an_attribute_error() -> None:
+    # hasattr and getattr with a default probe values the model binds, and
+    # only expect AttributeError.
+    with plugin_state() as stub:
+        stub.answers["mcp.list"] = page([found("docs", "get", 0)])
+        mcp, _ = booted(stub)
+        stub.refusing["mcp.list"] = "timeout"
+        assert getattr(mcp.docs, "nbytes", None) is None
+        with pytest.raises(AttributeError, match="did not answer: mcp.list refused"):
+            _ = mcp.late
 
 
 def test_minting_keeps_the_events_binding_usable() -> None:

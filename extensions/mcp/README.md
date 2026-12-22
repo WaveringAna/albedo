@@ -255,21 +255,23 @@ route captures only the connectors (`bundle.Servers`), never the operations: the
 composition is copied into each process that holds it, and a captured catalogue
 of 5,000 tools cost about 11 MiB per copy. `<route>.list` takes `schemas: false`
 to leave out each schema and give only the argument names, which `mcp.tools()`
-and kernel-boot minting use. It answers one page,
-`{"operations": [...], "next": cursor}`, of at most 2 MiB with its wrapper and
-cursor (`catalogue.page_bytes`), and takes the `next` cursor back for the
-following page until `next` is null: the kernel refuses a frame over 8 MiB, and
-a whole catalogue at the bounds can exceed 80 MiB. A page holds at least one
-entry, and a tool whose name is over 1 KiB is left out at discovery, so one
-entry stays far under a page. A cursor names a server, an offset into its
-operations, and the generation of the catalogue the offset counts in, a number
-the connector changes whenever a check or refresh replaces its catalogue with a
-different one. A cursor from a replaced catalogue is refused as `changed`, since
-its offset would repeat or skip operations; the binding then lists from the
-start, three times at most, and kernel-boot minting mints nothing from a
-catalogue still changing. `<route>.search` scores the catalogue in the daemon
-(`catalogue.search`) and `<route>.describe` returns one operation with its
-schema. `<route>.list` and `<route>.search` take an optional `server`.
+and minting use. It answers one page, `{"operations": [...], "next": cursor}`,
+of at most 2 MiB with its wrapper and cursor (`catalogue.page_bytes`), and takes
+the `next` cursor back for the following page until `next` is null: the kernel
+refuses a frame over 8 MiB, and a whole catalogue at the bounds can exceed 80
+MiB. A page holds at least one entry, and a tool whose name is over 1 KiB is
+left out at discovery, so one entry stays far under a page. A cursor names a
+server, an offset into its operations, and the generation of the catalogue the
+offset counts in, a number the connector changes whenever a check or refresh
+replaces its catalogue with a different one. A cursor from a replaced catalogue
+is refused as `changed`, since its offset would repeat or skip operations; the
+binding then lists from the start, three times at most, and minting mints
+nothing from a catalogue still changing. The binding mints `mcp.<server>.<tool>`
+at kernel boot and again, through the blocking `host_now`, when a name is
+missing: a reload rebinds a running kernel's routes without booting it.
+`<route>.search` scores the catalogue in the daemon (`catalogue.search`) and
+`<route>.describe` returns one operation with its schema. `<route>.list` and
+`<route>.search` take an optional `server`.
 
 A connector that does not answer a lookup within 5 seconds is a `timeout`, with
 a message naming the server and asking for a retry, never an unknown operation:
