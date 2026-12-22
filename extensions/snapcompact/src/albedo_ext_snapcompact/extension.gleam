@@ -599,8 +599,7 @@ fn survey(
   let capacity =
     compaction.effective_window(config.context_window_tokens, context, folded)
     |> option.map(fn(capacity) { capacity.tokens })
-  let limit =
-    frame_budget(config, shape, context.images, capacity, context.sizing)
+  let limit = frame_budget(config, shape, context.images, capacity)
   let #(previous, evicted, tail) = case resumed {
     None -> #(None, [], folded)
     Some(#(archive, evicted, tail)) -> #(Some(archive), evicted, tail)
@@ -826,11 +825,10 @@ fn frame_budget(
   shape: Shape,
   images: types.ImageLimits,
   capacity: Option(Int),
-  sizing: compaction.Sizing,
 ) -> Int {
   let cap = option.lazy_unwrap(config.max_frames, fn() { provider_cap(images) })
   let cost =
-    int.max(1, size.tokens(sizing.image(shape.width, shape.rows * shape.pitch)))
+    int.max(1, size.picture_tokens(shape.width, shape.rows * shape.pitch))
   case capacity {
     Some(tokens) ->
       int.clamp(tokens * config.archive_percent / 100 / cost, min: 1, max: cap)

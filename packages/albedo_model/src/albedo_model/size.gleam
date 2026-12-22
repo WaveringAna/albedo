@@ -288,15 +288,6 @@ pub fn estimate_request(
   )
 }
 
-/// The estimate for one image of `width` by `height` pixels on `route`.
-pub fn estimate_image(route: Route, width: Int, height: Int) -> Size {
-  let correction = correction(route)
-  Estimated(
-    image_tiles(width, height) * per_mille(correction) / 1000,
-    correction,
-  )
-}
-
 fn per_mille(correction: Correction) -> Int {
   case correction {
     Provisional(per_mille, _) | Calibrated(per_mille) -> per_mille
@@ -362,12 +353,14 @@ fn crude_image(
 ) -> Int {
   let #(_, width, height, bytes) = types.image_meta(image)
   case types.media_kind(image) {
-    types.Picture -> 20 + image_tiles(width, height)
+    types.Picture -> 20 + picture_tokens(width, height)
     _ -> 20 + option.lazy_unwrap(clips(image), fn() { bytes / 400 })
   }
 }
 
-fn image_tiles(width: Int, height: Int) -> Int {
+/// Leaves out the route's correction, which is learned mostly from text and
+/// moves with every call.
+pub fn picture_tokens(width: Int, height: Int) -> Int {
   85 + 170 * tiles(width) * tiles(height)
 }
 

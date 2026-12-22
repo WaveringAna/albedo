@@ -1357,7 +1357,6 @@ fn sizing(
     },
     notes: [],
     history: fn() { preparation.sizing_history(original_entries) },
-    image: fn(width, height) { size.estimate_image(route, width, height) },
   )
 }
 

@@ -264,8 +264,6 @@ pub type Sizing {
     rows: fn(List(Row)) -> List(size.Size),
     /// The original request history in order, before any strategy or layer.
     history: fn() -> List(Row),
-    /// An image of this width and height, before any is rendered: estimated.
-    image: fn(Int, Int) -> size.Size,
   )
 }
 
@@ -286,7 +284,6 @@ pub fn estimated_sizing(
     [],
     fn(rows) { estimate(row_inputs(rows)) },
     fn() { [] },
-    fn(width, height) { size.estimate_image(route, width, height) },
   )
 }
 

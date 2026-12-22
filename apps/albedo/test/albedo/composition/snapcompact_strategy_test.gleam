@@ -127,6 +127,40 @@ pub fn reported_folds_lead_the_request_test() -> Nil {
   assert { view.folds > 0 } == { verbatim < list.length(history) }
 }
 
+/// One frame more or less loses the provider's cache for the whole archive.
+pub fn an_archive_shows_the_same_frames_as_the_correction_moves_test() -> Nil {
+  let ledger = archive_store()
+  let strategy = snapcompact.configured_strategy(config(Some(100_000)))
+  let route = size.Route("", "drifting", size.by_bytes)
+  let context = fn(force) {
+    compaction.Context(
+      ..context(ledger, None, None, force),
+      sizing: compaction.estimated_sizing(route, "", []),
+    )
+  }
+  let inputs = history(40, 3000)
+  let assert Ok(True) = strategy.compact(context(True), inputs)
+  let assert Ok(before) = strategy.project(context(False), inputs)
+  list.each([4000, 4000, 4000], fn(reported) {
+    size.observe(
+      route,
+      reported,
+      types.Request(
+        "drifting",
+        None,
+        [types.User(string.repeat("a", 4000))],
+        [],
+        None,
+        types.defaults,
+      ),
+    )
+  })
+  let assert Ok(after) = strategy.project(context(False), inputs)
+  assert store.close(ledger) == Ok(Nil)
+  assert list.length(before.inputs) == list.length(after.inputs)
+  assert before.inputs == after.inputs
+}
+
 /// A due request used to read the prior folds once per projection and again
 /// before saving the archive. Its post-commit view needs the new tail only.
 pub fn a_due_visual_request_surveys_once_test() -> Nil {
