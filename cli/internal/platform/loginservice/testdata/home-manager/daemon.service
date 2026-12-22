@@ -3,7 +3,6 @@ WantedBy=default.target
 
 [Service]
 Environment="ALBEDO_HOME=@HOME@"
-Environment="PATH=@PATH@"
 ExecStart=:"@EXECUTABLE@" daemon --serve
 KillMode=process
 Restart=on-failure

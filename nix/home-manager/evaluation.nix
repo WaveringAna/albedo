@@ -14,7 +14,7 @@
     then "albedo"
     else "systems.albedo.daemon";
   customPath = "/custom/bin:/usr/bin";
-  samplePackage = (pkgs.writeShellScriptBin "albedo" "exit 0").overrideAttrs (_: {
+  samplePackage = (pkgs.writeShellScriptBin "albedo" ''printf '%s\n' "$PATH"'').overrideAttrs (_: {
     name = "custom-daemon";
     meta = {};
   });
@@ -151,6 +151,7 @@
       then "${configuration.xdg.configFile."systemd/user/${serviceName}.service".source}"
       else "${agentDirectory}/${serviceName}.plist";
     path = expectedPath configuration;
+    profileBin = "${configuration.home.profileDirectory}/bin";
     executable = configuration.services.albedo.daemonProgram;
     targetBin = lib.getExe' configuration.services.albedo.package "albedo";
     # The program may be home-manager's application-directory copy, which only
@@ -184,14 +185,21 @@
   # `checked` scenarios also pass checkConfiguration.
   scenarios = {
     webOnly = {
-      module.services.albedo.web.enable = true;
+      module = {
+        services.albedo.web.enable = true;
+        services.albedo.web.package = pkgs.writeShellScriptBin "albedo-web" ''printf '%s\n' "$PATH"'';
+      };
+      render = c:
+        lib.optionalAttrs isLinux {
+          source = "${c.xdg.configFile."systemd/user/albedo-web.service".source}";
+        };
       checks = evaluated: let
         c = evaluated.config;
       in [
         (c.home.activation ? albedoHome)
         (
           if isLinux
-          then lib.elem "\"PATH=${expectedPath c}\"" c.systemd.user.services.albedo-web.Service.Environment
+          then !(lib.any (lib.hasPrefix "\"PATH=") c.systemd.user.services.albedo-web.Service.Environment)
           else c.launchd.agents.albedo-web.config.EnvironmentVariables.PATH == expectedPath c
         )
         (
@@ -199,16 +207,7 @@
           then lib.hasSuffix "\"4317\"" (lib.concatStringsSep " " c.systemd.user.services.albedo-web.Service.ExecStart)
           else lib.last c.launchd.agents.albedo-web.config.ProgramArguments == "4317"
         )
-        # The unit runs albedo-web by its store path, so a switch to another
-        # package changes the unit or plist, and sd-switch or the launchd
-        # activation restarts the gateway on the new binary.
-        (
-          lib.hasPrefix (toString c.services.albedo.web.package) (
-            if isLinux
-            then lib.removePrefix ":\"" (lib.concatStringsSep " " c.systemd.user.services.albedo-web.Service.ExecStart)
-            else lib.head c.launchd.agents.albedo-web.config.ProgramArguments
-          )
-        )
+        (isLinux || lib.hasPrefix (toString c.services.albedo.web.package) (lib.head c.launchd.agents.albedo-web.config.ProgramArguments))
       ];
     };
     webTailnetHTTPS = {
@@ -309,6 +308,7 @@
     both = {
       module = {
         home.homeDirectory = lib.mkForce specialHomeDirectory;
+        nix.package = pkgs.nix;
         programs.albedo.enable = true;
         programs.albedo.package = samplePackage;
         services.albedo.enable = true;
@@ -364,9 +364,7 @@
       }).config;
     expectedNixPath = lib.makeBinPath [withNix.home.profileDirectory pkgs.nix "/run/current-system/sw"] + ":" + systemPath;
   in
-    if isLinux
-    then lib.elem "\"PATH=${expectedNixPath}\"" withNix.systemd.user.services.${serviceName}.Service.Environment
-    else withNix.launchd.agents.albedo-daemon.config.EnvironmentVariables.PATH == expectedNixPath;
+    isLinux || withNix.launchd.agents.albedo-daemon.config.EnvironmentVariables.PATH == expectedNixPath;
   checkConfiguration = evaluated: let
     configuration = evaluated.config;
     clientEnabled = configuration.programs.albedo.enable;
@@ -491,7 +489,7 @@
     rejectsInvalidSigning = !(builtins.tryEval (builtins.deepSeq signedWithoutCopyApps.activationPackage.drvPath true)).success;
   in
     if isLinux
-    then program == lib.getExe' evaluated.config.services.albedo.package "albedo" && rejectsInvalidSigning
+    then lib.hasSuffix "/bin/albedo" program && rejectsInvalidSigning
     else
       (lib.hasSuffix "/Home Manager Apps/Albedo.app/Contents/MacOS/albedo" program
         && lib.hasPrefix evaluated.config.home.homeDirectory program

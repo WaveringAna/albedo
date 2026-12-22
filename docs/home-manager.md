@@ -412,26 +412,29 @@ Imported servers merge into `extensions.json` like other declared settings:
 
 ## Tools available to the daemon
 
-The daemon and web service `PATH` puts Nix directories before system directories
-so packaged tools win over system ones:
+On Linux the daemon and web gateway inherit the systemd user manager's `PATH` at
+startup. This keeps host-specific directories in order, including the NixOS
+`/run/wrappers/bin` entry that supplies `sudo`. The service launchers append
+missing directories for the Home Manager profile, the configured Nix package (if
+any), the multi-user Nix profile, NixOS wrappers and system tools, and standard
+system directories. A command already on the manager's path wins.
 
-1. the Home Manager profile
-2. the configured Nix package, when present
-3. `/run/current-system/sw/bin`, for system-installed commands
-4. `/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, and `/sbin`
+Use `systemctl --user show-environment` to check what the manager supplies. The
+services do not wait for a graphical login or read shell startup files.
+Importing a new environment does not change an already running service. To set
+an exact search path instead, set `systemd.user.sessionVariables.PATH` to a
+complete list of directories separated by colons. This also affects other user
+services. Include the profile and system directories you need; systemd does not
+expand `$PATH` in a unit's `Environment=` setting.
 
-Install the tools the agent needs through `home.packages`. The daemon package
-provides its own runtime. Because the service does not inherit your interactive
-shell's `PATH`, migrating from `albedo daemon install` can change which tools
-the daemon finds.
+On macOS the default search order remains the Home Manager profile, the
+configured Nix package when present, `/run/current-system/sw/bin`, then
+`/usr/local/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, and `/sbin`. To replace it,
+set `launchd.agents.albedo-daemon.config.EnvironmentVariables.PATH` with
+`lib.mkForce`. Include any Homebrew directories you need.
 
-For additional tools, extend the native service environment. On Linux, set
-`systemd.user.sessionVariables.PATH` and include the profile and system paths
-you need. On macOS, override
-`launchd.agents.albedo-daemon.config.EnvironmentVariables.PATH` with
-`lib.mkForce`. Include your system or Homebrew directories there if needed.
-These replace the service PATH. Keep the home-manager profile so the daemon can
-find its tools.
+Install tools through `home.packages` and keep the Home Manager profile on any
+replacement path. The daemon package provides its own runtime.
 
 ## macOS permissions and the app bundle
 

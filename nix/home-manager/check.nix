@@ -16,10 +16,6 @@
     else "daemon.plist";
   escapeSystemdWord = lib.escape ["\\" "\""];
   escapeSystemdSpecifiers = lib.replaceStrings ["%"] ["%%"];
-  pathInSource = path:
-    if isLinux
-    then escapeSystemdWord (escapeSystemdSpecifiers path)
-    else path;
   inherit (native.rendered) service;
   inherit (service) source;
   settingsActivation = native.rendered.settings.activation;
@@ -38,7 +34,7 @@ in
       homeManagerHelper = "${inputs.home-manager}/lib/bash/home-manager.sh";
     } ''
       substitute ${source} normalized \
-        --replace-fail ${lib.escapeShellArg (pathInSource service.path)} '@PATH@' \
+        ${lib.optionalString (!isLinux) ''--replace-fail ${lib.escapeShellArg service.path} '@PATH@' ''}\
         --replace-fail ${lib.escapeShellArg "${native.homeDirectory}/.albedo"} '@HOME@' \
         --replace-fail ${lib.escapeShellArg service.executable} '@EXECUTABLE@'
       ${lib.optionalString (!isLinux) ''
@@ -75,10 +71,23 @@ in
       in ''
         cp ${special.source} "$out/special.service"
         substitute "$out/special.service" special-normalized \
-          --replace-fail ${lib.escapeShellArg (pathInSource special.path)} '@PATH@' \
           --replace-fail ${lib.escapeShellArg (escapeSystemdWord escapedSpecialHome)} '@HOME@' \
           --replace-fail ${lib.escapeShellArg escapedSpecialHome} '@HOME@' \
           --replace-fail ${lib.escapeShellArg special.executable} '@EXECUTABLE@'
         diff -u ${fixtures}/daemon.service special-normalized
+
+        # The test packages print their effective PATH. Exercise the actual
+        # ExecStart launchers, including a profile path with shell metacharacters.
+        web=$(cut -d '"' -f2 < <(grep '^ExecStart=' ${native.rendered.webOnly.source}))
+        test "$(basename "$web")" = albedo-web
+        inherited=/run/wrappers/bin:/custom/bin:/run/current-system/sw/bin
+        for program in ${service.executable} "$web"; do
+          actual=$(PATH="$inherited" "$program")
+          [[ "$actual" == "$inherited:"* ]]
+          [[ ":$actual:" == *:${lib.escapeShellArg service.profileBin}:* ]]
+          [[ ":$actual:" == *:/nix/var/nix/profiles/default/bin:* ]]
+        done
+        cold=$(PATH=/usr/bin:/bin ${special.executable})
+        [[ "$cold" == /usr/bin:/bin:${lib.escapeShellArg special.profileBin}:${pkgs.nix}/bin:* ]]
       '')}
     ''
