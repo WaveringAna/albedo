@@ -89,8 +89,9 @@ directly in `/discord`.
 ## How the agent handles messages
 
 Each message arrives with its channel, author, and timestamp, and reactions name
-who reacted to which message. The agent can reply in the channel, react, read
-earlier channel history, DM allowed users, attach files, or stay silent.
+who reacted to which message. The agent can reply in the channel, react, edit or
+delete its own messages, read earlier channel history, DM allowed users, attach
+files, or stay silent.
 
 Discord spoiler text and spoiler attachment names appear as `[spoiler]`. The
 agent can choose to reveal a single message with

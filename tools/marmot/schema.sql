@@ -152,6 +152,7 @@ CREATE TABLE discord_message_refs (
  author_id TEXT,
  author_name TEXT,
  excerpt TEXT,
+ deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),
  PRIMARY KEY(bot,channel_id,number),
  UNIQUE(bot,channel_id,message_id)
 );

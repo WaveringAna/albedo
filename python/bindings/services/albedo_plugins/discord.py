@@ -146,7 +146,8 @@ class Discord:
     ) -> builtins.list[Record]:
         """Recent messages, oldest first: Record(number, author, username, bot,
         content, timestamp, reply_to, attachments, sticker_items, emotes).
-        Use their media refs with `show_media`. `before` is a message number."""
+        Use their media refs with `show_media`. `before` is a message number,
+        and a deleted message's still works."""
         return await _host_records(
             "discord.history",
             {"channel": channel, "limit": limit, "before": written(before)},
@@ -227,6 +228,25 @@ class Discord:
             "discord.react",
             {"channel": channel, "message": str(message), "emoji": emoji},
         )
+
+    async def edit(self, channel: str, message: str | int, text: str) -> None:
+        """Replace the text of a message this bot sent, by number.
+
+        At most 2000 characters, since an edit cannot be split. Mentions in
+        the new text ping nobody. Attachments stay; to drop one, delete the
+        message and send again. Question cards cannot be edited."""
+        if not text:
+            raise ValueError("edit needs text; use delete to remove a message")
+        await _host()(
+            "discord.edit",
+            {"channel": channel, "message": str(message), "text": text},
+        )
+
+    async def delete(self, channel: str, message: str | int) -> None:
+        """Delete a message this bot sent, by number, with its attachments. Its
+        number then names no message. Deleting a question card leaves its
+        question set open."""
+        await _host()("discord.delete", {"channel": channel, "message": str(message)})
 
     async def channels(self) -> builtins.list[Record]:
         """Channels the bot sees: handle, name, guild, delivery, mentions_only."""

@@ -3,5 +3,5 @@ VALUES(@bot,@channel,(SELECT coalesce(max(number),0)+1 FROM discord_message_refs
 ON CONFLICT(bot,channel_id,message_id) DO UPDATE SET
   author_id=coalesce(excluded.author_id,author_id),
   author_name=coalesce(excluded.author_name,author_name),
-  excerpt=coalesce(excluded.excerpt,excerpt)
+  excerpt=CASE WHEN deleted=0 THEN coalesce(excluded.excerpt,excerpt) END
 RETURNING number,author_id,author_name,excerpt

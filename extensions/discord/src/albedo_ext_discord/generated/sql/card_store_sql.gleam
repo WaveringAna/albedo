@@ -109,3 +109,18 @@ pub fn save_draft(
     with: [sqlight.text(draft), sqlight.text(set_id)],
   )
 }
+
+/// Generated from src/albedo_ext_discord/card_store/sql/shown_in.sql
+pub fn shown_in(
+  db db: sqlight.Connection,
+  bot bot: String,
+  channel channel: String,
+  message message: String,
+) -> Result(List(String), String) {
+  albedo_sqlite.rows(
+    "SELECT set_id FROM discord_question_cards WHERE bot=@bot AND channel_id=@channel AND message_id=@message",
+    on: db,
+    with: [sqlight.text(bot), sqlight.text(channel), sqlight.text(message)],
+    expecting: decode.field(0, decode.string, decode.success),
+  )
+}

@@ -29,6 +29,11 @@ pub type Message {
   )
 }
 
+/// What was recorded of a message before the bot acts on it.
+pub type Recorded {
+  Recorded(author_id: Option(String), deleted: Bool)
+}
+
 pub type Resolved {
   Found(String)
   Unknown
@@ -88,7 +93,8 @@ fn number_channel(
 }
 
 /// The message's number in its channel, numbering it when it is new. What is
-/// known of its author and text is kept once.
+/// known of its author and text is kept once, and never the text of a message
+/// `mark_deleted` marked.
 pub fn message(
   connection: sqlight.Connection,
   bot: String,
@@ -111,6 +117,34 @@ pub fn message(
   |> result.map(fn(row) {
     Message(row.number, row.author_id, row.author_name, row.excerpt)
   })
+}
+
+/// What is recorded of message `id`; one never met has no author.
+pub fn recorded(
+  connection: sqlight.Connection,
+  bot: String,
+  channel: String,
+  id: String,
+) -> Result(Recorded, String) {
+  refs_sql.recorded_message(db: connection, bot:, channel:, message: id)
+  |> albedo_sqlite.optional_first
+  |> result.map(fn(row) {
+    case row {
+      Some(row) -> Recorded(row.author_id, row.deleted == 1)
+      None -> Recorded(None, False)
+    }
+  })
+}
+
+/// Drops the text kept of a deleted message. Its row stays, so its number is
+/// never given to another message.
+pub fn mark_deleted(
+  connection: sqlight.Connection,
+  bot: String,
+  channel: String,
+  id: String,
+) -> Result(Nil, String) {
+  refs_sql.mark_deleted(db: connection, bot:, channel:, message: id)
 }
 
 /// A channel written as its handle (`c3`), a name (`general`, `#general`, or

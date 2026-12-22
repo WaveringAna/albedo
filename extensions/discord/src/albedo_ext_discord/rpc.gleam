@@ -196,6 +196,8 @@ fn dispatch(
     "discord.dm" -> rpc_dm(db, args, gateway, bot)
     "discord.history" -> rpc_history(db, args, gateway, bot)
     "discord.reveal" -> rpc_reveal(db, args, gateway, bot)
+    "discord.edit" -> rpc_edit(db, args, gateway, bot)
+    "discord.delete" -> rpc_delete(db, args, gateway, bot)
     "discord.react" -> {
       use #(channel, message, emoji) <- result.try(
         parse(args, ["channel", "message", "emoji"], {
@@ -348,20 +350,8 @@ fn rpc_reveal(
   )
   use channel <- result.try(visible_channel(db, bot, channel))
   use id <- result.try(message_id(db, bot, channel, number))
-  use answer <- result.try(
-    ask(gateway, bot, [
-      #("op", json.string("reveal")),
-      #("channel_id", json.string(channel)),
-      #("message_id", json.string(id)),
-    ]),
-  )
   use message <- result.try(
-    decode.run(answer, ingest.decoder())
-    |> result.replace_error(Refused("discord", unexpected)),
-  )
-  use <- bool.guard(
-    message.channel_id != channel || message.id != id,
-    Error(Refused("discord", unexpected)),
+    ask_message(gateway, bot, "reveal", channel, id, []),
   )
   use row <- result.try(
     storage.query(db, fn(connection) {
@@ -384,6 +374,114 @@ fn rpc_reveal(
   }
 }
 
+fn rpc_edit(
+  db: storage.Storage,
+  args: dynamic.Dynamic,
+  gateway: manager.Manager,
+  bot: ledger.Bot,
+) -> Result(json.Json, Error) {
+  use #(channel, number, content) <- result.try(
+    parse(args, ["channel", "message", "text"], {
+      use channel <- text("channel")
+      use message <- text("message")
+      use content <- text("text")
+      decode.success(#(channel, message, content))
+    }),
+  )
+  use #(channel, id) <- result.try(own_message(
+    db,
+    gateway,
+    bot,
+    channel,
+    number,
+  ))
+  use card <- result.try(
+    interactions.is_card(db, bot.id, channel, id) |> stored_text,
+  )
+  use <- bool.guard(
+    card,
+    Error(Refused(
+      "invalid",
+      "message " <> number <> " is a question card, which cannot be edited",
+    )),
+  )
+  use message <- result.try(
+    ask_message(gateway, bot, "edit", channel, id, [
+      #("content", json.string(content)),
+    ]),
+  )
+  storage.query(db, refs.message(
+    _,
+    bot.id,
+    channel,
+    id,
+    Some(message.author.id),
+    None,
+    ingest.excerpt(ingest.masked(message)),
+  ))
+  |> stored_text
+  |> result.replace(json.null())
+}
+
+fn rpc_delete(
+  db: storage.Storage,
+  args: dynamic.Dynamic,
+  gateway: manager.Manager,
+  bot: ledger.Bot,
+) -> Result(json.Json, Error) {
+  use #(channel, number) <- result.try(
+    parse(args, ["channel", "message"], {
+      use channel <- text("channel")
+      use message <- text("message")
+      decode.success(#(channel, message))
+    }),
+  )
+  use #(channel, id) <- result.try(own_message(
+    db,
+    gateway,
+    bot,
+    channel,
+    number,
+  ))
+  use _ <- result.try(
+    ask(gateway, bot, [
+      #("op", json.string("delete")),
+      #("channel_id", json.string(channel)),
+      #("message_id", json.string(id)),
+    ]),
+  )
+  storage.query(db, refs.mark_deleted(_, bot.id, channel, id))
+  |> stored_text
+  |> result.replace(json.null())
+}
+
+/// The snowflakes of the channel and message written, once the message is
+/// known to be this bot's. Its author id decides: the recorded one, or the
+/// one Discord gives when none is recorded. A bot that may manage messages
+/// could delete anyone's, so this check cannot be left to Discord.
+fn own_message(
+  db: storage.Storage,
+  gateway: manager.Manager,
+  bot: ledger.Bot,
+  channel: String,
+  number: String,
+) -> Result(#(String, String), Error) {
+  use channel <- result.try(visible_channel(db, bot, channel))
+  use #(id, author) <- result.try(known_message(db, bot, channel, number))
+  use author <- result.try(case author {
+    Some(author) -> Ok(author)
+    None ->
+      ask_message(gateway, bot, "reveal", channel, id, [])
+      |> result.map(fn(message) { message.author.id })
+  })
+  let self = service.user(bot, manager.status(gateway, bot.id))
+  use <- bool.guard(
+    option.map(self, fn(user) { user.id }) == Some(author),
+    Ok(#(channel, id)),
+  )
+  Error(Refused("denied", "message " <> number <> " was not sent by this bot"))
+}
+
 fn rpc_history(
   db: storage.Storage,
   args: dynamic.Dynamic,
@@ -403,7 +501,13 @@ fn rpc_history(
     False -> Error(Refused("invalid", "limit must be 1–100"))
   })
   use channel <- result.try(visible_channel(db, bot, channel))
-  use before <- result.try(optional_message(db, bot, channel, before))
+  // Only a position, so a deleted message serves as well as any other.
+  use before <- result.try(case before {
+    Some(written) ->
+      recorded_message(db, bot, channel, written)
+      |> result.map(fn(found) { Some(found.0) })
+    None -> Ok(None)
+  })
   history(gateway, db, bot, channel, [
     #("op", json.string("history")),
     #("channel_id", json.string(channel)),
@@ -493,12 +597,52 @@ fn message_id(
   channel: String,
   written: String,
 ) -> Result(String, Error) {
+  known_message(db, bot, channel, written)
+  |> result.map(fn(known) { known.0 })
+}
+
+/// As `message_id`, with the author id when one is recorded.
+fn known_message(
+  db: storage.Storage,
+  bot: ledger.Bot,
+  channel: String,
+  written: String,
+) -> Result(#(String, Option(String)), Error) {
+  use #(id, recorded) <- result.try(recorded_message(db, bot, channel, written))
+  use <- bool.guard(
+    recorded.deleted,
+    Error(Refused("not_found", "message " <> written <> " was deleted")),
+  )
+  Ok(#(id, recorded.author_id))
+}
+
+/// The snowflake of message `written`, deleted or not, with what is recorded
+/// of it.
+fn recorded_message(
+  db: storage.Storage,
+  bot: ledger.Bot,
+  channel: String,
+  written: String,
+) -> Result(#(String, refs.Recorded), Error) {
   use found <- result.try(
-    storage.query(db, refs.resolve_message(_, bot.id, channel, written))
+    storage.query(db, fn(connection) {
+      use id <- result.try(refs.resolve_message(
+        connection,
+        bot.id,
+        channel,
+        written,
+      ))
+      case id {
+        Some(id) ->
+          refs.recorded(connection, bot.id, channel, id)
+          |> result.map(fn(recorded) { Some(#(id, recorded)) })
+        None -> Ok(None)
+      }
+    })
     |> stored_text,
   )
   case found {
-    Some(id) -> Ok(id)
+    Some(found) -> Ok(found)
     None ->
       Error(Refused(
         "not_found",
@@ -542,6 +686,34 @@ fn ask(
 ) -> Result(dynamic.Dynamic, Error) {
   manager.request(gateway, bot.id, request)
   |> result.map_error(Refused("discord", _))
+}
+
+/// The one message `op` answers with, checked to be the one asked about.
+fn ask_message(
+  gateway: manager.Manager,
+  bot: ledger.Bot,
+  op: String,
+  channel: String,
+  id: String,
+  fields: List(#(String, json.Json)),
+) -> Result(ingest.Message, Error) {
+  use answer <- result.try(
+    ask(gateway, bot, [
+      #("op", json.string(op)),
+      #("channel_id", json.string(channel)),
+      #("message_id", json.string(id)),
+      ..fields
+    ]),
+  )
+  use message <- result.try(
+    decode.run(answer, ingest.decoder())
+    |> result.replace_error(Refused("discord", unexpected)),
+  )
+  use <- bool.guard(
+    message.channel_id != channel || message.id != id,
+    Error(Refused("discord", unexpected)),
+  )
+  Ok(message)
 }
 
 /// What a process reply is when it is not what the daemon asked for.

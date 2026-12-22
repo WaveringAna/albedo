@@ -79,6 +79,17 @@ pub fn record(
   })
 }
 
+/// Whether `message` of `channel` is a question card.
+pub fn is_card(
+  db: storage.Storage,
+  bot: String,
+  channel: String,
+  message: String,
+) -> Result(Bool, String) {
+  storage.reading(db, sql.shown_in(db: _, bot:, channel:, message:))
+  |> result.map(fn(sets) { sets != [] })
+}
+
 fn close(db: storage.Storage, set: String) -> Nil {
   let _closed = storage.query(db, sql.close_card(db: _, set_id: set))
   Nil

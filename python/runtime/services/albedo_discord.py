@@ -83,10 +83,13 @@ FRESH_CLOSES = {4007, 4009}
 ALLOWED_MENTIONS = frozendict({"parse": ("users",), "replied_user": True})
 
 
+# The JSON error code for a message that does not exist.
+UNKNOWN_MESSAGE = 10008
+
 # IS_COMPONENTS_V2: a question card is built from components alone.
 COMPONENTS_V2 = 1 << 15
-# A card's text is the model's, so it pings nobody.
-CARD_MENTIONS: frozendict[str, tuple[str, ...]] = frozendict({"parse": ()})
+# A card's text is the model's, and an edit must not ping anyone new.
+NO_MENTIONS: frozendict[str, tuple[str, ...]] = frozendict({"parse": ()})
 # Discord wants an interaction answered within three seconds. Past this the
 # helper acknowledges the click itself, and the daemon's reply edits the card.
 INTERACTION_ACK_SECONDS = 2.0
@@ -167,9 +170,10 @@ class GatewayStalled(Exception):
 
 
 class RestError(Exception):
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, code: object = None) -> None:
         super().__init__(f"HTTP {status}: {message}")
         self.status = status
+        self.code = code
 
 
 def log(text: str) -> None:
@@ -453,7 +457,8 @@ class Rest:
                 await asyncio.sleep(self._retry_delay(parsed, headers))
                 continue
             if status >= 400:
-                raise RestError(status, self._error_message(parsed))
+                code = parsed.get("code") if isinstance(parsed, dict) else None
+                raise RestError(status, self._error_message(parsed), code)
             return parsed
         raise RestError(429, "rate limited")
 
@@ -1227,6 +1232,33 @@ class Bot:
             channel_id, str(req["content"]), None, _str_list(req.get("files"))
         )
 
+    async def op_edit(self, req: dict[str, object]) -> dict[str, object]:
+        """Replace a message's text; Discord keeps the attachments a PATCH does
+        not name."""
+        content = str(req["content"])
+        if len(content) > MAX_CONTENT:
+            raise ValueError(
+                f"an edit cannot be split: {len(content)} characters is over "
+                f"Discord's {MAX_CONTENT}"
+            )
+        raw = await self.rest.call(
+            "PATCH",
+            f"/channels/{req['channel_id']}/messages/{req['message_id']}",
+            {"content": content, "allowed_mentions": NO_MENTIONS},
+        )
+        return self.normalize(raw)
+
+    async def op_delete(self, req: dict[str, object]) -> None:
+        """Delete a message. One already gone counts as deleted, so the daemon
+        drops the text it kept."""
+        try:
+            await self.rest.call(
+                "DELETE", f"/channels/{req['channel_id']}/messages/{req['message_id']}"
+            )
+        except RestError as error:
+            if error.code != UNKNOWN_MESSAGE:
+                raise
+
     async def op_card(self, req: dict[str, object]) -> dict[str, str]:
         """Post a question card to a person's DM."""
         channel = await self.rest.call(
@@ -1240,7 +1272,7 @@ class Bot:
             {
                 "flags": COMPONENTS_V2,
                 "components": req["components"],
-                "allowed_mentions": CARD_MENTIONS,
+                "allowed_mentions": NO_MENTIONS,
             },
         )
         return {"id": str(sent["id"]), "channel_id": channel_id}
@@ -1255,7 +1287,7 @@ class Bot:
                 {
                     "flags": COMPONENTS_V2,
                     "components": req["components"],
-                    "allowed_mentions": CARD_MENTIONS,
+                    "allowed_mentions": NO_MENTIONS,
                 },
             )
         except RestError as error:
@@ -1420,6 +1452,8 @@ class Bot:
         handlers: dict[str, Callable[[dict[str, object]], Awaitable[object]]] = {
             "send": self.op_send,
             "dm": self.op_dm,
+            "edit": self.op_edit,
+            "delete": self.op_delete,
             "card": self.op_card,
             "edit_card": self.op_edit_card,
             "interaction_reply": self.op_interaction_reply,

@@ -183,14 +183,40 @@ request with the queued messages.
 ## Kernel binding
 
 [`discord.py`](../../python/bindings/services/albedo_plugins/discord.py) exposes
-`send`, `dm`, `history`, `show_media`, `fetch_media`, `react`, `channels`,
-`status`, and [`ask`](#question-cards).
+`send`, `dm`, `history`, `reveal`, `show_media`, `fetch_media`, `react`, `edit`,
+`delete`, `channels`, `status`, and [`ask`](#question-cards).
 [`refs.gleam`](src/albedo_ext_discord/refs.gleam) maps short handles (`c3`) and
 channel names.
 
 `send` and `dm` accept up to 10 files of at most 10 MiB each. Host errors raise
 `DiscordError`. End silent turns with `await end_turn()`
 ([inbox ending turns](../../robot-docs/inbox.md#ending-a-turn-without-user-facing-output)).
+
+### Editing and deleting
+
+`edit` and `delete` act on messages this bot sent, in the channels `send` may
+post in. [`rpc.own_message`](src/albedo_ext_discord/rpc.gleam) compares the
+bot's user ID with the author ID recorded in `discord_message_refs`, or with the
+one Discord returns when none is recorded, and refuses any other message with
+`denied`. Do not leave that check to Discord: a bot with Manage Messages could
+delete anyone's message. Neither operation needs a permission beyond the
+invite's.
+
+An edit is refused past 2000 characters, because it cannot be split, and sends
+no allowed mentions, so it pings nobody. Attachments stay on the message.
+Question cards cannot be edited.
+
+An edit replaces the message's stored excerpt with what Discord returned. A
+delete clears the excerpt and sets `deleted`, and keeps the row so the number is
+not given to another message. Deleting a message someone already removed from
+Discord succeeds and clears it the same way. Any later call naming that number
+fails with `message N was deleted`, except `history(before=N)`, where it is only
+a position. History reads Discord each time. Session transcripts keep the text
+the agent wrote.
+
+The helper ignores `MESSAGE_UPDATE` and `MESSAGE_DELETE`. After a person edits a
+message in Discord, its stored excerpt stays as it was until history or a reveal
+reads the message again, and a message a person deletes keeps its excerpt.
 
 ### Question cards
 

@@ -470,6 +470,7 @@ refusal protects only rollbacks to builds that include it.
 | `schedule_revision`                                                                    | schedule   | Additive      | Defaulted columns.                                                                               |
 | `webhooks_secret_ref`                                                                  | webhooks   | Breaking      | An older build reads a staged reference or a moved hook's unusable one as the HMAC key.          |
 | `discord_token_ref`                                                                    | discord    | Breaking      | An older build reads a staged reference as the bot token, so those bots cannot log in.           |
+| `discord_message_deleted`                                                              | discord    | Additive      | A defaulted column.                                                                              |
 | `questions_settled_via`                                                                | questions  | Additive      | A defaulted column.                                                                              |
 | `mcp_event_filters`                                                                    | mcp        | Additive      | Defaulted columns.                                                                               |
 

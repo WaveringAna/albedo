@@ -565,6 +565,49 @@ def test_send_attaches_files_on_the_last_part() -> None:
         assert echoed["author"]["bot"]
 
 
+def test_an_edit_replaces_the_text_pings_nobody_and_is_never_split() -> None:
+    with Gateway() as gateway:
+        bot = gateway.start()
+        bot.online()
+        sent = bot.ask("send", channel_id="300", content="before", reply_to=None)
+        message = sent["result"]["ids"][0]
+        reply = bot.ask(
+            "edit", channel_id="300", message_id=message, content="a" * 2000
+        )
+        assert reply["ok"], reply
+        assert (reply["result"]["id"], reply["result"]["content"]) == (
+            message,
+            "a" * 2000,
+        )
+        # Naming no attachments keeps those the message has.
+        assert gateway.fake.edits == [
+            {
+                "channel_id": "300",
+                "id": message,
+                "content": "a" * 2000,
+                "allowed_mentions": {"parse": []},
+            }
+        ]
+        reply = bot.ask(
+            "edit", channel_id="300", message_id=message, content="a" * 2001
+        )
+        assert not reply["ok"] and "2001 characters" in reply["error"], reply
+        assert len(gateway.fake.edits) == 1
+
+
+def test_a_delete_accepts_a_message_someone_already_removed() -> None:
+    with Gateway() as gateway:
+        bot = gateway.start()
+        bot.online()
+        sent = bot.ask("send", channel_id="300", content="spoiler", reply_to=None)
+        message = sent["result"]["ids"][0]
+        gateway.fake.messages["300"].clear()
+        assert bot.ask("delete", channel_id="300", message_id=message)["ok"]
+
+        reply = bot.ask("edit", channel_id="300", message_id=message, content="x")
+        assert reply["error"] == "HTTP 404: Unknown Message", reply
+
+
 def test_dm_opens_a_channel_then_sends() -> None:
     with Gateway() as gateway:
         bot = gateway.start()

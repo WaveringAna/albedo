@@ -347,3 +347,88 @@ def test_spoilers_stay_masked_until_a_reveal() -> None:
             fake.react(channel, message, OWNER)
             reaction = discord.wait_for_input("reacted")
             assert "before [spoiler] after" in reaction and "swordfish" not in reaction
+
+
+# In a DM and a server channel alike: `kept` is edited, `gone` is deleted, and
+# `asked` is the owner's own message.
+EDIT_CELL = """
+async def refused(call, *reasons):
+    try:
+        await call
+    except DiscordError as error:
+        assert all(reason in str(error) for reason in reasons), error
+    else:
+        raise AssertionError(reasons)
+
+for place in ('c1', 'general'):
+    kept, gone = [
+        (await discord.send(place, text)).messages[0]
+        for text in ('swordfish kept', 'swordfish gone')
+    ]
+    await discord.edit(place, kept, 'corrected <@OWNER>')
+    await discord.delete(place, gone)
+    rows = {row.number: row for row in await discord.history(place)}
+    assert 'corrected' in rows[kept].content, rows
+    assert gone not in rows and 'swordfish' not in repr(rows), rows
+    earlier = [row.number for row in await discord.history(place, before=gone)]
+    assert kept in earlier and gone not in earlier, earlier
+    asked = next(n for n, row in rows.items() if row.username == 'ana')
+    await refused(discord.edit(place, asked, 'mine now'), 'not sent by this bot')
+    await refused(discord.delete(place, asked), 'not sent by this bot')
+    await refused(discord.delete(place, 999), 'no message 999')
+    await refused(discord.edit(place, gone, 'again'), f'message {gone} was deleted')
+    await refused(discord.send(place, 'hm', reply_to=gone), 'was deleted')
+print('edits checked')
+""".replace("OWNER", OWNER)
+
+
+def test_the_bot_edits_and_deletes_only_what_it_sent() -> None:
+    """The kernel binding, the author the daemon recorded, Discord, and the
+    excerpt a later reaction quotes meet only in the assembled daemon."""
+
+    def script(request: dict[str, Any]) -> Reply:
+        last = request["input"][-1]
+        if OWNER_PING in visible(last):
+            return python(EDIT_CELL)
+        return text("done")
+
+    with FakeDiscord() as fake:
+        discord = Bot(fake)
+        fake.add_guild(GUILD, "gastown", channels=[{"id": CHANNEL, "name": "general"}])
+        with (
+            Provider(script) as provider,
+            Albedo(provider, protocol="responses", prepare=discord.prepare) as app,
+        ):
+            discord.provider, discord.app = provider, app
+            discord.session = app.session()
+            discord.create_bot()
+            owner = {"id": OWNER, "username": "ana"}
+            dm = fake.dm_channel(OWNER)
+            put(
+                app,
+                discord.route + "/channels/" + CHANNEL,
+                {
+                    "delivery": "tool",
+                    "guild_id": GUILD,
+                    "guild_name": "gastown",
+                    "channel_name": "general",
+                    "mentions_only": True,
+                },
+            )
+            # Names nobody, so only the DM wakes the session.
+            fake.post(CHANNEL, "hello all", author=owner, guild_id=GUILD)
+            fake.post(dm, OWNER_PING, author=owner)
+            discord.wait_for_input("edits checked")
+            app.idle(discord.session, timeout=40)
+
+            # Nothing was asked of Discord for the refused calls.
+            assert [edit["channel_id"] for edit in fake.edits] == [dm, CHANNEL]
+            assert all(edit["allowed_mentions"] == {"parse": []} for edit in fake.edits)
+            assert sum(method == "DELETE" for method, _ in fake.requests) == 2
+
+            for edit in fake.edits:
+                fake.react(edit["channel_id"], edit["id"], OWNER)
+                place = "dm reaction" if edit["channel_id"] == dm else "in gastown"
+                header = event_header(discord, f"{place} · ")
+                assert "your message" in header and "corrected" in header, header
+                assert "swordfish" not in header, header

@@ -4,12 +4,18 @@
 //// page larger than `media_page_bytes`, wrong chunk slicing or `next_offset`
 //// alignment across pages, allowing negative offsets to hit the bot, or
 //// joining pages whose total exceeds the 20 MiB cap.
+////
+//// And `discord.edit` and `discord.delete` through `rpc.handle`. Defects:
+//// asking Discord to change a message already known to be someone else's,
+//// trusting an unknown author, or keeping a changed message's old text.
 
 import albedo_ext_discord/extension
+import albedo_ext_discord/interactions
 import albedo_ext_discord/ledger
 import albedo_ext_discord/manager
 import albedo_ext_discord/media_refs
 import albedo_ext_discord/port
+import albedo_ext_discord/refs
 import albedo_ext_discord/rpc
 import albedo_ext_discord/table_fixture
 import albedo_property
@@ -41,6 +47,10 @@ const cap = rpc.media_page_bytes
 
 const session = "rpc-media-session"
 
+const self = "900000000000000001"
+
+const channel = "300000000000000001"
+
 type MediaCall {
   MediaCall(offset: Int, max_bytes: Int)
 }
@@ -50,12 +60,17 @@ type ServerMessage {
   SetHandler(handler: fn(Int, Int) -> Result(Dynamic, String))
   TakeCalls(reply: Subject(List(MediaCall)))
   Ask(offset: Int, max_bytes: Int, reply: Subject(Result(Dynamic, String)))
+  SetAnswer(answer: fn(String) -> Result(Dynamic, String))
+  TakeOps(reply: Subject(List(String)))
+  Request(op: String, reply: Subject(Result(Dynamic, String)))
 }
 
 type ServerState {
   ServerState(
     handler: fn(Int, Int) -> Result(Dynamic, String),
     calls: List(MediaCall),
+    answer: fn(String) -> Result(Dynamic, String),
+    ops: List(String),
   )
 }
 
@@ -96,11 +111,17 @@ fn media_json(chunk: BitArray, next_offset: Option(Int)) -> Dynamic {
 
 fn start_server() -> Subject(ServerMessage) {
   let assert Ok(started) =
-    actor.new(ServerState(slice_handler(<<>>), []))
+    actor.new(
+      ServerState(slice_handler(<<>>), [], fn(_) { Error("no answer set") }, []),
+    )
     |> actor.on_message(fn(state, msg) {
       case msg {
-        SetFile(bytes) -> actor.continue(ServerState(slice_handler(bytes), []))
-        SetHandler(handler) -> actor.continue(ServerState(handler, []))
+        SetFile(bytes) ->
+          actor.continue(
+            ServerState(..state, handler: slice_handler(bytes), calls: []),
+          )
+        SetHandler(handler) ->
+          actor.continue(ServerState(..state, handler:, calls: []))
         TakeCalls(reply) -> {
           process.send(reply, list.reverse(state.calls))
           actor.continue(ServerState(..state, calls: []))
@@ -109,6 +130,16 @@ fn start_server() -> Subject(ServerMessage) {
           let calls = [MediaCall(offset, max_bytes), ..state.calls]
           process.send(reply, state.handler(offset, max_bytes))
           actor.continue(ServerState(..state, calls:))
+        }
+        SetAnswer(answer) ->
+          actor.continue(ServerState(..state, answer:, ops: []))
+        TakeOps(reply) -> {
+          process.send(reply, list.reverse(state.ops))
+          actor.continue(ServerState(..state, ops: []))
+        }
+        Request(op, reply) -> {
+          process.send(reply, state.answer(op))
+          actor.continue(ServerState(..state, ops: [op, ..state.ops]))
         }
       }
     })
@@ -198,7 +229,11 @@ fn with_fixture(
       case json.parse(encoded, decoder) {
         Ok(#("media", offset, max_bytes)) ->
           actor.call(server, 5000, Ask(offset, max_bytes, _))
-        _ -> Error("unexpected op in rpc_test")
+        _ -> {
+          let assert Ok(op) =
+            json.parse(encoded, decode.at(["op"], decode.string))
+          actor.call(server, 5000, Request(op, _))
+        }
       }
     }
     let stop = fn() { process.kill(pid) }
@@ -218,7 +253,13 @@ fn with_fixture(
     )
   manager.reconcile(gateway)
   let assert Ok(on_line) = process.receive(ready, 5000)
-  on_line("{\"type\":\"status\",\"state\":\"online\"}")
+  on_line(
+    "{\"type\":\"status\",\"state\":\"online\",\"application_id\":\""
+    <> self
+    <> "\",\"user\":{\"id\":\""
+    <> self
+    <> "\",\"username\":\"albedo-bot\"}}",
+  )
   run(gateway, db, home, server)
   let assert Ok(mgr_pid) = manager.pid(gateway)
   process.unlink(mgr_pid)
@@ -356,6 +397,146 @@ pub fn invalid_offsets_and_bad_bot_chunks_are_refused_test() -> Nil {
   )
   assert rpc.media_at(gateway, db, home, session, ref)
     == Error(#("invalid", "that discord file is bigger than 20 MiB"))
+}
+
+fn message_json(id: String, author: String, content: String) -> Dynamic {
+  let assert Ok(message) =
+    json.object([
+      #("id", json.string(id)),
+      #("channel_id", json.string(channel)),
+      #("content", json.string(content)),
+      #("author", json.object([#("id", json.string(author))])),
+    ])
+    |> json.to_string
+    |> json.parse(decode.dynamic)
+  message
+}
+
+/// Calls a method on a message, with an edit's text when there is one.
+fn act(
+  gateway: manager.Manager,
+  db: storage.Storage,
+  method: String,
+  message: String,
+  text: List(#(String, json.Json)),
+) -> Result(String, #(String, String)) {
+  let assert Ok(args) =
+    json.object([
+      #("channel", json.string(channel)),
+      #("message", json.string(message)),
+      ..text
+    ])
+    |> json.to_string
+    |> json.parse(decode.dynamic)
+  rpc.handle(gateway, db, session, method, args) |> result.map(json.to_string)
+}
+
+/// Meets message `id` of the test channel, and answers what is recorded.
+fn meet(
+  db: storage.Storage,
+  bot: String,
+  id: String,
+  author: Option(String),
+  excerpt: Option(String),
+) -> refs.Message {
+  let assert Ok(met) =
+    storage.query(db, refs.message(_, bot, channel, id, author, None, excerpt))
+  met
+}
+
+pub fn only_the_bots_own_messages_change_and_their_old_text_goes_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  use gateway, db, home, server <- with_fixture
+  let assert Ok(ledger.Bot(id: bot, ..)) =
+    ledger.for_session_at(db, home, session)
+  let new_text = [#("text", json.string("new"))]
+  let own = "500000000000000001"
+  let theirs = "500000000000000002"
+  let unknown = "500000000000000003"
+  let answering = fn(id, author) {
+    actor.send(
+      server,
+      SetAnswer(fn(op) {
+        case op {
+          "delete" -> Ok(dynamic.nil())
+          _ -> Ok(message_json(id, author, "new"))
+        }
+      }),
+    )
+  }
+
+  // A channel the bot does not see is refused, as for `send`.
+  let assert Error(#("denied", _)) =
+    act(gateway, db, "discord.edit", own, new_text)
+  let assert Ok(Nil) = ledger.note_sent(db, bot, channel, own)
+  assert meet(db, bot, own, Some(self), Some("old")).number == 1
+  assert meet(db, bot, theirs, Some("1"), Some("theirs")).number == 2
+  assert meet(db, bot, unknown, None, None).number == 3
+
+  // Someone else's is refused before the bot process is asked.
+  answering(theirs, "1")
+  let refused = Error(#("denied", "message 2 was not sent by this bot"))
+  assert act(gateway, db, "discord.edit", "2", new_text) == refused
+  assert act(gateway, db, "discord.delete", "2", []) == refused
+  let assert Error(#("not_found", "no message 9 in that channel" <> _)) =
+    act(gateway, db, "discord.delete", "9", [])
+  assert actor.call(server, 5000, TakeOps) == []
+
+  // An author nobody recorded is looked up before anything changes.
+  answering(unknown, "1")
+  assert act(gateway, db, "discord.delete", "3", [])
+    == Error(#("denied", "message 3 was not sent by this bot"))
+  assert actor.call(server, 5000, TakeOps) == ["reveal"]
+  answering(unknown, self)
+  assert act(gateway, db, "discord.edit", "3", new_text) == Ok("null")
+  assert actor.call(server, 5000, TakeOps) == ["reveal", "edit"]
+
+  // A refusal is reported as it came and leaves the recorded text.
+  actor.send(server, SetAnswer(fn(_) { Error("HTTP 403: Missing Access") }))
+  assert act(gateway, db, "discord.edit", "1", new_text)
+    == Error(#("discord", "HTTP 403: Missing Access"))
+  assert act(gateway, db, "discord.delete", "1", [])
+    == Error(#("discord", "HTTP 403: Missing Access"))
+  assert meet(db, bot, own, None, None).excerpt == Some("old")
+
+  answering(own, self)
+  assert act(gateway, db, "discord.edit", "1", new_text) == Ok("null")
+  assert meet(db, bot, own, None, None).excerpt == Some("new")
+  assert act(gateway, db, "discord.delete", "1", []) == Ok("null")
+  assert actor.call(server, 5000, TakeOps) == ["edit", "delete"]
+  let deleted = Error(#("not_found", "message 1 was deleted"))
+  assert act(gateway, db, "discord.edit", "1", new_text) == deleted
+  assert act(gateway, db, "discord.delete", own, [])
+    == Error(#("not_found", "message " <> own <> " was deleted"))
+  // A late read of the message does not bring its text or number back.
+  let late = meet(db, bot, own, Some(self), Some("new"))
+  assert #(late.number, late.excerpt) == #(1, None)
+
+  // A deleted message still marks a place in the history, and nothing else.
+  actor.send(
+    server,
+    SetAnswer(fn(op) {
+      assert op == "history"
+      Ok(dynamic.list([]))
+    }),
+  )
+  let assert Ok(args) =
+    json.object([
+      #("channel", json.string(channel)),
+      #("before", json.string("1")),
+    ])
+    |> json.to_string
+    |> json.parse(decode.dynamic)
+  assert rpc.handle(gateway, db, session, "discord.history", args)
+    |> result.map(json.to_string)
+    == Ok("[]")
+  assert act(gateway, db, "discord.reveal", "1", []) == deleted
+
+  // Last, since the manager's sweep redraws a card with no open set.
+  let assert Ok(Nil) = interactions.record(db, bot, "q_1", channel, unknown)
+  let assert Error(#("invalid", "message 3 is a question card" <> _)) =
+    act(gateway, db, "discord.edit", "3", new_text)
+  Nil
 }
 
 @external(erlang, "file", "make_dir")
