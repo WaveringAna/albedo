@@ -97,6 +97,26 @@ pub type Patch {
   )
 }
 
+pub const no_edits =
+  Patch(
+    name: None,
+    provider_profile: None,
+    model: None,
+    effort: None,
+    tier: None,
+    fast: None,
+    cyber_access: None,
+    context_window: None,
+    pinned: None,
+    archived: None,
+    pin_before: None,
+    selection: SelectionPatch(None, None, None, None),
+    catalog_revision: None,
+    prompts: None,
+    assistant_name: None,
+    live_output: None,
+  )
+
 pub type Visit {
   Visit(visit_id: String, session_id: String, opens: Int)
 }

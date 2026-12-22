@@ -147,6 +147,10 @@ pub fn summary_fields(capture: session.Capture) -> List(#(String, json.Json)) {
       #("current_progress", json.array(capture.current_progress, progress)),
       #("activity", activity(capture.activity)),
       #("cursor", cursor(capture.cursor)),
+      #(
+        "pending_switch",
+        http_configuration.pending(capture.pending_switch, capture.info.id),
+      ),
     ],
   )
 }

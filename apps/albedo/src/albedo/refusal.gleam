@@ -127,7 +127,7 @@ pub type Refusal {
   DuplicateCandidatePreference
   SelectionConflict
   SelectionInvalid
-  EffortInvalid
+  EffortInvalid(reason: String)
   FastUnsupported(reason: String)
   FastUnknown(reason: String)
   TierUnsupported(reason: String)
@@ -704,12 +704,7 @@ pub fn failure(refusal: Refusal) -> sdk_http_api.Failure {
         "selection_invalid",
         "selected extensions have incompatible capabilities or unmet dependencies",
       )
-    EffortInvalid ->
-      sdk_http_api.Failure(
-        400,
-        "effort_invalid",
-        "unsupported reasoning effort",
-      )
+    EffortInvalid(reason) -> sdk_http_api.Failure(400, "effort_invalid", reason)
     FastUnsupported(reason) ->
       sdk_http_api.Failure(
         400,

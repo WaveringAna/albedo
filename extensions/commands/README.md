@@ -21,6 +21,10 @@ typed HTTP operations rather than arbitrary command-execution routes:
   arguments), and models call `commands.shake`.
 - `/tier` reads `getSessionTier` and, with an argument (a tier id, or `default`
   to follow the provider default), patches the session's `tier`.
+- Models change their own effort and tier with `commands.effort` and
+  `commands.tier`, applied at the
+  [next request](../../robot-docs/models.md#changes-during-a-turn). `/model`
+  only reads for them.
 - `/live-output` reads the session configuration and, with an argument
   (`stream`, `capped`, `off`, or `default` for null), patches its `live_output`;
   see [live output pace](../../robot-docs/sessions.md#live-output-pace).

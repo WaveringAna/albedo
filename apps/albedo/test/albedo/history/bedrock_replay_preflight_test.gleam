@@ -213,8 +213,8 @@ pub fn incompatible_queue_leaves_configuration_and_notes_unchanged_test() -> Nil
     let rows = history(state)
     let settings = settings_bytes(home)
     let #(rejected, outcome) =
-      session_switch.queue(state, "parent", "converse", target, None)
-    outcome |> should.equal(Error(refused))
+      session_switch.queue(state, switch_to("converse", target))
+    outcome |> should.equal(Error(refusal.Unavailable(refused)))
     rejected |> should.equal(state)
     saved(rejected) |> should.equal(before)
     history(rejected) |> should.equal(rows)
@@ -237,8 +237,8 @@ pub fn manual_and_direct_apply_refuse_before_configuration_or_note_commit_test()
   list.each(
     [
       session_configure.SelectModel(target, None, None),
-      session_configure.SwitchModel(
-        conversation.PendingSwitch("parent", "converse", target, None),
+      session_configure.ApplyPending(
+        switch_to("converse", target),
         #(types.User("must not save this note"), transcript.Said(None)),
         1,
       ),
@@ -261,7 +261,7 @@ pub fn queued_empty_history_revalidates_native_output_at_apply_time_test() -> Ni
   let state = session_state.State(..state, booting: Some(#(1, [])))
   let before = saved(state)
   let #(queued, outcome) =
-    session_switch.queue(state, "parent", "converse", target, None)
+    session_switch.queue(state, switch_to("converse", target))
   outcome |> should.equal(Ok(True))
   queued.pending_switch |> should.not_equal(None)
   saved(queued) |> should.equal(before)
@@ -307,7 +307,7 @@ pub fn same_model_native_reasoning_and_tool_metadata_switch_still_applies_test()
     ])
   let before = saved(state)
   let #(changed, outcome) =
-    session_switch.queue(state, "parent", "converse", origin, None)
+    session_switch.queue(state, switch_to("converse", origin))
   outcome |> should.equal(Ok(False))
   changed.info.model |> should.equal(origin)
   saved(changed).revision |> should.equal(before.revision + 1)
@@ -355,13 +355,10 @@ pub fn busy_blue_switch_clears_intent_for_same_and_changed_model_test() -> Nil {
       session_state.State(..original, info: info, booting: Some(#(1, [])))
     let assert Some("daybreak_blue") = saved(state).cyber_access
     let assert Ok(#(_, _, candidate)) =
-      session_configure.validate_switch(
-        state,
-        conversation.PendingSwitch("parent", "converse", model, None),
-      )
+      session_configure.validate_pending(state, switch_to("converse", model))
     candidate.cyber_access |> should.equal(None)
     let #(queued, result) =
-      session_switch.queue(state, "parent", "converse", model, None)
+      session_switch.queue(state, switch_to("converse", model))
     result |> should.equal(Ok(True))
     saved(queued).cyber_access |> should.equal(Some("daybreak_blue"))
     let #(changed, selection) =
@@ -384,7 +381,7 @@ pub fn untyped_and_plaintext_history_accept_cross_model_and_other_modes_are_unch
       types.ToolOutput("c", "result", []),
     ])
   let #(changed, outcome) =
-    session_switch.queue(state, "parent", "converse", target, None)
+    session_switch.queue(state, switch_to("converse", target))
   outcome |> should.equal(Ok(False))
   saved(changed).model |> should.equal(target)
   // API selection alone must not apply Converse replay policy to other tags.
@@ -403,13 +400,19 @@ pub fn untyped_and_plaintext_history_accept_cross_model_and_other_modes_are_unch
           }),
         ),
       )
-    session_configure.validate_switch(
-      same_profile,
-      conversation.PendingSwitch("parent", profile, target, None),
-    )
+    session_configure.validate_pending(same_profile, switch_to(profile, target))
     |> result.is_ok
     |> should.be_true
   })
+}
+
+fn switch_to(profile: String, model: String) -> conversation.PendingSwitch {
+  conversation.PendingSwitch(
+    ..conversation.no_switch,
+    model: Some(
+      conversation.Asked(conversation.Agent("parent"), #(profile, model)),
+    ),
+  )
 }
 
 /// Runs `run` in a disposable home whose settings hold one Bedrock profile

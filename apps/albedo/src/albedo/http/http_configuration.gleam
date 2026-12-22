@@ -1,6 +1,7 @@
 //// Protocol 3 configuration projections. Revisions and preferences come from
 //// the durable session owner; these encoders perform no mutation or lookup.
 
+import albedo/history/conversation
 import albedo/http/http_api
 import albedo/session/session_configuration
 import albedo/settings/live_output
@@ -29,31 +30,6 @@ pub type AttachmentScope {
   Forbidden
 }
 
-const no_edits =
-  session_configuration.Patch(
-    name: None,
-    provider_profile: None,
-    model: None,
-    effort: None,
-    tier: None,
-    fast: None,
-    cyber_access: None,
-    context_window: None,
-    pinned: None,
-    archived: None,
-    pin_before: None,
-    selection: session_configuration.SelectionPatch(
-      extensions: None,
-      skills: None,
-      instructions: None,
-      mcp: None,
-    ),
-    catalog_revision: None,
-    prompts: None,
-    assistant_name: None,
-    live_output: None,
-  )
-
 pub fn attachment_scope(change: Change) -> AttachmentScope {
   case change {
     Move(..) -> Forbidden
@@ -63,7 +39,7 @@ pub fn attachment_scope(change: Change) -> AttachmentScope {
 
 /// Only one of model, effort, context window, or extensions may move.
 fn patch_scope(patch: session_configuration.Patch) -> AttachmentScope {
-  let nothing_else = remaining(patch) == no_edits
+  let nothing_else = remaining(patch) == session_configuration.no_edits
   case patch {
     session_configuration.Patch(
       model: Some(_),
@@ -385,6 +361,43 @@ pub fn resource(value: session_configuration.Configuration) -> json.Json {
     etag(value),
     encode(value),
   )
+}
+
+/// What the session changes to at its next request, each field with who
+/// asked for it; null when nothing is queued.
+pub fn pending(
+  queued: Option(conversation.PendingSwitch),
+  session: String,
+) -> json.Json {
+  use queued <- json.nullable(queued)
+  let asked = fn(asked: Option(conversation.Asked(value)), fields) {
+    use asked <- json.nullable(asked)
+    json.object([
+      #(
+        "by",
+        json.string(case asked.by {
+          conversation.Person -> "user"
+          conversation.Agent(id) if id == session -> "model"
+          conversation.Agent(_) -> "parent"
+        }),
+      ),
+      ..fields(asked.value)
+    ])
+  }
+  let choice = fn(value) { [#("value", json.nullable(value, json.string))] }
+  json.object([
+    #(
+      "model",
+      asked(queued.model, fn(model) {
+        [
+          #("provider_profile", json.string(model.0)),
+          #("model", json.string(model.1)),
+        ]
+      }),
+    ),
+    #("effort", asked(queued.effort, choice)),
+    #("tier", asked(queued.tier, choice)),
+  ])
 }
 
 pub fn preferences(

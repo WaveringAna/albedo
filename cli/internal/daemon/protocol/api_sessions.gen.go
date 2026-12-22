@@ -427,6 +427,15 @@ type NewSessionRequest struct {
 	Workspace Workspace `json:"workspace"`
 }
 
+// PendingChoice defines model for PendingChoice.
+type PendingChoice struct {
+	// By Who asked last; model is the session's own model.
+	By PendingSwitchAsker `json:"by"`
+
+	// Value Null clears the session's own choice.
+	Value *string `json:"value" nullable:"true"`
+}
+
 // PendingInput defines model for PendingInput.
 type PendingInput struct {
 	AcceptanceOrder Counter `json:"acceptance_order"`
@@ -441,6 +450,25 @@ type PendingInput struct {
 	Kind    string  `json:"kind"`
 	Preview Preview `json:"preview"`
 }
+
+// PendingSwitch defines model for PendingSwitch.
+type PendingSwitch struct {
+	Effort *PendingChoice `json:"effort" nullable:"true"`
+	Model  *struct {
+		// By Who asked last; model is the session's own model.
+		By PendingSwitchAsker `json:"by"`
+
+		// Model Opaque identity. Never infer a resource type or route from its contents.
+		Model ID `json:"model"`
+
+		// ProviderProfile Opaque identity. Never infer a resource type or route from its contents.
+		ProviderProfile ID `json:"provider_profile"`
+	} `json:"model" nullable:"true"`
+	Tier *PendingChoice `json:"tier" nullable:"true"`
+}
+
+// PendingSwitchAsker Who asked last; model is the session's own model.
+type PendingSwitchAsker = string
 
 // PreferencePatch defines model for PreferencePatch.
 type PreferencePatch struct {
@@ -583,10 +611,13 @@ type Session struct {
 	MovePending *SessionMovePending `json:"move_pending,omitempty" nullable:"true"`
 
 	// Moved Set once the session moved to another daemon; it then refuses new input (409 session_moved).
-	Moved         *SessionMoved      `json:"moved,omitempty" nullable:"true"`
-	Name          string             `json:"name"`
-	ParentID      *ID                `json:"parent_id" nullable:"true"`
-	PendingInputs []PendingInput     `json:"pending_inputs"`
+	Moved         *SessionMoved  `json:"moved,omitempty" nullable:"true"`
+	Name          string         `json:"name"`
+	ParentID      *ID            `json:"parent_id" nullable:"true"`
+	PendingInputs []PendingInput `json:"pending_inputs"`
+
+	// PendingSwitch What the session changes to at its next provider request, or when the turn ends for a profile an external agent runs. Null when nothing is queued.
+	PendingSwitch *PendingSwitch     `json:"pending_switch,omitempty" nullable:"true"`
 	Preferences   SessionPreferences `json:"preferences"`
 	Preview       Preview            `json:"preview"`
 
@@ -667,7 +698,10 @@ type SessionConfigurationChange struct {
 		Truncated     bool     `json:"truncated"`
 		Warnings      Warnings `json:"warnings"`
 	} `json:"move,omitempty" nullable:"true"`
-	Resource SessionConfigurationResource `json:"resource"`
+
+	// PendingSwitch What the session changes to at its next provider request, or when the turn ends for a profile an external agent runs. Null when nothing is queued.
+	PendingSwitch *PendingSwitch               `json:"pending_switch,omitempty" nullable:"true"`
+	Resource      SessionConfigurationResource `json:"resource"`
 }
 
 // SessionConfigurationResource defines model for SessionConfigurationResource.
@@ -737,7 +771,7 @@ type SessionPage struct {
 	Next  *PageToken       `json:"next" nullable:"true"`
 }
 
-// SessionPatch Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together.
+// SessionPatch Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together. While a turn runs, a patch of effort and tier alone is queued as pending_switch, and one that also changes the model is refused as session_busy.
 //
 // Examples: {"catalog_revision":"discovery-1","selection":{"extensions":{"browser":null},"skills":{"candidate-1":false}}}
 type SessionPatch struct {

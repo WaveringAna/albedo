@@ -19,6 +19,7 @@ import albedo/lifecycle/host_memory
 import albedo/lifecycle/lifecycle
 import albedo/runtime
 import albedo/session
+import albedo/session/command_state
 import albedo/session/session_activity
 import albedo/session/session_configuration as config
 import albedo/session/session_fixture
@@ -37,6 +38,7 @@ import albedo_file
 import albedo_model as types
 import albedo_property
 import albedo_protect
+import albedo_sdk/command
 import albedo_sdk/extension
 import albedo_sdk/history
 import albedo_sdk/hook
@@ -47,6 +49,7 @@ import albedo_sdk/profiles
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_sdk/transcript
 import gleam/bit_array
 import gleam/dict
 import gleam/dynamic/decode
@@ -687,6 +690,28 @@ pub fn isolated() -> Nil {
   assert count(peer, "session/resume") == 1
   assert count(peer, "session/new") == 2
   io.println("restarted")
+
+  // The model's own choice of effort waits for the turn's end too: the agent
+  // reads its settings as a turn opens.
+  let _ = h.say(a, "python await asyncio.sleep(2); print(4)")
+  // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the choice inside it.
+  process.sleep(400)
+  let assert Ok(chosen) =
+    command_state.context(a.id).state(command.EffortSelect(
+      "default",
+      command.ModelCall,
+    ))
+  assert string.contains(
+    json.to_string(command.result_json(chosen)),
+    "applies when this turn ends",
+  )
+  rest(a, 1200)
+  let assert Ok(carried) = list.last(results(peer))
+  assert !string.contains(carried, "set your effort")
+  let assert Ok(transcript.Entry(input: types.User(note), ..)) =
+    list.last(h.transcript(a))
+  assert string.contains(note, "You set your effort to default")
+  io.println("chose effort")
 
   // A switch to another agent's profile that arrives mid-turn waits for the
   // turn's end: the agent that began the turn finishes it, and the next

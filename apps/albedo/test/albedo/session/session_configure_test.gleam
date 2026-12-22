@@ -4,8 +4,8 @@
 //// only the session, or keeps a prepared request built for the old model; a
 //// refused model or effort that still changes the configuration; an effort
 //// the new model does not list accepted, including the profile's inherited
-//// one; a busy session accepting a model or effort command, even an
-//// unchanged one; saved intent (`default`, or a legacy null) that a restart
+//// one; a busy session accepting a model command, even an unchanged one;
+//// saved intent (`default`, or a legacy null) that a restart
 //// or model switch turns into a different request effort. The commands go
 //// through `command_state`, as the kernel's `commands` binding calls them,
 //// on the in-process harness; the effort each request asks for is read off
@@ -111,9 +111,11 @@ fn patch(harness: h.Harness, effort: Option(Option(String))) -> Nil {
 
 pub fn a_tier_is_validated_by_the_extension_and_cleared_on_a_model_switch_test() -> Nil {
   let harness = h.start_with_catalog([], [], catalog())
-  let assert Ok(_) = state(harness, command.TierSelect(Some("fast")))
+  let assert Ok(_) =
+    state(harness, command.TierSelect(Some("fast"), command.UserCall))
   assert configuration(harness).tier == Some("fast")
-  let assert Error(refused) = state(harness, command.TierSelect(Some("nope")))
+  let assert Error(refused) =
+    state(harness, command.TierSelect(Some("nope"), command.UserCall))
   assert string.contains(refused, "does not offer the tier nope")
   assert configuration(harness).tier == Some("fast")
   let assert Ok(read) = state(harness, command.TierGet)
@@ -121,8 +123,10 @@ pub fn a_tier_is_validated_by_the_extension_and_cleared_on_a_model_switch_test()
   assert string.contains(read, "\"status\":\"supported\"")
   let assert Ok(_) = select(harness, "second", None)
   assert configuration(harness).tier == None
-  let assert Ok(_) = state(harness, command.TierSelect(Some("fast")))
-  let assert Ok(_) = state(harness, command.TierSelect(Some("default")))
+  let assert Ok(_) =
+    state(harness, command.TierSelect(Some("fast"), command.UserCall))
+  let assert Ok(_) =
+    state(harness, command.TierSelect(Some("default"), command.UserCall))
   assert configuration(harness).tier == None
 }
 
@@ -139,10 +143,11 @@ pub fn commands_change_only_the_session_and_its_prepared_request_test_() -> albe
   assert defaults(harness) == saved
   let _ = turn_effort(harness)
 
-  assert state(harness, command.EffortSelect(" LOW "))
+  assert state(harness, command.EffortSelect(" LOW ", command.UserCall))
     == Error("unsupported reasoning effort: low; available: medium, high")
   assert prepared(harness)
-  let assert Ok(changed) = state(harness, command.EffortSelect(" MEDIUM "))
+  let assert Ok(changed) =
+    state(harness, command.EffortSelect(" MEDIUM ", command.UserCall))
   assert string.contains(changed, "\"effort\":\"medium\"")
   assert defaults(harness) == saved
 
@@ -151,7 +156,8 @@ pub fn commands_change_only_the_session_and_its_prepared_request_test_() -> albe
   let assert Error(rejected) = select(harness, "third", Some("high"))
   assert string.contains(rejected, "unsupported reasoning effort")
   assert configuration(harness) == before
-  let assert Ok(_) = state(harness, command.EffortSelect("high"))
+  let assert Ok(_) =
+    state(harness, command.EffortSelect("high", command.UserCall))
   let before = configuration(harness)
   let assert Error(rejected) = select(harness, "third", None)
   assert string.contains(rejected, "unsupported reasoning effort")
@@ -198,9 +204,9 @@ pub fn a_legacy_null_effort_keeps_omission_after_a_restart_test_() -> albedo_pro
   h.stop(harness)
 }
 
-/// While a turn runs, model and effort commands are refused even when they
-/// change nothing, and the configuration and defaults stay as they were.
-pub fn commands_refuse_even_unchanged_values_during_a_turn_test_() -> albedo_property.Timed {
+/// While a turn runs, a model command is refused even when it changes
+/// nothing, and the configuration and defaults stay as they were.
+pub fn a_model_command_is_refused_even_unchanged_during_a_turn_test_() -> albedo_property.Timed {
   use <- albedo_property.within(60)
   let reached = process.new_subject()
   let harness =
@@ -215,8 +221,6 @@ pub fn commands_refuse_even_unchanged_values_during_a_turn_test_() -> albedo_pro
   let saved = defaults(harness)
   assert select(harness, "first", None)
     == Error("model must be nonempty and session idle")
-  assert state(harness, command.EffortSelect("high"))
-    == Error("switching effort requires an idle session")
   assert configuration(harness) == before
   assert defaults(harness) == saved
   process.send(release, Nil)

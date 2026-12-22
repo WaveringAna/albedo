@@ -1,5 +1,6 @@
-//// A parent's model switch for its child (`session_switch`, `agents`'
-//// `child.switch(model)`; robot-docs/agent-sessions.md).
+//// A session's queued change (`session_switch`; robot-docs/agent-sessions.md):
+//// a parent's model switch for its child (`agents`' `child.switch(model)`),
+//// the model's own choice of effort or tier (`commands`), and the person's.
 ////
 //// The contract: an idle session switches at once. A busy one keeps one
 //// pending switch, which a newer one replaces and a refused one leaves
@@ -8,7 +9,9 @@
 //// a restart applies it. A switch changes only the session, never the
 //// profile's saved defaults. It may name one of the tiers its model offers,
 //// which the same turn's next request goes out on; a switch to another model
-//// that names none leaves the session on none.
+//// that names none leaves the session on none. The model's and the person's
+//// choices wait in the same queue: choices of different fields all apply, the
+//// last choice of a field wins, and each keeps who made it.
 ////
 //// Defects: a request sent on the old model after the switch applied, or
 //// on the new one before the round in flight finished; two pending
@@ -16,20 +19,28 @@
 //// clears or replaces the pending one; a pending switch lost by a restart;
 //// a switch written into config.json; a tier that is saved but not sent, that
 //// follows a session to a model it was not chosen for, or that is accepted
-//// unoffered. The session runs on the in-process
+//// unoffered; a choice made mid-turn that is refused, stops the turn, or
+//// drops another field's; one credited to the wrong asker, or that still
+//// applies after it was taken back. The session runs on the in-process
 //// harness with a scripted provider whose first reply waits for the test,
 //// so the switches land while a tool round is in flight.
 
 import albedo/history/conversation
+import albedo/refusal
 import albedo/runtime
 import albedo/session
+import albedo/session/command_state
+import albedo/session/session_configuration as config
 import albedo/support/turn_harness as h
 import albedo_file
 import albedo_model as types
 import albedo_property
+import albedo_sdk/command.{ModelCall, UserCall}
 import gleam/erlang/process
+import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 
 const caller = "the-parent"
@@ -272,5 +283,180 @@ pub fn an_unoffered_tier_is_refused_and_leaves_the_pending_switch_test_() -> alb
   process.send(release, Nil)
   h.idle(harness, 30_000)
   assert #(model(harness), tier(harness)) == #("second", Some("slow"))
+  h.stop(harness)
+}
+
+fn effort(harness: h.Harness) -> option.Option(String) {
+  let assert Ok(captured) =
+    conversation.capture(runtime.ledger(harness.host), harness.id)
+  captured.configuration.effort
+}
+
+fn choose(harness: h.Harness, op: command.StateOp) -> Result(String, String) {
+  case command_state.context(harness.id).state(op) {
+    Ok(value) -> Ok(json.to_string(command.result_json(value)))
+    Error(error) -> Error(command.state_error_text(error))
+  }
+}
+
+/// A choice as `PATCH /sessions/{id}/configuration` makes it; answers what
+/// the session has queued after it.
+fn patch(
+  harness: h.Harness,
+  patch: config.Patch,
+) -> Result(option.Option(conversation.PendingSwitch), refusal.Refusal) {
+  let assert Ok(captured) =
+    conversation.capture(runtime.ledger(harness.host), harness.id)
+  session.change_configuration(
+    harness.session,
+    config.Version(
+      captured.configuration.revision,
+      captured.configuration.family.revision,
+    ),
+    patch,
+    None,
+  )
+  |> result.map(fn(capture) { capture.pending_switch })
+}
+
+/// A harness whose first request waits, with the subject that releases it.
+fn busy(replies: List(h.Reply)) -> #(h.Harness, process.Subject(Nil)) {
+  let reached = process.new_subject()
+  let harness =
+    h.start_with_catalog([held_call(reached), ..replies], [], catalog())
+  let _ = h.say(harness, "work")
+  let assert Ok(release) = process.receive(reached, 20_000)
+  #(harness, release)
+}
+
+fn notes(harness: h.Harness) -> String {
+  h.transcript(harness) |> list.map(h.describe) |> string.join("\n")
+}
+
+pub fn the_models_own_choices_ride_its_next_request_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let #(harness, release) = busy([h.text("done")])
+  let assert Ok(chosen) =
+    choose(harness, command.EffortSelect(" HIGH ", ModelCall))
+  assert string.contains(chosen, "\"effort\":\"high\"")
+    && string.contains(chosen, "applies from your next request")
+  let assert Ok(chosen) =
+    choose(harness, command.TierSelect(Some("fast"), ModelCall))
+  assert string.contains(chosen, "applies from your next request")
+  let assert Error(refused) =
+    choose(harness, command.EffortSelect("medium", ModelCall))
+  assert string.contains(refused, "available: low, high")
+  let assert Error(refused) =
+    choose(harness, command.TierSelect(Some("warp"), ModelCall))
+  assert string.contains(refused, "fast, slow")
+  assert #(effort(harness), tier(harness)) == #(Some("inherit"), None)
+  process.send(release, Nil)
+  h.idle(harness, 30_000)
+  assert h.efforts(harness) == [None, Some(types.High)]
+  assert h.tiers(harness) == [None, Some("fast")]
+  assert models(harness) == ["first", "first"]
+  assert #(effort(harness), tier(harness)) == #(Some("high"), Some("fast"))
+  assert string.contains(
+    notes(harness),
+    "You set your effort to high. You set your tier to fast",
+  )
+  h.stop(harness)
+}
+
+pub fn a_persons_choice_replaces_the_models_and_keeps_its_other_one_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let #(harness, release) = busy([h.text("done")])
+  let assert Ok(_) = choose(harness, command.EffortSelect("high", ModelCall))
+  let assert Ok(_) =
+    choose(harness, command.TierSelect(Some("fast"), ModelCall))
+  let own = conversation.Agent(harness.id)
+  assert patch(
+      harness,
+      config.Patch(..config.no_edits, effort: Some(Some("low"))),
+    )
+    == Ok(
+      Some(conversation.PendingSwitch(
+        model: None,
+        effort: Some(conversation.Asked(conversation.Person, Some("low"))),
+        tier: Some(conversation.Asked(own, Some("fast"))),
+      )),
+    )
+  process.send(release, Nil)
+  h.idle(harness, 30_000)
+  assert h.efforts(harness) == [None, Some(types.Low)]
+  assert h.tiers(harness) == [None, Some("fast")]
+  assert string.contains(
+    notes(harness),
+    "The user set your effort to low. You set your tier to fast",
+  )
+  h.stop(harness)
+}
+
+pub fn a_queued_tier_is_dropped_when_the_model_is_switched_first_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  use caller <- list.each([ModelCall, UserCall])
+  let #(harness, release) = busy([h.text("done")])
+  let assert Ok(_) = choose(harness, command.TierSelect(Some("fast"), caller))
+  let assert Ok(_) = choose(harness, command.EffortSelect("high", caller))
+  assert switch(harness, "second", None) == Ok(True)
+  process.send(release, Nil)
+  h.idle(harness, 30_000)
+  assert h.tiers(harness) == [None, None]
+  assert #(model(harness), tier(harness), effort(harness))
+    == #("second", None, Some("high"))
+  h.stop(harness)
+}
+
+pub fn choosing_what_the_session_has_takes_a_queued_choice_back_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let #(harness, release) = busy([h.text("done")])
+  let assert Ok(_) =
+    choose(harness, command.TierSelect(Some("slow"), ModelCall))
+  assert patch(harness, config.Patch(..config.no_edits, tier: Some(None)))
+    == Ok(None)
+  process.send(release, Nil)
+  h.idle(harness, 30_000)
+  assert h.tiers(harness) == [None, None]
+  assert !string.contains(notes(harness), "set your tier")
+  h.stop(harness)
+}
+
+pub fn only_a_patch_of_effort_and_tier_alone_waits_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let #(harness, release) = busy([h.text("done")])
+  let choice =
+    config.Patch(
+      ..config.no_edits,
+      effort: Some(Some("high")),
+      tier: Some(Some("fast")),
+    )
+  assert patch(harness, config.Patch(..choice, model: Some("second")))
+    == Error(refusal.Busy("session_busy"))
+  assert patch(harness, config.Patch(..choice, effort: Some(Some("medium"))))
+    == Error(refusal.EffortInvalid(
+      "unsupported reasoning effort: medium; available: low, high",
+    ))
+  let assert Ok(Some(_)) = patch(harness, choice)
+  process.send(release, Nil)
+  h.idle(harness, 30_000)
+  assert #(effort(harness), tier(harness)) == #(Some("high"), Some("fast"))
+  h.stop(harness)
+}
+
+pub fn a_restart_applies_saved_choices_with_their_askers_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let #(harness, _release) = busy([])
+  let assert Ok(_) = choose(harness, command.EffortSelect("high", UserCall))
+  let assert Ok(_) =
+    choose(harness, command.TierSelect(Some("slow"), ModelCall))
+  h.push(harness, [h.text("resumed")])
+  let harness = h.restart(harness)
+  h.idle(harness, 30_000)
+  assert list.last(h.efforts(harness)) == Ok(Some(types.High))
+  assert list.last(h.tiers(harness)) == Ok(Some("slow"))
+  assert string.contains(
+    notes(harness),
+    "The user set your effort to high. You set your tier to slow",
+  )
   h.stop(harness)
 }

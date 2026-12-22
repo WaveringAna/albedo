@@ -119,7 +119,7 @@ fn accounts() -> Command(Invocation) {
 fn effort() -> Command(Invocation) {
   Command(
     "/effort",
-    "Show reasoning effort and its source, or choose inherit, default, or an available level (user only).",
+    "Show reasoning effort and its source, or choose inherit, default, or an available level. During a turn the choice applies from the next request. The model changes its own only when the user or its task names the level: a change can drop the provider's prompt cache, as it does on Claude and Gemini, and the next request then pays for the whole context again.",
     [
       Argument(
         "level",
@@ -133,10 +133,9 @@ fn effort() -> Command(Invocation) {
     False,
     None,
     fn(ctx: Invocation, caller, args) {
-      use value <- result.try(case caller, dict.get(args, "level") {
-        ModelCall, Ok(_) -> Error(user_action("/effort"))
-        _, Error(_) -> state(ctx, EffortGet)
-        UserCall, Ok(level) -> state(ctx, EffortSelect(level))
+      use value <- result.try(case dict.get(args, "level") {
+        Error(_) -> state(ctx, EffortGet)
+        Ok(level) -> state(ctx, EffortSelect(level, caller))
       })
       Ok(Data(value))
     },
@@ -146,7 +145,7 @@ fn effort() -> Command(Invocation) {
 fn tier() -> Command(Invocation) {
   Command(
     "/tier",
-    "Show the session's tier and the tiers its model offers, or choose one (user only).",
+    "Show the session's tier and the tiers its model offers, or choose one. A tier can cost more. The model may choose its own, on the same terms as /effort.",
     [
       Argument(
         "tier",
@@ -160,17 +159,9 @@ fn tier() -> Command(Invocation) {
     False,
     None,
     fn(ctx: Invocation, caller, args) {
-      use value <- result.try(case caller, dict.get(args, "tier") {
-        ModelCall, Ok(_) -> Error(user_action("/tier"))
-        _, Error(_) -> state(ctx, TierGet)
-        UserCall, Ok(id) ->
-          state(
-            ctx,
-            TierSelect(case string.trim(id) {
-              "" | "default" | "reset" | "off" -> None
-              id -> Some(id)
-            }),
-          )
+      use value <- result.try(case dict.get(args, "tier") {
+        Error(_) -> state(ctx, TierGet)
+        Ok(id) -> state(ctx, TierSelect(Some(id), caller))
       })
       Ok(Data(value))
     },

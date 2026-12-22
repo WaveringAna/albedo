@@ -1,1 +1,1 @@
-UPDATE sessions SET pending_switch_caller=?,pending_switch_provider=?,pending_switch_model=?,pending_switch_tier=? WHERE id=?
+UPDATE sessions SET pending_switch_caller=?,pending_switch_provider=?,pending_switch_model=?,pending_switch_effort_caller=?,pending_switch_effort=?,pending_switch_tier_caller=?,pending_switch_tier=? WHERE id=?

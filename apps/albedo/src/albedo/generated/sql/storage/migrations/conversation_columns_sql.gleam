@@ -186,6 +186,18 @@ pub fn upgrade_sessions(
           "pending_switch_tier",
           "ALTER TABLE sessions ADD COLUMN pending_switch_tier TEXT;",
         ),
+        #(
+          "pending_switch_tier_caller",
+          "ALTER TABLE sessions ADD COLUMN pending_switch_tier_caller TEXT;",
+        ),
+        #(
+          "pending_switch_effort",
+          "ALTER TABLE sessions ADD COLUMN pending_switch_effort TEXT;",
+        ),
+        #(
+          "pending_switch_effort_caller",
+          "ALTER TABLE sessions ADD COLUMN pending_switch_effort_caller TEXT;",
+        ),
       ]),
     )
   schema.add_columns(on: db, table:, additions:)

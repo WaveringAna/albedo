@@ -4876,6 +4876,25 @@ export interface components {
             label: string;
             detail?: string | null;
         };
+        PendingSwitch: {
+            model: {
+                by: components["schemas"]["PendingSwitchAsker"];
+                provider_profile: components["schemas"]["ID"];
+                model: components["schemas"]["ID"];
+            } | null;
+            effort: components["schemas"]["PendingChoice"] | null;
+            tier: components["schemas"]["PendingChoice"] | null;
+        };
+        PendingChoice: {
+            by: components["schemas"]["PendingSwitchAsker"];
+            /** @description Null clears the session's own choice. */
+            value: string | null;
+        };
+        /**
+         * @description Who asked last; model is the session's own model.
+         * @enum {string}
+         */
+        PendingSwitchAsker: "user" | "model" | "parent";
         /**
          * @example {
          *       "id": "01a0fcea-2b00-7000-8000-000000000001",
@@ -4938,7 +4957,7 @@ export interface components {
             value: components["schemas"]["SessionConfiguration"];
         };
         /**
-         * @description Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together.
+         * @description Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together. While a turn runs, a patch of effort and tier alone is queued as pending_switch, and one that also changes the model is refused as session_busy.
          * @example {
          *       "selection": {
          *         "extensions": {
@@ -5421,6 +5440,8 @@ export interface components {
             active_output: components["schemas"]["ActiveOutput"][];
             history: components["schemas"]["HistoryPage"];
             glances: components["schemas"]["Glance"][];
+            /** @description What the session changes to at its next provider request, or when the turn ends for a profile an external agent runs. Null when nothing is queued. */
+            pending_switch?: components["schemas"]["PendingSwitch"] | null;
         };
         /** @description The live facts a watching client keeps current, read from the session's own memory and its kernel, with no configuration, history, or composition read. Kernel job changes and glance changes also arrive on the session stream, so this is a safety read rather than the cadence. */
         SessionStatusRead: {
@@ -8213,6 +8234,8 @@ export interface components {
         SessionConfigurationChange: {
             resource: components["schemas"]["SessionConfigurationResource"];
             application: components["schemas"]["ConfigurationApplication"];
+            /** @description What the session changes to at its next provider request, or when the turn ends for a profile an external agent runs. Null when nothing is queued. */
+            pending_switch?: components["schemas"]["PendingSwitch"] | null;
             move?: {
                 applied_count: components["schemas"]["Counter"];
                 deferred_count: components["schemas"]["Counter"];

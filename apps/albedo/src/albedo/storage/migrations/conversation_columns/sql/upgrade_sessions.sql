@@ -36,3 +36,6 @@ ALTER TABLE sessions ADD COLUMN pending_switch_caller TEXT;
 ALTER TABLE sessions ADD COLUMN pending_switch_provider TEXT;
 ALTER TABLE sessions ADD COLUMN pending_switch_model TEXT;
 ALTER TABLE sessions ADD COLUMN pending_switch_tier TEXT;
+ALTER TABLE sessions ADD COLUMN pending_switch_tier_caller TEXT;
+ALTER TABLE sessions ADD COLUMN pending_switch_effort TEXT;
+ALTER TABLE sessions ADD COLUMN pending_switch_effort_caller TEXT;

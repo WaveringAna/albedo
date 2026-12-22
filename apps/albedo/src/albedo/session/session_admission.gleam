@@ -4,6 +4,7 @@
 import albedo/acp/acp
 import albedo/acp/acp_attachments
 import albedo/acp/acp_session
+import albedo/history/conversation
 import albedo/observation/bus
 import albedo/observation/events as view
 import albedo/refusal.{type Refusal}
@@ -36,6 +37,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/string
 
 @internal
 pub type AdmissionHooks(message, admission) {
@@ -383,11 +385,14 @@ pub fn handle_change_configuration(
         },
       )
       let was_halted = session_state.halted_for_safety(state)
-      let #(state, changed) =
-        session_configure.change(
-          state,
-          session_configure.Conditional(expected, patch),
-        )
+      let request = session_configure.Conditional(expected, patch)
+      let #(state, changed) = case person_choice(patch) {
+        Some(change) -> choose(state, request, change)
+        None -> {
+          let #(state, changed) = session_configure.change(state, request)
+          #(state, result.replace(changed, False))
+        }
+      }
       case changed {
         Error(error) -> session_shared.answer(state, reply, Error(error))
         Ok(_) ->
@@ -398,6 +403,30 @@ pub fn handle_change_configuration(
           )
       }
     }
+  }
+}
+
+/// The choice a patch makes when it names nothing but effort and tier.
+fn person_choice(
+  patch: session_configuration.Patch,
+) -> Option(conversation.PendingSwitch) {
+  let effort_and_tier =
+    session_configuration.Patch(
+      ..session_configuration.no_edits,
+      effort: patch.effort,
+      tier: patch.tier,
+    )
+  case patch == effort_and_tier && patch != session_configuration.no_edits {
+    False -> None
+    True ->
+      Some(conversation.PendingSwitch(
+        model: None,
+        effort: option.map(patch.effort, conversation.Asked(
+          conversation.Person,
+          _,
+        )),
+        tier: option.map(patch.tier, conversation.Asked(conversation.Person, _)),
+      ))
   }
 }
 
@@ -484,29 +513,24 @@ pub fn handle_read_fast(
 pub fn handle_change_effort(
   state: State(message),
   level: String,
+  caller: command.Caller,
   reply: Subject(Result(json.Json, String)),
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
-  let #(state, changed) =
-    session_configure.change(
+  let level = string.trim(string.lowercase(level))
+  let #(state, chosen) =
+    choose(
       session_shared.stirred(state, signals),
       session_configure.SelectEffort(level),
+      conversation.PendingSwitch(
+        ..conversation.no_switch,
+        effort: Some(conversation.Asked(asker(state, caller), Some(level))),
+      ),
     )
   session_shared.answer(
     state,
     reply,
-    changed
-      |> result.map_error(refusal.explain)
-      |> result.try(fn(saved) {
-        use effort <- result.map(option.to_result(
-          saved.effort,
-          "reasoning effort was not saved",
-        ))
-        json.object([
-          #("effort", json.string(effort)),
-          #("message", json.string("reasoning effort set to " <> effort)),
-        ])
-      }),
+    chosen_json(state, chosen, "effort", json.string(level), level, caller),
   )
 }
 
@@ -514,27 +538,77 @@ pub fn handle_change_effort(
 pub fn handle_change_tier(
   state: State(message),
   tier: Option(String),
+  caller: command.Caller,
   reply: Subject(Result(json.Json, String)),
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
-  let #(state, changed) =
-    session_configure.change(
+  let tier = session_configuration.chosen_tier(tier)
+  let #(state, chosen) =
+    choose(
       session_shared.stirred(state, signals),
       session_configure.SelectTier(tier),
+      conversation.PendingSwitch(
+        ..conversation.no_switch,
+        tier: Some(conversation.Asked(asker(state, caller), tier)),
+      ),
     )
   session_shared.answer(
     state,
     reply,
-    changed
-      |> result.map_error(refusal.explain)
-      |> result.map(fn(saved) {
-        let chosen = option.unwrap(saved.tier, "default")
-        json.object([
-          #("tier", json.nullable(saved.tier, json.string)),
-          #("message", json.string("tier set to " <> chosen)),
-        ])
-      }),
+    chosen_json(
+      state,
+      chosen,
+      "tier",
+      json.nullable(tier, json.string),
+      option.unwrap(tier, "default"),
+      caller,
+    ),
   )
+}
+
+/// Save a choice of effort or tier now, or queue it while a turn runs.
+/// Answers whether it waits.
+fn choose(
+  state: State(message),
+  request: session_configure.Request,
+  change: conversation.PendingSwitch,
+) -> #(State(message), Result(Bool, Refusal)) {
+  case session_switch.queues(state) {
+    True -> session_switch.queue(state, change)
+    False -> {
+      let #(state, changed) = session_configure.change(state, request)
+      #(state, result.replace(changed, False))
+    }
+  }
+}
+
+fn asker(state: State(message), caller: command.Caller) -> conversation.Asker {
+  case caller {
+    command.UserCall -> conversation.Person
+    command.ModelCall -> conversation.Agent(state.info.id)
+  }
+}
+
+fn chosen_json(
+  state: State(message),
+  chosen: Result(Bool, Refusal),
+  field: String,
+  value: json.Json,
+  name: String,
+  caller: command.Caller,
+) -> Result(json.Json, String) {
+  use waits <- result.map(result.map_error(chosen, refusal.explain))
+  let applies = case waits, session_switch.waits_for_turn(state), caller {
+    False, _, _ -> ""
+    True, True, _ -> "; applies when this turn ends"
+    True, False, command.ModelCall -> "; applies from your next request"
+    True, False, command.UserCall -> "; applies at the next request"
+  }
+  json.object([
+    #(field, value),
+    #("pending", json.bool(waits)),
+    #("message", json.string(field <> " set to " <> name <> applies)),
+  ])
 }
 
 @internal
@@ -593,10 +667,22 @@ pub fn handle_switch_model(
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
   let was_halted = session_state.halted_for_safety(state)
+  let by = conversation.Agent(caller)
   let #(state, changed) =
-    session_switch.queue(state, caller, provider, model, tier)
+    session_switch.queue(
+      state,
+      conversation.PendingSwitch(
+        model: Some(conversation.Asked(by, #(provider, model))),
+        effort: None,
+        tier: option.map(tier, fn(tier) { conversation.Asked(by, Some(tier)) }),
+      ),
+    )
   let state = session_shared.wake_if_unhalted(state, was_halted, signals)
-  session_shared.answer(state, reply, changed)
+  session_shared.answer(
+    state,
+    reply,
+    result.map_error(changed, refusal.explain),
+  )
 }
 
 @internal

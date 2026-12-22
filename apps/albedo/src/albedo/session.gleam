@@ -143,6 +143,7 @@ pub type Capture {
     active_output: List(active_output.Snapshot),
     side_question: Option(side_question.Exchange),
     shell_commands: List(shell_commands.Command),
+    pending_switch: Option(conversation.PendingSwitch),
   )
 }
 
@@ -325,8 +326,8 @@ pub type Message {
   ReadTier(
     Subject(Result(#(json.Json, session_configuration.Configuration), String)),
   )
-  ChangeEffort(String, Subject(Result(json.Json, String)))
-  ChangeTier(Option(String), Subject(Result(json.Json, String)))
+  ChangeEffort(String, command.Caller, Subject(Result(json.Json, String)))
+  ChangeTier(Option(String), command.Caller, Subject(Result(json.Json, String)))
   ReadCompactAt(Subject(Result(json.Json, String)))
   ChangeCompactAt(Option(Int), Subject(Result(json.Json, String)))
   ExtensionChanged(String, Subject(Nil))
@@ -1866,7 +1867,7 @@ fn capture_in(
     None -> conversation.capture(runtime.ledger(state.host), state.info.id)
   })
   let summary = summary_state(state)
-  let shells = state.shell_commands
+  let #(shells, pending_switch) = #(state.shell_commands, state.pending_switch)
   use active_output <- result.try(active_output.capture(state.active_output))
   let side = state.side_question
   let kernel = session_namespace.kernel_observer(state)
@@ -1901,6 +1902,7 @@ fn capture_in(
       active_output,
       side,
       shells,
+      pending_switch,
     ))
   })
 }
@@ -2312,10 +2314,22 @@ fn handle(
     ReadTier(reply) -> session_admission.handle_read_tier(state, reply)
     ReadEffort(reply) ->
       session_shared.answer(state, reply, session_provider.read_effort(state))
-    ChangeEffort(level, reply) ->
-      session_admission.handle_change_effort(state, level, reply, signals())
-    ChangeTier(tier, reply) ->
-      session_admission.handle_change_tier(state, tier, reply, signals())
+    ChangeEffort(level, caller, reply) ->
+      session_admission.handle_change_effort(
+        state,
+        level,
+        caller,
+        reply,
+        signals(),
+      )
+    ChangeTier(tier, caller, reply) ->
+      session_admission.handle_change_tier(
+        state,
+        tier,
+        caller,
+        reply,
+        signals(),
+      )
     ReadCompactAt(reply) ->
       session_shared.answer(
         state,
@@ -2919,13 +2933,14 @@ fn command_op(
         |> result.map_error(command.Other)
       })
     command.EffortGet -> call_json_state(session, ReadEffort)
-    command.EffortSelect(level) ->
-      call_json_state(session, ChangeEffort(level, _))
+    command.EffortSelect(level, caller) ->
+      call_json_state(session, ChangeEffort(level, caller, _))
     command.TierGet ->
       read_tier_resource(session)
       |> result.map(fn(value) { command.JsonState(value.0) })
       |> result.map_error(command.Other)
-    command.TierSelect(tier) -> call_json_state(session, ChangeTier(tier, _))
+    command.TierSelect(tier, caller) ->
+      call_json_state(session, ChangeTier(tier, caller, _))
     command.ExtensionChanged(url) ->
       actor_call.try_call(session, 5000, ExtensionChanged(url, _))
       |> result.replace(command.JsonState(json.null()))

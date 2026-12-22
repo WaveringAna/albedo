@@ -104,8 +104,8 @@ Session name: the session list shows what this session is called, and until name
   /context [section] [page] (method: context): Read the prepared model request: one summary, or a bounded page of one section.
   /shake [media] (method: shake): List the pictures and audio and video clips this session's history holds, or drop some from it for good: by kind (audio, video, image, all) or by id. A request carries at most 64 MiB of clips, so new ones are refused once the history holds that much. Dropping changes earlier messages, a one-time break of the provider's prompt cache.
   /compact-at [window] (method: compact_at): Show this session's effective context window, or set the token window this session compacts against (e.g. 100k, 250000, or default).
-  /effort [level] (method: effort): Show reasoning effort and its source, or choose inherit, default, or an available level (user only).
-  /tier [tier] (method: tier): Show the session's tier and the tiers its model offers, or choose one (user only).
+  /effort [level] (method: effort): Show reasoning effort and its source, or choose inherit, default, or an available level. During a turn the choice applies from the next request. The model changes its own only when the user or its task names the level: a change can drop the provider's prompt cache, as it does on Claude and Gemini, and the next request then pays for the whole context again.
+  /tier [tier] (method: tier): Show the session's tier and the tiers its model offers, or choose one. A tier can cost more. The model may choose its own, on the same terms as /effort.
   /rename [name] (method: rename): Show what this session is called and who named it, or name it. The model names a session the user has not named, once it is clear what the session is for, and again when that changes; the user's own name always wins.
   /accounts (method: accounts): List provider accounts with their labels, projects, limits, and the profiles that use them; secret values are never returned.
 ```

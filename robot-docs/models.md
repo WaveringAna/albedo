@@ -127,6 +127,34 @@ CLI's paste-code flow, which replaces the machine's key with a fresh one. A
 profile signed in that way follows the CLI's current key, so it keeps working
 when the CLI rotates it.
 
+## Changes during a turn
+
+A turn that runs keeps its model, effort and tier until its next provider
+request.
+[`session_switch`](../apps/albedo/src/albedo/session/session_switch.gleam) holds
+one queued change per session, saved on `sessions` (`pending_switch_*`) so a
+restart applies it. Three callers add to it:
+
+- a parent's [`child.switch`](agent-sessions.md#relationships-and-operations);
+- the session's own model, through `commands.effort(level)` and
+  `commands.tier(id)`. `/model` and `/fast` stay with the user;
+- a person's `PATCH /sessions/{id}/configuration` that names nothing but
+  `effort` and `tier`. A patch that also changes the model is still refused with
+  `session_busy`.
+
+Each field keeps who asked for it. The last choice of a field wins, choices of
+different fields apply together, and choosing the current value takes a queued
+choice back. A change is checked when it is queued and again when it applies,
+and a refusal then reaches everyone who asked. The session snapshot reports the
+queue as `pending_switch`, and a note in the transcript says who made each
+change once it applies. A profile an external agent runs reads its settings as a
+turn opens, so its effort and tier change when the turn ends.
+
+Changing effort can drop the provider's cached prefix. In one request ledger,
+the median cached share of the next request fell from 0.99 to 0.13 on Claude (3
+changes) and from 0.98 to 0 on Gemini (9 changes). It holds no such sample for
+GPT models, and does not record tiers.
+
 ## Reasoning defaults
 
 [`ModelInfo`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam) stores

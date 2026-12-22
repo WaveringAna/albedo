@@ -1010,6 +1010,95 @@ pub fn encode_tier(value: Tier) -> json.Json {
   ])
 }
 
+/// The `PendingSwitch` schema.
+pub type PendingSwitch {
+  PendingSwitch(
+    model: option.Option(PendingSwitchModel),
+    effort: option.Option(PendingChoice),
+    tier: option.Option(PendingChoice),
+  )
+}
+
+pub fn encode_pending_switch(value: PendingSwitch) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required(
+      "model",
+      json.nullable(value.model, encode_pending_switch_model),
+    ),
+    albedo_wire.required(
+      "effort",
+      json.nullable(value.effort, encode_pending_choice),
+    ),
+    albedo_wire.required(
+      "tier",
+      json.nullable(value.tier, encode_pending_choice),
+    ),
+  ])
+}
+
+pub type PendingSwitchModel {
+  PendingSwitchModel(
+    by: PendingSwitchAsker,
+    provider_profile: common.ID,
+    model: common.ID,
+  )
+}
+
+pub fn encode_pending_switch_model(value: PendingSwitchModel) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("by", encode_pending_switch_asker(value.by)),
+    albedo_wire.required(
+      "provider_profile",
+      common.encode_id(value.provider_profile),
+    ),
+    albedo_wire.required("model", common.encode_id(value.model)),
+  ])
+}
+
+/// The `PendingChoice` schema.
+pub type PendingChoice {
+  PendingChoice(by: PendingSwitchAsker, value: option.Option(String))
+}
+
+pub fn encode_pending_choice(value: PendingChoice) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("by", encode_pending_switch_asker(value.by)),
+    albedo_wire.required("value", json.nullable(value.value, json.string)),
+  ])
+}
+
+/// Who asked last; model is the session's own model.
+///
+/// The `PendingSwitchAsker` schema.
+pub type PendingSwitchAsker {
+  PendingSwitchAskerUser
+  PendingSwitchAskerModel
+  PendingSwitchAskerParent
+}
+
+pub fn pending_switch_asker_to_string(value: PendingSwitchAsker) -> String {
+  case value {
+    PendingSwitchAskerUser -> "user"
+    PendingSwitchAskerModel -> "model"
+    PendingSwitchAskerParent -> "parent"
+  }
+}
+
+pub fn pending_switch_asker_from_string(
+  value: String,
+) -> Result(PendingSwitchAsker, Nil) {
+  case value {
+    "user" -> Ok(PendingSwitchAskerUser)
+    "model" -> Ok(PendingSwitchAskerModel)
+    "parent" -> Ok(PendingSwitchAskerParent)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_pending_switch_asker(value: PendingSwitchAsker) -> json.Json {
+  json.string(pending_switch_asker_to_string(value))
+}
+
 /// The `SessionConfiguration` schema.
 pub type SessionConfiguration {
   SessionConfiguration(
@@ -1141,7 +1230,7 @@ pub fn encode_session_configuration_resource(
   ])
 }
 
-/// Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together.
+/// Skill and instruction changes require catalog_revision. Moving the workspace takes workspace and family_revision alone. All fields validate and commit together. While a turn runs, a patch of effort and tier alone is queued as pending_switch, and one that also changes the model is refused as session_busy.
 ///
 /// The `SessionPatch` schema.
 pub type SessionPatch {
@@ -1959,6 +2048,7 @@ pub type Session {
     active_output: List(ActiveOutput),
     history: HistoryPage,
     glances: List(common.Glance),
+    pending_switch: option.Option(PendingSwitch),
   )
 }
 
@@ -2071,6 +2161,11 @@ pub fn encode_session(value: Session) -> json.Json {
     albedo_wire.required(
       "glances",
       json.array(value.glances, common.encode_glance),
+    ),
+    albedo_wire.optional(
+      "pending_switch",
+      value.pending_switch,
+      encode_pending_switch,
     ),
   ])
 }
@@ -7148,6 +7243,7 @@ pub type SessionConfigurationChange {
   SessionConfigurationChange(
     resource: SessionConfigurationResource,
     application: ConfigurationApplication,
+    pending_switch: option.Option(PendingSwitch),
     move: option.Option(SessionConfigurationChangeMove),
   )
 }
@@ -7163,6 +7259,11 @@ pub fn encode_session_configuration_change(
     albedo_wire.required(
       "application",
       encode_configuration_application(value.application),
+    ),
+    albedo_wire.optional(
+      "pending_switch",
+      value.pending_switch,
+      encode_pending_switch,
     ),
     albedo_wire.optional(
       "move",

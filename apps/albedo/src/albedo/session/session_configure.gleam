@@ -39,8 +39,9 @@ pub type Request {
     provider: option.Option(String),
     effort: option.Option(String),
   )
-  SwitchModel(
-    target: conversation.PendingSwitch,
+  /// The change queued for this request.
+  ApplyPending(
+    pending: conversation.PendingSwitch,
     note: #(types.Input, transcript.Kind),
     timestamp: Int,
   )
@@ -210,7 +211,7 @@ fn changes_require_idle(
   selection_changed
   || prompts_changed
   || { model_changed || option_changed }
-  && !is_switch(request)
+  && !applies_pending(request)
 }
 
 fn model_identity_changed(
@@ -222,7 +223,7 @@ fn model_identity_changed(
   || candidate.effort != current.effort
 }
 
-fn is_session_busy(state: session_state.State(message)) -> Bool {
+pub fn is_session_busy(state: session_state.State(message)) -> Bool {
   turn.running(state.activity) != None || state.booting != None
 }
 
@@ -304,7 +305,7 @@ fn validate_requested_model(
     | SelectContextWindow(..)
     | SelectName(..)
     | SelectTier(..) -> model_changed
-    SelectModel(..) | SwitchModel(..) | SelectEffort(..) -> True
+    SelectModel(..) | ApplyPending(..) | SelectEffort(..) -> True
   }
   case validate {
     False -> Ok(#(state, None, candidate))
@@ -515,17 +516,17 @@ fn maybe_refresh_prompts(
   }
 }
 
-fn is_switch(request: Request) -> Bool {
+fn applies_pending(request: Request) -> Bool {
   case request {
-    SwitchModel(..) -> True
+    ApplyPending(..) -> True
     _ -> False
   }
 }
 
-/// Validate a queued switch without changing saved configuration.
-pub fn validate_switch(
+/// Validate a queued change without changing saved configuration.
+pub fn validate_pending(
   state: session_state.State(message),
-  target: conversation.PendingSwitch,
+  pending: conversation.PendingSwitch,
 ) -> Result(
   #(session_state.State(message), configuration.Provider, config.Configuration),
   Refusal,
@@ -534,7 +535,8 @@ pub fn validate_switch(
     store.snapshot(runtime.ledger(state.host), config.read_in(_, state.info.id))
     |> refusal.storage,
   )
-  let request = SwitchModel(target, #(types.User(""), transcript.Said(None)), 0)
+  let request =
+    ApplyPending(pending, #(types.User(""), transcript.Said(None)), 0)
   use #(_, patch) <- result.try(request_patch(state, current, request))
   let candidate =
     config.apply(current, patch) |> reset_model_options(current, patch)
@@ -552,44 +554,30 @@ fn request_patch(
   current: config.Configuration,
   request: Request,
 ) -> Result(#(config.Version, config.Patch), Refusal) {
-  let empty =
-    config.Patch(
-      name: None,
-      provider_profile: None,
-      model: None,
-      effort: None,
-      tier: None,
-      fast: None,
-      cyber_access: None,
-      context_window: None,
-      pinned: None,
-      archived: None,
-      pin_before: None,
-      selection: config.SelectionPatch(None, None, None, None),
-      catalog_revision: None,
-      prompts: None,
-      assistant_name: None,
-      live_output: None,
-    )
+  let empty = config.no_edits
   let expected = config.Version(current.revision, current.family.revision)
   let busy = is_session_busy(state)
   case request {
     Conditional(expected, patch) -> Ok(#(expected, patch))
-    SwitchModel(target, _, _) ->
+    ApplyPending(pending, _, _) ->
       Ok(#(
         expected,
         config.Patch(
           ..empty,
-          model: Some(target.model),
-          provider_profile: Some(target.provider),
-          tier: Some(target.tier),
-          cyber_access: Some(None),
+          model: option.map(pending.model, fn(model) { model.value.1 }),
+          provider_profile: option.map(pending.model, fn(model) {
+            model.value.0
+          }),
+          effort: option.map(pending.effort, fn(effort) { effort.value }),
+          tier: option.map(pending.tier, fn(tier) { tier.value }),
+          cyber_access: option.map(pending.model, fn(_) { None }),
         ),
       ))
     SelectModel(model, provider, effort) ->
       select_model_patch(expected, empty, busy, model, provider, effort)
-    SelectEffort(level) -> select_effort_patch(expected, empty, busy, level)
-    SelectTier(tier) -> select_tier_patch(expected, empty, busy, tier)
+    SelectEffort(level) ->
+      Ok(#(expected, config.Patch(..empty, effort: Some(Some(level)))))
+    SelectTier(tier) -> Ok(#(expected, config.Patch(..empty, tier: Some(tier))))
     SelectName(name) -> Ok(#(expected, config.Patch(..empty, name: Some(name))))
     SelectContextWindow(tokens) ->
       select_context_window_patch(expected, empty, tokens)
@@ -628,40 +616,6 @@ fn select_model_patch(
       }),
     ),
   ))
-}
-
-fn select_effort_patch(
-  expected: config.Version,
-  empty: config.Patch,
-  busy: Bool,
-  level: String,
-) -> Result(#(config.Version, config.Patch), Refusal) {
-  use _ <- result.try(case busy {
-    True ->
-      Error(refusal.Unavailable("switching effort requires an idle session"))
-    False -> Ok(Nil)
-  })
-  Ok(#(
-    expected,
-    config.Patch(
-      ..empty,
-      effort: Some(Some(string.trim(string.lowercase(level)))),
-    ),
-  ))
-}
-
-fn select_tier_patch(
-  expected: config.Version,
-  empty: config.Patch,
-  busy: Bool,
-  tier: option.Option(String),
-) -> Result(#(config.Version, config.Patch), Refusal) {
-  use _ <- result.try(case busy {
-    True ->
-      Error(refusal.Unavailable("switching tier requires an idle session"))
-    False -> Ok(Nil)
-  })
-  Ok(#(expected, config.Patch(..empty, tier: Some(tier))))
 }
 
 fn select_context_window_patch(
@@ -740,7 +694,7 @@ fn append_configuration_notes(
     True -> append_prompt_change_in(db, candidate, patch)
   })
   case request {
-    SwitchModel(_, note, timestamp) ->
+    ApplyPending(_, note, timestamp) ->
       conversation.append_note_in(
         db,
         candidate.id,
@@ -816,21 +770,19 @@ fn validate_model(
       case session_provider.lists_effort(efforts, level) {
         True -> Ok(Nil)
         False ->
-          Error(case request {
-            Conditional(..) -> refusal.EffortInvalid
-            _ ->
-              refusal.Unavailable(case efforts {
-                [] ->
-                  "model "
-                  <> candidate.model
-                  <> " does not support reasoning effort"
-                _ ->
-                  "unsupported reasoning effort: "
-                  <> level
-                  <> "; available: "
-                  <> string.join(list.map(efforts, types.effort_name), ", ")
-              })
-          })
+          Error(
+            refusal.EffortInvalid(case efforts {
+              [] ->
+                "model "
+                <> candidate.model
+                <> " does not support reasoning effort"
+              _ ->
+                "unsupported reasoning effort: "
+                <> level
+                <> "; available: "
+                <> string.join(list.map(efforts, types.effort_name), ", ")
+            }),
+          )
       }
   })
   use _ <- result.try(case candidate.effort {

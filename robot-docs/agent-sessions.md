@@ -41,12 +41,12 @@ independent creation arguments. See [prompt values](prompts.md),
 ## Relationships and operations
 
 `agents.self` and `agents.get` provide handle access to `children`, `siblings`,
-`switch`, `close`, and `cancel`. Deferred `switch` state persists on `sessions`
-(`pending_switch_*`) across restarts until applied or replaced. It holds what
-the session will run on: a switch to another model drops the tier, pending or
-saved, unless it names one, and a switch to the same model changes the tier
-alone. Parent hooks monitor child replies to enforce verification and parent
-answers unless a background wake is pending (`kernel.awaits_wake`).
+`switch`, `close`, and `cancel`. A `switch` of a busy session waits in its
+[queued change](models.md#changes-during-a-turn). A switch to another model
+drops the tier, pending or saved, unless it names one, and a switch to the same
+model changes the tier alone. Parent hooks monitor child replies to enforce
+verification and parent answers unless a background wake is pending
+(`kernel.awaits_wake`).
 
 ## Messages and resources
 

@@ -194,6 +194,10 @@ pub fn patch(
           #("needs_reload", json.bool(changed.0.composition.needs_reload)),
         ]),
       ),
+      #(
+        "pending_switch",
+        http_configuration.pending(changed.0.pending_switch, id),
+      ),
     ]
     let fields = case change {
       http_configuration.Move(..) -> list.append(base, [#("move", changed.1)])
@@ -266,27 +270,8 @@ pub fn fast_mode(
             worker,
             version,
             session_configuration.Patch(
-              name: None,
-              provider_profile: None,
-              model: None,
-              effort: None,
-              tier: None,
+              ..session_configuration.no_edits,
               fast: Some(enabled),
-              cyber_access: None,
-              context_window: None,
-              pinned: None,
-              archived: None,
-              pin_before: None,
-              selection: session_configuration.SelectionPatch(
-                None,
-                None,
-                None,
-                None,
-              ),
-              catalog_revision: None,
-              prompts: None,
-              assistant_name: None,
-              live_output: None,
             ),
             None,
           )

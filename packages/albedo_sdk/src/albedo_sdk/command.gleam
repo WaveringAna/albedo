@@ -160,9 +160,11 @@ pub type StateOp {
   ModelGet
   ModelSelect(model: String, provider: Option(String), effort: Option(String))
   EffortGet
-  EffortSelect(effort: String)
+  /// Choose the reasoning effort; it waits for the next request of a turn
+  /// that runs. `TierSelect` does the same.
+  EffortSelect(effort: String, caller: Caller)
   TierGet
-  TierSelect(tier: Option(String))
+  TierSelect(tier: Option(String), caller: Caller)
   CompactAtGet
   CompactAtSet(tokens: Option(Int))
   /// Who named the session, and what it is called.

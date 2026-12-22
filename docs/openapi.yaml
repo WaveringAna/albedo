@@ -15917,6 +15917,49 @@ components:
           type: [string, 'null']
       required: [id, label]
       additionalProperties: false
+    PendingSwitch:
+      type: object
+      properties:
+        model:
+          anyOf:
+            - type: object
+              properties:
+                by:
+                  $ref: '#/components/schemas/PendingSwitchAsker'
+                provider_profile:
+                  $ref: '#/components/schemas/ID'
+                model:
+                  $ref: '#/components/schemas/ID'
+              required: [by, provider_profile, model]
+              additionalProperties: false
+            - type: 'null'
+        effort:
+          anyOf:
+            - $ref: '#/components/schemas/PendingChoice'
+            - type: 'null'
+        tier:
+          anyOf:
+            - $ref: '#/components/schemas/PendingChoice'
+            - type: 'null'
+      required: [model, effort, tier]
+      additionalProperties: false
+    PendingChoice:
+      type: object
+      properties:
+        by:
+          $ref: '#/components/schemas/PendingSwitchAsker'
+        value:
+          description: Null clears the session's own choice.
+          anyOf:
+            - type: string
+              maxLength: 100
+            - type: 'null'
+      required: [by, value]
+      additionalProperties: false
+    PendingSwitchAsker:
+      type: string
+      enum: [user, model, parent]
+      description: Who asked last; model is the session's own model.
     SessionConfiguration:
       type: object
       properties:
@@ -16137,7 +16180,9 @@ components:
       description: >-
         Skill and instruction changes require catalog_revision. Moving the
         workspace takes workspace and family_revision alone. All fields validate
-        and commit together.
+        and commit together. While a turn runs, a patch of effort and tier alone
+        is queued as pending_switch, and one that also changes the model is
+        refused as session_busy.
       additionalProperties: false
       examples:
         - selection:
@@ -17081,6 +17126,14 @@ components:
               items:
                 $ref: '#/components/schemas/Glance'
               maxItems: 16
+            pending_switch:
+              description:
+                What the session changes to at its next provider request, or
+                when the turn ends for a profile an external agent runs. Null
+                when nothing is queued.
+              anyOf:
+                - $ref: '#/components/schemas/PendingSwitch'
+                - type: 'null'
           required:
             [
               creation,
@@ -24570,6 +24623,14 @@ components:
           $ref: '#/components/schemas/SessionConfigurationResource'
         application:
           $ref: '#/components/schemas/ConfigurationApplication'
+        pending_switch:
+          description:
+            What the session changes to at its next provider request, or when
+            the turn ends for a profile an external agent runs. Null when
+            nothing is queued.
+          anyOf:
+            - $ref: '#/components/schemas/PendingSwitch'
+            - type: 'null'
         move:
           anyOf:
             - type: object
