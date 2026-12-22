@@ -205,9 +205,11 @@ uses a vertical list. The actual default level is annotated instead of appearing
 as a separate row. Up and Down preview levels, Ctrl+X resets to default, and
 Ctrl+T switches the default source when a profile override exists. Previewing
 does not save the choice. Enter applies it and Escape restores the composer. The
-list keeps the highlight visible in short terminals.
-[Models](models.md#reasoning-defaults) owns the saved choice and provider
-resolution contract.
+list keeps the highlight visible in short terminals. While a turn runs, a choice
+of effort or tier is [queued](models.md#changes-during-a-turn): the chat header
+shows it after an arrow (`gpt-5:low → high`) until it applies, and the selector
+opens on it. [Models](models.md#reasoning-defaults) owns the saved choice and
+provider resolution contract.
 
 ## Settings
 

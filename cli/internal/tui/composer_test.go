@@ -885,6 +885,48 @@ func TestSessionFactsAndModelSwitchCarryTheTier(t *testing.T) {
 	}
 }
 
+// A choice made in a busy session shows beside the value it replaces until the
+// daemon reports it applied, and the selectors open on it.
+func TestAChoiceInABusySessionShowsAsPendingUntilItApplies(t *testing.T) {
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "s", Workspace: "/work", Provider: "nexus", Model: "a", Tier: "fast", Effort: "low"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "/work", false, nil)
+	defer app.Chat.Close()
+	app.State = AppStateChat
+	app.Chat.Status = daemon.AgentStatus{Running: true}
+	available := []daemon.TierOption{{ID: "fast", Label: "fast"}, {ID: "slow", Label: "slow"}}
+	app.handleCommandExecutedMsg(commandExecutedMsg{Name: "/tier", SessionID: "s", TierResult: &daemon.TierResult{Session: "fast", Status: "supported", Available: available}})
+	if len(app.Chat.tierOptions) != 3 {
+		t.Fatalf("a busy session refused the tier selector: %#v", app.Chat.tierOptions)
+	}
+	app.Chat.tierOptions = nil
+
+	pending := &daemon.PendingSwitch{Tier: new("slow")}
+	app.handleCommandExecutedMsg(buildCommandExecutedMsg("/tier", "slow", "s", 0, daemon.CommandResult{Tier: &daemon.TierResult{Session: "fast", Pending: pending}}, ""))
+	pending = &daemon.PendingSwitch{Tier: new("slow"), Effort: new("high")}
+	app.handleCommandExecutedMsg(buildCommandExecutedMsg("/effort", "high", "s", 0, daemon.CommandResult{Effort: &daemon.EffortResult{Effort: "low", Pending: pending}}, ""))
+	if header := ansi.Strip(app.Chat.header(100)); !strings.Contains(header, "fast") || !strings.Contains(strings.ToLower(header), "low → slow") || !strings.Contains(strings.ToLower(header), "high") {
+		t.Fatalf("header %q", header)
+	}
+	app.Chat.openEffortSelector([]string{"low", "high"})
+	if got := app.Chat.selectedEffort(); got != "high" {
+		t.Fatalf("effort selector opened on %q", got)
+	}
+	app.Chat.effortOptions = nil
+	app.Chat.openCommandTier(&daemon.TierResult{Session: "fast", Status: "supported", Available: available})
+	if got := app.Chat.tierOptions[app.Chat.tierSelected].Value; got != "slow" {
+		t.Fatalf("tier selector opened on %q", got)
+	}
+	app.Chat.tierOptions = nil
+
+	read := session
+	read.Tier, read.Effort = "slow", "high"
+	app.applySessionFacts(sessionFactsMsg{SessionID: "s", Session: read})
+	if header := ansi.Strip(app.Chat.header(100)); strings.Contains(header, "→") {
+		t.Fatalf("an applied choice still shows as pending: %q", header)
+	}
+}
+
 // terminalStyle is how a terminal words an OSC 5522 read reply.
 type terminalStyle struct {
 	// id names the request's id as kitty and ghostty echo it; foot leaves it out.

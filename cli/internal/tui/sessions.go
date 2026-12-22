@@ -493,7 +493,7 @@ func (m *Workspace) applySessionFacts(msg sessionFactsMsg) tea.Cmd {
 	session.ETag, session.FamilyRevision = read.ETag, read.FamilyRevision
 	session.Model, session.Effort, session.Tier, session.Provider, session.Fast = read.Model, read.Effort, read.Tier, read.Provider, read.Fast
 	session.ContextWindow = read.ContextWindow
-	session.CyberAccess = read.CyberAccess
+	session.CyberAccess, session.Pending = read.CyberAccess, read.Pending
 	if profile, known := m.Profiles.Providers[session.Provider]; known {
 		session.Protocol = profile.Protocol
 	}

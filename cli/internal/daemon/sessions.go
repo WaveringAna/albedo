@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -81,6 +82,8 @@ type (
 		// Moved is set once the session moved to another daemon; it then refuses
 		// input here.
 		Moved *SessionMoved `json:"-"`
+		// Pending is what the next request changes, if anything is queued.
+		Pending *PendingSwitch `json:"-"`
 		// MovePending is set while the session's move waits in checklist.
 		MovePending *SessionMovePending `json:"-"`
 		// SideQuestion is the session's latest side question exchange, if any.
@@ -156,12 +159,45 @@ func sessionValue(wire protocol.Session) Session {
 	session := Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: location, Model: value(wire.Model), AssistantName: value(wire.AssistantName), Prompts: wire.Prompts, CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Tier: value(wire.Tier), Fast: wire.Fast, ContextWindow: wire.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationEtag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), wire: wire}
 	session.Glances = glancesValue(wire.Glances)
 	session.Moved = movedValue(wire.Moved)
+	session.Pending = pendingSwitchValue(wire.PendingSwitch)
 	session.MovePending = movePendingValue(wire.MovePending)
 	if wire.SideQuestion != nil {
 		question := *wire.SideQuestion
 		session.SideQuestion = &question
 	}
 	return session
+}
+
+// PendingSwitch is what a session changes to at its next request. An empty
+// Model and a nil choice change nothing.
+type PendingSwitch struct {
+	Model        string
+	Effort, Tier *string
+}
+
+func pendingSwitchValue(wire *protocol.PendingSwitch) *PendingSwitch {
+	if wire == nil {
+		return nil
+	}
+	choice := func(wire *protocol.PendingChoice) *string {
+		if wire == nil {
+			return nil
+		}
+		return new(cmp.Or(value(wire.Value), "default"))
+	}
+	pending := &PendingSwitch{Effort: choice(wire.Effort), Tier: choice(wire.Tier)}
+	if wire.Model != nil {
+		pending.Model = wire.Model.Model
+	}
+	return pending
+}
+
+// savedMessage says when a choice of effort or tier applies.
+func savedMessage(name string, waits bool) string {
+	if waits {
+		return name + " changes at the next request."
+	}
+	return name + " saved."
 }
 
 // glancesValue is what a session and a pushed glances event both say, in the
@@ -243,6 +279,7 @@ type (
 		Value       protocol.SessionConfiguration
 		ETag        string
 		Application *protocol.ConfigurationApplication
+		Pending     *PendingSwitch
 	}
 )
 
@@ -282,7 +319,7 @@ func patchSessionWithHeaders(ctx context.Context, conn *Connection, id string, h
 		if change.Resource.ETag == "" || change.Resource.Value.ID != id {
 			return fieldError("configuration change")
 		}
-		result = SessionConfiguration{Value: change.Resource.Value, ETag: change.Resource.ETag, Application: &change.Application}
+		result = SessionConfiguration{Value: change.Resource.Value, ETag: change.Resource.ETag, Application: &change.Application, Pending: pendingSwitchValue(change.PendingSwitch)}
 
 		return nil
 	})
@@ -1902,6 +1939,7 @@ type TierOption struct{ ID, Label, Detail string }
 type TierResult struct {
 	Session, Default, Source, Status, Detail, Message, ETag string
 	Available                                               []TierOption
+	Pending                                                 *PendingSwitch
 }
 
 func ReadTier(ctx context.Context, conn *Connection, session Session) (TierResult, error) {
@@ -1949,5 +1987,6 @@ func SelectTier(ctx context.Context, conn *Connection, session Session, raw stri
 	if err != nil {
 		return TierResult{}, err
 	}
-	return TierResult{Session: value(saved.Value.Tier), Message: "Tier saved.", ETag: saved.ETag}, nil
+	waits := saved.Pending != nil && saved.Pending.Tier != nil
+	return TierResult{Session: value(saved.Value.Tier), Message: savedMessage("Tier", waits), ETag: saved.ETag, Pending: saved.Pending}, nil
 }

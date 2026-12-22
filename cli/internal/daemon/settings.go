@@ -1407,6 +1407,7 @@ type Model struct {
 type EffortResult struct {
 	Effort, Message, ETag, DefaultEffort, DefaultEffortSource string
 	Available                                                 []string
+	Pending                                                   *PendingSwitch
 }
 type CompactAtResult struct {
 	ContextWindow *int64
@@ -1662,7 +1663,8 @@ func ReadEffort(ctx context.Context, conn *Connection, session Session) (EffortR
 // SelectEffort clears the preference when effort is empty.
 func SelectEffort(ctx context.Context, conn *Connection, session Session, effort string) (EffortResult, error) {
 	result, err := patchSession(ctx, conn, session.ID, session.ETag, protocol.SessionPatch{Effort: nullablePatch(optionalText(effort))})
-	return EffortResult{Effort: value(result.Value.Effort), Message: "Effort saved.", ETag: result.ETag}, err
+	waits := result.Pending != nil && result.Pending.Effort != nil
+	return EffortResult{Effort: value(result.Value.Effort), Message: savedMessage("Effort", waits), ETag: result.ETag, Pending: result.Pending}, err
 }
 
 // maxContextWindow is the daemon's ceiling on a session window (context_limits.is_window).

@@ -929,6 +929,7 @@ type modelChangedMsg struct {
 }
 
 type commandExecutedMsg struct {
+	Pending             *daemon.PendingSwitch
 	Page                *daemon.PageDocument
 	ContextWindow       *int64
 	ETag, ModelsETag    string

@@ -146,6 +146,7 @@ type ChatModel struct {
 	CyberAccess         string
 	Effort              string
 	Tier                string
+	Pending             *daemon.PendingSwitch
 	Provider            string
 	CopyStatus          string
 	settledToolLabel    string
@@ -297,6 +298,7 @@ func NewChatModel(session *daemon.Session, client *daemon.ChatClient) ChatModel 
 		CyberAccess:  session.CyberAccess,
 		Effort:       session.Effort,
 		Tier:         session.Tier,
+		Pending:      session.Pending,
 		Fast:         session.Fast,
 		Provider:     session.Provider,
 		Glances:      session.Glances,
@@ -945,6 +947,7 @@ func (m *ChatModel) savedIntents() (pendingSessionIntents, bool) {
 // applySessionModel keeps the visible chat in step with the daemon's session.
 func (m *ChatModel) applySessionModel(session daemon.Session, windowChanged bool) {
 	m.Model, m.Effort, m.Tier, m.Provider, m.Fast, m.CyberAccess = session.Model, session.Effort, session.Tier, session.Provider, session.Fast, session.CyberAccess
+	m.Pending = session.Pending
 	if windowChanged {
 		if session.ContextWindow == nil {
 			m.window, m.windowModel = nil, nil
@@ -989,6 +992,9 @@ func (m *ChatModel) openCommandTier(result *daemon.TierResult) {
 		m.tierOptions = append(m.tierOptions, tierChoice{Value: tier.ID, Label: tier.Label, Note: tier.Detail})
 	}
 	chosen := result.Session
+	if m.Pending != nil && m.Pending.Tier != nil {
+		chosen = *m.Pending.Tier
+	}
 	if chosen == "" {
 		chosen = "default"
 	}
@@ -1096,10 +1102,10 @@ func (m *ChatModel) refreshStatusAfterChange() tea.Cmd {
 
 func (m *ChatModel) applyCommandSessionChanges(msg commandExecutedMsg, model string) {
 	if msg.EffortChanged {
-		m.Effort = msg.Effort
+		m.Effort, m.Pending = msg.Effort, msg.Pending
 	}
 	if msg.TierChanged {
-		m.Tier = msg.Tier
+		m.Tier, m.Pending = msg.Tier, msg.Pending
 	}
 	if msg.WindowChanged {
 		m.applyContextWindow(msg.ContextWindow, model)

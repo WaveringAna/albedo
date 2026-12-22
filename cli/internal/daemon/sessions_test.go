@@ -1030,6 +1030,36 @@ func TestSelectTierSavesAnIdAndClearsWithDefault(t *testing.T) {
 	}
 }
 
+// A choice made while a turn runs is queued: the saved value stays, and what
+// is queued comes back beside it, null meaning the default.
+func TestChoicesQueuedDuringATurnComeBackAsPending(t *testing.T) {
+	conn := controlledConnection(t, func(w http.ResponseWriter, _ *http.Request) {
+		configuration := canonicalConfig("s")
+		configuration["value"].(map[string]any)["tier"] = "fast"
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"resource":    configuration,
+			"application": map[string]any{"desired_revision": "desired", "loaded_revision": nil, "needs_reload": false},
+			"pending_switch": map[string]any{
+				"model":  nil,
+				"effort": map[string]any{"by": "model", "value": "high"},
+				"tier":   map[string]any{"by": "user", "value": nil},
+			},
+		})
+	})
+	session := Session{ID: "s", ETag: `"revision-a"`}
+	tier, err := SelectTier(t.Context(), conn, session, "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tier.Session != "fast" || tier.Message != "Tier changes at the next request." || tier.Pending == nil || *tier.Pending.Tier != "default" || *tier.Pending.Effort != "high" {
+		t.Fatalf("tier=%+v pending=%+v", tier, tier.Pending)
+	}
+	effort, err := SelectEffort(t.Context(), conn, session, "high")
+	if err != nil || effort.Message != "Effort changes at the next request." {
+		t.Fatalf("effort=%+v err=%v", effort, err)
+	}
+}
+
 func TestPatchUISavesTheSharedLiveOutput(t *testing.T) {
 	conn, requests := liveOutputDaemon(t, nil, "capped")
 	mode := "off"

@@ -14,6 +14,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
+	modelpicker "albedo/cli/internal/tui/screens/pickers/model"
+
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/terminalclient"
@@ -476,13 +478,14 @@ func (m *ChatModel) header(width int) string {
 	if m.Tier != "" {
 		model += names.LevelJoin() + m.Tier
 	}
+	modelDefault, profile := "", ""
+	if m.modelNameID == m.Model && m.modelNameProfile == m.Provider {
+		modelDefault, profile = m.effortDefault, m.effortProfile
+	}
 	if m.Effort != "" {
-		modelDefault, profile := "", ""
-		if m.modelNameID == m.Model && m.modelNameProfile == m.Provider {
-			modelDefault, profile = m.effortDefault, m.effortProfile
-		}
 		model += names.LevelJoin() + names.ReasoningValue(m.Effort, modelDefault, profile)
 	}
+	model += m.pendingLabel(names, modelDefault, profile)
 	if m.Fast {
 		model += "  ϟ"
 	}
@@ -521,6 +524,25 @@ func (m *ChatModel) header(width int) string {
 		return chrome.TitleRule(width, place, chrome.DefaultStyles.Faint.Render(right))
 	}
 	return chrome.DefaultStyles.Faint.Render(ansi.Truncate(model, width, "…"))
+}
+
+// pendingLabel follows the model with what the next request changes.
+func (m *ChatModel) pendingLabel(names modelpicker.NameStyle, modelDefault, profile string) string {
+	if m.Pending == nil {
+		return ""
+	}
+	var parts []string
+	if m.Pending.Model != "" {
+		parts = append(parts, m.Pending.Model)
+		modelDefault, profile = "", ""
+	}
+	if m.Pending.Tier != nil {
+		parts = append(parts, *m.Pending.Tier)
+	}
+	if m.Pending.Effort != nil {
+		parts = append(parts, names.ReasoningValue(*m.Pending.Effort, modelDefault, profile))
+	}
+	return " → " + strings.Join(parts, names.LevelJoin())
 }
 
 // hostSegment is the header's host in its own color once the kernel there is

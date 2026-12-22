@@ -108,7 +108,7 @@ func (m *Workspace) handleCommandExecutedMsg(msg commandExecutedMsg) tea.Cmd {
 		return nil
 	}
 	if msg.Name == "/tier" && !msg.TierChanged && m.State == AppStateChat && msg.TierResult != nil && len(msg.TierResult.Available) > 0 {
-		m.openTierFromCommand(msg.TierResult)
+		m.Chat.openCommandTier(msg.TierResult)
 		return nil
 	}
 	if msg.Page != nil && m.State == AppStateChat && m.ActiveSession != nil {
@@ -120,29 +120,8 @@ func (m *Workspace) handleCommandExecutedMsg(msg commandExecutedMsg) tea.Cmd {
 }
 
 func (m *Workspace) handleCommandError(msg commandExecutedMsg) tea.Cmd {
-	if msg.Name == "/tier" && tierBusyError(msg.Err) {
-		m.Chat.AddError("Change tier only while the session is idle.")
-		return nil
-	}
 	m.AddError(chrome.OperationError(msg.Err, "Command error: ", msg.Name+" may have run. Check its result before running it again."))
 	return m.refusedConfigurationCmd(msg.Err)
-}
-
-func (m *Workspace) openTierFromCommand(result *daemon.TierResult) {
-	idle := m.Chat.Status.Idle
-	if m.Chat.connecting() {
-		idle = m.ActiveSession.Status.Idle
-	}
-	if !idle {
-		m.Chat.AddError("Change tier only while the session is idle.")
-		return
-	}
-	m.Chat.openCommandTier(result)
-}
-
-func tierBusyError(err error) bool {
-	apiErr, ok := errors.AsType[*daemon.APIError](err)
-	return ok && apiErr.Code == "session_busy"
 }
 
 func (m *Workspace) matchesCommandResult(msg commandExecutedMsg) bool {
@@ -175,7 +154,7 @@ func (m *Workspace) applyCommandSessionUpdates(msg commandExecutedMsg) {
 	}
 	m.Chat.applyCommandSessionChanges(msg, m.ActiveSession.Model)
 	if msg.EffortChanged {
-		m.ActiveSession.Effort = msg.Effort
+		m.ActiveSession.Effort, m.ActiveSession.Pending = msg.Effort, msg.Pending
 		m.ActiveSession.ETag = msg.ETag
 		m.updateSession(*m.ActiveSession)
 	}
@@ -187,7 +166,7 @@ func (m *Workspace) applyCommandSessionUpdates(msg commandExecutedMsg) {
 		m.updateSession(*m.ActiveSession)
 	}
 	if msg.TierChanged {
-		m.ActiveSession.Tier = msg.Tier
+		m.ActiveSession.Tier, m.ActiveSession.Pending = msg.Tier, msg.Pending
 		if msg.ETag != "" {
 			m.ActiveSession.ETag = msg.ETag
 		}
@@ -470,12 +449,13 @@ func executeCatalogCommand(
 func buildCommandExecutedMsg(name, args, sessionID string, gen int, res daemon.CommandResult, acknowledgedModelsETag string) commandExecutedMsg {
 	msg := name + " done"
 	var newEffort, newTier string
+	var pending *daemon.PendingSwitch
 	switch {
 	case res.Effort != nil:
 		if args == "" {
 			return commandExecutedMsg{Name: name, Available: res.Effort.Available, DefaultEffort: res.Effort.DefaultEffort, DefaultEffortSource: res.Effort.DefaultEffortSource, SessionID: sessionID, Gen: gen}
 		}
-		newEffort = res.Effort.Effort
+		newEffort, pending = res.Effort.Effort, res.Effort.Pending
 		if res.Effort.Message != "" {
 			msg = res.Effort.Message
 		}
@@ -483,7 +463,7 @@ func buildCommandExecutedMsg(name, args, sessionID string, gen int, res daemon.C
 		if args == "" {
 			return commandExecutedMsg{Name: name, TierResult: res.Tier, SessionID: sessionID, Gen: gen}
 		}
-		newTier = res.Tier.Session
+		newTier, pending = res.Tier.Session, res.Tier.Pending
 		if res.Tier.Message != "" {
 			msg = res.Tier.Message
 		}
@@ -499,6 +479,7 @@ func buildCommandExecutedMsg(name, args, sessionID string, gen int, res daemon.C
 		Message:       msg,
 		Page:          res.Page,
 		Effort:        newEffort,
+		Pending:       pending,
 		ContextWindow: contextWindow,
 		ModelsETag:    acknowledgedModelsETag,
 		ETag:          commandResultETag(res),

@@ -1604,11 +1604,15 @@ func currentModelNameStyle() modelpicker.NameStyle {
 // Effort choices come from the active model, not the command catalog's examples.
 func (m *ChatModel) openEffortSelector(levels []string) {
 	m.effortLevels = slices.Clone(levels)
+	chosen := m.Effort
+	if m.Pending != nil && m.Pending.Effort != nil {
+		chosen = *m.Pending.Effort
+	}
 	m.effortDefaultChoice = "inherit"
-	if m.Effort == "default" {
+	if chosen == "default" {
 		m.effortDefaultChoice = "default"
 	}
-	m.rebuildEffortOptions(modelpicker.ReasoningEffort(m.Effort, m.effortDefault, m.effortProfile))
+	m.rebuildEffortOptions(modelpicker.ReasoningEffort(chosen, m.effortDefault, m.effortProfile))
 	m.TextArea.Reset()
 	m.syncLayout()
 }
