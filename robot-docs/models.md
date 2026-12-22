@@ -117,14 +117,15 @@ current choice with the extension's support;
 `PATCH /sessions/{id}/configuration` sets or clears it. Setting a tier requires
 the extension to list it, and a model or profile switch clears it unless the
 change names one. The runtime checks the chosen tier again per request and
-refuses a tier the extension no longer offers. `/tier` reads or sets it; the
-terminal header shows the tier and the web model picker draws a tier menu beside
-reasoning. Fast mode remains a separate session toggle. The
-[nexus extension](../extensions/nexus/README.md) reads its Fireworks key from
-the nexus CLI when the profile names none, and signs in by running the CLI's
-paste-code flow, which replaces the machine's key with a fresh one. A profile
-signed in that way follows the CLI's current key, so it keeps working when the
-CLI rotates it.
+refuses a tier the extension no longer offers. An agent names one for a session
+it starts or switches ([agents](agent-sessions.md#starting-agents)). `/tier`
+reads or sets it; the terminal header shows the tier and the web model picker
+draws a tier menu beside reasoning. Fast mode remains a separate session toggle.
+The [nexus extension](../extensions/nexus/README.md) reads its Fireworks key
+from the nexus CLI when the profile names none, and signs in by running the
+CLI's paste-code flow, which replaces the machine's key with a fresh one. A
+profile signed in that way follows the CLI's current key, so it keeps working
+when the CLI rotates it.
 
 ## Reasoning defaults
 

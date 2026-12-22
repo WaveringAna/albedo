@@ -77,7 +77,13 @@ pub fn safety_refusal_halts_mail_wake_until_model_switch_test_() -> albedo_prope
   assert list.length(waiting) == 1
   // Switching models clears the halt and drains the waiting mail.
   h.push(harness, [h.text("handled on second model")])
-  assert session.switch_model(harness.session, parent_id, "scripted", "second")
+  assert session.switch_model(
+      harness.session,
+      parent_id,
+      "scripted",
+      "second",
+      None,
+    )
     == Ok(False)
   await_requests(harness, 2, 20_000)
   let requests = non_title_requests(harness)

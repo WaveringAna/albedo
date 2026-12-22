@@ -199,12 +199,14 @@ fn check_pair(family: Family, caller: String, target: String) -> Nil {
     call(family.world, caller, "agents.switch", [
       #("id", json.string(target)),
       #("model", json.string("m")),
+      #("tier", json.string("fast")),
     ])
   let asked = drain(family.world)
   case allowed {
     True -> {
       let assert Ok(_) = got as what("switch")
-      assert asked == [control.Switch(caller, target, "m")] as what("switch")
+      assert asked == [control.Switch(caller, target, "m", Some("fast"))]
+        as what("switch")
     }
     False -> {
       let assert Error(_) = got as what("switch")
@@ -512,7 +514,7 @@ fn coordinator(
       control.Stop(session) ->
         Ok(control.Stopped(dict.get(running, session) == Ok(True)))
       control.Close(_) -> Ok(control.Closed)
-      control.Switch(_, _, model) -> Ok(control.Switched(model, False))
+      control.Switch(model:, ..) -> Ok(control.Switched(model, False))
       control.Running(session) ->
         Ok(control.RunningState(dict.get(running, session) == Ok(True)))
       _ -> Error("not asked of this test")

@@ -47,10 +47,6 @@ pub type Watcher {
   )
 }
 
-pub type PendingSwitch {
-  PendingSwitch(caller: String, provider: String, model: String)
-}
-
 pub type TitleJob {
   TitleJob(
     revision: Int,
@@ -109,7 +105,7 @@ pub type State(message) {
     /// committed still adds to it. Read it when a run ends.
     spent: Option(types.Cost),
     activity: turn.Activity,
-    pending_switch: Option(PendingSwitch),
+    pending_switch: Option(conversation.PendingSwitch),
     history_rewritten: Bool,
     /// a retry resends the request already built, which can still read these.
     shaken: List(String),

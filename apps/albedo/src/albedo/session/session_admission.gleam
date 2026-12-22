@@ -588,11 +588,13 @@ pub fn handle_switch_model(
   caller: String,
   provider: String,
   model: String,
+  tier: Option(String),
   reply: Subject(Result(Bool, String)),
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
   let was_halted = session_state.halted_for_safety(state)
-  let #(state, changed) = session_switch.queue(state, caller, provider, model)
+  let #(state, changed) =
+    session_switch.queue(state, caller, provider, model, tier)
   let state = session_shared.wake_if_unhalted(state, was_halted, signals)
   session_shared.answer(state, reply, changed)
 }

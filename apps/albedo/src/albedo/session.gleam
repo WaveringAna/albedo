@@ -263,7 +263,13 @@ pub type Message {
   InboxChanged
   /// A move of this session finished; the words name where it went.
   MovedAway(String)
-  SwitchModel(String, String, String, Subject(Result(Bool, String)))
+  SwitchModel(
+    String,
+    String,
+    String,
+    Option(String),
+    Subject(Result(Bool, String)),
+  )
   RequestBoundary(String, Subject(Result(loop.Refresh, String)))
   ShakeMedia(List(String), Subject(Result(json.Json, String)))
   ChangeConfiguration(
@@ -859,9 +865,7 @@ fn initialise_session(
       latest_usage: latest_usage,
       spent: spent,
       activity: activity,
-      pending_switch: option.map(saved_switch, fn(p) {
-        session_state.PendingSwitch(p.0, p.1, p.2)
-      }),
+      pending_switch: saved_switch,
       history_rewritten: False,
       shaken: [],
       admitting: 0,
@@ -1080,8 +1084,15 @@ pub fn switch_model(
   caller: String,
   provider: String,
   model: String,
+  tier: Option(String),
 ) -> Result(Bool, String) {
-  actor_call.try_call(session, 30_000, SwitchModel(caller, provider, model, _))
+  actor_call.try_call(session, 30_000, SwitchModel(
+    caller,
+    provider,
+    model,
+    tier,
+    _,
+  ))
   |> result.replace_error("the session did not answer")
   |> result.flatten
 }
@@ -2041,12 +2052,13 @@ fn handle(
       )
     ShakeMedia(selectors, reply) ->
       session_admission.handle_shake_media(state, selectors, reply, signals())
-    SwitchModel(caller, provider, model, reply) ->
+    SwitchModel(caller, provider, model, tier, reply) ->
       session_admission.handle_switch_model(
         state,
         caller,
         provider,
         model,
+        tier,
         reply,
         signals(),
       )

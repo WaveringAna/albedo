@@ -191,7 +191,7 @@ pub fn apply(current: Configuration, patch: Patch) -> Configuration {
 }
 
 /// reserved ids: each clears the chosen tier
-fn chosen_tier(tier: Option(String)) -> Option(String) {
+pub fn chosen_tier(tier: Option(String)) -> Option(String) {
   case tier {
     Some(id) ->
       case string.trim(id) {

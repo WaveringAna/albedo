@@ -2024,19 +2024,27 @@ pub fn save_prepared_head(
   ))
 }
 
+/// A switch queued for a session's next request: what the session runs on
+/// once it applies, and which session asked.
+pub type PendingSwitch {
+  PendingSwitch(
+    caller: String,
+    provider: String,
+    model: String,
+    tier: Option(String),
+  )
+}
+
 /// Returns the queued parent model switch for `id`, if one is stored.
 pub fn pending_switch(
   store: store.Store,
   id: String,
-) -> Result(Option(#(String, String, String)), String) {
+) -> Result(Option(PendingSwitch), String) {
   store.reading(store, fn(connection) {
     conversation_sql.pending_switch(db: connection, id: id)
     |> result.map(
       list.map(_, fn(row) {
-        let caller = row.caller
-        let provider = row.provider
-        let model = row.model
-        #(caller, provider, model)
+        PendingSwitch(row.caller, row.provider, row.model, row.tier)
       }),
     )
   })
@@ -2047,15 +2055,14 @@ pub fn pending_switch(
 pub fn save_pending_switch(
   store: store.Store,
   id: String,
-  caller: String,
-  provider: String,
-  model: String,
+  pending: PendingSwitch,
 ) -> Result(Nil, String) {
   store.writing(store, conversation_sql.save_pending_switch(
     db: _,
-    pending_switch_caller: Some(caller),
-    pending_switch_provider: Some(provider),
-    pending_switch_model: Some(model),
+    pending_switch_caller: Some(pending.caller),
+    pending_switch_provider: Some(pending.provider),
+    pending_switch_model: Some(pending.model),
+    pending_switch_tier: pending.tier,
     id: id,
   ))
 }

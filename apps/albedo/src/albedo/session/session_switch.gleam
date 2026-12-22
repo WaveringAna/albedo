@@ -8,6 +8,7 @@ import albedo/model_loop/loop
 import albedo/observation/events as view
 import albedo/refusal
 import albedo/runtime
+import albedo/session/session_configuration
 import albedo/session/session_configure
 import albedo/session/session_history
 import albedo/session/session_provider
@@ -26,11 +27,18 @@ pub fn queue(
   caller: String,
   provider: String,
   model: String,
+  tier: Option(String),
 ) -> #(session_state.State(message), Result(Bool, String)) {
-  case session_configure.validate_switch(state, model, provider) {
+  let pending =
+    conversation.PendingSwitch(
+      caller,
+      provider,
+      model,
+      target_tier(state, provider, model, tier),
+    )
+  case session_configure.validate_switch(state, pending) {
     Error(error) -> #(state, Error(refusal.explain(error)))
     Ok(_) -> {
-      let pending = session_state.PendingSwitch(caller, provider, model)
       let state = session_state.State(..state, pending_switch: Some(pending))
       case turn.running(state.activity) != None || state.booting != None {
         True -> {
@@ -38,9 +46,7 @@ pub fn queue(
             conversation.save_pending_switch(
               runtime.ledger(state.host),
               state.info.id,
-              caller,
-              provider,
-              model,
+              pending,
             )
           #(told_waiting(state), Ok(True))
         }
@@ -58,6 +64,25 @@ pub fn queue(
         }
       }
     }
+  }
+}
+
+/// The tier a switch to `model` leaves the session on: the one it names, or
+/// the one the session has, or is about to, while the model stays the same.
+fn target_tier(
+  state: session_state.State(message),
+  provider: String,
+  model: String,
+  named: Option(String),
+) -> Option(String) {
+  let #(from, tier) = case state.pending_switch {
+    Some(queued) -> #(#(queued.provider, queued.model), queued.tier)
+    None -> #(#(state.info.provider, state.info.model), state.info.tier)
+  }
+  case named {
+    Some(_) -> session_configuration.chosen_tier(named)
+    None if from == #(provider, model) -> tier
+    None -> None
   }
 }
 
@@ -88,9 +113,7 @@ fn told_waiting(
         view.note(
           "daemon",
           "the switch to "
-            <> pending.provider
-            <> "/"
-            <> pending.model
+            <> described(pending.provider, pending.model, pending.tier)
             <> " applies when this turn ends: an external agent runs that profile, and a turn stays with whoever began it",
         ),
       )
@@ -124,9 +147,7 @@ pub fn apply_pending(
               "model switch",
               mail_value.Message,
               "Model switch to "
-                <> pending.provider
-                <> "/"
-                <> pending.model
+                <> described(pending.provider, pending.model, pending.tier)
                 <> " was not applied: "
                 <> error
                 <> ". The session kept its previous model.",
@@ -139,13 +160,21 @@ pub fn apply_pending(
   }
 }
 
+fn described(provider: String, model: String, tier: Option(String)) -> String {
+  let name = provider <> "/" <> model
+  case tier {
+    Some(tier) -> name <> " (tier " <> tier <> ")"
+    None -> name
+  }
+}
+
 fn apply(
   state: session_state.State(message),
-  pending: session_state.PendingSwitch,
+  pending: conversation.PendingSwitch,
 ) -> #(session_state.State(message), Result(loop.Selection, String)) {
   let prepared = {
     use #(loaded, provider, candidate) <- result.try(
-      session_configure.validate_switch(state, pending.model, pending.provider)
+      session_configure.validate_switch(state, pending)
       |> result.map_error(refusal.explain),
     )
     use upstream <- result.try(
@@ -158,9 +187,9 @@ fn apply(
         pending.model,
         provider.protocol,
         candidate.effort,
-        None,
-        False,
-        None,
+        candidate.tier,
+        candidate.fast,
+        candidate.cyber_access,
       )
       |> result.map_error(runtime.upstream_error_text),
     )
@@ -181,7 +210,7 @@ fn apply(
 fn commit_switch(
   state: session_state.State(message),
   loaded: session_state.State(message),
-  pending: session_state.PendingSwitch,
+  pending: conversation.PendingSwitch,
   upstream: extension.Upstream,
   inputs: List(transcript.Entry),
 ) -> #(session_state.State(message), Result(loop.Selection, String)) {
@@ -189,25 +218,16 @@ fn commit_switch(
     transcript.note_row(
       "model switched",
       "Your parent switched this session from "
-        <> state.info.provider
-        <> "/"
-        <> state.info.model
+        <> described(state.info.provider, state.info.model, state.info.tier)
         <> " to "
-        <> pending.provider
-        <> "/"
-        <> pending.model
+        <> described(pending.provider, pending.model, pending.tier)
         <> "; continue the task.",
     )
   let timestamp = usage.now()
   let #(changed, outcome) =
     session_configure.change(
       loaded,
-      session_configure.SwitchModel(
-        pending.model,
-        pending.provider,
-        note,
-        timestamp,
-      ),
+      session_configure.SwitchModel(pending, note, timestamp),
     )
   case outcome {
     Error(error) -> #(state, Error(refusal.explain(error)))

@@ -498,43 +498,70 @@ pub fn fast_mode(
   }
 }
 
+/// The tiers `profile` offers for `model`, as `session`'s extensions report
+/// them.
 pub fn tiers(
-  state: session_state.State(message),
-  provider: String,
+  host: runtime.Runtime,
+  home: String,
+  session: String,
+  profile: configuration.Provider,
   model: String,
-  protocol: albedo_types.Protocol,
   effort: option.Option(String),
   tier: option.Option(String),
 ) -> extension.Tiers {
-  case configuration.named(state.home, provider) {
-    Error(failure) -> extension.TiersUnknown(configuration.explain(failure))
-    Ok(profile) ->
-      runtime.tiers(
-        state.host,
-        state.info.id,
-        state.home,
-        provider,
-        profile.extension,
-        model,
-        protocol,
-        effort,
-        tier,
-      )
+  runtime.tiers(
+    host,
+    session,
+    home,
+    profile.name,
+    profile.extension,
+    model,
+    profile.protocol,
+    effort,
+    tier,
+  )
+}
+
+/// Whether `offered` lists the tier `id`; a refusal names the ones it does.
+pub fn check_tier(
+  offered: extension.Tiers,
+  id: String,
+) -> Result(Nil, Refusal) {
+  case offered {
+    extension.TiersUnavailable(reason) -> Error(refusal.TierUnsupported(reason))
+    extension.TiersUnknown(reason) -> Error(refusal.TierUnknown(reason))
+    extension.Tiers(list: [], ..) ->
+      Error(refusal.TierUnsupported("this model offers no tiers"))
+    extension.Tiers(list:, ..) ->
+      case list.any(list, fn(item) { item.id == id }) {
+        True -> Ok(Nil)
+        False ->
+          Error(refusal.TierUnsupported(
+            "this model does not offer the tier "
+            <> id
+            <> "; available: "
+            <> string.join(list.map(list, fn(item) { item.id }), ", "),
+          ))
+      }
   }
 }
 
 pub fn read_tier(
   state: session_state.State(message),
 ) -> Result(json.Json, String) {
-  let support =
-    tiers(
-      state,
-      state.info.provider,
-      state.info.model,
-      state.info.protocol,
-      state.info.effort,
-      state.info.tier,
-    )
+  let support = case configuration.named(state.home, state.info.provider) {
+    Error(failure) -> extension.TiersUnknown(configuration.explain(failure))
+    Ok(profile) ->
+      tiers(
+        state.host,
+        state.home,
+        state.info.id,
+        profile,
+        state.info.model,
+        state.info.effort,
+        state.info.tier,
+      )
+  }
   let #(fields, detail) = case support {
     extension.Tiers(list, default, source) -> #(
       [

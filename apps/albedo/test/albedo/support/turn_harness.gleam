@@ -58,10 +58,11 @@ pub opaque type ScriptMessage {
   Next(
     request: types.Request,
     effort: Option(types.Effort),
+    tier: Option(String),
     reply: Subject(Option(Reply)),
   )
   Push(List(Reply))
-  Requests(reply: Subject(List(#(types.Request, Option(types.Effort)))))
+  Requests(reply: Subject(List(Sent)))
   NextTitle(request: types.Request, reply: Subject(Option(Reply)))
   PushTitles(List(Reply))
   TitleRequests(reply: Subject(List(types.Request)))
@@ -84,6 +85,14 @@ fn make_dir(path: String) -> dynamic.Dynamic
 const provider = "scripted"
 
 const model = "scripted-model"
+
+/// A catalog's model of this name offers no tiers; any other offers `fast`
+/// and `slow`.
+pub const tierless = "tierless"
+
+/// A request with the effort and tier its upstream was resolved with.
+type Sent =
+  #(types.Request, Option(types.Effort), Option(String))
 
 /// A text answer.
 pub fn text(body: String) -> Reply {
@@ -174,20 +183,32 @@ fn script_server(replies: List(Reply)) -> Subject(ScriptMessage) {
 fn serve(
   inbox: Subject(ScriptMessage),
   replies: List(Reply),
-  requests: List(#(types.Request, Option(types.Effort))),
+  requests: List(Sent),
   titles: List(Reply),
   asked: List(types.Request),
 ) -> Nil {
   case process.receive_forever(inbox) {
-    Next(request, effort, reply) ->
+    Next(request, effort, tier, reply) ->
       case replies {
         [next, ..rest] -> {
           process.send(reply, Some(next))
-          serve(inbox, rest, [#(request, effort), ..requests], titles, asked)
+          serve(
+            inbox,
+            rest,
+            [#(request, effort, tier), ..requests],
+            titles,
+            asked,
+          )
         }
         [] -> {
           process.send(reply, None)
-          serve(inbox, [], [#(request, effort), ..requests], titles, asked)
+          serve(
+            inbox,
+            [],
+            [#(request, effort, tier), ..requests],
+            titles,
+            asked,
+          )
         }
       }
     Push(more) ->
@@ -219,6 +240,7 @@ fn serve(
 fn upstream(
   script: Subject(ScriptMessage),
   effort: Option(types.Effort),
+  tier: Option(String),
 ) -> extension.Upstream {
   extension.Upstream(
     endpoint: "scripted",
@@ -233,8 +255,7 @@ fn upstream(
             Some(reply) -> Some(reply)
             None -> Some(text("Harness title"))
           }
-        False ->
-          process.call(script, 5000, fn(reply) { Next(request, effort, reply) })
+        False -> process.call(script, 5000, Next(request, effort, tier, _))
       }
       case reply {
         None -> Error(types.ConnectionError("the script has no more replies"))
@@ -329,20 +350,24 @@ pub fn provider_extension(
         provider,
         fn(context) {
           case context.provider == provider {
-            True -> Some(Ok(upstream(script, context.effort)))
+            True -> Some(Ok(upstream(script, context.effort, context.tier)))
             False -> None
           }
         },
         None,
-        Some(fn(_context) {
-          extension.Tiers(
-            list: [
-              extension.Tier(id: "fast", label: "fast", detail: None),
-              extension.Tier(id: "slow", label: "slow", detail: None),
-            ],
-            default: None,
-            source: "test tiers",
-          )
+        Some(fn(context: extension.ModelContext) {
+          case context.model == tierless {
+            True -> extension.TiersUnavailable("this model has one tier")
+            False ->
+              extension.Tiers(
+                list: [
+                  extension.Tier(id: "fast", label: "fast", detail: None),
+                  extension.Tier(id: "slow", label: "slow", detail: None),
+                ],
+                default: None,
+                source: "test tiers",
+              )
+          }
         }),
       )),
       ..rules
@@ -546,6 +571,11 @@ pub fn requests(harness: Harness) -> List(types.Request) {
 /// first: what a provider adapter encodes on the wire.
 pub fn efforts(harness: Harness) -> List(Option(types.Effort)) {
   process.call(harness.script, 5000, Requests) |> list.map(fn(sent) { sent.1 })
+}
+
+/// The tier each turn's request went out on, oldest first.
+pub fn tiers(harness: Harness) -> List(Option(String)) {
+  process.call(harness.script, 5000, Requests) |> list.map(fn(sent) { sent.2 })
 }
 
 /// Send a person's message, as `PUT /sessions/{id}/inputs/{input}` does.

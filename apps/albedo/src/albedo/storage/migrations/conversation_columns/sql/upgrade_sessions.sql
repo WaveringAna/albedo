@@ -35,3 +35,4 @@ ALTER TABLE sessions ADD COLUMN persona_metadata TEXT;
 ALTER TABLE sessions ADD COLUMN pending_switch_caller TEXT;
 ALTER TABLE sessions ADD COLUMN pending_switch_provider TEXT;
 ALTER TABLE sessions ADD COLUMN pending_switch_model TEXT;
+ALTER TABLE sessions ADD COLUMN pending_switch_tier TEXT;

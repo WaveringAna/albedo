@@ -628,7 +628,8 @@ pub fn isolated() -> Nil {
   let _ = h.say(a, "python await asyncio.sleep(2); print(8)")
   // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the switch inside it.
   process.sleep(400)
-  assert session.switch_model(a.session, "tester", "agent", "small") == Ok(True)
+  assert session.switch_model(a.session, "tester", "agent", "small", None)
+    == Ok(True)
   rest(a, 1200)
   assert heard_more(peer, "session/set_config_option", sets, 100)
   let assert Ok(#("session/set_config_option", set)) =
@@ -643,7 +644,7 @@ pub fn isolated() -> Nil {
   // What the session records while the agent rests reaches the agent with
   // its next turn, ahead of the turn's own words, and only once. Here it
   // is the note of a switch made while the session was idle.
-  assert session.switch_model(a.session, "tester", "agent", "large")
+  assert session.switch_model(a.session, "tester", "agent", "large", None)
     == Ok(False)
   turn(a, "after the switch")
   let assert Ok([since, "after the switch"]) = list.last(prompts(peer))
@@ -693,7 +694,8 @@ pub fn isolated() -> Nil {
   let _ = h.say(a, "python await asyncio.sleep(2); print(5)")
   // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the switch inside it.
   process.sleep(400)
-  assert session.switch_model(a.session, "tester", "other", "small") == Ok(True)
+  assert session.switch_model(a.session, "tester", "other", "small", None)
+    == Ok(True)
   rest(a, 1200)
   assert stage(a) == session_info.Idle
   let assert Ok(carried) = list.last(results(peer))
@@ -718,7 +720,7 @@ pub fn isolated() -> Nil {
   let _ = h.say(a, "python await asyncio.sleep(2); print(9)")
   // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the switch inside it.
   process.sleep(400)
-  assert session.switch_model(a.session, "tester", "plain", "plain-model")
+  assert session.switch_model(a.session, "tester", "plain", "plain-model", None)
     == Ok(True)
   rest(a, 1200)
   let assert Ok(last) = list.last(h.transcript(a))

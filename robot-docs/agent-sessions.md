@@ -23,6 +23,12 @@ commits session and origin before posting the task, leaving the peer started and
 idle if posting fails. Worktree selection runs before start, and workspaces are
 shared unless a worktree isolates the child.
 
+`tier=` picks a [tier](models.md#tiers) the model offers. It can cost more, so a
+started session has one only when the caller names it, never the caller's own.
+The coordinator checks it in the caller's process before the registry creates
+anything, because reading a provider's tiers can wait on its endpoint.
+`agents.models(tiers=True)` lists the models that offer tiers.
+
 ## Prompt values
 
 Pass literal instructions or a `PromptSet` via `prompts=`. `PromptSet` values
@@ -36,9 +42,11 @@ independent creation arguments. See [prompt values](prompts.md),
 
 `agents.self` and `agents.get` provide handle access to `children`, `siblings`,
 `switch`, `close`, and `cancel`. Deferred `switch` state persists on `sessions`
-(`pending_switch_*`) across restarts until applied or replaced. Parent hooks
-monitor child replies to enforce verification and parent answers unless a
-background wake is pending (`kernel.awaits_wake`).
+(`pending_switch_*`) across restarts until applied or replaced. It holds what
+the session will run on: a switch to another model drops the tier, pending or
+saved, unless it names one, and a switch to the same model changes the tier
+alone. Parent hooks monitor child replies to enforce verification and parent
+answers unless a background wake is pending (`kernel.awaits_wake`).
 
 ## Messages and resources
 

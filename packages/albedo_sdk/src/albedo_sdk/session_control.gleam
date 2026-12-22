@@ -17,13 +17,15 @@ import gleam/result
 pub type Op {
   /// `parent` starts a child named `name` on `model` ("" for its own) with
   /// `task` as its first letter. An optional `effort` overrides the model's
-  /// default reasoning effort.
+  /// default reasoning effort. `tier` is one the model's provider offers, and
+  /// may cost more, so None is never filled in from the parent.
   Spawn(
     parent: String,
     name: String,
     task: String,
     model: String,
     effort: Option(String),
+    tier: Option(String),
     cwd: String,
     verifier: String,
     cyber_access: Option(String),
@@ -39,11 +41,13 @@ pub type Op {
     cwd: String,
     role: String,
     effort: Option(String),
+    tier: Option(String),
     prompts: Option(prompts.PromptSet),
     assistant_name: Option(String),
   )
-  /// Switch an owned session at its next model request.
-  Switch(caller: String, session: String, model: String)
+  /// Switch an owned session at its next model request. A model other than
+  /// the session's own drops its tier unless `tier` names one.
+  Switch(caller: String, session: String, model: String, tier: Option(String))
   /// Interrupt a running turn; the session and its work stay.
   Stop(session: String)
   /// Stop, mark closed, and release the kernel. Transcript and files stay.
@@ -52,6 +56,8 @@ pub type Op {
   Running(session: String)
   /// The models a child of `session` may run on.
   Models(session: String, cyber_access: Option(String))
+  /// The tiers each of `models`, as `Models` lists them, offers.
+  ModelTiers(session: String, models: List(String))
   /// Replace `session`'s kernel with an empty one; `by` names the agent
   /// that asked, None for the user.
   RestartKernel(session: String, by: Option(String))
@@ -65,6 +71,7 @@ pub type Reply {
   Closed
   Switched(model: String, pending: Bool)
   AvailableModels(List(String))
+  OfferedTiers(List(#(String, List(String))))
   RestartedKernel(report: json.Json)
 }
 
@@ -81,6 +88,7 @@ pub type Child {
     task: String,
     model: String,
     effort: Option(String),
+    tier: Option(String),
     cwd: String,
     verifier: String,
     cyber_access: Option(String),
@@ -98,6 +106,7 @@ pub type Peer {
     cwd: String,
     role: String,
     effort: Option(String),
+    tier: Option(String),
     prompts: Option(prompts.PromptSet),
     assistant_name: Option(String),
   )
@@ -117,6 +126,7 @@ pub fn spawn(
       child.task,
       child.model,
       child.effort,
+      child.tier,
       child.cwd,
       child.verifier,
       child.cyber_access,
@@ -145,6 +155,7 @@ pub fn start(
       peer.cwd,
       peer.role,
       peer.effort,
+      peer.tier,
       peer.prompts,
       peer.assistant_name,
     )),
@@ -169,6 +180,20 @@ pub fn models(
   }
 }
 
+/// The tier ids of those `models` that offer any. A model whose tiers cannot
+/// be read is left out; naming a tier for it says why.
+pub fn model_tiers(
+  control: Control,
+  session: String,
+  models: List(String),
+) -> Result(List(#(String, List(String))), String) {
+  use reply <- result.map(control(ModelTiers(session, models)))
+  case reply {
+    OfferedTiers(offered) -> offered
+    _ -> []
+  }
+}
+
 /// Request a model change on behalf of `caller`. Return the resolved model
 /// and whether the change is pending. Coordinator refusals propagate.
 pub fn switch(
@@ -176,8 +201,9 @@ pub fn switch(
   caller: String,
   session: String,
   model: String,
+  tier: Option(String),
 ) -> Result(#(String, Bool), String) {
-  use reply <- result.try(control(Switch(caller, session, model)))
+  use reply <- result.try(control(Switch(caller, session, model, tier)))
   case reply {
     Switched(model, pending) -> Ok(#(model, pending))
     _ -> Error("switch answered unexpectedly")

@@ -17,8 +17,9 @@ import gleam/http/request
 import gleam/http/response
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import mist
 
 /// `POST /sessions/{id}/{op}` with a handle call's own arguments.
@@ -66,11 +67,13 @@ pub fn act(
   case op {
     "switch" -> {
       use model <- result.try(text(args, "model"))
+      use tier <- result.try(optional_text(args, "tier"))
       use #(model, pending) <- result.map(agents.switch(
         control,
         caller,
         target,
         model,
+        tier,
       ))
       json.object([
         #("model", json.string(model)),
@@ -183,6 +186,27 @@ pub fn text(args: dynamic.Dynamic, name: String) -> Result(String, String) {
     decode.field(name, decode.string, decode.success),
     name <> " must be a string",
   )
+}
+
+/// An argument that may be left out or null, but not blank.
+pub fn optional_text(
+  args: dynamic.Dynamic,
+  name: String,
+) -> Result(Option(String), String) {
+  use value <- result.try(decode_projected(
+    args,
+    decode.optional_field(
+      name,
+      None,
+      decode.optional(decode.string),
+      decode.success,
+    ),
+    name <> " must be a string",
+  ))
+  case option.map(value, string.trim) {
+    Some("") -> Error(name <> " must be a non-empty string")
+    value -> Ok(value)
+  }
 }
 
 fn decode_projected(

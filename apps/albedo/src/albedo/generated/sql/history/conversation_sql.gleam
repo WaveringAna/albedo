@@ -187,7 +187,7 @@ pub fn clear_pending_switch(
   id id: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE sessions SET pending_switch_caller=NULL,pending_switch_provider=NULL,pending_switch_model=NULL WHERE id=?",
+    "UPDATE sessions SET pending_switch_caller=NULL,pending_switch_provider=NULL,pending_switch_model=NULL,pending_switch_tier=NULL WHERE id=?",
     on: db,
     with: [sqlight.text(id)],
   )
@@ -975,7 +975,12 @@ pub fn pending_shell_receipts(
 
 /// Generated from src/albedo/history/conversation/sql/pending_switch.sql
 pub type PendingSwitchRow {
-  PendingSwitchRow(caller: String, provider: String, model: String)
+  PendingSwitchRow(
+    caller: String,
+    provider: String,
+    model: String,
+    tier: Option(String),
+  )
 }
 
 /// Generated from src/albedo/history/conversation/sql/pending_switch.sql
@@ -984,14 +989,15 @@ pub fn pending_switch(
   id id: String,
 ) -> Result(List(PendingSwitchRow), String) {
   albedo_sqlite.rows(
-    "SELECT pending_switch_caller AS caller, pending_switch_provider AS provider, pending_switch_model AS model FROM sessions WHERE id=? AND pending_switch_caller IS NOT NULL AND pending_switch_provider IS NOT NULL AND pending_switch_model IS NOT NULL",
+    "SELECT pending_switch_caller AS caller, pending_switch_provider AS provider, pending_switch_model AS model, pending_switch_tier AS tier FROM sessions WHERE id=? AND pending_switch_caller IS NOT NULL AND pending_switch_provider IS NOT NULL AND pending_switch_model IS NOT NULL",
     on: db,
     with: [sqlight.text(id)],
     expecting: {
       use caller <- decode.field(0, decode.string)
       use provider <- decode.field(1, decode.string)
       use model <- decode.field(2, decode.string)
-      decode.success(PendingSwitchRow(caller:, provider:, model:))
+      use tier <- decode.field(3, decode.optional(decode.string))
+      decode.success(PendingSwitchRow(caller:, provider:, model:, tier:))
     },
   )
 }
@@ -1350,15 +1356,17 @@ pub fn save_pending_switch(
   pending_switch_caller pending_switch_caller: Option(String),
   pending_switch_provider pending_switch_provider: Option(String),
   pending_switch_model pending_switch_model: Option(String),
+  pending_switch_tier pending_switch_tier: Option(String),
   id id: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE sessions SET pending_switch_caller=?,pending_switch_provider=?,pending_switch_model=? WHERE id=?",
+    "UPDATE sessions SET pending_switch_caller=?,pending_switch_provider=?,pending_switch_model=?,pending_switch_tier=? WHERE id=?",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, pending_switch_caller),
       sqlight.nullable(sqlight.text, pending_switch_provider),
       sqlight.nullable(sqlight.text, pending_switch_model),
+      sqlight.nullable(sqlight.text, pending_switch_tier),
       sqlight.text(id),
     ],
   )

@@ -7,7 +7,7 @@ import inspect
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict
+from typing import Literal, TypedDict, overload
 
 import albedo_hook as hook
 import albedo_resources
@@ -177,6 +177,7 @@ class Agent:
         name: str,
         model: str | None = None,
         effort: str | None = None,
+        tier: str | None = None,
         prompts: PromptLike | None = None,
         assistant_name: str | None = None,
         deliverable: str | None = None,
@@ -188,6 +189,8 @@ class Agent:
     ) -> Agent:
         """Start a child with `task`. Returns at once; its answer comes as mail.
         Choose an explicit model or prompts; prompts do not select model defaults.
+        `tier` is one agents.models(tiers=True) lists for the model. It can cost
+        more, so the child never takes yours: without it, the provider's default.
         `worktree=True` runs it in a fresh worktree of your repository, a
         Worktree runs it in that one; see child.worktree."""
         if self.id != agents.self.id:
@@ -198,6 +201,7 @@ class Agent:
         _require_non_empty_str("task", task)
         _require_non_empty_str("name", name)
         checked_effort = _optional_non_empty_str("effort", effort)
+        checked_tier = _optional_non_empty_str("tier", tier)
         # The flag dies with the kernel a rest replaces, so a model from the
         # list still spawns.
         if (
@@ -219,6 +223,8 @@ class Agent:
         payload: dict[str, object] = {"task": brief, "name": name, **selection}
         if checked_effort is not None:
             payload["effort"] = checked_effort.strip().lower()
+        if checked_tier is not None:
+            payload["tier"] = checked_tier.strip()
         if checked_verifier is not None:
             payload["verifier"] = checked_verifier.strip()
         if (checked_cyber := _validate_cyber_access(cyber_access)) is not None:
@@ -248,7 +254,7 @@ class Agent:
         stopped = await _act("agents.cancel", {"id": self.id, "tree": tree})
         return bool(stopped)
 
-    async def switch(self, model: str) -> Record:
+    async def switch(self, model: str, *, tier: str | None = None) -> Record:
         """Return {model: "provider/model", pending: bool} for an owned child's switch.
         A running step finishes first; the next request uses the new model. A second
         switch replaces the pending one. Invalid models or incompatible history are
@@ -256,15 +262,16 @@ class Agent:
         The saved reasoning choice is preserved. An explicit effort unsupported by
         the new model is refused; inherit follows the profile, and default follows
         the model default. New-session defaults are unchanged.
+        A new model drops the session's tier unless `tier` names one it offers;
+        to change the tier alone, pass the current model. tier="default" clears it.
         """
-        if not isinstance(model, str) or not model.strip():
-            raise TypeError("model must be a non-empty str")
-        return Record(
-            _as_dict(
-                await _act("agents.switch", {"id": self.id, "model": model}),
-                "agents.switch",
-            )
-        )
+        payload: dict[str, object] = {
+            "id": self.id,
+            "model": _require_non_empty_str("model", model),
+        }
+        if (checked_tier := _optional_non_empty_str("tier", tier)) is not None:
+            payload["tier"] = checked_tier.strip()
+        return Record(_as_dict(await _act("agents.switch", payload), "agents.switch"))
 
     async def set_verifier(self, command: str | None) -> bool:
         """Replace this child's verifier command, or clear it with None. Only its
@@ -492,13 +499,34 @@ def _listed(model: str, models: list[str]) -> bool:
 class Agents:
     self: Agent
 
-    async def models(self, *, cyber_access: str | None = None) -> list[str]:
+    @overload
+    async def models(
+        self, *, cyber_access: str | None = None, tiers: Literal[False] = False
+    ) -> list[str]: ...
+    @overload
+    async def models(
+        self, *, cyber_access: str | None = None, tiers: Literal[True]
+    ) -> dict[str, list[str]]: ...
+    async def models(
+        self, *, cyber_access: str | None = None, tiers: bool = False
+    ) -> list[str] | dict[str, list[str]]:
         """Canonical choices; daybreak_blue filters to advertised
-        account-scoped Blue models."""
-        if cyber_access not in (None, "daybreak_blue"):
-            raise ValueError("cyber_access must be daybreak_blue or None")
+        account-scoped Blue models. `tiers=True` returns {model: [tier, ...]} for
+        only the models that offer tiers; one whose tiers cannot be read now is
+        left out, and naming a tier for it says why."""
+        _validate_cyber_access(cyber_access)
         _STATE.models_seen = True
-        return await _offered(cyber_access)
+        if not tiers:
+            return await _offered(cyber_access)
+        arguments: dict[str, object] = {"tiers": True}
+        if cyber_access:
+            arguments["cyber_access"] = cyber_access
+        offered = _as_dict(await _host()("agents.models", arguments), "agents.models")
+        return {
+            model: [str(tier) for tier in listed]
+            for model, listed in offered.items()
+            if isinstance(listed, list)
+        }
 
     async def start(
         self,
@@ -512,9 +540,11 @@ class Agents:
         role: str | None = None,
         worktree: Worktree | bool = False,
         effort: str | None = None,
+        tier: str | None = None,
     ) -> Agent:
         """Start a root peer owned by this session; its first letter is a request.
         Choose an explicit model or prompts; prompts do not select model defaults.
+        `tier` works as in agents.self.spawn.
         `worktree=True` runs it in a fresh worktree of the repository at `cwd`
         (default yours), a Worktree runs it in that one."""
         selection = _selection(model, prompts, assistant_name)
@@ -522,6 +552,7 @@ class Agents:
             raise TypeError("task and name must be non-empty strings")
         if effort is not None and (not isinstance(effort, str) or not effort.strip()):
             raise TypeError("effort must be a non-empty str")
+        checked_tier = _optional_non_empty_str("tier", tier)
         payload: dict[str, object] = {
             "task": task,
             "name": name,
@@ -531,6 +562,8 @@ class Agents:
         }
         if effort is not None:
             payload["effort"] = effort.strip().lower()
+        if checked_tier is not None:
+            payload["tier"] = checked_tier.strip()
         if (wanted := _worktree_arg(worktree)) is not None:
             payload["worktree"] = wanted
         return _agent(_as_dict(await _act("agents.start", payload), "agents.start"))

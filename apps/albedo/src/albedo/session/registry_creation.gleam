@@ -7,6 +7,7 @@ import albedo/refusal.{type Refusal}
 import albedo/runtime
 import albedo/session/child_models
 import albedo/session/session/creation as session_creation
+import albedo/session/session_configuration
 import albedo/session/session_lookup
 import albedo/session/session_provider
 import albedo/session/turn
@@ -16,6 +17,7 @@ import albedo/storage/session_rows
 import albedo/usage/usage
 import albedo/workspace/locations
 import albedo_model as types
+import albedo_sdk/extension
 import albedo_sdk/family as families
 import albedo_sdk/follow
 import albedo_sdk/history as stored_history
@@ -647,6 +649,47 @@ pub fn verify_spawn_cyber_access(
     _, None -> choice
     _, Some(_) -> Error(refusal.Unavailable("unsupported cyber_access"))
   }
+}
+
+/// `choice`, unless `tier` names one its model does not offer. This can wait
+/// on the provider's model list, so it runs in the caller's process.
+@internal
+pub fn verify_agent_tier(
+  host: runtime.Runtime,
+  home: String,
+  caller: String,
+  choice: child_models.Choice,
+  tier: Option(String),
+) -> child_models.Choice {
+  use #(provider, model) <- result.try(choice)
+  case session_configuration.chosen_tier(tier) {
+    None -> choice
+    Some(id) ->
+      session_provider.tiers(host, home, caller, provider, model, None, None)
+      |> session_provider.check_tier(id)
+      |> result.try(fn(_) { choice })
+  }
+}
+
+/// The tier ids of those `models`, each "provider/model", that offer any.
+@internal
+pub fn offered_tiers(
+  host: runtime.Runtime,
+  home: String,
+  caller: String,
+  models: List(String),
+) -> List(#(String, List(String))) {
+  let profiles = configuration.providers(home) |> result.unwrap([])
+  list.filter_map(models, fn(choice) {
+    use #(profile, model) <- result.try(child_models.qualified(profiles, choice))
+    case
+      session_provider.tiers(host, home, caller, profile, model, None, None)
+    {
+      extension.Tiers(list: [_, ..] as offered, ..) ->
+        Ok(#(choice, list.map(offered, fn(tier) { tier.id })))
+      _ -> Error(Nil)
+    }
+  })
 }
 
 @internal

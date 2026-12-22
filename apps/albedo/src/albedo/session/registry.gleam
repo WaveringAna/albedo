@@ -38,6 +38,7 @@ import albedo/session/child_models
 import albedo/session/family
 import albedo/session/registry_creation
 import albedo/session/session/creation as session_creation
+import albedo/session/session_configuration
 import albedo/session/session_control
 import albedo/session/session_lookup
 import albedo/session/session_preferences
@@ -1051,7 +1052,11 @@ fn handle_session_control(
   case op {
     agents.Models(id, intent) ->
       registry_creation.available_agent_models(host, ledger, home, id, intent)
-    agents.Switch(caller, id, model) -> {
+    agents.ModelTiers(id, models) ->
+      registry_creation.offered_tiers(host, home, id, models)
+      |> agents.OfferedTiers
+      |> Ok
+    agents.Switch(caller, id, model, tier) -> {
       use info <- result.try(stored_history.get(storage.host(ledger), id))
       use #(provider, model) <- result.try(
         child_models.resolve_switch(host, home, info, model)
@@ -1060,7 +1065,7 @@ fn handle_session_control(
       use worker <- result.try(
         lookup(self, id) |> result.map_error(refusal.explain),
       )
-      session.switch_model(worker, caller, provider.name, model)
+      session.switch_model(worker, caller, provider.name, model, tier)
       |> result.map(fn(pending) {
         agents.Switched(provider.name <> "/" <> model, pending)
       })
@@ -1074,7 +1079,7 @@ fn handle_session_control(
         agents.RestartedKernel(session.kernel_restart_json(report))
       })
     }
-    agents.Spawn(parent, _, _, model, _, _, _, intent, _, _) -> {
+    agents.Spawn(parent:, model:, tier:, cyber_access: intent, ..) -> {
       let checked =
         registry_creation.verify_spawn_cyber_access(
           host,
@@ -1083,10 +1088,15 @@ fn handle_session_control(
           resolve(parent, model),
           intent,
         )
+        |> registry_creation.verify_agent_tier(host, home, parent, _, tier)
       dispatch_agent_op(self, op, Some(checked))
     }
-    agents.Start(caller, _, _, model, _, _, _, _, _) ->
-      dispatch_agent_op(self, op, Some(resolve(caller, model)))
+    agents.Start(caller:, model:, tier:, ..) -> {
+      let checked =
+        resolve(caller, model)
+        |> registry_creation.verify_agent_tier(host, home, caller, _, tier)
+      dispatch_agent_op(self, op, Some(checked))
+    }
     _ -> dispatch_agent_op(self, op, None)
   }
 }
@@ -1397,6 +1407,7 @@ fn create_peer(
   cwd: String,
   role: String,
   requested_effort: Option(String),
+  tier: Option(String),
   prompts_value: Option(prompts.PromptSet),
   assistant_name: Option(String),
 ) -> Result(AgentPlan, String) {
@@ -1448,7 +1459,7 @@ fn create_peer(
       stage: session_info.Idle,
       last_assistant_at: None,
       effort: effort,
-      tier: None,
+      tier: session_configuration.chosen_tier(tier),
       fast: False,
       cyber_access: None,
       prompts: option.map(prompts_value, prompts.metadata),
@@ -1490,6 +1501,7 @@ fn create_child(
   verifier: String,
   choice: child_models.Choice,
   requested_effort: Option(String),
+  tier: Option(String),
   cyber_access: Option(String),
   prompts_value: Option(prompts.PromptSet),
   assistant_name: Option(String),
@@ -1544,7 +1556,7 @@ fn create_child(
       model: selected_model,
       protocol: provider.protocol,
       effort: effort,
-      tier: None,
+      tier: session_configuration.chosen_tier(tier),
       fast: False,
       cyber_access: cyber_access,
       prompts: option.map(prompts_value, prompts.metadata),
@@ -1674,6 +1686,7 @@ fn agent_op(
       task,
       _,
       effort,
+      tier,
       cwd,
       verifier,
       intent,
@@ -1690,6 +1703,7 @@ fn agent_op(
         verifier,
         choice,
         effort,
+        tier,
         intent,
         prompt_values,
         assistant_name,
@@ -1703,6 +1717,7 @@ fn agent_op(
       cwd,
       role,
       effort,
+      tier,
       prompt_values,
       assistant_name,
     ) -> #(
@@ -1716,6 +1731,7 @@ fn agent_op(
         cwd,
         role,
         effort,
+        tier,
         prompt_values,
         assistant_name,
       ),
@@ -1756,7 +1772,10 @@ fn agent_op(
     }
     // The agents seam answers these itself; listing can wait on endpoints,
     // and a restart on the kernel.
-    agents.Models(..) | agents.Switch(..) | agents.RestartKernel(..) -> #(
+    agents.Models(..)
+    | agents.ModelTiers(..)
+    | agents.Switch(..)
+    | agents.RestartKernel(..) -> #(
       state,
       Error("answered outside the registry"),
     )

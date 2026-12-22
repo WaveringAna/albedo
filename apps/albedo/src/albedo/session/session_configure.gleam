@@ -40,8 +40,7 @@ pub type Request {
     effort: option.Option(String),
   )
   SwitchModel(
-    model: String,
-    provider: String,
+    target: conversation.PendingSwitch,
     note: #(types.Input, transcript.Kind),
     timestamp: Int,
   )
@@ -359,30 +358,17 @@ fn validate_tier(
         configuration.named(state.home, candidate.provider_profile)
         |> result.map_error(refusal.ProviderUnconfigured),
       )
-      use offered <- result.try(
-        case
-          session_provider.tiers(
-            state,
-            candidate.provider_profile,
-            candidate.model,
-            provider.protocol,
-            candidate.effort,
-            candidate.tier,
-          )
-        {
-          extension.Tiers(list, _, _) -> Ok(list)
-          extension.TiersUnavailable(reason) ->
-            Error(refusal.TierUnsupported(reason))
-          extension.TiersUnknown(reason) -> Error(refusal.TierUnknown(reason))
-        },
+      session_provider.tiers(
+        state.host,
+        state.home,
+        state.info.id,
+        provider,
+        candidate.model,
+        candidate.effort,
+        candidate.tier,
       )
-      case list.any(offered, fn(item) { item.id == id }) {
-        True -> Ok(Some(provider))
-        False ->
-          Error(refusal.TierUnsupported(
-            "this model does not offer the tier " <> id,
-          ))
-      }
+      |> session_provider.check_tier(id)
+      |> result.replace(Some(provider))
     }
   }
 }
@@ -539,8 +525,7 @@ fn is_switch(request: Request) -> Bool {
 /// Validate a queued switch without changing saved configuration.
 pub fn validate_switch(
   state: session_state.State(message),
-  model: String,
-  provider: String,
+  target: conversation.PendingSwitch,
 ) -> Result(
   #(session_state.State(message), configuration.Provider, config.Configuration),
   Refusal,
@@ -549,16 +534,17 @@ pub fn validate_switch(
     store.snapshot(runtime.ledger(state.host), config.read_in(_, state.info.id))
     |> refusal.storage,
   )
-  validate_model(
+  let request = SwitchModel(target, #(types.User(""), transcript.Said(None)), 0)
+  use #(_, patch) <- result.try(request_patch(state, current, request))
+  let candidate =
+    config.apply(current, patch) |> reset_model_options(current, patch)
+  use #(state, provider, candidate) <- result.try(validate_model(
     state,
-    config.Configuration(
-      ..current,
-      model: model,
-      provider_profile: provider,
-      cyber_access: None,
-    ),
-    SwitchModel(model, provider, #(types.User(""), transcript.Said(None)), 0),
-  )
+    candidate,
+    request,
+  ))
+  use _ <- result.map(validate_tier(state, candidate, True, None))
+  #(state, provider, candidate)
 }
 
 fn request_patch(
@@ -589,13 +575,14 @@ fn request_patch(
   let busy = is_session_busy(state)
   case request {
     Conditional(expected, patch) -> Ok(#(expected, patch))
-    SwitchModel(model, provider, _, _) ->
+    SwitchModel(target, _, _) ->
       Ok(#(
         expected,
         config.Patch(
           ..empty,
-          model: Some(model),
-          provider_profile: Some(provider),
+          model: Some(target.model),
+          provider_profile: Some(target.provider),
+          tier: Some(target.tier),
           cyber_access: Some(None),
         ),
       ))
@@ -753,7 +740,7 @@ fn append_configuration_notes(
     True -> append_prompt_change_in(db, candidate, patch)
   })
   case request {
-    SwitchModel(_, _, note, timestamp) ->
+    SwitchModel(_, note, timestamp) ->
       conversation.append_note_in(
         db,
         candidate.id,

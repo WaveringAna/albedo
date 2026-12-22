@@ -72,15 +72,7 @@ fn resolve_with(
     configuration.providers(home)
     |> result.map_error(refusal.ProviderUnconfigured),
   )
-  let qualified =
-    list.find_map(profiles, fn(profile) {
-      let prefix = profile.name <> "/"
-      case string.starts_with(requested, prefix) {
-        True -> Ok(#(profile, scalars.drop(requested, scalars.length(prefix))))
-        False -> Error(Nil)
-      }
-    })
-  case qualified {
+  case qualified(profiles, requested) {
     Ok(#(profile, model)) ->
       case
         profile.name == parent_provider(home, parent)
@@ -107,6 +99,20 @@ fn resolve_with(
       }
     }
   }
+}
+
+/// The profile and model a "provider/model" names.
+pub fn qualified(
+  profiles: List(configuration.Provider),
+  requested: String,
+) -> Result(#(configuration.Provider, String), Nil) {
+  list.find_map(profiles, fn(profile) {
+    let prefix = profile.name <> "/"
+    case string.starts_with(requested, prefix) {
+      True -> Ok(#(profile, scalars.drop(requested, scalars.length(prefix))))
+      False -> Error(Nil)
+    }
+  })
 }
 
 /// The parent's profile. A legacy session has none recorded until its client

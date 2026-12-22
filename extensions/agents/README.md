@@ -34,7 +34,8 @@ the Python client API:
 `prompts=` (literal text or `PromptSet`, never persona IDs), and accept optional
 `assistant_name`. When the caller omits `model` (`""`), both require `prompts`.
 Otherwise, the daemon uses ordinary model fallback. `spawn` caps `verifier` at
-4,096 Unicode scalars and accepts `cyber_access` and `worktree`.
+4,096 Unicode scalars and accepts `cyber_access` and `worktree`. Both, and
+`switch`, accept `tier`, refused unless the model offers it.
 
 `prompts.load_files(paths)` calls
 [`sdk/prompt_files`](../../packages/albedo_sdk/src/albedo_sdk/prompt_files.gleam)
