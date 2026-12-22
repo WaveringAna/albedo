@@ -398,6 +398,18 @@ runs:
   then `./test.sh --full units`.
 - [e2e.yml](../.tangled/workflows/e2e.yml) runs `./test.sh --full e2e`.
 
+`runs_on` pins each workflow to one spindle executor. `tests.yml` and `e2e.yml`
+run on `valefar`, whose `nixos-large` VM has 10 vCPUs. The other workflows for
+pushes and pull requests run on `orobas`, where that VM has 6 and the gate plans
+half the end-to-end lanes. A workflow fails at once if no registered executor
+has its label.
+
+Spindle uploads every `cache:` entry after each run, changed or not. The last
+step of `tests.yml` and `e2e.yml` runs
+[test/ci-skip-unchanged-cache.sh](../test/ci-skip-unchanged-cache.sh), which
+leaves an entry out when the files it is built from have not changed. When a
+cache starts to depend on another file, add that file to the step's inputs.
+
 Each Nix workflow sets `accept-flake-config = true` in its VM's `NIX_CONFIG`.
 This accepts [flake.nix](../flake.nix) settings on pull requests as well as
 pushes, without changing local Nix settings. The workflows give

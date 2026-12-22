@@ -9,6 +9,7 @@ when:
 
 engine: microvm
 image: nixos-large
+runs_on: [valefar]
 
 environment:
   NIX_CONFIG: |
@@ -69,3 +70,11 @@ cache:
 steps:
   - name: end-to-end suites
     command: nix develop .#ci-e2e -c ./test.sh --full e2e
+  # Spindle would upload every cache again after each run. This keeps it from
+  # sending the ones whose inputs did not change.
+  - name: skip unchanged caches
+    command: |
+      test/ci-skip-unchanged-cache.sh /workspace/.cache/go-build /workspace/.cache/go-mod -- cli flake.lock test.sh
+      test/ci-skip-unchanged-cache.sh native/render/target /workspace/.cargo/registry -- native/render flake.lock test.sh
+      test/ci-skip-unchanged-cache.sh native/iroh/target -- native/iroh flake.lock test.sh test/iroh-helper.sh
+      test/ci-skip-unchanged-cache.sh /workspace/.cache/albedo-reference -- test/reference-daemon.sh flake.lock

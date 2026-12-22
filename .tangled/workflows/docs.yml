@@ -10,6 +10,7 @@ when:
 
 engine: microvm
 image: nixos
+runs_on: [orobas]
 
 environment:
   NIX_CONFIG: |
