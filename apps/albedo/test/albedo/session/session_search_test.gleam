@@ -1,13 +1,15 @@
 //// Session search and the children filter: text matches a working
 //// directory's last segment rather than any ancestor, and `children` splits
-//// roots from sessions with a parent. Both are predicates of one bounded
-//// membership query.
+//// roots from sessions with a parent. Transcript matches share the same page.
 
 import albedo/session/registry
 import albedo/session/session_collection
 import albedo/storage/core_store
+import albedo/storage/transcript_text
 import albedo/support/store_fixture
+import albedo_model as types
 import albedo_sdk/store
+import albedo_sdk/transcript_codec
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
@@ -56,6 +58,7 @@ fn listed(
 pub fn search_matches_a_working_directorys_last_segment_test() -> Nil {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
   let assert Ok(_) = registry.initialise_core(ledger)
+  let assert Ok(_) = transcript_text.install(ledger)
   seed(
     ledger,
     "root-proto",
@@ -80,6 +83,7 @@ pub fn search_matches_a_working_directorys_last_segment_test() -> Nil {
 pub fn the_children_filter_splits_roots_from_their_children_test() -> Nil {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
   let assert Ok(_) = registry.initialise_core(ledger)
+  let assert Ok(_) = transcript_text.install(ledger)
   seed(ledger, "root", "/Users/dawn/proj/ts-sdk")
   seed(ledger, "child", "/Users/dawn/.albedo/wt/tangled-ac1e677b/ts-sdk-proto")
   let assert Ok(Nil) =
@@ -96,5 +100,66 @@ pub fn the_children_filter_splits_roots_from_their_children_test() -> Nil {
   assert listed(ledger, Some("ts-sdk"), Some(True)) == ["child"]
   assert listed(ledger, Some("ts-sdk"), Some(False)) == ["root"]
 
+  assert store.close(ledger) == Ok(Nil)
+}
+
+fn message(ledger: store.Store, session: String, text: String) -> Nil {
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "INSERT INTO transcript(session,payload,row_class) VALUES(?,?,'user')",
+      [
+        sqlight.text(session),
+        sqlight.blob(transcript_codec.pack(types.User(text))),
+      ],
+    )
+  Nil
+}
+
+pub fn transcript_search_confirms_rows_before_paginating_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = registry.initialise_core(ledger)
+  let assert Ok(_) = transcript_text.install(ledger)
+  let assert Ok(_) = store_fixture.publish_defaults(ledger, [])
+  seed(ledger, "a", "/tmp/other")
+  seed(ledger, "b", "/tmp/other")
+  seed(ledger, "c", "/tmp/duplicated reads")
+  seed(ledger, "d", "/tmp/other")
+  // Every trigram is present, but not the phrase.
+  message(ledger, "a", "duplicated re and reads")
+  // The newest excerpt must win even across payload batches.
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 65)
+    INSERT INTO transcript(session,payload,row_class) SELECT 'b',?,'user' FROM n",
+      [
+        sqlight.blob(
+          transcript_codec.pack(types.User("older duplicated reads")),
+        ),
+      ],
+    )
+  message(ledger, "b", "fix DUPLICATED READS for \"café\"")
+  message(ledger, "c", "also duplicated reads")
+  transcript_text.drain(ledger, fn() { True })
+  message(ledger, "d", "pending duplicated reads")
+
+  let wanted = filter(Some("duplicated reads"), None)
+  let assert Ok(first) = session_collection.page(ledger, wanted, None, 1)
+  let assert [hit] = first.items
+  assert hit.info.id == "b"
+  let assert Some(excerpt) = hit.search_match
+  assert string.contains(excerpt, "fix DUPLICATED READS")
+  let assert Some(_) = first.next
+  let assert Ok(rest) = session_collection.page(ledger, wanted, first.next, 2)
+  let assert [named, pending] = rest.items
+  assert named.info.id == "c"
+  assert named.search_match == None
+  assert pending.info.id == "d"
+  assert rest.next == None
+  assert listed(ledger, wanted.search, None) == ["b", "c", "d"]
+  assert listed(ledger, wanted.search, Some(True)) == []
+  assert listed(ledger, Some("\"CAFÉ\""), None) == ["b"]
+  assert listed(ledger, Some("fé"), None) == []
   assert store.close(ledger) == Ok(Nil)
 }

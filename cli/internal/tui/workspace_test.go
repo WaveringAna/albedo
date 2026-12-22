@@ -115,6 +115,60 @@ func TestSearchDropsTheSavedSessionFilter(t *testing.T) {
 	}
 }
 
+// Leaving the list while a transcript search waits must not lose its answer:
+// the picker shows it when it opens again.
+func TestTranscriptSearchFinishesAwayFromThePicker(t *testing.T) {
+	before := fields.CurrentPreferences()
+	t.Cleanup(func() { fields.SetPreferences(before) })
+	fields.SetPreferences(fields.Preferences{})
+	row := testwire.Session("found", testwire.GenerationA, 0)
+	conn := commandTestConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		item := maps.Clone(row)
+		if r.URL.Query().Get("search") == "ttl" {
+			item["search_match"] = "the cache ttl was short"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{item}, "next": nil})
+	})
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{{ID: "found", Title: "Session", Workspace: "/work"}}}, nil, "/work", false, nil)
+	t.Cleanup(func() { app.Chat.Close() })
+	app.State = AppStateSessionPicker
+	app.updateSessionPickerItems()
+
+	arrived := make(chan tea.Msg, 256)
+	var start func(tea.Cmd)
+	start = func(cmd tea.Cmd) {
+		if cmd == nil {
+			return
+		}
+		go func() {
+			switch msg := cmd().(type) {
+			case nil:
+			case tea.BatchMsg:
+				for _, each := range msg {
+					start(each)
+				}
+			default:
+				arrived <- msg
+			}
+		}()
+	}
+	for _, r := range "ttl" {
+		_, cmd := app.Client.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		start(cmd)
+	}
+	app.State = AppStateChat
+	for answered := false; !answered; {
+		msg := <-arrived
+		_, answered = msg.(sessionlist.SearchMsg)
+		_, cmd := app.Client.Update(msg)
+		start(cmd)
+	}
+	if got := app.SessionPicker.Found["found"]; got != "the cache ttl was short" {
+		t.Fatalf("the picker found %q", got)
+	}
+}
+
 // The session list carries no configuration validators, so pinning,
 // renaming, archiving and deleting a listed row must read the session's
 // current validator before changing it, and the picker must show each change

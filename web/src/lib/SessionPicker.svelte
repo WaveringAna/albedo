@@ -13,6 +13,8 @@
   import Icon from './ui/foundation/Icon.svelte';
   import { FilterInput } from './sessions/filter-input.svelte';
   import FilterSuggest from './FilterSuggest.svelte';
+  import SearchMatch from './SearchMatch.svelte';
+  import { withTranscriptMatches } from './sessions/search-match';
   import { SessionSearch } from './sessions/session-search.svelte';
   import { notifications } from './sessions/notifications.svelte';
   import { sessions } from './sessions/sessions.svelte';
@@ -78,11 +80,16 @@
   const triaged = $derived(sorted.needs.length + sorted.working.length > 0);
   const found = $derived(
     query || filter.hasTyped
-      ? rank(shown, filter.parsed.text, (session) => [
-          session.name,
-          place(session.workspace),
-          session.id,
-        ])
+      ? withTranscriptMatches(
+          rank(shown, filter.parsed.text, (session) => [
+            session.name,
+            place(session.workspace),
+            session.id,
+          ]),
+          shown,
+          filter.parsed.text,
+          result.current,
+        )
       : [],
   );
   const tiles = $derived.by(() => {
@@ -107,9 +114,22 @@
     {#if query || filter.hasTyped}
       {#each found as session (session.id)}{@render row(session)}{/each}
       {#if result.more}
-        {#key result.items.length}<div use:reaching class="more"></div>{/key}
+        {#key result.items}<div use:reaching class="more"></div>{/key}
       {/if}
-      {#if !found.length && !result.loading}<p class="none">
+      {#if result.failed}
+        <div class="none">
+          <p role="alert">could not search sessions</p>
+          <Button
+            size="lg"
+            busy={result.loading}
+            onclick={() => result.retry()}
+          >
+            try again
+          </Button>
+        </div>
+      {:else if !found.length && !result.loading && !result.more}<p
+          class="none"
+        >
           nothing matches <span aria-hidden="true">(・_・ )</span>
         </p>{/if}
     {:else}
@@ -245,7 +265,12 @@
     aria-current={session.id === layout.session ? 'page' : undefined}
     onclick={() => select(session)}
   >
-    <span class="name">{session.name || 'untitled session'}</span>
+    <span class="stack">
+      <span class="name">{session.name || 'untitled session'}</span>
+      {#if session.search_match}
+        <SearchMatch match={session.search_match} query={result.text} />
+      {/if}
+    </span>
     {#if session.moved}<span class="when" title={sessionPlace(session)}>
         ↗ {session.moved.host}
       </span>{:else if session.move_pending}<span
@@ -387,6 +412,9 @@
     color: var(--muted);
     font-size: calc(var(--type-lg) * var(--ui-scale));
     text-align: center;
+  }
+  .none p {
+    margin: 0 0 var(--space-4);
   }
   .filter-bar {
     position: relative;

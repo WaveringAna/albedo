@@ -29,14 +29,6 @@ type DeletionResult struct {
 	Truncated  bool
 	Message    string
 }
-type PreviewItem struct {
-	Type    string
-	Preview string
-}
-type SessionPreview struct {
-	Items   []PreviewItem
-	Session *Session
-}
 type CreateSessionRequest struct {
 	Kind, Workspace, Provider, Model, Effort, Name, SourceSessionID, CheckpointID, ParentID, Address, Task, CyberAccess string
 	AssistantName                                                                                                       *string
@@ -512,20 +504,10 @@ func listSessions(ctx context.Context, conn *Connection, query protocol.ListSess
 	query.Limit = new(int64(200))
 	err := walkPages(func(next *string) (protocol.SessionPage, *string, error) {
 		query.Next = next
-		var page protocol.SessionPage
-		pageErr := executeRead(ctx, conn, operation{Name: "list sessions", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewListSessionsRequest(base, &query)
-		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page) })
+		page, pageErr := readSessionPage(ctx, conn, query)
 		return page, page.Next, pageErr
 	}, func(page protocol.SessionPage) error {
-		if page.Items == nil {
-			return fieldError("items")
-		}
 		for _, row := range page.Items {
-			if row.ID == "" || row.RootID == "" || row.Cursor != nil && (!validGeneration(row.Cursor.Generation) || row.Cursor.Sequence < 0) {
-				return fieldError("session ID")
-			}
-			// Summaries intentionally contain no configuration validator.
 			result = append(result, summaryValue(row))
 		}
 		return nil
@@ -536,42 +518,24 @@ func listSessions(ctx context.Context, conn *Connection, query protocol.ListSess
 	return result, nil
 }
 
-func GetSessionPreview(ctx context.Context, conn *Connection, id string, limit int) (SessionPreview, error) {
-	var wire protocol.Session
-	err := executeRead(ctx, conn, operation{Name: "read session preview", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSessionRequest(base, id, &protocol.GetSessionParams{Tail: new(int64(min(200, max(0, limit))))})
-	}, Policy: readRecovery}, func(data []byte) error { session, err := decodeSession(data); wire = session.wire; return err })
+// readSessionPage reads and checks one page of the session collection.
+func readSessionPage(ctx context.Context, conn *Connection, query protocol.ListSessionsParams) (protocol.SessionPage, error) {
+	var page protocol.SessionPage
+	err := executeRead(ctx, conn, operation{Name: "list sessions", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewListSessionsRequest(base, &query)
+	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page) })
 	if err != nil {
-		return SessionPreview{}, err
+		return page, err
 	}
-	session := sessionValue(wire)
-	items, err := previewItems(ctx, conn, id, wire.History.Items)
-	return SessionPreview{Items: items, Session: &session}, err
-}
-
-func previewItems(ctx context.Context, conn *Connection, id string, entries []protocol.HistoryEntry) ([]PreviewItem, error) {
-	// Long tool results arrive as references, read in full like the chat's.
-	decoded, err := decodeHistoryEntries(entries)
-	if err != nil {
-		return nil, err
+	if page.Items == nil {
+		return page, fieldError("items")
 	}
-	hydrated, err := hydrateHistory(ctx, conn, id, decoded)
-	if err != nil {
-		return nil, err
-	}
-	events, err := historyEvents(hydrated)
-	if err != nil {
-		return nil, err
-	}
-	items := []PreviewItem{}
-	for _, event := range events {
-		text := event.Text
-		if event.Type == EventTool {
-			text = event.ToolName + ": " + event.ToolResult
+	for _, row := range page.Items {
+		if row.ID == "" || row.RootID == "" || row.Cursor != nil && (!validGeneration(row.Cursor.Generation) || row.Cursor.Sequence < 0) {
+			return page, fieldError("session ID")
 		}
-		items = append(items, PreviewItem{Type: string(event.Type), Preview: text})
 	}
-	return items, nil
+	return page, nil
 }
 
 func summaryValue(row protocol.SessionSummary) Session {
@@ -869,12 +833,18 @@ func (f SessionFilter) KeepsPins() bool {
 		f.Pinned == nil && !asks(f.Archived)
 }
 
+func (f SessionFilter) params() protocol.ListSessionsParams {
+	return protocol.ListSessionsParams{
+		Worktree: f.Worktree, Pinned: f.Pinned, Archived: f.Archived,
+		Children: f.Children, Empty: f.Empty,
+	}
+}
+
 // ListSessionsUnder lists sessions under the filter. With keepPins, pinned
 // sessions left out by the saved worktree, children, or empty exclusions come
 // too, so a pin never disappears by default.
 func ListSessionsUnder(ctx context.Context, conn *Connection, filter SessionFilter, keepPins bool) ([]Session, error) {
-	query := protocol.ListSessionsParams{Worktree: filter.Worktree, Pinned: filter.Pinned, Archived: filter.Archived, Children: filter.Children, Empty: filter.Empty}
-	sessions, err := listSessions(ctx, conn, query)
+	sessions, err := listSessions(ctx, conn, filter.params())
 	if err != nil || !keepPins || !filter.KeepsPins() {
 		return sessions, err
 	}
@@ -892,6 +862,39 @@ func ListSessionsUnder(ctx context.Context, conn *Connection, filter SessionFilt
 		}
 	}
 	return sessions, nil
+}
+
+// SessionSearch asks the daemon for the sessions Text matches by name, id,
+// folder or transcript, under Filter.
+type SessionSearch struct {
+	Filter SessionFilter
+	Text   string
+}
+
+// SessionMatches is one page of a search, most recently active first.
+type SessionMatches struct {
+	// Excerpts holds each session found, by id, with the transcript text that
+	// matched; empty when the session matched some other way.
+	Excerpts map[string]string
+	// Next continues the search, empty after its last page.
+	Next string
+}
+
+// SearchSessions reads one page of a search, the first when next is empty.
+func SearchSessions(ctx context.Context, conn *Connection, search SessionSearch, next string) (SessionMatches, error) {
+	query := search.Filter.params()
+	query.Search = &search.Text
+	query.Limit = new(int64(50))
+	query.Next = optionalText(next)
+	page, err := readSessionPage(ctx, conn, query)
+	if err != nil {
+		return SessionMatches{}, err
+	}
+	matches := SessionMatches{Excerpts: make(map[string]string, len(page.Items)), Next: value(page.Next)}
+	for _, row := range page.Items {
+		matches.Excerpts[row.ID] = value(row.SearchMatch)
+	}
+	return matches, nil
 }
 
 type (

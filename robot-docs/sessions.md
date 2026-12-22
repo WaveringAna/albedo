@@ -6,6 +6,24 @@ in the store. [`session.gleam`](../apps/albedo/src/albedo/session.gleam) defines
 the actor messages and public calls. [The harness runtime](runtime.md) owns the
 prepared composition and kernel.
 
+## Session search
+
+[`session_collection`](../apps/albedo/src/albedo/session/session_collection.gleam)
+selects a [collection page](../docs/http-sessions.md#collection-reads) in one
+snapshot. For a search of at least three Unicode scalars,
+[`session_search`](../apps/albedo/src/albedo/session/session_search.gleam)
+merges metadata matches with transcript matches. It reads
+[indexed candidates and pending rows](../apps/albedo/src/albedo/storage/transcript_rows/sql/search_rows.sql)
+in descending sequence order. It applies the collection filters and cursor
+before reading
+[bounded batches of payloads](../apps/albedo/src/albedo/storage/transcript_rows/sql/search_payloads.sql).
+
+The [trigram index](agent-sessions.md#messages-and-resources) has no positions.
+Confirm the literal text against the same
+[rendered row](../packages/albedo_sdk/src/albedo_sdk/search.gleam) the
+transcript tools read. Keep the best page and one more match in collection order
+across batches. An old transcript row can belong to a recently active session.
+
 ## Activity lifecycle
 
 [`turn.Activity`](../apps/albedo/src/albedo/session/turn.gleam) has three

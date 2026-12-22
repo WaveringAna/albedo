@@ -23,6 +23,7 @@ import albedo/observation/bus_queues.{type Bus, type Subscription}
 import albedo/session/registry
 import albedo/session/session_collection
 import albedo/storage/core_store
+import albedo/storage/transcript_text
 import albedo/support/poll
 import albedo/support/store_fixture
 import albedo_property
@@ -100,6 +101,7 @@ pub fn a_stale_refresh_keeps_new_members_until_a_fresh_refresh_test() -> Nil {
 pub fn membership_keeps_a_session_that_moves_above_a_page_cursor_test() -> Nil {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
   let assert Ok(_) = registry.initialise_core(ledger)
+  let assert Ok(_) = transcript_text.install(ledger)
   let assert Ok(Nil) =
     store.query(ledger, fn(db) {
       albedo_sqlite.exec(

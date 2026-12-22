@@ -209,6 +209,10 @@ pub fn summary(
           json.nullable(option.map(live, fn(live) { live.cursor }), cursor),
         ),
       ],
+      case durable.search_match {
+        None -> []
+        Some(text) -> [#("search_match", json.string(text))]
+      },
       acp,
     ]),
   )

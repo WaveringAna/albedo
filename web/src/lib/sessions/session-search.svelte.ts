@@ -41,10 +41,17 @@ export class SessionSearch {
       : '',
   );
   #inflight: AbortController | undefined;
+  #answered = $state.raw({ key: '', text: '' });
   /** Whether the daemon holds matches beyond those shown. */
   more = $derived(this.#next !== null);
   loading = $derived(this.#settling || this.#fetching);
   items = $derived(this.#wanted ? this.#found : sessions.list);
+  /** The search text `items` answer: the last query's while a new one settles. */
+  text = $derived(this.#wanted ? this.#answered.text : '');
+  /** Whether `items` answer the query as it stands. */
+  current = $derived(this.#answered.key === this.#key);
+  /** Whether the last read failed, until the next one succeeds or the query changes. */
+  failed = $state(false);
 
   constructor(typed: () => SessionFilter, text: () => string = () => '') {
     this.#typed = typed;
@@ -59,6 +66,7 @@ export class SessionSearch {
       if (key !== shown) {
         shown = key;
         this.#next = null;
+        this.failed = false;
       }
       if (!asked) {
         this.#settling = false;
@@ -80,12 +88,18 @@ export class SessionSearch {
 
   /** Shows the next page of matches. */
   async load() {
-    if (this.#wanted && this.#next && !this.loading)
+    if (this.#next) await this.retry();
+  }
+
+  /** Reads on from what is shown: the next page, or the first when there is none. */
+  async retry() {
+    if (this.#wanted && !this.loading)
       await this.#read(this.#wanted, this.#next);
   }
 
   async #read(wanted: Asked, after: string | null) {
     const controller = (this.#inflight = new AbortController());
+    const key = this.#key;
     this.#fetching = true;
     try {
       const page = await listSessions(controller.signal, {
@@ -97,8 +111,11 @@ export class SessionSearch {
       if (controller.signal.aborted) return;
       this.#found = after ? [...this.#found, ...page.items] : page.items;
       this.#next = page.next;
+      this.#answered = { key, text: wanted.search };
+      this.failed = false;
     } catch {
       if (controller.signal.aborted) return;
+      this.failed = true;
       if (!after) {
         this.#found = [];
         this.#next = null;

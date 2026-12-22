@@ -79,7 +79,7 @@ pub fn candidates(
   needle: String,
 ) -> Result(Option(Set(String)), String) {
   use _ <- result.try(storage.permit(ledger, "albedo_sdk/search", "candidates"))
-  case list.unique(trigrams(string.to_utf_codepoints(needle))) {
+  case index_terms(needle) {
     [] -> Ok(None)
     trigrams ->
       storage.reading(ledger, transcript_of(ledger).candidates(
@@ -92,6 +92,11 @@ pub fn candidates(
 }
 
 const candidate_rows = 50_000
+
+/// Distinct trigrams of a lowercased search string.
+pub fn index_terms(needle: String) -> List(String) {
+  list.unique(trigrams(string.to_utf_codepoints(needle)))
+}
 
 /// Each run of three code points in `points`, as the trigram tokenizer
 /// splits text.
@@ -257,13 +262,21 @@ pub fn running_call(
 fn visit(scan: Scan(a), acc: a, row: #(Int, BitArray)) -> a {
   let #(seq, payload) = row
   use <- bool.guard(!scan.wants(acc), acc)
-  let text =
-    transcript_codec.unpack(payload, fn(_) { Error(Nil) })
-    |> result.map(tool.row_text)
-    |> result.unwrap("")
-  case string.contains(string.lowercase(text), scan.needle) {
-    True -> scan.step(acc, Match(seq, text))
-    False -> acc
+  case matching_text(payload, scan.needle) {
+    Some(text) -> scan.step(acc, Match(seq, text))
+    None -> acc
+  }
+}
+
+/// Returns the rendered row only if it contains the lowercased needle.
+pub fn matching_text(payload: BitArray, needle: String) -> Option(String) {
+  use input <- option.then(
+    transcript_codec.unpack(payload, fn(_) { Error(Nil) }) |> option.from_result,
+  )
+  let text = tool.row_text(input)
+  case string.contains(string.lowercase(text), needle) {
+    True -> Some(text)
+    False -> None
   }
 }
 

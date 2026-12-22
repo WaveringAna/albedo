@@ -8,6 +8,7 @@ import albedo/refusal.{type Refusal}
 import albedo/session/family
 import albedo/session/session_configuration
 import albedo/session/session_lookup
+import albedo/session/session_search
 import albedo/settings/live_output
 import albedo/storage/mail
 import albedo/storage/session_prompts
@@ -61,6 +62,7 @@ pub type Item {
     created_at: Option(Int),
     activity_at: Option(Int),
     preview: conversation.Preview,
+    search_match: Option(String),
     blocking_reason: Option(String),
     current_request: Option(mail.Request),
     acp: Bool,
@@ -91,11 +93,11 @@ pub fn page(
   limit: Int,
 ) -> Result(Page, Refusal) {
   store.snapshot(ledger, fn(db) {
-    use selected <- result.try(select_in(db, filter, after, limit))
-    let #(rows, group) = selected
     let limit = int.clamp(limit, 1, 200)
+    use selected <- result.try(select_in(db, filter, after, limit + 1))
+    let #(session_search.Matches(rows, excerpts), group) = selected
     let shown = list.take(rows, limit)
-    use items <- result.try(load_items_in(db, shown))
+    use items <- result.try(load_items_in(db, shown, excerpts))
     Ok(Page(
       items,
       case list.length(rows) > limit {
@@ -110,6 +112,7 @@ pub fn page(
 fn load_items_in(
   db: sqlight.Connection,
   shown: List(Key),
+  excerpts: Dict(String, String),
 ) -> Result(List(Item), Refusal) {
   case shown {
     [] -> Ok([])
@@ -145,7 +148,15 @@ fn load_items_in(
       let blocking = group_blocking(blocking_rows)
       let pending_moves = group_pending_moves(move_rows)
       list.try_map(rows, fn(row) {
-        build_item(row, selections, blocking, pending_moves, roots, requests)
+        build_item(
+          row,
+          selections,
+          blocking,
+          pending_moves,
+          roots,
+          requests,
+          excerpts,
+        )
       })
     }
   }
@@ -232,6 +243,7 @@ fn build_item(
   pending_moves: Dict(String, #(String, String)),
   roots: Dict(String, #(String, Int)),
   requests: Dict(String, mail.Request),
+  excerpts: Dict(String, String),
 ) -> Result(Item, Refusal) {
   use metadata <- result.try(
     session_prompts.decode_metadata_with_legacy(
@@ -289,6 +301,7 @@ fn build_item(
     created_at: row.created,
     activity_at: row.activity,
     preview:,
+    search_match: dict.get(excerpts, row.id) |> option.from_result,
     blocking_reason: dict.get(blocking, row.id) |> option.from_result,
     current_request: dict.get(requests, row.id) |> option.from_result,
     acp: row.acp == 1,
@@ -351,17 +364,27 @@ fn row_family(
   )
 }
 
-/// Membership is one query in one snapshot, never pages across mutable ranks.
-/// Only identifiers are retained; metadata and live observations are not read.
+/// Read membership in one snapshot, without loading live observations.
 pub fn ids(
   ledger: store.Store,
   filter: Filter,
 ) -> Result(List(String), Refusal) {
   store.snapshot(ledger, fn(db) {
-    use selection <- result.try(filter_in(db, filter))
-    let #(predicates, _) = selection
-    session_collection_sql.filtered_ids(db:, predicates:)
-    |> refusal.storage
+    case filter.search {
+      None -> {
+        use #(predicates, _) <- result.try(filter_in(db, filter))
+        session_collection_sql.filtered_ids(db:, predicates:) |> refusal.storage
+      }
+      Some(_) -> {
+        use #(matches, _) <- result.map(select_in(
+          db,
+          filter,
+          None,
+          9_223_372_036_854_775_807,
+        ))
+        list.map(matches.keys, fn(key) { key.id })
+      }
+    }
   })
 }
 
@@ -417,28 +440,16 @@ fn filter_in(
       sqlight.text(group.root_id),
     ])
   }
-  let search = case filter.search {
-    None -> #("", [])
-    Some(text) -> #(session_collection_sql.search_predicate, [
-      sqlight.text(text),
-      sqlight.text(text),
-      sqlight.text(text),
-      sqlight.text(text),
-    ])
-  }
-  let ids = fn(values) {
-    sqlight.text(json.to_string(json.array(values, json.string)))
-  }
   let include =
     value_clause(
       filter.include_ids,
       session_collection_sql.include_predicate,
-      ids,
+      ids_value,
     )
   let exclude = case filter.exclude_ids {
     [] -> #("", [])
     values -> #(session_collection_sql.exclude_predicate, [
-      ids(values),
+      ids_value(values),
     ])
   }
   let clauses = [
@@ -456,7 +467,6 @@ fn filter_in(
       session_collection_sql.workspace_predicate,
       sqlight.text,
     ),
-    search,
     value_clause(
       filter.archived,
       session_collection_sql.archived_predicate,
@@ -488,13 +498,16 @@ fn filter_in(
   ))
 }
 
+fn ids_value(values: List(String)) -> sqlight.Value {
+  sqlight.text(json.to_string(json.array(values, json.string)))
+}
+
 fn select_in(
   db: sqlight.Connection,
   filter: Filter,
   after: Option(Key),
   limit: Int,
-) -> Result(#(List(Key), Option(family.Facts)), Refusal) {
-  let limit = int.clamp(limit, 1, 200) + 1
+) -> Result(#(session_search.Matches, Option(family.Facts)), Refusal) {
   use selection <- result.try(filter_in(db, filter))
   let #(predicates, group) = selection
   let cursor = case after, filter.frequent {
@@ -521,7 +534,24 @@ fn select_in(
     True -> session_collection_sql.filtered_frequent
     False -> session_collection_sql.filtered_recent
   }
-  select(db, predicates, limit)
-  |> refusal.storage
-  |> result.map(fn(rows) { #(rows, group) })
+  let metadata = case filter.search {
+    None -> predicates
+    Some(text) -> [
+      #(
+        session_collection_sql.search_predicate,
+        list.repeat(sqlight.text(text), 4),
+      ),
+      ..predicates
+    ]
+  }
+  use keys <- result.try(select(db, metadata, limit) |> refusal.storage)
+  let candidates = fn(ids) {
+    let include = #(session_collection_sql.include_predicate, [ids_value(ids)])
+    select(db, [include, ..predicates], list.length(ids))
+  }
+  use matches <- result.map(
+    session_search.merge(db, filter.search, keys, limit, candidates)
+    |> refusal.storage,
+  )
+  #(matches, group)
 }

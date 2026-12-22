@@ -176,6 +176,54 @@ pub fn range_before(
   )
 }
 
+/// Generated from src/albedo/storage/transcript_rows/sql/search_payloads.sql
+pub type SearchPayloadsRow {
+  SearchPayloadsRow(session: String, seq: Int, payload: BitArray)
+}
+
+/// Generated from src/albedo/storage/transcript_rows/sql/search_payloads.sql
+pub fn search_payloads(
+  db db: sqlight.Connection,
+  seqs seqs: String,
+  bytes bytes: Int,
+) -> Result(List(SearchPayloadsRow), String) {
+  albedo_sqlite.rows(
+    "SELECT session, seq, payload FROM transcript WHERE seq IN ( SELECT seq FROM ( SELECT t.seq, length(t.payload) AS size, SUM(length(t.payload)) OVER (ORDER BY wanted.key) AS total FROM json_each(@seqs) wanted CROSS JOIN transcript t ON t.seq = wanted.value ) WHERE total - size < @bytes ) ORDER BY seq DESC",
+    on: db,
+    with: [sqlight.text(seqs), sqlight.int(bytes)],
+    expecting: {
+      use session <- decode.field(0, decode.string)
+      use seq <- decode.field(1, decode.int)
+      use payload <- decode.field(2, decode.bit_array)
+      decode.success(SearchPayloadsRow(session:, seq:, payload:))
+    },
+  )
+}
+
+/// Generated from src/albedo/storage/transcript_rows/sql/search_rows.sql
+pub type SearchRowsRow {
+  SearchRowsRow(session: String, seq: Int)
+}
+
+/// Generated from src/albedo/storage/transcript_rows/sql/search_rows.sql
+pub fn search_rows(
+  db db: sqlight.Connection,
+  query query: String,
+  before before: Int,
+  limit limit: Int,
+) -> Result(List(SearchRowsRow), String) {
+  albedo_sqlite.rows(
+    "SELECT t.session, t.seq FROM ( SELECT rowid AS seq FROM transcript_text WHERE transcript_text MATCH (@query || '') AND rowid <= @before UNION ALL SELECT seq FROM transcript_text_pending WHERE seq <= @before ORDER BY seq DESC LIMIT @limit ) AS hits CROSS JOIN transcript t ON t.seq = hits.seq ORDER BY hits.seq DESC",
+    on: db,
+    with: [sqlight.text(query), sqlight.int(before), sqlight.int(limit)],
+    expecting: {
+      use session <- decode.field(0, decode.string)
+      use seq <- decode.field(1, decode.int)
+      decode.success(SearchRowsRow(session:, seq:))
+    },
+  )
+}
+
 /// Generated from src/albedo/storage/transcript_rows/sql/seqs.sql
 pub fn seqs(
   db db: sqlight.Connection,

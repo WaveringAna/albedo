@@ -567,6 +567,7 @@ pub fn encode_session_location(value: SessionLocation) -> json.Json {
 /// The `SessionSummary` schema.
 pub type SessionSummary {
   SessionSummary(
+    search_match: option.Option(String),
     configuration_etag: common.ETag,
     prompts: option.Option(PromptMetadata),
     assistant_name: option.Option(common.AssistantName),
@@ -603,6 +604,7 @@ pub type SessionSummary {
 
 pub fn encode_session_summary(value: SessionSummary) -> json.Json {
   albedo_wire.object([
+    albedo_wire.optional("search_match", value.search_match, json.string),
     albedo_wire.required(
       "configuration_etag",
       common.encode_e_tag(value.configuration_etag),
@@ -2004,6 +2006,7 @@ pub fn encode_pending_input_kind(value: PendingInputKind) -> json.Json {
 /// The `Session` schema.
 pub type Session {
   Session(
+    search_match: option.Option(String),
     configuration_etag: common.ETag,
     prompts: option.Option(PromptMetadata),
     assistant_name: option.Option(common.AssistantName),
@@ -2054,6 +2057,7 @@ pub type Session {
 
 pub fn encode_session(value: Session) -> json.Json {
   albedo_wire.object([
+    albedo_wire.optional("search_match", value.search_match, json.string),
     albedo_wire.required(
       "configuration_etag",
       common.encode_e_tag(value.configuration_etag),

@@ -337,6 +337,7 @@ ${sessionMenu('cm1')}`,
     do: [
       'show what waits on you first',
       'keep the current session marked with aria-current',
+      'show the words that matched when a search found a session by its transcript',
     ],
     dont: [
       'put actions on rows that only appear on hover with no other way to reach them',

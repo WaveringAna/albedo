@@ -3,6 +3,7 @@
 package sessions
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"testing"
@@ -28,6 +29,12 @@ func init() {
 			m.SetSessions([]daemon.Session{{ID: "unicode", Title: "日本語 café c++", Workspace: "/tmp/𐐀-search"}}, nil)
 		}, tuishots.TypedKeys("café")...)},
 		tuishots.State{Name: "no-match", View: sessionsShot(nil, tuishots.TypedKeys("zzz")...)},
+		tuishots.State{Name: "transcript-searching", View: sessionsShot(func(m *Viewer) { searchable(m, daemon.SessionMatches{}, nil) }, tuishots.TypedKeys("ttl was")...)},
+		tuishots.State{Name: "transcript-matches", View: searchedShot(daemon.SessionMatches{Next: "page 2", Excerpts: map[string]string{
+			"live": "the cache ttl was racing the stamp, so a slow runner saw the entry expire",
+			"week": "I read the folder picker spec twice and then went back to the notes on expiry:\n\x1b[31mthe TTL was\x1b[0m never written down anywhere",
+		}}, nil, "ttl was")},
+		tuishots.State{Name: "transcript-failed", View: searchedShot(daemon.SessionMatches{}, errors.New("daemon connection unavailable"), "warm")},
 		tuishots.State{Name: "action-row", View: sessionsShot(func(m *Viewer) { m.focus("new") })},
 		tuishots.State{Name: "preview-loading", View: sessionsShot(func(m *Viewer) { m.focus("week") })},
 		tuishots.State{Name: "renaming", View: sessionsShot(nil, ctrl('r'))},
@@ -144,6 +151,23 @@ func sessionsShot(setup func(*Viewer), keys ...tea.Msg) func(width, height int) 
 			m, _ = m.Update(key)
 		}
 		return m.FilterOverlay(m.View())
+	}
+}
+
+// searchable answers the viewer's transcript searches with one page.
+func searchable(m *Viewer, page daemon.SessionMatches, err error) {
+	m.Search = func(context.Context, daemon.SessionSearch, string) (daemon.SessionMatches, error) { return page, err }
+}
+
+// searchedShot draws the list after a transcript search has answered.
+func searchedShot(page daemon.SessionMatches, err error, query string) func(width, height int) string {
+	return func(width, height int) string {
+		m := sessionsModel(width, height, func(m *Viewer) { searchable(m, page, err) })
+		for _, key := range tuishots.TypedKeys(query) {
+			m, _ = m.Update(key)
+		}
+		m, _ = m.Update(m.handleSearchDue(SearchDueMsg{request: m.search.request})())
+		return m.View()
 	}
 }
 

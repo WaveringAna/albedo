@@ -16,6 +16,53 @@ import (
 	"albedo/cli/internal/daemon/protocol"
 )
 
+type PreviewItem struct {
+	Type    string
+	Preview string
+}
+type SessionPreview struct {
+	Items   []PreviewItem
+	Session *Session
+}
+
+func GetSessionPreview(ctx context.Context, conn *Connection, id string, limit int) (SessionPreview, error) {
+	var wire protocol.Session
+	err := executeRead(ctx, conn, operation{Name: "read session preview", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
+		return protocol.NewGetSessionRequest(base, id, &protocol.GetSessionParams{Tail: new(int64(min(200, max(0, limit))))})
+	}, Policy: readRecovery}, func(data []byte) error { session, err := decodeSession(data); wire = session.wire; return err })
+	if err != nil {
+		return SessionPreview{}, err
+	}
+	session := sessionValue(wire)
+	items, err := previewItems(ctx, conn, id, wire.History.Items)
+	return SessionPreview{Items: items, Session: &session}, err
+}
+
+func previewItems(ctx context.Context, conn *Connection, id string, entries []protocol.HistoryEntry) ([]PreviewItem, error) {
+	// Long tool results arrive as references, read in full like the chat's.
+	decoded, err := decodeHistoryEntries(entries)
+	if err != nil {
+		return nil, err
+	}
+	hydrated, err := hydrateHistory(ctx, conn, id, decoded)
+	if err != nil {
+		return nil, err
+	}
+	events, err := historyEvents(hydrated)
+	if err != nil {
+		return nil, err
+	}
+	items := []PreviewItem{}
+	for _, event := range events {
+		text := event.Text
+		if event.Type == EventTool {
+			text = event.ToolName + ": " + event.ToolResult
+		}
+		items = append(items, PreviewItem{Type: string(event.Type), Preview: text})
+	}
+	return items, nil
+}
+
 type HistoryPage struct {
 	Older  string
 	Events []StreamEvent

@@ -1104,7 +1104,17 @@ each negated with a leading `-`, plus `wt` as shorthand for `worktree`).
 [`parseQuery`](../web/src/lib/api/session-filter.ts) extracts those tokens and
 passes the remaining text to the daemon, so results are not limited to sessions
 already in the list. Search text matches a display name, an ID prefix, or the
-last segment of the working directory.
+last segment of the working directory. Text of three or more characters also
+matches literally, ignoring case, inside a transcript row.
+
+A session found only by its transcript carries `search_match`, an excerpt that
+the sidebar and phone picker draw with
+[`SearchMatch`](../web/src/lib/SearchMatch.svelte) under its name. The phone
+picker ranks names itself, so
+[`withTranscriptMatches`](../web/src/lib/sessions/search-match.ts) adds those
+sessions after the ranked ones. The app palette does the same after `@`, with
+the excerpt as the detail. In its mixed list they come after the commands, so
+Enter still runs a typed command.
 
 [`FilterMenu`](../web/src/lib/FilterMenu.svelte) opens a dropdown from the
 funnel at the end of each search field, opening upward in the phone picker.
@@ -1129,9 +1139,13 @@ when the box is empty, and chips show only what currently applies.
 When that filter differs from the default or the query contains text,
 [`SessionSearch`](../web/src/lib/sessions/session-search.svelte.ts) requests
 results from the daemon with `search` set. It fetches fifty at a time, and the
-sidebar requests the next page as its end scrolls into view. Otherwise the
-shared list serves the query. Do not filter a list in the client by any field
-omitted from the summary, because the list holds only the newest sessions.
+sidebar and phone picker request the next page as their end scrolls into view.
+While a changed query settles, the previous rows stay on screen and their
+excerpts mark the query they answer. The phone picker drops an older transcript
+match whose excerpt lacks the new text. A failed read shows an error with a
+retry, and a failed later page keeps the rows before it. Otherwise the shared
+list serves the query. Do not filter a list in the client by any field omitted
+from the summary, because the list holds only the newest sessions.
 
 [New session](../web/src/lib/NewSession.svelte) uses only the saved worktree
 token when requesting [recent workspaces](workspaces.md#browsing), and does not

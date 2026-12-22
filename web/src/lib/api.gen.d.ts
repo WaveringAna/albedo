@@ -863,7 +863,7 @@ export interface paths {
         };
         /**
          * Browse sessions or watch collection changes
-         * @description Parent and family are exclusive. `children=true` lists only child sessions and `children=false` only roots; omitted lists both. `search` matches a title, an id prefix, or the last segment of the working directory. A `sessions` follow on GET /events watches the list. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
+         * @description Parent and family are exclusive. `children=true` lists only child sessions and `children=false` only roots; omitted lists both. `search` matches a title, an id prefix, or the last segment of the working directory. With at least three Unicode scalars it also matches literal text within a transcript row, ignoring case. A `sessions` follow on GET /events watches the list. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
          */
         get: operations["listSessions"];
         put?: never;
@@ -4694,6 +4694,8 @@ export interface components {
         };
         /** @description Session live fields and cursor are captured together. ACP attachment metadata is read separately. Extra response fields may be ignored. */
         SessionSummary: {
+            /** @description Excerpt of a matching transcript row when the session matched `search` by transcript rather than by name, id or folder. */
+            search_match?: string;
             configuration_etag: components["schemas"]["ETag"];
             /** @description Bounded metadata of the immutable prompt values on this session. */
             prompts?: components["schemas"]["PromptMetadata"] | null;

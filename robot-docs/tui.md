@@ -293,7 +293,23 @@ result. A token typed in the search (`is:worktree`, `is:pinned`, `is:archived`,
 `is:children`, or `is:empty`, with an optional leading `-`) replaces the saved
 one for its field and is excluded from the words matched.
 
-When the query changes, the screen fetches a fresh list from the daemon through
+Each key matches the listed rows at once. Search text of 3 to 256 characters
+also searches transcripts: after a 250 ms pause in typing,
+[`SearchSessions`](../cli/internal/daemon/sessions.go) asks the daemon for one
+page of sessions under the same filter, or among archived sessions in the
+archive. The rows it finds join the local matches in the list's own order. A row
+found by its transcript shows the matching text over its model and folder
+columns, and its preview shows more of it above the conversation. The client
+strips control characters and escapes from that text.
+
+Moving to the last row reads the next page. A failed read leaves the rows in
+place and shows the error in the footer, and another key on the last row tries
+again. Changing the text or filter cancels the read in progress. Until the new
+search answers, rows whose excerpt contains the new text stay listed. The
+[search state](../cli/internal/tui/screens/pickers/sessions/session_search.go)
+belongs to the picker, so an answer that arrives on another screen is kept.
+
+When the filter changes, the screen fetches a fresh list from the daemon through
 [`ListSessionsUnder`](../cli/internal/daemon/sessions.go) and shows the active
 tokens as chips below the search box. Whitespace after a complete token promotes
 it to a chip, including Unicode spaces in pasted text. Press `ctrl+t` to open a

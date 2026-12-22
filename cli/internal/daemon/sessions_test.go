@@ -276,6 +276,36 @@ func summary(t *testing.T, id string) map[string]any {
 	return out
 }
 
+func TestSearchSessionsReadsOnePage(t *testing.T) {
+	var queries []string
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/server" {
+			_, _ = writer.Write([]byte(readyServer))
+			return
+		}
+		queries = append(queries, request.URL.Query().Encode())
+		matched := summary(t, "transcript")
+		matched["search_match"] = "the duplicated reads"
+		_ = json.NewEncoder(writer).Encode(map[string]any{"items": []any{matched, summary(t, "title")}, "next": "page-3"})
+	}))
+	defer server.Close()
+	snapshot := ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port, Token: "token", Version: ProtocolVersion}
+	conn := NewConnection(snapshot, func(context.Context) (ConnectionSnapshot, error) { return snapshot, nil })
+	defer conn.HTTPClient().CloseIdleConnections()
+
+	_, filter := ParseSessionQuery("-is:archived")
+	matches, err := SearchSessions(context.Background(), conn, SessionSearch{Text: "duplicated reads", Filter: filter}, "page-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"archived=false&limit=50&next=page-2&search=duplicated+reads"}; !slices.Equal(queries, want) {
+		t.Errorf("asked %q, want %q", queries, want)
+	}
+	if want := map[string]string{"transcript": "the duplicated reads", "title": ""}; matches.Next != "page-3" || !maps.Equal(matches.Excerpts, want) {
+		t.Errorf("found %+v", matches)
+	}
+}
+
 func TestListSessionsUnderAddsThePinnedSessionsAFilterWouldDrop(t *testing.T) {
 	var mu sync.Mutex
 	var queries []string

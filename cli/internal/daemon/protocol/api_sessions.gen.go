@@ -627,7 +627,10 @@ type Session struct {
 	Role            string          `json:"role"`
 
 	// RootID Opaque identity. Never infer a resource type or route from its contents.
-	RootID        ID             `json:"root_id"`
+	RootID ID `json:"root_id"`
+
+	// SearchMatch Excerpt of a matching transcript row when the session matched `search` by transcript rather than by name, id or folder.
+	SearchMatch   *string        `json:"search_match,omitempty"`
 	ShellCommands []ShellCommand `json:"shell_commands"`
 	SideQuestion  *SideQuestion  `json:"side_question,omitempty" nullable:"true"`
 	Status        SessionStatus  `json:"status"`
@@ -908,8 +911,11 @@ type SessionSummary struct {
 	Role            string          `json:"role"`
 
 	// RootID Opaque identity. Never infer a resource type or route from its contents.
-	RootID ID            `json:"root_id"`
-	Status SessionStatus `json:"status"`
+	RootID ID `json:"root_id"`
+
+	// SearchMatch Excerpt of a matching transcript row when the session matched `search` by transcript rather than by name, id or folder.
+	SearchMatch *string       `json:"search_match,omitempty"`
+	Status      SessionStatus `json:"status"`
 
 	// Tier The provider extension's tier id for this session. Null follows the provider's default tier.
 	Tier *string `json:"tier,omitempty" nullable:"true"`

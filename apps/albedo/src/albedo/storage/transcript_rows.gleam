@@ -259,16 +259,19 @@ fn window_hit(
 const sparse_candidate_rows = 4096
 
 /// Each trigram is quoted for the index's query syntax.
+pub fn index_query(trigrams: List(String)) -> String {
+  list.map(trigrams, fn(trigram) {
+    "\"" <> string.replace(trigram, "\"", "\"\"") <> "\""
+  })
+  |> string.join(" AND ")
+}
+
 fn candidates(
   db: sqlight.Connection,
   trigrams: List(String),
   limit: Int,
 ) -> Result(Option(List(String)), String) {
-  let query =
-    list.map(trigrams, fn(trigram) {
-      "\"" <> string.replace(trigram, "\"", "\"\"") <> "\""
-    })
-    |> string.join(" AND ")
+  let query = index_query(trigrams)
   use count <- result.try(transcript_rows_sql.candidate_count(
     db:,
     query:,

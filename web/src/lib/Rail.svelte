@@ -17,6 +17,7 @@
   import FilterMenu from './FilterMenu.svelte';
   import { FilterInput } from './sessions/filter-input.svelte';
   import FilterSuggest from './FilterSuggest.svelte';
+  import SearchMatch from './SearchMatch.svelte';
   import { SessionSearch } from './sessions/session-search.svelte';
   import { sessions } from './sessions/sessions.svelte';
 
@@ -296,7 +297,14 @@
     {#if sessions.problem}<p class="none" role="alert">
         {sessions.problem}
       </p>{/if}
-    {#if sessions.loaded && !result.loading && visible.length === 0 && (!(query || filter.effective.archived) || archived.length === 0)}
+    {#if result.failed}
+      <div class="none">
+        <p role="alert">could not search sessions</p>
+        <Button busy={result.loading} onclick={() => result.retry()}>
+          try again
+        </Button>
+      </div>
+    {:else if sessions.loaded && !result.loading && !result.more && visible.length === 0 && (!(query || filter.effective.archived) || archived.length === 0)}
       <p class="none">
         {query || filter.hasTyped ? 'nothing matches' : 'no sessions yet'}
         <span aria-hidden="true">
@@ -307,7 +315,7 @@
       {#each { length: 6 } as _}<div class="ghost"></div>{/each}
     {/if}
     {#if result.more}
-      {#key result.items.length}<div class="more" use:reaching></div>{/key}
+      {#key result.items}<div class="more" use:reaching></div>{/key}
     {/if}
   </nav>
 </aside>
@@ -357,6 +365,11 @@
         <span class="when">{ago(session.activity_at)}</span>
       {/if}
       <span class="where">{sessionPlace(session)}</span>
+      {#if session.search_match}
+        <span class="matched">
+          <SearchMatch match={session.search_match} query={result.text} />
+        </span>
+      {/if}
     </button>
     <span class="actions">
       <Button
@@ -485,7 +498,7 @@
   .main {
     display: grid;
     grid-template-columns: 1fr auto;
-    grid-template-areas: 'name when' 'where where';
+    grid-template-areas: 'name when' 'where where' 'match match';
     align-items: baseline;
     gap: 0 var(--space-5);
     width: 100%;
@@ -626,10 +639,18 @@
     white-space: nowrap;
     text-overflow: ellipsis;
   }
+  .matched {
+    grid-area: match;
+    min-width: 0;
+    margin-top: var(--space-1);
+  }
   .none {
     margin: var(--space-6) var(--space-4);
     color: var(--muted);
     font-size: calc(var(--type-md) * var(--ui-scale));
+  }
+  .none p {
+    margin: 0 0 var(--space-4);
   }
   /* While the list loads: rows' shapes, shimmering. */
   .ghost {

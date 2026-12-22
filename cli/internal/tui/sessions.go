@@ -27,7 +27,7 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 	switch msg := msg.(type) {
 	case sessionFactsMsg:
 		return m.handleSessionFactsMsg(msg), true
-	case sessionlist.PreviewMsg:
+	case sessionlist.PreviewMsg, sessionlist.SearchDueMsg, sessionlist.SearchMsg:
 		var cmd tea.Cmd
 		m.SessionPicker, cmd = m.SessionPicker.Update(msg)
 		return cmd, true

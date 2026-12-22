@@ -67,7 +67,11 @@ projections.
 - `children=true` keeps only sessions with a parent, while `children=false`
   keeps only roots; without it both are listed.
 - `search` matches display names, ID prefixes, and the last segment of the
-  working directory so callers can find a session by its folder name.
+  working directory. At three Unicode scalars or more it also looks for the
+  literal text in each transcript row, ignoring case. For example,
+  `duplicated reads` finds that phrase but not `reads were duplicated`. A
+  transcript-only match includes `search_match`, an excerpt from the newest
+  matching row. Each session appears once, in the requested sort order.
 - `sort` defaults to `activity`. `frequent` sorts by opens, activity, and ID,
   while pinned state remains available for client grouping.
 

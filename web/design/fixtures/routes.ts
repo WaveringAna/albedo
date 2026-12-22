@@ -8,8 +8,23 @@ type Schema = components['schemas'];
 type Route = [
   method: string,
   path: RegExp,
-  answer: (match: string[]) => unknown,
+  answer: (match: string[], url: URL) => unknown,
 ];
+
+/** The listed sessions a search finds, by name or by what their transcript says. */
+function found(search: string): Schema['SessionSummary'][] {
+  const wanted = search.toLowerCase();
+  return listed.flatMap((session) => {
+    if (session.name.toLowerCase().includes(wanted)) return [session];
+    const said = (histories[session.id] ?? [])
+      .flatMap((entry) => entry.content)
+      .map((part) => ('text' in part ? String(part.text) : ''))
+      .find((text) => text.toLowerCase().includes(wanted));
+    return said && wanted.length >= 3
+      ? [{ ...session, search_match: said.slice(0, 400) }]
+      : [];
+  });
+}
 
 const catalog: Schema['Catalog'] = {
   discovery: null,
@@ -180,7 +195,14 @@ function configuration(id: string): Schema['SessionConfiguration'] | undefined {
 }
 
 const routes: Route[] = [
-  ['GET', /^\/sessions$/, () => ({ items: listed, next: null })],
+  [
+    'GET',
+    /^\/sessions$/,
+    (_, url) => ({
+      items: found(url.searchParams.get('search') ?? ''),
+      next: null,
+    }),
+  ],
   ['GET', /^\/sessions\/([^/]+)$/, ([id]) => sessions.find((s) => s.id === id)],
   [
     'GET',
@@ -227,7 +249,7 @@ export function answer(method: string, url: URL): unknown {
   for (const [want, path, reply] of routes) {
     if (want !== method) continue;
     const match = path.exec(url.pathname);
-    if (match) return reply(match.slice(1));
+    if (match) return reply(match.slice(1), url);
   }
   return undefined;
 }
