@@ -656,16 +656,35 @@ pub type OutputCeiling {
 /// prompt, such as an in-band memory, clears `output_room` to be resolved for
 /// its own prompt.
 pub fn as_sent(upstream: Upstream, request: types.Request) -> types.Request {
+  resolve_output(upstream, request, fn(window) {
+    output_room(window, request, upstream.endpoint)
+  })
+}
+
+/// Like `as_sent`, sizing the prompt from `prompt` (a provider count or
+/// reported usage plus estimated delta) instead of re-estimating the whole
+/// request from bytes.
+pub fn as_sent_sized(
+  upstream: Upstream,
+  request: types.Request,
+  prompt: size.Total,
+) -> types.Request {
+  resolve_output(upstream, request, fn(window) {
+    output_room_for(window, prompt)
+  })
+}
+
+fn resolve_output(
+  upstream: Upstream,
+  request: types.Request,
+  room_for: fn(Option(Int)) -> Option(Int),
+) -> types.Request {
   use <- bool.guard(option.is_some(request.options.output_room), request)
   let fill = fn(tokens, window) {
-    let options =
-      types.Options(
-        ..request.options,
-        output_room: output_room(window, request, upstream.endpoint),
-      )
+    let room = room_for(window)
+    let options = types.Options(..request.options, output_room: room)
     let limit = case request.max_output_tokens {
-      None ->
-        Some(output_limit(tokens, window, request, upstream.endpoint).tokens)
+      None -> Some(clamp_output(tokens, room).tokens)
       limit -> limit
     }
     types.Request(..request, max_output_tokens: limit, options:)
@@ -683,34 +702,46 @@ pub type OutputLimit {
 }
 
 /// The model's ceiling, or less when the window leaves less room after the
-/// prompt: providers refuse a prompt plus limit over the window. Never below
-/// `output_floor`; a prompt that close to the window is compaction's to
-/// shrink. `endpoint` is where the request goes, whose reports correct the
-/// prompt's estimate.
+/// prompt: providers refuse a prompt plus limit over the window. Uses the
+/// request's recorded `output_room` when already resolved, else estimates from
+/// `request` on `endpoint`. Never below `output_floor`.
 pub fn output_limit(
   tokens: Int,
   window: Option(Int),
   request: types.Request,
   endpoint: String,
 ) -> OutputLimit {
-  case output_room(window, request, endpoint) {
+  let room =
+    option.lazy_or(request.options.output_room, fn() {
+      output_room(window, request, endpoint)
+    })
+  clamp_output(tokens, room)
+}
+
+fn clamp_output(tokens: Int, room: Option(Int)) -> OutputLimit {
+  case room {
     Some(room) if room < tokens -> OutputLimit(room, True)
     _ -> OutputLimit(tokens, False)
   }
 }
 
-/// The output `window` leaves after `request`'s prompt and a reserve for what
-/// a provider adds around it, never below `output_floor`. The prompt is
-/// estimated before it is sent (size.estimate_request), priced high until
-/// the route has reported, so a long history with images can still put it
-/// past a window the provider's count stays under; the floor keeps a reply
-/// from being cut off mid-thinking.
+/// The output `window` leaves after `prompt`, never below `output_floor`.
+/// Reserves `request_reserve` plus 5% of `prompt.estimated` so small
+/// byte-estimate drift does not push the request past the window.
+pub fn output_room_for(window: Option(Int), prompt: size.Total) -> Option(Int) {
+  use window <- option.map(window)
+  let tokens = prompt.measured + prompt.estimated
+  let reserve = request_reserve + prompt.estimated / estimated_margin_divisor
+  int.max(window - tokens - reserve, output_floor)
+}
+
+/// The output `window` leaves after `request`'s estimated prompt, never below
+/// `output_floor`.
 pub fn output_room(
   window: Option(Int),
   request: types.Request,
   endpoint: String,
 ) -> Option(Int) {
-  use window <- option.map(window)
   let prompt =
     size.estimate_request(
       size.Route(endpoint, request.model, size.by_bytes),
@@ -718,11 +749,14 @@ pub fn output_room(
       request.tools,
       request.input,
     )
-  int.max(window - size.tokens(prompt) - request_reserve, output_floor)
+  output_room_for(window, size.total([prompt]))
 }
 
 /// What a provider adds around a request: framing and its own system text.
 const request_reserve = 1024
+
+/// Extra safety margin (1/20 = 5%) applied only to unmeasured estimated tokens.
+const estimated_margin_divisor = 20
 
 const output_floor = 32_768
 

@@ -442,7 +442,15 @@ fn respond(
   )
   // The stream callbacks run in the stream's own process and are copied there
   // with everything they capture: they take these fields, not the loop state.
-  let answer = turn_answer(state, step, prefix_original, prepared.observation)
+  let answer =
+    turn_answer(
+      state,
+      step,
+      prefix_original,
+      history,
+      request.input,
+      prepared.observation,
+    )
   let first = answer(request)
   use <- overflowed(state, id, inputs, step, first)
   use called <- result.try(first)
@@ -518,7 +526,7 @@ fn respond(
               finish,
               turn.output,
               state.upstream.output,
-              request,
+              sent.request,
               state.upstream.endpoint,
             ),
           ))
@@ -543,6 +551,8 @@ fn turn_answer(
   state: Loop,
   step: Int,
   prefix_original: List(types.Input),
+  history: List(types.Input),
+  prepared_input: List(types.Input),
   observation: Option(compaction.Observation),
 ) -> fn(types.Request) -> Result(Attempt(Called), Failure) {
   let #(run_id, publish, progress_delta) = #(
@@ -551,13 +561,25 @@ fn turn_answer(
     state.progress_delta,
   )
   let message_id = run_id <> ":" <> int.to_string(step)
+  let route = route(state)
+  let reported = state.reported
   fn(request: types.Request) {
+    let prompt_size =
+      turn_prompt_size(
+        route,
+        reported,
+        history,
+        prepared_input,
+        observation,
+        request,
+      )
     let prefix =
       provider_request.request_prefix(request, prefix_original, observation)
     call(
       call_context(state),
       requests.Turn,
       request,
+      Some(prompt_size),
       prefix,
       requests.input_chain_from_head(prefix.head_hash, request.input),
       publish,
@@ -593,6 +615,46 @@ fn turn_answer(
         model_request.describe(state.upstream, state.model, error),
       )
     })
+  }
+}
+
+/// The prompt size for `output_room`: reuses the compaction observation's
+/// counted or reported-plus-delta total when `request` matches the prepared
+/// input, else computes it from `reported` plus any new inputs.
+fn turn_prompt_size(
+  route: size.Route,
+  reported: Option(measured.ReportedUsage),
+  history: List(types.Input),
+  prepared_input: List(types.Input),
+  observation: Option(compaction.Observation),
+  request: types.Request,
+) -> size.Total {
+  case request.input == prepared_input, observation {
+    True, Some(compaction.Observation(size: Some(total), ..)) -> total
+    same, _ -> {
+      let inputs = case same {
+        True -> history
+        False ->
+          list.append(
+            history,
+            list.drop(request.input, list.length(prepared_input)),
+          )
+      }
+      measured.request_size(
+        None,
+        reported,
+        inputs,
+        size.estimate(route, _),
+        fn() {
+          size.estimate_request(
+            route,
+            option.unwrap(request.instructions, ""),
+            request.tools,
+            request.input,
+          )
+        },
+      )
+    }
   }
 }
 
@@ -990,6 +1052,7 @@ fn auxiliary_turn(
     state,
     kind,
     request,
+    None,
     prefix,
     // An extension may supply prefix metadata for a different request.
     requests.input_chain(
@@ -1364,6 +1427,7 @@ fn call(
   state: CallContext,
   kind: requests.Kind,
   request: types.Request,
+  prompt_size: Option(size.Total),
   prefix: requests.Prefix,
   input_chain: String,
   publish: fn(view.Event) -> Bool,
@@ -1394,7 +1458,10 @@ fn call(
       // Resolved once per attempt: calibration, this call's own included,
       // can move the limit before the call is reported or restored, so the
       // request streamed is the one reported and recorded.
-      let request = extension.as_sent(state.upstream, request)
+      let request = case prompt_size {
+        Some(total) -> extension.as_sent_sized(state.upstream, request, total)
+        None -> extension.as_sent(state.upstream, request)
+      }
       let started = requests.now()
       let trace = stream_trace.new(started)
       let streamed =
@@ -1934,6 +2001,7 @@ fn summarize(
       call_context(state),
       requests.Summarizer,
       summary_request,
+      None,
       prefix,
       requests.input_chain_from_head(prefix.head_hash, summary_request.input),
       state.publish,

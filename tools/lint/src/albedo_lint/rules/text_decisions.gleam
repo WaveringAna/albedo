@@ -24,6 +24,7 @@ const matchers = ["contains", "starts_with", "ends_with"]
 /// path. Each entry names the wire value it decodes.
 const edges = [
   // Provider wires: each decodes its own error bodies and stream events.
+  #("albedo_model/refusal", "OpenAI-compatible refusal bodies"),
   #("albedo_openai/chat", "OpenAI-compatible chat finish reasons"),
   #("albedo_anthropic/refusal", "Anthropic refusal bodies"),
   #("albedo_gemini/refusal", "Google generateContent refusal bodies"),

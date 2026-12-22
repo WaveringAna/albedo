@@ -41,3 +41,20 @@ pub fn statuses_alone_keep_their_retry_meaning_test() -> Nil {
   assert refusal.by_status(401) == types.CredentialRejected
   assert refusal.by_status(400) == types.Rejected
 }
+
+pub fn openai_context_length_message_classifies_as_too_long_test() -> Nil {
+  let deepseek =
+    "{\"error\":{\"message\":\"This model's maximum context length is 1048576 tokens. However, you requested 1048833 tokens (742842 in the messages, 305991 in the completion). Please reduce the length of the messages or completion.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}"
+  let assert Refused(types.ContextTooLong, Some(400), _) =
+    refusal.openai(400, deepseek)
+
+  let llamacpp =
+    "{\"error\":{\"message\":\"request (90000 tokens) exceeds the available context size (65536 tokens)\",\"type\":\"exceed_context_size_error\"}}"
+  let assert Refused(types.ContextTooLong, Some(400), _) =
+    refusal.openai(400, llamacpp)
+
+  // A 401 still blames the credential regardless of message text.
+  let assert Refused(types.CredentialRejected, Some(401), _) =
+    refusal.openai(401, deepseek)
+  Nil
+}

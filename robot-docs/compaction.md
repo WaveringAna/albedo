@@ -268,8 +268,10 @@ session's system prompt, so the fold writes the memory from rows instead. An
 in-band memory's output limit never exceeds the limit the turn was sent with,
 and it clears the turn's `output_room` so the room is resolved for its longer
 prompt. The model loop resolves each attempt's output limit and room once
-(`extension.as_sent`) before it streams: the room depends on the route's
-calibration, which any call can move, this one's report included. The request
+(`extension.as_sent_sized` for turns using the counted or reported-plus-delta
+prompt total, `extension.as_sent` for standalone calls) before it streams,
+reserving `request_reserve` plus 5% of any unmeasured estimated tokens so
+byte-estimate drift does not push a request over the window. The request
 streamed is the one reported as sent and the one whose limit and room its
 request row records, and a restored call reads both from that row rather than
 resolving them again. Notes rewriting and abandoned-branch summaries keep their
