@@ -82,7 +82,7 @@ fn fake(callback: oauth.Callback) -> oauth.Login {
 }
 
 fn ephemeral() -> oauth.Login {
-  fake(oauth.Callback("127.0.0.1", 0, "/cb", False))
+  fake(oauth.Callback("127.0.0.1", 0, "/cb", [0]))
 }
 
 fn query(url: String) -> List(#(String, String)) {
@@ -583,7 +583,7 @@ pub fn a_sign_in_that_could_not_start_reports_no_progress_test() -> Nil {
     start(
       service(),
       home,
-      fake(oauth.Callback("127.0.0.1", taken.1, "/cb", True)),
+      fake(oauth.Callback("127.0.0.1", taken.1, "/cb", [])),
     )
   assert field(failed, "state") == "failed"
   assert field(failed, "progress") == ""
@@ -591,23 +591,46 @@ pub fn a_sign_in_that_could_not_start_reports_no_progress_test() -> Nil {
   scratch.cleanup(root)
 }
 
-pub fn a_busy_fixed_port_fails_instead_of_moving_test() -> Nil {
+/// A provider accepts redirects only to the ports it lists, so a busy port
+/// moves to those alone, and a sign-in that finds none says which ports to
+/// free. The defect: a second ChatGPT sign-in failed without naming its port.
+pub fn a_busy_port_moves_only_where_the_provider_allows_test() -> Nil {
   let taken = occupy(0)
+  let other = occupy(0)
   let port = taken.1
+  let named = fn(ports) { string.join(list.map(ports, int_to_string), " and ") }
   let #(root, _, home) = scratch.fixture()
   let flows = service()
-  let fixed = fake(oauth.Callback("127.0.0.1", port, "/cb", True))
-  let #(_, failed) = start(flows, home, fixed)
-  assert field(failed, "state") == "failed"
-  assert string.contains(failure(failed).1, "callback listener")
-  let login = fake(oauth.Callback("127.0.0.1", port, "/cb", False))
-  let #(id, flow) = start(flows, home, login)
+  let #(_, alone) =
+    start(flows, home, fake(oauth.Callback("127.0.0.1", port, "/cb", [])))
+  assert field(alone, "state") == "failed"
+  assert string.contains(
+    failure(alone).1,
+    "Port " <> named([port]) <> " is in use",
+  )
+  let listed = fake(oauth.Callback("127.0.0.1", port, "/cb", [other.1]))
+  let #(_, both) = start(flows, home, listed)
+  assert field(both, "state") == "failed"
+  assert string.contains(
+    failure(both).1,
+    "Ports " <> named([port, other.1]) <> " are in use",
+  )
+  release(other)
+  // A sign-in on the other port completes there.
+  let #(id, moved) = start(flows, home, listed)
+  let pairs = query(field(moved, "url"))
+  let assert Ok(redirect) = list.key_find(pairs, "redirect_uri")
+  let assert Ok(state) = list.key_find(pairs, "state")
+  assert string.contains(redirect, ":" <> int_to_string(other.1) <> "/cb")
+  assert fetch(redirect <> "?code=cb&state=" <> state)
+    == #(200, oauth_page.completed())
+  assert field(settle(flows, home, id, listed, soon()), "state") == "complete"
+  let #(id, any) =
+    start(flows, home, fake(oauth.Callback("127.0.0.1", port, "/cb", [0])))
   let assert Ok(redirect) =
-    list.key_find(query(field(flow, "url")), "redirect_uri")
+    list.key_find(query(field(any, "url")), "redirect_uri")
   assert !string.contains(redirect, ":" <> int_to_string(port) <> "/")
-  let assert Ok(cancelled) =
-    oauth_flows.cancel_identified(flows, home, id, [login])
-  assert field(cancelled, "state") == "cancelled"
+  let assert Ok(_) = oauth_flows.cancel_identified(flows, home, id, [listed])
   release(taken)
   scratch.cleanup(root)
 }

@@ -152,8 +152,8 @@ fn first_profile(
 
 /// The Codex CLI browser flow, with its endpoints and its 127.0.0.1:1455
 /// redirect: the address the callback listener binds, so a browser that
-/// resolves `localhost` to ::1 cannot miss it. OpenAI allowlists the port,
-/// so a busy one fails instead of moving.
+/// resolves `localhost` to ::1 cannot miss it. OpenAI allowlists 1455 and
+/// 1457 alone, the ports the Codex CLI uses.
 fn login() -> oauth.Login {
   oauth.Login(
     "codex",
@@ -161,7 +161,7 @@ fn login() -> oauth.Login {
     "supports multiple accounts",
     oauth.ModelWithCatalog(first_profile),
     "openai-codex",
-    oauth.Callback("127.0.0.1", 1455, "/auth/callback", True),
+    oauth.Callback("127.0.0.1", 1455, "/auth/callback", [1457]),
     fn(grant) {
       oauth.authorize_url("https://auth.openai.com/oauth/authorize", [
         #("response_type", "code"),

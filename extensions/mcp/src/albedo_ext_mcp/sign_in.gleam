@@ -60,7 +60,7 @@ fn login(home: String, name: String) -> Result(oauth.Login, String) {
     "MCP server",
     oauth.Service,
     "mcp:" <> name,
-    oauth.Callback("127.0.0.1", callback_port, "/callback", False),
+    oauth.Callback("127.0.0.1", callback_port, "/callback", [0]),
     fn(grant) { mcp_oauth.authorize(plan, grant) },
     fn(grant, code, _progress) {
       mcp_oauth.exchange(plan, grant, code, grant.issuer)

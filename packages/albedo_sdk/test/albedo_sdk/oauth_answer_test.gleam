@@ -190,7 +190,7 @@ pub fn a_login_that_names_its_server_offers_no_manual_flow_test() -> Nil {
       "",
       oauth.Model,
       "fake",
-      oauth.Callback("127.0.0.1", 0, "/cb", False),
+      oauth.Callback("127.0.0.1", 0, "/cb", [0]),
       fn(_) { Ok("") },
       fn(_, _, _) { Error("unused") },
       fn(_) { oauth.Account("", "", "", False, None, None, False, None, None) },

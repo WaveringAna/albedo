@@ -124,7 +124,7 @@ pub fn start(
           "MCP server from the editor",
           sdk_oauth.Service,
           provider,
-          sdk_oauth.Callback("127.0.0.1", callback_port, "/callback", False),
+          sdk_oauth.Callback("127.0.0.1", callback_port, "/callback", [0]),
           fn(grant) { oauth.authorize(plan, grant) },
           fn(grant, code, _progress) {
             oauth.exchange(plan, grant, code, grant.issuer)

@@ -33,7 +33,7 @@ pub fn a_localhost_redirect_reaches_the_flow_on_either_loopback_test() -> Nil {
         listener.listen(
           host: "localhost",
           port: 0,
-          fixed: False,
+          fallbacks: [0],
           path: "/cb",
           pages: pages(),
           callbacks:,
@@ -57,7 +57,7 @@ pub fn a_numeric_redirect_is_served_on_its_address_alone_test() -> Nil {
     listener.listen(
       host: "127.0.0.1",
       port: 0,
-      fixed: False,
+      fallbacks: [0],
       path: "/cb",
       pages: pages(),
       callbacks:,
@@ -91,7 +91,7 @@ pub fn an_html_page_is_served_as_given_test() -> Nil {
     listener.listen(
       host: "127.0.0.1",
       port: 0,
-      fixed: False,
+      fallbacks: [0],
       path: "/cb",
       pages: listener.Pages(
         title: "Sign-in",
@@ -112,7 +112,7 @@ pub fn only_a_request_for_its_own_host_is_answered_test() -> Nil {
     listener.listen(
       host: "127.0.0.1",
       port: 0,
-      fixed: False,
+      fallbacks: [0],
       path: "/cb",
       pages: pages(),
       callbacks:,

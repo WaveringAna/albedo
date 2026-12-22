@@ -145,7 +145,7 @@ fn login(provider: String, store: String) -> oauth.Login {
     detail: "",
     kind: oauth.Model,
     store:,
-    callback: oauth.Callback("127.0.0.1", 0, "/callback", False),
+    callback: oauth.Callback("127.0.0.1", 0, "/callback", [0]),
     authorize: fn(_) { Error("not in this test") },
     exchange: fn(_, _, _) { Error("not in this test") },
     account: fn(value) {

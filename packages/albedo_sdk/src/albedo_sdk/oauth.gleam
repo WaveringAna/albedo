@@ -87,9 +87,10 @@ pub type Terms {
   Terms(about: String, headline: String, paragraphs: List(String))
 }
 
-/// unless `fixed`, a busy callback port changes the redirect url
+/// While `port` is in use the redirect moves to one of `fallbacks`, where 0 is
+/// any free port. List only the ports the provider accepts a redirect to.
 pub type Callback {
-  Callback(host: String, port: Int, path: String, fixed: Bool)
+  Callback(host: String, port: Int, path: String, fallbacks: List(Int))
   Device(
     start: fn() ->
       Result(

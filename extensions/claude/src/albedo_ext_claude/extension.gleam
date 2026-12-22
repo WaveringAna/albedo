@@ -74,7 +74,7 @@ fn login() -> oauth.Login {
     "Claude Pro or Max",
     oauth.Model,
     "anthropic",
-    oauth.Callback("localhost", 53_692, "/callback", True),
+    oauth.Callback("localhost", 53_692, "/callback", []),
     fn(grant) {
       oauth.authorize_url("https://claude.ai/oauth/authorize", [
         #("code", "true"),

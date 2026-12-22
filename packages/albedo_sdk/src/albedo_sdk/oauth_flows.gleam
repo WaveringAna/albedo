@@ -36,7 +36,7 @@ import gleam/crypto
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/erlang/atom
+import gleam/erlang/atom.{type Atom}
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/json
@@ -640,7 +640,7 @@ fn start_new_flow(
       ready,
     )
   process.monitor(pid)
-  let started = await_started(owner, pid, record, login, ready)
+  let started = await_started(owner, pid, record, ready)
   publish_started(owner, home, id, pid, started, login)
 }
 
@@ -748,7 +748,6 @@ fn await_started(
   owner: Owner,
   pid: Pid,
   record: Record,
-  login: Login,
   ready: Subject(Started),
 ) -> Record {
   case process.receive(ready, start_ms) {
@@ -760,10 +759,9 @@ fn await_started(
         Record(..record, state: "failed", failure: Some(bounded(reason, 4096))),
       )
     Ok(StartFailed(reason)) -> {
-      let failure = case login.callback, reason {
-        oauth.Device(..), reason if reason != "" -> bounded(reason, 4096)
-        oauth.Paste, reason if reason != "" -> bounded(reason, 4096)
-        _, _ -> "Could not open the provider callback listener."
+      let failure = case reason {
+        "" -> "Provider sign-in did not start."
+        reason -> bounded(reason, 4096)
       }
       finish(owner, Record(..record, state: "failed", failure: Some(failure)))
     }
@@ -1127,7 +1125,7 @@ fn run_flow(
   case login.callback {
     oauth.Device(start) -> run_device_flow(login, save, settle, ready, start)
     oauth.Paste -> run_paste_flow(login, save, settle, ready)
-    oauth.Callback(host:, port:, path:, fixed:) ->
+    oauth.Callback(host:, port:, path:, fallbacks:) ->
       run_callback_flow(
         login,
         flow,
@@ -1137,7 +1135,7 @@ fn run_flow(
         host,
         port,
         path,
-        fixed,
+        fallbacks,
       )
   }
 }
@@ -1239,25 +1237,14 @@ fn run_callback_flow(
   host: String,
   port: Int,
   path: String,
-  fixed: Bool,
+  fallbacks: List(Int),
 ) -> Nil {
   let callbacks = process.new_subject()
   case
-    listener.listen(host:, port:, fixed:, path:, pages: pages(), callbacks:)
+    listener.listen(host:, port:, fallbacks:, path:, pages: pages(), callbacks:)
   {
     Error(listener.ListenError(reason)) ->
-      process.send(
-        ready,
-        StartFailed(
-          "could not listen for the "
-          <> login.provider
-          <> " sign-in callback on 127.0.0.1:"
-          <> int.to_string(port)
-          <> " ("
-          <> atom.to_string(reason)
-          <> ")",
-        ),
-      )
+      process.send(ready, StartFailed(unheard([port, ..fallbacks], reason)))
     Ok(open) -> {
       let verifier = digest.base64_url(crypto.strong_random_bytes(64))
       let grant =
@@ -1286,6 +1273,26 @@ fn run_callback_flow(
       )
     }
   }
+}
+
+/// Why no callback port could be opened. The person signing in may hold one
+/// with another sign-in, so ports in use say how to free one.
+fn unheard(ports: List(Int), reason: Atom) -> String {
+  use <- bool.guard(
+    reason != atom.create("eaddrinuse"),
+    "Could not open a port for the sign-in's answer: "
+      <> atom.to_string(reason)
+      <> ".",
+  )
+  let named = string.join(list.map(ports, int.to_string), " and ")
+  let #(subject, one) = case ports {
+    [_] -> #("Port " <> named <> " is", "it")
+    _ -> #("Ports " <> named <> " are", "one")
+  }
+  subject
+  <> " in use on the machine running albedo. Finish or cancel the other sign-in, or close what is using "
+  <> one
+  <> ", then try again."
 }
 
 fn authorize_callback_flow(

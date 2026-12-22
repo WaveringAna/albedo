@@ -90,7 +90,7 @@ fn login() -> oauth.Login {
     "Google Colab GPU runtimes",
     oauth.Service,
     "google-colab",
-    oauth.Callback("127.0.0.1", 51_122, "/oauth-callback", False),
+    oauth.Callback("127.0.0.1", 51_122, "/oauth-callback", [0]),
     fn(grant) {
       oauth.authorize_url("https://accounts.google.com/o/oauth2/v2/auth", [
         #("client_id", accounts.app().client_id),

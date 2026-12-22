@@ -523,8 +523,10 @@ crashed flow takes the accept loop and its connections with it. Do not give the
 listener process names or other per-start atoms because sign-ins can repeat
 without bound.
 
-A busy preferred port moves to an ephemeral port unless the `Callback` is
-`fixed`, and other bind failures fail the sign-in. The listener binds
+While the preferred port is in use, the listener tries the `Callback`'s
+`fallbacks` in order, where 0 is any free port. List only ports the provider
+accepts a redirect to. When none is free the sign-in fails and names the ports
+it tried. Other bind failures fail the sign-in at once. The listener binds
 `127.0.0.1`. A `localhost` redirect, which Claude's registration requires, also
 binds `::1` on the same port when the machine has IPv6 because a browser may
 resolve `localhost` to `::1` first and never fall back. A redirect that names
@@ -532,10 +534,10 @@ resolve `localhost` to `::1` first and never fall back. A redirect that names
 provider allows one.
 
 ChatGPT's Codex sign-in uses the Codex CLI's `/oauth/authorize` and
-`/oauth/token` endpoints and its `http://127.0.0.1:1455/auth/callback` redirect.
-Keep them matched to the current Codex CLI. OpenAI registers that client for the
-CLI, and an unrecognized request fails sign-in with a client and redirect
-mismatch.
+`/oauth/token` endpoints and its `http://127.0.0.1:1455/auth/callback` redirect,
+or port 1457 while 1455 is in use, the two ports OpenAI allows. Keep them
+matched to the current Codex CLI. OpenAI registers that client for the CLI, and
+an unrecognized request fails sign-in with a client and redirect mismatch.
 
 The flow asks the owner to commit the credential and its completed record in one
 settings group. A restart keeps completed records, while any sign-in that was

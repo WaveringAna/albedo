@@ -68,8 +68,9 @@ pub type ListenError {
 /// Serve `path` on 127.0.0.1, sending each callback's query to `callbacks`
 /// after its page is written. Only a request whose `Host` is `host` and the
 /// bound port is answered, so a page that rebinds its own name to the
-/// loopback address cannot reach the listener through it. A busy port moves
-/// to an ephemeral one unless `fixed`; any other bind failure is reported.
+/// loopback address cannot reach the listener through it. While its port is in
+/// use it tries each of `fallbacks`, where 0 is any free port; any other bind
+/// failure is reported.
 /// For a `localhost` redirect it also serves ::1 on the same port when the
 /// machine has it: a browser may resolve `localhost` to ::1 first, and one
 /// that does not fall back to 127.0.0.1 would otherwise never deliver the
@@ -77,7 +78,7 @@ pub type ListenError {
 pub fn listen(
   host host: String,
   port port: Int,
-  fixed fixed: Bool,
+  fallbacks fallbacks: List(Int),
   path path: String,
   pages pages: Pages,
   callbacks callbacks: Subject(Dict(String, String)),
@@ -94,14 +95,7 @@ pub fn listen(
     ]
   }
   let options = on(bytes_term.to_dynamic(#(127, 0, 0, 1)))
-  let bound = case tcp_listen(port, options) {
-    Error(reason) ->
-      case !fixed && reason == atom.to_dynamic(atom.create("eaddrinuse")) {
-        True -> tcp_listen(0, options)
-        False -> Error(reason)
-      }
-    listening -> listening
-  }
+  let bound = first_free(port, fallbacks, tcp_listen(_, options))
   use socket <- result.try(result.map_error(bound, listen_error))
   case sockname(socket) {
     Error(reason) -> {
@@ -130,6 +124,22 @@ pub fn listen(
       })
       Ok(Listener(sockets, bound))
     }
+  }
+}
+
+/// A socket on the first of `port` and `fallbacks` that is not in use.
+fn first_free(
+  port: Int,
+  fallbacks: List(Int),
+  listen: fn(Int) -> Result(Socket, Dynamic),
+) -> Result(Socket, Dynamic) {
+  case listen(port), fallbacks {
+    Error(reason), [next, ..rest] ->
+      case reason == atom.to_dynamic(atom.create("eaddrinuse")) {
+        True -> first_free(next, rest, listen)
+        False -> Error(reason)
+      }
+    outcome, _ -> outcome
   }
 }
 
