@@ -54,7 +54,8 @@ pub fn stopped_message(
   endpoint: String,
 ) -> String {
   let failure = case finish {
-    types.ContentFiltered -> "model stopped: its provider filtered the content"
+    types.ContentFiltered(category, explanation) ->
+      refusal.filtered(category, explanation)
     types.OtherFinish(reason) -> "model stopped: " <> reason
     types.LengthLimit | types.Complete | types.ToolCalls -> "model stopped"
   }

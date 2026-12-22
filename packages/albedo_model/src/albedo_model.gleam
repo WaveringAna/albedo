@@ -1237,8 +1237,27 @@ pub type Finish {
   Complete
   ToolCalls
   LengthLimit
-  ContentFiltered
+  /// The provider's filter blocked the reply, so anything it sent before is
+  /// incomplete. `category` is the provider's own name for the policy, often
+  /// one albedo does not know, and `explanation` is its text for a person.
+  /// Build it with `content_filtered`.
+  ContentFiltered(category: Option(String), explanation: Option(String))
   OtherFinish(String)
+}
+
+/// `ContentFiltered` with a blank category or explanation read as absent.
+pub fn content_filtered(
+  category: Option(String),
+  explanation: Option(String),
+) -> Finish {
+  ContentFiltered(present_text(category), present_text(explanation))
+}
+
+fn present_text(text: Option(String)) -> Option(String) {
+  case option.map(text, string.trim) {
+    Some("") -> None
+    trimmed -> trimmed
+  }
 }
 
 pub type Turn {

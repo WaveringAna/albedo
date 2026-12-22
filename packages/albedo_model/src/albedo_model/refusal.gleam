@@ -34,6 +34,22 @@ pub fn describe(error: Error) -> String {
   }
 }
 
+/// How a reply that ended in `types.ContentFiltered` reads to a person.
+pub fn filtered(
+  category: Option(String),
+  explanation: Option(String),
+) -> String {
+  let category = case category {
+    Some(category) -> " (" <> category <> ")"
+    None -> ""
+  }
+  let explanation = case explanation {
+    Some(explanation) -> ": " <> explanation
+    None -> ""
+  }
+  "the provider's filter blocked this reply" <> category <> explanation
+}
+
 /// What a status alone says, for a body that names nothing more.
 pub fn by_status(status: Int) -> Refusal {
   case status {

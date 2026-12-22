@@ -29,6 +29,9 @@ type Reply {
   Reply(parts: List(Part), cuts: List(Int), finish: String, usage: #(Int, Int))
 }
 
+/// What every finished stream gives as its `finishMessage`.
+const why = "stopped for a reason"
+
 pub fn a_gemini_stream_reads_back_the_parts_it_encodes_test_() -> albedo_property.Timed {
   use <- albedo_property.within(3600)
   use reply <- albedo_property.run(300, reply())
@@ -101,7 +104,7 @@ fn expected_finish(
     "STOP", [] -> types.Complete
     "STOP", _ -> types.ToolCalls
     "MAX_TOKENS", _ -> types.LengthLimit
-    _, _ -> types.ContentFiltered
+    _, _ -> types.ContentFiltered(Some(reason), Some(why))
   }
 }
 
@@ -154,7 +157,10 @@ fn encode(reply: Reply, finished: Bool) -> List(String) {
           ]),
         ),
         ..case last {
-          True -> [#("finishReason", json.string(reply.finish))]
+          True -> [
+            #("finishReason", json.string(reply.finish)),
+            #("finishMessage", json.string(why)),
+          ]
           False -> []
         }
       ])

@@ -24125,6 +24125,26 @@ components:
           enum: [end_turn, tool_use, max_tokens, refusal]
         stop_sequence:
           type: 'null'
+        stop_details:
+          description:
+            Why the provider's filter blocked the reply, with stop_reason
+            refusal; null for every other stop reason.
+          anyOf:
+            - type: object
+              properties:
+                type:
+                  const: refusal
+                category:
+                  anyOf:
+                    - type: string
+                    - type: 'null'
+                explanation:
+                  anyOf:
+                    - type: string
+                    - type: 'null'
+              required: [type, category, explanation]
+              additionalProperties: false
+            - type: 'null'
         usage:
           type: object
           properties:
@@ -24142,7 +24162,15 @@ components:
             - cache_read_input_tokens
             - cache_creation_input_tokens
       required:
-        [id, type, role, model, content, stop_reason, stop_sequence, usage]
+        - id
+        - type
+        - role
+        - model
+        - content
+        - stop_reason
+        - stop_sequence
+        - stop_details
+        - usage
     ProxyFile:
       type: object
       properties:
@@ -24249,6 +24277,11 @@ components:
                     anyOf:
                       - type: string
                       - type: 'null'
+                  refusal:
+                    type: string
+                    description:
+                      Why the provider's filter blocked the reply, with
+                      finish_reason content_filter.
                   reasoning_content:
                     anyOf:
                       - type: string
@@ -24337,6 +24370,11 @@ components:
                     const: assistant
                   content:
                     type: string
+                  refusal:
+                    type: string
+                    description:
+                      Why the provider's filter blocked the reply, before the
+                      chunk with finish_reason content_filter.
                   reasoning_content:
                     type: string
                   tool_calls:

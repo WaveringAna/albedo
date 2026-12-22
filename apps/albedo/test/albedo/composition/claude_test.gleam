@@ -412,7 +412,10 @@ pub fn claude_refusal_details_and_text_reach_failure_message_test() -> Nil {
       types.Request("claude-opus-5-5", None, [], [], None, types.defaults),
       "https://api.anthropic.com",
     )
-  assert string.contains(failure, "refusal (policy): private credentials")
+  assert string.starts_with(
+    failure,
+    "the provider's filter blocked this reply (policy): private credentials",
+  )
   assert string.contains(failure, "I can’t help with that request.")
 }
 

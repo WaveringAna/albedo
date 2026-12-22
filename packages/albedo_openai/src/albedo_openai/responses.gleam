@@ -12,6 +12,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 
 pub opaque type State {
   State(
@@ -400,13 +401,16 @@ fn incomplete(
     "response.incomplete",
   ))
   let #(state, started) = record_id(state, response.id)
-  use output <- result.try(replay_output(response.output))
-  let finish = case response.incomplete_reason {
-    Some("max_output_tokens") -> types.LengthLimit
-    Some("content_filter") -> types.ContentFiltered
-    Some(reason) -> types.OtherFinish(reason)
-    None -> types.OtherFinish("incomplete")
+  let #(finish, output) = case response.incomplete_reason {
+    Some("max_output_tokens") -> #(types.LengthLimit, response.output)
+    Some("content_filter") -> {
+      let #(output, explanation) = split_refusals(response.output)
+      #(types.content_filtered(None, Some(explanation)), output)
+    }
+    Some(reason) -> #(types.OtherFinish(reason), response.output)
+    None -> #(types.OtherFinish("incomplete"), response.output)
   }
+  use output <- result.try(replay_output(output))
   Ok(#(
     State(..state, terminal: True),
     started,
@@ -421,6 +425,42 @@ fn incomplete(
       None,
     )),
   ))
+}
+
+/// The output without its `refusal` parts, and the text of those parts. In a
+/// response a content filter ended they explain the block. The model did not
+/// say them, so they are not replayed as its words.
+fn split_refusals(
+  output: List(dynamic.Dynamic),
+) -> #(List(dynamic.Dynamic), String) {
+  let #(explanation, items) =
+    list.map_fold(output, "", fn(explanation, item) {
+      let parts =
+        decode.run(item, decode.at(["content"], decode.list(decode.dynamic)))
+        |> result.unwrap([])
+      let refusal = decode.run(_, decode.at(["refusal"], decode.string))
+      let kept = list.filter(parts, fn(part) { result.is_error(refusal(part)) })
+      let explanation =
+        explanation <> string.concat(list.filter_map(parts, refusal))
+      case kept {
+        _ if kept == parts -> #(explanation, [item])
+        [] -> #(explanation, [])
+        _ -> #(explanation, [with_content(item, kept)])
+      }
+    })
+  #(list.flatten(items), explanation)
+}
+
+fn with_content(
+  item: dynamic.Dynamic,
+  parts: List(dynamic.Dynamic),
+) -> dynamic.Dynamic {
+  decode.run(item, decode.dict(decode.string, decode.dynamic))
+  |> result.unwrap(dict.new())
+  |> dict.insert("content", dynamic.list(parts))
+  |> dict.to_list
+  |> list.map(fn(field) { #(dynamic.string(field.0), field.1) })
+  |> dynamic.properties
 }
 
 fn failed(value: dynamic.Dynamic) -> Result(a, types.Error) {

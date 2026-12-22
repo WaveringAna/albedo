@@ -24,13 +24,18 @@ type Block {
 }
 
 type State {
-  State(blocks: List(Block), usage: Option(types.Usage), finish: Option(String))
+  State(blocks: List(Block), usage: Option(types.Usage), finish: Option(Stop))
+}
+
+/// A candidate's `finishReason`, and the `finishMessage` that explains it.
+type Stop {
+  Stop(reason: String, message: Option(String))
 }
 
 type Chunk {
   Chunk(
     parts: List(Part),
-    finish: Option(String),
+    finish: Option(Stop),
     usage: Option(types.Usage),
     blocked: Option(String),
   )
@@ -178,9 +183,9 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
   case state.finish {
     // Even a nonempty body can be truncated midway through a function call.
     None -> Error(types.UnexpectedEnd)
-    Some(reason) -> {
+    Some(stop) -> {
       let all_calls = calls(state.blocks)
-      let finish = finish_reason(reason, all_calls)
+      let finish = finish_reason(stop, all_calls)
       // The loop executes any nonempty tool_calls regardless of finish.
       // Never publish calls from a limited, filtered or failed completion.
       let calls = case finish {
@@ -230,8 +235,8 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
   }
 }
 
-fn finish_reason(reason: String, calls: List(types.ToolCall)) -> types.Finish {
-  case reason {
+fn finish_reason(stop: Stop, calls: List(types.ToolCall)) -> types.Finish {
+  case stop.reason {
     "STOP" ->
       case calls {
         [] -> types.Complete
@@ -243,7 +248,7 @@ fn finish_reason(reason: String, calls: List(types.ToolCall)) -> types.Finish {
     | "PROHIBITED_CONTENT"
     | "BLOCKLIST"
     | "SPII"
-    | "IMAGE_SAFETY" -> types.ContentFiltered
+    | "IMAGE_SAFETY" -> types.content_filtered(Some(stop.reason), stop.message)
     other -> types.OtherFinish(other)
   }
 }
@@ -305,7 +310,12 @@ fn chunk_decoder() -> decode.Decoder(Chunk) {
         None,
         present(decode.string),
       )
-      decode.success(#(parts, finish))
+      use message <- decode.optional_field(
+        "finishMessage",
+        None,
+        decode.optional(decode.string),
+      )
+      decode.success(#(parts, option.map(finish, Stop(_, message))))
     })
   object({
     use candidates <- decode.optional_field(
@@ -361,7 +371,7 @@ fn text_chunk(value: dynamic.Dynamic) -> Result(Chunk, Nil) {
 
 fn text_candidate(
   candidate: dynamic.Dynamic,
-) -> Result(#(List(Part), Option(String)), Nil) {
+) -> Result(#(List(Part), Option(Stop)), Nil) {
   use content <- result.try(fields.present_object(candidate, "content"))
   use parts <- result.try(case content {
     Some(content) ->
@@ -369,8 +379,9 @@ fn text_candidate(
       |> result.try(list.try_map(_, text_part))
     None -> Ok([])
   })
-  use finish <- result.map(fields.present_string(candidate, "finishReason"))
-  #(parts, finish)
+  use finish <- result.try(fields.present_string(candidate, "finishReason"))
+  use message <- result.map(fields.present_string(candidate, "finishMessage"))
+  #(parts, option.map(finish, Stop(_, message)))
 }
 
 fn text_part(part: dynamic.Dynamic) -> Result(Part, Nil) {

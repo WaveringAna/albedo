@@ -414,7 +414,7 @@ fn finish_reason(reason: String) -> types.Finish {
     "stop" -> types.Complete
     "tool_calls" -> types.ToolCalls
     "length" -> types.LengthLimit
-    "content_filter" -> types.ContentFiltered
+    "content_filter" -> types.content_filtered(None, None)
     other -> types.OtherFinish(other)
   }
 }
@@ -509,10 +509,17 @@ fn finish(
     types.ToolCalls -> complete_tools(state.tools)
     _ -> Ok(#([], []))
   })
+  // Beside a content filter, `refusal` explains the block. The model did not
+  // say it, so it is not replayed as its words.
+  let refusal = option.map(state.refusal, flatten)
+  let #(finish, refusal) = case finish {
+    types.ContentFiltered(..) -> #(types.content_filtered(None, refusal), None)
+    _ -> #(finish, refusal)
+  }
   let message =
     assistant_message(
       option.map(state.content, flatten),
-      option.map(state.refusal, flatten),
+      refusal,
       state.reasoning,
       tools,
     )

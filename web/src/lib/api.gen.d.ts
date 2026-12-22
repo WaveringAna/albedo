@@ -8038,6 +8038,13 @@ export interface components {
             /** @enum {unknown} */
             stop_reason: "end_turn" | "tool_use" | "max_tokens" | "refusal";
             stop_sequence: null;
+            /** @description Why the provider's filter blocked the reply, with stop_reason refusal; null for every other stop reason. */
+            stop_details: {
+                /** @constant */
+                type: "refusal";
+                category: string | null;
+                explanation: string | null;
+            } | null;
             usage: {
                 input_tokens: components["schemas"]["Counter"];
                 output_tokens: components["schemas"]["Counter"];
@@ -8112,6 +8119,8 @@ export interface components {
                     /** @constant */
                     role: "assistant";
                     content: string | null;
+                    /** @description Why the provider's filter blocked the reply, with finish_reason content_filter. */
+                    refusal?: string;
                     reasoning_content?: string | null;
                     tool_calls?: components["schemas"]["ProxyToolCall"][];
                 };
@@ -8142,6 +8151,8 @@ export interface components {
                     /** @constant */
                     role?: "assistant";
                     content?: string;
+                    /** @description Why the provider's filter blocked the reply, before the chunk with finish_reason content_filter. */
+                    refusal?: string;
                     reasoning_content?: string;
                     tool_calls?: components["schemas"]["ProxyToolDelta"][];
                 };

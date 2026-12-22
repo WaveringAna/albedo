@@ -708,15 +708,19 @@ pub fn response(reply: chat.Reply, asked: Asked, turn: types.Turn) -> Json {
   let thinking = string.concat(list.map(turn.output, events.thinking_text))
   let text = string.concat(list.map(turn.output, events.output_text))
   let status = item_status(turn.finish)
+  let refusal = case chat.blocked_text(turn.finish) {
+    Some(text) -> [refusal_part(text)]
+    None -> []
+  }
   let output =
     list.flatten([
       case thinking {
         "" -> []
         thinking -> [reasoning_item(item_id("rs"), thinking, status)]
       },
-      case text {
-        "" -> []
-        text -> [message_item(item_id("msg"), text, status)]
+      case list.append(text_parts(text), refusal) {
+        [] -> []
+        parts -> [message_item(item_id("msg"), parts, status)]
       },
       list.map(turn.tool_calls, fn(call) {
         call_item(item_id("fc"), call, call.arguments, "completed")
@@ -743,20 +747,9 @@ fn resource(
     Running -> #("in_progress", None, None, None)
     Broke(message) -> #("failed", None, None, Some(message))
     Settled(turn) ->
-      case turn.finish {
-        types.LengthLimit -> #(
-          "incomplete",
-          Some("max_output_tokens"),
-          turn.usage,
-          None,
-        )
-        types.ContentFiltered -> #(
-          "incomplete",
-          Some("content_filter"),
-          turn.usage,
-          None,
-        )
-        _ -> #("completed", None, turn.usage, None)
+      case incomplete_reason(turn.finish) {
+        Some(reason) -> #("incomplete", Some(reason), turn.usage, None)
+        None -> #("completed", None, turn.usage, None)
       }
   }
   let completed_at = case stage {
@@ -842,26 +835,45 @@ fn resource(
   ])
 }
 
-fn item_status(finish: types.Finish) -> String {
+/// Why a reply stopped before it finished. The specification leaves `reason`
+/// open, so a stop albedo has no name for goes out under its provider's.
+fn incomplete_reason(finish: types.Finish) -> Option(String) {
   case finish {
-    types.LengthLimit | types.ContentFiltered -> "incomplete"
-    _ -> "completed"
+    types.Complete | types.ToolCalls -> None
+    types.LengthLimit -> Some("max_output_tokens")
+    types.ContentFiltered(..) -> Some("content_filter")
+    types.OtherFinish(reason) -> Some(reason)
   }
 }
 
-fn message_item(id: String, text: String, status: String) -> Json {
+fn item_status(finish: types.Finish) -> String {
+  case incomplete_reason(finish) {
+    Some(_) -> "incomplete"
+    None -> "completed"
+  }
+}
+
+fn message_item(id: String, parts: List(Json), status: String) -> Json {
   json.object([
     #("type", json.string("message")),
     #("id", json.string(id)),
     #("status", json.string(status)),
     #("role", json.string("assistant")),
-    #(
-      "content",
-      json.preprocessed_array(case text {
-        "" -> []
-        text -> [output_text(text)]
-      }),
-    ),
+    #("content", json.preprocessed_array(parts)),
+  ])
+}
+
+fn text_parts(text: String) -> List(Json) {
+  case text {
+    "" -> []
+    text -> [output_text(text)]
+  }
+}
+
+fn refusal_part(text: String) -> Json {
+  json.object([
+    #("type", json.string("refusal")),
+    #("refusal", json.string(text)),
   ])
 }
 
@@ -1091,7 +1103,7 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
             emit(stream, [
               #("response.output_item.added", [
                 #("output_index", json.int(index)),
-                #("item", message_item(id, "", "in_progress")),
+                #("item", message_item(id, [], "in_progress")),
               ]),
               #("response.content_part.added", [
                 #("item_id", json.string(id)),
@@ -1206,7 +1218,10 @@ pub fn closing(
   reply: chat.Reply,
   turn: types.Turn,
 ) -> #(Stream, List(Event)) {
-  let #(stream, closed) = close(stream)
+  let #(stream, closed) = case chat.blocked_text(turn.finish) {
+    Some(text) -> close_blocked(stream, text)
+    None -> close(stream)
+  }
   let announced =
     list.filter_map(turn.tool_calls, fn(call) {
       list.key_find(turn.call_indices, call.id)
@@ -1266,10 +1281,7 @@ pub fn closing(
                   #("output_index", json.int(index)),
                   #("arguments", json.string(arguments)),
                 ]),
-                #("response.output_item.done", [
-                  #("output_index", json.int(index)),
-                  #("item", item),
-                ]),
+                item_done(index, item),
               ]),
             )
           #(stream, list.append(events, sent_events))
@@ -1320,28 +1332,13 @@ fn close(stream: Stream) -> #(Stream, List(Event)) {
     Closed -> #(stream, [])
     Writing(index, id, sent) -> {
       let text = string.concat(list.reverse(sent))
-      let item = message_item(id, text, "completed")
+      let item = message_item(id, text_parts(text), "completed")
       let stream =
         Stream(..stream, open: Closed, closed: [#(index, item), ..stream.closed])
-      emit(stream, [
-        #("response.output_text.done", [
-          #("item_id", json.string(id)),
-          #("output_index", json.int(index)),
-          #("content_index", json.int(0)),
-          #("text", json.string(text)),
-          #("logprobs", json.preprocessed_array([])),
-        ]),
-        #("response.content_part.done", [
-          #("item_id", json.string(id)),
-          #("output_index", json.int(index)),
-          #("content_index", json.int(0)),
-          #("part", output_text(text)),
-        ]),
-        #("response.output_item.done", [
-          #("output_index", json.int(index)),
-          #("item", item),
-        ]),
-      ])
+      emit(
+        stream,
+        list.append(text_done(index, id, text), [item_done(index, item)]),
+      )
     }
     Thinking(index, id, sent) -> {
       let text = string.concat(list.reverse(sent))
@@ -1361,13 +1358,96 @@ fn close(stream: Stream) -> #(Stream, List(Event)) {
           #("content_index", json.int(0)),
           #("part", reasoning_text(text)),
         ]),
-        #("response.output_item.done", [
-          #("output_index", json.int(index)),
-          #("item", item),
-        ]),
+        item_done(index, item),
       ])
     }
   }
+}
+
+/// Ends the open item of a reply a filter blocked, with `explanation` as the
+/// last part of its message.
+fn close_blocked(
+  stream: Stream,
+  explanation: String,
+) -> #(Stream, List(Event)) {
+  let #(stream, closed, index, id, said) = case stream.open {
+    Writing(index, id, sent) -> #(
+      stream,
+      [],
+      index,
+      id,
+      string.concat(list.reverse(sent)),
+    )
+    _ -> {
+      let #(stream, closed) = close(stream)
+      let index = stream.next
+      let id = item_id("msg")
+      let #(stream, added) =
+        emit(Stream(..stream, next: index + 1), [
+          #("response.output_item.added", [
+            #("output_index", json.int(index)),
+            #("item", message_item(id, [], "in_progress")),
+          ]),
+        ])
+      #(stream, list.append(closed, added), index, id, "")
+    }
+  }
+  let #(position, ended) = case said {
+    "" -> #(0, [])
+    said -> #(1, text_done(index, id, said))
+  }
+  let at = [
+    #("item_id", json.string(id)),
+    #("output_index", json.int(index)),
+    #("content_index", json.int(position)),
+  ]
+  let part = refusal_part(explanation)
+  let item =
+    message_item(id, list.append(text_parts(said), [part]), "incomplete")
+  let #(stream, events) =
+    emit(
+      Stream(..stream, open: Closed, closed: [#(index, item), ..stream.closed]),
+      list.append(ended, [
+        #("response.content_part.added", [#("part", refusal_part("")), ..at]),
+        #("response.refusal.delta", [#("delta", json.string(explanation)), ..at]),
+        #("response.refusal.done", [
+          #("refusal", json.string(explanation)),
+          ..at
+        ]),
+        #("response.content_part.done", [#("part", part), ..at]),
+        item_done(index, item),
+      ]),
+    )
+  #(stream, list.append(closed, events))
+}
+
+fn text_done(
+  index: Int,
+  id: String,
+  text: String,
+) -> List(#(String, List(#(String, Json)))) {
+  [
+    #("response.output_text.done", [
+      #("item_id", json.string(id)),
+      #("output_index", json.int(index)),
+      #("content_index", json.int(0)),
+      #("text", json.string(text)),
+      #("logprobs", json.preprocessed_array([])),
+    ]),
+    #("response.content_part.done", [
+      #("item_id", json.string(id)),
+      #("output_index", json.int(index)),
+      #("content_index", json.int(0)),
+      #("part", output_text(text)),
+    ]),
+  ]
+}
+
+fn item_done(index: Int, item: Json) -> #(String, List(#(String, Json))) {
+  #("response.output_item.done", [
+    #("output_index", json.int(index)),
+    #("item", item),
+  ])
 }
 
 fn text_delta(index: Int, id: String, text: String) -> List(#(String, Json)) {

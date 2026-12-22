@@ -2,6 +2,7 @@
 
 import albedo_bytes/scalars
 import albedo_model as types
+import albedo_model/refusal
 import albedo_model/size
 import albedo_sdk/compaction_prompt
 import albedo_sdk/image_codec
@@ -148,7 +149,7 @@ pub type Summary {
   Summary(text: String, cut_off: Bool, written_by: Option(Int))
 }
 
-/// A reply's text as a summary may keep it. A refusal or a filter keeps
+/// A reply's text as a summary may keep it. A reply a filter blocked keeps
 /// none, and neither does an output limit reached before much text, which is
 /// how a reply whose thinking spent its whole budget ends; a long reply cut
 /// at the limit keeps what it wrote, says where it stopped, and is marked
@@ -160,6 +161,10 @@ pub fn reply_text(
 ) -> Result(Summary, SummaryError) {
   let text = string.trim(text)
   case text, finish {
+    _, types.ContentFiltered(category, explanation) ->
+      Error(Unfinished(
+        incomplete_summary <> ": " <> refusal.filtered(category, explanation),
+      ))
     "", _ -> Error(Unfinished(empty_summary))
     _, types.Complete | _, types.ToolCalls ->
       Ok(Summary(text, False, written_by))
@@ -171,8 +176,6 @@ pub fn reply_text(
             incomplete_summary <> ": its output limit came first",
           ))
       }
-    _, types.ContentFiltered ->
-      Error(Unfinished(incomplete_summary <> ": a content filter stopped it"))
     _, types.OtherFinish(reason) ->
       Error(Unfinished(incomplete_summary <> ": " <> reason))
   }

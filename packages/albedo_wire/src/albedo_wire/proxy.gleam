@@ -1466,6 +1466,7 @@ pub type ProxyAnthropicMessage {
     model: String,
     content: List(ProxyAnthropicMessageContentItem),
     stop_reason: ProxyAnthropicMessageStopReason,
+    stop_details: option.Option(ProxyAnthropicMessageStopDetails),
     usage: ProxyAnthropicMessageUsage,
   )
 }
@@ -1487,6 +1488,13 @@ pub fn encode_proxy_anthropic_message(
       encode_proxy_anthropic_message_stop_reason(value.stop_reason),
     ),
     albedo_wire.required("stop_sequence", json.null()),
+    albedo_wire.required(
+      "stop_details",
+      json.nullable(
+        value.stop_details,
+        encode_proxy_anthropic_message_stop_details,
+      ),
+    ),
     albedo_wire.required(
       "usage",
       encode_proxy_anthropic_message_usage(value.usage),
@@ -1576,6 +1584,26 @@ pub fn encode_proxy_anthropic_message_stop_reason(
   value: ProxyAnthropicMessageStopReason,
 ) -> json.Json {
   json.string(proxy_anthropic_message_stop_reason_to_string(value))
+}
+
+pub type ProxyAnthropicMessageStopDetails {
+  ProxyAnthropicMessageStopDetails(
+    category: option.Option(String),
+    explanation: option.Option(String),
+  )
+}
+
+pub fn encode_proxy_anthropic_message_stop_details(
+  value: ProxyAnthropicMessageStopDetails,
+) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("type", json.string("refusal")),
+    albedo_wire.required("category", json.nullable(value.category, json.string)),
+    albedo_wire.required(
+      "explanation",
+      json.nullable(value.explanation, json.string),
+    ),
+  ])
 }
 
 pub type ProxyAnthropicMessageUsage {
@@ -1726,6 +1754,7 @@ pub fn encode_proxy_completion(value: ProxyCompletion) -> json.Json {
 pub type ProxyCompletionChoicesItemMessage {
   ProxyCompletionChoicesItemMessage(
     content: option.Option(String),
+    refusal: option.Option(String),
     reasoning_content: option.Option(String),
     tool_calls: option.Option(List(ProxyToolCall)),
   )
@@ -1737,6 +1766,7 @@ pub fn encode_proxy_completion_choices_item_message(
   albedo_wire.object([
     albedo_wire.required("role", json.string("assistant")),
     albedo_wire.required("content", json.nullable(value.content, json.string)),
+    albedo_wire.optional("refusal", value.refusal, json.string),
     albedo_wire.optional(
       "reasoning_content",
       value.reasoning_content,
@@ -1871,6 +1901,7 @@ pub fn encode_proxy_chunk(value: ProxyChunk) -> json.Json {
 pub type ProxyChunkChoicesItemDelta {
   ProxyChunkChoicesItemDelta(
     content: option.Option(String),
+    refusal: option.Option(String),
     reasoning_content: option.Option(String),
     tool_calls: option.Option(List(ProxyToolDelta)),
   )
@@ -1882,6 +1913,7 @@ pub fn encode_proxy_chunk_choices_item_delta(
   albedo_wire.object([
     albedo_wire.required("role", json.string("assistant")),
     albedo_wire.optional("content", value.content, json.string),
+    albedo_wire.optional("refusal", value.refusal, json.string),
     albedo_wire.optional(
       "reasoning_content",
       value.reasoning_content,

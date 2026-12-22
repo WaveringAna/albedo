@@ -15,6 +15,7 @@ import albedo/storage/requests
 import albedo/usage/usage
 import albedo_bytes/ids
 import albedo_model as types
+import albedo_model/refusal
 import albedo_sdk/history
 import albedo_sdk/note
 import albedo_sdk/storage
@@ -282,6 +283,8 @@ fn generate(
     prefix,
   ))
   use text <- result.try(case string.trim(reply.text), reply.finish {
+    _, types.ContentFiltered(category, explanation) ->
+      Error(refusal.filtered(category, explanation))
     "", types.ToolCalls ->
       Error("the model asked for a tool; a side question cannot run tools")
     "", _ -> Error("the model returned no answer")

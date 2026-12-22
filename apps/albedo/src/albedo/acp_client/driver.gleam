@@ -891,7 +891,10 @@ fn answered(
             "the agent stopped at its output limit",
           )
         wire.Refusal ->
-          ModelStopped(types.ContentFiltered, "the agent refused to go on")
+          ModelStopped(
+            types.ContentFiltered(None, None),
+            "the agent refused to go on",
+          )
         wire.MaxTurnRequests ->
           RunFailed("the agent reached its limit of requests for one turn")
         wire.OtherStop(name) -> RunFailed("the agent stopped: " <> name)

@@ -381,6 +381,16 @@ Two packages hold the model contract that every provider protocol shares:
     a provider's failure response once into a typed refusal.
   - [`cost`](../packages/albedo_model/src/albedo_model/cost.gleam) reads and
     sums the cost figures a route reports.
+  - `ContentFiltered(category, explanation)` is the finish of a reply that the
+    provider's filter blocked. It covers Anthropic's `stop_reason: "refusal"`,
+    where a safety classifier stopped the reply, Gemini's `SAFETY` and related
+    reasons, Bedrock's guardrails, and OpenAI's `content_filter`. A decoder
+    builds it with `content_filtered` from what its wire gives. Both fields can
+    be absent, and `category` is the provider's own name for the policy, passed
+    through when Albedo does not know it. The model loop ends the turn with
+    [`refusal.filtered`](../packages/albedo_model/src/albedo_model/refusal.gleam)
+    as the reason and does not ask again. A model that declines in its own words
+    is not a filter. Anthropic sends that as ordinary text with `end_turn`.
   - [`size`](../packages/albedo_model/src/albedo_model/size.gleam) is the single
     token estimator, returning a provider's count or a length measure corrected
     by the usage each route reports (learned in the `albedo_process/memo` table
@@ -391,9 +401,9 @@ Two packages hold the model contract that every provider protocol shares:
   when the body ends. A wire builds one with `wrap` from a state value and its
   two transitions. Because the model loop runs any tool calls a turn carries
   regardless of its finish reason, a reducer publishes calls only from a turn
-  that finished to call tools. A reply stopped by its token limit, a filter, or
-  a refusal carries no calls, and its replay keeps no call blocks without
-  results.
+  that finished to call tools. A reply stopped by its token limit or by the
+  provider's filter carries no calls, even when it had finished writing one, and
+  its replay keeps no call blocks without results.
   - [`albedo_model_stream/http`](../packages/albedo_model_stream/src/albedo_model_stream/http.gleam)
     is the streaming HTTP pump every provider wire shares. `exchange` opens the
     request over the `Transport` its caller passes, the connection options, and

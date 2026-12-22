@@ -226,7 +226,7 @@ fn summarize(
         case stop {
           wire.EndTurn -> types.Complete
           wire.MaxTokens -> types.LengthLimit
-          wire.Refusal -> types.ContentFiltered
+          wire.Refusal -> types.ContentFiltered(None, None)
           wire.MaxTurnRequests -> types.OtherFinish("max_turn_requests")
           wire.Cancelled -> types.OtherFinish("cancelled")
           wire.OtherStop(name) -> types.OtherFinish(name)

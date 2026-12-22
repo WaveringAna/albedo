@@ -1,5 +1,5 @@
 //// A summarizer reply that stopped early must never be kept as a summary:
-//// a refusal or a filter keeps nothing, and so does an output limit reached
+//// a reply a filter blocked keeps nothing, and so does an output limit reached
 //// while the reply was still short, which is how a reply ends when its
 //// thinking spent the budget. Each provider maps its own stop reasons onto
 //// `types.Finish`, and the fake E2E provider can produce only a few of them,
@@ -7,7 +7,8 @@
 
 import albedo_model as types
 import albedo_sdk/compaction
-import gleam/option.{None}
+import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import gleeunit/should
 
@@ -21,20 +22,27 @@ pub fn a_finished_reply_is_kept_trimmed_test() -> Nil {
 pub fn an_empty_reply_is_empty_whatever_stopped_it_test() -> Nil {
   compaction.reply_text(" ", types.Complete, None)
   |> should.equal(Error(compaction.Unfinished(compaction.empty_summary)))
-  compaction.reply_text("", types.OtherFinish("refusal"), None)
+  compaction.reply_text("", types.OtherFinish("pause_turn"), None)
   |> should.equal(Error(compaction.Unfinished(compaction.empty_summary)))
 }
 
-pub fn a_refused_or_filtered_reply_keeps_nothing_test() -> Nil {
+pub fn a_paused_or_blocked_reply_keeps_nothing_test() -> Nil {
   let assert Error(compaction.Unfinished(_)) =
     compaction.reply_text(
       "# Session memory\n\nThe user is ana (DM channel `1560837207336689",
-      types.OtherFinish("refusal"),
+      types.OtherFinish("pause_turn"),
       None,
     )
-  let assert Error(compaction.Unfinished(_)) =
-    compaction.reply_text("partial", types.ContentFiltered, None)
-  Nil
+  list.each(["", "partial"], fn(text) {
+    let assert Error(compaction.Unfinished(why)) =
+      compaction.reply_text(
+        text,
+        types.ContentFiltered(Some("cyber"), Some("not allowed")),
+        None,
+      )
+    should.be_true(string.contains(why, "filter"))
+    should.be_true(string.contains(why, "(cyber): not allowed"))
+  })
 }
 
 pub fn a_short_reply_cut_at_its_limit_keeps_nothing_test() -> Nil {

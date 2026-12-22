@@ -187,9 +187,9 @@ its `type` and numbered by `sequence_number` from 0: `response.created` and
 `response.reasoning.delta` for thinking,
 `response.function_call_arguments.delta` for a call), their `done` events and
 `response.output_item.done`, and finally `response.completed` (or
-`response.incomplete` when the output limit or a content filter stopped it)
-carrying the whole response. A failed upstream ends the stream with an `error`
-event and `response.failed`. Errors use the specification's error object
+`response.incomplete` when the reply stopped before it finished) carrying the
+whole response. A failed upstream ends the stream with an `error` event and
+`response.failed`. Errors use the specification's error object
 (`invalid_request`, `not_found`, `server_error`).
 
 The proxy serves no `GET` or `DELETE` of a response, `conversation` objects,
@@ -244,6 +244,34 @@ provider does not report a count (including Claude). Claude models think by
 default when no effort is given. Because Claude's catalogue has no `none`
 option, pick a lower supported effort such as `low` to reduce thinking budget
 usage.
+
+## Blocked replies
+
+When the provider's filter blocks a reply, the turn ends in
+[`types.ContentFiltered`](../../packages/albedo_model/src/albedo_model.gleam)
+with the provider's category and explanation, either of which can be absent.
+Each route sends the block in its own wire's terms, streamed and whole:
+
+| Route            | Stop                                                               | Explanation                                             | Category                                     |
+| ---------------- | ------------------------------------------------------------------ | ------------------------------------------------------- | -------------------------------------------- |
+| Chat Completions | `finish_reason: "content_filter"`                                  | `refusal` of the message, or of a delta before the stop | in front of the explanation, as `cyber: ...` |
+| Messages         | `stop_reason: "refusal"`                                           | `stop_details.explanation`                              | `stop_details.category`                      |
+| Responses        | status `incomplete`, `incomplete_details.reason: "content_filter"` | a `refusal` part, last in the reply's message           | in front of the explanation, as `cyber: ...` |
+
+The OpenAI wires define `refusal` as the model's own text and have no field for
+a filter's explanation, so `refusal` is the closest place a client reads.
+Albedo's decoders read it beside a content filter as the explanation and do not
+replay it as something the model said. `stop_details` is null for every other
+stop reason.
+
+Text sent before the block has already reached the client and is incomplete. A
+filter can also block a reply after a whole tool call, so the turn then carries
+no calls and a client must not run one it saw stream.
+
+A stop Albedo has no name for (`types.OtherFinish`, such as Anthropic's
+`pause_turn`) goes out from Responses as `incomplete` with the provider's name
+as its reason. Chat Completions sends `stop` and Messages sends `end_turn`,
+which read as a finished reply.
 
 ## Streaming
 

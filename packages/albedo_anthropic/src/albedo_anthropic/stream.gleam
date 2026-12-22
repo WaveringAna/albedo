@@ -39,7 +39,9 @@ type State {
     blocks: List(Block),
     usage: Option(types.Usage),
     reason: Option(String),
-    detail: Option(String),
+    /// Why a filter blocked the reply, from `stop_details`.
+    category: Option(String),
+    explanation: Option(String),
     /// How the frames of this route name a price, when they name one.
     cost: cost.Reader,
     /// The name this route sends for a tool.
@@ -93,6 +95,7 @@ fn reducer_with_policy(
       tools,
       None,
       [],
+      None,
       None,
       None,
       None,
@@ -169,7 +172,6 @@ fn apply(
           decode.at(["delta", "stop_reason"], decode.optional(decode.string)),
         )
         |> result.unwrap(None)
-      let detail = refusal_detail(value)
       let output =
         decode.run(value, decode.at(["usage", "output_tokens"], decode.int))
         |> option.from_result
@@ -183,7 +185,11 @@ fn apply(
           ..state,
           usage: usage,
           reason: option.or(reason, state.reason),
-          detail: option.or(detail, state.detail),
+          category: option.or(stop_detail(value, "category"), state.category),
+          explanation: option.or(
+            stop_detail(value, "explanation"),
+            state.explanation,
+          ),
         ),
         cost.event(state.cost, value),
       )
@@ -411,7 +417,7 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
 
 fn published_blocks(state: State) -> List(Block) {
   // The loop executes any nonempty tool_calls regardless of finish. A reply
-  // stopped for its token limit, a refusal, or a pause never finished its
+  // stopped for its token limit, a filter, or a pause never finished its
   // calls, so neither they nor their blocks are published or replayed.
   let blocks = case state.reason {
     None | Some("tool_use") | Some("end_turn") | Some("stop_sequence") ->
@@ -431,7 +437,7 @@ fn finish_reason(state: State, calls: List(types.ToolCall)) -> types.Finish {
   case state.reason {
     Some("tool_use") -> types.ToolCalls
     Some("max_tokens") -> types.LengthLimit
-    Some("refusal") -> types.OtherFinish(option.unwrap(state.detail, "refusal"))
+    Some("refusal") -> types.content_filtered(state.category, state.explanation)
     Some("end_turn") | Some("stop_sequence") | None ->
       case calls {
         [] -> types.Complete
@@ -602,23 +608,9 @@ fn flat(chunks: List(String)) -> String {
   chunks |> list.reverse |> string.concat
 }
 
-fn refusal_detail(value: Dynamic) -> Option(String) {
-  case field(value, ["delta", "stop_details", "type"]) {
-    "refusal" -> {
-      let category = field(value, ["delta", "stop_details", "category"])
-      let explanation =
-        string.trim(field(value, ["delta", "stop_details", "explanation"]))
-      let label = case category {
-        "" -> "refusal"
-        category -> "refusal (" <> category <> ")"
-      }
-      Some(case explanation {
-        "" -> label
-        explanation -> label <> ": " <> explanation
-      })
-    }
-    _ -> None
-  }
+fn stop_detail(value: Dynamic, name: String) -> Option(String) {
+  fields.string_at(value, ["delta", "stop_details", name])
+  |> option.from_result
 }
 
 fn field(value: Dynamic, path: List(String)) -> String {

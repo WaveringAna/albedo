@@ -137,9 +137,16 @@ type ProxyAnthropicMessage struct {
 	Content []struct {
 		Type any `json:"type"`
 	} `json:"content"`
-	ID           string `json:"id"`
-	Model        string `json:"model"`
-	Role         string `json:"role"`
+	ID    string `json:"id"`
+	Model string `json:"model"`
+	Role  string `json:"role"`
+
+	// StopDetails Why the provider's filter blocked the reply, with stop_reason refusal; null for every other stop reason.
+	StopDetails *struct {
+		Category    *string `json:"category" nullable:"true"`
+		Explanation *string `json:"explanation" nullable:"true"`
+		Type        string  `json:"type"`
+	} `json:"stop_details" nullable:"true"`
 	StopReason   any    `json:"stop_reason"`
 	StopSequence any    `json:"stop_sequence" nullable:"true"`
 	Type         string `json:"type"`
@@ -164,10 +171,13 @@ type ProxyAudioPart struct {
 type ProxyChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content          *string          `json:"content,omitempty"`
-			ReasoningContent *string          `json:"reasoning_content,omitempty"`
-			Role             *string          `json:"role,omitempty"`
-			ToolCalls        []ProxyToolDelta `json:"tool_calls,omitempty"`
+			Content          *string `json:"content,omitempty"`
+			ReasoningContent *string `json:"reasoning_content,omitempty"`
+
+			// Refusal Why the provider's filter blocked the reply, before the chunk with finish_reason content_filter.
+			Refusal   *string          `json:"refusal,omitempty"`
+			Role      *string          `json:"role,omitempty"`
+			ToolCalls []ProxyToolDelta `json:"tool_calls,omitempty"`
 		} `json:"delta"`
 		FinishReason *string `json:"finish_reason" nullable:"true"`
 		Index        Counter `json:"index"`
@@ -187,10 +197,13 @@ type ProxyCompletion struct {
 		FinishReason string  `json:"finish_reason"`
 		Index        Counter `json:"index"`
 		Message      struct {
-			Content          *string         `json:"content" nullable:"true"`
-			ReasoningContent *string         `json:"reasoning_content,omitempty" nullable:"true"`
-			Role             string          `json:"role"`
-			ToolCalls        []ProxyToolCall `json:"tool_calls,omitempty"`
+			Content          *string `json:"content" nullable:"true"`
+			ReasoningContent *string `json:"reasoning_content,omitempty" nullable:"true"`
+
+			// Refusal Why the provider's filter blocked the reply, with finish_reason content_filter.
+			Refusal   *string         `json:"refusal,omitempty"`
+			Role      string          `json:"role"`
+			ToolCalls []ProxyToolCall `json:"tool_calls,omitempty"`
 		} `json:"message"`
 	} `json:"choices"`
 	Created Counter `json:"created"`

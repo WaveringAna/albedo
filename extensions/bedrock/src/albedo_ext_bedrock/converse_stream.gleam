@@ -771,7 +771,8 @@ fn finish_reason(reason: String) -> types.Finish {
     "end_turn" | "stop_sequence" -> types.Complete
     "tool_use" -> types.ToolCalls
     "max_tokens" -> types.LengthLimit
-    "guardrail_intervened" | "content_filtered" -> types.ContentFiltered
+    "guardrail_intervened" | "content_filtered" ->
+      types.content_filtered(Some(reason), None)
     other -> types.OtherFinish(other)
   }
 }

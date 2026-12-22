@@ -972,6 +972,7 @@ pub fn completion(reply: Reply, turn: types.Turn) -> Json {
       "tool_calls",
       json.array(turn.tool_calls, call_json(None, _)),
     ))
+    |> list.append(refusal(turn.finish))
   envelope(reply, "chat.completion", [
     #(
       "choices",
@@ -1123,6 +1124,10 @@ pub fn closing(
     calls,
     list.flatten([
       fragments,
+      case refusal(turn.finish) {
+        [] -> []
+        refusal -> [chunk(reply, refusal, None)]
+      },
       [chunk(reply, [], Some(finish(turn.finish)))],
       usage,
     ]),
@@ -1275,7 +1280,27 @@ fn finish(finish: types.Finish) -> String {
     types.Complete | types.OtherFinish(_) -> "stop"
     types.ToolCalls -> "tool_calls"
     types.LengthLimit -> "length"
-    types.ContentFiltered -> "content_filter"
+    types.ContentFiltered(..) -> "content_filter"
+  }
+}
+
+/// The `refusal` field of a blocked reply, when its provider said why.
+fn refusal(finish: types.Finish) -> List(#(String, Json)) {
+  case blocked_text(finish) {
+    Some(text) -> [#("refusal", json.string(text))]
+    None -> []
+  }
+}
+
+/// Why a filter blocked the reply, for the OpenAI wires. Their one place for
+/// it is a refusal's text, so the category goes in front of the explanation.
+pub fn blocked_text(finish: types.Finish) -> Option(String) {
+  case finish {
+    types.ContentFiltered(Some(category), Some(explanation)) ->
+      Some(category <> ": " <> explanation)
+    types.ContentFiltered(category, explanation) ->
+      option.or(category, explanation)
+    _ -> None
   }
 }
 

@@ -619,6 +619,7 @@ pub fn message(reply: chat.Reply, turn: types.Turn) -> Json {
     #("content", json.preprocessed_array(blocks)),
     #("stop_reason", json.string(stop_reason(turn.finish))),
     #("stop_sequence", json.null()),
+    #("stop_details", stop_details(turn.finish)),
     #("usage", usage(turn.usage)),
   ])
 }
@@ -661,7 +662,20 @@ fn stop_reason(finish: types.Finish) -> String {
     types.Complete | types.OtherFinish(_) -> "end_turn"
     types.ToolCalls -> "tool_use"
     types.LengthLimit -> "max_tokens"
-    types.ContentFiltered -> "refusal"
+    types.ContentFiltered(..) -> "refusal"
+  }
+}
+
+/// Why a filter blocked the reply; null for every other stop reason.
+fn stop_details(finish: types.Finish) -> Json {
+  case finish {
+    types.ContentFiltered(category, explanation) ->
+      json.object([
+        #("type", json.string("refusal")),
+        #("category", json.nullable(category, json.string)),
+        #("explanation", json.nullable(explanation, json.string)),
+      ])
+    _ -> json.null()
   }
 }
 
@@ -855,8 +869,9 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
 }
 
 /// The events that settle a streamed turn: the open block's stop, the rest
-/// of each sent call's arguments and its stop, every call that was never
-/// announced whole, then the stop reason and usage.
+/// of each sent call's arguments and its stop, the stop of each sent call the
+/// turn did not keep, every call that was never announced whole, then the stop
+/// reason and usage.
 pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
   let #(stream, stopped) = close(stream)
   let sent =
@@ -874,6 +889,13 @@ pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
         None -> [stop(sent.index)]
       }
     })
+  let kept = list.map(sent, fn(pair) { { pair.0 }.index })
+  let cut =
+    dict.values(stream.calls)
+    |> list.map(fn(call) { call.index })
+    |> list.filter(fn(index) { !list.contains(kept, index) })
+    |> list.sort(int.compare)
+    |> list.map(stop)
   let announced = list.map(sent, fn(pair) { { pair.1 }.id })
   let #(stream, whole) =
     turn.tool_calls
@@ -899,6 +921,7 @@ pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
     list.flatten([
       stopped,
       settled,
+      cut,
       list.flatten(whole),
       [
         Event(
@@ -910,6 +933,7 @@ pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
               json.object([
                 #("stop_reason", json.string(stop_reason(turn.finish))),
                 #("stop_sequence", json.null()),
+                #("stop_details", stop_details(turn.finish)),
               ]),
             ),
             #("usage", usage(turn.usage)),
