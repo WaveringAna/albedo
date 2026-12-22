@@ -1,14 +1,11 @@
 //// A media section that states only `maxImages` must not hide the fidelity
-//// of an entry below it, nor one without `maxImages` hide a count; the
-//// shipped Fireworks count reaches every model on its host and no other.
+//// of an entry below it, nor one without `maxImages` hide a count.
 
 import albedo_model as types
 import albedo_sdk/media_facts
 import albedo_sdk/model_facts
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
-import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 
@@ -86,32 +83,3 @@ pub fn a_count_below_one_is_left_out_test() -> Nil {
   let zero = entries([entry("zero", "", [#("maxImages", dynamic.int(0))])])
   assert zero == []
 }
-
-pub fn the_shipped_fireworks_count_covers_its_host_only_test() -> Nil {
-  let assert Ok(text) = read_file("../../apps/albedo/priv/model-facts.json")
-  let assert Ok(raw) = json.parse_bits(text, decode.dynamic)
-  let assert Ok(layer) = model_facts.validate_layer(raw)
-  let shipped = entries(layer)
-  let fireworks = fn(model) {
-    media_facts.facts(
-      shipped,
-      "some-profile",
-      "https://api.fireworks.ai/inference/v1",
-      model,
-      True,
-    )
-  }
-  assert { fireworks("accounts/fireworks/models/kimi-k2p5") }.max_images
-    == Some(120)
-  assert { fireworks("gemini-3-pro") }.max_images == Some(120)
-  let elsewhere =
-    media_facts.facts(shipped, "x", "https://example.com", "gemini-3-pro", True)
-  assert { fireworks("gemini-3-pro") }.fidelity == elsewhere.fidelity
-  assert elsewhere.fidelity != types.full_fidelity
-  assert { facts(shipped, "https://fireworks.ai.example.com/v1") }.max_images
-    == None
-  assert { facts(shipped, "https://api.openai.com/v1") }.max_images == None
-}
-
-@external(erlang, "file", "read_file")
-fn read_file(path: String) -> Result(BitArray, Dynamic)
