@@ -496,20 +496,31 @@ pub fn encode_transfer_problem(value: TransferProblem) -> json.Json {
 
 /// The `TransferSessionProfile` schema.
 pub type TransferSessionProfile {
-  TransferSessionProfile(session_id: common.ID, profile: String, model: String)
+  TransferSessionProfile(
+    session_id: common.ID,
+    profile: String,
+    model: String,
+    allow_unfit: option.Option(Bool),
+  )
 }
 
 pub fn transfer_session_profile_decoder() -> decode.Decoder(
   TransferSessionProfile,
 ) {
-  albedo_wire.closed(["session_id", "profile", "model"], {
+  albedo_wire.closed(["session_id", "profile", "model", "allow_unfit"], {
     use session_id <- decode.field("session_id", common.id_decoder())
     use profile <- decode.field("profile", decode.string)
     use model <- decode.field("model", decode.string)
+    use allow_unfit <- decode.optional_field(
+      "allow_unfit",
+      option.None,
+      decode.map(decode.bool, option.Some),
+    )
     decode.success(TransferSessionProfile(
       session_id: session_id,
       profile: profile,
       model: model,
+      allow_unfit: allow_unfit,
     ))
   })
 }

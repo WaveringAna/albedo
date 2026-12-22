@@ -12,13 +12,14 @@ import albedo/http/http_transfers
 import albedo/session/child_models
 import albedo/support/store_fixture
 import albedo/transfer/move_relay.{
-  type Call, type Fate, Answered, Call, Instead, LostAfter, LostBefore,
+  type Call, type Fate, Altered, Answered, Call, Instead, LostAfter, LostBefore,
   StopsAfter, StopsBefore,
 }
 import albedo/transfer/moves
 import albedo/transfer/relays
 import albedo/transfer/transfer_pair.{type Daemon}
 import albedo/transfer/transfers
+import albedo_file
 import albedo_sdk/transfer
 import gleam/bit_array
 import gleam/dynamic/decode
@@ -141,28 +142,132 @@ pub fn a_segment_broken_on_the_way_is_sent_again_test() -> Nil {
   assert activations == 2
 }
 
-/// A session the target can't run fails the move at activation, naming
-/// it, before anything is applied there.
-pub fn a_session_that_cannot_run_there_fails_the_move_test() -> Nil {
+/// A session whose profile the target lacks moves all the same, keeping the
+/// profile it names, so a sign-in there or another model lets it go on.
+pub fn a_session_the_target_cannot_run_yet_moves_test() -> Nil {
   use source, target, id <- pair
   let log = process.new_subject()
-  let lacking = fn(wants: List(#(String, String, String))) {
-    list.map(wants, fn(want) {
-      child_models.Fit(want.0, want.1, want.2, True, False, [])
-    })
-  }
-  let reach =
+  drive(
+    source,
+    id,
     move_relay.connector(move_relay.target(target, lacking), log, fn(_, _) {
       Answered
+    }),
+  )
+  let move = settled(source, id)
+  assert move.error == None
+  assert move.state == moves.Checklist
+  assert transcript(target) == texts
+  let provider = fn(daemon: Daemon) {
+    store_fixture.read(
+      daemon.ledger,
+      "SELECT provider FROM sessions WHERE id='s'",
+      [],
+      decode.field(0, decode.string, decode.success),
+    )
+  }
+  assert provider(target) == provider(source)
+}
+
+/// A move that switches a session to a profile the target can't run it on
+/// fails at activation, naming it, before anything is applied there. So does
+/// any session it can't run on a target from before it took them.
+pub fn a_session_that_cannot_run_there_fails_the_move_test() -> Nil {
+  let fails = fn(profiles, fate) {
+    use source, target, id <- pair
+    let assert Ok(Nil) =
+      store_fixture.write(source.ledger, "UPDATE moves SET profiles=?", [
+        sqlight.text(profiles),
+      ])
+    let log = process.new_subject()
+    let reach =
+      move_relay.connector(move_relay.target(target, lacking), log, fate)
+    drive(source, id, reach)
+    let move = settled(source, id)
+    assert move.state == moves.Failed
+    let assert Some(error) = move.error
+    assert error.code == "profile_unavailable"
+    assert string.contains(error.detail, "(s)")
+    assert string.contains(error.detail, "does not list fixture")
+    assert !transfer_pair.has_session(target, "s")
+  }
+  fails("{\"s\":\"other\"}", fn(_, _) { Answered })
+  unnamed_fails()
+  // A source from before the target took such sessions does not allow it.
+  fails("{}", fn(_, call: Call) {
+    case string.ends_with(call.path, "/activate") {
+      True -> Altered(without_allowance)
+      False -> Answered
+    }
+  })
+  let older =
+    json.object([
+      #("protocol", json.int(transfer.protocol)),
+      #("code", json.string("profile_unavailable")),
+      #("detail", json.string("s: this daemon can't run it")),
+      #(
+        "sessions",
+        json.preprocessed_array([
+          json.object([
+            #("session_id", json.string("s")),
+            #("ok", json.bool(False)),
+            #("problem", json.string("no_model")),
+            #("alternatives", json.array([], json.string)),
+          ]),
+        ]),
+      ),
+    ])
+    |> json.to_string
+    |> bit_array.from_string
+  fails("{}", fn(_, call: Call) {
+    case string.ends_with(call.path, "/activate") {
+      True -> Instead(#(422, older))
+      False -> Answered
+    }
+  })
+}
+
+/// An activation's body as an older source sends it.
+fn without_allowance(body: BitArray) -> BitArray {
+  let assert Ok(text) = bit_array.to_string(body)
+  let allowance = "\"allow_unfit\":true,"
+  assert string.contains(text, allowance)
+  bit_array.from_string(string.replace(text, allowance, ""))
+}
+
+/// A session that names no profile would run on whatever is active there. The
+/// profile this daemon would use for it says nothing about that, even when
+/// the target has one of the same name, so the move is refused.
+fn unnamed_fails() -> Nil {
+  use source, target, id <- pair
+  let assert Ok(Nil) =
+    store_fixture.write(source.ledger, "UPDATE sessions SET provider=''", [])
+  let assert Ok(Nil) =
+    albedo_file.write(source.home <> "/config.json", <<
+      "{\"active\":\"same\",\"providers\":{\"same\":{\"extension\":\"openai\",\"protocol\":\"responses\",\"model\":\"fixture\"}}}",
+    >>)
+  let same = fn(wants: List(#(String, String, String))) {
+    list.map(wants, fn(want) {
+      let has = want.1 == "same"
+      child_models.Fit(want.0, want.1, want.2, has, has, [])
     })
-  drive(source, id, reach)
+  }
+  let log = process.new_subject()
+  let to = move_relay.target(target, same)
+  drive(source, id, move_relay.connector(to, log, fn(_, _) { Answered }))
   let move = settled(source, id)
   assert move.state == moves.Failed
   let assert Some(error) = move.error
   assert error.code == "profile_unavailable"
-  assert string.contains(error.detail, "(s)")
-  assert string.contains(error.detail, "does not list fixture")
+  assert string.contains(error.detail, "names no provider profile")
   assert !transfer_pair.has_session(target, "s")
+}
+
+/// Fits of a target that has each profile named, without its model.
+fn lacking(wants: List(#(String, String, String))) -> List(child_models.Fit) {
+  list.map(wants, fn(want) {
+    child_models.Fit(want.0, want.1, want.2, True, False, [])
+  })
 }
 
 /// A target whose answers name another protocol, or none as one from
@@ -225,6 +330,7 @@ pub fn activation_records_the_relatives_as_the_sessions_go_live_test() -> Nil {
       transfers.Family("origin-daemon", "here", [
         transfers.Stub(session, "p", "parent", "boss"),
       ]),
+      unfit: [],
     )
   }
   let assert Error(refused) =

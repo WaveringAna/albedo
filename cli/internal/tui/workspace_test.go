@@ -956,7 +956,7 @@ func TestCDYesMovesThenShowsAnUnreachableTargetInTheBanner(t *testing.T) {
 
 func TestCDYesSendsTheProfilesPicked(t *testing.T) {
 	fake := &moveDaemon{preflight: `{"available":true,"reason":null,"target_daemon":{"host":"vassago","protocol":1,"home":"/home/ana/.albedo"},"sessions":["a","b"],"runs_there":[` +
-		`{"session_id":"a","name":"fleet rollout","ok":false,"profile":"claude","model":"claude-opus-5-5","reason":"vassago has no claude profile: sign in there first","alternatives":["bedrock","vertex"]},` +
+		`{"session_id":"a","name":"fleet rollout","ok":false,"profile":"claude","model":"claude-opus-5-5","reason":"vassago has no claude profile","alternatives":["bedrock","vertex"]},` +
 		`{"session_id":"b","name":"scout","ok":true,"profile":"codex","model":"gpt-5.6-luna","reason":null,"alternatives":[]}]}`}
 	session := cdShotSession()
 	app := NewWorkspace(fake.serve(t), Bootstrap{Sessions: []daemon.Session{session}}, &session, shotHere, false, nil)

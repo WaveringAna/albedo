@@ -101,6 +101,18 @@ export class CdQuestion {
     );
   }
 
+  /** Why moving sessions the target can't run yet have to wait there, or '' when none do. */
+  get waiting(): string {
+    if (!this.canMove) return '';
+    const reasons = new Set(
+      this.preflight!.runs_there.filter(
+        (r) => !r.ok && !r.alternatives.length,
+      ).map((r) => r.reason),
+    );
+    if (!reasons.size) return '';
+    return `${[...reasons].join('; ')}. Sign in there or choose another model with /model after the move.`;
+  }
+
   /** Every pick's profile lines, in the order the box shows them. */
   get options(): { session: string; profile: string }[] {
     return this.picks.flatMap((r) =>
@@ -113,8 +125,9 @@ export class CdQuestion {
     const reason = this.preflight?.reason;
     const read = refusal(this.preflight?.code, this.host);
     if (reason && read) return read;
+    // The daemon's reason starts with the blocking session's own.
     const blocking = this.preflight?.runs_there.find(
-      (r) => !r.ok && !r.alternatives.length,
+      (r) => !r.ok && !r.alternatives.length && reason?.startsWith(r.reason!),
     );
     if (reason && blocking && blocking.session_id !== this.sessionId)
       return `${blocking.name}: ${reason}`;

@@ -96,19 +96,33 @@ pub type Stub {
 /// What a source asks a target's activation for: its transfer protocol,
 /// what each session runs on there (session, profile, model), the sessions
 /// to switch profile (session, profile) and their relatives on the source.
+/// `unfit` names the sessions to take on their own profile even when they
+/// can't run there yet. A source from before that rule names a profile it
+/// guessed for a session that stored none, so any other session must fit.
 pub type ActivateRequest {
   ActivateRequest(
     protocol: Int,
     sessions: List(#(String, String, String)),
     profiles: List(#(String, String)),
     family: Family,
+    unfit: List(String),
   )
 }
 
 pub fn encode_activate_request(request: ActivateRequest) -> String {
   json.object([
     #("protocol", json.int(request.protocol)),
-    #("sessions", json.array(request.sessions, want_json)),
+    // In the session, where a target from before the rule skips it: that one
+    // refuses a body with a field it does not know.
+    #(
+      "sessions",
+      json.array(request.sessions, fn(want) {
+        json.object([
+          #("allow_unfit", json.bool(list.contains(request.unfit, want.0))),
+          ..want_fields(want)
+        ])
+      }),
+    ),
     #(
       "profiles",
       json.object(
@@ -123,6 +137,7 @@ pub fn encode_activate_request(request: ActivateRequest) -> String {
 pub fn activate_request_decoder() -> decode.Decoder(ActivateRequest) {
   use protocol <- decode.field("protocol", decode.int)
   use sessions <- decode.field("sessions", decode.list(want_decoder()))
+  use unfit <- decode.field("sessions", decode.list(unfit_decoder()))
   use profiles <- decode.optional_field(
     "profiles",
     [],
@@ -133,7 +148,13 @@ pub fn activate_request_decoder() -> decode.Decoder(ActivateRequest) {
     Family("", "", []),
     family_decoder(),
   )
-  decode.success(ActivateRequest(protocol, sessions, profiles, family))
+  decode.success(ActivateRequest(
+    protocol,
+    sessions,
+    profiles,
+    family,
+    option.values(unfit),
+  ))
 }
 
 /// One session's (id, profile, model) as a source names it.
@@ -144,12 +165,26 @@ pub fn want_decoder() -> decode.Decoder(#(String, String, String)) {
   decode.success(#(session, profile, model))
 }
 
+/// The session's id when its entry allows it to be taken unfit.
+fn unfit_decoder() -> decode.Decoder(Option(String)) {
+  use session <- decode.field("session_id", decode.string)
+  use allowed <- decode.optional_field("allow_unfit", False, decode.bool)
+  decode.success(case allowed {
+    True -> Some(session)
+    False -> None
+  })
+}
+
 fn want_json(want: #(String, String, String)) -> json.Json {
-  json.object([
+  json.object(want_fields(want))
+}
+
+fn want_fields(want: #(String, String, String)) -> List(#(String, json.Json)) {
+  [
     #("session_id", json.string(want.0)),
     #("profile", json.string(want.1)),
     #("model", json.string(want.2)),
-  ])
+  ]
 }
 
 /// Which side of a transfer this daemon holds: the export it made or the

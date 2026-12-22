@@ -120,9 +120,9 @@ func init() {
 func cdShotPicks(n int) daemon.TransferPreflight {
 	p := daemon.TransferPreflight{Available: true, Host: "vassago", Home: "/home/ana/.albedo", Sessions: []string{"a", "b", "c"}}
 	p.RunsThere = []daemon.RunsThere{
-		{SessionID: "a", Name: "fleet rollout", Profile: "claude", Model: "claude-opus-5-5", Reason: "vassago has no claude profile: sign in there first", Alternatives: []string{"bedrock", "vertex"}},
+		{SessionID: "a", Name: "fleet rollout", Profile: "claude", Model: "claude-opus-5-5", Reason: "vassago has no claude profile", Alternatives: []string{"bedrock", "vertex"}},
 		{SessionID: "b", Name: "scout", Profile: "codex", Model: "gpt-5.6-luna", OK: true},
-		{SessionID: "c", Name: "reviewer", Profile: "openrouter", Model: "kimi-k3", Reason: "vassago's openrouter profile does not list kimi-k3", Alternatives: []string{"opencode-zen"}},
+		{SessionID: "c", Name: "reviewer", Profile: "openrouter", Model: "kimi-k3", Reason: "vassago's openrouter profile does not list kimi-k3 and may refuse it", Alternatives: []string{"opencode-zen"}},
 	}
 	if n == 1 {
 		p.RunsThere = p.RunsThere[:2]

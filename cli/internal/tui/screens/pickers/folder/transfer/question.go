@@ -511,6 +511,11 @@ func (q *Question) choices(inner, tight int) []string {
 		} else {
 			rows = append(rows, "    "+chrome.DefaultStyles.Faint.Render(ansi.Truncate(chrome.SingleLine(q.facts()), inner-4, "…")))
 		}
+		if note := q.waiting(); note != "" {
+			for l := range strings.SplitSeq(ansi.Wrap(transcript.PlainText(note), inner-4, " "), "\n") {
+				rows = append(rows, "    "+chrome.DefaultStyles.Muted.Render(l))
+			}
+		}
 		rows = append(rows, q.pickRows(inner, tight >= 2)...)
 	}
 	rows = append(rows, line(!q.yes && q.option == 0, "no", ""))
@@ -552,6 +557,21 @@ func (q *Question) pickRows(inner int, gapless bool) []string {
 		rows = append(rows, "")
 	}
 	return rows
+}
+
+// waiting says why moving sessions the target can't run yet have to wait
+// there, or "" when none do. A session with alternatives is a pick instead.
+func (q *Question) waiting() string {
+	var reasons []string
+	for _, r := range q.preflight.RunsThere {
+		if !r.OK && len(r.Alternatives) == 0 && !slices.Contains(reasons, r.Reason) {
+			reasons = append(reasons, r.Reason)
+		}
+	}
+	if len(reasons) == 0 {
+		return ""
+	}
+	return strings.Join(reasons, "; ") + ". Sign in there or choose another model with /model after the move."
 }
 
 // facts say what yes moves: the sessions and where it lands.

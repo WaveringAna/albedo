@@ -193,6 +193,10 @@ pub fn receive(
   })
 }
 
+/// The fields of an activation. A daemon refuses a body with any other, so a
+/// source can't add one here without breaking moves to an older target.
+pub const activation_fields = ["protocol", "sessions", "profiles", "family"]
+
 /// `POST /transfers/{id}/import/activate` with a `transfers.ActivateRequest`.
 pub fn activate(
   config: registry.Config,
@@ -203,7 +207,7 @@ pub fn activate(
   answer({
     use request <- result.try(sdk_http_api.body(
       req,
-      ["protocol", "sessions", "profiles", "family"],
+      activation_fields,
       transfers.activate_request_decoder(),
     ))
     use target <- result.try(reached(config, registry))
@@ -241,7 +245,8 @@ fn position(
 /// Whether this daemon would stage what the shape describes, refusing as
 /// staging would (it reads table columns and nothing else), and whether each
 /// session named can run here: 200 with this daemon's protocol and one fit
-/// per session.
+/// per session. `takes_unfit` says a session that can't run here yet moves
+/// all the same, which a daemon from before that rule refuses.
 pub fn check_shape(
   target: Target,
   text: String,
@@ -272,6 +277,7 @@ pub fn check_shape(
     json.object([
       #("protocol", json.int(transfer.protocol)),
       #("sessions", json.array(target.fits(wants), fit_json)),
+      #("takes_unfit", json.bool(True)),
     ]),
   ))
 }
@@ -324,9 +330,12 @@ pub fn receive_chunk(
 }
 
 /// Starts or resumes making the import live. An import still staging is
-/// verified first, as `transfers.ready` does; one not live yet whose sessions
-/// can't run here is refused (422 profile_unavailable, with each session's
-/// fit) before anything applies. Answers once the import is live (200) or
+/// verified first, as `transfers.ready` does; one not live yet that switches
+/// a session to a profile it can't run on here is refused (422
+/// profile_unavailable, with each session's fit) before anything applies, as
+/// is one that names no profile. A session on its own profile goes live all
+/// the same: without the profile here its input waits for a sign-in, and a
+/// profile that does not list its model is still asked for it. Answers once the import is live (200) or
 /// after `activation_wait_ms` (202, to poll); a repeat is harmless.
 pub fn activate_import(
   target: Target,
@@ -421,9 +430,10 @@ fn settled(
   }
 }
 
-/// The profile switches to apply, (session, profile, protocol), once every
-/// session the request names can run here on the profile it names; else the
-/// 422 that says which can't, with every session's fit.
+/// The profile switches to apply, (session, profile, protocol), once no
+/// session the request names has to be refused; else the 422 that says which
+/// has, with every session's fit. One that can't run here is refused unless
+/// the request allows it (`unfit`) and it keeps a profile of its own.
 fn runnable(
   target: Target,
   request: transfers.ActivateRequest,
@@ -438,7 +448,12 @@ fn runnable(
       ]),
     )
   }
-  case list.find(fits, fn(fit) { !fit.ok }) {
+  let waits = fn(fit: child_models.Fit) {
+    list.contains(request.unfit, fit.session)
+    && fit.profile != ""
+    && result.is_error(list.key_find(request.profiles, fit.session))
+  }
+  case list.find(fits, fn(fit) { !fit.ok && !waits(fit) }) {
     Ok(fit) if fit.has_profile ->
       Error(unavailable(
         fit.session

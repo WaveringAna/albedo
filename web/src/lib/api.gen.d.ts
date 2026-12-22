@@ -377,7 +377,7 @@ export interface paths {
         put?: never;
         /**
          * Verify a staged import and make it live, in bounded batches
-         * @description One call carries what activation needs. An import still staging is verified first; a segment that fails its digest or framing is dropped and named (409 `segment_invalid` or `segment_incomplete`), to be sent again. An import not live yet whose sessions can't run on the profiles the body names is refused with 422 `profile_unavailable`, carrying each session's fit, before anything applies. The work goes on in the background; the answer waits up to ten seconds for it, 200 once the import is active and 202 to poll `GET` the import otherwise. The sessions stay invisible and inert (stage importing) until one commit makes them live, switches the profiles the body names and records their relatives on the source. A repeat answers the status and never applies a row twice; only the first activation records the profiles and relatives. A row whose key this daemon already holds sends the import back to ready with error transfer_collision, nothing applied.
+         * @description One call carries what activation needs. An import still staging is verified first; a segment that fails its digest or framing is dropped and named (409 `segment_invalid` or `segment_incomplete`), to be sent again. An import not live yet that switches a session to a profile it can't run on here is refused with 422 `profile_unavailable`, carrying each session's fit, before anything applies, as is one that names no profile. With `allow_unfit`, a session on its own profile goes live all the same. Without the profile here its input waits for a sign-in, and a profile that does not list its model is still asked for it. The work goes on in the background; the answer waits up to ten seconds for it, 200 once the import is active and 202 to poll `GET` the import otherwise. The sessions stay invisible and inert (stage importing) until one commit makes them live, switches the profiles the body names and records their relatives on the source. A repeat answers the status and never applies a row twice; only the first activation records the profiles and relatives. A row whose key this daemon already holds sends the import back to ready with error transfer_collision, nothing applied.
          */
         post: operations["activateTransfer"];
         delete?: never;
@@ -3362,7 +3362,7 @@ export interface components {
             target_daemon: components["schemas"]["TransferTargetDaemon"];
             /** @description The session and its same-workspace descendants, which move together. */
             sessions: components["schemas"]["ID"][];
-            /** @description Whether each session can run on the target, in the order of sessions; empty when the target was not reached. A session that can't and has no alternative makes available false with its reason; one with alternatives leaves the pick to the client (the move's profiles). */
+            /** @description Whether each session can run on the target, in the order of sessions; empty when the target was not reached. One with alternatives leaves the pick to the client (the move's profiles). One without moves on its own profile all the same, unless it names none or the target is too old to take it, which makes available false with its reason. */
             runs_there: components["schemas"]["TransferRunsThere"][];
         };
         ForwardedLetter: {
@@ -3458,6 +3458,11 @@ export interface components {
             session_id: components["schemas"]["ID"];
             profile: string;
             model: string;
+            /**
+             * @description Take the session on its own profile even when it can't run here yet. Without it, as from a source that predates it, the session must fit. Only activation reads it.
+             * @default false
+             */
+            allow_unfit: boolean;
         };
         TransferTargetDaemon: {
             host: string;
@@ -8870,7 +8875,7 @@ export interface operations {
                     transfer_id: string;
                     /** @description [user@]host:/absolute/path */
                     target: string;
-                    /** @description The target profile a session runs on there, by session id, for sessions whose own profile the target lacks (preflight's alternatives). Part of the move; a repeat with another mapping is 409 transfer_conflict. Activation fails the move with profile_unavailable when a session still can't run there. */
+                    /** @description The target profile a session runs on there, by session id, for sessions whose own profile the target lacks (preflight's alternatives). Part of the move; a repeat with another mapping is 409 transfer_conflict. Activation fails the move with profile_unavailable when a session can't run on the profile named for it. */
                     profiles?: {
                         [key: string]: string;
                     };
@@ -9067,6 +9072,8 @@ export interface operations {
                     "application/json": {
                         protocol: number;
                         sessions: components["schemas"]["TransferFit"][];
+                        /** @description This daemon takes a session whose profile it lacks or whose model that profile does not list. A daemon that omits it refuses to activate one. */
+                        takes_unfit?: boolean;
                     };
                 };
             };

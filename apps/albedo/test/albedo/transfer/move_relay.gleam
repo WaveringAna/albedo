@@ -12,6 +12,8 @@ import albedo/transfer/transfers
 import albedo_process/atomic
 import albedo_sdk/http_api as sdk_http_api
 import gleam/bit_array
+import gleam/dict
+import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/json
@@ -166,11 +168,18 @@ pub fn serve(
           |> result.unwrap(0),
         body,
       )
-    "POST", ["", "transfers", id, "import", "activate"] ->
+    "POST", ["", "transfers", id, "import", "activate"] -> {
+      // The route refuses a field it does not know before it decodes.
+      let assert Ok(fields) =
+        json.parse(text, decode.dict(decode.string, decode.dynamic))
+      assert list.all(dict.keys(fields), fn(field) {
+        list.contains(http_transfers.activation_fields, field)
+      })
       case json.parse(text, transfers.activate_request_decoder()) {
         Ok(request) -> http_transfers.activate_import(target, id, request)
         Error(_) -> Error(sdk_http_api.invalid("the body does not parse"))
       }
+    }
     _, _ -> Error(sdk_http_api.Failure(404, "not_found", "no such route"))
   }
   case answer {

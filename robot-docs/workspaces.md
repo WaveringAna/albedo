@@ -190,23 +190,33 @@ makes there is one the target answers the same way when repeated, so a call lost
 on the way out or back is simply made again. The target's routes are in
 [`http_transfers`](../apps/albedo/src/albedo/http/http_transfers.gleam).
 
-| Phase        | Calls to the target                                                                          | After a dropped connection or a restart                                                                                                                                                                         |
-| ------------ | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `checking`   | None; it waits until no session in scope is mid-turn.                                        | Checks again.                                                                                                                                                                                                   |
-| `exporting`  | Exports here once, then `PUT /transfers/{id}/import` with the manifest; continues to copy.   | Export answers the same manifest for the transfer id, and staging the same manifest and workspace answers the status.                                                                                           |
-| `copying`    | `GET /transfers/{id}/import`, then `PUT .../segments/{index}?offset=` for each missing byte. | Resumes from the bytes the target reports. A target that lost the import (its staging expired) answers `transfer_not_found`, and the driver stages the manifest again.                                          |
-| `activating` | One `POST .../activate`, then `GET .../import` only while the import is still activating.    | A repeat is harmless. A segment the target's verification drops (`segment_invalid`, `segment_incomplete`) sends the move back to `copying`. A session that can't run there fails the move with nothing applied. |
-| `checklist`  | None until `finish`, which posts `.../occurrences` over a new connection.                    | `finish` is repeated by the client; see the checklist below.                                                                                                                                                    |
+| Phase        | Calls to the target                                                                          | After a dropped connection or a restart                                                                                                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checking`   | None; it waits until no session in scope is mid-turn.                                        | Checks again.                                                                                                                                                                                                                          |
+| `exporting`  | Exports here once, then `PUT /transfers/{id}/import` with the manifest; continues to copy.   | Export answers the same manifest for the transfer id, and staging the same manifest and workspace answers the status.                                                                                                                  |
+| `copying`    | `GET /transfers/{id}/import`, then `PUT .../segments/{index}?offset=` for each missing byte. | Resumes from the bytes the target reports. A target that lost the import (its staging expired) answers `transfer_not_found`, and the driver stages the manifest again.                                                                 |
+| `activating` | One `POST .../activate`, then `GET .../import` only while the import is still activating.    | A repeat is harmless. A segment the target's verification drops (`segment_invalid`, `segment_incomplete`) sends the move back to `copying`. A session that can't run on the profile picked for it fails the move with nothing applied. |
+| `checklist`  | None until `finish`, which posts `.../occurrences` over a new connection.                    | `finish` is repeated by the client; see the checklist below.                                                                                                                                                                           |
 
 The activation call carries everything activation needs: the source's protocol,
 the profile and model each session runs on, the profile switches the client
 picked, and the relatives each moved session leaves on the source. The target
-verifies a staged import first, checks with `child_models.fits` that each
-session can run there before anything applies, and answers 422
-`profile_unavailable` with each session's fit when one can't. It records the
-profile switches and relatives with the first activation, and applies them in
-the commit that makes the sessions live. The answer waits up to ten seconds for
-the import to go live, so a small move needs no poll.
+verifies a staged import first and checks with `child_models.fits` that each
+session the client switched can run on the profile picked for it. When one
+can't, it answers 422 `profile_unavailable` with each session's fit, before
+anything applies. A session on its own profile goes live all the same. When the
+target lacks the profile, its input waits there until someone signs in or picks
+another model. When the profile there does not list the model, the session still
+asks for it, as it does on the machine it left, and the provider may refuse. A
+session that names no profile is refused, since it would run on whatever profile
+is active there. The source allows this in the activation (`allow_unfit`), and
+without that every session must fit, because an older source may name a profile
+it only guessed. The target's check says it takes such sessions (`takes_unfit`).
+A target that doesn't say so would refuse them only after the copy, so preflight
+refuses the move and names what to do. It records the profile switches and
+relatives with the first activation, and applies them in the commit that makes
+the sessions live. The answer waits up to ten seconds for the import to go live,
+so a small move needs no poll.
 
 Once the import is live, its status names the origin of the target's intake
 listener (`intake_url`). A binding's `locate` is its path on that listener, so

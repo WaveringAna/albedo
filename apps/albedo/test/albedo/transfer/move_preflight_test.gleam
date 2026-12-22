@@ -118,6 +118,68 @@ pub fn another_protocol_is_refused_naming_the_side_to_update_test() -> Nil {
   assert string.contains(reason, "update albedo on this machine")
 }
 
+/// A target that can't run the session yet takes it, and preflight says what
+/// it lacks. One from before it took such sessions would refuse the move
+/// after the copy, so preflight refuses it first, saying what to do.
+pub fn a_session_the_target_cannot_run_yet_is_offered_if_it_takes_it_test() -> Nil {
+  use source, _target, session <- pair
+  let ask = fn(fields) {
+    let assert Ok(found) =
+      moves.preflight_with(
+        source.ledger,
+        source.home,
+        transfer_pair.adapters(source),
+        session,
+        "vassago:/w",
+        answering(reply(
+          200,
+          json.object([
+            #("protocol", json.int(transfer.protocol)),
+            #(
+              "sessions",
+              json.preprocessed_array([
+                json.object([
+                  #("session_id", json.string(session)),
+                  #("ok", json.bool(False)),
+                  #("problem", json.string("no_profile")),
+                  #("alternatives", json.array([], json.string)),
+                ]),
+              ]),
+            ),
+            ..fields
+          ]),
+        )),
+      )
+    let assert [run] = found.runs_there
+    assert !run.ok
+    let assert Some(_) = run.reason
+    found
+  }
+  let taken = ask([#("takes_unfit", json.bool(True))])
+  assert taken.available
+  assert taken.reason == None
+  assert taken.code == None
+  // One that names no profile would run there on whatever is active.
+  let assert Ok(Nil) =
+    store_fixture.write(source.ledger, "UPDATE sessions SET provider=''", [])
+  let unnamed = ask([#("takes_unfit", json.bool(True))])
+  assert !unnamed.available
+  assert unnamed.code == Some("profile_unavailable")
+  let assert Some(reason) = unnamed.reason
+  assert string.contains(reason, "choose its model with /model first")
+  let assert Ok(Nil) =
+    store_fixture.write(
+      source.ledger,
+      "UPDATE sessions SET provider='fixture'",
+      [],
+    )
+  let older = ask([])
+  assert !older.available
+  assert older.code == Some("profile_unavailable")
+  let assert Some(reason) = older.reason
+  assert string.contains(reason, "update albedo on vassago")
+}
+
 /// A target out of reach is unavailable with ssh's own words, and no
 /// protocol, rather than an error.
 pub fn an_unreachable_target_is_unavailable_with_its_reason_test() -> Nil {

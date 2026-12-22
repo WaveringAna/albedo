@@ -328,7 +328,7 @@ type TransferPreflight struct {
 	// Reason Why the move is unavailable, in words for a person.
 	Reason *string `json:"reason" nullable:"true"`
 
-	// RunsThere Whether each session can run on the target, in the order of sessions; empty when the target was not reached. A session that can't and has no alternative makes available false with its reason; one with alternatives leaves the pick to the client (the move's profiles).
+	// RunsThere Whether each session can run on the target, in the order of sessions; empty when the target was not reached. One with alternatives leaves the pick to the client (the move's profiles). One without moves on its own profile all the same, unless it names none or the target is too old to take it, which makes available false with its reason.
 	RunsThere []TransferRunsThere `json:"runs_there"`
 
 	// Sessions The session and its same-workspace descendants, which move together.
@@ -371,8 +371,10 @@ type TransferRunsThere struct {
 
 // TransferSessionProfile defines model for TransferSessionProfile.
 type TransferSessionProfile struct {
-	Model   string `json:"model"`
-	Profile string `json:"profile"`
+	// AllowUnfit Take the session on its own profile even when it can't run here yet. Without it, as from a source that predates it, the session must fit. Only activation reads it.
+	AllowUnfit *bool  `json:"allow_unfit,omitempty"`
+	Model      string `json:"model"`
+	Profile    string `json:"profile"`
 
 	// SessionID Opaque identity. Never infer a resource type or route from its contents.
 	SessionID ID `json:"session_id"`
@@ -554,7 +556,7 @@ type CollectForwardedMailJSONBody struct {
 
 // MoveSessionToDaemonJSONBody defines body for MoveSessionToDaemon for application/json ContentType.
 type MoveSessionToDaemonJSONBody struct {
-	// Profiles The target profile a session runs on there, by session id, for sessions whose own profile the target lacks (preflight's alternatives). Part of the move; a repeat with another mapping is 409 transfer_conflict. Activation fails the move with profile_unavailable when a session still can't run there.
+	// Profiles The target profile a session runs on there, by session id, for sessions whose own profile the target lacks (preflight's alternatives). Part of the move; a repeat with another mapping is 409 transfer_conflict. Activation fails the move with profile_unavailable when a session can't run on the profile named for it.
 	Profiles map[string]string `json:"profiles,omitempty"`
 
 	// Target [user@]host:/absolute/path

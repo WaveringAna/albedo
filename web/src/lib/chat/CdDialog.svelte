@@ -184,6 +184,7 @@
             <span class="detail"></span>
           {:else if q.canMove}
             <span class="detail">{q.facts}</span>
+            {#if q.waiting}<span class="detail read">{q.waiting}</span>{/if}
           {:else}
             <span class="detail reason" class:read={!!q.words}>
               {q.unavailable}
