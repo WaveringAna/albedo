@@ -381,7 +381,7 @@ func TestKaomojiMeasureTheSameEverywhere(t *testing.T) {
 // reads as the handle where they do not.
 func TestMascotCardLinksTheHandle(t *testing.T) {
 	text := strings.Join(mascotCard().lines, "\n")
-	if !strings.Contains(text, ansi.SetHyperlink(mascotURL, "")) || !strings.Contains(ansi.Strip(text), "@albedo.sh on bluesky") {
+	if !strings.Contains(text, ansi.SetHyperlink(MascotURL, "")) || !strings.Contains(ansi.Strip(text), "@albedo.sh on bluesky") {
 		t.Fatalf("the handle is not a readable link: %q", text)
 	}
 }

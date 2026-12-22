@@ -1052,6 +1052,37 @@ func (m *Workspace) pointerDialog() ([]string, []chrome.Hint) {
 }
 
 func (m *Workspace) Route() terminalclient.Route { return m.State }
+
+// ownLink is the link the current screen offers, or "".
+func (m *Workspace) ownLink() string {
+	switch {
+	case m.State == AppStateLogin:
+		return m.Login.SignInURL
+	case m.State == AppStateCapabilityPage && m.CapabilityPage.SignIn != nil:
+		return m.CapabilityPage.SignIn.URL
+	case m.State == AppStateStats || m.State == AppStateWrapped:
+		return statsscreen.MascotURL
+	}
+	return ""
+}
+
+func (m *Workspace) OpenLink(url string) tea.Cmd {
+	if url == "" || url != m.ownLink() || m.openBrowser == nil {
+		return nil
+	}
+	return func() tea.Msg {
+		m.openBrowser(url)
+		return nil
+	}
+}
+
+func (m *Workspace) Widths() ansi.Method {
+	if m.Graphemes {
+		return ansi.GraphemeWidth
+	}
+	return ansi.WcWidth
+}
+
 func (m *Workspace) Attached() *terminalclient.Client {
 	if m.attachedTo == nil {
 		return nil

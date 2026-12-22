@@ -74,6 +74,11 @@ handling.
   clears the destination and blocks creation until a session is selected.
 - **Agents graph.** Click a node to inspect it. Scroll over the graph to
   navigate, or scroll over the tail to read earlier output.
+- **Links.** Click a sign-in address or the last `/stats` card's handle to open
+  it in the browser. Mouse mode sends the click to the client, so the terminal
+  does not follow the OSC 8 link itself. A link opens only when the screen
+  offers that address (`Workspace.ownLink`), because a name from elsewhere can
+  hold a link of its own.
 - **Footer, shortcuts, and dialogs.** Click a footer shortcut to run it. Press
   F1 or click its hint to view shortcuts for the current screen or active
   dialog, where aliases for the same action share a row. Use Up and Down to

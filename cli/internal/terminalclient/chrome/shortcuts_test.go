@@ -99,3 +99,37 @@ func TestShortModelIDDropsOnlyTheNamespacePath(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkAtFindsTheHyperlinkPaintedOverACell(t *testing.T) {
+	const url = "https://login.example/authorize?scope=a;b&state=7f3c9a1e"
+	rows := LinkRows(url, 20)
+	if len(rows) < 2 {
+		t.Fatalf("the URL fits one row: %q", rows)
+	}
+	// The renderer measures a joined emoji by the terminal's own rule, so the
+	// cells after one differ between the two.
+	for _, widths := range []ansi.Method{ansi.WcWidth, ansi.GraphemeWidth} {
+		label := "日本 👩‍💻 "
+		first := widths.StringWidth(label)
+		last := first + len(ansi.Strip(rows[0])) - 1
+		frame := "\x1b[1mtitle\x1b[m\n" + label + rows[0] + " after\n" + label + rows[1]
+		for _, at := range []struct {
+			x, y int
+			want string
+		}{
+			{first, 1, url},
+			{last, 1, url},
+			{first, 2, url},
+			{first - 1, 1, ""},
+			{last + 1, 1, ""},
+			{0, 0, ""},
+			{500, 1, ""},
+			{0, 9, ""},
+			{-1, 1, ""},
+		} {
+			if got := LinkAt(frame, at.x, at.y, widths); got != at.want {
+				t.Errorf("%v: LinkAt(%d, %d) = %q, want %q", widths, at.x, at.y, got, at.want)
+			}
+		}
+	}
+}

@@ -6,6 +6,7 @@ import (
 
 	"albedo/cli/internal/terminalui/presentation"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -79,9 +80,31 @@ func LinkRows(url string, width int) []string {
 	id := "id=albedo-link"
 	out := make([]string, len(rows))
 	for i, row := range rows {
-		out[i] = ansi.SetHyperlink(url, id) + DefaultStyles.Faint.Render(row) + ansi.ResetHyperlink()
+		out[i] = ansi.SetHyperlink(url, id) + DefaultStyles.Faint.Underline(true).Render(row) + ansi.ResetHyperlink()
 	}
 	return out
+}
+
+// LinkAt is the URL of the OSC 8 hyperlink painted over cell x, y of a frame,
+// or "" where there is none. widths is how the terminal measures text, as the
+// renderer that painted the frame did.
+func LinkAt(frame string, x, y int, widths ansi.Method) string {
+	rows := strings.Split(frame, "\n")
+	if x < 0 || y < 0 || y >= len(rows) {
+		return ""
+	}
+	for _, line := range uv.NewStyledString(rows[y]).Lines(widths) {
+		for _, cell := range line {
+			if x < cell.Width {
+				if cell.Link == nil {
+					return ""
+				}
+				return cell.Link.URL
+			}
+			x -= cell.Width
+		}
+	}
+	return ""
 }
 
 // OnOff labels a toggle’s current or next state.

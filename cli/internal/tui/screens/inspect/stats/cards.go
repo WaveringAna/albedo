@@ -12,8 +12,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// mascotURL is where the last card sends someone who would like a mascot.
-const mascotURL = "https://bsky.app/profile/albedo.sh"
+// MascotURL is where the last card sends someone who would like a mascot.
+const MascotURL = "https://bsky.app/profile/albedo.sh"
 
 // figure is a card's headline: a count that counts up as the card opens, or
 // text.
@@ -332,7 +332,7 @@ func finaleCard(r daemon.StatsReport, year int64) card {
 // mascotCard asks a question nobody has to answer: there is no state to keep,
 // only a handle to say hi to.
 func mascotCard() card {
-	handle := ansi.SetHyperlink(mascotURL, "") + chrome.BrandInk(0.5).Bold(true).Render("@albedo.sh") + ansi.ResetHyperlink()
+	handle := ansi.SetHyperlink(MascotURL, "") + chrome.BrandInk(0.5).Bold(true).Render("@albedo.sh") + ansi.ResetHyperlink()
 	return card{
 		name: "mascot", kicker: "one last thing", figure: words("a mascot, maybe?"),
 		lines: []string{
@@ -340,7 +340,7 @@ func mascotCard() card {
 			"if that's a yes, come say hi: " + handle + " on bluesky.",
 		},
 		visual: func(int, int) []string {
-			return []string{chrome.DefaultStyles.Faint.Render(strings.TrimPrefix(mascotURL, "https://"))}
+			return []string{chrome.DefaultStyles.Faint.Render(strings.TrimPrefix(MascotURL, "https://"))}
 		},
 		faces: []string{"(⁄ ⁄•⁄ω⁄•⁄ ⁄)"},
 	}

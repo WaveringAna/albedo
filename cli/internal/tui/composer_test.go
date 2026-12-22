@@ -48,6 +48,7 @@ import (
 	"albedo/cli/internal/testutil/testwire"
 	"albedo/cli/internal/tui/chat/commandmenu"
 	"albedo/cli/internal/tui/screens/pickers/personas"
+	"albedo/cli/internal/tui/screens/settings/accounts"
 )
 
 // typeAsItExits stands in for an editor the person leaves by typing on: its
@@ -651,6 +652,42 @@ func TestPersonaPickerWorkspaceTransitions(t *testing.T) {
 	chatApp.Client.Dispatch(personas.LoadFailedMsg{Gen: chatApp.PersonaPicker.Generation(), ForSession: true, Err: errors.New("offline")})
 	if chatApp.State != AppStateChat {
 		t.Fatalf("state %v after failed session catalog, want chat", chatApp.State)
+	}
+}
+
+// Mouse mode sends a click on a link to the client, so it must open the
+// sign-in page itself. Only the page's own address: text from elsewhere, such
+// as an account's label, can hold a link to anywhere.
+func TestClickOpensOnlyTheSignInPagesOwnLink(t *testing.T) {
+	const page = "https://login.example/authorize?client_id=albedo&state=7f3c"
+	var opened []string
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	app := NewLoginWorkspace(conn, Bootstrap{}, "/work", "", func(url string) { opened = append(opened, url) })
+	app.Client.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	app.Login.Step, app.Login.SignInURL = accounts.StepOAuth, page
+	app.Login.Status = ansi.SetHyperlink("https://evil.example") + "forged" + ansi.ResetHyperlink()
+	click := func(text string) {
+		t.Helper()
+		for y, row := range strings.Split(ansi.Strip(app.Client.View().Content), "\n") {
+			before, _, found := strings.Cut(row, text)
+			if !found {
+				continue
+			}
+			_, cmd := app.Client.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: ansi.StringWidth(before) + 1, Y: y})
+			if cmd != nil {
+				cmd()
+			}
+			return
+		}
+		t.Fatalf("no %q on the sign-in screen:\n%s", text, ansi.Strip(app.Client.View().Content))
+	}
+	click("forged")
+	if len(opened) != 0 {
+		t.Fatalf("a link the screen does not offer opened %q", opened)
+	}
+	click("https://login.example")
+	if !slices.Equal(opened, []string{page}) {
+		t.Fatalf("clicking the sign-in link opened %q", opened)
 	}
 }
 

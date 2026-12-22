@@ -76,6 +76,11 @@ type Workspace interface {
 	PointerModal() bool
 	DialogHints() []chrome.Hint
 	DialogShortcut(x, y int) (string, int)
+	// OpenLink opens url in the browser when it is a link the current screen
+	// offers, and is nil otherwise. A name from elsewhere can hold any link.
+	OpenLink(url string) tea.Cmd
+	// Widths is how the terminal measures text.
+	Widths() ansi.Method
 	Attached() *Client
 }
 
@@ -191,12 +196,19 @@ func (c *Client) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if c.handleDetailWheel(host, msg) {
 		return c, nil
 	}
+	click, clicked := msg.(tea.MouseClickMsg)
+	clicked = clicked && click.Button == tea.MouseLeft
+	link := ""
+	if clicked {
+		// Before the click scrolls the detail pane back, which moves its links.
+		link = chrome.LinkAt(c.contentView().Content, click.X, click.Y, host.workspace.Widths())
+	}
 	switch msg.(type) {
 	case tea.MouseClickMsg, tea.MouseWheelMsg, tea.KeyPressMsg, tea.WindowSizeMsg:
 		host.detailOffset = 0
 	}
-	if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
-		if model, clickCmd, handled := c.handleLeftClick(host, click); handled {
+	if clicked {
+		if model, clickCmd, handled := c.handleLeftClick(host, click, link); handled {
 			return model, clickCmd
 		}
 	}
@@ -348,7 +360,10 @@ func (c *Client) handleRowPick(host *Client, pick *terminalui.RowTarget) (tea.Mo
 	return c, tea.Batch(cmds...)
 }
 
-func (c *Client) handleLeftClick(host *Client, click tea.MouseClickMsg) (tea.Model, tea.Cmd, bool) {
+// handleLeftClick runs what a click lands on: a dialog, a hint, a row, then the
+// link under it. Mouse mode sends clicks here, so the terminal does not follow
+// a link itself.
+func (c *Client) handleLeftClick(host *Client, click tea.MouseClickMsg, link string) (tea.Model, tea.Cmd, bool) {
 	if host.workspace.PointerModal() {
 		label, col := host.workspace.DialogShortcut(click.X, click.Y)
 		if key, ok := shortcutKey(label, col); ok {
@@ -367,6 +382,9 @@ func (c *Client) handleLeftClick(host *Client, click tea.MouseClickMsg) (tea.Mod
 	if pick := host.rowPick.Hit(image.Pt(click.X, click.Y)); pick != nil {
 		model, cmd := c.handleRowPick(host, pick)
 		return model, cmd, true
+	}
+	if open := host.workspace.OpenLink(link); open != nil {
+		return c, open, true
 	}
 	return c, nil, false
 }
