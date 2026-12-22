@@ -683,6 +683,10 @@ sending frames and clips and saving checkpoints, including job sidecars. An
 explicit `job.save(path)` into a diffable destination still counts as an edit.
 Reserve `unobserved()` for work that should leave no trace.
 
+Importing a module is not one of a cell's activities. Python's import system
+opens each module's source, bytecode and directory itself, and the trace skips
+what it opens. A cell that opens such a file itself still records the read.
+
 A cell's trace records a diff for each file it changed, up to sixteen changes. A
 new file that cannot be snapshotted (binary, unreadable, or past 128 KiB) earns
 no diff entry. This does not remove activities such as reads of that file.

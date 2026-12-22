@@ -119,6 +119,58 @@ assert Path("checkpoint").exists()
         ]
 
 
+def test_importing_a_module_is_not_reading_its_files() -> None:
+    # Python opens a module's source, bytecode and directory itself; listed as
+    # the cell's reads, one import buries what the cell did and can use up the
+    # trace's entries. Files the cell reaches through a loader are still its own.
+    with Owner() as owner:
+        _, done = owner.execute(
+            "package",
+            """
+from pathlib import Path
+package = Path("fresh_package")
+package.mkdir()
+(package / "__init__.py").write_text("from . import part")
+(package / "part.py").write_text("VALUE = 7")
+(package / "data.txt").write_text("data")
+sys.path.insert(0, str(Path.cwd()))
+sys.dont_write_bytecode = False
+""",
+        )
+        assert done["status"] == "ok", str(done)[-500:]
+        trace, done = owner.execute(
+            "import",
+            """
+import fresh_package
+assert fresh_package.part.VALUE == 7
+assert Path(fresh_package.part.__spec__.cached).is_file()
+Path(package, "part.py").read_text()
+""",
+        )
+        assert done["status"] == "ok", str(done)[-500:]
+        assert not trace["truncated"]
+        assert trace["changes"] == []
+        assert [
+            (a["kind"], a["target"].rsplit("/", 1)[-1]) for a in trace["activities"]
+        ] == [("read", "part.py")]
+
+        trace, done = owner.execute(
+            "loader",
+            """
+import pkgutil
+assert pkgutil.get_data("fresh_package", "data.txt") == b"data"
+fresh_package.__loader__.set_data(str(package / "data.txt"), b"changed")
+""",
+        )
+        assert done["status"] == "ok", str(done)[-500:]
+        assert ("read", "data.txt") in [
+            (a["kind"], a["target"].rsplit("/", 1)[-1]) for a in trace["activities"]
+        ]
+        assert [change["path"].rsplit("/", 1)[-1] for change in trace["changes"]] == [
+            "data.txt"
+        ]
+
+
 def test_nested_seals_before_ack_and_late_task_cannot_refill() -> None:
     with Owner() as owner:
         owner.channel.send(
