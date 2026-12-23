@@ -14,6 +14,7 @@ import albedo_model as types
 import albedo_sdk/http_api as api
 import albedo_sdk/image
 import albedo_sdk/message_content as events
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -732,12 +733,20 @@ pub type Event {
   Event(name: String, data: Json)
 }
 
-/// What a streamed reply has sent: the next block index, the open text or
-/// thinking block, and its tool_use blocks by the provider's output index.
-/// Tool blocks stay open until the turn settles, so a call's arguments can
-/// still be completed then.
+/// What a streamed reply has sent: whether it opened, the next block index,
+/// the open text or thinking block, and its tool_use blocks by the provider's
+/// output index. Tool blocks stay open until the turn settles, so a call's
+/// arguments can still be completed then. `metered` is the usage the upstream
+/// has reported so far, which `message_start` carries.
 pub opaque type Stream {
-  Stream(token: String, next: Int, open: Open, calls: Dict(Int, Call))
+  Stream(
+    token: String,
+    started: Bool,
+    metered: Option(types.Usage),
+    next: Int,
+    open: Open,
+    calls: Dict(Int, Call),
+  )
 }
 
 type Open {
@@ -754,7 +763,7 @@ type Call {
 
 /// Nothing sent yet; the first call will carry `token`.
 pub fn stream(token: String) -> Stream {
-  Stream(token, 0, Closed, dict.new())
+  Stream(token, False, None, 0, Closed, dict.new())
 }
 
 /// Whether any call went out, so its id names the reply's saved turn.
@@ -762,8 +771,14 @@ pub fn carries(stream: Stream) -> Bool {
   dict.size(stream.calls) > 0
 }
 
-/// The event that opens the reply.
-pub fn opening(reply: chat.Reply) -> Event {
+/// `message_start`, unless it was sent. Clients take the size of their
+/// conversation from its usage, so it waits for the upstream to answer.
+fn opening(stream: Stream, reply: chat.Reply) -> #(Stream, List(Event)) {
+  use <- bool.guard(stream.started, #(stream, []))
+  #(Stream(..stream, started: True), [message_start(reply, stream.metered)])
+}
+
+fn message_start(reply: chat.Reply, metered: Option(types.Usage)) -> Event {
   Event(
     "message_start",
     json.object([
@@ -778,7 +793,7 @@ pub fn opening(reply: chat.Reply) -> Event {
           #("content", json.preprocessed_array([])),
           #("stop_reason", json.null()),
           #("stop_sequence", json.null()),
-          #("usage", usage(None)),
+          #("usage", usage(metered)),
         ]),
       ),
     ]),
@@ -786,7 +801,27 @@ pub fn opening(reply: chat.Reply) -> Event {
 }
 
 /// The events one upstream event shows the client.
-pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
+pub fn delta(
+  stream: Stream,
+  reply: chat.Reply,
+  event: types.Event,
+) -> #(Stream, List(Event)) {
+  case event {
+    types.Metered(usage, _) -> #(Stream(..stream, metered: Some(usage)), [])
+    types.Responded(_)
+    | types.RefusalHeaders(..)
+    | types.Served(..)
+    | types.Billed(_) -> #(stream, [])
+    _ -> {
+      let #(stream, opened) = opening(stream, reply)
+      let #(stream, events) = blocks(stream, event)
+      #(stream, list.append(opened, events))
+    }
+  }
+}
+
+/// The block events for one upstream event of an opened reply.
+fn blocks(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
   case event {
     types.TextDelta(_, _, text) ->
       case stream.open {
@@ -871,8 +906,14 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
 /// The events that settle a streamed turn: the open block's stop, the rest
 /// of each sent call's arguments and its stop, the stop of each sent call the
 /// turn did not keep, every call that was never announced whole, then the stop
-/// reason and usage.
-pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
+/// reason and usage. A reply that showed nothing before opens here.
+pub fn closing(
+  stream: Stream,
+  reply: chat.Reply,
+  turn: types.Turn,
+) -> #(Stream, List(Event)) {
+  let metered = option.or(stream.metered, turn.usage)
+  let #(stream, opened) = opening(Stream(..stream, metered:), reply)
   let #(stream, stopped) = close(stream)
   let sent =
     list.filter_map(turn.tool_calls, fn(call) {
@@ -919,6 +960,7 @@ pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
   #(
     stream,
     list.flatten([
+      opened,
       stopped,
       settled,
       cut,
@@ -948,9 +990,13 @@ pub fn closing(stream: Stream, turn: types.Turn) -> #(Stream, List(Event)) {
   )
 }
 
-/// The event that ends a stream whose upstream failed.
-pub fn failed(message: String) -> Event {
-  Event("error", error(502, message))
+/// The events that end a stream whose upstream failed.
+pub fn failed(
+  stream: Stream,
+  reply: chat.Reply,
+  message: String,
+) -> List(Event) {
+  list.append(opening(stream, reply).1, [Event("error", error(502, message))])
 }
 
 /// The first call to go out carries the reply's token.

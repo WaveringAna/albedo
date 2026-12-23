@@ -161,7 +161,12 @@ fn apply(
       let usage =
         decode.run(value, decode.at(["message", "usage"], usage_decoder()))
         |> option.from_result
-      emit(State(..state, id: Some(id), usage: usage), [types.Started(id)])
+      // Metered first, so whoever hears the start knows what the input cost.
+      let events = case usage {
+        Some(usage) -> [types.Metered(usage, None), types.Started(id)]
+        None -> [types.Started(id)]
+      }
+      emit(State(..state, id: Some(id), usage: usage), events)
     }
     "content_block_start" -> start(state, value)
     "content_block_delta" -> delta(state, value)

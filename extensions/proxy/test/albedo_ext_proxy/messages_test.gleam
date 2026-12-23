@@ -5,7 +5,9 @@
 //// thinking and the calls the provider settled. The defects: a block left
 //// open or stopped twice, a delta for a closed or unknown block, a call's
 //// arguments lost, doubled or missing what the provider settled at the end,
-//// or the saved turn's token on any call but the first.
+//// or the saved turn's token on any call but the first. A client takes the
+//// size of its conversation from `message_start`, so a start that says 0 when
+//// the provider had already counted the input is a defect too.
 ////
 //// Parsing must list every file id a request names, and turn a request that
 //// names one the caller could not resolve into a refusal.
@@ -19,7 +21,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 import qcheck.{type Generator}
@@ -55,15 +57,14 @@ pub fn a_client_rebuilds_the_settled_turn_from_the_events_test() -> Nil {
   )
   let events = events(calls, steps)
   let turn = settled(calls)
-  let reply = chat.Reply("msg_1", 0, "p/m")
   let #(stream, sent) =
     list.fold(events, #(messages.stream(token), []), fn(acc, event) {
       let #(stream, sent) = acc
-      let #(stream, more) = messages.delta(stream, event)
+      let #(stream, more) = delta(stream, event)
       #(stream, list.append(sent, more))
     })
-  let #(stream, closing) = messages.closing(stream, turn)
-  let sent = [messages.opening(reply), ..list.append(sent, closing)]
+  let #(stream, closing) = messages.closing(stream, client_reply, turn)
+  let sent = list.append(sent, closing)
   assert messages.carries(stream) == { calls != [] }
   let blocks = read(sent)
   let texts = fn(pick) { list.filter_map(blocks, pick) |> string.concat }
@@ -267,6 +268,70 @@ fn step() -> Generator(Step) {
 
 fn fragment() -> Generator(String) {
   qcheck.non_empty_string_from(qcheck.lowercase_ascii_codepoint())
+}
+
+pub fn the_start_says_what_the_upstream_metered_first_test() -> Nil {
+  let metered = types.Usage(226, 1, Some(200), Some(14), None, None, None)
+  // The provider's headers are not its answer yet.
+  let assert #(stream, []) = delta(messages.stream(token), types.Responded(200))
+  let assert #(stream, []) = delta(stream, types.Metered(metered, None))
+  let assert #(stream, [start]) = delta(stream, types.Started("msg_far"))
+  assert start_usage(start) == #(12, 200, 14)
+  let assert #(_, []) = delta(stream, types.Metered(metered, None))
+  Nil
+}
+
+pub fn a_start_waits_no_longer_than_the_upstream_test() -> Nil {
+  use event <- list.each([types.Started("resp_1"), types.TextDelta(0, 0, "hi")])
+  let assert #(_, [start, ..]) = delta(messages.stream(token), event)
+  assert start_usage(start) == #(0, 0, 0)
+}
+
+/// A provider that says nothing until its reply is whole has counted it.
+pub fn a_reply_with_no_events_starts_with_its_own_usage_test() -> Nil {
+  let turn =
+    types.Turn(
+      ..settled([]),
+      usage: Some(types.Usage(7, 2, None, None, None, None, None)),
+    )
+  let assert #(_, [start, ..]) =
+    messages.closing(messages.stream(token), client_reply, turn)
+  assert start_usage(start) == #(7, 0, 0)
+}
+
+pub fn a_failed_stream_still_starts_once_test() -> Nil {
+  let names = fn(stream) {
+    messages.failed(stream, client_reply, "down")
+    |> list.map(fn(event) { event.name })
+  }
+  let fresh = messages.stream(token)
+  assert names(fresh) == ["message_start", "error"]
+  assert names(delta(fresh, types.Started("msg_far")).0) == ["error"]
+}
+
+const client_reply = chat.Reply("msg_1", 0, "p/m")
+
+fn delta(
+  stream: messages.Stream,
+  event: types.Event,
+) -> #(messages.Stream, List(messages.Event)) {
+  messages.delta(stream, client_reply, event)
+}
+
+/// The start's input, cache read and cache write tokens.
+fn start_usage(event: messages.Event) -> #(Int, Int, Int) {
+  assert event.name == "message_start"
+  let tokens = fn(name) {
+    field(
+      json.to_string(event.data),
+      decode.at(["message", "usage", name], decode.int),
+    )
+  }
+  #(
+    tokens("input_tokens"),
+    tokens("cache_read_input_tokens"),
+    tokens("cache_creation_input_tokens"),
+  )
 }
 
 /// The blocks a client holds after `events`, checking the sequence rules

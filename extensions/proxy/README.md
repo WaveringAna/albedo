@@ -117,13 +117,15 @@ A reply is a `message` object, or a server-sent event stream: `message_start`,
 then `content_block_start`, `content_block_delta` (`text_delta`,
 `thinking_delta`, `input_json_delta`) and `content_block_stop` per block, then
 `message_delta` with the stop reason and usage, and `message_stop`. Thinking
-blocks carry an empty signature. A text or thinking block stops when another
-block starts; a `tool_use` block stays open until the turn settles, so the rest
-of its arguments can still follow, and a call the provider never announced goes
-whole at the end. A failed upstream ends the stream with an `error` event.
-`input_tokens` excludes cache reads and writes, as Anthropic counts it. Errors
-use Anthropic's shape, typed by status (`invalid_request_error`,
-`not_found_error`, `request_too_large`, `api_error`).
+blocks carry an empty signature. `message_start` waits for the provider to
+answer and carries the usage it has metered by then: a Claude route counts the
+input first, and one that counts only at the end starts with 0. A text or
+thinking block stops when another block starts; a `tool_use` block stays open
+until the turn settles, so the rest of its arguments can still follow, and a
+call the provider never announced goes whole at the end. A failed upstream ends
+the stream with an `error` event. `input_tokens` excludes cache reads and
+writes, as Anthropic counts it. Errors use Anthropic's shape, typed by status
+(`invalid_request_error`, `not_found_error`, `request_too_large`, `api_error`).
 
 ## Responses
 

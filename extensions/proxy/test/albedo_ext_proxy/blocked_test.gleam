@@ -71,8 +71,9 @@ pub fn messages_says_refusal_with_its_details_test() -> Nil {
   assert field(whole, "stop_reason", decode.string) == "refusal"
   assert field(whole, "stop_details", details_decoder()) == details
   let #(_, events) =
-    messages.closing(messages.stream(token), turn(text, finish))
-  let assert [delta, _stop] = list.map(events, fn(event) { read(event.data) })
+    messages.closing(messages.stream(token), reply, turn(text, finish))
+  let assert [_start, delta, _stop] =
+    list.map(events, fn(event) { read(event.data) })
   assert field(delta, "delta", decode.at(["stop_reason"], decode.string))
     == "refusal"
   assert field(delta, "delta", decode.at(["stop_details"], details_decoder()))
@@ -90,9 +91,10 @@ pub fn messages_stops_a_call_the_block_overrode_test() -> Nil {
   let #(stream, _) =
     messages.delta(
       messages.stream(token),
+      reply,
       types.CallStarted(3, "toolu_1", "bash"),
     )
-  let #(_, events) = messages.closing(stream, turn("", why))
+  let #(_, events) = messages.closing(stream, reply, turn("", why))
   assert list.map(events, fn(event) { event.name })
     == ["content_block_stop", "message_delta", "message_stop"]
 }

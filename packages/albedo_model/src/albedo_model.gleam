@@ -1298,8 +1298,9 @@ pub type Event {
   /// ignores it.
   RefusalHeaders(status: Int, headers: List(#(String, String)))
   /// What the provider has metered for the response so far, as its latest
-  /// chunk reported it. Gemini routes report usage on intermediate chunks,
-  /// so a call that fails midway still says what it cost.
+  /// chunk reported it, so a call that fails midway still says what it cost.
+  /// Anthropic's Messages meters the input before `Started`; Bedrock's
+  /// Converse meters the whole reply at its end.
   Metered(usage: Usage, total_tokens: Option(Int))
   /// Which model build served the response, and the provider's trace id for
   /// it, when the provider names them.

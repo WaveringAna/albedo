@@ -806,17 +806,20 @@ fn messages_wire(token: String) -> Wire(messages.Stream) {
       messages.message(reply, chat.carrying(turn, token))
     },
     start: fn() { messages.stream(token) },
-    opening: fn(reply, stream) { #(stream, [named(messages.opening(reply))]) },
-    delta: fn(_, stream, event) {
-      let #(stream, events) = messages.delta(stream, event)
+    // `message_start` carries usage, so it waits for the upstream to answer.
+    opening: fn(_, stream) { #(stream, []) },
+    delta: fn(reply, stream, event) {
+      let #(stream, events) = messages.delta(stream, reply, event)
       #(stream, list.map(events, named))
     },
-    closing: fn(_, stream, turn) {
-      let #(stream, events) = messages.closing(stream, turn)
+    closing: fn(reply, stream, turn) {
+      let #(stream, events) = messages.closing(stream, reply, turn)
       #(stream, list.map(events, named))
     },
     carries: messages.carries,
-    failed: fn(_, _, _, message) { [named(messages.failed(message))] },
+    failed: fn(reply, stream, _, message) {
+      list.map(messages.failed(stream, reply, message), named)
+    },
     done: [],
   )
 }
