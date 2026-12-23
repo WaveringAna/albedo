@@ -116,6 +116,11 @@ The modules in `apps/albedo/src/albedo/kernel` divide the work as follows:
   records, the outbox, the host-call ledger, and staged kernels.
 - [`kernel/journal`](../apps/albedo/src/albedo/kernel/journal.gleam) owns the
   cell journal, storing saved sources, outcomes, and traces.
+  [`cell_codec`](../apps/albedo/src/albedo/kernel/cell_codec.gleam) uses
+  Erlang's compressed term encoding when output and value total at least 4 KiB
+  and the outcome has no images. Image records stay uncompressed because the
+  [`cells_images` index](../apps/albedo/src/albedo/kernel/journal/sql/create_journal_tables.sql)
+  matches `stored_data` in the payload.
 - [`kernel/cell_storage`](../apps/albedo/src/albedo/kernel/cell_storage.gleam)
   owns the journal reads for storage accounting, deletion, and transfer image
   references. Transfer checks for the cell table once per export.

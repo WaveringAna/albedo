@@ -15,6 +15,7 @@ import gleam/erlang/atom
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 
 const version = 1
 
@@ -30,8 +31,8 @@ pub fn pack(outcome: Result(python.Outcome, python.Error)) -> BitArray {
       images:,
       image_errors:,
       duration:,
-    )) ->
-      term_codec.encode(#(
+    )) -> {
+      let record = #(
         version,
         Ok(#(
           atom.create("outcome"),
@@ -44,7 +45,16 @@ pub fn pack(outcome: Result(python.Outcome, python.Error)) -> BitArray {
           image_errors,
           duration,
         )),
-      ))
+      )
+      // The cells_images index finds stored_data in the raw payload.
+      case
+        images == []
+        && string.code_unit_size(output) + string.code_unit_size(value) >= 4096
+      {
+        True -> term_codec.encode_compressed(record, 1)
+        False -> term_codec.encode(record)
+      }
+    }
     Error(_) -> term_codec.encode(#(version, outcome))
   }
 }

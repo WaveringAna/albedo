@@ -5,6 +5,7 @@ import albedo/generated/sql/storage/images_sql
 import albedo/kernel as python
 import albedo/kernel/cell_codec
 import albedo/kernel/cell_status
+import albedo/kernel/cell_storage
 import albedo/kernel/journal as cells
 import albedo/kernel/migrations/cell_images
 import albedo/kernel/python_tool
@@ -15,12 +16,14 @@ import albedo_model as types
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript_codec
+import gleam/bit_array
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import gleeunit/should
 import sqlight
 
@@ -99,6 +102,39 @@ pub fn records_saved_before_images_still_load_test() -> Nil {
     [],
     None,
   ))
+}
+
+pub fn large_cell_results_round_trip_and_image_references_stay_visible_test() -> Nil {
+  let output = string.repeat("a line of output\n", 1024)
+  let outcome =
+    python.Outcome(
+      "cell",
+      cell_status.Succeeded,
+      output,
+      "1",
+      False,
+      [],
+      [],
+      Some(1.5),
+    )
+  let bytes = cell_codec.pack(Ok(outcome))
+  assert bit_array.byte_size(bytes) < string.code_unit_size(output)
+  unpack_cell(bytes) |> should.equal(Ok(Ok(outcome)))
+
+  let assert Ok(image) =
+    types.stored_image("image/png", "p", 900, fn() { Error(Nil) }, 2, 3, 600)
+  let with_image =
+    cell_codec.pack(Ok(python.Outcome(..outcome, images: [image])))
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = cells.initialise(storage.host(ledger))
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "INSERT INTO cells(id,session,source,status,payload) VALUES('cell','s','show_image(...)','finished',?)",
+      [sqlight.blob(with_image)],
+    )
+  assert store.query(ledger, cell_storage.session_hashes(_, "s")) == Ok(["p"])
+  assert store.close(ledger) == Ok(Nil)
 }
 
 pub fn a_journaled_image_is_checked_again_on_load_test() -> Nil {
