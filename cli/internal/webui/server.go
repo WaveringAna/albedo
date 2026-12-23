@@ -15,6 +15,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
@@ -52,6 +54,9 @@ type Server struct {
 	key      string
 	messages guard
 	noAuth   bool
+	// linkOrigin is where links that leave the app point when the page was
+	// opened on loopback.
+	linkOrigin string
 }
 
 func KeyPath() string { return filepath.Join(config.HomeDir(), "web-key") }
@@ -117,6 +122,10 @@ func (s *Server) BindIdentity(pid int, stop func()) string {
 // is disabled.
 func (s *Server) Key() string { return s.key }
 
+// SetLinkOrigin sets where links that leave the app point when the page was
+// opened on loopback. Call it before serving.
+func (s *Server) SetLinkOrigin(origin string) { s.linkOrigin = origin }
+
 func (s *Server) allowRequest(w http.ResponseWriter, r *http.Request) bool {
 	if !s.allowed(r.Host) {
 		http.Error(w, "albedo web does not answer on this name", http.StatusMisdirectedRequest)
@@ -143,7 +152,11 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	page = gatewayPage(page)
+	linkOrigin := ""
+	if loopbackHost(r.Host) {
+		linkOrigin = s.linkOrigin
+	}
+	page = gatewayPage(page, linkOrigin)
 	// Packaged files share an epoch mtime across releases. Validate the
 	// shell's bytes, never that date, including old date-only requests.
 	w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sha256.Sum256(page)))
@@ -237,15 +250,33 @@ var leadingDoctype = regexp.MustCompile(`(?i)^\s*<!doctype[^>]*>`)
 
 // gatewayPage puts the mark first in the head, or first in the document after
 // any doctype when the page has no literal <head>; the parser places it in the
-// implied head either way.
-func gatewayPage(page []byte) []byte {
+// implied head either way. linkOrigin, when set, goes in the same mark.
+func gatewayPage(page []byte, linkOrigin string) []byte {
 	at := 0
 	if head := bytes.Index(page, []byte("<head>")); head >= 0 {
 		at = head + len("<head>")
 	} else if found := leadingDoctype.FindIndex(page); found != nil {
 		at = found[1]
 	}
-	return append(append(append([]byte{}, page[:at]...), gatewayMark...), page[at:]...)
+	mark := gatewayMark
+	if linkOrigin != "" {
+		mark = `<meta name="albedo-gateway" content="1" data-link-origin="` + html.EscapeString(linkOrigin) + `" />`
+	}
+	return append(append(append([]byte{}, page[:at]...), mark...), page[at:]...)
+}
+
+// loopbackHost reports whether hostport names this machine's loopback.
+func loopbackHost(hostport string) bool {
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = hostport
+	}
+	host = hostKey(host)
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // inlineScript is a script written into the page itself, as the theme

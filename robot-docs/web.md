@@ -90,10 +90,14 @@ without sign-in and without `--public-url` refuses any request carrying
 [`backgroundWeb`](../cli/internal/cli/web_background.go) reuses a live gateway
 from the same build. Each gateway writes `web.json` recording the SHA-256 of its
 own executable under `build` and the directory of web files it serves under
-`web_dist`. A detached gateway is also out of date when it serves a different
-directory than [`selectWebDist`](../cli/internal/cli/web_background.go) picks
-now, since an update can change only the web files. The staleness check, the
-launch, and the check after start share that selection.
+`web_dist`. It also records under `origin` the origin links to the gateway
+should use: its public origin, else its tailnet name, else a Tailscale address,
+else another shared address, else its listener
+([`LinkOrigin`](../cli/internal/webui/manifest.go)). A detached gateway is also
+out of date when it serves a different directory than
+[`selectWebDist`](../cli/internal/cli/web_background.go) picks now, since an
+update can change only the web files. The staleness check, the launch, and the
+check after start share that selection.
 
 For a gateway from another build or stale web files, the CLI stops the detached
 process and restarts it with its recorded options, port, and key, serving the
@@ -216,7 +220,10 @@ as described in [Stop a gateway by hand](../docs/web.md#stop-a-gateway-by-hand).
 One web build serves both ways. `albedo web` serves the files for the daemon on
 its computer, while a static site serves the same files for pairing. At startup,
 [`mode.ts`](../web/src/lib/pairing/mode.ts) checks for the `albedo-gateway` meta
-tag that the [gateway](../cli/internal/webui/server.go) injects.
+tag that the [gateway](../cli/internal/webui/server.go) injects. On a page
+served on loopback, that tag also carries `data-link-origin`, the origin the
+gateway hands out for links that leave the app; artifact tab links use it while
+the frame itself stays relative.
 
 When that tag is absent, `paired` is true, and the page shows the pairing screen
 and uses the iroh transport. The Vite dev server and `vite preview` add the same

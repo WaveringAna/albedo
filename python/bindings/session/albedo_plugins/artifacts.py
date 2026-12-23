@@ -369,9 +369,11 @@ class Artifacts:
         return entries
 
     async def url(self, id: str, version: int | None = None) -> str:
-        """The page's address on the running albedo web, for the browser plugin.
+        """The page's address on the running albedo web.
 
-        Without a version it is the `latest/` address, which follows updates.
+        It uses the origin the gateway hands out (its public address, tailnet
+        name, or a shared address, else loopback). Without a version it is the
+        `latest/` address, which follows updates.
         """
         reply = await _host_dict("artifacts.frame", {"id": id, "version": version})
         frame_path = reply["path"]

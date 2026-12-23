@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -429,10 +428,7 @@ func webDestinations(manifest webui.Manifest) (*url.URL, []webDestination, error
 	if public != nil {
 		destinations[0] = webDestination{origin: public, kind: "main", reachable: true}
 	}
-	// A public origin on the tailnet's own name is this machine over https;
-	// its direct http links would only lose the secure origin
-	// (notifications, clipboard).
-	tailnetPublic := public != nil && slices.Contains(manifest.Names, public.Hostname())
+	tailnetPublic := manifest.PublicOnTailnet()
 	if len(manifest.Names) > 0 && !tailnetPublic {
 		destinations = append(destinations, webDestination{origin: webui.HTTPOrigin(manifest.Names[0], manifest.Port), kind: "tailnet", reachable: true})
 	}

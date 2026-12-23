@@ -82,8 +82,11 @@ type Manifest struct {
 	Names     []string `json:"names,omitempty"`
 	Addresses []string `json:"addresses,omitempty"`
 	URL       string   `json:"url"`
-	PID       int      `json:"pid"`
-	NoAuth    bool     `json:"no_auth,omitempty"`
+	// Origin is where links to the gateway point (LinkOrigin). Gateways from
+	// before this field record none.
+	Origin string `json:"origin,omitempty"`
+	PID    int    `json:"pid"`
+	NoAuth bool   `json:"no_auth,omitempty"`
 	// Build identifies the gateway's executable (ExecutableBuild). Gateways
 	// from before this field record none.
 	Build string `json:"build,omitempty"`
@@ -115,6 +118,35 @@ const (
 	LaunchService    = "service"
 	LaunchForeground = "foreground"
 )
+
+// PublicOnTailnet reports whether the public origin is the tailnet's own name:
+// this machine over https. Its direct http links would only lose the secure
+// origin (notifications, clipboard).
+func (m Manifest) PublicOnTailnet() bool {
+	public := m.PublicOrigin()
+	return public != nil && slices.Contains(m.Names, public.Hostname())
+}
+
+// LinkOrigin is the origin for a link someone may open on another device: the
+// public one, else the tailnet name, a Tailscale address, any other shared
+// address, and the listener when nothing is shared.
+func (m Manifest) LinkOrigin() string {
+	if public := m.PublicOrigin(); public != nil {
+		return public.String()
+	}
+	tailscale := slices.IndexFunc(m.Addresses, func(address string) bool {
+		return TailscaleNetwork.Contains(net.ParseIP(address))
+	})
+	switch {
+	case len(m.Names) > 0:
+		return HTTPOrigin(m.Names[0], m.Port).String()
+	case tailscale >= 0:
+		return HTTPOrigin(m.Addresses[tailscale], m.Port).String()
+	case len(m.Addresses) > 0:
+		return HTTPOrigin(m.Addresses[0], m.Port).String()
+	}
+	return m.URL
+}
 
 // ServedBeyondLoopback reports whether the recorded gateway listened beyond
 // loopback or was published. A record from before Listen counts as loopback

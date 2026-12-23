@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { paired } from './pairing/mode';
+  import { gatewayHref, paired } from './pairing/mode';
   import { latestFrameUrl, type Artifact } from './api';
   import { artifacts } from './runtime/artifacts.svelte';
   import Icon from './ui/foundation/Icon.svelte';
@@ -25,7 +25,7 @@
 {#if page && !paired}
   <a
     class="tab"
-    href={latestFrameUrl(page)}
+    href={gatewayHref(latestFrameUrl(page))}
     target="_blank"
     rel="noopener noreferrer"
     aria-label="open in a browser tab"

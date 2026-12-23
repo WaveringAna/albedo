@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { paired } from '../pairing/mode';
+  import { gatewayHref, paired } from '../pairing/mode';
   import { frameUrl, latestFrameUrl } from '../api';
   import { artifacts } from '../runtime/artifacts.svelte';
   import type { ArtifactWindow, WindowProps } from '../board/board.svelte';
@@ -25,9 +25,11 @@
   // A tab follows as the window does: the latest address reloads itself.
   const tab = $derived(
     detail && shown && !paired
-      ? data.version === null
-        ? latestFrameUrl(detail)
-        : frameUrl(detail, shown, entry)
+      ? gatewayHref(
+          data.version === null
+            ? latestFrameUrl(detail)
+            : frameUrl(detail, shown, entry),
+        )
       : null,
   );
   let reloads = $state(0);

@@ -1027,7 +1027,7 @@ func openArtifactCmd(conn *daemon.Connection, openBrowser func(string), id strin
 func findOrStartWeb(ctx context.Context) (string, error) {
 	path := webui.ManifestPath()
 	if manifest, err := webui.ReadManifest(path); err == nil && webui.ManifestAliveContext(ctx, manifest) {
-		return manifest.URL, nil
+		return manifest.LinkOrigin(), nil
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -1085,7 +1085,7 @@ func launchWeb(ctx context.Context, executable, path string, extra ...string) (s
 			exited = nil // it started its background server and left
 		case <-ticker.C:
 			if manifest, err := webui.ReadManifest(path); err == nil && webui.ManifestAliveContext(ctx, manifest) {
-				return manifest.URL, nil
+				return manifest.LinkOrigin(), nil
 			}
 		}
 	}

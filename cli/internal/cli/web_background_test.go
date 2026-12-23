@@ -485,6 +485,13 @@ func TestOnlyAProvenAddressGetsTheKey(t *testing.T) {
 	})
 }
 
+func TestTheManifestRecordsTheLinkOrigin(t *testing.T) {
+	manifest := buildWebManifest(webui.Options{Port: 4317}, []string{"albedo.example.ts.net"}, []string{"100.64.0.8"}, "0.0.0.0", false, "", true, false, "dist")
+	if manifest.Origin != "http://albedo.example.ts.net:4317" {
+		t.Errorf("manifest.Origin = %q, want http://albedo.example.ts.net:4317", manifest.Origin)
+	}
+}
+
 func originsOf(destinations []webDestination) []*url.URL {
 	var origins []*url.URL
 	for _, destination := range destinations {

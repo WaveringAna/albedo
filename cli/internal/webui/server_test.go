@@ -562,7 +562,7 @@ func TestTheShellRevalidatesByItsBytesAndAssetsAreImmutable(t *testing.T) {
 						}
 						continue
 					}
-					served := string(gatewayPage([]byte(after)))
+					served := string(gatewayPage([]byte(after), ""))
 					body := served
 					if method == http.MethodHead {
 						body = ""
@@ -1124,6 +1124,41 @@ func TestTheGatewayMarksThePageItServes(t *testing.T) {
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), gatewayMark) {
 			t.Errorf("%s: GET / = %d without the gateway mark: %s", name, response.Code, response.Body)
 		}
+	}
+}
+
+// A link copied from a loopback page has to open on another device. A page
+// opened from another host already has a good address.
+func TestALoopbackPageLearnsWhereLinksPoint(t *testing.T) {
+	server, _ := newServer(t, nil)
+	server.Answer("::1", "albedo.example.ts.net")
+	server.SetLinkOrigin("http://100.64.0.8:4317")
+	page := "<!doctype html><html><head><title>albedo</title></head></html>"
+	if err := os.WriteFile(filepath.Join(server.dist, "index.html"), []byte(page), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"127.0.0.1:4317", "localhost:4317", "[::1]:4317"} {
+		call := request(http.MethodGet, "/", server.key)
+		call.Host = host
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, call)
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `data-link-origin="http://100.64.0.8:4317"`) {
+			t.Errorf("%s: GET / = %d without the link origin: %s", host, response.Code, response.Body)
+		}
+	}
+	call := request(http.MethodGet, "/", server.key)
+	call.Host = "albedo.example.ts.net:4317"
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, call)
+	if response.Code != http.StatusOK || strings.Contains(response.Body.String(), "data-link-origin") {
+		t.Errorf("another host: GET / = %d with a link origin: %s", response.Code, response.Body)
+	}
+}
+
+func TestTheGatewayEscapesTheLinkOrigin(t *testing.T) {
+	page := string(gatewayPage([]byte("<head></head>"), `http://a"b`))
+	if !strings.Contains(page, `data-link-origin="http://a&#34;b"`) {
+		t.Errorf("page = %s", page)
 	}
 }
 

@@ -62,6 +62,56 @@ func TestManifestKeepsTheFlatWebJSONShape(t *testing.T) {
 	}
 }
 
+func TestLinkOriginPrefersTheReachableAddress(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		want     string
+		manifest Manifest
+	}{
+		{
+			name:     "public origin",
+			manifest: Manifest{Port: 4317, Public: "https://public.example", Names: []string{"albedo.example.ts.net"}, Addresses: []string{"100.64.0.8", "10.0.0.5"}, URL: "http://127.0.0.1:4317"},
+			want:     "https://public.example",
+		},
+		{
+			name:     "public origin on the tailnet name",
+			manifest: Manifest{Port: 4317, Public: "https://albedo.example.ts.net", Names: []string{"albedo.example.ts.net"}, Addresses: []string{"100.64.0.8", "10.0.0.5"}, URL: "http://127.0.0.1:4317"},
+			want:     "https://albedo.example.ts.net",
+		},
+		{
+			name:     "tailnet name",
+			manifest: Manifest{Port: 4317, Names: []string{"albedo.example.ts.net", "albedo"}, Addresses: []string{"100.64.0.8", "10.0.0.5"}, URL: "http://127.0.0.1:4317"},
+			want:     "http://albedo.example.ts.net:4317",
+		},
+		{
+			name:     "tailscale address before another shared address",
+			manifest: Manifest{Port: 4317, Addresses: []string{"10.0.0.5", "100.64.0.8"}, URL: "http://127.0.0.1:4317"},
+			want:     "http://100.64.0.8:4317",
+		},
+		{
+			name:     "lan address only",
+			manifest: Manifest{Port: 4317, Addresses: []string{"10.0.0.5"}, URL: "http://127.0.0.1:4317"},
+			want:     "http://10.0.0.5:4317",
+		},
+		{
+			name:     "ipv6 address",
+			manifest: Manifest{Port: 4317, Addresses: []string{"fd00::5"}, URL: "http://127.0.0.1:4317"},
+			want:     "http://[fd00::5]:4317",
+		},
+		{
+			name:     "listener url",
+			manifest: Manifest{Port: 4317, URL: "http://127.0.0.1:4317"},
+			want:     "http://127.0.0.1:4317",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if origin := test.manifest.LinkOrigin(); origin != test.want {
+				t.Errorf("LinkOrigin() = %s, want %s", origin, test.want)
+			}
+		})
+	}
+}
+
 // Networks by identity, each with spellings that name it: CIDR, the
 // trailing-zeros shorthand, and a host address inside the CIDR prefix.
 var allowNetworks = [][]string{
