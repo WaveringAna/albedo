@@ -953,18 +953,13 @@ pub fn replay_decoder(protocol: Protocol) -> decode.Decoder(ReplayItem) {
   decode.success(replay_item(protocol, value))
 }
 
-/// Build replay from locally encoded JSON while keeping the exact bytes.
+/// Build replay from locally encoded JSON. The item spells its JSON as a
+/// reload from the transcript does, whatever order `value` names its fields.
 pub fn replay_from_json(
   protocol: Protocol,
   value: Json,
 ) -> Result(ReplayItem, json.DecodeError) {
-  let encoded = json.to_string(value)
-  let decoder = {
-    use value <- decode.then(decode.dynamic)
-    use _ <- decode.then(replay_shape(protocol))
-    decode.success(ReplayItem(protocol, value, encoded))
-  }
-  json.parse(encoded, decoder)
+  json.to_string(value) |> json.parse(replay_decoder(protocol))
 }
 
 fn replay_shape(protocol: Protocol) -> decode.Decoder(Nil) {
