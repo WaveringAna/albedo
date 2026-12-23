@@ -10,6 +10,7 @@ import albedo_model.{
   ToolOutput, User, UserImage,
 } as types
 import albedo_model/replay
+import albedo_model/thread as threads
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -215,7 +216,7 @@ fn prompt_fields(
     ),
   )
   let #(mode, messages) =
-    thread.select(mode, messages, fn(message) { message.role == "assistant" })
+    threads.select(mode, messages, fn(message) { message.role == "assistant" })
   let messages =
     messages
     |> list.map(fn(message) {

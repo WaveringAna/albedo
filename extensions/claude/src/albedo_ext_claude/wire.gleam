@@ -15,6 +15,7 @@ import albedo_json/decoding
 import albedo_model as types
 import albedo_model/cost
 import albedo_model/replay
+import albedo_model/thread as threads
 import albedo_model_stream.{type Reducer}
 import albedo_openai
 import albedo_sdk/anthropic_files as files
@@ -190,7 +191,7 @@ fn encode_messages(
     request,
   ))
   let #(mode, messages) =
-    thread.select(mode, messages, fn(message) { message.role == "assistant" })
+    threads.select(mode, messages, fn(message) { message.role == "assistant" })
   let metadata = case auth {
     Subscription(account:, device:, session:, ..) -> [
       #(
