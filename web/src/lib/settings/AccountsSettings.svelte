@@ -33,6 +33,7 @@
     agentForms,
     fallbacksFor,
     generic,
+    keyForms,
     providerLabel,
     services,
   } from './providers';
@@ -284,6 +285,10 @@
       !addMcp,
   );
   const antigravity = agentForms.find((option) => option.id === 'agy')!;
+  const albedo = keyForms.find((option) => option.id === 'albedo-proxy')!;
+  const hasAlbedo = $derived(
+    accounts.some((account) => account.provider === albedo.extension),
+  );
   const blurb = (extension: string) =>
     serviceOf(extension)?.blurb ?? loginFor(extension)?.detail ?? '';
 
@@ -662,6 +667,24 @@
         {/each}
         <button
           onclick={() =>
+            (connecting = {
+              where: 'keys',
+              option: albedo.id,
+              preset: null,
+            })}
+        >
+          <ProviderIcon
+            name={iconFor({ option: albedo.id })}
+            label={albedo.label}
+            size={22}
+          />
+          <span class="text">
+            <strong>{albedo.label}</strong>
+            <span>{albedo.detail}</span>
+          </span>
+        </button>
+        <button
+          onclick={() =>
             (connecting = { where: 'agents', option: 'agy', preset: null })}
         >
           <ProviderIcon
@@ -1028,15 +1051,18 @@
           {/each}
         </ol>
         {#if connecting?.where === 'keys'}
-          <ConnectProvider
-            providers={auth.providers}
-            settings={base.value}
-            {save}
-            {reloadAuth}
-            keysOnly
-            preset={null}
-            onclose={() => (connecting = null)}
-          />
+          {#key connecting.option ?? 'choose'}
+            <ConnectProvider
+              providers={auth.providers}
+              settings={base.value}
+              {save}
+              {reloadAuth}
+              keysOnly
+              startOption={connecting.option ?? null}
+              preset={null}
+              onclose={() => (connecting = null)}
+            />
+          {/key}
         {:else}
           <div class="add">
             <Button
@@ -1059,7 +1085,7 @@
       onaddclose={() => (addMcp = false)}
     />
 
-    {#if unconnected.length || !showKeys || !showAgents}
+    {#if unconnected.length || !hasAlbedo || !showKeys || !showAgents}
       <section class="more" aria-label="Not connected">
         <h4>not connected</h4>
         <div class="actions">
@@ -1076,6 +1102,22 @@
               />
               {serviceLabel(extension)}
             </Button>{/each}
+          {#if !hasAlbedo}<Button
+              onclick={() =>
+                (connecting = {
+                  where: 'keys',
+                  option: albedo.id,
+                  preset: null,
+                })}
+            >
+              <ProviderIcon
+                name={iconFor({ option: albedo.id })}
+                label={albedo.label}
+                size={16}
+                bare
+              />
+              {albedo.label}
+            </Button>{/if}
           {#if !showAgents}
             <Button
               onclick={() =>

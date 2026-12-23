@@ -488,9 +488,10 @@ directory:
 
 - **Tools.** `browser`, `checklist`, `colab`, `cua`, `exa`, `files`, `git`,
   `hooks`, `instructions`, `jj`, `remote`, `searxng`, `view`, and `worktrees`.
-- **Model providers.** `acp`, `anthropic_api`, `bedrock`, `claude`, `codex`,
-  `github_copilot`, `google_ai_studio`, `mistral`, `models`, `openai`,
-  `opencode_go`, `opencode_zen`, `perplexity`, and `vertex`.
+- **Model providers.** `acp`,
+  [`albedo_proxy`](../extensions/albedo_proxy/README.md), `anthropic_api`,
+  `bedrock`, `claude`, `codex`, `github_copilot`, `google_ai_studio`, `mistral`,
+  `models`, `openai`, `opencode_go`, `opencode_zen`, `perplexity`, and `vertex`.
 - **Features.** `agents`, `artifacts`, `commands`,
   [`direnv`](../extensions/direnv/README.md), `discord`,
   [`honcho`](../extensions/honcho/README.md), `imagegen`, `links`,

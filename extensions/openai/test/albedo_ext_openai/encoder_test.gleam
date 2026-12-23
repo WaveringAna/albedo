@@ -9,6 +9,7 @@ import gleam/dict
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import gleam/string_tree
 
 const fireworks = "https://api.fireworks.ai/inference/v1"
@@ -95,6 +96,33 @@ pub fn config_decoder_reads_request_encodings_test() -> Nil {
     == dict.from_list([#("http://127.0.0.1:8080/v1", "zstd")])
   let assert Ok(missing) = json.parse("{}", extension.config_decoder())
   assert missing.request_encodings == dict.new()
+}
+
+/// Whatever the endpoint, a compatible profile keeps nothing there: only the
+/// albedo-proxy provider asks a server to store a conversation.
+pub fn no_endpoint_is_asked_to_store_a_conversation_test() -> Nil {
+  use base_url <- list.each([
+    "https://api.openai.com/v1",
+    "https://openrouter.ai/api/v1",
+    "http://127.0.0.1:4318/v1",
+  ])
+  let client = albedo_openai.client(types.Responses, base_url, "")
+  let encoded = fn(thread) {
+    let request = tool_request()
+    let options = types.Options(..request.options, thread:)
+    // A content-encoding of the profile's own leaves the body readable.
+    let assert Ok(body) =
+      extension.encoder(
+        client,
+        [#("content-encoding", "identity")],
+        request_coding.none(),
+      )(types.Responses, types.Request(..request, options:))
+    string_tree.to_string(body)
+  }
+  let plain = encoded(option.None)
+  assert string.contains(plain, "\"store\":false")
+  assert encoded(Some(types.StartThread)) == plain
+  assert encoded(Some(types.ContinueThread("resp_1"))) == plain
 }
 
 fn coding(

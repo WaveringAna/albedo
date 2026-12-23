@@ -54,6 +54,13 @@ const (
 	geminiMark = "✦"
 )
 
+// Another albedo has its row beside the sign-in services: its address and key
+// are all it takes.
+const (
+	albedoRow      = "add-albedo-proxy"
+	albedoProvider = "albedo-proxy"
+)
+
 // rotationModes are how a service's accounts take turns, in the order tab
 // cycles them.
 var rotationModes = []struct{ ID, Label, Detail string }{
@@ -93,6 +100,7 @@ const (
 	rowKeys     = "keys"
 	rowAgent    = "agent:"
 	rowNewAgent = "new-agent:"
+	rowNewKey   = "new-key:"
 	rowMCP      = "mcp"
 	rowAdvanced = "advanced"
 	rowPending  = "pending"
@@ -550,8 +558,13 @@ func (m *Model) keyAccountRows(titles map[string]func(int) string) ([]widgets.Li
 			keys = append(keys, account)
 		}
 	}
+	var more []widgets.ListRow
+	if !slices.ContainsFunc(keys, func(a daemon.Account) bool { return a.Provider == albedoProvider }) {
+		p, _ := customProviderByID(albedoRow)
+		more = append(more, m.moreRow(rowNewKey+albedoRow, p.Label, p.Detail, newKeyPane(p)))
+	}
 	if len(keys) == 0 {
-		return nil, []widgets.ListRow{m.moreRow(rowKeys, "API key or endpoint", keyBlurb, m.keysPane())}
+		return nil, append(more, m.moreRow(rowKeys, "API key or endpoint", keyBlurb, m.keysPane()))
 	}
 	titles[sectionKeys] = func(width int) string { return accountsRule(sectionKeys, len(keys), "", width) }
 	rows := make([]widgets.ListRow, 0, len(keys)+1)
@@ -559,7 +572,18 @@ func (m *Model) keyAccountRows(titles map[string]func(int) string) ([]widgets.Li
 		rows = append(rows, m.accountRow(account, sectionKeys, serviceGroup{}, 0))
 	}
 	rows = append(rows, m.addRow(rowKeys, sectionKeys, "add a key", m.keysPane()))
-	return rows, nil
+	return rows, more
+}
+
+// newKeyPane names a key provider and what its setup starts from.
+func newKeyPane(p customProvider) func(int) []string {
+	return func(width int) []string {
+		lines := widgets.PaneTitle(p.Label, p.Detail, width)
+		for _, fact := range p.facts() {
+			lines = append(lines, widgets.FactRows(fact.label, fact.value, width)...)
+		}
+		return lines
+	}
 }
 
 // agentNames are the saved setups an external agent runs, by name.
@@ -1008,7 +1032,7 @@ func (m *Model) accountsHints() []chrome.Hint {
 			verb = "open"
 		case strings.HasPrefix(row.Key, rowAgent):
 			return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "edit"}, {Key: "ctrl+x", Does: "remove"}, {Key: "esc", Does: "back"}}
-		case strings.HasPrefix(row.Key, rowNewAgent):
+		case strings.HasPrefix(row.Key, rowNewAgent), strings.HasPrefix(row.Key, rowNewKey):
 			verb = "set up"
 		}
 		return []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: verb}, {Key: "esc", Does: "back"}}
@@ -1244,8 +1268,8 @@ func (m *Model) chooseAccountsRow(id string) tea.Cmd {
 		return func() tea.Msg { return OpenMCPMsg{} }
 	case strings.HasPrefix(id, rowAgent):
 		return m.editCredential(strings.TrimPrefix(id, rowAgent))
-	case strings.HasPrefix(id, rowNewAgent):
-		if p, ok := customProviderByID(strings.TrimPrefix(id, rowNewAgent)); ok {
+	case strings.HasPrefix(id, rowNewAgent), strings.HasPrefix(id, rowNewKey):
+		if p, ok := customProviderByID(id[strings.IndexByte(id, ':')+1:]); ok {
 			return m.startCustomProvider(p)
 		}
 	case strings.HasPrefix(id, rowAdd), strings.HasPrefix(id, rowMore), strings.HasPrefix(id, rowTool):
@@ -1337,7 +1361,9 @@ func (m *Model) firstRunRows() []loginItem {
 	for _, service := range m.offeredModelServices() {
 		rows = append(rows, loginItem{ID: rowMore + service.Extension, Label: service.Label, Detail: joinDetail(service.Plans, service.Blurb)})
 	}
+	albedo, _ := customProviderByID(albedoRow)
 	rows = append(rows,
+		loginItem{ID: rowNewKey + albedoRow, Label: albedo.Label, Detail: albedo.Detail},
 		loginItem{ID: rowNewAgent + antigravityRow, Label: "Antigravity", Detail: antigravityBlurb},
 		loginItem{ID: rowKeys, Label: "API key or endpoint", Detail: keyBlurb},
 		loginItem{ID: rowNewAgent + otherAgentRow, Label: "Other ACP agent", Detail: otherAgentBlurb},

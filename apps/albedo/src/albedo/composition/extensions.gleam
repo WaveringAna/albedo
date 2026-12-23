@@ -1,6 +1,7 @@
 import albedo/composition/extension_cache
 import albedo_ext_acp
 import albedo_ext_agents
+import albedo_ext_albedo_proxy
 import albedo_ext_anthropic_api
 import albedo_ext_artifacts
 import albedo_ext_bedrock
@@ -121,6 +122,7 @@ pub fn declared() -> Config {
     // gets models.dev's full catalog.
     albedo_ext_codex.extension(),
     albedo_ext_nexus.extension(),
+    albedo_ext_albedo_proxy.extension(),
     albedo_ext_openai.extension(),
     albedo_ext_models.extension(),
     // After every other catalog: it answers for any model id a saved agent
@@ -160,11 +162,11 @@ pub fn declared() -> Config {
     "run", "direnv", "nix", "mbx", "work", "mail", "jj", "git", "worktrees",
     "agents", "personas", "schedule", "files", "memory", "links", "instructions",
     "commands", "skills", "paperclips", "questions", "artifacts", "models",
-    "openai", "codex", "nexus", "opencode-go", "opencode-zen", "bedrock",
-    "claude", "vertex", "google-ai-studio", "rolling", "snapcompact-memory",
-    "lcm-memory", "notes", "remote", "browser", "warm", "exa", "perplexity",
-    "mistral", "github-copilot", "web-search", "mcp", "editor-mcp",
-    "anthropic-api", "acp",
+    "openai", "albedo-proxy", "codex", "nexus", "opencode-go", "opencode-zen",
+    "bedrock", "claude", "vertex", "google-ai-studio", "rolling",
+    "snapcompact-memory", "lcm-memory", "notes", "remote", "browser", "warm",
+    "exa", "perplexity", "mistral", "github-copilot", "web-search", "mcp",
+    "editor-mcp", "anthropic-api", "acp",
   ]
   let names = list.map(installed, fn(item) { item.name })
   Config(installed, list.filter(defaults, list.contains(names, _)))

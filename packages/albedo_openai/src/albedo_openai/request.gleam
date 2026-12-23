@@ -27,8 +27,18 @@ pub fn fields(
   protocol: Protocol,
   request: Request,
 ) -> Result(List(#(String, Json)), Error) {
+  fields_with(protocol, request, replay.call_id)
+}
+
+/// `fields` with `call_id` spelling each Responses `call_id`, for a server
+/// that takes them longer than OpenAI does and pairs them with its own copy.
+pub fn fields_with(
+  protocol: Protocol,
+  request: Request,
+  call_id: fn(String) -> String,
+) -> Result(List(#(String, Json)), Error) {
   use _ <- result.try(validate(request))
-  use input <- result.try(inputs(protocol, request.input))
+  use input <- result.try(encoded_inputs(protocol, request.input, call_id))
   let fields = [
     #("model", json.string(request.model)),
     #("stream", json.bool(True)),
@@ -115,7 +125,16 @@ pub fn inputs(
   protocol: Protocol,
   inputs: List(Input),
 ) -> Result(List(Json), Error) {
-  encode_inputs(protocol, echoes_reasoning(protocol, inputs), inputs, [])
+  encoded_inputs(protocol, inputs, replay.call_id)
+}
+
+fn encoded_inputs(
+  protocol: Protocol,
+  inputs: List(Input),
+  call_id: fn(String) -> String,
+) -> Result(List(Json), Error) {
+  let reasoning = echoes_reasoning(protocol, inputs)
+  encode_inputs(protocol, reasoning, call_id, inputs, [])
 }
 
 /// Validate request limits and tool identities before an adapter rewrites fields.
@@ -155,6 +174,7 @@ fn echoes_reasoning(protocol: Protocol, inputs: List(Input)) -> Bool {
 fn encode_inputs(
   protocol: Protocol,
   reasoning: Bool,
+  call_id: fn(String) -> String,
   inputs: List(Input),
   encoded: List(Json),
 ) -> Result(List(Json), Error) {
@@ -177,11 +197,14 @@ fn encode_inputs(
           ..encoded
         ]
       }
-      encode_inputs(protocol, reasoning, rest, encoded)
+      encode_inputs(protocol, reasoning, call_id, rest, encoded)
     }
     _, [input, ..rest] -> {
-      use json <- result.try(encode_input(protocol, reasoning, input))
-      encode_inputs(protocol, reasoning, rest, [flatten(json), ..encoded])
+      use json <- result.try(encode_input(protocol, reasoning, call_id, input))
+      encode_inputs(protocol, reasoning, call_id, rest, [
+        flatten(json),
+        ..encoded
+      ])
     }
   }
 }
@@ -232,6 +255,7 @@ fn tool_text(text: String, images: List(types.Image)) -> String {
 fn encode_input(
   protocol: Protocol,
   reasoning: Bool,
+  call_id: fn(String) -> String,
   input: Input,
 ) -> Result(Json, Error) {
   case input {
@@ -239,8 +263,8 @@ fn encode_input(
     UserImage(text, images) -> Ok(image_message(protocol, text, images))
     Assistant(text) -> Ok(encode_assistant(reasoning, text))
     ToolOutput(id, text, images) ->
-      Ok(encode_tool_output(protocol, id, text, images))
-    Replay(item) -> encode_replay(protocol, reasoning, item)
+      Ok(encode_tool_output(protocol, call_id(id), id, text, images))
+    Replay(item) -> encode_replay(protocol, reasoning, call_id, item)
   }
 }
 
@@ -259,9 +283,10 @@ fn encode_assistant(reasoning: Bool, text: String) -> Json {
 fn encode_replay(
   protocol: Protocol,
   reasoning: Bool,
+  call_id: fn(String) -> String,
   item: types.ReplayItem,
 ) -> Result(Json, Error) {
-  let item = replay.repair(item)
+  let item = replay.repair_with(item, call_id)
   use <- bool.guard(
     when: types.replay_protocol(item) != protocol,
     return: Error(InvalidRequest("cannot replay output across protocols")),
@@ -275,6 +300,7 @@ fn encode_replay(
 
 fn encode_tool_output(
   protocol: Protocol,
+  call_id: String,
   id: String,
   text: String,
   images: List(types.Image),
@@ -283,7 +309,7 @@ fn encode_tool_output(
     Responses ->
       json.object([
         #("type", json.string("function_call_output")),
-        #("call_id", json.string(replay.call_id(id))),
+        #("call_id", json.string(call_id)),
         #("output", case images {
           [] -> json.string(text)
           _ -> {

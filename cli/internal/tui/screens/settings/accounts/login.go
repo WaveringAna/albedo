@@ -927,7 +927,12 @@ func (m *Model) submitModelID() (Model, tea.Cmd) {
 
 func (m *Model) submitName() (Model, tea.Cmd) {
 	m.TextInput.SetCursor(0)
-	name, err := config.ValidateProviderName(strings.TrimSpace(m.TextInput.Value()))
+	answer := strings.TrimSpace(m.TextInput.Value())
+	// Blank takes the name shown, unless that would edit a saved setup.
+	if _, taken := m.Profiles.Providers[m.TextInput.Placeholder]; answer == "" && !taken {
+		answer = m.TextInput.Placeholder
+	}
+	name, err := config.ValidateProviderName(answer)
 	if err != nil {
 		return m.fail(err.Error())
 	}

@@ -332,6 +332,24 @@ func TestLoginWizardKeyRowsKeepTheirDefaultEndpoint(t *testing.T) {
 	}
 }
 
+// Another albedo has its own row in the sign-in list, which goes straight to
+// its address and key.
+func TestLoginWizardAlbedoRowAsksForAddressAndKey(t *testing.T) {
+	fake, conn := newWizardDaemon(t)
+	run := newWizardRun(t, conn, "")
+	run.pick(StepChoose, rowNewKey+albedoRow)
+	run.answer(StepName, "")
+	run.answer(StepBaseURL, "http://mac:4318")
+	run.answer(StepAPIKey, "far-key")
+	run.manualModel("claude/fixture")
+	if got := run.result(); run.saved.Name != "albedo" || got.Extension != "albedo-proxy" || got.BaseURL != "http://mac:4318" || got.Protocol != "responses" || got.AccountID == nil {
+		t.Fatalf("saved %q as %+v", run.saved.Name, got)
+	}
+	if keys := fake.savedKeys(); len(keys) != 1 || keys[0]["endpoint"] != "http://mac:4318" {
+		t.Fatalf("saved keys %+v", keys)
+	}
+}
+
 // An Anthropic API key rides the claude extension, which otherwise signs in:
 // the row asks for the key, not an endpoint or a sign-in.
 func TestLoginWizardAnthropicKeyRowAsksForTheKey(t *testing.T) {

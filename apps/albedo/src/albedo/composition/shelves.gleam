@@ -33,6 +33,7 @@ const built_in = [
   #("hooks", #("channels", "command and python hooks")),
   #("claude", #("providers", "claude pro/max or an api key")),
   #("codex", #("providers", "chatgpt plus/pro for codex models")),
+  #("albedo-proxy", #("providers", "another albedo's models")),
   #("openai", #("providers", "openai-compatible api keys")),
   #("anthropic-api", #("providers", "anthropic-compatible api keys")),
   #("opencode-go", #("providers", "opencode go subscription")),

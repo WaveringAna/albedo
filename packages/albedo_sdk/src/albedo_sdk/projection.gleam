@@ -405,16 +405,7 @@ fn chat_message(
 }
 
 fn response_call(call: types.ToolCall) -> Result(types.ReplayItem, String) {
-  replay_item(
-    types.Responses,
-    json.object([
-      #("type", json.string("function_call")),
-      #("call_id", json.string(call.id)),
-      #("name", json.string(call.name)),
-      #("arguments", json.string(call.arguments)),
-      #("status", json.string("completed")),
-    ]),
-  )
+  replay_item(types.Responses, replay.function_call(call))
 }
 
 /// Marks output a turn streamed but never finished. No provider signed or

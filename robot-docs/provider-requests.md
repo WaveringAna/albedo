@@ -54,6 +54,36 @@ The model loop reuses the prepared head when it describes the same instructions
 and tools. Calls given separate prefix metadata derive the chain from the
 request they send.
 
+## Kept conversations
+
+A provider can keep a conversation and take only its new input
+([`types.Thread`](../packages/albedo_model/src/albedo_model.gleam)). The model
+loop asks for that only on an upstream that sets `Upstream.keeps_threads`, which
+only [`albedo-proxy`](../extensions/albedo_proxy/README.md) does. The Anthropic
+wires can also continue a thread, but only the proxy asks them to. No other
+Responses wire honours the option: the proxy asks every upstream for a thread,
+so a shared encoder that did would store conversations at OpenAI.
+
+When a turn's stream completes and the provider kept it, the turn's row saves
+the thread id, how many inputs it holds, and a SHA-256 over the request head,
+every input and the reply (`requests.kept`). `requests.thread` continues it when
+the session's last completed turn is that row, on the same profile, endpoint,
+account and model, the next request's first inputs hash the same, and only new
+user input and tool results follow. Anything else starts over with the whole
+input. Folds, rewinds, dropped media, and changed prompts or tools need no case
+of their own, since each changes the hash. The rows move with a session.
+
+An effort change continues, because every request sends its own effort. It does
+not keep Anthropic's prompt cache: Anthropic
+[invalidates cached messages](https://docs.claude.com/en/docs/build-with-claude/prompt-caching)
+when the effort changes, on every route.
+
+The hash covers the history before old pictures are trimmed to the model's
+limit. The proxy trims its own copy when it sends it on.
+
+Only a turn's own call asks for a thread. The call reported to extensions
+carries none, so a request derived from it cannot join the conversation.
+
 ## Reading requests and usage
 
 [`page`](../apps/albedo/src/albedo/storage/requests.gleam) reads session rows

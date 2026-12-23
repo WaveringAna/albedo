@@ -30,6 +30,7 @@ albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }
 albedo_env = { path = "../../packages/albedo_env" }
 albedo_ext_acp = { path = "../../extensions/acp" }
+albedo_ext_albedo_proxy = { path = "../../extensions/albedo_proxy" }
 albedo_ext_agents = { path = "../../extensions/agents" }
 albedo_ext_anthropic_api = { path = "../../extensions/anthropic_api" }
 albedo_ext_artifacts = { path = "../../extensions/artifacts" }

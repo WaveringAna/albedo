@@ -80,6 +80,18 @@ pub fn tool_call_decoder() -> decode.Decoder(types.ToolCall) {
   decode.success(types.ToolCall(id, name, arguments))
 }
 
+/// A tool call as a completed Responses `function_call` item.
+pub fn function_call(call: types.ToolCall) -> Json {
+  let types.ToolCall(id, name, arguments) = call
+  json.object([
+    #("type", json.string("function_call")),
+    #("call_id", json.string(id)),
+    #("name", json.string(name)),
+    #("arguments", json.string(arguments)),
+    #("status", json.string("completed")),
+  ])
+}
+
 /// A Responses function_call output item, complete with its identity.
 pub fn function_call_decoder() -> decode.Decoder(types.ToolCall) {
   use id <- decode.field("call_id", decode.string)

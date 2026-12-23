@@ -186,8 +186,9 @@ of its own. Anthropic's message threads are the one such wire (the
 [Claude](../claude/README.md) and [Anthropic API](../anthropic_api/README.md)
 extensions); every other wire ignores the option and sends everything. OpenAI's
 Responses wires send `store: false` and never `previous_response_id`, so they
-keep nothing. The proxy's copy stays the source of truth: a thread the provider
-dropped is started again from it.
+keep nothing. The [Albedo provider](../albedo_proxy/README.md) does, so one
+proxy in front of another also sends it only what is new. The proxy's copy stays
+the source of truth: a thread the provider dropped is started again from it.
 
 A reply is a `response` object, or a stream of semantic events, each named for
 its `type` and numbered by `sequence_number` from 0: `response.created` and

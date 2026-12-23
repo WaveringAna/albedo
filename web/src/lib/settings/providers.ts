@@ -49,6 +49,7 @@ const labels: Record<string, string> = {
   // A profile saved for the extension Albedo no longer has.
   antigravity: 'Antigravity (removed)',
   openai: 'OpenAI-compatible',
+  'albedo-proxy': 'albedo',
   nexus: 'Fireworks',
   'anthropic-api': 'Anthropic-compatible',
   'opencode-go': 'OpenCode Go',
@@ -95,6 +96,7 @@ export const services: {
 /** Extensions whose API keys are saved as accounts rather than on the profile. */
 export const keyAccountExtensions = new Set([
   'openai',
+  'albedo-proxy',
   'nexus',
   'anthropic-api',
   'opencode-go',
@@ -105,9 +107,20 @@ export const keyAccountExtensions = new Set([
 
 /** Generic extensions always show their setups by name: each is a different service. */
 export const generic = (extension: string) =>
-  extension === 'openai' || extension === 'anthropic-api';
+  extension === 'openai' ||
+  extension === 'albedo-proxy' ||
+  extension === 'anthropic-api';
 
-const keyForms: ConnectOption[] = [
+export const keyForms: ConnectOption[] = [
+  {
+    id: 'albedo-proxy',
+    label: 'albedo',
+    detail: "another albedo's models",
+    extension: 'albedo-proxy',
+    name: 'albedo',
+    endpoint: '',
+    protocol: 'responses',
+  },
   {
     id: 'anthropic-api',
     label: 'Anthropic-compatible',

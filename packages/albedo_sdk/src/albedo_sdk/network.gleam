@@ -31,8 +31,8 @@ pub type Service {
 /// Albedo no longer has: a row saved for it must still load, and routes
 /// nothing.
 const extension_ids = [
-  "anthropic-api", "antigravity", "bedrock", "claude", "codex", "exa",
-  "github-copilot", "google-ai-studio", "honcho", "mistral", "openai",
+  "albedo-proxy", "anthropic-api", "antigravity", "bedrock", "claude", "codex",
+  "exa", "github-copilot", "google-ai-studio", "honcho", "mistral", "openai",
   "opencode-go", "opencode-zen", "perplexity", "photon", "vertex",
 ]
 

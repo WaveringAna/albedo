@@ -21,12 +21,20 @@ import gleam/string
 /// shortened by `call_id`. Other replay fields and the stored item are left
 /// intact.
 pub fn repair(item: types.ReplayItem) -> types.ReplayItem {
+  repair_with(item, call_id)
+}
+
+/// `repair` with `call_id` spelling each Responses `call_id`.
+pub fn repair_with(
+  item: types.ReplayItem,
+  call_id: fn(String) -> String,
+) -> types.ReplayItem {
   let protocol = types.replay_protocol(item)
   let value = types.replay_value(item)
   let repaired = case protocol {
     types.Responses -> {
       use <- fields.require(fields.string(value, "type") == Ok("function_call"))
-      repair_call(value)
+      repair_call(value, call_id)
     }
     types.ChatCompletions -> {
       use calls <- result.try(fields.list(value, "tool_calls"))
@@ -48,7 +56,10 @@ pub fn call_id(id: String) -> String {
   digest.hex(digest.sha256(bit_array.from_string(id)))
 }
 
-fn repair_call(call: Dynamic) -> Result(Dynamic, Nil) {
+fn repair_call(
+  call: Dynamic,
+  call_id: fn(String) -> String,
+) -> Result(Dynamic, Nil) {
   let repaired = result.unwrap(repair_arguments(call), call)
   let repaired = case fields.string(repaired, "call_id") {
     Ok(id) ->

@@ -108,6 +108,7 @@ func (m *Model) acceptProfileName() (Model, tea.Cmd) {
 // Every other provider keeps its key in the profile itself.
 var keyAccountExtensions = map[string]bool{
 	"openai":           true,
+	albedoProvider:     true,
 	"nexus":            true,
 	"anthropic-api":    true,
 	"opencode-go":      true,

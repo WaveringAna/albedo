@@ -87,6 +87,7 @@ func init() {
 		tuishots.State{Name: "add-row", View: accountsShot(func(m *Model) { focusLoginRow(m, "add:claude") })},
 		tuishots.State{Name: "more-row", View: accountsShot(func(m *Model) { focusLoginRow(m, "more:kimi") })},
 		tuishots.State{Name: "key-providers", View: accountsShot(nil, pickSelectMsg{ID: rowKeys})},
+		tuishots.State{Name: "albedo-row", View: accountsShot(func(m *Model) { focusLoginRow(m, rowNewKey+albedoRow) })},
 		tuishots.State{Name: "agent-row", View: accountsShot(func(m *Model) { focusLoginRow(m, rowNewAgent+antigravityRow) })},
 		tuishots.State{Name: "agent-setups", View: accountsShot(func(m *Model) {
 			agentProfile(m)

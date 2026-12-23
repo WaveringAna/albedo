@@ -1,0 +1,21 @@
+name = "albedo_ext_albedo_proxy"
+version = "0.1.0"
+description = "Another albedo's models, through its proxy"
+# The albedo repository's licence; see robot-docs/workspace-packages.md.
+licences = ["AGPL-3.0-only"]
+gleam = ">= 1.19.0"
+target = "erlang"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+gleam_json = ">= 3.1.0 and < 4.0.0"
+albedo_env = { path = "../../packages/albedo_env" }
+albedo_model = { path = "../../packages/albedo_model" }
+albedo_models_dev = { path = "../../packages/albedo_models_dev" }
+albedo_openai = { path = "../../packages/albedo_openai" }
+albedo_process = { path = "../../packages/albedo_process" }
+albedo_sdk = { path = "../../packages/albedo_sdk" }
+
+[dev_dependencies]
+albedo_http = { path = "../../packages/albedo_http" }
+gleeunit = ">= 1.0.0 and < 2.0.0"

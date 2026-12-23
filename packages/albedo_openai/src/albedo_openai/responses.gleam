@@ -99,8 +99,9 @@ fn dispatch_kind(
     "response.reasoning_summary_part.added" -> summary_part_added(state, value)
     "response.reasoning_summary_text.delta" ->
       reasoning_delta(state, value, "response.reasoning_summary_text.delta")
-    "response.reasoning_text.delta" ->
-      reasoning_delta(state, value, "response.reasoning_text.delta")
+    // Open Responses, which albedo's proxy speaks, names it without `_text`.
+    "response.reasoning_text.delta" | "response.reasoning.delta" ->
+      reasoning_delta(state, value, kind)
     "response.output_item.added" -> output_item_added(state, value)
     "response.function_call_arguments.delta" -> arguments_delta(state, value)
     "response.output_item.done" -> output_item_done(state, value)

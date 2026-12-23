@@ -616,6 +616,9 @@ worktrees = ["worktrees_test.py"]
   "mcp_test.py",
 ]
 "apps/albedo/src/albedo.gleam" = ["standby_test.py", "daemon_test.py"]
+"extensions/albedo_proxy/src/albedo_ext_albedo_proxy/**" = [
+  "albedo_proxy_test.py",
+]
 "extensions/opencode_zen/src/albedo_ext_opencode_zen/**" = [
   "integration_test.py",
   "prompt_test.py",

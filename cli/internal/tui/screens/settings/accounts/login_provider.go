@@ -48,6 +48,14 @@ type customProvider struct {
 
 var customProviders = []customProvider{
 	{
+		ID:            albedoRow,
+		Label:         "albedo",
+		Detail:        "another albedo's models",
+		Extension:     albedoProvider,
+		DefaultName:   "albedo",
+		FixedProtocol: "responses",
+	},
+	{
 		ID:            "add-anthropic-api",
 		Label:         "Anthropic-compatible",
 		Detail:        "your own base URL and bearer token",
