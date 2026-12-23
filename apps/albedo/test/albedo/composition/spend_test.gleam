@@ -10,9 +10,12 @@ import albedo/observation/stream_trace
 import albedo/runtime
 import albedo/storage/requests
 import albedo/support/scratch
+import albedo/support/store_fixture
 import albedo/usage/usage
 import albedo_model as types
 import albedo_sdk/request_history
+import albedo_sdk/store
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleeunit/should
 
@@ -85,16 +88,24 @@ fn spent(
   )
 }
 
-/// Every row adds its figures to its own statement, whichever model served it
-/// and whether or not a turn committed it, and a call that names no figure adds
-/// nothing. A reload clears the measurement of the last call and keeps the
-/// total.
-pub fn a_sessions_spend_counts_every_call_and_survives_a_reload_test() -> Nil {
+/// Runs `body` on the ledger of a new runtime that holds one session, "s".
+fn with_session(body: fn(store.Store) -> Nil) -> Nil {
   let path = scratch.database()
   let assert Ok(host) = runtime.start(path)
   let ledger = runtime.ledger(host)
   let assert Ok(_) = conversation.initialise(ledger)
   let assert Ok(_) = conversation.create(ledger, session())
+  body(ledger)
+  runtime.stop(host)
+  scratch.remove_database(path)
+}
+
+/// Every row adds its figures to its own statement, whichever model served it
+/// and whether or not a turn committed it, and a call that names no figure adds
+/// nothing. A reload clears the measurement of the last call and keeps the
+/// total.
+pub fn a_sessions_spend_counts_every_call_and_survives_a_reload_test() -> Nil {
+  use ledger <- with_session
   let record = fn(kind, model, figures) {
     let assert Ok(_) = requests.record(ledger, call(kind, model, figures))
     Nil
@@ -122,6 +133,36 @@ pub fn a_sessions_spend_counts_every_call_and_survives_a_reload_test() -> Nil {
   record(requests.Turn, "opus", charged(0.5))
   conversation.load_spend(ledger, "s")
   |> should.equal(spent(Some(0.875), Some(0.5)))
-  runtime.stop(host)
-  scratch.remove_database(path)
+}
+
+/// A call whose cost cannot be added to the total leaves no row either, so the
+/// total always matches the rows.
+pub fn a_call_whose_spend_fails_leaves_no_row_test() -> Nil {
+  use ledger <- with_session
+  let costed = call(requests.Turn, "opus", charged(0.25))
+  let assert Ok(first) = requests.record(ledger, costed)
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "CREATE TRIGGER fail_spend BEFORE UPDATE OF usage_spent ON sessions BEGIN SELECT RAISE(ABORT, 'injected spend failure'); END",
+      [],
+    )
+  requests.record(ledger, costed)
+  |> should.equal(Error("injected spend failure"))
+  recorded(ledger) |> should.equal([first])
+  conversation.load_spend(ledger, "s")
+  |> should.equal(spent(Some(0.25), None))
+
+  // The refused call left no transaction open, so the next one is recorded.
+  let assert Ok(Nil) =
+    store_fixture.write(ledger, "DROP TRIGGER fail_spend", [])
+  let assert Ok(second) = requests.record(ledger, costed)
+  recorded(ledger) |> should.equal([first, second])
+  conversation.load_spend(ledger, "s")
+  |> should.equal(spent(Some(0.5), None))
+}
+
+fn recorded(ledger: store.Store) -> List(Int) {
+  let assert Ok(#(rows, _)) = requests.page(ledger, "s", 0, 0, 10)
+  list.map(rows, fn(row) { row.id })
 }

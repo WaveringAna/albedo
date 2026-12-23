@@ -36,7 +36,8 @@ request Albedo builds.
 `record` returns a result, so a storage failure can prevent a row from being
 recorded. A row starts with a null transcript sequence. `attach_in` can attach
 it after the transcript row commits. Reported cost contributes to session spend
-in the same store operation as the insert. Missing cost adds nothing.
+in the same transaction as the insert, so if either write fails, neither is
+kept. Missing cost adds nothing.
 
 ## Prefix identity
 

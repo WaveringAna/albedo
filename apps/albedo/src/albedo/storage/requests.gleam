@@ -379,6 +379,7 @@ pub fn thread(
 pub fn record(database: store.Store, call: Call) -> Result(Int, String) {
   let Call(session:, reported:, ..) = call
   store.query(database, fn(db) {
+    use <- store.transaction(db)
     use id <- result.try(insert_request(db, call))
     use _ <- result.try(spend_in(db, session, reported.cost))
     Ok(id)
