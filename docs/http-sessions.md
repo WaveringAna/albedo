@@ -228,10 +228,10 @@ For example, a session selection patch clears one override and disables a skill:
 }
 ```
 
-Model selection does not implicitly change the default for new sessions. The
-TUI's model picker saves profile defaults only through `Ctrl+S` and its
-confirmation, leaving the starting profile unchanged. A later default or cap
-failure leaves a confirmed session model change visible.
+This request does not change the default for new sessions. The terminal and web
+clients follow a model change with a `PATCH /settings/providers` that saves the
+model on its profile and sets `default_profile`. If that second request fails,
+the session keeps its confirmed model change.
 
 ### Workspace moves
 

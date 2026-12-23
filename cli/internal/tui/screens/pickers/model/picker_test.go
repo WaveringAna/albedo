@@ -30,7 +30,7 @@ func TestModelPickerSourceSwitchPreservesSearchAndWaitsForApply(t *testing.T) {
 	}
 }
 
-func TestModelPickerSavingDefaultsRequiresSeparateConfirmation(t *testing.T) {
+func TestModelPickerSavingReasoningRequiresSeparateConfirmation(t *testing.T) {
 	profiles := config.Profiles{Active: "work", Providers: map[string]config.Settings{"work": {Model: "reasoner"}}}
 	m := newPicker(nil, profiles, "reasoner", "work", "high", NamesIDs)
 	defer m.Close()
@@ -38,21 +38,21 @@ func TestModelPickerSavingDefaultsRequiresSeparateConfirmation(t *testing.T) {
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	esc := tea.KeyPressMsg{Code: tea.KeyEscape}
 	_, cmd := m.Update(enter)
-	if cmd().(SelectMsg).MakeDefault {
-		t.Fatal("enter must affect only the session")
+	if cmd().(SelectMsg).SaveEffort {
+		t.Fatal("enter must leave the profile's reasoning alone")
 	}
 	save := tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl}
 	m, cmd = m.Update(save)
 	if cmd != nil || !m.confirm.Asking() {
-		t.Fatal("saving a profile default must ask first")
+		t.Fatal("saving a profile's reasoning must ask first")
 	}
 	m, cmd = m.Update(esc)
 	if cmd != nil || m.confirm.Asking() {
-		t.Fatal("escape must cancel saving defaults")
+		t.Fatal("escape must cancel saving reasoning")
 	}
 	m, _ = m.Update(save)
 	_, cmd = m.Update(enter)
-	if !cmd().(SelectMsg).MakeDefault {
+	if !cmd().(SelectMsg).SaveEffort {
 		t.Fatal("confirmation must dispatch the explicit save")
 	}
 }

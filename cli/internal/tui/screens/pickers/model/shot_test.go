@@ -41,7 +41,7 @@ func init() {
 	tab := key(tea.KeyTab, 0)
 	tuishots.Register("model",
 		tuishots.State{Name: "list", View: pickerShot()},
-		tuishots.State{Name: "save-default-confirm", View: pickerShot(key('s', tea.ModCtrl))},
+		tuishots.State{Name: "save-reasoning-confirm", View: pickerShot(key('s', tea.ModCtrl))},
 		tuishots.State{Name: "effort-profile-unsupported", View: pickerShot(pickerSet(func(m *Picker) {
 			m.effort = "inherit"
 			m.catalogs[0].settings.Effort = new("max")

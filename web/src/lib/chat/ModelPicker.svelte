@@ -303,6 +303,7 @@
     nextCyber: string | null,
     nextTier: string | null,
     closeAfter: boolean,
+    makeDefault = false,
   ) {
     const current = binding;
     if (!current || current.sessionId !== session.id) return;
@@ -318,6 +319,7 @@
       },
       session.configuration_etag ?? '',
       closeAfter,
+      makeDefault,
       () => {
         if (binding === current && popupScope === scope) open = false;
       },
@@ -372,6 +374,7 @@
         c,
         p === shownProfile && m === shownModel ? shownTier : null,
         true,
+        true,
       )}
     oneffort={(e) => save(profile, model, e, cyberAccess, shownTier, false)}
   />
@@ -418,7 +421,7 @@
       <dialog
         class="model-sheet nowheel holds-wheel"
         bind:this={sheet}
-        aria-label="model for this session"
+        aria-label="model for this and new sessions"
         onclose={() => (open = false)}
         oncancel={(event) => {
           event.preventDefault();
@@ -444,7 +447,7 @@
       <Menu
         bind:open
         host={modelButton}
-        label="model for this session"
+        label="model for this and new sessions"
         role="dialog"
         up={!down}
         start

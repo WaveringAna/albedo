@@ -200,10 +200,11 @@ separates the effective reasoning level from its source in the details pane.
 Left and Right choose a level, with the actual default annotated. Ctrl+X resets
 the staged choice to the profile or model default. When the profile has an
 override, Ctrl+T switches the staged choice between the profile and model
-default. Enter applies the choice only to this session, and Escape cancels it.
-Ctrl+S separately asks to apply and save the selected model and reasoning for
-the named profile. Confirming the prompt updates that profile without changing
-the starting profile.
+default. Enter switches this session and has
+[new sessions start on the same model](models.md#reasoning-defaults), which a
+notice reports when it changes the default. The staged reasoning stays with this
+session, and Escape cancels. Ctrl+S does the same and, after a confirmation,
+saves the reasoning on the profile.
 
 The [chat selector](../cli/internal/tui/composer.go), opened with `/effort`,
 uses a vertical list. The actual default level is annotated instead of appearing

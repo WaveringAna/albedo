@@ -40,6 +40,7 @@ import (
 	"pgregory.net/rapid"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/terminalclient/clipboard"
 	"albedo/cli/internal/terminalclient/media"
 	"albedo/cli/internal/terminalclient/widgets"
@@ -919,6 +920,24 @@ func TestSessionFactsAndModelSwitchCarryTheTier(t *testing.T) {
 	app.applySessionFacts(sessionFactsMsg{SessionID: "s", Session: read})
 	if app.ActiveSession.Tier != "fast" || app.Chat.Tier != "fast" {
 		t.Fatalf("facts read left tier %q/%q", app.ActiveSession.Tier, app.Chat.Tier)
+	}
+}
+
+// The saved default can reach the client as a settings refresh before the
+// change is answered, so the notice compares with the default before it.
+func TestModelSwitchSaysWhenNewSessionsStartElsewhere(t *testing.T) {
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "s", Workspace: "/work", Provider: "nexus", Model: "a"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "/work", false, nil)
+	defer app.Chat.Close()
+	saved := config.Profiles{Active: "nexus", ETag: `"p2"`, Providers: map[string]config.Settings{"nexus": {Model: "b"}}}
+	app.Profiles = saved
+	for startedOn, want := range map[string]int{"nexus/a": 1, "nexus/b": 0} {
+		selection := daemon.ModelSelection{Profiles: &saved, Provider: "nexus", Model: "b", Effort: "inherit", ETag: `"e2"`}
+		app.handleModelChangedMsg(modelChangedMsg{Selection: &selection, StartedOn: startedOn, SessionID: "s", Gen: app.ModelGen})
+		if len(app.Chat.Notices) != want || want == 1 && app.Chat.Notices[0].Message != "new sessions now start on nexus/b" {
+			t.Fatalf("from %s: notices = %+v, want %d", startedOn, app.Chat.Notices, want)
+		}
 	}
 }
 

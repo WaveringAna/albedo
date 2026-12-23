@@ -65,9 +65,8 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
-	result := Settings{Profiles: config.Profiles{Active: value(wire.Providers.DefaultProfile), Providers: map[string]config.Settings{}, ETag: wire.GroupResources.Providers.ETag}, MCP: map[string]config.MCPServer{}, Credentials: Credentials{MCP: map[string]MCPSecretNames{}}, ETags: map[string]string{"providers": wire.GroupResources.Providers.ETag, "mcp": wire.GroupResources.MCP.ETag, "extensions": wire.GroupResources.Extensions.ETag, "extension_settings": wire.GroupResources.ExtensionSettings.ETag, "capabilities": wire.GroupResources.Capabilities.ETag, "models": wire.GroupResources.Models.ETag, "ui": wire.GroupResources.UI.ETag}, Extensions: wire.Extensions.Defaults}
+	result := Settings{Profiles: profilesValue(wire.Providers, wire.GroupResources.Providers.ETag), MCP: map[string]config.MCPServer{}, Credentials: Credentials{MCP: map[string]MCPSecretNames{}}, ETags: map[string]string{"providers": wire.GroupResources.Providers.ETag, "mcp": wire.GroupResources.MCP.ETag, "extensions": wire.GroupResources.Extensions.ETag, "extension_settings": wire.GroupResources.ExtensionSettings.ETag, "capabilities": wire.GroupResources.Capabilities.ETag, "models": wire.GroupResources.Models.ETag, "ui": wire.GroupResources.UI.ETag}, Extensions: wire.Extensions.Defaults}
 	for name, profile := range wire.Providers.Profiles {
-		result.Profiles.Providers[name] = config.Settings{ProfileName: name, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: idsToStrings(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent)}
 		if profile.HasKey {
 			result.Credentials.Providers = append(result.Credentials.Providers, name)
 		}
@@ -91,6 +90,14 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 		}
 	}
 	return result, nil
+}
+
+func profilesValue(wire protocol.ProviderSettings, etag string) config.Profiles {
+	result := config.Profiles{Active: value(wire.DefaultProfile), Providers: map[string]config.Settings{}, ETag: etag}
+	for name, profile := range wire.Profiles {
+		result.Providers[name] = config.Settings{ProfileName: name, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: idsToStrings(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent)}
+	}
+	return result
 }
 
 func sourceValues(values map[string]protocol.ValueSource) map[string]map[string]string {
@@ -1414,7 +1421,11 @@ type CompactAtResult struct {
 	Message, ETag string
 }
 type (
-	ModelSelection        struct{ Provider, Model, Protocol, Effort, Tier, ETag, DefaultETag, CyberAccess string }
+	ModelSelection struct {
+		// Profiles are the saved profiles once the default is saved too.
+		Profiles                                                   *config.Profiles
+		Provider, Model, Protocol, Effort, Tier, ETag, CyberAccess string
+	}
 	ModelSelectionRequest struct {
 		CyberAccess                                    *string // nil leaves mode implicit; empty explicitly selects Standard.
 		Model, Provider, Effort, ETag, AttachmentToken string
@@ -1424,7 +1435,8 @@ type (
 type ModelChangeRequest struct {
 	CyberAccess                                *string
 	Model, Provider, Effort, ETag, DefaultETag string
-	MakeDefault                                bool
+	// SaveEffort also saves the reasoning on the profile.
+	SaveEffort bool
 }
 type ModelContextCapRequest struct {
 	Model, ETag string
@@ -1589,28 +1601,31 @@ func SelectModel(ctx context.Context, conn *Connection, id string, request Model
 	return ModelSelection{Provider: value(session.Value.ProviderProfile), Model: value(session.Value.Model), Effort: value(session.Value.Effort), Tier: value(session.Value.Tier), CyberAccess: value(session.Value.CyberAccess), ETag: session.ETag}, err
 }
 
+// ChangeModel switches the session, then has new sessions start on the same
+// profile and model. When only the second step fails, the returned selection
+// is the session's new one.
 func ChangeModel(ctx context.Context, conn *Connection, id string, request ModelChangeRequest) (ModelSelection, error) {
-	if request.MakeDefault && request.DefaultETag == "" {
-		return ModelSelection{}, fieldError("provider settings validator")
-	}
 	selection, err := SelectModel(ctx, conn, id, ModelSelectionRequest{Model: request.Model, Provider: request.Provider, Effort: request.Effort, ETag: request.ETag, CyberAccess: request.CyberAccess})
 	if err != nil {
 		return selection, err
 	}
-	if request.MakeDefault {
-		profileChange := protocol.ProviderProfilePatch{Model: protocol.SetPatch(selection.Model)}
-		// Inherit follows the existing profile choice. Saving the model must
-		// not turn that choice into a new reasoning override.
-		if selection.Effort != "inherit" {
-			profileChange.Effort = nullablePatch(optionalText(selection.Effort))
-		}
-		var change protocol.ProviderSettingsChange
-		saveErr := patchSettingsGroup(ctx, conn, "providers", request.DefaultETag, protocol.ProviderSettingsPatch{Profiles: protocol.SetPatch(map[string]*protocol.ProviderProfilePatch{selection.Provider: &profileChange})}, &change)
-		selection.DefaultETag = change.Resource.ETag
-		if saveErr != nil {
-			return selection, fmt.Errorf("switched session; saving the default model: %w", saveErr)
-		}
+	// A change waiting for the turn to end still reports the model before it.
+	profileChange := protocol.ProviderProfilePatch{Model: protocol.SetPatch(request.Model)}
+	// Inherit follows the existing profile choice. Saving the model must
+	// not turn that choice into a new reasoning override.
+	if request.SaveEffort && request.Effort != "inherit" {
+		profileChange.Effort = nullablePatch(optionalText(request.Effort))
 	}
+	var change protocol.ProviderSettingsChange
+	err = patchSettingsGroup(ctx, conn, "providers", request.DefaultETag, protocol.ProviderSettingsPatch{
+		DefaultProfile: protocol.SetNullablePatch(request.Provider),
+		Profiles:       protocol.SetPatch(map[string]*protocol.ProviderProfilePatch{request.Provider: &profileChange}),
+	}, &change)
+	if err != nil {
+		return selection, fmt.Errorf("switched session; saving the default model: %w", err)
+	}
+	profiles := profilesValue(change.Resource.Value, change.Resource.ETag)
+	selection.Profiles = &profiles
 	return selection, nil
 }
 

@@ -6,6 +6,8 @@ export interface PendingChoice {
   scope: object;
   choice: Choice;
   closeAfter: boolean;
+  /** Whether new sessions should start on the choice too. */
+  makeDefault: boolean;
 }
 
 export interface ChoiceQueue {
@@ -61,7 +63,9 @@ export function chooseModel(
   queue: ChoiceQueue,
   choice: Choice,
   closeAfter: boolean,
+  makeDefault: boolean,
 ): ChoiceQueue {
+  const waiting = queue.pending;
   return {
     ...queue,
     pending: {
@@ -69,6 +73,12 @@ export function chooseModel(
       scope: queue.scope,
       choice,
       closeAfter,
+      // A new level for a model still waiting to apply keeps its default.
+      makeDefault:
+        makeDefault ||
+        (!!waiting?.makeDefault &&
+          waiting.choice.model === choice.model &&
+          waiting.choice.provider_profile === choice.provider_profile),
     },
     ready: !queue.busy,
     retryOnIdle: queue.busy,

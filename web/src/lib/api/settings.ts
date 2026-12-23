@@ -135,6 +135,32 @@ export async function patchSettingsGroup<T>(
   };
 }
 
+/** Has new sessions start on the profile and model a session just switched to. */
+export async function saveDefaultModel(
+  profile: string | null,
+  model: string | null,
+) {
+  if (!profile || !model) return;
+  try {
+    const { etag, value } =
+      await readSettingsGroup<ProviderSettings>('providers');
+    if (
+      value.default_profile === profile &&
+      value.profiles[profile]?.model === model
+    )
+      return;
+    const patch: ProviderSettingsPatch = {
+      default_profile: profile,
+      profiles: { [profile]: { model } },
+    };
+    await patchSettingsGroup<ProviderSettings>('providers', etag, patch);
+  } catch (error) {
+    throw new Error(
+      `This session switched, but new sessions keep their old model: ${String((error as Error).message ?? error)}`,
+    );
+  }
+}
+
 export type UsageDay = components['schemas']['UsageDay'];
 export type UsageLine = components['schemas']['UsageLine'];
 export type UsageScope = components['schemas']['UsageScope'];

@@ -1111,7 +1111,7 @@
       <div class="start">
         <Field
           label="new sessions start on"
-          help="Any session can switch with /model."
+          help="Choosing a model with /model changes this too."
         >
           {#snippet control({ id, describedby })}
             <Select

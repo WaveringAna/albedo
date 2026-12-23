@@ -100,7 +100,7 @@ Session name: the session list shows what this session is called, and until name
 ```
 
 ```text
-  /model [model] [provider] [effort] (method: model): Show this session's provider and model, or switch only this session. Profile defaults are saved separately. Switching is a user action and needs an idle session.
+  /model [model] [provider] [effort] (method: model): Show this session's provider and model, or switch it. Switching is a user action that needs an idle session; done from the terminal or web, it also sets the model new sessions start on.
   /context [section] [page] (method: context): Read the prepared model request: one summary, or a bounded page of one section.
   /shake [media] (method: shake): List the pictures and audio and video clips this session's history holds, or drop some from it for good: by kind (audio, video, image, all) or by id. A request carries at most 64 MiB of clips, so new ones are refused once the history holds that much. Dropping changes earlier messages, a one-time break of the provider's prompt cache.
   /compact-at [window] (method: compact_at): Show this session's effective context window, or set the token window this session compacts against (e.g. 100k, 250000, or default).

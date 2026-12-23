@@ -351,7 +351,7 @@ func (m *Workspace) handleModelPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 	case modelpicker.SelectMsg:
 		m.ModelPicker.BeginSelection()
 		m.ModelGen++
-		return m.changeModelAccessCmd(msg.Model, msg.Provider, msg.Effort, new(msg.CyberAccess), msg.MakeDefault, m.ModelGen), true
+		return m.changeModelCmd(daemon.ModelChangeRequest{Model: msg.Model, Provider: msg.Provider, Effort: msg.Effort, CyberAccess: new(msg.CyberAccess), SaveEffort: msg.SaveEffort}, m.ModelGen), true
 	case modelpicker.CapsMsg:
 		return m.saveCapsCmd(msg), true
 	case modelpicker.CapsSavedMsg:
@@ -923,6 +923,8 @@ type commandCatalogLoadedMsg struct {
 
 type modelChangedMsg struct {
 	Selection *daemon.ModelSelection
+	// StartedOn is what new sessions started on before the change.
+	StartedOn string
 	Err       error
 	SessionID string
 	Gen       int

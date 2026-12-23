@@ -185,7 +185,7 @@ fn live_output() -> Command(Invocation) {
 fn model() -> Command(Invocation) {
   Command(
     "/model",
-    "Show this session's provider and model, or switch only this session. Profile defaults are saved separately. Switching is a user action and needs an idle session.",
+    "Show this session's provider and model, or switch it. Switching is a user action that needs an idle session; done from the terminal or web, it also sets the model new sessions start on.",
     [
       Argument(
         "model",

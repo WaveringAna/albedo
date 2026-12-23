@@ -1513,8 +1513,10 @@ and accounts for canvas zoom, while on phones it renders as a bottom sheet. The
 actual default level carries its source annotation, choosing that row returns to
 following the default, and unknown defaults stay unknown. Arrow keys move focus,
 Enter selects, and Escape closes without saving. Model details contain the
-profile-bypass action. Changes affect this session, while profile defaults live
-under **settings**, **providers**, **advanced**.
+profile-bypass action. A picked model also becomes
+[the default for new sessions](models.md#reasoning-defaults) once the switch
+applies. A picked level affects this session, while profile defaults live under
+**settings**, **providers**, **advanced**.
 
 During session creation, selecting a model advances to the task, and its
 reasoning word opens the same menu. Model lists and the composer prefer catalog

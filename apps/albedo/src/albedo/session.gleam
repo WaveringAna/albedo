@@ -312,7 +312,7 @@ pub type Message {
   )
   ApplyWorkspace(Subject(Result(Bool, String)))
   Interrupt(Subject(Bool))
-  /// A model switch for this session. Profile defaults are saved separately.
+  /// A model switch for this session alone; clients save the default.
   ChangeModel(
     String,
     Option(String),

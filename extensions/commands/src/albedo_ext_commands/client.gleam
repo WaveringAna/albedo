@@ -74,7 +74,13 @@ pub fn commands() -> List(client.Command) {
     configuration_edit(
       "/model",
       [
-        field("model", "Model", True, [], "Select a model for this session."),
+        field(
+          "model",
+          "Model",
+          True,
+          [],
+          "Select the model for this session and new ones.",
+        ),
         field(
           "provider_profile",
           "Provider profile",

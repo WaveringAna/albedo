@@ -81,7 +81,7 @@ func (m *Picker) tag(r modelRow) string {
 		return ""
 	case r.profile == m.profile && r.model.ID == m.model && r.cyberAccess == m.cyberAccess:
 		return "current"
-	case r.cyberAccess == "" && r.model.ID == m.catalog(r.profile).settings.Model:
+	case r.cyberAccess == "" && r.profile == m.startingProfile && r.model.ID == m.catalog(r.profile).settings.Model:
 		return "default"
 	}
 	return ""
@@ -425,7 +425,7 @@ func (m *Picker) details(width, height int) []string {
 		lines = m.appendListedModelDetails(lines, r, inner)
 	}
 	lines = append(lines, "")
-	lines = appendModelDetailNote(lines, "Enter changes only this session. Ctrl+S applies and saves defaults for this profile.", inner)
+	lines = appendModelDetailNote(lines, "Enter switches this session, and new sessions start here too. Ctrl+S also saves the reasoning on this profile.", inner)
 	return widgets.PaneBox(lines, inner, width, height)
 }
 
@@ -533,7 +533,7 @@ func (m *Picker) footerHints() []chrome.Hint {
 	if !m.switching {
 		hints = append(hints, chrome.Hint{Key: "enter", Does: "use model"})
 	}
-	hints = append(hints, chrome.Hint{Key: chrome.HorizontalKeys, Does: "reasoning"}, chrome.Hint{Key: "ctrl+s", Does: "save default"})
+	hints = append(hints, chrome.Hint{Key: chrome.HorizontalKeys, Does: "reasoning"}, chrome.Hint{Key: "ctrl+s", Does: "save reasoning"})
 	if r, ok := m.highlighted(); ok {
 		hints = append(hints, m.highlightedRowHints(r)...)
 	}

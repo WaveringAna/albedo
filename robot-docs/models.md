@@ -243,8 +243,13 @@ The clients annotate the actual default level in their reasoning menus. They
 show a provider-default entry only when its level is unknown, and display the
 effective level separately from its source (the profile, the model default, or
 an Albedo fallback). When a profile overrides effort, a separate advanced action
-switches between that profile and the model default. Normal model and reasoning
-selections affect only the current session, while saving profile defaults
+switches between that profile and the model default.
+
+Choosing a model in the terminal or web client, from a picker or as `/model x`,
+also makes it the default: the client saves the model on its profile and makes
+that profile the one new sessions start on. Other open sessions keep their
+model. Reasoning selections affect only the current session, because sessions
+that follow the profile would change with it, and saving them on the profile
 requires a separate explicit action. Do not expose `inherit` and `default` as
 competing effort levels. See the [terminal controls](tui.md#reasoning-controls)
 and [web controls](web.md#reasoning-controls).

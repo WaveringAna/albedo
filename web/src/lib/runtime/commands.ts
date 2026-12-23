@@ -3,6 +3,7 @@ import {
   apiClient,
   ApiError,
   compactSession,
+  saveDefaultModel,
   sendCommand,
   sendRaw,
   unwrap,
@@ -351,5 +352,11 @@ export async function invoke(
     headers,
     body,
   });
+  if (command.slash_name === '/model' && command.delivery === 'mutation')
+    await saveDefaultModel(
+      (fields.provider_profile as string | undefined) ??
+        session.provider_profile,
+      fields.model as string,
+    );
   return { command: command.slash_name, ok: true, result };
 }

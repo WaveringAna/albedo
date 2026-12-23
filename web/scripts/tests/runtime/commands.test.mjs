@@ -41,6 +41,7 @@ const apiShimURL = moduleURL(`
   import { compactSession as realCompact } from ${JSON.stringify(sessionsURL)};
   import { sendCommand } from ${JSON.stringify(messagesURL)};
   export { apiClient, ApiError, sendCommand, sendRaw, unwrap };
+  export const saveDefaultModel = (...args) => globalThis.saveDefaultModel(...args);
   export const compactSession = (...args) => (globalThis.compactSession ?? realCompact)(...args);
 `);
 const commands = await import(
@@ -135,4 +136,33 @@ test('declared compaction uses receipt recovery and reports a saved selection on
     /summary failed.*selection was saved/,
   );
   assert.equal(calls, 1);
+});
+
+test('typed /model saves the chosen model as the default after the switch', async (t) => {
+  const { fetch } = globalThis;
+  t.after(() => {
+    globalThis.fetch = fetch;
+    delete globalThis.saveDefaultModel;
+  });
+  const steps = [];
+  globalThis.fetch = async (request, options) => {
+    const method = options?.method ?? request.method ?? 'GET';
+    steps.push(method);
+    return Response.json({ id: 'session', provider_profile: 'work' });
+  };
+  globalThis.saveDefaultModel = async (...choice) => steps.push(choice);
+  const command = {
+    ...modelEdit,
+    operation: {
+      operation_id: 'patchSession',
+      method: 'PATCH',
+      path_template: '/sessions/{session_id}/configuration',
+      path: { session_id: { source: 'session', pointer: '/id' } },
+      query: {},
+      headers: {},
+      body: { '/model': { source: 'form', pointer: '/model' } },
+    },
+  };
+  await commands.invoke('session', command, 'gpt-5', 'input');
+  assert.deepEqual(steps, ['GET', 'PATCH', ['work', 'gpt-5']]);
 });

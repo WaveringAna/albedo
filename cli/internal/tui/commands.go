@@ -47,6 +47,9 @@ func (m *Workspace) handleModelChangedMsg(msg modelChangedMsg) tea.Cmd {
 	}
 	if msg.Selection != nil {
 		m.applyModelSelection(msg.Selection)
+		if saved := msg.Selection.Profiles; saved != nil && startingModel(*saved) != msg.StartedOn {
+			m.AddNotice("new sessions now start on " + startingModel(*saved))
+		}
 	}
 	if msg.Err != nil {
 		message := chrome.OperationError(msg.Err, "Model settings error: ", "Model settings may have changed. Check them before trying again.")
@@ -73,25 +76,14 @@ func (m *Workspace) applyModelSelection(selected *daemon.ModelSelection) {
 	m.ActiveSession.Protocol = selected.Protocol
 	m.ActiveSession.ETag = selected.ETag
 	m.updateSession(*m.ActiveSession)
-	if selected.DefaultETag != "" {
-		m.Profiles.ETag = selected.DefaultETag
-		profile := m.Profiles.Providers[selected.Provider]
-		profile.Model = selected.Model
-		if selected.Effort != "inherit" {
-			profile.Effort = nil
-			if selected.Effort != "" {
-				profile.Effort = new(selected.Effort)
-			}
-		}
-		if m.Profiles.Providers != nil {
-			m.Profiles.Providers[selected.Provider] = profile
-		}
-	}
 	m.ModelPicker.SettleSelection("")
 	if m.State == AppStateModelPicker {
 		m.State = AppStateChat
 	}
 	m.ClearNotices()
+	if selected.Profiles != nil {
+		m.Profiles = *selected.Profiles
+	}
 }
 
 func (m *Workspace) handleCommandExecutedMsg(msg commandExecutedMsg) tea.Cmd {
@@ -242,38 +234,44 @@ func (m *Workspace) saveCapsCmd(msg modelpicker.CapsMsg) tea.Cmd {
 	}
 }
 
-func (m *Workspace) changeModelCmd(model, provider, effort string, gen int) tea.Cmd {
-	return m.changeModelAccessCmd(model, provider, effort, nil, false, gen)
+// startingModel is the profile and model new sessions start on.
+func startingModel(profiles config.Profiles) string {
+	return profiles.Active + "/" + profiles.Providers[profiles.Active].Model
 }
 
-func (m *Workspace) changeModelAccessCmd(model, provider, effort string, access *string, makeDefault bool, gen int) tea.Cmd {
+// changeModelCmd switches the session and has new sessions start on the same
+// model. An empty provider is read from the model ID.
+func (m *Workspace) changeModelCmd(change daemon.ModelChangeRequest, gen int) tea.Cmd {
 	conn, hasSession := m.Conn, m.ActiveSession != nil
-	var sessionID, currentProvider, etag string
+	var sessionID, currentProvider string
 	if hasSession {
-		sessionID, currentProvider, etag = m.ActiveSession.ID, m.ActiveSession.Provider, m.ActiveSession.ETag
+		sessionID, currentProvider, change.ETag = m.ActiveSession.ID, m.ActiveSession.Provider, m.ActiveSession.ETag
 	}
-	providersETag := m.Profiles.ETag
+	change.DefaultETag = m.Profiles.ETag
+	// Read now: the daemon announces the saved default, and that refresh can
+	// arrive before the answer to this change.
+	startedOn := startingModel(m.Profiles)
 	profiles := maps.Clone(m.Profiles.Providers)
 	return func() tea.Msg {
 		if conn == nil || !hasSession {
 			return modelChangedMsg{Err: errors.New("no active session or connection"), SessionID: sessionID, Gen: gen}
 		}
 
-		if provider == "" {
-			resolved, selected, resolveErr := daemon.ResolveSessionModel(config.Profiles{Active: currentProvider, Providers: profiles}, model)
+		if change.Provider == "" {
+			resolved, selected, resolveErr := daemon.ResolveSessionModel(config.Profiles{Active: currentProvider, Providers: profiles}, change.Model)
 			if resolveErr != nil {
 				return modelChangedMsg{Err: resolveErr, SessionID: sessionID, Gen: gen}
 			}
-			provider, model = resolved, selected
+			change.Provider, change.Model = resolved, selected
 		}
-		selection, err := daemon.ChangeModel(context.Background(), conn, sessionID, daemon.ModelChangeRequest{Model: model, Provider: provider, Effort: effort, ETag: etag, DefaultETag: providersETag, MakeDefault: makeDefault, CyberAccess: access})
+		selection, err := daemon.ChangeModel(context.Background(), conn, sessionID, change)
 		if selection.Model == "" {
 			return modelChangedMsg{Err: err, SessionID: sessionID, Gen: gen}
 		}
 		if profile, ok := profiles[selection.Provider]; ok {
 			selection.Protocol = profile.Protocol
 		}
-		return modelChangedMsg{Selection: &selection, SessionID: sessionID, Gen: gen, Err: err}
+		return modelChangedMsg{Selection: &selection, StartedOn: startedOn, SessionID: sessionID, Gen: gen, Err: err}
 	}
 }
 
@@ -539,7 +537,7 @@ func (m *Workspace) handleBuiltInCommand(msg ChatExecuteCommandMsg) (tea.Cmd, bo
 	case "/model":
 		if msg.Args != "" {
 			m.ModelGen++
-			return m.changeModelCmd(msg.Args, "", "", m.ModelGen), true
+			return m.changeModelCmd(daemon.ModelChangeRequest{Model: msg.Args}, m.ModelGen), true
 		}
 		return m.openModelPicker(), true
 	case "/work", "/paperclips":
