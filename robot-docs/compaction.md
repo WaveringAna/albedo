@@ -194,6 +194,12 @@ all map to `ContextTooLong`:
   `The input token count exceeds the maximum number of tokens allowed N.`
 - Anthropic's `request_too_large`
 - Anthropic's 400 `invalid_request_error` (`prompt is too long: ...`)
+- a 413 from any other provider, or from another Albedo's
+  [proxy](../extensions/proxy/README.md)
+
+The turn compacts and sends again once. If that is refused too, or there was
+nothing to compact, it ends with the refusal and names `/shake`, which drops
+media the kept tail still holds.
 
 That forced compaction never replays the refused request to summarize it, since
 the summary request would be refused the same way.

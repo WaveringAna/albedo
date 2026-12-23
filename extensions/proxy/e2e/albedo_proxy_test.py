@@ -257,3 +257,29 @@ def test_a_fold_and_a_forgotten_chain_start_over_once() -> None:
         assert "after the fold" in json.dumps(upstream.requests[-1]["request"])
         say(app, session, "good")
         assert relay.turns()[-1].chained
+
+
+def test_a_forgotten_history_over_the_limit_names_shake() -> None:
+    """Each message fits, but the history they grew into does not, which a
+    chain hides until it has to be sent whole."""
+    with linked() as (app, relay, far, upstream):
+        relay.limit = 1_000_000
+        session = app.session()
+        for number in range(6):
+            say(app, session, f"picture {number}", noise_png(number))
+        assert all(sent.chained for sent in relay.turns()[1:])
+        assert "/shake" not in json.dumps(app.history(session))
+
+        forget(far)
+        before, answered = len(relay.sent), len(upstream.requests)
+        say(app, session, "what did you see")
+        assert "/shake" in json.dumps(app.history(session))
+        assert len(upstream.requests) == answered
+        # The continuation, the whole history and a summary: nothing repeats.
+        assert len(relay.sent) - before <= 4
+
+        app.api(f"/sessions/{session}/media/shake", {"media": "all"}).close()
+        say(app, session, "carry on")
+        assert len(upstream.requests) == answered + 1
+        say(app, session, "good")
+        assert relay.turns()[-1].chained

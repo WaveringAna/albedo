@@ -1667,8 +1667,8 @@ fn whole(called: Attempt(a)) -> Result(a, types.Error) {
 
 /// A request the provider refused as too long, for the model's window or its
 /// own size limit, is compacted with the session's strategy and sent once
-/// more; a second refusal, or no strategy to compact with, ends the turn with
-/// the first.
+/// more; a second refusal, or no strategy to compact with, ends the turn and
+/// names `/shake`, which drops the media a fold may have to keep.
 fn overflowed(
   state: Loop,
   id: String,
@@ -1678,7 +1678,16 @@ fn overflowed(
   otherwise: fn() -> Result(Option(String), Failure),
 ) -> Result(Option(String), Failure) {
   case called, state.overflowed {
-    Error(ProviderFailed(types.Refused(types.ContextTooLong, ..), _) as failure),
+    Error(ProviderFailed(
+      types.Refused(types.ContextTooLong, ..) as error,
+      message,
+    )),
+      True
+    -> Error(still_too_large(error, message))
+    Error(ProviderFailed(
+      types.Refused(types.ContextTooLong, ..) as error,
+      message,
+    )),
       False
     -> {
       let _published =
@@ -1689,12 +1698,23 @@ fn overflowed(
       let state = Loop(..state, overflowed: True)
       case force_compact(state, inputs, hook.Overflow) {
         Ok(Nil) -> converse(Loop(..state, reported: None), id, inputs, step)
-        Error(_) -> Error(failure)
+        Error(_) -> Error(still_too_large(error, message))
       }
     }
     _, _ -> otherwise()
   }
 }
+
+fn still_too_large(error: types.Error, message: String) -> Failure {
+  ProviderFailed(
+    error,
+    message <> "; compacting the history did not make room" <> shake_hint,
+  )
+}
+
+/// What a person can do about a history no request can carry.
+const shake_hint =
+  "; the history is too large to send again, and /shake lists the session's media and drops what it no longer needs"
 
 /// The turn's history as `items`, what the strategy prepared from it, may
 /// be compared with it: with the rows before the cut they could match read
@@ -2050,7 +2070,13 @@ fn summarize(
     |> result.map_error(fn(error) {
       compaction.Failed(
         "summarizer provider request failed: "
-        <> model_request.describe(state.upstream, model, error),
+        <> model_request.describe(state.upstream, model, error)
+        <> case error {
+          // A summary asks with the whole history, which a kept conversation
+          // no longer sends on each turn, so it can be the first to not fit.
+          types.Refused(types.ContextTooLong, ..) -> shake_hint
+          _ -> ""
+        },
       )
     })
   state.report_compacting(compaction.CallFinished)

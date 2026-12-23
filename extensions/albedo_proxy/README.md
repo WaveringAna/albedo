@@ -55,6 +55,8 @@ included, while the response is still kept.
 - A 404 for the route means a proxy from before 14 December 2026. The request
   goes to `/chat/completions` instead, and so does every request to that address
   for an hour. The turn names no thread, and the daemon log says so.
+- A whole history over the proxy's `--max-request-bytes` is folded once and sent
+  again. If that does not fit either, the turn ends and names `/shake`.
 
 A proxy from 14 to 20 December 2026 serves Responses but does not decode zstd,
 and refuses these requests. Update it.

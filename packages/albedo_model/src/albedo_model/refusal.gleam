@@ -55,6 +55,7 @@ pub fn by_status(status: Int) -> Refusal {
   case status {
     401 -> types.CredentialRejected
     402 -> types.AccountBlocked(types.OutOfCredit)
+    413 -> types.ContextTooLong
     429 -> types.RateLimited(types.RateLimit(None, None, None))
     502 | 503 | 504 | 520 | 521 | 522 | 523 | 524 | 529 -> types.Unavailable
     status if status >= 500 -> types.Failed

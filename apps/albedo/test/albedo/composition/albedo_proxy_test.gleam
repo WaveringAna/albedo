@@ -1,7 +1,8 @@
 //// The albedo-proxy provider over a real loopback server that answers as a
 //// proxy does. The defects: a chain the proxy forgot that fails the turn, or
-//// that shows events before it is started over; and a proxy from before
-//// Responses that cannot be used, or is asked for the route on every request.
+//// that shows events before it is started over; a proxy from before Responses
+//// that cannot be used, or is asked for the route on every request; and a
+//// history over the proxy's body limit read as an ordinary refusal.
 
 import albedo/storage/core_store
 import albedo/support/http_request
@@ -39,6 +40,9 @@ const chatted =
 
 const forgotten =
   "{\"error\":{\"message\":\"Previous response with id 'resp_1' not found.\",\"type\":\"invalid_request\",\"code\":\"previous_response_not_found\",\"param\":\"previous_response_id\"}}"
+
+const oversized =
+  "{\"type\":\"error\",\"error\":{\"type\":\"request_too_large\",\"message\":\"request body exceeds 1000 bytes\"}}"
 
 /// One request the server heard: its path and its decoded body.
 type Heard {
@@ -136,6 +140,25 @@ pub fn an_unknown_model_is_not_an_older_proxy_test() -> Nil {
   send()
   assert list.map(drain(heard), fn(heard) { heard.path })
     == ["/v1/responses", "/v1/responses"]
+}
+
+pub fn a_whole_history_over_the_limit_is_too_long_test() -> Nil {
+  use upstream, heard <- with_proxy(fn(heard) {
+    case field(heard, ["previous_response_id"], decode.string) {
+      Ok(_) -> #(400, plain, forgotten)
+      Error(_) -> #(413, plain, oversized)
+    }
+  })
+  let #(events, outcome) =
+    streamed(upstream, request(Some(types.ContinueThread("resp_1"))))
+  assert outcome
+    == Error(types.Refused(
+      types.ContextTooLong,
+      Some(413),
+      "request body exceeds 1000 bytes",
+    ))
+  assert !list.any(events, shown)
+  assert list.length(drain(heard)) == 2
 }
 
 /// Whether a person could have seen `event`.
