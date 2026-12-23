@@ -140,6 +140,32 @@ pub fn a_moved_result_does_not_join_the_responses_around_it_test() -> Nil {
   ])
 }
 
+/// A commit settles only the rows from the call it answers. A Responses reply
+/// saves each call as its own row, so the second call's slice holds the first
+/// result without its call.
+pub fn a_result_stays_behind_one_whose_call_is_out_of_sight_test() -> Nil {
+  let inputs = [
+    calls(["b"]),
+    types.ToolOutput("a", "ran", []),
+    types.ToolOutput("b", "ran", []),
+  ]
+  tool_results.settle(inputs, fn(input) { input }) |> should.equal(inputs)
+
+  let noted = [
+    calls(["b"]),
+    types.ToolOutput("a", "ran", []),
+    note("saved while b ran"),
+    types.ToolOutput("b", "ran", []),
+  ]
+  shape(tool_results.settle(noted, fn(input) { input }))
+  |> should.equal([
+    #("calls", "b"),
+    #("result", "a"),
+    #("result", "b"),
+    #("user", "saved while b ran"),
+  ])
+}
+
 // The generated transcript ---------------------------------------------------
 
 /// One generated row: a user note, a provider item making some calls, or a

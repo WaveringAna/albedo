@@ -123,29 +123,46 @@ fn step(scan: Scan, input: types.Input, index: Int) -> Scan {
         run_end: dict.insert(scan.run_end, block, index),
       )
     }
-    types.ToolOutput(id, _, _) ->
-      case dict.get(scan.owners, id) {
-        Ok(block) if block == scan.block && scan.in_run ->
-          Scan(
-            ..scan,
-            keys: kept,
-            in_block: False,
-            run_end: dict.insert(scan.run_end, block, index),
-          )
-        Ok(block) ->
-          case dict.get(scan.run_end, block) {
-            Ok(end) ->
-              Scan(
-                ..scan,
-                keys: [#(2 * end + 1, index, -1), ..scan.keys],
-                in_block: False,
-              )
-            Error(_) -> Scan(..scan, keys: kept)
-          }
-        Error(_) -> Scan(..scan, keys: kept, in_block: False, in_run: False)
-      }
+    types.ToolOutput(id, _, _) -> place_result(scan, id, kept, index)
     _ -> Scan(..scan, keys: kept, in_block: False, in_run: False)
   }
+}
+
+/// `scan` after the result of call `id`; `kept` leaves it where it is.
+fn place_result(
+  scan: Scan,
+  id: String,
+  kept: List(#(Int, Int, Int)),
+  index: Int,
+) -> Scan {
+  case dict.get(scan.owners, id) {
+    Ok(block) if block == scan.block && scan.in_run ->
+      in_place(scan, kept, index)
+    Ok(block) ->
+      case dict.get(scan.run_end, block) {
+        Ok(end) ->
+          Scan(
+            ..scan,
+            keys: [#(2 * end + 1, index, -1), ..scan.keys],
+            in_block: False,
+          )
+        Error(_) -> Scan(..scan, keys: kept)
+      }
+    // A commit settles from the call it answers, so the block's earlier
+    // calls are out of sight and their results still sit in its run.
+    Error(_) if scan.in_run -> in_place(scan, kept, index)
+    Error(_) -> Scan(..scan, keys: kept, in_block: False)
+  }
+}
+
+/// `scan` after a result that directly follows the current block's run.
+fn in_place(scan: Scan, keys: List(#(Int, Int, Int)), index: Int) -> Scan {
+  Scan(
+    ..scan,
+    keys:,
+    in_block: False,
+    run_end: dict.insert(scan.run_end, scan.block, index),
+  )
 }
 
 /// The calls in `inputs` that no following tool result has answered yet.
