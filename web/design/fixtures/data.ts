@@ -197,10 +197,10 @@ const answered = (
   phase: HistoryEntry['phase'] = 'final',
 ) => entry('assistant', minutes, text(words), { phase });
 
-/** A tool call as the client lists it: its name, the argument it shows, and what it touched. */
+/** A Python cell and the work recorded in its trace. */
 function tool(
   minutes: number,
-  name: string,
+  binding: string,
   title: string,
   seconds: number,
   {
@@ -223,13 +223,18 @@ function tool(
             { kind: 'json' as const, field: 'result', value: output },
             {
               kind: 'trace' as const,
-              trace: { activities, changes, truncated: false },
+              trace: {
+                activities,
+                changes,
+                calls: [binding],
+                truncated: false,
+              },
             },
           ]),
     ],
     {
       tool: {
-        name,
+        name: 'python',
         tool_call_id: `call-${position + 1}`,
         progress_call_id: null,
         title,
@@ -309,7 +314,10 @@ const ringWork = () => [
     output:
       'web/src/app.css:84:  --focus-ring: color-mix(…)\nweb/src/lib/Menu.svelte:212:  outline: 2px solid var(--focus-ring);',
   }),
-  tool(10, 'files.edit', 'web/src/app.css', 0.2, { changes: [ring] }),
+  tool(10, 'files.edit', 'fix the focus ring', 0.2, {
+    activities: [read('web/src/app.css')],
+    changes: [ring],
+  }),
   tool(9, 'run', check, 8.4, {
     activities: [ran(check)],
     failed: true,

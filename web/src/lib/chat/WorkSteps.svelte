@@ -325,7 +325,7 @@
               aria-expanded={whole.has(thought)}
               onclick={() => toggle(thought)}
             >
-              <span class="status"><Icon name="brain" /></span>
+              <span class="status"><Icon name="thought-bubble" /></span>
               <span class="summary">{gist(step.text, streaming)}</span>
               {#if step.ms}<span class="took">
                   {formatElapsed(step.ms)}
@@ -348,6 +348,8 @@
           <ToolStep
             entry={step.entry}
             name={step.name}
+            trace={step.trace}
+            workspace={session?.workspace ?? ''}
             done={step.done}
             {transcript}
           />
@@ -557,8 +559,7 @@
     color: var(--text);
     font-weight: var(--weight-medium);
   }
-  /* As ToolStep's status: the glyph's ink ends at the box's right edge,
-     8px before the words (the brain's ends at 21.6 of 24). */
+  /* The bubble ends at 22.3 of 24. Keep 8px from the ink to the words. */
   .step .status {
     display: flex;
     flex: none;
@@ -574,7 +575,7 @@
     color: inherit;
   }
   [data-kind='thought'] .status :global(.icon) {
-    margin-inline-end: -1.62px;
+    margin-inline-end: -1.12px;
   }
   [data-kind='thought'] > .line {
     font-style: italic;

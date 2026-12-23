@@ -30,7 +30,7 @@
   } from '../transcript/trace';
   import { traceLink } from '../transcript/tracelink.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
-  import type { IconName } from '../ui/foundation/icons';
+  import { actionIcon } from '../transcript/actions';
   import Button from '../ui/parts/Button.svelte';
   import InputGroup from '../ui/parts/InputGroup.svelte';
 
@@ -78,20 +78,6 @@
   /** How long a replay takes, whatever the task's length. */
   const REPLAY_MS = 12_000;
   const POLL_MS = 3000;
-  /** The icon each kind of call is drawn with, in its chips and drawer. */
-  const GLYPH: Record<string, IconName> = {
-    web: 'trace-web',
-    mcp: 'trace-mcp',
-    search: 'search',
-    read: 'trace-read',
-    list: 'trace-read',
-    edit: 'trace-edit',
-    run: 'terminal',
-    artifact: 'trace-artifact',
-    skill: 'trace-skill',
-    display: 'eye',
-    cua: 'trace-cua',
-  };
   const RETRY_MS = 5000;
   const reduced =
     typeof matchMedia === 'function' &&
@@ -1573,7 +1559,7 @@
 </div>
 
 {#snippet glyph(kind: string)}
-  <Icon name={GLYPH[kind] ?? 'code'} class="glyph" />
+  <Icon name={actionIcon(kind)} class="glyph" />
 {/snippet}
 
 <style>

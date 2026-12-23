@@ -156,7 +156,7 @@ export default [
     title: 'popover',
     lede: 'a small pane of controls that opens from a button and leaves the page usable: reasoning effort, filters.',
     demo: `
-<button class="model-chip" data-popover aria-controls="pop-effort">${i('brain')}opus 5 · high${i('chevron-down')}</button>
+<button class="model-chip" data-popover aria-controls="pop-effort">${i('thought-bubble')}opus 5 · high${i('chevron-down')}</button>
 <div class="pane" id="pop-effort" aria-label="model and effort" data-pad style="width:280px">
   <div style="display:grid; gap:14px">
     <div class="field"><span class="label" id="pe-l">reasoning</span><div class="segmented" role="radiogroup" aria-labelledby="pe-l" data-toggle-group><button role="radio" aria-checked="false">low</button><button role="radio" aria-checked="false">medium</button><button role="radio" aria-checked="true">high</button><button role="radio" aria-checked="false">max</button></div></div>

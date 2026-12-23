@@ -2,6 +2,8 @@
   import type { HistoryEntry } from '../api';
   import { highlightCode, type HighlightedToken } from '../ui/markdown';
   import { jsonField, type Transcript } from '../transcript/transcript.svelte';
+  import { cellActions } from '../transcript/actions';
+  import type { Trace } from '../transcript/burst';
   import { traceLink } from '../transcript/tracelink.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
   import { formatElapsed } from '../transcript/moods';
@@ -11,11 +13,15 @@
   let {
     entry,
     name,
+    trace,
+    workspace = '',
     done,
     transcript,
   }: {
     entry: HistoryEntry;
     name: string;
+    trace?: Trace;
+    workspace?: string;
     done: boolean;
     transcript: Transcript;
   } = $props();
@@ -76,9 +82,15 @@
     if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
     return formatElapsed(ms);
   });
-  const summary = $derived(
-    describe(entry.tool?.title, args) ?? (entry.content_complete ? '' : '…'),
-  );
+  const actions = $derived.by(() => {
+    if (isPython && trace) {
+      const rows = cellActions(trace, workspace);
+      if (rows.length) return rows;
+    }
+    const summary =
+      describe(entry.tool?.title, args) ?? (entry.content_complete ? '' : '…');
+    return [{ icon: 'code' as const, name, summary }];
+  });
 
   function describe(
     title: string | null | undefined,
@@ -151,17 +163,28 @@
   onpointerleave={() =>
     traceLink.entry === entry.id && (traceLink.entry = null)}
 >
-  <button class="line" onclick={toggle} aria-expanded={open}>
-    <span class="status">
-      {#if !done}<span class="spinner"></span>
-      {:else if failed}<Icon name="x" />
-      {:else}<Icon name="check" />{/if}
+  <button
+    class="line"
+    onclick={toggle}
+    aria-expanded={open}
+    title={entry.tool?.title ?? undefined}
+  >
+    <span class="actions">
+      {#each actions as action}
+        <span class="action">
+          <Icon name={action.icon} />
+          <span class="name">{action.name}</span>
+          <span class="summary" title={action.summary}>{action.summary}</span>
+        </span>
+      {/each}
     </span>
-    <span class="name">{name}</span>
     {#if status !== 'done'}<span class="word">{status}</span>
     {:else}<span class="sr-only">done</span>{/if}
-    <span class="summary">{summary}</span>
     {#if took}<span class="took">{took}</span>{/if}
+    <span class="status">
+      {#if !done}<span class="spinner"></span>
+      {:else}<Icon name={failed ? 'step-x' : 'step-check'} size={12} />{/if}
+    </span>
   </button>
   {#if open}
     <div class="detail">
@@ -198,7 +221,7 @@
 <style>
   .line {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--space-4);
     width: calc(100% + 12px);
     min-width: 0;
@@ -220,30 +243,36 @@
     color: var(--text);
     background: var(--hover);
   }
-  /* Glyphs line up by their ink: each ends at the box's right edge, 8px
-     before the name, hanging over by the blank its drawing leaves there
-     (the tick's ink ends at 20.6 of 24, the cross's at 18.7). */
-  /* Centred on the name's x-height, which sits 1px below the row's middle. */
-  .status {
+  .actions {
+    flex: 1;
+    min-width: 0;
+  }
+  .action {
     display: flex;
-    flex: none;
+    align-items: baseline;
+    gap: var(--space-4);
+  }
+  .action + .action {
+    margin-top: var(--space-3);
+  }
+  .action :global(.icon) {
     align-self: center;
-    align-items: center;
+    margin-inline: -1.5px;
     translate: 0 0.075em;
-    justify-content: flex-end;
+  }
+  .status {
+    display: grid;
+    place-items: center;
+    flex: none;
     width: 13px;
     height: 16px;
-  }
-  [data-status='done'] .status :global(.icon) {
-    margin-inline-end: -2.28px;
-  }
-  [data-status='failed'] .status :global(.icon) {
-    margin-inline-end: -3.55px;
+    translate: 0 0.075em;
+    --stroke: 2.2;
   }
   [data-status='done'] .status {
     color: var(--success);
   }
-  [data-status='failed'] :is(.status, .name) {
+  [data-status='failed'] :is(.status, .action:only-child .name) {
     color: var(--danger);
   }
   [data-status='running'] .status {
@@ -280,11 +309,16 @@
     }
   }
   .name {
-    flex: none;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     color: var(--text);
     font-weight: var(--weight-medium);
   }
   .summary {
+    flex: 1;
     min-width: 0;
     overflow: hidden;
     font-family: var(--mono);
@@ -294,8 +328,7 @@
     text-overflow: ellipsis;
   }
   .took {
-    margin-inline-start: auto;
-    padding-inline-start: var(--space-4);
+    flex: none;
     font-family: var(--mono);
     font-size: calc(var(--type-xs) * var(--canvas-scale));
     line-height: 1.25;

@@ -1431,6 +1431,14 @@ call, keeps that prose out of the fold too.
 [`transcript.test.mjs`](../web/scripts/tests/transcript/transcript.test.mjs)
 covers these cases.
 
+In an open trace, [`ToolStep.svelte`](../web/src/lib/chat/ToolStep.svelte) shows
+one row per kind of work in a Python cell. The rows share the cell's status,
+duration and button for opening its code and output.
+[`cellActions`](../web/src/lib/transcript/actions.ts) groups recorded activities
+and file changes. It omits reads of files the same cell changed. The source call
+list can help name an action but cannot establish that it ran. Without recorded
+work the row keeps the tool name and summary.
+
 ### Image thumbnails, clips, and lightbox
 
 [`WorkSteps.svelte`](../web/src/lib/chat/WorkSteps.svelte) renders images from

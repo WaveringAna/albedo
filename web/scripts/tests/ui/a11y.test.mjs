@@ -200,6 +200,53 @@ test('every tool step says its status in words: done, failed or running', () => 
   );
 });
 
+test('one cell exposes its recorded actions under a single disclosure', () => {
+  const step = (name, trace) =>
+    render(ToolStep, {
+      props: {
+        entry: {
+          id: 'cell',
+          content_complete: true,
+          tool: { name, status: 'completed', title: 'check spacing' },
+        },
+        name,
+        trace,
+        workspace: '/work',
+        done: true,
+        transcript: {},
+      },
+    }).body;
+  const trace = {
+    calls: ['files.edit', 'files.find', 'files.read', 'files.ls', 'run'],
+    activities: [
+      { kind: 'search', target: 'gap' },
+      { kind: 'read', target: '/work/style.css' },
+      { kind: 'read', target: '/work/a.ts' },
+      { kind: 'read', target: '/work/b.ts' },
+      { kind: 'run', target: 'npm test' },
+    ],
+    changes: [{ path: 'style.css', kind: 'unavailable' }],
+    truncated: false,
+  };
+  const html = step('python', trace);
+  assert.equal(html.match(/<button /g).length, 1);
+  const text = html
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  assert.equal(
+    text,
+    'files.find gap files.read a.ts, b.ts run npm test files.edit style.css done',
+  );
+  assert.match(step('python', { changes: trace.changes }), />edit</);
+  assert.match(step('python', undefined), />python</);
+  assert.match(
+    step('python', { ...trace, activities: [], changes: [] }),
+    />python</,
+  );
+  assert.match(step('external', trace), />external</);
+});
+
 test('a search card field is a combobox over its listbox', () => {
   const html = render(SearchCard, {
     props: {
