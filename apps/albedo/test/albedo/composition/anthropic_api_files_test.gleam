@@ -214,14 +214,14 @@ fn check_unthreaded_replay(
   // chain starts one rather than continuing one that was never created.
   let first =
     proxy_request("{\"model\":\"claude/claude-haiku-4-5\",\"input\":\"hi\"}")
-  let assert Ok(first) = responses.prepare(first, [], "resp_1")
+  let assert Ok(first) = responses.prepare(first, [], dict.new(), "resp_1")
   let kept = responses.kept(first, turn)
   assert kept.thread == None
   let next =
     proxy_request(
       "{\"model\":\"claude/claude-haiku-4-5\",\"previous_response_id\":\"resp_1\",\"input\":\"again\"}",
     )
-  let assert Ok(next) = responses.prepare(next, [kept], "resp_2")
+  let assert Ok(next) = responses.prepare(next, [kept], dict.new(), "resp_2")
   let thread = next.completion.request.options.thread
   assert thread == Some(types.StartThread)
   let options = types.Options(..request.options, thread:)

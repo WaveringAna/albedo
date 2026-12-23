@@ -872,6 +872,20 @@ pub fn data_image(url: String) -> Result(types.Image, String) {
   }
 }
 
+/// Inline audio as Responses names it: the clip must be the type its data url
+/// says, and one Chat Completions could carry, so every route takes the same.
+pub fn data_audio(url: String) -> Result(types.Image, String) {
+  let refused = "audio must be a wav or mp3 base64 data url"
+  case string.split_once(url, ";base64,") {
+    Ok(#("data:" <> mime, data)) ->
+      case list.contains(types.chat_audio, mime) {
+        True -> clip_of(mime, mime, data)
+        False -> Error(refused)
+      }
+    _ -> Error(refused)
+  }
+}
+
 /// Chat Completions audio arrives inline as wav or mp3; the clip must be the
 /// type its `format` names, read from its own container.
 fn audio_clip(
@@ -882,11 +896,18 @@ fn audio_clip(
     Wav -> #("wav", "audio/wav")
     Mp3 -> #("mp3", "audio/mpeg")
   }
+  clip_of(name, mime, data)
+}
+
+fn clip_of(
+  name: String,
+  mime: String,
+  data: String,
+) -> Result(types.Image, String) {
   use clip <- result.try(image.media_from_base64(data))
   case types.image_meta(clip).0 == mime {
     True -> Ok(clip)
-    False ->
-      Error("input_audio data is not the " <> name <> " its format names")
+    False -> Error("input_audio data is not the " <> name <> " it is named")
   }
 }
 

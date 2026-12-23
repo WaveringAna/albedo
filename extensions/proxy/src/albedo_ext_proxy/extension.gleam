@@ -261,7 +261,12 @@ fn handle_responses(
         chains.chain(daemon.storage, id, albedo_clock.system_seconds())
         |> result.map_error(Missing)
     })
-    responses.prepare(request, chain, responses.id())
+    use outputs <- result.try(
+      responses.echoes(request, chain)
+      |> chains.outputs(daemon.storage, _, albedo_clock.system_seconds())
+      |> result.map_error(Missing),
+    )
+    responses.prepare(request, chain, outputs, responses.id())
     |> result.map_error(Invalid)
   }
   case prepared {
@@ -688,12 +693,12 @@ fn entry(
   })
 }
 
-/// The proxy's conversation routes under `/v1`, and whether each carries
-/// audio: only Chat Completions has a part (`input_audio`) for it.
+/// The proxy's conversation routes under `/v1`, and whether each has a part
+/// for audio (`input_audio`).
 const routes = [
   #("chat/completions", True),
   #("messages", False),
-  #("responses", False),
+  #("responses", True),
 ]
 
 /// What each `<profile>/<model>` route takes, as a completion resolves it.

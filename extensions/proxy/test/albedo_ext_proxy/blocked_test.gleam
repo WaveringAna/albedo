@@ -9,6 +9,7 @@ import albedo_ext_proxy/messages
 import albedo_ext_proxy/responses
 import albedo_model as types
 import albedo_model/replay
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json.{type Json}
@@ -101,11 +102,11 @@ pub fn responses_is_incomplete_with_a_refusal_part_test() -> Nil {
   let assert Ok(raw) =
     json.parse("{\"model\":\"p/m\",\"input\":\"hi\"}", decode.dynamic)
   let assert Ok(request) = responses.parse(raw)
-  let assert Ok(prepared) = responses.prepare(request, [], "resp_1")
+  let assert Ok(prepared) = responses.prepare(request, [], dict.new(), "resp_1")
   let whole = read(responses.response(reply, prepared.asked, turn(text, why)))
   check_blocked(whole, text)
 
-  let stream = responses.stream(prepared.asked)
+  let #(stream, _) = responses.opening(responses.stream(prepared.asked), reply)
   let #(stream, streamed) = case text {
     "" -> #(stream, [])
     text -> responses.delta(stream, types.TextDelta(0, 0, text))
@@ -115,11 +116,11 @@ pub fn responses_is_incomplete_with_a_refusal_part_test() -> Nil {
   let assert Ok(last) = list.last(events)
   assert last.name == "response.incomplete"
   check_blocked(field(read(last.data), "response", decode.dynamic), text)
-  // One message item, opened once and closed once, whose last part is the
-  // refusal.
+  // The reasoning item that names the stored reply, then one message item,
+  // each opened once and closed once. The message's last part is the refusal.
   let named = fn(name) { list.count(events, fn(event) { event.name == name }) }
-  assert named("response.output_item.added") == 1
-  assert named("response.output_item.done") == 1
+  assert named("response.output_item.added") == 2
+  assert named("response.output_item.done") == 2
   let position = case text {
     "" -> 0
     _ -> 1
@@ -143,7 +144,7 @@ pub fn responses_names_a_stop_it_has_no_word_for_test() -> Nil {
   let assert Ok(raw) =
     json.parse("{\"model\":\"p/m\",\"input\":\"hi\"}", decode.dynamic)
   let assert Ok(request) = responses.parse(raw)
-  let assert Ok(prepared) = responses.prepare(request, [], "resp_1")
+  let assert Ok(prepared) = responses.prepare(request, [], dict.new(), "resp_1")
   let whole =
     read(responses.response(
       reply,
@@ -176,7 +177,8 @@ fn check_blocked(response: Dynamic, text: String) -> Nil {
     use said <- decode.field(name, decode.string)
     decode.success(#(kind, said))
   }
-  let assert [#("message", parts)] =
+  // The stored reply names itself first (`responses.carry`), then the block.
+  let assert [#("reasoning", []), #("message", parts)] =
     field(
       response,
       "output",

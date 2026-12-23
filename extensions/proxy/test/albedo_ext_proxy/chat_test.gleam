@@ -88,6 +88,18 @@ pub fn input_audio_arrives_as_a_clip_test() -> Nil {
   assert types.image_meta(clip).0 == "audio/wav"
 }
 
+/// Responses names the same clip by a data url.
+pub fn responses_audio_arrives_as_a_clip_test() -> Nil {
+  let assert Ok(clip) = chat.data_audio("data:audio/wav;base64," <> tiny_wav)
+  assert types.image_meta(clip).0 == "audio/wav"
+  let assert Error(message) =
+    chat.data_audio("data:audio/mpeg;base64," <> tiny_wav)
+  assert string.contains(message, "audio/mpeg")
+  let assert Error(_) = chat.data_audio("data:audio/ogg;base64," <> tiny_wav)
+  let assert Error(_) = chat.data_audio("https://example.com/a.wav")
+  Nil
+}
+
 pub fn input_audio_must_be_the_format_it_names_test() -> Nil {
   let assert Error(message) = parse(audio_request("mp3", "user"))
   assert string.contains(message, "mp3")

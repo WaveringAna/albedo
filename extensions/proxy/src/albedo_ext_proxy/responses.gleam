@@ -9,10 +9,12 @@ import albedo_bytes/ids
 import albedo_env/log
 import albedo_ext_proxy/chains
 import albedo_ext_proxy/chat
+import albedo_ext_proxy/response_input
 import albedo_model as types
 import albedo_sdk/http_api as api
 import albedo_sdk/message_content as events
 import gleam/bit_array
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -28,7 +30,7 @@ pub opaque type Request {
   Request(
     requested: String,
     instructions: Option(String),
-    input: List(Item),
+    input: List(response_input.Item),
     previous: Option(String),
     store: Bool,
     stream: Bool,
@@ -37,20 +39,6 @@ pub opaque type Request {
     options: types.Options,
     metadata: Json,
   )
-}
-
-/// One input item. Reasoning a client echoes back is dropped: the chain
-/// replays a reply's own reasoning to the profile that wrote it.
-type Item {
-  Said(role: String, parts: List(Part))
-  Called(types.ToolCall)
-  Answered(call_id: String, text: String, images: List(types.Image))
-  Reasoned
-}
-
-type Part {
-  Text(String)
-  Picture(types.Image)
 }
 
 const request_fields = [
@@ -77,6 +65,12 @@ pub fn parse(raw: Dynamic) -> Result(Request, String) {
         ),
       )
   }
+}
+
+/// The responses whose output the request and the `chain` it continues send
+/// back, for `prepare`'s `outputs`.
+pub fn echoes(request: Request, chain: List(chains.Response)) -> List(String) {
+  response_input.echoes(request.input, chain)
 }
 
 /// The response the request continues, if it names one.
@@ -118,10 +112,7 @@ fn request_decoder() -> decode.Decoder(Request) {
   use input <- decode.optional_field(
     "input",
     [],
-    decode.one_of(
-      decode.string |> decode.map(fn(text) { [Said("user", [Text(text)])] }),
-      [decode.list(item_decoder())],
-    ),
+    response_input.items_decoder(),
   )
   use instructions <- decode.optional_field(
     "instructions",
@@ -316,122 +307,9 @@ fn tool_choice_decoder() -> decode.Decoder(types.ToolChoice) {
   )
 }
 
-fn item_decoder() -> decode.Decoder(Item) {
-  use kind <- decode.optional_field("type", "message", decode.string)
-  case kind {
-    "message" -> {
-      use role <- decode.field(
-        "role",
-        enum_string(["user", "assistant", "system", "developer"]),
-      )
-      use parts <- decode.field(
-        "content",
-        decode.one_of(decode.string |> decode.map(fn(text) { [Text(text)] }), [
-          decode.list(part_decoder()),
-        ]),
-      )
-      case role, list.any(parts, is_picture) {
-        "user", _ | _, False -> decode.success(Said(role, parts))
-        _, True -> decode.failure(Reasoned, "images only in user messages")
-      }
-    }
-    "function_call" -> {
-      use call_id <- decode.field("call_id", api.bounded_string(270_000, True))
-      use name <- decode.field("name", api.bounded_string(256, True))
-      use arguments <- decode.field("arguments", decode.string)
-      decode.success(Called(types.ToolCall(call_id, name, arguments)))
-    }
-    "function_call_output" -> {
-      use call_id <- decode.field("call_id", api.bounded_string(270_000, True))
-      use parts <- decode.field(
-        "output",
-        decode.one_of(decode.string |> decode.map(fn(text) { [Text(text)] }), [
-          decode.list(part_decoder()),
-        ]),
-      )
-      decode.success(Answered(call_id, text(parts), pictures(parts)))
-    }
-    "reasoning" -> decode.success(Reasoned)
-    other ->
-      decode.failure(
-        Reasoned,
-        "message, function_call, function_call_output or reasoning item, got "
-          <> other,
-      )
-  }
-}
-
-fn part_decoder() -> decode.Decoder(Part) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "input_text" | "output_text" | "text" ->
-      decode.field("text", decode.string, fn(text) {
-        decode.success(Text(text))
-      })
-    "refusal" ->
-      decode.field("refusal", decode.string, fn(text) {
-        decode.success(Text(text))
-      })
-    "input_image" -> {
-      use url <- decode.optional_field(
-        "image_url",
-        None,
-        decode.optional(decode.string),
-      )
-      case url {
-        Some(url) ->
-          case chat.data_image(url) {
-            Ok(image) -> decode.success(Picture(image))
-            Error(reason) -> decode.failure(Text(""), reason)
-          }
-        None ->
-          decode.failure(
-            Text(""),
-            "input_image with a base64 data url in image_url: the Responses route takes no file ids",
-          )
-      }
-    }
-    other ->
-      decode.failure(
-        Text(""),
-        "input_text, input_image, output_text or refusal part, got " <> other,
-      )
-  }
-}
-
-fn is_picture(part: Part) -> Bool {
-  case part {
-    Picture(_) -> True
-    Text(_) -> False
-  }
-}
-
-fn text(parts: List(Part)) -> String {
-  list.filter_map(parts, fn(part) {
-    case part {
-      Text(text) -> Ok(text)
-      Picture(_) -> Error(Nil)
-    }
-  })
-  |> string.join("\n")
-}
-
-fn pictures(parts: List(Part)) -> List(types.Image) {
-  list.filter_map(parts, fn(part) {
-    case part {
-      Picture(image) -> Ok(image)
-      Text(_) -> Error(Nil)
-    }
-  })
-}
-
 fn literal(expected: String) -> decode.Decoder(String) {
-  enum_string([expected])
-}
-
-fn enum_string(values: List(String)) -> decode.Decoder(String) {
   use value <- decode.then(decode.string)
-  case list.contains(values, value) {
+  case value == expected {
     True -> decode.success(value)
     False -> decode.failure(value, "supported value")
   }
@@ -460,10 +338,12 @@ pub type Prepared {
 
 /// The request as the proxy's completion, continuing `chain` (oldest
 /// first, empty when the request names no previous response) under the
-/// response id `id`.
+/// response id `id`. `outputs` holds the replies the client and the chain
+/// sent back (`echoes`).
 pub fn prepare(
   request: Request,
   chain: List(chains.Response),
+  outputs: chains.Outputs,
   id: String,
 ) -> Result(Prepared, String) {
   let #(profile, model) =
@@ -471,17 +351,17 @@ pub fn prepare(
     |> result.unwrap(#(request.requested, ""))
   let #(system, input, root) = case chain {
     [] -> {
-      let #(system, input) = leading_system(request.input)
+      let #(system, input) = response_input.leading_system(request.input)
       #(system, input, id)
     }
     [root, ..] -> #(root.system, request.input, root.id)
   }
-  use reads <- result.try(reads(input))
+  use reads <- result.try(response_input.reads(input))
   let instructions =
     [request.instructions, system]
     |> list.filter_map(option.to_result(_, Nil))
     |> list.filter(fn(text) { text != "" })
-    |> joined
+    |> response_input.joined
   let base =
     types.Request(
       model,
@@ -496,7 +376,10 @@ pub fn prepare(
     thread(request.store, list.last(chain), profile, fingerprint, input)
   let sent =
     types.Request(..base, options: types.Options(..request.options, thread:))
-  let history = [chat.restored(chains.history(chain)), ..reads]
+  let history = [
+    chat.restored(chains.history(chain, outputs)),
+    ..list.map(reads, response_input.replayed(_, outputs))
+  ]
   Ok(Prepared(
     chat.Completion(
       request.requested,
@@ -527,7 +410,7 @@ pub fn prepare(
       },
       fingerprint,
       None,
-      list.flat_map(reads, chat.inputs_of),
+      list.flat_map(reads, response_input.added),
       [],
     ),
     request.store,
@@ -541,34 +424,6 @@ pub fn kept(prepared: Prepared, turn: types.Turn) -> chains.Response {
   chains.Response(..prepared.kept, thread: turn.thread, output: turn.output)
 }
 
-/// The leading system and developer messages of a chain's first input,
-/// which are its instructions from then on, and the input after them.
-/// Anywhere else they are notes where the client put them.
-fn leading_system(input: List(Item)) -> #(Option(String), List(Item)) {
-  let #(leading, rest) =
-    list.split_while(input, fn(item) {
-      case item {
-        Said("system", _) | Said("developer", _) -> True
-        _ -> False
-      }
-    })
-  let texts =
-    list.filter_map(leading, fn(item) {
-      case item {
-        Said(_, parts) -> Ok(text(parts))
-        _ -> Error(Nil)
-      }
-    })
-  #(joined(texts), rest)
-}
-
-fn joined(texts: List(String)) -> Option(String) {
-  case texts {
-    [] -> None
-    texts -> Some(string.join(texts, "\n\n"))
-  }
-}
-
 /// What the request asks of the provider's copy of the conversation: to
 /// continue the thread the chain's last response left, when it went to the
 /// same profile with the same `fingerprint` and the client adds no
@@ -579,25 +434,18 @@ fn thread(
   last: Result(chains.Response, Nil),
   profile: String,
   fingerprint: String,
-  input: List(Item),
+  input: List(response_input.Item),
 ) -> Option(types.Thread) {
   case store, last {
     False, _ -> None
     True, Ok(chains.Response(thread: Some(previous), ..) as last)
       if last.profile == profile && last.fingerprint == fingerprint
     ->
-      case list.any(input, says_assistant) {
+      case list.any(input, response_input.says_assistant) {
         True -> Some(types.StartThread)
         False -> Some(types.ContinueThread(previous))
       }
     True, _ -> Some(types.StartThread)
-  }
-}
-
-fn says_assistant(item: Item) -> Bool {
-  case item {
-    Said("assistant", _) | Called(_) -> True
-    _ -> False
   }
 }
 
@@ -624,58 +472,6 @@ fn fingerprint(profile: String, request: types.Request) -> String {
   |> bit_array.from_string
   |> digest.sha256
   |> digest.hex
-}
-
-/// The new input as the conversation's messages: an assistant message and
-/// the function calls after it are one turn.
-fn reads(items: List(Item)) -> Result(List(chat.Read), String) {
-  read_items(items, [])
-}
-
-fn read_items(
-  items: List(Item),
-  acc: List(chat.Read),
-) -> Result(List(chat.Read), String) {
-  case items {
-    [] -> Ok(list.reverse(acc))
-    [Reasoned, ..rest] -> read_items(rest, acc)
-    [Said("user", parts), ..rest] -> {
-      let said = case pictures(parts) {
-        [] -> types.User(text(parts))
-        images -> types.UserImage(text(parts), images)
-      }
-      read_items(rest, [chat.portable([said]), ..acc])
-    }
-    [Said("assistant", parts), ..rest] -> {
-      let #(calls, rest) = calls(rest, [])
-      use read <- result.try(chat.assistant_read(text(parts), "", calls))
-      read_items(rest, [read, ..acc])
-    }
-    [Said(_, parts), ..rest] ->
-      read_items(rest, [chat.system_note(text(parts)), ..acc])
-    [Called(_), ..] -> {
-      let #(calls, rest) = calls(items, [])
-      use read <- result.try(chat.assistant_read("", "", calls))
-      read_items(rest, [read, ..acc])
-    }
-    [Answered(call_id, output, images), ..rest] ->
-      read_items(rest, [
-        chat.portable([chat.tool_output(call_id, output, images)]),
-        ..acc
-      ])
-  }
-}
-
-/// The function calls at the head of `items`, and the items after them.
-fn calls(
-  items: List(Item),
-  acc: List(types.ToolCall),
-) -> #(List(types.ToolCall), List(Item)) {
-  case items {
-    [Called(call), ..rest] -> calls(rest, [call, ..acc])
-    [Reasoned, ..rest] -> calls(rest, acc)
-    rest -> #(list.reverse(acc), rest)
-  }
 }
 
 // ---- responses -------------------------------------------------------------
@@ -714,9 +510,11 @@ pub fn response(reply: chat.Reply, asked: Asked, turn: types.Turn) -> Json {
   }
   let output =
     list.flatten([
-      case thinking {
-        "" -> []
-        thinking -> [reasoning_item(item_id("rs"), thinking, status)]
+      case thinking, carried(reply, asked) {
+        "", None -> []
+        thinking, carried -> [
+          reasoning_item(item_id("rs"), thinking, status, carried),
+        ]
       },
       case list.append(text_parts(text), refusal) {
         [] -> []
@@ -727,6 +525,15 @@ pub fn response(reply: chat.Reply, asked: Asked, turn: types.Turn) -> Json {
       }),
     ])
   resource(reply, asked, Settled(turn), output)
+}
+
+/// What a reply's reasoning carries for the client to send back: its own
+/// response id, when that is stored. A client that starts a chain over from
+/// its copy of the history then still replays the reply's native output, with
+/// the signed or encrypted reasoning no portable form holds.
+fn carried(reply: chat.Reply, asked: Asked) -> Option(String) {
+  use <- bool.guard(!asked.store, None)
+  Some(reply.id)
 }
 
 /// Where a response object stands.
@@ -886,7 +693,12 @@ fn output_text(text: String) -> Json {
   ])
 }
 
-fn reasoning_item(id: String, text: String, status: String) -> Json {
+fn reasoning_item(
+  id: String,
+  text: String,
+  status: String,
+  carried: Option(String),
+) -> Json {
   json.object([
     #("type", json.string("reasoning")),
     #("id", json.string(id)),
@@ -899,6 +711,7 @@ fn reasoning_item(id: String, text: String, status: String) -> Json {
         text -> [reasoning_text(text)]
       }),
     ),
+    #("encrypted_content", json.nullable(carried, json.string)),
   ])
 }
 
@@ -1046,10 +859,12 @@ pub type Event {
 /// index, the items already closed (newest first, by output index), the open
 /// message or reasoning item, and the function calls by the provider's output
 /// index. Calls stay open until the turn settles, so their arguments can still
-/// be completed then.
+/// be completed then. `carried` goes out on the first reasoning item to end,
+/// and is None from then on.
 pub opaque type Stream {
   Stream(
     asked: Asked,
+    carried: Option(String),
     sequence: Int,
     next: Int,
     closed: List(#(Int, Json)),
@@ -1069,12 +884,13 @@ type Call {
 }
 
 pub fn stream(asked: Asked) -> Stream {
-  Stream(asked, 0, 0, [], Closed, dict.new())
+  Stream(asked, None, 0, 0, [], Closed, dict.new())
 }
 
 /// The events that open the reply.
 pub fn opening(stream: Stream, reply: chat.Reply) -> #(Stream, List(Event)) {
   let snapshot = resource(reply, stream.asked, Running, [])
+  let stream = Stream(..stream, carried: carried(reply, stream.asked))
   emit(stream, [
     #("response.created", [#("response", snapshot)]),
     #("response.in_progress", [#("response", snapshot)]),
@@ -1095,6 +911,7 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
         }
         _ -> {
           let #(stream, closed) = close(stream)
+          let #(stream, carrier) = carry(stream)
           let index = stream.next
           let id = item_id("msg")
           let stream =
@@ -1113,7 +930,7 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
               ]),
               #("response.output_text.delta", text_delta(index, id, text)),
             ])
-          #(stream, list.append(closed, opened))
+          #(stream, list.flatten([closed, carrier, opened]))
         }
       }
     types.ThinkingDelta(text) ->
@@ -1135,7 +952,7 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
             emit(stream, [
               #("response.output_item.added", [
                 #("output_index", json.int(index)),
-                #("item", reasoning_item(id, "", "in_progress")),
+                #("item", reasoning_item(id, "", "in_progress", None)),
               ]),
               #("response.content_part.added", [
                 #("item_id", json.string(id)),
@@ -1153,9 +970,10 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
         True -> #(stream, [])
         False -> {
           let #(stream, closed) = close(stream)
+          let #(stream, carrier) = carry(stream)
           let #(stream, added) =
             add_call(stream, output_index, types.ToolCall(call_id, name, ""))
-          #(stream, list.append(closed, added))
+          #(stream, list.flatten([closed, carrier, added]))
         }
       }
     types.ArgumentsDelta(output_index, _, text) ->
@@ -1218,6 +1036,11 @@ pub fn closing(
   reply: chat.Reply,
   turn: types.Turn,
 ) -> #(Stream, List(Event)) {
+  // An open item already followed or carries it.
+  let #(stream, carrier) = case stream.open {
+    Closed -> carry(stream)
+    Writing(..) | Thinking(..) -> #(stream, [])
+  }
   let #(stream, closed) = case chat.blocked_text(turn.finish) {
     Some(text) -> close_blocked(stream, text)
     None -> close(stream)
@@ -1298,7 +1121,28 @@ pub fn closing(
     _ -> "response.completed"
   }
   let #(stream, ended) = emit(stream, [#(terminal, [#("response", snapshot)])])
-  #(stream, list.flatten([closed, whole, settled, ended]))
+  #(stream, list.flatten([carrier, closed, whole, settled, ended]))
+}
+
+/// An empty reasoning item that carries the response id, ahead of what a reply
+/// says when the provider showed no reasoning before it.
+fn carry(stream: Stream) -> #(Stream, List(Event)) {
+  use <- bool.guard(stream.carried == None, #(stream, []))
+  let index = stream.next
+  let id = item_id("rs")
+  let item = reasoning_item(id, "", "completed", stream.carried)
+  let stream =
+    Stream(..stream, carried: None, next: index + 1, closed: [
+      #(index, item),
+      ..stream.closed
+    ])
+  emit(stream, [
+    #("response.output_item.added", [
+      #("output_index", json.int(index)),
+      #("item", reasoning_item(id, "", "in_progress", None)),
+    ]),
+    item_done(index, item),
+  ])
 }
 
 /// The events that end a stream that failed: an error with `code` when one
@@ -1342,9 +1186,12 @@ fn close(stream: Stream) -> #(Stream, List(Event)) {
     }
     Thinking(index, id, sent) -> {
       let text = string.concat(list.reverse(sent))
-      let item = reasoning_item(id, text, "completed")
+      let item = reasoning_item(id, text, "completed", stream.carried)
       let stream =
-        Stream(..stream, open: Closed, closed: [#(index, item), ..stream.closed])
+        Stream(..stream, carried: None, open: Closed, closed: [
+          #(index, item),
+          ..stream.closed
+        ])
       emit(stream, [
         #("response.reasoning.done", [
           #("item_id", json.string(id)),

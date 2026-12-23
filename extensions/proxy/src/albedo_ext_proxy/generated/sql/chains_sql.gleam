@@ -19,6 +19,12 @@ pub type ChainRow {
   )
 }
 
+/// Shared return type for queries in this directory:
+///   src/albedo_ext_proxy/chains/sql/outputs_named.sql
+pub type OutputRow {
+  OutputRow(id: String, profile: String, output: BitArray)
+}
+
 fn chain_row_decoder() -> decode.Decoder(ChainRow) {
   use id <- decode.field(0, decode.string)
   use previous <- decode.field(1, decode.optional(decode.string))
@@ -38,6 +44,13 @@ fn chain_row_decoder() -> decode.Decoder(ChainRow) {
     input:,
     output:,
   ))
+}
+
+fn output_row_decoder() -> decode.Decoder(OutputRow) {
+  use id <- decode.field(0, decode.string)
+  use profile <- decode.field(1, decode.string)
+  use output <- decode.field(2, decode.bit_array)
+  decode.success(OutputRow(id:, profile:, output:))
 }
 
 /// Generated from src/albedo_ext_proxy/chains/sql/chain_ending.sql
@@ -104,6 +117,20 @@ pub fn insert_response(
       sqlight.blob(output),
       sqlight.int(now),
     ],
+  )
+}
+
+/// Generated from src/albedo_ext_proxy/chains/sql/outputs_named.sql
+pub fn outputs_named(
+  db db: sqlight.Connection,
+  ids ids: String,
+  cutoff cutoff: Int,
+) -> Result(List(OutputRow), String) {
+  albedo_sqlite.rows(
+    "SELECT id, profile, output FROM proxy_responses WHERE id IN (SELECT value FROM json_each(CAST(@ids AS TEXT))) AND last_used >= @cutoff",
+    on: db,
+    with: [sqlight.text(ids), sqlight.int(cutoff)],
+    expecting: output_row_decoder(),
   )
 }
 
