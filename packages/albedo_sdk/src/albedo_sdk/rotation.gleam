@@ -201,6 +201,7 @@ pub fn upstream(
     None,
     None,
     files: None,
+    keeps_threads: False,
   )
 }
 

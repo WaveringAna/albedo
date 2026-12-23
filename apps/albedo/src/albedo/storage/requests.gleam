@@ -18,6 +18,7 @@ import albedo/observation/stream_trace
 import albedo_bytes/scalars
 import albedo_model as types
 import albedo_model/cost
+import albedo_model/thread as threads
 import albedo_sdk/compaction
 import albedo_sdk/core_tables
 import albedo_sdk/request_history.{Prefix}
@@ -193,9 +194,7 @@ pub fn input_chain_from_head(
   let #(_, marks) =
     list.index_fold(inputs, #(start, []), fn(state, input, index) {
       let #(running, marks) = state
-      let running =
-        bit_array.append(running, bit_array.from_string(input_identity(input)))
-        |> crypto.hash(crypto.Sha256, _)
+      let running = chained(running, input)
       let position = index + 1
       case position % chain_stride == 0 || position > total - chain_tail {
         True -> #(running, [#(position, running), ..marks])
@@ -209,6 +208,12 @@ pub fn input_chain_from_head(
     int.to_string(position) <> ":" <> short_hex(running)
   })
   |> string.join(",")
+}
+
+/// The running hash after one more input.
+fn chained(running: BitArray, input: types.Input) -> BitArray {
+  bit_array.append(running, bit_array.from_string(input_identity(input)))
+  |> crypto.hash(crypto.Sha256, _)
 }
 
 const chain_stride = 16
@@ -283,7 +288,89 @@ pub type Call {
     max_output_tokens: Option(Int),
     /// The room the window left the request's output, as resolved for it.
     output_room: Option(Int),
+    /// The conversation the provider kept with this call's reply, when it
+    /// kept one.
+    kept: Option(Kept),
   )
+}
+
+/// A conversation the provider kept: the reply to continue it from, how many
+/// inputs it holds, that reply's own included, and `held_hash` of them.
+pub type Kept {
+  Kept(thread: String, inputs: Int, hash: String)
+}
+
+/// What the provider holds after answering `inputs` under `head` with
+/// `output`, when `turn` says it kept the conversation.
+pub fn kept(
+  head: String,
+  inputs: List(types.Input),
+  turn: types.Turn,
+) -> Option(Kept) {
+  use thread <- option.map(turn.thread)
+  let held = list.append(inputs, list.map(turn.output, types.Replay))
+  Kept(thread, list.length(held), held_hash(head, held))
+}
+
+/// Every input a kept conversation holds, hashed in order under its head.
+/// Unlike `input_chain`'s shortened marks it decides what a request leaves
+/// out, so it is the whole digest.
+fn held_hash(head: String, inputs: List(types.Input)) -> String {
+  list.fold(inputs, bit_array.from_string(head), chained)
+  |> bit_array.base16_encode
+  |> string.lowercase
+}
+
+/// Where a request goes. A kept conversation is continued only on the route
+/// that kept it.
+pub type Route {
+  Route(
+    profile: String,
+    provider: String,
+    account: Option(String),
+    model: String,
+  )
+}
+
+/// What the session's next turn asks of the provider's copy of its
+/// conversation: to continue the one its last completed turn left on this
+/// `route`, when `inputs` are exactly what that holds and then only new
+/// input, and otherwise to keep a new one. A fold, a rewind, dropped media
+/// and a changed prompt or tool each change what is hashed.
+pub fn thread(
+  database: store.Store,
+  session: String,
+  route: Route,
+  head: String,
+  inputs: List(types.Input),
+) -> types.Thread {
+  let last =
+    store.snapshot(database, requests_sql.last_thread(db: _, session:))
+    |> result.map(list.first)
+  case last {
+    Ok(Ok(requests_sql.ThreadRow(
+      profile:,
+      provider:,
+      account:,
+      model:,
+      thread: Some(thread),
+      thread_inputs: Some(count),
+      thread_hash: Some(hash),
+    ))) -> {
+      let #(held, added) = list.split(inputs, count)
+      case
+        Route(profile, provider, account, model) == route
+        && added != []
+        && !list.any(added, threads.said_by_the_model)
+        && list.length(held) == count
+        && held_hash(head, held) == hash
+      {
+        True -> types.ContinueThread(thread)
+        False -> types.StartThread
+      }
+    }
+    _ -> types.StartThread
+  }
 }
 
 /// Writes one row and answers its id, so the caller can attach the transcript
@@ -356,6 +443,7 @@ fn insert_request(db: sqlight.Connection, call: Call) -> Result(Int, String) {
     reported,
     max_output_tokens,
     output_room,
+    kept,
   ) = call
   let Prefix(head_hash, inputs, replaced, projection_hash, strategy) = prefix
   let #(status, error) = case outcome {
@@ -428,6 +516,9 @@ fn insert_request(db: sqlight.Connection, call: Call) -> Result(Int, String) {
     cost: option.map(reported.cost, cost_text),
     max_output_tokens:,
     output_room:,
+    thread: option.map(kept, fn(kept) { kept.thread }),
+    thread_inputs: option.map(kept, fn(kept) { kept.inputs }),
+    thread_hash: option.map(kept, fn(kept) { kept.hash }),
   )
   |> albedo_sqlite.first(missing: "provider request row id")
 }

@@ -90,6 +90,9 @@ const model = "scripted-model"
 /// and `slow`.
 pub const tierless = "tierless"
 
+/// A catalog's model of this name is on a route that keeps conversations.
+pub const keeping = "keeping"
+
 /// A request with the effort and tier its upstream was resolved with.
 type Sent =
   #(types.Request, Option(types.Effort), Option(String))
@@ -241,6 +244,7 @@ fn upstream(
   script: Subject(ScriptMessage),
   effort: Option(types.Effort),
   tier: Option(String),
+  keeps_threads: Bool,
 ) -> extension.Upstream {
   extension.Upstream(
     endpoint: "scripted",
@@ -271,6 +275,7 @@ fn upstream(
     model_info: None,
     count: None,
     files: None,
+    keeps_threads:,
   )
 }
 
@@ -350,7 +355,15 @@ pub fn provider_extension(
         provider,
         fn(context) {
           case context.provider == provider {
-            True -> Some(Ok(upstream(script, context.effort, context.tier)))
+            True ->
+              Some(
+                Ok(upstream(
+                  script,
+                  context.effort,
+                  context.tier,
+                  context.model == keeping,
+                )),
+              )
             False -> None
           }
         },

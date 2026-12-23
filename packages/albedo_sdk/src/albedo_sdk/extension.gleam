@@ -608,6 +608,10 @@ pub type Upstream {
     /// The provider's file store, when its wire can name an uploaded file in
     /// a request (`types.HeldData`). None for every other route.
     files: Option(Files),
+    /// Whether the model loop asks this route to keep a turn's conversation
+    /// (`types.Thread`), so the next turn sends only what is new. True only
+    /// where the person who set the route up also runs what keeps it.
+    keeps_threads: Bool,
   )
 }
 

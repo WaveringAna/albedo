@@ -117,6 +117,7 @@ pub fn the_ledger_measures_a_head_across_sessions_test() -> Nil {
           stream_trace.unreported,
           None,
           None,
+          None,
         ),
       )
     Nil

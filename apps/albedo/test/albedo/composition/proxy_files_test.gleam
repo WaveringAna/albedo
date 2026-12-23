@@ -119,6 +119,60 @@ pub fn an_uploaded_file_round_trips_through_messages_test() -> Nil {
   assert get(daemon, ["v1", "files", id]).0 == 404
 }
 
+/// A chain gathers pictures the client sends once and never again, so only
+/// the proxy can hold them to what the model takes.
+pub fn a_chain_with_more_pictures_than_the_model_takes_is_answered_test() -> Nil {
+  use daemon, calls <- with_proxy
+  let ask = fn(previous) {
+    let body =
+      json.object([
+        #("model", json.string("few/m")),
+        #("previous_response_id", json.nullable(previous, json.string)),
+        #(
+          "input",
+          json.preprocessed_array([
+            json.object([
+              #("role", json.string("user")),
+              #(
+                "content",
+                json.preprocessed_array([
+                  json.object([
+                    #("type", json.string("input_image")),
+                    #("image_url", json.string("data:image/png;base64," <> png)),
+                  ]),
+                ]),
+              ),
+            ]),
+          ]),
+        ),
+      ])
+    let #(status, body) =
+      call(
+        daemon,
+        http.Post,
+        ["v1", "responses"],
+        [#("content-type", "application/json")],
+        <<json.to_string(body):utf8>>,
+      )
+    assert status == 200
+    let assert Ok(id) = json.parse(body, decode.at(["id"], decode.string))
+    let assert Ok(Streamed("few", input)) = process.receive(calls, 10_000)
+    #(Some(id), list.length(list.flat_map(input, pictures)))
+  }
+  let #(first, one) = ask(None)
+  let #(second, two) = ask(first)
+  let #(third, three) = ask(second)
+  let #(_, four) = ask(third)
+  assert [one, two, three, four] == [1, 2, 2, 2]
+}
+
+fn pictures(input: types.Input) -> List(types.Image) {
+  case input {
+    types.UserImage(_, images) | types.ToolOutput(_, _, images) -> images
+    _ -> []
+  }
+}
+
 pub fn the_sweep_deletes_unused_files_and_keeps_failed_ones_test() -> Nil {
   use daemon, _ <- with_proxy
   let now = albedo_clock.system_seconds()
@@ -153,7 +207,10 @@ fn with_proxy(run: fn(extension.Daemon, Subject(Call)) -> Nil) -> Nil {
       home,
       "config.json",
       "{\"accountsVersion\":2,\"providers\":{"
-        <> string.join(list.map(["held", "other", "plain"], profile), ",")
+        <> string.join(
+        list.map(["held", "other", "plain", "few"], profile),
+        ",",
+      )
         <> "}}",
     )
   let calls = process.new_subject()
@@ -262,8 +319,9 @@ fn call(
   #(response.status, text)
 }
 
-/// Three profiles of one wire: `held` and `other` keep files, `plain` keeps
-/// none. Each reports what it is asked to `calls`.
+/// Four profiles of one wire: `held` and `other` keep files, `plain` keeps
+/// none, and `few` takes two pictures a request. Each reports what it is asked
+/// to `calls`.
 fn fixture(calls: Subject(Call)) -> extension.Extension {
   extension.Extension(
     wire,
@@ -318,12 +376,16 @@ fn upstream(
     explain: fn(_) { None },
     account: fn() { None },
     cache_marks: fn(_) { [] },
-    images: types.anthropic_images,
+    images: case profile {
+      "few" -> types.ImageLimits(..types.anthropic_images, max_images: Some(2))
+      _ -> types.anthropic_images
+    },
     output: extension.NoCeiling,
     resolved_effort: None,
     model_info: None,
     count: None,
     files: store,
+    keeps_threads: False,
   )
 }
 

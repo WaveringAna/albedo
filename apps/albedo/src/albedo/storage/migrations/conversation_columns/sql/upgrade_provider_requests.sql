@@ -14,3 +14,6 @@ ALTER TABLE provider_requests ADD COLUMN effort TEXT;
 ALTER TABLE provider_requests ADD COLUMN cost TEXT;
 ALTER TABLE provider_requests ADD COLUMN max_output_tokens INTEGER;
 ALTER TABLE provider_requests ADD COLUMN output_room INTEGER;
+ALTER TABLE provider_requests ADD COLUMN thread TEXT;
+ALTER TABLE provider_requests ADD COLUMN thread_inputs INTEGER;
+ALTER TABLE provider_requests ADD COLUMN thread_hash TEXT;

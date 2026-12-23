@@ -102,6 +102,7 @@ fn native(asked: Subject(Asked)) -> extension.Extension {
       model_info: None,
       count: None,
       files: None,
+      keeps_threads: False,
     )
   extension.Extension(
     "native",

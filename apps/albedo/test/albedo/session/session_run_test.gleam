@@ -487,6 +487,7 @@ fn idle_provider(started: Subject(process.Pid)) -> extension.Upstream {
     model_info: None,
     count: None,
     files: None,
+    keeps_threads: False,
   )
 }
 

@@ -299,6 +299,7 @@ fn upstream(requests: Subject(Request), run: turn.Run) -> extension.Upstream {
     model_info: None,
     count: None,
     files: None,
+    keeps_threads: False,
   )
 }
 

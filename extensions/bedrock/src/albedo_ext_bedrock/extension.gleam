@@ -200,6 +200,7 @@ fn resolve(
         )
       }),
       files: None,
+      keeps_threads: False,
     ))
   })
 }

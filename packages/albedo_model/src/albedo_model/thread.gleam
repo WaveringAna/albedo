@@ -37,6 +37,15 @@ fn suffix(
   }
 }
 
+/// Whether `input` is the model's own words or calls, which a continued
+/// conversation already holds.
+pub fn said_by_the_model(input: types.Input) -> Bool {
+  case input {
+    types.Assistant(_) | types.Replay(_) -> True
+    types.User(_) | types.UserImage(..) | types.ToolOutput(..) -> False
+  }
+}
+
 /// Replay a refused continuation as a create, and a refused create without
 /// a thread. `send` answers no turn when the provider refused the thread, and
 /// reports its encoded mode: a continuation without an encoded assistant

@@ -58,6 +58,15 @@ pub fn upgrade_provider_requests(
           "output_room",
           "ALTER TABLE provider_requests ADD COLUMN output_room INTEGER;",
         ),
+        #("thread", "ALTER TABLE provider_requests ADD COLUMN thread TEXT;"),
+        #(
+          "thread_inputs",
+          "ALTER TABLE provider_requests ADD COLUMN thread_inputs INTEGER;",
+        ),
+        #(
+          "thread_hash",
+          "ALTER TABLE provider_requests ADD COLUMN thread_hash TEXT;",
+        ),
       ]),
     )
   schema.add_columns(on: db, table:, additions:)

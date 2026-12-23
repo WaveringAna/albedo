@@ -1383,6 +1383,7 @@ pub fn count_uses_the_resolved_route_and_restores_the_callers_route_test() -> Ni
               }
             }),
             files: None,
+            keeps_threads: False,
           )),
         )
       },

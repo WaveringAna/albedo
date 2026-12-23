@@ -511,6 +511,7 @@ fn recorded(
         reported: stream_trace.unreported,
         max_output_tokens: None,
         output_room: None,
+        kept: None,
       ),
     )
   case recorded {

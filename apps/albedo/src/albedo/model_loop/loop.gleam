@@ -283,10 +283,7 @@ fn restored_usage(
       previous.model != state.model
         || previous.profile != state.profile
         || previous.effort != option.map(state.effort, types.effort_name)
-        || previous.provider
-        != types.protocol_name(state.upstream.protocol)
-        <> ":"
-        <> state.upstream.endpoint,
+        || previous.provider != provider(state.upstream),
       Error(Nil),
     )
     use #(request, prefix, projected) <- result.try(
@@ -582,6 +579,7 @@ fn turn_answer(
       Some(prompt_size),
       prefix,
       requests.input_chain_from_head(prefix.head_hash, request.input),
+      thread_for(state, request, prefix),
       publish,
       fn(event) {
         case view.stream_event(run_id, message_id, event) {
@@ -616,6 +614,34 @@ fn turn_answer(
       )
     })
   }
+}
+
+/// What a turn call asks of the provider's copy of the conversation, on a
+/// route that keeps one.
+fn thread_for(
+  state: Loop,
+  request: types.Request,
+  prefix: requests.Prefix,
+) -> Option(types.Thread) {
+  use <- bool.guard(!state.upstream.keeps_threads, None)
+  requests.thread(
+    runtime.ledger(state.host),
+    state.session,
+    requests.Route(
+      state.profile,
+      provider(state.upstream),
+      state.upstream.account(),
+      request.model,
+    ),
+    prefix.head_hash,
+    request.input,
+  )
+  |> Some
+}
+
+/// How requests reach `upstream`, as their rows name it.
+fn provider(upstream: extension.Upstream) -> String {
+  types.protocol_name(upstream.protocol) <> ":" <> upstream.endpoint
 }
 
 /// The prompt size for `output_room`: reuses the compaction observation's
@@ -1060,6 +1086,8 @@ fn auxiliary_turn(
       request.tools,
       request.input,
     ),
+    // Only a turn's own call may start or continue what the provider keeps.
+    None,
     // Auxiliary calls do not publish stream events.
     fn(_event) { True },
     fn(_event) { types.Continue },
@@ -1429,6 +1457,7 @@ fn call(
   prompt_size: Option(size.Total),
   prefix: requests.Prefix,
   input_chain: String,
+  thread: Option(types.Thread),
   publish: fn(view.Event) -> Bool,
   on_event: fn(types.Event) -> types.Control,
   progress_event: fn(Int, types.Event) -> types.Control,
@@ -1463,8 +1492,15 @@ fn call(
       }
       let started = requests.now()
       let trace = stream_trace.new(started)
+      // Only the wire sees the thread: extensions derive requests of their
+      // own from the call they are told of, and those must not join it.
+      let threaded =
+        types.Request(
+          ..request,
+          options: types.Options(..request.options, thread:),
+        )
       let streamed =
-        state.upstream.stream(request, fn(event) {
+        state.upstream.stream(threaded, fn(event) {
           let silent = !stream_trace.answered(trace)
           stream_trace.observe(trace, event, requests.now())
           model_request.forward_stream_event(
@@ -1495,9 +1531,7 @@ fn call(
             state.session,
             kind,
             state.profile,
-            types.protocol_name(state.upstream.protocol)
-              <> ":"
-              <> state.upstream.endpoint,
+            provider(state.upstream),
             state.upstream.account(),
             request.model,
             option.map(request.options.effort, types.effort_name),
@@ -1519,6 +1553,8 @@ fn call(
             reported,
             request.max_output_tokens,
             request.options.output_room,
+            option.from_result(outcome)
+              |> option.then(requests.kept(prefix.head_hash, request.input, _)),
           ),
         )
       let row = case row {
@@ -2000,6 +2036,7 @@ fn summarize(
       None,
       prefix,
       requests.input_chain_from_head(prefix.head_hash, summary_request.input),
+      None,
       state.publish,
       fn(_) { types.Continue },
       fn(_, _) { types.Continue },

@@ -55,6 +55,20 @@ pub type RequestRow {
   )
 }
 
+/// Shared return type for queries in this directory:
+///   src/albedo/storage/requests/sql/last_thread.sql
+pub type ThreadRow {
+  ThreadRow(
+    profile: String,
+    provider: String,
+    account: Option(String),
+    model: String,
+    thread: Option(String),
+    thread_inputs: Option(Int),
+    thread_hash: Option(String),
+  )
+}
+
 fn request_row_decoder() -> decode.Decoder(RequestRow) {
   use id <- decode.field(0, decode.int)
   use session <- decode.field(1, decode.string)
@@ -139,6 +153,25 @@ fn request_row_decoder() -> decode.Decoder(RequestRow) {
     cost:,
     max_output_tokens:,
     output_room:,
+  ))
+}
+
+fn thread_row_decoder() -> decode.Decoder(ThreadRow) {
+  use profile <- decode.field(0, decode.string)
+  use provider <- decode.field(1, decode.string)
+  use account <- decode.field(2, decode.optional(decode.string))
+  use model <- decode.field(3, decode.string)
+  use thread <- decode.field(4, decode.optional(decode.string))
+  use thread_inputs <- decode.field(5, decode.optional(decode.int))
+  use thread_hash <- decode.field(6, decode.optional(decode.string))
+  decode.success(ThreadRow(
+    profile:,
+    provider:,
+    account:,
+    model:,
+    thread:,
+    thread_inputs:,
+    thread_hash:,
   ))
 }
 
@@ -254,9 +287,12 @@ pub fn insert_request(
   cost cost: Option(String),
   max_output_tokens max_output_tokens: Option(Int),
   output_room output_room: Option(Int),
+  thread thread: Option(String),
+  thread_inputs thread_inputs: Option(Int),
+  thread_hash thread_hash: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO provider_requests ( session, seq, kind, profile, provider, account, model, started_ms, finished_ms, outcome, status, error, input_tokens, cached_input_tokens, cache_creation_tokens, cache_write_5m_tokens, cache_write_1h_tokens, output_tokens, reasoning_tokens, head_hash, inputs, replaced, projection_hash, strategy, cache_marks, run_id, input_chain, first_event_ms, streamed_events, streamed_thinking_bytes, streamed_output_bytes, first_byte_ms, total_tokens, response_id, model_version, trace_id, effort, cost, max_output_tokens, output_room ) VALUES ( @session, NULL, @kind, @profile, @provider, @account, @model, @started_ms, @finished_ms, @outcome, @status, @error, @input_tokens, @cached_input_tokens, @cache_creation_tokens, @cache_write_5m_tokens, @cache_write_1h_tokens, @output_tokens, @reasoning_tokens, @head_hash, @inputs, @replaced, @projection_hash, @strategy, @cache_marks, @run_id, @input_chain, @first_event_ms, @streamed_events, @streamed_thinking_bytes, @streamed_output_bytes, @first_byte_ms, @total_tokens, @response_id, @model_version, @trace_id, @effort, @cost, @max_output_tokens, @output_room ) RETURNING id",
+    "INSERT INTO provider_requests ( session, seq, kind, profile, provider, account, model, started_ms, finished_ms, outcome, status, error, input_tokens, cached_input_tokens, cache_creation_tokens, cache_write_5m_tokens, cache_write_1h_tokens, output_tokens, reasoning_tokens, head_hash, inputs, replaced, projection_hash, strategy, cache_marks, run_id, input_chain, first_event_ms, streamed_events, streamed_thinking_bytes, streamed_output_bytes, first_byte_ms, total_tokens, response_id, model_version, trace_id, effort, cost, max_output_tokens, output_room, thread, thread_inputs, thread_hash ) VALUES ( @session, NULL, @kind, @profile, @provider, @account, @model, @started_ms, @finished_ms, @outcome, @status, @error, @input_tokens, @cached_input_tokens, @cache_creation_tokens, @cache_write_5m_tokens, @cache_write_1h_tokens, @output_tokens, @reasoning_tokens, @head_hash, @inputs, @replaced, @projection_hash, @strategy, @cache_marks, @run_id, @input_chain, @first_event_ms, @streamed_events, @streamed_thinking_bytes, @streamed_output_bytes, @first_byte_ms, @total_tokens, @response_id, @model_version, @trace_id, @effort, @cost, @max_output_tokens, @output_room, @thread, @thread_inputs, @thread_hash ) RETURNING id",
     on: db,
     with: [
       sqlight.text(session),
@@ -298,8 +334,24 @@ pub fn insert_request(
       sqlight.nullable(sqlight.text, cost),
       sqlight.nullable(sqlight.int, max_output_tokens),
       sqlight.nullable(sqlight.int, output_room),
+      sqlight.nullable(sqlight.text, thread),
+      sqlight.nullable(sqlight.int, thread_inputs),
+      sqlight.nullable(sqlight.text, thread_hash),
     ],
     expecting: decode.field(0, decode.int, decode.success),
+  )
+}
+
+/// Generated from src/albedo/storage/requests/sql/last_thread.sql
+pub fn last_thread(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(List(ThreadRow), String) {
+  albedo_sqlite.rows(
+    "SELECT profile, provider, account, model, thread, thread_inputs, thread_hash FROM provider_requests WHERE session = @session AND kind = 'turn' AND outcome = 'ok' AND seq IS NOT NULL ORDER BY id DESC LIMIT 1",
+    on: db,
+    with: [sqlight.text(session)],
+    expecting: thread_row_decoder(),
   )
 }
 

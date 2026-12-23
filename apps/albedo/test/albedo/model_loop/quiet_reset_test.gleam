@@ -175,6 +175,7 @@ fn scripted_upstream(
     model_info: None,
     count: None,
     files: None,
+    keeps_threads: False,
   )
 }
 

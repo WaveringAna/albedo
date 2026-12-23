@@ -189,6 +189,7 @@ fn upstream(images: types.ImageLimits) -> extension.Upstream {
     model_info: None,
     count: None,
     files: None,
+    keeps_threads: False,
   )
 }
 

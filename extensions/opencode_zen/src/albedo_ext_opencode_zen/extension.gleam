@@ -95,6 +95,7 @@ fn upstream(client: wire.Client) -> extension.Upstream {
     None,
     None,
     files: None,
+    keeps_threads: False,
   )
 }
 
