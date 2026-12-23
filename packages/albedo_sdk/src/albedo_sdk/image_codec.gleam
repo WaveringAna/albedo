@@ -312,8 +312,35 @@ fn legacy(term: Dynamic) -> Result(Dynamic, Nil) {
 /// content fingerprints equally whether it is inline or stored. Terms without
 /// images are returned unchanged.
 pub fn canonical(term: a) -> Dynamic {
+  canonical_parts(coerce(term), compile_pattern(["image", "clip"]))
+}
+
+/// `hashed`, walking only the parts of lists and tuples whose bytes spell
+/// `tags`. Every image, clip and user_image tuple spells its tag, so a part
+/// that does not holds no image and stays as it is, without the walk.
+fn canonical_parts(term: Dynamic, tags: Dynamic) -> Dynamic {
+  use <- bool.guard(matches(term_codec.encode(term), tags) == [], term)
+  case is_list(term), term_codec.tagged(term), term_codec.tuple(term) {
+    True, _, _ -> coerce(list.map(coerce(term), canonical_parts(_, tags)))
+    _, Ok(#("image", _)), _
+    | _, Ok(#("clip", _)), _
+    | _, Ok(#("user_image", _)), _
+    -> hashed(term)
+    _, _, Ok(elements) ->
+      list_to_tuple(list.map(elements, canonical_parts(_, tags)))
+    _, _, Error(Nil) -> hashed(term)
+  }
+}
+
+/// `canonical` by walking the whole term, the reference its skips must match.
+@internal
+pub fn walked(term: a) -> Dynamic {
+  hashed(coerce(term))
+}
+
+fn hashed(term: Dynamic) -> Dynamic {
   let hashed =
-    transform(coerce(term), fn(parts) {
+    transform(term, fn(parts) {
       let #(mime, payload, width, height, bytes) = parts
       let hash = case payload {
         Inline(data) -> payload_hash(data)
