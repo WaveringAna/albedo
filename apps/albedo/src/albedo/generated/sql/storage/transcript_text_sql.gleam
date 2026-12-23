@@ -70,3 +70,25 @@ pub fn pending(
     },
   )
 }
+
+/// Generated from src/albedo/storage/transcript_text/sql/pending_size.sql
+pub type PendingSizeRow {
+  PendingSizeRow(row_count: Int, bytes: Int)
+}
+
+/// Generated from src/albedo/storage/transcript_text/sql/pending_size.sql
+pub fn pending_size(
+  db db: sqlight.Connection,
+  limit limit: Int,
+) -> Result(List(PendingSizeRow), String) {
+  albedo_sqlite.rows(
+    "SELECT COUNT(*) AS row_count, CAST(COALESCE(SUM(size),0) AS INTEGER) AS bytes FROM ( SELECT length(t.payload) AS size FROM transcript_text_pending p JOIN transcript t ON t.seq = p.seq ORDER BY p.seq DESC LIMIT @limit )",
+    on: db,
+    with: [sqlight.int(limit)],
+    expecting: {
+      use row_count <- decode.field(0, decode.int)
+      use bytes <- decode.field(1, decode.int)
+      decode.success(PendingSizeRow(row_count:, bytes:))
+    },
+  )
+}

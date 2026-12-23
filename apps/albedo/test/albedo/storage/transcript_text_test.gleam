@@ -261,6 +261,54 @@ pub fn the_index_narrows_a_search_without_losing_a_match_test() -> Nil {
   runtime.stop(host)
 }
 
+/// A sweep commits to the index only for a full batch, and what it leaves
+/// waiting is still found.
+pub fn a_sweep_indexes_only_full_batches_test() -> Nil {
+  let #(host, ledger) = fixture()
+  let assert Ok(_) = transcript_text.install(ledger)
+  let sweep = fn(more) {
+    transcript_text.drain_batches(ledger, fn() { more })
+    pending(ledger)
+  }
+
+  int.range(from: 1, to: 64, with: Nil, run: fn(_, seq) {
+    insert(ledger, "a", seq, "git.klbr.net")
+  })
+  sweep(True) |> list.length |> should.equal(63)
+  candidates(ledger, "git.klbr.net") |> should.equal(Some(["a"]))
+  insert(ledger, "b", 64, "git.klbr.net")
+  sweep(True) |> should.equal([])
+  candidates(ledger, "git.klbr.net") |> should.equal(Some(["a", "b"]))
+
+  // One large row is a batch by its bytes. The small older row stays behind.
+  let large = string.repeat("x", 262_144)
+  insert(ledger, "c", 65, "small tail")
+  insert(ledger, "a", 66, large)
+  sweep(True) |> should.equal([65])
+  candidates(ledger, "small tail") |> should.equal(Some(["c"]))
+
+  // A sweep past its deadline stops after one turn, however much waits.
+  insert(ledger, "a", 67, large)
+  insert(ledger, "a", 68, large)
+  sweep(False) |> should.equal([65, 67])
+  sweep(True) |> should.equal([65])
+  transcript_text.drain(ledger, fn() { True })
+  pending(ledger) |> should.equal([])
+  runtime.stop(host)
+}
+
+/// The seqs still waiting for the index, oldest first.
+fn pending(ledger: store.Store) -> List(Int) {
+  let assert Ok(seqs) =
+    store_fixture.read(
+      ledger,
+      "SELECT seq FROM transcript_text_pending ORDER BY seq",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+  seqs
+}
+
 fn fixture() -> #(runtime.Runtime, store.Store) {
   let assert Ok(host) = runtime.start_with_extensions(":memory:", [])
   let ledger = runtime.ledger(host)

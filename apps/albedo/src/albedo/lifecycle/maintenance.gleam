@@ -95,14 +95,14 @@ pub fn run(sweep: Sweep) -> Nil {
     False -> Nil
   }
   let deadline = albedo_clock.monotonic_ms() + text_index_ms
-  transcript_text.drain(sweep.ledger, fn() {
+  transcript_text.drain_batches(sweep.ledger, fn() {
     albedo_clock.monotonic_ms() < deadline
   })
   host_memory.collect_idle()
 }
 
-/// How long a sweep spends indexing the transcript rows written since the
-/// last one. The backlog of a home from before the index drains at startup.
+/// How long a sweep spends indexing full batches of transcript rows. A smaller
+/// tail, and the backlog of a home from before the index, drain at startup.
 const text_index_ms = 2000
 
 /// Tool-output images older than the retention go the way compaction sends

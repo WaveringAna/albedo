@@ -62,11 +62,14 @@ Handle `messages` and `search_messages` read session transcripts, and
 `agents.sessions` filters open or closed and top-level sessions before
 pagination.
 [The text index](../apps/albedo/src/albedo/storage/transcript_text.gleam) keeps
-lowercased trigrams in FTS5 without storing text or positions, indexed
-incrementally via `transcript_text_pending` and SQLite triggers so trigram
-lookups narrow candidates accurately (queries shorter than three code points
-scan all sessions). `resources.query` reports live kernel and job processes
-without guaranteeing continued process life.
+lowercased trigrams in FTS5 without storing text or positions. SQLite triggers
+put each new or rewritten row in `transcript_text_pending`. To avoid rewriting
+index pages for a few rows at a time, the maintenance sweep waits for 64 rows or
+256 KiB of payload before indexing a batch. Startup indexes any remaining rows.
+Searches include pending rows as candidates without waiting for indexing.
+Queries shorter than three code points scan all sessions. `resources.query`
+reports live kernel and job processes without guaranteeing continued process
+life.
 
 ## Limits
 

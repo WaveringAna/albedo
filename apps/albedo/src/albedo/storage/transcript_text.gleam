@@ -1,8 +1,9 @@
 //// A trigram index of each transcript row's text, so a search across
 //// sessions reads only those that may hold its needle. Rows wait in
-//// `transcript_text_pending` until the maintenance sweep indexes them, and
-//// triggers send a row back there whenever its payload changes, under any
-//// build, so the index never claims a row's text that it does not hold.
+//// `transcript_text_pending` until a maintenance sweep finds a full batch or
+//// the daemon starts, and a search reads the waiting rows too. Triggers send
+//// a row back there whenever its payload changes, under any build, so the
+//// index never claims a row's text that it does not hold.
 
 import albedo/generated/sql/storage/transcript_text_sql
 import albedo/history/conversation
@@ -11,6 +12,7 @@ import albedo_sdk/store
 import albedo_sdk/tool
 import albedo_sdk/transcript_codec as codec
 import albedo_sqlite
+import gleam/bool
 import gleam/json
 import gleam/list
 import gleam/result
@@ -103,6 +105,32 @@ pub fn drain(ledger: store.Store, more: fn() -> Bool) -> Nil {
     Error(error) -> log.warning("transcript text index failed: " <> error)
   }
 }
+
+/// A sweep leaves small batches pending. Even a single row would rewrite
+/// the index pages in a separate commit.
+pub fn drain_batches(ledger: store.Store, more: fn() -> Bool) -> Nil {
+  use <- bool.guard(!batch_ready(ledger), Nil)
+  drain(ledger, fn() { more() && batch_ready(ledger) })
+}
+
+/// Whether a full batch is pending, read from at most `batch_rows` rows'
+/// payload lengths and never their payloads.
+fn batch_ready(ledger: store.Store) -> Bool {
+  let size =
+    store.reading(ledger, fn(db) {
+      transcript_text_sql.pending_size(db:, limit: batch_rows)
+      |> albedo_sqlite.first(missing: "pending text size")
+    })
+  case size {
+    Ok(size) -> size.row_count >= batch_rows || size.bytes >= turn_bytes
+    Error(error) -> {
+      log.warning("transcript text backlog unreadable: " <> error)
+      False
+    }
+  }
+}
+
+const batch_rows = 64
 
 /// Rows and payload bytes per store turn: one turn holds the store for a
 /// fraction of a second even when its rows are large.
