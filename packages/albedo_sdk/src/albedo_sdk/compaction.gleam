@@ -1328,8 +1328,40 @@ pub fn common_suffix(a: List(types.Input), b: List(types.Input)) -> Int {
 
 fn suffix_length(a: List(types.Input), b: List(types.Input), n: Int) -> Int {
   case a, b {
-    [x, ..xs], [y, ..ys] if x == y -> suffix_length(xs, ys, n + 1)
+    [x, ..xs], [y, ..ys] ->
+      case same_input(x, y) {
+        True -> suffix_length(xs, ys, n + 1)
+        False -> n
+      }
     _, _ -> n
+  }
+}
+
+/// Whether two inputs read the same to a model. A turn holds the pictures its
+/// tools made inline and a transcript read holds them stored, so pictures
+/// compare by content.
+pub fn same_input(a: types.Input, b: types.Input) -> Bool {
+  use <- bool.guard(a == b, True)
+  case a, b {
+    types.ToolOutput(id, text, images), types.ToolOutput(other, said, shown)
+      if id == other && text == said
+    -> same_images(images, shown)
+    types.UserImage(text, images), types.UserImage(said, shown)
+      if text == said
+    -> same_images(images, shown)
+    _, _ -> False
+  }
+}
+
+fn same_images(a: List(types.Image), b: List(types.Image)) -> Bool {
+  case a, b {
+    [], [] -> True
+    [x, ..xs], [y, ..ys] ->
+      types.image_meta(x) == types.image_meta(y)
+      && types.clip_fps(x) == types.clip_fps(y)
+      && types.image_identity(x) == types.image_identity(y)
+      && same_images(xs, ys)
+    _, _ -> False
   }
 }
 

@@ -343,8 +343,11 @@ fn drop_until(
 ) -> Option(#(transcript.Entry, List(transcript.Entry))) {
   case entries {
     [] -> None
-    [head, ..tail] if head.input == target -> Some(#(head, tail))
-    [_, ..tail] -> drop_until(tail, target)
+    [head, ..tail] ->
+      case compaction.same_input(head.input, target) {
+        True -> Some(#(head, tail))
+        False -> drop_until(tail, target)
+      }
   }
 }
 
