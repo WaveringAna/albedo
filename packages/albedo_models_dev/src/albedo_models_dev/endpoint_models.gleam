@@ -1,0 +1,222 @@
+//// The models an OpenAI-compatible endpoint lists at its own `/models`, for
+//// the providers whose person names the endpoint: the ids it serves, and
+//// what it says each one reads and which reasoning efforts it takes. The
+//// facts are saved beside the list, so a lookup needs no network.
+
+import albedo_bytes/digest
+import albedo_file
+import albedo_model as types
+import albedo_models_dev as models
+import albedo_openai/catalog
+import albedo_sdk/credentials
+import albedo_sdk/extension
+import albedo_sdk/key_accounts
+import albedo_sdk/key_environment.{type KeyEnvironment}
+import albedo_sdk/model_lists
+import albedo_sdk/settings
+import gleam/bool
+import gleam/dict
+import gleam/dynamic/decode
+import gleam/int
+import gleam/json
+import gleam/list
+import gleam/option.{type Option, Some}
+import gleam/result
+import gleam/string
+
+/// The chat models `endpoint` lists for `key`, sorted, with what it says
+/// about them saved for `lookup`. `agent` is the user agent that asks.
+pub fn list(
+  home: String,
+  endpoint: String,
+  key: String,
+  agent: String,
+) -> Result(List(String), String) {
+  let endpoint = catalog.root(endpoint)
+  use <- bool.guard(endpoint == "", Error("no endpoint"))
+  use #(status, body) <- result.try(model_lists.fetch(
+    endpoint,
+    key,
+    agent,
+    45_000,
+  ))
+  use <- bool.guard(
+    status != 200,
+    Error("endpoint returned HTTP " <> int.to_string(status)),
+  )
+  let produces = catalog.output_modalities(body)
+  use ids <- result.map(catalog.ids(body, is_chat_model(_, produces)))
+  save_facts(
+    home,
+    endpoint,
+    catalog.input_modalities(body),
+    catalog.efforts(body),
+  )
+  ids
+}
+
+/// The key to ask `endpoint` for its models with, among those kept for the
+/// provider extension `store`: a profile's own, a saved account's, or one
+/// from the environment. Empty when none is for this endpoint. Discovery
+/// never selects a session's account.
+pub fn discovery_key(
+  home: String,
+  store: String,
+  endpoint: String,
+  keys: KeyEnvironment,
+) -> String {
+  let profiles =
+    credentials.profiles(home).entries
+    |> list.filter(fn(profile) {
+      profile.provider == store
+      && catalog.root(profile.endpoint) == endpoint
+      && profile.key != ""
+    })
+    |> list.map(fn(profile) { profile.key })
+  let saved =
+    credentials.keys(home, store)
+    |> list.filter(fn(key) {
+      case key.endpoint {
+        Some(own) -> catalog.root(own) == endpoint
+        _ -> False
+      }
+    })
+    |> list.map(fn(key) { key.value })
+  list.flatten([
+    profiles,
+    saved,
+    key_accounts.environment_keys(home, store, endpoint, keys),
+  ])
+  |> list.first
+  |> result.unwrap("")
+}
+
+/// What the endpoint's own /models list says about one model: the input
+/// modalities it reads and the reasoning effort names it takes.
+pub type ModelFact {
+  ModelFact(modalities: List(String), efforts: List(String))
+}
+
+/// What the endpoint's own /models list says a model reads and the efforts it
+/// takes, saved when the list is fetched; a text-only model then gets no
+/// images. Other facts come from models.dev as before.
+pub fn lookup(
+  provider: String,
+  model: String,
+  endpoint: Option(String),
+) -> Option(extension.ModelInfo) {
+  use url <- option.then(endpoint)
+  use saved <- option.then(read_facts(settings.home(), url))
+  use facts <- option.then(dict.get(saved, model) |> option.from_result)
+  Some(models.complete_model(
+    extension.ModelInfo(
+      ..extension.blank_model(model, provider),
+      input_modalities: facts.modalities,
+      efforts: types.parse_efforts(facts.efforts),
+      endpoint: Some(url),
+      source: "the endpoint's /models list",
+    ),
+    Some(url),
+  ))
+}
+
+/// The saved facts for `endpoint`, keyed by model id. Older files hold a
+/// bare modality list per model, which still loads with no efforts.
+pub fn read_facts(
+  home: String,
+  endpoint: String,
+) -> Option(dict.Dict(String, ModelFact)) {
+  albedo_file.read(albedo_file.join(home, facts_file(endpoint)))
+  |> result.try(fn(bytes) {
+    json.parse_bits(bytes, facts_decoder()) |> result.replace_error(Nil)
+  })
+  |> option.from_result
+}
+
+pub fn save_facts(
+  home: String,
+  endpoint: String,
+  modalities: List(#(String, List(String))),
+  efforts: List(#(String, List(String))),
+) -> Nil {
+  let path = albedo_file.join(home, facts_file(endpoint))
+  let text = facts_json(modalities, efforts) |> json.to_string
+  let _saved = albedo_file.write_private(path, <<text:utf8>>)
+  Nil
+}
+
+fn facts_decoder() -> decode.Decoder(dict.Dict(String, ModelFact)) {
+  decode.dict(
+    decode.string,
+    decode.one_of(model_fact_decoder(), [
+      decode.map(decode.list(decode.string), fn(modalities) {
+        ModelFact(modalities: modalities, efforts: [])
+      }),
+    ]),
+  )
+}
+
+fn model_fact_decoder() -> decode.Decoder(ModelFact) {
+  use modalities <- decode.field("modalities", decode.list(decode.string))
+  use efforts <- decode.field("efforts", decode.list(decode.string))
+  decode.success(ModelFact(modalities: modalities, efforts: efforts))
+}
+
+fn facts_json(
+  modalities: List(#(String, List(String))),
+  efforts: List(#(String, List(String))),
+) -> json.Json {
+  let modalities = dict.from_list(modalities)
+  let efforts = dict.from_list(efforts)
+  let ids =
+    dict.keys(modalities)
+    |> list.append(dict.keys(efforts))
+    |> list.unique
+    |> list.sort(string.compare)
+  json.object(
+    list.map(ids, fn(id) {
+      #(
+        id,
+        json.object([
+          #(
+            "modalities",
+            json.array(
+              dict.get(modalities, id) |> result.unwrap([]),
+              json.string,
+            ),
+          ),
+          #(
+            "efforts",
+            json.array(dict.get(efforts, id) |> result.unwrap([]), json.string),
+          ),
+        ]),
+      )
+    }),
+  )
+}
+
+/// One file per endpoint, named by a hash of its root url. The prefix stays
+/// `openai-modalities-` so endpoints fetched before efforts existed keep
+/// their saved modalities.
+pub fn facts_file(endpoint: String) -> String {
+  let id = digest.hex(digest.sha256(<<catalog.root(endpoint):utf8>>))
+  "openai-modalities-" <> id <> ".json"
+}
+
+// Keep non-chat entitlements out of every compatible endpoint's picker: a
+// model that lists its outputs is a chat model when it produces text, and the
+// id name filter judges only the models whose row lists none.
+pub fn is_chat_model(
+  id: String,
+  produces: List(#(String, List(String))),
+) -> Bool {
+  id != "auto"
+  && case list.key_find(produces, id) {
+    Ok(outputs) -> list.contains(outputs, "text")
+    Error(Nil) ->
+      !list.any(
+        ["audio", "tts", "realtime", "image", "wan", "asr", "livetranslate"],
+        fn(marker) { string.contains(string.lowercase(id), marker) },
+      )
+  }
+}

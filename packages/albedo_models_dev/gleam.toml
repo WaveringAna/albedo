@@ -13,11 +13,13 @@ gleam_json = ">= 3.1.0 and < 4.0.0"
 albedo_bytes = { path = "../albedo_bytes" }
 albedo_file = { path = "../albedo_file" }
 albedo_model = { path = "../albedo_model" }
+albedo_openai = { path = "../albedo_openai" }
 albedo_process = { path = "../albedo_process" }
 albedo_protect = { path = "../albedo_protect" }
 albedo_sdk = { path = "../albedo_sdk" }
 
 [dev_dependencies]
+albedo_env = { path = "../albedo_env" }
 gleeunit = ">= 1.0.0 and < 2.0.0"
 qcheck = ">= 1.0.5 and < 2.0.0"
 albedo_property = { path = "../albedo_property" }

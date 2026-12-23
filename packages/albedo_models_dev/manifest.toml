@@ -51,8 +51,10 @@ packages = [
 
 [requirements]
 albedo_bytes = { path = "../albedo_bytes" }
+albedo_env = { path = "../albedo_env" }
 albedo_file = { path = "../albedo_file" }
 albedo_model = { path = "../albedo_model" }
+albedo_openai = { path = "../albedo_openai" }
 albedo_process = { path = "../albedo_process" }
 albedo_property = { path = "../albedo_property" }
 albedo_protect = { path = "../albedo_protect" }

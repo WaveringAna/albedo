@@ -4,9 +4,9 @@
 
 import albedo_bytes/ids
 import albedo_env
-import albedo_ext_openai/extension
 import albedo_file
 import albedo_model as types
+import albedo_models_dev/endpoint_models
 import albedo_protect
 import gleam/bit_array
 import gleam/dict
@@ -19,33 +19,33 @@ const catalog =
 
 pub fn saving_and_reading_facts_round_trips_test() -> Nil {
   use home <- with_home
-  extension.save_facts(
+  endpoint_models.save_facts(
     home,
     endpoint,
     [#("claude/claude-opus-5-5", ["text", "image"])],
     [#("claude/claude-opus-5-5", ["low", "medium", "high"])],
   )
-  let assert Some(saved) = extension.read_facts(home, endpoint)
+  let assert Some(saved) = endpoint_models.read_facts(home, endpoint)
   let assert Ok(facts) = dict.get(saved, "claude/claude-opus-5-5")
   assert facts
-    == extension.ModelFact(["text", "image"], ["low", "medium", "high"])
+    == endpoint_models.ModelFact(["text", "image"], ["low", "medium", "high"])
 }
 
 pub fn older_modality_only_files_load_without_efforts_test() -> Nil {
   use home <- with_home
   let assert Ok(Nil) =
     albedo_file.write_private(
-      albedo_file.join(home, extension.facts_file(endpoint)),
+      albedo_file.join(home, endpoint_models.facts_file(endpoint)),
       bit_array.from_string("{\"claude/claude-opus-5-5\":[\"text\",\"image\"]}"),
     )
-  let assert Some(saved) = extension.read_facts(home, endpoint)
+  let assert Some(saved) = endpoint_models.read_facts(home, endpoint)
   let assert Ok(facts) = dict.get(saved, "claude/claude-opus-5-5")
-  assert facts == extension.ModelFact(["text", "image"], [])
+  assert facts == endpoint_models.ModelFact(["text", "image"], [])
 }
 
 pub fn lookup_returns_endpoint_efforts_and_models_dev_context_test() -> Nil {
   use home <- with_home
-  extension.save_facts(
+  endpoint_models.save_facts(
     home,
     endpoint,
     [#("claude/claude-opus-5-5", ["text", "image"])],
@@ -57,7 +57,7 @@ pub fn lookup_returns_endpoint_efforts_and_models_dev_context_test() -> Nil {
       bit_array.from_string(catalog),
     )
   let assert Some(info) =
-    extension.lookup("claude/claude-opus-5-5", Some(endpoint))
+    endpoint_models.lookup("openai", "claude/claude-opus-5-5", Some(endpoint))
   assert info.context_tokens == Some(200_000)
   assert info.max_output_tokens == Some(32_000)
   assert info.input_modalities == ["text", "image"]

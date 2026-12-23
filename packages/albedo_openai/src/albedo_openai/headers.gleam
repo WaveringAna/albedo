@@ -156,3 +156,29 @@ pub fn session_name(
     name, _, _ -> name
   }
 }
+
+/// What a model request says about its sender: `agent`, as the endpoint's
+/// `/models` request names it, and the session in `session-id`, by which a
+/// gateway keeps a conversation on one upstream account and prompt cache. An
+/// empty id, or one that is not plain header text, sends no session.
+pub fn identity(agent: String, session: String) -> List(#(String, String)) {
+  let plain =
+    session != ""
+    && string.to_utf_codepoints(session)
+    |> list.all(is_plain_session_codepoint)
+  case plain {
+    True -> [#("user-agent", agent), #("session-id", session)]
+    False -> [#("user-agent", agent)]
+  }
+}
+
+fn is_plain_session_codepoint(codepoint: UtfCodepoint) -> Bool {
+  let value = string.utf_codepoint_to_int(codepoint)
+  is_ascii_alnum_code(value) || value == 45 || value == 46 || value == 95
+}
+
+fn is_ascii_alnum_code(value: Int) -> Bool {
+  { value >= 48 && value <= 57 }
+  || { value >= 65 && value <= 90 }
+  || { value >= 97 && value <= 122 }
+}

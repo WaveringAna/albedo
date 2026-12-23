@@ -1,13 +1,12 @@
 //// Generic OpenAI-compatible provider authentication and client construction.
 
-import albedo_bytes/digest
 import albedo_ext_openai/accounts
 import albedo_ext_openai/fast
-import albedo_file
 import albedo_model as types
 import albedo_model/cost
 import albedo_model/refusal
 import albedo_models_dev as models
+import albedo_models_dev/endpoint_models
 import albedo_openai
 import albedo_openai/catalog as model_catalog
 import albedo_openai/count
@@ -18,7 +17,6 @@ import albedo_openai/stream as reducer
 import albedo_sdk/extension
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
-import albedo_sdk/model_lists
 import albedo_sdk/network_context
 import albedo_sdk/profiles as configuration
 import albedo_sdk/rotation
@@ -85,12 +83,31 @@ fn list_models(
     "openai", Some(url) -> {
       let home = settings.home()
       case listing_key(home, url, keys) {
-        Ok(key) -> extension.Remote(key, fn() { models(home, url, keys) }, [])
+        Ok(key) ->
+          extension.Remote(
+            key,
+            fn() {
+              endpoint_models.list(
+                home,
+                url,
+                endpoint_models.discovery_key(home, "openai", url, keys),
+                user_agent,
+              )
+            },
+            [],
+          )
         Error(Nil) -> extension.Unlisted
       }
     }
     _, _ -> extension.Unlisted
   }
+}
+
+fn lookup(
+  model: String,
+  endpoint: Option(String),
+) -> Option(extension.ModelInfo) {
+  endpoint_models.lookup("openai", model, endpoint)
 }
 
 fn listing_key(
@@ -106,24 +123,10 @@ fn listing_key(
   case host {
     Some("api.openai.com") | Some("chatgpt.com") -> Error(Nil)
     _ ->
-      Ok(endpoint <> "\u{0000}" <> accounts.discovery_key(home, endpoint, keys))
-  }
-}
-
-fn fetch_models(
-  home: String,
-  endpoint: String,
-  keys: KeyEnvironment,
-) -> Result(#(Int, BitArray), String) {
-  let endpoint = model_catalog.root(endpoint)
-  case endpoint {
-    "" -> Error("no endpoint")
-    _ ->
-      model_lists.fetch(
-        endpoint,
-        accounts.discovery_key(home, endpoint, keys),
-        user_agent,
-        45_000,
+      Ok(
+        endpoint
+        <> "\u{0000}"
+        <> endpoint_models.discovery_key(home, "openai", endpoint, keys),
       )
   }
 }
@@ -398,7 +401,7 @@ fn pool_mode(
           ..exchange,
           headers: list.flatten([
             exchange.headers,
-            identity_headers(session),
+            headers.identity(user_agent, session),
             custom,
           ]),
         ),
@@ -408,33 +411,6 @@ fn pool_mode(
       )
     },
   )
-}
-
-/// What a model request says about its sender: albedo's user agent, as the
-/// endpoint's `/models` request names it, and the session in `session-id`,
-/// which a gateway keeps a conversation on one upstream account and prompt
-/// cache by. An empty id, or one that is not plain header text, sends no
-/// session.
-pub fn identity_headers(session: String) -> List(#(String, String)) {
-  let plain =
-    session != ""
-    && string.to_utf_codepoints(session)
-    |> list.all(is_plain_session_codepoint)
-  case plain {
-    True -> [#("user-agent", user_agent), #("session-id", session)]
-    False -> [#("user-agent", user_agent)]
-  }
-}
-
-fn is_plain_session_codepoint(codepoint: UtfCodepoint) -> Bool {
-  let value = string.utf_codepoint_to_int(codepoint)
-  is_ascii_alnum_code(value) || value == 45 || value == 46 || value == 95
-}
-
-fn is_ascii_alnum_code(value: Int) -> Bool {
-  { value >= 48 && value <= 57 }
-  || { value >= 65 && value <= 90 }
-  || { value >= 97 && value <= 122 }
 }
 
 /// The user agent of every request this extension sends.
@@ -519,158 +495,5 @@ fn lookup_session_name(db: storage.Storage, session: String) -> String {
     Ok([names, ..]) ->
       headers.session_name(names.given, names.family, names.title)
     _ -> ""
-  }
-}
-
-fn models(
-  home: String,
-  endpoint: String,
-  keys: KeyEnvironment,
-) -> Result(List(String), String) {
-  use #(status, body) <- result.try(fetch_models(home, endpoint, keys))
-  case status {
-    200 -> {
-      let produces = model_catalog.output_modalities(body)
-      use ids <- result.map(
-        model_catalog.ids(body, fn(id) { is_chat_model(id, produces) }),
-      )
-      save_facts(
-        home,
-        endpoint,
-        model_catalog.input_modalities(body),
-        model_catalog.efforts(body),
-      )
-      ids
-    }
-    _ -> Error("endpoint returned HTTP " <> int.to_string(status))
-  }
-}
-
-/// What the endpoint's own /models list says about one model: the input
-/// modalities it reads and the reasoning effort names it takes.
-pub type ModelFact {
-  ModelFact(modalities: List(String), efforts: List(String))
-}
-
-/// What the endpoint's own /models list says a model reads and the efforts it
-/// takes, saved when the list is fetched; a text-only model then gets no
-/// images. Other facts come from models.dev as before.
-pub fn lookup(
-  model: String,
-  endpoint: Option(String),
-) -> Option(extension.ModelInfo) {
-  use url <- option.then(endpoint)
-  use saved <- option.then(read_facts(settings.home(), url))
-  use facts <- option.then(dict.get(saved, model) |> option.from_result)
-  Some(models.complete_model(
-    extension.ModelInfo(
-      ..extension.blank_model(model, "openai"),
-      input_modalities: facts.modalities,
-      efforts: types.parse_efforts(facts.efforts),
-      endpoint: Some(url),
-      source: "the endpoint's /models list",
-    ),
-    Some(url),
-  ))
-}
-
-/// The saved facts for `endpoint`, keyed by model id. Older files hold a
-/// bare modality list per model, which still loads with no efforts.
-pub fn read_facts(
-  home: String,
-  endpoint: String,
-) -> Option(dict.Dict(String, ModelFact)) {
-  albedo_file.read(albedo_file.join(home, facts_file(endpoint)))
-  |> result.try(fn(bytes) {
-    json.parse_bits(bytes, facts_decoder()) |> result.replace_error(Nil)
-  })
-  |> option.from_result
-}
-
-pub fn save_facts(
-  home: String,
-  endpoint: String,
-  modalities: List(#(String, List(String))),
-  efforts: List(#(String, List(String))),
-) -> Nil {
-  let path = albedo_file.join(home, facts_file(endpoint))
-  let text = facts_json(modalities, efforts) |> json.to_string
-  let _saved = albedo_file.write_private(path, <<text:utf8>>)
-  Nil
-}
-
-fn facts_decoder() -> decode.Decoder(dict.Dict(String, ModelFact)) {
-  decode.dict(
-    decode.string,
-    decode.one_of(model_fact_decoder(), [
-      decode.map(decode.list(decode.string), fn(modalities) {
-        ModelFact(modalities: modalities, efforts: [])
-      }),
-    ]),
-  )
-}
-
-fn model_fact_decoder() -> decode.Decoder(ModelFact) {
-  use modalities <- decode.field("modalities", decode.list(decode.string))
-  use efforts <- decode.field("efforts", decode.list(decode.string))
-  decode.success(ModelFact(modalities: modalities, efforts: efforts))
-}
-
-fn facts_json(
-  modalities: List(#(String, List(String))),
-  efforts: List(#(String, List(String))),
-) -> json.Json {
-  let modalities = dict.from_list(modalities)
-  let efforts = dict.from_list(efforts)
-  let ids =
-    dict.keys(modalities)
-    |> list.append(dict.keys(efforts))
-    |> list.unique
-    |> list.sort(string.compare)
-  json.object(
-    list.map(ids, fn(id) {
-      #(
-        id,
-        json.object([
-          #(
-            "modalities",
-            json.array(
-              dict.get(modalities, id) |> result.unwrap([]),
-              json.string,
-            ),
-          ),
-          #(
-            "efforts",
-            json.array(dict.get(efforts, id) |> result.unwrap([]), json.string),
-          ),
-        ]),
-      )
-    }),
-  )
-}
-
-/// One file per endpoint, named by a hash of its root url. The prefix stays
-/// `openai-modalities-` so endpoints fetched before efforts existed keep
-/// their saved modalities.
-pub fn facts_file(endpoint: String) -> String {
-  let id = digest.hex(digest.sha256(<<model_catalog.root(endpoint):utf8>>))
-  "openai-modalities-" <> id <> ".json"
-}
-
-// Keep non-chat entitlements out of every compatible endpoint's picker: a
-// model that lists its outputs is a chat model when it produces text, and the
-// id name filter judges only the models whose row lists none.
-pub fn is_chat_model(
-  id: String,
-  produces: List(#(String, List(String))),
-) -> Bool {
-  id != "auto"
-  && case list.key_find(produces, id) {
-    Ok(outputs) -> list.contains(outputs, "text")
-    Error(Nil) ->
-      !list.any(
-        ["audio", "tts", "realtime", "image", "wan", "asr", "livetranslate"],
-        fn(marker) { string.contains(string.lowercase(id), marker) },
-      )
   }
 }
