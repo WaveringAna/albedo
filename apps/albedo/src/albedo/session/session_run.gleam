@@ -298,13 +298,13 @@ fn salvage_fn(
   messages: Messages(message),
   waiting timeout: Int,
 ) -> fn(String) -> Result(#(Int, List(types.Input)), String) {
-  fn(reason) {
+  fn(note) {
     confirm_committed(
       owner,
       ledger,
       "salvage",
       waiting: timeout,
-      sending: fn(answer, ack) { messages.salvage(run_id, reason, answer, ack) },
+      sending: fn(answer, ack) { messages.salvage(run_id, note, answer, ack) },
     )
   }
 }

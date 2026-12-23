@@ -32,7 +32,7 @@ pub type Ending {
   Stopped
   /// The turn failed with this error.
   Failed(String)
-  /// The stream broke for this reason; the turn goes on after it.
+  /// The stream broke and the turn goes on after this note.
   CutOff(String)
 }
 
@@ -233,12 +233,7 @@ fn note(
 ) -> Option(#(types.Input, transcript.Kind)) {
   let said = case ending, kept {
     Stopped, _ -> Some("The user stopped this response here.")
-    CutOff(reason), True ->
-      Some(
-        "Your response was cut off here ("
-        <> reason
-        <> "). Continue from where it stopped.",
-      )
+    CutOff(said), True -> Some(said)
     Failed(error), True ->
       Some("This response stopped here: " <> bounded(error))
     Failed(_), False | CutOff(_), False -> None

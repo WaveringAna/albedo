@@ -107,7 +107,12 @@ fn expected(
 pub fn repeats_are_reported_at_every_limit_test() -> Nil {
   let generator = qcheck.tuple2(steps(), qcheck.bounded_int(2, 4))
   use #(steps, limit) <- albedo_property.run(300, generator)
-  let watch = repetition.with_settings(Settings(settings.Limited(limit), 80))
+  let watch =
+    repetition.with_settings(Settings(
+      settings.Limited(limit),
+      80,
+      settings.Unlimited,
+    ))
   let #(_, reports) =
     list.fold(steps, #(watch, []), fn(state, cells) {
       let #(watch, reports) = state
@@ -120,7 +125,12 @@ pub fn repeats_are_reported_at_every_limit_test() -> Nil {
 /// An unlimited setting never reports.
 pub fn an_unlimited_watch_never_reports_test() -> Nil {
   use steps <- albedo_property.run(50, steps())
-  let watch = repetition.with_settings(Settings(settings.Unlimited, 80))
+  let watch =
+    repetition.with_settings(Settings(
+      settings.Unlimited,
+      80,
+      settings.Unlimited,
+    ))
   let _ =
     list.fold(steps, watch, fn(watch, cells) {
       let #(watch, report) = repetition.step(watch, cells)

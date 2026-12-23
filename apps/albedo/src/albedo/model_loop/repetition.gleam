@@ -13,7 +13,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 
 pub type Settings {
-  Settings(steps: settings.Limit, similarity: Int)
+  Settings(steps: settings.Limit, similarity: Int, text: settings.Limit)
 }
 
 /// A python cell one step ran: its code and the bindings its trace says it
@@ -122,13 +122,25 @@ fn similar(last: Step, step: Step, found: Settings) -> Bool {
 fn load() -> Settings {
   case settings.load_section(section()) {
     Ok(found) -> found
-    Error(_) -> Settings(settings.Limited(default_steps), default_similarity)
+    Error(_) ->
+      Settings(
+        settings.Limited(default_steps),
+        default_similarity,
+        settings.Limited(default_text),
+      )
   }
+}
+
+/// How many bytes of repeated text stop a stream (`runaway.looping`).
+pub fn text_limit() -> settings.Limit {
+  load().text
 }
 
 const default_steps = 8
 
 const default_similarity = 80
+
+const default_text = 2048
 
 fn steps_setting() -> settings.Setting(settings.Limit) {
   settings.limit(
@@ -152,17 +164,33 @@ fn similarity_setting() -> settings.Setting(Int) {
   )
 }
 
+fn text_setting() -> settings.Setting(settings.Limit) {
+  settings.limit(
+    "text",
+    "repeating text",
+    "How many bytes of one short text written over and over stop a reply, which then goes on from there. -1 never stops it.",
+    settings.Limited(default_text),
+    256,
+    1_000_000,
+  )
+}
+
 /// The `repetition` section, which the daemon declares itself.
 pub fn section() -> settings.Section(Settings) {
   settings.section(
     "repetition",
     "repeating steps",
     settings.Agents,
-    [settings.field(steps_setting()), settings.field(similarity_setting())],
+    [
+      settings.field(steps_setting()),
+      settings.field(similarity_setting()),
+      settings.field(text_setting()),
+    ],
     {
       use steps <- settings.value(steps_setting())
       use similarity <- settings.value(similarity_setting())
-      decode.success(Settings(steps, similarity))
+      use text <- settings.value(text_setting())
+      decode.success(Settings(steps, similarity, text))
     },
     Ok,
   )

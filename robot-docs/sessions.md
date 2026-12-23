@@ -237,6 +237,22 @@ commits any recovered text and thinking matching the transcript's current
 retention window. Persistence and recovery can fail, so callers must handle the
 returned results rather than infer success from a requested transition.
 
+### Repeating text
+
+A model can get stuck writing the same few characters until it reaches its
+output limit.
+[`runaway.gleam`](../apps/albedo/src/albedo/model_loop/runaway.gleam) watches
+the text and thinking of each stream and stops it once its last `text` bytes are
+one unit of at most 64 bytes repeated. `text` is a setting in the `repetition`
+section, 2048 by default, and `-1` turns the watch off. Call arguments are not
+watched, because code and data may repeat on purpose.
+
+The stopped call fails with `types.Looped` and follows the path of a stream that
+broke: `retry_stream` spends an attempt on it, salvage commits what it wrote,
+repeats included, and the turn goes on from there. Its note tells the model not
+to continue the repeated text, where the note for a broken stream asks it to
+continue (`model_request.cut_off`).
+
 ### Status phase and safety halts
 
 A session's status phase

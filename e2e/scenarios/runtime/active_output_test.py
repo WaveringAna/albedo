@@ -203,7 +203,8 @@ def test_crashed_daemon_recovers_spilled_text_output() -> None:
         Provider(lambda _: Reply("text", value="unused")) as provider,
         Albedo(provider) as app,
     ):
-        prefix = "spilled crash prefix " * 4000
+        # Numbered, because a reply that repeats itself is cut off.
+        prefix = "".join(f"spilled crash prefix {n} " for n in range(4000))
         paused = PausedOutput(app, provider, [prefix])
         try:
             wait_until(

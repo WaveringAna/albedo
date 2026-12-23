@@ -1368,6 +1368,8 @@ pub type Error {
   InvalidEvent(String)
   EventTooLarge
   UnexpectedEnd
+  /// The model wrote the same text over and over until albedo stopped it.
+  Looped
   Unsupported(String)
   /// The provider answered with a failure, decoded once by the wire that
   /// spoke to it. `status` is the HTTP status when one carried it; `detail` is

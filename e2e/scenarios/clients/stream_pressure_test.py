@@ -17,7 +17,8 @@ from typing import Any
 from harness import Albedo, Provider, Reply, latest_user, text
 from scenario_support._ws_support import EventSocket
 
-LONG_ANSWER = "session pressure " * 250000
+# Numbered, because a reply that repeats itself is cut off.
+LONG_ANSWER = "".join(f"session pressure {n} " for n in range(200000))
 SHORT_ANSWER = "model completed under pressure"
 
 

@@ -30,6 +30,7 @@ pub fn describe(error: Error) -> String {
     types.InvalidEvent(message) -> "invalid event: " <> message
     types.EventTooLarge -> "event too large"
     types.UnexpectedEnd -> "unexpected end of stream"
+    types.Looped -> "the model kept writing the same text"
     types.Unsupported(message) -> "unsupported: " <> message
   }
 }

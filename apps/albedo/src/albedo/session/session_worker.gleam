@@ -214,7 +214,7 @@ pub fn handle_commit(
 pub fn handle_salvage(
   state: State(message),
   id: String,
-  reason: String,
+  note: String,
   answer: Subject(Result(#(Int, List(types.Input)), String)),
   ack: Subject(Nil),
 ) -> actor.Next(State(message), message) {
@@ -222,7 +222,7 @@ pub fn handle_salvage(
   case turn.owner(state.activity, id) {
     Some(run) if !run.cancelled -> {
       let #(state, write) =
-        session_salvage.gather(state, run, session_salvage.CutOff(reason))
+        session_salvage.gather(state, run, session_salvage.CutOff(note))
       session_state.write_then(state, write, fn(state, written) {
         process.send(answer, result.map(written, salvaged_reply))
         session_salvage.remember(state, written |> result.unwrap(None))

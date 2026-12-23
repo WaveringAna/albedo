@@ -13,6 +13,7 @@ import albedo/model_loop/history_prefix
 import albedo/model_loop/measured
 import albedo/model_loop/model_request
 import albedo/model_loop/repetition
+import albedo/model_loop/runaway
 import albedo/model_loop/tool_step.{type Told, type ToolStep, ToolStep}
 import albedo/observation/events as view
 import albedo/observation/stream_trace
@@ -32,6 +33,7 @@ import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/message_content
 import albedo_sdk/projection
+import albedo_sdk/settings
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/bool
@@ -118,9 +120,9 @@ pub type Loop {
     warned_small: Bool,
     /// How often a `Stopping` hook already kept this turn going.
     held: Int,
-    /// Commits what a provider attempt that failed for this reason streamed,
-    /// with a note to continue from it, and answers what it wrote: nothing
-    /// when the attempt showed nothing.
+    /// Commits what a failed provider attempt streamed, with this note to go
+    /// on from it, and answers what it wrote: nothing when the attempt showed
+    /// nothing.
     salvage: fn(String) -> Result(#(Int, List(types.Input)), String),
     /// Attempts this step already spent on streams that broke after showing
     /// output; its next call counts its retries on from them.
@@ -1415,6 +1417,21 @@ fn first_output(
   responding(kind, publish)
 }
 
+/// Stops a stream whose text keeps repeating, and marks why it stopped.
+fn stop_looping(
+  control: types.Control,
+  limit: settings.Limit,
+  event: types.Event,
+  trace: stream_trace.Trace,
+) -> types.Control {
+  use <- bool.guard(
+    when: control == types.Stop || !runaway.looping(limit, event),
+    return: control,
+  )
+  stream_trace.mark_looped(trace)
+  types.Stop
+}
+
 /// A provider that answers whole streams no output to announce.
 fn whole_output(
   outcome: Result(types.Turn, types.Error),
@@ -1499,6 +1516,8 @@ fn call(
           ..request,
           options: types.Options(..request.options, thread:),
         )
+      let text_limit = repetition.text_limit()
+      runaway.reset()
       let streamed =
         state.upstream.stream(threaded, fn(event) {
           let silent = !stream_trace.answered(trace)
@@ -1511,6 +1530,13 @@ fn call(
             attempt,
           )
           |> first_output(silent, trace, kind, publish)
+          |> stop_looping(text_limit, event, trace)
+        })
+        |> result.map_error(fn(error) {
+          case error, stream_trace.looped(trace) {
+            types.Cancelled, True -> types.Looped
+            _, _ -> error
+          }
         })
       let outcome = model_request.claim_stream_result(gate, streamed)
       whole_output(outcome, trace, kind, publish)
@@ -1897,7 +1923,7 @@ pub fn retry_stream(
       let reason = model_request.retry_reason(error)
       let delay = int.bitwise_shift_left(250, attempt - 1)
       // Before the retry notice, which discards the attempt's live output.
-      let #(salvage_ts, kept) = case salvage(reason) {
+      let #(salvage_ts, kept) = case salvage(model_request.cut_off(error)) {
         Ok(kept) -> kept
         Error(error) -> {
           log.warning(

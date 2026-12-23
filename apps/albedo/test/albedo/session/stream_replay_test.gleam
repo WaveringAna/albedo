@@ -19,6 +19,7 @@ import albedo_model as types
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/erlang/process
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
@@ -88,12 +89,18 @@ pub fn an_evicted_cursor_resets_in_the_same_generation_test() -> Nil {
   turn(harness, "oldest prompt")
   let old = cursor(harness)
   // Alternating thinking and text never merge, so 300 events evict the
-  // count-limited window.
+  // count-limited window. They are numbered because a reply that repeats
+  // itself is cut off.
   let events =
-    list.flatten(list.repeat(
-      [types.ThinkingDelta("thought "), types.TextDelta(0, 0, "answer ")],
-      150,
-    ))
+    list.repeat(Nil, 150)
+    |> list.index_map(fn(_, index) {
+      let number = int.to_string(index) <> " "
+      [
+        types.ThinkingDelta("thought " <> number),
+        types.TextDelta(0, 0, "answer " <> number),
+      ]
+    })
+    |> list.flatten
   h.push(harness, [h.Reply(events, h.Ends(h.text_turn("done")))])
   let _ = h.say(harness, "newest prompt")
   h.idle(harness, 10_000)

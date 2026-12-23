@@ -76,6 +76,35 @@ pub fn a_broken_stream_resumes_from_what_it_showed_test() -> Nil {
   h.stop(harness)
 }
 
+/// A model that writes dots forever is stopped, keeps what it wrote before
+/// them, and is told not to go on with them.
+pub fn a_reply_stuck_on_dots_is_cut_off_and_goes_on_test() -> Nil {
+  let dots = list.repeat(types.TextDelta(0, 0, ".\n\n"), 5000)
+  let harness =
+    h.start(
+      [
+        h.Reply(
+          [types.TextDelta(0, 0, "saving it now "), ..dots],
+          h.Ends(h.text_turn("never reached")),
+        ),
+        h.text("saved"),
+      ],
+      [],
+    )
+  let _ = h.say(harness, "save the game")
+  h.idle(harness, 20_000)
+  let assert [_, second] = h.requests(harness)
+  let assert [_, partial, note] = texts(second.input)
+  assert string.contains(partial, "saving it now")
+  assert string.length(partial) < 6000
+  assert string.contains(note, "Do not continue that text")
+  let kept = transcript_text(harness)
+  assert count_containing(kept, continue_note) == 0
+  assert count_containing(kept, "never reached") == 0
+  assert count_containing(kept, "saved") == 1
+  h.stop(harness)
+}
+
 /// A chat stream that ends with `[DONE]` before any finish reason, having
 /// shown nothing, is sent again unchanged and leaves no trace.
 pub fn an_empty_broken_attempt_is_sent_again_unchanged_test() -> Nil {

@@ -413,8 +413,8 @@ pub type Message {
     Subject(Result(#(Int, Option(Int)), String)),
     Subject(Nil),
   )
-  /// The worker's stream broke for this reason after it showed output, and
-  /// the turn goes on from that output.
+  /// The worker's stream broke after it showed output, and the turn goes on
+  /// from that output and this note.
   Salvage(
     String,
     String,
@@ -2521,8 +2521,8 @@ fn handle(
         answer,
         ack,
       )
-    Salvage(id, reason, answer, ack) ->
-      session_worker.handle_salvage(state, id, reason, answer, ack)
+    Salvage(id, note, answer, ack) ->
+      session_worker.handle_salvage(state, id, note, answer, ack)
     Landed(continue) -> handle_landed(state, continue)
     // The running turn takes what steers it from the inbox at each step; what
     // waits for the turn to end stays there and starts the next one.

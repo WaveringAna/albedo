@@ -67,10 +67,12 @@ const thinking = 3
 
 const output = 4
 
+const looped_cell = 5
+
 /// A trace for a call that starts at `started_ms`, made by the process that
 /// will read what it reported.
 pub fn new(started_ms: Int) -> Trace {
-  Trace(atomic.new(4), started_ms, process.new_subject())
+  Trace(atomic.new(5), started_ms, process.new_subject())
 }
 
 /// Counts one streamed event, arriving at `now_ms`. What the response
@@ -157,6 +159,15 @@ fn note(reported: Reported, event: types.Event, at_ms: Int) -> Reported {
 pub fn answered(trace: Trace) -> Bool {
   let Trace(counters, _, _) = trace
   atomic.get(counters, thinking) + atomic.get(counters, output) > 0
+}
+
+/// Remembers that the call was stopped for repeating itself.
+pub fn mark_looped(trace: Trace) -> Nil {
+  atomic.put(trace.counters, looped_cell, 1)
+}
+
+pub fn looped(trace: Trace) -> Bool {
+  atomic.get(trace.counters, looped_cell) == 1
 }
 
 /// What the call has streamed so far.

@@ -100,6 +100,7 @@ pub fn failure(error: types.Error) -> String {
     types.Cancelled -> "cancelled"
     types.EventTooLarge -> "a streamed event was too large"
     types.UnexpectedEnd -> "the stream ended before the answer did"
+    types.Looped -> "the model kept writing the same text"
   }
 }
 

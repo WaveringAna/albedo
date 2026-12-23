@@ -167,6 +167,7 @@ pub fn retryable(error: types.Error) -> Bool {
     types.ConnectionError(_)
     | types.Timeout(..)
     | types.UnexpectedEnd
+    | types.Looped
     | types.Refused(types.Unavailable, ..) -> True
     _ -> False
   }
@@ -192,7 +193,20 @@ pub fn retry_reason(error: types.Error) -> String {
       "provider unavailable: " <> int.to_string(code)
     types.Refused(types.Unavailable, None, _) -> "provider unavailable"
     types.UnexpectedEnd -> "unexpected end of provider stream"
+    types.Looped -> "the model kept writing the same text"
     _ -> "transient provider request failure"
+  }
+}
+
+/// What the model reads after the part of its reply that `error` cut off.
+pub fn cut_off(error: types.Error) -> String {
+  case error {
+    types.Looped ->
+      "Your response was cut off here because it kept writing the same text over and over. Do not continue that text: go on with what you meant to do next."
+    _ ->
+      "Your response was cut off here ("
+      <> retry_reason(error)
+      <> "). Continue from where it stopped."
   }
 }
 

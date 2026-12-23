@@ -58,6 +58,7 @@ fn error() -> Generator(types.Error) {
     qcheck.return(types.Timeout(types.AwaitingFirstEvent, 1000)),
     qcheck.return(types.Timeout(types.Streaming, 1000)),
     qcheck.return(types.UnexpectedEnd),
+    qcheck.return(types.Looped),
     qcheck.return(types.Refused(types.Unavailable, Some(503), "busy")),
     qcheck.return(types.Refused(types.ContextTooLong, None, "too long")),
     qcheck.return(types.InvalidRequest("bad")),
@@ -108,6 +109,7 @@ fn transient(error: types.Error) -> Bool {
     types.ConnectionError(_)
     | types.Timeout(..)
     | types.UnexpectedEnd
+    | types.Looped
     | types.Refused(types.Unavailable, ..) -> True
     _ -> False
   }
