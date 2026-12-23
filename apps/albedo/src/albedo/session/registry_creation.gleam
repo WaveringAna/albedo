@@ -539,16 +539,22 @@ pub fn selected_effort(
   )
   let efforts = session_provider.model_efforts(host, home, provider, model)
   case supplied {
-    None -> {
-      use _ <- result.try(session_provider.validate_effort(
-        host,
-        home,
-        provider,
-        model,
-        Some("inherit"),
-      ))
-      Ok(Some("inherit"))
-    }
+    None ->
+      case
+        session_provider.validate_effort(
+          host,
+          home,
+          provider,
+          model,
+          Some("inherit"),
+        )
+      {
+        Ok(Nil) -> Ok(Some("inherit"))
+        // Nobody asked for the profile's level, so a model without it starts
+        // on its own default.
+        Error(refusal.SavedEffortUnsupported) -> Ok(Some("default"))
+        Error(reason) -> Error(reason)
+      }
     Some("inherit") | Some("default") -> {
       use _ <- result.try(session_provider.validate_effort(
         host,

@@ -4,7 +4,7 @@
 //// only the session, or keeps a prepared request built for the old model; a
 //// refused model or effort that still changes the configuration; an effort
 //// the new model does not list accepted, including the profile's inherited
-//// one; a busy session accepting a model command, even an unchanged one;
+//// one, or a new session refused for that inherited level; a busy session accepting a model command, even an unchanged one;
 //// saved intent (`default`, or a legacy null) that a restart
 //// or model switch turns into a different request effort. The commands go
 //// through `command_state`, as the kernel's `commands` binding calls them,
@@ -14,9 +14,11 @@
 
 import albedo/history/conversation
 import albedo/observation/context_snapshot
+import albedo/refusal
 import albedo/runtime
 import albedo/session
 import albedo/session/command_state
+import albedo/session/registry_creation
 import albedo/session/session_configuration as config
 import albedo/support/turn_harness as h
 import albedo_file
@@ -107,6 +109,23 @@ fn patch(harness: h.Harness, effort: Option(Option(String))) -> Nil {
       None,
     )
   Nil
+}
+
+pub fn a_new_session_starts_on_a_model_without_the_profiles_level_test() -> Nil {
+  let harness = h.start_with_catalog([], [], catalog())
+  let starting = fn(model, supplied) {
+    registry_creation.selected_effort(
+      harness.host,
+      harness.home,
+      configuration(harness).provider_profile,
+      model,
+      supplied,
+    )
+  }
+  assert starting("first", None) == Ok(Some("inherit"))
+  assert starting("third", None) == Ok(Some("default"))
+  assert starting("third", Some("inherit"))
+    == Error(refusal.SavedEffortUnsupported)
 }
 
 pub fn a_tier_is_validated_by_the_extension_and_cleared_on_a_model_switch_test() -> Nil {

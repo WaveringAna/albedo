@@ -232,12 +232,12 @@ the turn's effort because they read the turn's cached prefix. A generated title
 asks for `none`, which a provider sends as the lowest level the model takes. The
 request ledger records the effort a request asked for.
 
-New sessions save `inherit` when effort is omitted or null. Existing saved
-levels remain explicit overrides. Existing null choices retain their legacy
-omission behavior, and Codex's legacy null choice still sends `medium` to match
-its earlier encoder. See
-[session settings](settings.md#session-configuration-and-catalog) for the
-persistence and validation owners.
+New sessions save `inherit` when effort is omitted or null, or `default` when
+the model does not offer the profile's saved level. Existing saved levels remain
+explicit overrides. Existing null choices retain their legacy omission behavior,
+and Codex's legacy null choice still sends `medium` to match its earlier
+encoder. See [session settings](settings.md#session-configuration-and-catalog)
+for the persistence and validation owners.
 
 The clients annotate the actual default level in their reasoning menus. They
 show a provider-default entry only when its level is unknown, and display the
