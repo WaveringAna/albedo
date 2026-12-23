@@ -229,11 +229,12 @@ pictures and compaction frames alike, and newest last within one message. Each
 message that loses older pictures gets
 `[N image(s) omitted: newer images fill this request's image limit]`. A tool
 result keeps its call ID and its text, and the trim leaves the transcript alone,
-so a model with a larger count sees them again. Pictures are not refused on arrival. Dropping one for each new one would
-break the cached prefix at the oldest picture on every request, so they go in
-batches of a tenth of the count. The batches are counted from the first picture,
-which leaves the oldest one sent in place until the next batch goes. A text-only
-model's `max_images` of 0 is handled by `readable_input`'s own note instead.
+so a model with a larger count sees them again. Pictures are not refused on
+arrival. Dropping one for each new one would break the cached prefix at the
+oldest picture on every request, so they go in batches of a tenth of the count.
+The batches are counted from the first picture, which leaves the oldest one sent
+in place until the next batch goes. A text-only model's `max_images` of 0 is
+handled by `readable_input`'s own note instead.
 
 A body refused by a provider as too large is compacted and resent just as a
 prompt past the context window is
