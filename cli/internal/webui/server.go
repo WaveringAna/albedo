@@ -110,21 +110,19 @@ func loadSignInKey() (string, error) {
 	return key, nil
 }
 
-// BindIdentity configures proof and shutdown for this gateway before it serves.
-// It returns the secret to include in the gateway manifest.
-func (s *Server) BindIdentity(pid int, stop func()) string {
+// BindIdentity configures proof and shutdown for this gateway before it serves,
+// and origin as where links that leave the app point when the page was opened
+// on loopback. It returns the secret to include in the gateway manifest.
+func (s *Server) BindIdentity(pid int, origin string, stop func()) string {
 	secret := NewGatewaySecret()
 	s.identity = &Identity{Secret: secret, PID: pid, Stop: stop}
+	s.linkOrigin = origin
 	return secret
 }
 
 // Key returns the sign-in key for launch links, or an empty string when sign-in
 // is disabled.
 func (s *Server) Key() string { return s.key }
-
-// SetLinkOrigin sets where links that leave the app point when the page was
-// opened on loopback. Call it before serving.
-func (s *Server) SetLinkOrigin(origin string) { s.linkOrigin = origin }
 
 func (s *Server) allowRequest(w http.ResponseWriter, r *http.Request) bool {
 	if !s.allowed(r.Host) {

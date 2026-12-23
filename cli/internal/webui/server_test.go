@@ -1132,7 +1132,7 @@ func TestTheGatewayMarksThePageItServes(t *testing.T) {
 func TestALoopbackPageLearnsWhereLinksPoint(t *testing.T) {
 	server, _ := newServer(t, nil)
 	server.Answer("::1", "albedo.example.ts.net")
-	server.SetLinkOrigin("http://100.64.0.8:4317")
+	server.BindIdentity(os.Getpid(), "http://100.64.0.8:4317", nil)
 	page := "<!doctype html><html><head><title>albedo</title></head></html>"
 	if err := os.WriteFile(filepath.Join(server.dist, "index.html"), []byte(page), 0o600); err != nil {
 		t.Fatal(err)
@@ -1233,7 +1233,7 @@ func TestAGatewayWithoutSignInRefusesProxiedRequests(t *testing.T) {
 // command might not pass, and only for the secret it was given.
 func TestTheGatewayProvesItOwnsItsManifest(t *testing.T) {
 	server, _ := newServer(t, nil)
-	secret := server.BindIdentity(os.Getpid(), nil)
+	secret := server.BindIdentity(os.Getpid(), "", nil)
 	listener := httptest.NewServer(server)
 	t.Cleanup(listener.Close)
 	manifest := Manifest{URL: listener.URL, PID: os.Getpid(), Secret: secret}

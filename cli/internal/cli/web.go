@@ -229,8 +229,7 @@ func runPublishedWebGateway(cmd *cobra.Command, deps Dependencies, listener net.
 	// CLI cannot signal it through a PID-bound handle (stopGateway).
 	ctx, shutdown := context.WithCancel(cmd.Context())
 	defer shutdown()
-	server.SetLinkOrigin(manifest.Origin)
-	manifest.Secret = server.BindIdentity(manifest.PID, shutdown)
+	manifest.Secret = server.BindIdentity(manifest.PID, manifest.Origin, shutdown)
 	cleanupManifest, err := publishWebManifest(manifest)
 	if err != nil {
 		return err
