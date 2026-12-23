@@ -36,6 +36,8 @@ type Message {
     stop: String,
     input_tokens: Int,
     output_tokens: Int,
+    /// Whether the input count comes in `message_delta`, after a zero.
+    counted_last: Bool,
   )
 }
 
@@ -153,6 +155,10 @@ fn encode(message: Message, interleave: Bool) -> List(String) {
       |> list.flatten
     True -> list.flatten([starts, alternate(deltas), stops])
   }
+  let #(opening_count, closing_count) = case message.counted_last {
+    False -> #(message.input_tokens, [])
+    True -> #(0, [#("input_tokens", json.int(message.input_tokens))])
+  }
   list.flatten([
     [
       event("message_start", [
@@ -163,7 +169,7 @@ fn encode(message: Message, interleave: Bool) -> List(String) {
             #(
               "usage",
               json.object([
-                #("input_tokens", json.int(message.input_tokens)),
+                #("input_tokens", json.int(opening_count)),
                 #("output_tokens", json.int(1)),
               ]),
             ),
@@ -177,7 +183,10 @@ fn encode(message: Message, interleave: Bool) -> List(String) {
         #("delta", json.object([#("stop_reason", json.string(message.stop))])),
         #(
           "usage",
-          json.object([#("output_tokens", json.int(message.output_tokens))]),
+          json.object([
+            #("output_tokens", json.int(message.output_tokens)),
+            ..closing_count
+          ]),
         ),
       ]),
       event("message_stop", []),
@@ -394,7 +403,8 @@ fn message() -> Generator(Message) {
     False -> one_of(["end_turn", "stop_sequence"])
   })
   use input_tokens <- qcheck.bind(qcheck.bounded_int(0, 1000))
-  use output_tokens <- qcheck.map(qcheck.bounded_int(0, 1000))
+  use output_tokens <- qcheck.bind(qcheck.bounded_int(0, 1000))
+  use counted_last <- qcheck.map(qcheck.bool())
   // Tool ids are unique, as Anthropic's are.
   let blocks =
     list.index_map(blocks, fn(block, index) {
@@ -404,7 +414,7 @@ fn message() -> Generator(Message) {
         other -> other
       }
     })
-  Message(blocks, stop, input_tokens, output_tokens)
+  Message(blocks, stop, input_tokens, output_tokens, counted_last)
 }
 
 fn block() -> Generator(Block) {

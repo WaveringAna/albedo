@@ -176,8 +176,11 @@ fn apply(
         decode.run(value, decode.at(["usage", "output_tokens"], decode.int))
         |> option.from_result
       let usage = case state.usage, output {
+        // Albedo's proxy learns the input count last, so it opens with zeros.
+        None, Some(_) | Some(types.Usage(input_tokens: 0, ..)), Some(_) ->
+          decode.run(value, decode.at(["usage"], usage_decoder()))
+          |> option.from_result
         Some(old), Some(n) -> Some(types.Usage(..old, output_tokens: n))
-        None, Some(n) -> Some(types.Usage(0, n, None, None, None, None, None))
         _, None -> state.usage
       }
       emit(
