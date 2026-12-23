@@ -172,12 +172,13 @@ pub const any_images =
 /// Anthropic takes an 8000px image alone, but once a request carries more
 /// than 20 images every one of them, old turns and tool results included,
 /// must fit in 2000px. A working session passes 20 quickly, so that is the
-/// bound an image is held to from the start. A request carries at most 100.
+/// bound an image is held to from the start. A request carries at most 600.
+/// The models with a 200k window take 100, which the model facts state.
 /// It is Anthropic's rule, so it follows the model family to every route.
 pub const anthropic_images =
   ImageLimits(
     max_edge: 2000,
-    max_images: Some(100),
+    max_images: Some(600),
     vision: anthropic_vision,
     media: [],
     frame_rate: False,
@@ -311,11 +312,17 @@ fn sampled(most: Option(Float), image: Image) -> #(Image, String) {
 /// clips are refused on arrival. this trims only a history already over the
 /// budget, after a switch to a smaller one, to larger copies or originals, or
 /// with ffmpeg gone. a clip past the per-clip cap goes too. pictures past
-/// `max_images` go oldest first; the transcript keeps them all.
+/// `max_images` go oldest first, a batch at a time. only the request loses them.
 pub fn within_request_budget(
   inputs: List(Input),
   limits: ImageLimits,
 ) -> List(Input) {
+  let held = list.fold(inputs, 0, fn(held, input) { held + pictures_in(input) })
+  let limits =
+    ImageLimits(
+      ..limits,
+      max_images: option.map(limits.max_images, pictures_kept(held, _)),
+    )
   inputs
   |> list.reverse
   |> list.map_fold(Spent(0, 0), fn(spent, input) {
@@ -336,6 +343,23 @@ pub fn within_request_budget(
   })
   |> pair.second
   |> list.reverse
+}
+
+fn pictures_in(input: Input) -> Int {
+  case input {
+    UserImage(_, images) | ToolOutput(_, _, images) ->
+      list.count(images, fn(image) { media_kind(image) == Picture })
+    _ -> 0
+  }
+}
+
+/// dropping one picture for each new one would break the cached prefix on every
+/// request. whole batches, counted from the first picture, leave the oldest one
+/// sent where it is until the next batch goes.
+fn pictures_kept(held: Int, most: Int) -> Int {
+  let batch = int.max(1, most / 10)
+  let over = int.max(0, held - most)
+  held - { over + batch - 1 } / batch * batch
 }
 
 type Spent {

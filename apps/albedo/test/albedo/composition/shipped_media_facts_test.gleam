@@ -1,4 +1,5 @@
-//// The shipped Fireworks count reaches every model on its host and no other.
+//// The shipped Fireworks count reaches every model on its host and no other,
+//// and the Claude one reaches the models with a 200k window on any route.
 
 import albedo_model as types
 import albedo_sdk/media_facts
@@ -8,14 +9,29 @@ import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{None, Some}
 
-pub fn the_shipped_fireworks_count_covers_its_host_only_test() -> Nil {
+fn shipped_entries() -> List(media_facts.Entry) {
   let assert Ok(text) = priv.read(["model-facts.json"])
   let assert Ok(raw) = json.parse_bits(text, decode.dynamic)
   let assert Ok(layer) = model_facts.validate_layer(raw)
   let table =
     model_facts.merge_layers([#("default", layer)])
     |> model_facts.decode_section("media", media_facts.entry_decoder(), [])
-  let shipped = table.entries
+  table.entries
+}
+
+pub fn the_shipped_claude_count_covers_the_200k_models_only_test() -> Nil {
+  let shipped = shipped_entries()
+  let count = fn(model) {
+    media_facts.facts(shipped, "x", "https://example.com", model, False).max_images
+  }
+  assert count("claude-haiku-4-5-20251001") == Some(100)
+  assert count("claude/claude-opus-4-5-20251101") == Some(100)
+  assert count("claude-haiku-5-5") == None
+  assert count("claude/claude-opus-5-6") == None
+}
+
+pub fn the_shipped_fireworks_count_covers_its_host_only_test() -> Nil {
+  let shipped = shipped_entries()
   let fireworks = fn(model) {
     media_facts.facts(
       shipped,

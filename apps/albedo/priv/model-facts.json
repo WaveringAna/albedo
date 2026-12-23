@@ -387,6 +387,19 @@
       "checked": "2026-12-21"
     },
     {
+      "id": "claude-200k",
+      "match": {
+        "model": "*claude*-4-5*"
+      },
+      "media": {
+        "maxImages": 100
+      },
+      "evidence": "documented",
+      "source": "https://platform.claude.com/docs/en/build-with-claude/vision",
+      "note": "Models with a 200k context window take 100 images in a request. All other Claude models take 600.",
+      "checked": "2026-12-23"
+    },
+    {
       "id": "gemini-2",
       "match": {
         "model": "gemini-2*"

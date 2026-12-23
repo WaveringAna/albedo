@@ -2,7 +2,7 @@
 //// newest pictures within the count, and no clip past the per-clip cap, each
 //// dropped one named in a note; trimming again changes nothing. The property replays generated
 //// histories against a newest-first greedy model; the examples fix the
-//// boundary and the cap's wording.
+//// boundary, the cap's wording, and which picture is the oldest one sent.
 
 import albedo_model as types
 import albedo_property
@@ -64,6 +64,29 @@ pub fn clips_that_fill_the_budget_exactly_fit_test() -> Nil {
     )
   assert reason
     == "these clips take 26.7 MiB, and the session's clips already hold 40 MiB of the 64 MiB one request carries"
+}
+
+fn oldest_sent(held: Int, most: Int) -> String {
+  let inputs =
+    list.repeat(Nil, held)
+    |> list.index_map(fn(_, at) {
+      types.ToolOutput(int.to_string(at + 1), "ran", [picture()])
+    })
+  let limits = types.ImageLimits(..types.any_images, max_images: Some(most))
+  let assert Ok(id) =
+    types.within_request_budget(inputs, limits)
+    |> list.find_map(fn(input) {
+      case input {
+        types.ToolOutput(id, _, [_]) -> Ok(id)
+        _ -> Error(Nil)
+      }
+    })
+  id
+}
+
+pub fn the_oldest_picture_sent_stays_until_a_batch_goes_test() -> Nil {
+  assert list.map([30, 31, 32, 33, 34, 36, 37], oldest_sent(_, 30))
+    == ["1", "4", "4", "4", "7", "7", "10"]
 }
 
 // Generated histories ----------------------------------------------------------

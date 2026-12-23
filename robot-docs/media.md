@@ -223,16 +223,17 @@ trim.
 
 Pictures have no byte budget of their own, only their edge and per-image bounds,
 and the count in `types.ImageLimits.max_images` when the wire or the model facts
-state one (the stricter wins). The same trim, in the same pass, keeps the newest
-pictures up to that count, counting user pictures, tool result pictures and
-compaction frames alike, and newest last within one message. Each message that
-loses older pictures gets
+state one (the stricter wins). The same trim, in the same pass, drops the oldest
+pictures of a history past that count, counting user pictures, tool result
+pictures and compaction frames alike, and newest last within one message. Each
+message that loses older pictures gets
 `[N image(s) omitted: newer images fill this request's image limit]`. A tool
-result keeps its call ID and its text, and the transcript keeps every picture,
-so a model with a larger count sees them again. Pictures are not refused on
-arrival, so once a history passes the count each new picture slides the window
-by one and breaks the cached prefix at the oldest picture. A text-only model's
-`max_images` of 0 is handled by `readable_input`'s own note instead.
+result keeps its call ID and its text, and the trim leaves the transcript alone,
+so a model with a larger count sees them again. Pictures are not refused on arrival. Dropping one for each new one would
+break the cached prefix at the oldest picture on every request, so they go in
+batches of a tenth of the count. The batches are counted from the first picture,
+which leaves the oldest one sent in place until the next batch goes. A text-only
+model's `max_images` of 0 is handled by `readable_input`'s own note instead.
 
 A body refused by a provider as too large is compacted and resent just as a
 prompt past the context window is
@@ -290,6 +291,14 @@ The `fireworks` entry matches the host `api.fireworks.ai` for every profile and
 model and holds only `maxImages: 120`. Fireworks' Responses API accepted 120
 pictures and refused 121 with a 400 that does not name the cause (measured
 2026-12-21).
+
+The `claude-200k` entry holds only `maxImages: 100`. Anthropic documents 100
+pictures a request for models with a 200k context window and 600 for the rest,
+so `types.anthropic_images` states 600 and this entry lowers it. Claude Opus 5.6
+accepted 600 and refused 601 with "too many images and documents: 601 + 0 > 600"
+(measured 2026-12-23), so documents would count too. The 100 is documented only.
+Bedrock keeps its own count of 100 (20 through Converse), since nothing states
+that it takes more.
 
 Both Gemini entries take a `maxFps` of 24, which is the bound Google Cloud's
 reference gives `videoMetadata.fps`. Their sources appear in the entries'

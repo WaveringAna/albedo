@@ -124,17 +124,22 @@ fn streamed(
   sent
 }
 
-pub fn a_fireworks_request_keeps_its_newest_120_pictures_test() -> Nil {
+pub fn a_fireworks_request_past_120_pictures_drops_its_oldest_12_test() -> Nil {
   let source = crowded()
   let sent = streamed(fireworks, types.any_images, source)
-  assert list.length(carried(sent)) == 120
-  assert list.drop(carried(source), 2) == carried(sent)
-  let note =
-    "\n[1 image(s) omitted: newer images fill this request's image limit]"
-  let assert [types.User(first), types.User(second), ..rest] = sent
-  assert first == note
-  assert second == note
-  assert rest == list.drop(source, 2)
+  assert list.drop(carried(source), 12) == carried(sent)
+  let note = fn(count) {
+    "\n["
+    <> count
+    <> " image(s) omitted: newer images fill this request's image limit]"
+  }
+  let #(trimmed, rest) = list.split(sent, 6)
+  assert trimmed
+    == list.append(
+      list.repeat(types.User(note("1")), 4),
+      list.repeat(types.User("look" <> note("4")), 2),
+    )
+  assert rest == list.drop(source, 6)
   assert list.length(carried(source)) == 122
 }
 
@@ -145,18 +150,17 @@ pub fn a_request_at_the_count_is_sent_unchanged_test() -> Nil {
 
 pub fn the_newest_pictures_of_one_tool_result_stay_test() -> Nil {
   let said =
-    list.sized_chunk(pictures("user", 117), 9)
+    list.sized_chunk(pictures("user", 108), 9)
     |> list.map(types.UserImage("look", _))
   let source = [
-    types.ToolOutput("call-1", "shots", pictures("batch", 6)),
+    types.ToolOutput("call-1", "shots", pictures("batch", 15)),
     ..said
   ]
   let sent = streamed(fireworks, types.any_images, source)
-  assert list.length(carried(sent)) == 120
   let assert [types.ToolOutput("call-1", output, batch), ..rest] = sent
-  assert batch == list.drop(pictures("batch", 6), 3)
+  assert batch == list.drop(pictures("batch", 15), 12)
   assert output
-    == "shots\n[3 image(s) omitted: newer images fill this request's image limit]"
+    == "shots\n[12 image(s) omitted: newer images fill this request's image limit]"
   assert rest == said
 }
 
@@ -167,9 +171,9 @@ pub fn the_stricter_count_wins_and_others_stay_unbounded_test() -> Nil {
   runtime.stop(host)
   let source = crowded()
   let anthropic = types.ImageLimits(..types.any_images, max_images: Some(100))
-  assert list.length(carried(streamed(fireworks, anthropic, source))) == 100
+  assert list.length(carried(streamed(fireworks, anthropic, source))) == 92
   let looser = types.ImageLimits(..types.any_images, max_images: Some(500))
-  assert list.length(carried(streamed(fireworks, looser, source))) == 120
+  assert list.length(carried(streamed(fireworks, looser, source))) == 110
   assert streamed("https://fixture.invalid", types.any_images, source) == source
   let text_only = types.ImageLimits(..types.any_images, max_images: Some(0))
   let sent = streamed(fireworks, text_only, source)

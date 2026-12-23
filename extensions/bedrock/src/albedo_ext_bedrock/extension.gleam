@@ -182,7 +182,7 @@ fn resolve(
             types.max_clip_bytes,
             types.full_fidelity,
           )
-        _ -> types.anthropic_images
+        _ -> types.ImageLimits(..types.anthropic_images, max_images: Some(100))
       },
       extension.NoCeiling,
       None,
