@@ -25,6 +25,7 @@ import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
+import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/list
 import gleam/option.{None, Some}
@@ -508,5 +509,100 @@ pub fn moving_rows_rolls_back_metadata_and_releases_its_worktable_test() -> Nil 
   read(markers) |> should.equal(Ok(["second", "first"]))
   read(quarantine) |> should.equal(Ok(["62", "61"]))
   assert_no_worktable()
+  assert store.close(ledger) == Ok(Nil)
+}
+
+fn tool_call(id: String) -> types.Input {
+  types.Replay(types.replay_item(
+    types.Responses,
+    dynamic.properties([
+      #(dynamic.string("type"), dynamic.string("function_call")),
+      #(dynamic.string("id"), dynamic.string("fc_" <> id)),
+      #(dynamic.string("call_id"), dynamic.string(id)),
+      #(dynamic.string("name"), dynamic.string("python")),
+      #(dynamic.string("arguments"), dynamic.string("{}")),
+    ]),
+  ))
+}
+
+/// The call ids, preview and count of unindexed rows of the one session.
+fn indexed(ledger: store.Store) -> #(List(String), String, Int) {
+  let assert Ok(calls) =
+    store_fixture.read(
+      ledger,
+      "SELECT call_id FROM transcript_calls ORDER BY seq",
+      [],
+      decode.field(0, decode.string, decode.success),
+    )
+  let assert Ok([#(preview, pending)]) =
+    store_fixture.read(
+      ledger,
+      "SELECT preview_text, (SELECT COUNT(*) FROM transcript WHERE calls_indexed=0 OR summary_indexed=0) FROM sessions",
+      [],
+      {
+        use preview <- decode.field(0, decode.string)
+        use pending <- decode.field(1, decode.int)
+        decode.success(#(preview, pending))
+      },
+    )
+  #(calls, preview, pending)
+}
+
+/// A turn's commit writes each row already marked indexed: a second update of
+/// the marks would log a page of the pending index on every commit. A row that
+/// is still unmarked at startup gets its metadata and its mark then.
+pub fn committed_rows_are_marked_indexed_once_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = conversation.create(ledger, session("indexed"))
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "CREATE TRIGGER reject_mark BEFORE UPDATE OF calls_indexed, summary_indexed ON transcript BEGIN SELECT RAISE(ABORT, 'marked twice'); END",
+      [],
+    )
+  let assert Ok(_) =
+    conversation.commit(
+      ledger,
+      "indexed",
+      [types.User("question"), tool_call("first")],
+      session_info.Tool,
+    )
+  assert indexed(ledger) == #(["first"], "question", 0)
+
+  let assert Ok(_) =
+    store.query(ledger, sqlight.exec(
+      "DROP TRIGGER reject_mark; DELETE FROM transcript_calls;
+       UPDATE sessions SET preview_text='', preview_position=0;
+       UPDATE transcript SET calls_indexed=0, summary_indexed=0",
+      _,
+    ))
+  let assert Ok(_) = conversation.initialise(ledger)
+  assert indexed(ledger) == #(["first"], "question", 0)
+  assert store.close(ledger) == Ok(Nil)
+}
+
+/// Rows are inserted already marked, so a commit whose metadata is refused
+/// must leave no row behind: startup would never index it.
+pub fn refused_call_metadata_rolls_back_its_row_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = conversation.create(ledger, session("refused"))
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "CREATE TRIGGER reject_call BEFORE INSERT ON transcript_calls BEGIN SELECT RAISE(ABORT, 'call refused'); END",
+      [],
+    )
+  let inputs = [types.User("question"), tool_call("first")]
+  assert conversation.commit(ledger, "refused", inputs, session_info.Tool)
+    == Error("call refused")
+  assert store_fixture.read(
+      ledger,
+      "SELECT COUNT(*) FROM transcript",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+    == Ok([0])
   assert store.close(ledger) == Ok(Nil)
 }

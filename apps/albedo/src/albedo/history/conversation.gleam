@@ -558,8 +558,21 @@ pub fn initialise(store: store.Store) -> Result(Nil, String) {
   index_saved_entries(store)
 }
 
-/// Maintain bounded preview and call metadata in the source commit.
+/// Maintain bounded preview and call metadata in the source commit, and mark
+/// the row indexed. `write_response_entries` inserts its rows already marked.
 pub fn index_entry_in(
+  db: sqlight.Connection,
+  session: String,
+  position: Int,
+  input: types.Input,
+  kind: Option(transcript.Kind),
+) -> Result(Nil, String) {
+  use _ <- result.try(index_metadata_in(db, session, position, input, kind))
+  conversation_sql.mark_entry_indexed(db: db, seq: position, session: session)
+}
+
+/// Write a row's call and preview metadata without marking it indexed.
+fn index_metadata_in(
   db: sqlight.Connection,
   session: String,
   position: Int,
@@ -594,7 +607,7 @@ fn index_preview_in(
   input: types.Input,
   kind: Option(transcript.Kind),
 ) -> Result(Nil, String) {
-  use _ <- result.try(case latest_user([#(input, kind)]) {
+  case latest_user([#(input, kind)]) {
     None -> Ok(Nil)
     Some(text) -> {
       let prefix = scalars.take(text, 256)
@@ -609,8 +622,7 @@ fn index_preview_in(
         session:,
       )
     }
-  })
-  conversation_sql.mark_entry_indexed(db: db, seq: position, session: session)
+  }
 }
 
 /// Point the preview at `latest`, the newest user text among the rows that
@@ -833,10 +845,15 @@ fn index_saved_entries(ledger: store.Store) -> Result(Nil, String) {
               Error(Nil) -> heal_in(db, row.session, row.seq, row.payload)
             })
             let kind = parse_saved_kind(row.row_kind)
-            case row.calls_indexed != 0 {
+            use _ <- result.try(case row.calls_indexed != 0 {
               True -> index_preview_in(db, row.session, row.seq, input, kind)
-              False -> index_entry_in(db, row.session, row.seq, input, kind)
-            }
+              False -> index_metadata_in(db, row.session, row.seq, input, kind)
+            })
+            conversation_sql.mark_entry_indexed(
+              db:,
+              seq: row.seq,
+              session: row.session,
+            )
           }),
         )
         Ok(list.length(rows))
@@ -2647,7 +2664,7 @@ fn write_response_entries(
       )
       |> albedo_sqlite.first(missing: "committed row sequence"),
     )
-    use _ <- result.try(index_entry_in(db, id, position, input, kind))
+    use _ <- result.try(index_metadata_in(db, id, position, input, kind))
     case linked, is_assistant_row(input) || tool != None {
       None, True -> Ok(Some(position))
       _, _ -> Ok(linked)

@@ -200,6 +200,13 @@ temporary table on the writer's connection. The move updates transcript
 positions and their metadata in one transaction and drops the map before
 returning. Rollback also removes the map.
 
+A turn's commit inserts each row with `calls_indexed` and `summary_indexed`
+already set, and writes the row's call and preview metadata in the same
+transaction. Setting the marks in a later update would write a page of the
+`transcript_entries_pending` index on every commit. Other writers insert
+unmarked rows, and `index_entry_in` writes a row's metadata and then sets its
+marks. Startup indexes the rows still unmarked.
+
 Extensions that index transcript rows by position follow a fork or a cut through
 [`FollowPlugin`](plugins.md#daemon-contributions) inside that transaction. A
 follower's error rolls back the fork or rewind. Callers pass
