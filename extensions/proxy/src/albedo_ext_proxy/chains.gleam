@@ -23,9 +23,9 @@ import gleam/result
 /// The tables the chains keep.
 pub const tables = ["proxy_responses"]
 
-/// A response unused this long is deleted the next time one is saved: 30
+/// A response unused this long is deleted the next time one is saved: 7
 /// days. Continuing a chain uses every response in it.
-const kept_seconds = 2_592_000
+const kept_seconds = 604_800
 
 /// Continuing refreshes a response's last use at most this often, so a long
 /// chain is not rewritten on every request.
@@ -70,7 +70,7 @@ pub type Outputs =
 /// Why a chain cannot be continued.
 pub type Missing {
   /// No kept response answers the id: it was never stored, went unused for
-  /// 30 days, or an earlier response of its chain did.
+  /// 7 days, or an earlier response of its chain did.
   NotFound(id: String)
   /// A kept response did not read back.
   Damaged(id: String)

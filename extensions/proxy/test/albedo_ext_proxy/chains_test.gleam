@@ -1,5 +1,5 @@
 //// Kept responses as the store reads them back. The defects: a response
-//// unused for 30 days read back, or its last use refreshed, because no save
+//// unused for 7 days read back, or its last use refreshed, because no save
 //// has deleted it yet; and a chain read whole across an expired response.
 
 import albedo_ext_proxy/chains
@@ -17,18 +17,18 @@ const day = 86_400
 
 const start = 1_800_000_000
 
-pub fn a_response_unused_for_30_days_is_not_found_test() -> Nil {
+pub fn a_response_unused_for_7_days_is_not_found_test() -> Nil {
   let db = open()
   let assert Ok(Nil) = chains.save(db, response("resp_old", None), start)
   // Every continuation reads this way, whether or not it stores its reply.
-  assert chains.chain(db, "resp_old", start + 31 * day)
+  assert chains.chain(db, "resp_old", start + 8 * day)
     == Error(chains.NotFound("resp_old"))
   assert last_used(db, "resp_old") == Some(start)
-  // Within the 30 days the same read continues it and marks it used.
+  // Within the 7 days the same read continues it and marks it used.
   let assert Ok(Nil) = chains.save(db, response("resp_new", None), start)
-  let assert Ok([kept]) = chains.chain(db, "resp_new", start + 29 * day)
+  let assert Ok([kept]) = chains.chain(db, "resp_new", start + 6 * day)
   assert kept.id == "resp_new"
-  assert last_used(db, "resp_new") == Some(start + 29 * day)
+  assert last_used(db, "resp_new") == Some(start + 6 * day)
 }
 
 pub fn an_expired_response_inside_a_chain_ends_it_test() -> Nil {
@@ -37,13 +37,13 @@ pub fn an_expired_response_inside_a_chain_ends_it_test() -> Nil {
   let assert Ok(Nil) =
     chains.save(db, response("resp_b", Some("resp_a")), start)
   let assert Ok(Nil) =
-    chains.save(db, response("resp_a", None), start + 25 * day)
+    chains.save(db, response("resp_a", None), start + 6 * day)
   let assert Ok(Nil) =
-    chains.save(db, response("resp_c", Some("resp_b")), start + 25 * day)
-  let read = start + 31 * day
+    chains.save(db, response("resp_c", Some("resp_b")), start + 6 * day)
+  let read = start + 8 * day
   assert chains.chain(db, "resp_c", read) == Error(chains.NotFound("resp_c"))
   assert list.map(["resp_a", "resp_b", "resp_c"], last_used(db, _))
-    == [Some(start + 25 * day), Some(start), Some(start + 25 * day)]
+    == [Some(start + 6 * day), Some(start), Some(start + 6 * day)]
 }
 
 fn response(id: String, previous: Option(String)) -> chains.Response {

@@ -154,10 +154,10 @@ only what is new. `instructions` are not carried, as the specification says:
 each request sends its own. The leading system and developer messages of a
 chain's first input are kept with it and read as instructions on every later
 turn, so the prompt a provider caches stays the same. An id no kept response
-answers (never stored, unused for 30 days, or its chain broken by an expired
+answers (never stored, unused for 7 days, or its chain broken by an expired
 earlier response) is refused with 400, `code: "previous_response_not_found"` and
 `param: "previous_response_id"`; the client then sends the whole conversation
-without it. A response lasts 30 days from its last use, and continuing a chain
+without it. A response lasts 7 days from its last use, and continuing a chain
 uses every response in it (refreshed at most once a day); saving a response
 deletes the expired ones. Response chains stay on the daemon that served the
 request when a session moves. The

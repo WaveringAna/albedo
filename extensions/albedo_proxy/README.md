@@ -35,7 +35,7 @@ This is the only provider that asks a server to store a conversation. Titles,
 summaries, side questions and other calls that are not the session's own turn
 send `store: false` and their whole input.
 
-The other Albedo keeps each stored response for 30 days after its last use, on
+The other Albedo keeps each stored response for 7 days after its last use, on
 its own disk. Media dropped here with `/shake`, and messages removed by a rewind
 or a deleted session, stay there until then.
 
