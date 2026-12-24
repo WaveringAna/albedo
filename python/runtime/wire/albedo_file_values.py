@@ -6,7 +6,7 @@ from typing import Any, override
 
 from albedo_api import ReadyList
 
-LISTED_ROW = re.compile(r"^( *\d+) \|(?: |$)", re.MULTILINE)
+LISTED_ROW = re.compile(r"^([1-9]\d*):(?: |$)", re.MULTILINE)
 
 
 class Rows(ReadyList[Any]):
@@ -37,9 +37,7 @@ class Rows(ReadyList[Any]):
 def refuse_listing(content: str) -> None:
     """Raise ValueError when `content` is mostly `Files.read` rows: numbered
     lines in rising order, however the text beside the numbers was changed."""
-    numbers = [
-        int(row) for row in LISTED_ROW.findall(content) if row == f"{int(row):>6}"
-    ]
+    numbers = [int(row) for row in LISTED_ROW.findall(content)]
     lines = content.count("\n") + (not content.endswith("\n"))
     if len(numbers) * 2 <= lines or any(
         after <= before for before, after in zip(numbers, numbers[1:], strict=False)

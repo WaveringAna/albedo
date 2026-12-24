@@ -185,7 +185,7 @@ def _readable(path: str | os.PathLike[str]) -> Path:
 
 def _numbered(number: int, lines: Sequence[str]) -> str:
     text = lines[number - 1] if 0 < number <= len(lines) else ""
-    return f"{number:>6} | {text[:LINE_WIDTH]}"
+    return f"{number}: {text[:LINE_WIDTH]}"
 
 
 class _ReadWindow:
@@ -213,7 +213,7 @@ class _ReadWindow:
     def extend(self, text: str, start: int, end: int) -> None:
         self.line_chars += end - start
         if self.wants_line():
-            row_chars = max(6, len(str(self.number))) + 3 + self.line_chars
+            row_chars = len(str(self.number)) + 2 + self.line_chars
             if self.used_chars + row_chars + 1 <= self.max_chars:
                 if start < end:
                     self.fragments.append(text[start:end])
@@ -223,7 +223,7 @@ class _ReadWindow:
 
     def finish_line(self) -> None:
         if self.wants_line():
-            row_chars = max(6, len(str(self.number))) + 3 + self.line_chars
+            row_chars = len(str(self.number)) + 2 + self.line_chars
             if self.used_chars + row_chars + 1 > self.max_chars:
                 self.stopped_line = self.number
                 self.stopped_row_chars = row_chars
@@ -316,7 +316,7 @@ class _ReadWindow:
         number = self.stopped_line
         row_chars = self.stopped_row_chars
         for current, text in enumerate(self.lines, self.start_line):
-            row = f"{current:>6} | {text}"
+            row = f"{current}: {text}"
             if used + len(row) + 1 > self.max_chars:
                 number, row_chars = current, len(row)
                 break
@@ -1286,7 +1286,7 @@ def _candidates(content: str, found: list[_Occurrence]) -> str:
             for number in range(occurrence.start_line, occurrence.start_line + preview)
         ]
         if matched > preview:
-            body.append(f"{'...':>6} | ({matched - preview} further matching lines)")
+            body.append(f"... ({matched - preview} further matching lines)")
         body += [
             _numbered(number, lines)
             for number in range(occurrence.end_line + 1, last + 1)

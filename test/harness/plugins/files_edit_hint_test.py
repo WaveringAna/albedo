@@ -56,7 +56,7 @@ def test_read_matches_whole_file_decoding(pieces: list[bytes], chunk: int) -> No
         lines = data.decode(errors="replace").splitlines()
         if lines:
             assert actual == "\n".join(
-                f"{i:>6} | {line}" for i, line in enumerate(lines, 1)
+                f"{i}: {line}" for i, line in enumerate(lines, 1)
             )
         else:
             assert " | " not in actual
