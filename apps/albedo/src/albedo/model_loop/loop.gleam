@@ -52,6 +52,7 @@ pub type Selection {
     profile: String,
     upstream: extension.Upstream,
     inputs: List(transcript.Entry),
+    cancel_upstream: extension.Upstream,
   )
 }
 
@@ -158,6 +159,8 @@ pub type Loop {
     /// What stands in for the rows before the turn's cut, while its history
     /// holds placeholders for them.
     window: Option(history_prefix.Window),
+    /// The upstream for calls that must only stop on cancel, not a restart.
+    cancel_upstream: extension.Upstream,
   )
 }
 
@@ -173,10 +176,10 @@ pub type CallContext {
   )
 }
 
-fn call_context(state: Loop) -> CallContext {
+fn call_context(state: Loop, upstream: extension.Upstream) -> CallContext {
   CallContext(
     runtime.ledger(state.host),
-    state.upstream,
+    upstream,
     state.session,
     state.profile,
     state.run_id,
@@ -249,6 +252,7 @@ fn run_step(
         effort: selected.effort,
         profile: selected.profile,
         upstream: selected.upstream,
+        cancel_upstream: selected.cancel_upstream,
         reported: None,
         warned_small: False,
       ),
@@ -575,7 +579,7 @@ fn turn_answer(
     let prefix =
       provider_request.request_prefix(request, prefix_original, observation)
     call(
-      call_context(state),
+      call_context(state, state.upstream),
       requests.Turn,
       request,
       Some(prompt_size),
@@ -2076,7 +2080,7 @@ fn summarize(
     )
   let outcome =
     call(
-      call_context(state),
+      call_context(state, state.cancel_upstream),
       requests.Summarizer,
       summary_request,
       None,

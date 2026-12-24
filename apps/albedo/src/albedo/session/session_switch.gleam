@@ -361,26 +361,25 @@ fn commit_switch(
       }
       #(
         changed,
-        Ok(
-          loop.Selection(
-            saved.model,
-            upstream.resolved_effort,
-            saved.provider_profile,
-            upstream,
-            [
-              transcript.Entry(
-                note.0,
-                Some(timestamp),
-                None,
-                None,
-                None,
-                None,
-                True,
-              ),
-              ..inputs
-            ],
-          ),
-        ),
+        Ok(loop.Selection(
+          saved.model,
+          upstream.resolved_effort,
+          saved.provider_profile,
+          upstream,
+          [
+            transcript.Entry(
+              note.0,
+              Some(timestamp),
+              None,
+              None,
+              None,
+              None,
+              True,
+            ),
+            ..inputs
+          ],
+          upstream,
+        )),
       )
     }
   }

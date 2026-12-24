@@ -389,6 +389,24 @@ pub fn stoppable(
   owner: Subject(message),
   stop: turn.Latch,
 ) -> extension.Upstream {
+  stoppable_with(upstream, owner, stop, True)
+}
+
+/// Stops on a real cancel only; a pending request restart leaves it running.
+fn cancellable(
+  upstream: extension.Upstream,
+  owner: Subject(message),
+  stop: turn.Latch,
+) -> extension.Upstream {
+  stoppable_with(upstream, owner, stop, False)
+}
+
+fn stoppable_with(
+  upstream: extension.Upstream,
+  owner: Subject(message),
+  stop: turn.Latch,
+  restart: Bool,
+) -> extension.Upstream {
   let slot = call_slot()
   extension.Upstream(
     ..upstream,
@@ -397,7 +415,15 @@ pub fn stoppable(
     },
     explain: fn(_) { read_call(slot, ServedCall(None, None)).explanation },
     stream: fn(request, on_event) {
-      run_stoppable_stream(upstream, owner, stop, slot, request, on_event)
+      run_stoppable_stream(
+        upstream,
+        owner,
+        stop,
+        slot,
+        request,
+        on_event,
+        restart,
+      )
     },
   )
 }
@@ -409,9 +435,10 @@ fn run_stoppable_stream(
   slot: CallSlot,
   request: types.Request,
   on_event: fn(types.Event) -> types.Control,
+  restart: Bool,
 ) -> Result(types.Turn, types.Error) {
   save_call(slot, ServedCall(None, None))
-  case process.subject_owner(owner), stream_interrupted(stop) {
+  case process.subject_owner(owner), stream_interrupted(stop, restart) {
     Error(_), _ | _, True -> Error(types.Cancelled)
     Ok(owner_pid), False -> {
       let monitor = process.monitor(owner_pid)
@@ -437,7 +464,7 @@ fn run_stoppable_stream(
       // The request is built; what building it left behind need not
       // stay on the worker's heap for the whole provider wait.
       let _collected = collect_garbage()
-      let #(outcome, served) = await_stream(helper, selector, stop)
+      let #(outcome, served) = await_stream(helper, selector, stop, restart)
       save_call(slot, served)
       process.demonitor_process(monitor)
       outcome
@@ -445,23 +472,25 @@ fn run_stoppable_stream(
   }
 }
 
-fn stream_interrupted(stop: turn.Latch) -> Bool {
-  turn.raised(stop) || turn.restart_pending(stop)
+fn stream_interrupted(stop: turn.Latch, restart: Bool) -> Bool {
+  turn.raised(stop) || { restart && turn.restart_pending(stop) }
 }
 
 fn await_stream(
   helper: process.Pid,
   selector: process.Selector(StreamMessage),
   stop: turn.Latch,
+  restart: Bool,
 ) -> StreamReply {
-  case stream_interrupted(stop) {
+  case stream_interrupted(stop, restart) {
     True -> abandon(helper)
     False ->
       case process.selector_receive(selector, stop_poll_ms) {
         Ok(StreamReturned(outcome)) -> outcome
         Ok(StreamStopped) -> abandon(helper)
         // a wake can arrive after the worker already used that restart.
-        Ok(StreamRestarted) | Error(Nil) -> await_stream(helper, selector, stop)
+        Ok(StreamRestarted) | Error(Nil) ->
+          await_stream(helper, selector, stop, restart)
       }
   }
 }
@@ -559,12 +588,26 @@ pub fn start(
       delivery_client(client, ledger, state.info.id, owner, run_id, messages)
     _ -> client
   }
-  let client = stoppable(client, owner, stop)
+  let cancel_client = cancellable(client, owner, stop)
+  let client = case work {
+    turn.Turn(..) -> stoppable(client, owner, stop)
+    _ -> cancel_client
+  }
   let protocol = state.info.protocol
   // The worker's closures must capture these fields, never `state`: a spawn
   // copies everything its closure references, and the session state carries
   // the loaded transcript.
-  let worker = turn_loop(state, prepared, client, run_id, messages, stop, work)
+  let worker =
+    turn_loop(
+      state,
+      prepared,
+      client,
+      cancel_client,
+      run_id,
+      messages,
+      stop,
+      work,
+    )
   let agent =
     option.map(agent, fn(agent) {
       agent_turn(
@@ -618,6 +661,7 @@ fn turn_loop(
   state: session_state.State(message),
   prepared: runtime.Prepared,
   client: extension.Upstream,
+  cancel_client: extension.Upstream,
   run_id: String,
   messages: Messages(message),
   stop: turn.Latch,
@@ -697,6 +741,7 @@ fn turn_loop(
     session_submission.human_prompt(state.active_submissions),
     result_view.fresh(),
     None,
+    cancel_client,
   )
 }
 
@@ -720,6 +765,7 @@ fn refresh_fn(
             loop.Selection(
               ..selected,
               upstream: stoppable(selected.upstream, owner, stop),
+              cancel_upstream: cancellable(selected.upstream, owner, stop),
             ),
           )
         _ -> refreshed
