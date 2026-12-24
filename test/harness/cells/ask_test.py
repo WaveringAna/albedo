@@ -46,10 +46,11 @@ def ask(host: Host, question: str, row: int | None = None) -> str:
     return str(asyncio.run(asked))
 
 
-def test_blank_lines_keep_their_neighbours_scores_apart() -> None:
-    lines = ["a", "", "b", "", "", "", "", "wanted", ""]
-    picked = asyncio.run(answer(Host("wanted"), "which?", "", {"t": lines}, 15))
-    assert picked.kept == {"t": [7]}
+def test_an_answer_is_the_sure_lines_and_what_they_stand_among() -> None:
+    lines = ["a", "", "before", "wanted", "after", "", "b"]
+    texts = {"other": ["nothing"], "it": lines}
+    picked = asyncio.run(answer(Host("wanted"), "which?", "", texts, 200))
+    assert picked.kept == {"it": [2, 3, 4]}
 
 
 def test_a_question_has_words_in_any_alphabet() -> None:
@@ -73,7 +74,8 @@ def test_a_short_row_comes_back_whole() -> None:
 
 def test_a_match_does_not_lift_the_row_before_it() -> None:
     assert ask(Host("short"), "short answer?") == (
-        "[row 9]\n1: [tool]\n2: short answer\n[ask a row by its number for more of it]"
+        "[row 9]\n1: [tool]\n2: short answer\n"
+        "[best row first; ask a row by its number for more of it]"
     )
 
 

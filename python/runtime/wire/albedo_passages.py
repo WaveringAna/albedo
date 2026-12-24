@@ -57,7 +57,9 @@ COMMON = frozenset(
         "with",
     ]
 )
-NEAR = 3
+# A line is worth showing at this share of the best line's score.
+SURE = 0.5
+AROUND = 6
 # What one question sends to the endpoint, in lines this long at most.
 POOL_CHARS = 60_000
 LINE_CHARS = 600
@@ -66,7 +68,8 @@ CHUNK_LINES = 20
 
 @dataclass(frozen=True, slots=True)
 class Answer:
-    """The line indexes kept of each text, and why words chose them, if they did."""
+    """The line indexes kept of each text, best text first, and why words chose
+    them, if they did."""
 
     kept: dict[str, list[int]]
     note: str
@@ -96,22 +99,14 @@ def relevance(documents: Iterable[Counter[str]], question: str) -> list[float]:
     ]
 
 
-def smooth(scores: Sequence[float], places: Sequence[tuple[str, int]]) -> list[float]:
-    """Each line's score plus some of the lines beside it in the same text."""
-
-    def beside(i: int, j: int) -> bool:
-        return places[j] == (places[i][0], places[i][1] + j - i)
-
-    return [
-        score
-        + sum(
-            scores[j]
-            for j in range(max(0, i - NEAR), min(len(scores), i + NEAR + 1))
-            if j != i and beside(i, j)
-        )
-        / (4 * NEAR)
-        for i, score in enumerate(scores)
-    ]
+def block(lines: Sequence[str], at: int) -> range:
+    """The run of filled lines around `at`, up to `AROUND` each way."""
+    first = last = at
+    while first > max(0, at - AROUND) and lines[first - 1].strip():
+        first -= 1
+    while last < min(len(lines) - 1, at + AROUND) and lines[last + 1].strip():
+        last += 1
+    return range(first, last + 1)
 
 
 def shortlist(
@@ -165,22 +160,27 @@ async def answer(
     texts: Mapping[str, Sequence[str]],
     max_chars: int,
 ) -> Answer:
-    """The lines of `texts` that best answer `question`, within `max_chars`."""
+    """The lines of `texts` that answer `question` best, each with the lines it
+    stands among, within `max_chars`."""
     places = shortlist(texts, question)
-    lines = [texts[name][n] for name, n in places]
-    rated, note = await rate(host, question, source, lines)
-    scores = smooth(rated, places)
-    kept: dict[str, list[int]] = {}
+    scores, note = await rate(
+        host, question, source, [texts[name][n] for name, n in places]
+    )
+    kept: dict[str, set[int]] = {}
     room = max_chars
-    for i in sorted(range(len(lines)), key=lambda i: -scores[i]):
-        cost = min(len(lines[i]), LINE_CHARS) + 8
-        if scores[i] <= 0:
+    best = max(scores, default=0)
+    for i in sorted(range(len(places)), key=lambda i: -scores[i]):
+        if scores[i] <= 0 or scores[i] < best * SURE:
             break
-        if lines[i].strip() and cost <= room:
-            name, n = places[i]
-            kept.setdefault(name, []).append(n)
-            room -= cost
-    return Answer({name: sorted(kept[name]) for name in texts if name in kept}, note)
+        name, at = places[i]
+        for wanted in (block(texts[name], at), [at]):
+            new = [n for n in wanted if n not in kept.get(name, ())]
+            cost = sum(min(len(texts[name][n]), LINE_CHARS) + 8 for n in new)
+            if cost <= room:
+                kept.setdefault(name, set()).update(new)
+                room -= cost
+                break
+    return Answer({name: sorted(lines) for name, lines in kept.items()}, note)
 
 
 def shown(lines: Sequence[str], kept: Sequence[int]) -> list[str]:

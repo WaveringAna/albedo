@@ -98,7 +98,7 @@ class Transcript:
             for name, kept in picked.kept.items()
             for line in (f"[row {name}]", *shown(texts[name], kept))
         ]
-        notes.append("[ask a row by its number for more of it]")
+        notes.append("[best row first; ask a row by its number for more of it]")
         return Text("\n".join([*blocks, *notes]))
 
     async def _lines(self, seq: int) -> list[str]:

@@ -590,6 +590,8 @@ class Files:
         ]
         if not blocks:
             blocks.append(f"[nothing under {', '.join(map(str, targets))} matched]")
+        else:
+            blocks.append("[the files' own lines as they are now, best file first]")
         if picked.note:
             blocks.append(f"[{picked.note}]")
         return Text("\n".join(blocks))
