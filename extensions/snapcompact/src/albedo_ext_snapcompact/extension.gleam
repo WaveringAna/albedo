@@ -64,6 +64,9 @@ const fold_page_cells = 6000
 
 const result_chars = 1600
 
+/// An output this short stays whole: pointing at it would save nothing.
+const whole_result_chars = 200
+
 const message_chars = 8000
 
 const call_args_chars = 1500
@@ -784,7 +787,7 @@ fn extend(
   evicted: List(compaction.Row),
   newly_evicted: List(compaction.Row),
 ) -> Archive {
-  let fresh = normalize(compaction.row_inputs(newly_evicted))
+  let fresh = normalize(list.map(newly_evicted, archived_input))
   let #(text, dropped) = case previous {
     Some(archive) -> #(archive.text <> newline_cell <> fresh, archive.dropped)
     None -> #(fresh, 0)
@@ -798,6 +801,29 @@ fn extend(
     text,
     dropped + trimmed,
   )
+}
+
+/// A long tool output archives as its size and the read that returns it.
+fn archived_input(evicted: compaction.Row) -> types.Input {
+  case row.input(evicted), row.entry(evicted).source {
+    types.ToolOutput(id, output, images), Some(sdk_transcript.SourceRef(_, seq))
+    -> {
+      let size = scalars.length(output)
+      case size > whole_result_chars {
+        True ->
+          types.ToolOutput(
+            id,
+            int.to_string(size)
+              <> " characters, transcript.read("
+              <> int.to_string(seq)
+              <> ")",
+            images,
+          )
+        False -> types.ToolOutput(id, output, images)
+      }
+    }
+    input, _ -> input
+  }
 }
 
 /// The archive as request inputs ahead of `tail`, and the view's status.
@@ -1267,7 +1293,7 @@ fn archive_prompt(dropped: Int) -> String {
       <> int.to_string(dropped)
       <> " characters of older history after the first image were dropped to fit the archive budget. Messages the user typed there follow the first image and end at ¶cut: (some may be missing). transcript.grep and transcript.read reach the original rows."
   }
-  "The images below archive this session's earlier conversation verbatim, as dense fixed-width text a vision model reads directly. Read them like a transcript: each event starts after a solid black block cell, marked ¶user:, ¶ai:, ¶out, or ¶turn:; `[image h w]` notes where a picture was shown. Text wraps at the frame edge."
+  "The images below archive this session's earlier conversation verbatim, as dense fixed-width text a vision model reads directly. Read them like a transcript: each event starts after a solid black block cell, marked ¶user:, ¶ai:, ¶out, or ¶turn:; `[image h w]` notes where a picture was shown. A long tool output is only its size and the transcript.read call that returns it: make that call when you need what it said. Text wraps at the frame edge."
   <> omitted
   <> " The conversation continues as plain text after the last image."
 }

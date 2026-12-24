@@ -77,7 +77,11 @@ fn history(turns: Int, width: Int) -> List(compaction.Row) {
       types.Assistant("answer " <> n <> " " <> string.repeat("a", width)),
     ]
   })
-  |> list.index_map(fn(input, index) {
+  |> stored
+}
+
+fn stored(inputs: List(types.Input)) -> List(compaction.Row) {
+  list.index_map(inputs, fn(input, index) {
     transcript.Entry(
       input,
       None,
@@ -163,6 +167,38 @@ pub fn reported_folds_lead_the_request_test() -> Nil {
   let verbatim = same_suffix(history, view.rows)
   assert view.folds == list.length(view.rows) - verbatim
   assert { view.folds > 0 } == { verbatim < list.length(history) }
+}
+
+/// The archive says how long an output was and which read returns it; the
+/// rows it came from still hold every character.
+pub fn a_long_output_archives_as_the_read_that_returns_it_test() -> Nil {
+  let ledger = archive_store()
+  let strategy = snapcompact.configured_strategy(config(Some(100_000)))
+  let history =
+    [
+      types.User("run both"),
+      types.ToolOutput("long", string.repeat("x", 201), []),
+      types.ToolOutput("short", string.repeat("y", 200), []),
+      ..list.map(history(8, 3000), row.input)
+    ]
+    |> stored
+  let assert Ok(True) =
+    strategy.compact(context(ledger, None, None, True), history)
+  let assert Ok([archive]) =
+    storage.reading(scope(ledger), extension_sql.load_archive(
+      db: _,
+      session: "snap",
+    ))
+  assert store.close(ledger) == Ok(Nil)
+  assert string.contains(
+    archive.text,
+    "¶out long: 201 characters, transcript.read(2)",
+  )
+  assert !string.contains(archive.text, "xx")
+  assert string.contains(
+    archive.text,
+    "¶out short: " <> string.repeat("y", 200),
+  )
 }
 
 /// One frame more or less loses the provider's cache for the whole archive.
