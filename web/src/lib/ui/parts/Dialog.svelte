@@ -121,6 +121,7 @@
   }
   .body {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-4);
     padding: var(--space-6) var(--space-7);
     overflow: auto;
