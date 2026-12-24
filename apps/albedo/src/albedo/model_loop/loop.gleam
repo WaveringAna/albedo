@@ -16,6 +16,7 @@ import albedo/model_loop/repetition
 import albedo/model_loop/runaway
 import albedo/model_loop/tool_step.{type Told, type ToolStep, ToolStep}
 import albedo/observation/events as view
+import albedo/observation/metrics
 import albedo/observation/stream_trace
 import albedo/runtime
 import albedo/runtime/clip_cost
@@ -1522,8 +1523,13 @@ fn call(
         )
       let text_limit = repetition.text_limit()
       runaway.reset()
+      let observation = case kind {
+        requests.Turn -> metrics.start(state.upstream.protocol)
+        _ -> None
+      }
       let streamed =
         state.upstream.stream(threaded, fn(event) {
+          metrics.observe(observation, event)
           let silent = !stream_trace.answered(trace)
           stream_trace.observe(trace, event, requests.now())
           model_request.forward_stream_event(
@@ -1543,6 +1549,7 @@ fn call(
           }
         })
       let outcome = model_request.claim_stream_result(gate, streamed)
+      metrics.finish(observation, outcome)
       whole_output(outcome, trace, kind, publish)
       let finished = requests.now()
       let reported = stream_trace.reported(trace)

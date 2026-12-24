@@ -14,6 +14,7 @@ import albedo/http/http_coding
 import albedo/http/http_events
 import albedo/http/http_forwarding
 import albedo/http/http_iroh
+import albedo/http/http_metrics
 import albedo/http/http_moves
 import albedo/http/http_resources
 import albedo/http/http_session_collection
@@ -35,6 +36,7 @@ import albedo/lifecycle/lifecycle
 import albedo/network/webhook_intake
 import albedo/observation/bus
 import albedo/observation/inspection
+import albedo/observation/metrics
 import albedo/observation/stalls
 import albedo/refusal
 import albedo/runtime
@@ -105,6 +107,13 @@ fn start(
   port: Int,
   webhook_port: Int,
 ) -> Result(#(Int, Int), String) {
+  let metrics_config =
+    http_metrics.configuration(
+      albedo_env.get("ALBEDO_METRICS_PORT"),
+      albedo_env.get("ALBEDO_METRICS_TOKEN"),
+      config.token,
+    )
+  albedo_env.unset("ALBEDO_METRICS_TOKEN")
   // Storage is the one thing this daemon cannot run without, so the runtime
   // that owns it stays linked to the daemon; everything above it is supervised.
   io.println("startup: opening storage and installing extensions")
@@ -214,6 +223,8 @@ fn start(
     listener.Bounded(intake_restarts, stop_agent_bridge),
     http_agent_mcp.route,
   ))
+  // Optional metrics must never displace a configured service.
+  start_metrics(metrics_config)
   iroh.supervise(config.home, port, iroh_name, boundary.iroh_ingress)
   startup.finished("services", services_began)
   webhook_intake.publish(intake_port)
@@ -293,6 +304,28 @@ fn default_webhook_port(home: String) -> Int {
 
 /// A restarted intake that fails this many starts in a row stops for good.
 const intake_restarts = 5
+
+fn start_metrics(config: Result(Option(http_metrics.Config), String)) -> Nil {
+  case config {
+    Ok(None) -> Nil
+    Error(reason) -> log.error("metrics disabled: " <> reason)
+    Ok(Some(listener_config)) -> {
+      let registry = metrics.new()
+      case
+        bind_listener(
+          "metrics listener on 127.0.0.1:",
+          listener_config.port,
+          1,
+          listener.Always,
+          http_metrics.route(listener_config, registry, _),
+        )
+      {
+        Ok(_) -> metrics.install(registry)
+        Error(reason) -> log.error("metrics disabled: " <> reason)
+      }
+    }
+  }
+}
 
 fn resolve_port(port: Int) -> Result(Int, String) {
   case port {

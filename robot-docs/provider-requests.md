@@ -8,6 +8,41 @@ owns the `Prefix` value type and the selection of a session's latest completed
 turn. These records support usage and cache analysis. They do not store request
 bodies.
 
+## Turn stream metrics
+
+When [metrics are enabled](../docs/daemon-lifecycle.md#prometheus-metrics), the
+[model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) counts each Turn
+call to `upstream.stream`, including each retry. Account rotation and socket
+resends inside a call share its attempt. Auxiliary requests, proxy traffic and
+external agents are outside this population. The only protocol labels are
+`api_protocol="responses"` and `api_protocol="chat_completions"`. They identify
+API compatibility.
+
+- `albedo_session_model_attempt_starts_total` counts calls that reached the
+  stream after the restart and publication checks.
+- `albedo_session_model_attempts_in_flight` counts tracked calls with live
+  owners. A killed worker leaves its start without a terminal observation.
+- `albedo_session_model_attempt_outcomes_total` counts the result after the
+  restart gate with `outcome` of `success`, `cancelled` or `error`. The `text`
+  label records whether the loop saw nonempty text, including before failure.
+- `albedo_session_model_first_text_duration_seconds` measures monotonic time
+  from stream start to the first nonempty `TextDelta` before publication checks.
+  Thinking, tool arguments and textless calls contribute no sample. This
+  measures receipt at the loop. It cannot establish browser delivery or provider
+  token timing. Buckets end at 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and
+  120 seconds, plus infinity.
+
+The [registry](../apps/albedo/src/albedo/observation/metrics.gleam) resets at
+daemon startup without replaying history.
+`albedo_metrics_start_timestamp_seconds` dates initialization and
+`albedo_metrics_collection_timestamp_seconds` dates the live read. Samples can
+change between counter reads. Producers queue no messages. At 256 occupied
+attempt slots a new start increments `albedo_metrics_dropped_attempts_total` and
+contributes only to starts. One collection at a time reads seven families (47
+series) with a 250 ms deadline and an 8192-byte response limit. Busy, failed,
+timed-out and oversized collections return HTTP 503. No stale snapshot or
+synthetic zero replaces them.
+
 ## Account rotation
 
 [`rotation.upstream`](../packages/albedo_sdk/src/albedo_sdk/rotation.gleam)

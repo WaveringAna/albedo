@@ -15,6 +15,42 @@ discovery and launch. The [API adapter](../cli/internal/daemon/connection.go)
 owns attachment and compatibility checks.
 [HTTP API behavior](http-api-design.md) defines the public operations.
 
+## Prometheus metrics
+
+Metrics are off by default. To enable them, set both variables in the daemon's
+environment before startup, then restart the daemon.
+
+- Set `ALBEDO_METRICS_PORT` to a free, fixed TCP port from 1 through 65535.
+- Set `ALBEDO_METRICS_TOKEN` to a separate random secret of 32 to 256 ASCII
+  letters, digits, hyphens or underscores. For example, generate 32 random bytes
+  with `python3 -c 'import secrets; print(secrets.token_hex(32))'`. Store the
+  same secret in a private file readable by Prometheus. Never give Prometheus
+  the daemon token or `daemon.json`.
+
+For a local Prometheus server and port 9384, add this job to `scrape_configs`:
+
+```yaml
+- job_name: albedo
+  scrape_interval: 15s
+  scrape_timeout: 2s
+  authorization:
+    credentials_file: /etc/prometheus/albedo.token
+  static_configs:
+    - targets: ["127.0.0.1:9384"]
+```
+
+The [listener](../apps/albedo/src/albedo/http/http_metrics.gleam) accepts
+`GET /metrics` on IPv4 loopback with the metrics bearer. Use `127.0.0.1` or
+`localhost` and the configured port in the Host header. Requests with an Origin
+header are refused. The WebUI and the daemon API do not serve metrics. If
+configuration or binding fails, the daemon logs the error and continues without
+metrics. It never searches for an alternate metrics port.
+
+Monitor Prometheus `up` for failed scrapes. A successful scrape establishes that
+the registry answered. It says nothing about kernel or provider health. See
+[Turn stream metrics](../robot-docs/provider-requests.md#turn-stream-metrics)
+for coverage, limits and reset behavior.
+
 ## Connection flow
 
 1. `Discover` reads the local record and probes its authenticated `/server`

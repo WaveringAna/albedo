@@ -105,6 +105,8 @@ const standby_handover =
 
 const bus_queues = "apps/albedo/src/albedo/observation/bus_queues.gleam"
 
+const metrics = "apps/albedo/src/albedo/observation/metrics.gleam"
+
 const stalls = "apps/albedo/src/albedo/observation/stalls.gleam"
 
 const admission = "apps/albedo/src/albedo/runtime/admission.gleam"
@@ -569,6 +571,24 @@ const reviewed = [
     "ets:lookup",
     Subscriptions,
     "reads a subscriber entry or its pending event queue from the bus's ETS tables",
+  ),
+  Allowed(
+    metrics,
+    "ets:new",
+    Facility,
+    "creates the daemon's unnamed table of active Turn attempts and the collector slot",
+  ),
+  Allowed(
+    metrics,
+    "ets:lookup",
+    Facility,
+    "checks a metrics slot for a dead holder before claiming it",
+  ),
+  Allowed(
+    metrics,
+    "ets:tab2list",
+    Facility,
+    "counts live owners in the bounded metrics table during a scrape",
   ),
   Allowed(
     stalls,
