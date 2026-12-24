@@ -119,6 +119,32 @@ pub fn message(
   })
 }
 
+/// A message from someone the bot is set up to listen to, with its channel.
+pub type PersonMessage {
+  PersonMessage(channel: String, author: String, named: Bool)
+}
+
+/// The newest one `bot` knows of, in any channel.
+pub fn last_person_message(
+  connection: sqlight.Connection,
+  bot: String,
+) -> Result(Option(PersonMessage), String) {
+  case
+    refs_sql.last_person_message(db: connection, bot:)
+    |> albedo_sqlite.optional_first
+  {
+    Ok(Some(row)) -> {
+      let author = case row.author_id {
+        Some(author) -> author
+        None -> ""
+      }
+      Ok(Some(PersonMessage(row.channel_id, author, row.named == 1)))
+    }
+    Ok(None) -> Ok(None)
+    Error(error) -> Error(error)
+  }
+}
+
 /// What is recorded of message `id`; one never met has no author.
 pub fn recorded(
   connection: sqlight.Connection,

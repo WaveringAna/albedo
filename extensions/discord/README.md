@@ -176,6 +176,14 @@ them. [`typing.gleam`](src/albedo_ext_discord/typing.gleam) decides which
 channels are due; the manager hears turns through its managed `observe`
 contribution.
 
+When a turn fails without being cancelled, the bot says so once, in the channel
+where its owner, an instructor, or someone allowed to DM it last wrote. The
+owner's DM gets the reason, `-# the turn failed: <reason>`. Anywhere else it
+says `-# the turn failed, the reason is in albedo`, since a provider's error can
+name an account. With no such message it goes to the owner's DM. Further
+failures are quiet for whoever was told until a turn succeeds. A notice that
+cannot be sent is logged, not retried.
+
 Allowed DMs and `tool`-channel messages can interrupt an in-flight model request
 up to three times before visible output or tool calls occur, restarting the
 request with the queued messages.

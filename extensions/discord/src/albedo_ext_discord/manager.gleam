@@ -17,7 +17,9 @@ import albedo_ext_discord/ingest
 import albedo_ext_discord/interactions
 import albedo_ext_discord/ledger
 import albedo_ext_discord/memory
+import albedo_ext_discord/outbound
 import albedo_ext_discord/port
+import albedo_ext_discord/refs
 import albedo_ext_discord/typing
 import albedo_http/route
 import albedo_process/actor_call
@@ -41,6 +43,8 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/set.{type Set}
+import gleam/string
 
 /// Announces committed bot changes to clients. The manager holds
 /// `extension.Startup.invalidate`, and the service uses
@@ -84,14 +88,20 @@ pub opaque type Message {
   Lookup(bot: String, reply: Subject(#(Option(port.Bot), Status)))
   Snapshot(reply: Subject(Dict(String, Status)))
   Retype(Retyping)
+  TurnFailed(session: String, reason: String)
+  NoticeCount(reply: Subject(Int))
 }
 
 /// What changes where a bot shows itself typing.
 type Retyping {
   TurnStarted(session: String)
   Responding(session: String)
-  TurnEnded(session: String)
+  TurnEnded(session: String, cancelled: Bool)
   Sent(bot: String, channel: String)
+}
+
+type Notice {
+  Notice(told: Set(String), failed: Bool)
 }
 
 type Live {
@@ -129,6 +139,7 @@ type State {
     memory: Option(memory.Hooks),
     self: Subject(Message),
     bots: Dict(String, Live),
+    notices: Dict(String, Notice),
     generation: Int,
   )
 }
@@ -218,6 +229,7 @@ pub fn start_with(
         memory,
         self,
         dict.new(),
+        dict.new(),
         0,
       ))
       |> actor.returning(self)
@@ -295,10 +307,22 @@ pub fn observe(
       actor_call.try_send(subject(manager), Retype(TurnStarted(session)))
     extension.Responding ->
       actor_call.try_send(subject(manager), Retype(Responding(session)))
-    extension.TurnEnded(_) ->
-      actor_call.try_send(subject(manager), Retype(TurnEnded(session)))
+    extension.TurnFailed(reason) ->
+      actor_call.try_send(subject(manager), TurnFailed(session, reason))
+    extension.TurnEnded(cancelled) ->
+      actor_call.try_send(
+        subject(manager),
+        Retype(TurnEnded(session, cancelled)),
+      )
     _ -> Nil
   }
+}
+
+/// How many sessions have an active failure notice; for tests.
+@internal
+pub fn notice_count(manager: Manager) -> Int {
+  actor_call.try_call(subject(manager), request_timeout, NoticeCount)
+  |> result.unwrap(0)
 }
 
 /// The bot sent in `channel`, which clears its typing indicator there.
@@ -366,6 +390,12 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       actor.continue(dict.fold(state.bots, state, show_typing))
     }
     Retype(retyping) -> actor.continue(retype(state, retyping))
+    TurnFailed(session, reason) ->
+      actor.continue(failed_turn(state, session, reason))
+    NoticeCount(reply) -> {
+      process.send(reply, dict.size(state.notices))
+      actor.continue(state)
+    }
     Reconcile(reply) -> {
       let state = reconciled(state)
       process.send(reply, Nil)
@@ -509,10 +539,224 @@ fn retype(state: State, retyping: Retyping) -> State {
   case retyping {
     TurnStarted(session) -> turned(state, session, typing.started)
     Responding(session) -> turned(state, session, typing.responding)
-    TurnEnded(session) ->
-      turned(state, session, typing.ended(_, waiting(state, session)))
+    TurnEnded(session, cancelled) ->
+      turned(finish_notice(state, session, cancelled), session, typing.ended(
+        _,
+        waiting(state, session),
+      ))
     Sent(bot, channel) -> retyped(state, bot, typing.sent(_, channel))
   }
+}
+
+type Target {
+  Channel(channel: String)
+  OwnerDm(user: String)
+  Nowhere
+}
+
+fn notice_of(state: State, session: String) -> Notice {
+  dict.get(state.notices, session)
+  |> result.unwrap(Notice(set.new(), False))
+}
+
+fn finish_notice(state: State, session: String, cancelled: Bool) -> State {
+  case dict.get(state.notices, session) {
+    Error(_) -> state
+    Ok(notice) ->
+      case cancelled, notice.failed {
+        False, False ->
+          State(..state, notices: dict.delete(state.notices, session))
+        _, _ ->
+          State(
+            ..state,
+            notices: dict.insert(
+              state.notices,
+              session,
+              Notice(notice.told, False),
+            ),
+          )
+      }
+  }
+}
+
+fn failed_turn(state: State, session: String, reason: String) -> State {
+  case ledger.for_session_at(state.db, state.home, session) {
+    Error(_) -> state
+    Ok(bot) -> {
+      let notice = notice_of(state, session)
+      let #(target, author) = failure_target(state, session, bot)
+      let state =
+        State(
+          ..state,
+          notices: dict.insert(
+            state.notices,
+            session,
+            Notice(notice.told, True),
+          ),
+        )
+      case set.contains(notice.told, author) {
+        True -> state
+        False -> {
+          let told = set.insert(notice.told, author)
+          let state =
+            State(
+              ..state,
+              notices: dict.insert(state.notices, session, Notice(told, True)),
+            )
+          send_failure(state, bot, target, reason)
+        }
+      }
+    }
+  }
+}
+
+fn failure_target(
+  state: State,
+  session: String,
+  bot: ledger.Bot,
+) -> #(Target, String) {
+  case storage.snapshot(state.db, refs.last_person_message(_, bot.id)) {
+    Ok(Some(message)) -> {
+      let target = case
+        message.author == bot.owner_id && bot.owner_id != "" && !message.named
+      {
+        True -> OwnerDm(bot.owner_id)
+        False -> Channel(message.channel)
+      }
+      #(target, message.author)
+    }
+    Ok(None) -> owner_target(bot)
+    Error(why) -> {
+      log.warning(
+        "discord: turn failed notice for session "
+        <> session
+        <> ": cannot find the last message: "
+        <> why,
+      )
+      owner_target(bot)
+    }
+  }
+}
+
+fn owner_target(bot: ledger.Bot) -> #(Target, String) {
+  case bot.owner_id {
+    "" -> #(Nowhere, "")
+    owner -> #(OwnerDm(owner), owner)
+  }
+}
+
+fn send_failure(
+  state: State,
+  bot: ledger.Bot,
+  target: Target,
+  reason: String,
+) -> State {
+  case target {
+    Nowhere -> state
+    Channel(channel) -> {
+      let text = failure_text(False, reason)
+      deliver_failure(
+        state,
+        bot,
+        [
+          #("op", json.string("send")),
+          #("channel_id", json.string(channel)),
+          #("content", json.string(text)),
+          #("reply_to", json.null()),
+          #("files", json.array([], json.string)),
+        ],
+        text,
+      )
+    }
+    OwnerDm(user) -> {
+      let text = failure_text(True, reason)
+      deliver_failure(
+        state,
+        bot,
+        [
+          #("op", json.string("dm")),
+          #("user_id", json.string(user)),
+          #("content", json.string(text)),
+          #("files", json.array([], json.string)),
+        ],
+        text,
+      )
+    }
+  }
+}
+
+fn deliver_failure(
+  state: State,
+  bot: ledger.Bot,
+  request: List(#(String, json.Json)),
+  content: String,
+) -> State {
+  case dict.get(state.bots, bot.id) {
+    Error(_) -> offline_failure(state, bot, "bot is offline")
+    Ok(live) ->
+      case live.bot, live.status.state {
+        Some(helper), "online" ->
+          send_failure_to_bot(state, bot, helper, request, content)
+        _, _ -> offline_failure(state, bot, "bot is " <> live.status.state)
+      }
+  }
+}
+
+fn offline_failure(state: State, bot: ledger.Bot, why: String) -> State {
+  log.warning(
+    "discord: turn failed notice not sent for session "
+    <> bot.session
+    <> ": "
+    <> why,
+  )
+  state
+}
+
+fn send_failure_to_bot(
+  state: State,
+  bot: ledger.Bot,
+  helper: port.Bot,
+  request: List(#(String, json.Json)),
+  content: String,
+) -> State {
+  let db = state.db
+  let self = state.self
+  network_context.spawn_unlinked(fn() {
+    let asked =
+      outbound.send(db, bot, request, content, fn(fields) {
+        port.call(helper, fields, request_timeout)
+      })
+    case asked {
+      Ok(sent) -> process.send(self, Retype(Sent(bot.id, sent.channel)))
+      Error(error) ->
+        log.warning(
+          "discord: turn failed notice failed for session "
+          <> bot.session
+          <> ": "
+          <> outbound.describe(error),
+        )
+    }
+  })
+  state
+}
+
+const failure_reason_limit = 300
+
+fn failure_text(owner_dm: Bool, reason: String) -> String {
+  use <- bool.guard(
+    when: !owner_dm,
+    return: "-# the turn failed, the reason is in albedo",
+  )
+  let line =
+    reason
+    |> string.replace("\n", " ")
+    |> string.replace("\r", " ")
+    |> string.replace("\t", " ")
+    |> string.split(" ")
+    |> list.filter(fn(word) { word != "" })
+    |> string.join(" ")
+    |> scalars.take(failure_reason_limit)
+  "-# the turn failed: " <> line
 }
 
 /// Changes the typing state of the bot serving `session`, then shows it.
@@ -645,7 +889,11 @@ fn stop_removed_bots(state: State, wanted: List(String)) -> State {
     use <- bool.guard(when: list.contains(wanted, bot), return: acc)
     let _stopped = stop(live)
     changed(acc.invalidate, bot)
-    State(..acc, bots: dict.delete(acc.bots, bot))
+    State(
+      ..acc,
+      bots: dict.delete(acc.bots, bot),
+      notices: dict.delete(acc.notices, live.session),
+    )
   })
 }
 

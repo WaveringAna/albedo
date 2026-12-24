@@ -10,6 +10,7 @@ import albedo_ext_discord/interactions
 import albedo_ext_discord/ledger
 import albedo_ext_discord/manager
 import albedo_ext_discord/media_refs
+import albedo_ext_discord/outbound
 import albedo_ext_discord/refs
 import albedo_ext_discord/service
 import albedo_json
@@ -1126,55 +1127,20 @@ fn sent(
   request: List(#(String, json.Json)),
   content: String,
 ) -> Result(json.Json, Error) {
-  use answer <- result.try(ask(gateway, bot, request))
-  use #(ids, channel) <- result.try(
-    decode.run(answer, {
-      use ids <- decode.field("ids", decode.list(decode.string))
-      use channel <- decode.field("channel_id", decode.string)
-      decode.success(#(ids, channel))
-    })
-    |> result.replace_error(Refused("discord", unexpected)),
+  use sent <- result.try(
+    outbound.send(db, bot, request, content, manager.request(gateway, bot.id, _))
+    |> result.map_error(fn(error) {
+      case error {
+        outbound.Refused(message) -> Refused("discord", message)
+        outbound.Stored(error) -> Stored(error)
+      }
+    }),
   )
-  manager.sent(gateway, bot.id, channel)
-  use _ <- result.try(case list.last(ids) {
-    Ok(last) -> stored(ledger.note_sent(db, bot.id, channel, last))
-    Error(_) -> Ok(Nil)
-  })
-  use #(handle, numbers) <- result.try(
-    storage.query(db, fn(connection) {
-      storage.transaction(connection, fn() {
-        use handle <- result.try(
-          refs.channel(connection, bot.id, channel, None, None)
-          |> result.map(fn(channel) { channel.ref }),
-        )
-        use numbers <- result.try(
-          list.index_map(ids, fn(id, index) { #(id, index) })
-          |> list.try_map(fn(entry) {
-            let excerpt = case entry.1 {
-              0 -> ingest.preview(content)
-              _ -> None
-            }
-            refs.message(
-              connection,
-              bot.id,
-              channel,
-              entry.0,
-              bot.user_id,
-              bot.username,
-              excerpt,
-            )
-            |> result.map(fn(met) { met.number })
-          }),
-        )
-        Ok(#(handle, numbers))
-      })
-    })
-    |> stored_text,
-  )
+  manager.sent(gateway, bot.id, sent.channel)
   Ok(
     json.object([
-      #("messages", json.array(numbers, json.int)),
-      #("channel", json.string(refs.handle(handle))),
+      #("messages", json.array(sent.numbers, json.int)),
+      #("channel", json.string(refs.handle(sent.handle))),
     ]),
   )
 }
