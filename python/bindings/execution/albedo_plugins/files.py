@@ -708,6 +708,7 @@ class Files:
         target = Path(path).expanduser()
         if not target.exists():
             raise FileNotFoundError(_missing(target, path))
+        _refuse_secrets([target])
         target = target.resolve()
         snapshot = _snapshot(target)
         content = _apply_edits(

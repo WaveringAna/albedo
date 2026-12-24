@@ -144,9 +144,9 @@ def test_cat_round_trips_text_and_write_refuses_a_read_listing() -> None:
         assert (fx.workspace / "table.md").read_text() == "1 | a\n2 | b\n"
 
 
-def test_reads_and_searches_refuse_the_secret_store(tmp_path: Path) -> None:
-    """creds.json, named directly or through a symlink, is refused by
-    reads and searches, and a search over the home skips it."""
+def test_reads_edits_and_searches_refuse_the_secret_store(tmp_path: Path) -> None:
+    """creds.json, named directly or through a symlink, is refused by reads,
+    edits and searches, and a search over the home skips it."""
     home = tmp_path / "albedo-home"
     home.mkdir()
     secret = "fixture-refresh-secret"
@@ -159,6 +159,9 @@ def test_reads_and_searches_refuse_the_secret_store(tmp_path: Path) -> None:
             "for target in (f'{home}/creds.json', 'creds-link.json'):\n"
             "    try:\n        print(files.read(target))\n"
             "    except PermissionError:\n        print('refused read')\n"
+            "    try:\n        files.edit(target, 'refresh: x', '')\n"
+            "    except (PermissionError, ValueError) as error:\n"
+            "        print('refused edit', error)\n"
             "try:\n    print(await files.find('refresh', f'{home}/creds.json'))\n"
             "except PermissionError:\n    print('refused find')\n"
             "print('home search', await files.find('fixture-refresh', home,"
