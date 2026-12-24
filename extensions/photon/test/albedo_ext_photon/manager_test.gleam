@@ -849,6 +849,7 @@ fn fixture_tables() -> core_tables.Tables {
       bounds: unused_two,
       window: unused_two,
       candidates: unused_three,
+      holding: unused_four,
     ),
     mail: mail_tables(),
     images: core_tables.Images(payload: unused_two, insert: fn(_, _) { Ok(Nil) }),

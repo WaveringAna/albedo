@@ -4,6 +4,7 @@ import albedo_ext_agents
 import albedo_ext_albedo_proxy
 import albedo_ext_anthropic_api
 import albedo_ext_artifacts
+import albedo_ext_ask
 import albedo_ext_bedrock
 import albedo_ext_browser
 import albedo_ext_checklist
@@ -96,6 +97,7 @@ pub fn declared() -> Config {
     albedo_ext_checklist.extension(),
     albedo_ext_questions.extension(),
     albedo_ext_artifacts.extension(),
+    albedo_ext_ask.extension(),
     albedo_ext_files.extension(),
     albedo_ext_memory.extension(),
     albedo_ext_links.extension(),
@@ -160,10 +162,10 @@ pub fn declared() -> Config {
   ]
   let defaults = [
     "run", "direnv", "nix", "mbx", "work", "mail", "jj", "git", "worktrees",
-    "agents", "personas", "schedule", "files", "memory", "links", "instructions",
-    "commands", "skills", "paperclips", "questions", "artifacts", "models",
-    "openai", "albedo-proxy", "codex", "nexus", "opencode-go", "opencode-zen",
-    "bedrock", "claude", "vertex", "google-ai-studio", "rolling",
+    "agents", "personas", "schedule", "ask", "files", "memory", "links",
+    "instructions", "commands", "skills", "paperclips", "questions", "artifacts",
+    "models", "openai", "albedo-proxy", "codex", "nexus", "opencode-go",
+    "opencode-zen", "bedrock", "claude", "vertex", "google-ai-studio", "rolling",
     "snapcompact-memory", "lcm-memory", "notes", "remote", "browser", "warm",
     "exa", "perplexity", "mistral", "github-copilot", "web-search", "mcp",
     "editor-mcp", "anthropic-api", "acp",

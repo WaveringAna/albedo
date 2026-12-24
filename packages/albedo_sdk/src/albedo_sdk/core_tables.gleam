@@ -192,6 +192,10 @@ pub type Transcript {
     /// argument's rows may.
     candidates: fn(Connection, List(String), Int) ->
       Result(Option(List(String)), String),
+    /// The session's newest rows whose indexed text holds every trigram, up
+    /// to the fourth argument's.
+    holding: fn(Connection, String, List(String), Int) ->
+      Result(List(Int), String),
   )
 }
 

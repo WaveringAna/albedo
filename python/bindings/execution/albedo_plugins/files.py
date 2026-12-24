@@ -12,6 +12,7 @@ import json
 import os
 import re
 import stat
+from collections import Counter
 from collections.abc import Awaitable, Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass, replace
 from io import BufferedReader
@@ -25,6 +26,7 @@ import albedo_hook as hook
 import albedo_trace
 from albedo_api import HostError, HostSlot, PythonApi, Text, scoped_host
 from albedo_file_values import Rows, refuse_listing
+from albedo_passages import answer, relevance, shown, stems
 from albedo_plugins import run as jobs
 
 _STATE = HostSlot("files")
@@ -41,6 +43,8 @@ LISTED = 10
 CONTEXT = 2
 PREVIEW_LINES = 2
 WITHHELD = 3
+ASK_FILES = 40
+ASK_FILE_BYTES = 600_000
 
 
 @dataclass(frozen=True)
@@ -140,13 +144,18 @@ class Search[Result]:
         raise self._unawaited()
 
 
-async def _run(command: str | list[str]) -> tuple[int | None, str, bool]:
-    """One supervised search job, awaited to completion, with its bounded output.
+async def _run(
+    command: str | list[str], *, whole: bool = False
+) -> tuple[int | None, str, bool]:
+    """One supervised search job, awaited to completion, with its bounded output,
+    or everything up to 1 MiB when `whole`.
     The plugin's own work, so neither traced as the cell's command nor refused."""
     argv = ["/bin/sh", "-c", command] if isinstance(command, str) else command
     job = jobs.start(argv, SEARCH_TIMEOUT, traced=False)
     try:
         await job
+        if whole:
+            return job.exit_code, str(job.read()), False
         limit = min(jobs.preview_limit, job.capture.retained)
         return (
             job.exit_code,
@@ -534,6 +543,89 @@ class Files:
             lambda: albedo_trace.noted("search", pattern, self._find(query, path)),
         )
 
+    def ask(
+        self,
+        question: str,
+        path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]] = ".",
+        *,
+        glob: str | Sequence[str] | None = None,
+        max_chars: int = 4000,
+    ) -> Search[Text]:
+        """The lines of the files under `path` that answer `question`, numbered
+        like `read`. The files that hold most of its words are looked in, so
+        use the names the code would use. One question a call: `parallel` asks
+        several."""
+        if not stems(question):
+            raise ValueError("the question needs at least one searchable word")
+        if not 200 <= max_chars <= 20_000:
+            raise ValueError("200 <= max_chars <= 20000")
+        return Search(
+            "files.ask",
+            lambda: self._ask(question, path, glob=glob, max_chars=max_chars),
+            "text",
+        )
+
+    async def _ask(
+        self,
+        question: str,
+        path: str | os.PathLike[str] | Sequence[str | os.PathLike[str]],
+        *,
+        glob: str | Sequence[str] | None,
+        max_chars: int,
+    ) -> Text:
+        targets = _targets(path)
+        _require_roots(targets)
+        _refuse_secrets(targets)
+        best = await self._matching(question, targets, glob)
+        texts = {
+            name: lines for name in best[:ASK_FILES] if (lines := _text_lines(name))
+        }
+        if _STATE.host is None:
+            raise RuntimeError("files is not set up")
+        picked = await answer(_STATE.host, question, "files", texts, max_chars)
+        blocks = [
+            line
+            for name, kept in picked.kept.items()
+            for line in (f"## {name}", *shown(texts[name], kept))
+        ]
+        if not blocks:
+            blocks.append(f"[nothing under {', '.join(map(str, targets))} matched]")
+        if picked.note:
+            blocks.append(f"[{picked.note}]")
+        return Text("\n".join(blocks))
+
+    async def _matching(
+        self, question: str, targets: list[Path], glob: str | Sequence[str] | None
+    ) -> list[str]:
+        """The files that hold the question's words, best match first."""
+        flags = [part for value in _globs(glob) for part in ("-g", value)]
+        roots = ["--", *map(str, targets)]
+        status, listing, _ = await _run(["rg", *flags, "--files", *roots], whole=True)
+        if status not in (0, 1):
+            raise FilesError("failed", f"search failed with exit status {status}")
+        counts = {
+            name: Counter(stems(name))
+            for name in listing.splitlines()
+            if not _secret(name)
+        }
+        words = sorted(set(stems(question)))
+        hits = await asyncio.gather(
+            *(
+                _run(
+                    ["rg", *flags, "-c", "-H", "-i", "-F", "-e", word, *roots],
+                    whole=True,
+                )
+                for word in words
+            )
+        )
+        for word, (_, output, _) in zip(words, hits, strict=True):
+            for line in output.splitlines():
+                name, _, count = line.rpartition(":")
+                if name in counts:
+                    counts[name][word] += int(count)
+        scores = dict(zip(counts, relevance(counts.values(), question), strict=True))
+        return sorted((n for n in scores if scores[n] > 0), key=lambda n: -scores[n])
+
     @staticmethod
     def _rg_flags(query: _Query) -> list[str]:
         flags: list[str] = []
@@ -786,6 +878,17 @@ def _replace_one(
         )
     chosen = _choose(content, found, line_hint, path)
     return content[: chosen.index] + new_str + content[chosen.index + len(old_str) :]
+
+
+def _text_lines(name: str) -> list[str]:
+    """A text file's lines, or none for one that is binary, large or gone."""
+    try:
+        if Path(name).stat().st_size > ASK_FILE_BYTES:
+            return []
+        data = Path(name).read_bytes()
+    except OSError:
+        return []
+    return [] if b"\0" in data else data.decode("utf-8", "replace").splitlines()
 
 
 def _secret(path: str | Path) -> bool:

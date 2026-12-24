@@ -17,6 +17,13 @@ from typing import Self
 from albedo_plugins import files as files_plugin
 from job_owner_support import Owner
 
+SCORING_HOST = """
+import albedo_plugins.files as plugin
+async def host(method, args):
+    return [1.0 if "deadline = 0" in line else 0.0 for line in args["lines"]]
+plugin._STATE.host = host
+"""
+
 
 class Workspace:
     """A kernel with the files plugin, in a fresh workspace."""
@@ -466,3 +473,18 @@ def test_fallback_search_globs_relative_and_absolute_targets() -> None:
             ) == [f"{root}/src/main.py"]
         finally:
             os.chdir(previous)
+
+
+def test_files_answer_with_numbered_lines() -> None:
+    with Workspace() as fx:
+        filler = "".join(f"value_{n} = {n}\n" for n in range(200))
+        (fx.workspace / "lease.py").write_text(
+            filler + "def expire_lease(lease):\n    lease.deadline = 0\n" + filler
+        )
+        (fx.workspace / "unrelated.py").write_text(filler)
+        output = fx.execute(
+            SCORING_HOST + "print(await files.ask('where do leases expire?', '.'))"
+        )
+    assert "lease.py\n" in output
+    assert "\n202:     lease.deadline = 0\n" in output
+    assert "unrelated.py" not in output

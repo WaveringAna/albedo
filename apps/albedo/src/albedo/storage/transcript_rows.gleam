@@ -42,6 +42,7 @@ pub fn operations(
     bounds:,
     window:,
     candidates:,
+    holding:,
   )
 }
 
@@ -264,6 +265,20 @@ pub fn index_query(trigrams: List(String)) -> String {
     "\"" <> string.replace(trigram, "\"", "\"\"") <> "\""
   })
   |> string.join(" AND ")
+}
+
+fn holding(
+  db: sqlight.Connection,
+  session: String,
+  trigrams: List(String),
+  limit: Int,
+) -> Result(List(Int), String) {
+  transcript_rows_sql.holding(
+    db:,
+    query: index_query(trigrams),
+    session:,
+    limit:,
+  )
 }
 
 fn candidates(

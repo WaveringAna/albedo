@@ -374,6 +374,7 @@ fn fixture_tables() -> core_tables.Tables {
       bounds: unused_two,
       window: unused_two,
       candidates: unused_three,
+      holding: unused_four,
     ),
     mail: core_tables.Mail(
       statuses: fn(_, _) { Ok([]) },

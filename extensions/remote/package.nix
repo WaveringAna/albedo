@@ -8,6 +8,7 @@
         ../../python/bindings/execution/albedo_plugins/remote_errors.py
         ../../python/bindings/execution/albedo_plugins/remote_ref.py
         ../../python/runtime/wire/albedo_file_values.py
+        ../../python/runtime/wire/albedo_passages.py
       ];
     };
   };

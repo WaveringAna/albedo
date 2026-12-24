@@ -169,9 +169,7 @@ pub fn reported_folds_lead_the_request_test() -> Nil {
   assert { view.folds > 0 } == { verbatim < list.length(history) }
 }
 
-/// The archive says how long an output was and which read returns it; the
-/// rows it came from still hold every character.
-pub fn a_long_output_archives_as_the_read_that_returns_it_test() -> Nil {
+pub fn a_long_output_archives_as_its_size_and_row_test() -> Nil {
   let ledger = archive_store()
   let strategy = snapcompact.configured_strategy(config(Some(100_000)))
   let history =
@@ -190,10 +188,7 @@ pub fn a_long_output_archives_as_the_read_that_returns_it_test() -> Nil {
       session: "snap",
     ))
   assert store.close(ledger) == Ok(Nil)
-  assert string.contains(
-    archive.text,
-    "¶out long: 201 characters, transcript.read(2)",
-  )
+  assert string.contains(archive.text, "¶out long: 201 characters, row 2")
   assert !string.contains(archive.text, "xx")
   assert string.contains(
     archive.text,

@@ -411,7 +411,7 @@ pub fn memory() -> extension.Extension {
       extension.ToolPlugin(
         extension.ToolContribution(
           ..extension.empty_tool_contribution,
-          instructions: "Earlier conversation may be archived as rendered frames or serialized text; the durable transcript keeps every row. await transcript.grep(pattern, limit=10, offset=0, after_seq=None, before_seq=None) finds a case-insensitive literal term in the text of messages and tool calls, oldest first (limit at most 20), naming each row's seq and kind; the cell that runs it is not counted. await transcript.read(seq, through=None, offset=0, limit=4000) reads rows as text from seq on, each starting with a `[row #N · timestamp]` header, through that row when given; offset and limit count characters (limit at most 8000) and next_offset continues the page. Image payloads stay in the transcript.",
+          instructions: "Earlier conversation may be archived as rendered frames or serialized text; the durable transcript keeps every row. await transcript.grep(pattern, limit=10, offset=0, after_seq=None, before_seq=None) finds a case-insensitive literal term in the text of messages and tool calls, oldest first (limit at most 20), naming each row's seq and kind; the cell that runs it is not counted. await transcript.read(seq, through=None, offset=0, limit=4000) reads rows as text from seq on, each starting with a `[row #N · timestamp]` header, through that row when given; offset and limit count characters (limit at most 8000) and next_offset continues the page. await transcript.ask(question, row=None, max_chars=1600) returns only the numbered lines that answer a question, from one row or, without row, from the whole transcript: ask before reading whole rows. Image payloads stay in the transcript.",
           python_modules: ["transcript"],
           routes: transcript.routes(),
         ),
@@ -803,7 +803,8 @@ fn extend(
   )
 }
 
-/// A long tool output archives as its size and the read that returns it.
+/// A long tool output archives as its size and its row, which
+/// `transcript.ask` and `transcript.read` take.
 fn archived_input(evicted: compaction.Row) -> types.Input {
   case row.input(evicted), row.entry(evicted).source {
     types.ToolOutput(id, output, images), Some(sdk_transcript.SourceRef(_, seq))
@@ -813,10 +814,7 @@ fn archived_input(evicted: compaction.Row) -> types.Input {
         True ->
           types.ToolOutput(
             id,
-            int.to_string(size)
-              <> " characters, transcript.read("
-              <> int.to_string(seq)
-              <> ")",
+            int.to_string(size) <> " characters, row " <> int.to_string(seq),
             images,
           )
         False -> types.ToolOutput(id, output, images)
@@ -1276,12 +1274,19 @@ fn archive_inputs(
 ) -> List(types.Input) {
   case images {
     [] -> []
-    [first, ..rest] -> [
-      types.UserImage(archive_prompt(dropped), [first]),
-      ..list.map(rest, fn(image) { types.UserImage("", [image]) })
-    ]
+    [first, ..rest] ->
+      list.flatten([
+        [types.UserImage(archive_prompt(dropped), [first])],
+        list.map(rest, fn(image) { types.UserImage("", [image]) }),
+        [types.User(archive_end)],
+      ])
   }
 }
+
+/// After the images: a small model has forgotten how to look things up by the
+/// end of them when only `archive_prompt` says it.
+const archive_end =
+  "The archive ends here; the conversation continues below. In it a long tool output is only its size and its row. When you need what one said, await transcript.ask(question, row), or leave out the row to ask the whole transcript. Do not go through the rows in order: transcript.read(row) is for a row an answer pointed you to and did not show enough of."
 
 /// Rides the request prefix, so it changes only when a compaction drops more
 /// history; any per-request number would invalidate the prompt cache.
@@ -1293,9 +1298,8 @@ fn archive_prompt(dropped: Int) -> String {
       <> int.to_string(dropped)
       <> " characters of older history after the first image were dropped to fit the archive budget. Messages the user typed there follow the first image and end at ¶cut: (some may be missing). transcript.grep and transcript.read reach the original rows."
   }
-  "The images below archive this session's earlier conversation verbatim, as dense fixed-width text a vision model reads directly. Read them like a transcript: each event starts after a solid black block cell, marked ¶user:, ¶ai:, ¶out, or ¶turn:; `[image h w]` notes where a picture was shown. A long tool output is only its size and the transcript.read call that returns it: make that call when you need what it said. Text wraps at the frame edge."
+  "The images below archive this session's earlier conversation verbatim, as dense fixed-width text a vision model reads directly. Read them like a transcript: each event starts after a solid black block cell, marked ¶user:, ¶ai:, ¶out, or ¶turn:; `[image h w]` notes where a picture was shown. Text wraps at the frame edge."
   <> omitted
-  <> " The conversation continues as plain text after the last image."
 }
 
 /// The session's saved archive. Another strategy's folds read it through

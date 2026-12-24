@@ -205,6 +205,21 @@ fn op() -> Generator(Op) {
   ])
 }
 
+pub fn rows_rank_by_the_rare_words_they_hold_test() -> Nil {
+  let #(host, ledger) = fixture()
+  let assert Ok(_) = transcript_text.install(ledger)
+  insert(ledger, "a", 1, "the lamp is on and the kettle clicked")
+  insert(ledger, "a", 2, "the lamp is on")
+  insert(ledger, "a", 3, "the lamp is on again")
+  insert(ledger, "a", 4, "only the KETTLE")
+  insert(ledger, "b", 5, "the lamp and the kettle, somewhere else")
+  transcript_text.drain(ledger, fn() { True })
+  search.ranked(storage.host(ledger), "a", ["kettle", "lamp", "is"], 3)
+  |> should.equal(Ok([1, 4, 3]))
+  let _ = host
+  Nil
+}
+
 pub fn the_index_narrows_a_search_without_losing_a_match_test() -> Nil {
   let #(host, ledger) = fixture()
   insert(ledger, "a", 1, "pushed to GIT.KLBR.NET just now")

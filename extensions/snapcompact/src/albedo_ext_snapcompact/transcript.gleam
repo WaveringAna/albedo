@@ -6,10 +6,12 @@ import albedo_sdk/rpc
 import albedo_sdk/search
 import albedo_sdk/tool
 import gleam/dynamic/decode
+import gleam/json
 import gleam/option.{None}
 import gleam/result
 
-/// The kernel's `transcript` binding: transcript.grep and transcript.read.
+/// The kernel's `transcript` binding: transcript.grep, transcript.read and the
+/// rows transcript.ask looks in.
 pub fn routes() -> List(host.Route) {
   [
     #("transcript", fn(context: host.Context, method, args) {
@@ -72,6 +74,20 @@ pub fn routes() -> List(host.Route) {
             offset,
             limit,
           )
+        }
+        "transcript.ranked" -> {
+          use #(words, limit) <- result.try(rpc.args(
+            args,
+            ["words", "limit"],
+            {
+              use words <- decode.field("words", decode.list(decode.string))
+              use limit <- decode.field("limit", decode.int)
+              decode.success(#(words, limit))
+            },
+            "transcript.ranked takes a list of words and an integer limit",
+          ))
+          search.ranked(context.storage, context.session, words, limit)
+          |> result.map(json.array(_, json.int))
         }
         _ -> Error("unknown transcript operation")
       }

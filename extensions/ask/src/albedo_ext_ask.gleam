@@ -1,0 +1,10 @@
+//// The ask extension's top module. It exports the constructors the
+//// extension registry (`albedo/composition/extensions`) installs, and the
+//// registry imports only this module.
+
+import albedo_ext_ask/extension as ask
+import albedo_sdk/extension
+
+pub fn extension() -> extension.Extension {
+  ask.extension()
+}

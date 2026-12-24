@@ -16,10 +16,13 @@ import albedo_sdk/storage
 import albedo_sdk/tool
 import albedo_sdk/transcript_codec
 import gleam/bool
+import gleam/dict
+import gleam/float
 import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
 import gleam/set.{type Set}
 import gleam/string
@@ -92,6 +95,58 @@ pub fn candidates(
 }
 
 const candidate_rows = 50_000
+
+const holding_rows = 5000
+
+/// Up to `limit` of `session`'s rows that hold the most of `words`, a rare
+/// word counting for more, best first and newer first among equals. The call
+/// the session is running is left out. A word under three characters, or a
+/// row the index has not read yet, counts for nothing.
+pub fn ranked(
+  ledger: storage.Storage,
+  session: String,
+  words: List(String),
+  limit: Int,
+) -> Result(List(Int), String) {
+  use _ <- result.try(permitted(ledger, "ranked", session))
+  use running <- result.try(running_call(ledger, session))
+  let words =
+    list.map(words, string.lowercase)
+    |> list.unique
+    |> list.map(index_terms)
+    |> list.filter(fn(trigrams) { trigrams != [] })
+  use scores <- result.map(
+    list.try_fold(words, dict.new(), fn(scores, trigrams) {
+      use rows <- result.map(
+        storage.reading(ledger, transcript_of(ledger).holding(
+          _,
+          session,
+          trigrams,
+          holding_rows,
+        )),
+      )
+      let weight =
+        float.logarithm(
+          1.0
+          +. int.to_float(holding_rows)
+          /. int.to_float(1 + list.length(rows)),
+        )
+        |> result.unwrap(0.0)
+      list.fold(rows, scores, fn(scores, seq) {
+        dict.upsert(scores, seq, fn(score) {
+          option.unwrap(score, 0.0) +. weight
+        })
+      })
+    }),
+  )
+  dict.to_list(scores)
+  |> list.filter(fn(row) { running != Some(row.0) })
+  |> list.sort(fn(a, b) {
+    float.compare(b.1, a.1) |> order.break_tie(int.compare(b.0, a.0))
+  })
+  |> list.take(limit)
+  |> list.map(fn(row) { row.0 })
+}
 
 /// Distinct trigrams of a lowercased search string.
 pub fn index_terms(needle: String) -> List(String) {

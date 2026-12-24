@@ -71,6 +71,7 @@ fn stub_store() -> store.Store {
         bounds: unused_query_2,
         window: unused_query_2,
         candidates: unused_query_3,
+        holding: unused_query_4,
       ),
       mail: core_tables.Mail(
         statuses: unused_query_2,

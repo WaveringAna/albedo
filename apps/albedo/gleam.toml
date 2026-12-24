@@ -46,6 +46,7 @@ albedo_ext_photon = { path = "../../extensions/photon" }
 albedo_ext_direnv = { path = "../../extensions/direnv" }
 albedo_ext_discord = { path = "../../extensions/discord" }
 albedo_ext_exa = { path = "../../extensions/exa" }
+albedo_ext_ask = { path = "../../extensions/ask" }
 albedo_ext_searxng = { path = "../../extensions/searxng" }
 albedo_ext_files = { path = "../../extensions/files" }
 albedo_ext_git = { path = "../../extensions/git" }

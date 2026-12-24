@@ -51,6 +51,7 @@ const built_in = [
   #("nix", #("builtins", "adapt nix for jj and cache dev shells")),
   #("mbx", #("builtins", "share cargo builds across checkouts")),
   #("files", #("builtins", "read, search and edit files")),
+  #("ask", #("builtins", "finds the lines that answer a question")),
   #("commands", #("builtins", "slash commands, shared with python")),
   #("instructions", #("builtins", "loads AGENTS.md and friends")),
   #("skills", #("builtins", "agent skills on demand")),
