@@ -107,6 +107,7 @@ fn check_thread_replay(status: Int, refusal: String) -> Nil {
   assert turn.thread == Some("msg_1")
   let assert Ok(types.Responded(200)) = process.receive(events, 0)
   let assert Ok(types.Metered(..)) = process.receive(events, 0)
+  let assert Ok(types.Served(Some("m"), None)) = process.receive(events, 0)
   let assert Ok(types.Started("msg_1")) = process.receive(events, 0)
   let assert Ok(delta) = process.receive(seen, 0)
   let assert Ok(full) = process.receive(seen, 0)
@@ -186,6 +187,7 @@ fn check_unthreaded_replay(
   assert turn.thread == None
   let assert Ok(types.Responded(200)) = process.receive(events, 0)
   let assert Ok(types.Metered(..)) = process.receive(events, 0)
+  let assert Ok(types.Served(Some("m"), None)) = process.receive(events, 0)
   let assert Ok(types.Started("msg_1")) = process.receive(events, 0)
   let thread_type = decode.at(["thread", "type"], decode.string)
   case mode {

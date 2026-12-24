@@ -281,6 +281,20 @@ pub fn the_start_says_what_the_upstream_metered_first_test() -> Nil {
   Nil
 }
 
+pub fn the_start_names_the_model_that_answers_test() -> Nil {
+  let named = fn(event) {
+    let assert #(stream, []) = delta(messages.stream(token), event)
+    let assert #(_, [start]) = delta(stream, types.Started("msg_far"))
+    field(
+      json.to_string(start.data),
+      decode.at(["message", "model"], decode.string),
+    )
+  }
+  assert named(types.Served(Some("claude-opus-9-20270101"), None))
+    == "claude-opus-9-20270101"
+  assert named(types.Served(None, Some("trace"))) == client_reply.model
+}
+
 pub fn a_start_waits_no_longer_than_the_upstream_test() -> Nil {
   use event <- list.each([types.Started("resp_1"), types.TextDelta(0, 0, "hi")])
   let assert #(_, [start, ..]) = delta(messages.stream(token), event)

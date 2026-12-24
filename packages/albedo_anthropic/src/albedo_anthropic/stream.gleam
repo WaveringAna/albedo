@@ -161,11 +161,17 @@ fn apply(
       let usage =
         decode.run(value, decode.at(["message", "usage"], usage_decoder()))
         |> option.from_result
-      // Metered first, so whoever hears the start knows what the input cost.
-      let events = case usage {
-        Some(usage) -> [types.Metered(usage, None), types.Started(id)]
-        None -> [types.Started(id)]
-      }
+      let served =
+        decode.run(value, decode.at(["message", "model"], decode.string))
+        |> option.from_result
+      // Metered and served first, so whoever hears the start knows what the
+      // input cost and which model answers.
+      let events =
+        option.values([
+          option.map(usage, types.Metered(_, None)),
+          option.map(served, fn(model) { types.Served(Some(model), None) }),
+          Some(types.Started(id)),
+        ])
       emit(State(..state, id: Some(id), usage: usage), events)
     }
     "content_block_start" -> start(state, value)

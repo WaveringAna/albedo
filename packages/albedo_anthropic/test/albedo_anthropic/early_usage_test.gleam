@@ -22,6 +22,22 @@ pub fn the_input_is_metered_before_the_message_starts_test() -> Nil {
     ]
 }
 
+/// A client that asked for an alias learns which model answered it.
+pub fn the_start_names_the_model_that_answers_test() -> Nil {
+  let assert Ok(#(
+    _,
+    [
+      types.Served(Some("claude-fixture-20270101"), None),
+      types.Started("msg_1"),
+    ],
+    None,
+  )) =
+    stream.reducer("claude-fixture", [], cost.none).feed(
+      "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-fixture-20270101\"}}",
+    )
+  Nil
+}
+
 pub fn a_start_without_usage_meters_nothing_test() -> Nil {
   let assert Ok(#(_, [types.Started("msg_1")], None)) =
     stream.reducer("claude-fixture", [], cost.none).feed(

@@ -737,12 +737,14 @@ pub type Event {
 /// the open text or thinking block, and its tool_use blocks by the provider's
 /// output index. Tool blocks stay open until the turn settles, so a call's
 /// arguments can still be completed then. `metered` is the usage the upstream
-/// has reported so far, which `message_start` carries.
+/// has reported so far and `served` the model it said is answering, both of
+/// which `message_start` carries.
 pub opaque type Stream {
   Stream(
     token: String,
     started: Bool,
     metered: Option(types.Usage),
+    served: Option(String),
     next: Int,
     open: Open,
     calls: Dict(Int, Call),
@@ -763,7 +765,7 @@ type Call {
 
 /// Nothing sent yet; the first call will carry `token`.
 pub fn stream(token: String) -> Stream {
-  Stream(token, False, None, 0, Closed, dict.new())
+  Stream(token, False, None, None, 0, Closed, dict.new())
 }
 
 /// Whether any call went out, so its id names the reply's saved turn.
@@ -775,6 +777,8 @@ pub fn carries(stream: Stream) -> Bool {
 /// conversation from its usage, so it waits for the upstream to answer.
 fn opening(stream: Stream, reply: chat.Reply) -> #(Stream, List(Event)) {
   use <- bool.guard(stream.started, #(stream, []))
+  let reply =
+    chat.Reply(..reply, model: option.unwrap(stream.served, reply.model))
   #(Stream(..stream, started: True), [message_start(reply, stream.metered)])
 }
 
@@ -808,9 +812,10 @@ pub fn delta(
 ) -> #(Stream, List(Event)) {
   case event {
     types.Metered(usage, _) -> #(Stream(..stream, metered: Some(usage)), [])
+    types.Served(Some(model), _) -> #(Stream(..stream, served: Some(model)), [])
     types.Responded(_)
     | types.RefusalHeaders(..)
-    | types.Served(..)
+    | types.Served(None, _)
     | types.Billed(_) -> #(stream, [])
     _ -> {
       let #(stream, opened) = opening(stream, reply)
