@@ -3,6 +3,7 @@
 //// before the turn starts or after it ends, or tells them for a turn whose
 //// only request failed before it answered.
 
+import albedo/session
 import albedo/support/turn_harness as h
 import albedo_model as types
 import albedo_sdk/extension
@@ -21,6 +22,8 @@ fn listener(heard: Subject(String)) -> extension.Extension {
             case event {
               extension.TurnStarted(_) -> process.send(heard, "started")
               extension.Responding -> process.send(heard, "responding")
+              extension.TurnFailed(reason) ->
+                process.send(heard, "failed:" <> reason)
               extension.TurnEnded(_) -> process.send(heard, "ended")
               _ -> Nil
             }
@@ -62,5 +65,23 @@ pub fn extensions_hear_the_model_respond_within_its_turn_test() -> Nil {
 
 pub fn a_turn_that_fails_before_answering_never_responds_test() -> Nil {
   let failed = h.Reply([], h.Fails(types.InvalidRequest("refused")))
-  assert turn(failed) == ["started", "ended"]
+  assert turn(failed) == ["started", "failed:invalid request: refused", "ended"]
+}
+
+pub fn a_cancelled_turn_never_reports_failure_test() -> Nil {
+  let reached = process.new_subject()
+  let heard = process.new_subject()
+  let harness = h.start([h.Reply([], h.Hangs(reached))], [listener(heard)])
+  let _ = h.say(harness, "hello")
+  let assert Ok(Nil) = process.receive(reached, 20_000)
+  assert session.interrupt(harness.session)
+  h.idle(harness, 20_000)
+  let events =
+    list.map([0, 1], fn(_) {
+      let assert Ok(event) = process.receive(heard, 10_000)
+      event
+    })
+  let events = drain(heard, list.reverse(events))
+  h.stop(harness)
+  assert events == ["started", "ended"]
 }

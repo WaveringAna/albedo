@@ -139,8 +139,9 @@ pub fn step(env: Env, warmer: Warmer, message: Message) -> Warmer {
     Observed(handle, extension.Restored(call, pings)) ->
       step_restored(env, warmer, handle, call, pings)
     // A turn's start changes nothing a ping repeats; its calls report it.
-    Observed(_, extension.TurnStarted(_)) | Observed(_, extension.Responding) ->
-      warmer
+    Observed(_, extension.TurnStarted(_))
+    | Observed(_, extension.Responding)
+    | Observed(_, extension.TurnFailed(_)) -> warmer
     Observed(_, extension.TurnEnded(cancelled: True)) -> warmer
     // Whether work still waits is asked when the ping would go out, as
     // after a restore: a job the turn started reports its start once its

@@ -373,6 +373,9 @@ pub type SessionEvent {
   /// once for each request that answers, never for one restarted or failed
   /// before it did.
   Responding
+  /// A turn failed before it finished; heard just before `TurnEnded`, only
+  /// when the run failed and was not cancelled.
+  TurnFailed(reason: String)
   /// A turn ended; a cancelled one was stopped before it finished.
   TurnEnded(cancelled: Bool)
   /// A forced compaction rewrote the history the next turn sends.

@@ -926,7 +926,7 @@ fn finished_turn(
   let state =
     session_state.State(..state, active_submissions: [])
     |> session_state.announce
-  report_end(state, run, hooks.signals)
+  report_end(state, run, outcome, hooks.signals)
   process.send(state.self, hooks.signals.collect)
   start_queued(state, hooks)
   |> session_kernel_ops.request_resting_release(hooks.release)
@@ -957,11 +957,18 @@ fn salvage(
 fn report_end(
   state: State(message),
   run: turn.Run,
+  outcome: Result(Nil, String),
   signals: Signals(message),
 ) -> Nil {
   case run.work {
-    turn.Turn(..) ->
+    turn.Turn(..) -> {
+      case run.cancelled, outcome {
+        False, Error(reason) ->
+          session_shared.observe(state, extension.TurnFailed(reason), signals)
+        _, _ -> Nil
+      }
       session_shared.observe(state, extension.TurnEnded(run.cancelled), signals)
+    }
     turn.Compaction(_, _, turn.CompactionReport(observation: Some(_), ..)) ->
       session_shared.observe(state, extension.Compacted, signals)
     turn.Compaction(..) -> Nil
