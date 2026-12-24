@@ -933,6 +933,7 @@ fn do_commit(
     "/tmp",
     [],
   )
+  |> result.map(fn(committed) { committed.0 })
 }
 
 fn read_visible(

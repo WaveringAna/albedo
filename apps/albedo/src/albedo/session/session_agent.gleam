@@ -297,7 +297,7 @@ fn converse(
             unquiet: turn.unquiet,
             drain_steering: fn(riders) {
               use #(at, joined) <- result.map(turn.drain_steering(riders))
-              turn.sent(list.map(joined, fn(row) { row.0 }))
+              turn.sent(list.map(joined, fn(row) { row.0.input }))
               #(at, joined)
             },
           ),

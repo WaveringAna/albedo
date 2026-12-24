@@ -21,6 +21,7 @@ import albedo_model as types
 import albedo_model/size
 import albedo_sdk/projection
 import albedo_sdk/session_info
+import albedo_sdk/transcript
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -383,7 +384,7 @@ fn serve(
   let #(riding, asking) = list.partition(joined, fn(row) { row.1 })
   let notes =
     list.filter_map(riding, fn(row) {
-      case row.0 {
+      case row.0.input {
         types.User(text) | types.UserImage(text, _) -> Ok(text)
         _ -> Error(Nil)
       }
@@ -395,7 +396,7 @@ fn serve(
     }
     Steady | Gone -> []
   }
-  let asking = list.map(asking, fn(row) { row.0 })
+  let asking = list.map(asking, fn(row) { row.0.input })
   let quiet = state.turn.quieted()
   // A clip goes to the agent as a prompt, ahead of the result: sent while
   // the call is still open it steers the agent, whose model then reads the
@@ -622,13 +623,17 @@ fn agent_tool(state: State, call: wire.ToolCall) -> Result(State, Failure) {
         None, text -> string.join(text, "\n")
       }
       use _ <- result.try(commit_call(state, stored))
-      use #(_, position) <- result.try(commit(
+      use committed <- result.try(commit(
         state,
         [types.ToolOutput(call.id, body, [])],
         session_info.Tool,
         Some(conversation.ToolIdentity(progress_id, running.title, failed)),
         conversation.no_follow,
       ))
+      let position = case committed {
+        [entry, ..] -> option.map(entry.source, fn(source) { source.seq })
+        [] -> None
+      }
       let _shown = case position {
         Some(position) ->
           tools.publish(view.Tool(stored, body, progress_id, position, failed))
@@ -694,7 +699,7 @@ fn commit(
   stage: conversation.Stage,
   tool: Option(conversation.ToolIdentity),
   follow: conversation.Follow,
-) -> Result(#(Int, Option(Int)), Failure) {
+) -> Result(List(transcript.Entry), Failure) {
   state.turn.tools.commit(inputs, stage, None, tool, follow)
   |> result.map_error(RunFailed)
 }
@@ -805,7 +810,7 @@ fn steered(state: State) -> Result(State, Failure) {
   use #(_, joined) <- result.map(
     state.turn.drain_steering(False) |> result.map_error(RunFailed),
   )
-  asked(state, list.map(joined, fn(row) { row.0 }))
+  asked(state, list.map(joined, fn(row) { row.0.input }))
 }
 
 /// `state` after sending `inputs` as a prompt, when they hold any. A prompt

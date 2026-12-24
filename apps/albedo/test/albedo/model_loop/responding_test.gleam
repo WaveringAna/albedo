@@ -403,9 +403,23 @@ fn fixture_loop(
     accept_progress,
     ignore,
     ignore,
-    fn(_, _, _, _, _) { Ok(#(1, Some(1))) },
+    fn(inputs, _, _, _, _) {
+      Ok(
+        list.index_map(inputs, fn(input, index) {
+          transcript.Entry(
+            input,
+            Some(1),
+            None,
+            None,
+            Some(transcript.SourceRef("s", index + 1)),
+            None,
+            True,
+          )
+        }),
+      )
+    },
     fn(_, _, _, _, _, _) { Nil },
-    fn() { Ok(#(2, [])) },
+    fn() { Ok([]) },
     ignore,
     ignore,
     "s",
@@ -415,7 +429,7 @@ fn fixture_loop(
     ignore,
     False,
     0,
-    fn(_) { Ok(#(1, [])) },
+    fn(_) { Ok([]) },
     0,
     0,
     fn() { Ok(loop.Unchanged) },

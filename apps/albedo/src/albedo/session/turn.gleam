@@ -15,6 +15,7 @@ import albedo_bytes/term_codec
 import albedo_model as types
 import albedo_process/atomic.{type Atomic}
 import albedo_sdk/compaction
+import albedo_sdk/transcript
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -603,9 +604,9 @@ pub fn steering_starters(
 }
 
 /// Rows that joined a running turn at a step: when their commit was
-/// written, and each row with whether it only rides along (`rides`).
+/// written, and each committed row with whether it only rides along (`rides`).
 pub type Joined =
-  #(Int, List(#(types.Input, Bool)))
+  #(Int, List(#(transcript.Entry, Bool)))
 
 /// Whether a submission is something the daemon tells the model in passing
 /// (a note, a shell command's receipt, a finished job) and not words that

@@ -84,15 +84,14 @@ pub type Loop {
     progress_finish: fn(String) -> Nil,
     /// Commits inputs at a stage; a model response passes how long the
     /// model thought before it, and what its commit also saves. Answers the
-    /// shared daemon time and the seq of its first assistant row, or the
-    /// identified tool result.
+    /// rows it wrote, each with its time and seq.
     commit: fn(
       List(types.Input),
       conversation.Stage,
       Option(Int),
       Option(conversation.ToolIdentity),
       conversation.Follow,
-    ) -> Result(#(Int, Option(Int)), String),
+    ) -> Result(List(transcript.Entry), String),
     record_context: fn(
       String,
       types.Protocol,
@@ -101,7 +100,7 @@ pub type Loop {
       Option(compaction.Observation),
       Bool,
     ) -> Nil,
-    drain_steering: fn() -> Result(#(Int, List(types.Input)), String),
+    drain_steering: fn() -> Result(List(transcript.Entry), String),
     /// Reports the pin's compaction baseline (`Some`) or that compaction
     /// replaced the history the pinned prompt was cached with (`None`).
     report_pin: fn(Option(Int)) -> Nil,
@@ -123,9 +122,9 @@ pub type Loop {
     /// How often a `Stopping` hook already kept this turn going.
     held: Int,
     /// Commits what a failed provider attempt streamed, with this note to go
-    /// on from it, and answers what it wrote: nothing when the attempt showed
-    /// nothing.
-    salvage: fn(String) -> Result(#(Int, List(types.Input)), String),
+    /// on from it, and answers the rows it wrote: nothing when the attempt
+    /// showed nothing.
+    salvage: fn(String) -> Result(List(transcript.Entry), String),
     /// Attempts this step already spent on streams that broke after showing
     /// output; its next call counts its retries on from them.
     spent: Int,
@@ -468,7 +467,7 @@ fn respond(
   let replay = list.map(turn.output, types.Replay)
   // The request row learns the seq of the row it produced, and the session
   // its usage, in the response's own commit.
-  use #(replay_ts, _) <- result.try(
+  use replay_entries <- result.try(
     plain(state.commit(
       replay,
       case turn.tool_calls {
@@ -490,7 +489,6 @@ fn respond(
       ),
     )),
   )
-  let replay_entries = provider_request.stamped_entries(replay, Some(replay_ts))
   let speechless_turn =
     model_request.speechless(turn) && !state.allow_empty_reply()
   let state =
@@ -510,9 +508,7 @@ fn respond(
         types.Complete if speechless_turn ->
           Error(RunFailed(model_request.speechless_message(state.model)))
         types.Complete -> {
-          use #(steer_ts, steering) <- result.try(plain(state.drain_steering()))
-          let steering =
-            provider_request.stamped_entries(steering, Some(steer_ts))
+          use steering <- result.try(plain(state.drain_steering()))
           stop_or_continue(
             state,
             id,
@@ -543,8 +539,7 @@ fn respond(
         step,
         turn,
         history,
-        replay,
-        replay_ts,
+        replay_entries,
         attempt,
       )
     }
@@ -736,8 +731,7 @@ fn run_tool_calls(
   step: Int,
   turn: types.Turn,
   history: List(types.Input),
-  replay: List(types.Input),
-  replay_ts: Int,
+  replay_entries: List(transcript.Entry),
   attempt: Int,
 ) -> Result(Option(String), Failure) {
   let limits = state.upstream.images
@@ -769,8 +763,7 @@ fn run_tool_calls(
     )
   let state = Loop(..state, repeats:)
   use added <- result.try(plain(commit_hooked(state, added, session_info.Tool)))
-  use #(steer_ts, steering) <- result.try(plain(state.drain_steering()))
-  let steering = provider_request.stamped_entries(steering, Some(steer_ts))
+  use steering <- result.try(plain(state.drain_steering()))
   use _ <- result.try(
     plain(state.commit(
       [],
@@ -781,13 +774,16 @@ fn run_tool_calls(
     )),
   )
   let call_replay =
-    list.map(replay, fn(input) {
-      case input {
-        types.Replay(item) -> types.Replay(preparation.replay_repair(item))
-        other -> other
+    list.map(replay_entries, fn(entry) {
+      case entry.input {
+        types.Replay(item) ->
+          transcript.Entry(
+            ..entry,
+            input: types.Replay(preparation.replay_repair(item)),
+          )
+        _ -> entry
       }
     })
-    |> provider_request.stamped_entries(Some(replay_ts))
   case state.quieted() {
     False ->
       run_step(
@@ -1149,9 +1145,6 @@ fn commit_hooked(
         None,
         conversation.Follow(..conversation.no_follow, kinds:),
       )
-      |> result.map(fn(committed) {
-        provider_request.stamped_entries(inputs, Some(committed.0))
-      })
     }
   }
 }
@@ -1484,7 +1477,7 @@ fn call(
   on_event: fn(types.Event) -> types.Control,
   progress_event: fn(Int, types.Event) -> types.Control,
   reset_progress: fn(Int) -> Nil,
-  salvage: fn(String) -> Result(#(Int, List(types.Input)), String),
+  salvage: fn(String) -> Result(List(transcript.Entry), String),
   first: Int,
   accepted_timeouts accepted_timeouts: Int,
   restart restart: Option(turn.Latch),
@@ -1678,19 +1671,14 @@ type Called {
 pub type Attempt(a) {
   Answered(a)
   Restarted
-  /// The stream broke after it showed output; `kept` is what was committed
-  /// of it, and the turn goes on from there at attempt `next`.
-  Resumed(
-    timestamp: Int,
-    kept: List(types.Input),
-    next: Int,
-    accepted_timeouts: Int,
-  )
+  /// The stream broke after it showed output; `kept` is the rows that were
+  /// committed of it, and the turn goes on from there at attempt `next`.
+  Resumed(kept: List(transcript.Entry), next: Int, accepted_timeouts: Int)
 }
 
 /// For calls that keep nothing a broken stream showed, so never resume.
-fn keep_nothing(_reason: String) -> Result(#(Int, List(types.Input)), String) {
-  Ok(#(0, []))
+fn keep_nothing(_reason: String) -> Result(List(transcript.Entry), String) {
+  Ok([])
 }
 
 /// The answer of a call that cannot resume.
@@ -1846,16 +1834,14 @@ fn go_on(
   case called {
     Answered(value) -> answered(value)
     Restarted -> {
-      use #(timestamp, steering) <- result.try(plain(state.drain_steering()))
-      let steering = provider_request.stamped_entries(steering, Some(timestamp))
+      use steering <- result.try(plain(state.drain_steering()))
       use _ <- result.try(plain(checkpoint(state)))
       converse(state, id, model_request.unshift(inputs, [steering]), step)
     }
-    Resumed(timestamp, kept, next, accepted_timeouts) -> {
+    Resumed(kept, next, accepted_timeouts) -> {
       use kept <- result.try(
         kept
         |> list.reverse
-        |> provider_request.stamped_entries(Some(timestamp))
         |> projection.entries_for_model(
           state.profile,
           state.upstream.protocol,
@@ -1912,7 +1898,7 @@ pub fn retry_stream(
   publish: fn(view.Event) -> Bool,
   run_id: String,
   reset_progress: fn(Int) -> Nil,
-  salvage: fn(String) -> Result(#(Int, List(types.Input)), String),
+  salvage: fn(String) -> Result(List(transcript.Entry), String),
   sleep: fn(Int) -> Nil,
   attempt: Int,
   accepted_timeouts: Int,
@@ -1934,7 +1920,7 @@ pub fn retry_stream(
       let reason = model_request.retry_reason(error)
       let delay = int.bitwise_shift_left(250, attempt - 1)
       // Before the retry notice, which discards the attempt's live output.
-      let #(salvage_ts, kept) = case salvage(model_request.cut_off(error)) {
+      let kept = case salvage(model_request.cut_off(error)) {
         Ok(kept) -> kept
         Error(error) -> {
           log.warning(
@@ -1943,7 +1929,7 @@ pub fn retry_stream(
             <> ": "
             <> error,
           )
-          #(0, [])
+          []
         }
       }
       use <- bool.guard(
@@ -1964,7 +1950,7 @@ pub fn retry_stream(
             attempt + 1,
             accepted_timeouts,
           )
-        kept -> Ok(Resumed(salvage_ts, kept, attempt + 1, accepted_timeouts))
+        kept -> Ok(Resumed(kept, attempt + 1, accepted_timeouts))
       }
     }
   }

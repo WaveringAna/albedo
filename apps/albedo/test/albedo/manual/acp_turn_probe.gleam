@@ -22,10 +22,12 @@ import albedo/session/session_fixture
 import albedo_env
 import albedo_model as types
 import albedo_ports
+import albedo_sdk/transcript
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
-import gleam/option.{Some}
+import gleam/list
+import gleam/option.{None, Some}
 import gleam/string
 import mist
 
@@ -128,7 +130,19 @@ pub fn main() -> Nil {
               <> " usage="
               <> string.inspect(follow.usage),
             )
-            Ok(#(1, Some(1)))
+            Ok(
+              list.index_map(inputs, fn(input, index) {
+                transcript.Entry(
+                  input,
+                  Some(1),
+                  None,
+                  None,
+                  Some(transcript.SourceRef("s", index + 1)),
+                  None,
+                  True,
+                )
+              }),
+            )
           },
           publish: fn(event) {
             case event {

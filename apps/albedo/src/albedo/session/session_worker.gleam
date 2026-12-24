@@ -121,7 +121,7 @@ pub fn commit_empty_step(
   state: State(message),
   id: String,
   stage: conversation.Stage,
-  answer: Subject(Result(#(Int, Option(Int)), String)),
+  answer: Subject(Result(List(transcript.Entry), String)),
   ack: Subject(Nil),
 ) -> actor.Next(State(message), message) {
   // The worker's move to the model after its tools' results saves
@@ -130,7 +130,7 @@ pub fn commit_empty_step(
   process.send(ack, Nil)
   case turn.owner(state.activity, id) {
     Some(_) -> {
-      process.send(answer, Ok(#(usage.now(), None)))
+      process.send(answer, Ok([]))
       actor.continue(
         session_state.State(
           ..state,
@@ -154,7 +154,7 @@ pub fn handle_commit(
   thought_ms: Option(Int),
   tool: Option(conversation.ToolIdentity),
   follow: conversation.Follow,
-  answer: Subject(Result(#(Int, Option(Int)), String)),
+  answer: Subject(Result(List(transcript.Entry), String)),
   ack: Subject(Nil),
 ) -> actor.Next(State(message), message) {
   process.send(ack, Nil)
@@ -182,9 +182,9 @@ pub fn handle_commit(
           )
         }),
         fn(state, written) {
-          process.send(answer, result.map(written, fn(written) { written.0 }))
+          process.send(answer, result.map(written, fn(written) { written.0.1 }))
           case written {
-            Ok(#(#(timestamp, _), boundary)) ->
+            Ok(#(#(timestamp, _entries), boundary)) ->
               session_history.remember_response_committed(
                 session_state.State(
                   ..state,
@@ -215,7 +215,7 @@ pub fn handle_salvage(
   state: State(message),
   id: String,
   note: String,
-  answer: Subject(Result(#(Int, List(types.Input)), String)),
+  answer: Subject(Result(List(transcript.Entry), String)),
   ack: Subject(Nil),
 ) -> actor.Next(State(message), message) {
   process.send(ack, Nil)
@@ -230,7 +230,7 @@ pub fn handle_salvage(
       |> actor.continue
     }
     _ -> {
-      process.send(answer, Ok(#(0, [])))
+      process.send(answer, Ok([]))
       actor.continue(state)
     }
   }
@@ -238,10 +238,10 @@ pub fn handle_salvage(
 
 fn salvaged_reply(
   salvaged: Option(session_salvage.Salvaged),
-) -> #(Int, List(types.Input)) {
+) -> List(transcript.Entry) {
   case salvaged {
-    Some(salvaged) -> #(salvaged.timestamp, salvaged.inputs)
-    None -> #(0, [])
+    Some(salvaged) -> salvaged.entries
+    None -> []
   }
 }
 
@@ -292,6 +292,7 @@ type Steering {
     settled: List(String),
     inputs: List(types.Input),
     shells: List(#(Int, String)),
+    entries: List(transcript.Entry),
   )
 }
 
@@ -321,10 +322,10 @@ fn commit_drained_steering(
       // the actor's inbox read.
       use settled <- result.try(mail.settled(ledger, session, letters))
       let kept = turn.without_letters(queued, settled)
-      use <- bool.guard(kept == [], Ok(Steering(0, settled, [], [])))
+      use <- bool.guard(kept == [], Ok(Steering(0, settled, [], [], [])))
       let inputs = session_submission.inputs(kept)
       let shells = session_submission.shells(kept, 0)
-      use timestamp <- result.map(
+      use #(timestamp, entries) <- result.map(
         conversation.commit_operations(
           ledger,
           session,
@@ -340,7 +341,7 @@ fn commit_drained_steering(
           [],
         ),
       )
-      Steering(timestamp, settled, inputs, shells)
+      Steering(timestamp, settled, inputs, shells, entries)
     }),
     fn(state, written) {
       let release = case written {
@@ -360,11 +361,11 @@ fn commit_drained_steering(
           process.send(answer, Error(error))
           state
         }
-        Ok(#(Steering(timestamp, settled, inputs, shells), boundary)) -> {
+        Ok(#(Steering(timestamp, settled, inputs, shells, entries), boundary)) -> {
           let kept = turn.without_letters(queued, settled)
           process.send(
             answer,
-            Ok(#(timestamp, list.zip(inputs, session_submission.riding(kept)))),
+            Ok(#(timestamp, list.zip(entries, session_submission.riding(kept)))),
           )
           use <- bool.lazy_guard(kept == [], fn() {
             session_state.queue_changed(state)

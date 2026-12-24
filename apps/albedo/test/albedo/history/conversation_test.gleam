@@ -290,7 +290,7 @@ pub fn conversation_text_follows_admissions_across_empty_pages_test() -> Nil {
     let assert Ok(_) = inbox.post(ledger, "s", item.client_id, item)
     Nil
   })
-  let assert Ok(at) =
+  let assert Ok(#(at, _entries)) =
     conversation.commit_operations(
       ledger,
       "s",

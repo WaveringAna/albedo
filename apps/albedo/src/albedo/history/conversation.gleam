@@ -768,9 +768,9 @@ fn settle_results_in(
   db: sqlight.Connection,
   session: String,
   inputs: List(types.Input),
-) -> Result(Nil, String) {
+) -> Result(List(#(Int, Int)), String) {
   let answered = tool_results.answered(inputs)
-  use <- bool.guard(answered == [], Ok(Nil))
+  use <- bool.guard(answered == [], Ok([]))
   let call_ids = json.to_string(json.array(answered, json.string))
   use row <- result.try(
     conversation_sql.earliest_answered_call(db:, session:, call_ids:)
@@ -778,7 +778,7 @@ fn settle_results_in(
   )
   let start = row
   case start {
-    None -> Ok(Nil)
+    None -> Ok([])
     Some(start) -> settle_since_in(db, session, start)
   }
 }
@@ -787,7 +787,7 @@ fn settle_since_in(
   db: sqlight.Connection,
   session: String,
   start: Int,
-) -> Result(Nil, String) {
+) -> Result(List(#(Int, Int)), String) {
   use rows <- result.try(
     conversation_sql.settle_since_in(db: db, session: session, seq: start)
     |> result.map(
@@ -820,10 +820,36 @@ fn settle_since_in(
       )
     })
   case entries {
-    Error(_) -> Ok(Nil)
-    Ok(entries) ->
-      move_rows_in(db, session, tool_results.settle_entries(entries).1)
+    Error(_) -> Ok([])
+    Ok(entries) -> {
+      let #(_, moves) = tool_results.settle_entries(entries)
+      use _ <- result.try(move_rows_in(db, session, moves))
+      Ok(moves)
+    }
   }
+}
+
+fn remap_seq(moves: List(#(Int, Int)), seq: Int) -> Int {
+  case list.find(moves, fn(move) { move.0 == seq }) {
+    Ok(move) -> move.1
+    Error(_) -> seq
+  }
+}
+
+fn remap_entries(
+  entries: List(transcript.Entry),
+  moves: List(#(Int, Int)),
+) -> List(transcript.Entry) {
+  list.map(entries, fn(entry) {
+    case entry.source {
+      Some(transcript.SourceRef(session, seq)) ->
+        transcript.Entry(
+          ..entry,
+          source: Some(transcript.SourceRef(session, remap_seq(moves, seq))),
+        )
+      None -> entry
+    }
+  })
 }
 
 const index_page_rows = 128
@@ -2441,7 +2467,7 @@ pub fn commit_response(
   run_id: String,
   tool: Option(ToolIdentity),
   follow: Follow,
-) -> Result(#(Int, Option(Int)), String) {
+) -> Result(#(Int, List(transcript.Entry)), String) {
   commit_with_letters(
     store,
     id,
@@ -2457,6 +2483,7 @@ pub fn commit_response(
     [],
     follow,
   )
+  |> result.map(fn(committed) { #(committed.0, committed.2) })
 }
 
 /// Input consumption and turn membership commit with the model input.
@@ -2473,7 +2500,7 @@ pub fn commit_operations(
   turn_id: String,
   workspace: String,
   tool_outcomes: List(#(String, Bool)),
-) -> Result(Int, String) {
+) -> Result(#(Int, List(transcript.Entry)), String) {
   commit_with_letters(
     ledger,
     id,
@@ -2489,7 +2516,7 @@ pub fn commit_operations(
     tool_outcomes,
     Follow(..no_follow, kinds:),
   )
-  |> result.map(fn(committed) { committed.0 })
+  |> result.map(fn(committed) { #(committed.0, committed.2) })
 }
 
 fn commit_with_letters(
@@ -2506,7 +2533,7 @@ fn commit_with_letters(
   tool: Option(ToolIdentity),
   tool_outcomes: List(#(String, Bool)),
   follow: Follow,
-) -> Result(#(Int, Option(Int)), String) {
+) -> Result(#(Int, Option(Int), List(transcript.Entry)), String) {
   let timestamp = usage.now()
   let turn_id = option.map(turn, fn(value) { value.0 })
   let read = image_store.reader(storage.host(store))
@@ -2529,7 +2556,7 @@ fn commit_with_letters(
       }
       // The first assistant row of the commit, so a caller that recorded the
       // provider call behind it can link to the transcript row it produced.
-      use linked <- result.try(write_response_entries(
+      use #(linked, entries) <- result.try(write_response_entries(
         db,
         id,
         inputs,
@@ -2559,7 +2586,9 @@ fn commit_with_letters(
           shell_commands.attach_in(db, id, shell.1, previous_seq + 1 + shell.0)
         }),
       )
-      use _ <- result.try(settle_results_in(db, id, inputs))
+      use moves <- result.try(settle_results_in(db, id, inputs))
+      let entries = remap_entries(entries, moves)
+      let linked = option.map(linked, remap_seq(moves, _))
       // COALESCE keeps the old title when no new user message suggests one,
       // and a title the model chose is kept whatever the person says next.
       let stage = session_info.stage_name(stage)
@@ -2580,9 +2609,9 @@ fn commit_with_letters(
         linked,
         turn_id,
       ))
-      Ok(linked)
+      Ok(#(linked, entries))
     })
-    |> result.map(fn(linked) { #(timestamp, linked) })
+    |> result.map(fn(committed) { #(timestamp, committed.0, committed.1) })
   })
 }
 
@@ -2637,10 +2666,11 @@ fn write_response_entries(
   tool: Option(ToolIdentity),
   tool_outcomes: List(#(String, Bool)),
   turn_id: Option(String),
-) -> Result(Option(Int), String) {
+) -> Result(#(Option(Int), List(transcript.Entry)), String) {
   response_entries(inputs, Some(timestamp), provider, thought_ms, follow.phase)
   |> list.index_map(fn(entry, offset) { #(entry, offset) })
-  |> list.try_fold(None, fn(linked, indexed) {
+  |> list.try_fold(#(None, []), fn(acc, indexed) {
+    let #(linked, written) = acc
     let #(entry, offset) = indexed
     let kind = row_kind(entry.input, follow.kinds, offset)
     use input <- result.try(images.externalize(db, entry.input, read))
@@ -2665,11 +2695,19 @@ fn write_response_entries(
       |> albedo_sqlite.first(missing: "committed row sequence"),
     )
     use _ <- result.try(index_metadata_in(db, id, position, input, kind))
-    case linked, is_assistant_row(input) || tool != None {
-      None, True -> Ok(Some(position))
-      _, _ -> Ok(linked)
+    let saved =
+      transcript.Entry(
+        ..entry,
+        input: input,
+        source: Some(transcript.SourceRef(id, position)),
+      )
+    let linked = case linked, is_assistant_row(input) || tool != None {
+      None, True -> Some(position)
+      _, _ -> linked
     }
+    Ok(#(linked, [saved, ..written]))
   })
+  |> result.map(fn(acc) { #(acc.0, list.reverse(acc.1)) })
 }
 
 fn tool_failure_flag(

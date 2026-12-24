@@ -43,6 +43,7 @@ pub type Salvaged {
     thought_ms: Option(Int),
     timestamp: Int,
     boundary: conversation.Snapshot,
+    entries: List(transcript.Entry),
   )
 }
 
@@ -82,7 +83,7 @@ pub fn gather(
       [] -> Ok(None)
       inputs -> {
         let thought_ms = thought_ms(segments)
-        use #(timestamp, _) <- result.try(conversation.commit_response(
+        use #(timestamp, entries) <- result.try(conversation.commit_response(
           ledger,
           session,
           inputs,
@@ -102,7 +103,7 @@ pub fn gather(
           ledger,
           session,
         ))
-        Ok(Some(Salvaged(inputs, thought_ms, timestamp, boundary)))
+        Ok(Some(Salvaged(inputs, thought_ms, timestamp, boundary, entries)))
       }
     }
   })
@@ -115,7 +116,7 @@ pub fn remember(
 ) -> session_state.State(message) {
   case salvaged {
     None -> state
-    Some(Salvaged(inputs, thought_ms, timestamp, boundary)) ->
+    Some(Salvaged(inputs, thought_ms, timestamp, boundary, _entries)) ->
       session_history.remember_response_committed(
         state,
         inputs,

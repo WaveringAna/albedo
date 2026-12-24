@@ -79,6 +79,7 @@ import albedo_sdk/history as stored_history
 import albedo_sdk/location
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_sdk/transcript
 import gleam/bool
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
@@ -410,7 +411,7 @@ pub type Message {
     Option(Int),
     Option(conversation.ToolIdentity),
     conversation.Follow,
-    Subject(Result(#(Int, Option(Int)), String)),
+    Subject(Result(List(transcript.Entry), String)),
     Subject(Nil),
   )
   /// The worker's stream broke after it showed output, and the turn goes on
@@ -418,7 +419,7 @@ pub type Message {
   Salvage(
     String,
     String,
-    Subject(Result(#(Int, List(types.Input)), String)),
+    Subject(Result(List(transcript.Entry), String)),
     Subject(Nil),
   )
   /// A write `write_then` queued has committed; this goes on from it.

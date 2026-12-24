@@ -348,6 +348,7 @@ fn prepare_turn_pipeline(
       cwd,
       outcomes,
     )
+    |> result.map(fn(committed) { committed.0 })
   }
   // The turn holds its rows now; they leave the inbox with the commit the
   // worker waits for, and stay there if it fails.

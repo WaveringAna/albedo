@@ -196,7 +196,7 @@ fn host(strategy: Strategy) -> runtime.Runtime {
 fn apply(state: State, event: Event) -> State {
   case event {
     User(text) -> {
-      let assert [_] = commit(state, [types.User(text)], session_info.Idle)
+      let assert [_] = commit(state, [types.User(text)], session_info.Idle, [])
         as "one user row"
       request(reload(state))
     }
@@ -250,19 +250,20 @@ fn step(
         types.Replay,
       )
   }
-  let replay_times = commit(state, replay, session_info.Model)
+  let replay_entries = commit(state, replay, session_info.Model, [])
   let live_replay = case calls {
-    [] -> stamped(replay, replay_times)
+    [] -> replay_entries
     _ ->
-      stamped(
-        list.map(replay, fn(input) {
-          case input {
-            types.Replay(item) -> types.Replay(preparation.replay_repair(item))
-            other -> other
-          }
-        }),
-        replay_times,
-      )
+      list.map(replay_entries, fn(entry) {
+        case entry.input {
+          types.Replay(item) ->
+            transcript.Entry(
+              ..entry,
+              input: types.Replay(preparation.replay_repair(item)),
+            )
+          _ -> entry
+        }
+      })
   }
   let results =
     list.map(assigned, fn(item) {
@@ -273,25 +274,20 @@ fn step(
           output(call.name, text),
           pictures(call.pictures, number),
         )
-      let assert [timestamp] = commit(state, [output], session_info.Tool)
+      let assert [entry] = commit(state, [output], session_info.Tool, [])
         as "one result row"
-      transcript.Entry(output, Some(timestamp), None, None, None, None, True)
+      entry
     })
   let added_entries = case added {
     None -> []
     Some(note) -> {
-      let #(input, timestamp) = commit_note(state, note, session_info.Tool)
-      [transcript.Entry(input, Some(timestamp), None, None, None, None, True)]
+      let #(input, kind) = transcript.note_row("daemon", note)
+      commit(state, [input], session_info.Tool, [#(0, kind)])
     }
   }
   let steering_entries = case steering {
     None -> []
-    Some(said) -> {
-      let input = types.User(said)
-      let assert [timestamp] = commit(state, [input], session_info.Model)
-        as "one steering row"
-      [transcript.Entry(input, Some(timestamp), None, None, None, None, True)]
-    }
+    Some(said) -> commit(state, [types.User(said)], session_info.Model, [])
   }
   let batches = case calls {
     [] -> [live_replay, added_entries, steering_entries]
@@ -305,59 +301,33 @@ fn step(
   }
 }
 
-fn stamped(
-  inputs: List(types.Input),
-  timestamps: List(Int),
-) -> List(transcript.Entry) {
-  list.zip(inputs, timestamps)
-  |> list.map(fn(pair) {
-    transcript.Entry(pair.0, Some(pair.1), None, None, None, None, True)
-  })
-}
-
-/// Commits `inputs` and stamps each row with its own second, so a row that
-/// takes another equal row's time shows in the request.
+/// Commits `inputs` and gives each row its own second, so a row that takes
+/// another equal row's time shows in the request.
 fn commit(
   state: State,
   inputs: List(types.Input),
   stage: session_info.Stage,
-) -> List(Int) {
-  let assert Ok(_) =
-    conversation.commit_from(
+  kinds: List(#(Int, transcript.Kind)),
+) -> List(transcript.Entry) {
+  let assert Ok(#(_, entries)) =
+    conversation.commit_operations(
       runtime.ledger(state.host),
       state.session,
       inputs,
       stage,
       Some(state.provider),
-    )
-  stamp_rows(state, list.length(inputs))
-}
-
-fn commit_note(
-  state: State,
-  text: String,
-  stage: session_info.Stage,
-) -> #(types.Input, Int) {
-  let #(input, kind) = transcript.note_row("daemon", text)
-  let assert Ok(_) =
-    conversation.commit_notes(
-      runtime.ledger(state.host),
+      [],
+      [],
+      [],
+      kinds,
       state.session,
-      [#(input, kind)],
-      stage,
+      "/tmp",
+      [],
     )
-  let assert [timestamp] = stamp_rows(state, 1) as "one note row"
-  #(input, timestamp)
-}
-
-fn stamp_rows(state: State, count: Int) -> List(Int) {
-  let ledger = runtime.ledger(state.host)
-  let assert Ok(snapshot) =
-    conversation.committed_snapshot(ledger, state.session)
-  let first = snapshot.upper - count + 1
-  list.repeat(Nil, count)
-  |> list.index_map(fn(_, index) {
-    stamp_row(ledger, state.session, first + index)
+  list.map(entries, fn(entry) {
+    let assert Some(transcript.SourceRef(_, seq)) = entry.source
+    let timestamp = stamp_row(runtime.ledger(state.host), state.session, seq)
+    transcript.Entry(..entry, timestamp: Some(timestamp))
   })
 }
 
@@ -477,6 +447,8 @@ fn request(state: State) -> State {
           state.rendered,
         )
       let stored_entries = list.reverse(open(state))
+      assert entries_agree(live_entries, stored_entries)
+        as "property 1: the turn's rows differ from a fresh read"
       let assert Ok(prepared_stored) =
         prepare(
           state,
@@ -520,6 +492,21 @@ fn request(state: State) -> State {
         changed: False,
       )
     }
+  }
+}
+
+fn entries_agree(
+  live: List(transcript.Entry),
+  stored: List(transcript.Entry),
+) -> Bool {
+  case live, stored {
+    [], [] -> True
+    [a, ..rest_a], [b, ..rest_b] ->
+      compaction.fingerprint(a.input) == compaction.fingerprint(b.input)
+      && a.timestamp == b.timestamp
+      && a.source == b.source
+      && entries_agree(rest_a, rest_b)
+    _, _ -> False
   }
 }
 

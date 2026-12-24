@@ -17,6 +17,7 @@ import albedo_sdk/transcript
 import gleam/dynamic
 import gleam/erlang/process
 import gleam/int
+import gleam/list
 import gleam/option.{None, Some}
 import gleeunit/should
 
@@ -181,12 +182,23 @@ fn scripted_upstream(
 
 fn drain_steering(
   steer_pending: process.Subject(Bool),
-) -> Result(#(Int, List(types.Input)), String) {
+) -> Result(List(transcript.Entry), String) {
   let assert Ok(send_steer) = process.receive(steer_pending, 100)
   process.send(steer_pending, False)
   case send_steer {
-    True -> Ok(#(2, [types.User("steering")]))
-    False -> Ok(#(2, []))
+    True ->
+      Ok([
+        transcript.Entry(
+          types.User("steering"),
+          Some(2),
+          None,
+          None,
+          Some(transcript.SourceRef("s", 2)),
+          None,
+          True,
+        ),
+      ])
+    False -> Ok([])
   }
 }
 
@@ -221,7 +233,21 @@ fn quiet_loop(
     accept_progress,
     ignore_report,
     ignore_report,
-    fn(_, _, _, _, _) { Ok(#(1, Some(1))) },
+    fn(inputs, _, _, _, _) {
+      Ok(
+        list.index_map(inputs, fn(input, index) {
+          transcript.Entry(
+            input,
+            Some(1),
+            None,
+            None,
+            Some(transcript.SourceRef("s", index + 1)),
+            None,
+            True,
+          )
+        }),
+      )
+    },
     fn(_, _, _, _, _, _) { Nil },
     fn() { drain_steering(steer_pending) },
     ignore_report,
@@ -233,7 +259,7 @@ fn quiet_loop(
     ignore_report,
     False,
     0,
-    fn(_) { Ok(#(1, [])) },
+    fn(_) { Ok([]) },
     0,
     0,
     fn() { Ok(loop.Unchanged) },

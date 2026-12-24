@@ -41,7 +41,7 @@ pub type ToolStep {
       Option(Int),
       Option(conversation.ToolIdentity),
       conversation.Follow,
-    ) -> Result(#(Int, Option(Int)), String),
+    ) -> Result(List(transcript.Entry), String),
     publish: fn(view.Event) -> Bool,
   )
 }
@@ -83,7 +83,7 @@ pub fn run(
       // racing with that commit must not snapshot the just-finished call.
       from.progress_finish(progress_id)
       use Invoked(call, output, failed, added, halt) <- result.try(invoked)
-      use #(timestamp, position) <- result.try(from.commit(
+      use committed <- result.try(from.commit(
         [output],
         session_info.Tool,
         None,
@@ -94,24 +94,16 @@ pub fn run(
         )),
         conversation.no_follow,
       ))
+      use entry <- result.try(case committed {
+        [entry] -> Ok(entry)
+        _ -> Error("tool result commit did not answer one row")
+      })
+      let position = option.map(entry.source, fn(source) { source.seq })
       let saved = saved_trace(from, output)
       publish_tool_output(from, call, output, progress_id, position, failed)
       case halt {
         Some(reason) -> Error("stopped by a hook: " <> reason)
-        None ->
-          Ok(#(
-            transcript.Entry(
-              output,
-              Some(timestamp),
-              None,
-              None,
-              None,
-              None,
-              True,
-            ),
-            added,
-            model_request.ran_cell(call, saved),
-          ))
+        None -> Ok(#(entry, added, model_request.ran_cell(call, saved)))
       }
     }
   }

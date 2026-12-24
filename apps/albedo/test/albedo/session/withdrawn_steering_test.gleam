@@ -70,7 +70,7 @@ pub fn steering_keeps_only_the_notices_not_withdrawn_before_commit_test() -> Nil
   let withdrawn = post("also read")
   let _ = post("last")
   let assert Ok(#(_, inputs)) = drain(withdrawn)
-  assert list.map(inputs, fn(row) { row.0 })
+  assert list.map(inputs, fn(row) { row.0.input })
     == [types.User("first"), types.User("last")]
   assert mail.queued(ledger, harness.id) == Ok([])
   process.send(release, Nil)
@@ -121,7 +121,8 @@ pub fn commit_first_steering_withdrawal_delivers_row_and_returns_false_test() ->
   assert writer_step.release(gate) == "released"
   let assert Ok(Ok(#(timestamp, inputs))) = process.receive(answer, 20_000)
   assert timestamp > 0
-  assert inputs == [#(types.User("steered before withdraw"), True)]
+  assert list.map(inputs, fn(row) { #(row.0.input, row.1) })
+    == [#(types.User("steered before withdraw"), True)]
   assert process.receive(withdrawn, 20_000) == Ok(Ok(False))
   assert mail.dropped(ledger, harness.id, [notice_id]) == Ok([])
   assert mail.queued(ledger, harness.id) == Ok([])
@@ -219,7 +220,8 @@ pub fn all_taken_steering_rows_withdrawn_returns_empty_without_failing_turn_test
     session.DrainSteering(run, True, retry_answer, process.new_subject()),
   )
   let assert Ok(Ok(#(_, inputs))) = process.receive(retry_answer, 20_000)
-  assert inputs == [#(types.User("surviving notice"), True)]
+  assert list.map(inputs, fn(row) { #(row.0.input, row.1) })
+    == [#(types.User("surviving notice"), True)]
   process.send(release, Nil)
   h.idle(harness, 20_000)
   let users =
@@ -263,7 +265,8 @@ pub fn steering_skips_a_row_delivered_before_its_commit_test() -> Nil {
   assert writer_step.queued(gate, "-commit_drained_steering/") == "queued"
   assert writer_step.release(gate) == "released"
   let assert Ok(Ok(#(_, inputs))) = process.receive(answer, 20_000)
-  assert inputs == [#(types.User("still waiting"), True)]
+  assert list.map(inputs, fn(row) { #(row.0.input, row.1) })
+    == [#(types.User("still waiting"), True)]
   assert mail.queued(ledger, harness.id) == Ok([])
   process.send(release, Nil)
   h.idle(harness, 20_000)

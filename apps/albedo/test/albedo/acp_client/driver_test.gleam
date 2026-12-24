@@ -17,6 +17,7 @@ import albedo/session/turn
 import albedo/usage/usage
 import albedo_model as types
 import albedo_ports/subprocess
+import albedo_sdk/transcript
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -168,11 +169,23 @@ fn close(scene: Scene) -> Nil {
   runtime.stop(scene.host)
 }
 
+fn steered(input: types.Input) -> transcript.Entry {
+  transcript.Entry(
+    input,
+    Some(1),
+    None,
+    None,
+    Some(transcript.SourceRef("s", 1)),
+    None,
+    True,
+  )
+}
+
 /// Runs one turn in this process and answers its result and what it logged.
 fn play(
   scene: Scene,
   prompt: String,
-  steering: List(#(types.Input, Bool)),
+  steering: List(#(transcript.Entry, Bool)),
 ) -> #(Result(driver.Ended, loop.Failure), List(String)) {
   let Scene(host, agent, log) = scene
   let assert Ok(prepared) = runtime.prepare_session(host, "s", "/tmp")
@@ -205,7 +218,19 @@ fn play(
           list.each(inputs, fn(input) {
             process.send(log, row(input, stage, tool, follow))
           })
-          Ok(#(1, Some(1)))
+          Ok(
+            list.index_map(inputs, fn(input, index) {
+              transcript.Entry(
+                input,
+                Some(1),
+                None,
+                None,
+                Some(transcript.SourceRef("s", index + 1)),
+                None,
+                True,
+              )
+            }),
+          )
         },
         publish: fn(event) {
           process.send(log, shown(event))
@@ -268,7 +293,9 @@ fn play(
         case process.receive(steers, 0) {
           Ok(joined) -> {
             let #(riding, asking) =
-              list.partition(joined, fn(row: #(types.Input, Bool)) { row.1 })
+              list.partition(joined, fn(row: #(transcript.Entry, Bool)) {
+                row.1
+              })
             case riders, riding {
               True, _ | False, [] -> Nil
               False, _ -> process.send(steers, riding)
@@ -421,8 +448,8 @@ pub fn a_turn_stores_and_shows_what_the_agent_reports_in_order_test() -> Nil {
   // more.
   let assert #(Ok(driver.Finished(Some("heard: also this"))), log) =
     play(scene, "steer", [
-      #(types.User("a note"), True),
-      #(types.User("also this"), False),
+      #(steered(types.User("a note")), True),
+      #(steered(types.User("also this")), False),
     ])
   assert log
     == [
@@ -466,7 +493,7 @@ pub fn a_python_call_over_the_bridge_is_stored_once_by_the_turn_test() -> Nil {
   // and is no prompt: the peer here would answer one with an error. The
   // agent says nothing after the call, so the turn has no reply to give.
   let assert #(Ok(driver.Finished(None)), log) =
-    play(scene, "python", [#(types.User("the kernel restarted"), True)])
+    play(scene, "python", [#(steered(types.User("the kernel restarted")), True)])
   assert !process.is_alive(caller)
   // The prompt's request is recorded as the turn ends, the served line as
   // the caller wakes: either may come first.
@@ -517,7 +544,9 @@ pub fn a_cell_that_ends_the_turn_stops_the_agent_and_keeps_nothing_after_test() 
   // Words that ask for an answer keep the turn going, and clear the quiet.
   call()
   let assert #(Ok(driver.Finished(Some("heard: one more thing"))), log) =
-    play(scene, "quiet then asked", [#(types.User("one more thing"), False)])
+    play(scene, "quiet then asked", [
+      #(steered(types.User("one more thing")), False),
+    ])
   assert list.contains(log, "unquiet")
   assert list.contains(
     log,

@@ -65,13 +65,13 @@ pub type Messages(message) {
       Option(Int),
       Option(conversation.ToolIdentity),
       conversation.Follow,
-      Subject(Result(#(Int, Option(Int)), String)),
+      Subject(Result(List(transcript.Entry), String)),
       Subject(Nil),
     ) -> message,
     salvage: fn(
       String,
       String,
-      Subject(Result(#(Int, List(types.Input)), String)),
+      Subject(Result(List(transcript.Entry), String)),
       Subject(Nil),
     ) -> message,
     context: fn(String, context_snapshot.Snapshot, Bool, Subject(Nil)) ->
@@ -254,8 +254,7 @@ fn confirm_committed(
   }
 }
 
-/// The worker's commit answers the daemon time and the seq of the commit's
-/// first assistant row, or the tool result when identity accompanies it.
+/// The worker's commit answers the rows it wrote, each with its time and seq.
 pub fn commit_fn(
   owner: Subject(message),
   ledger: store.Store,
@@ -268,7 +267,7 @@ pub fn commit_fn(
   Option(Int),
   Option(conversation.ToolIdentity),
   conversation.Follow,
-) -> Result(#(Int, Option(Int)), String) {
+) -> Result(List(transcript.Entry), String) {
   fn(inputs, stage, thought_ms, tool, follow) {
     confirm_committed(
       owner,
@@ -297,7 +296,7 @@ fn salvage_fn(
   run_id: String,
   messages: Messages(message),
   waiting timeout: Int,
-) -> fn(String) -> Result(#(Int, List(types.Input)), String) {
+) -> fn(String) -> Result(List(transcript.Entry), String) {
   fn(note) {
     confirm_committed(
       owner,
@@ -707,14 +706,8 @@ fn turn_loop(
     },
     // A model request carries every row that joined, each in its place.
     fn() {
-      use #(at, joined) <- result.map(drain_fn(
-        owner,
-        ledger,
-        run_id,
-        messages,
-        waiting: 10_000,
-      )(True))
-      #(at, list.map(joined, fn(row) { row.0 }))
+      drain_fn(owner, ledger, run_id, messages, waiting: 10_000)(True)
+      |> result.map(fn(joined) { list.map(joined.1, fn(row) { row.0 }) })
     },
     fn(head) { report(owner, messages.pin(run_id, head, _)) },
     fn(call) { report(owner, messages.sent(run_id, call, _)) },

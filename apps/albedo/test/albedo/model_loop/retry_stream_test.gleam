@@ -16,6 +16,7 @@ import albedo/model_loop/loop.{Answered, Resumed}
 import albedo/observation/events as view
 import albedo_model as types
 import albedo_property
+import albedo_sdk/transcript
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
@@ -49,7 +50,17 @@ type Outcome {
   Failed(types.Error)
 }
 
-const kept = [types.User("kept")]
+const kept = [
+  transcript.Entry(
+    types.User("kept"),
+    Some(7),
+    None,
+    None,
+    Some(transcript.SourceRef("s", 1)),
+    None,
+    True,
+  ),
+]
 
 fn error() -> Generator(types.Error) {
   qcheck.from_generators(qcheck.return(types.ConnectionError("reset")), [
@@ -197,8 +208,8 @@ fn run(case_: Case) -> #(List(Effect), Outcome) {
         let assert Ok(Fails(_, salvage)) =
           at(case_.script, attempt - case_.first)
         case salvage {
-          Nothing -> Ok(#(0, []))
-          Kept -> Ok(#(7, kept))
+          Nothing -> Ok([])
+          Kept -> Ok(kept)
           SalvageFails -> Error("disk full")
         }
       },
@@ -262,7 +273,7 @@ pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
 fn observed_outcome(result: Result(loop.Attempt(Int), types.Error)) -> Outcome {
   case result {
     Ok(Answered(attempt)) -> AnsweredAt(attempt)
-    Ok(Resumed(timestamp: 7, kept: k, next:, accepted_timeouts:)) if k == kept ->
+    Ok(Resumed(kept: k, next:, accepted_timeouts:)) if k == kept ->
       ResumedAt(next, accepted_timeouts)
     Ok(Resumed(..)) -> panic as "resumed without the salvaged output"
     Ok(loop.Restarted) -> panic as "provider retries do not restart for steering"

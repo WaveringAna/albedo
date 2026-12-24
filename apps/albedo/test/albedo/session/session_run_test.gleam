@@ -20,6 +20,7 @@ import albedo_model as types
 import albedo_property
 import albedo_sdk/extension
 import albedo_sdk/store
+import albedo_sdk/transcript
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None}
@@ -42,7 +43,7 @@ type Owner {
   Publish(reply: Subject(Bool))
   Progress(reply: Subject(Bool))
   Commit(
-    answer: Subject(Result(#(Int, option.Option(Int)), String)),
+    answer: Subject(Result(List(transcript.Entry), String)),
     ack: Subject(Nil),
   )
   Drain(answer: Subject(Result(turn.Joined, String)), ack: Subject(Nil))
@@ -294,7 +295,7 @@ fn answer_request(
       process.spawn(fn() {
         // nolint: albedo_test_sleep -- Simulated delayed Commit reply in AckLate stub actor.
         process.sleep(20)
-        process.send(answer, Ok(#(7, None)))
+        process.send(answer, Ok([]))
       })
       actor.continue(state)
     }
@@ -319,7 +320,7 @@ fn answer_request(
     }
     Commit(answer, ack), _ -> {
       process.send(ack, Nil)
-      process.send(answer, Ok(#(7, None)))
+      process.send(answer, Ok([]))
       actor.continue(state)
     }
     Drain(answer, ack), _ -> {
