@@ -13,6 +13,7 @@
 //// reorders an operation, outgrows its byte budget, or makes no progress.
 
 import albedo_ext_mcp/catalogue
+import albedo_ext_mcp/skills
 import albedo_property
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -296,6 +297,13 @@ pub fn a_listing_without_schemas_names_required_arguments_first_test() -> Nil {
   assert parameters == operation.schema
 }
 
+fn skills_listed(count: Int) -> List(skills.Listed) {
+  int.range(count, 0, [], fn(found, n) {
+    let name = "s" <> int.to_string(n)
+    [skills.Listed("skill://big/" <> name <> "/SKILL.md", name, ""), ..found]
+  })
+}
+
 fn items(count: Int, prefix: String) -> List(catalogue.SummaryItem) {
   int.range(count, 0, [], fn(found, n) {
     [catalogue.SummaryItem(prefix <> int.to_string(n), ""), ..found]
@@ -304,12 +312,13 @@ fn items(count: Int, prefix: String) -> List(catalogue.SummaryItem) {
 
 /// The JSON fields of the one server line a catalogue of `operations`
 /// tools, `resources` resources, `templates` resource templates and
-/// `prompts` prompts gets.
+/// `prompts` prompts and `served` skills gets.
 fn server_line(
   operations: Int,
   resources: Int,
   templates: Int,
   prompts: Int,
+  served: Int,
 ) -> Dict(String, Dynamic) {
   let listed =
     int.range(operations, 0, [], fn(found, n) {
@@ -321,6 +330,7 @@ fn server_line(
       items(resources, "file:///"),
       items(templates, "file:///{id}/"),
       items(prompts, "p"),
+      skills_listed(served),
     )
   let assert [_, line] =
     catalogue.catalogue_context("Servers", [#("big", listed, summary)])
@@ -348,7 +358,7 @@ fn more(fields: Dict(String, Dynamic), key: String) -> String {
 
 pub fn a_big_server_is_counted_in_the_context_not_listed_test() -> Nil {
   let bound = catalogue.summary_bound
-  let fields = server_line(catalogue.listed_bound, bound, bound, bound)
+  let fields = server_line(catalogue.listed_bound, bound, bound, bound, bound)
   let assert Ok(operations) = dict.get(fields, "operations")
   let assert Ok(names) = decode.run(operations, decode.list(decode.string))
   assert list.length(names) == catalogue.listed_bound
@@ -357,9 +367,18 @@ pub fn a_big_server_is_counted_in_the_context_not_listed_test() -> Nil {
   assert !dict.has_key(fields, "moreResources")
   assert !dict.has_key(fields, "moreResourceTemplates")
   assert !dict.has_key(fields, "morePrompts")
+  assert listed(fields, "skills", "uri")
+    == list.map(skills_listed(bound), fn(skill) { skill.uri })
+  assert !dict.has_key(fields, "moreSkills")
 
   let fields =
-    server_line(catalogue.listed_bound + 1, bound + 3, bound + 2, bound + 1)
+    server_line(
+      catalogue.listed_bound + 1,
+      bound + 3,
+      bound + 2,
+      bound + 1,
+      bound + 4,
+    )
   let assert Ok(operations) = dict.get(fields, "operations")
   assert decode.run(operations, decode.int) == Ok(catalogue.listed_bound + 1)
   assert more(fields, "search") == "mcp.search(query, server=\"big\")"
@@ -376,6 +395,10 @@ pub fn a_big_server_is_counted_in_the_context_not_listed_test() -> Nil {
   assert listed(fields, "prompts", "name")
     == list.map(items(bound, "p"), fn(item) { item.identifier })
   assert more(fields, "morePrompts") == "1 more, not listed here"
+  assert listed(fields, "skills", "name")
+    == list.map(skills_listed(bound), fn(skill) { skill.name })
+  assert more(fields, "moreSkills")
+    == "4 more; mcp.skills.list(server=\"big\") lists them all"
 }
 
 fn paged(

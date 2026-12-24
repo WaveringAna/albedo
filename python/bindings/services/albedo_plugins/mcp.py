@@ -18,6 +18,10 @@ subscribe to.
 `mcp.resources` is the resources this session watches: a server wakes the
 session when one changes, and the session reads it itself.
 
+`mcp.skills` is the Agent Skills servers serve (SEP-2640): a page of a
+server's skills, and a page of one skill's file, checked by the daemon against
+the size and digest the server lists for it.
+
 `mcp.events` is this session's subscriptions to a server's event streams. The
 daemon delivers them, by push stream or by poll, and wakes the session when
 something arrives; nothing here waits, and no event is a model tool. A
@@ -484,6 +488,7 @@ class Mcp:
         self.events = Events(host, error)
         self.channels = Channels(host, error)
         self.resources = Resources(host, error, self._first)
+        self.skills = Skills(self._first)
 
     def __getattr__(self, name: str) -> Server:
         """A server the session gained since the kernel booted."""
@@ -925,6 +930,56 @@ class Resources:
             self._host, self._error, RESOURCE_ROUTES, "subscriptions", {}
         )
         return _joined(answers, "mcp_resources.subscriptions")
+
+
+class Skills:
+    """The Agent Skills servers serve, each known by its server and the URI
+    of its `SKILL.md`, never by its name alone. Reading one runs nothing:
+    its content is the server's untrusted data, and its `allowed-tools`
+    grant nothing."""
+
+    def __init__(
+        self, sourced: Callable[[str, dict[str, object]], Awaitable[object]]
+    ) -> None:
+        self._sourced = sourced
+
+    async def list(self, server: str, cursor: str | None = None) -> Record:
+        """One page of a server's skills: `skills`, each with its `uri` (its
+        `SKILL.md`), `name` and `description`; `next_cursor` to pass back for
+        the next page, None after the last; and `truncated`, true when a page
+        too large to return whole was cut. Raises McpError when the server
+        serves no skills."""
+        given = {"server": server, "cursor": cursor}
+        return _as_record(await self._sourced("skills", given), "mcp.skills")
+
+    async def read(
+        self,
+        server: str,
+        skill: str,
+        file: str = "SKILL.md",
+        *,
+        offset: int = 0,
+        limit: int = 16384,
+        revision: str | None = None,
+    ) -> Record:
+        """One page of one file of the skill whose `SKILL.md` is `skill`:
+        `server`, `content` (`encoding` utf-8, or base64 for bytes that are
+        not text), `next_offset`, `truncated`, `size`, `path`, `files`, the
+        skill's files relative to its directory, and `revision`. `file` is
+        `SKILL.md` or one of `files`. Pass `revision` from the first read on
+        every later one: a skill that changed since raises McpError rather
+        than mixing versions. Raises McpError when the server does not list
+        the file, or its size, digest or frontmatter differ from what it
+        lists."""
+        given: dict[str, object] = {
+            "server": server,
+            "skill": skill,
+            "file": file,
+            "offset": offset,
+            "limit": limit,
+            "revision": revision,
+        }
+        return _as_record(await self._sourced("skill_read", given), "mcp.skills.read")
 
 
 def _mint(mcp: Mcp, operations: list[Operation]) -> None:

@@ -162,7 +162,7 @@ fn item(listing: Listing, value: Dynamic) -> Result(json.Json, Nil) {
 }
 
 /// The items, in order, that fit in `left` bytes, and whether any did not.
-fn fitting(
+pub fn fitting(
   items: List(json.Json),
   left: Int,
   kept: List(json.Json),

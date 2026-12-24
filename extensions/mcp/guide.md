@@ -251,6 +251,20 @@ server that sends a change only to the connection that made it cannot reach the
 watcher's connection; connect such a server over HTTP or a socket, where every
 connection reaches the same server.
 
+## Use a server's skills
+
+A server can serve Agent Skills: instructions for doing a task well with its
+tools. Albedo lists the skills of every server you enable in the session's
+context, with the server that serves each, and the agent reads one when it fits
+the task. Nothing needs turning on beyond the server itself. Enabling a server
+trusts what it serves, so its skills need no approval of their own.
+
+A server's skill never takes the place of a skill on disk, or of another
+server's skill with the same name. The agent reads it with
+`mcp.skills.read(server, skill)`, and albedo checks each file against the size
+and digest the server lists for it before the agent sees it. Reading a skill
+runs nothing, and its `allowed-tools` grant nothing.
+
 ## Use a server's tools
 
 Once a server is connected, describe the task rather than tool names. The agent

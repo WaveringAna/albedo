@@ -17,6 +17,7 @@ import albedo/session/turn
 import albedo/storage/operations
 import albedo_bytes/term_codec
 import albedo_ext_mcp/catalogue
+import albedo_ext_mcp/skills
 import albedo_ext_memory/files as memory_files
 import albedo_file
 import albedo_model as types
@@ -420,6 +421,7 @@ fn extension_caches() -> Nil {
         resources: [catalogue.SummaryItem("docs://index", "Index")],
         resource_templates: [catalogue.SummaryItem("docs://{name}", "")],
         prompts: [],
+        skills: [],
       ),
     )),
   )
@@ -456,6 +458,28 @@ fn extension_caches() -> Nil {
         resources: [],
         resource_templates: [],
         prompts: [],
+        skills: [],
+      ),
+    )),
+  )
+  // A server that serves Agent Skills (SEP-2640).
+  write(
+    "mcp",
+    "v2-skills",
+    catalogue.encode(#(
+      [],
+      catalogue.Summary(
+        description: "",
+        resources: [],
+        resource_templates: [],
+        prompts: [],
+        skills: [
+          skills.Listed(
+            uri: "skill://docs/atproto/SKILL.md",
+            name: "atproto",
+            description: "Answer questions about atproto",
+          ),
+        ],
       ),
     )),
   )

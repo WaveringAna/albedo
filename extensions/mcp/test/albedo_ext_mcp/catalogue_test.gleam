@@ -6,6 +6,7 @@
 import albedo_bytes/term
 import albedo_ext_mcp/catalogue
 import albedo_ext_mcp/param_headers
+import albedo_ext_mcp/skills
 import albedo_protect
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -230,6 +231,13 @@ fn full_catalogue() -> #(List(catalogue.Operation), catalogue.Summary) {
       item("file:///a"),
       item("file:///{id}"),
       item("review"),
+      [
+        skills.Listed(
+          "skill://fresh/review/SKILL.md",
+          "review",
+          "Review a change",
+        ),
+      ],
     ),
   )
 }

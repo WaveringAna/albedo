@@ -5,6 +5,7 @@ unix socket instead and serves every connection the same way, one thread
 each, until it is killed.
 """
 
+import hashlib
 import json
 import os
 import signal
@@ -46,6 +47,11 @@ TOOLS = [
 # resources/unsubscribe answer empty, and every connection sends one
 # notifications/resources/updated for each `update-*` file that appears,
 # naming the URI the file holds.
+# `skills` serves Agent Skills (SEP-2640): a JSON object of file URI to text.
+# Each `.../SKILL.md` key is a skill whose files are every key under its
+# directory, listed with their sha256 digest and size. `skills-served`, the
+# same shape, replaces what resources/read returns for those URIs, so a test
+# can serve a file that no longer matches its listing.
 # A tools/call whose message is "endless" reports progress every 200 ms under
 # its `progressToken` until the client cancels it; "progress N S" reports N
 # steps S seconds apart, then echoes.
@@ -82,13 +88,15 @@ def record(method: Any) -> None:
 def capabilities() -> dict[str, Any]:
     resources = control("resources")
     subscribe = control("subscribe") is not None
+    skills = control("skills") is not None
     return {
         **({"tools": {}} if control("tools") != "[]" else {}),
         **(
             {"resources": {"subscribe": True} if subscribe else {}}
-            if resources is not None or subscribe
+            if resources is not None or subscribe or skills
             else {}
         ),
+        **({"extensions": {"io.modelcontextprotocol/skills": {}}} if skills else {}),
         **(
             {"experimental": {"claude/channel": {}}}
             if control("channel") is not None
@@ -182,7 +190,63 @@ def _handle_resources_read(message: dict[str, Any]) -> tuple[Any, Any]:
     resources = json.loads(control("resources") or "{}")
     if uri in resources:
         return {"contents": [{"uri": uri, "text": resources[uri]}]}, None
+    files = {
+        **json.loads(control("skills") or "{}"),
+        **json.loads(control("skills-served") or "{}"),
+    }
+    if uri in files:
+        return {
+            "contents": [{"uri": uri, "mimeType": "text/markdown", "text": files[uri]}]
+        }, None
     return None, {"code": -32002, "message": "resource not found"}
+
+
+def _frontmatter(text: str) -> dict[str, str]:
+    """The `key: value` lines between a SKILL.md's opening `---` lines."""
+    fields = {}
+    for line in text.split("\n")[1:]:
+        if line == "---":
+            break
+        key, _, value = line.partition(":")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def _skill_entries() -> list[dict[str, Any]]:
+    files = json.loads(control("skills") or "{}")
+    entries = []
+    for uri, text in files.items():
+        if not uri.endswith("/SKILL.md"):
+            continue
+        root = uri.removesuffix("SKILL.md")
+        entries.append(
+            {
+                "uri": uri,
+                "frontmatter": _frontmatter(text),
+                "resources": [
+                    {
+                        "uri": other,
+                        "digest": "sha256:"
+                        + hashlib.sha256(content.encode()).hexdigest(),
+                        "size": len(content.encode()),
+                    }
+                    for other, content in files.items()
+                    if other.startswith(root)
+                ],
+            }
+        )
+    return entries
+
+
+def _handle_skills(message: dict[str, Any]) -> tuple[Any, Any]:
+    entries = _skill_entries()
+    if message.get("method") == "skills/list":
+        return {"resultType": "complete", "skills": entries}, None
+    uri = (message.get("params") or {}).get("uri")
+    for entry in entries:
+        if entry["uri"] == uri:
+            return {"resultType": "complete", "skill": entry}, None
+    return None, {"code": -32602, "message": "unknown skill"}
 
 
 def _handle_tools_list() -> tuple[Any, Any]:
@@ -221,20 +285,26 @@ def _dispatch_request(message: dict[str, Any]) -> tuple[Any, Any] | None:
             return modern_outcome
     if MODE == "silent" and method not in ("initialize", "tools/list", "tools/call"):
         return None
-    if method == "initialize":
-        return _handle_initialize(message)
-    if method in ("resources/list", "resources/templates/list"):
-        key = "resources" if method == "resources/list" else "resourceTemplates"
-        return {key: []}, None
-    if method == "resources/read":
-        return _handle_resources_read(message)
-    if method == "tools/list":
-        return _handle_tools_list()
-    if method == "tools/call":
-        return _handle_tools_call(message)
+    if method in ("skills/list", "skills/get") and control("skills") is None:
+        return None, {"code": -32601, "message": "method not found"}
+    handler = HANDLERS.get(method)
+    if handler is not None:
+        return handler(message)
     if method in ("ping", "resources/subscribe", "resources/unsubscribe"):
         return {}, None
     return None, {"code": -32601, "message": "method not found"}
+
+
+HANDLERS: dict[Any, Callable[[dict[str, Any]], tuple[Any, Any]]] = {
+    "initialize": _handle_initialize,
+    "resources/list": lambda _: ({"resources": []}, None),
+    "resources/templates/list": lambda _: ({"resourceTemplates": []}, None),
+    "resources/read": _handle_resources_read,
+    "skills/list": _handle_skills,
+    "skills/get": _handle_skills,
+    "tools/list": lambda _: _handle_tools_list(),
+    "tools/call": _handle_tools_call,
+}
 
 
 def progressing(

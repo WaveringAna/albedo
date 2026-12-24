@@ -116,7 +116,7 @@ pub fn queued_turn_end_uses_first_callback_and_runtime_death_stops_watcher_test(
 /// each turn end asks again until the refresh arrives.
 pub fn an_editor_server_that_changed_asks_its_session_to_refresh_test() -> Nil {
   let control = scratch.directory("albedo-mcp-watcher-")
-  let stale = catalogue.encode(#([], catalogue.Summary("", [], [], [])))
+  let stale = catalogue.encode(#([], catalogue.Summary("", [], [], [], [])))
   let overlay =
     editor_mcp.Overlay(
       [mcp_owner_support.fake_editor_server("fake", control)],

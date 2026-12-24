@@ -65,6 +65,8 @@ const max_pages = 100
 /// understands them.
 pub const events_extension = protocol.events_extension
 
+pub const skills_extension = protocol.skills_extension
+
 const owner_exited = Failed("the MCP client owner exited", mcp_check.Unreachable)
 
 /// Bearer tokens a client remembers having attached: a refresh replaces the
@@ -524,8 +526,10 @@ pub fn modern(client: Client) -> Bool {
 
 /// The settings object a modern server declared for extension `identifier`
 /// (2026-07-28 basic/versioning, "Extension Negotiation"), or None when it
-/// did not advertise one. A server that speaks an older revision advertises
-/// no extensions, even if a stray `extensions` field is present.
+/// did not advertise one. Here a server that speaks an older revision
+/// advertises no extensions, even with a stray `extensions` field; skills
+/// (`skills.offered`) also accept one an `initialize` answer declares, as
+/// SEP-2640 has servers of either revision do.
 pub fn extension(client: Client, identifier: String) -> Option(Dynamic) {
   use <- bool.guard(when: !client.modern, return: None)
   decode.run(
@@ -764,13 +768,39 @@ pub fn fold_pages(
   initial: acc,
   step: fn(acc, List(Dynamic)) -> Fold(acc),
 ) -> Result(acc, Failure) {
-  pages(client, method, key, timeout, None, initial, step, max_pages)
+  pages(client, method, key, [], timeout, None, initial, step, max_pages)
+}
+
+/// `fold_pages` for a list an extension defines, such as `skills/list`:
+/// each page's request declares the client understands `extensions`, as
+/// `request_with_extensions` does.
+pub fn fold_extension_pages(
+  client: Client,
+  method: String,
+  key: String,
+  extensions: List(String),
+  timeout: Int,
+  initial: acc,
+  step: fn(acc, List(Dynamic)) -> Fold(acc),
+) -> Result(acc, Failure) {
+  pages(
+    client,
+    method,
+    key,
+    extensions,
+    timeout,
+    None,
+    initial,
+    step,
+    max_pages,
+  )
 }
 
 fn pages(
   client: Client,
   method: String,
   key: String,
+  extensions: List(String),
   timeout: Int,
   cursor: Option(String),
   acc: acc,
@@ -778,7 +808,15 @@ fn pages(
   left: Int,
 ) -> Result(acc, Failure) {
   let params = protocol.page_params(cursor)
-  use page <- result.try(request(client, method, params, timeout))
+  use page <- result.try(send_call(
+    client,
+    method,
+    params,
+    [],
+    extensions,
+    timeout,
+    None,
+  ))
   case protocol.decode_page(method, key, page, left, max_pages) {
     protocol.PageInvalid(reason) -> Error(Invalid(reason))
     protocol.PageDone(items) ->
@@ -789,7 +827,17 @@ fn pages(
       case step(acc, items) {
         Stop(acc) -> Ok(acc)
         Continue(acc) ->
-          pages(client, method, key, timeout, next, acc, step, left - 1)
+          pages(
+            client,
+            method,
+            key,
+            extensions,
+            timeout,
+            next,
+            acc,
+            step,
+            left - 1,
+          )
       }
   }
 }

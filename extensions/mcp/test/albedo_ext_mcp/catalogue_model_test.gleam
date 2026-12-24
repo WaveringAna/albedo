@@ -339,7 +339,7 @@ pub fn a_catalogue_follows_its_policy_test() -> Nil {
       })
       operations
     })
-  let summary = catalogue.Summary("", [], [], [])
+  let summary = catalogue.Summary("", [], [], [], [])
   assert catalogue.saved(Some(catalogue.encode(#(joined, summary))))
     == Some(#(joined, summary))
   Nil
@@ -460,7 +460,7 @@ pub fn bounds_keep_the_first_operations_and_warn_for_each_cut_test() -> Nil {
   let catalogues =
     list.index_map(sizes, fn(size, index) {
       let name = "s" <> int.to_string(index)
-      #(name, numbered(name, size), catalogue.Summary("", [], [], []))
+      #(name, numbered(name, size), catalogue.Summary("", [], [], [], []))
     })
   let #(kept, warnings) = catalogue.bounded(catalogues)
   // Reference: each server keeps min(count, server bound, what the total

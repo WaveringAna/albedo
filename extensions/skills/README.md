@@ -83,5 +83,8 @@ relative paths resolve from the installed skill directory. Reading the built-in
 [`imagegen` skill](../../apps/albedo/priv/skills/imagegen/SKILL.md) does not
 enable [imagegen](../imagegen/README.md) or sign in to a provider.
 
+Skills an MCP server serves are not in this catalogue. The
+[MCP extension](../mcp/README.md#skills) lists and reads them by server and URI.
+
 See also [commands](../../robot-docs/commands.md) and
 [extensions](../../robot-docs/extensions.md).

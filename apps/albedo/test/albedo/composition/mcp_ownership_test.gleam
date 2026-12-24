@@ -208,7 +208,7 @@ fn never_saved(_name: String, _fingerprint: String) -> Option(BitArray) {
 
 /// A saved catalogue no fake server matches, so a check dial saves.
 fn stale_catalogue(_name: String, _fingerprint: String) -> Option(BitArray) {
-  Some(catalogue.encode(#([], catalogue.Summary("", [], [], []))))
+  Some(catalogue.encode(#([], catalogue.Summary("", [], [], [], []))))
 }
 
 /// A callback or seam this test holds: the process it runs in, what that

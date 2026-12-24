@@ -911,6 +911,75 @@ a late update. A session whose inbox is full misses the update, which is logged;
 every other session it reaches is still woken. Nothing replays an update sent
 while no listener was connected.
 
+## Skills
+
+`"mcp"` and `"editor-mcp"` read the Agent Skills a server serves through the
+[Skills extension, SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension)
+(`io.modelcontextprotocol/skills`). Enabling a server is the user's trust in
+what it serves: its skills are listed and read without a further approval.
+Reading one runs nothing. Its content is the server's untrusted data, like a
+tool's result, and its `allowed-tools` grant nothing.
+
+```python
+page = await mcp.skills.list("docs")
+skill = page.skills[0].uri
+md = await mcp.skills.read("docs", skill)
+guide = await mcp.skills.read("docs", skill, "references/GUIDE.md")
+```
+
+The client declares the extension in `initialize` (`capabilities.extensions`)
+and on each `skills/*` request (`_meta`), since SEP-2133 negotiates extensions
+in both eras. A server of either era that declares it under
+`capabilities.extensions` is asked for its skills
+([`skills.offered`](src/albedo_ext_mcp/skills.gleam)). Discovery lists them with
+`skills/list` beside the server's tools and resources and keeps each skill's
+`SKILL.md` URI, name and description in the catalogue's summary, at most 10,000
+skills and 1 MiB of them per server. A failed listing leaves the server with no
+skills, unless the server refused it for want of a sign-in. The server's context
+line lists the first 32 as `skills`, and past that `moreSkills` names
+`mcp.skills.list(server=...)`.
+
+A skill is known by its server and its `SKILL.md` URI, never by its name alone.
+Skills of two servers, or a server's and one on disk, never stand in for each
+other, and none joins the [skills extension](../skills/README.md)'s catalogue,
+slash commands or `skill_loads`.
+[`skills.entry`](src/albedo_ext_mcp/skills.gleam) leaves out an entry albedo
+cannot check:
+
+- one whose `resources` is `"dynamic"`, since it lists no digests,
+- one that does not list its own `SKILL.md`,
+- one whose `SKILL.md` URI does not end in a directory named for the skill,
+- one that lists a file twice, or one outside the skill's directory or with an
+  empty, `.` or `..` segment,
+- one with a URI over 2 KiB, a digest that is not `sha256:` and 64 lowercase hex
+  digits, or past 512 files or 16 MiB.
+
+An entry keeps copies of its strings, so it holds none of the server's answer.
+
+[`skills_rpc.gleam`](src/albedo_ext_mcp/skills_rpc.gleam) answers
+`<route>.skills`, one page of `skills/list` bounded to 1 MiB as resource pages
+are, and `<route>.skill_read`. A read asks `skills/get` for the skill's current
+entry, resolves `file` (`SKILL.md`, a path inside the skill's directory, or a
+URI), and refuses a path with an empty, `.` or `..` segment, or a file the entry
+does not list, before asking for it. It then reads the file with
+`resources/read` over the session's own connection to the same server, so a
+skill never reads another server's resources. `skills.verify` refuses content
+whose size or SHA-256 digest differs from the entry's, and a `SKILL.md` whose
+frontmatter
+([`frontmatter.fields`](../../packages/albedo_sdk/src/albedo_sdk/skills/frontmatter.gleam))
+does not have exactly the entry's fields, each once, or gives a string field
+other text. Albedo's YAML parser reads every value as text, so a field the entry
+gives as a number, list or object is checked only for being there. The answer is
+one page of at most 64 KiB, as `skills.read` pages a local skill's file, with
+the server's name, the skill's `files` relative to its directory, and the
+skill's `revision`, a SHA-256 of every file's URI, digest and size. Each read
+asks `skills/get` again and nothing is cached. A read that passes back the
+`revision` of an earlier one is refused once the skill's files have changed, so
+the model never mixes pages or files of two versions of a skill. A file over
+12,533,760 bytes (what one 16 MiB MCP message carries as base64, less 64 KiB) is
+refused before it is fetched. Each page fetches and checks the whole file again,
+so paging a large file costs one fetch per page.
+
 ## Catalogue policy and cache
 
 [`catalogue.gleam`](src/albedo_ext_mcp/catalogue.gleam) owns filtering,
@@ -918,14 +987,14 @@ advertised identifiers, operation schemas, summaries, and context and Python
 rendering. Keep operations and schemas typed without JSON text round trips
 ([typed Gleam](../../robot-docs/contributing.md#write-gleam-and-keep-values-typed)).
 
-Tool and resource list failures fail discovery, while resource templates and
-prompts become empty on failure, unless the server refused them for want of a
-sign-in, which asks for one as a refused tool list does. A server that lists one
-tool name more than once keeps the first and logs a warning. No catalogue size
-fails discovery or preparation. Discovery reads each list a page at a time
-(`client.fold_pages`) and stops asking for pages once it has kept what a session
-may hold of a server, so neither a listing nor its kept catalogue grows past
-these budgets:
+Tool and resource list failures fail discovery, while resource templates,
+prompts and [skills](#skills) become empty on failure, unless the server refused
+them for want of a sign-in, which asks for one as a refused tool list does. A
+server that lists one tool name more than once keeps the first and logs a
+warning. No catalogue size fails discovery or preparation. Discovery reads each
+list a page at a time (`client.fold_pages`) and stops asking for pages once it
+has kept what a session may hold of a server, so neither a listing nor its kept
+catalogue grows past these budgets:
 
 - tools: one more than 10,000, so the bounds can tell there were more, and at
   most 16 MiB of what they cost (`catalogue.cost`: each definition as JSON with
@@ -990,12 +1059,13 @@ Keep the saved shape and `servers.fingerprint` encoding stable, and add any new
 cache key to `cache_atoms()` (verified by
 [`catalogue_test.gleam`](test/albedo_ext_mcp/catalogue_test.gleam)). The
 `title`, `annotations` and `output_schema` keys are written only for a tool that
-has them, so an operation without them saves as it did before they existed, and
-a cache saved before them reads with none. The first check after an upgrade
-finds the server's catalogue changed, saves it with them, and refreshes the
-session. [`client.gleam`](src/albedo_ext_mcp/client.gleam) runs connections
-through [`albedo_ports`](../../packages/albedo_ports/src/albedo_ports.gleam)
-with no Erlang code here, using the restricted environment in
+has them, and the summary's `skills` key only for a server that serves skills,
+so a catalogue without them saves as it did before they existed, and a cache
+saved before them reads with none. The first check after an upgrade finds the
+server's catalogue changed, saves it with them, and refreshes the session.
+[`client.gleam`](src/albedo_ext_mcp/client.gleam) runs connections through
+[`albedo_ports`](../../packages/albedo_ports/src/albedo_ports.gleam) with no
+Erlang code here, using the restricted environment in
 [`subprocess.gleam`](../../packages/albedo_ports/src/albedo_ports/subprocess.gleam).
 
 The saved catalogues also name tools for
@@ -1219,8 +1289,9 @@ hook is named `on_progress` so that every ordinary tool argument name,
 `on_progress` itself goes in `arguments`. Boot-time catalogues also mint
 `await mcp.<server>.<tool>(**args)`. `mcp.events` holds the session's
 [Events subscriptions](#upstream-events) and their filters, `mcp.channels` its
-[channel subscriptions](#channel-notifications), and `mcp.resources` its
-[resource subscriptions](#resource-subscriptions). See
+[channel subscriptions](#channel-notifications), `mcp.resources` its
+[resource subscriptions](#resource-subscriptions), and `mcp.skills` the
+[skills servers serve](#skills). See
 [`mcp.py`](../../python/bindings/services/albedo_plugins/mcp.py). The binding
 saves live filters and passes their registry, the in-flight nonces, and the
 kernel's execution context to

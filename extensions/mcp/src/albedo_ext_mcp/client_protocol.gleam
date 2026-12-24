@@ -40,6 +40,13 @@ const legacy = [offered_legacy_version, "2025-06-18", "2025-03-26", "2024-11-05"
 /// understands them.
 pub const events_extension = "io.modelcontextprotocol/events"
 
+/// The Skills extension's identifier (SEP-2640). A server advertising it
+/// under `capabilities.extensions` serves Agent Skills through `skills/list`,
+/// `skills/get` and `resources/read`. The client declares it in `initialize`
+/// and on each `skills/*` request, since SEP-2133 negotiates extensions in
+/// both eras.
+pub const skills_extension = "io.modelcontextprotocol/skills"
+
 /// Lines longer than this arrive in pieces the client joins, over a port or
 /// a socket.
 pub const line_bytes = 1_048_576
@@ -581,7 +588,12 @@ fn listed(versions: List(String)) -> String {
 pub fn initialize_params() -> String {
   json.object([
     #("protocolVersion", json.string(offered_legacy_version)),
-    #("capabilities", json.object([])),
+    #(
+      "capabilities",
+      json.object([
+        #("extensions", json.object([#(skills_extension, json.object([]))])),
+      ]),
+    ),
     #(
       "clientInfo",
       json.object([

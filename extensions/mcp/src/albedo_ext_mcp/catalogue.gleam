@@ -9,6 +9,7 @@ import albedo_bytes/term_codec
 import albedo_env/log
 import albedo_ext_mcp/client
 import albedo_ext_mcp/param_headers
+import albedo_ext_mcp/skills
 import albedo_model as types
 import albedo_protect
 import gleam/bit_array
@@ -76,6 +77,8 @@ pub type Summary {
     resources: List(SummaryItem),
     resource_templates: List(SummaryItem),
     prompts: List(SummaryItem),
+    /// The Agent Skills the server serves (SEP-2640), by `SKILL.md` URI.
+    skills: List(skills.Listed),
   )
 }
 
@@ -124,6 +127,9 @@ fn discover(
       |> optional
     False -> Ok([])
   })
+  use served_skills <- result.try(
+    skills.discover(connection, timeout) |> result.map(Ok) |> optional,
+  )
   let operations = case has(capabilities, "resources") {
     True -> list.append(operations, [resource_operation(name, timeout)])
     False -> operations
@@ -139,6 +145,7 @@ fn discover(
       resources,
       templates,
       prompts,
+      served_skills,
     ),
   ))
 }
@@ -146,8 +153,8 @@ fn discover(
 /// An optional list's items: none when listing it failed, unless the server
 /// refused it for want of a sign-in.
 fn optional(
-  listed: Result(Result(List(SummaryItem), Nil), client.Failure),
-) -> Result(List(SummaryItem), client.Failure) {
+  listed: Result(Result(List(item), Nil), client.Failure),
+) -> Result(List(item), client.Failure) {
   case listed {
     Error(client.Unauthorized(_) as refused) -> Error(refused)
     Error(_) -> Ok([])
@@ -812,6 +819,33 @@ fn summary_fields(
   }
 }
 
+/// A server line's skills: none for no skills, the first `summary_bound`
+/// with their URI, name and description, and past that a `moreSkills` field
+/// naming the call that lists them all.
+fn skill_fields(
+  served: List(skills.Listed),
+  listing: String,
+) -> List(#(String, Dynamic)) {
+  let shown =
+    dynamic.list(
+      list.map(list.take(served, summary_bound), fn(skill) {
+        object([
+          #("uri", dynamic.string(skill.uri)),
+          #("name", dynamic.string(skill.name)),
+          #("description", dynamic.string(describe(skill.description))),
+        ])
+      }),
+    )
+  case served, list.length(served) {
+    [], _ -> []
+    _, count if count > summary_bound -> [
+      #("skills", shown),
+      #("moreSkills", more_json(count, Some(listing))),
+    ]
+    _, _ -> [#("skills", shown)]
+  }
+}
+
 /// A server's names, or past `listed_bound` their count and how to search
 /// them.
 fn operations_fields(
@@ -877,6 +911,11 @@ fn server_line(catalogue: #(String, List(Operation), Summary)) -> String {
         let #(keys, identifier, items, listing) = entry
         list.append(fields, summary_fields(keys, identifier, items, listing))
       },
+    )
+  let fields =
+    list.append(
+      fields,
+      skill_fields(summary.skills, "mcp.skills.list(server=" <> server <> ")"),
     )
   encode_json(object(fields))
 }
@@ -1343,6 +1382,7 @@ pub fn cache_atoms() -> List(atom.Atom) {
     atom.create("resources"),
     atom.create("resource_templates"),
     atom.create("prompts"),
+    atom.create("skills"),
     atom.create("tool"),
     atom.create("resource"),
     atom.create("prompt"),
@@ -1414,7 +1454,27 @@ fn saved_metadata(operation: Operation) -> List(#(Dynamic, Dynamic)) {
   list.flatten([title, annotations, output])
 }
 
+/// The `skills` key is written only for a server that serves skills, so a
+/// summary without them saves as it did before they existed, and a daemon
+/// from before then still reads it.
 fn saved_summary(summary: Summary) -> Dynamic {
+  let served = case summary.skills {
+    [] -> []
+    found -> [
+      #(
+        atom.to_dynamic(atom.create("skills")),
+        dynamic.list(
+          list.map(found, fn(skill) {
+            object([
+              #("uri", dynamic.string(skill.uri)),
+              #("name", dynamic.string(skill.name)),
+              #("description", dynamic.string(skill.description)),
+            ])
+          }),
+        ),
+      ),
+    ]
+  }
   dynamic.properties([
     #(
       atom.to_dynamic(atom.create("description")),
@@ -1432,6 +1492,7 @@ fn saved_summary(summary: Summary) -> Dynamic {
       atom.to_dynamic(atom.create("prompts")),
       saved_items(summary.prompts, "name"),
     ),
+    ..served
   ])
 }
 
@@ -1598,7 +1659,25 @@ fn saved_summary_decoder() -> decode.Decoder(Summary) {
     [],
     decode.list(saved_item_decoder("name")),
   )
-  decode.success(Summary(description, resources, templates, prompts))
+  // A cache saved before skills holds none; the first check after an upgrade
+  // finds the catalogue changed and saves them.
+  use served_skills <- decode.optional_field(
+    atom.to_dynamic(atom.create("skills")),
+    [],
+    decode.list({
+      use uri <- decode.field("uri", decode.string)
+      use name <- decode.field("name", decode.string)
+      use description <- decode.field("description", decode.string)
+      decode.success(skills.Listed(uri, name, description))
+    }),
+  )
+  decode.success(Summary(
+    description,
+    resources,
+    templates,
+    prompts,
+    served_skills,
+  ))
 }
 
 fn saved_item_decoder(name: String) -> decode.Decoder(SummaryItem) {

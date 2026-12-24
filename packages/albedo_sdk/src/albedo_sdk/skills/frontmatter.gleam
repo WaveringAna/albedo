@@ -35,6 +35,28 @@ pub fn parse(
   |> result.map(fn(found) { #(found.0, found.1) })
 }
 
+/// Every top-level field of a `SKILL.md`'s frontmatter, in order, as the
+/// failsafe YAML parser reads it: a skill served over MCP is checked field by
+/// field against the frontmatter its server lists (SEP-2640).
+pub fn fields(bytes: BitArray) -> Result(List(#(String, yaml.Node)), String) {
+  use raw_yaml <- result.try(extract(bytes))
+  use yaml_text <- result.try(
+    bit_array.to_string(raw_yaml)
+    |> result.replace_error("frontmatter strings must be valid UTF-8"),
+  )
+  case yaml.parse_document(yaml_text) {
+    Ok(yaml.Items(document)) ->
+      list.try_map(document, fn(node) {
+        case node {
+          yaml.Pair(yaml.Text(key), value) -> Ok(#(key, value))
+          _ -> Error("frontmatter must be a YAML mapping of named fields")
+        }
+      })
+    Ok(_) -> Error("frontmatter must be a YAML mapping")
+    Error(_) -> Error("invalid YAML frontmatter")
+  }
+}
+
 fn details(
   bytes: BitArray,
   directory_name: String,

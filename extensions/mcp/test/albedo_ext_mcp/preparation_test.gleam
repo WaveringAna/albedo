@@ -62,7 +62,7 @@ fn editor_overlay(
   names: List(String),
   outcomes: fn(String) -> Result(Nil, preparation.Failure),
 ) -> Result(#(List(String), List(preparation.Offline)), String) {
-  let empty = #([], catalogue.Summary("", [], [], []))
+  let empty = #([], catalogue.Summary("", [], [], [], []))
   let candidates =
     list.map(names, fn(name) { #(name, dynamic.nil(), dynamic.nil()) })
   preparation.overlay(
