@@ -19,6 +19,7 @@ const {
   overriding,
   parseQuery,
   parseToken,
+  readSessionFilter,
   sameFilter,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
@@ -69,6 +70,18 @@ test('children joins the defaults like every other field', () => {
     ),
     ['is:children', '-is:children'],
   );
+});
+
+test('old default session filters follow the new default', () => {
+  assert.equal(readSessionFilter('-is:worktree'), '-is:children -is:empty');
+  assert.equal(
+    readSessionFilter('-is:worktree -is:empty'),
+    '-is:children -is:empty',
+  );
+  assert.equal(readSessionFilter('  -is:worktree  '), '-is:children -is:empty');
+  assert.equal(readSessionFilter('-is:archived'), '-is:archived');
+  assert.equal(readSessionFilter(''), '');
+  assert.equal(readSessionFilter(undefined), '-is:children -is:empty');
 });
 
 test('empty joins sameFilter like every other field', () => {

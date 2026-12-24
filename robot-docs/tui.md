@@ -288,10 +288,11 @@ whichever name the row leaves out, including the full ID when the row shows a
 short one.
 
 `sessionFilter` holds the tokens the start screen lists under
-(`-is:children -is:empty` unless changed), shown in `/config` as **session
-filter**. The saved filter applies while the search box is empty, and while the
-saved filter alone leaves worktrees, children, or empty sessions out, pinned
-sessions it would drop are listed too.
+(`-is:children -is:empty` unless changed, and the old `-is:worktree` and
+`-is:worktree -is:empty` defaults read as the new one), shown in `/config` as
+**session filter**. The saved filter applies while the search box is empty, and
+while the saved filter alone leaves worktrees, children, or empty sessions out,
+pinned sessions it would drop are listed too.
 
 Typing search text or `is:children` ignores the saved defaults and filters only
 under the tokens in the box, so a saved browse exclusion never hides a search

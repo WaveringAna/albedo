@@ -9,6 +9,10 @@ import { restoreFonts } from './foundation/font-store';
 import { FONT_FALLBACK, fontStack } from './foundation/fonts';
 import { themeVariables } from './foundation/theme';
 import {
+  DEFAULT_SESSION_FILTER,
+  readSessionFilter,
+} from '../api/session-filter';
+import {
   readText,
   TEXT_DEFAULTS,
   textScales,
@@ -242,10 +246,6 @@ export function readPalette(value: unknown, mode: Mode): Palette {
   };
 }
 
-const DEFAULT_SESSION_FILTER = '-is:children -is:empty';
-// The default before children replaced worktrees; saved copies follow the new one.
-const LEGACY_SESSION_FILTER = '-is:worktree -is:empty';
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -293,11 +293,7 @@ function load(): Saved {
         tiledBoards: saved.tiledBoards === true,
         focusOnHover: saved.focusOnHover === true,
         sidebarRight: saved.sidebarRight === true,
-        sessionFilter:
-          typeof saved.sessionFilter === 'string' &&
-          saved.sessionFilter !== LEGACY_SESSION_FILTER
-            ? saved.sessionFilter
-            : DEFAULT_SESSION_FILTER,
+        sessionFilter: readSessionFilter(saved.sessionFilter),
         deskLeft: saved.deskLeft === true,
         compactBars: saved.compactBars === true,
         compactComposer: saved.compactComposer === true,

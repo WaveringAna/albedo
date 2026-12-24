@@ -1133,8 +1133,8 @@ completions. The tokens map to the daemon's `worktree`, `pinned`, `archived`,
 [HTTP sessions](../docs/http-sessions.md)).
 
 The `sessionFilter` browser preference holds default tokens
-(`-is:children -is:empty` unless changed, and the old `-is:worktree -is:empty`
-default reads as the new one).
+(`-is:children -is:empty` unless changed, and the old `-is:worktree` and
+`-is:worktree -is:empty` defaults read as the new one).
 [The session store](../web/src/lib/sessions/sessions.svelte.ts) lists under them
 while the search box is empty, and when the default only excludes worktrees,
 children, or empty sessions, it also adds the pinned sessions it would drop so a

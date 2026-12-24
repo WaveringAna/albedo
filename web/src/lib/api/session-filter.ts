@@ -7,6 +7,18 @@ export type SessionFilter = {
   empty?: boolean;
 };
 
+export const DEFAULT_SESSION_FILTER = '-is:children -is:empty';
+// Defaults from before children replaced worktrees in the saved preference.
+const LEGACY_SESSION_FILTERS = ['-is:worktree', '-is:worktree -is:empty'];
+
+/** A saved filter preference: old built-in defaults follow the current default. */
+export function readSessionFilter(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_SESSION_FILTER;
+  return LEGACY_SESSION_FILTERS.includes(value.trim())
+    ? DEFAULT_SESSION_FILTER
+    : value;
+}
+
 export type FilterSuggestion = {
   key: keyof SessionFilter;
   value: boolean;

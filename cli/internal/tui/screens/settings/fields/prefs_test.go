@@ -55,6 +55,16 @@ func TestConfigFormAllowsEmptySessionFilterAndNullReadsAsDefault(t *testing.T) {
 		t.Fatalf("null sessionFilter in tui.json should keep default, got %v (%q)", prefs.SessionFilter, prefs.SessionFilterValue().Tokens())
 	}
 
+	for _, saved := range []string{`"-is:worktree"`, `"-is:worktree -is:empty"`} {
+		if err := os.WriteFile(filepath.Join(home, prefsFile), []byte(`{"sessionFilter": `+saved+`}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		LoadPrefs()
+		if prefs.SessionFilter != nil || strings.Join(prefs.SessionFilterValue().Tokens(), " ") != defaultSessionFilter {
+			t.Fatalf("legacy sessionFilter %s should keep default, got %v (%q)", saved, prefs.SessionFilter, prefs.SessionFilterValue().Tokens())
+		}
+	}
+
 	section := terminalSection()
 	setting := section.Fields[1]
 	form := newConfigForm(configPlace{section: section, setting: setting})

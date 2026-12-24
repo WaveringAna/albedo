@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	sessionlist "albedo/cli/internal/tui/screens/pickers/sessions"
 
@@ -86,9 +87,22 @@ func prefsFrom(fields map[string]json.RawMessage) Preferences {
 	p := Preferences{Names: parseNameStyle(nameStyleNames[:], names)}
 	var filter *string
 	if json.Unmarshal(fields["sessionFilter"], &filter) == nil {
-		p.SessionFilter = filter
+		p.SessionFilter = currentSessionFilter(filter)
 	}
 	return p
+}
+
+// currentSessionFilter lets old built-in defaults follow the current default.
+func currentSessionFilter(filter *string) *string {
+	if filter == nil {
+		return nil
+	}
+	switch strings.TrimSpace(*filter) {
+	case "-is:worktree", "-is:worktree -is:empty":
+		return nil
+	default:
+		return filter
+	}
 }
 
 // keeps keys it doesn't know, because other versions share the file
