@@ -18,6 +18,7 @@ import albedo_model as types
 import albedo_property
 import albedo_protect
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/transcript
@@ -125,13 +126,13 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
         process.send(projections, "project")
         let tail = list.drop(history, 2)
         list.each(probes, fn(probe) {
-          let total = context.sizing.request([head(probe), ..tail])
+          let total = context.sizing.request([row.wrote(head(probe)), ..tail])
           case total.measured {
             42 -> process.send(projections, "restored")
             _ -> Nil
           }
         })
-        Ok(compaction.View([head(request), ..tail], None, False, 1))
+        Ok(compaction.View([row.wrote(head(request)), ..tail], None, False, 1))
       },
       fn(_, _) { Error("unexpected fold") },
       False,
@@ -175,9 +176,15 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
       [types.User("next"), types.Replay(reply)],
       Some(2),
     )
+    |> list.index_map(fn(entry, index) {
+      transcript.Entry(
+        ..entry,
+        source: Some(transcript.SourceRef("s", index + 4)),
+      )
+    })
   let tail = list.append(added, tail)
   let window =
-    history_prefix.window(prefix, fn(_) { Error("unexpected user read") }, fn() {
+    history_prefix.window(prefix, fn() {
       process.send(events, "read")
       Ok(whole)
     })
@@ -193,11 +200,7 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
   let assert Ok(_) =
     loop.run(state, "run-1", history_prefix.history(prefix, tail), 0)
   let log = drain(events, [])
-  let budget = case request || list.contains(probes, True) {
-    True -> 1
-    False -> 0
-  }
-  assert list.count(log, fn(event) { event == "read" }) == budget
+  assert list.count(log, fn(event) { event == "read" }) == 0
   assert list.count(log, fn(event) { event == "count" })
     == list.length(probes) * { tools + 1 }
   assert list.count(log, fn(event) { event == "responding" }) == tools + 1
@@ -228,7 +231,15 @@ fn run(
 ) -> #(Result(Option(String), String), List(String)) {
   use state, published <- scripted(script, blocker())
   let initial = [
-    transcript.Entry(types.User("start"), Some(1), None, None, None, None, True),
+    transcript.Entry(
+      types.User("start"),
+      Some(1),
+      None,
+      None,
+      Some(transcript.SourceRef("s", 1)),
+      None,
+      True,
+    ),
   ]
   let result =
     loop.run(state, "run-1", initial, 0)

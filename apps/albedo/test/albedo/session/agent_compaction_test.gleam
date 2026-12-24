@@ -41,6 +41,7 @@ import albedo_model/size
 import albedo_property
 import albedo_protect
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/session_info
@@ -107,10 +108,10 @@ fn loaded(asks: Subject(Ask), session: String) -> Option(Saved) {
 /// summary at the end of the request when it may, and of the rows alone
 /// when it may not.
 fn folding(asks: Subject(Ask)) -> extension.Extension {
-  let shown = fn(saved: Option(Saved), history: List(types.Input)) {
+  let shown = fn(saved: Option(Saved), history: List(compaction.Row)) {
     case saved {
       Some(#(summary, cut)) -> [
-        types.User("FOLD-zq " <> summary),
+        row.wrote(types.User("FOLD-zq " <> summary)),
         ..list.drop(history, cut)
       ]
       None -> history

@@ -6,10 +6,12 @@ import albedo_ext_persistent_agent/forming
 import albedo_lcm/graph
 import albedo_model as types
 import albedo_property
+import albedo_sdk/compaction/row
 import albedo_sdk/compaction_prompt.{Augment, Policy, ReplaceSystem}
 import albedo_sdk/transcript
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import qcheck
 
@@ -99,8 +101,22 @@ pub fn chained_follows_sessions_own_rows_across_foreign_gaps_test() -> Nil {
   let m1 = graph.Pending(1, first_seq, split_end, "one", False, None)
   let m1_legacy = graph.Pending(1, legacy_first, split_end, "one", False, None)
   let m2 = graph.Pending(2, second_first, final_seq, "two", False, None)
-  let got = extension.chained([m1, m2], 0, rows, last)
-  let got_legacy = extension.chained([m1_legacy, m2], 0, rows, last)
+  let history_rows =
+    row.history(
+      list.map(rows, fn(item) {
+        transcript.Entry(..item.entry, source: Some(item.source))
+      }),
+    )
+    |> result.unwrap([])
+  let next = fn(after) {
+    case list.find(seqs, fn(seq) { seq > after }) {
+      Ok(seq) -> Ok(Some(seq))
+      Error(_) -> Ok(None)
+    }
+  }
+  let got = extension.chained([m1, m2], 0, history_rows, last, next)
+  let got_legacy =
+    extension.chained([m1_legacy, m2], 0, history_rows, last, next)
   let expected = case first_seq <= last {
     False -> []
     True ->
@@ -117,6 +133,6 @@ pub fn chained_follows_sessions_own_rows_across_foreign_gaps_test() -> Nil {
         False -> [m1_legacy]
       }
   }
-  assert got == expected
-  assert got_legacy == expected_legacy
+  assert got == Ok(expected)
+  assert got_legacy == Ok(expected_legacy)
 }

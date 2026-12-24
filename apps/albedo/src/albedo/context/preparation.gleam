@@ -7,14 +7,14 @@ import albedo/observation/events as view
 import albedo/runtime
 import albedo_model as types
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/projection
 import albedo_sdk/python_repair
 import albedo_sdk/transcript
-import gleam/dict
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 import gleam/result
 
 /// What preparing a history takes from whoever drives the turn.
@@ -56,7 +56,7 @@ pub fn prepare(
     Some(from.upstream),
     from.instructions,
     from.summarize,
-    list.map(entries, fn(entry) { entry.input }),
+    entries,
     trigger != hook.Automatic,
     from.report,
     fn(rows) {
@@ -71,7 +71,7 @@ pub fn prepare(
         replay_repair,
       )
       // The projection answers newest first, as the session keeps history.
-      |> result.map(fn(entries) { sizing_history(list.reverse(entries)) })
+      |> result.try(fn(entries) { row.history(list.reverse(entries)) })
     },
     from.cached,
     Some(from.sizing),
@@ -90,28 +90,4 @@ pub fn prepare(
 /// (`sdk/python_repair`).
 pub fn replay_repair(item: types.ReplayItem) -> types.ReplayItem {
   python_repair.replay_item(item)
-}
-
-/// Projection can split one durable row into several inputs. Its reported
-/// tokens cannot price any one of the parts.
-pub fn sizing_history(entries: List(transcript.Entry)) -> List(compaction.Row) {
-  let counts =
-    list.fold(entries, dict.new(), fn(counts, entry) {
-      case entry.source {
-        Some(source) ->
-          dict.upsert(counts, source, fn(count) { option.unwrap(count, 0) + 1 })
-        None -> counts
-      }
-    })
-  list.map(entries, fn(entry) {
-    let source = case entry.source {
-      Some(source) ->
-        case dict.get(counts, source) {
-          Ok(1) -> Some(source)
-          _ -> None
-        }
-      None -> None
-    }
-    compaction.Row(entry.input, source)
-  })
 }

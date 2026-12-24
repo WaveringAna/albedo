@@ -94,7 +94,15 @@ fn run_case(hold_by_hook: Bool, empty_after_reset: Bool) -> #(Int, Int) {
   let upstream = scripted_upstream(step_ref, calls, empty_after_reset)
   let state = quiet_loop(host, prepared, upstream, nudges, steer_pending, stop)
   let initial = [
-    transcript.Entry(types.User("start"), Some(1), None, None, None, None, True),
+    transcript.Entry(
+      types.User("start"),
+      Some(1),
+      None,
+      None,
+      Some(transcript.SourceRef("s", 1)),
+      None,
+      True,
+    ),
   ]
   let result = loop.run(state, "run-1", initial, 0)
   result |> should.equal(Ok(Some("done 2")))

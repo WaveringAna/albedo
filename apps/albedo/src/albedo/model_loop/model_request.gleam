@@ -13,6 +13,7 @@ import albedo_model as types
 import albedo_model/refusal
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/message_content
 import albedo_sdk/note
@@ -405,21 +406,29 @@ pub fn row_sizes(
   route: size.Route,
   rows: List(compaction.Row),
 ) -> List(size.Size) {
-  let source_seq = fn(row: compaction.Row) {
-    case row.source {
+  let source_seq = fn(item: compaction.Row) {
+    case row.entry(item).source {
       Some(transcript.SourceRef(origin, seq)) if origin == session -> Ok(seq)
       _ -> Error(Nil)
     }
   }
   let asked = list.filter_map(rows, source_seq)
+  let counts =
+    list.fold(asked, dict.new(), fn(counts, seq) {
+      dict.upsert(counts, seq, fn(count) { option.unwrap(count, 0) + 1 })
+    })
   let costs = case asked {
     [] -> dict.new()
     _ -> requests.row_costs(ledger, session, asked) |> result.unwrap(dict.new())
   }
-  list.map(rows, fn(row) {
-    case source_seq(row) |> result.try(dict.get(costs, _)) {
-      Ok(tokens) -> size.Measured(tokens, size.ReportedUsage)
-      Error(Nil) -> size.estimate(route, [row.input])
+  list.map(rows, fn(item) {
+    case source_seq(item) {
+      Ok(seq) ->
+        case dict.get(counts, seq), dict.get(costs, seq) {
+          Ok(1), Ok(tokens) -> size.Measured(tokens, size.ReportedUsage)
+          _, _ -> size.estimate(route, [row.input(item)])
+        }
+      Error(Nil) -> size.estimate(route, [row.input(item)])
     }
   })
 }

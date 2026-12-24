@@ -32,6 +32,7 @@ import albedo_model/size
 import albedo_process/parallel
 import albedo_sdk/command
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/compaction_prompt
 import albedo_sdk/extension
 import albedo_sdk/history as conversation
@@ -275,7 +276,7 @@ fn validate(config: Config) -> Result(Config, String) {
 fn fold_at(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Int {
   case
     compaction.effective_window(config.context_window_tokens, context, history)
@@ -300,10 +301,10 @@ fn fold_at(
 fn project(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(compaction.View, String) {
-  use View(inputs:, folds:, rows:) <- result.try(view(context, history))
-  let total = lcm.request_size(context, inputs)
+  use View(rows:, folds:, tail:) <- result.try(view(context, history))
+  let total = lcm.request_size(context, rows)
   let measured = size.total_tokens(total)
   let fold_at = fold_at(config, context, history)
   let over = consolidation.trusted(total) >= fold_at
@@ -313,7 +314,7 @@ fn project(
   // Size those rows only once the request reaches the fold.
   let due =
     over
-    && lcm.foldable_tokens(context, rows, config.tail_tokens)
+    && lcm.foldable_tokens(context, tail, config.tail_tokens)
     >= config.chunk_tokens
   let status = case over, due, folds {
     True, False, _ -> "tail_holds_it"
@@ -328,7 +329,7 @@ fn project(
     _, False -> ""
   }
   Ok(compaction.View(
-    inputs,
+    rows,
     Some(compaction.Observation(
       strategy: name,
       status:,
@@ -349,7 +350,7 @@ fn project(
       }),
       size: Some(total),
       before_items: Some(list.length(history)),
-      after_items: Some(list.length(inputs)),
+      after_items: Some(list.length(rows)),
     )),
     due,
     folds,
@@ -359,12 +360,12 @@ fn project(
 /// What a request shows under the saved graph: its inputs, how many lead
 /// with memories, and the rows a fold could still take.
 type View {
-  View(inputs: List(types.Input), folds: Int, rows: List(compaction.Row))
+  View(rows: List(compaction.Row), folds: Int, tail: List(compaction.Row))
 }
 
 fn view(
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(View, String) {
   use state <- result.try(lcm.saved(context))
   case state.frontier {
@@ -375,14 +376,14 @@ fn view(
       View(
         list.append(prior.folds, prior.rest),
         list.length(prior.folds),
-        compaction.prior_rows(context.sizing, prior),
+        prior.rest,
       )
     }
     frontier -> {
-      use uncovered <- result.try(lcm.shown(context, state))
+      let uncovered = lcm.shown(state, history)
       use remembered <- result.map(recollection(context, frontier, uncovered))
       View(
-        list.append(remembered, compaction.row_inputs(uncovered.tail)),
+        list.append(remembered, uncovered.tail),
         list.length(remembered),
         uncovered.tail,
       )
@@ -398,7 +399,7 @@ fn recollection(
   context: compaction.Context,
   frontier: List(graph.Node),
   uncovered: lcm.Uncovered,
-) -> Result(List(types.Input), String) {
+) -> Result(List(compaction.Row), String) {
   use spans <- result.map(graph.spans(
     context.storage,
     context.session,
@@ -407,26 +408,33 @@ fn recollection(
   let memories =
     list.flat_map(frontier, fn(node) {
       [
-        types.User(asking(node, dict.get(spans, node.id) |> option.from_result)),
-        types.Assistant(node.summary),
+        row.wrote(
+          types.User(asking(
+            node,
+            dict.get(spans, node.id) |> option.from_result,
+          )),
+        ),
+        row.wrote(types.Assistant(node.summary)),
       ]
     })
   list.append(memories, bridge(uncovered))
 }
 
-fn bridge(uncovered: lcm.Uncovered) -> List(types.Input) {
+fn bridge(uncovered: lcm.Uncovered) -> List(compaction.Row) {
   let opens_with_user = case uncovered.tail {
-    [first, ..] -> compaction.is_user(first.input)
+    [first, ..] -> compaction.is_user(row.input(first))
     [] -> True
   }
   case opens_with_user, uncovered.task {
     True, _ -> []
-    False, Some(#(_, task)) -> [task]
+    False, Some(task) -> [task]
     False, None -> [
-      types.User(note.wrap(
-        memory_origin,
-        "The conversation goes on from where that memory ends.",
-      )),
+      row.wrote(
+        types.User(note.wrap(
+          memory_origin,
+          "The conversation goes on from where that memory ends.",
+        )),
+      ),
     ]
   }
 }
@@ -463,31 +471,19 @@ fn stamp(ms: Int) -> String {
 fn compact(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(Bool, String) {
-  use lcm.Saved(snapshot:, frontier: previous, ..) <- result.try(lcm.saved(
-    context,
-  ))
+  use lcm.Saved(frontier: previous, ..) <- result.try(lcm.saved(context))
   use seeded <- result.try(case previous {
-    [] -> lcm.seed(context, history, snapshot)
+    [] -> lcm.seed(context, history)
     _ -> Ok(False)
   })
   use reformed <- result.try(case context.force {
     True -> reform(config, context)
     False -> Ok(False)
   })
-  use lcm.Saved(snapshot:, covered:, ..) <- result.try(lcm.saved(context))
-  use rows <- result.try(
-    conversation.fold_sources(
-      context.storage,
-      snapshot,
-      covered + 1,
-      snapshot.upper,
-      [],
-      fn(rows, item) { transcript.Continue([item, ..rows]) },
-    )
-    |> result.map(list.reverse),
-  )
+  use lcm.Saved(covered:, ..) as state <- result.try(lcm.saved(context))
+  let rows = lcm.shown(state, history).tail
   let foldable = case lcm.before_tail(context, rows, config.tail_tokens) {
     [] if context.force -> lcm.before_newest_turn(context, rows)
     foldable -> foldable
@@ -515,8 +511,8 @@ fn fold_rows(
   config: Config,
   context: compaction.Context,
   covered: Int,
-  foldable: List(transcript.SourcedEntry),
-  kept_from: Result(transcript.SourcedEntry, Nil),
+  foldable: List(compaction.Row),
+  kept_from: Result(compaction.Row, Nil),
 ) -> Result(Bool, String) {
   case list.last(foldable) {
     Error(_) -> Ok(False)
@@ -529,25 +525,49 @@ fn fold_to_last(
   config: Config,
   context: compaction.Context,
   covered: Int,
-  foldable: List(transcript.SourcedEntry),
-  kept_from: Result(transcript.SourcedEntry, Nil),
-  last: transcript.SourcedEntry,
+  foldable: List(compaction.Row),
+  kept_from: Result(compaction.Row, Nil),
+  last: compaction.Row,
 ) -> Result(Bool, String) {
   use pending <- result.try(graph.pending(context.storage, context.session))
-  let chain = chained(pending, covered, foldable, last.source.seq)
+  let last_seq = row_seq(last)
+  let next_seq = fn(after) {
+    conversation.seqs(context.storage, context.session, after, 1)
+    |> result.map(fn(seqs) {
+      case seqs {
+        [seq, ..] -> Some(seq)
+        [] -> None
+      }
+    })
+  }
+  use chain <- result.try(chained(
+    pending,
+    covered,
+    foldable,
+    last_seq,
+    next_seq,
+  ))
   let chain_end =
     list.last(chain)
     |> result.map(fn(memory) { memory.last_seq })
     |> result.unwrap(covered)
-  let rest = list.filter(foldable, fn(row) { row.source.seq > chain_end })
+  let rest = list.filter(foldable, fn(item) { row_seq(item) > chain_end })
   case rest {
     [] -> publish(context, chain, [])
-    [first, ..] -> {
+    [_, ..] -> {
       use <- bool.lazy_guard(
         when: chain != [] && waits(config, context, rest),
         return: fn() { publish(context, chain, []) },
       )
-      remember_unfolded(context, pending, chain, rest, first, last, kept_from)
+      remember_unfolded(
+        context,
+        pending,
+        chain,
+        rest,
+        last,
+        kept_from,
+        chain_end,
+      )
     }
   }
 }
@@ -556,25 +576,31 @@ fn remember_unfolded(
   context: compaction.Context,
   pending: List(graph.Pending),
   chain: List(graph.Pending),
-  rest: List(transcript.SourcedEntry),
-  first: transcript.SourcedEntry,
-  last: transcript.SourcedEntry,
-  kept_from: Result(transcript.SourcedEntry, Nil),
+  rest: List(compaction.Row),
+  last: compaction.Row,
+  kept_from: Result(compaction.Row, Nil),
+  chain_end: Int,
 ) -> Result(Bool, String) {
   let stale =
     list.filter(pending, fn(memory) {
-      memory.first_seq <= last.source.seq && !list.contains(chain, memory)
+      memory.first_seq <= row_seq(last) && !list.contains(chain, memory)
     })
   use _ <- result.try(publish(context, chain, stale))
   use frontier <- result.try(graph.frontier(context.storage, context.session))
   use memory <- result.try(remember(context, frontier, rest, kept_from))
+  use first_seq <- result.try(
+    case conversation.seqs(context.storage, context.session, chain_end, 1) {
+      Ok([seq]) -> Ok(seq)
+      _ -> Error("no stored row after history row " <> int.to_string(chain_end))
+    },
+  )
   graph.save_leaves_as(
     context.storage,
     context.session,
     [
       graph.Leaf(
-        first.source.seq,
-        last.source.seq,
+        first_seq,
+        row_seq(last),
         memory.text,
         memory.cut_off,
         memory.written_by,
@@ -589,11 +615,11 @@ fn remember_unfolded(
 fn waits(
   config: Config,
   context: compaction.Context,
-  rest: List(transcript.SourcedEntry),
+  rest: List(compaction.Row),
 ) -> Bool {
   use <- bool.guard(context.force, False)
   let tokens =
-    lcm.sized_sources(context, rest)
+    lcm.sized_rows(context, rest)
     |> list.fold(0, fn(total, item) { total + item.1 })
   tokens < config.chunk_tokens
 }
@@ -616,18 +642,42 @@ fn publish(
 pub fn chained(
   pending: List(graph.Pending),
   after: Int,
-  rows: List(transcript.SourcedEntry),
+  rows: List(compaction.Row),
   last: Int,
-) -> List(graph.Pending) {
-  let remaining = list.drop_while(rows, fn(row) { row.source.seq <= after })
+  next: fn(Int) -> Result(Option(Int), String),
+) -> Result(List(graph.Pending), String) {
+  let remaining = list.drop_while(rows, fn(item) { row_seq(item) <= after })
   case pending, remaining {
-    [memory, ..rest], [row, ..]
-      if memory.first_seq > after
-      && memory.first_seq <= row.source.seq
-      && row.source.seq <= memory.last_seq
-      && row.source.seq <= last
-    -> [memory, ..chained(rest, memory.last_seq, remaining, last)]
-    _, _ -> []
+    [memory, ..rest], [item, ..] -> {
+      use first_stored <- result.try(next(after))
+      let seq = row_seq(item)
+      case first_stored {
+        Some(first_stored)
+          if memory.first_seq > after
+          && memory.first_seq <= first_stored
+          && seq <= memory.last_seq
+          && seq <= last
+        -> {
+          use tail <- result.try(chained(
+            rest,
+            memory.last_seq,
+            remaining,
+            last,
+            next,
+          ))
+          Ok([memory, ..tail])
+        }
+        _ -> Ok([])
+      }
+    }
+    _, _ -> Ok([])
+  }
+}
+
+fn row_seq(item: compaction.Row) -> Int {
+  case row.entry(item).source {
+    Some(transcript.SourceRef(_, seq)) -> seq
+    None -> 0
   }
 }
 
@@ -640,11 +690,14 @@ pub fn chained(
 fn remember(
   context: compaction.Context,
   before: List(graph.Node),
-  rows: List(transcript.SourcedEntry),
-  kept_from: Result(transcript.SourcedEntry, Nil),
+  rows: List(compaction.Row),
+  kept_from: Result(compaction.Row, Nil),
 ) -> Result(compaction.Summary, String) {
   let recent = recent_memories(list.map(before, fn(node) { node.summary }))
-  let read = reading.mostly(sized_rows(context, rows))
+  let read =
+    lcm.sized_rows(context, rows)
+    |> list.map(fn(item) { #(row.input(item.0), item.1) })
+    |> reading.mostly
   let replayed = case context.current, rows, kept_from {
     Some(current), [first, ..], Ok(boundary) ->
       lcm.attempt_replay(
@@ -663,14 +716,10 @@ fn remember(
   case replayed {
     Ok(_) -> replayed
     Error(_) -> {
-      use inputs <- result.try(
-        context.project(rows)
-        |> result.map(compaction.row_inputs),
-      )
       lcm.summary_with(
         context,
         recent,
-        inputs,
+        rows,
         from_rows_instructions(span(rows), read),
         combine_instructions,
         lcm.source_text,
@@ -680,9 +729,9 @@ fn remember(
 }
 
 /// When `rows` begin and end, as the memory instructions say it.
-fn span(rows: List(transcript.SourcedEntry)) -> String {
+fn span(rows: List(compaction.Row)) -> String {
   let times =
-    list.filter_map(rows, fn(row) { option.to_result(row.entry.timestamp, Nil) })
+    list.filter_map(rows, fn(item) { option.to_result(row.time(item), Nil) })
   case times, list.last(times) {
     [first, ..], Ok(last) -> "from " <> stamp(first) <> " to " <> stamp(last)
     _, _ -> "at a time the transcript does not record"
@@ -937,7 +986,7 @@ fn merge(
   lcm.summary_with_stage(
     context,
     None,
-    inputs,
+    list.map(inputs, row.wrote),
     instructions,
     combine,
     render,
@@ -993,12 +1042,20 @@ fn leaf_rows(
     rows_between(context, first.first_seq, last.last_seq)
     |> result.replace_error(Nil),
   )
-  let sized = sized_rows(context, rows)
+  use sized <- result.try(
+    sized_rows(context, rows) |> result.replace_error(Nil),
+  )
   use <- bool.guard(rows == [] || !fits(sized), Error(Nil))
-  use projected <- result.map(
+  use projected <- result.try(
     context.project(rows) |> result.replace_error(Nil),
   )
-  #(Rows(span(rows), reading.mostly(sized)), compaction.row_inputs(projected))
+  use rows_for_span <- result.try(
+    compaction.unprojected(rows) |> result.replace_error(Nil),
+  )
+  Ok(#(
+    Rows(span(rows_for_span), reading.mostly(sized)),
+    compaction.row_inputs(projected),
+  ))
 }
 
 fn lower_memories(
@@ -1059,9 +1116,9 @@ fn words(tokens: Int, length: consolidation.Length) -> Int {
 fn sized_rows(
   context: compaction.Context,
   rows: List(transcript.SourcedEntry),
-) -> List(#(types.Input, Int)) {
-  lcm.sized_sources(context, rows)
-  |> list.map(fn(row) { #({ row.0 }.entry.input, row.1) })
+) -> Result(List(#(types.Input, Int)), String) {
+  use sized <- result.try(lcm.sized_sources(context, rows))
+  Ok(list.map(sized, fn(row) { #({ row.0 }.entry.input, row.1) }))
 }
 
 fn rows_between(
@@ -1127,7 +1184,8 @@ fn reform(config: Config, context: compaction.Context) -> Result(Bool, String) {
       lcm.summaries_at_once,
       network_context.carried,
       fn(entry) {
-        remember(worker, list.take(frontier, entry.1), entry.2, Error(Nil))
+        use rows <- result.try(compaction.unprojected(entry.2))
+        remember(worker, list.take(frontier, entry.1), rows, Error(Nil))
         |> result.map(fn(memory) {
           context.compacting(compaction.StepCompleted)
           memory
@@ -1367,20 +1425,29 @@ fn formation_request(
   let tokens = size.estimate(route, inputs) |> size.tokens
   case rows, tokens >= config.chunk_tokens {
     [first, ..], True -> {
-      use policy <- result.map(compaction_policy(former))
+      use policy <- result.try(compaction_policy(former))
       let read =
         list.map(inputs, fn(input) {
           #(input, size.estimate(route, [input]) |> size.tokens)
         })
         |> reading.mostly
-      forming(
-        call.request,
-        lcm.landmark(first),
-        recent_memories(list.map(pending, fn(memory) { memory.summary })),
-        read,
-        policy,
+      use landmark_row <- result.try(
+        compaction.unprojected([first])
+        |> result.try(fn(rows) {
+          list.first(rows) |> result.replace_error("no landmark row")
+        }),
       )
-      |> option.map(fn(request) { #(first.source.seq, request) })
+      let landmark = lcm.landmark(landmark_row)
+      Ok(
+        forming(
+          call.request,
+          landmark,
+          recent_memories(list.map(pending, fn(memory) { memory.summary })),
+          read,
+          policy,
+        )
+        |> option.map(fn(request) { #(first.source.seq, request) }),
+      )
     }
     _, _ -> Ok(None)
   }

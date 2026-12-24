@@ -345,16 +345,16 @@ fn commit_switch(
     )
   let timestamp = usage.now()
   let #(changed, outcome) =
-    session_configure.change(
+    session_configure.change_with_note(
       loaded,
       session_configure.ApplyPending(pending, note, timestamp),
     )
   case outcome {
     Error(error) -> #(state, Error(error))
-    Ok(saved) -> {
+    Ok(#(saved, Some(entry))) -> {
       let changed =
         session_state.State(..changed, safety_halted: None)
-        |> session_history.remember([note.0], timestamp)
+        |> session_history.remember([entry.input], timestamp)
       let changed = case turn.running(changed.activity) {
         None -> changed
         Some(_) -> session_state.State(..changed, history: None)
@@ -366,21 +366,14 @@ fn commit_switch(
           upstream.resolved_effort,
           saved.provider_profile,
           upstream,
-          [
-            transcript.Entry(
-              note.0,
-              Some(timestamp),
-              None,
-              None,
-              None,
-              None,
-              True,
-            ),
-            ..inputs
-          ],
+          [entry, ..inputs],
           upstream,
         )),
       )
     }
+    Ok(#(_, None)) -> #(
+      state,
+      Error(refusal.Unavailable("switch_note_missing")),
+    )
   }
 }

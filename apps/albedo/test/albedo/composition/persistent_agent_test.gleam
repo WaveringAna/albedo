@@ -13,6 +13,7 @@ import albedo_lcm/graph
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/transcript
@@ -168,8 +169,8 @@ fn leaves(
 }
 
 fn text(request: compaction.SummaryRequest) -> String {
-  list.map(request.evicted, fn(input) {
-    case input {
+  list.map(request.evicted, fn(item) {
+    case row.input(item) {
       types.User(value) | types.Assistant(value) -> value
       _ -> ""
     }
@@ -218,8 +219,8 @@ pub fn consolidated_memories_merge_from_the_memories_below_test() -> Nil {
   // Every child in order, each after the note naming it, and none of the
   // memories it replaces.
   let remembered =
-    list.map(request.evicted, fn(input) {
-      let assert types.User(value) = input
+    list.map(request.evicted, fn(item) {
+      let assert types.User(value) = row.input(item)
       let assert Ok(#(_, memory)) = string.split_once(value, "\n")
       memory
     })
@@ -295,7 +296,17 @@ pub fn only_a_request_over_the_fold_sizes_its_rows_test() -> Nil {
         "model",
         None,
         "",
-        history,
+        list.index_map(history, fn(input, index) {
+          transcript.Entry(
+            input,
+            None,
+            None,
+            None,
+            Some(transcript.SourceRef("s", index + 1)),
+            None,
+            True,
+          )
+        }),
         Some(sizing),
         None,
       )

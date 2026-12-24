@@ -10,10 +10,10 @@ import albedo/storage/requests
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/context_block
 import albedo_sdk/extension
 import albedo_sdk/transcript
-import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -139,14 +139,13 @@ pub fn prompt_for(pin: Pin, kernel: runtime.Prepared) -> Prompt {
 /// pin's first request records that count and a later, larger one drops it.
 pub fn settled(
   pin: Pin,
-  original: List(types.Input),
-  history: List(types.Input),
+  original: List(compaction.Row),
+  history: List(compaction.Row),
 ) -> Pin {
   case pin {
     Unpinned -> Unpinned
     Pinned(prompt, baseline) -> {
-      let head =
-        list.length(original) - compaction.common_suffix(original, history)
+      let head = compaction.replaced(original, history)
       case baseline {
         None -> Pinned(prompt, Some(head))
         Some(previous) if previous == head -> pin
@@ -158,7 +157,7 @@ pub fn settled(
 
 /// `entries` as a model held to `images` reads them, and the tool output
 /// views to reuse for the turn's next request.
-pub fn request_entries(
+fn request_entries(
   entries: List(transcript.Entry),
   images: types.ImageLimits,
   rendered: python_view.Rendered,
@@ -178,23 +177,6 @@ pub fn request_for(
 ) -> types.Request {
   let #(inputs, _) = request_entries(history, images, rendered)
   rendered_request(model, effort, kernel, images, prompt, inputs)
-}
-
-fn projected_history(
-  entries: List(transcript.Entry),
-  original: List(types.Input),
-  projected: List(types.Input),
-  original_view: List(types.Input),
-  images: types.ImageLimits,
-  rendered: python_view.Rendered,
-) -> #(List(transcript.Entry), List(types.Input)) {
-  use <- bool.guard(when: projected == original, return: #(
-    entries,
-    original_view,
-  ))
-  let matched = match_entries(entries, projected)
-  let #(view, _) = request_entries(matched, images, rendered)
-  #(matched, view)
 }
 
 fn rendered_request(
@@ -245,26 +227,26 @@ pub fn build(
   entries: List(transcript.Entry),
   prepared: compaction.Prepared,
   rendered: python_view.Rendered,
-) -> Built {
-  let original = list.map(entries, fn(entry) { entry.input })
+) -> Result(Built, String) {
+  use original_rows <- result.try(row.history(entries))
   let #(original_view, rendered) = request_entries(entries, images, rendered)
-  let #(sent, view) =
-    projected_history(
-      entries,
-      original,
-      prepared.inputs,
-      original_view,
-      images,
-      rendered,
-    )
+  let replaced = compaction.replaced(original_rows, prepared.rows)
+  let #(sent, view, rendered) = case prepared.rows == original_rows {
+    True -> #(entries, original_view, rendered)
+    False -> {
+      let sent = compaction.row_entries(prepared.rows)
+      let #(view, rendered) = request_entries(sent, images, rendered)
+      #(sent, view, rendered)
+    }
+  }
   let request = rendered_request(model, effort, kernel, images, prompt, view)
-  Built(
+  Ok(Built(
     request,
-    request_prefix(request, original_view, prepared.observation),
+    request_prefix(request, original_view, replaced, prepared.observation),
     original_view,
     sent,
     rendered,
-  )
+  ))
 }
 
 /// The request's prefix identity: its head, and the projection that stands in
@@ -272,6 +254,7 @@ pub fn build(
 pub fn request_prefix(
   request: types.Request,
   original: List(types.Input),
+  replaced: Int,
   observation: Option(compaction.Observation),
 ) -> requests.Prefix {
   requests.prefix(
@@ -279,6 +262,7 @@ pub fn request_prefix(
     request.tools,
     request.input,
     original,
+    replaced,
     option.map(observation, fn(observation) { observation.strategy }),
   )
 }
@@ -295,60 +279,6 @@ pub fn stamped_entries(
   timestamp: Option(Int),
 ) -> List(transcript.Entry) {
   list.map(inputs, transcript.Entry(_, timestamp, None, None, None, None, True))
-}
-
-/// Re-attach `original`'s timestamps to `kept` inputs produced by compaction,
-/// matching the retained suffix verbatim first so duplicate messages map to
-/// their kept instance, and scanning forward for any earlier kept items.
-pub fn match_entries(
-  original: List(transcript.Entry),
-  kept: List(types.Input),
-) -> List(transcript.Entry) {
-  let original_inputs = list.map(original, fn(entry) { entry.input })
-  let suffix = compaction.common_suffix(original_inputs, kept)
-  let prefix_len = list.length(kept) - suffix
-  let orig_prefix_len = list.length(original) - suffix
-  let matched_prefix =
-    scan_entries(
-      list.take(original, orig_prefix_len),
-      list.take(kept, prefix_len),
-      [],
-    )
-  list.append(matched_prefix, list.drop(original, orig_prefix_len))
-}
-
-fn scan_entries(
-  original: List(transcript.Entry),
-  kept: List(types.Input),
-  acc: List(transcript.Entry),
-) -> List(transcript.Entry) {
-  case kept {
-    [] -> list.reverse(acc)
-    [input, ..rest_kept] ->
-      case drop_until(original, input) {
-        Some(#(matched, rest_orig)) ->
-          scan_entries(rest_orig, rest_kept, [matched, ..acc])
-        None ->
-          scan_entries(original, rest_kept, [
-            transcript.Entry(input, None, None, None, None, None, False),
-            ..acc
-          ])
-      }
-  }
-}
-
-fn drop_until(
-  entries: List(transcript.Entry),
-  target: types.Input,
-) -> Option(#(transcript.Entry, List(transcript.Entry))) {
-  case entries {
-    [] -> None
-    [head, ..tail] ->
-      case compaction.same_input(head.input, target) {
-        True -> Some(#(head, tail))
-        False -> drop_until(tail, target)
-      }
-  }
 }
 
 /// The request a turn call sends for `original`, the chronological history,
@@ -397,7 +327,7 @@ pub fn rebuild_observed(
   #(types.Request, requests.Prefix, Option(compaction.Observation)),
   String,
 ) {
-  let original = list.map(original_entries, fn(entry) { entry.input })
+  use original_rows <- result.try(row.history(original_entries))
   let project = fn(sizing) {
     runtime.project_view_scoped(
       host,
@@ -406,7 +336,7 @@ pub fn rebuild_observed(
       request_source(upstream, model),
       Some(upstream),
       prompt_text(prompt_for(pin, kernel)),
-      original,
+      original_entries,
       sizing,
       history_upper,
     )
@@ -415,7 +345,7 @@ pub fn rebuild_observed(
   // The reported input measured the projection that call sent, and nothing
   // else a strategy sizes while projecting (the prompt alone, a candidate
   // fold): those stay estimated, so projecting again sizes them apart.
-  use prepared <- result.map(case reported {
+  use prepared <- result.try(case reported {
     None -> Ok(prepared)
     Some(tokens) -> {
       let estimated =
@@ -425,25 +355,24 @@ pub fn rebuild_observed(
           runtime.tools(kernel),
         )
       project(Some(
-        compaction.Sizing(..estimated, request: fn(inputs) {
-          case inputs == prepared.inputs {
+        compaction.Sizing(..estimated, request: fn(rows) {
+          case rows == prepared.rows {
             True -> size.total([size.Measured(tokens, size.ReportedUsage)])
-            False -> estimated.request(inputs)
+            False -> estimated.request(rows)
           }
         }),
       ))
     }
   })
-  let built =
-    build(
-      model,
-      effort,
-      kernel,
-      upstream.images,
-      prompt_for(settled(pin, original, prepared.inputs), kernel),
-      original_entries,
-      prepared,
-      python_view.fresh(),
-    )
-  #(built.request, built.prefix, prepared.observation)
+  use built <- result.try(build(
+    model,
+    effort,
+    kernel,
+    upstream.images,
+    prompt_for(settled(pin, original_rows, prepared.rows), kernel),
+    original_entries,
+    prepared,
+    python_view.fresh(),
+  ))
+  Ok(#(built.request, built.prefix, prepared.observation))
 }

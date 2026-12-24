@@ -30,6 +30,7 @@ import albedo_model as types
 import albedo_model/size
 import albedo_sdk/cache_ttl
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/message_content
@@ -327,8 +328,9 @@ fn restored_usage(
     measured.of_reply(
       Some(usage),
       list.take(
-        projected.inputs,
-        list.length(projected.inputs) - list.length(after_response),
+        compaction.row_inputs(projected.rows),
+        list.length(compaction.row_inputs(projected.rows))
+          - list.length(after_response),
       ),
       list.length(inputs) - list.length(after_response),
     )
@@ -350,11 +352,10 @@ fn rebuilt(
     provider_request.request_source(state.upstream, state.model),
     Some(state.upstream),
     provider_request.prompt_text(request_prompt(state)),
-    list.map(list.reverse(inputs), fn(entry) { entry.input }),
+    list.reverse(inputs),
     None,
     None,
   ))
-  use #(state, inputs) <- result.try(exact(state, inputs, projected.inputs))
   use #(_, _, _, built) <- result.map(build_prepared(state, inputs, projected))
   #(built.request, built.prefix, projected)
 }
@@ -365,13 +366,38 @@ fn converse(
   inputs: List(transcript.Entry),
   step: Int,
 ) -> Result(Option(String), Failure) {
+  use #(state, inputs) <- result.try(plain(check_reads(state, inputs)))
   use prepared <- result.try(
     plain(prepare(state, list.reverse(inputs), hook.Automatic)),
   )
-  use #(state, inputs) <- result.try(
-    plain(exact(state, inputs, prepared.inputs)),
-  )
   respond(state, id, inputs, step, prepared)
+}
+
+/// A result after the cut rendered as a cell only because of a call before
+/// it needs the whole prefix read in.
+fn check_reads(
+  state: Loop,
+  inputs: List(transcript.Entry),
+) -> Result(#(Loop, List(transcript.Entry)), String) {
+  case state.window {
+    None -> Ok(#(state, inputs))
+    Some(window) -> {
+      let tail =
+        list.take(inputs, list.length(inputs) - history_prefix.count(window))
+      case history_prefix.reads_differently(window, tail) {
+        Ok(_) -> Ok(#(state, inputs))
+        Error(reason) -> {
+          log.warning(
+            "history prefix refused session="
+            <> state.session
+            <> " "
+            <> history_prefix.refusal_message(window, reason),
+          )
+          read_whole(state, inputs)
+        }
+      }
+    }
+  }
 }
 
 /// Build from the same projection even when the rendered suffix requires
@@ -381,25 +407,24 @@ fn build_prepared(
   inputs: List(transcript.Entry),
   prepared: compaction.Prepared,
 ) -> Result(
-  #(Loop, List(transcript.Entry), List(types.Input), provider_request.Built),
+  #(Loop, List(transcript.Entry), List(compaction.Row), provider_request.Built),
   String,
 ) {
   let entries = list.reverse(inputs)
-  let original = list.map(entries, fn(entry) { entry.input })
-  let pin = provider_request.settled(state.pin, original, prepared.inputs)
-  let built =
-    provider_request.build(
-      state.model,
-      state.effort,
-      state.prepared,
-      state.upstream.images,
-      provider_request.prompt_for(pin, state.prepared),
-      entries,
-      prepared,
-      state.rendered,
-    )
+  use original_rows <- result.try(row.history(entries))
+  let pin = provider_request.settled(state.pin, original_rows, prepared.rows)
+  use built <- result.try(provider_request.build(
+    state.model,
+    state.effort,
+    state.prepared,
+    state.upstream.images,
+    provider_request.prompt_for(pin, state.prepared),
+    entries,
+    prepared,
+    state.rendered,
+  ))
   case reaches_cut(state, built.prefix) {
-    False -> Ok(#(state, inputs, original, built))
+    False -> Ok(#(state, inputs, original_rows, built))
     True -> {
       use #(state, inputs) <- result.try(read_whole(state, inputs))
       build_prepared(state, inputs, prepared)
@@ -415,7 +440,7 @@ fn respond(
   step: Int,
   prepared: compaction.Prepared,
 ) -> Result(Option(String), Failure) {
-  use #(state, inputs, original, built) <- result.try(
+  use #(state, inputs, original_rows, built) <- result.try(
     plain(build_prepared(state, inputs, prepared)),
   )
   let provider_request.Built(
@@ -425,15 +450,15 @@ fn respond(
     sent: history_entries,
     rendered:,
   ) = built
-  let history = prepared.inputs
-  let #(state, history) = settle_pin(state, original, history)
+  let history = prepared.rows
+  let #(state, history) = settle_pin(state, original_rows, history)
   case state.pin {
     Unpinned ->
-      state.report_pin(Some(
-        list.length(original) - compaction.common_suffix(original, history),
-      ))
+      state.report_pin(Some(compaction.replaced(original_rows, history)))
     Pinned(..) -> Nil
   }
+  let replaced = compaction.replaced(original_rows, history)
+  let history_inputs = compaction.row_inputs(history)
   let state = warn_small(Loop(..state, rendered:), prepared.observation)
   state.record_context(
     state.profile,
@@ -450,9 +475,10 @@ fn respond(
       state,
       step,
       prefix_original,
-      history,
+      compaction.row_inputs(history),
       request.input,
       prepared.observation,
+      replaced,
     )
   let first = answer(request)
   use <- overflowed(state, id, inputs, step, first)
@@ -498,7 +524,7 @@ fn respond(
       accepted_timeouts: 0,
       reported: measured.of_reply(
         turn.usage,
-        list.append(history, replay),
+        list.append(history_inputs, replay),
         list.length(inputs) + list.length(replay),
       ),
     )
@@ -538,7 +564,7 @@ fn respond(
         inputs,
         step,
         turn,
-        history,
+        history_inputs,
         replay_entries,
         attempt,
       )
@@ -553,6 +579,7 @@ fn turn_answer(
   history: List(types.Input),
   prepared_input: List(types.Input),
   observation: Option(compaction.Observation),
+  replaced: Int,
 ) -> fn(types.Request) -> Result(Attempt(Called), Failure) {
   let #(run_id, publish, progress_delta) = #(
     state.run_id,
@@ -573,7 +600,12 @@ fn turn_answer(
         request,
       )
     let prefix =
-      provider_request.request_prefix(request, prefix_original, observation)
+      provider_request.request_prefix(
+        request,
+        prefix_original,
+        replaced,
+        observation,
+      )
     call(
       call_context(state, state.upstream),
       requests.Turn,
@@ -926,13 +958,13 @@ fn force_compact(
   use #(state, inputs) <- result.try(read_whole(state, inputs))
   // `inputs` accumulates newest-first; strategies read chronological history.
   let original_entries = list.reverse(inputs)
-  let original = list.map(original_entries, fn(entry) { entry.input })
+  use original_rows <- result.try(row.history(original_entries))
   use prepared <- result.try(prepare(state, original_entries, trigger))
-  let history = prepared.inputs
+  let history = compaction.row_inputs(prepared.rows)
   // The projection keeps a verbatim tail, so everything before the shared
   // suffix is what the strategy's replacement stands in for.
-  let suffix = compaction.common_suffix(original, history)
-  let evicted = list.length(inputs) - suffix
+  let evicted = compaction.replaced(original_rows, prepared.rows)
+  let suffix = list.length(original_rows) - evicted
   // A source-backed fold can change the projection while its verbatim tail
   // still covers every original input. Report that committed change as well.
   let changed = prepared.compacted || evicted > 0
@@ -964,12 +996,7 @@ fn force_compact(
     False -> request_prompt(state)
   }
   // A forced compaction keeps the default options; an ordinary turn sets effort.
-  let compacted =
-    request(
-      state,
-      prompt,
-      provider_request.match_entries(original_entries, history),
-    )
+  let compacted = request(state, prompt, compaction.row_entries(prepared.rows))
   state.record_context(
     state.profile,
     state.upstream.protocol,
@@ -995,15 +1022,8 @@ pub fn summarize_branch(
   extra: Option(String),
 ) -> Result(String, String) {
   let chronological = list.reverse(inputs)
-  summarize(
-    state,
-    chronological,
-    branch_request(
-      state.model,
-      list.map(chronological, fn(entry) { entry.input }),
-      extra,
-    ),
-  )
+  use rows <- result.try(row.history(chronological))
+  summarize(state, branch_request(state.model, rows, extra))
   |> result.map(fn(summary) { summary.text })
   |> result.map_error(fn(error) { error.reason })
 }
@@ -1012,7 +1032,7 @@ pub fn summarize_branch(
 /// `extra` is the user's own wish for what it should keep.
 pub fn branch_request(
   model: String,
-  inputs: List(types.Input),
+  inputs: List(compaction.Row),
   extra: Option(String),
 ) -> compaction.SummaryRequest {
   compaction.SummaryRequest(
@@ -1280,14 +1300,12 @@ fn prepare(
       profile: state.profile,
       upstream: state.upstream,
       instructions: provider_request.prompt_text(request_prompt(state)),
-      summarize: summarize(state, original_entries, _),
+      summarize: summarize(state, _),
       cached: fn() { cached(state) },
-      sizing: sizing(state, original_entries),
+      sizing: sizing(state),
       publish: state.publish,
       report: state.report_compacting,
-      ask: fn(folding, question) {
-        ask_before_fold(state, original_entries, folding, question)
-      },
+      ask: fn(folding, question) { ask_before_fold(state, folding, question) },
     ),
     original_entries,
     trigger,
@@ -1298,7 +1316,6 @@ fn prepare(
 /// starts from, as a replayed summary is.
 fn ask_before_fold(
   state: Loop,
-  original_entries: List(transcript.Entry),
   folding: compaction.Folding,
   question: String,
 ) -> Result(String, String) {
@@ -1313,14 +1330,13 @@ fn ask_before_fold(
   use shown <- result.try(folding.request())
   summarize(
     state,
-    original_entries,
     compaction.SummaryRequest(
       state.model,
       None,
       [],
       hook_answer_tokens,
       question,
-      Some(shown.inputs),
+      Some(shown.rows),
       compaction.HookQuestion,
     ),
   )
@@ -1339,20 +1355,14 @@ fn route(state: Loop) -> size.Route {
 /// request when its route has a count endpoint, else the usage it reported
 /// for the last request plus an estimate of what arrived since; each row
 /// from the reported usage of the calls that wrote and first sent it.
-fn sizing(
-  state: Loop,
-  original_entries: List(transcript.Entry),
-) -> compaction.Sizing {
+fn sizing(state: Loop) -> compaction.Sizing {
   let route = route(state)
   let prompt = request_prompt(state)
   // A count that fails, or a provider extension's encoder that raises, only
   // leaves the request to the reported and estimated sizes.
-  let counted = fn(inputs) {
+  let counted = fn(rows) {
     use count <- option.then(state.upstream.count)
-    use matched <- option.then(
-      matched_entries(state, original_entries, inputs) |> option.from_result,
-    )
-    let request = request(state, prompt, matched)
+    let request = request(state, prompt, compaction.row_entries(rows))
     case albedo_protect.attempt(fn() { count(request) }) {
       Ok(Ok(tokens)) -> Some(tokens)
       Ok(Error(_)) -> None
@@ -1363,9 +1373,10 @@ fn sizing(
     }
   }
   compaction.Sizing(
-    request: fn(inputs) {
+    request: fn(rows) {
+      let inputs = compaction.row_inputs(rows)
       measured.request_size(
-        counted(inputs),
+        counted(rows),
         state.reported,
         inputs,
         size.estimate(route, _),
@@ -1384,7 +1395,6 @@ fn sizing(
       row_sizes(runtime.ledger(state.host), state.session, route, rows)
     },
     notes: [],
-    history: fn() { preparation.sizing_history(original_entries) },
   )
 }
 
@@ -1741,37 +1751,6 @@ fn still_too_large(error: types.Error, message: String) -> Failure {
 const shake_hint =
   "; the history is too large to send again, and /shake lists the session's media and drops what it no longer needs"
 
-/// The turn's history as `items`, what the strategy prepared from it, may
-/// be compared with it: with the rows before the cut they could match read
-/// in, or read whole.
-fn exact(
-  state: Loop,
-  inputs: List(transcript.Entry),
-  items: List(types.Input),
-) -> Result(#(Loop, List(transcript.Entry)), String) {
-  case state.window {
-    Some(window) -> {
-      use <- bool.lazy_guard(history_prefix.loaded(window), fn() {
-        read_whole(state, inputs)
-      })
-      use compared <- result.try(history_prefix.exact(window, inputs, items))
-      case compared {
-        history_prefix.Matched(entries) -> Ok(#(state, entries))
-        history_prefix.ReadWhole(reason, last) -> {
-          log.warning(
-            "history prefix refused session="
-            <> state.session
-            <> " "
-            <> history_prefix.refusal_message(window, reason, last),
-          )
-          read_whole(state, inputs)
-        }
-      }
-    }
-    None -> Ok(#(state, inputs))
-  }
-}
-
 /// The turn's history with the rows before its cut read in.
 fn read_whole(
   state: Loop,
@@ -1793,21 +1772,6 @@ fn reaches_cut(state: Loop, prefix: requests.Prefix) -> Bool {
     Some(window), Some(replaced) -> replaced < history_prefix.count(window)
     _, _ -> False
   }
-}
-
-/// `match_entries` of chronological `original_entries` against `kept`, read
-/// whole first when `kept` could match an input before the cut.
-fn matched_entries(
-  state: Loop,
-  original_entries: List(transcript.Entry),
-  kept: List(types.Input),
-) -> Result(List(transcript.Entry), String) {
-  use #(_, inputs) <- result.map(exact(
-    state,
-    list.reverse(original_entries),
-    kept,
-  ))
-  provider_request.match_entries(list.reverse(inputs), kept)
 }
 
 /// The seqs of this session's transcript rows a request carried.
@@ -1995,9 +1959,9 @@ fn request(
 /// already lost: the pin is dropped and the current system prompt is used.
 fn settle_pin(
   state: Loop,
-  original: List(types.Input),
-  history: List(types.Input),
-) -> #(Loop, List(types.Input)) {
+  original: List(compaction.Row),
+  history: List(compaction.Row),
+) -> #(Loop, List(compaction.Row)) {
   let pin = provider_request.settled(state.pin, original, history)
   case state.pin, pin {
     Pinned(_, None), Pinned(_, head) -> state.report_pin(head)
@@ -2009,7 +1973,6 @@ fn settle_pin(
 
 fn summarize(
   state: Loop,
-  original_entries: List(transcript.Entry),
   request: compaction.SummaryRequest,
 ) -> Result(compaction.Summary, compaction.SummaryError) {
   let compaction.SummaryRequest(
@@ -2029,13 +1992,8 @@ fn summarize(
       "a custom compaction system prompt requires a standalone request with source history",
     )),
   )
-  let kept = option.unwrap(replay, evicted)
-  use matched <- result.try(
-    matched_entries(state, original_entries, kept)
-    |> result.map_error(compaction.Failed),
-  )
   let summary_request = case replay {
-    Some(_) ->
+    Some(current) ->
       model_request.replayed_summary(
         model,
         state.effort,
@@ -2043,7 +2001,7 @@ fn summarize(
         state.upstream.images,
         request_prompt(state),
         state.rendered,
-        matched,
+        compaction.row_entries(current),
         case request.purpose {
           compaction.HookQuestion -> "hook"
           _ -> "compaction"
@@ -2057,7 +2015,7 @@ fn summarize(
         state.upstream.images,
         state.rendered,
         previous,
-        matched,
+        compaction.row_entries(evicted),
         instructions,
         task,
       )

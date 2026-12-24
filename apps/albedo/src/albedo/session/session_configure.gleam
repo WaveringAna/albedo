@@ -56,6 +56,18 @@ pub fn change(
   state: session_state.State(message),
   request: Request,
 ) -> #(session_state.State(message), Result(config.Configuration, Refusal)) {
+  let #(state, outcome) = change_with_note(state, request)
+  #(state, result.map(outcome, fn(saved) { saved.0 }))
+}
+
+/// Like `change`, also answering the transcript entry a pending switch wrote.
+pub fn change_with_note(
+  state: session_state.State(message),
+  request: Request,
+) -> #(
+  session_state.State(message),
+  Result(#(config.Configuration, option.Option(transcript.Entry)), Refusal),
+) {
   let ledger = runtime.ledger(state.host)
   let prepared = {
     use current <- result.try(
@@ -107,7 +119,7 @@ pub fn change(
       diff.model_changed
       || model_identity_changed(candidate, current)
       || protocol != state.info.protocol
-    use #(saved, renumbered) <- result.try(
+    use #(saved, renumbered, note) <- result.try(
       settings_store.lock(
         state.home,
         fn() {
@@ -139,19 +151,29 @@ pub fn change(
       protocol,
       saved,
       renumbered,
+      note,
       model_changed,
       diff.context_changed,
     ))
   }
   case prepared {
     Error(error) -> #(state, Error(error))
-    Ok(#(state, protocol, saved, renumbered, model_changed, context_changed)) ->
+    Ok(#(
+      state,
+      protocol,
+      saved,
+      renumbered,
+      note,
+      model_changed,
+      context_changed,
+    )) ->
       apply_saved_configuration(
         state,
         request,
         protocol,
         saved,
         renumbered,
+        note,
         model_changed,
         context_changed,
       )
@@ -427,9 +449,13 @@ fn apply_saved_configuration(
   protocol: types.Protocol,
   saved: config.Configuration,
   renumbered: List(String),
+  note: option.Option(transcript.Entry),
   model_changed: Bool,
   context_changed: Bool,
-) -> #(session_state.State(message), Result(config.Configuration, Refusal)) {
+) -> #(
+  session_state.State(message),
+  Result(#(config.Configuration, option.Option(transcript.Entry)), Refusal),
+) {
   let history = case model_changed {
     True ->
       option.map(state.history, session_history.tag_unknown_provider(
@@ -488,7 +514,7 @@ fn apply_saved_configuration(
       |> session_state.invalidate(view.StaleContext, base <> "/context")
     False -> state
   }
-  #(state, Ok(saved))
+  #(state, Ok(#(saved, note)))
 }
 
 fn maybe_refresh_prompts(
@@ -643,7 +669,10 @@ fn commit_locked_configuration(
   protocol: types.Protocol,
   observed_provider: option.Option(configuration.Provider),
   prompts_changed: Bool,
-) -> Result(#(config.Configuration, List(String)), Refusal) {
+) -> Result(
+  #(config.Configuration, List(String), option.Option(transcript.Entry)),
+  Refusal,
+) {
   use _ <- result.try(verify_provider_unchanged(state.home, observed_provider))
   use choices <- result.try(session_configure_choices.resolve_choices(
     state,
@@ -688,7 +717,7 @@ fn append_configuration_notes(
   patch: config.Patch,
   request: Request,
   prompts_changed: Bool,
-) -> Result(Nil, String) {
+) -> Result(option.Option(transcript.Entry), String) {
   use _ <- result.try(case prompts_changed {
     False -> Ok(Nil)
     True -> append_prompt_change_in(db, candidate, patch)
@@ -703,8 +732,18 @@ fn append_configuration_notes(
         timestamp,
         candidate.provider_profile,
       )
-      |> result.replace(Nil)
-    _ -> Ok(Nil)
+      |> result.map(fn(seq) {
+        Some(transcript.Entry(
+          note.0,
+          Some(timestamp),
+          Some(candidate.provider_profile),
+          None,
+          Some(transcript.SourceRef(candidate.id, seq)),
+          None,
+          True,
+        ))
+      })
+    _ -> Ok(None)
   }
 }
 

@@ -11,6 +11,7 @@ import albedo_ext_snapcompact/extension as snapcompact
 import albedo_model as types
 import albedo_sdk/compaction
 import albedo_sdk/extension
+import albedo_sdk/transcript
 import gleam/bool
 import gleam/erlang/process
 import gleam/int
@@ -50,7 +51,17 @@ pub fn snapcompact_folds_for_the_images_its_route_sends_test() -> Nil {
         Some(route),
         "",
         fn(_) { Ok(compaction.Summary("text summary", False, None)) },
-        history,
+        list.index_map(history, fn(input, index) {
+          transcript.Entry(
+            input,
+            None,
+            None,
+            None,
+            Some(transcript.SourceRef("s", index + 1)),
+            None,
+            True,
+          )
+        }),
         True,
         fn(_) { Nil },
         compaction.unprojected,
@@ -58,7 +69,7 @@ pub fn snapcompact_folds_for_the_images_its_route_sends_test() -> Nil {
         None,
         compaction.no_lifecycle,
       )
-    folded.inputs
+    compaction.row_inputs(folded.rows)
   }
   let assert [types.UserImage(_, [_, ..]), ..] = compact("visual", upstream)
   let text_only =

@@ -5,6 +5,7 @@
 import albedo/acp_client/prompt
 import albedo/acp_client/wire
 import albedo_model as types
+import albedo_sdk/compaction/row
 import albedo_sdk/transcript
 import gleam/int
 import gleam/json
@@ -185,10 +186,10 @@ pub fn the_earlier_conversations_attachments_follow_their_rows_test() -> Nil {
   assert closing == "[user]\nlast\n\n</earlier-conversation>"
 }
 
-// What a new conversation is handed leaves out the turn's own message, which
-// a strategy that reads the transcript itself shows last, and the notes of
-// a system prompt the conversation is not opened with.
-pub fn a_new_conversation_is_not_handed_the_turn_or_old_prompts_test() -> Nil {
+// A new conversation is not handed the notes of a system prompt it is not
+// opened with; a row a strategy wrote is kept by identity, even when its
+// words match the new message.
+pub fn a_new_conversation_is_not_handed_old_prompts_test() -> Nil {
   let stored = fn(seq, input) {
     transcript.Entry(
       input,
@@ -200,26 +201,13 @@ pub fn a_new_conversation_is_not_handed_the_turn_or_old_prompts_test() -> Nil {
       True,
     )
   }
-  let shown = fn(input) {
-    transcript.Entry(input, None, None, None, None, None, False)
-  }
   let #(changed, _) =
     transcript.note_row("capabilities changed", "the system prompt, again")
-  let own = [types.User("meow")]
-  // An unanswered message that says the same stays: it is a row of the
-  // history, and the turn's own is the one the strategy added.
-  let rows = [
-    shown(types.User("FOLD")),
-    stored(4, types.User("meow")),
-    stored(5, changed),
-    shown(types.User("meow")),
-  ]
-  assert prompt.handed(rows, own)
-    == [shown(types.User("FOLD")), stored(4, types.User("meow"))]
-  // A strategy shown only the rows before the turn adds nothing to drop.
-  assert prompt.handed([stored(4, types.User("meow"))], own)
-    == [stored(4, types.User("meow"))]
-  assert prompt.handed([], own) == []
+  let assert Ok(rows) =
+    row.history([stored(4, types.User("meow")), stored(5, changed)])
+  let rows = list.append(rows, [row.wrote(types.User("meow"))])
+  assert list.map(prompt.handed_rows(rows), row.input)
+    == [types.User("meow"), types.User("meow")]
 }
 
 // A rendered frame after the first comes as a row of its own with nothing

@@ -24,18 +24,21 @@ import albedo_model as types
 import albedo_model/size
 import albedo_property
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/image_codec
 import albedo_sdk/note
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_sdk/transcript
 import albedo_sdk/worktree
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import gleeunit/should
 import qcheck
@@ -134,7 +137,11 @@ fn context(
     summarize: fn(request: compaction.SummaryRequest) {
       process.send(
         log,
-        Asked(request.previous, request.evicted, request.replay),
+        Asked(
+          request.previous,
+          compaction.row_inputs(request.evicted),
+          option.map(request.replay, compaction.row_inputs),
+        ),
       )
       case fail, request.replay {
         Always, _ | ReplayOnly, Some(_) ->
@@ -148,7 +155,7 @@ fn context(
     project: compaction.unprojected,
     replayable: fn() { replay },
     current: case replay {
-      True -> Some(current)
+      True -> Some(rows(current))
       False -> None
     },
     storage: storage.new(ledger, "notes", notes.tables),
@@ -158,6 +165,34 @@ fn context(
       [],
     ),
   )
+}
+
+fn rows(inputs: List(types.Input)) -> List(compaction.Row) {
+  list.index_map(inputs, fn(input, index) {
+    transcript.Entry(
+      input,
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("s", index + 1)),
+      None,
+      True,
+    )
+  })
+  |> row.history
+  |> result.unwrap([])
+}
+
+fn prepared_rows(
+  history: List(types.Input),
+  kept: List(types.Input),
+  observed: Option(compaction.Observation),
+  compacted: Bool,
+) -> compaction.Prepared {
+  let history_rows = rows(history)
+  let #(_, kept_rows) =
+    list.split(history_rows, list.length(history_rows) - list.length(kept))
+  compaction.Prepared([row.wrote(fold), ..kept_rows], observed, compacted, 1)
 }
 
 fn observation() -> compaction.Observation {
@@ -216,9 +251,12 @@ fn step(
       let log = process.new_subject()
       let kept = tail(model.history, 1)
       let assert Ok(apply) =
-        layer.read(context(ledger, log, False, Never, [], ""), model.history)
+        layer.read(
+          context(ledger, log, False, Never, [], ""),
+          rows(model.history),
+        )
       let prepared =
-        apply(compaction.Prepared([fold, ..kept], Some(observation()), False, 1))
+        apply(prepared_rows(model.history, kept, Some(observation()), False))
       drain(log, []) |> should.equal([])
       check_shown(prepared, model, kept)
       model
@@ -273,8 +311,8 @@ fn compact_step(
   let assert Ok(prepared) =
     layer.compact(
       context(ledger, log, replay, fail, current, written),
-      model.history,
-      compaction.Prepared([fold, ..kept], Some(observation()), True, 1),
+      rows(model.history),
+      prepared_rows(model.history, kept, Some(observation()), True),
     )
   let fresh = list.drop(evicted, model.covered)
   let separate = Asked(model.notes, fresh, None)
@@ -308,9 +346,10 @@ fn check_shown(
   kept: List(types.Input),
 ) -> Nil {
   case model.notes {
-    None -> prepared.inputs |> should.equal([fold, ..kept])
+    None -> compaction.row_inputs(prepared.rows) |> should.equal([fold, ..kept])
     Some(text) -> {
-      let assert [first, types.User(handoff), ..rest] = prepared.inputs
+      let assert [first, types.User(handoff), ..rest] =
+        compaction.row_inputs(prepared.rows)
       #(first, rest) |> should.equal(#(fold, kept))
       note.is_from("compaction notes", handoff) |> should.be_true
       string.contains(handoff, text) |> should.be_true
@@ -408,11 +447,10 @@ fn shown(
   let assert Ok(apply) =
     layer.read(
       context(ledger, process.new_subject(), False, Never, [], ""),
-      history,
+      rows(history),
     )
-  let prepared =
-    apply(compaction.Prepared([fold, ..kept], Some(observation()), False, 1))
-  prepared.inputs != [fold, ..kept]
+  let prepared = apply(prepared_rows(history, kept, Some(observation()), False))
+  compaction.row_inputs(prepared.rows) != [fold, ..kept]
 }
 
 /// One compaction that keeps `kept` and writes `written`; what it asked.
@@ -427,8 +465,8 @@ fn compact_once(
   let assert Ok(_) =
     layer.compact(
       context(ledger, log, False, Never, [], written),
-      history,
-      compaction.Prepared([fold, ..kept], Some(observation()), True, 1),
+      rows(history),
+      prepared_rows(history, kept, Some(observation()), True),
     )
   drain(log, [])
 }
@@ -516,10 +554,12 @@ pub fn notes_outlive_another_reading_of_their_rows_test() -> Nil {
   let base = context(ledger, log, False, Never, [], "notes.")
   let canonical = list.take(chat, 3)
   let stable =
-    compaction.Context(..base, canonical_prefix: Some(fn(_) { Ok(canonical) }))
-  let prepared =
-    compaction.Prepared([fold, ..kept], Some(observation()), True, 1)
-  let assert Ok(_) = layer.compact(stable, chat, prepared)
+    compaction.Context(
+      ..base,
+      canonical_prefix: Some(fn(_) { Ok(rows(canonical)) }),
+    )
+  let prepared = prepared_rows(chat, kept, Some(observation()), True)
+  let assert Ok(_) = layer.compact(stable, rows(chat), prepared)
   let assert [_] = drain(log, [])
   let responses =
     read(
@@ -529,25 +569,29 @@ pub fn notes_outlive_another_reading_of_their_rows_test() -> Nil {
   // A provider can omit reasoning, refusal text, or another saved part.
   let projected = list.drop(responses, 2)
   let projected = [types.User("q1"), ..projected]
-  let assert Ok(apply) = layer.read(stable, projected)
+  let assert Ok(apply) = layer.read(stable, rows(projected))
   let view = apply(prepared)
-  assert view.inputs != prepared.inputs
-  let assert Ok(_) = layer.compact(stable, responses, prepared)
+  assert view.rows != prepared.rows
+  let prepared_responses =
+    prepared_rows(responses, kept, Some(observation()), True)
+  let assert Ok(_) = layer.compact(stable, rows(responses), prepared_responses)
   assert drain(log, []) == []
   let rewritten =
     compaction.Context(
       ..base,
       canonical_prefix: Some(fn(_) {
-        Ok([
-          types.User("q1"),
-          chat_reply("looking", "c1"),
-          types.ToolOutput("c1", "other", []),
-        ])
+        Ok(
+          rows([
+            types.User("q1"),
+            chat_reply("looking", "c1"),
+            types.ToolOutput("c1", "other", []),
+          ]),
+        )
       }),
     )
-  let assert Ok(apply) = layer.read(rewritten, responses)
-  let view = apply(prepared)
-  assert view.inputs == prepared.inputs
+  let assert Ok(apply) = layer.read(rewritten, rows(responses))
+  let view = apply(prepared_responses)
+  assert view.rows == prepared_responses.rows
 }
 
 /// Regression: an older build that compacts rewrites the notes' text and

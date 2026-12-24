@@ -20,6 +20,7 @@ import albedo_model/refusal
 import albedo_model/size
 import albedo_rolling as rolling
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/log
@@ -454,30 +455,31 @@ fn archive_installed(db: sqlight.Connection) -> Result(Bool, String) {
 fn stored_prior(
   scope: storage.Storage,
   session: String,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(compaction.Prior, String) {
   use saved <- result.try(load_archive(scope, session))
   case
     option.then(saved, fn(archive) {
-      compaction.resume(history, archive.cut)
+      compaction.resume(compaction.row_inputs(history), archive.cut)
       |> result.map(fn(split) { #(archive, split.0, split.1) })
       |> option.from_result
     })
   {
-    Some(#(archive, evicted, rest)) -> {
+    Some(#(archive, evicted, _)) -> {
       let pages = paginate_cells(archive.text, fold_page_cells)
       let total = int.to_string(list.length(pages))
       let folds =
         list.index_map(pages, fn(page, index) {
-          types.User(
+          row.wrote(types.User(
             "[snapcompact archive page "
             <> int.to_string(index + 1)
             <> " of "
             <> total
             <> "; earlier conversation, serialized; transcript.grep and transcript.read reach the original rows]\n"
             <> string.replace(page, newline_cell, "\n"),
-          )
+          ))
         })
+      let #(_, rest) = list.split(history, list.length(evicted))
       Ok(compaction.Prior(folds, rest, Some(list.length(evicted))))
     }
     _ -> compaction.no_prior(history)
@@ -539,11 +541,11 @@ fn initialise(setup: extension.Setup) -> Result(Nil, String) {
 /// stands in, and the frame archive waits for a model that reads images.
 fn text_project(
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(compaction.View, String) {
   use view <- result.try(rolling.with_settings().project(context, history))
   Ok(compaction.View(
-    inputs: view.inputs,
+    rows: view.rows,
     due: view.due,
     folds: view.folds,
     observation: option.map(view.observation, fn(observed) {
@@ -562,12 +564,12 @@ fn text_project(
 /// of that history ages into it. Reading it renders nothing.
 type Survey {
   Survey(
-    folds: List(types.Input),
-    folded: List(types.Input),
+    folds: List(compaction.Row),
+    folded: List(compaction.Row),
     previous: Option(Archive),
-    evicted: List(types.Input),
+    evicted: List(compaction.Row),
     rest: List(compaction.Row),
-    tail: List(types.Input),
+    tail: List(compaction.Row),
     shape: Shape,
     limit: Int,
     capacity: Option(Int),
@@ -579,7 +581,7 @@ type Survey {
 /// that change only when the archive does.
 type Shown {
   Shown(
-    current: List(types.Input),
+    current: List(compaction.Row),
     status: String,
     total: size.Total,
     folds: Int,
@@ -589,20 +591,23 @@ type Shown {
 fn survey(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(Survey, String) {
   // Other strategies' folds are already summaries: they stay as text ahead
   // of the archive, so the frame budget only ever drops raw rows.
   use prior <- result.try(context.prior(history))
-  let rows = compaction.prior_rows(context.sizing, prior)
   let compaction.Prior(folds, folded, _) = prior
   use saved <- result.try(load_archive(context.storage, context.session))
   // An archive this history no longer matches is ignored until the next
   // compaction replaces it.
   let resumed =
     option.then(saved, fn(archive) {
-      compaction.resume(folded, archive.cut)
-      |> result.map(fn(split) { #(archive, split.0, split.1) })
+      compaction.resume(compaction.row_inputs(folded), archive.cut)
+      |> result.map(fn(split) {
+        let #(evicted_rows, tail_rows) =
+          list.split(folded, list.length(split.0))
+        #(archive, evicted_rows, tail_rows)
+      })
       |> option.from_result
     })
   let shape = fit(shape(context.images.vision.geometry), context.images)
@@ -621,7 +626,7 @@ fn survey(
     folded:,
     previous:,
     evicted:,
-    rest: list.drop(rows, list.length(folded) - list.length(tail)),
+    rest: list.drop(folded, list.length(folded) - list.length(tail)),
     tail:,
     shape:,
     limit:,
@@ -674,7 +679,7 @@ fn tail_budget(
 fn visual_project(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(compaction.View, String) {
   use survey <- result.try(survey(config, context, history))
   let current = shown(context, survey)
@@ -683,21 +688,15 @@ fn visual_project(
     False -> Ok(view)
     True ->
       Ok(
-        compaction.Planned(
-          view.inputs,
-          view.observation,
-          True,
-          view.folds,
-          fn() {
-            use next <- result.map(commit_survey(context, survey, evicted, rest))
-            // The notes layer rewrites its saved inputs after this commit.
-            let sizing = compaction.Sizing(..context.sizing, notes: [])
-            let context = compaction.Context(..context, sizing:)
-            let #(view, _, _) =
-              surveyed_view(config, context, next, shown(context, next))
-            view
-          },
-        ),
+        compaction.Planned(view.rows, view.observation, True, view.folds, fn() {
+          use next <- result.map(commit_survey(context, survey, evicted, rest))
+          // The notes layer rewrites its saved inputs after this commit.
+          let sizing = compaction.Sizing(..context.sizing, notes: [])
+          let context = compaction.Context(..context, sizing:)
+          let #(view, _, _) =
+            surveyed_view(config, context, next, shown(context, next))
+          view
+        }),
       )
   }
 }
@@ -719,9 +718,9 @@ fn surveyed_view(
         shown.status,
         config,
         survey.capacity,
-        survey.folds,
-        survey.folded,
-        shown.current,
+        compaction.row_inputs(survey.folds),
+        compaction.row_inputs(survey.folded),
+        compaction.row_inputs(shown.current),
         shown.total,
       ),
       compaction.triggered(
@@ -744,22 +743,15 @@ fn commit_survey(
   evicted: List(compaction.Row),
   rest: List(compaction.Row),
 ) -> Result(Survey, String) {
-  let newly_evicted = compaction.row_inputs(evicted)
   let archive =
-    extend(
-      survey.shape,
-      survey.limit,
-      survey.previous,
-      survey.evicted,
-      newly_evicted,
-    )
+    extend(survey.shape, survey.limit, survey.previous, survey.evicted, evicted)
   use _ <- result.map(save_archive(context.storage, context.session, archive))
   Survey(
     ..survey,
     previous: Some(archive),
-    evicted: list.append(survey.evicted, newly_evicted),
+    evicted: list.append(survey.evicted, evicted),
     rest:,
-    tail: compaction.row_inputs(rest),
+    tail: rest,
   )
 }
 
@@ -768,7 +760,7 @@ fn commit_survey(
 fn visual_compact(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(Bool, String) {
   use survey <- result.try(survey(config, context, history))
   let budget =
@@ -789,17 +781,20 @@ fn extend(
   shape: Shape,
   limit: Int,
   previous: Option(Archive),
-  evicted: List(types.Input),
-  newly_evicted: List(types.Input),
+  evicted: List(compaction.Row),
+  newly_evicted: List(compaction.Row),
 ) -> Archive {
-  let fresh = normalize(newly_evicted)
+  let fresh = normalize(compaction.row_inputs(newly_evicted))
   let #(text, dropped) = case previous {
     Some(archive) -> #(archive.text <> newline_cell <> fresh, archive.dropped)
     None -> #(fresh, 0)
   }
   let #(text, trimmed) = bound(shape, limit, text)
   Archive(
-    compaction.cut_of(list.append(evicted, newly_evicted)),
+    compaction.cut_of(list.append(
+      compaction.row_inputs(evicted),
+      compaction.row_inputs(newly_evicted),
+    )),
     text,
     dropped + trimmed,
   )
@@ -812,19 +807,22 @@ fn view(
   shape: Shape,
   limit: Int,
   archive: Archive,
-  tail: List(types.Input),
-) -> #(List(types.Input), String) {
+  tail: List(compaction.Row),
+) -> #(List(compaction.Row), String) {
   // A stack with a smaller budget than the archive was saved under reads
   // only what fits; the saved text keeps the rest for a larger one.
   let #(text, trimmed) = bound(shape, limit, archive.text)
   case frames(scope, shape, paginate(shape, text)) {
     Ok(images) -> #(
-      list.append(archive_inputs(images, archive.dropped + trimmed), tail),
+      list.append(
+        list.map(archive_inputs(images, archive.dropped + trimmed), row.wrote),
+        tail,
+      ),
       "compacted",
     )
     Error(reason) -> {
       log.warning("snapcompact: archive withheld, frames failed: " <> reason)
-      #([types.User(truncation_note), ..tail], "fallback")
+      #([row.wrote(types.User(truncation_note)), ..tail], "fallback")
     }
   }
 }

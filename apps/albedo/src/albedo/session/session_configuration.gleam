@@ -13,6 +13,7 @@ import albedo_bytes/scalars
 import albedo_model as types
 import albedo_sdk/prompts
 import albedo_sdk/store
+import albedo_sdk/transcript
 import albedo_sqlite
 import gleam/bit_array
 import gleam/bool
@@ -133,7 +134,7 @@ pub type Edit {
     protocol: types.Protocol,
     choices: List(Choice),
     pin_before: Option(Option(String)),
-    append: fn(sqlight.Connection) -> Result(Nil, String),
+    append: fn(sqlight.Connection) -> Result(Option(transcript.Entry), String),
   )
 }
 
@@ -275,7 +276,7 @@ pub fn store_selection_in(
 pub fn commit_in(
   db: sqlight.Connection,
   edit: Edit,
-) -> Result(#(Configuration, List(String)), Refusal) {
+) -> Result(#(Configuration, List(String), Option(transcript.Entry)), Refusal) {
   store.transaction_with(db, refusal.Unavailable, fn() {
     commit_edit_in(db, edit)
   })
@@ -284,7 +285,7 @@ pub fn commit_in(
 fn commit_edit_in(
   db: sqlight.Connection,
   edit: Edit,
-) -> Result(#(Configuration, List(String)), Refusal) {
+) -> Result(#(Configuration, List(String), Option(transcript.Entry)), Refusal) {
   let candidate = edit.candidate
   use _ <- result.try(family.open_in(db, candidate.id))
   use current <- result.try({ read_in(db, candidate.id) |> refusal.storage })
@@ -311,7 +312,7 @@ fn commit_edit_in(
     pinned,
     pin_order,
   ))
-  use _ <- result.try({ edit.append(db) |> refusal.storage })
+  use note <- result.try({ edit.append(db) |> refusal.storage })
   use renumbered <- result.try(move_pin(
     db,
     candidate.id,
@@ -325,7 +326,7 @@ fn commit_edit_in(
     edit.choices,
   ))
   { read_in(db, candidate.id) |> refusal.storage }
-  |> result.map(fn(saved) { #(saved, renumbered) })
+  |> result.map(fn(saved) { #(saved, renumbered, note) })
 }
 
 fn next_pin_order_in(

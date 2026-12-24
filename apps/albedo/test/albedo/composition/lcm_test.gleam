@@ -22,6 +22,7 @@ import albedo_model as types
 import albedo_model/size
 import albedo_rolling as rolling
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -117,6 +118,20 @@ fn host_with(
     )
   let assert Ok(session) = runtime.open_session(host, "lcm-test", "/tmp")
   #(host, session)
+}
+
+fn entries(inputs: List(types.Input)) -> List(transcript.Entry) {
+  list.index_map(inputs, fn(input, index) {
+    transcript.Entry(
+      input,
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("lcm-test", index + 1)),
+      None,
+      True,
+    )
+  })
 }
 
 fn save(host: runtime.Runtime, inputs: List(types.Input)) -> Nil {
@@ -799,8 +814,8 @@ fn compact(
 }
 
 fn mentions(request: compaction.SummaryRequest, text: String) -> Bool {
-  list.any(request.evicted, fn(input) {
-    case input {
+  list.any(request.evicted, fn(item) {
+    case row.input(item) {
       types.User(value) | types.Assistant(value) -> string.contains(value, text)
       _ -> False
     }
@@ -829,7 +844,7 @@ pub fn the_trigger_reads_the_tokens_the_provider_reported_test() -> Nil {
       None,
       "",
       fn(_) { Ok(compaction.Summary("folded", False, None)) },
-      history,
+      entries(history),
       False,
       fn(_) { Nil },
       compaction.unprojected,
@@ -859,6 +874,22 @@ pub fn a_leaf_summarizes_its_rows_as_the_requests_provider_reads_them_test() -> 
     })
   ]
   save(host, history)
+  let converted =
+    list.index_map(history, fn(input, index) {
+      let input = case input {
+        types.Assistant(_) -> types.Assistant("converted")
+        other -> other
+      }
+      transcript.Entry(
+        input,
+        None,
+        None,
+        None,
+        Some(transcript.SourceRef("lcm-test", index + 1)),
+        None,
+        True,
+      )
+    })
   let assert Ok(_) =
     runtime.prepare_view_scoped(
       host,
@@ -873,15 +904,11 @@ pub fn a_leaf_summarizes_its_rows_as_the_requests_provider_reads_them_test() -> 
         should.be_false(mentions(request, "look 1"))
         Ok(compaction.Summary("folded", False, None))
       },
-      history,
+      converted,
       True,
       fn(_) { Nil },
       fn(rows) {
-        Ok(
-          list.map(rows, fn(_) {
-            compaction.Row(types.Assistant("converted"), None)
-          }),
-        )
+        Ok(list.map(rows, fn(_) { row.wrote(types.Assistant("converted")) }))
       },
       fn() { False },
       None,
@@ -1092,10 +1119,12 @@ fn archive() -> extension.Extension {
     [
       extension.FoldPlugin(
         compaction.ScopedFolds("archive", ["archive"], fn(_, _, _, history) {
-          let assert Ok(#(evicted, rest)) =
-            compaction.resume(history, compaction.cut_of(list.take(history, 4)))
+          let inputs = compaction.row_inputs(history)
+          let assert Ok(#(evicted, _)) =
+            compaction.resume(inputs, compaction.cut_of(list.take(inputs, 4)))
+          let #(_, rest) = list.split(history, list.length(evicted))
           Ok(compaction.Prior(
-            [types.User("[archive pages]")],
+            [row.wrote(types.User("[archive pages]"))],
             rest,
             Some(list.length(evicted)),
           ))
@@ -1163,11 +1192,17 @@ fn mismatched_archive() -> extension.Extension {
     [
       extension.FoldPlugin(
         compaction.ScopedFolds("archive", ["archive"], fn(_, _, _, history) {
-          let assert Ok(#(_, [_, ..rest])) =
-            compaction.resume(history, compaction.cut_of(list.take(history, 4)))
+          let inputs = compaction.row_inputs(history)
+          let assert Ok(#(evicted, [_, ..])) =
+            compaction.resume(inputs, compaction.cut_of(list.take(inputs, 4)))
+          let #(_, rest) = list.split(history, list.length(evicted))
+          let rest = case rest {
+            [_, ..tail] -> [row.wrote(types.User("rewritten")), ..tail]
+            [] -> []
+          }
           Ok(compaction.Prior(
-            [types.User("[archive pages]")],
-            [types.User("rewritten"), ..rest],
+            [row.wrote(types.User("[archive pages]"))],
+            rest,
             None,
           ))
         }),
@@ -1222,17 +1257,65 @@ pub fn the_tail_is_the_uncovered_rows_as_the_provider_reads_them_test() -> Nil {
     Ok(
       list.flat_map(rows, fn(row) {
         case row.entry.input {
-          types.Assistant(text) -> [
-            compaction.Row(
-              types.Assistant("converted " <> text),
-              Some(row.source),
-            ),
-          ]
+          types.Assistant(text) -> {
+            let assert Ok([item]) =
+              row.history([
+                transcript.Entry(..row.entry, source: Some(row.source)),
+              ])
+            [row.rewrite(item, types.Assistant("converted " <> text))]
+          }
           input -> compaction.unsourced([input, input])
         }
       }),
     )
   }
+  let converted = [
+    transcript.Entry(
+      types.User("the task"),
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("lcm-test", 1)),
+      None,
+      True,
+    ),
+    transcript.Entry(
+      types.Assistant("converted first look " <> string.repeat("w", 30_000)),
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("lcm-test", 2)),
+      None,
+      True,
+    ),
+    transcript.Entry(
+      types.User("next ask"),
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("lcm-test", 3)),
+      None,
+      True,
+    ),
+    transcript.Entry(
+      types.User("next ask"),
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("lcm-test", 3)),
+      None,
+      True,
+    ),
+    transcript.Entry(
+      types.Assistant("converted second look"),
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("lcm-test", 4)),
+      None,
+      True,
+    ),
+  ]
   let assert Ok(prepared) =
     runtime.prepare_view_scoped(
       host,
@@ -1242,7 +1325,7 @@ pub fn the_tail_is_the_uncovered_rows_as_the_provider_reads_them_test() -> Nil {
       None,
       "",
       fn(_) { panic as "no compaction is due" },
-      history,
+      converted,
       False,
       fn(_) { Nil },
       project,
@@ -1250,7 +1333,7 @@ pub fn the_tail_is_the_uncovered_rows_as_the_provider_reads_them_test() -> Nil {
       None,
       compaction.no_lifecycle,
     )
-  let assert [_, ..tail] = prepared.inputs
+  let assert [_, ..tail] = compaction.row_inputs(prepared.rows)
   tail
   |> should.equal([
     types.User("next ask"),
@@ -1317,7 +1400,7 @@ fn prepare_reported(
     None,
     "",
     fn(_) { Ok(compaction.Summary("folded", False, None)) },
-    history,
+    entries(history),
     False,
     fn(_) { Nil },
     compaction.unprojected,
@@ -1405,7 +1488,7 @@ pub fn only_the_fold_sizes_the_prompt_alone_test() -> Nil {
       None,
       "",
       fn(_) { Ok(compaction.Summary("folded", False, None)) },
-      history,
+      entries(history),
       False,
       fn(_) { Nil },
       compaction.unprojected,

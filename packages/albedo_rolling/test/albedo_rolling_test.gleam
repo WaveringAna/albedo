@@ -6,10 +6,12 @@ import albedo_model/size
 import albedo_rolling
 import albedo_rolling/generated/sql/state_sql
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/core_tables
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sqlite
+import gleam/list
 import gleam/option.{None, Some}
 import gleeunit
 import sqlight
@@ -114,6 +116,10 @@ fn unused_query_5(_: a, _: b, _: c, _: d, _: e) -> Result(value, String) {
   Error("unused")
 }
 
+fn wrote(inputs: List(types.Input)) -> List(compaction.Row) {
+  list.map(inputs, row.wrote)
+}
+
 fn test_context(
   ledger: store.Store,
   session: String,
@@ -186,21 +192,21 @@ pub fn project_folds_counts_prior_folds_and_resumed_prefix_test() -> Nil {
     test_context(
       ledger,
       "s-none",
-      compaction.Prior([], [types.User("hello")], Some(0)),
+      compaction.Prior([], wrote([types.User("hello")]), Some(0)),
     )
   let assert Ok(no_fold_view) =
-    strategy.project(no_fold_ctx, [types.User("hello")])
+    strategy.project(no_fold_ctx, wrote([types.User("hello")]))
   assert no_fold_view.folds == 0
 
-  let prior_folds = [types.User("fold 1"), types.User("fold 2")]
+  let prior_folds = wrote([types.User("fold 1"), types.User("fold 2")])
   let with_folds_ctx =
     test_context(
       ledger,
       "s-prior",
-      compaction.Prior(prior_folds, [types.User("hello")], Some(2)),
+      compaction.Prior(prior_folds, wrote([types.User("hello")]), Some(2)),
     )
   let assert Ok(with_folds_view) =
-    strategy.project(with_folds_ctx, [types.User("hello")])
+    strategy.project(with_folds_ctx, wrote([types.User("hello")]))
   assert with_folds_view.folds == 2
 
   // With a resumed summary and user messages evicted, folds = summary(1) + recap(1).
@@ -223,16 +229,15 @@ pub fn project_folds_counts_prior_folds_and_resumed_prefix_test() -> Nil {
       "s-recap",
       compaction.Prior(
         [],
-        [types.User("u0"), types.Assistant("a0"), ..tail],
+        wrote([types.User("u0"), types.Assistant("a0"), ..tail]),
         Some(0),
       ),
     )
   let assert Ok(recap_view) =
-    strategy.project(resumed_recap_ctx, [
-      types.User("u0"),
-      types.Assistant("a0"),
-      ..tail
-    ])
+    strategy.project(
+      resumed_recap_ctx,
+      wrote([types.User("u0"), types.Assistant("a0"), ..tail]),
+    )
   assert recap_view.folds == 2
 
   // With a resumed summary and no user messages evicted (legacy cut), folds = summary(1).
@@ -251,10 +256,10 @@ pub fn project_folds_counts_prior_folds_and_resumed_prefix_test() -> Nil {
     test_context(
       ledger,
       "s-no-recap",
-      compaction.Prior([], [types.Assistant("a0"), ..tail], Some(0)),
+      compaction.Prior([], wrote([types.Assistant("a0"), ..tail]), Some(0)),
     )
   let assert Ok(plain_view) =
-    strategy.project(resumed_plain_ctx, [types.Assistant("a0"), ..tail])
+    strategy.project(resumed_plain_ctx, wrote([types.Assistant("a0"), ..tail]))
   assert plain_view.folds == 1
   assert store.close(ledger) == Ok(Nil)
 }

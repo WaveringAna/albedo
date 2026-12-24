@@ -19,7 +19,6 @@ import albedo_bytes/scalars
 import albedo_model as types
 import albedo_model/cost
 import albedo_model/thread as threads
-import albedo_sdk/compaction
 import albedo_sdk/core_tables
 import albedo_sdk/request_history.{Prefix}
 import albedo_sdk/store
@@ -101,10 +100,10 @@ pub fn prefix(
   tools: List(types.Tool),
   projected: List(types.Input),
   original: List(types.Input),
+  replaced: Int,
   strategy: Option(String),
 ) -> Prefix {
-  let suffix = compaction.common_suffix(original, projected)
-  let replaced = list.length(original) - suffix
+  let suffix = list.length(original) - replaced
   Prefix(
     head_hash: head_hash(instructions, tools),
     inputs: list.length(projected),

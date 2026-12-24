@@ -24,16 +24,20 @@ import albedo_ext_lcm/memory
 import albedo_ext_persistent_agent
 import albedo_ext_rolling/extension as rolling_extension
 import albedo_lcm as lcm
+import albedo_lcm/graph
 import albedo_model as types
 import albedo_property
 import albedo_protect
 import albedo_rolling as rolling
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/projection
 import albedo_sdk/session_info
+import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/dynamic/decode
+import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
@@ -157,6 +161,168 @@ fn run_case(host: runtime.Runtime, events: List(Event)) -> Nil {
   Nil
 }
 
+pub fn fold_summary_requests_keep_row_times_test() -> Nil {
+  let host = host(CodingLcm)
+  albedo_protect.finally(
+    fn() {
+      run_case(host, [
+        User("first"),
+        Step("answer one", [], None, Some("steer"), None),
+        User("second"),
+        Step("answer two", [], None, Some("steer two"), None),
+        Fold,
+      ])
+    },
+    fn() { runtime.stop(host) },
+  )
+}
+
+pub fn mixed_protocol_history_and_fold_cover_stored_rows_test() -> Nil {
+  let host = host(CodingLcm)
+  albedo_protect.finally(
+    fn() {
+      let session = "mixed" <> int.to_string(unique_integer())
+      let assert Ok(_) =
+        conversation.create(
+          runtime.ledger(host),
+          session_info.Info(
+            session,
+            "mixed session",
+            "/tmp",
+            responses_provider,
+            model,
+            types.Responses,
+            session_info.Idle,
+            None,
+            None,
+            None,
+            False,
+            None,
+            None,
+            None,
+          ),
+        )
+      let assert Ok(kernel) = runtime.prepare_session(host, session, "/tmp")
+      let start =
+        State(
+          host,
+          session,
+          responses_provider,
+          types.Responses,
+          kernel,
+          [],
+          result_view.fresh(),
+          0,
+          None,
+          False,
+        )
+      let reasoning =
+        response_item(
+          json.object([
+            #("type", json.string("reasoning")),
+            #("id", json.string("rs_1")),
+            #(
+              "summary",
+              json.preprocessed_array([
+                json.object([
+                  #("type", json.string("summary_text")),
+                  #("text", json.string("why")),
+                ]),
+              ]),
+            ),
+          ]),
+        )
+      let empty_reasoning =
+        response_item(
+          json.object([
+            #("type", json.string("reasoning")),
+            #("id", json.string("rs_2")),
+            #("summary", json.preprocessed_array([])),
+          ]),
+        )
+      let answer =
+        response_item(
+          json.object([
+            #("type", json.string("message")),
+            #("id", json.string("msg_1")),
+            #("role", json.string("assistant")),
+            #(
+              "content",
+              json.preprocessed_array([
+                json.object([
+                  #("type", json.string("output_text")),
+                  #("text", json.string("answer")),
+                ]),
+              ]),
+            ),
+          ]),
+        )
+      let call = fn(id, name) {
+        response_item(
+          json.object([
+            #("type", json.string("function_call")),
+            #("id", json.string("fc_" <> id)),
+            #("call_id", json.string(id)),
+            #("name", json.string(name)),
+            #("arguments", json.string(arguments(name))),
+          ]),
+        )
+      }
+      let _ = commit(start, [types.User("ask")], session_info.Idle, [])
+      let _ = commit(start, [types.Replay(reasoning)], session_info.Model, [])
+      let _ =
+        commit(start, [types.Replay(empty_reasoning)], session_info.Model, [])
+      let _ = commit(start, [types.Replay(answer)], session_info.Model, [])
+      let _ =
+        commit(
+          start,
+          [types.Replay(call("c1", "python"))],
+          session_info.Model,
+          [],
+        )
+      let _ =
+        commit(
+          start,
+          [types.Replay(call("c2", "other"))],
+          session_info.Model,
+          [],
+        )
+      let _ =
+        commit(
+          start,
+          [types.ToolOutput("c1", output("python", "one"), [])],
+          session_info.Tool,
+          [],
+        )
+      let _ =
+        commit(
+          start,
+          [types.ToolOutput("c2", output("other", "two"), [])],
+          session_info.Tool,
+          [],
+        )
+      let state = start |> reload |> request
+      let state = apply(state, Reload(Some(ChatWire)))
+      let state = apply(state, Fold)
+      let lcm_store =
+        storage.new(runtime.ledger(host), "lcm-memory", graph.tables)
+      let assert Ok([first_leaf]) = graph.frontier(lcm_store, session)
+      assert first_leaf.first_seq == 1
+      assert first_leaf.last_seq == 1
+      let state = apply(state, User("again"))
+      let state = apply(state, Fold)
+      let assert Ok(frontier) = graph.frontier(lcm_store, session)
+      assert list.any(frontier, fn(node) {
+        node.first_seq == 2 && node.last_seq == 8
+      })
+      let state = apply(state, Reload(Some(ResponsesWire)))
+      let _state = apply(state, Step("back", [], None, None, Some("thought")))
+      Nil
+    },
+    fn() { runtime.stop(host) },
+  )
+}
+
 fn host(strategy: Strategy) -> runtime.Runtime {
   let #(installed, enabled) = case strategy {
     CodingLcm -> #(
@@ -212,12 +378,29 @@ fn apply(state: State, event: Event) -> State {
       request(reload(state))
     }
     Fold -> {
-      let history =
-        list.map(list.reverse(state.live), fn(entry) { entry.input })
-      let _ = case prepare(state, history, "", True, summarize) {
+      let history = list.reverse(state.live)
+      let replay_requests = process.new_subject()
+      let _ = case
+        prepare(state, history, "", True, True, fn(request) {
+          process.send(replay_requests, request)
+          summarize(request)
+        })
+      {
         Ok(_) -> Nil
         Error(_) -> Nil
       }
+      check_fold_requests(state, drain_requests(replay_requests, []), True)
+      let standalone_requests = process.new_subject()
+      let _ = case
+        prepare(state, history, "", True, False, fn(request) {
+          process.send(standalone_requests, request)
+          summarize(request)
+        })
+      {
+        Ok(_) -> Nil
+        Error(_) -> Nil
+      }
+      check_fold_requests(state, drain_requests(standalone_requests, []), False)
       request(State(..state, changed: True))
     }
     Step(text, calls, added, steering, reasoning) ->
@@ -368,9 +551,10 @@ fn open(state: State) -> List(transcript.Entry) {
 
 fn prepare(
   state: State,
-  history: List(types.Input),
+  history: List(transcript.Entry),
   instructions: String,
   force: Bool,
+  replayable: Bool,
   summarize: fn(compaction.SummaryRequest) ->
     Result(compaction.Summary, compaction.SummaryError),
 ) -> Result(compaction.Prepared, String) {
@@ -396,14 +580,69 @@ fn prepare(
         state.protocol,
         preparation.replay_repair,
       )
-      |> result.map(fn(entries) {
-        preparation.sizing_history(list.reverse(entries))
-      })
+      |> result.try(fn(entries) { row.history(list.reverse(entries)) })
     },
-    fn() { False },
+    fn() { replayable },
     None,
     compaction.no_lifecycle,
   )
+}
+
+fn drain_requests(
+  subject: process.Subject(compaction.SummaryRequest),
+  seen: List(compaction.SummaryRequest),
+) -> List(compaction.SummaryRequest) {
+  case process.receive(subject, 0) {
+    Ok(request) -> drain_requests(subject, [request, ..seen])
+    Error(Nil) -> list.reverse(seen)
+  }
+}
+
+fn check_fold_requests(
+  state: State,
+  requests: List(compaction.SummaryRequest),
+  replay: Bool,
+) -> Nil {
+  list.each(requests, fn(request) {
+    case replay, request.replay, state.last {
+      True, Some(rows), Some(previous) -> {
+        let prompt = provider_request.kernel_prompt(state.kernel)
+        let compaction.SummaryPrompt(instructions, _) =
+          compaction.summary_prompt(request, state.kernel.compaction_policy)
+        let built =
+          model_request.replayed_summary(
+            model,
+            None,
+            state.kernel,
+            types.any_images,
+            prompt,
+            state.rendered,
+            compaction.row_entries(rows),
+            "compaction",
+            instructions,
+          )
+        assert list.take(built.input, list.length(previous)) == previous
+          as "a replayed summary request does not start with the last request sent"
+      }
+      True, Some(_), None -> Nil
+      True, None, _ -> Nil
+      False, None, _ -> {
+        let timed =
+          list.filter(request.evicted, fn(item) {
+            case row.entry(item).source {
+              Some(_) -> True
+              None -> False
+            }
+          })
+        assert timed != [] as "a standalone summary had no history rows"
+        list.each(timed, fn(item) {
+          assert row.time(item) == row.entry(item).timestamp
+            as "a standalone summary row lost its own time"
+        })
+      }
+      False, Some(_), _ -> Nil
+    }
+  })
 }
 
 fn summarize(
@@ -428,14 +667,8 @@ fn request(state: State) -> State {
       let instructions = provider_request.prompt_text(prompt)
       let live_entries = list.reverse(state.live)
       let assert Ok(prepared_live) =
-        prepare(
-          state,
-          list.map(live_entries, fn(entry) { entry.input }),
-          instructions,
-          False,
-          no_summary,
-        )
-      let built_live =
+        prepare(state, live_entries, instructions, False, False, no_summary)
+      let assert Ok(built_live) =
         provider_request.build(
           model,
           None,
@@ -450,14 +683,8 @@ fn request(state: State) -> State {
       assert entries_agree(live_entries, stored_entries)
         as "property 1: the turn's rows differ from a fresh read"
       let assert Ok(prepared_stored) =
-        prepare(
-          state,
-          list.map(stored_entries, fn(entry) { entry.input }),
-          instructions,
-          False,
-          no_summary,
-        )
-      let built_stored =
+        prepare(state, stored_entries, instructions, False, False, no_summary)
+      let assert Ok(built_stored) =
         provider_request.build(
           model,
           None,
@@ -537,29 +764,35 @@ fn check_times(
       _ -> Nil
     }
   })
-  check_tail(
-    list.reverse(built.sent),
-    list.reverse(prepared.inputs),
-    list.reverse(live),
-  )
+  check_tail(list.reverse(prepared.rows), live)
 }
 
-fn check_tail(
-  sent: List(transcript.Entry),
-  kept: List(types.Input),
-  live: List(transcript.Entry),
-) -> Nil {
-  case sent, kept, live {
-    [entry, ..sent], [input, ..kept], [source, ..live] ->
-      case compaction.same_input(source.input, input) {
-        True -> {
-          assert entry.timestamp == source.timestamp
-            as "a history row carries its own row's time"
-          check_tail(sent, kept, live)
-        }
-        False -> Nil
+fn check_tail(rows: List(compaction.Row), live: List(transcript.Entry)) -> Nil {
+  let live_rows = row.history(live) |> result.unwrap([])
+  tail_matches(list.reverse(rows), list.reverse(live_rows))
+}
+
+fn tail_matches(rows: List(compaction.Row), live: List(compaction.Row)) -> Nil {
+  case rows, live {
+    [item, ..rest_rows], live_rows ->
+      case row.entry(item).source {
+        None -> tail_matches(rest_rows, live_rows)
+        Some(_) ->
+          case live_rows {
+            [source, ..rest_live] ->
+              case row.same(item, source) {
+                True -> {
+                  assert row.entry(item).timestamp
+                    == row.entry(source).timestamp
+                    as "a history row carries its own row's time"
+                  tail_matches(rest_rows, rest_live)
+                }
+                False -> Nil
+              }
+            [] -> Nil
+          }
       }
-    _, _, _ -> Nil
+    _, _ -> Nil
   }
 }
 
@@ -603,7 +836,15 @@ fn reply_responses(
 ) -> List(types.ReplayItem) {
   let label = int.to_string(number)
   let thoughts = case reasoning {
-    None -> []
+    None -> [
+      response_item(
+        json.object([
+          #("type", json.string("reasoning")),
+          #("id", json.string("rs_" <> label)),
+          #("summary", json.preprocessed_array([])),
+        ]),
+      ),
+    ]
     Some(think) -> [
       response_item(
         json.object([
@@ -755,11 +996,20 @@ fn event_choices() -> List(#(Int, Generator(Event))) {
 }
 
 fn events() -> Generator(List(Event)) {
-  qcheck.map2(
-    text(),
-    albedo_property.sequence(event_choices(), 0, 7),
-    fn(first, rest) { [User(first), ..rest] },
-  )
+  use first <- qcheck.bind(text())
+  use rest <- qcheck.bind(albedo_property.sequence(event_choices(), 0, 7))
+  use mixed <- qcheck.bind(qcheck.bool())
+  case mixed {
+    True ->
+      qcheck.return([
+        User(first),
+        Reload(Some(ResponsesWire)),
+        Step("0", [Call("python", 0), Call("other", 1)], None, None, None),
+        Reload(Some(ChatWire)),
+        ..rest
+      ])
+    False -> qcheck.return([User(first), ..rest])
+  }
 }
 
 @external(erlang, "erlang", "unique_integer")

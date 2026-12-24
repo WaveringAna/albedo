@@ -72,7 +72,7 @@ pub fn lifecycle(
             tokens(folding.shown),
             tokens(committed),
             option.map(committed, fn(value) { value.folds }),
-            option.map(committed, fn(value) { list.length(value.inputs) }),
+            option.map(committed, fn(value) { list.length(value.rows) }),
             fn(running) {
               case running {
                 hook.Started(name) | hook.Asking(name) ->

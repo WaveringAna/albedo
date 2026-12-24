@@ -309,11 +309,10 @@ pub fn opening(
   })
   case held, held_tail {
     Some(prefix), Some(tail) -> {
-      let rows = user_rows(ledger, session, provider, key.renames, _)
       let read = fn() { whole() |> result.map(list.reverse) }
       Ok(Opening(
         history_prefix.history(prefix, tail),
-        Some(history_prefix.window(prefix, rows, read)),
+        Some(history_prefix.window(prefix, read)),
         None,
       ))
     }
@@ -372,26 +371,6 @@ fn holdable(
       }
     Error(Nil) -> None
   }
-}
-
-/// The user messages at `seqs`, each as the whole history reads it: a
-/// message is one input, which no other row changes.
-fn user_rows(
-  ledger: store.Store,
-  session: String,
-  provider: String,
-  renames: List(conversation.ProfileRename),
-  seqs: List(Int),
-) -> Result(List(transcript.Entry), String) {
-  list.try_map(seqs, fn(seq) {
-    conversation.load_entries_between(ledger, session, seq - 1, seq)
-  })
-  |> result.map(fn(rows) {
-    list.flatten(rows)
-    |> follow_renames(renames)
-    |> tag_unknown_provider(provider)
-  })
-  |> result.map_error(fn(error) { "cannot prepare model history: " <> error })
 }
 
 /// The projected entries from the key's cut through `upper`, newest first,

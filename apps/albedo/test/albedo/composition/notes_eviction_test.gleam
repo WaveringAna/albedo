@@ -12,11 +12,14 @@ import albedo_ext_notes/generated/sql/extension_sql
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/storage
+import albedo_sdk/transcript
 import gleam/erlang/process.{type Subject}
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/result
 import gleeunit/should
 
 const fold = types.User("<stored fold>")
@@ -52,7 +55,7 @@ fn context(
     session_window: None,
     force: True,
     summarize: fn(request: compaction.SummaryRequest) {
-      process.send(asked, request.evicted)
+      process.send(asked, compaction.row_inputs(request.evicted))
       Ok(compaction.Summary("the notes", False, None))
     },
     prior: compaction.no_prior,
@@ -77,11 +80,27 @@ fn evicted(kept: List(types.Input)) -> List(List(types.Input)) {
   let handle = storage.new(ledger, "notes", notes.tables)
   let assert Ok(Nil) = storage.query(handle, extension_sql.initialise_schema)
   let asked = process.new_subject()
+  let rows =
+    row.history(
+      list.index_map(history, fn(input, index) {
+        transcript.Entry(
+          input,
+          None,
+          None,
+          None,
+          Some(transcript.SourceRef("s", index + 1)),
+          None,
+          True,
+        )
+      }),
+    )
+    |> result.unwrap([])
+  let kept_rows = list.drop(rows, list.length(rows) - list.length(kept))
   let assert Ok(_) =
     layer().compact(
       context(handle, asked),
-      history,
-      compaction.Prepared([fold, ..kept], None, True, 1),
+      rows,
+      compaction.Prepared([row.wrote(fold), ..kept_rows], None, True, 1),
     )
   drain(asked, [])
 }

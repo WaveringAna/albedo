@@ -175,7 +175,10 @@ pub fn long_eviction_summarizes_in_chunks_test() -> Nil {
       [],
     )
   should.be_true(
-    size.total_tokens(size.total(compaction.size_inputs(sizing, first))) <= 1000,
+    size.total_tokens(
+      size.total(compaction.size_inputs(sizing, compaction.row_inputs(first))),
+    )
+    <= 1000,
   )
   runtime.stop(host)
 }

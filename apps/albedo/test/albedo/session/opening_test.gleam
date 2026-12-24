@@ -307,7 +307,6 @@ fn check_tail(parts: List(TailPart)) -> Nil {
       ..added
     ])
   let opened = reopen(ledger, upper, cut, prefix)
-  let assert Some(window) = opened.window
   let strategy =
     storage.new(ledger, "strategy", [])
     |> storage.declare([])
@@ -324,9 +323,6 @@ fn check_tail(parts: List(TailPart)) -> Nil {
       types.ChatCompletions,
       preparation.replay_repair,
     )
-  let shown = [types.User("memory"), ..list.reverse(inputs)]
-  assert history_prefix.exact(window, opened.entries, shown)
-    == Ok(history_prefix.Matched(opened.entries))
   assert inputs
     == list.map(list.take(opened.entries, list.length(tail)), fn(entry) {
       entry.input

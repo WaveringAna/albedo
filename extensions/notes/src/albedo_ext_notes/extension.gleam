@@ -10,6 +10,7 @@ import albedo_ext_notes/transfer
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/image_codec
@@ -44,12 +45,12 @@ type Saved {
 }
 
 fn covering(
-  prefix: List(types.Input),
+  prefix: List(compaction.Row),
   cut: compaction.Cut,
   text: String,
 ) -> String {
   let inputs =
-    list.map(prefix, fn(input) {
+    list.map(compaction.row_inputs(prefix), fn(input) {
       case input {
         types.ToolOutput(id, output, _) ->
           types.ToolOutput(
@@ -105,7 +106,7 @@ pub fn extension() -> extension.Extension {
           "notes",
           fn(context, history) { read(context, history, []) },
           fn(context, history, prepared) {
-            let evicted = evicted_prefix(history, prepared.inputs)
+            let evicted = evicted_rows(history, prepared.rows)
             use apply <- result.map(read(context, history, evicted))
             apply(prepared)
           },
@@ -157,6 +158,21 @@ fn forget_session(
   }
 }
 
+fn evicted_rows(
+  history: List(compaction.Row),
+  rows: List(compaction.Row),
+) -> List(compaction.Row) {
+  let start = compaction.replaced(history, rows)
+  let tail = list.drop(history, start)
+  let first_user =
+    list.index_map(tail, fn(item, index) { #(item, index) })
+    |> list.find(fn(pair) { compaction.is_user(row.input(pair.0)) })
+  case first_user {
+    Ok(#(_, offset)) -> list.take(history, start + offset)
+    Error(_) -> history
+  }
+}
+
 /// Rewrites the notes when the strategy just compacted, then puts them right
 /// after the strategy's stored folds: those change only when it compacts, so
 /// rewritten notes leave the provider's cache of the folds before them. A
@@ -164,8 +180,8 @@ fn forget_session(
 /// compaction already committed never fails.
 fn read(
   context: compaction.Context,
-  history: List(types.Input),
-  evicted: List(types.Input),
+  history: List(compaction.Row),
+  evicted: List(compaction.Row),
 ) -> Result(fn(compaction.Prepared) -> compaction.Prepared, String) {
   use config <- result.try(load_config())
   use saved <- result.try(load(context.storage, context.session))
@@ -173,7 +189,7 @@ fn read(
     saved == None && evicted == [],
     Ok(fn(prepared) { prepared }),
   )
-  let cut = compaction.cut_of(evicted)
+  let cut = compaction.cut_of(compaction.row_inputs(evicted))
   let users =
     int.max(
       cut.users,
@@ -202,16 +218,16 @@ fn read(
   let sizing = context.sizing
   let note = option.map(saved, fn(saved) { handoff(saved.text) })
   Ok(fn(prepared: compaction.Prepared) {
-    let inputs = case note {
+    let rows = case note {
       Some(input) -> {
-        let #(folds, rest) = list.split(prepared.inputs, prepared.folds)
-        list.append(folds, [input, ..rest])
+        let #(folds, rest) = list.split(prepared.rows, prepared.folds)
+        list.append(folds, [row.wrote(input), ..rest])
       }
-      None -> prepared.inputs
+      None -> prepared.rows
     }
     compaction.Prepared(
       ..prepared,
-      inputs:,
+      rows:,
       observation: option.map(prepared.observation, describe(
         _,
         sizing,
@@ -225,9 +241,9 @@ fn read(
 fn refresh(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
-  evicted: List(types.Input),
-  canonical: List(types.Input),
+  history: List(compaction.Row),
+  evicted: List(compaction.Row),
+  canonical: List(compaction.Row),
   cut: compaction.Cut,
   saved: Option(Saved),
 ) -> Result(#(Option(Saved), Option(String)), String) {
@@ -247,7 +263,10 @@ fn refresh(
     None -> #(None, 0)
   }
   // What stays in the request starts here; a replayed rewrite names it.
-  let kept_from = list.drop(history, list.length(evicted)) |> list.first
+  let kept_from =
+    list.drop(history, list.length(evicted))
+    |> list.first
+    |> result.map(row.input)
   case list.drop(evicted, covered) {
     [] -> Ok(#(saved, None))
     fresh ->
@@ -269,57 +288,19 @@ fn refresh(
 /// `history`'s inputs before its user message after the first `users`, or
 /// all of it when it has no more.
 fn before_user(
-  history: List(types.Input),
+  history: List(compaction.Row),
   users: Int,
-  kept: List(types.Input),
-) -> List(types.Input) {
+  kept: List(compaction.Row),
+) -> List(compaction.Row) {
   case history {
-    [input, ..rest] ->
-      case compaction.is_user(input), users {
+    [item, ..rest] ->
+      case compaction.is_user(row.input(item)), users {
         True, 0 -> list.reverse(kept)
-        True, _ -> before_user(rest, users - 1, [input, ..kept])
-        False, _ -> before_user(rest, users, [input, ..kept])
+        True, _ -> before_user(rest, users - 1, [item, ..kept])
+        False, _ -> before_user(rest, users, [item, ..kept])
       }
     [] -> list.reverse(kept)
   }
-}
-
-/// What the strategy took out of the request: `history` without the verbatim
-/// tail it kept, which is the longest run of history that ends `kept`. A
-/// projection may rewrite the newest input (an elided image, a repaired
-/// replay), so that one counts as kept when the rest of the tail matches
-/// before it. The cut moves forward to a user message, so a unit is never
-/// split: a strategy that kept nothing, or kept no user message, evicted the
-/// whole history.
-fn evicted_prefix(
-  history: List(types.Input),
-  kept: List(types.Input),
-) -> List(types.Input) {
-  let #(before, tail) =
-    list.split(history, list.length(history) - kept_tail(history, kept))
-  let #(partial, units) =
-    list.split_while(tail, fn(input) { !compaction.is_user(input) })
-  case units {
-    [] -> history
-    _ -> list.append(before, partial)
-  }
-}
-
-/// How many of `history`'s newest inputs `kept` ends with, the newest one
-/// counted when only a projection's rewrite of it differs.
-fn kept_tail(history: List(types.Input), kept: List(types.Input)) -> Int {
-  case compaction.common_suffix(history, kept) {
-    0 ->
-      case compaction.common_suffix(drop_last(history), drop_last(kept)) {
-        0 -> 0
-        matched -> matched + 1
-      }
-    matched -> matched
-  }
-}
-
-fn drop_last(inputs: List(a)) -> List(a) {
-  list.take(inputs, list.length(inputs) - 1)
 }
 
 /// The notes rewritten from the previous ones and `fresh`. While the
@@ -332,7 +313,7 @@ fn write_notes(
   config: Config,
   context: compaction.Context,
   previous: Option(String),
-  fresh: List(types.Input),
+  fresh: List(compaction.Row),
   kept_from: Result(types.Input, Nil),
 ) -> Result(String, String) {
   let replayed = case context.current, kept_from {
@@ -369,14 +350,18 @@ fn write_separately(
   config: Config,
   context: compaction.Context,
   previous: Option(String),
-  fresh: List(types.Input),
+  fresh: List(compaction.Row),
 ) -> Result(String, String) {
   let window = case context.capacity {
     Some(compaction.Capacity(tokens, _)) -> tokens
     None -> unknown_window_tokens
   }
   let chunks =
-    compaction.chunk_sized(fresh, int.max(1000, window / 2), context.sizing)
+    compaction.chunk_sized_rows(
+      fresh,
+      int.max(1000, window / 2),
+      context.sizing,
+    )
   context.compacting(compaction.StageStarted(
     compaction.RewritingNotes,
     Some(list.length(chunks)),

@@ -12,15 +12,18 @@ import albedo_model as types
 import albedo_model/size
 import albedo_property
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_sdk/transcript
 import albedo_sdk/worktree
 import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import qcheck
 
@@ -64,7 +67,7 @@ fn context(
   )
 }
 
-fn history(turns: Int, width: Int) -> List(types.Input) {
+fn history(turns: Int, width: Int) -> List(compaction.Row) {
   list.repeat(Nil, turns)
   |> list.index_map(fn(_, turn) { turn + 1 })
   |> list.flat_map(fn(turn) {
@@ -74,6 +77,41 @@ fn history(turns: Int, width: Int) -> List(types.Input) {
       types.Assistant("answer " <> n <> " " <> string.repeat("a", width)),
     ]
   })
+  |> list.index_map(fn(input, index) {
+    transcript.Entry(
+      input,
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("s", index + 1)),
+      None,
+      True,
+    )
+  })
+  |> row.history
+  |> result.unwrap([])
+}
+
+fn same_suffix(
+  history: List(compaction.Row),
+  rows: List(compaction.Row),
+) -> Int {
+  count_same(list.reverse(history), list.reverse(rows), 0)
+}
+
+fn count_same(
+  a: List(compaction.Row),
+  b: List(compaction.Row),
+  count: Int,
+) -> Int {
+  case a, b {
+    [x, ..xs], [y, ..ys] ->
+      case row.same(x, y) {
+        True -> count_same(xs, ys, count + 1)
+        False -> count
+      }
+    _, _ -> count
+  }
 }
 
 fn window() -> qcheck.Generator(Option(Int)) {
@@ -122,8 +160,8 @@ pub fn reported_folds_lead_the_request_test() -> Nil {
   let assert Ok(view) =
     strategy.project(context(ledger, None, None, False), history)
   assert store.close(ledger) == Ok(Nil)
-  let verbatim = compaction.common_suffix(history, view.inputs)
-  assert view.folds == list.length(view.inputs) - verbatim
+  let verbatim = same_suffix(history, view.rows)
+  assert view.folds == list.length(view.rows) - verbatim
   assert { view.folds > 0 } == { verbatim < list.length(history) }
 }
 
@@ -157,8 +195,8 @@ pub fn an_archive_shows_the_same_frames_as_the_correction_moves_test() -> Nil {
   })
   let assert Ok(after) = strategy.project(context(False), inputs)
   assert store.close(ledger) == Ok(Nil)
-  assert list.length(before.inputs) == list.length(after.inputs)
-  assert before.inputs == after.inputs
+  assert list.length(before.rows) == list.length(after.rows)
+  assert before.rows == after.rows
 }
 
 /// A due request used to read the prior folds once per projection and again

@@ -5,6 +5,7 @@ import albedo_model as types
 import albedo_model/size
 import albedo_rolling/generated/sql/state_sql
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/image_codec
 import albedo_sdk/settings
 import albedo_sdk/storage
@@ -39,10 +40,10 @@ type State {
 /// The parts of a rolling projection and the request they build.
 type View {
   View(
-    summary: List(types.Input),
-    recap: List(types.Input),
-    tail: List(types.Input),
-    inputs: List(types.Input),
+    summary: List(compaction.Row),
+    recap: List(compaction.Row),
+    tail: List(compaction.Row),
+    rows: List(compaction.Row),
   )
 }
 
@@ -53,7 +54,11 @@ type Row =
 
 /// A saved state that still matches this history, split at its cut.
 type Resumed {
-  Resumed(state: State, evicted: List(types.Input), tail: List(types.Input))
+  Resumed(
+    state: State,
+    evicted: List(compaction.Row),
+    tail: List(compaction.Row),
+  )
 }
 
 const cut_prefix = "users:"
@@ -166,7 +171,7 @@ pub fn strategy(
 fn project(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(compaction.View, String) {
   use prior <- result.try(context.prior(history))
   let compaction.Prior(folds, rest, _) = prior
@@ -180,12 +185,12 @@ fn project(
     None -> list.length(folds)
     Some(_) -> list.length(current.summary) + list.length(current.recap)
   }
-  let total = compaction.projected_size(context.sizing, current.inputs, folded)
+  let total = compaction.projected_size(context.sizing, current.rows, folded)
   let measured = size.total_tokens(total)
   let view = fn(status, source, capacity, due) {
     let history_source = history_description(status, carries_folds)
     compaction.View(
-      current.inputs,
+      current.rows,
       Some(compaction.sized_observation(
         "rolling",
         status,
@@ -195,7 +200,7 @@ fn project(
         capacity,
         total,
         list.length(history),
-        list.length(current.inputs),
+        list.length(current.rows),
       )),
       due,
       folded,
@@ -290,8 +295,8 @@ fn compaction_due(
   context: compaction.Context,
   config: Config,
   prior: compaction.Prior,
-  folds: List(types.Input),
-  history: List(types.Input),
+  folds: List(compaction.Row),
+  history: List(compaction.Row),
   resumed: Option(Resumed),
   capacity: Int,
   measured: Int,
@@ -302,11 +307,7 @@ fn compaction_due(
   }
   let budget =
     compaction.tail_budget(capacity, measured, False, config.tail_percent)
-  let rows =
-    list.append(
-      compaction.unsourced(folds),
-      compaction.prior_rows(context.sizing, prior),
-    )
+  let rows = list.append(folds, prior.rest)
   let remaining_rows =
     list.drop(rows, list.length(history) - list.length(remaining))
   let #(evicted, _) =
@@ -319,12 +320,11 @@ fn compaction_due(
 fn compact(
   config: Config,
   context: compaction.Context,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> Result(Bool, String) {
   let compaction.Context(session:, model:, source:, force:, summarize:, ..) =
     context
   use prior <- result.try(context.prior(history))
-  let prior_rows = compaction.prior_rows(context.sizing, prior)
   let compaction.Prior(folds, rest, _) = prior
   let history = list.append(folds, rest)
   use compaction.Capacity(capacity, _) <- result.try(option.to_result(
@@ -343,7 +343,7 @@ fn compact(
     #(Some(Resumed(state, evicted, _)), _) -> #(Some(state.summary), evicted)
     #(None, _) -> #(None, [])
   }
-  let rows = list.append(compaction.unsourced(folds), prior_rows)
+  let rows = list.append(folds, prior.rest)
   let remaining_rows = list.drop(rows, list.length(evicted))
   // Forced, the tail is a share of what the history itself holds.
   let tail_budget =
@@ -355,14 +355,12 @@ fn compact(
     )
   let #(newly_evicted_rows, tail_rows) =
     compaction.split_sized_rows(remaining_rows, tail_budget, context.sizing)
-  let newly_evicted = compaction.row_inputs(newly_evicted_rows)
-  let tail = compaction.row_inputs(tail_rows)
   use _ <- result.try(compaction.require(
     history != [],
     "cannot compact an empty conversation",
   ))
   use _ <- result.try(compaction.require(
-    newly_evicted != [],
+    newly_evicted_rows != [],
     "cannot compact further without splitting the newest conversation/tool unit",
   ))
   let chunks =
@@ -383,18 +381,18 @@ fn compact(
     int.min(2048, int.max(128, capacity / 10)),
     context.compacting,
   ))
-  let evicted = list.append(evicted, newly_evicted)
-  let next = view_of(summary, tail, evicted)
+  let evicted = list.append(evicted, newly_evicted_rows)
+  let next = view_of(summary, tail_rows, evicted)
   // The fit guarantee belongs to a real window; a forced compaction's
   // synthetic window is a tail budget, so the projection always saves.
   use _ <- result.try(compaction.require(
-    size.total_tokens(context.sizing.request(next.inputs)) < capacity || force,
+    size.total_tokens(context.sizing.request(next.rows)) < capacity || force,
     "summary, recap, and indivisible recent tail do not fit the context window",
   ))
   use _ <- result.try(save_state(
     own,
     session,
-    State(summary, compaction.cut_of(evicted)),
+    State(summary, compaction.cut_of(compaction.row_inputs(evicted))),
   ))
   Ok(True)
 }
@@ -453,7 +451,7 @@ fn summarize_chunks(
     Result(compaction.Summary, compaction.SummaryError),
   model: String,
   previous: Option(String),
-  chunks: List(List(types.Input)),
+  chunks: List(List(compaction.Row)),
   max_output_tokens: Int,
   progress: fn(compaction.ProgressUpdate) -> Nil,
 ) -> Result(String, String) {
@@ -480,7 +478,7 @@ fn summarize_chunks(
   option.to_result(summary, empty_summary)
 }
 
-fn projection(resumed: Option(Resumed), history: List(types.Input)) -> View {
+fn projection(resumed: Option(Resumed), history: List(compaction.Row)) -> View {
   case resumed {
     None -> View([], [], history, history)
     Some(Resumed(State(summary, _), evicted, tail)) ->
@@ -493,23 +491,24 @@ fn projection(resumed: Option(Resumed), history: List(types.Input)) -> View {
 /// compaction runs, so the request prefix stays cached between compactions.
 fn view_of(
   summary: String,
-  tail: List(types.Input),
-  evicted: List(types.Input),
+  tail: List(compaction.Row),
+  evicted: List(compaction.Row),
 ) -> View {
   let folded = [
-    types.User(
+    row.wrote(types.User(
       "[older conversation summary; model-generated]\n"
       <> summary
       <> "\n[end older conversation summary]",
-    ),
+    )),
   ]
-  let recap = recap(evicted)
+  let recap = list.map(recap(evicted), row.wrote)
   View(folded, recap, tail, list.append(folded, list.append(recap, tail)))
 }
 
-fn recap(evicted: List(types.Input)) -> List(types.Input) {
+fn recap(evicted: List(compaction.Row)) -> List(types.Input) {
   let excerpts =
     evicted
+    |> list.map(row.input)
     |> list.filter_map(fn(input) {
       case input {
         types.User(text) -> Ok(tool.excerpt(text, recap_chars_per_message))
@@ -543,7 +542,7 @@ fn recap(evicted: List(types.Input)) -> List(types.Input) {
 fn resume(
   saved: Option(Row),
   source: String,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> #(Option(Resumed), Bool) {
   case saved {
     None -> #(None, False)
@@ -551,16 +550,23 @@ fn resume(
       case string.split_once(cut_hash, cut_prefix) {
         Ok(#("", fingerprint)) -> {
           let state = State(summary, compaction.Cut(cutoff, fingerprint))
-          case compaction.resume(history, state.cut) {
-            Ok(#(evicted, tail)) -> #(
-              Some(Resumed(state, evicted, tail)),
-              False,
-            )
-            Error(Nil) -> #(None, True)
-          }
+          resume_cut(state, history)
         }
         _ -> resume_legacy(summary, cutoff, cut_hash, source, history)
       }
+  }
+}
+
+fn resume_cut(
+  state: State,
+  history: List(compaction.Row),
+) -> #(Option(Resumed), Bool) {
+  case compaction.resume(compaction.row_inputs(history), state.cut) {
+    Ok(#(evicted, _)) -> {
+      let #(evicted_rows, tail_rows) = list.split(history, list.length(evicted))
+      #(Some(Resumed(state, evicted_rows, tail_rows)), False)
+    }
+    Error(Nil) -> #(None, True)
   }
 }
 
@@ -569,21 +575,24 @@ fn resume_legacy(
   cutoff: Int,
   cut_hash: String,
   source: String,
-  history: List(types.Input),
+  history: List(compaction.Row),
 ) -> #(Option(Resumed), Bool) {
-  let #(evicted, tail) = list.split(history, cutoff)
+  let history_inputs = compaction.row_inputs(history)
+  let #(evicted_inputs, tail_inputs) = list.split(history_inputs, cutoff)
   let matches =
-    list.length(evicted) == cutoff
+    list.length(evicted_inputs) == cutoff
     && {
-      compaction.fingerprint(#(source, evicted)) == cut_hash
+      compaction.fingerprint(#(source, evicted_inputs)) == cut_hash
       // A hash saved before images were stored covered their
       // payload bytes; checking it reads them.
-      || has_images(evicted)
-      && image_codec.legacy_fingerprint(#(source, evicted)) == Ok(cut_hash)
+      || has_images(evicted_inputs)
+      && image_codec.legacy_fingerprint(#(source, evicted_inputs))
+      == Ok(cut_hash)
     }
-  case matches, tail {
+  let #(evicted, tail) = list.split(history, cutoff)
+  case matches, tail_inputs {
     True, [types.User(_), ..] | True, [types.UserImage(_, _), ..] -> {
-      let state = State(summary, compaction.cut_of(evicted))
+      let state = State(summary, compaction.cut_of(evicted_inputs))
       #(Some(Resumed(state, evicted, tail)), False)
     }
     _, _ -> #(None, True)

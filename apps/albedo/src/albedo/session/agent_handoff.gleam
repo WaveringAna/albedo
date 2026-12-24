@@ -20,6 +20,7 @@ import albedo_clock
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/note
@@ -112,7 +113,11 @@ pub fn branch(
   inputs: List(types.Input),
   wish: Option(String),
 ) -> Result(String, String) {
-  summarize(from, None, loop.branch_request(from.model, inputs, wish))
+  summarize(
+    from,
+    None,
+    loop.branch_request(from.model, compaction.unsourced(inputs), wish),
+  )
   |> result.map(fn(summary) { summary.text })
   |> result.map_error(fn(error) { error.reason })
 }
@@ -124,11 +129,12 @@ pub fn weight(
   from: Handoff,
   opened: keeper.Opened,
   entries: List(transcript.Entry),
-) -> Int {
-  sizing(from, opened, route(from, opened), entries).request(
-    list.map(entries, fn(entry) { entry.input }),
+) -> Result(Int, String) {
+  use rows <- result.try(row.history(entries))
+  Ok(
+    sizing(from, opened, route(from, opened), entries).request(rows)
+    |> size.total_tokens,
   )
-  |> size.total_tokens
 }
 
 /// The profile's upstream, with the window the agent reports for its
@@ -179,7 +185,8 @@ fn sizing(
   let newest = list.last(entries) |> result.map(fn(entry) { entry.input })
   let tools = [python_tool.tool().definition]
   compaction.Sizing(
-    request: fn(inputs) {
+    request: fn(rows) {
+      let inputs = compaction.row_inputs(rows)
       case held, newest == list.last(inputs) {
         Some(#(used, [])), True ->
           size.total([size.Measured(used, size.ReportedUsage)])
@@ -198,7 +205,6 @@ fn sizing(
       loop.row_sizes(runtime.ledger(from.host), from.session, route, rows)
     },
     notes: [],
-    history: fn() { preparation.sizing_history(entries) },
   )
 }
 
@@ -305,9 +311,10 @@ fn standalone(
   task: Option(String),
 ) -> Result(ask.Answer, ask.Failure) {
   let rows =
-    list.filter(request.evicted, fn(input) {
-      !compaction.superseded_note(input)
+    list.filter(request.evicted, fn(item) {
+      !compaction.superseded_note(row.input(item))
     })
+    |> list.map(row.input)
     |> list.map(compaction.render_summary_input)
   case keeper.scratch(from.keeper, keeper.Spec(..from.spec, system: "")) {
     Error(keeper.Stopped) -> Error(ask.Stopped)

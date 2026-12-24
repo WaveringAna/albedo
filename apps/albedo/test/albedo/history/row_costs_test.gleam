@@ -10,7 +10,7 @@ import albedo/session/session_fixture
 import albedo/storage/requests
 import albedo_model as types
 import albedo_model/size
-import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/store
 import albedo_sdk/transcript
 import albedo_sqlite
@@ -81,11 +81,16 @@ pub fn rows_are_priced_only_across_calls_of_one_projection_test() -> Nil {
   assert dict.get(costs, second_reply) == Ok(5)
   assert dict.get(costs, after) == Error(Nil)
   let text = types.Assistant("the same message")
-  let earlier = compaction.Row(text, Some(transcript.SourceRef("costs", reply)))
-  let later =
-    compaction.Row(text, Some(transcript.SourceRef("costs", second_reply)))
-  let copy = compaction.Row(text, None)
-  let foreign = compaction.Row(text, Some(transcript.SourceRef("other", reply)))
+  let make = fn(source) {
+    let entry =
+      transcript.Entry(text, None, None, None, Some(source), None, True)
+    let assert Ok([item]) = row.history([entry])
+    item
+  }
+  let earlier = make(transcript.SourceRef("costs", reply))
+  let later = make(transcript.SourceRef("costs", second_reply))
+  let copy = row.wrote(text)
+  let foreign = make(transcript.SourceRef("other", reply))
   let route = size.Route("", "model", size.by_bytes)
   let estimate = size.estimate(route, [text])
   assert loop.row_sizes(ledger, "costs", route, [earlier, later, copy, foreign])
@@ -97,5 +102,8 @@ pub fn rows_are_priced_only_across_calls_of_one_projection_test() -> Nil {
     ]
   assert loop.row_sizes(ledger, "costs", route, [later])
     == [size.Measured(5, size.ReportedUsage)]
+  // One stored row split into parts is not charged its whole cost per part.
+  assert loop.row_sizes(ledger, "costs", route, [earlier, earlier])
+    == [estimate, estimate]
   runtime.stop(host)
 }

@@ -16,9 +16,11 @@ import albedo_model as types
 import albedo_model/size
 import albedo_property
 import albedo_sdk/compaction.{type Context, type Prepared}
+import albedo_sdk/compaction/row
 import albedo_sdk/compaction_prompt
 import albedo_sdk/extension
 import albedo_sdk/store
+import albedo_sdk/transcript
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
@@ -96,7 +98,13 @@ fn scenario_generator() -> qcheck.Generator(Scenario) {
   )
 }
 
-const history = [types.User("old"), types.User("new")]
+fn history() -> List(compaction.Row) {
+  rows([types.User("old"), types.User("new")])
+}
+
+fn rows(inputs: List(types.Input)) -> List(compaction.Row) {
+  list.map(inputs, row.wrote)
+}
 
 /// What the strategy's own fold asks its summarizer for; a notes layer asks
 /// for its rewrite.
@@ -130,22 +138,35 @@ fn run(
     compaction.Strategy(
       name: "fake",
       project: fn(context: Context, _) {
-        process.send(log, Projected(context.force, context.current))
+        process.send(
+          log,
+          Projected(
+            context.force,
+            option.map(context.current, compaction.row_inputs),
+          ),
+        )
         let assert Ok(count) = process.receive(projections, 0)
         process.send(projections, count + 1)
         case list.contains(scenario.failing, count + 1), scenario.planned {
           True, _ -> Error("projection failed")
           False, False ->
-            Ok(compaction.View(view_inputs(), None, scenario.due, 0))
+            Ok(compaction.View(rows(view_inputs()), None, scenario.due, 0))
           False, True ->
             Ok(
-              compaction.Planned(view_inputs(), None, scenario.due, 0, fn() {
-                process.send(log, Advanced)
-                case scenario.compacts {
-                  Ok(_) -> Ok(compaction.View(view_inputs(), None, False, 0))
-                  Error(Nil) -> Error("planned compaction failed")
-                }
-              }),
+              compaction.Planned(
+                rows(view_inputs()),
+                None,
+                scenario.due,
+                0,
+                fn() {
+                  process.send(log, Advanced)
+                  case scenario.compacts {
+                    Ok(_) ->
+                      Ok(compaction.View(rows(view_inputs()), None, False, 0))
+                    Error(Nil) -> Error("planned compaction failed")
+                  }
+                },
+              ),
             )
         }
       },
@@ -156,7 +177,13 @@ fn run(
           }
           _ -> Nil
         }
-        process.send(log, Compacted(context.force, context.current))
+        process.send(
+          log,
+          Compacted(
+            context.force,
+            option.map(context.current, compaction.row_inputs),
+          ),
+        )
         list.each(purposes, summarize(context, _))
         case scenario.compacts {
           Ok(changed) -> Ok(changed)
@@ -184,7 +211,13 @@ fn run(
           })
         },
         compact: fn(context, _, prepared) {
-          process.send(log, LayerCompacted(layer, context.current))
+          process.send(
+            log,
+            LayerCompacted(
+              layer,
+              option.map(context.current, compaction.row_inputs),
+            ),
+          )
           summarize(context, compaction.NotesRewrite)
           Ok(add(prepared, layer))
         },
@@ -195,7 +228,7 @@ fn run(
       strategy,
       layers,
       context(scenario, ledger, log),
-      history,
+      history(),
       compaction.Lifecycle(
         before: fn(folding: compaction.Folding) {
           process.send(
@@ -232,7 +265,7 @@ fn summarize(context: Context, purpose: compaction.SummaryPurpose) -> Nil {
 fn add(prepared: Prepared, layer: Int) -> Prepared {
   compaction.Prepared(
     ..prepared,
-    inputs: list.append(prepared.inputs, [layer_input(layer)]),
+    rows: list.append(prepared.rows, [row.wrote(layer_input(layer))]),
   )
 }
 
@@ -316,7 +349,7 @@ fn expected(scenario: Scenario) -> #(Result(Prepared, Nil), List(Call)) {
       case fails(1), due {
         True, _ -> #(Error(Nil), [Projected(False, None)])
         False, False -> #(
-          Ok(compaction.Prepared(shown(layers), None, False, 0)),
+          Ok(compaction.Prepared(rows(shown(layers)), None, False, 0)),
           first,
         )
         False, True -> {
@@ -334,7 +367,7 @@ fn expected(scenario: Scenario) -> #(Result(Prepared, Nil), List(Call)) {
               list.append(calls, [before, Advanced]),
             )
             True, Ok(_) -> #(
-              Ok(compaction.Prepared(shown(layers), None, True, 0)),
+              Ok(compaction.Prepared(rows(shown(layers)), None, True, 0)),
               list.flatten([
                 calls,
                 [before, Advanced],
@@ -377,7 +410,7 @@ fn expected_compaction(
         True, True -> #(Error(Nil), list.append(calls, [After(False)]))
         True, False -> #(Error(Nil), calls)
         False, True -> #(
-          Ok(compaction.Prepared(shown(scenario.layers), None, True, 0)),
+          Ok(compaction.Prepared(rows(shown(scenario.layers)), None, True, 0)),
           list.flatten([
             calls,
             layer_compactions(scenario, current),
@@ -385,7 +418,7 @@ fn expected_compaction(
           ]),
         )
         False, False -> #(
-          Ok(compaction.Prepared(shown(scenario.layers), None, False, 0)),
+          Ok(compaction.Prepared(rows(shown(scenario.layers)), None, False, 0)),
           list.append(
             calls,
             list.map(int_range(scenario.layers), LayerProjected),
@@ -446,12 +479,15 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
       fn(_, _) { Ok(fn(prepared) { add(prepared, 0) }) },
       fn(_, _, prepared) {
         Ok(
-          compaction.Prepared(..prepared, inputs: [rewritten, ..prepared.inputs]),
+          compaction.Prepared(..prepared, rows: [
+            row.wrote(rewritten),
+            ..prepared.rows
+          ]),
         )
       },
     )
   let inputs = view_inputs()
-  let total = base.sizing.request(inputs)
+  let total = base.sizing.request(rows(inputs))
   let observation =
     compaction.sized_observation(
       "fake",
@@ -464,7 +500,7 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
       2,
       1,
     )
-  let view = compaction.View(inputs, Some(observation), True, 0)
+  let view = compaction.View(rows(inputs), Some(observation), True, 0)
   list.each([False, True], fn(planned) {
     let folds = process.new_subject()
     let strategy =
@@ -475,10 +511,16 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
             False -> Ok(view)
             True ->
               Ok(
-                compaction.Planned(inputs, Some(observation), True, 0, fn() {
-                  process.send(folds, Nil)
-                  Ok(view)
-                }),
+                compaction.Planned(
+                  rows(inputs),
+                  Some(observation),
+                  True,
+                  0,
+                  fn() {
+                    process.send(folds, Nil)
+                    Ok(view)
+                  },
+                ),
               )
           }
         },
@@ -489,9 +531,10 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
         True,
         compaction.no_horizon,
       )
-    let assert Ok(result) = compaction.prepare(strategy, [note], base, history)
+    let assert Ok(result) =
+      compaction.prepare(strategy, [note], base, history())
     let assert Some(final) = result.observation
-    let actual = base.sizing.request([rewritten, ..inputs])
+    let actual = base.sizing.request(rows([rewritten, ..inputs]))
     assert final.size == Some(actual)
     assert final.status == "compacted"
     assert final.trigger_tokens == Some(800)
@@ -502,4 +545,38 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
     assert process.receive(folds, 0) == Ok(Nil)
     assert process.receive(folds, 0) == Error(Nil)
   })
+}
+
+pub fn placeholder_row_is_refused_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let entry =
+    transcript.Entry(
+      types.User("old"),
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef("s", 0)),
+      None,
+      False,
+    )
+  let assert Ok([placeholder]) = row.history([entry])
+  let strategy =
+    compaction.Strategy(
+      "fake",
+      fn(_, _) { Ok(compaction.View([placeholder], None, False, 0)) },
+      fn(_, _) { Ok(False) },
+      True,
+      compaction.no_horizon,
+    )
+  let scenario =
+    Scenario(False, False, False, [], Ok(False), 0, None, False, False)
+  compaction.prepare(
+    strategy,
+    [],
+    context(scenario, ledger, process.new_subject()),
+    history(),
+  )
+  |> should.equal(Error(
+    "history row 0 is a placeholder from before the turn's cut",
+  ))
 }

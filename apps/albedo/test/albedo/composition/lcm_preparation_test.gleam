@@ -15,14 +15,17 @@ import albedo_lcm/graph
 import albedo_model as types
 import albedo_protect
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_sdk/transcript
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 import gleeunit/should
 
@@ -233,18 +236,28 @@ pub fn below_trigger_and_stored_prior_do_not_decode_archived_payloads_test() -> 
   should.be_true(string.contains(summary, "archived prefix"))
   // Only the two rows after the summary, which the request shows as the
   // provider reads them; the archived prefix is never decoded.
-  decodes |> should.equal(2)
+  decodes |> should.equal(0)
+  let history_rows =
+    row.history(
+      list.index_map(inputs, fn(input, index) {
+        transcript.Entry(
+          input,
+          None,
+          None,
+          None,
+          Some(transcript.SourceRef("preparation", index + 1)),
+          None,
+          True,
+        )
+      }),
+    )
+    |> result.unwrap([])
   let #(prior, decodes) =
     count_decodes(store.owner(ledger), fn() {
-      lcm.stored_prior(
-        lcm_storage(ledger),
-        "preparation",
-        compaction.unprojected,
-        inputs,
-      )
+      lcm.stored_prior(lcm_storage(ledger), "preparation", history_rows)
     })
   let assert Ok(_) = prior
-  decodes |> should.equal(2)
+  decodes |> should.equal(0)
   let assert Ok(_) =
     conversation.commit_from(
       ledger,
@@ -267,8 +280,7 @@ pub fn below_trigger_and_stored_prior_do_not_decode_archived_payloads_test() -> 
       )
     })
   failed |> should.equal(Error("compaction coding-lcm: summary unavailable"))
-  // Only the uncovered rows, the newest turn included to size the tail.
-  decodes |> should.equal(3)
+  decodes |> should.equal(0)
   graph.last_seq(lcm_storage(ledger), "preparation")
   |> should.equal(Ok(last.source.seq))
   let #(compacted, decodes) =
@@ -284,9 +296,7 @@ pub fn below_trigger_and_stored_prior_do_not_decode_archived_payloads_test() -> 
       )
     })
   let assert Ok(_) = compacted
-  // The same three rows, then the two the new leaf leaves uncovered, read
-  // once as the request shows them to size any relief.
-  decodes |> should.equal(5)
+  decodes |> should.equal(0)
   graph.last_seq(lcm_storage(ledger), "preparation")
   |> should.equal(Ok(last.source.seq + 2))
   runtime.stop(host)

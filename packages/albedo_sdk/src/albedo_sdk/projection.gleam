@@ -11,7 +11,7 @@ import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -118,12 +118,13 @@ fn project_replay(
     True, _ -> ahead(unfinished_inputs(item))
     False, True -> ahead([types.Replay(item)])
     False, False ->
-      project_portable_replay(item, protocol, pending_chat, ahead, carry)
+      project_portable_replay(item, entry, protocol, pending_chat, ahead, carry)
   }
 }
 
 fn project_portable_replay(
   item: types.ReplayItem,
+  entry: transcript.Entry,
   protocol: types.Protocol,
   pending_chat: ChatSemantic,
   ahead: fn(List(types.Input)) -> Result(List(transcript.Entry), String),
@@ -131,7 +132,7 @@ fn project_portable_replay(
 ) -> Result(List(transcript.Entry), String) {
   case types.replay_protocol(item), protocol {
     types.Responses, types.ChatCompletions ->
-      project_response_to_chat(item, pending_chat, carry)
+      project_response_to_chat(item, entry, pending_chat, carry)
     types.Responses, types.Responses -> {
       use inputs <- result.try(canonical_response(item))
       ahead(inputs)
@@ -146,15 +147,17 @@ fn project_portable_replay(
 
 fn project_response_to_chat(
   item: types.ReplayItem,
+  entry: transcript.Entry,
   pending_chat: ChatSemantic,
   carry: fn(ChatSemantic) -> Result(List(transcript.Entry), String),
 ) -> Result(List(transcript.Entry), String) {
   use semantic <- result.try(response_semantics(item))
   case semantic {
     ResponseReasoning("") -> carry(pending_chat)
-    ResponseReasoning(summary) -> carry(add_text(pending_chat, summary))
-    ResponseCall(call) -> carry(add_call(pending_chat, call))
-    ResponseText(text) -> carry(add_text(pending_chat, text))
+    ResponseReasoning(summary) ->
+      carry(add_text(pending_chat, summary, entry.source))
+    ResponseCall(call) -> carry(add_call(pending_chat, call, entry.source))
+    ResponseText(text) -> carry(add_text(pending_chat, text, entry.source))
   }
 }
 
@@ -244,7 +247,11 @@ fn response_call_semantics(
 }
 
 type ChatSemantic {
-  ChatSemantic(text: List(String), calls: List(types.ToolCall))
+  ChatSemantic(
+    text: List(String),
+    calls: List(types.ToolCall),
+    source: Option(transcript.SourceRef),
+  )
 }
 
 fn chat_semantics(item: types.ReplayItem) -> Result(ChatSemantic, String) {
@@ -285,7 +292,7 @@ fn chat_semantics(item: types.ReplayItem) -> Result(ChatSemantic, String) {
     Some(text) if text != "" -> [text]
     _ -> []
   }
-  Ok(ChatSemantic(list.flatten([summary, content, refusal]), parts.calls))
+  Ok(ChatSemantic(list.flatten([summary, content, refusal]), parts.calls, None))
 }
 
 fn reject_chat_semantics(
@@ -319,26 +326,34 @@ fn inspect_parts(
 }
 
 fn empty_chat() -> ChatSemantic {
-  ChatSemantic([], [])
+  ChatSemantic([], [], None)
 }
 
 /// A call joins the message being assembled.
-fn add_call(chat: ChatSemantic, call: types.ToolCall) -> ChatSemantic {
-  let ChatSemantic(text, calls) = chat
-  ChatSemantic(text, [call, ..calls])
+fn add_call(
+  chat: ChatSemantic,
+  call: types.ToolCall,
+  source: Option(transcript.SourceRef),
+) -> ChatSemantic {
+  let ChatSemantic(text, calls, _) = chat
+  ChatSemantic(text, [call, ..calls], source)
 }
 
 /// Answer text joins the message being assembled.
-fn add_text(chat: ChatSemantic, text: String) -> ChatSemantic {
-  let ChatSemantic(texts, calls) = chat
-  ChatSemantic([text, ..texts], calls)
+fn add_text(
+  chat: ChatSemantic,
+  text: String,
+  source: Option(transcript.SourceRef),
+) -> ChatSemantic {
+  let ChatSemantic(texts, calls, _) = chat
+  ChatSemantic([text, ..texts], calls, source)
 }
 
 fn chat_inputs(
   semantic: ChatSemantic,
   protocol: types.Protocol,
 ) -> Result(List(types.Input), String) {
-  let ChatSemantic(text, calls) = semantic
+  let ChatSemantic(text, calls, _) = semantic
   case protocol {
     types.ChatCompletions ->
       case calls {
@@ -362,7 +377,7 @@ fn flush_chat(
   projected: List(transcript.Entry),
   pending: ChatSemantic,
 ) -> Result(List(transcript.Entry), String) {
-  let ChatSemantic(text, calls) = pending
+  let ChatSemantic(text, calls, source) = pending
   case text, calls {
     [], [] -> Ok(projected)
     _, _ -> {
@@ -376,7 +391,7 @@ fn flush_chat(
           None,
           None,
           None,
-          None,
+          source,
           None,
           False,
         ),

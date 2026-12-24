@@ -5,8 +5,8 @@
 import albedo/acp_client/wire
 import albedo_model as types
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/message_content
-import albedo_sdk/transcript
 import gleam/bit_array
 import gleam/int
 import gleam/list
@@ -113,42 +113,10 @@ pub fn payload(image: types.Image) -> Result(String, Nil) {
   }
 }
 
-/// The rows a conversation that holds none of the session's turns is handed,
-/// from `entries`, the history oldest first as the session's strategy shows
-/// it. Two kinds of row are left out. A strategy that reads the transcript
-/// itself ends its view with the turn's own opening rows `opening`, which
-/// the turn sends as its prompt: they are the trailing rows no row of the
-/// history was matched to. And a capabilities note describes a system prompt
-/// the new conversation is not opened with.
-pub fn handed(
-  entries: List(transcript.Entry),
-  opening: List(types.Input),
-) -> List(transcript.Entry) {
-  unopened(list.reverse(entries), list.reverse(opening))
-  |> list.reverse
-  |> list.filter(fn(entry) { !compaction.superseded_note(entry.input) })
-}
-
-fn unopened(
-  newest_first: List(transcript.Entry),
-  opening: List(types.Input),
-) -> List(transcript.Entry) {
-  case newest_first, opening {
-    [transcript.Entry(input:, source: None, ..), ..rows], [opened, ..rest] ->
-      case spoken(input), spoken(opened) {
-        Some(row), Some(own) if row == own -> unopened(rows, rest)
-        _, _ -> newest_first
-      }
-    _, _ -> newest_first
-  }
-}
-
-/// What a person's row says.
-fn spoken(input: types.Input) -> Option(String) {
-  case input {
-    types.User(text) | types.UserImage(text, _) -> Some(text)
-    types.Assistant(_) | types.ToolOutput(..) | types.Replay(_) -> None
-  }
+/// `rows` with superseded notes left out, keeping each row's identity
+/// (including rows the strategy wrote).
+pub fn handed_rows(rows: List(row.Row)) -> List(row.Row) {
+  list.filter(rows, fn(row) { !compaction.superseded_note(row.input(row)) })
 }
 
 /// The session's earlier turns, oldest first, or nothing when `inputs`

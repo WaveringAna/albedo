@@ -37,6 +37,7 @@ import albedo_env/log
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/context_block
 import albedo_sdk/extension
 import albedo_sdk/hook
@@ -232,13 +233,7 @@ fn converse(
   let from = handoff(turn, spec, instructions, opened.about.pictures)
   use Handed(opened, earlier, shown) <- result.try(handed(from, opened, before))
   // The inspector reads what a new conversation would be handed.
-  let shown =
-    compaction.Prepared(
-      ..shown,
-      inputs: provider_request.match_entries(before, shown.inputs)
-        |> prompt.handed(turn.inputs)
-        |> list.map(fn(entry) { entry.input }),
-    )
+  let shown = compaction.Prepared(..shown, rows: prompt.handed_rows(shown.rows))
   let own = list.append(turn.inputs, added)
   // A conversation that holds the session's turns was measured by its agent
   // when it last reported, which says more than a strategy's estimate.
@@ -405,17 +400,18 @@ pub fn compact(
   ))
   // The projection keeps a verbatim tail, so everything before the shared
   // suffix is what the strategy's replacement stands in for.
-  let original = list.map(entries, fn(entry) { entry.input })
-  let suffix = compaction.common_suffix(original, shown.inputs)
-  let evicted = list.length(original) - suffix
-  let _published = case shown.compacted || evicted > 0 {
+  use original_rows <- result.try(row.history(entries))
+  let replaced = compaction.replaced(original_rows, shown.rows)
+  let suffix = list.length(original_rows) - replaced
+  let shown_inputs = compaction.row_inputs(shown.rows)
+  let _published = case shown.compacted || replaced > 0 {
     True ->
       turn.tools.publish(view.Compacted(
         shown.observation,
-        evicted,
+        replaced,
         model_request.display_text(list.take(
-          shown.inputs,
-          list.length(shown.inputs) - suffix,
+          shown_inputs,
+          list.length(shown_inputs) - suffix,
         )),
       ))
     False ->
@@ -669,33 +665,36 @@ fn handed(
   before: List(transcript.Entry),
 ) -> Result(Handed, Failure) {
   let turn = from.turn
-  let unfolded =
-    compaction.Prepared(
-      list.map(before, fn(entry) { entry.input }),
-      None,
-      False,
-      0,
-    )
+  use before_rows <- result.try(
+    row.history(before) |> result.map_error(RunFailed),
+  )
+  let unfolded = compaction.Prepared(before_rows, None, False, 0)
   use <- bool.guard(before == [], Ok(Handed(opened, [], unfolded)))
   // A fold that failed is not tried again until the conversation has
   // grown: nothing else changed, and trying spends the agent's prompts.
-  let weight = fn() { agent_handoff.weight(from.handoff, opened, before) }
-  let waits = case opened.unfolded {
-    Some(failed) -> !backoff.due(Some(failed), weight())
-    None -> False
+  let weight = fn() {
+    agent_handoff.weight(from.handoff, opened, before)
+    |> result.map_error(RunFailed)
   }
+  use waits <- result.try(case opened.unfolded {
+    None -> Ok(False)
+    Some(failed) ->
+      weight() |> result.map(fn(weight) { !backoff.due(Some(failed), weight) })
+  })
   use <- bool.lazy_guard(waits, fn() { kept(from, opened, before, unfolded) })
   let prepared =
     agent_handoff.prepare(from.handoff, opened, before, hook.Automatic)
-  case prepared, opened.unfolded {
-    Ok(_), Some(_) -> keeper.unfolded(turn.keeper, None)
+  use _ <- result.try(case prepared, opened.unfolded {
+    Ok(_), Some(_) -> Ok(keeper.unfolded(turn.keeper, None))
     Error(_), earlier ->
-      keeper.unfolded(turn.keeper, Some(backoff.failed(earlier, weight())))
-    Ok(_), None -> Nil
-  }
+      weight()
+      |> result.map(fn(weight) {
+        keeper.unfolded(turn.keeper, Some(backoff.failed(earlier, weight)))
+      })
+    Ok(_), None -> Ok(Nil)
+  })
   case prepared, opened.fresh {
-    Ok(shown), True ->
-      Ok(Handed(opened, earlier(before, shown, opened, turn.inputs), shown))
+    Ok(shown), True -> Ok(Handed(opened, earlier(shown, opened), shown))
     Ok(shown), False if shown.compacted -> {
       keeper.retire(turn.keeper, from.spec.ledger, turn.session)
       let _told =
@@ -704,7 +703,7 @@ fn handed(
           "the session's history was folded; its agent goes on in a new conversation that starts from the fold",
         ))
       use opened <- result.map(open(turn, from.spec))
-      Handed(opened, earlier(before, shown, opened, turn.inputs), shown)
+      Handed(opened, earlier(shown, opened), shown)
     }
     Ok(shown), False -> Ok(Handed(opened, since(before, opened), shown))
     Error(why), _ -> {
@@ -750,13 +749,11 @@ fn kept(
         ),
         Some(from.handoff.upstream),
         from.handoff.instructions,
-        unfolded.inputs,
+        before,
         None,
         None,
       )
-      |> result.map(fn(shown) {
-        Handed(opened, earlier(before, shown, opened, turn.inputs), shown)
-      })
+      |> result.map(fn(shown) { Handed(opened, earlier(shown, opened), shown) })
       |> result.map_error(RunFailed)
   }
 }
@@ -764,13 +761,11 @@ fn kept(
 /// The session's earlier turns as its strategy shows them, for a
 /// conversation that holds none of them.
 fn earlier(
-  before: List(transcript.Entry),
   shown: compaction.Prepared,
   opened: keeper.Opened,
-  opening: List(types.Input),
 ) -> List(wire.Block) {
-  provider_request.match_entries(before, shown.inputs)
-  |> prompt.handed(opening)
+  prompt.handed_rows(shown.rows)
+  |> list.map(row.entry)
   |> request_inputs
   |> prompt.history(prompt.takes(opened.about))
 }
@@ -811,7 +806,10 @@ fn request(
     turn.upstream.images,
     provider_request.kernel_prompt(turn.tools.prepared),
     result_view.fresh(),
-    provider_request.stamped_entries(list.append(shown.inputs, own), None),
+    list.append(
+      compaction.row_entries(shown.rows),
+      provider_request.stamped_entries(own, None),
+    ),
   )
 }
 

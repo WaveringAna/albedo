@@ -37,6 +37,7 @@ import albedo_process/memo
 import albedo_protect
 import albedo_sdk/command
 import albedo_sdk/compaction
+import albedo_sdk/compaction/row
 import albedo_sdk/context_block
 import albedo_sdk/extension
 import albedo_sdk/follow
@@ -1240,6 +1241,23 @@ pub fn compaction_name(prepared: Prepared) -> Option(String) {
   |> option.map(fn(strategy) { strategy.name })
 }
 
+fn synthetic_entries(
+  session: String,
+  inputs: List(types.Input),
+) -> List(transcript.Entry) {
+  list.index_map(inputs, fn(input, index) {
+    transcript.Entry(
+      input,
+      None,
+      None,
+      None,
+      Some(transcript.SourceRef(session, index + 1)),
+      None,
+      True,
+    )
+  })
+}
+
 /// Compaction sees only durable conversation. Extension context belongs to the
 /// system instructions, not the request history or durable transcript.
 pub fn prepare_history_with(
@@ -1259,7 +1277,7 @@ pub fn prepare_history_with(
     None,
     instructions,
     summarize,
-    history,
+    synthetic_entries(prepared.id, history),
     False,
     fn(_) { Nil },
     compaction.unprojected,
@@ -1267,7 +1285,7 @@ pub fn prepare_history_with(
     None,
     compaction.no_lifecycle,
   )
-  |> result.map(fn(prepared) { prepared.inputs })
+  |> result.map(fn(prepared) { compaction.row_inputs(prepared.rows) })
 }
 
 /// Whether the provider's catalog, or models.dev behind it, says the model
@@ -2304,7 +2322,7 @@ pub fn compact_history_scoped(
     None,
     instructions,
     summarize,
-    history,
+    synthetic_entries(prepared.id, history),
     True,
     fn(_) { Nil },
     compaction.unprojected,
@@ -2312,7 +2330,7 @@ pub fn compact_history_scoped(
     None,
     compaction.no_lifecycle,
   )
-  |> result.map(fn(prepared) { prepared.inputs })
+  |> result.map(fn(prepared) { compaction.row_inputs(prepared.rows) })
 }
 
 /// Prepare one provider request and its strategy-neutral inspection facts.
@@ -2329,7 +2347,7 @@ pub fn prepare_view_scoped(
   instructions: String,
   summarize: fn(compaction.SummaryRequest) ->
     Result(compaction.Summary, compaction.SummaryError),
-  history: List(types.Input),
+  history: List(transcript.Entry),
   force: Bool,
   compacting: fn(compaction.ProgressUpdate) -> Nil,
   project: compaction.Project,
@@ -2370,7 +2388,7 @@ pub fn project_view_scoped(
   source: String,
   route: Option(extension.Upstream),
   instructions: String,
-  history: List(types.Input),
+  history: List(transcript.Entry),
   sizing: Option(compaction.Sizing),
   history_upper: Option(Int),
 ) -> Result(compaction.Prepared, String) {
@@ -2418,26 +2436,29 @@ fn canonical_prefix(
   session: String,
   upper: Option(Int),
   users: Int,
-) -> Result(List(types.Input), String) {
+) -> Result(List(compaction.Row), String) {
   let storage = extension.unscoped(ledger)
   use snapshot <- result.try(sdk_history.snapshot(storage, session))
-  sdk_history.fold_sources(
-    storage,
-    snapshot,
-    0,
-    option.unwrap(upper, snapshot.upper),
-    #(users, []),
-    fn(acc, row) {
-      let #(remaining, inputs) = acc
-      let input = row.entry.input
-      case compaction.is_user(input), remaining {
-        True, 0 -> transcript.Stop(acc)
-        True, _ -> transcript.Continue(#(remaining - 1, [input, ..inputs]))
-        False, _ -> transcript.Continue(#(remaining, [input, ..inputs]))
-      }
-    },
+  use acc <- result.try(
+    sdk_history.fold_sources(
+      storage,
+      snapshot,
+      0,
+      option.unwrap(upper, snapshot.upper),
+      #(users, []),
+      fn(acc, row) {
+        let #(remaining, entries) = acc
+        let input = row.entry.input
+        let entry = transcript.Entry(..row.entry, source: Some(row.source))
+        case compaction.is_user(input), remaining {
+          True, 0 -> transcript.Stop(acc)
+          True, _ -> transcript.Continue(#(remaining - 1, [entry, ..entries]))
+          False, _ -> transcript.Continue(#(remaining, [entry, ..entries]))
+        }
+      },
+    ),
   )
-  |> result.map(fn(acc) { list.reverse(acc.1) })
+  row.history(list.reverse(acc.1))
 }
 
 fn view_scoped(
@@ -2449,7 +2470,7 @@ fn view_scoped(
   instructions: String,
   summarize: fn(compaction.SummaryRequest) ->
     Result(compaction.Summary, compaction.SummaryError),
-  history: List(types.Input),
+  history: List(transcript.Entry),
   force: Bool,
   compacting: fn(compaction.ProgressUpdate) -> Nil,
   project: compaction.Project,
@@ -2460,7 +2481,7 @@ fn view_scoped(
     compaction.Strategy,
     List(compaction.Notes),
     compaction.Context,
-    List(types.Input),
+    List(compaction.Row),
   ) -> Result(compaction.Prepared, String),
 ) -> Result(compaction.Prepared, String) {
   use _ <- result.try(owned_by(runtime, prepared.owner))
@@ -2477,6 +2498,7 @@ fn view_scoped(
     runtime.ledger,
     prepared.id,
   ))
+  use history <- result.try(row.history(history))
   case extension.compaction(enabled) {
     None if force -> Error("no compaction strategy is enabled")
     None -> Ok(compaction.Prepared(history, None, False, 0))
