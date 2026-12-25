@@ -1,7 +1,9 @@
 //// Generic OpenAI-compatible provider authentication and client construction.
 
 import albedo_ext_openai/accounts
+import albedo_ext_openai/embeddings
 import albedo_ext_openai/fast
+import albedo_http/buffered
 import albedo_model as types
 import albedo_model/cost
 import albedo_model/refusal
@@ -15,10 +17,12 @@ import albedo_openai/request as wire
 import albedo_openai/request_coding
 import albedo_openai/stream as reducer
 import albedo_sdk/extension
+import albedo_sdk/http
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/network_context
 import albedo_sdk/profiles as configuration
+import albedo_sdk/retrieval
 import albedo_sdk/rotation
 import albedo_sdk/sessions
 import albedo_sdk/settings
@@ -57,6 +61,7 @@ pub fn extension() -> extension.Extension {
           ..extension.blank_provider("openai"),
           resolve: Some(resolve),
           fast_mode: Some(fast_mode),
+          embed: Some(embed),
         ),
       ),
       extension.QuotaPlugin(
@@ -146,9 +151,7 @@ fn resolve(
       config.image_edge < 1,
       Error("imageEdge in config.json must be a positive number of pixels"),
     )
-    use extra_headers <- result.try(
-      headers.validate(config.headers, ["user-agent", "session-id"]),
-    )
+    use extra_headers <- result.try(own_headers(config))
     use codings <- result.try(request_coding.parse(config.request_encodings))
     let pool =
       pool_mode(
@@ -195,6 +198,64 @@ fn resolve(
       },
     )
   })
+}
+
+fn own_headers(config: Config) -> Result(List(headers.Header), String) {
+  headers.validate(config.headers, ["user-agent", "session-id"])
+}
+
+fn embed(
+  context: extension.ModelContext,
+  role: retrieval.Role,
+  texts: List(String),
+) -> Result(List(retrieval.Vector), String) {
+  use config <- result.try(configuration.settings(
+    context.home,
+    context.profile,
+    config_decoder(),
+  ))
+  use extra_headers <- result.try(own_headers(config))
+  let pool =
+    pool(
+      context.home,
+      context.profile,
+      context.session,
+      context.protocol,
+      context.keys,
+    )
+  use connection <- result.try(pool.current())
+  let client = connection.client
+  let authorization = case client.api_key {
+    "" -> []
+    key -> [#("authorization", "Bearer " <> key)]
+  }
+  let sent =
+    list.flatten([
+      authorization,
+      headers.identity(user_agent, context.session),
+      headers.expand(
+        extra_headers,
+        context.session,
+        lookup_session_name(context.storage, context.session),
+      ),
+    ])
+  let role = case fast.canonical(client.base_url) {
+    True -> None
+    False -> Some(role)
+  }
+  embeddings.embed(
+    fn(body) {
+      http.post_json(
+        model_catalog.root(client.base_url) <> "/embeddings",
+        sent,
+        body,
+        buffered.Timeouts(60_000, 10_000),
+      )
+    },
+    context.model,
+    role,
+    texts,
+  )
 }
 
 /// OpenRouter skips every upstream whose own cap is below a request's output

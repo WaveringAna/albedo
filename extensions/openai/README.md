@@ -21,6 +21,12 @@ Turn and title requests send `user-agent: albedo` and `session-id` (when the
 session ID contains only letters, digits, `-`, `.`, and `_`) without adding
 extra request-body fields.
 
+`embed` posts to `/embeddings` below the same endpoint, with the same key and
+headers. It names whether the texts are queries or documents as `input_type`,
+except to `api.openai.com`, and sends the request again without it when the
+server answers 400 or 422
+([`embeddings.gleam`](src/albedo_ext_openai/embeddings.gleam)).
+
 ## Profile settings
 
 In `config.json`, an `"openai"` profile accepts:
