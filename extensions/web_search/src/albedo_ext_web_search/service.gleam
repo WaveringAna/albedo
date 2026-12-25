@@ -45,7 +45,6 @@ fn listing() -> service.Listing(web_search.Provider) {
     order: preferred(),
     collection:,
     label: fn(provider: web_search.Provider) { provider.label },
-    title: "web search",
     summary: "the top provider searches; each one below is a fallback for when those above fail",
     empty_state: "no extension offers web search",
     kind: "web search",

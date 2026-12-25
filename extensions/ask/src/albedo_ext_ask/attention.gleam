@@ -68,7 +68,6 @@ fn listing() -> service.Listing(retrieval.Attender) {
     order: preferred(),
     collection:,
     label: fn(attender: retrieval.Attender) { attender.profile },
-    title: "attention",
     summary: "the top profile picks the lines that answer a question; each one below is a fallback for when those above fail",
     empty_state: "no saved profile can score lines, so they are matched by words",
     kind: "attention",

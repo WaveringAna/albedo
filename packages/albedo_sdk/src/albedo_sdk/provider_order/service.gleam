@@ -14,6 +14,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/string
 import mist
 
 pub type Listing(provider) {
@@ -22,10 +23,9 @@ pub type Listing(provider) {
     /// The path of the list. One provider's is below it, by name.
     collection: String,
     label: fn(provider) -> String,
-    title: String,
     summary: String,
     empty_state: String,
-    /// What the providers do, for refusals: "web search".
+    /// What the providers do, as the page's title and in refusals.
     kind: String,
     /// The `operationId` of a change.
     change_operation: String,
@@ -41,35 +41,31 @@ pub fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use providers <- result.try(
-    providers |> result.map_error(api.Failure(503, "settings_failed", _)),
-  )
+  use providers <- result.try(providers |> result.map_error(unavailable))
   let unsupported = "unsupported " <> listing.kind <> " method"
   case req.method, path {
     Get, [] -> {
-      use ranked <- result.try(
-        order.load(listing.order)
-        |> result.map(order.ranked(listing.order, providers, _))
-        |> result.map_error(api.Failure(503, "settings_failed", _)),
+      use preference <- result.try(
+        order.load(listing.order) |> result.map_error(unavailable),
       )
-      let entries = list.index_map(ranked, fn(entry, index) { #(entry, index) })
-      use client_page <- result.try(
-        page(listing, entries)
+      use actions <- result.map(
+        actions(listing)
         |> result.map_error(api.Failure(500, "invalid_client_declaration", _)),
       )
-      Ok(api.reply(
+      api.reply(
         200,
-        json.object([
-          #(
-            "items",
-            json.array(entries, fn(entry) {
-              resource(listing, entry.0, entry.1)
-            }),
+        client_api.collection(client_api.Page(
+          title: listing.kind,
+          summary: listing.summary,
+          empty_state: listing.empty_state,
+          glance: None,
+          actions:,
+          rows: rows(
+            listing,
+            order.ranked(listing.order, providers, preference),
           ),
-          #("next", json.null()),
-          #("page", client_page),
-        ]),
-      ))
+        )),
+      )
     }
     Post, [name] -> {
       use change <- result.try(
@@ -83,24 +79,22 @@ pub fn dispatch(
         |> result.map_error(change_failure(listing, _, name)),
       )
       invalidate([listing.collection], [], True)
-      let changed =
-        list.index_map(changed, fn(entry, index) { #(entry, index) })
-      use #(entry, index) <- result.try(
-        list.find(changed, fn(item) {
-          listing.order.name({ item.0 }.provider) == name
-        })
-        |> result.replace_error(api.Failure(404, "not_found", name)),
-      )
-      Ok(api.reply(
-        200,
-        json.object([#("resource", resource(listing, entry, index))]),
-      ))
+      rows(listing, changed)
+      |> list.find(fn(row) { row.id == name })
+      |> result.map(fn(row) {
+        api.reply(200, json.object([#("resource", row.resource)]))
+      })
+      |> result.replace_error(api.Failure(404, "not_found", name))
     }
     _, [] -> Ok(api.method_not_allowed([Get], unsupported))
     _, [_] -> Ok(api.method_not_allowed([Post], unsupported))
     _, _ ->
       Error(api.Failure(404, "not_found", listing.kind <> " resource not found"))
   }
+}
+
+fn unavailable(reason: String) -> api.Failure {
+  api.Failure(503, "settings_failed", reason)
 }
 
 fn change_failure(
@@ -115,7 +109,7 @@ fn change_failure(
         "not_found",
         "no " <> listing.kind <> " provider is called " <> name,
       )
-    order.Unsaved(reason) -> api.Failure(503, "settings_failed", reason)
+    order.Unsaved(reason) -> unavailable(reason)
   }
 }
 
@@ -128,77 +122,49 @@ fn change_decoder(change: String) -> decode.Decoder(order.Change) {
   }
 }
 
-fn resource(
+fn rows(
   listing: Listing(provider),
-  entry: order.Ranked(provider),
-  index: Int,
-) -> json.Json {
+  ranked: List(order.Ranked(provider)),
+) -> List(client_api.PageRow) {
+  use entry, index <- list.index_map(ranked)
   let name = listing.order.name(entry.provider)
-  json.object([
-    #("url", json.string(listing.collection <> "/" <> name)),
-    #(
-      "etag",
-      json.string(
-        "\""
-        <> listing.order.section
-        <> "-"
-        <> name
-        <> "-"
-        <> int.to_string(index + 1)
-        <> "-"
-        <> bool.to_string(entry.on)
-        <> "\"",
+  let label = listing.label(entry.provider)
+  let position = int.to_string(index + 1)
+  let #(badge, tone) = case entry.on {
+    True -> #(position, "active")
+    False -> #("off", "muted")
+  }
+  let etag =
+    [listing.order.section, name, position, bool.to_string(entry.on)]
+    |> string.join("-")
+  client_api.PageRow(
+    id: name,
+    text: label,
+    badge: Some(badge),
+    tone:,
+    detail: None,
+    resource: json.object([
+      #("url", json.string(listing.collection <> "/" <> name)),
+      #("etag", json.string("\"" <> etag <> "\"")),
+      #(
+        "value",
+        json.object([
+          #("name", json.string(name)),
+          #("label", json.string(label)),
+          #("position", json.int(index + 1)),
+          #("enabled", json.bool(entry.on)),
+        ]),
       ),
-    ),
-    #(
-      "value",
-      json.object([
-        #("name", json.string(name)),
-        #("label", json.string(listing.label(entry.provider))),
-        #("position", json.int(index + 1)),
-        #("enabled", json.bool(entry.on)),
-      ]),
-    ),
-  ])
-}
-
-fn page(
-  listing: Listing(provider),
-  entries: List(#(order.Ranked(provider), Int)),
-) -> Result(json.Json, String) {
-  use declared_actions <- result.try(
-    client_api.actions([
-      change(listing, "up", "move up", "alt+up"),
-      change(listing, "down", "move down", "alt+down"),
-      change(listing, "toggle", "turn on or off", "ctrl+t"),
     ]),
   )
-  Ok(
-    client_api.page(client_api.Page(
-      title: listing.title,
-      summary: listing.summary,
-      empty_state: listing.empty_state,
-      glance: None,
-      actions: declared_actions,
-      rows: list.map(entries, fn(entry) {
-        let #(ranked, index) = entry
-        client_api.PageRow(
-          id: listing.order.name(ranked.provider),
-          text: listing.label(ranked.provider),
-          badge: Some(case ranked.on {
-            True -> int.to_string(index + 1)
-            False -> "off"
-          }),
-          tone: case ranked.on {
-            True -> "active"
-            False -> "muted"
-          },
-          detail: None,
-          resource: resource(listing, ranked, index),
-        )
-      }),
-    )),
-  )
+}
+
+fn actions(listing: Listing(provider)) -> Result(client_api.Actions, String) {
+  client_api.actions([
+    change(listing, "up", "move up", "alt+up"),
+    change(listing, "down", "move down", "alt+down"),
+    change(listing, "toggle", "turn on or off", "ctrl+t"),
+  ])
 }
 
 fn change(

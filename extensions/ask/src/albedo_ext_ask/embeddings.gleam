@@ -62,12 +62,6 @@ fn section() -> settings.Section(Option(Model)) {
   )
 }
 
-fn save(
-  change: fn(Option(Model)) -> Option(Model),
-) -> Result(Option(Model), String) {
-  settings.update(section(), encode, fn(prior) { Ok(change(prior)) })
-}
-
 fn encode(pick: Option(Model)) -> List(settings.Edit) {
   case pick {
     None -> [settings.Remove("embeddings")]
@@ -110,18 +104,26 @@ fn show(
   embedders: List(retrieval.Embedder),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   use pick <- result.try(picked() |> result.map_error(unavailable))
-  let profiles = profiles(embedders, pick)
-  use page <- result.map(
-    page(profiles, pick)
+  use actions <- result.map(
+    actions()
     |> result.map_error(api.Failure(500, "invalid_client_declaration", _)),
   )
+  let names = list.map(embedders, fn(embedder) { embedder.profile })
+  // The chosen profile shows even when it is gone.
+  let profiles = case pick {
+    Some(Model(profile, _)) -> list.unique([profile, ..names])
+    None -> names
+  }
   api.reply(
     200,
-    json.object([
-      #("items", json.array(profiles, resource(_, pick))),
-      #("next", json.null()),
-      #("page", page),
-    ]),
+    client_api.collection(client_api.Page(
+      title: "embeddings",
+      summary: "one profile and model embeds text; when it is away, text is matched by words. Asking about a whole transcript sends all of its text there",
+      empty_state: "no saved profile can embed text",
+      glance: None,
+      actions:,
+      rows: list.map(profiles, row(_, pick)),
+    )),
   )
 }
 
@@ -139,15 +141,24 @@ fn choose(
     }),
   )
   use change <- result.try(case model {
-    None -> Ok(cleared(_, profile))
+    None ->
+      Ok(fn(prior) {
+        case chosen(profile, prior) {
+          Some(_) -> None
+          None -> prior
+        }
+      })
     Some(model) ->
       tried(embedders, Model(profile, model))
       |> result.map(fn(pick) { fn(_) { Some(pick) } })
   })
-  use pick <- result.map(save(change) |> result.map_error(unavailable))
+  use pick <- result.map(
+    settings.update(section(), encode, fn(prior) { Ok(change(prior)) })
+    |> result.map_error(unavailable),
+  )
   changed()
   daemon.invalidate([collection], [], True)
-  api.reply(200, json.object([#("resource", resource(profile, pick))]))
+  api.reply(200, json.object([#("resource", row(profile, pick).resource)]))
 }
 
 /// `pick` once it has embedded a word, so a model the profile does not serve
@@ -175,26 +186,6 @@ fn tried(
   })
 }
 
-/// The profiles that embed, and the chosen one when it is gone.
-fn profiles(
-  embedders: List(retrieval.Embedder),
-  pick: Option(Model),
-) -> List(String) {
-  let names = list.map(embedders, fn(embedder) { embedder.profile })
-  case pick {
-    Some(Model(profile, _)) -> list.unique([profile, ..names])
-    None -> names
-  }
-}
-
-/// `pick` without `profile`. Another profile's stays chosen.
-fn cleared(pick: Option(Model), profile: String) -> Option(Model) {
-  case chosen(profile, pick) {
-    Some(_) -> None
-    None -> pick
-  }
-}
-
 fn chosen(profile: String, pick: Option(Model)) -> Option(String) {
   case pick {
     Some(Model(name, model)) if name == profile -> Some(model)
@@ -202,25 +193,32 @@ fn chosen(profile: String, pick: Option(Model)) -> Option(String) {
   }
 }
 
-fn resource(profile: String, pick: Option(Model)) -> json.Json {
+fn row(profile: String, pick: Option(Model)) -> client_api.PageRow {
   let model = chosen(profile, pick)
-  json.object([
-    #("url", json.string(collection <> "/" <> profile)),
-    #("etag", json.string("\"" <> option.unwrap(model, "off") <> "\"")),
-    #(
-      "value",
-      json.object([
-        #("name", json.string(profile)),
-        #("model", json.nullable(model, json.string)),
-      ]),
-    ),
-  ])
+  client_api.PageRow(
+    id: profile,
+    text: profile,
+    badge: option.map(model, fn(_) { "on" }),
+    tone: case model {
+      Some(_) -> "active"
+      None -> "muted"
+    },
+    detail: model,
+    resource: json.object([
+      #("url", json.string(collection <> "/" <> profile)),
+      #("etag", json.string("\"" <> option.unwrap(model, "off") <> "\"")),
+      #(
+        "value",
+        json.object([
+          #("name", json.string(profile)),
+          #("model", json.nullable(model, json.string)),
+        ]),
+      ),
+    ]),
+  )
 }
 
-fn page(
-  profiles: List(String),
-  pick: Option(Model),
-) -> Result(json.Json, String) {
+fn actions() -> Result(client_api.Actions, String) {
   let choose = fn(id, label, key, fields, model) {
     client_api.Action(
       id:,
@@ -240,49 +238,26 @@ fn page(
       ),
     )
   }
-  use actions <- result.map(
-    client_api.actions([
-      choose(
-        "choose",
-        "embed with this profile",
-        "ctrl+t",
-        [
-          client_api.Field(
-            ..client_api.text_field("model", True),
-            description: "The embedding model, as the endpoint names it.",
-            default_binding: Some(client_api.Row("/resource/value/model")),
-          ),
-        ],
-        client_api.Form("/model"),
-      ),
-      choose(
-        "clear",
-        "match by words instead",
-        "ctrl+x",
-        [],
-        client_api.Literal(json.null()),
-      ),
-    ]),
-  )
-  client_api.page(client_api.Page(
-    title: "embeddings",
-    summary: "one profile and model embeds text; when it is away, text is matched by words. Asking about a whole transcript sends all of its text there",
-    empty_state: "no saved profile can embed text",
-    glance: None,
-    actions:,
-    rows: list.map(profiles, fn(profile) {
-      let model = chosen(profile, pick)
-      client_api.PageRow(
-        id: profile,
-        text: profile,
-        badge: option.map(model, fn(_) { "on" }),
-        tone: case model {
-          Some(_) -> "active"
-          None -> "muted"
-        },
-        detail: model,
-        resource: resource(profile, pick),
-      )
-    }),
-  ))
+  let model =
+    client_api.Field(
+      ..client_api.text_field("model", True),
+      description: "The embedding model, as the endpoint names it.",
+      default_binding: Some(client_api.Row("/resource/value/model")),
+    )
+  client_api.actions([
+    choose(
+      "choose",
+      "embed with this profile",
+      "ctrl+t",
+      [model],
+      client_api.Form("/model"),
+    ),
+    choose(
+      "clear",
+      "match by words instead",
+      "ctrl+x",
+      [],
+      client_api.Literal(json.null()),
+    ),
+  ])
 }

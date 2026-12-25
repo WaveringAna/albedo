@@ -225,6 +225,18 @@ fn glance(value: Glance) -> json.Json {
   ])
 }
 
+/// Encode a whole collection: `value` and the resource of each of its rows.
+pub fn collection(value: Page) -> json.Json {
+  json.object([
+    #(
+      "items",
+      json.preprocessed_array(list.map(value.rows, fn(row) { row.resource })),
+    ),
+    #("next", json.null()),
+    #("page", page(value)),
+  ])
+}
+
 /// Encode a resource page with validated actions and extension-owned row data.
 pub fn page(value: Page) -> json.Json {
   json.object([
