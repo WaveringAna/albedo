@@ -58,7 +58,9 @@ pub fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  service.dispatch(listing(), daemon.invalidate, daemon.attenders(), path, req)
+  let attenders =
+    result.map(daemon.finders(), fn(finders) { finders.attenders })
+  service.dispatch(listing(), daemon.invalidate, attenders, path, req)
 }
 
 fn listing() -> service.Listing(retrieval.Attender) {

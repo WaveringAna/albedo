@@ -47,15 +47,7 @@ pub fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
     fn() { [] },
     fn() { Ok([]) },
     fn() {
-      Ok(extension.attenders(
-        runtime.installed(host),
-        runtime.ledger(host),
-        "",
-        runtime.key_environment(host),
-      ))
-    },
-    fn() {
-      Ok(extension.embedders(
+      Ok(extension.finders(
         runtime.installed(host),
         runtime.ledger(host),
         "",

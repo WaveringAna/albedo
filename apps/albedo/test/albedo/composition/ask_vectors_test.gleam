@@ -52,7 +52,7 @@ type World {
     ledger: store.Store,
     storage: storage.Storage,
     filler: filler.Filler,
-    embedders: fn() -> List(retrieval.Embedder),
+    finders: fn() -> Result(retrieval.Finders, String),
     /// The texts of every request to embed documents.
     sent: Subject(List(String)),
   )
@@ -198,7 +198,7 @@ fn ask(
   session: String,
   question: String,
 ) -> Result(List(#(Int, Int)), String) {
-  near.find(world.storage, session, world.embedders, world.filler, question)
+  near.find(world.storage, session, world.finders, world.filler, question)
 }
 
 fn asked_rows(
@@ -338,13 +338,7 @@ fn with_world(test_body: fn(World) -> Nil) -> Nil {
   let storage = extension.storage_of(ask_extension, ledger)
   let assert Ok(filler) = filler.start(storage)
   let daemon = daemon_fixture.daemon(home, host)
-  test_body(World(
-    ledger:,
-    storage:,
-    filler:,
-    embedders: fn() { daemon.embedders() |> result.unwrap([]) },
-    sent:,
-  ))
+  test_body(World(ledger:, storage:, filler:, finders: daemon.finders, sent:))
   runtime.stop(host)
   scratch.cleanup(home)
 }

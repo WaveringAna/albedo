@@ -39,11 +39,11 @@ pub opaque type Filler {
   Filler(name: process.Name(Message))
 }
 
-type Embedders =
-  fn() -> List(retrieval.Embedder)
+type Finders =
+  fn() -> Result(retrieval.Finders, String)
 
 type Message {
-  Asked(session: String, embedders: Embedders)
+  Asked(session: String, finders: Finders)
   TurnEnded(session: String)
   Changed
   Step
@@ -58,7 +58,7 @@ type State {
     /// core has made its tables.
     changed: Bool,
     /// The sessions asked about since the daemon started.
-    known: Dict(String, Embedders),
+    known: Dict(String, Finders),
     /// Those that may have rows without vectors.
     waiting: List(String),
     /// Whether a `Step` is on its way.
@@ -102,8 +102,8 @@ fn run(
 }
 
 /// `session`'s whole transcript was asked about, so its rows need vectors.
-pub fn asked(filler: Filler, session: String, embedders: Embedders) -> Nil {
-  send(filler, Asked(session, embedders))
+pub fn asked(filler: Filler, session: String, finders: Finders) -> Nil {
+  send(filler, Asked(session, finders))
 }
 
 /// `session` may have new rows, which get vectors if it was asked about. What
@@ -123,8 +123,8 @@ fn send(filler: Filler, message: Message) -> Nil {
 
 fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   case message {
-    Asked(session, embedders) -> {
-      let known = dict.insert(state.known, session, embedders)
+    Asked(session, finders) -> {
+      let known = dict.insert(state.known, session, finders)
       let _begun = log_failure(begin(state.storage, session))
       State(..state, known:) |> queue(session)
     }
@@ -220,11 +220,11 @@ fn failed(state: State, reason: String) -> State {
 fn fill(state: State, session: String) -> Result(Bool, String) {
   use pick <- result.try(embeddings.picked())
   case pick, dict.get(state.known, session) {
-    Some(model), Ok(embedders) -> {
+    Some(model), Ok(finders) -> {
       use progress <- result.try(vectors.progress(state.storage, session, model))
       case progress {
         None -> Ok(False)
-        Some(at) -> fill_from(state.storage, session, model, embedders, at)
+        Some(at) -> fill_from(state.storage, session, model, finders, at)
       }
     }
     _, _ -> Ok(False)
@@ -235,12 +235,13 @@ fn fill_from(
   storage: storage.Storage,
   session: String,
   model: vectors.Model,
-  embedders: Embedders,
+  finders: Finders,
   at: Progress,
 ) -> Result(Bool, String) {
   use next <- result.try(next(storage, session, at))
   use <- bool.guard(next.rows == [], Ok(False))
-  use embed <- result.try(embeddings.embedder(embedders(), model))
+  use finders <- result.try(finders())
+  use embed <- result.try(embeddings.embedder(finders.embedders, model))
   vectors.cover(storage, model, at, next.progress, next.rows, in_requests(
     embed,
     _,

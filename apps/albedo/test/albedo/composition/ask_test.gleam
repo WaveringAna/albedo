@@ -67,8 +67,8 @@ fn attention_falls_to_the_next_profile_in_the_chosen_order() -> Nil {
   use fixture <- with_profiles
   let question = retrieval.Question("which?", "a file", lines)
   let score = fn() {
-    let assert Ok(attenders) = fixture.daemon.attenders()
-    attention.score(attenders, question)
+    let assert Ok(finders) = fixture.daemon.finders()
+    attention.score(finders.attenders, question)
   }
   // `down` sorts first and refuses, so `up` answers.
   assert score() == Ok(Some([0.25, 1.0]))
@@ -114,7 +114,8 @@ fn one_model_embeds_and_only_once_it_has_answered() -> Nil {
 
 fn a_role_is_sent_and_a_server_that_refuses_it_still_embeds() -> Nil {
   use fixture <- with_profiles
-  let assert Ok([lenient, strict]) = fixture.daemon.embedders()
+  let assert Ok(retrieval.Finders(embedders: [lenient, strict], ..)) =
+    fixture.daemon.finders()
   // The servers answer out of order, each vector led by its text's length.
   assert lenient.embed(
       "small",

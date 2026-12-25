@@ -137,7 +137,8 @@ fn route(
         )
         |> result.map_error(fn(message) { #("invalid", message) }),
       )
-      attention.score(context.attenders(), question)
+      context.finders()
+      |> result.try(fn(finders) { attention.score(finders.attenders, question) })
       |> result.map(json.nullable(_, json.array(_, json.float)))
       |> result.map_error(fn(message) { #("unavailable", message) })
     }
@@ -154,7 +155,7 @@ fn route(
       near.find(
         context.storage,
         context.session,
-        context.embedders,
+        context.finders,
         filler,
         question,
       )

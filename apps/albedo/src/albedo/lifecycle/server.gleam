@@ -1055,16 +1055,7 @@ fn daemon(
     },
     fn() {
       runtime.global(host)
-      |> result.map(extension.attenders(
-        _,
-        runtime.ledger(host),
-        "",
-        runtime.key_environment(host),
-      ))
-    },
-    fn() {
-      runtime.global(host)
-      |> result.map(extension.embedders(
+      |> result.map(extension.finders(
         _,
         runtime.ledger(host),
         "",

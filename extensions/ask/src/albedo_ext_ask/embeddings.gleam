@@ -89,9 +89,8 @@ pub fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use embedders <- result.try(
-    daemon.embedders() |> result.map_error(unavailable),
-  )
+  use finders <- result.try(daemon.finders() |> result.map_error(unavailable))
+  let embedders = finders.embedders
   case req.method, path {
     Get, [] -> show(embedders)
     Post, [profile] -> choose(daemon, changed, embedders, profile, req)

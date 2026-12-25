@@ -1195,9 +1195,8 @@ pub type Daemon {
     chats: fn(profiles.Provider) -> Bool,
     sessions: fn() -> List(session_info.Info),
     searches: fn() -> Result(List(web_search.Provider), String),
-    /// The saved profiles that score lines and that embed texts, by name.
-    attenders: fn() -> Result(List(retrieval.Attender), String),
-    embedders: fn() -> Result(List(retrieval.Embedder), String),
+    /// The saved profiles that score lines or embed texts (`finders`).
+    finders: fn() -> Result(retrieval.Finders, String),
     /// Announce committed changes to clients. This does not write feature state.
     invalidate: fn(List(String), List(String), Bool) -> Nil,
     /// Record a transcript note that `what` (the second argument) arrived here
@@ -1547,20 +1546,10 @@ fn gate(
   denied(fn() { capability.refusal(extension.name, wanted) })
 }
 
-fn gated_list(declared: Bool, values: List(a)) -> List(a) {
-  use <- bool.guard(declared, values)
-  []
-}
-
-fn gated_lister(declared: Bool, list: fn() -> List(a)) -> fn() -> List(a) {
-  use <- bool.guard(declared, list)
-  fn() { [] }
-}
-
 /// `context` with every capability `extension` does not declare replaced by
 /// a denying stand-in. Operations that answer a `Result` answer the refusal.
-/// The provider lists have no failing path, so a denied `Providers` empties
-/// them, and nothing is logged for it.
+/// `searches` and `imagegens` have no failing path, so a denied `Providers`
+/// empties them, and nothing is logged for it.
 pub fn gate_host(context: host.Context, extension: Extension) -> host.Context {
   let providers = declares(extension, capability.Providers)
   host.Context(
@@ -1568,11 +1557,19 @@ pub fn gate_host(context: host.Context, extension: Extension) -> host.Context {
     intake_port: gated_port(extension, context.intake_port),
     inbox: gated_inbox(extension, context.inbox),
     letters: gated_letters(extension, context.letters),
-    searches: gated_list(providers, context.searches),
-    embedders: gated_lister(providers, context.embedders),
-    attenders: gated_lister(providers, context.attenders),
+    searches: case providers {
+      True -> context.searches
+      False -> []
+    },
+    finders: {
+      use refusal <- gate(extension, capability.Providers, context.finders)
+      fn() { Error(refusal()) }
+    },
     worktrees: gated_worktrees(extension, context.worktrees),
-    imagegens: gated_list(providers, context.imagegens),
+    imagegens: case providers {
+      True -> context.imagegens
+      False -> []
+    },
     read_shell_output: gate(
       extension,
       capability.ShellOutput,
@@ -1673,12 +1670,8 @@ pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
       use refusal <- gate(extension, capability.Providers, daemon.searches)
       fn() { Error(refusal()) }
     },
-    attenders: {
-      use refusal <- gate(extension, capability.Providers, daemon.attenders)
-      fn() { Error(refusal()) }
-    },
-    embedders: {
-      use refusal <- gate(extension, capability.Providers, daemon.embedders)
+    finders: {
+      use refusal <- gate(extension, capability.Providers, daemon.finders)
       fn() { Error(refusal()) }
     },
     invalidate: gated_invalidate(extension, daemon.invalidate),
@@ -3473,37 +3466,38 @@ fn run_search(
   provider.search(web_search.Query(..query, storage: scope))
 }
 
-/// The saved profiles that can score lines, by name, asked for `session`.
-/// `keys` is the runtime's key environment. A profile whose extension is not
-/// among `installed` is left out.
-pub fn attenders(
+/// The saved profiles that can score lines or embed texts, by name, asked for
+/// `session`. `keys` is the runtime's key environment. A profile whose
+/// extension is not among `installed` is left out.
+pub fn finders(
   installed: List(Extension),
   ledger: store.Store,
   session: String,
   keys: KeyEnvironment,
-) -> List(retrieval.Attender) {
-  use extension, profile, provider <- each_profile(installed)
-  use attend <- option.map(provider.attend)
-  retrieval.Attender(profile.name, fn(question) {
-    profile_context(profile, profile.model, session, keys, ledger)
-    |> routed_model(extension, attend(_, question))
-  })
-}
-
-/// The saved profiles that can embed texts, as `attenders` lists those that
-/// score lines.
-pub fn embedders(
-  installed: List(Extension),
-  ledger: store.Store,
-  session: String,
-  keys: KeyEnvironment,
-) -> List(retrieval.Embedder) {
-  use extension, profile, provider <- each_profile(installed)
-  use embed <- option.map(provider.embed)
-  retrieval.Embedder(profile.name, fn(model, texts) {
-    profile_context(profile, model, session, keys, ledger)
-    |> routed_model(extension, embed(_, texts))
-  })
+) -> retrieval.Finders {
+  let saved =
+    profiles.providers(settings.home())
+    |> result.unwrap([])
+    |> list.filter_map(fn(profile) {
+      use extension <- result.try(named(installed, profile.extension))
+      use provider <- result.map(model_provider(extension))
+      #(extension, provider, profile_context(profile, session, keys, ledger))
+    })
+  retrieval.Finders(
+    attenders: list.filter_map(saved, fn(entry) {
+      let #(extension, provider, context) = entry
+      use attend <- result.map(option.to_result(provider.attend, Nil))
+      use question <- retrieval.Attender(context.profile)
+      routed_model(context, extension, attend(_, question))
+    }),
+    embedders: list.filter_map(saved, fn(entry) {
+      let #(extension, provider, context) = entry
+      use embed <- result.map(option.to_result(provider.embed, Nil))
+      use model, texts <- retrieval.Embedder(context.profile)
+      ModelContext(..context, model:)
+      |> routed_model(extension, embed(_, texts))
+    }),
+  )
 }
 
 /// Whether `profile` can run a session: its extension can, and it was not saved
@@ -3521,22 +3515,8 @@ pub fn runs_sessions(installed: List(Extension), provider: String) -> Bool {
   |> result.unwrap(True)
 }
 
-fn each_profile(
-  installed: List(Extension),
-  pick: fn(Extension, profiles.Provider, ModelProvider) -> Option(a),
-) -> List(a) {
-  profiles.providers(settings.home())
-  |> result.unwrap([])
-  |> list.filter_map(fn(profile) {
-    use extension <- result.try(named(installed, profile.extension))
-    use provider <- result.try(model_provider(extension))
-    pick(extension, profile, provider) |> option.to_result(Nil)
-  })
-}
-
 fn profile_context(
   profile: profiles.Provider,
-  model: String,
   session: String,
   keys: KeyEnvironment,
   ledger: store.Store,
@@ -3546,7 +3526,7 @@ fn profile_context(
     session:,
     profile: profile.name,
     provider: profile.extension,
-    model:,
+    model: profile.model,
     protocol: profile.protocol,
     effort: option.then(profile.effort, fn(level) {
       types.parse_effort(level) |> option.from_result

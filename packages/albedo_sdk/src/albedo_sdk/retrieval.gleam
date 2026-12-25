@@ -1,8 +1,7 @@
 //// What a model provider can do with text besides chat, for finding things in
 //// it: `attend` scores lines against a question, and `embed` turns texts into
 //// vectors. `extension.ModelProvider` says which of them a provider does, and
-//// `extension.attenders` and `extension.embedders` list the saved profiles
-//// that can.
+//// `extension.finders` lists the saved profiles that can.
 
 /// Lines and what to look for in them.
 pub type Question {
@@ -35,6 +34,11 @@ pub type Scores =
 /// A text as numbers. Only vectors of one model compare.
 pub type Vector =
   List(Float)
+
+/// The saved profiles that can do either, by name.
+pub type Finders {
+  Finders(attenders: List(Attender), embedders: List(Embedder))
+}
 
 /// A saved profile that scores lines.
 pub type Attender {

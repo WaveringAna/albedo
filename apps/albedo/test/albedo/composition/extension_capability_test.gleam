@@ -55,6 +55,7 @@ import albedo_sdk/mail as sdk_mail
 import albedo_sdk/peers
 import albedo_sdk/profiles
 import albedo_sdk/request_history as requests
+import albedo_sdk/retrieval
 import albedo_sdk/search
 import albedo_sdk/selection as sdk_selection
 import albedo_sdk/session_control
@@ -522,8 +523,7 @@ fn host_context(world: World) -> host.Context {
     own,
     "/work",
     [coerce(1)],
-    fn() { [coerce(2)] },
-    fn() { [coerce(4)] },
+    fn() { Ok(retrieval.Finders([], [])) },
     worktree.capability([], []),
     [coerce(3)],
     fn(_) { Nil },
@@ -567,8 +567,7 @@ fn daemon(world: World) -> extension.Daemon {
     fn(_) { True },
     fn() { [coerce(1)] },
     fn() { Ok([]) },
-    fn() { Ok([]) },
-    fn() { Ok([]) },
+    fn() { Ok(retrieval.Finders([], [])) },
     fn(_, _, _) { process.send(world.heard, "invalidate") },
     fn(_, _) { process.send(world.heard, "tell_refused") },
     fn(_) { Some("host") },
@@ -673,11 +672,11 @@ fn contexts(
     #(
       "host.Context",
       [
-        "inbox", "letters", "session", "workspace", "searches", "attenders",
-        "embedders", "worktrees", "imagegens", "progress", "read_shell_output",
-        "send_mail", "ask_moved", "correspondents", "session_state", "control",
-        "stage_media", "kernel_resources", "origins", "peers", "invalidate",
-        "storage", "intake_port",
+        "inbox", "letters", "session", "workspace", "searches", "finders",
+        "worktrees", "imagegens", "progress", "read_shell_output", "send_mail",
+        "ask_moved", "correspondents", "session_state", "control", "stage_media",
+        "kernel_resources", "origins", "peers", "invalidate", "storage",
+        "intake_port",
       ],
       record_values(host_context(world)),
       fn(fixture) {
@@ -688,9 +687,9 @@ fn contexts(
       "extension.Daemon",
       [
         "home", "inbox", "upstream", "models", "efforts", "model_info", "chats",
-        "sessions", "searches", "attenders", "embedders", "invalidate",
-        "tell_refused", "moved_host", "session_state", "control", "intake_port",
-        "kernel_jobs", "hosts", "origins", "linked_summaries", "storage",
+        "sessions", "searches", "finders", "invalidate", "tell_refused",
+        "moved_host", "session_state", "control", "intake_port", "kernel_jobs",
+        "hosts", "origins", "linked_summaries", "storage",
       ],
       record_values(daemon(world)),
       fn(fixture) {
@@ -888,11 +887,8 @@ fn host_service_fields(world: World) -> List(Call) {
     on_host(world, "searches", [capability.Providers], fn(c) {
       present(c.searches != [])
     }),
-    on_host(world, "attenders", [capability.Providers], fn(c) {
-      present(c.attenders() != [])
-    }),
-    on_host(world, "embedders", [capability.Providers], fn(c) {
-      present(c.embedders() != [])
+    on_host(world, "finders", [capability.Providers], fn(c) {
+      outcome(c.finders())
     }),
     on_host(world, "imagegens", [capability.Providers], fn(c) {
       present(c.imagegens != [])
@@ -949,11 +945,8 @@ fn daemon_catalog_fields(world: World) -> List(Call) {
     on_daemon(world, "searches", [capability.Providers], fn(d) {
       outcome(d.searches())
     }),
-    on_daemon(world, "attenders", [capability.Providers], fn(d) {
-      outcome(d.attenders())
-    }),
-    on_daemon(world, "embedders", [capability.Providers], fn(d) {
-      outcome(d.embedders())
+    on_daemon(world, "finders", [capability.Providers], fn(d) {
+      outcome(d.finders())
     }),
     on_daemon(world, "chats", [capability.Models], fn(d) {
       present(d.chats(fixture_profile()))

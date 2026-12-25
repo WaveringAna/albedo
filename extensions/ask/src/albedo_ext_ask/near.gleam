@@ -23,7 +23,7 @@ const count = 100
 pub fn find(
   storage: storage.Storage,
   session: String,
-  embedders: fn() -> List(retrieval.Embedder),
+  finders: fn() -> Result(retrieval.Finders, String),
   filler: Filler,
   question: String,
 ) -> Result(List(#(Int, Int)), String) {
@@ -31,8 +31,9 @@ pub fn find(
   case pick {
     None -> Ok([])
     Some(model) -> {
-      filler.asked(filler, session, embedders)
-      use embed <- result.try(embeddings.embedder(embedders(), model))
+      filler.asked(filler, session, finders)
+      use finders <- result.try(finders())
+      use embed <- result.try(embeddings.embedder(finders.embedders, model))
       use progress <- result.try(vectors.progress(storage, session, model))
       case progress {
         None -> Ok([])
