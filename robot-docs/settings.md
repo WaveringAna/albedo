@@ -131,8 +131,10 @@ reads it into `profiles.Agent` on both `Provider` and `SavedProfile`, and
 - `mode` is the value of the agent's `mode` option, such as `plan` for `agy`. It
   is optional and written by hand: no client asks for it, and a client that
   saves the profile keeps it. Without it the agent keeps its own.
-- `flavor` accepts only `antigravity`, which marks Google's `agy acp`. Without
-  it the agent is a generic one.
+- `flavor` names an agent the daemon starts
+  [in a way of its own](acp-client.md#system-prompt): `antigravity` for Google's
+  `agy acp` or `omp` for `omp acp`. Any other value is refused. Without it the
+  agent is a generic one.
 - `models` lists up to 256 model ids. It is optional and written by hand: no
   client asks for it, and a client that saves the profile keeps it. A model
   picker lists it only while the agent cannot be asked for its own models. See

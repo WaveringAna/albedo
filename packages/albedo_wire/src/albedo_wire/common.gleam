@@ -596,6 +596,7 @@ pub fn provider_agent_patch_decoder() -> decode.Decoder(ProviderAgentPatch) {
 
 pub type ProviderAgentPatchFlavor {
   ProviderAgentPatchFlavorAntigravity
+  ProviderAgentPatchFlavorOmp
 }
 
 pub fn provider_agent_patch_flavor_to_string(
@@ -603,6 +604,7 @@ pub fn provider_agent_patch_flavor_to_string(
 ) -> String {
   case value {
     ProviderAgentPatchFlavorAntigravity -> "antigravity"
+    ProviderAgentPatchFlavorOmp -> "omp"
   }
 }
 
@@ -611,6 +613,7 @@ pub fn provider_agent_patch_flavor_from_string(
 ) -> Result(ProviderAgentPatchFlavor, Nil) {
   case value {
     "antigravity" -> Ok(ProviderAgentPatchFlavorAntigravity)
+    "omp" -> Ok(ProviderAgentPatchFlavorOmp)
     _ -> Error(Nil)
   }
 }

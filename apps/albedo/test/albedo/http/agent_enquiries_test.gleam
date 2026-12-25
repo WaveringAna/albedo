@@ -166,6 +166,11 @@ pub fn a_saved_profile_is_asked_with_its_change_merged_test() -> Nil {
       ],
       flavor: profiles.Antigravity,
     )
+  // The enquiry is of the agent as a turn would start it, so a flavor the
+  // form chose reaches it.
+  let change =
+    dynamic.properties([#(dynamic.string("flavor"), dynamic.string("omp"))])
+  assert with(Some(change)) == profiles.Agent(..saved, flavor: profiles.OhMyPi)
 }
 
 /// A model picker asks an agent it has not heard from, once, and never has

@@ -237,11 +237,13 @@ pub fn encode_provider_agent(value: ProviderAgent) -> json.Json {
 
 pub type ProviderAgentFlavor {
   ProviderAgentFlavorAntigravity
+  ProviderAgentFlavorOmp
 }
 
 pub fn provider_agent_flavor_to_string(value: ProviderAgentFlavor) -> String {
   case value {
     ProviderAgentFlavorAntigravity -> "antigravity"
+    ProviderAgentFlavorOmp -> "omp"
   }
 }
 
@@ -250,6 +252,7 @@ pub fn provider_agent_flavor_from_string(
 ) -> Result(ProviderAgentFlavor, Nil) {
   case value {
     "antigravity" -> Ok(ProviderAgentFlavorAntigravity)
+    "omp" -> Ok(ProviderAgentFlavorOmp)
     _ -> Error(Nil)
   }
 }

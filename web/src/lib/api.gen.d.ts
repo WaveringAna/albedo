@@ -3897,7 +3897,7 @@ export interface components {
             /** @description The agent's mode option, written by hand. Null keeps the agent's own. */
             mode: string | null;
             /** @description Which agent this is, for features only that agent has. Null is any agent. */
-            flavor: "antigravity" | null;
+            flavor: ("antigravity" | "omp") | null;
             /** @description Model ids written by hand, which GET /models lists only while the agent cannot be asked for its own. */
             models: string[];
             /** @description Another profile, which sends the session's own requests, such as titles and side questions. It must not run an agent itself. */
@@ -3965,7 +3965,7 @@ export interface components {
                 [key: string]: components["schemas"]["ValueSource"] | null;
             } | null;
             mode?: string | null;
-            flavor?: "antigravity" | null;
+            flavor?: ("antigravity" | "omp") | null;
             models?: string[] | null;
             fallback?: components["schemas"]["ID"] | null;
         };

@@ -732,6 +732,17 @@ pub fn a_profile_patch_writes_and_removes_an_agent_test() -> Nil {
       \"flavor\": null, \"models\": [], \"fallback\": null}",
   ))
 
+  // Each agent the daemon starts in a way of its own is saved by its name.
+  list.each(["antigravity", "omp"], fn(flavor) {
+    set_agent(home, "b", "{\"flavor\": \"" <> flavor <> "\"}")
+    |> should_equal(Ok(""))
+    saved(home, "config.json", ["providers", "b", "agent", "flavor"])
+    |> should_equal(dynamic.string(flavor))
+    projected_agent(home, "b")
+    |> decode.run(decode.at(["flavor"], decode.string))
+    |> should_equal(Ok(flavor))
+  })
+
   set_agent(home, "b", "null") |> should_equal(Ok(""))
   saved(home, "config.json", ["providers", "b"])
   |> decode.run(decode.dict(decode.string, decode.dynamic))
