@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from albedo_api import Host, PythonApi, Record
 from albedo_api import resolved as _resolved
-from albedo_prompt_values import CompactionPolicy, PromptSet, PromptSource, normalize
+from albedo_prompt_values import PromptSet, decode
 
 
 @dataclass
@@ -27,39 +27,6 @@ def _as_dict(value: object, label: str) -> dict[str, object]:
     if not isinstance(value, dict):
         raise TypeError(f"expected dict for {label}, got {type(value).__name__}")
     return value
-
-
-def _prompt_source(raw: object) -> PromptSource:
-    data = _as_dict(raw, "prompt source")
-    name = data["name"]
-    path = data["path"]
-    workspace = data.get("workspace")
-    source_id = data.get("id")
-    revision = data.get("revision")
-    if not isinstance(name, str) or not isinstance(path, str):
-        raise TypeError("prompt source name and path must be strings")
-    if workspace is not None and not isinstance(workspace, str):
-        raise TypeError("prompt source workspace must be str or None")
-    if source_id is not None and not isinstance(source_id, str):
-        raise TypeError("prompt source id must be str or None")
-    if revision is not None and type(revision) is not int:
-        raise TypeError("prompt source revision must be int or None")
-    return PromptSource(
-        name=name,
-        path=path,
-        workspace=workspace,
-        id=source_id,
-        revision=revision,
-    )
-
-
-def _compaction_policy(raw: object) -> CompactionPolicy:
-    data = _as_dict(raw, "compaction policy")
-    mode = data["mode"]
-    instructions = data["instructions"]
-    if not isinstance(mode, str) or not isinstance(instructions, str):
-        raise TypeError("compaction mode and instructions must be strings")
-    return CompactionPolicy(mode=mode, instructions=instructions)
 
 
 class Personas:
@@ -83,23 +50,7 @@ class Personas:
         arguments: dict[str, object] = {"id": id.strip()}
         if workspace is not None:
             arguments["workspace"] = workspace
-        prompts = _as_dict(await _host()("personas.load", arguments), "personas.load")
-        raw_sources = prompts.get("sources", [])
-        if not isinstance(raw_sources, list):
-            raise TypeError("personas.load sources must be a list")
-        sources = tuple(_prompt_source(item) for item in raw_sources)
-        system = prompts.get("system")
-        if system is not None and not isinstance(system, str):
-            raise TypeError("personas.load system must be str or None")
-        raw_compaction = prompts.get("compaction")
-        compaction = _compaction_policy(raw_compaction) if raw_compaction else None
-        return normalize(
-            PromptSet(
-                system=system,
-                compaction=compaction,
-                sources=sources,
-            )
-        )
+        return decode(await _host()("personas.load", arguments), "personas.load")
 
 
 personas = Personas()

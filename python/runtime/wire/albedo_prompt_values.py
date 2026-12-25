@@ -214,3 +214,26 @@ def compose(*values: PromptLike) -> PromptSet:
         policy,
         derived,
     )
+
+
+def decode(raw: object, label: str) -> PromptSet:
+    """A prompt set as a host route returns it; the values check their fields."""
+    if not isinstance(raw, dict):
+        raise TypeError(f"expected dict for {label}, got {type(raw).__name__}")
+    sources, policy = raw.get("sources", []), raw.get("compaction")
+    if not isinstance(sources, list) or not all(isinstance(s, dict) for s in sources):
+        raise TypeError(f"{label} sources must be a list of dicts")
+    if policy and not isinstance(policy, dict):
+        raise TypeError(f"{label} compaction must be a dict")
+    return PromptSet(
+        system=raw.get("system"),
+        compaction=CompactionPolicy(policy["mode"], policy["instructions"])
+        if policy
+        else None,
+        sources=tuple(
+            PromptSource(
+                s["name"], s["path"], s.get("workspace"), s.get("id"), s.get("revision")
+            )
+            for s in sources
+        ),
+    )
