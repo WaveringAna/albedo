@@ -195,30 +195,25 @@ async def answer(message: dict[str, object]) -> None:
     """Run one `session_hook` frame's hooks and answer the daemon's wait. A
     frame resent after a reconnect is dropped while its run is under way or
     once its wait is over."""
-    payload = message["payload"]
-    if not isinstance(payload, dict):
-        raise TypeError(f"expected payload dict, got {type(payload).__name__}")
-    nonce, event, subject = payload["nonce"], payload["event"], payload["subject"]
-    hooks, bound, deadline = (
-        payload["hooks"],
-        payload["bound_ms"],
-        payload["deadline_ms"],
-    )
-    if not (
-        isinstance(nonce, str)
-        and isinstance(event, str)
-        and isinstance(subject, str)
-        and isinstance(hooks, list)
-        and isinstance(bound, int)
-        and isinstance(deadline, int)
-    ):
-        raise TypeError("malformed session_hook payload")
+    match message["payload"]:
+        case {
+            "nonce": str() as nonce,
+            "event": str() as event,
+            "subject": str() as subject,
+            "hooks": list() as hooks,
+            "bound_ms": int() as bound,
+            "deadline_ms": int() as deadline,
+            "input": str() as given_json,
+        }:
+            pass
+        case _:
+            raise TypeError("malformed session_hook payload")
     if nonce in _INFLIGHT or time.time() * 1000 > deadline:
         return
     host = state.host
     if host is None:
         return
-    given = json.loads(str(payload["input"]))
+    given = json.loads(given_json)
     matched = [
         hook
         for hook in hooks

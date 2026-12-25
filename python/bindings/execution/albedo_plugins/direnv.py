@@ -49,21 +49,25 @@ def _decode_export(stdout: str) -> dict[str, object]:
     return change if isinstance(change, dict) else {}
 
 
+def _export(direnv: str, here: Path | str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603 -- vetted direnv export command
+        [direnv, "export", "json"],
+        cwd=here,
+        env=dict(os.environ),
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT,
+        check=False,
+    )
+
+
 def _unload_blocked_env(direnv: str) -> dict[str, object]:
     # A changed .envrc is blocked, but direnv's JSON still describes the
     # old environment. Ask direnv to leave it from a directory with no
     # .envrc before applying that stale export.
     try:
         with tempfile.TemporaryDirectory() as empty:
-            unload = subprocess.run(  # noqa: S603 -- vetted direnv export command
-                [direnv, "export", "json"],
-                cwd=empty,
-                env=dict(os.environ),
-                capture_output=True,
-                text=True,
-                timeout=TIMEOUT,
-                check=False,
-            )
+            unload = _export(direnv, empty)
     except OSError, subprocess.TimeoutExpired:
         return {}
     return _decode_export(unload.stdout)
@@ -105,15 +109,7 @@ def refresh() -> None:
         return
     try:
         with albedo_trace.unobserved():
-            done = subprocess.run(  # noqa: S603 -- vetted direnv export command
-                [_STATE.direnv, "export", "json"],
-                cwd=here,
-                env=dict(os.environ),
-                capture_output=True,
-                text=True,
-                timeout=TIMEOUT,
-                check=False,
-            )
+            done = _export(_STATE.direnv, here)
     except subprocess.TimeoutExpired:
         print(
             f"direnv: gave up loading .envrc for {here} after {TIMEOUT} s; "

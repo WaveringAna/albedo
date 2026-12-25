@@ -15,6 +15,7 @@ to command mode -- only rem.run() -- and says so at connect.
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import secrets
@@ -172,58 +173,27 @@ def _settings() -> dict[str, str]:
     }
 
 
-def _resolve_host(
-    host: str | None,
-) -> tuple[str, dict[str, str] | None]:
-    if host is not None:
-        return host, None
-    env_host = os.environ.get("ALBEDO_SSH") or None
-    if env_host is not None:
-        return env_host, None
-    settings = _settings()
-    settings_host = settings.get("host")
-    if settings_host is None:
-        raise RemoteError(
-            "no remote target: pass host=, call remote.configure(), "
-            'set $ALBEDO_SSH, or add a "remote" section to extensions.json'
-        )
-    return settings_host, settings
-
-
-def _apply_settings_defaults(
-    target: dict[str, str | None],
-    settings: dict[str, str] | None,
-    *,
-    fill_cwd: bool,
-    python: str | None,
-) -> str | None:
-    if not fill_cwd and python is not None:
-        return python
-    resolved_settings = _settings() if settings is None else settings
-    if fill_cwd:
-        target["remote_cwd"] = resolved_settings.get("remoteCwd")
-    if python is None:
-        return resolved_settings.get("python")
-    return python
-
-
 def resolve(
     host: str | None = None, remote_cwd: str | None = None, python: str | None = None
 ) -> dict[str, str | None]:
     """The target a connection runs against, or a misuse error naming every source."""
-    settings: dict[str, str] | None = None
-    use_configured_target = host is None and bool(configured)
-    if use_configured_target:
+    settings = functools.cache(_settings)  # read once, and only when needed
+    if host is None and configured:
         target = dict(configured)
     else:
-        resolved_host, settings = _resolve_host(host)
-        target = parse_target(resolved_host)
+        if host is None:
+            host = os.environ.get("ALBEDO_SSH") or settings().get("host")
+        if host is None:
+            raise RemoteError(
+                "no remote target: pass host=, call remote.configure(), "
+                'set $ALBEDO_SSH, or add a "remote" section to extensions.json'
+            )
+        target = parse_target(host)
+        if remote_cwd is None and target["remote_cwd"] is None:
+            target["remote_cwd"] = settings().get("remoteCwd")
     if remote_cwd is not None:
         target["remote_cwd"] = remote_cwd
-    use_settings_cwd = not use_configured_target and target["remote_cwd"] is None
-    target["python"] = _apply_settings_defaults(
-        target, settings, fill_cwd=use_settings_cwd, python=python
-    )
+    target["python"] = python if python is not None else settings().get("python")
     return target
 
 
@@ -812,17 +782,7 @@ class RemoteConnection:
             return
         for key in [key for key, held in self._unsent.items() if held is frame]:
             del self._unsent[key]
-        then = frame.get("then")
-        if isinstance(then, list):
-            for entry in then:
-                if isinstance(entry, dict) and isinstance(
-                    entry_id := entry.get("id"), str
-                ):
-                    waiting = self._pending.get(entry_id)
-                    if waiting is not None and not waiting.done():
-                        waiting.set_exception(
-                            RemoteLost("the call it follows was never sent")
-                        )
+        self._fail_chained_calls(frame, "the call it follows was never sent")
 
     async def invoke(
         self,
@@ -893,21 +853,15 @@ class RemoteConnection:
             self._placeholders[call_id] = placeholder
 
     def _fail_chained_calls(
-        self, frame: dict[str, object], error: BaseException
+        self, frame: dict[str, object], why: str, error: BaseException | None = None
     ) -> None:
         then = frame.get("then")
-        if not isinstance(then, list):
-            return
-        for entry in then:
-            if not isinstance(entry, dict):
-                continue
-            entry_id = entry.get("id")
-            if not isinstance(entry_id, str):
-                continue
-            waiting = self._pending.get(entry_id)
+        for entry in then if isinstance(then, list) else []:
+            entry_id = entry.get("id") if isinstance(entry, dict) else None
+            waiting = self._pending.get(entry_id) if isinstance(entry_id, str) else None
             if waiting is not None and not waiting.done():
                 waiting.set_exception(
-                    RemoteLost(f"the call it follows was not sent: {error}")
+                    RemoteLost(why if error is None else f"{why}: {error}")
                 )
 
     async def _exchange(
@@ -931,7 +885,9 @@ class RemoteConnection:
                 try:
                     await self._send(frame)
                 except BaseException as error:
-                    self._fail_chained_calls(frame, error)
+                    self._fail_chained_calls(
+                        frame, "the call it follows was not sent", error
+                    )
                     raise
             try:
                 reply = await asyncio.wait_for(future, timeout)
