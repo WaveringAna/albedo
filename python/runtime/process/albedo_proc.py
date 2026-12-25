@@ -17,7 +17,7 @@ import struct
 import subprocess
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Protocol
 lazy import tempfile
@@ -178,11 +178,9 @@ class Termination:
 
     def as_json(self) -> dict[str, object]:
         return {
-            "pgid": self.pgid,
+            **asdict(self),
             "signals": list(self.signals),
-            "gone": self.gone,
             "failures": list(self.failures),
-            "note": self.note,
         }
 
 
@@ -212,8 +210,7 @@ def darwin_start(pid: int) -> str | None:
     size = ctypes.c_size_t(len(buffer))
     if LIBC.sysctl(mib, 4, buffer, ctypes.byref(size), None, 0) != 0 or size.value < 12:
         return None
-    seconds, micros = struct.unpack_from("=qi", buffer.raw)
-    return f"{seconds}.{micros:06d}"
+    return _darwin_kinfo_start(buffer.raw, 0)
 
 
 KINFO_PROC_SIZE = 648  # sizeof(struct kinfo_proc) on 64-bit Darwin
@@ -311,19 +308,9 @@ def table() -> list[tuple[int, int, int, bool]] | None:
             return None
         # Darwin has no /proc. Ask its process table; EPERM alone never means dead.
         try:
-            result = subprocess.run(
-                [
-                    "/bin/ps",
-                    "-A",
-                    "-o",
-                    "pid=",
-                    "-o",
-                    "ppid=",
-                    "-o",
-                    "pgid=",
-                    "-o",
-                    "stat=",
-                ],
+            columns = ("pid=", "ppid=", "pgid=", "stat=")
+            result = subprocess.run(  # noqa: S603 -- vetted ps argv list
+                ["/bin/ps", "-A", *[*("-o", column) for column in columns]],
                 capture_output=True,
                 text=True,
                 timeout=0.5,
