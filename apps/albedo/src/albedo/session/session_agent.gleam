@@ -269,6 +269,7 @@ fn converse(
             takes:,
             text_bytes: text_bytes(turn),
             steers: opened.about.steers,
+            result_pictures: turn.choice.flavor != profiles.OhMyPi,
             prompt: prompt.led(opened.unsaid, earlier, said),
             tools: tool_step.ToolStep(
               ..turn.tools,

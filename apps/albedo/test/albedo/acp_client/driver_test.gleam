@@ -242,6 +242,7 @@ fn play(
       // Every other scene's prompts are shorter than this.
       text_bytes: Some(64),
       steers: string.starts_with(prompt, "steers"),
+      result_pictures: !string.contains(prompt, "pictures apart"),
       prompt: [wire.Text(prompt)],
       tools: ToolStep(
         host:,

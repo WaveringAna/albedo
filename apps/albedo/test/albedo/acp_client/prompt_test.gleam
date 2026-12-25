@@ -101,14 +101,23 @@ pub fn audio_and_video_go_as_blocks_the_agent_takes_test() -> Nil {
 
 pub fn a_results_clips_become_a_prompt_and_its_pictures_do_not_test() -> Nil {
   let takes = prompt.Takes(True, True, True)
+  let both = [picture(), clip("audio/mpeg")]
   // Pictures ride in the result itself, so they make no prompt.
-  assert prompt.clips([picture()], takes) == []
-  assert prompt.clips([picture(), clip("audio/mpeg")], takes)
+  assert prompt.apart([picture()], True) == #([], [picture()])
+  assert prompt.attached([], takes) == []
+  let #(ahead, left) = prompt.apart(both, True)
+  assert left == [picture()]
+  assert prompt.attached(ahead, takes)
     == [
       wire.Text("Tool result media:"),
       wire.Audio("audio/mpeg", "AAAA"),
     ]
-  assert list.map([picture(), clip("audio/wav")], prompt.clip) == [False, True]
+  // An agent that shows its model none of a result's pictures, as `omp`,
+  // is sent them ahead of it too.
+  assert prompt.apart(both, False) == #(both, [])
+  let assert [wire.Text(_), wire.Image(..), wire.Audio(..)] =
+    prompt.attached(both, takes)
+  Nil
 }
 
 pub fn a_session_holds_only_the_clip_types_its_agent_takes_test() -> Nil {

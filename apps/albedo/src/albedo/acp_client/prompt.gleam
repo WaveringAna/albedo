@@ -53,14 +53,24 @@ pub fn blocks(inputs: List(types.Input), takes: Takes) -> List(wire.Block) {
   })
 }
 
-/// The prompt that carries the audio and video among a python result's
-/// `images`, or nothing when it holds none. An agent keeps a clip of an MCP
-/// result in a file its model is not shown, and a clip of a prompt reaches
-/// the model.
-pub fn clips(images: List(types.Image), takes: Takes) -> List(wire.Block) {
-  case list.filter(images, clip) {
+/// A python result's `images` as those sent in a prompt ahead of the result
+/// and those left in it. An agent keeps a clip of an MCP result in a file its
+/// model is not shown, and a clip of a prompt reaches the model. Pictures
+/// stay in the result unless the agent shows its model none of them there
+/// (`result_pictures`), as `omp` does not.
+pub fn apart(
+  images: List(types.Image),
+  result_pictures: Bool,
+) -> #(List(types.Image), List(types.Image)) {
+  list.partition(images, fn(image) { clip(image) || !result_pictures })
+}
+
+/// The prompt that carries `found`, the attachments of a python result sent
+/// ahead of it, or nothing when there are none.
+pub fn attached(found: List(types.Image), takes: Takes) -> List(wire.Block) {
+  case found {
     [] -> []
-    found -> [
+    _ -> [
       wire.Text(types.attached_label(found)),
       ..list.map(found, shown(_, takes))
     ]
@@ -68,7 +78,7 @@ pub fn clips(images: List(types.Image), takes: Takes) -> List(wire.Block) {
 }
 
 /// Whether `image` is audio or video.
-pub fn clip(image: types.Image) -> Bool {
+fn clip(image: types.Image) -> Bool {
   types.media_kind(image) != types.Picture
 }
 

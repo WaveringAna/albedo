@@ -77,6 +77,9 @@ pub type AgentTurn {
     /// Whether the agent takes words into a running turn through
     /// `wire.steering_method`.
     steers: Bool,
+    /// Whether the agent shows its model the pictures of an MCP result.
+    /// `omp` does not, so a cell's pictures go to it as a prompt's.
+    result_pictures: Bool,
     prompt: List(wire.Block),
     /// The turn's commit, publish, kernel and progress callbacks.
     tools: ToolStep,
@@ -429,12 +432,14 @@ fn serve(
   let quiet = state.turn.quieted()
   // A clip goes to the agent as a prompt, ahead of the result: sent while
   // the call is still open it steers the agent, whose model then reads the
-  // result and the clip together.
-  let #(clips, pictures) = list.partition(served.images, prompt.clip)
+  // result and the clip together. So does a picture, for an agent that
+  // shows its model none of an MCP result's.
+  let #(apart, pictures) =
+    prompt.apart(served.images, state.turn.result_pictures)
   let state = case boundary, quiet, asking {
     Gone, _, _ | _, True, [] -> state
     _, _, _ ->
-      case prompt.clips(clips, state.turn.takes) {
+      case prompt.attached(apart, state.turn.takes) {
         [] -> state
         blocks -> prompted(state, blocks) |> steered_by
       }

@@ -358,11 +358,17 @@ a prompt.
 A python result's pictures ride in the MCP result. Its audio and video do not:
 `agy` keeps a clip of an MCP result in a file and shows its model only the path,
 and it drops MCP audio content. The driver sends them as a prompt
-(`prompt.clips`) before it answers the call, so the prompt steers the agent and
-its model reads the result and the clips together. `agy` answers the prompt it
-was working on once it has taken the new one, which takes it several seconds for
-a video, so the driver holds the result until then, for at most 45 seconds. A
-stop during that wait still ends the turn.
+(`prompt.apart`, `prompt.attached`) before it answers the call, so the prompt
+steers the agent and its model reads the result and the clips together. `agy`
+answers the prompt it was working on once it has taken the new one, which takes
+it several seconds for a video, so the driver holds the result until then, for
+at most 45 seconds. A stop during that wait still ends the turn.
+
+`omp` shows its model none of an MCP result's pictures, though it reports them
+in the call's `rawOutput`: its model named a colour the picture did not have. So
+the `omp` flavor's pictures go ahead of the result too
+(`AgentTurn.result_pictures`), through `_session/steering`, and the result
+carries none.
 
 The clip types a session may hold come from the profile's route
 (`Upstream.images.media`), narrowed to what the agent's prompt capabilities

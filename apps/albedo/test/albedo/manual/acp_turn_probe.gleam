@@ -96,6 +96,7 @@ pub fn main() -> Nil {
         takes: prompt.takes(about),
         text_bytes: Some(prompt.antigravity_text_bytes),
         steers: about.steers,
+        result_pictures: True,
         prompt: [
           wire.Text(case albedo_env.get("ALBEDO_PROBE_PROMPT") {
             "" ->
