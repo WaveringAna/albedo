@@ -18,6 +18,7 @@ ALTER TABLE sessions ADD COLUMN usage_cache_drift_tokens INTEGER;
 ALTER TABLE sessions ADD COLUMN usage_spent TEXT;
 ALTER TABLE sessions ADD COLUMN effort TEXT;
 ALTER TABLE sessions ADD COLUMN prepared_head INTEGER;
+ALTER TABLE sessions ADD COLUMN prompt_warm_until INTEGER;
 ALTER TABLE sessions ADD COLUMN name TEXT;
 ALTER TABLE sessions ADD COLUMN input_order INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE sessions ADD COLUMN created_at INTEGER;

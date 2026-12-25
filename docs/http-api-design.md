@@ -586,14 +586,14 @@ the candidate and reconciles kernel ownership, stopping or fencing the kernel as
 needed. Failure does not imply rollback. Use the returned loaded revision and
 fresh session observations.
 
-Success preserves the Python namespace and pinned prompt prefix, except where an
-extension's declared lifecycle requires restart. The result includes loaded
-revision, restart requirements, and warnings. Model reload reports success or
-failure per provider and keeps old catalog data where refresh failed. It also
-reloads cache policy, reported separately as `cache_policy` with state and
-failure. A session-only reload returns `null` for `cache_policy`. `both` returns
-these outcomes explicitly, so one confirmed refresh is not hidden by failure of
-the other.
+Success preserves the Python namespace, except where an extension's declared
+lifecycle requires restart, and the sent prompt prefix while the provider may
+still hold it cached. The result includes loaded revision, restart requirements,
+and warnings. Model reload reports success or failure per provider and keeps old
+catalog data where refresh failed. It also reloads cache policy, reported
+separately as `cache_policy` with state and failure. A session-only reload
+returns `null` for `cache_policy`. `both` returns these outcomes explicitly, so
+one confirmed refresh is not hidden by failure of the other.
 
 #### Kernel upgrade and restart
 

@@ -13,6 +13,7 @@ import albedo/runtime
 import albedo/runtime/clip_cost
 import albedo/session/session_agent
 import albedo/session/session_history
+import albedo/session/session_prompt
 import albedo/session/session_provider
 import albedo/session/session_state
 import albedo/session/session_submission
@@ -564,7 +565,9 @@ pub fn start(
   messages: Messages(message),
 ) -> session_state.State(message) {
   let state = case work {
-    turn.Turn(..) -> session_submission.membership(state, run_id)
+    turn.Turn(..) ->
+      session_submission.membership(state, run_id)
+      |> session_prompt.release_expired_pin(runtime.tools(prepared))
     _ -> state
   }
   // A turn, a compaction and a branch summary reach the agent, which

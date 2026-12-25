@@ -76,6 +76,48 @@ composition and releases the old prompt pin for the next request. Stored legacy
 persona snapshots retain their former effective identity instructions and
 historical assistant labels.
 
+## Prompt changes in a live session
+
+A reload, or a composition prepared afresh after an unload or a daemon restart,
+can change the instructions or context blocks of a session that already sent
+them. While the provider may still hold the sent prompt in its cache, the
+session pins that prompt and appends a `capabilities changed` note that quotes
+the changes. The pin is released when one of these happens:
+
+- Compaction replaces more of the history the prompt was cached with.
+- A turn starts after the prompt's cache has run out.
+- The tool set or the selected prompt changes.
+
+When the cache has already run out, a changed prompt is sent as it is, and the
+note only says that it supersedes earlier notes. A running turn keeps the prompt
+it started with.
+
+`sessions.prompt_warm_until` holds the time after which no provider can hold the
+prompt. Only a lifetime that a request asked for with its cache marks, as Claude
+requests do, has such an end. A provider that caches by itself, such as OpenAI,
+promises none, so a call to one saves a time that never comes and the pin holds
+until compaction. A session with no saved time counts as cached too.
+
+The model loop's [`keep_warm`](../apps/albedo/src/albedo/model_loop/loop.gleam)
+saves the time before each call that carries the prompt goes out, side questions
+and warming pings included, and again when the call ends. A provider may report
+usage only when a response ends, so a stopped or crashed call could otherwise
+warm the cache unseen. A call whose time cannot be saved is not sent. The time
+only moves later while the prompt stays the same, so a switch to a shorter
+lifetime does not bring it forward.
+
+The time is the longest lifetime the call asked for plus ten minutes, which
+covers the provider's own retries before the call goes out and small clock
+differences between hosts that a session moves between. A build from before the
+column does not move the time, so running one in between can replace a cached
+prompt once.
+
+[`session_prompt.gleam`](../apps/albedo/src/albedo/session/session_prompt.gleam)
+owns the pin and the notes. It saves the pin, the note and the prompt the model
+was told about in one transaction, which looks at the time again before it
+releases a pin. If that fails, the sent prompt stays pinned and the change is
+announced the next time the session reloads or its composition is prepared.
+
 ## Local API
 
 The session request handler in

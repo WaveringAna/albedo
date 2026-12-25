@@ -93,6 +93,13 @@ pub const tierless = "tierless"
 /// A catalog's model of this name is on a route that keeps conversations.
 pub const keeping = "keeping"
 
+/// A catalog's model of this name asks the provider to keep its system prompt
+/// for an hour and its last input for five minutes; `brief` asks for five
+/// minutes alone. Any other asks for nothing, so its cache has no known end.
+pub const hourly = "hourly"
+
+pub const brief = "brief"
+
 /// A request with the effort and tier its upstream was resolved with.
 type Sent =
   #(types.Request, Option(types.Effort), Option(String))
@@ -244,7 +251,7 @@ fn upstream(
   script: Subject(ScriptMessage),
   effort: Option(types.Effort),
   tier: Option(String),
-  keeps_threads: Bool,
+  model: String,
 ) -> extension.Upstream {
   extension.Upstream(
     endpoint: "scripted",
@@ -268,14 +275,23 @@ fn upstream(
     },
     explain: fn(_) { None },
     account: fn() { None },
-    cache_marks: fn(_) { [] },
+    cache_marks: fn(_) {
+      case model {
+        _ if model == hourly -> [
+          types.CacheMark(types.SystemSpan, 3600),
+          types.CacheMark(types.InputSpan(0), 300),
+        ]
+        _ if model == brief -> [types.CacheMark(types.SystemSpan, 300)]
+        _ -> []
+      }
+    },
     images: types.any_images,
     output: extension.NoCeiling,
     resolved_effort: None,
     model_info: None,
     count: None,
     files: None,
-    keeps_threads:,
+    keeps_threads: model == keeping,
   )
 }
 
@@ -357,12 +373,7 @@ pub fn provider_extension(
           case context.provider == provider {
             True ->
               Some(
-                Ok(upstream(
-                  script,
-                  context.effort,
-                  context.tier,
-                  context.model == keeping,
-                )),
+                Ok(upstream(script, context.effort, context.tier, context.model)),
               )
             False -> None
           }

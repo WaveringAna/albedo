@@ -141,7 +141,9 @@ fn prepared_opened(
   hooks: OpenedHooks(message),
 ) -> State(message) {
   case state.booting, outcome {
-    None, Ok(prepared) -> session_state.State(..state, prepared: Some(prepared))
+    None, Ok(prepared) ->
+      session_state.State(..state, prepared: Some(prepared))
+      |> session_prompt.reconcile_prompt
     None, Error(_) -> state
     Some(_), Error(error) -> kernel_opened(state, Error(error), hooks)
     Some(#(_, parked)), Ok(prepared) ->

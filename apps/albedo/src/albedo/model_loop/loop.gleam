@@ -1526,6 +1526,13 @@ fn call(
         )
       let text_limit = repetition.text_limit()
       runaway.reset()
+      let marks = state.upstream.cache_marks(request)
+      // Saved before the call goes out: one that is stopped or crashes can warm
+      // the cache without reporting anything.
+      use _ <- result.try(
+        keep_warm(state, request, marks, started)
+        |> result.map_error(types.InvalidRequest),
+      )
       let observation = case kind {
         requests.Turn -> metrics.start(state.upstream.protocol)
         _ -> None
@@ -1555,13 +1562,15 @@ fn call(
       metrics.finish(observation, outcome)
       whole_output(outcome, trace, kind, publish)
       let finished = requests.now()
+      let _logged =
+        keep_warm(state, request, marks, finished)
+        |> result.map_error(log.warning)
       let reported = stream_trace.reported(trace)
       // A failed call costs what its stream last metered.
       let usage = case streamed {
         Ok(turn) -> turn.usage
         Error(_) -> reported.usage
       }
-      let marks = state.upstream.cache_marks(request)
       // The account label is read after the attempt: rotation records which
       // account served while the request streams.
       let row =
@@ -1637,6 +1646,32 @@ fn call(
     accepted_timeouts,
   )
   |> restart_or(restart)
+}
+
+/// Beyond the lifetime a call asked for: the provider's own retries can hold a
+/// call back about a minute before it goes out, and clocks differ a little.
+const warmth_spare_ms = 600_000
+
+/// Saves how long the provider may keep the prompt this call carries, counted
+/// from `from`. Only a lifetime the call asked for has an end; nobody promises
+/// one for what a provider caches by itself.
+fn keep_warm(
+  state: CallContext,
+  request: types.Request,
+  marks: List(types.CacheMark),
+  from: Int,
+) -> Result(Nil, String) {
+  // A call that asks for no caching carries a prompt of its own.
+  use <- bool.guard(when: !request.options.cache, return: Ok(Nil))
+  let lifetimes = list.map(marks, fn(mark) { mark.ttl_seconds })
+  let until = case list.reduce(lifetimes, int.max) {
+    Ok(seconds) -> from + seconds * 1000 + warmth_spare_ms
+    Error(Nil) -> conversation.warm_for_good
+  }
+  conversation.extend_prompt_warmth(state.ledger, state.session, until)
+  |> result.map_error(fn(error) {
+    "the end of the prompt's cache could not be saved: " <> error
+  })
 }
 
 fn report_sent_turn(

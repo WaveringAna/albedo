@@ -1,6 +1,7 @@
 //// Reconfigure a session's extensions without losing its prompt or namespace.
 
 import albedo/composition/selection
+import albedo/history/conversation
 import albedo/observation/bus
 import albedo/observation/events as view
 import albedo/runtime
@@ -10,8 +11,8 @@ import albedo/session/session_namespace
 import albedo/session/session_prompt
 import albedo/session/session_state
 import albedo/session/turn
+import albedo/storage/requests
 import albedo_model as types
-import albedo_sdk/context_block
 import albedo_sdk/extension
 import gleam/bool
 import gleam/list
@@ -74,12 +75,18 @@ fn apply(
     when: turn.running(state.activity) != None || state.booting != None,
     return: #(state, Error("session must be idle to reload")),
   )
-  let previous = case retain_prompt {
-    True -> runtime.peek_prompt(state.host, state.info.id)
-    False -> None
+  let told = case retain_prompt {
+    True -> session_prompt.told_prompt(state)
+    False -> Ok(None)
   }
-  let previous_tools =
-    option.map(session_state.composition(state), runtime.tools)
+  use told <- told_or_refused(state, told)
+  let previous = option.map(told, fn(told) { told.0 })
+  let previous_tools = case told {
+    Some(#(_, tools)) -> Some(tools)
+    None ->
+      session_state.composition(state)
+      |> option.map(fn(kernel) { requests.tools_hash(runtime.tools(kernel)) })
+  }
   case run() {
     runtime_state.ApplyFailed(kernel, error) -> {
       let state =
@@ -106,11 +113,24 @@ fn apply(
   }
 }
 
+/// A reload that cannot tell which prompt the model knows is refused: it could
+/// replace one that is still cached.
+fn told_or_refused(
+  state: session_state.State(message),
+  told: Result(told, String),
+  next: fn(told) -> #(session_state.State(message), Result(Reloaded, String)),
+) -> #(session_state.State(message), Result(Reloaded, String)) {
+  case told {
+    Ok(told) -> next(told)
+    Error(error) -> #(state, Error(error))
+  }
+}
+
 fn finish_applied(
   state: session_state.State(message),
   reason: String,
-  previous: Option(#(String, List(context_block.ContextBlock))),
-  previous_tools: Option(List(types.Tool)),
+  previous: Option(conversation.PinnedPrompt),
+  previous_tools: Option(String),
   kernel: Option(runtime.Session),
   tools: List(types.Tool),
   loaded_revision: Option(String),
@@ -134,10 +154,17 @@ fn finish_applied(
       prepared: None,
       context: session_state.unprepared(),
     )
+  let tools_hash = requests.tools_hash(tools)
   let #(state, warnings) = case previous_tools, kernel {
-    None, Some(_) -> #(session_prompt.reset_prompt_cache(state, reason), [])
-    Some(old), _ if old != tools -> {
-      let state = session_prompt.reset_prompt_cache(state, reason)
+    None, Some(_) -> #(
+      session_prompt.reset_prompt_cache(state, reason)
+        |> session_prompt.remember_prompt_with(tools),
+      [],
+    )
+    Some(old), _ if old != tools_hash -> {
+      let state =
+        session_prompt.reset_prompt_cache(state, reason)
+        |> session_prompt.remember_prompt_with(tools)
       case session_prompt.record_capability_change(state, reason) {
         Ok(state) -> #(state, [])
         Error(error) -> #(state, [
@@ -146,17 +173,21 @@ fn finish_applied(
       }
     }
     _, _ ->
-      case session_prompt.pin_changed_prompt(state, previous) {
-        Ok(#(state, detail)) -> #(
+      case session_prompt.announce_changed_prompt(state, previous, tools) {
+        #(state, session_prompt.NothingToTell) -> #(
+          session_state.emit(state, view.note("daemon", reason))
+            |> session_prompt.remember_prompt_with(tools),
+          [],
+        )
+        #(state, session_prompt.Told(detail)) -> #(
           session_state.emit(state, view.note("daemon", reason <> detail)),
           [],
         )
-        Error(error) -> #(session_prompt.reset_prompt_cache(state, reason), [
+        #(state, session_prompt.Untold(error)) -> #(state, [
           "reloaded, but the capability notice could not be saved: " <> error,
         ])
       }
   }
-  let state = session_prompt.remember_prompt_with(state, tools)
   #(
     reloaded(state),
     Ok(Reloaded(loaded_revision, list.append(warnings, runtime_warnings))),

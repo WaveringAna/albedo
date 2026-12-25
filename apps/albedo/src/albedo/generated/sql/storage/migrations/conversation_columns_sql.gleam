@@ -138,6 +138,10 @@ pub fn upgrade_sessions(
           "prepared_head",
           "ALTER TABLE sessions ADD COLUMN prepared_head INTEGER;",
         ),
+        #(
+          "prompt_warm_until",
+          "ALTER TABLE sessions ADD COLUMN prompt_warm_until INTEGER;",
+        ),
         #("name", "ALTER TABLE sessions ADD COLUMN name TEXT;"),
         #(
           "input_order",

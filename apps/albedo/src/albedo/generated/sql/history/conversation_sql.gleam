@@ -617,6 +617,19 @@ pub fn earliest_answered_call(
   )
 }
 
+/// Generated from src/albedo/history/conversation/sql/extend_prompt_warmth.sql
+pub fn extend_prompt_warmth(
+  db db: sqlight.Connection,
+  until until: Int,
+  session session: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "UPDATE sessions SET prompt_warm_until=@until WHERE id=@session AND (prompt_warm_until IS NULL OR prompt_warm_until<@until)",
+    on: db,
+    with: [sqlight.int(until), sqlight.text(session)],
+  )
+}
+
 /// Generated from src/albedo/history/conversation/sql/finish_turn.sql
 pub fn finish_turn(
   db db: sqlight.Connection,
@@ -646,6 +659,18 @@ pub fn fitted_from(
     on: db,
     with: [sqlight.text(session), sqlight.int(first)],
     expecting: decode.field(0, decode.int, decode.success),
+  )
+}
+
+/// Generated from src/albedo/history/conversation/sql/forget_prompt_warmth.sql
+pub fn forget_prompt_warmth(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "UPDATE sessions SET prompt_warm_until=NULL WHERE id=@session",
+    on: db,
+    with: [sqlight.text(session)],
   )
 }
 
@@ -1090,6 +1115,19 @@ pub fn prompt_pin(
       use head <- decode.field(2, decode.int)
       decode.success(PromptPinRow(instructions:, context:, head:))
     },
+  )
+}
+
+/// Generated from src/albedo/history/conversation/sql/prompt_warm_until.sql
+pub fn prompt_warm_until(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(List(Option(Int)), String) {
+  albedo_sqlite.rows(
+    "SELECT prompt_warm_until FROM sessions WHERE id=@session",
+    on: db,
+    with: [sqlight.text(session)],
+    expecting: decode.field(0, decode.optional(decode.int), decode.success),
   )
 }
 

@@ -1919,25 +1919,48 @@ pub type PinnedPrompt {
   PinnedPrompt(instructions: String, context: List(context_block.ContextBlock))
 }
 
-/// Atomically retain the old prompt prefix and append a short capability
-/// notice to history. An existing pin wins across subsequent reloads.
+/// What a capability notice does to the prompt the session sends.
+pub type PinChange {
+  /// Keep sending this one, with its compaction baseline. An existing pin wins
+  /// across subsequent reloads.
+  Pin(prompt: PinnedPrompt, head: Int)
+  /// Send the known prompt from the next request on.
+  Release
+  /// `Release`, unless the provider may still hold the old prompt at `now`.
+  ReleaseIfCold(now: Int)
+}
+
+/// Atomically append a capability notice to history, save the prompt it tells
+/// the model about with its tools' hash, and pin or release the old one.
+/// Answers the notice's time, or `None` when the old prompt was still warm and
+/// nothing changed: a side question may have sent it since the caller looked.
 pub fn append_capability_update(
   store: store.Store,
   id: String,
-  pinned: PinnedPrompt,
-  head: Int,
+  pin: PinChange,
+  known: #(PinnedPrompt, String),
   update: #(types.Input, transcript.Kind),
-) -> Result(Int, String) {
+) -> Result(Option(Int), String) {
   let timestamp = usage.now()
   store.query(store, fn(db) {
     store.transaction(db, fn() {
-      use _ <- result.try(conversation_sql.append_capability_update(
-        db: db,
-        session: id,
-        instructions: pinned.instructions,
-        context: context_block.pack(pinned.context),
-        head: Some(head),
-      ))
+      use warm <- result.try(case pin {
+        ReleaseIfCold(now) -> prompt_warm_in(db, id, now)
+        Pin(..) | Release -> Ok(False)
+      })
+      use <- bool.guard(when: warm, return: Ok(None))
+      use _ <- result.try(case pin {
+        Pin(pinned, head) ->
+          conversation_sql.append_capability_update(
+            db: db,
+            session: id,
+            instructions: pinned.instructions,
+            context: context_block.pack(pinned.context),
+            head: Some(head),
+          )
+        Release | ReleaseIfCold(_) -> clear_prompt_pin_in(db, id)
+      })
+      use _ <- result.try(remember_prompt_in(db, id, known.0, known.1))
       use position <- result.try(
         conversation_sql.insert_capability_update_entry(
           db: db,
@@ -1946,12 +1969,10 @@ pub fn append_capability_update(
           timestamp: Some(timestamp),
           row_kind: Some(transcript.kind_json(update.1)),
         )
-        |> albedo_sqlite.first(
-          missing: "pinned prompt update was not committed",
-        ),
+        |> albedo_sqlite.first(missing: "capability update was not committed"),
       )
       index_entry_in(db, id, position, update.0, Some(update.1))
-      |> result.replace(timestamp)
+      |> result.replace(Some(timestamp))
     })
   })
 }
@@ -1989,8 +2010,74 @@ pub fn prompt_pin(
   })
 }
 
-pub fn clear_prompt_pin(store: store.Store, id: String) -> Result(Nil, String) {
-  store.writing(store, conversation_sql.clear_prompt_pin(db: _, session: id))
+/// Release the pin. The next request sends another prompt, so how long the old
+/// one may stay cached no longer matters. `adopted`, when given, is that prompt
+/// and its tools' hash, saved as the known one.
+pub fn release_prompt_pin(
+  store: store.Store,
+  id: String,
+  adopted: Option(#(PinnedPrompt, String)),
+) -> Result(Nil, String) {
+  store.query(store, fn(db) {
+    store.transaction(db, fn() {
+      use _ <- result.try(clear_prompt_pin_in(db, id))
+      case adopted {
+        Some(#(prompt, tools)) -> remember_prompt_in(db, id, prompt, tools)
+        None -> Ok(Nil)
+      }
+    })
+  })
+}
+
+fn clear_prompt_pin_in(
+  db: sqlight.Connection,
+  id: String,
+) -> Result(Nil, String) {
+  use _ <- result.try(conversation_sql.clear_prompt_pin(db:, session: id))
+  conversation_sql.forget_prompt_warmth(db:, session: id)
+}
+
+/// Later than any clock: the prompt went to a provider whose cache has no known
+/// end.
+pub const warm_for_good = 9_007_199_254_740_991
+
+/// Saves that the provider may hold the session's prompt until `until`. A later
+/// time already saved stays.
+pub fn extend_prompt_warmth(
+  store: store.Store,
+  id: String,
+  until: Int,
+) -> Result(Nil, String) {
+  store.writing(store, conversation_sql.extend_prompt_warmth(
+    db: _,
+    until:,
+    session: id,
+  ))
+}
+
+/// Whether the provider may still hold the session's prompt at `now`. True when
+/// no request has saved an end.
+pub fn prompt_warm(
+  store: store.Store,
+  id: String,
+  now: Int,
+) -> Result(Bool, String) {
+  store.reading(store, prompt_warm_in(_, id, now))
+}
+
+fn prompt_warm_in(
+  db: sqlight.Connection,
+  id: String,
+  now: Int,
+) -> Result(Bool, String) {
+  use until <- result.map(
+    conversation_sql.prompt_warm_until(db:, session: id)
+    |> albedo_sqlite.optional_first,
+  )
+  case option.flatten(until) {
+    Some(until) -> now < until
+    None -> True
+  }
 }
 
 /// The prompt the model last knew the session by, sent or announced in a
@@ -2000,29 +2087,22 @@ pub fn known_prompt(
   store: store.Store,
   id: String,
 ) -> Result(Option(#(PinnedPrompt, String)), String) {
-  use rows <- result.try(
-    store.reading(store, fn(connection) {
-      conversation_sql.known_prompt(db: connection, session: id)
-      |> result.map(
-        list.map(_, fn(row) {
-          let instructions = row.instructions
-          let context = row.context
-          let tools = row.tools
-          #(instructions, context, tools)
-        }),
-      )
-    }),
-  )
+  store.reading(store, known_prompt_in(_, id))
+}
+
+pub fn known_prompt_in(
+  db: sqlight.Connection,
+  id: String,
+) -> Result(Option(#(PinnedPrompt, String)), String) {
+  use rows <- result.map(conversation_sql.known_prompt(db:, session: id))
   case rows {
-    [#(instructions, context, tools)] ->
-      Ok(
-        context_block.unpack(context)
-        |> result.map(fn(context) {
-          #(PinnedPrompt(instructions, context), tools)
-        })
-        |> option.from_result,
-      )
-    _ -> Ok(None)
+    [row] ->
+      context_block.unpack(row.context)
+      |> result.map(fn(context) {
+        #(PinnedPrompt(row.instructions, context), row.tools)
+      })
+      |> option.from_result
+    _ -> None
   }
 }
 
@@ -2033,14 +2113,22 @@ pub fn remember_prompt(
   prompt: PinnedPrompt,
   tools: String,
 ) -> Result(Nil, String) {
-  let context = context_block.pack(prompt.context)
-  store.writing(store, conversation_sql.remember_prompt(
-    db: _,
+  store.writing(store, remember_prompt_in(_, id, prompt, tools))
+}
+
+fn remember_prompt_in(
+  db: sqlight.Connection,
+  id: String,
+  prompt: PinnedPrompt,
+  tools: String,
+) -> Result(Nil, String) {
+  conversation_sql.remember_prompt(
+    db:,
     id: Some(id),
     instructions: prompt.instructions,
-    context: context,
+    context: context_block.pack(prompt.context),
     tools: Some(tools),
-  ))
+  )
 }
 
 /// How many original inputs the session's last prepared request had
@@ -2863,6 +2951,7 @@ pub fn reset_persona_prompt_in(
     prepared_head: None,
     id:,
   ))
+  use _ <- result.try(conversation_sql.forget_prompt_warmth(db:, session: id))
   conversation_sql.clear_usage(db:, id:)
 }
 

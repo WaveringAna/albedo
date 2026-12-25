@@ -17,6 +17,7 @@ import albedo/session/session_history
 import albedo/session/session_kernel_boot.{type BootMessages}
 import albedo/session/session_namespace
 import albedo/session/session_progress
+import albedo/session/session_prompt
 import albedo/session/session_provider
 import albedo/session/session_queue
 import albedo/session/session_run
@@ -418,9 +419,11 @@ pub fn handle_report_pin(
       actor.continue(prepared(state, head))
     True, None, provider_request.Pinned(..) -> {
       let #(ledger, session) = #(runtime.ledger(state.host), state.info.id)
+      // Known from here on, even when the note about it was never saved.
+      let adopted = session_prompt.loaded_prompt(state)
       session_state.write_then(
         state,
-        fn() { conversation.clear_prompt_pin(ledger, session) },
+        fn() { conversation.release_prompt_pin(ledger, session, adopted) },
         fn(state, cleared) {
           case cleared {
             Ok(_) ->
