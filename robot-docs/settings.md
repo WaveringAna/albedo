@@ -235,7 +235,7 @@ changes spanning documents keep their specialized owners and validation. See
 [persistence and recovery](#persistence-and-recovery) for the publication
 boundary and recovery limits.
 
-[`web_search/order.gleam`](../extensions/web_search/src/albedo_ext_web_search/order.gleam)
+[`sdk/provider_order`](../packages/albedo_sdk/src/albedo_sdk/provider_order.gleam)
 uses a pure update to save provider order and exclusions. It merges a caller's
 visible selection into the fresh saved values, retaining hidden provider slots
 and exclusions.

@@ -13,8 +13,3 @@ gleam_json = ">= 3.1.0 and < 4.0.0"
 # 6.0.3 with a first-request idle timeout; see vendor/mist/ALBEDO.md.
 mist = { path = "../../vendor/mist" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
-
-[dev_dependencies]
-gleeunit = ">= 1.0.0 and < 2.0.0"
-qcheck = ">= 1.0.5 and < 2.0.0"
-albedo_property = { path = "../../packages/albedo_property" }

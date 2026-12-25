@@ -2,13 +2,13 @@
 //// search: the user's preferred provider from the `/web-search` page
 //// searches, and only when it fails does the query fall back to the next.
 
-import albedo_ext_web_search/order
 import albedo_ext_web_search/service
 import albedo_sdk/capability
 import albedo_sdk/client_api
 import albedo_sdk/command
 import albedo_sdk/extension
 import albedo_sdk/host
+import albedo_sdk/provider_order as order
 import albedo_sdk/rpc
 import albedo_sdk/service as http_service
 import albedo_sdk/storage
@@ -104,9 +104,12 @@ fn handle(
         Error(#("invalid", "limit must be 1..50")),
       )
       use preference <- result.try(
-        order.load() |> result.map_error(fn(error) { #("settings", error) }),
+        order.load(service.preferred())
+        |> result.map_error(fn(error) { #("settings", error) }),
       )
-      search(order.tried(order.ranked(providers, preference)), query, [])
+      order.ranked(service.preferred(), providers, preference)
+      |> order.tried
+      |> search(query, [])
     }
     _ -> Error(#("invalid", "unknown host operation"))
   }

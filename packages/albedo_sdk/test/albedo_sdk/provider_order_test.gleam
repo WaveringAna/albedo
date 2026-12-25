@@ -1,13 +1,14 @@
-//// The user's web search provider order under generated histories of moves
-//// and switches, with providers installed and removed in between
-//// (web-search.md). The defects: a provider listed twice or lost, a move that
+//// The user's provider order under generated histories of moves and switches,
+//// with providers installed and removed in between. The defects: a provider listed twice or lost, a move that
 //// is not one adjacent swap, a switch that flips another provider, a
 //// provider turned off still tried, and a provider not installed now losing
 //// its saved place or its off switch.
 
-import albedo_ext_web_search/order.{type Change, Down, Preference, Toggle, Up}
 import albedo_property
-import albedo_sdk/web_search
+import albedo_sdk/provider_order.{
+  type Change, type Ranked, Down, Preference, Toggle, Up,
+} as order
+import albedo_sdk/settings
 import gleam/list
 import gleam/set
 import gleam/string
@@ -41,9 +42,10 @@ pub fn the_order_keeps_each_provider_once_and_moves_only_what_was_asked_test_() 
         Install(chosen) -> #(preference, list.unique(chosen))
         Change(target, change) -> {
           let providers = providers(installed)
-          let before = order.ranked(providers, preference)
-          let next = order.changed(preference, providers, target, change)
-          let after = order.ranked(providers, next)
+          let before = order.ranked(saved_order(), providers, preference)
+          let next =
+            order.changed(saved_order(), preference, providers, target, change)
+          let after = order.ranked(saved_order(), providers, next)
           check(before, after, target, change, installed)
           // A provider not installed keeps its saved place and switch.
           let hidden = fn(p: order.Preference) {
@@ -66,8 +68,8 @@ pub fn the_order_keeps_each_provider_once_and_moves_only_what_was_asked_test_() 
 }
 
 fn check(
-  before: List(order.Ranked),
-  after: List(order.Ranked),
+  before: List(Ranked(String)),
+  after: List(Ranked(String)),
   target: String,
   change: Change,
   installed: List(String),
@@ -76,7 +78,7 @@ fn check(
     == list.sort(list.unique(installed), string.compare)
     as "a provider is listed twice or lost"
   assert listed(list.filter(after, fn(entry) { entry.on }))
-    == list.map(order.tried(after), fn(provider) { provider.name })
+    == order.tried(after)
     as "the order tried is not the order listed, without the ones turned off"
   let before_names = listed(before)
   case list.contains(before_names, target), change {
@@ -100,11 +102,11 @@ fn check(
   }
 }
 
-fn listed(ranked: List(order.Ranked)) -> List(String) {
-  list.map(ranked, fn(entry) { entry.provider.name })
+fn listed(ranked: List(Ranked(String))) -> List(String) {
+  list.map(ranked, fn(entry) { entry.provider })
 }
 
-fn on(ranked: List(order.Ranked)) -> List(String) {
+fn on(ranked: List(Ranked(String))) -> List(String) {
   list.filter(ranked, fn(entry) { entry.on }) |> listed
 }
 
@@ -123,12 +125,13 @@ fn swapped(names: List(String), target: String, offset: Int) -> List(String) {
   }
 }
 
-fn providers(installed: List(String)) -> List(web_search.Provider) {
-  // Installed in registry order.
+fn saved_order() -> order.Order(String) {
+  order.Order("test", "test", settings.Tools, fn(name) { name })
+}
+
+/// The installed providers, in registry order.
+fn providers(installed: List(String)) -> List(String) {
   list.filter(names, list.contains(installed, _))
-  |> list.map(fn(name) {
-    web_search.Provider(name, name, fn(_) { Error("unused") })
-  })
 }
 
 fn op() -> Generator(Op) {

@@ -1,10 +1,12 @@
 //// The `/web-search` page: the providers in the order a search tries them,
 //// each one moved up or down, or turned off and on.
 
-import albedo_ext_web_search/order
 import albedo_sdk/client_api
 import albedo_sdk/extension
 import albedo_sdk/http_api as api
+import albedo_sdk/provider_order as order
+import albedo_sdk/settings
+import albedo_sdk/web_search
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/http.{Get, Post}
@@ -19,6 +21,16 @@ import mist
 
 pub const collection = "/extensions/web-search/providers"
 
+/// The user's order, in the `web-search` section of extensions.json.
+pub fn preferred() -> order.Order(web_search.Provider) {
+  order.Order(
+    "web-search",
+    "web search",
+    settings.WebSearch,
+    fn(provider: web_search.Provider) { provider.name },
+  )
+}
+
 pub fn dispatch(
   daemon: extension.Daemon,
   path: List(String),
@@ -31,8 +43,8 @@ pub fn dispatch(
   case req.method, path {
     Get, ["providers"] -> {
       use ranked <- result.try(
-        order.load()
-        |> result.map(order.ranked(providers, _))
+        order.load(preferred())
+        |> result.map(order.ranked(preferred(), providers, _))
         |> result.map_error(api.Failure(503, "settings_failed", _)),
       )
       let entries = list.index_map(ranked, fn(entry, index) { #(entry, index) })
@@ -60,7 +72,7 @@ pub fn dispatch(
         }),
       )
       use changed <- result.try(
-        order.apply(providers, name, change)
+        order.apply(preferred(), providers, name, change)
         |> result.map_error(change_failure(_, name)),
       )
       daemon.invalidate([collection], [], True)
@@ -98,7 +110,7 @@ fn change_decoder(change: String) -> decode.Decoder(order.Change) {
   }
 }
 
-fn resource(entry: order.Ranked, index: Int) -> json.Json {
+fn resource(entry: order.Ranked(web_search.Provider), index: Int) -> json.Json {
   json.object([
     #("url", json.string(collection <> "/" <> entry.provider.name)),
     #(
@@ -125,7 +137,9 @@ fn resource(entry: order.Ranked, index: Int) -> json.Json {
   ])
 }
 
-fn page(entries: List(#(order.Ranked, Int))) -> Result(json.Json, String) {
+fn page(
+  entries: List(#(order.Ranked(web_search.Provider), Int)),
+) -> Result(json.Json, String) {
   use declared_actions <- result.try(
     client_api.actions([
       change("up", "move up", "alt+up"),
