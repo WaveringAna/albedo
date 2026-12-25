@@ -189,7 +189,8 @@ export class BoardCamera {
         pane.height,
         ZOOM.min * scale,
         scale,
-        0.12,
+        // A bare number is whole pixels in this version of the library.
+        '6%',
       ),
       260,
     );
