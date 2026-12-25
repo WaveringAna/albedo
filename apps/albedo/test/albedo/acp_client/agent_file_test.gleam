@@ -10,6 +10,7 @@ import albedo/acp_client/agent_file
 import albedo/support/scratch
 import albedo_file
 import albedo_file/info
+import albedo_sdk/profiles
 import gleam/bit_array
 import gleam/dict
 import gleam/dynamic/decode
@@ -33,11 +34,17 @@ pub fn a_definition_replaces_the_prompt_and_names_no_tools_test() -> Nil {
   // The body is whole, a line of dashes in it included.
   let body = string.join(body, "---\n")
   assert string.contains(body, "Be albedo.\n---\nStill the body.")
-  assert string.contains(body, agent_file.tool_note(True))
-  assert string.contains(agent_file.tool_note(True), "call_mcp_tool")
+  assert string.contains(body, agent_file.tool_note(profiles.Antigravity))
+  assert string.contains(
+    agent_file.tool_note(profiles.Antigravity),
+    "call_mcp_tool",
+  )
   assert string.contains(body, "\"" <> agent_file.server <> "\"")
   // Only Antigravity reaches MCP through a tool of its own.
-  assert !string.contains(agent_file.tool_note(False), "call_mcp_tool")
+  assert !string.contains(
+    agent_file.tool_note(profiles.GenericAgent),
+    "call_mcp_tool",
+  )
 }
 
 pub fn the_same_instructions_share_a_name_and_others_do_not_test() -> Nil {
@@ -151,5 +158,63 @@ pub fn definitions_no_turn_used_for_a_week_are_removed_test() -> Nil {
   // definition again when it is gone.
   assert install("stale", now) == stale
   assert albedo_file.is_file(directory <> "/" <> stale <> "/agent.md")
+  scratch.cleanup(home)
+}
+
+// `omp` shows its model the python tool as an MCP server's, so it is told no
+// more of the call than an agent albedo does not know.
+pub fn omp_is_told_how_it_calls_python_as_any_agent_is_test() -> Nil {
+  assert agent_file.tool_note(profiles.OhMyPi)
+    == agent_file.tool_note(profiles.GenericAgent)
+  assert agent_file.tool_note(profiles.OhMyPi)
+    != agent_file.tool_note(profiles.Antigravity)
+}
+
+// `omp` reads the file as its whole system prompt, so it holds the text and
+// nothing else.
+pub fn an_omp_prompt_file_is_the_text_test() -> Nil {
+  let made = agent_file.system_prompt("Be albedo.")
+  assert made.content == "Be albedo.\n"
+  assert string.starts_with(made.name, "albedo-")
+  assert agent_file.system_prompt("Be albedo.") == made
+  assert agent_file.system_prompt("Be someone else.").name != made.name
+}
+
+pub fn generated_files_are_kept_once_and_swept_after_a_week_test() -> Nil {
+  let home = scratch.directory("albedo-agent-file-")
+  let directory = home <> "/acp/omp"
+  let day = 86_400
+  let now = 100 * day
+  let keep = fn(text, at) {
+    let made = agent_file.system_prompt(text)
+    let assert Ok(file) = agent_file.keep(directory, made, ".md", at)
+    assert file == directory <> "/" <> made.name <> ".md"
+    assert albedo_file.read(file) == Ok(bit_array.from_string(made.content))
+    made.name
+  }
+  let stale = keep("stale", now - 8 * day)
+  let own = keep("own", now - 8 * day)
+  let recent = keep("recent", now - 6 * day)
+  let revived = keep("revived", now - 30 * day)
+  assert keep("revived", now - day) == revived
+  // A file of another kind, and one albedo did not write, are not swept.
+  let assert Ok(Nil) =
+    albedo_file.write(directory <> "/albedo-notes.txt", <<"x":utf8>>)
+  let assert Ok(Nil) =
+    albedo_file.write(directory <> "/reviewer.md", <<"x":utf8>>)
+  assert agent_file.sweep_files(directory, ".md", own, now) == [stale <> ".md"]
+  let assert Ok(left) = info.list(directory)
+  assert list.sort(left, string.compare)
+    == list.sort(
+      [
+        own <> ".md",
+        recent <> ".md",
+        revived <> ".md",
+        "albedo-notes.txt",
+        "reviewer.md",
+      ],
+      string.compare,
+    )
+  assert agent_file.sweep_files(directory, ".md", own, now) == []
   scratch.cleanup(home)
 }

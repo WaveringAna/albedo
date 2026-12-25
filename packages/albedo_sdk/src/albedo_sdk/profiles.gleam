@@ -93,6 +93,17 @@ pub type AgentFlavor {
   GenericAgent
   /// Google's `agy acp`, saved as `"antigravity"`.
   Antigravity
+  /// `omp acp`, saved as `"omp"`.
+  OhMyPi
+}
+
+/// The name `flavor` is saved under, None for an agent of no flavor.
+pub fn agent_flavor_name(flavor: AgentFlavor) -> Option(String) {
+  case flavor {
+    GenericAgent -> None
+    Antigravity -> Some("antigravity")
+    OhMyPi -> Some("omp")
+  }
 }
 
 /// Each saved profile decodes on its own, so one malformed entry makes only
@@ -706,6 +717,7 @@ fn agent_flavor_decoder() -> decode.Decoder(AgentFlavor) {
   use flavor <- decode.then(decode.string)
   case flavor {
     "antigravity" -> decode.success(Antigravity)
+    "omp" -> decode.success(OhMyPi)
     _ -> decode.failure(GenericAgent, "agent flavor")
   }
 }
@@ -821,10 +833,7 @@ fn saved_agent(agent: Agent) -> Dynamic {
     ]
   }
   let fields = optional(fields, "mode", agent.mode)
-  let fields = case agent.flavor {
-    GenericAgent -> fields
-    Antigravity -> optional(fields, "flavor", Some("antigravity"))
-  }
+  let fields = optional(fields, "flavor", agent_flavor_name(agent.flavor))
   let fields = case agent.models {
     [] -> fields
     models -> [

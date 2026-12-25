@@ -525,22 +525,26 @@ fn recorded(
 }
 
 /// The agent's arguments and the system text its conversation is opened
-/// with. Antigravity reads albedo's instructions from a generated agent
-/// definition named on its command line, which leaves only the session's
-/// context blocks to say; any other agent is told all of it.
+/// with. An agent albedo knows reads albedo's instructions as its system
+/// prompt from a file albedo writes for it (`agent_file`), and is left the
+/// python tool alone: Antigravity from an agent definition named on its
+/// command line, which leaves the session's context blocks to say, and
+/// `omp` from a prompt file named there. Any other agent is told all of it
+/// in its conversation.
 fn launch(
   turn: Turn,
   instructions: String,
   context: String,
 ) -> Result(#(List(String), String), String) {
-  case turn.choice.flavor {
-    profiles.GenericAgent ->
-      Ok(#(
-        turn.choice.arguments,
-        [instructions, agent_file.tool_note(False), context]
-          |> list.filter(fn(part) { part != "" })
-          |> string.join("\n\n"),
-      ))
+  let choice = turn.choice
+  let told = fn() {
+    [instructions, agent_file.tool_note(choice.flavor), context]
+    |> list.filter(fn(part) { part != "" })
+    |> string.join("\n\n")
+  }
+  let now = albedo_clock.system_ms() / 1000
+  case choice.flavor {
+    profiles.GenericAgent -> Ok(#(choice.arguments, told()))
     profiles.Antigravity -> {
       let definition = agent_file.definition(instructions)
       use home <- result.try(
@@ -550,7 +554,6 @@ fn launch(
         ),
       )
       let directory = turn.home <> "/acp/agents"
-      let now = albedo_clock.system_ms() / 1000
       use _ <- result.map(agent_file.install(
         directory,
         home <> "/.gemini/config/agents.json",
@@ -558,9 +561,16 @@ fn launch(
         now,
       ))
       let _removed = agent_file.sweep(directory, definition.name, now)
+      #(list.append(choice.arguments, ["--agent", definition.name]), context)
+    }
+    profiles.OhMyPi -> {
+      let directory = turn.home <> "/acp/omp"
+      let made = agent_file.system_prompt(told())
+      use file <- result.map(agent_file.keep(directory, made, ".md", now))
+      let _removed = agent_file.sweep_files(directory, ".md", made.name, now)
       #(
-        list.append(turn.choice.arguments, ["--agent", definition.name]),
-        context,
+        list.append(choice.arguments, ["--no-tools", "--system-prompt", file]),
+        "",
       )
     }
   }
@@ -582,7 +592,8 @@ type From {
 fn text_bytes(turn: Turn) -> Option(Int) {
   case turn.choice.flavor {
     profiles.Antigravity -> Some(prompt.antigravity_text_bytes)
-    profiles.GenericAgent -> None
+    // `omp` took a prompt of 300,000 bytes whole.
+    profiles.OhMyPi | profiles.GenericAgent -> None
   }
 }
 

@@ -24,6 +24,8 @@ pub fn advice(flavor: profiles.AgentFlavor) -> String {
   case flavor {
     profiles.Antigravity ->
       "Run `agy login` in a terminal on the daemon's machine, or `agy login --no-browser` when that machine has no browser."
+    profiles.OhMyPi ->
+      "Run `omp` in a terminal on the daemon's machine and sign in to a provider there with `/login`."
     profiles.GenericAgent ->
       "Sign in with the agent's own command in a terminal on the daemon's machine."
   }

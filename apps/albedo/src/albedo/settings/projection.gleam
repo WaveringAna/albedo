@@ -339,10 +339,7 @@ fn agent_value(agent: configuration.Agent) -> Dynamic {
       ),
     ),
     #("mode", text(agent.mode)),
-    #("flavor", case agent.flavor {
-      configuration.GenericAgent -> view.null()
-      configuration.Antigravity -> dynamic.string("antigravity")
-    }),
+    #("flavor", text(configuration.agent_flavor_name(agent.flavor))),
     #("models", dynamic.list(list.map(agent.models, dynamic.string))),
     #("fallback", text(agent.fallback)),
   ])
