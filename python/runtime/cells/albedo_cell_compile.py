@@ -12,7 +12,7 @@ import traceback
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
 from types import CodeType, ModuleType
-from typing import override
+from typing import NoReturn, override
 
 import albedo_layout
 import albedo_memory
@@ -245,22 +245,23 @@ def degenerate_reason(source: str) -> str | None:
     return None
 
 
-def _raise_syntax(source: str, filename: str, node: ast.AST, message: str) -> None:
-    lineno = getattr(node, "lineno", 1)
-    col = getattr(node, "col_offset", 0) + 1
-    end_lineno = getattr(node, "end_lineno", lineno)
-    end_col_offset = getattr(node, "end_col_offset", None)
-    end_col = col if end_col_offset is None else end_col_offset + 1
-    lines = source.splitlines(keepends=True)
-    line = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
-    raise SyntaxError(message, (filename, lineno, col, line, end_lineno, end_col))
+class _Guard:
+    """Refuses a cell's source before it runs, as a SyntaxError at `node`."""
 
+    def __init__(self, source: str, filename: str) -> None:
+        self._source = source
+        self._filename = filename
 
-def _raise_tool(
-    source: str, filename: str, node: ast.AST, name: str, *, deleting: bool = False
-) -> None:
-    message = _cannot_delete_tool(name) if deleting else _cannot_assign_tool(name)
-    _raise_syntax(source, filename, node, message)
+    def _refuse(self, node: ast.AST, message: str) -> NoReturn:
+        lineno = getattr(node, "lineno", 1)
+        col = getattr(node, "col_offset", 0) + 1
+        end_lineno = getattr(node, "end_lineno", lineno)
+        end_col_offset = getattr(node, "end_col_offset", None)
+        end_col = col if end_col_offset is None else end_col_offset + 1
+        lines = self._source.splitlines(keepends=True)
+        line = lines[lineno - 1] if 1 <= lineno <= len(lines) else ""
+        location = (self._filename, lineno, col, line, end_lineno, end_col)
+        raise SyntaxError(message, location)
 
 
 def _is_builtin_or_io_open(func: ast.expr) -> bool:
@@ -334,11 +335,6 @@ TRUNCATION_GUIDANCE = (
 )
 
 
-def _drop_tracked(name: str, *tables: dict[str, str]) -> None:
-    for table in tables:
-        table.pop(name, None)
-
-
 def _write_calls(
     node: ast.AST, writers: dict[str, str]
 ) -> Iterator[tuple[ast.Call, str | None]]:
@@ -359,74 +355,48 @@ def _write_calls(
         yield call, target
 
 
-def _bind_with_item(
-    item: ast.withitem, writers: dict[str, str], readers: dict[str, str]
-) -> None:
-    handle = item.optional_vars
-    if handle is None:
-        return
-    if not isinstance(handle, ast.Name):
-        for name in _bound_names(handle):
-            _drop_tracked(name, writers, readers)
-        return
-    writer = _open_write_target(item.context_expr)
-    if writer is not None:
-        writers[handle.id] = writer
-        return
-    reader = _open_read_target(item.context_expr)
-    if reader is not None:
-        readers[handle.id] = reader
-        return
-    _drop_tracked(handle.id, writers, readers)
-
-
-def _bind_assign(
-    statement: ast.Assign, writers: dict[str, str], readers: dict[str, str]
-) -> None:
-    writer = _open_write_target(statement.value)
-    reader = (
-        _open_read_target(statement.value.value)
-        if isinstance(statement.value, ast.NamedExpr)
-        else _open_read_target(statement.value)
-    )
-    for target in statement.targets:
-        if isinstance(target, ast.Name):
-            if writer is not None:
-                writers[target.id] = writer
-            elif reader is not None:
-                readers[target.id] = reader
-            else:
-                _drop_tracked(target.id, writers, readers)
-        else:
-            for name in _bound_names(target):
-                _drop_tracked(name, writers, readers)
-
-
-def _bind_statement(
-    statement: ast.stmt, writers: dict[str, str], readers: dict[str, str]
-) -> None:
-    if isinstance(statement, ast.Assign):
-        _bind_assign(statement, writers, readers)
-        return
-    if isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
-        writer = _open_write_target(statement.value) if statement.value else None
-        if writer is not None:
-            writers[statement.target.id] = writer
-        else:
-            _drop_tracked(statement.target.id, writers, readers)
-        return
-    for name in _bound_names(statement):
-        _drop_tracked(name, writers, readers)
-
-
-class _TruncateGuard:
+class _TruncateGuard(_Guard):
     def __init__(self, source: str, filename: str) -> None:
-        self._source = source
-        self._filename = filename
+        super().__init__(source, filename)
+        # The scope's names bound to a file opened to write or to read, each
+        # with the dumped AST of the file's path.
+        self.writers: dict[str, str] = {}
+        self.readers: dict[str, str] = {}
 
-    def _check_call(
-        self, call: ast.Call, target: str | None, readers: dict[str, str]
+    def _drop(self, *names: str) -> None:
+        for name in names:
+            self.writers.pop(name, None)
+            self.readers.pop(name, None)
+
+    def _bind(
+        self, target: ast.AST, writer: str | None, reader: str | None = None
     ) -> None:
+        if not isinstance(target, ast.Name):
+            self._drop(*_bound_names(target))
+        elif writer is not None:
+            self.writers[target.id] = writer
+        elif reader is not None:
+            self.readers[target.id] = reader
+        else:
+            self._drop(target.id)
+
+    def _bind_statement(self, statement: ast.stmt) -> None:
+        if isinstance(statement, ast.Assign):
+            value, writer = statement.value, _open_write_target(statement.value)
+            reader = _open_read_target(
+                value.value if isinstance(value, ast.NamedExpr) else value
+            )
+            for target in statement.targets:
+                self._bind(target, writer, reader)
+        elif isinstance(statement, ast.AnnAssign) and isinstance(
+            statement.target, ast.Name
+        ):
+            value = statement.value
+            self._bind(statement.target, _open_write_target(value) if value else None)
+        else:
+            self._drop(*_bound_names(statement))
+
+    def _check_call(self, call: ast.Call, target: str | None) -> None:
         if target is None:
             return
         for arg in [*call.args, *(kw.value for kw in call.keywords)]:
@@ -441,124 +411,87 @@ class _TruncateGuard:
                 ):
                     # `reader.read()` through a tracked with- or reader-bound
                     # name reads the file that name was bound to.
-                    read = readers.get(sub.func.value.id)
+                    read = self.readers.get(sub.func.value.id)
                 if read == target:
-                    _raise_syntax(
-                        self._source, self._filename, call, TRUNCATION_GUIDANCE
-                    )
+                    self._refuse(call, TRUNCATION_GUIDANCE)
 
-    def _check_node(
-        self, node: ast.AST, writers: dict[str, str], readers: dict[str, str]
-    ) -> None:
-        for call, target in _write_calls(node, writers):
-            self._check_call(call, target, readers)
+    def _check_node(self, node: ast.AST) -> None:
+        for call, target in _write_calls(node, self.writers):
+            self._check_call(call, target)
 
     def _scan_def(
-        self,
-        statement: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
-        writers: dict[str, str],
-        readers: dict[str, str],
+        self, statement: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
     ) -> None:
-        for dec in statement.decorator_list:
-            self._check_node(dec, writers, readers)
-        if isinstance(statement, ast.ClassDef):
-            for base in statement.bases:
-                self._check_node(base, writers, readers)
-        _drop_tracked(statement.name, writers, readers)
+        bases = statement.bases if isinstance(statement, ast.ClassDef) else []
+        for node in [*statement.decorator_list, *bases]:
+            self._check_node(node)
+        self._drop(statement.name)
         if isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            shared = {
-                name
-                for node in ast.walk(statement)
-                if isinstance(node, (ast.Global, ast.Nonlocal))
-                for name in node.names
-            }
-            for name in shared:
-                _drop_tracked(name, writers, readers)
-        self.scan(list(statement.body), {}, {})
+            for node in ast.walk(statement):
+                if isinstance(node, (ast.Global, ast.Nonlocal)):
+                    self._drop(*node.names)
+        outer = self.writers, self.readers
+        self.writers, self.readers = {}, {}
+        self.scan(statement.body)
+        self.writers, self.readers = outer
 
-    def _scan_try(
-        self,
-        statement: ast.Try | ast.TryStar,
-        writers: dict[str, str],
-        readers: dict[str, str],
-    ) -> None:
-        self.scan(list(statement.body), writers, readers)
+    def _scan_try(self, statement: ast.Try | ast.TryStar) -> None:
+        self.scan(statement.body)
         for handler in statement.handlers:
             if handler.name:
-                _drop_tracked(handler.name, writers, readers)
-            self.scan(list(handler.body), writers, readers)
-        self.scan(list(statement.orelse), writers, readers)
-        self.scan(list(statement.finalbody), writers, readers)
+                self._drop(handler.name)
+            self.scan(handler.body)
+        self.scan(statement.orelse)
+        self.scan(statement.finalbody)
 
-    def _scan_with(
-        self,
-        statement: ast.With | ast.AsyncWith,
-        writers: dict[str, str],
-        readers: dict[str, str],
-    ) -> None:
+    def _scan_with(self, statement: ast.With | ast.AsyncWith) -> None:
         for item in statement.items:
-            self._check_node(item.context_expr, writers, readers)
-            _bind_with_item(item, writers, readers)
-        self.scan(list(statement.body), writers, readers)
+            self._check_node(item.context_expr)
+            if item.optional_vars is not None:
+                self._bind(
+                    item.optional_vars,
+                    _open_write_target(item.context_expr),
+                    _open_read_target(item.context_expr),
+                )
+        self.scan(statement.body)
 
-    def _scan_for(
-        self,
-        statement: ast.For | ast.AsyncFor,
-        writers: dict[str, str],
-        readers: dict[str, str],
+    def _scan_branches(
+        self, statement: ast.For | ast.AsyncFor | ast.If | ast.While
     ) -> None:
-        self._check_node(statement.iter, writers, readers)
-        for name in _bound_names(statement.target):
-            _drop_tracked(name, writers, readers)
-        self.scan(list(statement.body), writers, readers)
-        self.scan(list(statement.orelse), writers, readers)
+        if isinstance(statement, (ast.For, ast.AsyncFor)):
+            self._check_node(statement.iter)
+            self._drop(*_bound_names(statement.target))
+        else:
+            self._check_node(statement.test)
+        self.scan(statement.body)
+        self.scan(statement.orelse)
 
-    def _scan_match(
-        self,
-        statement: ast.Match,
-        writers: dict[str, str],
-        readers: dict[str, str],
-    ) -> None:
-        self._check_node(statement.subject, writers, readers)
+    def _scan_match(self, statement: ast.Match) -> None:
+        self._check_node(statement.subject)
         for case in statement.cases:
-            for name in _bound_names(case.pattern):
-                _drop_tracked(name, writers, readers)
-            self.scan(list(case.body), writers, readers)
+            self._drop(*_bound_names(case.pattern))
+            self.scan(case.body)
 
-    def _scan_statement(
-        self,
-        statement: ast.stmt,
-        writers: dict[str, str],
-        readers: dict[str, str],
-    ) -> None:
+    def _scan_statement(self, statement: ast.stmt) -> None:
         if isinstance(statement, (ast.With, ast.AsyncWith)):
-            self._scan_with(statement, writers, readers)
+            self._scan_with(statement)
         elif isinstance(
             statement, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
         ):
-            self._scan_def(statement, writers, readers)
-        elif isinstance(statement, (ast.If, ast.While)):
-            self._check_node(statement.test, writers, readers)
-            self.scan(list(statement.body), writers, readers)
-            self.scan(list(statement.orelse), writers, readers)
-        elif isinstance(statement, (ast.For, ast.AsyncFor)):
-            self._scan_for(statement, writers, readers)
+            self._scan_def(statement)
+        elif isinstance(statement, (ast.For, ast.AsyncFor, ast.If, ast.While)):
+            self._scan_branches(statement)
         elif isinstance(statement, (ast.Try, ast.TryStar)):
-            self._scan_try(statement, writers, readers)
+            self._scan_try(statement)
         elif isinstance(statement, ast.Match):
-            self._scan_match(statement, writers, readers)
+            self._scan_match(statement)
         else:
-            self._check_node(statement, writers, readers)
-            _bind_statement(statement, writers, readers)
+            self._check_node(statement)
+            self._bind_statement(statement)
 
-    def scan(
-        self,
-        statements: list[ast.stmt],
-        writers: dict[str, str],
-        readers: dict[str, str],
-    ) -> None:
+    def scan(self, statements: list[ast.stmt]) -> None:
         for statement in statements:
-            self._scan_statement(statement, writers, readers)
+            self._scan_statement(statement)
 
 
 def _guard_truncate_before_read(source: str, tree: ast.Module, filename: str) -> None:
@@ -571,27 +504,32 @@ def _guard_truncate_before_read(source: str, tree: ast.Module, filename: str) ->
     binding of a tracked name drops it, so a refusal never invents a
     relationship the source does not state.
     """
-    _TruncateGuard(source, filename).scan(tree.body, {}, {})
+    _TruncateGuard(source, filename).scan(tree.body)
 
 
-class _ToolGuard:
+class _ToolGuard(_Guard):
     def __init__(self, source: str, filename: str, protected: frozenset[str]) -> None:
-        self._source = source
-        self._filename = filename
+        super().__init__(source, filename)
         self._protected = protected
+
+    def _refuse_tool(
+        self, node: ast.AST, name: str, *, deleting: bool = False
+    ) -> NoReturn:
+        refusal = _cannot_delete_tool if deleting else _cannot_assign_tool
+        self._refuse(node, refusal(name))
 
     def _walk_nested(self, node: ast.AST) -> None:
         for sub in ast.walk(node):
             if isinstance(sub, ast.Global):
                 for name in sub.names:
                     if name in self._protected:
-                        _raise_tool(self._source, self._filename, sub, name)
+                        self._refuse_tool(sub, name)
 
     def _walk_def(
         self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
     ) -> None:
         if node.name in self._protected:
-            _raise_tool(self._source, self._filename, node, node.name)
+            self._refuse_tool(node, node.name)
         for dec in node.decorator_list:
             self.walk_module(dec)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -611,31 +549,25 @@ class _ToolGuard:
             for alias in node.names:
                 bound = alias.asname or alias.name.split(".")[0]
                 if bound in self._protected:
-                    _raise_tool(self._source, self._filename, alias, bound)
+                    self._refuse_tool(alias, bound)
             return
         for alias in node.names:
             bound = alias.asname or alias.name
             if bound in self._protected and not (
                 node.module == "albedo" and bound == alias.name
             ):
-                _raise_tool(self._source, self._filename, alias, bound)
+                self._refuse_tool(alias, bound)
 
     def _check_binding(self, node: ast.AST) -> None:
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             if node.id in self._protected:
-                _raise_tool(
-                    self._source,
-                    self._filename,
-                    node,
-                    node.id,
-                    deleting=isinstance(node.ctx, ast.Del),
-                )
+                self._refuse_tool(node, node.id, deleting=isinstance(node.ctx, ast.Del))
         elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
             if node.name in self._protected:
-                _raise_tool(self._source, self._filename, node, node.name)
+                self._refuse_tool(node, node.name)
         elif isinstance(node, ast.MatchMapping):
             if node.rest in self._protected:
-                _raise_tool(self._source, self._filename, node, node.rest)
+                self._refuse_tool(node, node.rest)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             self._check_import(node)
 
@@ -655,7 +587,7 @@ class _ToolGuard:
         ):
             for sub in ast.walk(node):
                 if isinstance(sub, ast.NamedExpr) and sub.target.id in self._protected:
-                    _raise_tool(self._source, self._filename, sub.target, sub.target.id)
+                    self._refuse_tool(sub.target, sub.target.id)
             return
         self._check_binding(node)
         for child in ast.iter_child_nodes(node):
