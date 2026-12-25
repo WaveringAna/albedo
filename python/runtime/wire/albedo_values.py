@@ -2,6 +2,7 @@
 with callers."""
 
 import base64
+import contextlib
 import dataclasses
 import importlib
 import math
@@ -164,48 +165,30 @@ def _decode_dict_pairs(raw: list[object], depth: int) -> dict[object, object]:
         raise InvalidValue("unhashable remote dict key") from error
 
 
-def _build_class(name: str, fields: dict[str, object]) -> object:
-    try:
-        return _construct(name, **fields)
-    except Exception:  # noqa: BLE001 -- fall back to raw fields dict when tagged class reconstruction fails
-        return fields
-
-
-def _build_collection(name: str, items: dict[str, object] | list[object]) -> object:
-    try:
-        return _construct(name, items)
-    except Exception:  # noqa: BLE001 -- fall back to raw collection when tagged reconstruction fails
-        return items
-
-
-def _decode_tagged_object(value: dict[str, object], depth: int) -> tuple[bool, object]:
-    keys = set(value)
-    cls_name = value.get("__class__")
-    raw_fields = value.get("fields")
-    if (
-        keys == {"__class__", "fields"}
-        and isinstance(cls_name, str)
-        and isinstance(raw_fields, dict)
-    ):
-        fields = {str(key): decode(item, depth + 1) for key, item in raw_fields.items()}
-        return True, _build_class(cls_name, fields)
-    rec_name = value.get("__record__")
-    if (
-        keys == {"__record__", "fields"}
-        and isinstance(rec_name, str)
-        and isinstance(raw_fields, dict)
-    ):
-        fields = {str(key): decode(item, depth + 1) for key, item in raw_fields.items()}
-        return True, _build_collection(rec_name, fields)
-    list_name = value.get("__list__")
-    raw_items = value.get("items")
+def _decode_tagged_object(
+    value: dict[str, object], keys: set[str], depth: int
+) -> tuple[bool, object]:
+    """A class, record or list subclass rebuilt by the name its marker holds;
+    its decoded fields or items when it cannot be rebuilt."""
+    for marker, part in (("__class__", "fields"), ("__record__", "fields")):
+        name, raw = value.get(marker), value.get(part)
+        if keys == {marker, part} and isinstance(name, str) and isinstance(raw, dict):
+            fields = {str(key): decode(item, depth + 1) for key, item in raw.items()}
+            with contextlib.suppress(Exception):  # noqa: AL010 -- unbuildable reads as its fields
+                if marker == "__class__":
+                    return True, _construct(name, **fields)
+                return True, _construct(name, fields)
+            return True, fields
+    name, raw = value.get("__list__"), value.get("items")
     if (
         keys == {"__list__", "items"}
-        and isinstance(list_name, str)
-        and isinstance(raw_items, list)
+        and isinstance(name, str)
+        and isinstance(raw, list)
     ):
-        items = [decode(item, depth + 1) for item in raw_items]
-        return True, _build_collection(list_name, items)
+        items = [decode(item, depth + 1) for item in raw]
+        with contextlib.suppress(Exception):  # noqa: AL010 -- unbuildable reads as its items
+            return True, _construct(name, items)
+        return True, items
     return False, None
 
 
@@ -218,17 +201,8 @@ def _decode_dict(value: dict[str, object], depth: int) -> object:
         except ValueError as error:
             raise InvalidValue("invalid remote byte encoding") from error
     raw_float = value.get("__float__")
-    if (
-        keys == {"__float__"}
-        and isinstance(raw_float, str)
-        and raw_float
-        in (
-            "nan",
-            "inf",
-            "-inf",
-        )
-    ):
-        return float(raw_float)
+    if keys == {"__float__"} and raw_float in ("nan", "inf", "-inf"):
+        return float(str(raw_float))
     raw_str = value.get("__str__")
     if keys == {"__str__"} and isinstance(raw_str, str):
         try:
@@ -240,7 +214,7 @@ def _decode_dict(value: dict[str, object], depth: int) -> object:
     raw_dict = value.get("__dict__")
     if keys == {"__dict__"} and isinstance(raw_dict, list):
         return _decode_dict_pairs(raw_dict, depth)
-    matched, decoded = _decode_tagged_object(value, depth)
+    matched, decoded = _decode_tagged_object(value, keys, depth)
     if matched:
         return decoded
     return {key: decode(item, depth + 1) for key, item in value.items()}
