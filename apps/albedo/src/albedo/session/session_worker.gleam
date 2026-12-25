@@ -427,11 +427,8 @@ pub fn handle_report_pin(
         fn(state, cleared) {
           case cleared {
             Ok(_) ->
-              session_state.State(
-                ..state,
-                pin: provider_request.Unpinned,
-                prepared_head: None,
-              )
+              // The head the compacted request reported can land before this.
+              session_state.State(..state, pin: provider_request.Unpinned)
             Error(error) ->
               session_state.emit(
                 state,

@@ -505,6 +505,46 @@ pub fn compaction_adopts_a_prompt_whose_note_was_refused_test() -> Nil {
   h.stop(harness)
 }
 
+/// A pin starts at the head compaction left. Releasing the pin before it reset
+/// that head after the compacted request had reported it, so the next pin
+/// started at none and the first turn dropped it as if history had been
+/// compacted again.
+pub fn a_change_after_compaction_keeps_the_prompt_sent_since_test() -> Nil {
+  let harness =
+    h.start([], [
+      albedo_ext_commands.extension(),
+      albedo_ext_skills.extension(),
+      albedo_ext_rolling.extension(),
+    ])
+  skill(harness, "demo", "first description")
+  let _ = turn(harness, "first turn")
+  let _ = turn(harness, "something to compact")
+  let _ = turn(harness, "and a little more")
+  skill(harness, "demo", "second description")
+  let assert Ok(_) = session.reload(harness.session)
+  h.push(harness, [h.text("older conversation summary")])
+  let assert Ok(report) = session.compact_session(harness.session, None)
+  assert report.state == "compacted"
+
+  // A side question sends the prompt compaction adopted, before any turn does.
+  let reached = process.new_subject()
+  h.push(harness, [h.Reply([], h.Hangs(reached))])
+  let assert Ok(_) =
+    session.ask_side_question(harness.session, h.uuid_v7(), "what is this?")
+  let assert Ok(Nil) = process.receive(reached, 20_000)
+  let assert Ok(side) = list.last(h.requests(harness))
+  let assert Some(sent) = side.instructions
+  assert string.contains(sent, "second description")
+
+  skill(harness, "demo", "third description")
+  let assert Ok(_) = session.reload(harness.session)
+  let next = turn(harness, "after another change")
+  assert next.instructions == Some(sent)
+  let assert Ok(note) = list.last(notes(next))
+  assert string.contains(note, "third description")
+  h.stop(harness)
+}
+
 /// A reload while no kernel runs announced the change twice: the reload
 /// saved no known prompt without a composition, so the kernel the next turn
 /// opened found the old prompt and recorded a second note.
