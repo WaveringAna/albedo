@@ -6,7 +6,7 @@ import json
 import os
 import stat
 import sys
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import aclosing
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,17 +137,22 @@ async def _send_attachment(
         reply_to_guid=reply_to,
         is_audio_message=c.get("isAudioMessage") is True,
     )
+    sent = client.unary(
+        "MessageService/SendAttachmentMessage",
+        payload,
+        seconds=SEND_ATTACHMENT_TIMEOUT_SECONDS,
+    )
+    return await _deliver(sent, refusable=True)
+
+
+async def _deliver(sent: Awaitable[Message], *, refusable: bool) -> dict[str, object]:
+    """The outcome of one send: only a receipt or a refusal is certain."""
     try:
-        result = await client.unary(
-            "MessageService/SendAttachmentMessage",
-            payload,
-            seconds=SEND_ATTACHMENT_TIMEOUT_SECONDS,
-        )
-        guid = result.nested(1).text(1)
+        guid = (await sent).nested(1).text(1)
         if not guid:
             raise ValueError("missing receipt")
     except RpcError as exc:
-        if exc.refused():
+        if refusable and exc.refused():
             return {"ok": True, "result": {"refused": exc.code}}
     except Exception:  # noqa: BLE001, S110 -- transport failures may follow delivery.
         pass
@@ -160,27 +165,17 @@ async def send(client: Client, chat: str, c: Mapping[str, object]) -> dict[str, 
     op = c["op"]
     if op in {"send_attachment", "reply_attachment"}:
         return await _send_attachment(client, chat, c)
-    if op == "react":
-        payload = _build_react_payload(chat, c)
-        if payload is None:
-            return {"ok": False, "error": "Tapback needs a single emoji"}
-        method = "SetReaction"
-    else:
+    if op != "react":
         payload = _build_text_payload(chat, c)
-        method = "SendTextMessage"
-    try:
-        result = await client.unary("MessageService/" + method, payload)
-        guid = result.nested(1).text(1)
-        if not guid:
-            raise ValueError("missing receipt")
-    except RpcError as exc:
-        if op != "react" and exc.refused():
-            return {"ok": True, "result": {"refused": exc.code}}
-    except Exception:  # noqa: BLE001, S110 -- transport failures may follow delivery.
-        pass
-    else:
-        return {"ok": True, "result": guid}
-    return {"ok": False, "error": "Photon delivery is uncertain; check Messages"}
+        return await _deliver(
+            client.unary("MessageService/SendTextMessage", payload), refusable=True
+        )
+    payload = _build_react_payload(chat, c)
+    if payload is None:
+        return {"ok": False, "error": "Tapback needs a single emoji"}
+    return await _deliver(
+        client.unary("MessageService/SetReaction", payload), refusable=False
+    )
 
 
 async def _next_replay_event(events: AsyncIterator[Message]) -> Message:

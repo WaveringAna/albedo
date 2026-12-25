@@ -39,3 +39,13 @@ def test_only_a_definite_refusal_is_reported_refused(
         assert reply == {"ok": True, "result": {"refused": code}}
     else:
         assert not reply["ok"]
+
+
+def test_a_refused_tapback_is_an_error_not_a_refusal() -> None:
+    """The daemon reads a Tapback's result only as a receipt string, so even a
+    definite refusal must come back as a failed call."""
+    command = {"op": "react", "guid": "g", "emoji": "❤️"}
+    client = cast("Client", Refusing("3", "invalidArgument"))
+    reply = asyncio.run(send(client, "any;-;+15550101111", command))
+    assert not reply["ok"]
+    assert "result" not in reply
