@@ -106,22 +106,24 @@ class SignIn:
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
+    def _take(self, seconds: float) -> bool | None:
+        """Feed one chunk of output. True when it fed one, None when none
+        came within `seconds`, False once the terminal is closed."""
+        try:
+            ready, _, _ = select.select([self.master], [], [], seconds)
+            if not ready:
+                return None
+            chunk = os.read(self.master, 65536)
+        except OSError, ValueError:
+            return False
+        if chunk:
+            self._feed(self.decoder.decode(chunk))
+        return bool(chunk)
+
     def _read(self) -> None:
         """Read the pseudo-terminal until the CLI exits, then drain it."""
-        while True:
-            try:
-                ready, _, _ = select.select([self.master], [], [], 0.2)
-            except OSError, ValueError:
-                break
-            if ready:
-                try:
-                    chunk = os.read(self.master, 65536)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                self._feed(self.decoder.decode(chunk))
-            elif self.proc.poll() is not None:
+        while (taken := self._take(0.2)) is not False:
+            if taken is None and self.proc.poll() is not None:
                 break
         self._drain()
         self.exited.set()
@@ -129,16 +131,8 @@ class SignIn:
     def _drain(self) -> None:
         """Read what the CLI wrote before it exited."""
         for _ in range(50):
-            try:
-                ready, _, _ = select.select([self.master], [], [], 0.05)
-                if not ready:
-                    break
-                chunk = os.read(self.master, 65536)
-            except OSError, ValueError:
+            if not self._take(0.05):
                 break
-            if not chunk:
-                break
-            self._feed(self.decoder.decode(chunk))
         rest_bytes = self.decoder.decode(b"", final=True)
         if rest_bytes:
             self._feed(rest_bytes)
