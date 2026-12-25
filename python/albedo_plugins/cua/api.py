@@ -4,7 +4,7 @@ import asyncio
 import functools
 import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Unpack, override
 lazy import tempfile
 
@@ -26,6 +26,7 @@ from albedo_plugins.cua.driver import (
     window_ids,
 )
 from albedo_plugins.cua.observation import (
+    Arguments,
     ElementQuery,
     Observation,
     as_observation,
@@ -39,6 +40,14 @@ from albedo_plugins.cua_context import STATE, CuaError
 lazy from albedo_plugins import cua_spaces
 
 _PACKAGE = "albedo_plugins.cua"
+
+
+async def _on_window[T](
+    action: Callable[..., Awaitable[T]],  # noqa: AL022  # takes the method's own arguments
+    scope: Arguments,
+) -> T:
+    """A `cua` action with a `Window` method's arguments, the window as target."""
+    return await action(scope["self"], **call_args(scope))
 
 
 class Window(Record):
@@ -67,19 +76,7 @@ class Window(Record):
         screenshot_out_file: str | os.PathLike[str] | None = None,
         timeout: float = CALL_TIMEOUT,
     ) -> Observation:
-        return await cua.observe(
-            self,
-            query=query,
-            include_screenshot=include_screenshot,
-            include_accessibility_tree=include_accessibility_tree,
-            tree_format=tree_format,
-            max_elements=max_elements,
-            max_depth=max_depth,
-            max_image_dimension=max_image_dimension,
-            since=since,
-            screenshot_out_file=screenshot_out_file,
-            timeout=timeout,
-        )
+        return await _on_window(cua.observe, locals())
 
     async def zoom(
         self,
@@ -90,21 +87,21 @@ class Window(Record):
         *,
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
-        return await cua.zoom(self, x1, y1, x2, y2, timeout=timeout)
+        return await _on_window(cua.zoom, locals())
 
     async def focus(
         self,
         *,
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
-        return await cua.focus(self, timeout=timeout)
+        return await _on_window(cua.focus, locals())
 
     async def kill(
         self,
         *,
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
-        return await cua.kill(self, timeout=timeout)
+        return await _on_window(cua.kill, locals())
 
     async def click(
         self,
@@ -118,17 +115,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.click(
-            self,
-            element_or_x,
-            y,
-            element_token=element_token,
-            button=button,
-            count=count,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await _on_window(cua.click, locals())
 
     async def double_click(
         self,
@@ -140,15 +127,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.double_click(
-            self,
-            element_or_x,
-            y,
-            element_token=element_token,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await _on_window(cua.double_click, locals())
 
     async def right_click(
         self,
@@ -160,15 +139,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.right_click(
-            self,
-            element_or_x,
-            y,
-            element_token=element_token,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await _on_window(cua.right_click, locals())
 
     async def move(
         self,
@@ -178,7 +149,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.move(self, x, y, timeout=timeout, **options)
+        return await _on_window(cua.move, locals())
 
     async def drag(
         self,
@@ -194,19 +165,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.drag(
-            self,
-            from_x,
-            from_y,
-            to_x,
-            to_y,
-            delivery_mode=delivery_mode,
-            duration_ms=duration_ms,
-            steps=steps,
-            button=button,
-            timeout=timeout,
-            **options,
-        )
+        return await _on_window(cua.drag, locals())
 
     async def scroll(
         self,
@@ -220,17 +179,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.scroll(
-            self,
-            x,
-            y,
-            direction,
-            amount=amount,
-            by=by,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await _on_window(cua.scroll, locals())
 
     async def type_text(
         self,
@@ -297,14 +246,7 @@ class Window(Record):
         timeout: float = CALL_TIMEOUT,
         **options: object,
     ) -> Record:
-        return await cua.press_key(
-            self,
-            key,
-            modifiers=modifiers,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await _on_window(cua.press_key, locals())
 
     async def hotkey(
         self,
@@ -337,7 +279,7 @@ class Window(Record):
         *,
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
-        return await cua.frame(self, x, y, width, height, timeout=timeout)
+        return await _on_window(cua.frame, locals())
 
     async def verify(
         self,
@@ -348,14 +290,7 @@ class Window(Record):
         include_screenshot: bool = False,
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
-        return await cua.verify(
-            self,
-            expect,
-            timeout_ms=timeout_ms,
-            stable_samples=stable_samples,
-            include_screenshot=include_screenshot,
-            timeout=timeout,
-        )
+        return await _on_window(cua.verify, locals())
 
 
 def _as_window(raw: Mapping[str, object]) -> Window:

@@ -41,6 +41,12 @@ tables.
   `find`, and `one` inspect observations, and `zoom` captures cropped regions.
 - `Window` methods default to background delivery, whereas desktop calls on
   `cua` default to foreground delivery.
+- Each `Window` method calls the `cua` method of the same name with the window
+  as its first argument. Most pass their own `locals()` by name, so give a
+  parameter the same name, kind, default and annotation in both, and set no
+  local before the call. The
+  [binding test](../../test/harness/plugins/cua_plugin_test.py) fails when they
+  drift.
 - Additional helpers expose `clipboard`, `permissions`, `health`,
   `start_recording`, `stop_recording`, `recording_state`, `verify`, `tools`, and
   `call`. Driver failures raise `CuaError`.
