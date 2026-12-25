@@ -482,115 +482,56 @@ def _default(spec: _Field) -> object:
     return 0.0 if spec.type in (DOUBLE, FLOAT) else 0
 
 
+# descriptor.proto, reflection and google.rpc.Status: enough to read the rest.
+# A line at the margin names a message, then lists its fields, continued on
+# indented lines, as `number name type` separated by commas. `type*` is
+# repeated; `.Name` is a message in the same package, `.pkg.Name` a full name.
+_BOOTSTRAP = """
+google.protobuf.FileDescriptorProto 1 name string, 2 package string,
+  3 dependency string*, 4 message_type .DescriptorProto*,
+  5 enum_type .EnumDescriptorProto*, 6 service .ServiceDescriptorProto*
+google.protobuf.DescriptorProto 1 name string, 2 field .FieldDescriptorProto*,
+  3 nested_type .DescriptorProto*, 4 enum_type .EnumDescriptorProto*,
+  7 options .MessageOptions
+google.protobuf.MessageOptions 7 map_entry bool
+google.protobuf.FieldDescriptorProto 1 name string, 3 number int32, 4 label int32,
+  5 type int32, 6 type_name string, 10 json_name string
+google.protobuf.EnumDescriptorProto 1 name string, 2 value .EnumValueDescriptorProto*
+google.protobuf.EnumValueDescriptorProto 1 name string, 2 number int32
+google.protobuf.ServiceDescriptorProto 1 name string, 2 method .MethodDescriptorProto*
+google.protobuf.MethodDescriptorProto 1 name string, 2 input_type string,
+  3 output_type string
+grpc.reflection.v1.ServerReflectionRequest 3 file_by_filename string,
+  4 file_containing_symbol string, 7 list_services string
+grpc.reflection.v1.ServerReflectionResponse
+  4 file_descriptor_response .FileDescriptorResponse,
+  6 list_services_response .ListServiceResponse, 7 error_response .ErrorResponse
+grpc.reflection.v1.FileDescriptorResponse 1 file_descriptor_proto bytes*
+grpc.reflection.v1.ListServiceResponse 1 service .ServiceResponse*
+grpc.reflection.v1.ServiceResponse 1 name string
+grpc.reflection.v1.ErrorResponse 1 error_code int32, 2 error_message string
+google.rpc.Status 1 code int32, 2 message string, 3 details .google.protobuf.Any*
+google.protobuf.Any 1 type_url string, 2 value bytes
+"""
+_SCALARS = {"string": STRING, "bytes": BYTES, "bool": BOOL, "int32": INT32}
+
+
+def _bootstrap_field(package: str, spec: str) -> _Field:
+    number, name, kind = spec.split()
+    repeated, kind = kind.endswith("*"), kind.removesuffix("*")
+    if not kind.startswith("."):
+        return _Field(name, int(number), _SCALARS[kind], repeated)
+    type_name = kind if kind.count(".") > 1 else f".{package}{kind}"
+    return _Field(name, int(number), MESSAGE, repeated, type_name)
+
+
 def _bootstrap() -> _Schema:
-    """descriptor.proto, reflection and google.rpc.Status: enough to read the rest."""
-    schema, field = _Schema(), _Field
-    g, r = ".google.protobuf.", ".grpc.reflection.v1."
-    schema.define(
-        g + "FileDescriptorProto",
-        field("name", 1, STRING),
-        field("package", 2, STRING),
-        field("dependency", 3, STRING, repeated=True),
-        field(
-            "message_type", 4, MESSAGE, repeated=True, type_name=g + "DescriptorProto"
-        ),
-        field(
-            "enum_type", 5, MESSAGE, repeated=True, type_name=g + "EnumDescriptorProto"
-        ),
-        field(
-            "service", 6, MESSAGE, repeated=True, type_name=g + "ServiceDescriptorProto"
-        ),
-    )
-    schema.define(
-        g + "DescriptorProto",
-        field("name", 1, STRING),
-        field("field", 2, MESSAGE, repeated=True, type_name=g + "FieldDescriptorProto"),
-        field(
-            "nested_type", 3, MESSAGE, repeated=True, type_name=g + "DescriptorProto"
-        ),
-        field(
-            "enum_type", 4, MESSAGE, repeated=True, type_name=g + "EnumDescriptorProto"
-        ),
-        field("options", 7, MESSAGE, type_name=g + "MessageOptions"),
-    )
-    schema.define(g + "MessageOptions", field("map_entry", 7, BOOL))
-    schema.define(
-        g + "FieldDescriptorProto",
-        field("name", 1, STRING),
-        field("number", 3, INT32),
-        field("label", 4, INT32),
-        field("type", 5, INT32),
-        field("type_name", 6, STRING),
-        field("json_name", 10, STRING),
-    )
-    schema.define(
-        g + "EnumDescriptorProto",
-        field("name", 1, STRING),
-        field(
-            "value", 2, MESSAGE, repeated=True, type_name=g + "EnumValueDescriptorProto"
-        ),
-    )
-    schema.define(
-        g + "EnumValueDescriptorProto",
-        field("name", 1, STRING),
-        field("number", 2, INT32),
-    )
-    schema.define(
-        g + "ServiceDescriptorProto",
-        field("name", 1, STRING),
-        field(
-            "method", 2, MESSAGE, repeated=True, type_name=g + "MethodDescriptorProto"
-        ),
-    )
-    schema.define(
-        g + "MethodDescriptorProto",
-        field("name", 1, STRING),
-        field("input_type", 2, STRING),
-        field("output_type", 3, STRING),
-    )
-    schema.define(
-        r + "ServerReflectionRequest",
-        field("file_by_filename", 3, STRING),
-        field("file_containing_symbol", 4, STRING),
-        field("list_services", 7, STRING),
-    )
-    schema.define(
-        r + "ServerReflectionResponse",
-        field(
-            "file_descriptor_response",
-            4,
-            MESSAGE,
-            type_name=r + "FileDescriptorResponse",
-        ),
-        field(
-            "list_services_response",
-            6,
-            MESSAGE,
-            type_name=r + "ListServiceResponse",
-        ),
-        field("error_response", 7, MESSAGE, type_name=r + "ErrorResponse"),
-    )
-    schema.define(
-        r + "FileDescriptorResponse",
-        field("file_descriptor_proto", 1, BYTES, repeated=True),
-    )
-    schema.define(
-        r + "ListServiceResponse",
-        field("service", 1, MESSAGE, repeated=True, type_name=r + "ServiceResponse"),
-    )
-    schema.define(r + "ServiceResponse", field("name", 1, STRING))
-    schema.define(
-        r + "ErrorResponse",
-        field("error_code", 1, INT32),
-        field("error_message", 2, STRING),
-    )
-    schema.define(
-        ".google.rpc.Status",
-        field("code", 1, INT32),
-        field("message", 2, STRING),
-        field("details", 3, MESSAGE, repeated=True, type_name=g + "Any"),
-    )
-    schema.define(g + "Any", field("type_url", 1, STRING), field("value", 2, BYTES))
+    schema = _Schema()
+    for entry in re.split(r"\n(?=\S)", _BOOTSTRAP.strip()):
+        name, fields = entry.split(None, 1)
+        package = name.rpartition(".")[0]
+        specs = fields.split(",")
+        schema.define("." + name, *(_bootstrap_field(package, s) for s in specs))
     return schema
 
 

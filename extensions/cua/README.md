@@ -58,8 +58,10 @@ tables.
 serves gRPC-Web over HTTP/1.1 on port 3211 and accepts only binary protobuf. The
 binding writes the protobuf wire format itself, because the kernel ships no
 protobuf library. It reads the message descriptors from the server's gRPC
-reflection the first time it calls a service. Requests and responses are dicts
-keyed by proto field names, and `call("Service/Method", request)` reaches any
+reflection the first time it calls a service. A table in the binding,
+`_BOOTSTRAP`, describes the descriptor, reflection and `google.rpc.Status`
+messages it needs to read the rest. Requests and responses are dicts keyed by
+proto field names, and `call("Service/Method", request)` reaches any
 `cua.env.v1` RPC. The token goes in `authorization: Bearer <token>`. See the
 [protocol reference](https://cua.ai/docs/cua-sdk/reference/protocol).
 
