@@ -555,6 +555,13 @@ class View:
             "ping": self.on_ping,
         }
 
+    async def send_to_page(
+        self, method: str, params: dict[str, object] | None = None
+    ) -> None:
+        """Send a command to the page in view, if there is one."""
+        if self.session is not None:
+            await self.call(method, params, session=self.session)
+
     async def on_ping(self, _message: dict[str, object]) -> None:
         await self.out.text({"type": "pong"})
 
@@ -587,8 +594,7 @@ class View:
         await self.watch(target_id)
 
     async def on_mouse(self, message: dict[str, object]) -> None:
-        session = self.session
-        if session is None:
+        if self.session is None:
             return
         events = {
             "move": "mouseMoved",
@@ -614,11 +620,10 @@ class View:
         if kind == "mouseWheel":
             params["deltaX"] = number(message.get("deltaX"), 0)
             params["deltaY"] = number(message.get("deltaY"), 0)
-        await self.call("Input.dispatchMouseEvent", params, session=session)
+        await self.send_to_page("Input.dispatchMouseEvent", params)
 
     async def on_key(self, message: dict[str, object]) -> None:
-        session = self.session
-        if session is None:
+        if self.session is None:
             return
         event = message.get("event")
         if event not in ("down", "up"):
@@ -645,24 +650,19 @@ class View:
             params["unmodifiedText"] = text
         else:
             params["type"] = "rawKeyDown"
-        await self.call("Input.dispatchKeyEvent", params, session=session)
+        await self.send_to_page("Input.dispatchKeyEvent", params)
 
     async def on_text(self, message: dict[str, object]) -> None:
-        session = self.session
         text = message.get("text")
-        if session is None or not isinstance(text, str) or not text:
-            return
-        await self.call("Input.insertText", {"text": text}, session=session)
+        if isinstance(text, str) and text:
+            await self.send_to_page("Input.insertText", {"text": text})
 
     async def on_navigate(self, message: dict[str, object]) -> None:
-        session = self.session
         url = navigate_url(message.get("url"))
         if url is None:
             await self.error("navigate takes an http(s) address or about:blank")
             return
-        if session is None:
-            return
-        await self.call("Page.navigate", {"url": url}, session=session)
+        await self.send_to_page("Page.navigate", {"url": url})
 
     async def on_history(self, message: dict[str, object]) -> None:
         session = self.session
@@ -692,10 +692,7 @@ class View:
         )
 
     async def on_reload(self, _message: dict[str, object]) -> None:
-        session = self.session
-        if session is None:
-            return
-        await self.call("Page.reload", session=session)
+        await self.send_to_page("Page.reload")
 
 
 def _extract_url_text(value: object) -> str | None:
