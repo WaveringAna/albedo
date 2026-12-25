@@ -100,17 +100,16 @@ const candidate_rows = 50_000
 const holding_rows = 5000
 
 /// Up to `limit` of `session`'s rows that hold the most of `words`, a rare
-/// word counting for more, best first and newer first among equals. The call
-/// the session is running is left out. A word under three characters, or a
-/// row the index has not read yet, counts for nothing.
-pub fn ranked(
+/// word counting for more, best first and newer first among equals, without the
+/// row `running`. A word under three characters, or a row the index has not
+/// read yet, counts for nothing.
+fn ranked(
   ledger: storage.Storage,
   session: String,
   words: List(String),
+  running: Option(Int),
   limit: Int,
 ) -> Result(List(Int), String) {
-  use _ <- result.try(permitted(ledger, "ranked", session))
-  use running <- result.try(running_call(ledger, session))
   let words =
     list.map(words, string.lowercase)
     |> list.unique
@@ -184,7 +183,7 @@ pub fn passages(
   use _ <- result.try(permitted(ledger, "passages", session))
   use running <- result.try(running_call(ledger, session))
   let near = list.filter(near, fn(place) { Some(place.0) != running })
-  use worded <- result.try(ranked(ledger, session, words, passage_rows))
+  use worded <- result.try(ranked(ledger, session, words, running, passage_rows))
   let seqs =
     list.append(list.map(near, fn(place) { place.0 }), worded) |> list.unique
   use rows <- result.map(

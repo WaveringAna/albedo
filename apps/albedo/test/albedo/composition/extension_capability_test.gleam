@@ -1483,9 +1483,6 @@ fn search_and_request_calls() -> List(Call) {
     reads("albedo_sdk/search.page_without", fn(h, s) {
       outcome(search.page_without(h, s, "needle", 0, 1_000_000, 0, 10, None))
     }),
-    reads("albedo_sdk/search.ranked", fn(h, s) {
-      outcome(search.ranked(h, s, ["needle"], 10))
-    }),
     reads("albedo_sdk/search.passages", fn(h, s) {
       outcome(search.passages(h, s, ["needle"], [], 1000))
     }),

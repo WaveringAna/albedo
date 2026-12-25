@@ -205,21 +205,6 @@ fn op() -> Generator(Op) {
   ])
 }
 
-pub fn rows_rank_by_the_rare_words_they_hold_test() -> Nil {
-  let #(host, ledger) = fixture()
-  let assert Ok(_) = transcript_text.install(ledger)
-  insert(ledger, "a", 1, "the lamp is on and the kettle clicked")
-  insert(ledger, "a", 2, "the lamp is on")
-  insert(ledger, "a", 3, "the lamp is on again")
-  insert(ledger, "a", 4, "only the KETTLE")
-  insert(ledger, "b", 5, "the lamp and the kettle, somewhere else")
-  transcript_text.drain(ledger, fn() { True })
-  search.ranked(storage.host(ledger), "a", ["kettle", "lamp", "is"], 3)
-  |> should.equal(Ok([1, 4, 3]))
-  let _ = host
-  Nil
-}
-
 /// A row's best passage comes back alone, at its own line, and the least
 /// relevant ones go first when the room runs out.
 pub fn the_best_passages_come_back_at_their_lines_test() -> Nil {

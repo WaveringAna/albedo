@@ -282,7 +282,6 @@ pub const session_functions = [
   #("albedo_sdk/search", "page", History),
   #("albedo_sdk/search", "page_without", History),
   #("albedo_sdk/search", "running_call", History),
-  #("albedo_sdk/search", "ranked", History),
   #("albedo_sdk/search", "passages", History),
   #("albedo_sdk/search", "walk", History),
   #("albedo_sdk/search", "last_row", History),
