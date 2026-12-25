@@ -21,6 +21,20 @@ pub fn responses_incomplete_never_exposes_executable_calls_test() -> Result(
   )) = send(stream.new(types.Responses), "response.incomplete", data)
 }
 
+pub fn responses_name_their_model_once_they_end_test() -> Result(
+  #(stream.State, List(types.Event), Option(types.Turn)),
+  types.Error,
+) {
+  let created =
+    "{\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"asked-for\"}}"
+  let assert Ok(#(state, [types.Started("r")], None)) =
+    send(stream.new(types.Responses), "response.created", created)
+  let completed =
+    "{\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"model\":\"answered\",\"output\":[]}}"
+  let assert Ok(#(_, [types.Served(Some("answered"), None)], Some(_))) =
+    send(state, "response.completed", completed)
+}
+
 pub fn responses_provider_failures_and_malformed_fields_are_typed_test() -> Nil {
   let failed =
     "{\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"capacity\"}}}"

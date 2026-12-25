@@ -26,7 +26,8 @@ import gleam/string
 
 pub type Completion {
   Completion(
-    /// The requested model id, echoed back in every response.
+    /// The requested model id, which a response repeats until the upstream
+    /// names the model that answers.
     requested: String,
     profile: String,
     /// Empty when the client names only a profile: its saved model is used.
@@ -978,6 +979,15 @@ fn media_hash(image: types.Image) -> String {
 
 pub type Reply {
   Reply(id: String, created: Int, model: String)
+}
+
+/// The reply once `event` arrived: named for the model the upstream says is
+/// answering, which is the requested one until then.
+pub fn answered_by(reply: Reply, event: types.Event) -> Reply {
+  case event {
+    types.Served(Some(model), _) -> Reply(..reply, model:)
+    _ -> reply
+  }
 }
 
 pub fn completion(reply: Reply, turn: types.Turn) -> Json {

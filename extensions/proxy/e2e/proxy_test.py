@@ -9,10 +9,12 @@ in admission_test there.
 """
 
 import json
+import sqlite3
+from contextlib import closing
 from itertools import product
 from typing import Any
 
-from harness import Albedo, Provider, Reply, operation_id
+from harness import Albedo, Provider, Reply, operation_id, text
 
 TOOLS = [
     {"type": "function", "function": {"name": "bash", "parameters": {"type": "object"}}}
@@ -250,3 +252,66 @@ def test_a_blocked_reply_ends_the_clients_turn_with_the_reason() -> None:
                         [asked] = upstream.requests[earlier:]
                         # The explanation is not replayed as the model's words.
                         assert EXPLANATION not in json.dumps(asked["request"])
+
+
+def named(body: str) -> str:
+    """The model a reply names, or the last one a stream names."""
+    sent = [line[6:] for line in body.splitlines() if line.startswith("data: {")]
+    replies = [json.loads(reply) for reply in sent or [body]]
+    parts = [r.get("response") or r.get("message") or r for r in replies]
+    return [part["model"] for part in parts if "model" in part][-1]
+
+
+def test_every_route_names_the_model_that_answered() -> None:
+    """The provider says which model answers. A client of any route reads that
+    name rather than the one it asked for, and a daemon behind the proxy
+    records it for its own requests."""
+    asked = "claude/claude-fixture"
+    said = [{"role": "user", "content": "hi"}]
+    routes = {
+        "chat/completions": {"messages": said},
+        "messages": {"messages": said, "max_tokens": 64},
+        "responses": {"input": "hi"},
+    }
+    with Provider(lambda _request: text("ok")) as upstream:
+        claude = {
+            "claude": {
+                "extension": "anthropic-api",
+                "baseUrl": upstream.url + "/v1",
+                "apiKey": "k",
+                "model": "claude-fixture",
+                "protocol": "chat_completions",
+            }
+        }
+        with Albedo(upstream, providers=claude, name="proxy") as proxy:
+            for (route, body), stream in product(routes.items(), (False, True)):
+                request = {"model": asked, "stream": stream, **body}
+                with proxy.api(f"/extensions/proxy/v1/{route}", request) as response:
+                    model = named(response.read().decode())
+                assert model == "fixture-model", (route, stream)
+
+            profiles = {
+                wire: {
+                    **WIRES[wire][0],
+                    "baseUrl": f"{proxy.base}/extensions/proxy/v1",
+                    "apiKey": proxy.connection["token"],
+                    "model": asked,
+                }
+                for wire in ("messages", "responses")
+            }
+            with Albedo(upstream, providers=profiles, name="client") as client:
+                for wire in profiles:
+                    client.profile = wire
+                    session = client.session()
+                    resource = f"/sessions/{session}/inputs/{operation_id()}"
+                    message = {"kind": "message", "text": "hi"}
+                    client.api(resource, message, method="PUT").close()
+                    client.idle(session)
+                    ledger = client.home / "albedo.sqlite"
+                    with closing(sqlite3.connect(ledger)) as db:
+                        recorded = db.execute(
+                            "SELECT model_version FROM provider_requests"
+                            " WHERE session = ? AND kind = 'turn'",
+                            (session,),
+                        ).fetchall()
+                    assert recorded == [("fixture-model",)], wire

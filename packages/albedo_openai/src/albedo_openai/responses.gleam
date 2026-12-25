@@ -39,6 +39,7 @@ type Envelope {
 type Response {
   Response(
     id: Option(String),
+    model: Option(String),
     output: List(dynamic.Dynamic),
     usage: Option(types.Usage),
     incomplete_reason: Option(String),
@@ -378,7 +379,7 @@ fn completed(
   }
   Ok(#(
     State(..state, terminal: True),
-    started,
+    list.append(started, served(response)),
     Some(types.Turn(
       state.response_id,
       output,
@@ -414,7 +415,7 @@ fn incomplete(
   use output <- result.try(replay_output(output))
   Ok(#(
     State(..state, terminal: True),
-    started,
+    list.append(started, served(response)),
     Some(types.Turn(
       state.response_id,
       output,
@@ -495,6 +496,11 @@ fn provider_failure(
 
 fn response_decoder(incomplete: Bool) -> decode.Decoder(Response) {
   use id <- decode.optional_field("id", None, decode.optional(decode.string))
+  use model <- decode.optional_field(
+    "model",
+    None,
+    decode.optional(decode.string),
+  )
   use output <- decode.field("output", decode.list(decode.dynamic))
   use usage <- decode.optional_field(
     "usage",
@@ -513,8 +519,11 @@ fn response_decoder(incomplete: Bool) -> decode.Decoder(Response) {
   )
   case incomplete, details {
     True, None ->
-      decode.failure(Response(id, output, usage, details), "incomplete_details")
-    _, _ -> decode.success(Response(id, output, usage, details))
+      decode.failure(
+        Response(id, model, output, usage, details),
+        "incomplete_details",
+      )
+    _, _ -> decode.success(Response(id, model, output, usage, details))
   }
 }
 
@@ -539,6 +548,15 @@ fn read(
   case fast {
     Ok(read) -> Ok(read)
     Error(Nil) -> run(value, decoder, context)
+  }
+}
+
+/// The model a finished response names. `response.created` can still repeat
+/// the requested one, so only an end is believed.
+fn served(response: Response) -> List(types.Event) {
+  case response.model {
+    Some(_) as model -> [types.Served(model, None)]
+    None -> []
   }
 }
 

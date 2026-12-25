@@ -967,8 +967,8 @@ fn complete(
   case resolved, completion.stream {
     Error(message), _ -> respond(400, wire.error(400, message))
     Ok(#(profile, upstream, request)), False ->
-      case upstream.stream(request, fn(_) { types.Continue }) {
-        Ok(turn) ->
+      case answer(upstream, reply, request) {
+        Ok(#(reply, turn)) ->
           case keep(turn, profile, upstream.protocol, turn.tool_calls != []) {
             Ok(Nil) -> respond(200, wire.whole(reply, turn))
             Error(message) -> respond(500, wire.error(500, message))
@@ -976,7 +976,40 @@ fn complete(
         Error(error) -> respond(502, wire.error(502, describe(upstream, error)))
       }
     Ok(#(profile, upstream, request)), True ->
-      stream(req, Streaming(profile, upstream, reply, wire, keep), request)
+      stream(req, Streaming(profile, upstream, wire, keep), reply, request)
+  }
+}
+
+/// The upstream's whole turn, and the reply named for the model it says
+/// answered.
+fn answer(
+  upstream: extension.Upstream,
+  reply: chat.Reply,
+  request: types.Request,
+) -> Result(#(chat.Reply, types.Turn), types.Error) {
+  let served = process.new_subject()
+  let outcome =
+    upstream.stream(request, fn(event) {
+      case event {
+        types.Served(..) -> process.send(served, event)
+        _ -> Nil
+      }
+      types.Continue
+    })
+  // Read even when the turn failed: the connection's process outlives it.
+  let reply = answered_by(reply, served)
+  use turn <- result.map(outcome)
+  #(reply, turn)
+}
+
+/// The reply named by what the upstream sent to `served` while it answered.
+fn answered_by(
+  reply: chat.Reply,
+  served: process.Subject(types.Event),
+) -> chat.Reply {
+  case process.receive(served, 0) {
+    Ok(event) -> chat.answered_by(reply, event) |> answered_by(served)
+    Error(Nil) -> reply
   }
 }
 
@@ -1029,7 +1062,6 @@ type Streaming(state) {
   Streaming(
     profile: String,
     upstream: extension.Upstream,
-    reply: chat.Reply,
     wire: Wire(state),
     keep: Keep,
   )
@@ -1043,10 +1075,11 @@ type Out {
 }
 
 /// The worker streams the upstream's events to the connection's actor, which
-/// keeps what the reply has sent and settles the turn.
+/// keeps the reply, what it has sent, and settles the turn.
 fn stream(
   req: request.Request(mist.Connection),
   streaming: Streaming(state),
+  reply: chat.Reply,
   request: types.Request,
 ) -> response.Response(mist.ResponseData) {
   let Streaming(upstream:, wire:, ..) = streaming
@@ -1055,7 +1088,7 @@ fn stream(
     response.new(200) |> response.set_header("cache-control", "no-cache"),
     fn(self) {
       start_stream(self, upstream, request)
-      wire.start()
+      #(reply, wire.start())
     },
     fn(state, message, connection) {
       stream_message(streaming, state, message, connection)
@@ -1100,22 +1133,25 @@ fn start_stream(
 
 fn stream_message(
   streaming: Streaming(state),
-  state: state,
+  state: #(chat.Reply, state),
   message: Out,
   connection: mist.SSEConnection,
-) -> actor.Next(state, Out) {
-  let Streaming(profile, upstream, reply, wire, keep) = streaming
+) -> actor.Next(#(chat.Reply, state), Out) {
+  let Streaming(profile, upstream, wire, keep) = streaming
+  let #(reply, state) = state
   case message {
     Opened -> {
       let #(state, events) = wire.opening(reply, state)
-      emit(connection, events, fn() { actor.continue(state) })
+      emit(connection, events, fn() { actor.continue(#(reply, state)) })
     }
-    Streamed(event) ->
+    Streamed(event) -> {
+      let reply = chat.answered_by(reply, event)
       case wire.delta(reply, state, event) {
-        #(state, []) -> actor.continue(state)
+        #(state, []) -> actor.continue(#(reply, state))
         #(state, events) ->
-          emit(connection, events, fn() { actor.continue(state) })
+          emit(connection, events, fn() { actor.continue(#(reply, state)) })
       }
+    }
     Finished(turn) -> {
       let #(closed, events) = wire.closing(reply, state, turn)
       let events = case

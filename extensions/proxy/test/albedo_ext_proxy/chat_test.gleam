@@ -358,3 +358,12 @@ pub fn image_only_conversations_use_the_first_images_bytes_test() -> Nil {
   assert original.conversation != other.conversation
   assert original.conversation == continued.conversation
 }
+
+pub fn a_reply_takes_the_name_of_the_model_that_answers_test() -> Nil {
+  let reply = chat.Reply("chatcmpl-1", 0, "p/m")
+  let named = fn(event) { chat.answered_by(reply, event).model }
+  assert named(types.Served(Some("claude-opus-9-20270101"), None))
+    == "claude-opus-9-20270101"
+  assert named(types.Served(None, Some("trace"))) == "p/m"
+  assert named(types.Started("msg_far")) == "p/m"
+}
