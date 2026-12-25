@@ -119,11 +119,15 @@ class Trace:
         self.truncated: bool = False
         self.sealed: bool = False
 
+    def _reject_activity(self) -> bool:
+        """Whether to drop an activity: the trace is sealed, or out of slots,
+        which marks it truncated."""
+        full = not self.sealed and len(self.activities) >= ACTIVITY_LIMIT
+        self.truncated |= full
+        return self.sealed or full
+
     def activity(self, kind: str, target: object, detail: str = "") -> Done:
-        if self.sealed:
-            return _ignored
-        if len(self.activities) >= ACTIVITY_LIMIT:
-            self.truncated = True
+        if self._reject_activity():
             return _ignored
         target = str(target)[:1000]
         entry: dict[str, object] = {"kind": kind, "target": target}
@@ -161,10 +165,7 @@ class Trace:
         self.before[path] = snapshot(path)
 
     def display(self, content: str, title: str = "", description: str = "") -> None:
-        if self.sealed:
-            return
-        if len(self.activities) >= ACTIVITY_LIMIT:
-            self.truncated = True
+        if self._reject_activity():
             return
         label = (
             title.strip()
@@ -192,10 +193,7 @@ class Trace:
         self.activities[f"display:{len(self.activities)}", label] = entry
 
     def artifact(self, id: str, version: int, title: str) -> None:
-        if self.sealed:
-            return
-        if len(self.activities) >= ACTIVITY_LIMIT:
-            self.truncated = True
+        if self._reject_activity():
             return
         entry: dict[str, object] = {
             "kind": "artifact",
@@ -205,10 +203,7 @@ class Trace:
         self.activities[f"artifact:{len(self.activities)}", id] = entry
 
     def skill(self, name: str, scope: str, source: str) -> None:
-        if self.sealed or ("skill", name) in self.activities:
-            return
-        if len(self.activities) >= ACTIVITY_LIMIT:
-            self.truncated = True
+        if ("skill", name) in self.activities or self._reject_activity():
             return
         self.activities["skill", name] = {
             "kind": "skill",

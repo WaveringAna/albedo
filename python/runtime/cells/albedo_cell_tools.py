@@ -30,6 +30,7 @@ import albedo_api
 import albedo_memory
 import albedo_output
 from albedo_capture import CELL_PREVIEW, PREVIEW, Capture
+from albedo_cell_jobs import dict_items
 
 REPR = reprlib.Repr()
 REPR.maxstring = REPR.maxother = 4000
@@ -191,14 +192,10 @@ def display_on(
     title: str = "",
     description: str = "",
 ) -> albedo_api.Text:
-    if not isinstance(content, str):
-        raise TypeError(f"display content must be str, not {type(content).__name__}")
-    if not isinstance(title, str):
-        raise TypeError(f"display title must be str, not {type(title).__name__}")
-    if not isinstance(description, str):
-        raise TypeError(
-            f"display description must be str, not {type(description).__name__}"
-        )
+    fields = {"content": content, "title": title, "description": description}
+    for field, value in fields.items():
+        if not isinstance(value, str):
+            raise TypeError(f"display {field} must be str, not {type(value).__name__}")
     if capture is None or capture.kind != "cell" or not active:
         raise RuntimeError(
             "display attaches to a running cell; "
@@ -269,12 +266,6 @@ async def end_turn_call(
         if error.code != "cell" or str(error) != "unknown cells operation":
             raise
         await host("cells.no_reply", {})
-
-
-def _dict_items(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, dict)]
 
 
 class Output:
@@ -489,7 +480,7 @@ class Cells:
         Unlike output.list(), it reaches cells whose output has rolled out."""
         cells = await self._runtime.host("cells.list", {"limit": limit})
         return albedo_api.ReadyList(
-            albedo_api.Record(cell) for cell in _dict_items(cells)
+            albedo_api.Record(cell) for cell in dict_items(cells)
         )
 
     async def trace(self, id: str) -> dict[str, object]:

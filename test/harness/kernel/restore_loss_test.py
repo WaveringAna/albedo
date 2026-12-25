@@ -4,6 +4,7 @@ The daemon says nothing to the model after a lossless restore and names what
 was lost otherwise (robot-docs/kernel.md), so `output_lost` must be empty only
 when every retained channel came back. E2E restores real kernels; this
 removes a spill file between save and restore, which E2E cannot time.
+A saved alias of the output binding must also read the live retained output.
 """
 
 import contextlib
@@ -157,6 +158,21 @@ def test_native_output_survives_and_accepts_later_writes() -> None:
         assert fixture.restore()["output_lost"] == []
         albedo_cells.STATE.native.write("after\n")
         assert albedo_cells.retained("native").read() == "before\nafter\n"
+
+
+def test_a_saved_output_alias_reads_output_retained_after_the_save() -> None:
+    # A model may keep `read = output.read`; the restored alias must reach the
+    # kernel's retained output, not a copy taken when the state was saved.
+    with Saved() as fixture:
+        alias: dict[str, object] = {"read": albedo_cells._build_output_binding().read}
+        report = albedo_state.save_state(fixture.path, alias, {}, set())
+        assert report["saved"] == ["read"]
+        capture = albedo_capture.Capture("cell-2", "cell")
+        capture.write("after the save\n")
+        albedo_cells.remember(capture)
+        namespace: dict[str, Any] = {}
+        albedo_state.load_state(fixture.path, namespace, {})
+        assert namespace["read"]("cell-2", 0, 100) == "after the save\n"
 
 
 def test_a_vanished_spill_file_is_named() -> None:

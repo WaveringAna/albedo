@@ -206,14 +206,6 @@ def send(value: dict[str, object]) -> None:
         _link().send(value)
 
 
-def _send_invoked(body: dict[str, object]) -> None:
-    send({"type": "invoked", **body})
-
-
-def _send_mirror(handle: str, state: dict[str, object]) -> None:
-    send({"type": "mirror", "handle": handle, **state})
-
-
 @functools.cache
 def _invoker() -> albedo_cell_invoke.OwnerInvoker:
     """Only kernels handling remote owner requests need a live reference table."""
@@ -221,8 +213,10 @@ def _invoker() -> albedo_cell_invoke.OwnerInvoker:
         namespace=NAMESPACE,
         handles=HANDLES,
         spawn=_spawn_task,
-        send_invoked=_send_invoked,
-        send_mirror=_send_mirror,
+        send_invoked=lambda body: send({"type": "invoked", **body}),
+        send_mirror=lambda handle, state: send(
+            {"type": "mirror", "handle": handle, **state}
+        ),
     )
 
 
@@ -687,6 +681,9 @@ async def no_reply(reason: str = "", *, force: bool = False) -> None:
     await end_turn(reason, force=force)
 
 
+# Named module functions, not partials: bindings hold them, so a saved alias
+# such as `read = output.read` pickles them by name and restores against the
+# live tables.
 def retained(id: str) -> Capture:
     return albedo_cell_tools.retained(ARCHIVES, id)
 
@@ -708,10 +705,6 @@ def drain(*, final: bool = False) -> bool:
         native=STATE.native,
         final=final,
     )
-
-
-def native_output(fd: int) -> None:
-    albedo_cell_tools.native_output(fd, drain)
 
 
 def signal_if_active(capture: Capture) -> None:
@@ -1767,7 +1760,8 @@ def _configure_runtime() -> None:
         drain_fn=drain,
         current_target=lambda: CELL.get() or STATE.native,
     )
-    threading.Thread(target=native_output, args=(read_fd,), daemon=True).start()
+    native = albedo_cell_tools.native_output
+    threading.Thread(target=native, args=(read_fd, drain), daemon=True).start()
     threading.Thread(target=reader, daemon=True).start()
     if STATE.run_dir is not None:
         threading.Thread(target=watch, daemon=True).start()
@@ -1825,10 +1819,6 @@ def _build_python_api(modules: Sequence[str]) -> albedo_api.PythonApi:
     )
 
 
-def _deliver_nested_trace(capture: Capture) -> None:
-    deliver_trace(capture)
-
-
 def _build_cells_binding() -> Cells:
     return Cells(
         CellsRuntime(
@@ -1842,7 +1832,7 @@ def _build_cells_binding() -> Cells:
             reset_capture=CELL.reset,
             remember=remember,
             swap_sink=swap_sink,
-            deliver_trace=_deliver_nested_trace,
+            deliver_trace=deliver_trace,
             result_images=result_images,
             cell_traceback=cell_traceback,
         )
@@ -1861,10 +1851,6 @@ def _build_output_binding() -> Output:
 PRELOADED = build_preloaded({"shutil": globals()["shutil"]})
 
 
-def session_builtins(bindings: dict[str, object]) -> dict[str, object]:
-    return albedo_cell_compile.session_builtins(PRELOADED, bindings)
-
-
 def _finalize_startup() -> None:
     # Set the allocation limit only now: it is measured from the current
     # address space, and plugin imports grow that space after startup.
@@ -1878,7 +1864,9 @@ def _finalize_startup() -> None:
     bindings = {
         name: value for name, value in NAMESPACE.items() if not name.startswith("_")
     }
-    NAMESPACE["__builtins__"] = session_builtins(bindings)
+    NAMESPACE["__builtins__"] = albedo_cell_compile.session_builtins(
+        PRELOADED, bindings
+    )
     NAMESPACE.protect(bindings)
     sys.modules["albedo_cells"] = sys.modules[__name__]
     sys.modules["__main__"] = CellMain("__main__")
