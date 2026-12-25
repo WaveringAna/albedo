@@ -220,6 +220,17 @@ conversation to three options:
 An option the agent does not report is left alone. A session whose effort
 resolves to none keeps the agent's own level.
 
+Agents agree on the ids `model` and `mode`, and not on the thought level, so
+`options.named` finds it: the option with the id `thought_level` (`agy`), else
+one in the category `thought_level` (`omp` calls it `thinking`), else one with
+the id `thinking`. It is set under the agent's id. The effort `none` is the
+agent's `off` (`options.level`), and
+[what the agent offers](models.md#what-the-agent-reported) keeps each model's
+levels under the names efforts have (`options.levels`), so the picker lists
+`none`, `low`, `high` and `max` for an `omp` model that offers `off`, `auto`,
+`low`, `high` and `max`. A model no conversation was on yet is offered the
+levels the agent listed for the others.
+
 The keeper compares the session's settings with what the agent last reported:
 when the conversation opened, after each setting, and in the
 `config_option_update` reports of a turn (`keeper.noticed`), so a model the
@@ -265,6 +276,18 @@ definition again when it is missing, before the agent is started or reused, so a
 saved conversation whose definition was removed only costs its next turn a file.
 Directories whose names do not start with `albedo-` are left alone.
 
+For `flavor: "omp"` the instructions, the tool paragraph and the context blocks
+are one text, written to `<home>/acp/omp/<name>.md` (`agent_file.system_prompt`,
+`agent_file.keep`), and the agent is launched with
+`--no-tools --system-prompt <file>` after the profile's arguments. `omp` then
+reads the file as its whole system prompt and loads none of its own tools,
+skills or rules, and the MCP server of its conversation stays, so its model has
+`mcp__albedo_python` alone. Without `--no-tools`, `omp` reaches an MCP tool
+through a shell command of the same name, which its model gets wrong.
+
+Files under `<home>/acp/omp` are marked as used and swept after a week like the
+definitions above (`agent_file.sweep_files`).
+
 For any other agent the instructions, the tool paragraph and the context blocks
 are one text. An agent that advertises `_meta.antigravity.systemPrompt.append`
 takes it there. Any other is sent it in an `<instructions>` block ahead of the
@@ -306,7 +329,25 @@ consecutive messages. Sent without that wait, three parts reached the model out
 of order. This holds for a turn's opening prompt, a message that steers it, the
 history a new conversation is handed and a summary's rows. A `GenericAgent` gets
 one prompt whatever its length: nothing is known of its limit or of how it takes
-a second prompt.
+a second prompt. `omp` took a prompt of 300,000 bytes whole.
+
+### A second prompt while one is open
+
+Words that join a turn after a tool result go to the agent as another prompt
+(`driver.asked`). What an agent does with it differs:
+
+| Agent      | The open prompt                                     | The new prompt                          |
+| ---------- | --------------------------------------------------- | --------------------------------------- |
+| `agy`      | answers `end_turn` at once, with no usage           | steers the work and answers it          |
+| `omp`      | answers `cancelled`, and a tool call in flight ends | is answered with what the turn holds    |
+| `vibe-acp` | goes on                                             | is refused: "A turn is already running" |
+
+The driver sends such a prompt only after a tool result, so `omp` cancels
+nothing that was running. A prompt an agent refuses while an earlier one is
+still open is no failure of the turn: the earlier prompt stays the turn's
+(`State.held_back`), and the refused blocks go as the next prompt once it is
+answered. `omp` also has a method of its own that joins a running turn,
+`_session/steering`, which albedo does not call.
 
 A python result's pictures ride in the MCP result. Its audio and video do not:
 `agy` keeps a clip of an MCP result in a file and shows its model only the path,
@@ -559,6 +600,16 @@ and settings as for a model's session:
   call is an ordinary cell. A python call the agent announced and then failed
   itself never reached albedo, so it is stored the same way, as a failed
   `call_mcp_tool` row with the agent's words.
+
+  The bridge stores a python call, so the agent's own report of that call must
+  not be stored again. `driver.ours` knows it by `agy`'s `rawInput.ServerName`,
+  or by a name or title that names albedo's server and `python` and nothing else
+  (`wire.names_tool`): `mcp__albedo_python` (`omp`), `mcp_albedo.python`,
+  `python (albedo MCP Server)`. A later update of a call often carries only its
+  id, so the ids are kept for the turn (`State.served`). A shell command that
+  runs the tool with arguments, as `omp` with its own tools on writes one, names
+  more than the tool and is the agent's own call.
+
 - **Usage.** The footer and the context inspector show the tokens the agent
   reported and no cost.
 
@@ -577,6 +628,12 @@ process and resumes the saved conversation.
 - It does not read history a `/shake` rewrote. The agent keeps what it was sent.
 - Permission requests are answered with the `allow_once` option
   (`driver.allow_once`).
+
+A stopped turn sends `session/cancel` and waits two seconds for the prompt's
+answer (`driver.stop`). A turn that ends while a python call is being served, as
+one stopped while its cell ran, does the same before it fails (`driver.serve`):
+the agent otherwise waits for the call's result, is told that no turn is
+running, and works on.
 
 ## Check it live
 
