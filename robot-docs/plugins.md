@@ -141,8 +141,10 @@ method accepts, including optional keys. Each route dispatches its methods and
 maps domain errors to `#(code, message)` with `result.map_error`. The kernel
 receives one error envelope with a code and message. Bindings use
 [`scoped_host`](../python/albedo_api.py) to raise an extension-specific
-`HostError` subtype while preserving both fields. Keep configuration reads in
-host routes that return only the fields the binding needs.
+`HostError` subtype while preserving both fields. Most keep that host in a
+module-level [`HostSlot`](../python/albedo_api.py), whose `dict_reply`,
+`list_reply` and `records` also check a reply's shape. Keep configuration reads
+in host routes that return only the fields the binding needs.
 
 Routes with the `Intake` capability read the listener port from
 `host.Context.intake_port`. Static commands read the same capability through

@@ -192,8 +192,11 @@ the extension. It has two halves:
    `ToolPlugin`'s `python_modules`, then calls its `setup(api)`. `setup` returns
    a dict of the names it adds to the model's namespace. The
    [checklist module](../python/bindings/session/albedo_plugins/checklist.py)
-   returns `{"checklist": Checklist()}`. Each method calls
-   `await host("checklist.add", {"text": text})`, where `host` is `api.host`.
+   returns `{"checklist": Checklist()}`. Its `setup` puts `api.host` in the
+   module's [`HostSlot`](../python/albedo_api.py), and each method calls through
+   the slot, as `await _STATE("checklist.add", {"text": text})`. The slot raises
+   `RuntimeError` before `setup` runs, and its `dict_reply`, `list_reply` and
+   `records` raise `TypeError` for a reply of the wrong shape.
    [`albedo_api.load_plugins`](../python/albedo_api.py) refuses a name another
    module already bound.
 2. Serve the calls with a host route, a `#(namespace, handler)` pair in the same
