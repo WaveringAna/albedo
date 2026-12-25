@@ -224,7 +224,7 @@
           bind:draft={flow.agent}
           fallbacks={fallbacksFor(settings.profiles, '')}
           compact
-          presetCommand={!!flow.option.agent?.command.length}
+          presetCommand={flow.option.agent?.command.join(' ')}
         />
         <div class="actions">
           <Button variant="primary" type="submit">

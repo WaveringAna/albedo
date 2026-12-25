@@ -176,10 +176,10 @@ const enquiry = (state, message = null, models = []) => ({
   message,
   models,
 });
-function agentWizard(script) {
+function agentWizard(script, id = 'agy') {
   const { flow } = wizard();
   Object.assign(api.enquiries, { script, begun: [], reads: 0, cancelled: [] });
-  flow.choose(option('agy'));
+  flow.choose(option(id));
   return flow;
 }
 
@@ -217,6 +217,18 @@ test(
       },
     ]);
     assert.deepEqual(api.enquiries.cancelled, []);
+  }),
+);
+
+test(
+  'the omp form asks its own agent',
+  withoutPauses(async () => {
+    const flow = agentWizard([enquiry('answered')], 'omp');
+    await flow.toModel();
+    assert.equal(flow.pick.name, 'omp');
+    const [asked] = api.enquiries.begun;
+    assert.deepEqual(asked.agent.command, ['omp', 'acp']);
+    assert.equal(asked.agent.flavor, 'omp');
   }),
 );
 

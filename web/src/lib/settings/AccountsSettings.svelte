@@ -30,10 +30,13 @@
     agentChange,
     agentDraft,
     type AgentDraft,
-    agentForms,
+    agentLabel,
+    agentSummary,
+    agentTitle,
     fallbacksFor,
     generic,
     keyForms,
+    knownAgents,
     providerLabel,
     services,
   } from './providers';
@@ -263,17 +266,19 @@
       .filter((name) => !!profiles[name].agent)
       .sort(),
   );
-  const hasAntigravity = $derived(
-    agentSetups.some((name) => profiles[name].agent?.flavor === 'antigravity'),
+  const agentFlavors = $derived(
+    new Set(agentSetups.map((name) => profiles[name].agent!.flavor)),
   );
-  // The group's mark is Gemini's while every agent in it is Antigravity.
+  /** The known agents no setup runs yet. */
+  const unusedAgents = $derived(
+    knownAgents.filter((known) => !agentFlavors.has(known.agent!.flavor)),
+  );
+  // The group's mark is a known agent's while every setup in it runs that one.
   const agentMark = $derived(
-    agentSetups.length &&
-      agentSetups.every(
-        (name) => profiles[name].agent?.flavor === 'antigravity',
-      )
-      ? 'antigravity'
-      : 'acp',
+    iconFor({
+      extension: 'acp',
+      flavor: agentFlavors.size === 1 ? [...agentFlavors][0] : null,
+    }),
   );
   const showAgents = $derived(
     !!agentSetups.length || connecting?.where === 'agents',
@@ -290,13 +295,16 @@
       !connecting &&
       !addMcp,
   );
-  const antigravity = agentForms.find((option) => option.id === 'agy')!;
   const albedo = keyForms.find((option) => option.id === 'albedo-proxy')!;
   const hasAlbedo = $derived(
     accounts.some((account) => account.provider === albedo.extension),
   );
   const blurb = (extension: string) =>
     serviceOf(extension)?.blurb ?? loginFor(extension)?.detail ?? '';
+
+  /** Opens the wizard on one agent's form, or with null on the choice of all. */
+  const connectAgent = (option: string | null) =>
+    (connecting = { where: 'agents', option, preset: null });
 
   /** Whether a service has a ready account: where to send someone whose service is all limited. */
   const ready = (extension: string) =>
@@ -361,14 +369,15 @@
 
   function optionLabel(name: string): string {
     const profile = profiles[name];
-    if (profile.agent?.flavor === 'antigravity')
-      return `Antigravity · ${modelName({ id: profile.model })}`;
+    const model = modelName({ id: profile.model });
+    const agent = agentSummary(profile.agent?.flavor, model);
+    if (agent) return agent;
     const siblings = Object.values(profiles).filter(
       (other) => other.extension === profile.extension,
     ).length;
     return siblings > 1 || generic(profile.extension)
       ? `${serviceLabel(profile.extension)} · ${name}`
-      : `${serviceLabel(profile.extension)} · ${modelName({ id: profile.model })}`;
+      : `${serviceLabel(profile.extension)} · ${model}`;
   }
 
   async function fetchModels(name: string) {
@@ -689,28 +698,22 @@
             <span>{albedo.detail}</span>
           </span>
         </button>
-        <button
-          onclick={() =>
-            (connecting = { where: 'agents', option: 'agy', preset: null })}
-        >
-          <ProviderIcon
-            name="antigravity"
-            label={antigravity.label}
-            size={22}
-          />
-          <span class="text">
-            <strong>{antigravity.label}</strong>
-            <span>{antigravity.detail}</span>
-          </span>
-        </button>
+        {#each knownAgents as known (known.id)}<button
+            onclick={() => connectAgent(known.id)}
+          >
+            <ProviderIcon
+              name={iconFor({ option: known.id })}
+              label={known.label}
+              size={22}
+            />
+            <span class="text">
+              <strong>{known.label}</strong>
+              <span>{known.detail}</span>
+            </span>
+          </button>{/each}
       </div>
       <div class="first-more">
-        <Button
-          variant="ghost"
-          size="sm"
-          onclick={() =>
-            (connecting = { where: 'agents', option: 'acp', preset: null })}
-        >
+        <Button variant="ghost" size="sm" onclick={() => connectAgent('acp')}>
           <ProviderIcon name="acp" label="Other ACP agent" size={14} bare />
           other ACP agent
         </Button>
@@ -833,7 +836,10 @@
           <ProviderIcon name={agentMark} label="ACP agents" size={18} />
           <div class="title">
             <h3>ACP agents</h3>
-            <p class="blurb">Antigravity and other agents that speak ACP</p>
+            <p class="blurb">
+              {knownAgents.map((known) => known.label).join(', ')} and other agents
+              that speak ACP
+            </p>
           </div>
         </header>
         {#if agentSetups.length}
@@ -841,9 +847,8 @@
             {#each agentSetups as name (name)}
               {@const profile = profiles[name]}
               {@const agent = profile.agent!}
-              {@const isAntigravity = agent.flavor === 'antigravity'}
-              {@const title =
-                isAntigravity && name === 'agy' ? 'Antigravity' : name}
+              {@const label = agentLabel(agent.flavor)}
+              {@const title = agentTitle(name, agent.flavor)}
               {@const isDefault = base.value.default_profile === name}
               <li class="account" aria-label={title}>
                 <div class="line">
@@ -854,9 +859,7 @@
                   />
                   <span class="who">
                     <strong>{title}</strong>
-                    {#if isAntigravity && name !== 'agy'}<Badge>
-                        Antigravity
-                      </Badge>{/if}
+                    {#if label && label !== title}<Badge>{label}</Badge>{/if}
                     {#if isDefault}<Badge tone="accent">default</Badge>{/if}
                     <Badge>{modelName({ id: profile.model })}</Badge>
                     {#if agent.command.length}<code>
@@ -972,36 +975,27 @@
           {/key}
         {:else}
           <div class="add">
-            {#if !hasAntigravity}
-              <Button
+            {#each unusedAgents as known (known.id)}<Button
                 variant="ghost"
                 size="sm"
-                onclick={() =>
-                  (connecting = {
-                    where: 'agents',
-                    option: 'agy',
-                    preset: null,
-                  })}
+                onclick={() => connectAgent(known.id)}
               >
                 <ProviderIcon
-                  name="antigravity"
-                  label="Antigravity"
+                  name={iconFor({ option: known.id })}
+                  label={known.label}
                   size={14}
                   bare
                 />
-                add Antigravity
-              </Button>
-            {/if}
+                add {known.label}
+              </Button>{/each}
             <Button
               variant="ghost"
               size="sm"
               icon="plus"
               onclick={() =>
-                (connecting = {
-                  where: 'agents',
-                  option: hasAntigravity ? null : 'acp',
-                  preset: null,
-                })}
+                connectAgent(
+                  unusedAgents.length < knownAgents.length ? null : 'acp',
+                )}
             >
               add {agentSetups.length ? 'another' : 'an'} ACP agent
             </Button>
@@ -1125,22 +1119,18 @@
               {albedo.label}
             </Button>{/if}
           {#if !showAgents}
-            <Button
-              onclick={() =>
-                (connecting = { where: 'agents', option: 'agy', preset: null })}
-            >
-              <ProviderIcon
-                name="antigravity"
-                label="Antigravity"
-                size={16}
-                bare
-              />
-              Antigravity
-            </Button>
-            <Button
-              onclick={() =>
-                (connecting = { where: 'agents', option: 'acp', preset: null })}
-            >
+            {#each knownAgents as known (known.id)}<Button
+                onclick={() => connectAgent(known.id)}
+              >
+                <ProviderIcon
+                  name={iconFor({ option: known.id })}
+                  label={known.label}
+                  size={16}
+                  bare
+                />
+                {known.label}
+              </Button>{/each}
+            <Button onclick={() => connectAgent('acp')}>
               <ProviderIcon name="acp" label="Other ACP agent" size={16} bare />
               other ACP agent
             </Button>

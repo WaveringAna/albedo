@@ -4,7 +4,12 @@
   import Select from '../ui/parts/Select.svelte';
   import Textarea from '../ui/parts/Textarea.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
-  import { agentEditing, agentSignIn, type AgentDraft } from './providers';
+  import {
+    agentEditing,
+    agentSignIn,
+    knownAgents,
+    type AgentDraft,
+  } from './providers';
 
   // The fields of a setup an external agent runs: how to start the agent and
   // what it falls back to. The parent owns saving; this only edits `draft`.
@@ -14,15 +19,15 @@
     draft = $bindable(),
     fallbacks,
     compact = false,
-    presetCommand = false,
+    presetCommand = '',
     editing = false,
   }: {
     draft: AgentDraft;
     /** The setups that can send the session's own requests, such as titles. */
     fallbacks: string[];
     compact?: boolean;
-    /** The chosen option already names the command, such as `agy acp`. */
-    presetCommand?: boolean;
+    /** The command the chosen option already names, such as `agy acp`. */
+    presetCommand?: string;
     /** The setup is saved already, so saving asks the agent nothing. */
     editing?: boolean;
   } = $props();
@@ -38,9 +43,8 @@
           mono
           bind:value={draft.command}
           spellcheck="false"
-          placeholder={compact && !presetCommand
-            ? 'e.g. opencode acp'
-            : 'agy acp'}
+          placeholder={presetCommand ||
+            (compact ? 'e.g. opencode acp' : 'agy acp')}
           required
         />
       {/snippet}
@@ -53,11 +57,14 @@
     <Field label="agent">
       {#snippet control({ id })}
         <Select {id} bind:value={draft.flavor}>
-          <option value="antigravity">Antigravity (agy)</option><option
-            value=""
-          >
-            Another ACP agent
-          </option>
+          {#each knownAgents as known (known.id)}<option
+              value={known.agent!.flavor}
+            >
+              {known.label === known.name
+                ? known.label
+                : `${known.label} (${known.name})`}
+            </option>{/each}
+          <option value="">Another ACP agent</option>
         </Select>
       {/snippet}
     </Field>
@@ -102,7 +109,7 @@
   {#if compact}
     {#if presetCommand}
       <p class="lead">
-        Runs turns through <code>{draft.command.trim() || 'agy acp'}</code>.
+        Runs turns through <code>{draft.command.trim() || presetCommand}</code>.
         Next it is asked which models it has.
       </p>
     {:else}

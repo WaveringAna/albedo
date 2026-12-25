@@ -1884,10 +1884,10 @@ boundary.
 [`AccountsSettings.svelte`](../web/src/lib/settings/AccountsSettings.svelte)
 displays provider accounts grouped by service (Claude, ChatGPT, and Gemini
 first, then other sign-in services, then one API keys group). On first run, the
-list offers every model sign-in the browser supports and Antigravity, then
-smaller choices for another ACP agent, an API key or endpoint, and an MCP
-server. Service names and model blurbs live in `services` in
-[`providers.ts`](../web/src/lib/settings/providers.ts). Profiles, setups,
+list offers every model sign-in the browser supports and the agents Albedo knows
+(Antigravity and omp), then smaller choices for another ACP agent, an API key or
+endpoint, and an MCP server. Service names and model blurbs live in `services`
+in [`providers.ts`](../web/src/lib/settings/providers.ts). Profiles, setups,
 endpoints, and protocols stay under **Advanced**, which reuses
 [`ProviderCard.svelte`](../web/src/lib/settings/ProviderCard.svelte) and
 [`ConnectProvider.svelte`](../web/src/lib/settings/ConnectProvider.svelte). Do
@@ -1895,15 +1895,17 @@ not show profile or provider wording outside **Advanced**.
 
 **ACP agents** is a group of its own beside the services. It lists each setup an
 [external agent](acp-client.md) runs, with its model and command, and edits or
-removes it in place. Antigravity (`agy acp`, shown with the Gemini mark) and
-**Other ACP agent** (`agentForms` in `providers.ts`) open the same wizard on
-that option directly (`startOption` on `ConnectProvider`). An agent option
-replaces the key step with
+removes it in place. Antigravity (`agy acp`, shown with the Gemini mark), omp
+(`omp acp`) and **Other ACP agent** (`agentForms` in `providers.ts`) open the
+same wizard on that option directly (`startOption` on `ConnectProvider`).
+`knownAgents` is the forms that name a `flavor`, and the add buttons, the form's
+**agent** choice and the names in the list all read it. An agent option replaces
+the key step with
 [`AgentForm.svelte`](../web/src/lib/settings/AgentForm.svelte). In the wizard
-(`compact`) Antigravity shows its command and one button, and the command, kind
-of agent, environment and fallback wait behind a disclosure; another agent asks
-for its command first. Under **Advanced** a setup with an agent shows the form
-in place of its accounts, key and endpoint.
+(`compact`) a known agent shows its command and one button, and the command,
+kind of agent, environment and fallback wait behind a disclosure. Another agent
+asks for its command first. Under **Advanced** a setup with an agent shows the
+form in place of its accounts, key and endpoint.
 
 **MCP servers**
 ([`McpServersSection.svelte`](../web/src/lib/settings/McpServersSection.svelte))

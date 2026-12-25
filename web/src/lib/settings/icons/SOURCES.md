@@ -23,6 +23,7 @@ is unchanged.
 | exa.svg          | Lobe Icons `exa`                                                                                               |
 | searxng.svg      | Lobe Icons `searxng`                                                                                           |
 | acp.svg          | the Agent Client Protocol logomark, flat (`acp_mark-black.svg` from agentclientprotocol.com/brand, Apache-2.0) |
+| omp.svg          | the oh-my-pi mark (`assets/icon.svg` from github.com/can1357/oh-my-pi, MIT), one colour, without its dots      |
 | discord.svg      | Simple Icons `discord` (CC0)                                                                                   |
 | albedo-proxy.svg | albedo's own ring, from its favicon in `web/index.html`                                                        |
 | compatible.svg   | drawn for albedo (a plug, for any OpenAI-compatible endpoint); not a brand mark                                |

@@ -97,6 +97,32 @@ test('a command splits on spaces outside quotes', () => {
   assert.deepEqual(agent.splitCommand('   '), []);
 });
 
+test('each known agent has a form that starts it, and its own name in a list', () => {
+  const known = agent.knownAgents.map((form) => [
+    form.label,
+    agent.agentChange(agent.agentDraft(form.agent)),
+  ]);
+  const change = (flavor, ...command) => ({
+    command,
+    environment: {},
+    flavor,
+    fallback: null,
+  });
+  assert.deepEqual(known, [
+    ['Antigravity', change('antigravity', 'agy', 'acp')],
+    ['omp', change('omp', 'omp', 'acp')],
+  ]);
+  assert.equal(agent.agentSummary('omp', 'Opus'), 'omp · Opus');
+  assert.equal(
+    agent.agentSummary('antigravity', 'Gemini'),
+    'Antigravity · Gemini',
+  );
+  assert.equal(agent.agentSummary(null, 'm'), null);
+  assert.equal(agent.agentTitle('agy', 'antigravity'), 'Antigravity');
+  assert.equal(agent.agentTitle('work', 'antigravity'), 'work');
+  assert.equal(agent.agentTitle('agy', null), 'agy');
+});
+
 test('a fallback is another setup no agent runs', () => {
   const profiles = {
     agy: { agent: saved },

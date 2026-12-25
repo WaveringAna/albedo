@@ -39,7 +39,7 @@ export type ConnectOption = {
    */
   agent?: {
     command: string[];
-    flavor: 'antigravity' | null;
+    flavor: AgentFlavor | null;
   };
 };
 
@@ -290,6 +290,15 @@ export const agentForms: ConnectOption[] = [
     agent: { command: ['agy', 'acp'], flavor: 'antigravity' },
   },
   {
+    id: 'omp',
+    label: 'omp',
+    detail: 'the oh-my-pi coding agent',
+    extension: 'acp',
+    name: 'omp',
+    protocol: 'responses',
+    agent: { command: ['omp', 'acp'], flavor: 'omp' },
+  },
+  {
     id: 'acp',
     label: 'Other ACP agent',
     detail: 'any CLI that speaks the Agent Client Protocol',
@@ -299,6 +308,33 @@ export const agentForms: ConnectOption[] = [
     agent: { command: [], flavor: null },
   },
 ];
+
+/** The agents the daemon starts in a way of their own, one for each flavor. */
+export const knownAgents = agentForms.filter((form) => form.agent?.flavor);
+
+const knownAgent = (flavor?: AgentFlavor | null) =>
+  flavor
+    ? knownAgents.find((form) => form.agent?.flavor === flavor)
+    : undefined;
+
+/** What the page calls an agent of `flavor`, or null for one with none. */
+export const agentLabel = (flavor?: AgentFlavor | null): string | null =>
+  knownAgent(flavor)?.label ?? null;
+
+/** A setup of a known agent in one line, such as `omp · <model>`, or null for any other. */
+export function agentSummary(
+  flavor: AgentFlavor | null | undefined,
+  model: string,
+): string | null {
+  const label = agentLabel(flavor);
+  return label && `${label} · ${model}`;
+}
+
+/** What a list calls the setup `name`: a known agent's label under the name its form suggests, else `name`. */
+export function agentTitle(name: string, flavor?: AgentFlavor | null): string {
+  const known = knownAgent(flavor);
+  return known?.name === name ? known.label : name;
+}
 
 /** Sign-ins first (what most people want), then key forms, then agents; service sign-ins are not providers. */
 export function connectOptions(providers: LoginProvider[]): ConnectOption[] {
@@ -368,6 +404,7 @@ export function automatic(profile: Profile, accounts: Account[]): string {
 // mirrors the TUI's form (cli/internal/tui/screens/settings/accounts/login_provider.go).
 
 export type Agent = NonNullable<ProviderSettings['profiles'][string]['agent']>;
+export type AgentFlavor = NonNullable<Agent['flavor']>;
 export type AgentChange = NonNullable<
   NonNullable<NonNullable<ProviderSettingsPatch['profiles']>[string]>['agent']
 >;
@@ -375,7 +412,7 @@ export type AgentChange = NonNullable<
 /** The form's fields, each as the text a person edits. */
 export type AgentDraft = {
   command: string;
-  flavor: '' | 'antigravity';
+  flavor: '' | AgentFlavor;
   /** One `KEY=value` or `KEY=$VAR` per line. */
   environment: string;
   fallback: string;
@@ -383,7 +420,7 @@ export type AgentDraft = {
 
 /** Where an agent's credentials come from, since no field asks for any. */
 export const agentSignIn =
-  "The agent keeps its own sign-in, and Albedo keeps no key or account for it. Continuing asks the agent which models it has. One that is not signed in opens its sign-in in a browser on the daemon's machine.";
+  "The agent keeps its own sign-in, and Albedo keeps no key or account for it. Continuing asks the agent which models it has. One that is not signed in may open its sign-in in a browser on the daemon's machine.";
 
 /** What saving a setup that already exists does: it asks the agent nothing. */
 export const agentEditing =
