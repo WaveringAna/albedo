@@ -78,13 +78,9 @@ REGISTRY: Registry = Registry(retrieve=refuse)
 
 def objects(value: object, depth: int = 0) -> Iterator[int]:
     """The depth of each object and array in `value`."""
-    if isinstance(value, dict):
+    if isinstance(value, dict | list):
         yield depth
-        for item in value.values():
-            yield from objects(item, depth + 1)
-    elif isinstance(value, list):
-        yield depth
-        for item in value:
+        for item in value.values() if isinstance(value, dict) else value:
             yield from objects(item, depth + 1)
 
 
@@ -153,12 +149,7 @@ def bounded(schema: object, instance: object) -> tuple[bool | None, str | None]:
     """`check` within CHECK_SECONDS; a check that fails for any other reason
     is reported as not checked."""
     used = resource.getrusage(resource.RUSAGE_SELF)
-    spent = math.ceil(used.ru_utime + used.ru_stime)
-    _, hard = resource.getrlimit(resource.RLIMIT_CPU)
-    soft = spent + CPU_SECONDS
-    if hard != resource.RLIM_INFINITY:
-        soft = min(soft, hard)
-    resource.setrlimit(resource.RLIMIT_CPU, (soft, hard))
+    cap(resource.RLIMIT_CPU, math.ceil(used.ru_utime + used.ru_stime) + CPU_SECONDS)
     signal.setitimer(signal.ITIMER_REAL, CHECK_SECONDS)
     try:
         return check(schema, instance)
@@ -179,11 +170,15 @@ def limit() -> None:
     address-space limit."""
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     if sys.platform == "linux":
-        _, hard = resource.getrlimit(resource.RLIMIT_AS)
-        soft = ADDRESS_BYTES
-        if hard != resource.RLIM_INFINITY:
-            soft = min(soft, hard)
-        resource.setrlimit(resource.RLIMIT_AS, (soft, hard))
+        cap(resource.RLIMIT_AS, ADDRESS_BYTES)
+
+
+def cap(kind: int, soft: int) -> None:
+    """Set `kind`'s soft limit to `soft`, or to its hard limit if that is lower."""
+    _, hard = resource.getrlimit(kind)
+    if hard != resource.RLIM_INFINITY:
+        soft = min(soft, hard)
+    resource.setrlimit(kind, (soft, hard))
 
 
 def answer(line: bytes) -> tuple[bool | None, str | None]:
