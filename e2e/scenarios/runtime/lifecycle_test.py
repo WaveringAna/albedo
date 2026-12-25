@@ -81,7 +81,18 @@ class TerminalCommand:
 
     def answer(self, value: str) -> int:
         os.write(self.master, (value + "\r").encode())
-        result = self.process.wait(timeout=20)
+        # The CLI draws its progress. On macOS a terminal nobody reads is full
+        # after about a kilobyte, and the CLI would wait there forever.
+        deadline = wait.Deadline(20)
+        while remaining := deadline.remaining():
+            if not select.select([self.master], [], [], remaining)[0]:
+                break
+            try:
+                if not os.read(self.master, 65536):
+                    break
+            except OSError:
+                break
+        result = self.process.wait(timeout=5)
         os.close(self.master)
         return result
 
