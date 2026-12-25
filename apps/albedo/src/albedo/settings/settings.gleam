@@ -617,7 +617,7 @@ fn chatting_default(
   let touched =
     dict.has_key(patch, "default_profile") || dict.has_key(changes, name)
   let profile = patch.get_or(profiles, name, patch.empty())
-  let #(chat, owner) =
+  let chats =
     decode.run(profile, {
       use chat <- decode.optional_field("chat", True, decode.bool)
       use owner <- decode.optional_field(
@@ -625,10 +625,10 @@ fn chatting_default(
         profiles.default_extension(),
         decode.string,
       )
-      decode.success(#(chat, owner))
+      decode.success(chat && inputs.chats(owner))
     })
-    |> result.unwrap(#(True, profiles.default_extension()))
-  patch.ensure(!touched || { chat && inputs.chats(owner) }, #(
+    |> result.unwrap(True)
+  patch.ensure(!touched || chats, #(
     409,
     "invalid_default_profile",
     name <> " cannot chat, so it cannot be the default",

@@ -238,42 +238,34 @@ fn fill_from(
   finders: Finders,
   at: Progress,
 ) -> Result(Bool, String) {
-  use next <- result.try(next(storage, session, at))
-  use <- bool.guard(next.rows == [], Ok(False))
+  use #(rows, after) <- result.try(next(storage, session, at))
+  use <- bool.guard(rows == [], Ok(False))
   use finders <- result.try(finders())
   use embed <- result.try(embeddings.embedder(finders.embedders, model))
-  vectors.cover(storage, model, at, next.progress, next.rows, in_requests(
-    embed,
-    _,
-  ))
+  vectors.cover(storage, model, at, after, rows, in_requests(embed, _))
   |> result.replace(True)
 }
 
-type Next {
-  Next(rows: List(#(Int, List(Passage))), progress: Progress)
-}
-
+/// The next rows to give vectors, and the progress once they have them.
 fn next(
   storage: storage.Storage,
   session: String,
   at: Progress,
-) -> Result(Next, String) {
-  use newer <- result.try(
-    search.walk(storage, session, at.high, search.Newer, batch)
-    |> result.map(up_to_batch(_, batch)),
-  )
+) -> Result(#(List(#(Int, List(Passage))), Progress), String) {
+  let walk = fn(cursor, direction) {
+    search.walk(storage, session, cursor, direction, batch)
+    |> result.map(up_to_batch(_, batch))
+  }
+  use newer <- result.try(walk(at.high, search.Newer))
   case list.last(newer) {
-    Ok(#(seq, _)) -> Ok(Next(newer, Progress(..at, high: seq)))
+    Ok(#(seq, _)) -> Ok(#(newer, Progress(..at, high: seq)))
     Error(Nil) -> {
-      use older <- result.map(
-        search.walk(storage, session, at.low + 1, search.Older, batch)
-        |> result.map(up_to_batch(_, batch)),
-      )
+      use older <- result.map(walk(at.low + 1, search.Older))
       let low = case list.last(older) {
         Ok(#(seq, _)) -> seq - 1
         Error(Nil) -> at.low
       }
-      Next(older, Progress(..at, low:))
+      #(older, Progress(..at, low:))
     }
   }
 }

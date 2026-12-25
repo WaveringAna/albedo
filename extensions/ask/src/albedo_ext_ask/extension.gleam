@@ -123,34 +123,27 @@ fn route(
 ) -> Result(json.Json, #(String, String)) {
   case method {
     "ask.score" -> {
-      use question <- result.try(
-        rpc.args(
-          args,
-          ["question", "source", "lines"],
-          {
-            use question <- decode.field("question", decode.string)
-            use source <- decode.field("source", decode.string)
-            use lines <- decode.field("lines", decode.list(decode.string))
-            decode.success(retrieval.Question(question, source, lines))
-          },
-          "ask.score takes a question, a source and a list of lines",
-        )
-        |> result.map_error(fn(message) { #("invalid", message) }),
+      use question <- arguments(
+        args,
+        ["question", "source", "lines"],
+        {
+          use question <- decode.field("question", decode.string)
+          use source <- decode.field("source", decode.string)
+          use lines <- decode.field("lines", decode.list(decode.string))
+          decode.success(retrieval.Question(question, source, lines))
+        },
+        "ask.score takes a question, a source and a list of lines",
       )
-      context.finders()
-      |> result.try(fn(finders) { attention.score(finders.attenders, question) })
+      use finders <- result.try(context.finders())
+      attention.score(finders.attenders, question)
       |> result.map(json.nullable(_, json.array(_, json.float)))
-      |> result.map_error(fn(message) { #("unavailable", message) })
     }
     "ask.near" -> {
-      use question <- result.try(
-        rpc.args(
-          args,
-          ["question"],
-          decode.field("question", decode.string, decode.success),
-          "ask.near takes a question",
-        )
-        |> result.map_error(fn(message) { #("invalid", message) }),
+      use question <- arguments(
+        args,
+        ["question"],
+        decode.field("question", decode.string, decode.success),
+        "ask.near takes a question",
       )
       near.find(
         context.storage,
@@ -164,8 +157,22 @@ fn route(
           json.preprocessed_array([json.int(place.0), json.int(place.1)])
         }),
       )
-      |> result.map_error(fn(message) { #("unavailable", message) })
     }
     _ -> Error(#("unavailable", "unknown ask operation"))
   }
+}
+
+/// Runs `run` with the arguments of a call, or refuses them with `expected`.
+fn arguments(
+  args: dynamic.Dynamic,
+  names: List(String),
+  decoder: decode.Decoder(a),
+  expected: String,
+  run: fn(a) -> Result(json.Json, String),
+) -> Result(json.Json, #(String, String)) {
+  use value <- result.try(
+    rpc.args(args, names, decoder, expected)
+    |> result.map_error(fn(message) { #("invalid", message) }),
+  )
+  run(value) |> result.map_error(fn(message) { #("unavailable", message) })
 }

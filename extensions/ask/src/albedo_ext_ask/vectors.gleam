@@ -122,11 +122,6 @@ pub fn collect(storage: storage.Storage) -> Result(Bool, String) {
   }
 }
 
-/// A passage of a row, by the hash of its text.
-type Place {
-  Place(seq: Int, line: Int, hash: BitArray)
-}
-
 /// Gives the passages of `rows` vectors, `embed`ding the texts that have none
 /// yet, and records `after` as the session's progress. Does nothing when the
 /// progress is no longer `before`: the session was rewound or deleted
@@ -147,15 +142,7 @@ pub fn cover(
       json.array([entry.0, vector.pack(numbers)], hex)
     })
     |> encoded
-  let places =
-    list.map(places, fn(place) {
-      json.preprocessed_array([
-        json.int(place.seq),
-        json.int(place.line),
-        hex(place.hash),
-      ])
-    })
-    |> encoded
+  let places = encoded(places)
   use db <- storage.writing(storage)
   use <- storage.transaction(db)
   use advanced <- result.try(vectors_sql.advance(
@@ -179,18 +166,19 @@ fn encoded(entries: List(json.Json)) -> String {
   json.to_string(json.preprocessed_array(entries))
 }
 
-/// Where the passages of `rows` are and each distinct text. Blank ones are
-/// left out.
+/// Where the passages of `rows` are, as `insert_places.sql` takes them, and each
+/// distinct text by its hash. Blank ones are left out.
 fn placed(
   model: Model,
   rows: List(#(Int, List(Passage))),
-) -> #(List(Place), Dict(BitArray, String)) {
+) -> #(List(json.Json), Dict(BitArray, String)) {
   use found, #(seq, passages) <- list.fold(rows, #([], dict.new()))
   use #(places, texts), passage <- list.fold(passages, found)
   let text = string.join(passage.lines, "\n")
   use <- bool.guard(string.trim(text) == "", #(places, texts))
   let hash = hash(model, text)
-  #([Place(seq, passage.line, hash), ..places], dict.insert(texts, hash, text))
+  let place = [json.int(seq), json.int(passage.line), hex(hash)]
+  #([json.preprocessed_array(place), ..places], dict.insert(texts, hash, text))
 }
 
 /// Half a SHA-256, which is plenty to tell texts apart.
