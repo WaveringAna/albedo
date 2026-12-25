@@ -23,7 +23,6 @@ Without credit (a daemon from before flow control) output is never held back.
 """
 
 import contextlib
-import errno
 import fcntl
 import json
 import os
@@ -89,19 +88,13 @@ class Credit:
             return True
 
 
+# Python retries a read, write or select a signal interrupts (PEP 475), so
+# an OSError below is a real failure, never EINTR.
+
+
 def send_frame(kind: int, payload: bytes) -> bool:
-    frame = struct.pack("!IB", len(payload) + 1, kind) + payload
     with write_lock:
-        view = memoryview(frame)
-        while view:
-            try:
-                written = os.write(1, view)
-            except OSError:
-                return False
-            if written <= 0:
-                return False
-            view = view[written:]
-    return True
+        return write_all(1, struct.pack("!IB", len(payload) + 1, kind) + payload)
 
 
 def read_exact(fd: int, size: int) -> bytes | None:
@@ -109,9 +102,7 @@ def read_exact(fd: int, size: int) -> bytes | None:
     while len(chunks) < size:
         try:
             chunk = os.read(fd, size - len(chunks))
-        except OSError as error:
-            if error.errno == errno.EINTR:
-                continue
+        except OSError:
             return None
         if not chunk:
             return None
@@ -200,19 +191,18 @@ def terminate_group(pid: int) -> None:
             time.sleep(0.01)
 
 
-def write_all(fd: int, data: bytes) -> None:
+def write_all(fd: int, data: bytes) -> bool:
+    """Write all of `data` to a blocking descriptor; False once it fails."""
     view = memoryview(data)
     while view:
         try:
             written = os.write(fd, view)
-        except OSError as error:
-            if error.errno in (errno.EINTR, errno.EAGAIN):
-                time.sleep(0.005)
-                continue
-            return
+        except OSError:
+            return False
         if written <= 0:
-            return
+            return False
         view = view[written:]
+    return True
 
 
 def read_output(master_fd: int, proc: subprocess.Popen[bytes]) -> bytes:
@@ -228,9 +218,8 @@ def read_output(master_fd: int, proc: subprocess.Popen[bytes]) -> bytes:
             continue
         try:
             return os.read(master_fd, 16_384)
-        except OSError as error:
-            if error.errno != errno.EINTR:
-                return b""
+        except OSError:
+            return b""
 
 
 def pump_output(master_fd: int, proc: subprocess.Popen[bytes], credit: Credit) -> None:
