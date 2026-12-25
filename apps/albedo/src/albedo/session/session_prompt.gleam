@@ -5,6 +5,7 @@
 
 import albedo_sdk/session_info
 
+import albedo/context/prompt_changes
 import albedo/context/provider_request
 import albedo/history/conversation
 import albedo/observation/events as view
@@ -15,16 +16,13 @@ import albedo/session/turn
 import albedo/storage/requests
 import albedo/usage/usage
 import albedo_model as types
-import albedo_sdk/context_block.{type ContextBlock}
 import albedo_sdk/history
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/bool
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 
 /// A changed prompt invalidates the provider's cached prefix, so the next
 /// request uses the current prompt: any pin is released and cached-usage
@@ -89,58 +87,6 @@ pub fn record_capability_change(
     session_info.Idle,
   ))
   Ok(session_history.remember(state, [update.0], timestamp))
-}
-
-fn context_changes(
-  previous: List(ContextBlock),
-  current: List(ContextBlock),
-) -> String {
-  let #(before_append, before) =
-    list.partition(previous, fn(block) {
-      block.name == context_block.append_system
-    })
-  let #(after_append, after) =
-    list.partition(current, fn(block) {
-      block.name == context_block.append_system
-    })
-  let replaced =
-    after
-    |> list.filter(fn(block) { !list.contains(before, block) })
-    |> list.map(fn(block) {
-      "Current context for "
-      <> block.name
-      <> " (supersedes any earlier version):\n"
-      <> context_block.render(block)
-    })
-  let names = list.map(after, fn(block) { block.name })
-  let removed =
-    before
-    |> list.filter(fn(block) { !list.contains(names, block.name) })
-    |> list.map(fn(block) {
-      "Context removed: "
-      <> block.name
-      <> ". Its earlier instructions and catalog no longer apply."
-    })
-  let append_change = case before_append == after_append {
-    True -> []
-    False ->
-      case after_append {
-        [] -> ["APPEND_SYSTEM.md no longer applies."]
-        _ -> [
-          "Current APPEND_SYSTEM.md (supersedes earlier contents):\n"
-          <> string.join(list.map(after_append, context_block.render), "\n\n"),
-        ]
-      }
-  }
-  list.append(list.append(replaced, removed), append_change)
-  |> string.join("\n\n")
-}
-
-fn changes(previous: String, current: String) -> String {
-  use <- bool.guard(when: previous == current, return: "")
-  "Current system instructions (supersede earlier system instructions):\n"
-  <> current
-  <> "\n\n"
 }
 
 /// Saves the prompt the model now knows the session by, so a composition
@@ -345,17 +291,15 @@ fn announce_change(
   // not be sent, or cached, when saving fails.
   let #(state, held) = hold_prompt(state, previous)
   replace_cold_prompt(state, current, tools)
-  |> option.lazy_unwrap(fn() {
-    pin_prompt(state, held, previous, current, tools)
-  })
+  |> option.lazy_unwrap(fn() { pin_prompt(state, held, current, tools) })
 }
 
-/// Pins what the session sends now, which is `previous` unless an older prompt
-/// is pinned already. Answers the pin to save.
+/// Pins the prompt the session sends now, which is `previous` unless an older
+/// one is pinned already. Answers that prompt and its compaction baseline.
 fn hold_prompt(
   state: session_state.State(message),
   previous: conversation.PinnedPrompt,
-) -> #(session_state.State(message), conversation.PinChange) {
+) -> #(session_state.State(message), #(conversation.PinnedPrompt, Int)) {
   let #(prompt, head) = case state.pin {
     provider_request.Pinned(prompt, head) -> #(prompt, head)
     provider_request.Unpinned -> #(previous, state.prepared_head)
@@ -366,24 +310,25 @@ fn hold_prompt(
       ..state,
       pin: provider_request.Pinned(prompt, Some(head)),
     ),
-    conversation.Pin(prompt, head),
+    #(prompt, head),
   )
 }
 
-/// Saves the held prompt's pin and quotes what changed in a note.
+/// Saves the pin of the prompt `held` and tells the model how the current one
+/// differs from it. Every note says all of that, so the newest is enough
+/// whatever became of the notes before it.
 fn pin_prompt(
   state: session_state.State(message),
-  held: conversation.PinChange,
-  previous: conversation.PinnedPrompt,
+  held: #(conversation.PinnedPrompt, Int),
   current: conversation.PinnedPrompt,
   tools: List(types.Tool),
 ) -> #(session_state.State(message), Announced) {
   let body =
-    "\nSession capabilities changed. The system prompt stays as it was sent until its cache expires or the history is compacted. This update is current.\n"
-    <> changes(previous.instructions, current.instructions)
-    <> context_changes(previous.context, current.context)
-    <> "\nCall commands.catalog() for the current command and skill catalog.\n"
-  case save_update(state, held, current, tools, body) {
+    "\nSession capabilities changed. The system prompt stays as it was sent until its cache expires or the history is compacted. "
+    <> differences(held.0, current)
+    <> "\n\nCall commands.catalog() for the current command and skill catalog.\n"
+  let pin = conversation.Pin(held.0, held.1)
+  case save_update(state, pin, current, tools, body) {
     Error(error) -> #(state, Untold(error))
     Ok(saved) -> #(
       option.unwrap(saved, state),
@@ -391,6 +336,23 @@ fn pin_prompt(
         "; the cached system prompt remains until its cache expires or the history is compacted",
       ),
     )
+  }
+}
+
+fn differences(
+  sent: conversation.PinnedPrompt,
+  current: conversation.PinnedPrompt,
+) -> String {
+  let described =
+    prompt_changes.describe(#(sent.instructions, sent.context), #(
+      current.instructions,
+      current.context,
+    ))
+  case described {
+    "" -> "It says the same as the current one, so earlier updates are void."
+    _ ->
+      "Here is everything the current one says differently, which replaces earlier updates:\n\n"
+      <> described
   }
 }
 

@@ -87,7 +87,12 @@ pub fn the_sent_system_prompt_stays_until_compaction_test() -> Nil {
   assert reloaded.instructions == Some(sent)
   let assert [note] = notes(reloaded)
   assert string.contains(note, "updated description")
-  assert !string.contains(note, "first description")
+  let changed =
+    string.split(note, "\n") |> list.filter(string.contains(_, "description"))
+  let assert [removed, added] = changed
+  assert string.starts_with(removed, "- ")
+  assert string.contains(removed, "first description")
+  assert string.starts_with(added, "+ ")
   assert !string.contains(note, "BODY_MUST_NOT_AUTOLOAD")
 
   // A change made while no actor ran reaches the next one as a note, once.
@@ -542,6 +547,27 @@ pub fn a_change_after_compaction_keeps_the_prompt_sent_since_test() -> Nil {
   assert next.instructions == Some(sent)
   let assert Ok(note) = list.last(notes(next))
   assert string.contains(note, "third description")
+  h.stop(harness)
+}
+
+/// A rewind can remove an earlier note, so the newest one tells every way the
+/// current prompt differs from the sent one, not only the latest change.
+pub fn each_note_tells_every_difference_test() -> Nil {
+  let harness = with_skills()
+  let _ = turn(harness, "first turn")
+  skill(harness, "demo", "updated description")
+  let assert Ok(_) = session.reload(harness.session)
+  skill(harness, "another", "second skill")
+  let assert Ok(_) = session.reload(harness.session)
+  let assert Ok(newest) = list.last(notes(turn(harness, "after both")))
+  assert string.contains(newest, "updated description")
+  assert string.contains(newest, "second skill")
+
+  skill(harness, "demo", "first description")
+  let assert Ok(_) = session.reload(harness.session)
+  let assert Ok(newest) = list.last(notes(turn(harness, "one undone")))
+  assert !string.contains(newest, "updated description")
+  assert string.contains(newest, "second skill")
   h.stop(harness)
 }
 

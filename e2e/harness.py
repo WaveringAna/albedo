@@ -644,43 +644,70 @@ def _iter_strings(value: Any) -> Iterator[str]:
             yield from _iter_strings(item)
 
 
-def _parse_mcp_context_servers(body: str) -> dict[str, list[str]]:
-    servers: dict[str, list[str]] = {}
-    for line in body.split("\n"):
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(entry, dict) and "server" in entry and "operations" in entry:
-            servers[entry["server"]] = entry["operations"]
-    return servers
+_CONTEXT = re.compile(
+    r'<extension-context name="([^"]+)">\n?(.*?)\n?</extension-context>', re.S
+)
+
+
+def _changed_lines(sent: list[str], changes: str) -> list[str]:
+    """`sent` with a note's changed lines applied. A long removed line is quoted
+    by its start."""
+    lines = list(sent)
+    for line in changes.split("\n"):
+        if line.startswith("- "):
+            quoted = line[2:]
+            start = quoted.removesuffix("…")
+            gone = next(
+                old
+                for old in lines
+                if old == quoted or (start != quoted and old.startswith(start))
+            )
+            lines.remove(gone)
+        elif line.startswith("+ "):
+            lines.append(line[2:])
+    return lines
+
+
+def _contexts(request: dict[str, Any]) -> dict[str, list[str]]:
+    """The lines of each extension context a request gives the model, read the
+    way the model reads it: the system prompt's, with the differences that the
+    newest capability note lists."""
+    contexts = {
+        name: body.split("\n")
+        for name, body in _CONTEXT.findall(system_prompt(request))
+    }
+    notes = [
+        text
+        for text in _iter_strings(request.get("input", request.get("messages", [])))
+        if 'origin="capabilities changed"' in text
+    ]
+    note = notes[-1] if notes else ""
+    for name in re.findall(r"The (\S+) context no longer applies\.", note):
+        contexts.pop(name, None)
+    for match in _CONTEXT.finditer(note):
+        name, body = match.groups()
+        if note[: match.start()].endswith("+ for added:\n"):
+            contexts[name] = _changed_lines(contexts[name], body)
+        else:
+            contexts[name] = body.split("\n")
+    return contexts
 
 
 def mcp_operations(request: dict[str, Any]) -> list[str]:
-    """The `server/operation` names a request's MCP context lists, read the
-    way the model reads it: an extension's latest `<extension-context>` block
-    stands (a capability note supersedes the pinned one) unless a note says
-    its context was removed. Every MCP server, configured or an editor's, is
-    reached from Python, never as a model tool."""
-    found = re.compile(
-        r'<extension-context name="([^"]+)">(.*?)</extension-context>'
-        r"|Context removed: ([^.\s]+)\.",
-        re.S,
-    )
-    blocks: dict[str, dict[str, list[str]]] = {}
-    texts = [system_prompt(request)]
-    texts += _iter_strings(request.get("input", request.get("messages", [])))
-    for value in texts:
-        for match in found.finditer(value):
-            if match.group(3):
-                blocks.pop(match.group(3), None)
+    """The `server/operation` names a request's MCP context lists. Every MCP
+    server, configured or an editor's, is reached from Python, never as a model
+    tool."""
+    servers: dict[str, list[str]] = {}
+    for lines in _contexts(request).values():
+        for line in lines:
+            try:
+                entry = json.loads(line)
+            except ValueError:
                 continue
-            blocks[match.group(1)] = _parse_mcp_context_servers(match.group(2))
+            if isinstance(entry, dict) and "server" in entry and "operations" in entry:
+                servers[entry["server"]] = entry["operations"]
     return sorted(
-        f"{server}/{name}"
-        for servers in blocks.values()
-        for server, names in servers.items()
-        for name in names
+        f"{server}/{name}" for server, names in servers.items() for name in names
     )
 
 

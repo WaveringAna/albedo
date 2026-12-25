@@ -81,8 +81,12 @@ historical assistant labels.
 A reload, or a composition prepared afresh after an unload or a daemon restart,
 can change the instructions or context blocks of a session that already sent
 them. While the provider may still hold the sent prompt in its cache, the
-session pins that prompt and appends a `capabilities changed` note that quotes
-the changes. The pin is released when one of these happens:
+session pins that prompt and appends a `capabilities changed` note.
+[`prompt_changes`](../apps/albedo/src/albedo/context/prompt_changes.gleam)
+writes it: every line that the current prompt adds or removes compared with the
+sent one, or the whole text when that is shorter. Each note covers every
+difference, so the newest is enough after a rewind. The pin is released when one
+of these happens:
 
 - Compaction replaces more of the history the prompt was cached with.
 - A turn starts after the prompt's cache has run out.
