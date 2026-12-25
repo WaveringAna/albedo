@@ -116,12 +116,16 @@ fn a_role_is_sent_and_a_server_that_refuses_it_still_embeds() -> Nil {
   use fixture <- with_profiles
   let assert Ok([lenient, strict]) = fixture.daemon.embedders()
   // The servers answer out of order, each vector led by its text's length.
-  assert lenient.embed("small", retrieval.Query, ["a", "bcd"])
+  assert lenient.embed(
+      "small",
+      retrieval.Texts(retrieval.Query, 256, ["a", "bcd"]),
+    )
     == Ok([[1.0, 0.5], [3.0, 0.5]])
   let assert [#("/lenient/embeddings", body)] = drain(fixture.sent)
   assert string.contains(body, "\"input_type\":\"query\"")
 
-  assert strict.embed("small", retrieval.Document, ["a"]) == Ok([[1.0, 0.5]])
+  assert strict.embed("small", retrieval.Texts(retrieval.Document, 256, ["a"]))
+    == Ok([[1.0, 0.5]])
   let assert [#(_, refused), #(_, taken)] = drain(fixture.sent)
   assert string.contains(refused, "\"input_type\":\"document\"")
   assert !string.contains(taken, "input_type")

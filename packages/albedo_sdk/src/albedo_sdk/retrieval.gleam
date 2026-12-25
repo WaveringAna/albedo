@@ -21,6 +21,12 @@ pub type Role {
   Document
 }
 
+/// Texts to embed as one role, with vectors of `numbers` numbers from a model
+/// that can shorten them. Another answers its own size.
+pub type Texts {
+  Texts(role: Role, numbers: Int, texts: List(String))
+}
+
 /// Scores of the lines asked about, one each and in order. Higher answers the
 /// question better, and only scores of one answer compare.
 pub type Scores =
@@ -40,6 +46,6 @@ pub type Attender {
 pub type Embedder {
   Embedder(
     profile: String,
-    embed: fn(String, Role, List(String)) -> Result(List(Vector), String),
+    embed: fn(String, Texts) -> Result(List(Vector), String),
   )
 }

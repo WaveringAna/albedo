@@ -66,7 +66,7 @@ pub type Capability {
   /// `Daemon.chats`: the catalogs' model ids, a profile's reasoning efforts,
   /// what the catalogs know of its model, and whether it can run a session.
   Models
-  /// `searches`, `attenders` and `imagegens` on `host.Context`, and
+  /// `searches`, `attenders`, `embedders` and `imagegens` on `host.Context`, and
   /// `searches`, `attenders` and `embedders` on `Daemon`: other extensions'
   /// providers.
   Providers
@@ -118,6 +118,7 @@ pub const fields = [
   #("host.Context", "stage_media", CellMedia),
   #("host.Context", "searches", Providers),
   #("host.Context", "attenders", Providers),
+  #("host.Context", "embedders", Providers),
   #("host.Context", "imagegens", Providers),
   #("host.Context", "worktrees", Worktrees),
   // A worktree names the session that works in it.

@@ -103,6 +103,7 @@ pub fn kernel_routes(
       workspace,
       extension.session_searches(extensions, owner, id),
       fn() { extension.attenders(extensions, owner, id, keys) },
+      fn() { extension.embedders(extensions, owner, id, keys) },
       worktree.capability(extension.worktree_providers(extensions), followers),
       extension.imagegens(extensions),
       fn(text) { bus.progress(id, text) },

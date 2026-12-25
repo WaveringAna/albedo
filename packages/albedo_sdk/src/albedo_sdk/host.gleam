@@ -38,6 +38,8 @@ pub type Context {
     searches: List(web_search.Provider),
     /// The saved profiles that score lines, by name (`extension.attenders`).
     attenders: fn() -> List(retrieval.Attender),
+    /// Those that embed texts (`extension.embedders`).
+    embedders: fn() -> List(retrieval.Embedder),
     /// The host's worktree service over this session's enabled providers
     /// (`sdk/worktree.Worktrees`). Its `remove` runs every declared
     /// extension's followers.

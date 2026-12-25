@@ -8,42 +8,57 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-/// `role` goes out as `input_type`, for a server whose model embeds a query
-/// and a document differently. OpenAI's own API has no such field.
 fn request(
   model: String,
-  role: Option(retrieval.Role),
   texts: List(String),
+  options: List(#(String, json.Json)),
 ) -> json.Json {
   json.object([
     #("model", json.string(model)),
     #("input", json.array(texts, json.string)),
-    ..case role {
-      None -> []
-      Some(retrieval.Query) -> [#("input_type", json.string("query"))]
-      Some(retrieval.Document) -> [#("input_type", json.string("document"))]
-    }
+    ..options
   ])
 }
 
-/// Embed with `post`, which sends one body. A strict server refuses a field it
-/// does not know, so a refused body is sent again without the role.
+fn options(
+  texts: retrieval.Texts,
+  takes_role: Bool,
+) -> List(#(String, json.Json)) {
+  let options = [
+    #("dimensions", json.int(texts.numbers)),
+    #("encoding_format", json.string("base64")),
+  ]
+  case takes_role, texts.role {
+    False, _ -> options
+    True, retrieval.Query -> [#("input_type", json.string("query")), ..options]
+    True, retrieval.Document -> [
+      #("input_type", json.string("document")),
+      ..options
+    ]
+  }
+}
+
+/// Embed with `post`, which sends one body. `takes_role` is for a server whose
+/// model embeds a query and a document differently, sent as `input_type`;
+/// OpenAI's own API has no such field. A strict server refuses a field it
+/// does not know, so a refused body is sent again without the options.
 pub fn embed(
   post: fn(json.Json) -> Result(#(Int, BitArray), String),
   model: String,
-  role: Option(retrieval.Role),
-  texts: List(String),
+  takes_role: Bool,
+  texts: retrieval.Texts,
 ) -> Result(List(retrieval.Vector), String) {
-  use answer <- result.try(post(request(model, role, texts)))
-  use #(status, body) <- result.try(case answer.0, role {
-    400, Some(_) | 422, Some(_) -> post(request(model, None, texts))
-    _, _ -> Ok(answer)
+  use answer <- result.try(
+    post(request(model, texts.texts, options(texts, takes_role))),
+  )
+  use #(status, body) <- result.try(case answer.0 {
+    400 | 422 -> post(request(model, texts.texts, []))
+    _ -> Ok(answer)
   })
-  vectors(status, body, list.length(texts))
+  vectors(status, body, list.length(texts.texts))
 }
 
 /// The vectors of an answer to `count` texts, in the order they were sent.
@@ -84,6 +99,28 @@ fn row() -> decode.Decoder(#(Int, retrieval.Vector)) {
   let number =
     decode.one_of(decode.float, [decode.map(decode.int, int.to_float)])
   use index <- decode.field("index", decode.int)
-  use vector <- decode.field("embedding", decode.list(number))
+  use vector <- decode.field(
+    "embedding",
+    decode.one_of(decode.then(decode.string, packed), [decode.list(number)]),
+  )
   decode.success(#(index, vector))
+}
+
+/// Base64 of 32-bit floats, least significant byte first.
+fn packed(text: String) -> decode.Decoder(retrieval.Vector) {
+  case bit_array.base64_decode(text) |> result.try(floats(_, [])) {
+    Ok(vector) -> decode.success(vector)
+    Error(Nil) -> decode.failure([], "Base64Floats")
+  }
+}
+
+fn floats(
+  bytes: BitArray,
+  read: retrieval.Vector,
+) -> Result(retrieval.Vector, Nil) {
+  case bytes {
+    <<>> -> Ok(list.reverse(read))
+    <<number:float-32-little, rest:bits>> -> floats(rest, [number, ..read])
+    _ -> Error(Nil)
+  }
 }

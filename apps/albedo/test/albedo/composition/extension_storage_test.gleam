@@ -179,6 +179,7 @@ fn routing_context(ledger: store.Store) -> host.Context {
     "/tmp",
     [],
     fn() { [] },
+    fn() { [] },
     worktree.capability([], []),
     [],
     fn(_) { Nil },

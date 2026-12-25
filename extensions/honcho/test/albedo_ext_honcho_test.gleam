@@ -483,6 +483,7 @@ fn tool_context(
     workspace: "/tmp",
     searches: [],
     attenders: fn() { [] },
+    embedders: fn() { [] },
     worktrees: worktree.Worktrees(
       create: honcho_test_support.unused_two,
       create_for_agent: honcho_test_support.unused_four,

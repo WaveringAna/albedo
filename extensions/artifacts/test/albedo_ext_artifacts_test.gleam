@@ -464,6 +464,7 @@ fn rpc_context(daemon: sdk_extension.Daemon) -> host.Context {
     workspace: "/tmp/ws",
     searches: [],
     attenders: fn() { [] },
+    embedders: fn() { [] },
     worktrees: worktree.Worktrees(
       create: unused_two,
       create_for_agent: unused_four,

@@ -150,7 +150,7 @@ fn tried(
       "no profile called " <> pick.profile <> " embeds text",
     )),
   )
-  embedder.embed(pick.model, retrieval.Query, ["albedo"])
+  embedder.embed(pick.model, retrieval.Texts(retrieval.Query, 256, ["albedo"]))
   |> result.replace(pick)
   |> result.map_error(fn(reason) {
     api.Failure(

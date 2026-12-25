@@ -804,7 +804,7 @@ pub type ModelProvider {
     tiers: Option(fn(ModelContext) -> Tiers),
     /// Embeds texts with the context's model.
     embed: Option(
-      fn(ModelContext, retrieval.Role, List(String)) ->
+      fn(ModelContext, retrieval.Texts) ->
         Result(List(retrieval.Vector), String),
     ),
     /// Scores lines with the context's model.
@@ -1547,6 +1547,16 @@ fn gate(
   denied(fn() { capability.refusal(extension.name, wanted) })
 }
 
+fn gated_list(declared: Bool, values: List(a)) -> List(a) {
+  use <- bool.guard(declared, values)
+  []
+}
+
+fn gated_lister(declared: Bool, list: fn() -> List(a)) -> fn() -> List(a) {
+  use <- bool.guard(declared, list)
+  fn() { [] }
+}
+
 /// `context` with every capability `extension` does not declare replaced by
 /// a denying stand-in. Operations that answer a `Result` answer the refusal.
 /// The provider lists have no failing path, so a denied `Providers` empties
@@ -1558,19 +1568,11 @@ pub fn gate_host(context: host.Context, extension: Extension) -> host.Context {
     intake_port: gated_port(extension, context.intake_port),
     inbox: gated_inbox(extension, context.inbox),
     letters: gated_letters(extension, context.letters),
-    searches: case providers {
-      True -> context.searches
-      False -> []
-    },
-    attenders: case providers {
-      True -> context.attenders
-      False -> fn() { [] }
-    },
+    searches: gated_list(providers, context.searches),
+    embedders: gated_lister(providers, context.embedders),
+    attenders: gated_lister(providers, context.attenders),
     worktrees: gated_worktrees(extension, context.worktrees),
-    imagegens: case providers {
-      True -> context.imagegens
-      False -> []
-    },
+    imagegens: gated_list(providers, context.imagegens),
     read_shell_output: gate(
       extension,
       capability.ShellOutput,
@@ -3498,9 +3500,9 @@ pub fn embedders(
 ) -> List(retrieval.Embedder) {
   use extension, profile, provider <- each_profile(installed)
   use embed <- option.map(provider.embed)
-  retrieval.Embedder(profile.name, fn(model, role, texts) {
+  retrieval.Embedder(profile.name, fn(model, texts) {
     profile_context(profile, model, session, keys, ledger)
-    |> routed_model(extension, embed(_, role, texts))
+    |> routed_model(extension, embed(_, texts))
   })
 }
 

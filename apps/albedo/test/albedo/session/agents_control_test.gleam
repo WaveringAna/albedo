@@ -486,6 +486,7 @@ fn context(world: World, caller: String) -> host.Context {
     "/work",
     [],
     fn() { [] },
+    fn() { [] },
     worktree.capability([], []),
     [],
     fn(_) { Nil },

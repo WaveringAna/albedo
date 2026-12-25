@@ -523,6 +523,7 @@ fn host_context(world: World) -> host.Context {
     "/work",
     [coerce(1)],
     fn() { [coerce(2)] },
+    fn() { [coerce(4)] },
     worktree.capability([], []),
     [coerce(3)],
     fn(_) { Nil },
@@ -673,10 +674,10 @@ fn contexts(
       "host.Context",
       [
         "inbox", "letters", "session", "workspace", "searches", "attenders",
-        "worktrees", "imagegens", "progress", "read_shell_output", "send_mail",
-        "ask_moved", "correspondents", "session_state", "control", "stage_media",
-        "kernel_resources", "origins", "peers", "invalidate", "storage",
-        "intake_port",
+        "embedders", "worktrees", "imagegens", "progress", "read_shell_output",
+        "send_mail", "ask_moved", "correspondents", "session_state", "control",
+        "stage_media", "kernel_resources", "origins", "peers", "invalidate",
+        "storage", "intake_port",
       ],
       record_values(host_context(world)),
       fn(fixture) {
@@ -889,6 +890,9 @@ fn host_service_fields(world: World) -> List(Call) {
     }),
     on_host(world, "attenders", [capability.Providers], fn(c) {
       present(c.attenders() != [])
+    }),
+    on_host(world, "embedders", [capability.Providers], fn(c) {
+      present(c.embedders() != [])
     }),
     on_host(world, "imagegens", [capability.Providers], fn(c) {
       present(c.imagegens != [])

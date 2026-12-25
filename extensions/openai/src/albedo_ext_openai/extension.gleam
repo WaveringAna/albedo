@@ -206,8 +206,7 @@ fn own_headers(config: Config) -> Result(List(headers.Header), String) {
 
 fn embed(
   context: extension.ModelContext,
-  role: retrieval.Role,
-  texts: List(String),
+  texts: retrieval.Texts,
 ) -> Result(List(retrieval.Vector), String) {
   use config <- result.try(configuration.settings(
     context.home,
@@ -239,10 +238,6 @@ fn embed(
         lookup_session_name(context.storage, context.session),
       ),
     ])
-  let role = case fast.canonical(client.base_url) {
-    True -> None
-    False -> Some(role)
-  }
   embeddings.embed(
     fn(body) {
       http.post_json(
@@ -253,7 +248,7 @@ fn embed(
       )
     },
     context.model,
-    role,
+    !fast.canonical(client.base_url),
     texts,
   )
 }
