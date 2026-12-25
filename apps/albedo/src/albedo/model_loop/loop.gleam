@@ -273,8 +273,8 @@ fn run_step(
   }
 }
 
-/// Reuse a completed request only while its head, history prefix and saved
-/// compaction projection still match. This also works after a daemon restart.
+/// Reuse the last completed request's usage while this one still continues it.
+/// This also works after a daemon restart.
 fn restored_usage(
   state: Loop,
   inputs: List(transcript.Entry),
@@ -298,19 +298,11 @@ fn restored_usage(
     )
     let before = requests.row_prefix(previous)
     use <- bool.guard(
-      prefix.head_hash != before.head_hash
-        || prefix.replaced != before.replaced
-        || prefix.projection_hash != before.projection_hash
+      prefix.replaced != before.replaced
         || prefix.strategy != before.strategy
         || prefix.inputs < before.inputs,
       Error(Nil),
     )
-    let chain =
-      requests.input_chain_from_head(
-        prefix.head_hash,
-        list.take(request.input, before.inputs),
-      )
-    use <- bool.guard(previous.input_chain != Some(chain), Error(Nil))
     let appended = list.drop(request.input, before.inputs)
     let after_response =
       list.drop_while(appended, fn(input) {
@@ -325,18 +317,87 @@ fn restored_usage(
     // What arrived after the response is not in the provider's numbers. The
     // strategy's projection of the history is what a later request is
     // measured against, so the carried inputs are counted in it.
-    measured.of_reply(
-      Some(usage),
-      list.take(
-        compaction.row_inputs(projected.rows),
-        list.length(compaction.row_inputs(projected.rows))
-          - list.length(after_response),
-      ),
-      list.length(inputs) - list.length(after_response),
+    let history = compaction.row_inputs(projected.rows)
+    use reported <- result.try(
+      measured.of_reply(
+        Some(usage),
+        list.take(history, list.length(history) - list.length(after_response)),
+        list.length(inputs) - list.length(after_response),
+      )
+      |> option.to_result(Nil),
     )
-    |> option.to_result(Nil)
+    let sent = list.take(request.input, before.inputs)
+    let as_sent =
+      prefix.head_hash == before.head_hash
+      && prefix.projection_hash == before.projection_hash
+      && previous.input_chain
+      == Some(requests.input_chain_from_head(prefix.head_hash, sent))
+    use <- bool.guard(as_sent, Ok(reported))
+    use <- bool.guard(
+      !answered_at(inputs, list.length(appended), previous.seq),
+      Error(Nil),
+    )
+    reworded(
+      state,
+      request,
+      history,
+      reported,
+      prefix.head_hash == before.head_hash,
+    )
   }
   option.from_result(restored)
+}
+
+/// Whether the oldest of the newest `count` entries is the transcript row at
+/// `seq`. When that is a reply's row, the entries before it are the rows its
+/// request carried: rows are only ever appended.
+fn answered_at(
+  inputs: List(transcript.Entry),
+  count: Int,
+  seq: Option(Int),
+) -> Bool {
+  case list.drop(inputs, count - 1) {
+    [transcript.Entry(source: Some(source), ..), ..] -> Some(source.seq) == seq
+    _ -> False
+  }
+}
+
+/// `reported` for a request that carries the rows it measured in other words,
+/// as a new build does when it words a fold differently. The rows are most of
+/// the size, so their measurement is closer than an estimate of them all. A
+/// prompt that changed is counted again whole. An estimate errs high, so one
+/// below the measurement means the rows shrank, as when `/shake` drops media,
+/// and it is used instead.
+fn reworded(
+  state: Loop,
+  request: types.Request,
+  history: List(types.Input),
+  reported: measured.ReportedUsage,
+  same_head: Bool,
+) -> Result(measured.ReportedUsage, Nil) {
+  let estimate = size.estimate_request(
+    route(state),
+    option.unwrap(request.instructions, ""),
+    request.tools,
+    _,
+  )
+  let reported = case same_head {
+    True -> reported
+    False -> measured.ReportedUsage(..reported, changed: Some(estimate([])))
+  }
+  let whole = fn() { estimate(history) }
+  let kept =
+    measured.request_size(
+      None,
+      Some(reported),
+      history,
+      size.estimate(route(state), _),
+      whole,
+    )
+  case size.total_tokens(kept) < size.tokens(whole()) {
+    True -> Ok(reported)
+    False -> Error(Nil)
+  }
 }
 
 /// Restore against one saved-state projection. A horizon strategy reads

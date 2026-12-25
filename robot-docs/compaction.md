@@ -132,6 +132,14 @@ Restoration projects the saved state once. It uses that projection both to check
 what the provider saw and to identify the inputs its usage covered. Preparing
 the live request still runs separately, with sizing and compaction enabled.
 
+A new build can word a stored fold or the system prompt differently, so the
+restored request no longer hashes to the one the provider measured. Restoration
+keeps the measurement when the request still carries the same rows: the same
+strategy replaced as many of them, and the measured request's reply follows
+exactly the inputs it carried. A changed prompt is counted again whole on top of
+the measurement. The estimate of the whole request is used instead when it is
+smaller, because the rows have shrunk since, or when the rows are not the same.
+
 For a trigger, use
 [`compaction.projected_size`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam)
 with the strategy's inputs and number of leading folds. `Notes.read` loads saved

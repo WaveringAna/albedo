@@ -18,9 +18,16 @@ import gleam/option.{type Option, None, Some}
 /// The provider's reported total for the last request, the transcript rows it
 /// covered, and how many history inputs it carried (as the strategy projected
 /// them, its reply included) with their chain: a later request whose first
-/// `sent` inputs have the same chain continues it.
+/// `sent` inputs have the same chain continues it. `changed` sizes what later
+/// requests carry in place of something the measured one did.
 pub type ReportedUsage {
-  ReportedUsage(tokens: Int, history_items: Int, sent: Int, chain: String)
+  ReportedUsage(
+    tokens: Int,
+    history_items: Int,
+    sent: Int,
+    chain: String,
+    changed: Option(size.Size),
+  )
 }
 
 /// How many inputs a request carried, and their chain.
@@ -45,6 +52,7 @@ pub fn of_reply(
         history_items,
         count,
         chain,
+        None,
       ))
     }
   }
@@ -75,6 +83,7 @@ pub fn request_size(
           size.total([
             size.Measured(usage.tokens, size.ReportedUsage),
             estimate(list.drop(inputs, usage.sent)),
+            ..option.values([usage.changed])
           ])
         False -> size.total([estimate_request()])
       }
