@@ -11,7 +11,6 @@ import contextlib
 import os
 import re
 import stat
-from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 lazy import tempfile
@@ -157,16 +156,6 @@ def _publish(temporary: str, destination: Path) -> None:
     Path(temporary).unlink()
 
 
-@dataclass(frozen=True)
-class _DecodedImage:
-    data: bytes
-    mime: str
-    width: int
-    height: int
-    request_id: object
-    generation_id: object
-
-
 def _encode_references(
     references: list[str | os.PathLike[str]] | None,
 ) -> list[str | dict[str, str]]:
@@ -184,7 +173,8 @@ def _encode_references(
     return encoded
 
 
-def _decode_reply(reply: object) -> _DecodedImage:
+def _decode_reply(reply: object) -> tuple[bytes, dict[str, object]]:
+    """The PNG a reply carries, and the fields generate() reports about it."""
     if not isinstance(reply, dict):
         raise TypeError(f"expected dict reply, got {type(reply).__name__}")
     payload = reply["data"]
@@ -194,14 +184,14 @@ def _decode_reply(reply: object) -> _DecodedImage:
     mime, width, height = _inspect(decoded, _OUTPUT_BYTES)
     if mime != "image/png" or reply.get("mime_type") != mime:
         raise ValueError("image service did not return PNG")
-    return _DecodedImage(
-        data=decoded,
-        mime=mime,
-        width=width,
-        height=height,
-        request_id=reply.get("request_id"),
-        generation_id=reply.get("generation_id"),
-    )
+    return decoded, {
+        "mime_type": mime,
+        "width": width,
+        "height": height,
+        "bytes": len(decoded),
+        "request_id": reply.get("request_id"),
+        "generation_id": reply.get("generation_id"),
+    }
 
 
 def _write_all(target: BinaryIO, data: bytes) -> None:
@@ -273,7 +263,7 @@ class Imagegen:
         transparent_background: bool,
         call_id: str,
         provider: str | None,
-    ) -> _DecodedImage:
+    ) -> tuple[bytes, dict[str, object]]:
         await self._host("imagegen.begin", {"call_id": call_id})
         reply = await albedo_trace.noted(
             "imagegen",
@@ -340,14 +330,13 @@ class Imagegen:
         data: bytes | None = None
         try:
             with os.fdopen(descriptor, "wb") as target:
-                image = await self._request_image(
+                data, image = await self._request_image(
                     prompt,
                     encoded=encoded,
                     transparent_background=transparent_background,
                     call_id=call_id,
                     provider=provider,
                 )
-                data = image.data
                 _write_all(target, data)
             _publish(temporary, destination)
         except asyncio.CancelledError:
@@ -383,15 +372,7 @@ class Imagegen:
         finally:
             if not retained:
                 await asyncio.to_thread(Path(temporary).unlink, missing_ok=True)
-        return Record(
-            path=str(destination),
-            mime_type=image.mime,
-            width=image.width,
-            height=image.height,
-            bytes=len(image.data),
-            request_id=image.request_id,
-            generation_id=image.generation_id,
-        )
+        return Record(path=str(destination), **image)
 
 
 class ImagegenError(HostError):
