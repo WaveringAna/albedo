@@ -110,6 +110,7 @@ type Inputs {
     declarations: List(declared.Declared),
     mcp: Option(extension.McpServers),
     keys: KeyEnvironment,
+    chats: fn(String) -> Bool,
   )
 }
 
@@ -145,12 +146,14 @@ const revisions_file = "settings-revisions.json"
 // ---- observe ----------------------------------------------------------------
 
 /// One group's value with its ETag, or every group with each one's validator
-/// when `group` is empty.
+/// when `group` is empty. `chats` says whether profiles of an extension can
+/// run a session (`extension.chats`).
 pub fn observe_group(
   home: String,
   group: String,
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
+  chats: fn(String) -> Bool,
 ) -> Result(GroupSnapshot, Refusal) {
   use <- locked(home)
   use groups <- result.try(case group {
@@ -163,7 +166,7 @@ pub fn observe_group(
     }
     _ -> {
       use documents <- result.try(documents(home))
-      groups(documents, declarations, mcp)
+      groups(documents, declarations, mcp, chats)
     }
   })
   use revisions <- result.try(load(home, revisions_file))
@@ -196,7 +199,8 @@ pub fn observe_group(
 
 /// Apply a JSON merge patch to one group when `etag` matches it, and answer
 /// the published group with its new validator. `mcp` names the installed
-/// extensions' MCP server checks. `keys` is the runtime's key environment.
+/// extensions' MCP server checks. `keys` is the runtime's key environment, and
+/// `chats` is as `observe_group` takes it.
 pub fn patch_group(
   home: String,
   group: String,
@@ -212,6 +216,7 @@ pub fn patch_group(
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
   keys: KeyEnvironment,
+  chats: fn(String) -> Bool,
 ) -> Result(String, Refusal) {
   let inputs =
     Inputs(
@@ -225,6 +230,7 @@ pub fn patch_group(
       declarations:,
       mcp:,
       keys:,
+      chats:,
     )
   let captured = {
     use <- locked(home)
@@ -336,7 +342,12 @@ fn unconnected(name: String, failure: mcp_check.Failure) -> Refusal {
 /// The saved documents and revisions, once the group's ETag matches `etag`.
 fn matched(inputs: Inputs, etag: String) -> Result(#(Object, Object), Refusal) {
   use documents <- result.try(documents(inputs.home))
-  use groups <- result.try(groups(documents, inputs.declarations, inputs.mcp))
+  use groups <- result.try(groups(
+    documents,
+    inputs.declarations,
+    inputs.mcp,
+    inputs.chats,
+  ))
   use prior <- result.try(group_value(inputs.group, groups))
   use revisions <- result.try(load(inputs.home, revisions_file))
   use _ <- result.try(case etag {
@@ -415,7 +426,12 @@ fn publish(
   revisions: Object,
 ) -> Result(String, Refusal) {
   let group = inputs.group
-  use groups <- result.try(groups(next, inputs.declarations, inputs.mcp))
+  use groups <- result.try(groups(
+    next,
+    inputs.declarations,
+    inputs.mcp,
+    inputs.chats,
+  ))
   use value <- result.try(group_value(group, groups))
   let changed =
     dict.filter(next, fn(file, value) { Ok(value) != dict.get(documents, file) })
@@ -561,6 +577,13 @@ fn providers_candidate(
       #(409, "invalid_default_profile", "replace or clear the selected profile"),
     ),
   )
+  use _ <- result.try(chatting_default(
+    inputs,
+    patch,
+    changes,
+    profiles,
+    default,
+  ))
   let config =
     config
     |> dict.insert("accountsVersion", dynamic.int(2))
@@ -578,6 +601,30 @@ fn providers_candidate(
       |> dict.insert("config.json", patch.dynamic_of(config))
       |> dict.insert("creds.json", patch.dynamic_of(creds)),
     "not_applicable",
+  ))
+}
+
+/// Refuses a patch that makes a profile that cannot chat the default. One
+/// written by hand does not block edits to the other profiles.
+fn chatting_default(
+  inputs: Inputs,
+  patch: Object,
+  changes: Object,
+  profiles: Object,
+  default: Dynamic,
+) -> Result(Nil, Refusal) {
+  let name = decode.run(default, decode.string) |> result.unwrap("")
+  let touched =
+    dict.has_key(patch, "default_profile") || dict.has_key(changes, name)
+  let owner =
+    dict.get(profiles, name)
+    |> result.unwrap(patch.null())
+    |> decode.run(decode.at(["extension"], decode.string))
+    |> result.unwrap(profiles.default_extension())
+  patch.ensure(!touched || inputs.chats(owner), #(
+    409,
+    "invalid_default_profile",
+    name <> " cannot chat, so it cannot be the default",
   ))
 }
 
@@ -1492,9 +1539,10 @@ fn groups(
   documents: Object,
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
+  chats: fn(String) -> Bool,
 ) -> Result(Object, Refusal) {
   use groups <- result.try(
-    projected(projection.groups(documents, declarations, mcp)),
+    projected(projection.groups(documents, declarations, mcp, chats)),
   )
   patch.object_or_invalid(groups)
 }

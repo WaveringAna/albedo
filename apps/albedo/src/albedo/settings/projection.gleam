@@ -143,6 +143,7 @@ pub fn groups(
   documents: Dict(String, Dynamic),
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
+  chats: fn(String) -> Bool,
 ) -> Result(Dynamic, Error) {
   use config <- result.try(
     dict.get(documents, "config.json") |> result.replace_error(InvalidSection),
@@ -180,7 +181,9 @@ pub fn groups(
       #(
         "profiles",
         view.object(
-          list.map(profiles, fn(entry) { #(entry.0, profile_value(entry.1)) }),
+          list.map(profiles, fn(entry) {
+            #(entry.0, profile_value(entry.1, chats))
+          }),
         ),
       ),
     ])
@@ -280,9 +283,10 @@ fn pinned_key(creds: Dynamic, profile: configuration.SavedProfile) -> Bool {
   }
 }
 
-fn profile_value(profile: Profile) -> Dynamic {
+fn profile_value(profile: Profile, chats: fn(String) -> Bool) -> Dynamic {
   view.object([
     #("extension", dynamic.string(profile.saved.extension)),
+    #("chat", dynamic.bool(chats(profile.saved.extension))),
     #("api", case profile.saved.api {
       None -> view.null()
       Some(api) -> dynamic.string(api)

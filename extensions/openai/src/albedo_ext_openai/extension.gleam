@@ -52,12 +52,13 @@ pub fn extension() -> extension.Extension {
     ["models"],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "openai",
-        resolve,
-        Some(fast_mode),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("openai"),
+          resolve: Some(resolve),
+          fast_mode: Some(fast_mode),
+        ),
+      ),
       extension.QuotaPlugin(
         usage_feed.Source(
           accounts: fn(_, _) { [] },

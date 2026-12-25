@@ -343,6 +343,10 @@ provider contracts:
   provider-neutral image generation contracts.
 - [`sdk/web_search`](../packages/albedo_sdk/src/albedo_sdk/web_search.gleam)
   defines web search provider contracts and selection.
+- [`sdk/retrieval`](../packages/albedo_sdk/src/albedo_sdk/retrieval.gleam)
+  defines what scoring lines and embedding texts take and answer, and
+  [`sdk/provider_order`](../packages/albedo_sdk/src/albedo_sdk/provider_order.gleam)
+  keeps an ordered, switchable list of providers with the page that edits it.
 - [`sdk/search`](../packages/albedo_sdk/src/albedo_sdk/search.gleam) searches
   transcripts with bounded database reads. It unpacks transcript rows with a
   no-op image reader (`fn(_) { Error(Nil) }`) because `tool.row_text` formats
@@ -771,6 +775,9 @@ tables. The host replaces it before an extension's callback runs:
   `extension.session_searches` scopes kernel web search callbacks to the bound
   kernel session with `session_storage_of` and rejects any mismatched
   `query.session`.
+- `extension.attenders` and `extension.embedders` scope the `ModelContext` of
+  each saved profile they list, and run its calls through that profile's network
+  route.
 - `extension.transfers` scopes each adapter's `BindingsContext`, its
   `Activation`, and the handle its `disarm`, `occurrences`, and `refuse`
   receive, and gates the inbox in the `Activation`. The daemon passes them

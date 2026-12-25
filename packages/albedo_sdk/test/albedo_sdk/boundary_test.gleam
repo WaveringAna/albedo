@@ -472,16 +472,15 @@ fn observed_providers(
     )
   let provider =
     extension.ModelProvider(
-      "ext",
-      fn(_) {
+      ..extension.blank_provider("ext"),
+      resolve: Some(fn(_) {
         ping()
         None
-      },
-      Some(fn(_) {
+      }),
+      fast_mode: Some(fn(_) {
         ping()
         extension.FastUnavailable("unused")
       }),
-      None,
     )
   #(service, provider)
 }
@@ -584,7 +583,10 @@ fn dummy_daemon(declared: storage.Storage) -> extension.Daemon {
     empty_catalog,
     fn(_) { empty_catalog },
     fn(_) { fn(_, _) { None } },
+    fn(_) { True },
     fn() { [] },
+    fn() { Ok([]) },
+    fn() { Ok([]) },
     fn() { Ok([]) },
     fn(_, _, _) { Nil },
     fn(_, _) { Nil },
@@ -1362,8 +1364,8 @@ pub fn count_uses_the_resolved_route_and_restores_the_callers_route_test() -> Ni
   }
   let provider =
     extension.ModelProvider(
-      context.provider,
-      fn(_) {
+      ..extension.blank_provider(context.provider),
+      resolve: Some(fn(_) {
         Some(
           Ok(extension.Upstream(
             "http://127.0.0.1",
@@ -1386,9 +1388,7 @@ pub fn count_uses_the_resolved_route_and_restores_the_callers_route_test() -> Ni
             keeps_threads: False,
           )),
         )
-      },
-      None,
-      None,
+      }),
     )
   let ext =
     extension.Extension(

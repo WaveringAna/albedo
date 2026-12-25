@@ -240,34 +240,34 @@ fn serving(
 ) -> extension.Extension {
   let own = catalog("fixture-provider", ["text", "image"])
   extension.Extension(..own, plugins: [
-    extension.ModelProviderPlugin(extension.ModelProvider(
-      own.name,
-      fn(context) {
-        use <- bool.guard(context.provider != own.name, None)
-        Some(
-          Ok(extension.Upstream(
-            endpoint:,
-            protocol: types.Responses,
-            stream: fn(request: types.Request, _) {
-              sent(request.input)
-              Error(types.Cancelled)
-            },
-            explain: fn(_) { None },
-            account: fn() { None },
-            cache_marks: fn(_) { [] },
-            images:,
-            output: extension.NoCeiling,
-            resolved_effort: None,
-            model_info: None,
-            count: None,
-            files: None,
-            keeps_threads: False,
-          )),
-        )
-      },
-      None,
-      None,
-    )),
+    extension.ModelProviderPlugin(
+      extension.ModelProvider(
+        ..extension.blank_provider(own.name),
+        resolve: Some(fn(context: extension.ModelContext) {
+          use <- bool.guard(context.provider != own.name, None)
+          Some(
+            Ok(extension.Upstream(
+              endpoint:,
+              protocol: types.Responses,
+              stream: fn(request: types.Request, _) {
+                sent(request.input)
+                Error(types.Cancelled)
+              },
+              explain: fn(_) { None },
+              account: fn() { None },
+              cache_marks: fn(_) { [] },
+              images:,
+              output: extension.NoCeiling,
+              resolved_effort: None,
+              model_info: None,
+              count: None,
+              files: None,
+              keeps_threads: False,
+            )),
+          )
+        }),
+      ),
+    ),
     ..own.plugins
   ])
 }

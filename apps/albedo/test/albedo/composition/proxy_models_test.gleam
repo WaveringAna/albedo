@@ -5,22 +5,15 @@
 //// for. A model no catalog knows, or whose upstream does not resolve, has no
 //// `architecture`, and the client keeps its own fallback.
 
-import albedo/kernel/jobs
 import albedo/runtime
-import albedo/session/inbox
+import albedo/support/daemon_fixture
 import albedo/support/scratch
-import albedo/workspace/locations
-import albedo/workspace/worktree
 import albedo_ext_proxy/extension as proxy
 import albedo_model as types
-import albedo_sdk/command
 import albedo_sdk/extension
-import albedo_sdk/profiles as configuration
-import albedo_sdk/session_control
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree
-import gleam/dict
 import gleam/dynamic/decode
 import gleam/http
 import gleam/http/request
@@ -51,7 +44,7 @@ pub fn listing_names_the_inputs_each_route_carries_test() -> Nil {
         <> "}}",
     )
   let assert Ok(host) = runtime.start_with_extensions(":memory:", [fixture()])
-  let daemon = daemon(home, host)
+  let daemon = daemon_fixture.daemon(home, host)
 
   let assert Ok(listed) =
     json.parse(get(daemon, ["v1", "models"]), {
@@ -150,24 +143,26 @@ fn fixture() -> extension.Extension {
         fn(_, _, _) { extension.Unlisted },
         None,
       )),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        wire,
-        fn(context) {
-          use <- bool.guard(context.provider != wire, None)
-          let images = case context.profile {
-            "wav" -> Ok(#(None, ["audio/wav", "video/mp4"]))
-            "ogg" -> Ok(#(None, ["audio/ogg"]))
-            "blind" -> Ok(#(Some(0), ["audio/wav"]))
-            _ -> Error("signed out")
-          }
-          Some({
-            use #(max_images, media) <- result.map(images)
-            upstream(types.ImageLimits(..types.any_images, max_images:, media:))
-          })
-        },
-        None,
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(wire),
+          resolve: Some(fn(context: extension.ModelContext) {
+            use <- bool.guard(context.provider != wire, None)
+            let images = case context.profile {
+              "wav" -> Ok(#(None, ["audio/wav", "video/mp4"]))
+              "ogg" -> Ok(#(None, ["audio/ogg"]))
+              "blind" -> Ok(#(Some(0), ["audio/wav"]))
+              _ -> Error("signed out")
+            }
+            Some({
+              use #(max_images, media) <- result.map(images)
+              upstream(
+                types.ImageLimits(..types.any_images, max_images:, media:),
+              )
+            })
+          }),
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],
@@ -190,57 +185,6 @@ fn upstream(images: types.ImageLimits) -> extension.Upstream {
     count: None,
     files: None,
     keeps_threads: False,
-  )
-}
-
-/// A daemon whose model facts and upstreams come from `host`, as the server
-/// builds them.
-fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
-  extension.Daemon(
-    home,
-    inbox.extension_inbox(),
-    fn(profile, model, session) {
-      use provider <- result.try(
-        configuration.named(home, profile)
-        |> result.map_error(configuration.explain),
-      )
-      runtime.upstream(
-        host,
-        session,
-        home,
-        profile,
-        provider.extension,
-        model,
-        provider.protocol,
-        None,
-        None,
-        False,
-        None,
-      )
-      |> result.map_error(runtime.upstream_error_text)
-    },
-    fn(provider, endpoint) { runtime.model_names(host, provider, endpoint) },
-    fn(snapshot) { runtime.profile_efforts_reader(host, home, snapshot) },
-    fn(snapshot) { runtime.profile_model_info_reader(host, home, snapshot) },
-    fn() { [] },
-    fn() { Ok([]) },
-    fn(_, _, _) { Nil },
-    fn(_, _) { Nil },
-    fn(_) { None },
-    fn(session) {
-      command.Context(
-        fn(_) { panic as "no session state is read" },
-        session,
-        fn() { Error(Nil) },
-      )
-    },
-    fn(_) { Ok(session_control.RunningState(True)) },
-    fn() { Error(Nil) },
-    jobs.capability(home),
-    locations.capability(),
-    worktree.origins(),
-    fn(_) { dict.new() },
-    extension.unscoped(runtime.ledger(host)),
   )
 }
 

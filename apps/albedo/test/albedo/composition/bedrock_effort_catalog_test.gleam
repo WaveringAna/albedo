@@ -281,8 +281,9 @@ fn upstream(home: String, profile: String) -> harness.Upstream {
       }
     })
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Some(resolve) = provider.resolve
   let assert Some(Ok(upstream)) =
-    provider.resolve(harness.ModelContext(
+    resolve(harness.ModelContext(
       home,
       "fixture-session",
       profile,

@@ -558,7 +558,8 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
   )
   let #(usable, broken) = result.partition(available)
   let #(profiles, errors) = #(
-    list.reverse(usable),
+    list.reverse(usable)
+      |> list.filter(fn(profile) { daemon.chats(profile.extension) }),
     list.take(list.reverse(broken), 200),
   )
   let efforts = daemon.efforts(option.Some(saved))

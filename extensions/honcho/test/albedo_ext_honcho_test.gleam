@@ -481,6 +481,7 @@ fn tool_context(
     session:,
     workspace: "/tmp",
     searches: [],
+    attenders: fn() { [] },
     worktrees: worktree.Worktrees(
       create: honcho_test_support.unused_two,
       create_for_agent: honcho_test_support.unused_four,

@@ -45,7 +45,9 @@ fall into these classes:
   An empty `account_ids` list returns `400 invalid_request`. Send `null` to
   clear the list.
 - `409` indicates `invalid_default_profile`, `unknown_profile`,
-  `profile_exists`, `catalog_changed`, or `settings_capacity`.
+  `profile_exists`, `catalog_changed`, or `settings_capacity`. A profile that
+  [cannot chat](models.md#what-a-provider-can-do) is an
+  `invalid_default_profile`.
 - `503 settings_unavailable` with the underlying reason indicates a busy lock or
   a failed recovery.
 - `422` indicates a changed MCP server that failed its connection check. The

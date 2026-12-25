@@ -36,12 +36,13 @@ pub fn extension() -> extension.Extension {
     ["models"],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        provider_name,
-        resolve,
-        Some(fast_mode),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(provider_name),
+          resolve: Some(resolve),
+          fast_mode: Some(fast_mode),
+        ),
+      ),
       extension.SearchPlugin(web_search.Provider(
         provider_name,
         "Perplexity",

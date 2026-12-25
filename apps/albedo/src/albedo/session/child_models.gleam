@@ -69,7 +69,7 @@ fn resolve_with(
   requested: String,
 ) -> Choice {
   use profiles <- result.try(
-    configuration.providers(home)
+    runtime.chat_profiles(lookup.host, home)
     |> result.map_error(refusal.ProviderUnconfigured),
   )
   case qualified(profiles, requested) {
@@ -162,7 +162,7 @@ pub fn available(
   home: String,
   info: conversation.Info,
 ) -> List(String) {
-  let profiles = configuration.providers(home) |> result.unwrap([])
+  let profiles = runtime.chat_profiles(host, home) |> result.unwrap([])
   let lookup = lookup(host, home)
   let listings =
     concurrently(
@@ -206,7 +206,7 @@ pub fn fits(
   home: String,
   wants: List(#(String, String, String)),
 ) -> List(Fit) {
-  let profiles = configuration.providers(home) |> result.unwrap([])
+  let profiles = runtime.chat_profiles(host, home) |> result.unwrap([])
   let lookup = lookup(host, home)
   let listings =
     concurrently(lookup, profiles, listed(lookup, _), [], fn(_) { False })

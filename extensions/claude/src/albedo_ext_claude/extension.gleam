@@ -42,12 +42,13 @@ pub fn extension() -> extension.Extension {
     [
       extension.LoginPlugin(login()),
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "anthropic",
-        resolve,
-        Some(fast.check),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("anthropic"),
+          resolve: Some(resolve),
+          fast_mode: Some(fast.check),
+        ),
+      ),
       extension.SearchPlugin(web_search.Provider("claude", "Claude", search)),
       extension.SettingsPlugin(settings.declaration(search_settings())),
       extension.QuotaPlugin(

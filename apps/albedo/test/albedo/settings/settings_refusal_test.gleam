@@ -68,6 +68,11 @@ const extensions =
   }}
 }"
 
+/// A profile of the one extension here that cannot chat.
+const scorer =
+  "{\"extension\": \"scorer\", \"model\": \"w\",
+  \"protocol\": \"chat_completions\"}"
+
 /// A patch to one group and the refusal it must answer.
 type Case {
   Case(group: String, patch: String, refusal: settings.Refusal)
@@ -128,6 +133,22 @@ pub fn malformed_patches_answer_their_refusal_test() -> Nil {
       409,
       "invalid_default_profile",
       "replace or clear the selected profile",
+    )),
+    Case(
+      "providers",
+      "{\"profiles\": {\"lines\": "
+        <> scorer
+        <> "}, \"default_profile\": \"lines\"}",
+      #(
+        409,
+        "invalid_default_profile",
+        "lines cannot chat, so it cannot be the default",
+      ),
+    ),
+    Case("providers", "{\"profiles\": {\"a\": " <> scorer <> "}}", #(
+      409,
+      "invalid_default_profile",
+      "a cannot chat, so it cannot be the default",
     )),
     Case("providers", "{\"profiles\": {\"b\": {\"account_ids\": []}}}", #(
       400,
@@ -215,7 +236,8 @@ pub fn a_server_that_fails_its_check_is_refused_for_its_kind_test() -> Nil {
   use #(name, _, code) <- list.each(kinds)
   use home <- with_home
   let assert Ok(etag) = etag(home, "mcp")
-  let before = settings.observe_group(home, "mcp", [], Some(servers(home)))
+  let before =
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   patch(
     home,
     "mcp",
@@ -233,7 +255,7 @@ pub fn a_server_that_fails_its_check_is_refused_for_its_kind_test() -> Nil {
         <> "' failed its connection check, so nothing was saved: why",
     )),
   )
-  settings.observe_group(home, "mcp", [], Some(servers(home)))
+  settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   |> should_equal(before)
 }
 
@@ -243,7 +265,7 @@ pub fn live_output_reads_capped_until_chosen_test() -> Nil {
   use home <- with_home
   let mode = fn() {
     let assert Ok(settings.GroupSnapshot(value, _)) =
-      settings.observe_group(home, "ui", [], None)
+      settings.observe_group(home, "ui", [], None, fn(_) { True })
     let assert Ok(mode) =
       json.parse(value, decode.at(["live_output"], decode.string))
     mode
@@ -267,7 +289,7 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
     )
   created |> should.be_ok
   let assert Ok(settings.GroupSnapshot(value, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)))
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   json.parse(
     value,
     decode.at(["definitions", "sock", "transport"], decode.string),
@@ -286,7 +308,7 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
   )
   |> should.be_ok
   let assert Ok(settings.GroupSnapshot(value, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)))
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   json.parse(value, decode.at(["definitions", "sock", "enabled"], decode.bool))
   |> should.equal(Ok(False))
 
@@ -298,7 +320,7 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
       "{\"definitions\": {\"sock\": {\"transport\": \"http\", \"socket\": null, \"url\": \"https://example.test/mcp\"}}, \"validate_connection\": false}",
     )
   let assert Ok(settings.GroupSnapshot(_, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)))
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   let assert Ok(_) =
     patch(
       home,
@@ -309,7 +331,7 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
   // Back to a socket, as a form does: it clears the command and sends the
   // empty argument list it has.
   let assert Ok(settings.GroupSnapshot(_, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)))
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   let assert Ok(_) =
     patch(
       home,
@@ -343,7 +365,7 @@ pub fn missing_mcp_owner_leaves_malformed_server_settings_opaque_test() -> Nil {
   use home <- with_home
   let assert Ok(before) = composition.composition_revision(home, None)
   let assert Ok(settings.GroupSnapshot(_, Some(tag))) =
-    settings.observe_group(home, "capabilities", [], None)
+    settings.observe_group(home, "capabilities", [], None, fn(_) { True })
   let broken =
     string.replace(extensions, "\"type\": \"http\"", "\"enabled\": \"oops\"")
   write(home, "extensions.json", broken)
@@ -351,7 +373,8 @@ pub fn missing_mcp_owner_leaves_malformed_server_settings_opaque_test() -> Nil {
     composition.composition_revision(home, Some(servers(home)))
   composition.composition_revision(home, None) |> should.equal(Ok(before))
   let assert Ok(_) = patch_with(home, "capabilities", tag, "{}", None)
-  let assert Ok(_) = settings.observe_group(home, "extensions", [], None)
+  let assert Ok(_) =
+    settings.observe_group(home, "extensions", [], None, fn(_) { True })
   let assert Error(_) =
     composition.composition_revision(home, Some(servers(home)))
   Nil
@@ -370,7 +393,7 @@ pub fn a_server_without_a_ceiling_keeps_none_through_an_edit_test() -> Nil {
     "{\"mcp\": {\"servers\": {\"local\": {\"type\": \"stdio\", \"command\": \"echo\", \"env\": {}, \"headers\": {}}}}}",
   )
   let assert Ok(settings.GroupSnapshot(value, _)) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)))
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   json.parse(
     value,
     decode.at(
@@ -429,7 +452,9 @@ pub fn a_pinned_protocol_version_is_saved_shown_and_removed_test() -> Nil {
   use home <- with_home
   let shown = fn() {
     let assert Ok(settings.GroupSnapshot(value, _)) =
-      settings.observe_group(home, "mcp", [], Some(servers(home)))
+      settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) {
+        True
+      })
     json.parse(
       value,
       decode.at(
@@ -490,7 +515,7 @@ pub fn a_configured_client_keeps_its_shape_through_other_edits_test() -> Nil {
   set_client(home, "{\"client_id\": \"cid\", \"issuer\": \"" <> issuer <> "\"}")
   assert client_field(web_secrets(home), "issuer") == Ok(issuer)
   let assert Ok(settings.GroupSnapshot(value, _)) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)))
+    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
   assert json.parse(
       value,
       decode.at(["definitions", "web", "auth", "client_issuer"], decode.string),
@@ -572,7 +597,7 @@ pub fn preconditions_and_store_failures_answer_their_refusal_test() -> Nil {
     )),
   )
   let assert Ok(settings.GroupSnapshot(_, Some(etag))) =
-    settings.observe_group(home, "mcp", [], None)
+    settings.observe_group(home, "mcp", [], None, fn(_) { True })
   patch_with(
     home,
     "mcp",
@@ -802,7 +827,9 @@ fn set_agent(
 /// A profile's `agent` as the providers group shows it.
 fn projected_agent(home: String, profile: String) -> Dynamic {
   let assert Ok(settings.GroupSnapshot(value, _)) =
-    settings.observe_group(home, "providers", [], Some(servers(home)))
+    settings.observe_group(home, "providers", [], Some(servers(home)), fn(_) {
+      True
+    })
   let assert Ok(agent) =
     json.parse(value, decode.at(["profiles", profile, "agent"], decode.dynamic))
   agent
@@ -820,7 +847,9 @@ fn saved_fixture(path: List(String)) -> Dynamic {
 }
 
 fn etag(home: String, group: String) -> Result(String, settings.Refusal) {
-  case settings.observe_group(home, group, [], Some(servers(home))) {
+  case
+    settings.observe_group(home, group, [], Some(servers(home)), fn(_) { True })
+  {
     Ok(settings.GroupSnapshot(_, Some(etag))) -> Ok(etag)
     Ok(_) -> Error(#(0, "", "no etag"))
     Error(refusal) -> Error(refusal)
@@ -848,7 +877,7 @@ fn patch_with(
     group,
     etag,
     patch,
-    ["openai", "bedrock", "codex"],
+    ["openai", "bedrock", "codex", "scorer"],
     [],
     resolve,
     defaults,
@@ -856,6 +885,7 @@ fn patch_with(
     [],
     mcp,
     key_environment.empty(),
+    fn(extension) { extension != "scorer" },
   )
   |> keep_refusal
 }

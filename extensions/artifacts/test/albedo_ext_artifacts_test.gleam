@@ -373,7 +373,10 @@ fn test_daemon(ledger_store: store.Store) -> sdk_extension.Daemon {
     fn(_, _) { [] },
     fn(_) { no_efforts },
     fn(_) { fn(_, _) { None } },
+    fn(_) { True },
     fn() { [] },
+    fn() { Ok([]) },
+    fn() { Ok([]) },
     fn() { Ok([]) },
     push_invalidation,
     fn(_, _) { Nil },
@@ -459,6 +462,7 @@ fn rpc_context(daemon: sdk_extension.Daemon) -> host.Context {
     session: "sess-1",
     workspace: "/tmp/ws",
     searches: [],
+    attenders: fn() { [] },
     worktrees: worktree.Worktrees(
       create: unused_two,
       create_for_agent: unused_four,

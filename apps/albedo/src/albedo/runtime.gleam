@@ -1469,6 +1469,18 @@ pub fn model_names(
   )
 }
 
+/// The usable saved profiles that can run a session.
+pub fn chat_profiles(
+  runtime: Runtime,
+  home: String,
+) -> Result(List(configuration.Provider), configuration.Failure) {
+  let installed = installed(runtime)
+  configuration.providers(home)
+  |> result.map(
+    list.filter(_, fn(profile) { extension.chats(installed, profile.extension) }),
+  )
+}
+
 /// prefer the configured model in `keep` when several ids share a row
 pub fn model_choices(
   runtime: Runtime,

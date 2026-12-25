@@ -93,18 +93,18 @@ pub fn kernel_routes(
     hook.route(composition.hooks(composed, id, workspace)),
     ..composition.routes(composed)
   ]
+  let extensions = composition.extensions(composed)
+  let keys = extension.key_environment(extensions)
   let context =
     host.Context(
       inbox.extension_inbox(),
       mail.letters(),
       id,
       workspace,
-      extension.session_searches(composition.extensions(composed), owner, id),
-      worktree.capability(
-        extension.worktree_providers(composition.extensions(composed)),
-        followers,
-      ),
-      extension.imagegens(composition.extensions(composed)),
+      extension.session_searches(extensions, owner, id),
+      fn() { extension.attenders(extensions, owner, id, keys) },
+      worktree.capability(extension.worktree_providers(extensions), followers),
+      extension.imagegens(extensions),
       fn(text) { bus.progress(id, text) },
       fn(command, offset, limit) {
         shell_commands.output(owner, id, command, offset, limit)

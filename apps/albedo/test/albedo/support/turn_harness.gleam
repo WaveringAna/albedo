@@ -367,33 +367,39 @@ pub fn provider_extension(
     "a scripted model provider for in-process tests",
     [],
     [
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        provider,
-        fn(context) {
-          case context.provider == provider {
-            True ->
-              Some(
-                Ok(upstream(script, context.effort, context.tier, context.model)),
-              )
-            False -> None
-          }
-        },
-        None,
-        Some(fn(context: extension.ModelContext) {
-          case context.model == tierless {
-            True -> extension.TiersUnavailable("this model has one tier")
-            False ->
-              extension.Tiers(
-                list: [
-                  extension.Tier(id: "fast", label: "fast", detail: None),
-                  extension.Tier(id: "slow", label: "slow", detail: None),
-                ],
-                default: None,
-                source: "test tiers",
-              )
-          }
-        }),
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(provider),
+          resolve: Some(fn(context: extension.ModelContext) {
+            case context.provider == provider {
+              True ->
+                Some(
+                  Ok(upstream(
+                    script,
+                    context.effort,
+                    context.tier,
+                    context.model,
+                  )),
+                )
+              False -> None
+            }
+          }),
+          tiers: Some(fn(context: extension.ModelContext) {
+            case context.model == tierless {
+              True -> extension.TiersUnavailable("this model has one tier")
+              False ->
+                extension.Tiers(
+                  list: [
+                    extension.Tier(id: "fast", label: "fast", detail: None),
+                    extension.Tier(id: "slow", label: "slow", detail: None),
+                  ],
+                  default: None,
+                  source: "test tiers",
+                )
+            }
+          }),
+        ),
+      ),
       ..rules
     ],
     extension.no_initialise,

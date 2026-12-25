@@ -96,6 +96,22 @@ projection keeps each model's `name` through trimming and index reloads.
 Unattributed lookup uses a name only when the reported nonempty names agree.
 Older caches without names still work.
 
+## What a provider can do
+
+Every field of `ModelProvider` but its name is optional, and an extension starts
+from `extension.blank_provider`. `resolve` runs a session. `embed` turns texts
+into vectors, told whether they are queries or documents, and `attend` scores
+lines against a question
+([`sdk/retrieval`](../packages/albedo_sdk/src/albedo_sdk/retrieval.gleam)).
+[Ask](../extensions/ask/README.md) chooses which profiles do those two.
+
+A provider without `resolve` cannot chat. `extension.chats` says so, and its
+profiles are left out of agents' models, the proxy's list and both clients'
+pickers, which read `chat` on the profile. `extension.upstream` refuses them,
+and so does a settings change that would make one the default. A profile whose
+extension is not installed still counts as chatting, so its error says what is
+missing.
+
 ## Tiers
 
 A provider extension can offer routing or service tiers for a model through

@@ -95,6 +95,7 @@ pub fn route_context(
     owner,
     "/tmp",
     [],
+    fn() { [] },
     worktree.capability([], []),
     [],
     fn(_) { Nil },

@@ -33,12 +33,13 @@ pub fn extension() -> extension.Extension {
     "Application Default Credentials for Gemini models on Google Vertex AI",
     ["models"],
     [
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "google-vertex",
-        resolve,
-        Some(fast_mode),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("google-vertex"),
+          resolve: Some(resolve),
+          fast_mode: Some(fast_mode),
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],

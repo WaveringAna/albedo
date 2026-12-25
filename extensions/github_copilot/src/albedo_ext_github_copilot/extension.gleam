@@ -37,12 +37,12 @@ pub fn extension() -> extension.Extension {
     [
       extension.LoginPlugin(login()),
       extension.ModelsPlugin(catalog.catalog()),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        provider_name,
-        resolve,
-        None,
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(provider_name),
+          resolve: Some(resolve),
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],

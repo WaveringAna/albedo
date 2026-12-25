@@ -33,12 +33,13 @@ pub fn extension() -> extension.Extension {
     ["models"],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "anthropic-api",
-        resolve,
-        Some(fn(_) { extension.FastUnavailable(fast_error) }),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("anthropic-api"),
+          resolve: Some(resolve),
+          fast_mode: Some(fn(_) { extension.FastUnavailable(fast_error) }),
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],

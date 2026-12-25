@@ -521,6 +521,7 @@ fn host_context(world: World) -> host.Context {
     own,
     "/work",
     [coerce(1)],
+    fn() { [coerce(2)] },
     worktree.capability([], []),
     [coerce(3)],
     fn(_) { Nil },
@@ -561,7 +562,10 @@ fn daemon(world: World) -> extension.Daemon {
     fixture_models,
     fn(_) { fn(_, _) { [coerce(1)] } },
     fn(_) { fn(_, model) { Some(extension.blank_model(model, "fixture")) } },
+    fn(_) { True },
     fn() { [coerce(1)] },
+    fn() { Ok([]) },
+    fn() { Ok([]) },
     fn() { Ok([]) },
     fn(_, _, _) { process.send(world.heard, "invalidate") },
     fn(_, _) { process.send(world.heard, "tell_refused") },
@@ -667,9 +671,9 @@ fn contexts(
     #(
       "host.Context",
       [
-        "inbox", "letters", "session", "workspace", "searches", "worktrees",
-        "imagegens", "progress", "read_shell_output", "send_mail", "ask_moved",
-        "correspondents", "session_state", "control", "stage_media",
+        "inbox", "letters", "session", "workspace", "searches", "attenders",
+        "worktrees", "imagegens", "progress", "read_shell_output", "send_mail",
+        "ask_moved", "correspondents", "session_state", "control", "stage_media",
         "kernel_resources", "origins", "peers", "invalidate", "storage",
         "intake_port",
       ],
@@ -681,10 +685,10 @@ fn contexts(
     #(
       "extension.Daemon",
       [
-        "home", "inbox", "upstream", "models", "efforts", "model_info",
-        "sessions", "searches", "invalidate", "tell_refused", "moved_host",
-        "session_state", "control", "intake_port", "kernel_jobs", "hosts",
-        "origins", "linked_summaries", "storage",
+        "home", "inbox", "upstream", "models", "efforts", "model_info", "chats",
+        "sessions", "searches", "attenders", "embedders", "invalidate",
+        "tell_refused", "moved_host", "session_state", "control", "intake_port",
+        "kernel_jobs", "hosts", "origins", "linked_summaries", "storage",
       ],
       record_values(daemon(world)),
       fn(fixture) {
@@ -882,6 +886,9 @@ fn host_service_fields(world: World) -> List(Call) {
     on_host(world, "searches", [capability.Providers], fn(c) {
       present(c.searches != [])
     }),
+    on_host(world, "attenders", [capability.Providers], fn(c) {
+      present(c.attenders() != [])
+    }),
     on_host(world, "imagegens", [capability.Providers], fn(c) {
       present(c.imagegens != [])
     }),
@@ -936,6 +943,15 @@ fn daemon_catalog_fields(world: World) -> List(Call) {
     }),
     on_daemon(world, "searches", [capability.Providers], fn(d) {
       outcome(d.searches())
+    }),
+    on_daemon(world, "attenders", [capability.Providers], fn(d) {
+      outcome(d.attenders())
+    }),
+    on_daemon(world, "embedders", [capability.Providers], fn(d) {
+      outcome(d.embedders())
+    }),
+    on_daemon(world, "chats", [capability.Models], fn(d) {
+      present(d.chats("fixture"))
     }),
   ]
 }

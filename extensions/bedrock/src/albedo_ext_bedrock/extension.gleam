@@ -44,12 +44,13 @@ pub fn extension() -> extension.Extension {
         fn(_, _, _) { extension.Unlisted },
         None,
       )),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "amazon-bedrock",
-        resolve,
-        Some(fast_mode),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("amazon-bedrock"),
+          resolve: Some(resolve),
+          fast_mode: Some(fast_mode),
+        ),
+      ),
       extension.ProfileModelPlugin(profile_model()),
     ],
     extension.no_initialise,

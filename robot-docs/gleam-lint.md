@@ -1101,7 +1101,8 @@ extension modules (`layout.extension_of`) and shared library modules
   functions such as `install`, `migrate`, `transfers`, `compaction`, `notes`,
   `service`, `fast_mode`, `cyber_catalog`, `cyber_access`, `upstream`,
   `agent_launch`, `storage_of`, `session_storage_of`, `scoped`, `hook_context`,
-  `rename_session_choices`, `session_searches`, and the `gate_*` helpers. See
+  `rename_session_choices`, `session_searches`, `attenders`, `embedders`, and
+  the `gate_*` helpers. See
   [`extension_raw_store.gleam`](../tools/lint/src/albedo_lint/rules/extension_raw_store.gleam)
   for the full `host_only_modules` list)
 - raw-connection functions in `host_readers`, namely

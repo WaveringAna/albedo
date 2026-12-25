@@ -109,17 +109,17 @@ fn native(asked: Subject(Asked)) -> extension.Extension {
     "an ordinary provider for the agent turn test",
     [],
     [
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "native",
-        fn(context) {
-          case context.provider == "native" {
-            True -> Some(Ok(upstream))
-            False -> None
-          }
-        },
-        None,
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("native"),
+          resolve: Some(fn(context: extension.ModelContext) {
+            case context.provider == "native" {
+              True -> Some(Ok(upstream))
+              False -> None
+            }
+          }),
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],

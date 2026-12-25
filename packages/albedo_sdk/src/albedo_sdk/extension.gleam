@@ -36,6 +36,7 @@ import albedo_sdk/peers
 import albedo_sdk/platform.{type Platform}
 import albedo_sdk/profiles
 import albedo_sdk/request_history
+import albedo_sdk/retrieval
 import albedo_sdk/selection
 import albedo_sdk/session_control
 import albedo_sdk/session_info
@@ -789,14 +790,32 @@ pub type Tiers {
   TiersUnknown(reason: String)
 }
 
+/// What an extension does with a saved profile that names it. Each field but
+/// the first is None when it cannot; start from `blank_provider`.
 pub type ModelProvider {
   ModelProvider(
     catalog_provider: String,
-    resolve: fn(ModelContext) -> Option(Result(Upstream, String)),
+    /// None when its profiles cannot chat, which keeps them out of every model
+    /// picker and from being the default (`chats`).
+    resolve: Option(fn(ModelContext) -> Option(Result(Upstream, String))),
     /// None when this adapter does not implement fast mode.
     fast_mode: Option(fn(ModelContext) -> FastMode),
     tiers: Option(fn(ModelContext) -> Tiers),
+    /// Embeds texts with the context's model.
+    embed: Option(
+      fn(ModelContext, retrieval.Role, List(String)) ->
+        Result(List(retrieval.Vector), String),
+    ),
+    /// Scores lines with the context's model.
+    attend: Option(
+      fn(ModelContext, retrieval.Question) -> Result(retrieval.Scores, String),
+    ),
   )
+}
+
+/// A provider that can do nothing yet, for record updates.
+pub fn blank_provider(catalog_provider: String) -> ModelProvider {
+  ModelProvider(catalog_provider, None, None, None, None, None)
 }
 
 /// How to start the external agent a saved profile names, as the profile's
@@ -1171,8 +1190,14 @@ pub type Daemon {
     /// knows the model.
     model_info: fn(Option(Dict(String, Dynamic))) ->
       fn(String, String) -> Option(ModelInfo),
+    /// Whether profiles of the extension it is given can run a session
+    /// (`chats`).
+    chats: fn(String) -> Bool,
     sessions: fn() -> List(session_info.Info),
     searches: fn() -> Result(List(web_search.Provider), String),
+    /// The saved profiles that score lines and that embed texts, by name.
+    attenders: fn() -> Result(List(retrieval.Attender), String),
+    embedders: fn() -> Result(List(retrieval.Embedder), String),
     /// Announce committed changes to clients. This does not write feature state.
     invalidate: fn(List(String), List(String), Bool) -> Nil,
     /// Record a transcript note that `what` (the second argument) arrived here
@@ -1537,6 +1562,10 @@ pub fn gate_host(context: host.Context, extension: Extension) -> host.Context {
       True -> context.searches
       False -> []
     },
+    attenders: case providers {
+      True -> context.attenders
+      False -> fn() { [] }
+    },
     worktrees: gated_worktrees(extension, context.worktrees),
     imagegens: case providers {
       True -> context.imagegens
@@ -1601,7 +1630,8 @@ fn refused_three(refusal: fn() -> String) -> fn(a, b, c) -> Result(d, String) {
 /// `daemon` with every capability `extension` does not declare replaced by
 /// a denying stand-in. `models`, `efforts`, `sessions`, and
 /// `linked_summaries` answer an empty list. `invalidate` and `tell_refused` do
-/// nothing. `model_info` and `moved_host` answer `None`. Each logs the refusal.
+/// nothing. `model_info` and `moved_host` answer `None`, and `chats` answers
+/// False. Each logs the refusal.
 pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
   Daemon(
     ..daemon,
@@ -1629,9 +1659,24 @@ pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
         }
       }
     },
+    chats: {
+      use refusal <- gate(extension, capability.Models, daemon.chats)
+      fn(_) {
+        let _logged = refusal()
+        False
+      }
+    },
     sessions: gated_daemon_sessions(extension, daemon),
     searches: {
       use refusal <- gate(extension, capability.Providers, daemon.searches)
+      fn() { Error(refusal()) }
+    },
+    attenders: {
+      use refusal <- gate(extension, capability.Providers, daemon.attenders)
+      fn() { Error(refusal()) }
+    },
+    embedders: {
+      use refusal <- gate(extension, capability.Providers, daemon.embedders)
       fn() { Error(refusal()) }
     },
     invalidate: gated_invalidate(extension, daemon.invalidate),
@@ -3315,9 +3360,16 @@ fn catalog_provider(
   installed: List(Extension),
   provider: String,
 ) -> Result(String, Nil) {
-  plugin_payload(installed, provider, fn(plugin) {
+  named(installed, provider)
+  |> result.try(model_provider)
+  |> result.map(fn(value) { value.catalog_provider })
+}
+
+/// What `extension` does with the profiles that name it.
+fn model_provider(extension: Extension) -> Result(ModelProvider, Nil) {
+  list.find_map(extension.plugins, fn(plugin) {
     case plugin {
-      ModelProviderPlugin(value) -> Ok(value.catalog_provider)
+      ModelProviderPlugin(provider) -> Ok(provider)
       _ -> Error(Nil)
     }
   })
@@ -3417,6 +3469,96 @@ fn run_search(
   let scope = session_storage_of(extension, ledger, session)
   use <- network_context.routed(network.Extension(extension.name))
   provider.search(web_search.Query(..query, storage: scope))
+}
+
+/// The saved profiles that can score lines, by name, asked for `session`.
+/// `keys` is the runtime's key environment. A profile whose extension is not
+/// among `installed` is left out.
+pub fn attenders(
+  installed: List(Extension),
+  ledger: store.Store,
+  session: String,
+  keys: KeyEnvironment,
+) -> List(retrieval.Attender) {
+  use extension, profile, provider <- each_profile(installed)
+  use attend <- option.map(provider.attend)
+  retrieval.Attender(profile.name, fn(question) {
+    profile_context(profile, profile.model, session, keys, ledger)
+    |> routed_model(extension, attend(_, question))
+  })
+}
+
+/// The saved profiles that can embed texts, as `attenders` lists those that
+/// score lines.
+pub fn embedders(
+  installed: List(Extension),
+  ledger: store.Store,
+  session: String,
+  keys: KeyEnvironment,
+) -> List(retrieval.Embedder) {
+  use extension, profile, provider <- each_profile(installed)
+  use embed <- option.map(provider.embed)
+  retrieval.Embedder(profile.name, fn(model, role, texts) {
+    profile_context(profile, model, session, keys, ledger)
+    |> routed_model(extension, embed(_, role, texts))
+  })
+}
+
+/// Whether profiles of the extension named `provider` can run a session. One
+/// that is not installed counts, so its profiles still say it is missing.
+pub fn chats(installed: List(Extension), provider: String) -> Bool {
+  named(installed, provider)
+  |> result.try(model_provider)
+  |> result.map(fn(value) { option.is_some(value.resolve) })
+  |> result.unwrap(True)
+}
+
+fn each_profile(
+  installed: List(Extension),
+  pick: fn(Extension, profiles.Provider, ModelProvider) -> Option(a),
+) -> List(a) {
+  profiles.providers(settings.home())
+  |> result.unwrap([])
+  |> list.filter_map(fn(profile) {
+    use extension <- result.try(named(installed, profile.extension))
+    use provider <- result.try(model_provider(extension))
+    pick(extension, profile, provider) |> option.to_result(Nil)
+  })
+}
+
+fn profile_context(
+  profile: profiles.Provider,
+  model: String,
+  session: String,
+  keys: KeyEnvironment,
+  ledger: store.Store,
+) -> ModelContext {
+  ModelContext(
+    home: settings.home(),
+    session:,
+    profile: profile.name,
+    provider: profile.extension,
+    model:,
+    protocol: profile.protocol,
+    effort: option.then(profile.effort, fn(level) {
+      types.parse_effort(level) |> option.from_result
+    }),
+    tier: None,
+    fast: False,
+    cyber_access: None,
+    keys:,
+    storage: unscoped(ledger),
+  )
+}
+
+fn routed_model(
+  context: ModelContext,
+  extension: Extension,
+  run: fn(ModelContext) -> Result(a, String),
+) -> Result(a, String) {
+  use route <- result.try(model_route(context))
+  use <- network_context.with_route(route)
+  run(scope_model(context, extension))
 }
 
 /// Collect worktree providers in the supplied extension order.
@@ -3633,18 +3775,11 @@ fn extension_fast_mode(
   extension: Extension,
   context: ModelContext,
 ) -> Result(FastMode, Nil) {
-  extension.plugins
-  |> list.find_map(fn(plugin) {
-    case plugin {
-      ModelProviderPlugin(provider) ->
-        Ok(case provider.fast_mode {
-          Some(check) -> check(scope_model(context, extension))
-          None ->
-            FastUnavailable("provider extension does not implement fast mode")
-        })
-      _ -> Error(Nil)
-    }
-  })
+  use provider <- result.map(model_provider(extension))
+  case provider.fast_mode {
+    Some(check) -> check(scope_model(context, extension))
+    None -> FastUnavailable("provider extension does not implement fast mode")
+  }
 }
 
 /// an unknown tier list does not mean the model has no tiers
@@ -3672,18 +3807,11 @@ fn extension_tiers(
   extension: Extension,
   context: ModelContext,
 ) -> Result(Tiers, Nil) {
-  extension.plugins
-  |> list.find_map(fn(plugin) {
-    case plugin {
-      ModelProviderPlugin(provider) ->
-        Ok(case provider.tiers {
-          Some(check) -> check(scope_model(context, extension))
-          None ->
-            TiersUnavailable("provider extension does not implement tiers")
-        })
-      _ -> Error(Nil)
-    }
-  })
+  use provider <- result.map(model_provider(extension))
+  case provider.tiers {
+    Some(check) -> check(scope_model(context, extension))
+    None -> TiersUnavailable("provider extension does not implement tiers")
+  }
 }
 
 /// Ask the matching provider's catalogue callback for per-model access facts.
@@ -3786,13 +3914,20 @@ pub fn upstream(
     context.storage,
     "extension.upstream",
   ))
+  use <- bool.guard(
+    !chats(installed, context.provider),
+    Error(context.profile <> " cannot chat; choose another profile in /model"),
+  )
   use route <- result.try(model_route(context))
   use <- network_context.with_route(route)
   prime_catalog(installed, context, endpoint)
   extension_values(installed, fn(extension, plugin) {
     case plugin {
       ModelProviderPlugin(provider) ->
-        Ok(fn(context) { provider.resolve(scope_model(context, extension)) })
+        option.map(provider.resolve, fn(resolve) {
+          fn(context) { resolve(scope_model(context, extension)) }
+        })
+        |> option.to_result(Nil)
       _ -> Error(Nil)
     }
   })

@@ -41,12 +41,13 @@ pub fn extension() -> extension.Extension {
     "Codex models through ChatGPT Plus/Pro, across multiple accounts when one hits its limit",
     ["openai"],
     [
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "codex",
-        resolve,
-        Some(fast_mode),
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("codex"),
+          resolve: Some(resolve),
+          fast_mode: Some(fast_mode),
+        ),
+      ),
       extension.CyberAccessPlugin(blue_mode),
       extension.CyberCatalogPlugin(blue_catalog),
       extension.LoginPlugin(login()),

@@ -99,12 +99,12 @@ fn fixture(wire: String, fetched: process.Subject(Nil)) -> extension.Extension {
         },
         None,
       )),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        wire,
-        fn(_) { None },
-        None,
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(wire),
+          resolve: option.Some(fn(_) { option.None }),
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],

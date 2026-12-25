@@ -142,7 +142,7 @@ pub fn isolated() -> Nil {
   assert gem.extension == "antigravity"
   let assert Ok(_) = profiles.named(home, "work")
   let assert Ok(settings.GroupSnapshot(shown, _)) =
-    settings.observe_group(home, "providers", [], None)
+    settings.observe_group(home, "providers", [], None, fn(_) { True })
   let assert Ok(listed) =
     json.parse(
       shown,

@@ -1047,10 +1047,29 @@ fn daemon(
     fn(snapshot) {
       runtime.profile_model_info_reader(host, config.home, snapshot)
     },
+    fn(provider) { extension.chats(runtime.installed(host), provider) },
     fn() { registry.list(registry) |> result.unwrap([]) },
     fn() {
       runtime.global(host)
       |> result.map(extension.searches(_, runtime.ledger(host)))
+    },
+    fn() {
+      runtime.global(host)
+      |> result.map(extension.attenders(
+        _,
+        runtime.ledger(host),
+        "",
+        runtime.key_environment(host),
+      ))
+    },
+    fn() {
+      runtime.global(host)
+      |> result.map(extension.embedders(
+        _,
+        runtime.ledger(host),
+        "",
+        runtime.key_environment(host),
+      ))
     },
     bus.invalidate,
     fn(session, what) {
@@ -1530,7 +1549,7 @@ fn dismissed_notices(
   home: String,
 ) -> Result(List(String), sdk_http_api.Failure) {
   use ui <- result.try(
-    settings.observe_group(home, "ui", [], None)
+    settings.observe_group(home, "ui", [], None, fn(_) { True })
     |> result.map_error(http_api.native_failure),
   )
   json.parse(

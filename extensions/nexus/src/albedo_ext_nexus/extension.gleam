@@ -38,12 +38,13 @@ pub fn extension() -> extension.Extension {
     ["models"],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        provider_name,
-        resolve,
-        None,
-        Some(tiers_for),
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(provider_name),
+          resolve: Some(resolve),
+          tiers: Some(tiers_for),
+        ),
+      ),
       extension.LoginPlugin(login.login()),
     ],
     extension.no_initialise,

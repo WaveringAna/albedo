@@ -39,12 +39,12 @@ pub fn extension() -> extension.Extension {
     [],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        provider_name,
-        resolve,
-        None,
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider(provider_name),
+          resolve: Some(resolve),
+        ),
+      ),
       extension.ProfileModelPlugin(
         extension.ProfileModel(
           efforts: fn(_, _) { Some(thought_levels) },

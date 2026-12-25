@@ -170,7 +170,7 @@ fn revision(home: String, group: String) -> Int {
 }
 
 fn etag(home: String, group: String) -> Result(String, Nil) {
-  case settings.observe_group(home, group, [], None) {
+  case settings.observe_group(home, group, [], None, fn(_) { True }) {
     Ok(settings.GroupSnapshot(value, Some(etag))) -> {
       list.each(secrets, fn(secret) {
         assert !string.contains(value, secret)
@@ -201,6 +201,7 @@ fn patch(
     [],
     None,
     key_environment.empty(),
+    fn(_) { True },
   )
 }
 
@@ -443,7 +444,7 @@ fn keys(home: String, model: Model, described: String) -> Nil {
     [_, ..] -> Nil
     [] -> {
       let assert Ok(settings.GroupSnapshot(value, _)) =
-        settings.observe_group(home, "providers", [], None)
+        settings.observe_group(home, "providers", [], None, fn(_) { True })
       let projected =
         json.parse(value, decode.at(["profiles", "z", "has_key"], decode.bool))
         |> option.from_result
@@ -691,7 +692,7 @@ pub fn a_legacy_flat_provider_survives_a_save_test() -> Nil {
   write(home, "creds.json", "{}")
   let has_key = fn() {
     let assert Ok(settings.GroupSnapshot(value, Some(etag))) =
-      settings.observe_group(home, "providers", [], None)
+      settings.observe_group(home, "providers", [], None, fn(_) { True })
     assert !string.contains(value, "legacy-secret")
     #(
       json.parse(
@@ -798,11 +799,12 @@ pub fn an_interrupted_publication_is_finished_by_the_next_read_test() -> Nil {
   let _ = file_delete(home <> "/picker.json")
   let assert True = make_dir(home <> "/picker.json") == ok()
   let assert Error(#(503, "settings_unavailable", detail)) =
-    settings.observe_group(home, "ui", [], None)
+    settings.observe_group(home, "ui", [], None, fn(_) { True })
   assert string.contains(detail, "write picker.json failed (") as detail
   assert read_file(journal) == Ok(record)
   let _ = del_dir_r(home <> "/picker.json")
-  let assert Ok(_) = settings.observe_group(home, "ui", [], None)
+  let assert Ok(_) =
+    settings.observe_group(home, "ui", [], None, fn(_) { True })
   assert result.is_error(read_file(journal))
   assert field(home, "picker.json", ["thinking"], decode.bool) == Ok(False)
   assert revision(home, "ui") == 1
@@ -843,6 +845,7 @@ pub fn an_unchanged_extensions_patch_still_publishes_its_defaults_test() -> Nil 
       [],
       None,
       key_environment.empty(),
+      fn(_) { True },
     )
   }
   let assert Ok(_) = disable()

@@ -108,32 +108,32 @@ fn fake_provider() -> extension.Extension {
     "credential-free fixture",
     [],
     [
-      extension.ModelProviderPlugin(extension.ModelProvider(
-        "bedrock",
-        fn(context) {
-          Some(
-            Ok(extension.Upstream(
-              endpoint: "fixture",
-              protocol: context.protocol,
-              stream: fn(_, _) {
-                panic as "preflight must never call a provider"
-              },
-              explain: fn(_) { None },
-              account: fn() { None },
-              cache_marks: fn(_) { [] },
-              images: types.any_images,
-              output: extension.NoCeiling,
-              resolved_effort: None,
-              model_info: None,
-              count: None,
-              files: None,
-              keeps_threads: False,
-            )),
-          )
-        },
-        None,
-        None,
-      )),
+      extension.ModelProviderPlugin(
+        extension.ModelProvider(
+          ..extension.blank_provider("bedrock"),
+          resolve: Some(fn(context: extension.ModelContext) {
+            Some(
+              Ok(extension.Upstream(
+                endpoint: "fixture",
+                protocol: context.protocol,
+                stream: fn(_, _) {
+                  panic as "preflight must never call a provider"
+                },
+                explain: fn(_) { None },
+                account: fn() { None },
+                cache_marks: fn(_) { [] },
+                images: types.any_images,
+                output: extension.NoCeiling,
+                resolved_effort: None,
+                model_info: None,
+                count: None,
+                files: None,
+                keeps_threads: False,
+              )),
+            )
+          }),
+        ),
+      ),
       extension.ProfileModelPlugin(bedrock.profile_model()),
     ],
     extension.no_initialise,

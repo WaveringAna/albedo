@@ -62,12 +62,13 @@ pub type Capability {
   /// `Daemon.upstream`: resolve a saved profile's upstream and send requests
   /// on it.
   Upstream
-  /// `Daemon.models`, `Daemon.efforts`, and `Daemon.model_info`: the
-  /// catalogs' model ids, a profile's reasoning efforts, and what the catalogs
-  /// know of its model.
+  /// `Daemon.models`, `Daemon.efforts`, `Daemon.model_info`, and
+  /// `Daemon.chats`: the catalogs' model ids, a profile's reasoning efforts,
+  /// what the catalogs know of its model, and whether it can run a session.
   Models
-  /// `searches` and `imagegens` on `host.Context`, and `Daemon.searches`:
-  /// other extensions' providers.
+  /// `searches`, `attenders` and `imagegens` on `host.Context`, and
+  /// `searches`, `attenders` and `embedders` on `Daemon`: other extensions'
+  /// providers.
   Providers
   /// `worktrees` on `host.Context` and `Preparation`: create, find, and
   /// remove worktrees through the host's service over the session's enabled
@@ -116,6 +117,7 @@ pub const fields = [
   #("host.Context", "read_shell_output", ShellOutput),
   #("host.Context", "stage_media", CellMedia),
   #("host.Context", "searches", Providers),
+  #("host.Context", "attenders", Providers),
   #("host.Context", "imagegens", Providers),
   #("host.Context", "worktrees", Worktrees),
   // A worktree names the session that works in it.
@@ -131,9 +133,12 @@ pub const fields = [
   #("extension.Daemon", "models", Models),
   #("extension.Daemon", "efforts", Models),
   #("extension.Daemon", "model_info", Models),
+  #("extension.Daemon", "chats", Models),
   #("extension.Daemon", "sessions", Sessions),
   #("extension.Daemon", "linked_summaries", Sessions),
   #("extension.Daemon", "searches", Providers),
+  #("extension.Daemon", "attenders", Providers),
+  #("extension.Daemon", "embedders", Providers),
   #("extension.Daemon", "invalidate", Invalidate),
   #("extension.Daemon", "tell_refused", Remote),
   #("extension.Daemon", "moved_host", Remote),
