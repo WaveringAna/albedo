@@ -284,15 +284,6 @@ class SimpleWebSocketClient:
     async def recv_message(self) -> str:
         return (await self.recv_bytes()).decode("utf-8", errors="replace")
 
-    def __aiter__(self) -> SimpleWebSocketClient:
-        return self
-
-    async def __anext__(self) -> str:
-        try:
-            return await self.recv_message()
-        except ConnectionClosed:
-            raise StopAsyncIteration from None
-
     async def close(self, code: int = 1000, reason: str = "") -> None:
         if self._closed and self._close_sent:
             return
