@@ -2,10 +2,9 @@ import base64
 import contextlib
 import os
 import stat
-from dataclasses import dataclass
 from pathlib import Path
 
-from albedo_api import Host, HostError, PythonApi, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, reply_as, scoped_host
 
 MAX_ATTACHMENT_BYTES: int = 25 * 1024 * 1024
 STAGE_CHUNK_BYTES: int = 2 * 1024 * 1024
@@ -14,18 +13,7 @@ MAX_FILENAME_BYTES: int = 255
 type AttachmentSource = str | os.PathLike[str] | bytes | bytearray | memoryview
 
 
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("photon plugin not initialized")
-    return _STATE.host
+_STATE = HostSlot("photon")
 
 
 def _invalid(message: str) -> PhotonError:
@@ -33,10 +21,7 @@ def _invalid(message: str) -> PhotonError:
 
 
 async def _call_str(method: str, args: dict[str, object]) -> str:
-    reply = await _host()(method, args)
-    if not isinstance(reply, str):
-        raise TypeError(f"expected str from {method}, got {type(reply).__name__}")
-    return reply
+    return reply_as(str, await _STATE(method, args), method)
 
 
 def _validate_filename(name: object) -> str:
@@ -76,7 +61,7 @@ def _validate_message_ref(message_ref: object) -> str:
 
 async def _discard(upload_id: str) -> None:
     with contextlib.suppress(HostError, RuntimeError):
-        await _host()("photon.discard_attachment", {"upload_id": upload_id})
+        await _STATE("photon.discard_attachment", {"upload_id": upload_id})
 
 
 async def _stage_chunk(

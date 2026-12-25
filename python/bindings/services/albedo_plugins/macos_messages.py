@@ -1,42 +1,19 @@
-from dataclasses import dataclass
-
-from albedo_api import Host, HostError, PythonApi, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, reply_as, scoped_host
 
 PLATFORMS: tuple[str, ...] = ("darwin",)
 
 
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("macos_messages plugin not initialized")
-    return _STATE.host
-
-
-async def _call_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
+_STATE = HostSlot("macos_messages")
 
 
 async def _call_list(method: str, args: dict[str, object]) -> list[dict[str, object]]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, list):
-        raise TypeError(f"expected list from {method}, got {type(reply).__name__}")
-    return reply
+    return reply_as(list, await _STATE(method, args), method)
 
 
 class Messages:
     async def status(self) -> dict[str, object]:
         """Inspect macOS Messages readiness, database/Contacts access, and scopes."""
-        return await _call_dict("macos_messages.status", {})
+        return await _STATE.dict_reply("macos_messages.status", {})
 
     async def contacts(
         self, query: str | None = None, *, limit: int = 20
@@ -70,7 +47,7 @@ class Messages:
             args["before"] = before
         if after is not None:
             args["after"] = after
-        return await _call_dict("macos_messages.read", args)
+        return await _STATE.dict_reply("macos_messages.read", args)
 
     async def search(
         self,
@@ -103,7 +80,7 @@ class Messages:
             args["service"] = service
         if key is not None:
             args["key"] = key
-        return await _call_dict("macos_messages.send", args)
+        return await _STATE.dict_reply("macos_messages.send", args)
 
 
 class MessagesError(HostError):

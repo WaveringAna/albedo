@@ -72,6 +72,8 @@ from albedo_api import (
     HostNow,
     PythonApi,
     Record,
+    reply_as,
+    reply_records,
     resolved,
     saved_source,
     scoped_host,
@@ -128,35 +130,16 @@ PROGRESS_END_WAIT_S = 1.0
 
 
 def _as_record(value: object, method: str) -> Record:
-    wrapped = _record(value)
-    if not isinstance(wrapped, Record):
-        raise TypeError(f"expected Record from {method}, got {type(wrapped).__name__}")
-    return wrapped
+    return reply_as(Record, _record(value), method)
 
 
 def _as_record_list(value: object, method: str) -> builtins.list[Record]:
-    wrapped = _record(value)
-    if not isinstance(wrapped, list):
-        raise TypeError(f"expected list from {method}, got {type(wrapped).__name__}")
-    records: builtins.list[Record] = []
-    for item in wrapped:
-        if not isinstance(item, Record):
-            raise TypeError(f"malformed {method} entry")
-        records.append(item)
-    return records
+    return reply_records(value, method, _record)
 
 
 def _decode_operations(method: str, raw: object) -> list[Operation]:
-    if isinstance(raw, list):
-        operations: list[Operation] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise TypeError(f"malformed {method} entry")
-            operations.append(item)
-        return operations
-    if raw == {}:
-        return []
-    raise TypeError(f"expected list from {method}, got {type(raw).__name__}")
+    """A listing's operations; a source with none may answer `{}`."""
+    return [] if raw == {} else reply_records(raw, method, dict)
 
 
 # How many times a listing starts over when the catalogue changes under it.

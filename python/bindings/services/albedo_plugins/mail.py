@@ -1,10 +1,8 @@
 """mail.submit: one letter from this session to another. The daemon derives
 the sender, resolves the name, stores the letter, and delivers it."""
 
-from dataclasses import dataclass
-
 import albedo_hook as hook
-from albedo_api import Host, HostError, PythonApi, Record, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, Record, scoped_host
 
 
 class Receipt(Record):
@@ -21,25 +19,7 @@ class Receipt(Record):
     forwarding: str | None
 
 
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("mail plugin not initialized")
-    return _STATE.host
-
-
-async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
+_STATE = HostSlot("mail")
 
 
 class Mail:
@@ -61,7 +41,7 @@ class Mail:
         payload: dict[str, object] = {"to": target.strip(), "body": body}
         if blocker:
             payload["blocker"] = True
-        return Receipt(await _host_dict("mail.submit", payload))
+        return Receipt(await _STATE.dict_reply("mail.submit", payload))
 
     @hook.reported("mail.request", {"to": "to", "body": "body"})
     async def request(self, to: object, body: str) -> Receipt:
@@ -74,12 +54,14 @@ class Mail:
         ):
             raise TypeError("mail.request(to, body) takes a target and string body")
         return Receipt(
-            await _host_dict("mail.request", {"to": target.strip(), "body": body})
+            await _STATE.dict_reply(
+                "mail.request", {"to": target.strip(), "body": body}
+            )
         )
 
     async def open(self) -> Record:
         """Return {owed, awaiting} open request summaries."""
-        return Record(await _host_dict("mail.open", {}))
+        return Record(await _STATE.dict_reply("mail.open", {}))
 
     def read(self, *_: object, **__: object) -> None:
         raise AttributeError(

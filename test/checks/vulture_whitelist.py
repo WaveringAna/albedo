@@ -134,6 +134,7 @@ def _framework_and_api_symbols(
         files.Files.ls,
         files.Files.edit,
         imagegen.Imagegen.generate,
+        imagegen.Imagegen.providers,
         lcm.Lcm.grep,
         lcm.Lcm.expand,
         macos_messages.PLATFORMS,

@@ -1,27 +1,19 @@
 """Query the human peer bound to this session's Honcho enrollment."""
 
-from albedo_api import Host, HostError, PythonApi, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, reply_as, scoped_host
+
+_STATE = HostSlot("honcho")
 
 
 class Honcho:
-    def __init__(self, host: Host) -> None:
-        self._host = host
-
     async def ask(self, question: str) -> str:
         """Ask about remembered preferences or previous conversations."""
-        reply = await self._host("honcho.ask", {"question": question})
-        if not isinstance(reply, str):
-            raise TypeError(f"expected str from honcho.ask, got {type(reply).__name__}")
-        return reply
+        reply = await _STATE("honcho.ask", {"question": question})
+        return reply_as(str, reply, "honcho.ask")
 
     async def status(self) -> dict[str, object]:
         """Session enrollment, pending deliveries, and pause reason."""
-        reply = await self._host("honcho.status", {})
-        if not isinstance(reply, dict):
-            raise TypeError(
-                f"expected dict from honcho.status, got {type(reply).__name__}"
-            )
-        return reply
+        return await _STATE.dict_reply("honcho.status", {})
 
 
 class HonchoError(HostError):
@@ -29,7 +21,5 @@ class HonchoError(HostError):
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    return {
-        "honcho": Honcho(scoped_host(api.host, HonchoError)),
-        "HonchoError": HonchoError,
-    }
+    _STATE.host = scoped_host(api.host, HonchoError)
+    return {"honcho": Honcho(), "HonchoError": HonchoError}

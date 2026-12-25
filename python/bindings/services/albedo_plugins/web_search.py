@@ -1,9 +1,8 @@
-from dataclasses import dataclass
 from typing import override
 
 import albedo_hook as hook
 import albedo_trace
-from albedo_api import Host, PythonApi, Record
+from albedo_api import HostSlot, PythonApi, Record
 
 
 class WebSearch(Record):
@@ -32,18 +31,7 @@ class WebSearch(Record):
         return "\n".join(lines)
 
 
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("web_search plugin not initialized")
-    return _STATE.host
+_STATE = HostSlot("web_search")
 
 
 @hook.reported("web_search", {"query": "query", "limit": "limit"})
@@ -51,11 +39,8 @@ async def web_search(query: str, limit: int = 8) -> WebSearch:
     """Search the web: a written answer and the sources behind it."""
 
     async def search() -> WebSearch:
-        found = await _host()("web_search.search", {"query": query, "limit": limit})
-        if not isinstance(found, dict):
-            raise TypeError(
-                f"expected dict from web_search.search, got {type(found).__name__}"
-            )
+        given: dict[str, object] = {"query": query, "limit": limit}
+        found = await _STATE.dict_reply("web_search.search", given)
         answer = found["answer"]
         sources = found["sources"]
         if not isinstance(answer, str) or not isinstance(sources, list):

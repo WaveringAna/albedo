@@ -5,47 +5,28 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from albedo_api import Host, HostError, HostMedia, PythonApi, Record, Text, scoped_host
+from albedo_api import (
+    HostError,
+    HostMedia,
+    HostSlot,
+    PythonApi,
+    Record,
+    Text,
+    scoped_host,
+)
 from albedo_plugins.questions import QuestionSet, wrap_set
 
 
 @dataclass
-class _State:
-    host: Host | None = None
+class _State(HostSlot):
+    plugin: str = "discord"
     active_media_cell: Callable[[], str] | None = None
     attach_host_media: Callable[[str, HostMedia, float | None], str] | None = None
 
 
 _STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("discord plugin not initialized")
-    return _STATE.host
-
-
 MAX_FILES = 10
 MAX_FILE_BYTES = 10 * 1024 * 1024
-
-
-async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
-
-
-async def _host_records(method: str, args: dict[str, object]) -> builtins.list[Record]:
-    raw = await _host()(method, args)
-    if not isinstance(raw, list):
-        raise TypeError(f"expected list from {method}, got {type(raw).__name__}")
-    records: builtins.list[Record] = []
-    for item in raw:
-        if not isinstance(item, dict):
-            raise TypeError(f"malformed {method} entry")
-        records.append(Record(item))
-    return records
 
 
 def written(value: str | int | None) -> str | None:
@@ -88,7 +69,7 @@ class Discord:
         paths = attachments(files)
         if not text and not paths:
             raise ValueError("send needs text or files")
-        value = await _host_dict(
+        value = await _STATE.dict_reply(
             "discord.send",
             {
                 "channel": channel,
@@ -111,7 +92,9 @@ class Discord:
         if not text and not paths:
             raise ValueError("dm needs text or files")
         return Record(
-            await _host_dict("discord.dm", {"user": user, "text": text, "files": paths})
+            await _STATE.dict_reply(
+                "discord.dm", {"user": user, "text": text, "files": paths}
+            )
         )
 
     async def ask(
@@ -139,7 +122,7 @@ class Discord:
         }
         if title is not None:
             payload["title"] = title
-        return wrap_set(await _host_dict("discord.ask", payload))
+        return wrap_set(await _STATE.dict_reply("discord.ask", payload))
 
     async def history(
         self, channel: str, limit: int = 20, before: str | int | None = None
@@ -148,15 +131,13 @@ class Discord:
         content, timestamp, reply_to, attachments, sticker_items, emotes).
         Use their media refs with `show_media`. `before` is a message number,
         and a deleted message's still works."""
-        return await _host_records(
-            "discord.history",
-            {"channel": channel, "limit": limit, "before": written(before)},
-        )
+        arguments = {"channel": channel, "limit": limit, "before": written(before)}
+        return await _STATE.records("discord.history", arguments, Record)
 
     async def reveal(self, channel: str, message: str | int) -> Record:
         """Read one message with spoilers visible, without changing later history."""
         return Record(
-            await _host_dict(
+            await _STATE.dict_reply(
                 "discord.reveal", {"channel": channel, "message": written(message)}
             )
         )
@@ -172,7 +153,7 @@ class Discord:
         if _STATE.active_media_cell is None or _STATE.attach_host_media is None:
             raise RuntimeError("this kernel does not support discord media previews")
         cell_id = _STATE.active_media_cell()
-        raw = await _host()("discord.show_media", {"cell_id": cell_id, "ref": ref})
+        raw = await _STATE("discord.show_media", {"cell_id": cell_id, "ref": ref})
         match raw:
             case {
                 "receipt": str() as receipt,
@@ -207,7 +188,7 @@ class Discord:
         pages: builtins.list[bytes] = []
         offset = 0
         while True:
-            page = await _host_dict(
+            page = await _STATE.dict_reply(
                 "discord.fetch_media", {"ref": ref, "offset": offset}
             )
             data = page.get("data")
@@ -224,7 +205,7 @@ class Discord:
     async def react(self, channel: str, message: str | int, emoji: str) -> None:
         """React to a message number with a unicode emoji, or name:id for a
         custom one."""
-        await _host()(
+        await _STATE(
             "discord.react",
             {"channel": channel, "message": str(message), "emoji": emoji},
         )
@@ -237,7 +218,7 @@ class Discord:
         message and send again. Question cards cannot be edited."""
         if not text:
             raise ValueError("edit needs text; use delete to remove a message")
-        await _host()(
+        await _STATE(
             "discord.edit",
             {"channel": channel, "message": str(message), "text": text},
         )
@@ -246,15 +227,15 @@ class Discord:
         """Delete a message this bot sent, by number, with its attachments. Its
         number then names no message. Deleting a question card leaves its
         question set open."""
-        await _host()("discord.delete", {"channel": channel, "message": str(message)})
+        await _STATE("discord.delete", {"channel": channel, "message": str(message)})
 
     async def channels(self) -> builtins.list[Record]:
         """Channels the bot sees: handle, name, guild, delivery, mentions_only."""
-        return await _host_records("discord.channels", {})
+        return await _STATE.records("discord.channels", {}, Record)
 
     async def status(self) -> Record:
         """The bot's name, state, detail, user, owner and invite_url."""
-        return Record(await _host_dict("discord.status", {}))
+        return Record(await _STATE.dict_reply("discord.status", {}))
 
 
 class DiscordError(HostError):
