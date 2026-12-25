@@ -54,7 +54,6 @@ import gleam/bool
 import gleam/bytes_tree
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http
 import gleam/http/request
@@ -3894,17 +3893,6 @@ fn prime_catalog(
   }
 }
 
-/// Whether the context's saved profile allows chat. A profile that cannot be
-/// read is left for its provider to refuse.
-fn saved_to_chat(context: ModelContext) -> Bool {
-  profiles.settings(
-    context.home,
-    context.profile,
-    decode.optional_field("chat", True, decode.bool, decode.success),
-  )
-  |> result.unwrap(True)
-}
-
 /// Resolve an upstream through providers in the supplied extension order.
 /// The first `Some` result wins, including an error. Return an error if no
 /// provider handles the context. Resolution may perform credential I/O.
@@ -3917,8 +3905,13 @@ pub fn upstream(
     context.storage,
     "extension.upstream",
   ))
+  // A profile that cannot be read is left for its provider to refuse.
+  let chatting =
+    profiles.named(context.home, context.profile)
+    |> result.map(chats(installed, _))
+    |> result.unwrap(True)
   use <- bool.guard(
-    !runs_sessions(installed, context.provider) || !saved_to_chat(context),
+    !chatting,
     Error(context.profile <> " cannot chat; choose another profile in /model"),
   )
   use route <- result.try(model_route(context))
