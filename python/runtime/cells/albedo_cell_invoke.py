@@ -10,8 +10,8 @@ import traceback
 from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from typing import NoReturn
 
-import albedo_api
 import albedo_link
+import albedo_protocol
 from albedo_capture import PREVIEW, Capture
 from albedo_values import Unencodable, decode, encode
 
@@ -361,7 +361,7 @@ class OwnerInvoker:
         }
 
     async def _resolve_chain_entries(
-        self, message: albedo_api.Invoke
+        self, message: albedo_protocol.Invoke
     ) -> list[tuple[str, str, str, list[object], dict[str, object]]]:
         chain: list[tuple[str, str, str, list[object], dict[str, object]]] = []
         for entry in message.get("then", []):
@@ -375,7 +375,7 @@ class OwnerInvoker:
     async def _execute_owner_invoke(
         self,
         call_id: str,
-        message: albedo_api.Invoke,
+        message: albedo_protocol.Invoke,
     ) -> tuple[
         object,
         dict[str, object] | None,
@@ -411,7 +411,7 @@ class OwnerInvoker:
                 chained = _make_chain(call_id, (True, result), chain)
             return result, _mirror_state(result), chained
 
-    async def serve(self, message: albedo_api.Invoke) -> None:
+    async def serve(self, message: albedo_protocol.Invoke) -> None:
         """One owner tool call: resolve, call, await by the cell rule, reply once.
 
         The reply inlines the value when it can cross and otherwise retains the

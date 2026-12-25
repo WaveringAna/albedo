@@ -12,57 +12,6 @@ from dataclasses import dataclass
 from typing import Any, Protocol, Self, TypedDict, TypeVar, overload
 
 from albedo_layout import ROOT, add_import_roots, import_roots
-from albedo_protocol import (
-    CellClaim as CellClaim,
-)
-from albedo_protocol import (
-    Chained as Chained,
-)
-from albedo_protocol import (
-    Event as Event,
-)
-from albedo_protocol import (
-    Execute as Execute,
-)
-from albedo_protocol import (
-    HostFailure as HostFailure,
-)
-from albedo_protocol import (
-    HostReply as HostReply,
-)
-from albedo_protocol import (
-    HostSuccess as HostSuccess,
-)
-from albedo_protocol import (
-    Incoming as Incoming,
-)
-from albedo_protocol import (
-    Interrupt as Interrupt,
-)
-from albedo_protocol import (
-    Introspect as Introspect,
-)
-from albedo_protocol import (
-    Invoke as Invoke,
-)
-from albedo_protocol import (
-    JobStop as JobStop,
-)
-from albedo_protocol import (
-    Release as Release,
-)
-from albedo_protocol import (
-    Reply as Reply,
-)
-from albedo_protocol import (
-    SavedCell as SavedCell,
-)
-from albedo_protocol import (
-    Shutdown as Shutdown,
-)
-from albedo_protocol import (
-    State as State,
-)
 
 
 def _install_binding_roots() -> None:

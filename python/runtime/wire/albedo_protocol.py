@@ -183,14 +183,6 @@ Incoming = (
 )
 
 
-class SavedCell(TypedDict, closed=True):
-    id: str
-    source: str
-    started: bool
-    parent: str | None
-    finished: bool
-
-
 class Ready(TypedDict, closed=True):
     type: Literal["ready"]
     pid: int

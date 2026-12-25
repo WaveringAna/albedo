@@ -40,6 +40,7 @@ import albedo_link
 import albedo_memory
 import albedo_notices
 import albedo_proc
+import albedo_protocol
 import albedo_quiescence
 import albedo_shell
 import albedo_spill
@@ -73,11 +74,11 @@ LOOP = asyncio.new_event_loop()
 asyncio.set_event_loop(LOOP)
 
 albedo_proc.reap_stopped_safely(LOOP)
-QUEUE: asyncio.Queue[albedo_api.Execute | albedo_api.State] = asyncio.Queue()
-PENDING: dict[str, asyncio.Future[albedo_api.HostReply]] = {}
+QUEUE: asyncio.Queue[albedo_protocol.Execute | albedo_protocol.State] = asyncio.Queue()
+PENDING: dict[str, asyncio.Future[albedo_protocol.HostReply]] = {}
 # Host calls a synchronous API waits for; the reader thread hands their reply
 # over directly, since the loop it would go through is the one waiting.
-WAITING: dict[str, tuple[threading.Event, list[albedo_api.HostReply]]] = {}
+WAITING: dict[str, tuple[threading.Event, list[albedo_protocol.HostReply]]] = {}
 HOST_NOW_TIMEOUT = 30.0
 HOST_SLOTS = asyncio.Semaphore(32)
 BACKGROUND_SECONDS = max(
@@ -337,7 +338,7 @@ def receive(frame: object) -> None:
         _ = LOOP.call_soon_threadsafe(deliver, message)
 
 
-def answer_claim(message: albedo_api.CellClaim) -> None:
+def answer_claim(message: albedo_protocol.CellClaim) -> None:
     reply = claim_reply(message)
     done = reply.get("done")
     if isinstance(done, dict):
@@ -345,7 +346,7 @@ def answer_claim(message: albedo_api.CellClaim) -> None:
     send(reply)
 
 
-def claim_reply(message: albedo_api.CellClaim) -> dict[str, object]:
+def claim_reply(message: albedo_protocol.CellClaim) -> dict[str, object]:
     """A restarted daemon's question about a cell whose call it lost: its
     result, or a backgrounded one that wakes the session when it ends."""
     reply: dict[str, object] = {"type": "cell_claim", "id": message["id"], "ok": True}
@@ -419,7 +420,7 @@ def hello() -> dict[str, object]:
     }
 
 
-def _deliver_queued(message: albedo_api.Incoming) -> None:
+def _deliver_queued(message: albedo_protocol.Incoming) -> None:
     if message["type"] == "snapshot":
         if bool(CELL_TASKS) or not QUEUE.empty():
             # A namespace mid-cell is no state to carry: the owner tries again later.
@@ -452,13 +453,13 @@ def _deliver_introspect(message_id: str) -> None:
     )
 
 
-def _deliver_reply(message: albedo_api.Reply) -> None:
+def _deliver_reply(message: albedo_protocol.Reply) -> None:
     future = PENDING.pop(message["id"], None)
     if future is not None and not future.done():
         future.set_result(message["value"])
 
 
-def deliver(message: albedo_api.Incoming) -> None:
+def deliver(message: albedo_protocol.Incoming) -> None:
     if message["type"] not in UNCHANGING:
         STATE.changes += 1
     if message["type"] == "interrupt":
@@ -481,7 +482,7 @@ def deliver(message: albedo_api.Incoming) -> None:
         _deliver_queued(message)
 
 
-def interrupt_queued(message: albedo_api.Interrupt) -> None:
+def interrupt_queued(message: albedo_protocol.Interrupt) -> None:
     """An interrupt the reader thread found no running cell for. Here on the
     loop, the cell it names is still queued, or has started since and waits
     at an await, where cancelling reaches it."""
@@ -526,7 +527,7 @@ async def host(method: str, args: dict[str, object]) -> object:
 
 async def _host(method: str, args: dict[str, object]) -> object:
     key = secrets.token_hex(16)
-    future: asyncio.Future[albedo_api.HostReply] = LOOP.create_future()
+    future: asyncio.Future[albedo_protocol.HostReply] = LOOP.create_future()
     PENDING[key] = future
     try:
         # Arguments the daemon could not read raise ValueError here.
@@ -547,7 +548,7 @@ def host_now(method: str, args: dict[str, object]) -> object:
         return {}
     key = secrets.token_hex(16)
     arrived = threading.Event()
-    answers: list[albedo_api.HostReply] = []
+    answers: list[albedo_protocol.HostReply] = []
     WAITING[key] = (arrived, answers)
     try:
         send({"type": "call", "id": key, "method": method, "args": args})
@@ -1003,7 +1004,7 @@ MEMORY_GUARD = albedo_cell_memory.MemoryGuard(
 
 
 def state_reply(
-    message: albedo_api.State, state: dict[str, object] | None = None
+    message: albedo_protocol.State, state: dict[str, object] | None = None
 ) -> dict[str, object]:
     if state is None:
         path = message["path"]
@@ -1205,7 +1206,7 @@ def _bookkeep_after_cell(capture: Capture, code: str, *, stuck: bool) -> None:
 
 
 async def execute_cell(
-    message: albedo_api.Execute,
+    message: albedo_protocol.Execute,
     capture: Capture,
     on_started: Callable[[], None] | None = None,
 ) -> dict[str, object]:
@@ -1280,7 +1281,7 @@ def _note_formatting_failed(done: dict[str, object], error: BaseException) -> No
 
 
 async def finish_background(
-    message: albedo_api.Execute, task: asyncio.Task[dict[str, object]]
+    message: albedo_protocol.Execute, task: asyncio.Task[dict[str, object]]
 ) -> None:
     _ = await asyncio.wait({task})
     capture = ARCHIVES[message["id"]]
@@ -1567,7 +1568,7 @@ async def _finish_foreground_cell(
     send(done)
 
 
-async def _serve_execute(message: albedo_api.Execute) -> None:
+async def _serve_execute(message: albedo_protocol.Execute) -> None:
     capture = Capture(
         message["id"],
         text_only=message.get("text_only", False),
