@@ -19,8 +19,9 @@ errors hide their input values: a frame can carry cell source or a token,
 and neither may appear in an error string.
 """
 
-from collections.abc import Callable
-from typing import Literal, NotRequired, TypedDict, TypeIs
+import typing
+from collections.abc import Callable, Iterable
+from typing import Literal, NotRequired, TypedDict, TypeIs, Union
 
 
 class Execute(TypedDict, closed=True):
@@ -69,6 +70,14 @@ class Shutdown(TypedDict, closed=True):
     type: Literal["shutdown"]
 
 
+class Chained(TypedDict, closed=True):
+    id: str
+    name: str
+    target: dict[str, str]
+    args: NotRequired[list[object]]
+    kwargs: NotRequired[dict[str, object]]
+
+
 Invoke = TypedDict(
     "Invoke",
     {
@@ -81,17 +90,9 @@ Invoke = TypedDict(
         "await": NotRequired[bool],
         # Calls on this call's result, or on an earlier one of these, made
         # right after it: each an invoke without `type`, targeting a pending id.
-        "then": NotRequired[list["Chained"]],
+        "then": NotRequired[list[Chained]],
     },
 )
-
-
-class Chained(TypedDict, closed=True):
-    id: str
-    name: str
-    target: dict[str, str]
-    args: NotRequired[list[object]]
-    kwargs: NotRequired[dict[str, object]]
 
 
 class Introspect(TypedDict, closed=True):
@@ -325,360 +326,160 @@ RemoteMessage = (
 )
 
 
-# Strict field checks: a bool is not an int, a float is not an int, and no
-# string is coerced to either. A float field accepts an int, as JSON numbers
-# do not distinguish them for the one duration on the wire.
-_FieldCheck = str
+# Strict checks against the contract above: a bool is not an int, a float is
+# not an int, and no string is coerced to either. A float field accepts an int,
+# as JSON numbers do not distinguish them for the one duration on the wire.
+# Object keys are strings. Errors name the field, never the value.
 
 
 def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _is_float(value: object) -> bool:
-    return isinstance(value, float) or _is_int(value)
-
-
-def _is_str_dict(value: object) -> TypeIs[dict[str, str]]:
-    return isinstance(value, dict) and all(
-        isinstance(key, str) and isinstance(item, str) for key, item in value.items()
-    )
-
-
-def _is_str_key_dict(value: object) -> TypeIs[dict[str, object]]:
+def _is_object(value: object) -> TypeIs[dict[str, object]]:
     return isinstance(value, dict) and all(isinstance(key, str) for key in value)
 
 
-def _is_str_list(value: object) -> TypeIs[list[str]]:
-    return isinstance(value, list) and all(isinstance(item, str) for item in value)
-
-
-_CHECKS: dict[str, Callable[[object], bool]] = {
-    "str": lambda value: isinstance(value, str),
-    "bool": lambda value: isinstance(value, bool),
-    "int": _is_int,
-    "float": _is_float,
-    "int_or_none": lambda value: value is None or _is_int(value),
-    "str_or_none": lambda value: value is None or isinstance(value, str),
-    "float_or_none": lambda value: value is None or _is_float(value),
-    "list": lambda value: isinstance(value, list),
-    "dict": _is_str_key_dict,
-    "str_dict": _is_str_dict,
-    "str_list": _is_str_list,
-    "any": lambda value: True,
+_SCALARS: dict[object, Callable[[object], bool]] = {
+    str: lambda value: isinstance(value, str),
+    bool: lambda value: isinstance(value, bool),
+    int: _is_int,
+    float: lambda value: isinstance(value, float) or _is_int(value),
+    type(None): lambda value: value is None,
+    object: lambda _: True,
 }
 
 
-def _object(value: object, context: str) -> dict[str, object]:
-    if not _is_str_key_dict(value):
-        raise ValueError(f"{context}: expected an object")
-    return value
+# A TypedDict's fields: each with the check its type compiles to, and whether
+# it is required.
+type _Fields = tuple[tuple[str, Callable[[object], bool], bool], ...]
 
 
-def _field(
-    message: dict[str, object],
-    field: str,
-    check: _FieldCheck,
-    context: str,
-    *,
-    optional: bool = False,
-) -> None:
-    if field not in message:
-        if optional:
-            return
-        raise ValueError(f"{context}.{field}: required field")
-    if not _CHECKS[check](message[field]):
-        raise ValueError(f"{context}.{field}: invalid field type")
-
-
-def _fields(
-    message: dict[str, object],
-    context: str,
-    required: dict[str, _FieldCheck],
-    optional: dict[str, _FieldCheck] | None = None,
-) -> None:
-    for field, check in required.items():
-        _field(message, field, check, context)
-    for field, check in (optional or {}).items():
-        _field(message, field, check, context, optional=True)
-
-
-def _envelope(value: object) -> tuple[dict[str, object], str]:
-    message = _object(value, "message")
-    _field(message, "type", "str", "message")
-    kind = message["type"]
-    if not isinstance(kind, str):
-        raise TypeError("message.type: invalid field type")
-    return message, kind
-
-
-def _validate_host_reply(value: object) -> None:
-    reply = _object(value, "reply.value")
-    _field(reply, "ok", "bool", "reply.value")
-    if reply["ok"]:
-        _field(reply, "value", "any", "reply.value")
-    else:
-        _fields(reply, "reply.value", {"code": "str", "message": "str"})
-
-
-def _validate_mirror_state(value: object, context: str) -> None:
-    state = _object(value, context)
-    _fields(
-        state,
-        context,
-        {},
-        {
-            "job": "str_or_none",
-            "seen": "int",
-            "tail": "str",
-            "tail_bytes": "int",
-            "exit_code": "int_or_none",
-            "timed_out": "bool",
-            "duration": "float_or_none",
-        },
+def _fields(shape: object) -> _Fields:
+    required = vars(shape)["__required_keys__"]
+    return tuple(
+        (field, _checker(hint), field in required)
+        for field, hint in typing.get_type_hints(shape).items()
     )
 
 
-def _validate_invocation_error(value: object, context: str) -> None:
-    error = _object(value, context)
-    _fields(error, context, {"ename": "str", "evalue": "str", "traceback": "str_list"})
+def _checker(hint: object) -> Callable[[object], bool]:
+    """Whether a value has the type a field declares, as one compiled check."""
+    if (scalar := _SCALARS.get(hint)) is not None:
+        return scalar
+    if typing.is_typeddict(hint):
+        fields = _fields(hint)
+        return lambda value: _is_object(value) and _fault(value, fields) is None
+    origin, args = typing.get_origin(hint), typing.get_args(hint)
+    if origin is list:
+        each = _each(args[0])
+        return lambda value: isinstance(value, list) and each(value)
+    if origin is dict and args[0] is str:
+        each = _each(args[1])
+        return lambda value: _is_object(value) and each(value.values())
+    if origin is Union:
+        members = tuple(_checker(arg) for arg in args)
+        return lambda value: any(member(value) for member in members)
+    if origin is Literal:
+        return lambda value: any(type(value) is type(a) and value == a for a in args)
+    raise TypeError(f"no wire check for {hint}")
 
 
-def _validate_execute(message: dict[str, object], kind: str) -> None:
-    _fields(
-        message,
-        kind,
-        {"id": "str", "code": "str"},
-        {
-            "durable": "bool",
-            "snapshots": "bool",
-            "max_edge": "int",
-            "text_only": "bool",
-            "media": "str_list",
-            "max_fps": "float_or_none",
-            "clip_room": "int",
-            "max_clip_bytes": "int",
-            "timeout_ms": "int",
-        },
-    )
+def _each(hint: object) -> Callable[[Iterable[object]], bool]:
+    """Whether every item has type `hint`; for `object`, without reading them."""
+    if hint is object:
+        return lambda _: True
+    item = _checker(hint)
+    return lambda items: all(map(item, items))
 
 
-def _validate_reply(message: dict[str, object], kind: str) -> None:
-    _field(message, "id", "str", kind)
-    _validate_host_reply(message.get("value"))
+def _fault(value: dict[str, object], fields: _Fields) -> str | None:
+    """The first of `fields` that `value` breaks, and why; None if it conforms."""
+    for field, check, required in fields:
+        if field in value:
+            if not check(value[field]):
+                return f"{field}: invalid field type"
+        elif required:
+            return f"{field}: required field"
+    return None
 
 
-def _validate_interrupt(message: dict[str, object], kind: str) -> None:
-    _field(message, "id", "str", kind)
-    if "reason" in message and message["reason"] not in (
-        "deadline",
-        "cancelled",
-        "memory",
-    ):
-        raise ValueError("interrupt.reason: expected deadline, cancelled or memory")
+def _by_type(union: object) -> dict[str, _Fields]:
+    """Each frame shape in `union` by its `type`, compiled. This runs at import,
+    so a kernel forked from the zygote checks frames with objects on the
+    zygote's pages and never touches `typing` or the classes, which would copy
+    the pages they share."""
+    return {
+        kind: _fields(shape)
+        for shape in typing.get_args(union)
+        for kind in typing.get_args(shape.__annotations__["type"])
+    }
 
 
-def _validate_invoke_target(target: object) -> None:
-    # A target names exactly one live handle or one pending call; the
-    # dictionary shape alone cannot say that.
-    if not _is_str_dict(target):
-        raise ValueError("invoke.target: invalid field type")
-    if set(target) not in ({"handle"}, {"pending"}):
-        raise ValueError("invoke.target: expected exactly one handle or pending")
+_INCOMING = _by_type(Incoming)
+_REMOTE = _by_type(RemoteMessage)
 
 
-def _is_list(value: object) -> TypeIs[list[object]]:
-    return isinstance(value, list)
-
-
-def _validate_invoke_chain(message: dict[str, object]) -> None:
-    # Each chained call names the call or earlier chained call it
-    # follows, so the receiver can make them in order with no wait.
-    chain = message["then"]
-    if not _is_list(chain):
-        raise ValueError("invoke.then: invalid field type")
-    known: set[object] = {message["id"]}
-    for entry in chain:
-        if not _is_str_key_dict(entry):
-            raise ValueError("invoke.then: invalid field type")
-        _fields(
-            entry,
-            "invoke.then",
-            {"id": "str", "name": "str", "target": "str_dict"},
-            {"args": "list", "kwargs": "dict"},
-        )
-        entry_target = entry["target"]
-        if (
-            not _is_str_dict(entry_target)
-            or set(entry_target) != {"pending"}
-            or entry_target["pending"] not in known
-        ):
-            raise ValueError(
-                "invoke.then.target: expected a pending id this frame carries"
-            )
-        known.add(entry["id"])
-
-
-def _validate_invoke(message: dict[str, object], kind: str) -> None:
-    _fields(
-        message,
-        kind,
-        {"id": "str"},
-        {"name": "str", "args": "list", "kwargs": "dict", "await": "bool"},
-    )
-    if "target" in message:
-        _validate_invoke_target(message["target"])
-    if "then" in message:
-        _validate_invoke_chain(message)
-
-
-def _validate_hook_scope_in(message: dict[str, object], kind: str) -> None:
-    _fields(message, kind, {"id": "str", "epoch": "int"})
-    if "names" not in message or (
-        message["names"] is not None and not _is_str_list(message["names"])
-    ):
-        raise ValueError("hook_scope.names: expected list of names or null")
-
-
-def _validate_noop(_message: dict[str, object], _kind: str) -> None:
-    pass
-
-
-def _validate_id_only(message: dict[str, object], kind: str) -> None:
-    _field(message, "id", "str", kind)
-
-
-def _validate_snapshot_or_restore(message: dict[str, object], kind: str) -> None:
-    _fields(message, kind, {"id": "str", "path": "str"}, {"originals": "str"})
-
-
-_INCOMING_VALIDATORS: dict[str, Callable[[dict[str, object], str], None]] = {
-    "execute": _validate_execute,
-    "reply": _validate_reply,
-    "interrupt": _validate_interrupt,
-    "shutdown": _validate_noop,
-    "invoke": _validate_invoke,
-    "introspect": _validate_id_only,
-    "release": lambda m, k: _field(m, "handle", "str", k),
-    "snapshot": _validate_snapshot_or_restore,
-    "restore": _validate_snapshot_or_restore,
-    "hook_scope": _validate_hook_scope_in,
-    "job_stop": _validate_id_only,
-    "job_list": _validate_id_only,
-    "job_read": lambda m, k: _fields(
-        m, k, {"id": "str", "job": "str", "limit": "int"}, {"offset": "int"}
-    ),
-    "cell_claim": lambda m, k: _fields(m, k, {"id": "str", "cell": "str"}),
-    "event": lambda m, k: _fields(
-        m, k, {"id": "str", "name": "str", "payload": "dict"}
-    ),
-}
+def _conforms(value: object, shapes: dict[str, _Fields]) -> bool:
+    """Whether `value` is one of `shapes`, chosen by its `type`; a frame of a
+    known type that breaks its shape raises."""
+    if not _is_object(value):
+        raise ValueError("message: expected an object")
+    kind = value.get("type")
+    fields = shapes.get(kind) if isinstance(kind, str) else None
+    if fields is not None and (fault := _fault(value, fields)) is not None:
+        raise ValueError(f"{kind}.{fault}")
+    return fields is not None
 
 
 def _is_incoming(value: object) -> TypeIs[Incoming]:
-    message, kind = _envelope(value)
-    validate = _INCOMING_VALIDATORS.get(kind)
-    if validate is None:
-        return False
-    validate(message, kind)
-    return True
+    return _conforms(value, _INCOMING)
+
+
+def _is_remote(value: object) -> TypeIs[RemoteMessage]:
+    return _conforms(value, _REMOTE)
 
 
 def parse_incoming(value: object) -> Incoming:
     """Validate a kernel request before it reaches the event loop."""
-    if _is_incoming(value):
-        return value
-    raise ValueError("message.type: unknown message type")
+    if not _is_incoming(value):
+        raise ValueError("message.type: unknown message type")
+    if value["type"] == "invoke":
+        _check_invoke(value)
+    return value
 
 
-def _validate_invoked(message: dict[str, object], kind: str) -> None:
-    _fields(
-        message,
-        kind,
-        {"id": "str", "ok": "bool"},
-        {"handle": "str", "cancelled": "bool"},
-    )
-    if "state" in message:
-        _validate_mirror_state(message["state"], "invoked.state")
-    if "error" in message:
-        _validate_invocation_error(message["error"], "invoked.error")
-    # Two relationships the dictionary shape alone cannot say: a failed
-    # call carries its error, and a successful one carries a value or a
-    # handle for the value it kept.
-    if ("error" in message or not message["ok"]) and not isinstance(
-        message.get("error"), dict
-    ):
-        raise ValueError("invoked.error: expected an object")
-    if message["ok"] and "handle" not in message and "value" not in message:
-        raise ValueError("invoked.value: required without handle")
-
-
-def _validate_introspected(message: dict[str, object], kind: str) -> None:
-    _fields(message, kind, {"id": "str", "names": "str_list", "handles": "list"})
-    handles = message["handles"]
-    if not isinstance(handles, list):
-        raise TypeError("introspected.handles: invalid field type")
-    for item in handles:
-        handle = _object(item, "introspected.handles")
-        _fields(handle, "introspected.handles", {"id": "str", "repr": "str"})
-
-
-def _validate_mirror(message: dict[str, object], kind: str) -> None:
-    _field(message, "handle", "str", kind)
-    _validate_mirror_state(message, kind)
-
-
-def _validate_job_view_reply(message: dict[str, object], kind: str) -> None:
-    _fields(message, kind, {"id": "str", "ok": "bool"}, {"code": "str", "error": "str"})
-
-
-def _validate_job_or_cell_event(message: dict[str, object], kind: str) -> None:
-    _fields(message, kind, {"id": "str"}, {"service": "bool"})
-
-
-_REMOTE_VALIDATORS: dict[str, Callable[[dict[str, object], str], None]] = {
-    "ready": lambda m, k: _fields(
-        m, k, {"pid": "int", "pgid": "int_or_none", "leader": "str_or_none"}
-    ),
-    "startup_error": lambda m, k: _field(m, "message", "str", k),
-    "call": lambda m, k: _fields(m, k, {"id": "str", "method": "str", "args": "dict"}),
-    "invoked": _validate_invoked,
-    "introspected": _validate_introspected,
-    "mirror": _validate_mirror,
-    "cleanup": lambda m, k: _field(m, "module", "str", k),
-    "job_stop": lambda m, k: _fields(
-        m, k, {"id": "str", "ok": "bool"}, {"error": "str", "code": "str"}
-    ),
-    "job_list": _validate_job_view_reply,
-    "job_read": _validate_job_view_reply,
-    "hook_scope": lambda m, k: _fields(m, k, {"id": "str", "ok": "bool"}),
-    "cell_claim": lambda m, k: _fields(
-        m, k, {"id": "str", "ok": "bool"}, {"done": "dict"}
-    ),
-    "blob": lambda m, k: _fields(
-        m, k, {"id": "str", "digest": "str", "part": "int", "parts": "int"}
-    ),
-    "job_start": _validate_job_or_cell_event,
-    "job": _validate_job_or_cell_event,
-    "trace": _validate_job_or_cell_event,
-    "done": _validate_job_or_cell_event,
-    # A remote kernel publishes its cell count for a local owner; over a
-    # remote connection nothing reads it, so it passes through.
-    "cells": _validate_noop,
-}
-
-
-def _is_remote(value: object) -> TypeIs[RemoteMessage]:
-    message, kind = _envelope(value)
-    validate = _REMOTE_VALIDATORS.get(kind)
-    if validate is None:
-        return False
-    validate(message, kind)
-    return True
+def _check_invoke(message: Invoke) -> None:
+    # Two relationships the dictionary shape alone cannot say: a target names
+    # exactly one live handle or one pending call, and each chained call names
+    # the call or earlier chained call it follows, so the receiver can make
+    # them in order with no wait.
+    target = message.get("target")
+    if target is not None and set(target) not in ({"handle"}, {"pending"}):
+        raise ValueError("invoke.target: expected exactly one handle or pending")
+    known = {message["id"]}
+    for call in message.get("then", []):
+        if set(call["target"]) != {"pending"} or call["target"]["pending"] not in known:
+            raise ValueError(
+                "invoke.then.target: expected a pending id this frame carries"
+            )
+        known.add(call["id"])
 
 
 def parse_remote(value: object) -> RemoteMessage:
     """Validate remote replies and the event fields the owner consumes."""
-    if _is_remote(value):
-        return value
-    raise ValueError("message.type: unknown message type")
+    if not _is_remote(value):
+        raise ValueError("message.type: unknown message type")
+    if value["type"] == "invoked":
+        _check_invoked(value)
+    return value
+
+
+def _check_invoked(message: Invoked) -> None:
+    # Two relationships the dictionary shape alone cannot say: a failed call
+    # carries its error, and a successful one carries a value or a handle for
+    # the value it kept.
+    if not message["ok"] and "error" not in message:
+        raise ValueError("invoked.error: required field")
+    if message["ok"] and "handle" not in message and "value" not in message:
+        raise ValueError("invoked.value: required without handle")

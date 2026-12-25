@@ -653,6 +653,21 @@ not booleans, booleans are not integers, and strings are never coerced. Unknown
 fields are kept, because frames such as `done` and job views carry payloads
 their types only partly describe.
 
+The checks are read from the `TypedDict` classes themselves. Each class in the
+`Incoming` and `RemoteMessage` unions is compiled once, keyed by its `type`,
+into one check per declared field, so a field added to a class is checked
+without a second table. `_checker` compiles `str`, `int`, `float`, `bool`,
+`None`, `object`, `Literal`, lists, string-keyed dicts, unions and nested
+`TypedDict` classes. Any other field type raises `TypeError` when the module is
+imported, so add its case to `_checker` with the field.
+
+The compiling happens at import, in the zygote before it freezes its heap, so a
+forked kernel checks frames with objects on pages it shares with the zygote. Do
+not make it lazy: compiling in each kernel calls `typing.get_type_hints` there,
+and the `typing` objects it touches copy their shared pages into every forked
+kernel, which the pool scenario's [`kernel_forked_anon`](../perf/budgets.toml)
+gate measures.
+
 Three relationships need a check beside the shape:
 
 - An `invoke` target names exactly one handle or pending call.

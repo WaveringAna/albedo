@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 import albedo_api
 import albedo_cells
+import albedo_protocol
 from albedo_plugins import (
     agents,
     artifacts,
@@ -196,11 +197,15 @@ def _framework_and_api_symbols(
 
 
 def _external_wire_fields(
-    node: observation.Node, command: commands.CommandSummary
+    node: observation.Node,
+    command: commands.CommandSummary,
+    execute: albedo_protocol.Execute,
 ) -> tuple[object, ...]:
     # capture_frames copies these AX properties through a runtime-selected key.
-    # The SDK also publishes userTurn for callers of Commands.catalog.
+    # The SDK also publishes userTurn for callers of Commands.catalog. The
+    # daemon sends max_edge in every execute frame; the kernel only checks it.
     return (
+        execute["max_edge"],
         node["disabled"],
         node["checked"],
         node["readonly"],

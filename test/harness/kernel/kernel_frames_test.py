@@ -8,6 +8,8 @@ import ast
 import re
 from pathlib import Path
 
+import albedo_protocol
+
 ROOT = Path(__file__).resolve().parents[3]
 PYTHON = ROOT / "python"
 NATIVE = ROOT / "apps/albedo/src/albedo/kernel"
@@ -142,20 +144,10 @@ def test_python_request_handlers_match_types() -> None:
                 for value in comparators:
                     handled |= strings(value)
     assert handled == incoming
-    # The parsers select their validator by the wire discriminator.
-    protocol = ast.parse((PYTHON / "runtime/wire/albedo_protocol.py").read_text())
-    registries = {
-        node.target.id: {
-            key.value for key in node.value.keys if isinstance(key, ast.Constant)
-        }
-        for node in protocol.body
-        if isinstance(node, ast.AnnAssign)
-        and isinstance(node.target, ast.Name)
-        and isinstance(node.value, ast.Dict)
-    }
+    # The parsers select a frame's shape by its wire discriminator.
     _, outgoing = typed_frames()
-    assert registries["_INCOMING_VALIDATORS"] == incoming
-    assert registries["_REMOTE_VALIDATORS"] == outgoing
+    assert set(albedo_protocol._INCOMING) == incoming
+    assert set(albedo_protocol._REMOTE) == outgoing
 
 
 def test_daemon_consumers_have_python_types() -> None:
