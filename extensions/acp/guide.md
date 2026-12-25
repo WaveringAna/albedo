@@ -1,7 +1,9 @@
 # ACP agents
 
 Run a session's turns through an external coding agent that speaks the Agent
-Client Protocol (ACP) over its stdio, such as Google's `agy acp`.
+Client Protocol (ACP) over its stdio. Albedo knows two and starts each in a way
+of its own: Google's Antigravity CLI (`agy acp`) and oh-my-pi (`omp acp`). Any
+other agent that speaks ACP works too.
 
 The `acp` extension is on by default. The agent keeps its own sign-in, and
 Albedo holds no key or account for it. When the agent is not signed in, Albedo
@@ -11,30 +13,32 @@ machine the daemon runs on. On a machine with no browser, run
 
 The agent runs each turn of a session on the profile. Albedo keeps the session:
 its transcript, its python kernel, its inbox. The agent reaches Albedo's python
-tool over MCP, and with `agy` it has no other tool.
+tool over MCP, and an agent Albedo knows is left no other tool to work with.
 
 ## Add an agent profile
 
-In the terminal, open `/accounts` and choose **Coding agent**, then
-**Antigravity CLI** or **ACP agent**. In the web client, open settings, then
-**providers**, and choose **Coding agent**.
+In the terminal, open `/accounts`. In the web client, open settings, then
+**providers**. Choose **Antigravity**, **omp** or **Other ACP agent**.
 
 1. Name the setup, or keep the name it suggests.
-2. Check the form. **Antigravity CLI** is filled in already. **ACP agent** needs
-   the command that starts your agent. The environment and the fallback are
-   optional. The environment takes `KEY=value` or `KEY=$VAR`, which reads `VAR`
-   from the daemon's environment.
-3. Press Ctrl+S, or **continue** in the web client. Albedo starts the agent and
-   asks it which models it has. This sends no prompt and uses no model quota.
+2. Check the form. The two known agents are filled in already. **Other ACP
+   agent** needs the command that starts your agent. The environment and the
+   fallback are optional. The environment takes `KEY=value` or `KEY=$VAR`, which
+   reads `VAR` from the daemon's environment.
+3. Press Ctrl+S, or the button under the form in the web client. Albedo starts
+   the agent and asks it which models it has. This sends no prompt and uses no
+   model quota.
 4. If the agent is not signed in, finish the sign-in in the browser it opened.
    The screen says so while it waits, for up to five minutes. Esc, or **back**,
    gives up.
 5. Pick the model new sessions start with. An agent that has no model setting
-   lists none, and you type the id of a model it runs.
+   lists none, and you type the id of a model it runs. `omp` also lists none
+   while it is signed in to no provider: run `omp` in a terminal, sign in with
+   `/login`, and set the agent up again.
 
 If the agent cannot be asked, the form stays open and says why, with the command
-to run by hand. Both clients list a saved setup under **advanced**, where its
-**agent** form edits it.
+to run by hand. Both clients list a saved setup under **ACP agents**, where you
+can edit or remove it.
 
 The same profile in `providers` in `config.json` in the Albedo home:
 
@@ -61,7 +65,9 @@ The same profile in `providers` in `config.json` in the Albedo home:
   `{ "env": "VAR" }`, which reads `VAR` from the daemon's environment when the
   agent starts. Write secrets as references. `config.json` is not a secret
   store.
-- **`flavor`** is `antigravity` for `agy`. Leave it out for any other agent.
+- **`flavor`** says which known agent this is: `antigravity` for `agy` or `omp`
+  for `omp`. Leave it out for any other agent. See
+  [how each agent is started](#how-each-agent-is-started).
 - **`fallback`** names another profile of yours, which must be an ordinary
   provider profile. Titles and side questions use it, with its own model.
   Without one a session on the profile gets no generated title, and a side
@@ -88,8 +94,10 @@ for the profile across restarts. Opening the picker never starts a sign-in.
 While the agent is signed out the picker lists the profile's `models`, if you
 wrote any.
 
-Reasoning effort is `low`, `medium`, `high`, or `xhigh`, which the agent takes
-as its thinking level. Leave effort on automatic to keep the agent's own level.
+Reasoning effort is the agent's thinking level, and each model offers the levels
+its agent lists: `low` to `xhigh` on `agy`, and `none`, `low`, `high` and `max`
+on `omp`. `none` turns the agent's thinking off. Leave effort on automatic to
+keep the agent's own level.
 
 ## What a session on an agent profile does
 
@@ -107,6 +115,8 @@ as its thinking level. Leave effort on automatic to keep the agent's own level.
   ends.
 - A message sent while the agent works steers it, as it steers a model. A note
   or a finished job that arrives meanwhile is read with the next python result.
+  An agent that takes one prompt at a time reads the message once it has
+  answered the prompt it was working on.
 - A cell that calls `end_turn()` ends the turn without a reply.
 - Pictures reach the agent's model from a message or a cell. Audio and video do
   too on a Gemini model that `agy` runs. Other models and agents are sent a note
@@ -128,10 +138,23 @@ as its thinking level. Leave effort on automatic to keep the agent's own level.
   reports.
 - Cache warming does nothing for the session.
 
-With `flavor: "antigravity"` Albedo writes its instructions for the session as a
-custom agent under `acp/agents` in the Albedo home and lists that folder once in
-`~/.gemini/config/agents.json`. `agy` then runs with Albedo's prompt in place of
-its own.
+## How each agent is started
+
+An agent with a `flavor` runs on Albedo's instructions for the session, with
+Albedo's python tool in place of its own tools. Albedo writes the instructions
+to a file in its home and starts the agent with that file, on top of the
+profile's own command and environment:
+
+- **`antigravity`**: the file is a custom agent under `acp/agents`, and `agy` is
+  started with `--agent` and its name. Albedo lists that folder once in
+  `~/.gemini/config/agents.json`. Albedo's prompt takes the place of `agy`'s.
+- **`omp`**: the file is a prompt under `acp/omp`, and `omp` is started with
+  `--no-tools` and `--system-prompt`. Albedo's prompt takes the place of
+  `omp`'s.
+
+An agent without a `flavor` is started with your command as it stands. It keeps
+its own prompt and tools, and is given Albedo's instructions in the
+conversation.
 
 ## Coming from the Antigravity extension
 
@@ -141,9 +164,8 @@ gone, and `agy` takes its place:
 
 1. Install the Antigravity CLI. Albedo holds no Google credential: `agy` keeps
    its own sign-in.
-2. Add a **Coding agent** setup for **Antigravity CLI**, as
-   [above](#add-an-agent-profile), sign in when `agy` opens its page, and pick
-   its model.
+2. Add an **Antigravity** setup, as [above](#add-an-agent-profile), sign in when
+   `agy` opens its page, and pick its model.
 3. Move a session with `/model`, which lists the new profile's models.
 
 A profile saved for the old extension stays in `config.json` and its sign-in in
