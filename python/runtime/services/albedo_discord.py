@@ -238,6 +238,15 @@ def is_conversational(raw: dict[str, object]) -> bool:
     )
 
 
+def card(req: dict[str, object]) -> dict[str, object]:
+    """A question card's message body: components alone, pinging nobody."""
+    return {
+        "flags": COMPONENTS_V2,
+        "components": req["components"],
+        "allowed_mentions": NO_MENTIONS,
+    }
+
+
 def user_view(user: dict[str, object]) -> dict[str, object]:
     return {
         "id": str(user.get("id")),
@@ -468,35 +477,32 @@ class Cache:
 
     def __init__(self) -> None:
         self.guilds: dict[str, dict[str, object]] = {}
+        # Role names by role id, by guild.
+        self.roles: dict[str, dict[str, object]] = {}
         self.channels: dict[str, dict[str, object]] = {}
 
     def put_channel(self, guild_id: str | None, channel: dict[str, object]) -> None:
-        resolved_guild = guild_id or _opt_str(channel.get("guild_id"))
         channel_id = str(channel["id"])
-        entry: dict[str, object] = {
+        self.channels[channel_id] = {
             "id": channel_id,
             "name": channel.get("name"),
             "type": channel.get("type"),
             "parent_id": channel.get("parent_id"),
             "position": channel.get("position", 0),
-            "guild_id": resolved_guild,
+            "guild_id": guild_id or _opt_str(channel.get("guild_id")),
         }
-        self.channels[channel_id] = entry
 
     def drop_channel(self, channel_id: str) -> None:
         self.channels.pop(channel_id, None)
 
     def guild_create(self, guild: dict[str, object]) -> None:
         gid = str(guild["id"])
-        self.guilds[gid] = {
-            "id": gid,
-            "name": guild.get("name"),
-            "roles": {
-                str(r["id"]): r.get("name")
-                for r in _list(guild.get("roles"))
-                if isinstance(r, dict)
-            },
+        self.roles[gid] = {
+            str(r["id"]): r.get("name")
+            for r in _list(guild.get("roles"))
+            if isinstance(r, dict)
         }
+        self.guilds[gid] = {"id": gid, "name": guild.get("name")}
         for channel in _list(guild.get("channels")):
             if isinstance(channel, dict):
                 self.put_channel(gid, channel)
@@ -505,35 +511,23 @@ class Cache:
                 self.put_channel(gid, thread)
 
     def put_role(self, guild_id: str, role: dict[str, object]) -> None:
-        guild = self.guilds.get(guild_id)
-        if guild is not None:
-            roles = guild.setdefault("roles", {})
-            if isinstance(roles, dict):
-                roles[str(role["id"])] = role.get("name")
+        if guild_id in self.roles:
+            self.roles[guild_id][str(role["id"])] = role.get("name")
 
     def drop_role(self, guild_id: str, role_id: str) -> None:
-        guild = self.guilds.get(guild_id)
-        if guild is not None:
-            roles = guild.get("roles")
-            if isinstance(roles, dict):
-                roles.pop(role_id, None)
+        self.roles.get(guild_id, {}).pop(role_id, None)
 
     def guild_delete(self, guild_id: str) -> None:
         self.guilds.pop(guild_id, None)
+        self.roles.pop(guild_id, None)
         for cid in [c for c, v in self.channels.items() if v["guild_id"] == guild_id]:
             del self.channels[cid]
 
     def guild_view(self) -> list[dict[str, object]]:
         result: list[dict[str, object]] = []
         for gid, guild in self.guilds.items():
-            listed: list[dict[str, object]] = [
-                {
-                    "id": c["id"],
-                    "name": c["name"],
-                    "type": c["type"],
-                    "parent_id": c["parent_id"],
-                    "position": c["position"],
-                }
+            listed = [
+                {key: c[key] for key in ("id", "name", "type", "parent_id", "position")}
                 for c in self.channels.values()
                 if c["guild_id"] == gid and c["type"] in LISTED_TYPES
             ]
@@ -1089,8 +1083,7 @@ class Bot:
         """Readable names beside mention ids for the model to read back."""
         if "<@" not in content and "<#" not in content:
             return content
-        guild = self.cache.guilds.get(guild_id) if guild_id else None
-        roles = _dict(_dict(guild).get("roles"))
+        roles = self.cache.roles.get(guild_id, {}) if guild_id else {}
 
         def render(match: re.Match[str]) -> str:
             kind, snowflake = match.groups()
@@ -1222,12 +1215,17 @@ class Bot:
             require_reply=req.get("require_reply") is True,
         )
 
-    async def op_dm(self, req: dict[str, object]) -> SentMessages:
+    async def dm_channel(self, user_id: object) -> str:
+        """The bot's DM channel with a person, opened if it was not."""
         channel = await self.rest.call(
-            "POST", "/users/@me/channels", {"recipient_id": str(req["user_id"])}
+            "POST", "/users/@me/channels", {"recipient_id": str(user_id)}
         )
         channel_id = str(channel["id"])
         self.dm_channels.add(channel_id)
+        return channel_id
+
+    async def op_dm(self, req: dict[str, object]) -> SentMessages:
+        channel_id = await self.dm_channel(req["user_id"])
         return await self.post_parts(
             channel_id, str(req["content"]), None, _str_list(req.get("files"))
         )
@@ -1261,35 +1259,17 @@ class Bot:
 
     async def op_card(self, req: dict[str, object]) -> dict[str, str]:
         """Post a question card to a person's DM."""
-        channel = await self.rest.call(
-            "POST", "/users/@me/channels", {"recipient_id": str(req["user_id"])}
-        )
-        channel_id = str(channel["id"])
-        self.dm_channels.add(channel_id)
-        sent = await self.rest.call(
-            "POST",
-            f"/channels/{channel_id}/messages",
-            {
-                "flags": COMPONENTS_V2,
-                "components": req["components"],
-                "allowed_mentions": NO_MENTIONS,
-            },
-        )
+        channel_id = await self.dm_channel(req["user_id"])
+        path = f"/channels/{channel_id}/messages"
+        sent = await self.rest.call("POST", path, card(req))
         return {"id": str(sent["id"]), "channel_id": channel_id}
 
     async def op_edit_card(self, req: dict[str, object]) -> dict[str, bool]:
         """Redraw a card. A message that is gone, or a DM the bot can no longer
         reach, answers `gone` so the daemon stops trying."""
+        path = f"/channels/{req['channel_id']}/messages/{req['message_id']}"
         try:
-            await self.rest.call(
-                "PATCH",
-                f"/channels/{req['channel_id']}/messages/{req['message_id']}",
-                {
-                    "flags": COMPONENTS_V2,
-                    "components": req["components"],
-                    "allowed_mentions": NO_MENTIONS,
-                },
-            )
+            await self.rest.call("PATCH", path, card(req))
         except RestError as error:
             if error.status in (403, 404):
                 return {"gone": True}
@@ -1420,7 +1400,6 @@ class Bot:
             "PUT",
             f"/channels/{req['channel_id']}/messages/{req['message_id']}/reactions/{emoji}/@me",
         )
-        return
 
     async def op_typing(self, req: dict[str, object]) -> None:
         await self.rest.call("POST", f"/channels/{req['channel_id']}/typing")
