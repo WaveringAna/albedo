@@ -6,7 +6,6 @@ import json
 import os
 import pathlib
 import sys
-from typing import NotRequired, TypedDict
 
 import albedo_api
 import albedo_bundle
@@ -14,14 +13,6 @@ import albedo_cells
 import albedo_proc
 
 ADOPTION_FRAME_LIMIT = 1024 * 1024
-
-
-class _AdoptionIdentity(TypedDict):
-    cwd: str
-    run_dir: str
-    modules: str
-    token: str
-    environment: NotRequired[object]
 
 
 def preload(argv: list[str]) -> list[str]:
@@ -80,31 +71,21 @@ def main(bundle: str | None = None) -> None:
             "modules": str() as modules,
             "token": str() as token,
         }:
-            pass
+            environment = spec.get("environment")
         case _:
             raise ValueError("invalid spare adoption identity")
-    identity: _AdoptionIdentity = {
-        "cwd": cwd,
-        "run_dir": run_dir,
-        "modules": modules,
-        "token": token,
-        "environment": spec.get("environment"),
-    }
-    environment = identity.get("environment")
     if not isinstance(environment, dict) or not all(
         isinstance(key, str) and isinstance(value, str)
         for key, value in environment.items()
     ):
         raise ValueError("invalid spare adoption environment")
-    pathlib.Path(identity["run_dir"]).mkdir(mode=0o700, exist_ok=True, parents=True)
-    os.chdir(identity["cwd"])
+    pathlib.Path(run_dir).mkdir(mode=0o700, exist_ok=True, parents=True)
+    os.chdir(cwd)
     os.environ.clear()
     os.environ.update(environment)
     # The ordinary detached handshake still reads the secret from stdin.
-    sys.stdin = io.TextIOWrapper(
-        io.BytesIO((identity["token"] + "\n").encode()), encoding="utf-8"
-    )
-    sys.argv = [sys.argv[0], "--run", identity["run_dir"], identity["modules"]]
+    sys.stdin = io.TextIOWrapper(io.BytesIO((token + "\n").encode()), encoding="utf-8")
+    sys.argv = [sys.argv[0], "--run", run_dir, modules]
     albedo_proc.set_name("kernel")
     albedo_cells.main()
 
