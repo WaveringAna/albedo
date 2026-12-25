@@ -87,6 +87,7 @@ func init() {
 		})},
 		tuishots.State{Name: "agent-add-row", View: loginShot(func(m *Model) { focusLoginRow(m, "add-agy") })},
 		tuishots.State{Name: "agent-form-new", View: loginShot(agentShot("add-agy", nil))},
+		tuishots.State{Name: "agent-form-omp", View: loginShot(agentShot("add-omp", nil), tea.KeyPressMsg{Code: tea.KeyDown})},
 		tuishots.State{Name: "agent-form-other", View: loginShot(agentShot("add-acp", nil), tea.KeyPressMsg{Code: tea.KeyDown}, tea.KeyPressMsg{Code: tea.KeyDown})},
 		tuishots.State{Name: "agent-form-fallback", View: loginShot(agentShot("add-agy", func(m *Model) {
 			m.Agent.Focus = len(agentFields) - 1

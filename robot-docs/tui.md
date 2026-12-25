@@ -335,17 +335,20 @@ ends with a row that adds an account, and a service with two or more accounts
 numbers them and shows its rotation mode on the section rule.
 
 With no accounts, keys, or setups, the screen shows first-run choices from the
-daemon's model sign-ins followed by **Antigravity**, **API key or endpoint**,
-**Other ACP agent** and **MCP servers**. In `/accounts`, **tool sign-ins** opens
-service accounts when a service is available.
+daemon's model sign-ins followed by **API key or endpoint**, the agents Albedo
+knows (**Antigravity** and **omp**), **Other ACP agent** and **MCP servers**. In
+`/accounts`, **tool sign-ins** opens service accounts when a service is
+available.
 
 **ACP agents** lists each setup an [external agent](acp-client.md) runs, with
 the Gemini mark (`✦`) for Antigravity, its model and its command. Enter edits
-how it starts and ctrl+x removes it. The section ends with **add Antigravity**
-while none is saved, and **add another ACP agent**. With no agent setup,
-**Antigravity** and **Other ACP agent** wait under **sign in to more**. Both are
-`customProviders` rows with an `Agent` (`add-agy` starts from `agy acp`), so
-they ask for a name and then open
+how it starts and ctrl+x removes it. The section ends with an add row for each
+known agent no setup runs yet, and **add another ACP agent**. With no agent
+setup, the known agents and **Other ACP agent** wait under **sign in to more**.
+Each is a `customProviders` row with an `Agent`, whose command and `Flavor` the
+form starts from. `knownAgents` is the rows that name a flavor, and the form's
+**agent** choice, the lists and the labels all read it. These rows ask for a
+name and then open
 [`agentForm`](../cli/internal/tui/screens/settings/accounts/login_provider.go)
 (`StepAgent`) instead of an endpoint and a key. The form holds the command, the
 kind of agent, the environment and the fallback of the profile's

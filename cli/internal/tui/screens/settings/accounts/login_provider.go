@@ -18,12 +18,15 @@ import (
 	"albedo/cli/internal/tui/screens/settings/forms"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type customProvider struct {
 	// Agent makes the row an external agent's: the form starts from it and
 	// asks for no endpoint or key, since the agent signs in by itself.
-	Agent         *config.Agent
+	Agent *config.Agent
+	// AgentSignIn is what a person does to sign in to the agent by hand.
+	AgentSignIn   string
 	ID            string
 	Label         string
 	Detail        string
@@ -226,16 +229,27 @@ var customProviders = []customProvider{
 	{
 		ID:            "add-agy",
 		Label:         "Antigravity",
-		Detail:        antigravityBlurb,
+		Detail:        "Gemini and Claude models",
 		Extension:     "acp",
 		DefaultName:   "agy",
 		FixedProtocol: "responses",
 		Agent:         &config.Agent{Command: []string{"agy", "acp"}, Flavor: config.AgentAntigravity},
+		AgentSignIn:   "run `agy login`",
 	},
 	{
-		ID:            "add-acp",
+		ID:            "add-omp",
+		Label:         "omp",
+		Detail:        "the oh-my-pi coding agent",
+		Extension:     "acp",
+		DefaultName:   "omp",
+		FixedProtocol: "responses",
+		Agent:         &config.Agent{Command: []string{"omp", "acp"}, Flavor: config.AgentOhMyPi},
+		AgentSignIn:   "run `omp` and use `/login`",
+	},
+	{
+		ID:            otherAgentRow,
 		Label:         "Other ACP agent",
-		Detail:        otherAgentBlurb,
+		Detail:        "any CLI that speaks the Agent Client Protocol",
 		Extension:     "acp",
 		DefaultName:   "agent",
 		FixedProtocol: "responses",
@@ -296,6 +310,29 @@ func customProviderByID(id string) (customProvider, bool) {
 		}
 	}
 	return customProvider{}, false
+}
+
+// knownAgents are the rows of the agents the daemon starts in a way of their
+// own, one for each flavor.
+func knownAgents() []customProvider {
+	var known []customProvider
+	for _, p := range customProviders {
+		if p.Agent != nil && p.Agent.Flavor != "" {
+			known = append(known, p)
+		}
+	}
+	return known
+}
+
+// agentLabel is what the clients call an agent of flavor, or "other" for one
+// with none.
+func agentLabel(flavor string) string {
+	for _, p := range knownAgents() {
+		if p.Agent.Flavor == flavor {
+			return p.Label
+		}
+	}
+	return cmp.Or(flavor, "other")
 }
 
 // customFor finds the api-key provider row for an extension, the first row
@@ -561,7 +598,7 @@ type agentForm struct {
 	Models []string
 	// Name is the profile; Editing says it is saved already.
 	Name string
-	// Flavor is config.AgentAntigravity, or empty for any other agent.
+	// Flavor is a known agent's, or empty for any other agent.
 	Flavor string
 	// Fallback is the profile chosen from Fallbacks, or empty for none.
 	Fallback  string
@@ -591,7 +628,7 @@ var agentFields = []string{agentCommand, agentKind, agentEnv, agentFallback}
 
 // agentSignIn says where an agent's credentials come from, since no step
 // of the form asks for any.
-const agentSignIn = "The agent keeps its own sign-in, and albedo keeps no key or account for it. Saving asks the agent which models it has. One that is not signed in opens its sign-in in a browser on the daemon's machine. " + agentSecrets
+const agentSignIn = "The agent keeps its own sign-in, and albedo keeps no key or account for it. Saving asks the agent which models it has. One that is not signed in may open its sign-in in a browser on the daemon's machine. " + agentSecrets
 
 // agentEditing is agentSignIn for a saved setup, whose form saves without
 // asking the agent anything.
@@ -644,12 +681,10 @@ func (f *agentForm) update(msg tea.Msg) (submit bool, cmd tea.Cmd) {
 	}
 	switch f.current() {
 	case agentKind:
-		if forms.IsToggleKey(msg) {
-			f.Flavor = map[string]string{"": config.AgentAntigravity, config.AgentAntigravity: ""}[f.Flavor]
-		}
+		f.Flavor = cycled(msg, agentFlavors(), f.Flavor)
 		return false, nil
 	case agentFallback:
-		f.cycleFallback(msg)
+		f.Fallback = cycled(msg, append([]string{""}, f.Fallbacks...), f.Fallback)
 		return false, nil
 	}
 	input := f.Inputs[f.current()]
@@ -658,19 +693,46 @@ func (f *agentForm) update(msg tea.Msg) (submit bool, cmd tea.Cmd) {
 	return false, cmd
 }
 
-// cycleFallback steps through no fallback and each profile that can be one.
-func (f *agentForm) cycleFallback(msg tea.Msg) {
+// agentFlavors are the kinds of agent the form offers, the empty one last.
+func agentFlavors() []string {
+	var flavors []string
+	for _, p := range knownAgents() {
+		flavors = append(flavors, p.Agent.Flavor)
+	}
+	return append(flavors, "")
+}
+
+// cycled is the choice a key moves to from current: the next one for right
+// and space, the previous for left, and current for any other key.
+func cycled(msg tea.Msg, choices []string, current string) string {
 	key, ok := msg.(tea.KeyPressMsg)
 	if !ok {
-		return
+		return current
 	}
 	step := map[string]int{"left": -1, "right": 1, "space": 1}[key.String()]
 	if step == 0 {
-		return
+		return current
 	}
-	choices := append([]string{""}, f.Fallbacks...)
-	at := max(0, slices.Index(choices, f.Fallback))
-	f.Fallback = choices[(at+step+len(choices))%len(choices)]
+	at := max(0, slices.Index(choices, current))
+	return choices[(at+step+len(choices))%len(choices)]
+}
+
+// kinds lists the kinds of agent with the chosen one marked, or that one
+// alone when they do not fit width.
+func (f *agentForm) kinds(width int) string {
+	chosen := "‹" + agentLabel(f.Flavor) + "›"
+	var labels []string
+	for _, flavor := range agentFlavors() {
+		if flavor == f.Flavor {
+			labels = append(labels, chosen)
+		} else {
+			labels = append(labels, agentLabel(flavor))
+		}
+	}
+	if all := strings.Join(labels, "  "); ansi.StringWidth(all) <= width {
+		return all
+	}
+	return chosen
 }
 
 // agent is the form as a profile's agent, or what is wrong with an answer.
@@ -708,6 +770,7 @@ func (f *agentForm) agent() (config.Agent, error) {
 
 // view is the form's rows and, beneath them, where the agent signs in.
 func (f *agentForm) view(width int, pick *terminalui.RowPick) []string {
+	const pad = 13
 	f.Fit(width - 16)
 	title := "add agent setup"
 	if f.Editing {
@@ -718,7 +781,7 @@ func (f *agentForm) view(width int, pick *terminalui.RowPick) []string {
 		var value string
 		switch key {
 		case agentKind:
-			value = map[string]string{config.AgentAntigravity: "‹Antigravity›  other", "": " Antigravity  ‹other›"}[f.Flavor]
+			value = f.kinds(width - pad - 2)
 		case agentFallback:
 			value = "‹" + cmp.Or(f.Fallback, "none") + "›"
 			if len(f.Fallbacks) == 0 {
@@ -726,10 +789,6 @@ func (f *agentForm) view(width int, pick *terminalui.RowPick) []string {
 			}
 		default:
 			value = f.Inputs[key].View()
-		}
-		pad := 13
-		if key == agentKind && f.Flavor == "" {
-			pad = 12
 		}
 		pick.Row(len(rows), i, f.Focus)
 		rows = append(rows, forms.Row(i == f.Focus, key, pad, value, width))
@@ -756,8 +815,11 @@ func (f *agentForm) footer(render chrome.FooterRenderer, width int) string {
 	case agentCommand:
 		note = "the program and its arguments"
 	case agentKind:
-		own = []chrome.Hint{{Key: chrome.HorizontalKeys, Does: "Antigravity or other"}}
-		note = "agy takes albedo's prompt for its own"
+		own = []chrome.Hint{{Key: chrome.HorizontalKeys, Does: "choose"}}
+		note = "albedo's python replaces its own tools"
+		if f.Flavor == "" {
+			note = "any other agent keeps its own tools"
+		}
 	case agentEnv:
 		note = "optional · KEY=$VAR reads the daemon's VAR"
 	case agentFallback:
@@ -951,7 +1013,7 @@ func (m *Model) agentFooter(render chrome.FooterRenderer, width int) string {
 func agentFacts(agent config.Agent) []loginFact {
 	facts := []loginFact{{"agent", forms.JoinCommand(agent.Command[0], agent.Command[1:])}, {"signs in", "by itself"}}
 	if agent.Flavor != "" {
-		facts = append(facts, loginFact{"kind", agent.Flavor})
+		facts = append(facts, loginFact{"kind", agentLabel(agent.Flavor)})
 	}
 	if agent.Mode != "" {
 		facts = append(facts, loginFact{"mode", agent.Mode})

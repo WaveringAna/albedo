@@ -88,7 +88,7 @@ func init() {
 		tuishots.State{Name: "more-row", View: accountsShot(func(m *Model) { focusLoginRow(m, "more:kimi") })},
 		tuishots.State{Name: "key-providers", View: accountsShot(nil, pickSelectMsg{ID: rowKeys})},
 		tuishots.State{Name: "albedo-row", View: accountsShot(func(m *Model) { focusLoginRow(m, rowNewKey+albedoRow) })},
-		tuishots.State{Name: "agent-row", View: accountsShot(func(m *Model) { focusLoginRow(m, rowNewAgent+antigravityRow) })},
+		tuishots.State{Name: "agent-row", View: accountsShot(func(m *Model) { focusLoginRow(m, rowNewAgent+"add-agy") })},
 		tuishots.State{Name: "agent-setups", View: accountsShot(func(m *Model) {
 			agentProfile(m)
 			m.MCPServers = map[string]config.MCPServer{
@@ -97,6 +97,13 @@ func init() {
 			}
 			m.buildChoosePicker()
 			focusLoginRow(m, rowAgent+"agy")
+		})},
+		tuishots.State{Name: "agent-row-omp", View: accountsShot(func(m *Model) { focusLoginRow(m, rowNewAgent+"add-omp") })},
+		tuishots.State{Name: "agent-setups-known", View: accountsShot(func(m *Model) {
+			agentProfile(m)
+			m.Profiles.Providers["omp"] = config.Settings{Extension: "acp", Model: "anthropic/claude-opus-5-5", Protocol: "responses", Agent: &config.Agent{Command: []string{"omp", "acp"}, Flavor: config.AgentOhMyPi}}
+			m.buildChoosePicker()
+			focusLoginRow(m, rowAgent+"omp")
 		})},
 		tuishots.State{Name: "advanced-row", View: accountsShot(func(m *Model) { focusLoginRow(m, "advanced") })},
 		tuishots.State{Name: "advanced-open", View: accountsShot(func(m *Model) { *m, _ = m.Update(pickSelectMsg{ID: rowAdvanced}) })},

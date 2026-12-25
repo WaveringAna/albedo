@@ -43,13 +43,10 @@ const nexusRenewNote = "Sign in as the same user to keep your place in the rotat
 // keyBlurb is what the API key group can reach.
 const keyBlurb = "OpenRouter, Mistral, Bedrock…"
 
-// The agents a setup can start from the accounts list: Antigravity first,
-// with the Gemini mark, then any other program that speaks ACP.
 const (
-	antigravityRow   = "add-agy"
-	otherAgentRow    = "add-acp"
-	antigravityBlurb = "Gemini and Claude models"
-	otherAgentBlurb  = "any CLI that speaks the Agent Client Protocol"
+	// otherAgentRow sets up a program that speaks ACP and is none of
+	// knownAgents.
+	otherAgentRow = "add-acp"
 	// geminiMark stands in for Gemini's four-pointed star.
 	geminiMark = "✦"
 )
@@ -598,11 +595,13 @@ func (m *Model) agentNames() []string {
 	return names
 }
 
-// agentTitle is what the list calls an agent setup: Antigravity for the one
-// it suggests, else the setup's name.
+// agentTitle is what the list calls an agent setup: a known agent's label
+// under the name its row suggests, else the setup's name.
 func agentTitle(name string, agent config.Agent) string {
-	if name == "agy" && agent.Flavor == config.AgentAntigravity {
-		return "Antigravity"
+	for _, p := range knownAgents() {
+		if p.DefaultName == name && p.Agent.Flavor == agent.Flavor {
+			return p.Label
+		}
 	}
 	return name
 }
@@ -611,24 +610,29 @@ func agentTitle(name string, agent config.Agent) string {
 // agents wait under "sign in to more" instead.
 func (m *Model) agentRows(titles map[string]func(int) string) ([]widgets.ListRow, []widgets.ListRow) {
 	names := m.agentNames()
+	other, _ := customProviderByID(otherAgentRow)
 	if len(names) == 0 {
-		return nil, []widgets.ListRow{
-			m.moreRow(rowNewAgent+antigravityRow, "Antigravity", antigravityBlurb, m.newAgentPane(antigravityRow)),
-			m.moreRow(rowNewAgent+otherAgentRow, "Other ACP agent", otherAgentBlurb, m.newAgentPane(otherAgentRow)),
+		var more []widgets.ListRow
+		for _, p := range append(knownAgents(), other) {
+			more = append(more, m.moreRow(rowNewAgent+p.ID, p.Label, p.Detail, newAgentPane(p)))
 		}
+		return nil, more
 	}
 	titles[sectionACP] = func(width int) string { return accountsRule(sectionACP, len(names), "", width) }
-	rows := make([]widgets.ListRow, 0, len(names)+2)
-	antigravity := false
+	known := knownAgents()
+	rows := make([]widgets.ListRow, 0, len(names)+len(known)+1)
+	saved := map[string]bool{}
 	for _, name := range names {
 		settings := m.Profiles.Providers[name]
-		antigravity = antigravity || settings.Agent.Flavor == config.AgentAntigravity
+		saved[settings.Agent.Flavor] = true
 		rows = append(rows, m.agentRow(name, settings))
 	}
-	if !antigravity {
-		rows = append(rows, m.addRow(rowNewAgent+antigravityRow, sectionACP, "add Antigravity", m.newAgentPane(antigravityRow)))
+	for _, p := range known {
+		if !saved[p.Agent.Flavor] {
+			rows = append(rows, m.addRow(rowNewAgent+p.ID, sectionACP, "add "+p.Label, newAgentPane(p)))
+		}
 	}
-	return append(rows, m.addRow(rowNewAgent+otherAgentRow, sectionACP, "add another ACP agent", m.newAgentPane(otherAgentRow))), nil
+	return append(rows, m.addRow(rowNewAgent+other.ID, sectionACP, "add another ACP agent", newAgentPane(other))), nil
 }
 
 // agentRow is one agent setup: its mark, name, model and command.
@@ -666,14 +670,14 @@ func (m *Model) agentRow(name string, settings config.Settings) widgets.ListRow 
 	}
 }
 
-// newAgentPane says what choosing an agent row sets up.
-func (m *Model) newAgentPane(id string) func(int) []string {
+// newAgentPane says what choosing the agent row p sets up.
+func newAgentPane(p customProvider) func(int) []string {
 	return func(width int) []string {
-		p, _ := customProviderByID(id)
 		lines := widgets.PaneTitle(p.Label, p.Detail, width)
 		note := "enter names the setup, then asks for the command that starts the agent."
-		if id == antigravityRow {
-			note = "enter names the setup and starts it from `agy acp`. Antigravity signs in by itself: run `agy login` once if it asks."
+		if command := p.Agent.Command; len(command) > 0 {
+			note = "enter names the setup and starts it from `" + strings.Join(command, " ") + "`. " +
+				p.Label + " keeps its own sign-in: " + p.AgentSignIn + " once if it asks."
 		}
 		return append(lines, widgets.PaneNote(note, width)...)
 	}
@@ -1364,11 +1368,13 @@ func (m *Model) firstRunRows() []loginItem {
 	albedo, _ := customProviderByID(albedoRow)
 	rows = append(rows,
 		loginItem{ID: rowNewKey + albedoRow, Label: albedo.Label, Detail: albedo.Detail},
-		loginItem{ID: rowNewAgent + antigravityRow, Label: "Antigravity", Detail: antigravityBlurb},
 		loginItem{ID: rowKeys, Label: "API key or endpoint", Detail: keyBlurb},
-		loginItem{ID: rowNewAgent + otherAgentRow, Label: "Other ACP agent", Detail: otherAgentBlurb},
-		loginItem{ID: rowMCP, Label: "MCP servers", Detail: "tool servers every session can reach"},
 	)
+	other, _ := customProviderByID(otherAgentRow)
+	for _, p := range append(knownAgents(), other) {
+		rows = append(rows, loginItem{ID: rowNewAgent + p.ID, Label: p.Label, Detail: p.Detail})
+	}
+	rows = append(rows, loginItem{ID: rowMCP, Label: "MCP servers", Detail: "tool servers every session can reach"})
 	if m.destination == "" && (slices.ContainsFunc(m.SignIns, func(s daemon.SignIn) bool { return s.Kind == "service" }) || slices.ContainsFunc(m.Accounts, func(a daemon.Account) bool { return a.Kind == "service" })) {
 		rows = append(rows, loginItem{ID: sectionTools, Label: sectionTools, Detail: "accounts used by extensions"})
 	}

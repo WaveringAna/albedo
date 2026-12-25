@@ -69,7 +69,8 @@ type Agent struct {
 	Env map[string]*AgentValue `json:"env,omitempty"`
 	// Mode is the agent's mode option. Empty keeps the agent's own.
 	Mode string `json:"mode,omitempty"`
-	// Flavor is AgentAntigravity for agy and empty for any other agent.
+	// Flavor names an agent the daemon starts in a way of its own, and is
+	// empty for any other agent.
 	Flavor string `json:"flavor,omitempty"`
 	// Fallback names the profile that sends the session's own requests, such
 	// as titles.
@@ -87,8 +88,11 @@ type AgentValue struct {
 	FromEnv bool   `json:"fromEnv,omitempty"`
 }
 
-// AgentAntigravity is the flavor of Google's Antigravity CLI, agy.
-const AgentAntigravity = "antigravity"
+// The flavors a saved agent can have: Google's `agy acp` and `omp acp`.
+const (
+	AgentAntigravity = "antigravity"
+	AgentOhMyPi      = "omp"
+)
 
 var agentVariableRegex = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,255}$`)
 
