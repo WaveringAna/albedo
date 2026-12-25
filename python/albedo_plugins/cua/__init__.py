@@ -7,34 +7,11 @@ alive across cells and are reaped automatically when the kernel exits or calls
 `cua_spaces` and appear as `cua.spaces`.
 """
 
-from albedo_plugins.cua.api import (
-    Cua as Cua,
-)
-from albedo_plugins.cua.api import (
-    Window as Window,
-)
-from albedo_plugins.cua.api import (
-    cua as cua,
-)
-from albedo_plugins.cua.api import (
-    setup as setup,
-)
-from albedo_plugins.cua.driver import _settings as _settings
-from albedo_plugins.cua.driver import configured as configured
-from albedo_plugins.cua.observation import (
-    Observation as Observation,
-)
-from albedo_plugins.cua.observation import (
-    find as find,
-)
-from albedo_plugins.cua.observation import (
-    one as one,
-)
-from albedo_plugins.cua.observation import (
-    render as render,
-)
+from albedo_plugins.cua.api import Cua, Window, cua, setup
+from albedo_plugins.cua.driver import _settings, configured
+from albedo_plugins.cua.observation import Observation, find, one, render
 from albedo_plugins.cua_context import STATE as _STATE
-from albedo_plugins.cua_context import CuaError as CuaError
+from albedo_plugins.cua_context import CuaError
 lazy import albedo_ws as albedo_ws
 
 __all__ = [
