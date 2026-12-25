@@ -15,7 +15,7 @@ import sys
 import types
 from collections.abc import Iterator, Sized
 from pathlib import Path
-from typing import BinaryIO, Protocol, TypeGuard, override
+from typing import BinaryIO, TypeGuard, override
 
 import albedo_api
 import albedo_capture
@@ -58,13 +58,6 @@ def _measure(value: object) -> int:
         return sys.getsizeof(value)
     shallow = sys.getsizeof(value)
     return shallow + (each * len(value) // len(items) if items else 0)
-
-
-class _SpillCodec(Protocol):
-    """The shared state codec may use dill to reopen older spills."""
-
-    def load(self, file: BinaryIO) -> object: ...
-    def dump(self, value: object, file: BinaryIO) -> None: ...
 
 
 class Paged:

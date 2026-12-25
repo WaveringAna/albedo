@@ -13,7 +13,6 @@ from pydantic import BaseModel
 
 import albedo_api
 import albedo_cells
-import albedo_spill
 from albedo_plugins import (
     agents,
     artifacts,
@@ -83,7 +82,6 @@ def _framework_and_api_symbols(
         python_api.attach_image,
         # Types referenced by stringified typing.cast("...", ...) calls (TC006)
         albedo_api.PythonPlugin,
-        albedo_spill._SpillCodec,
         # Protobuf field-type constants exercised by cua_spaces tests
         cua_spaces.UINT64,
         cua_spaces.UINT32,
