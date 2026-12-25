@@ -3,10 +3,11 @@
 import asyncio
 import collections
 import dataclasses
+import functools
 import inspect
 import secrets
 import traceback
-from collections.abc import Callable, Coroutine, Mapping, Sequence
+from collections.abc import Callable, Coroutine, Iterable, Mapping, Sequence
 from typing import NoReturn
 
 import albedo_api
@@ -30,9 +31,13 @@ def _raise_failed(value: object) -> NoReturn:
     raise RuntimeError(str(value))
 
 
-def _mirror_state(obj: object, capture: Capture) -> dict[str, object]:
+def _mirror_state(obj: object, capture: object = None) -> dict[str, object] | None:
     """One snapshot of a captured object: what the owner's tail() and poll()
-    answer from."""
+    answer from; None for an object without a capture."""
+    if capture is None:
+        capture = getattr(obj, "capture", None)
+    if not isinstance(capture, Capture):
+        return None
     tail = capture.tail(MIRROR_TAIL)
     return {
         "job": getattr(obj, "id", None),
@@ -45,41 +50,48 @@ def _mirror_state(obj: object, capture: Capture) -> dict[str, object]:
     }
 
 
-def _method(base: object, name: str) -> object:
-    """The attribute path `name` names on a live or pending object."""
+def _path(name: str) -> list[str]:
+    """The attribute names an owner invoke's dotted `name` addresses."""
     parts = name.split(".") if name else []
     if not all(part.isidentifier() and not part.startswith("_") for part in parts):
         raise ValueError(f"unaddressable owner invoke: {name!r}")
-    call = base
-    for part in parts:
-        call = getattr(call, part)
-    return call
+    return parts
+
+
+def _method(base: object, name: str) -> object:
+    """The attribute path `name` names on a live or pending object."""
+    return functools.reduce(getattr, _path(name), base)
+
+
+def _error_reply(
+    call_id: str, ename: str, evalue: str, lines: list[str], **extra: object
+) -> dict[str, object]:
+    error = {"ename": ename, "evalue": evalue, "traceback": lines}
+    return {"id": call_id, "ok": False, **extra, "error": error}
 
 
 def _failed_reply(call_id: str, error: BaseException) -> dict[str, object]:
     if isinstance(error, asyncio.CancelledError):
         # The owner cancelled its wait; the remote effect may continue, and the
         # live reference (a running job, for instance) stays addressable.
-        return {
-            "id": call_id,
-            "ok": False,
-            "cancelled": True,
-            "error": {
-                "ename": "CancelledError",
-                "evalue": "the owner cancelled this wait; the remote effect "
-                "may continue and its reference stays addressable",
-                "traceback": [],
-            },
-        }
-    return {
-        "id": call_id,
-        "ok": False,
-        "error": {
-            "ename": type(error).__name__,
-            "evalue": str(error)[:8192],
-            "traceback": "".join(traceback.format_exception(error)).splitlines()[-8:],
-        },
-    }
+        cancelled = (
+            "the owner cancelled this wait; the remote effect "
+            "may continue and its reference stays addressable"
+        )
+        return _error_reply(call_id, "CancelledError", cancelled, [], cancelled=True)
+    ename, evalue = type(error).__name__, str(error)[:8192]
+    lines = "".join(traceback.format_exception(error)).splitlines()[-8:]
+    return _error_reply(call_id, ename, evalue, lines)
+
+
+def _settle(
+    future: asyncio.Future[tuple[bool, object]] | None,
+    failure: BaseException | None,
+    result: object,
+) -> None:
+    """Resolve a pending target with its call's result or failure."""
+    if future is not None and not future.done():
+        future.set_result((failure is None, failure if failure is not None else result))
 
 
 def _make_chain(
@@ -157,8 +169,7 @@ class OwnerInvoker:
         self._live.move_to_end(key)
         while len(self._live) > LIVE_LIMIT:
             self._live.popitem(last=False)
-        capture = getattr(value, "capture", None)
-        if isinstance(capture, Capture):
+        if isinstance(capture := getattr(value, "capture", None), Capture):
             _ = self._spawn(self._mirror(key, value, capture))
         return key
 
@@ -178,8 +189,10 @@ class OwnerInvoker:
             else:
                 quiet += 1
             finished = getattr(obj, "exit_code", None)
-            if changed or (finished is not None and quiet <= 1):
-                self._send_mirror(key, _mirror_state(obj, capture))
+            if (changed or (finished is not None and quiet <= 1)) and (
+                state := _mirror_state(obj, capture)
+            ) is not None:
+                self._send_mirror(key, state)
             if finished is not None and quiet >= 3:
                 return
 
@@ -197,48 +210,26 @@ class OwnerInvoker:
         remote call would be the same computation plus a network fee, and retaining
         it would evict live references worth keeping.
         """
+        reply: dict[str, object] = {"id": call_id, "ok": True}
         try:
             wire = encode(result)
             # As the link writes it, so a value that passes here is one it sends.
             encoded = albedo_link.encode(wire)
         except Unencodable, TypeError, ValueError, RecursionError:
-            reply: dict[str, object] = {
-                "id": call_id,
-                "ok": True,
-                "handle": self._retain(result),
-            }
-            if state is not None:
-                reply["state"] = state
-            return reply
+            reply["handle"] = self._retain(result)
+            return reply if state is None else {**reply, "state": state}
         if len(encoded) > MAX_RESULT_BYTES:
-            return {
-                "id": call_id,
-                "ok": False,
-                "error": {
-                    "ename": "RemoteValueError",
-                    "evalue": f"result is {len(encoded)} bytes, over the "
-                    f"{MAX_RESULT_BYTES}-byte ceiling",
-                    "traceback": [],
-                },
-            }
+            limit = f"{MAX_RESULT_BYTES}-byte ceiling"
+            evalue = f"result is {len(encoded)} bytes, over the {limit}"
+            return _error_reply(call_id, "RemoteValueError", evalue, [])
         typed = (isinstance(result, list) and type(result) is not list) or (
             dataclasses.is_dataclass(result) and not isinstance(result, type)
         )
-        if typed:
-            return {
-                "id": call_id,
-                "ok": True,
-                "handle": self._retain(result),
-                "value": wire,
-            }
-        if state is not None:
-            return {
-                "id": call_id,
-                "ok": True,
-                "handle": self._retain(result),
-                "state": state,
-            }
-        return {"id": call_id, "ok": True, "value": wire}
+        if typed or state is not None:
+            reply["handle"] = self._retain(result)
+        if not typed and state is not None:
+            return {**reply, "state": state}
+        return {**reply, "value": wire}
 
     def _resolve_owner_ref(self, ref: str) -> object:
         obj = self._live.get(ref)
@@ -298,9 +289,7 @@ class OwnerInvoker:
 
     def _resolve(self, name: str) -> object:
         """The callable a namespace-path invoke addresses; handles resolve first."""
-        parts = name.split(".") if name else []
-        if not all(part.isidentifier() and not part.startswith("_") for part in parts):
-            raise ValueError(f"unaddressable owner invoke: {name!r}")
+        parts = _path(name)
         obj = self._namespace.get(parts[0]) if parts else None
         if obj is None:
             raise LookupError(
@@ -308,9 +297,7 @@ class OwnerInvoker:
                 + repr(parts[0] if parts else name)
                 + "; rem.tools() lists what exists"
             )
-        for part in parts[1:]:
-            obj = getattr(obj, part)
-        return obj
+        return functools.reduce(getattr, parts[1:], obj)
 
     async def _target_object(self, target: object) -> object | None:
         """The object a target names: a live reference, pending result, or nothing.
@@ -331,11 +318,10 @@ class OwnerInvoker:
     def _mirror_base(self, base: object) -> None:
         """A call such as text() can see its job end, and the owner reads
         exit_code from the mirror, so the job's state goes ahead of the reply."""
-        capture = getattr(base, "capture", None)
-        if isinstance(capture, Capture):
+        if isinstance(capture := getattr(base, "capture", None), Capture):
             key = next((key for key, held in self._live.items() if held is base), None)
-            if key is not None:
-                self._send_mirror(key, _mirror_state(base, capture))
+            if key is not None and (state := _mirror_state(base, capture)) is not None:
+                self._send_mirror(key, state)
 
     async def _resolve_chained(
         self, call_id: str, *, ok: bool, value: object, base: object
@@ -346,9 +332,7 @@ class OwnerInvoker:
         if inspect.isawaitable(result) and not isinstance(result, tuple(self._handles)):
             result = await result
         self._mirror_base(base)
-        capture = getattr(result, "capture", None)
-        state = _mirror_state(result, capture) if isinstance(capture, Capture) else None
-        return result, self._invoke_reply(call_id, result, state)
+        return result, self._invoke_reply(call_id, result, _mirror_state(result))
 
     async def _finish_chained(
         self, call_id: str, *, ok: bool, value: object, base: object
@@ -365,29 +349,27 @@ class OwnerInvoker:
             failure = error
             reply = _failed_reply(call_id, error)
         finally:
-            if future is not None and not future.done():
-                future.set_result(
-                    (failure is None, failure if failure is not None else result)
-                )
+            _settle(future, failure, result)
         self._send_invoked(reply)
+
+    async def _call_args(
+        self, args: Iterable[object], kwargs: Mapping[str, object]
+    ) -> tuple[list[object], dict[str, object]]:
+        """An invoke's or a chained call's arguments, resolved."""
+        return [await self._owner_args(item) for item in args], {
+            key: await self._owner_args(item) for key, item in kwargs.items()
+        }
 
     async def _resolve_chain_entries(
         self, message: albedo_api.Invoke
     ) -> list[tuple[str, str, str, list[object], dict[str, object]]]:
         chain: list[tuple[str, str, str, list[object], dict[str, object]]] = []
         for entry in message.get("then", []):
-            chain.append(
-                (
-                    entry["id"],
-                    entry["target"]["pending"],
-                    entry["name"],
-                    [await self._owner_args(item) for item in entry.get("args", ())],
-                    {
-                        key: await self._owner_args(item)
-                        for key, item in entry.get("kwargs", {}).items()
-                    },
-                )
+            head = (entry["id"], entry["target"]["pending"], entry["name"])
+            args, kwargs = await self._call_args(
+                entry.get("args", ()), entry.get("kwargs", {})
             )
+            chain.append((*head, args, kwargs))
         return chain
 
     async def _execute_owner_invoke(
@@ -412,13 +394,9 @@ class OwnerInvoker:
             else:
                 name = message.get("name", "")
                 call = self._resolve(name) if base is None else _method(base, name)
-                args = [
-                    await self._owner_args(item) for item in message.get("args", [])
-                ]
-                kwargs = {
-                    key: await self._owner_args(item)
-                    for key, item in message.get("kwargs", {}).items()
-                }
+                args, kwargs = await self._call_args(
+                    message.get("args", []), message.get("kwargs", {})
+                )
                 # Chained arguments resolve first: once the call is made, its
                 # chain must follow with nothing awaited in between.
                 chain = await self._resolve_chain_entries(message)
@@ -431,11 +409,7 @@ class OwnerInvoker:
                     result = await result
                 self._mirror_base(base)
                 chained = _make_chain(call_id, (True, result), chain)
-            capture = getattr(result, "capture", None)
-            state = (
-                _mirror_state(result, capture) if isinstance(capture, Capture) else None
-            )
-            return result, state, chained
+            return result, _mirror_state(result), chained
 
     async def serve(self, message: albedo_api.Invoke) -> None:
         """One owner tool call: resolve, call, await by the cell rule, reply once.
@@ -480,10 +454,7 @@ class OwnerInvoker:
             reply = self._invoke_reply(call_id, result, state)
         finally:
             self._tasks.pop(call_id, None)
-            if not future.done():
-                future.set_result(
-                    (failure is None, failure if failure is not None else result)
-                )
+            _settle(future, failure, result)
         self._send_invoked(reply)
         if chained is None:
             # The call failed before its chain was made: each chained call fails
