@@ -648,7 +648,37 @@ class Mcp:
             await _PROGRESS.pop(key).end()
 
 
-class Events:
+class _Routes:
+    """Calls on one kind of route, a configured server's and an editor's."""
+
+    _routes: tuple[str, ...]
+
+    def __init__(self, host: Host, error: type[Exception]) -> None:
+        self._host = host
+        self._error = error
+
+    async def _first(self, method: str, given: dict[str, object]) -> object:
+        return await _first(
+            lambda route: self._host(f"{route}.{method}", given),
+            self._error,
+            self._routes,
+        )
+
+    async def _removed(self, given: dict[str, object]) -> bool:
+        """Unsubscribe on every route; True when any held the subscription."""
+        answers = await _each(
+            self._host, self._error, self._routes, "unsubscribe", given
+        )
+        return any(bool(removed) for removed in answers)
+
+    async def _subscriptions(self) -> builtins.list[Record]:
+        answers = await _each(
+            self._host, self._error, self._routes, "subscriptions", {}
+        )
+        return _joined(answers, f"{self._routes[0]}.subscriptions")
+
+
+class Events(_Routes):
     """Session MCP event subscriptions, delivered by the daemon.
 
     `list()` discovers a server's event types; `subscribe()` saves a
@@ -671,16 +701,7 @@ class Events:
     cursor. `clear_filter(id)` notifies about every occurrence again.
     """
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
-        self._host = host
-        self._error = error
-
-    async def _first(self, method: str, given: dict[str, object]) -> object:
-        return await _first(
-            lambda route: self._host(f"{route}.{method}", given),
-            self._error,
-            EVENT_ROUTES,
-        )
+    _routes = EVENT_ROUTES
 
     async def list(self, server: str) -> builtins.list[Record]:
         """A server's event types: each `name`, `description`, `delivery`,
@@ -716,11 +737,9 @@ class Events:
     async def unsubscribe(self, id: str) -> bool:
         """Remove one subscription by the `id` `subscribe()` or
         `subscriptions()` gave; True when it was there."""
-        answers = await _each(
-            self._host, self._error, EVENT_ROUTES, "unsubscribe", {"id": id}
-        )
+        removed = await self._removed({"id": id})
         _FILTERS.pop(id, None)
-        return any(bool(removed) for removed in answers)
+        return removed
 
     async def set_filter(self, id: str, fn: Callable[[object], object]) -> Record:
         """Notify the agent about a subscription's occurrences only when
@@ -759,10 +778,7 @@ class Events:
         event name, arguments, cursor, `next_at`, `status`, `detail`, and
         `truncated`. One whose extension (`mcp` or `editor-mcp`) the session
         has off is `unavailable`, and `unsubscribe()` still removes it."""
-        answers = await _each(
-            self._host, self._error, EVENT_ROUTES, "subscriptions", {}
-        )
-        return _joined(answers, "mcp_events.subscriptions")
+        return await self._subscriptions()
 
 
 def _identifier(value: str) -> str:
@@ -794,7 +810,7 @@ def _method(mcp: Mcp, item: Operation) -> _McpMethod:
     return call
 
 
-class Channels:
+class Channels(_Routes):
     """The channel servers this session listens to. A configured server whose
     settings turn `channel` on, or an ACP editor's server whose name the mcp
     settings list in `editorChannels`, may push messages of its own (a chat
@@ -805,9 +821,7 @@ class Channels:
     `mcp.call`.
     """
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
-        self._host = host
-        self._error = error
+    _routes = CHANNEL_ROUTES
 
     async def subscribe(self, server: str) -> Record:
         """Listen to one channel server, by its name. Returns the
@@ -815,34 +829,22 @@ class Channels:
         unavailable) and `detail`. Subscribing again returns the one already
         saved. Raises McpError when the server may not be listened to, naming
         what the settings need."""
-        given: dict[str, object] = {"server": server}
-        answer = await _first(
-            lambda route: self._host(f"{route}.subscribe", given),
-            self._error,
-            CHANNEL_ROUTES,
-        )
+        answer = await self._first("subscribe", {"server": server})
         return _as_record(answer, "mcp_channels.subscribe")
 
     async def unsubscribe(self, server: str) -> bool:
         """Stop listening to one server; True when this session listened."""
-        given: dict[str, object] = {"server": server}
-        answers = await _each(
-            self._host, self._error, CHANNEL_ROUTES, "unsubscribe", given
-        )
-        return any(bool(removed) for removed in answers)
+        return await self._removed({"server": server})
 
     async def subscriptions(self) -> builtins.list[Record]:
         """Session subscriptions, each with its `origin`, the `status` its
         listener last reported and a `detail` saying why it is not
         listening. One whose extension (`mcp` or `editor-mcp`) the session has
         off is `unavailable`, and `unsubscribe()` still removes it."""
-        answers = await _each(
-            self._host, self._error, CHANNEL_ROUTES, "subscriptions", {}
-        )
-        return _joined(answers, "mcp_channels.subscriptions")
+        return await self._subscriptions()
 
 
-class Resources:
+class Resources(_Routes):
     """A server's resources, and the ones this session watches. `list()` and
     `templates()` page through what a server offers, asking it over the
     session's own connection. A server, configured or an ACP editor's, that
@@ -854,14 +856,15 @@ class Resources:
     server says is untrusted data.
     """
 
+    _routes = RESOURCE_ROUTES
+
     def __init__(
         self,
         host: Host,
         error: type[Exception],
         sourced: Callable[[str, dict[str, object]], Awaitable[object]],
     ) -> None:
-        self._host = host
-        self._error = error
+        super().__init__(host, error)
         self._sourced = sourced
 
     async def list(self, server: str, cursor: str | None = None) -> Record:
@@ -888,31 +891,19 @@ class Resources:
         subscription: `origin`, `server`, `uri`, `status` (connecting,
         listening, unavailable) and `detail`. Subscribing again returns the
         one already saved. Raises McpError when no source has the server."""
-        given: dict[str, object] = {"server": server, "uri": uri}
-        answer = await _first(
-            lambda route: self._host(f"{route}.subscribe", given),
-            self._error,
-            RESOURCE_ROUTES,
-        )
+        answer = await self._first("subscribe", {"server": server, "uri": uri})
         return _as_record(answer, "mcp_resources.subscribe")
 
     async def unsubscribe(self, server: str, uri: str) -> bool:
         """Stop watching one resource; True when this session watched it."""
-        given: dict[str, object] = {"server": server, "uri": uri}
-        answers = await _each(
-            self._host, self._error, RESOURCE_ROUTES, "unsubscribe", given
-        )
-        return any(bool(removed) for removed in answers)
+        return await self._removed({"server": server, "uri": uri})
 
     async def subscriptions(self) -> builtins.list[Record]:
         """Session subscriptions, each with its `origin`, the `status` its
         listener last reported and a `detail` saying why it is not watched.
         One whose extension (`mcp` or `editor-mcp`) the session has off is
         `unavailable`, and `unsubscribe()` still removes it."""
-        answers = await _each(
-            self._host, self._error, RESOURCE_ROUTES, "subscriptions", {}
-        )
-        return _joined(answers, "mcp_resources.subscriptions")
+        return await self._subscriptions()
 
 
 class Skills:
