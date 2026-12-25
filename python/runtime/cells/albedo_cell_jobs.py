@@ -53,140 +53,167 @@ def cell_job_record(entry: dict[str, object]) -> dict[str, object]:
     }
 
 
-def live_background_cells(
-    backgrounded: Mapping[str, dict[str, object]], lock: threading.Lock
-) -> list[dict[str, object]]:
-    with lock:
-        return [
-            {k: e[k] for k in ("id", "command", "started_at")}
-            for e in backgrounded.values()
-            if e["state"] == "running"
-        ]
+class Backgrounded(dict[str, dict[str, object]]):
+    """Backgrounded cells by id, as job records, under `lock`: the cell's
+    serving task and the job views read them from other threads."""
 
+    def __init__(self, limits: Mapping[str, int]) -> None:
+        super().__init__()
+        self.lock = threading.Lock()
+        self.limits = limits  # read at each record, so a changed limit holds
 
-def record_backgrounded(
-    backgrounded: MutableMapping[str, dict[str, object]],
-    lock: threading.Lock,
-    capture: Capture,
-    code: str,
-    *,
-    started_at: int,
-    cell_limit: int,
-) -> None:
-    title = next(
-        (s.lstrip("#").strip()[:120] for r in code.splitlines() if (s := r.strip())),
-        "",
-    )
-    with lock:
-        if capture.id in backgrounded:
-            return
-        backgrounded[capture.id] = {
-            "id": capture.id,
-            "command": title or "python cell",
-            "source": code[:MAX_JOB_SOURCE],
-            "state": "running",
-            "exit_code": None,
-            "timed_out": False,
-            "service": False,
-            "kind": "cell",
-            "parent_id": None,
-            "started_at": started_at,
-            "ended_at": None,
-            "capture": capture,
-        }
-        for key, value in list(backgrounded.items()):
-            if len(backgrounded) > cell_limit and value["state"] != "running":
-                backgrounded.pop(key, None)
+    def knows(self, cell_id: str) -> bool:
+        with self.lock:
+            return cell_id in self
 
+    def forget(self, cell_id: str) -> None:
+        with self.lock:
+            self.pop(cell_id, None)
 
-def mark_backgrounded_exited(
-    backgrounded: MutableMapping[str, dict[str, object]],
-    lock: threading.Lock,
-    cell_id: str,
-    done: Mapping[str, object],
-    *,
-    timed_out: bool,
-) -> None:
-    with lock:
-        if (entry := backgrounded.get(cell_id)) and entry["state"] == "running":
-            status = done.get("status")
-            entry.update(
-                state="exited",
-                ended_at=int(time.time() * 1000),
-                timed_out=timed_out,
-                exit_code=0
-                if status == "ok"
-                else (None if status == "interrupted" else 1),
-            )
-
-
-def normalize_job_record(
-    record: dict[str, object],
-    backgrounded: Mapping[str, dict[str, object]],
-    lock: threading.Lock,
-) -> dict[str, object]:
-    pid = record.get("parent_id")
-    if record.get("kind", "command") == "command" and isinstance(pid, str):
-        with lock:
-            parent = backgrounded.get(pid)
-            keep = parent is not None and (
-                record.get("state") == "exited" or parent["state"] == "running"
-            )
-        if not keep:
-            record["parent_id"] = None
-    return record
-
-
-def view_background_cells(
-    msg: dict[str, object],
-    backgrounded: Mapping[str, dict[str, object]],
-    lock: threading.Lock,
-) -> dict[str, object] | None:
-    with lock:
-        if msg["type"] == "job_list":
-            entries = list(backgrounded.values())
-            return {"ok": True, "jobs": [cell_job_record(e) for e in reversed(entries)]}
-        job_id = msg.get("job")
-        entry = backgrounded.get(job_id) if isinstance(job_id, str) else None
-    if entry is None:
-        return None
-    raw_offset = msg.get("offset")
-    offset = raw_offset if isinstance(raw_offset, int) else None
-    raw_limit = msg.get("limit")
-    if not isinstance(raw_limit, int):
-        raise TypeError("limit must be an integer")
-    start, next_offset, text = albedo_output.read_window(
-        _capture_of(entry),
-        offset,
-        raw_limit,
-        finished=entry["state"] != "running",
-    )
-    return {
-        "ok": True,
-        "job": cell_job_record(entry),
-        "offset": start,
-        "next_offset": next_offset,
-        "text": text,
-        "source": entry.get("source"),
-    }
-
-
-def _load_sidecar_jobs(
-    sidecar: str,
-    seen: set[str],
-    backgrounded: Mapping[str, dict[str, object]],
-    lock: threading.Lock,
-) -> list[dict[str, object]]:
-    with contextlib.suppress(OSError, ValueError):
-        with pathlib.Path(sidecar).open() as handle:
-            raw = json.load(handle)
-        if isinstance(raw, dict) and isinstance(raw.get("jobs"), list):
+    def live(self) -> list[dict[str, object]]:
+        with self.lock:
             return [
-                normalize_job_record(dict(item), backgrounded, lock)
-                for item in raw["jobs"]
-                if isinstance(item, dict) and str(item.get("id")) not in seen
+                {k: e[k] for k in ("id", "command", "started_at")}
+                for e in self.values()
+                if e["state"] == "running"
             ]
-    return []
+
+    def record(self, capture: Capture, code: str, started_at: int) -> None:
+        limit = self.limits["cell"]
+        title = next(
+            (
+                s.lstrip("#").strip()[:120]
+                for r in code.splitlines()
+                if (s := r.strip())
+            ),
+            "",
+        )
+        with self.lock:
+            if capture.id in self:
+                return
+            self[capture.id] = {
+                "id": capture.id,
+                "command": title or "python cell",
+                "source": code[:MAX_JOB_SOURCE],
+                "state": "running",
+                "exit_code": None,
+                "timed_out": False,
+                "service": False,
+                "kind": "cell",
+                "parent_id": None,
+                "started_at": started_at,
+                "ended_at": None,
+                "capture": capture,
+            }
+            for key, value in list(self.items()):
+                if len(self) > limit and value["state"] != "running":
+                    self.pop(key, None)
+
+    def exited(
+        self, cell_id: str, done: Mapping[str, object], *, timed_out: bool
+    ) -> None:
+        with self.lock:
+            if (entry := self.get(cell_id)) and entry["state"] == "running":
+                status = done.get("status")
+                entry.update(
+                    state="exited",
+                    ended_at=int(time.time() * 1000),
+                    timed_out=timed_out,
+                    exit_code=0
+                    if status == "ok"
+                    else (None if status == "interrupted" else 1),
+                )
+
+    def normalize(self, record: dict[str, object]) -> dict[str, object]:
+        pid = record.get("parent_id")
+        if record.get("kind", "command") == "command" and isinstance(pid, str):
+            with self.lock:
+                parent = self.get(pid)
+                keep = parent is not None and (
+                    record.get("state") == "exited" or parent["state"] == "running"
+                )
+            if not keep:
+                record["parent_id"] = None
+        return record
+
+    def view(self, msg: dict[str, object]) -> dict[str, object] | None:
+        with self.lock:
+            if msg["type"] == "job_list":
+                entries = list(self.values())
+                return {
+                    "ok": True,
+                    "jobs": [cell_job_record(e) for e in reversed(entries)],
+                }
+            job_id = msg.get("job")
+            entry = self.get(job_id) if isinstance(job_id, str) else None
+        if entry is None:
+            return None
+        raw_offset = msg.get("offset")
+        offset = raw_offset if isinstance(raw_offset, int) else None
+        raw_limit = msg.get("limit")
+        if not isinstance(raw_limit, int):
+            raise TypeError("limit must be an integer")
+        start, next_offset, text = albedo_output.read_window(
+            _capture_of(entry),
+            offset,
+            raw_limit,
+            finished=entry["state"] != "running",
+        )
+        return {
+            "ok": True,
+            "job": cell_job_record(entry),
+            "offset": start,
+            "next_offset": next_offset,
+            "text": text,
+            "source": entry.get("source"),
+        }
+
+    def _sidecar_jobs(self, sidecar: str, seen: set[str]) -> list[dict[str, object]]:
+        with contextlib.suppress(OSError, ValueError):
+            with pathlib.Path(sidecar).open() as handle:
+                raw = json.load(handle)
+            if isinstance(raw, dict) and isinstance(raw.get("jobs"), list):
+                return [
+                    self.normalize(dict(item))
+                    for item in raw["jobs"]
+                    if isinstance(item, dict) and str(item.get("id")) not in seen
+                ]
+        return []
+
+    def save(self, path: str) -> list[dict[str, object]]:
+        with self.lock:
+            entries = [dict(e) for e in self.values() if e["state"] != "running"]
+        saved: list[dict[str, object]] = []
+        jobs: list[dict[str, object]] = []
+        for entry in entries:
+            if persisted := _capture_of(entry).persist():
+                rec, tail = cell_job_record(entry), persisted.get("tail")
+                source = entry.get("source")
+                saved.append(
+                    {**rec, "source": source} if isinstance(source, str) else rec
+                )
+                jobs.append(
+                    {
+                        **rec,
+                        **({"source": source} if isinstance(source, str) else {}),
+                        "spill": persisted["spill"],
+                        "spilled": persisted["spilled"],
+                        "tail": base64.b64encode(tail).decode()
+                        if isinstance(tail, bytes)
+                        else None,
+                    }
+                )
+        sidecar = path + ".jobs.json"
+        jobs += self._sidecar_jobs(sidecar, {str(r["id"]) for r in jobs})
+        if jobs:
+            _write_sidecar_jobs(sidecar, jobs)
+        return saved
+
+    def restore(self, saved: object, captures: Mapping[str, Capture]) -> None:
+        with self.lock:
+            for entry in dict_items(saved):
+                if (cid := str(entry["id"])) in captures and cid not in self:
+                    self[cid] = {**entry, "state": "exited", "capture": captures[cid]}
 
 
 def _write_sidecar_jobs(sidecar: str, jobs: list[dict[str, object]]) -> None:
@@ -205,47 +232,12 @@ def _write_sidecar_jobs(sidecar: str, jobs: list[dict[str, object]]) -> None:
             raise
 
 
-def save_backgrounded_jobs(
-    path: str,
-    backgrounded: Mapping[str, dict[str, object]],
-    lock: threading.Lock,
-) -> list[dict[str, object]]:
-    with lock:
-        entries = [dict(e) for e in backgrounded.values() if e["state"] != "running"]
-    saved: list[dict[str, object]] = []
-    jobs: list[dict[str, object]] = []
-    for entry in entries:
-        if persisted := _capture_of(entry).persist():
-            rec, tail = cell_job_record(entry), persisted.get("tail")
-            source = entry.get("source")
-            saved.append({**rec, "source": source} if isinstance(source, str) else rec)
-            jobs.append(
-                {
-                    **rec,
-                    **({"source": source} if isinstance(source, str) else {}),
-                    "spill": persisted["spill"],
-                    "spilled": persisted["spilled"],
-                    "tail": base64.b64encode(tail).decode()
-                    if isinstance(tail, bytes)
-                    else None,
-                }
-            )
-    sidecar = path + ".jobs.json"
-    jobs += _load_sidecar_jobs(
-        sidecar, {str(r["id"]) for r in jobs}, backgrounded, lock
-    )
-    if jobs:
-        _write_sidecar_jobs(sidecar, jobs)
-    return saved
-
-
 def save_kernel(
     path: str,
     *,
     archives: Mapping[str, Capture],
     state_hooks: Mapping[str, tuple[albedo_api.SaveState, albedo_api.RestoreState]],
-    backgrounded: Mapping[str, dict[str, object]],
-    lock: threading.Lock,
+    backgrounded: Backgrounded,
 ) -> dict[str, object]:
     """Retained cell and job output, described by spill files, and the plugins'
     own state, so a kernel restored from `path` reads them as this one did.
@@ -271,7 +263,7 @@ def save_kernel(
             lost.append(f"{name}: {type(error).__name__}: {error}"[:200])
     return {
         "archives": saved_archives,
-        "backgrounded": save_backgrounded_jobs(path, backgrounded, lock),
+        "backgrounded": backgrounded.save(path),
         "plugins": plugins,
         "lost": lost,
     }
@@ -322,8 +314,7 @@ def restore_kernel(
     *,
     archives: Mapping[str, Capture],
     state_hooks: Mapping[str, tuple[albedo_api.SaveState, albedo_api.RestoreState]],
-    backgrounded: MutableMapping[str, dict[str, object]],
-    lock: threading.Lock,
+    backgrounded: Backgrounded,
     remember: Callable[[Capture], None],
     set_native: Callable[[Capture], None],
 ) -> list[str]:
@@ -345,14 +336,7 @@ def restore_kernel(
         remember=remember,
         set_native=set_native,
     )
-    with lock:
-        for entry in dict_items(saved.get("backgrounded")):
-            if (cid := str(entry["id"])) in captures and cid not in backgrounded:
-                backgrounded[cid] = {
-                    **entry,
-                    "state": "exited",
-                    "capture": captures[cid],
-                }
+    backgrounded.restore(saved.get("backgrounded"), captures)
     _restore_plugins(saved.get("plugins"), captures, lost, state_hooks)
     return lost
 
@@ -379,8 +363,7 @@ async def _call_job_view(
 async def collect_job_view(
     message: dict[str, object],
     *,
-    backgrounded: Mapping[str, dict[str, object]],
-    lock: threading.Lock,
+    backgrounded: Backgrounded,
     job_views: Sequence[
         Callable[
             [dict[str, object]],
@@ -397,11 +380,7 @@ async def collect_job_view(
         if listing
         else {"ok": False, "code": "not_found", "error": "job not found"}
     )
-
-    def _view_cells(msg: dict[str, object]) -> dict[str, object] | None:
-        return view_background_cells(msg, backgrounded, lock)
-
-    for handler in (_view_cells, *reversed(job_views)):
+    for handler in (backgrounded.view, *reversed(job_views)):
         res, error_answer = await _call_job_view(handler, message)
         if error_answer is not None:
             answer = error_answer
@@ -411,13 +390,13 @@ async def collect_job_view(
         if not listing:
             job_rec = res.get("job")
             if isinstance(job_rec, dict):
-                res["job"] = normalize_job_record(job_rec, backgrounded, lock)
+                res["job"] = backgrounded.normalize(job_rec)
             answer = res
             break
         jobs.extend(dict_items(res.get("jobs")))
     if listing and answer["ok"]:
         answer["jobs"] = sorted(
-            (normalize_job_record(dict(i), backgrounded, lock) for i in jobs),
+            (backgrounded.normalize(dict(i)) for i in jobs),
             key=lambda i: (
                 i.get("state") != "running",
                 i.get("kind") != "cell",

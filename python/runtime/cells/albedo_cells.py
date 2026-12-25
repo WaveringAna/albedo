@@ -88,8 +88,7 @@ CELL_INTERRUPTIONS: dict[str, str] = {}
 CELL_STARTS: dict[
     str, tuple[int, float]
 ] = {}  # (footprint, monotonic) as each running cell began
-BACKGROUNDED: dict[str, dict[str, object]] = {}
-BACKGROUNDED_LOCK = threading.Lock()
+BACKGROUNDED = albedo_cell_jobs.Backgrounded(LIMITS)
 BACKGROUND_RESULTS: dict[str, dict[str, object]] = {}
 # Running cells by id, each with how to claim it after a daemon restart: its
 # done frame, after backgrounding it if it still runs (`claim_reply`).
@@ -197,8 +196,7 @@ def _spawn_task(coro: Coroutine[object, object, None]) -> asyncio.Task[None]:
 def forget_output(id: str) -> None:
     ARCHIVES.pop(id, None)
     READ_WATCHERS.pop(id, None)
-    with BACKGROUNDED_LOCK:
-        BACKGROUNDED.pop(id, None)
+    BACKGROUNDED.forget(id)
 
 
 def send(value: dict[str, object]) -> None:
@@ -415,7 +413,7 @@ def hello() -> dict[str, object]:
         "hook_scope": True,
         "ready": READY.is_set(),
         "cells": len(CELL_TASKS),
-        "background_cells": live_background_cells(),
+        "background_cells": BACKGROUNDED.live(),
         "quiescent": STATE.last_work[1] if STATE.last_work is not None else False,
         "bloated": STATE.last_work[2] if STATE.last_work is not None else False,
     }
@@ -952,7 +950,6 @@ def save_kernel(path: str) -> dict[str, object]:
         archives=ARCHIVES,
         state_hooks=STATE_HOOKS,
         backgrounded=BACKGROUNDED,
-        lock=BACKGROUNDED_LOCK,
     )
 
 
@@ -962,7 +959,6 @@ def restore_kernel(saved: object) -> list[str]:
         archives=ARCHIVES,
         state_hooks=STATE_HOOKS,
         backgrounded=BACKGROUNDED,
-        lock=BACKGROUNDED_LOCK,
         remember=remember,
         set_native=_set_native_capture,
     )
@@ -1068,9 +1064,7 @@ def cancel_cell(id: str, *, quiet: bool = False) -> bool:
 
 async def serve_job_stop(job_id: str) -> None:
     """Stop a background job or backgrounded cell on behalf of the port owner."""
-    with BACKGROUNDED_LOCK:
-        known = job_id in BACKGROUNDED
-    if known:
+    if BACKGROUNDED.knows(job_id):
         ok = cancel_cell(job_id, quiet=True)
         err = {} if ok else {"error": "cell already finished"}
         send({"type": "job_stop", "id": job_id, "ok": ok, **err})
@@ -1099,27 +1093,9 @@ async def serve_job_stop(job_id: str) -> None:
     send(answer)
 
 
-def live_background_cells() -> list[dict[str, object]]:
-    return albedo_cell_jobs.live_background_cells(BACKGROUNDED, BACKGROUNDED_LOCK)
-
-
-def record_backgrounded(capture: Capture, code: str, started_at: int) -> None:
-    albedo_cell_jobs.record_backgrounded(
-        BACKGROUNDED,
-        BACKGROUNDED_LOCK,
-        capture,
-        code,
-        started_at=started_at,
-        cell_limit=LIMITS["cell"],
-    )
-
-
 async def serve_job_view(message: dict[str, object]) -> None:
     answer = await albedo_cell_jobs.collect_job_view(
-        message,
-        backgrounded=BACKGROUNDED,
-        lock=BACKGROUNDED_LOCK,
-        job_views=JOB_VIEWS,
+        message, backgrounded=BACKGROUNDED, job_views=JOB_VIEWS
     )
     send({**answer, "type": message["type"], "id": message["id"]})
 
@@ -1403,7 +1379,7 @@ def recheck_work() -> None:
 
 def publish_work() -> None:
     quiet = STATE.quiescence is not None and STATE.quiescence.ready()
-    bg_cells = live_background_cells()
+    bg_cells = BACKGROUNDED.live()
     bg_key = tuple(
         (
             str(e["id"]),
@@ -1498,13 +1474,7 @@ def retain_cell_result(id: str, done: dict[str, object]) -> None:
         capture.finish()
         capture.clear_images()
         remember(capture)
-    albedo_cell_jobs.mark_backgrounded_exited(
-        BACKGROUNDED,
-        BACKGROUNDED_LOCK,
-        id,
-        done,
-        timed_out=interruption == "deadline",
-    )
+    BACKGROUNDED.exited(id, done, timed_out=interruption == "deadline")
     publish_work()
 
 
@@ -1532,7 +1502,7 @@ def cell_timers(
             if settled.is_set() or task.done() or detached.is_set():
                 return
             detached.set()
-            record_backgrounded(capture, code, started_wall)
+            BACKGROUNDED.record(capture, code, started_wall)
             send(background_reply(capture))
         LOOP.call_soon_threadsafe(publish_work)
         LOOP.call_soon_threadsafe(released.set_result, None)
@@ -1547,7 +1517,7 @@ def cell_timers(
             if settled.is_set() or task.done():
                 return cell_outcome(task, capture)
             detached.set()
-            record_backgrounded(capture, code, started_wall)
+            BACKGROUNDED.record(capture, code, started_wall)
         LOOP.call_soon_threadsafe(publish_work)
         LOOP.call_soon_threadsafe(released.set_result, None)
         return background_reply(capture, ran)
