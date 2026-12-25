@@ -105,12 +105,13 @@ lines against a question
 ([`sdk/retrieval`](../packages/albedo_sdk/src/albedo_sdk/retrieval.gleam)).
 [Ask](../extensions/ask/README.md) chooses which profiles do those two.
 
-A provider without `resolve` cannot chat. `extension.chats` says so, and its
-profiles are left out of agents' models, the proxy's list and both clients'
-pickers, which read `chat` on the profile. `extension.upstream` refuses them,
-and so does a settings change that would make one the default. A profile whose
-extension is not installed still counts as chatting, so its error says what is
-missing.
+A provider without `resolve` cannot chat, and neither can a profile saved with
+`"chat": false`, such as an `openai` one for an embedding server.
+`extension.chats` asks both. Those profiles are left out of agents' models, the
+proxy's list and both clients' pickers, which read `chat` on the profile.
+`extension.upstream` refuses them, and so does a settings change that would make
+one the default. A profile whose extension is not installed still counts as
+chatting, so its error says what is missing.
 
 ## Tiers
 

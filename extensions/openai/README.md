@@ -31,6 +31,8 @@ server answers 400 or 422
 
 In `config.json`, an `"openai"` profile accepts:
 
+- `chat`: `false` for a server that only embeds. Adding an embedding server in
+  either client saves it, and the profile stays out of `/model`.
 - `imageEdge`: optional positive integer image edge cap (clamped to
   `albedo_model.max_image_edge`).
 - `headers`: optional map of extra HTTP headers sent on each model request,

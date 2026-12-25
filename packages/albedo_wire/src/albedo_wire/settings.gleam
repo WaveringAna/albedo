@@ -269,6 +269,7 @@ pub type ProviderProfilePatch {
     protocol: option.Option(ProviderProfilePatchProtocol),
     model: option.Option(common.ID),
     effort: albedo_wire.Patch(String),
+    chat: option.Option(Bool),
     image_edge: albedo_wire.Patch(Int),
     account_id: albedo_wire.Patch(common.ID),
     account_ids: albedo_wire.Patch(List(common.ID)),
@@ -289,6 +290,7 @@ pub fn provider_profile_patch_decoder() -> decode.Decoder(ProviderProfilePatch) 
       "protocol",
       "model",
       "effort",
+      "chat",
       "image_edge",
       "account_id",
       "account_ids",
@@ -328,6 +330,11 @@ pub fn provider_profile_patch_decoder() -> decode.Decoder(ProviderProfilePatch) 
         "effort",
         albedo_wire.Keep,
         albedo_wire.patch_decoder(albedo_wire.text_max(100)),
+      )
+      use chat <- decode.optional_field(
+        "chat",
+        option.None,
+        decode.map(decode.bool, option.Some),
       )
       use image_edge <- decode.optional_field(
         "image_edge",
@@ -388,6 +395,7 @@ pub fn provider_profile_patch_decoder() -> decode.Decoder(ProviderProfilePatch) 
         protocol: protocol,
         model: model,
         effort: effort,
+        chat: chat,
         image_edge: image_edge,
         account_id: account_id,
         account_ids: account_ids,

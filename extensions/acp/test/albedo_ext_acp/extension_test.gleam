@@ -39,6 +39,7 @@ fn profile(
     None,
     None,
     agent,
+    True,
   )
 }
 

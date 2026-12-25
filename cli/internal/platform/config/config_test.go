@@ -1,6 +1,9 @@
 package config
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestSettingsValidatePreservesBedrockAPI(t *testing.T) {
 	for _, api := range []string{"", "messages", "converse"} {
@@ -32,5 +35,18 @@ func TestSettingsValidatePreservesOtherExtensionAPI(t *testing.T) {
 	got, err := (Settings{Extension: "fixture-extension", API: "extension-owned", Model: "fixture", Protocol: "responses"}).Validate()
 	if err != nil || got.API != "extension-owned" {
 		t.Fatalf("lost unrelated extension API: %+v, %v", got, err)
+	}
+}
+
+func TestChatNamesPutTheActiveProfileFirstAndLeaveOutOnesThatCannotChat(t *testing.T) {
+	profiles := Profiles{Active: "work", Providers: map[string]Settings{
+		"home": {}, "work": {}, "lines": {NoChat: true},
+	}}
+	if got := profiles.ChatNames(); !slices.Equal(got, []string{"work", "home"}) {
+		t.Fatalf("got %q", got)
+	}
+	profiles.Active = "lines"
+	if got := profiles.ChatNames(); !slices.Equal(got, []string{"home", "work"}) {
+		t.Fatalf("got %q", got)
 	}
 }

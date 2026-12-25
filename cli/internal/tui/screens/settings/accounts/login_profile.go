@@ -116,6 +116,7 @@ var keyAccountExtensions = map[string]bool{
 	"mistral":          true,
 	"github-copilot":   true,
 	"google-ai-studio": true,
+	"stencil":          true,
 }
 
 // keyAccounts reports whether the draft's extension stores its API keys as

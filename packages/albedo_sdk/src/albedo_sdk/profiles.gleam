@@ -50,6 +50,9 @@ pub type Provider {
     api: Option(String),
     /// The external agent that runs this profile's turns, when it names one.
     agent: Option(Agent),
+    /// False when the profile was saved as one that only embeds text or
+    /// scores lines. `extension.chats` also asks its extension.
+    chat: Bool,
   )
 }
 
@@ -281,6 +284,7 @@ fn provider_decoder() -> decode.Decoder(Provider) {
     None,
     decode.optional(agent_decoder()),
   )
+  use chat <- decode.optional_field("chat", True, decode.bool)
   let provider =
     Provider(
       "",
@@ -293,6 +297,7 @@ fn provider_decoder() -> decode.Decoder(Provider) {
       account_ids,
       api,
       agent,
+      chat,
     )
   case valid_api(provider_extension, api) {
     False -> decode.failure(provider, "Bedrock API mode messages or converse")
@@ -470,6 +475,7 @@ pub type SavedProfile {
     account_ids: Option(List(String)),
     api: Option(String),
     agent: Option(Agent),
+    chat: Bool,
   )
 }
 
@@ -614,6 +620,7 @@ fn saved_profile_decoder() -> decode.Decoder(SavedProfile) {
     None,
     decode.optional(agent_decoder()),
   )
+  use chat <- decode.optional_field("chat", True, decode.bool)
   decode.success(SavedProfile(
     extension,
     endpoint,
@@ -624,6 +631,7 @@ fn saved_profile_decoder() -> decode.Decoder(SavedProfile) {
     account_ids,
     api,
     agent,
+    chat,
   ))
 }
 

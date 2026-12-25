@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -27,10 +26,7 @@ type modelChoice struct {
 // A provider lists its default model first, even when its catalog cannot be
 // read, as the daemon does when it resolves an agent's model.
 func configuredModels(ctx context.Context, conn *daemon.Connection, profiles config.Profiles) []providerModels {
-	names := slices.Sorted(maps.Keys(profiles.Providers))
-	if i := slices.Index(names, profiles.Active); i > 0 {
-		names = append([]string{profiles.Active}, slices.Delete(names, i, i+1)...)
-	}
+	names := profiles.ChatNames()
 	listed := make([]providerModels, 0, len(names))
 	for _, name := range names {
 		settings := profiles.Providers[name]

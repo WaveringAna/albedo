@@ -72,7 +72,7 @@ pub fn settings(
             group,
             core_settings.all(runtime.installed(host)),
             extension.mcp_servers(runtime.installed(host)),
-            extension.chats(runtime.installed(host), _),
+            extension.runs_sessions(runtime.installed(host), _),
           )
           |> result.map_error(http_api.native_failure),
         )
@@ -254,7 +254,7 @@ fn apply_settings_patch(
       core_settings.all(runtime.installed(host)),
       extension.mcp_servers(runtime.installed(host)),
       runtime.key_environment(host),
-      extension.chats(runtime.installed(host), _),
+      extension.runs_sessions(runtime.installed(host), _),
     )
   }
   case group {

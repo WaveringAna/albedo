@@ -54,6 +54,7 @@ import gleam/bool
 import gleam/bytes_tree
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/http
 import gleam/http/request
@@ -1190,9 +1191,8 @@ pub type Daemon {
     /// knows the model.
     model_info: fn(Option(Dict(String, Dynamic))) ->
       fn(String, String) -> Option(ModelInfo),
-    /// Whether profiles of the extension it is given can run a session
-    /// (`chats`).
-    chats: fn(String) -> Bool,
+    /// Whether a saved profile can run a session (`chats`).
+    chats: fn(profiles.Provider) -> Bool,
     sessions: fn() -> List(session_info.Info),
     searches: fn() -> Result(List(web_search.Provider), String),
     /// The saved profiles that score lines and that embed texts, by name.
@@ -3504,9 +3504,15 @@ pub fn embedders(
   })
 }
 
-/// Whether profiles of the extension named `provider` can run a session. One
-/// that is not installed counts, so its profiles still say it is missing.
-pub fn chats(installed: List(Extension), provider: String) -> Bool {
+/// Whether `profile` can run a session: its extension can, and it was not saved
+/// as one that only embeds text or scores lines.
+pub fn chats(installed: List(Extension), profile: profiles.Provider) -> Bool {
+  profile.chat && runs_sessions(installed, profile.extension)
+}
+
+/// Whether the extension named `provider` can run a session. One that is not
+/// installed counts, so its profiles still say it is missing.
+pub fn runs_sessions(installed: List(Extension), provider: String) -> Bool {
   named(installed, provider)
   |> result.try(model_provider)
   |> result.map(fn(value) { option.is_some(value.resolve) })
@@ -3902,6 +3908,17 @@ fn prime_catalog(
   }
 }
 
+/// Whether the context's saved profile allows chat. A profile that cannot be
+/// read is left for its provider to refuse.
+fn saved_to_chat(context: ModelContext) -> Bool {
+  profiles.settings(
+    context.home,
+    context.profile,
+    decode.optional_field("chat", True, decode.bool, decode.success),
+  )
+  |> result.unwrap(True)
+}
+
 /// Resolve an upstream through providers in the supplied extension order.
 /// The first `Some` result wins, including an error. Return an error if no
 /// provider handles the context. Resolution may perform credential I/O.
@@ -3915,21 +3932,16 @@ pub fn upstream(
     "extension.upstream",
   ))
   use <- bool.guard(
-    !chats(installed, context.provider),
+    !runs_sessions(installed, context.provider) || !saved_to_chat(context),
     Error(context.profile <> " cannot chat; choose another profile in /model"),
   )
   use route <- result.try(model_route(context))
   use <- network_context.with_route(route)
   prime_catalog(installed, context, endpoint)
-  extension_values(installed, fn(extension, plugin) {
-    case plugin {
-      ModelProviderPlugin(provider) ->
-        option.map(provider.resolve, fn(resolve) {
-          fn(context) { resolve(scope_model(context, extension)) }
-        })
-        |> option.to_result(Nil)
-      _ -> Error(Nil)
-    }
+  list.filter_map(installed, fn(extension) {
+    use provider <- result.try(model_provider(extension))
+    use resolve <- result.map(option.to_result(provider.resolve, Nil))
+    fn(context) { resolve(scope_model(context, extension)) }
   })
   |> list.fold_until(
     Error("no enabled model provider extension handles this profile"),

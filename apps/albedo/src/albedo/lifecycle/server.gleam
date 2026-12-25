@@ -1047,7 +1047,7 @@ fn daemon(
     fn(snapshot) {
       runtime.profile_model_info_reader(host, config.home, snapshot)
     },
-    fn(provider) { extension.chats(runtime.installed(host), provider) },
+    extension.chats(runtime.installed(host), _),
     fn() { registry.list(registry) |> result.unwrap([]) },
     fn() {
       runtime.global(host)

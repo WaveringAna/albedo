@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
-	"albedo/cli/internal/platform/config"
 )
 
 const EffortInherit = "inherit"
@@ -106,7 +104,7 @@ func (a *ACPConnection) catalog(ctx context.Context) (ACPSettings, error) {
 		return ACPSettings{}, err
 	}
 	settings := ACPSettings{Efforts: map[string][]string{}, Windows: map[string][]int{}}
-	for _, provider := range catalogOrder(profiles) {
+	for _, provider := range profiles.ChatNames() {
 		profile := profiles.Providers[provider]
 		if profile.Model != "" {
 			settings.Models = appendUnique(settings.Models, provider+"/"+profile.Model)
@@ -135,16 +133,6 @@ func appendUnique(models []string, id string) []string {
 		return models
 	}
 	return append(models, id)
-}
-
-// catalogOrder lists providers with the active one first, as the model picker
-// does, so a session's own provider is offered first.
-func catalogOrder(profiles config.Profiles) []string {
-	names := slices.Sorted(maps.Keys(profiles.Providers))
-	if i := slices.Index(names, profiles.Active); i > 0 {
-		names = append([]string{profiles.Active}, slices.Delete(names, i, i+1)...)
-	}
-	return names
 }
 
 func (a *ACPConnection) scopeModel(ctx context.Context, session, provider, model string, settings *ACPSettings) {

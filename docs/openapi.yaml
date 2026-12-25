@@ -13420,6 +13420,12 @@ components:
             - type: string
               maxLength: 100
             - type: 'null'
+        chat:
+          type: boolean
+          description:
+            False for a profile that only embeds text or scores lines, such as
+            an embedding server. It is then refused as the default. True does
+            not make a provider chat that cannot.
         image_edge:
           anyOf:
             - type: integer

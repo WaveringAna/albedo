@@ -56,6 +56,7 @@ export function peekModels(
   );
 }
 
+/** The profiles that can run a session. */
 export function profiles(): Promise<ProfilesResult> {
   if (cachedProfiles && Date.now() - cachedProfiles.at < CATALOG_TTL_MS)
     return Promise.resolve(cachedProfiles.value);
@@ -64,10 +65,9 @@ export function profiles(): Promise<ProfilesResult> {
     .GET('/settings/providers')
     .then(unwrap)
     .then((providers) => {
-      const list = Object.entries(providers.profiles).map(([id, profile]) => ({
-        ...profile,
-        id,
-      }));
+      const list = Object.entries(providers.profiles)
+        .filter(([, profile]) => profile.chat !== false)
+        .map(([id, profile]) => ({ ...profile, id }));
       const result: ProfilesResult = {
         fallback: providers.default_profile,
         profiles: list.sort((a, b) => a.id.localeCompare(b.id)),

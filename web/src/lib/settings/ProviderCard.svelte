@@ -814,7 +814,7 @@
             </form>
           {:else}
             <div class="actions">
-              {#if settings.default_profile !== name}<Button
+              {#if settings.default_profile !== name && profile(name).chat !== false}<Button
                   size="sm"
                   onclick={() => save({ default_profile: name })}
                 >

@@ -95,7 +95,7 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 func profilesValue(wire protocol.ProviderSettings, etag string) config.Profiles {
 	result := config.Profiles{Active: value(wire.DefaultProfile), Providers: map[string]config.Settings{}, ETag: etag}
 	for name, profile := range wire.Profiles {
-		result.Providers[name] = config.Settings{ProfileName: name, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: idsToStrings(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent)}
+		result.Providers[name] = config.Settings{ProfileName: name, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: idsToStrings(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent), NoChat: profile.Chat != nil && !*profile.Chat}
 	}
 	return result
 }
@@ -233,6 +233,9 @@ func saveProvider(ctx context.Context, conn *Connection, name string, profile co
 	}
 	if profile.API != "" {
 		profilePatch.API = protocol.SetPatch(profile.API)
+	}
+	if profile.NoChat {
+		profilePatch.Chat = protocol.SetPatch(false)
 	}
 	if profile.Rotation != "" {
 		profilePatch.Rotation = protocol.SetPatch(profile.Rotation)
@@ -1781,7 +1784,7 @@ func ResolveSessionModel(profiles config.Profiles, requested string) (string, st
 	if strings.TrimSpace(requested) == "" {
 		return "", "", errors.New("enter a model ID")
 	}
-	for name := range profiles.Providers {
+	for _, name := range profiles.ChatNames() {
 		if model, explicit := strings.CutPrefix(requested, name+"/"); explicit {
 			if model == "" {
 				return "", "", fmt.Errorf("enter a model ID after %s/", name)

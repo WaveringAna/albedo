@@ -43,7 +43,7 @@ pub fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
     fn(provider, endpoint) { runtime.model_names(host, provider, endpoint) },
     fn(snapshot) { runtime.profile_efforts_reader(host, home, snapshot) },
     fn(snapshot) { runtime.profile_model_info_reader(host, home, snapshot) },
-    fn(name) { extension.chats(runtime.installed(host), name) },
+    extension.chats(runtime.installed(host), _),
     fn() { [] },
     fn() { Ok([]) },
     fn() {

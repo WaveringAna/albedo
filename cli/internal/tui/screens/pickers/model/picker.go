@@ -4,7 +4,6 @@ package modelpicker
 import (
 	"context"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 
@@ -134,19 +133,7 @@ func newPicker(conn *daemon.Connection, profiles config.Profiles, model, profile
 	if profile == "" {
 		profile = profiles.Active
 	}
-	profileNames := slices.Sorted(maps.Keys(profiles.Providers))
-	slices.SortStableFunc(profileNames, func(a, b string) int {
-		if a == b {
-			return 0
-		}
-		if a == profile {
-			return -1
-		}
-		if b == profile {
-			return 1
-		}
-		return 0
-	})
+	profileNames := config.Profiles{Providers: profiles.Providers, Active: profile}.ChatNames()
 
 	catalogs := make([]profileCatalog, 0, len(profileNames))
 	for _, name := range profileNames {

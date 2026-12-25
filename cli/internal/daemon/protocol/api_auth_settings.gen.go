@@ -534,6 +534,9 @@ type ProviderProfilePatch struct {
 	API    PatchField[string]         `json:"api,omitempty"`
 	APIKey NullablePatchField[string] `json:"api_key,omitempty" nullable:"true"`
 
+	// Chat False for a profile that only embeds text or scores lines, such as an embedding server. It is then refused as the default. True does not make a provider chat that cannot.
+	Chat PatchField[bool] `json:"chat,omitempty"`
+
 	// Effort Profile reasoning override. A supported level overrides the model default for inheriting sessions. Null, inherit, or default leaves the model default in control.
 	Effort   NullablePatchField[string] `json:"effort,omitempty" nullable:"true"`
 	Endpoint NullablePatchField[string] `json:"endpoint,omitempty" nullable:"true"`

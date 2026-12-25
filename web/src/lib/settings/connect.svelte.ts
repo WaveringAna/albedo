@@ -159,7 +159,7 @@ export class ConnectFlow {
       model: '',
       effort: '',
       name: freeName(option.name, Object.keys(settings.profiles)),
-      start: !settings.default_profile,
+      start: option.chat !== false && !settings.default_profile,
     };
     if (this.agent) {
       this.list = null;

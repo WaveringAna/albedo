@@ -1476,9 +1476,7 @@ pub fn chat_profiles(
 ) -> Result(List(configuration.Provider), configuration.Failure) {
   let installed = installed(runtime)
   configuration.providers(home)
-  |> result.map(
-    list.filter(_, fn(profile) { extension.chats(installed, profile.extension) }),
-  )
+  |> result.map(list.filter(_, extension.chats(installed, _)))
 }
 
 /// prefer the configured model in `keep` when several ids share a row

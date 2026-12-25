@@ -31,6 +31,8 @@ export type ConnectOption = {
   optional?: boolean;
   /** Asks for a cloud project and location instead of a key. */
   scoped?: boolean;
+  /** False when its setups cannot run a session, only score lines. */
+  chat?: false;
   /**
    * An external agent runs the setup's turns: its form starts from this, and
    * asks for no key or endpoint because the agent signs in by itself.
@@ -61,6 +63,7 @@ const labels: Record<string, string> = {
   'github-copilot': 'GitHub Copilot',
   'google-ai-studio': 'Google AI Studio',
   acp: 'ACP agent',
+  stencil: 'Stencil',
 };
 
 export const providerLabel = (extension: string, declared?: string) =>
@@ -103,6 +106,7 @@ export const keyAccountExtensions = new Set([
   'perplexity',
   'mistral',
   'google-ai-studio',
+  'stencil',
 ]);
 
 /** Generic extensions always show their setups by name: each is a different service. */
@@ -211,6 +215,27 @@ export const keyForms: ConnectOption[] = [
     endpoint:
       'https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1',
     protocol: 'chat_completions',
+  },
+  {
+    id: 'embeddings',
+    label: 'Embedding server',
+    detail: 'an OpenAI-compatible endpoint that only embeds',
+    extension: 'openai',
+    name: 'embeddings',
+    endpoint: '',
+    protocol: 'chat_completions',
+    optional: true,
+    chat: false,
+  },
+  {
+    id: 'stencil',
+    label: 'Stencil',
+    detail: 'picks the lines that answer a question; no chat',
+    extension: 'stencil',
+    name: 'stencil',
+    endpoint: 'https://cloud.stencil.so/v1',
+    protocol: 'chat_completions',
+    chat: false,
   },
   {
     id: 'bedrock',

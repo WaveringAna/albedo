@@ -3940,6 +3940,8 @@ export interface components {
             model?: components["schemas"]["ID"];
             /** @description Profile reasoning override. A supported level overrides the model default for inheriting sessions. Null, inherit, or default leaves the model default in control. */
             effort?: string | null;
+            /** @description False for a profile that only embeds text or scores lines, such as an embedding server. It is then refused as the default. True does not make a provider chat that cannot. */
+            chat?: boolean;
             image_edge?: number | null;
             account_id?: components["schemas"]["ID"] | null;
             /** @description Accounts this profile uses, in order, by id. Null when it does not rotate. Exclusive with `account_id`; with neither, a profile uses one account (its saved key, the environment key, or the provider's selected or first account) and never switches. `rotation` says how the list is used. */

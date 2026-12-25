@@ -396,6 +396,45 @@ func TestLoginSaveAfterSignInNamesTheCurrentProfilesVersion(t *testing.T) {
 	}
 }
 
+// An embedding server is added without a key or a chat protocol, and must not
+// become the model new sessions start on.
+func TestAddingAnEmbeddingServerSavesOneThatCannotChat(t *testing.T) {
+	var saved map[string]any
+	conn := testutil.AttachDaemon(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPatch && r.URL.Path == "/settings/providers" {
+			_ = json.NewDecoder(r.Body).Decode(&saved)
+			_ = json.NewEncoder(w).Encode(testwire.SettingsChange("providers", map[string]any{"default_profile": nil, "profiles": map[string]any{}}))
+			return
+		}
+		if r.URL.Path == "/auth" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"providers": []any{}, "accounts": []any{}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(testwire.Settings())
+	})
+	row, ok := customProviderByID("add-embeddings")
+	if !ok {
+		t.Fatal("no embedding server row")
+	}
+	m := loginModel(120, 40)
+	m.Conn = conn
+	m.Profiles.ETag = `"providers-a"`
+	m.Draft = row.draft()
+	if !m.optionalKey() || !m.isFixedProtocol() {
+		t.Fatal("it asks for a key or a protocol")
+	}
+	m.Draft.BaseURL, m.Draft.Model = "http://127.0.0.1:1/v1", "gemma"
+	m.saveProviderCmd("embeddings", m.Draft)()
+	profiles, _ := saved["profiles"].(map[string]any)
+	profile, _ := profiles["embeddings"].(map[string]any)
+	if chat, sent := profile["chat"].(bool); !sent || chat {
+		t.Fatalf("saved %v", saved)
+	}
+	if _, selected := saved["default_profile"]; selected {
+		t.Fatalf("it became the default: %v", saved)
+	}
+}
+
 func nexusPane(m *Model) (status, pane string) {
 	account, _ := m.accountByID("cli:ana")
 	_, status, _ = accountState(account, m.now())

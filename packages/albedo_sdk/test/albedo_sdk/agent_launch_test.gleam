@@ -47,6 +47,7 @@ pub fn only_the_named_extensions_agent_plugin_answers_test() -> Nil {
       None,
       None,
       None,
+      True,
     )
   let assert Some(launch) = extension.agent_launch(extensions, "agents")
   let assert Ok(AgentLaunch(executable: "/bin/mine", ..)) = launch(profile)

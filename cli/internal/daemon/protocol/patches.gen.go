@@ -288,6 +288,9 @@ func (p ProviderProfilePatch) MarshalJSON() ([]byte, error) {
 	if p.APIKey.present {
 		fields["api_key"] = p.APIKey
 	}
+	if p.Chat.present {
+		fields["chat"] = p.Chat
+	}
 	if p.Effort.present {
 		fields["effort"] = p.Effort
 	}

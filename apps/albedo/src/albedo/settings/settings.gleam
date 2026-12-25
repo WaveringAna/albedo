@@ -147,7 +147,7 @@ const revisions_file = "settings-revisions.json"
 
 /// One group's value with its ETag, or every group with each one's validator
 /// when `group` is empty. `chats` says whether profiles of an extension can
-/// run a session (`extension.chats`).
+/// run a session (`extension.runs_sessions`).
 pub fn observe_group(
   home: String,
   group: String,
@@ -616,12 +616,19 @@ fn chatting_default(
   let name = decode.run(default, decode.string) |> result.unwrap("")
   let touched =
     dict.has_key(patch, "default_profile") || dict.has_key(changes, name)
-  let owner =
-    dict.get(profiles, name)
-    |> result.unwrap(patch.null())
-    |> decode.run(decode.at(["extension"], decode.string))
-    |> result.unwrap(profiles.default_extension())
-  patch.ensure(!touched || inputs.chats(owner), #(
+  let profile = patch.get_or(profiles, name, patch.empty())
+  let #(chat, owner) =
+    decode.run(profile, {
+      use chat <- decode.optional_field("chat", True, decode.bool)
+      use owner <- decode.optional_field(
+        "extension",
+        profiles.default_extension(),
+        decode.string,
+      )
+      decode.success(#(chat, owner))
+    })
+    |> result.unwrap(#(True, profiles.default_extension()))
+  patch.ensure(!touched || { chat && inputs.chats(owner) }, #(
     409,
     "invalid_default_profile",
     name <> " cannot chat, so it cannot be the default",
@@ -641,7 +648,7 @@ fn profile_change(
     patch.fields_of(change, [
       "extension", "api", "endpoint", "protocol", "model", "effort",
       "image_edge", "account_id", "account_ids", "rotation", "project",
-      "location", "api_key", "agent",
+      "location", "api_key", "agent", "chat",
     ]),
   )
   use old <- result.try(
@@ -976,6 +983,7 @@ fn provider_fields() -> List(#(String, String)) {
     #("rotation", "rotation"),
     #("project", "project"),
     #("location", "location"),
+    #("chat", "chat"),
   ]
 }
 

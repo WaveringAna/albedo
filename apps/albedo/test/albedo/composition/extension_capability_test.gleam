@@ -53,6 +53,7 @@ import albedo_sdk/letter
 import albedo_sdk/location
 import albedo_sdk/mail as sdk_mail
 import albedo_sdk/peers
+import albedo_sdk/profiles
 import albedo_sdk/request_history as requests
 import albedo_sdk/search
 import albedo_sdk/selection as sdk_selection
@@ -951,9 +952,21 @@ fn daemon_catalog_fields(world: World) -> List(Call) {
       outcome(d.embedders())
     }),
     on_daemon(world, "chats", [capability.Models], fn(d) {
-      present(d.chats("fixture"))
+      present(d.chats(fixture_profile()))
     }),
   ]
+}
+
+fn fixture_profile() -> profiles.Provider {
+  let assert Ok(profile) =
+    profiles.decode_saved(
+      "fixture",
+      dynamic.properties([
+        #(dynamic.string("model"), dynamic.string("model")),
+        #(dynamic.string("protocol"), dynamic.string("responses")),
+      ]),
+    )
+  profile
 }
 
 fn daemon_service_fields(world: World) -> List(Call) {

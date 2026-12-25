@@ -286,7 +286,10 @@ fn pinned_key(creds: Dynamic, profile: configuration.SavedProfile) -> Bool {
 fn profile_value(profile: Profile, chats: fn(String) -> Bool) -> Dynamic {
   view.object([
     #("extension", dynamic.string(profile.saved.extension)),
-    #("chat", dynamic.bool(chats(profile.saved.extension))),
+    #(
+      "chat",
+      dynamic.bool(profile.saved.chat && chats(profile.saved.extension)),
+    ),
     #("api", case profile.saved.api {
       None -> view.null()
       Some(api) -> dynamic.string(api)

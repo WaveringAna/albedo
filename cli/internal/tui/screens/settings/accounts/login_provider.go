@@ -44,6 +44,9 @@ type customProvider struct {
 	// Optional lets the base url and api key stay blank, so the extension
 	// falls back to the daemon host's own environment.
 	Optional bool
+	// NoChat saves a profile that only scores lines or embeds text. It never
+	// becomes the default, needs no protocol, and may have no key.
+	NoChat bool
 }
 
 var customProviders = []customProvider{
@@ -139,6 +142,16 @@ var customProviders = []customProvider{
 		FixedEndpoint: true,
 	},
 	{
+		ID:            "add-stencil",
+		Label:         "Stencil",
+		Detail:        "picks the lines that answer a question; no chat",
+		Extension:     "stencil",
+		DefaultName:   "stencil",
+		DefaultURL:    "https://cloud.stencil.so/v1",
+		FixedProtocol: "chat_completions",
+		NoChat:        true,
+	},
+	{
 		ID:            "add-bedrock",
 		Label:         "Amazon Bedrock",
 		Detail:        "AWS credentials · Claude models",
@@ -202,6 +215,15 @@ var customProviders = []customProvider{
 		DefaultURL: "https://api.openai.com/v1",
 	},
 	{
+		ID:            "add-embeddings",
+		Label:         "Embedding server",
+		Detail:        "an OpenAI-compatible endpoint that only embeds",
+		Extension:     "openai",
+		DefaultName:   "embeddings",
+		FixedProtocol: "chat_completions",
+		NoChat:        true,
+	},
+	{
 		ID:            "add-agy",
 		Label:         "Antigravity",
 		Detail:        antigravityBlurb,
@@ -259,7 +281,7 @@ func (p customProvider) facts() []loginFact {
 // draft is a new profile as this row starts it: its extension, API, default
 // endpoint and protocol.
 func (p customProvider) draft() config.Settings {
-	draft := config.Settings{Extension: p.Extension, API: p.FixedAPI, BaseURL: p.DefaultURL, Protocol: cmp.Or(p.FixedProtocol, p.DefaultProtocol, "responses")}
+	draft := config.Settings{Extension: p.Extension, API: p.FixedAPI, BaseURL: p.DefaultURL, Protocol: cmp.Or(p.FixedProtocol, p.DefaultProtocol, "responses"), NoChat: p.NoChat}
 	if p.Agent != nil {
 		agent := *p.Agent
 		draft.Agent = &agent
@@ -295,12 +317,12 @@ func (m *Model) custom() (customProvider, bool) {
 
 func (m *Model) optionalKey() bool {
 	p, _ := m.custom()
-	return p.Optional
+	return p.Optional || m.Draft.NoChat
 }
 
 func (m *Model) isFixedProtocol() bool {
 	p, ok := m.custom()
-	return ok && p.FixedProtocol != ""
+	return ok && p.FixedProtocol != "" || m.Draft.NoChat
 }
 
 // askEndpoint asks for the base url, or straight for the api key when the
@@ -462,7 +484,8 @@ func (m *Model) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
 }
 
 // saveProviderCmd saves the profile and optional key through the daemon and
-// makes it the default, or, editing, saves it as it is and lists again.
+// makes it the default. Editing one, or adding one that cannot chat, saves it
+// and lists again.
 func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
 	conn, stale, etag, gen := m.Conn, m.profilesStale, m.Profiles.ETag, m.Generation
 	if m.Editing {
@@ -474,22 +497,41 @@ func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
 			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag))
 		})
 	}
-	return func() tea.Msg {
-		validated, err := settings.Validate()
-		if err != nil {
-			return providerSavedMsg{Gen: gen, Name: name, Settings: settings, Err: err}
-		}
-		if validated.APIKey != "" && keyAccountExtensions[validated.Extension] {
-			account, saveErr := daemon.PutKeyAccount(context.Background(), conn, validated.Extension, validated.BaseURL, validated.APIKey, name)
-			if saveErr != nil {
-				return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: saveErr}
+	if settings.NoChat {
+		return m.reloadCmd(func(ctx context.Context) error {
+			validated, err := withKeyAccount(ctx, conn, name, settings)
+			if err != nil {
+				return err
 			}
-			validated.AccountID = &account.ID
-			validated.APIKey = ""
+			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag))
+		})
+	}
+	return func() tea.Msg {
+		validated, err := withKeyAccount(context.Background(), conn, name, settings)
+		if err != nil {
+			return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 		}
 		err = daemon.SaveAndSelectProvider(context.Background(), conn, name, validated, resolveProvidersETag(context.Background(), conn, stale, etag))
 		return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 	}
+}
+
+// withKeyAccount validates settings and moves a new key into an account when
+// the extension keeps its keys there.
+func withKeyAccount(ctx context.Context, conn *daemon.Connection, name string, settings config.Settings) (config.Settings, error) {
+	validated, err := settings.Validate()
+	if err != nil {
+		return settings, err
+	}
+	if validated.APIKey != "" && keyAccountExtensions[validated.Extension] {
+		account, err := daemon.PutKeyAccount(ctx, conn, validated.Extension, validated.BaseURL, validated.APIKey, name)
+		if err != nil {
+			return validated, err
+		}
+		validated.AccountID = &account.ID
+		validated.APIKey = ""
+	}
+	return validated, nil
 }
 
 // resolveProvidersETag is the profiles version a save names: the one this screen

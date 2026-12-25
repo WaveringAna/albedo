@@ -133,6 +133,7 @@
         'responses' | 'chat_completions',
       ...(option.login ? {} : { endpoint: form.endpoint.trim() || null }),
       ...(option.api ? { api: option.api } : {}),
+      ...(option.chat === false ? { chat: false } : {}),
       ...(agent ? { agent } : {}),
       ...(option.scoped
         ? {
@@ -294,9 +295,11 @@
             label={flow.option.extension === 'anthropic-api'
               ? 'Bearer token'
               : 'API key'}
-            help={flow.option.optional
-              ? "Optional: the daemon host's environment can supply one."
-              : ''}
+            help={!flow.option.optional
+              ? ''
+              : flow.option.chat === false
+                ? 'Leave it blank when the server asks for none.'
+                : "Optional: the daemon host's environment can supply one."}
             required={keyNeeded}
           >
             {#snippet control({ id, describedby })}<Input
@@ -427,9 +430,9 @@
             spellcheck="false"
           />{/snippet}
       </Field>
-      <Checkbox bind:checked={flow.pick.start}>
-        start new sessions with it
-      </Checkbox>
+      {#if flow.option?.chat !== false}<Checkbox bind:checked={flow.pick.start}>
+          start new sessions with it
+        </Checkbox>{/if}
       <div class="actions">
         <Button
           variant="primary"

@@ -200,6 +200,12 @@
   }
 
   const profiles = $derived(base?.value.profiles ?? {});
+  /** The setups a session can start on. */
+  const chatting = $derived(
+    Object.keys(profiles)
+      .filter((name) => profiles[name].chat !== false)
+      .sort(),
+  );
   const accounts = $derived(auth?.accounts ?? []);
   const modelLogins = $derived(
     (auth?.providers ?? []).filter(
@@ -1149,7 +1155,7 @@
       </section>
     {/if}
 
-    {#if Object.keys(profiles).length}
+    {#if chatting.length}
       <div class="start">
         <Field
           label="new sessions start on"
@@ -1166,9 +1172,7 @@
               {#if !base!.value.default_profile}<option value="">
                   nothing chosen
                 </option>{/if}
-              {#each Object.keys(profiles).sort() as name (name)}<option
-                  value={name}
-                >
+              {#each chatting as name (name)}<option value={name}>
                   {optionLabel(name)}
                 </option>{/each}
             </Select>

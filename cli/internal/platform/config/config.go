@@ -4,10 +4,12 @@ package config
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -53,6 +55,9 @@ type Settings struct {
 	Protocol   string   `json:"protocol"`
 	AccountIDs []string `json:"account_ids,omitempty"`
 	HasKey     bool     `json:"hasKey,omitempty"`
+	// NoChat marks a profile that only scores lines or embeds text, so it is
+	// never offered as a model or a default.
+	NoChat bool `json:"-"`
 }
 
 // Agent is how a profile starts the external agent that runs its turns: a
@@ -173,6 +178,7 @@ func (s Settings) Validate() (Settings, error) {
 		BaseURL:   endpoint,
 		APIKey:    s.APIKey,
 		HasKey:    s.HasKey,
+		NoChat:    s.NoChat,
 		Model:     model,
 		Protocol:  s.Protocol,
 		Agent:     s.Agent,
@@ -208,4 +214,14 @@ type Profiles struct {
 	ETag      string              `json:"-"`
 	Providers map[string]Settings `json:"providers"`
 	Active    string              `json:"active,omitempty"`
+}
+
+// ChatNames lists the profiles that can run a session, by name with the
+// active one first.
+func (p Profiles) ChatNames() []string {
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(p.Providers)), func(name string) bool { return p.Providers[name].NoChat })
+	if i := slices.Index(names, p.Active); i > 0 {
+		names = append([]string{p.Active}, slices.Delete(names, i, i+1)...)
+	}
+	return names
 }
