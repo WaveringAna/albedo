@@ -22,6 +22,17 @@ pub const resume_method = "session/resume"
 
 pub const prompt_method = "session/prompt"
 
+/// `omp`'s method that adds a prompt's blocks to the turn it is working on.
+/// It takes `prompt`'s params and answers an `outcome`.
+pub const steering_method = "_session/steering"
+
+/// Whether a `steering_method` result says the words joined a running turn,
+/// which its outcome `injected` does. `promptRequired` says none was running.
+pub fn joined() -> Decoder(Bool) {
+  use outcome <- decode.optional_field("outcome", "", decode.string)
+  decode.success(outcome == "injected")
+}
+
 pub const cancel_method = "session/cancel"
 
 pub const close_method = "session/close"
@@ -59,6 +70,10 @@ pub type Agent {
     /// The ids of the ways to sign in that `authenticate` takes, in the
     /// agent's order.
     auth_methods: List(String),
+    /// Whether the agent takes words into the turn it is working on through
+    /// `steering_method`, as `omp` does, which cancels that turn when it is
+    /// sent a second prompt instead.
+    steers: Bool,
   )
 }
 
@@ -127,6 +142,11 @@ pub fn agent() -> Decoder(Agent) {
     [],
     decode.list(decode.at(["id"], decode.string)),
   )
+  use steers <- decode.then(decode.optionally_at(
+    ["_meta", "steering", "supported"],
+    False,
+    decode.one_of(decode.bool, [decode.success(False)]),
+  ))
   decode.success(Agent(
     protocol:,
     name:,
@@ -140,6 +160,7 @@ pub fn agent() -> Decoder(Agent) {
     audio:,
     embedded:,
     auth_methods:,
+    steers:,
   ))
 }
 

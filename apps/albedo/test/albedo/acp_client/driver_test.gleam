@@ -87,6 +87,22 @@ while True:
         update({'sessionUpdate': 'tool_call', 'toolCallId': 'c12', 'name': 'call_mcp_tool', 'status': 'in_progress', 'rawInput': mcp})
         told = read()
         done(i, 'cancelled' if told.get('method') == 'session/cancel' else 'end_turn')
+    elif text == 'steers':
+        update({'sessionUpdate': 'tool_call', 'toolCallId': 'c14', 'name': 'run_command', 'status': 'in_progress', 'rawInput': {'cmd': 'ls'}})
+        update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c14', 'status': 'completed', 'rawOutput': 'ok'})
+        more = read()
+        send({'jsonrpc': '2.0', 'id': more['id'], 'result': {'outcome': 'injected', 'queue': 'steering'}})
+        chunk(more['method'] + ': ' + more['params']['prompt'][0]['text'])
+        done(i)
+    elif text == 'steers when idle':
+        update({'sessionUpdate': 'tool_call', 'toolCallId': 'c15', 'name': 'run_command', 'status': 'in_progress', 'rawInput': {'cmd': 'ls'}})
+        update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c15', 'status': 'completed', 'rawOutput': 'ok'})
+        more = read()
+        send({'jsonrpc': '2.0', 'id': more['id'], 'result': {'outcome': 'promptRequired', 'queue': 'steering'}})
+        done(i)
+        later = read()
+        chunk(later['method'] + ': ' + later['params']['prompt'][0]['text'])
+        done(later['id'])
     elif text == 'one at a time':
         update({'sessionUpdate': 'tool_call', 'toolCallId': 'c13', 'name': 'run_command', 'status': 'in_progress', 'rawInput': {'cmd': 'ls'}})
         update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c13', 'status': 'completed', 'rawOutput': 'ok'})
@@ -225,6 +241,7 @@ fn play(
       takes: prompt.Takes(False, False, False),
       // Every other scene's prompts are shorter than this.
       text_bytes: Some(64),
+      steers: string.starts_with(prompt, "steers"),
       prompt: [wire.Text(prompt)],
       tools: ToolStep(
         host:,
@@ -548,6 +565,23 @@ pub fn a_python_call_over_the_bridge_is_stored_once_by_the_turn_test() -> Nil {
   assert string.contains(text, "no kernel here")
   assert string.ends_with(text, "\n\nthe kernel restarted")
   assert bridge.python("tok", "{}") == bridge.NoTurn
+  close(scene)
+}
+
+// An agent that steers, as `omp` does, is given words that join a turn
+// through its own method, since a second prompt would cancel the first and
+// a tool call in flight. The first prompt's answer then ends the turn. An
+// agent that says no turn is running is sent the words as a prompt.
+pub fn an_agent_that_steers_takes_words_into_its_turn_test() -> Nil {
+  let scene = scene()
+  let also = [#(steered(types.User("also this")), False)]
+  let assert #(Ok(driver.Finished(Some(answer))), log) =
+    play(scene, "steers", also)
+  assert answer == "_session/steering: also this"
+  assert list.filter(log, string.starts_with(_, "request:")) == ["request:15/2"]
+  let assert #(Ok(driver.Finished(Some(answer))), _) =
+    play(scene, "steers when idle", also)
+  assert answer == "session/prompt: also this"
   close(scene)
 }
 

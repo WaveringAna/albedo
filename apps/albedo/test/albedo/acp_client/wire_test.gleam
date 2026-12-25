@@ -47,6 +47,7 @@ pub fn initialize_result_names_what_the_agent_takes_test() -> Nil {
       audio: True,
       embedded: True,
       auth_methods: ["oauth-personal", "gemini-api-key", "agent-platform"],
+      steers: False,
     )
 }
 
@@ -65,7 +66,18 @@ pub fn an_agent_that_says_little_reads_as_taking_little_test() -> Nil {
       False,
       False,
       [],
+      False,
     )
+  // `omp` says beside its capabilities that it takes words into a turn.
+  assert read(
+    "{\"protocolVersion\":1,\"_meta\":{\"steering\":{\"supported\":true}}}",
+    wire.agent(),
+  ).steers
+  assert read(
+    "{\"outcome\":\"injected\",\"queue\":\"steering\"}",
+    wire.joined(),
+  )
+  assert !read("{\"outcome\":\"promptRequired\"}", wire.joined())
 }
 
 pub fn resuming_names_the_conversation_and_gives_the_server_again_test() -> Nil {

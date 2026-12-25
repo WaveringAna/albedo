@@ -95,6 +95,7 @@ pub fn main() -> Nil {
         model: "gemini-4-hydrogen",
         takes: prompt.takes(about),
         text_bytes: Some(prompt.antigravity_text_bytes),
+        steers: about.steers,
         prompt: [
           wire.Text(case albedo_env.get("ALBEDO_PROBE_PROMPT") {
             "" ->

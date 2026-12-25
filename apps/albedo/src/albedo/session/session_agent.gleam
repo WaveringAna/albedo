@@ -268,6 +268,7 @@ fn converse(
             model: turn.choice.model,
             takes:,
             text_bytes: text_bytes(turn),
+            steers: opened.about.steers,
             prompt: prompt.led(opened.unsaid, earlier, said),
             tools: tool_step.ToolStep(
               ..turn.tools,

@@ -342,12 +342,18 @@ Words that join a turn after a tool result go to the agent as another prompt
 | `omp`      | answers `cancelled`, and a tool call in flight ends | is answered with what the turn holds    |
 | `vibe-acp` | goes on                                             | is refused: "A turn is already running" |
 
-The driver sends such a prompt only after a tool result, so `omp` cancels
-nothing that was running. A prompt an agent refuses while an earlier one is
-still open is no failure of the turn: the earlier prompt stays the turn's
-(`State.held_back`), and the refused blocks go as the next prompt once it is
-answered. `omp` also has a method of its own that joins a running turn,
-`_session/steering`, which albedo does not call.
+The driver sends such a prompt as it answers a tool call, so the two can cross:
+an `omp` that reads the prompt first ends the call before its result arrives. A
+prompt an agent refuses while an earlier one is still open is no failure of the
+turn: the earlier prompt stays the turn's (`State.held_back`), and the refused
+blocks go as the next prompt once it is answered.
+
+`omp` has a method of its own that joins a running turn, `_session/steering`,
+and says so in its greeting (`_meta.steering.supported`). The driver calls it
+instead of a second prompt while one is open (`driver.joined`): the words are
+read with the next tool result, nothing is cancelled, and the open prompt's
+answer ends the turn. When `omp` answers that no turn is running the words go as
+a prompt.
 
 A python result's pictures ride in the MCP result. Its audio and video do not:
 `agy` keeps a clip of an MCP result in a file and shows its model only the path,

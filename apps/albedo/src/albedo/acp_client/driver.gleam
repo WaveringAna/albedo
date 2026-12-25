@@ -54,6 +54,10 @@ const announce_wait_ms = 250
 /// video takes an agent several seconds.
 const steered_wait_ms = 45_000
 
+/// How long an agent that steers may take to say whether words joined its
+/// turn.
+const steering_wait_ms = 5000
+
 /// What an agent turn takes from whoever starts it.
 pub type AgentTurn {
   AgentTurn(
@@ -70,6 +74,9 @@ pub type AgentTurn {
     /// The most bytes of text the agent takes in one prompt, when it has a
     /// limit: a longer prompt is sent as several (`prompt.parts`).
     text_bytes: Option(Int),
+    /// Whether the agent takes words into a running turn through
+    /// `wire.steering_method`.
+    steers: Bool,
     prompt: List(wire.Block),
     /// The turn's commit, publish, kernel and progress callbacks.
     tools: ToolStep,
@@ -884,9 +891,33 @@ fn prompted(state: State, blocks: List(wire.Block)) -> State {
   case blocks, prompt.parts(blocks, state.turn.text_bytes) {
     [], _ | _, [] -> state
     _, [first, ..rest] ->
-      list.fold(rest, sent(state, first), fn(state, part) {
-        steered_by(sent(state, part))
-      })
+      case joined(state, blocks) {
+        True -> state
+        False ->
+          list.fold(rest, sent(state, first), fn(state, part) {
+            steered_by(sent(state, part))
+          })
+      }
+  }
+}
+
+/// Whether the agent took `blocks` into the turn it is working on. One that
+/// steers is asked to while a prompt is open: `omp` cancels that prompt, and
+/// a tool call in flight, when it is sent another. The open prompt then
+/// stays the one whose answer ends the turn. An agent that says no turn is
+/// running, or does not answer in time, is sent a prompt.
+fn joined(state: State, blocks: List(wire.Block)) -> Bool {
+  use <- bool.guard(!state.open || !state.turn.steers, False)
+  let answer =
+    connection.call(
+      state.turn.agent,
+      wire.steering_method,
+      wire.prompt(state.turn.conversation, blocks),
+    )
+    |> process.receive(steering_wait_ms)
+  case answer {
+    Ok(Ok(result)) -> decode.run(result, wire.joined()) == Ok(True)
+    _ -> False
   }
 }
 
