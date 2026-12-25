@@ -164,17 +164,29 @@ const passage_rows = 400
 /// cannot fill the daemon's memory.
 const passage_bytes = 33_554_432
 
-/// The passages of `session`'s rows that match `words` best, up to `bytes` of
-/// text, by row and in order. The words are stems, and `ranked`
-/// chooses the rows.
+/// How much the best places of a list count for beyond those after them, when
+/// ranks are added up. 60 is the constant reciprocal rank fusion was proposed
+/// with.
+const fusion = 60
+
+/// The passages of `session`'s rows that match best, up to `bytes` of text, by
+/// row and in order. `words` are stems, and `ranked` chooses the rows they are
+/// looked for in. `near` are passages found another way, best first, each by
+/// its row and its first line; a passage both find ranks above one that
+/// either does.
 pub fn passages(
   ledger: storage.Storage,
   session: String,
   words: List(String),
+  near: List(#(Int, Int)),
   bytes: Int,
 ) -> Result(List(Picked), String) {
   use _ <- result.try(permitted(ledger, "passages", session))
-  use seqs <- result.try(ranked(ledger, session, words, passage_rows))
+  use running <- result.try(running_call(ledger, session))
+  let near = list.filter(near, fn(place) { Some(place.0) != running })
+  use worded <- result.try(ranked(ledger, session, words, passage_rows))
+  let seqs =
+    list.append(list.map(near, fn(place) { place.0 }), worded) |> list.unique
   use rows <- result.map(
     storage.reading(ledger, transcript_of(ledger).payloads(
       _,
@@ -183,23 +195,22 @@ pub fn passages(
       passage_bytes,
     )),
   )
-  let cut =
-    list.map(rows, fn(row) {
-      let text =
-        transcript_codec.unpack(row.1, fn(_) { Error(Nil) })
-        |> result.map(tool.row_text)
-        |> result.unwrap("")
-      #(row.0, passages.cut(text))
-    })
+  let cut = list.map(rows, cut_row)
   let every =
     list.flat_map(cut, fn(row) {
       list.map(row.1, fn(passage) { #(row.0, passage) })
     })
-  let kept =
+  let by_words =
     passages.relevance(list.map(every, fn(entry) { entry.1 }), words)
     |> list.zip(every)
     |> list.filter(fn(entry) { entry.0 >. 0.0 })
     |> list.sort(fn(a, b) { float.compare(b.0, a.0) })
+    |> list.map(fn(entry) { place(entry.1) })
+  let at =
+    list.map(every, fn(entry) { #(place(entry), entry) }) |> dict.from_list
+  let kept =
+    fused([by_words, near])
+    |> list.filter_map(dict.get(at, _))
     |> fitting(bytes, [])
     |> set.from_list
   list.reverse(cut)
@@ -213,19 +224,83 @@ pub fn passages(
   })
 }
 
+fn cut_row(row: #(Int, BitArray)) -> #(Int, List(Passage)) {
+  let text =
+    transcript_codec.unpack(row.1, fn(_) { Error(Nil) })
+    |> result.map(tool.row_text)
+    |> result.unwrap("")
+  #(row.0, passages.cut(text))
+}
+
+fn place(entry: #(Int, Passage)) -> #(Int, Int) {
+  #(entry.0, { entry.1 }.line)
+}
+
+/// The places of every list, those near the top of the most lists first.
+fn fused(lists: List(List(#(Int, Int)))) -> List(#(Int, Int)) {
+  list.fold(lists, dict.new(), fn(scores, places) {
+    use scores, place, rank <- list.index_fold(places, scores)
+    use score <- dict.upsert(scores, place)
+    option.unwrap(score, 0.0) +. 1.0 /. int.to_float(fusion + rank)
+  })
+  |> dict.to_list
+  |> list.sort(fn(a, b) { float.compare(b.1, a.1) })
+  |> list.map(fn(scored) { scored.0 })
+}
+
+/// Which way `walk` goes from its cursor.
+pub type Direction {
+  Newer
+  Older
+}
+
+/// Up to `count` of `session`'s rows past `cursor`, nearest first, with the
+/// passages of each. Empty at the end of the transcript.
+pub fn walk(
+  ledger: storage.Storage,
+  session: String,
+  cursor: Int,
+  direction: Direction,
+  count: Int,
+) -> Result(List(#(Int, List(Passage))), String) {
+  use _ <- result.try(permitted(ledger, "walk", session))
+  use #(low, high) <- result.try(bounds(ledger, session))
+  let window =
+    core_tables.Window(
+      session,
+      low,
+      high,
+      cursor,
+      direction == Newer,
+      count,
+      "",
+    )
+  storage.reading(ledger, transcript_of(ledger).window(_, window))
+  |> result.map(fn(hits) { list.map(hits.rows, cut_row) })
+}
+
+/// The last row of `session`, or 0 when it has none.
+pub fn last_row(
+  ledger: storage.Storage,
+  session: String,
+) -> Result(Int, String) {
+  use _ <- result.try(permitted(ledger, "last_row", session))
+  bounds(ledger, session) |> result.map(fn(bounds) { bounds.1 })
+}
+
 fn line_count(passages: List(Passage)) -> Int {
   list.fold(passages, 0, fn(sum, passage) { sum + list.length(passage.lines) })
 }
 
 /// The entries before the first that `room` cannot hold.
 fn fitting(
-  entries: List(#(Float, #(Int, Passage))),
+  entries: List(#(Int, Passage)),
   room: Int,
   kept: List(#(Int, Passage)),
 ) -> List(#(Int, Passage)) {
   case entries {
     [] -> kept
-    [#(_, entry), ..rest] -> {
+    [entry, ..rest] -> {
       let size =
         list.fold({ entry.1 }.lines, 0, fn(size, line) {
           size + string.code_unit_size(line)

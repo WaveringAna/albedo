@@ -80,6 +80,9 @@ Built-in extensions cover diff review, finding lines, and web search:
   Outside Nix, build the renderer first with `native/render/install.sh`.
 - **Finding lines.** `files.ask` and `transcript.ask` match by words until you
   connect a provider that scores lines, such as Stencil, on `/login`. Run
-  `/attention` to order several.
+  `/attention` to order several. For `transcript.ask` to also find passages by
+  meaning, choose a profile and an embedding model on `/embeddings`. The first
+  question about a session's whole transcript starts sending its text there in
+  the background.
 - **Web search.** `web-search` is enabled by default. Run `/web-search` to
   choose which search providers are used and in what order.

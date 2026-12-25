@@ -355,7 +355,10 @@ provider contracts:
   the question by
   [`sdk/passages`](../packages/albedo_sdk/src/albedo_sdk/passages.gleam), which
   cuts a text into runs of whole lines of about 900 characters and scores them
-  with BM25. It reads those rows in one query, up to 32 MiB of payload.
+  with BM25. It reads those rows in one query, up to 32 MiB of payload, and
+  ranks them together with the passages its caller found another way, as the
+  [ask extension](../extensions/ask/README.md#vectors) does by meaning. `walk`
+  pages through a session's passages in either direction.
 - [`sdk/sessions`](../packages/albedo_sdk/src/albedo_sdk/sessions.gleam) reads
   what the `sessions` table records about sessions, including their names,
   workspaces, and whether a transfer is importing or has moved them. See
@@ -1105,30 +1108,30 @@ extension with no capabilities passes `uses: []`. Set `uses` only in the
 constructor. A record update such as
 `extension.Extension(..bundled, plugins: ...)` keeps its record's declaration.
 
-| Capability        | Context fields                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `Inbox`           | `inbox` on `Setup`, `Startup`, `Daemon`, `host.Context`, and `transfer.Activation`                                                   |
-| `Mail`            | `letters` on `Preparation` and `host.Context`, and `host.Context.send_mail`                                                          |
-| `SessionControl`  | `control` on `Daemon` and `host.Context`                                                                                             |
-| `SessionState`    | `session_state` on `Daemon` and `host.Context`                                                                                       |
-| `Sessions`        | `Daemon.sessions`, `Daemon.linked_summaries`, `host.Context.kernel_resources` with `KernelResources`, and worktrees with `Worktrees` |
-| `History`         | none (the SDK reads another session's history)                                                                                       |
-| `Correspondence`  | none (the SDK reads and changes another session's letters)                                                                           |
-| `Remote`          | `host.Context.correspondents` and `ask_moved`, and `Daemon.tell_refused` and `moved_host`                                            |
-| `Intake`          | `intake_port` on `Daemon`, `Preparation`, `host.Context` and `command.Invocation`, and `transfer.BindingsContext.intake_url`         |
-| `ShellOutput`     | `host.Context.read_shell_output`                                                                                                     |
-| `Upstream`        | `Daemon.upstream`                                                                                                                    |
-| `Models`          | `Daemon.models`, `Daemon.efforts`, and `Daemon.model_info`                                                                           |
-| `Providers`       | `searches`, `imagegens`, and `peers` on `host.Context`, `Daemon.searches`, and `Startup.peers`                                       |
-| `Worktrees`       | `worktrees` on `host.Context` and `Preparation`, with `Sessions`                                                                     |
-| `Invalidate`      | `invalidate` on `Startup` and `Daemon`                                                                                               |
-| `EditorOverlay`   | `Preparation.editor_overlay`, and `Startup.editor_servers` with `Sessions`                                                           |
-| `Selection`       | `selection` on `command.Invocation` and `Startup`                                                                                    |
-| `KernelJobs`      | `Daemon.kernel_jobs`                                                                                                                 |
-| `KernelResources` | `host.Context.kernel_resources`, with `Sessions`                                                                                     |
-| `KernelEvents`    | `Startup.kernel_events`, with `Sessions`                                                                                             |
-| `CellMedia`       | `host.Context.stage_media` for the calling session's cell                                                                            |
-| `Hosts`           | `hosts` on `Daemon` and `Preparation`                                                                                                |
+| Capability        | Context fields                                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `Inbox`           | `inbox` on `Setup`, `Startup`, `Daemon`, `host.Context`, and `transfer.Activation`                                                     |
+| `Mail`            | `letters` on `Preparation` and `host.Context`, and `host.Context.send_mail`                                                            |
+| `SessionControl`  | `control` on `Daemon` and `host.Context`                                                                                               |
+| `SessionState`    | `session_state` on `Daemon` and `host.Context`                                                                                         |
+| `Sessions`        | `Daemon.sessions`, `Daemon.linked_summaries`, `host.Context.kernel_resources` with `KernelResources`, and worktrees with `Worktrees`   |
+| `History`         | none (the SDK reads another session's history)                                                                                         |
+| `Correspondence`  | none (the SDK reads and changes another session's letters)                                                                             |
+| `Remote`          | `host.Context.correspondents` and `ask_moved`, and `Daemon.tell_refused` and `moved_host`                                              |
+| `Intake`          | `intake_port` on `Daemon`, `Preparation`, `host.Context` and `command.Invocation`, and `transfer.BindingsContext.intake_url`           |
+| `ShellOutput`     | `host.Context.read_shell_output`                                                                                                       |
+| `Upstream`        | `Daemon.upstream`                                                                                                                      |
+| `Models`          | `Daemon.models`, `Daemon.efforts`, and `Daemon.model_info`                                                                             |
+| `Providers`       | `searches`, `attenders` and `embedders` on `host.Context` and `Daemon`, `imagegens` and `peers` on `host.Context`, and `Startup.peers` |
+| `Worktrees`       | `worktrees` on `host.Context` and `Preparation`, with `Sessions`                                                                       |
+| `Invalidate`      | `invalidate` on `Startup` and `Daemon`                                                                                                 |
+| `EditorOverlay`   | `Preparation.editor_overlay`, and `Startup.editor_servers` with `Sessions`                                                             |
+| `Selection`       | `selection` on `command.Invocation` and `Startup`                                                                                      |
+| `KernelJobs`      | `Daemon.kernel_jobs`                                                                                                                   |
+| `KernelResources` | `host.Context.kernel_resources`, with `Sessions`                                                                                       |
+| `KernelEvents`    | `Startup.kernel_events`, with `Sessions`                                                                                               |
+| `CellMedia`       | `host.Context.stage_media` for the calling session's cell                                                                              |
+| `Hosts`           | `hosts` on `Daemon` and `Preparation`                                                                                                  |
 
 `capability.fields` in
 [`sdk/capability`](../packages/albedo_sdk/src/albedo_sdk/capability.gleam) holds
@@ -1307,9 +1310,9 @@ stored history:
 - **Transcript:** `history.snapshot`, `source_stats`, `latest_user_seq`,
   `rows_before`, `fold_sources`, `conversation_page`, `uploaded_image`, `seqs`,
   `spans`, `tool.transcript_read`, `tool.source_page`, `search.newest`, `page`,
-  `page_without`, `running_call`, `ranked`, `passages`, and `transcript_grep`.
-  (`sdk/search` unpacks transcript rows with a no-op image hash reader because
-  `tool.row_text` formats image metadata and prose.)
+  `page_without`, `running_call`, `ranked`, `passages`, `walk`, `last_row`, and
+  `transcript_grep`. (`sdk/search` unpacks transcript rows with a no-op image
+  hash reader because `tool.row_text` formats image metadata and prose.)
 - **Request history:** `request_history.last_turn` and
   `request_history.outputs`.
 - **Images:** `images.bytes`.

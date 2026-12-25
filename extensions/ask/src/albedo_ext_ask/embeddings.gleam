@@ -1,6 +1,8 @@
 //// The one profile and model that embeds text. There is no fallback: vectors of
 //// two models do not compare, so without it text is matched by words.
 
+import albedo_ext_ask/vector
+import albedo_ext_ask/vectors.{type Model, Model}
 import albedo_sdk/client_api
 import albedo_sdk/extension
 import albedo_sdk/http_api as api
@@ -20,11 +22,27 @@ import mist
 
 pub const collection = "/extensions/ask/embeddings"
 
-pub type Pick {
-  Pick(profile: String, model: String)
+pub type Embed =
+  fn(retrieval.Texts) -> Result(List(retrieval.Vector), String)
+
+/// What was chosen, None to match by words.
+pub fn picked() -> Result(Option(Model), String) {
+  settings.load_section(section())
 }
 
-fn section() -> settings.Section(Option(Pick)) {
+/// How to embed with `model`, unless its profile is gone.
+pub fn embedder(
+  embedders: List(retrieval.Embedder),
+  model: Model,
+) -> Result(Embed, String) {
+  list.find(embedders, fn(embedder) { embedder.profile == model.profile })
+  |> result.map(fn(embedder) { embedder.embed(model.name, _) })
+  |> result.replace_error(
+    "no profile called " <> model.profile <> " embeds text",
+  )
+}
+
+fn section() -> settings.Section(Option(Model)) {
   settings.section(
     "ask",
     "Ask",
@@ -36,7 +54,7 @@ fn section() -> settings.Section(Option(Pick)) {
       decode.optional({
         use profile <- decode.field("profile", decode.string)
         use model <- decode.field("model", decode.string)
-        decode.success(Pick(profile, model))
+        decode.success(Model(profile, model))
       }),
       decode.success,
     ),
@@ -45,15 +63,15 @@ fn section() -> settings.Section(Option(Pick)) {
 }
 
 fn save(
-  change: fn(Option(Pick)) -> Option(Pick),
-) -> Result(Option(Pick), String) {
+  change: fn(Option(Model)) -> Option(Model),
+) -> Result(Option(Model), String) {
   settings.update(section(), encode, fn(prior) { Ok(change(prior)) })
 }
 
-fn encode(pick: Option(Pick)) -> List(settings.Edit) {
+fn encode(pick: Option(Model)) -> List(settings.Edit) {
   case pick {
     None -> [settings.Remove("embeddings")]
-    Some(Pick(profile, model)) -> [
+    Some(Model(profile, model)) -> [
       settings.Set(
         "embeddings",
         json.object([
@@ -67,6 +85,7 @@ fn encode(pick: Option(Pick)) -> List(settings.Edit) {
 
 pub fn dispatch(
   daemon: extension.Daemon,
+  changed: fn() -> Nil,
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
@@ -75,7 +94,7 @@ pub fn dispatch(
   )
   case req.method, path {
     Get, [] -> show(embedders)
-    Post, [profile] -> choose(daemon, embedders, profile, req)
+    Post, [profile] -> choose(daemon, changed, embedders, profile, req)
     _, [] -> Ok(api.method_not_allowed([Get], "unsupported embeddings method"))
     _, [_] ->
       Ok(api.method_not_allowed([Post], "unsupported embeddings method"))
@@ -91,9 +110,7 @@ fn unavailable(reason: String) -> api.Failure {
 fn show(
   embedders: List(retrieval.Embedder),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use pick <- result.try(
-    settings.load_section(section()) |> result.map_error(unavailable),
-  )
+  use pick <- result.try(picked() |> result.map_error(unavailable))
   let profiles = profiles(embedders, pick)
   use page <- result.map(
     page(profiles, pick)
@@ -111,6 +128,7 @@ fn show(
 
 fn choose(
   daemon: extension.Daemon,
+  changed: fn() -> Nil,
   embedders: List(retrieval.Embedder),
   profile: String,
   req: request.Request(BitArray),
@@ -124,10 +142,11 @@ fn choose(
   use change <- result.try(case model {
     None -> Ok(cleared(_, profile))
     Some(model) ->
-      tried(embedders, Pick(profile, model))
+      tried(embedders, Model(profile, model))
       |> result.map(fn(pick) { fn(_) { Some(pick) } })
   })
   use pick <- result.map(save(change) |> result.map_error(unavailable))
+  changed()
   daemon.invalidate([collection], [], True)
   api.reply(200, json.object([#("resource", resource(profile, pick))]))
 }
@@ -136,27 +155,23 @@ fn choose(
 /// is refused when it is chosen.
 fn tried(
   embedders: List(retrieval.Embedder),
-  pick: Pick,
-) -> Result(Pick, api.Failure) {
+  pick: Model,
+) -> Result(Model, api.Failure) {
   use <- bool.guard(
-    pick.model == "",
+    pick.name == "",
     Error(api.invalid("name the model that embeds")),
   )
-  use embedder <- result.try(
-    list.find(embedders, fn(embedder) { embedder.profile == pick.profile })
-    |> result.replace_error(api.Failure(
-      404,
-      "not_found",
-      "no profile called " <> pick.profile <> " embeds text",
-    )),
+  use embed <- result.try(
+    embedder(embedders, pick)
+    |> result.map_error(api.Failure(404, "not_found", _)),
   )
-  embedder.embed(pick.model, retrieval.Texts(retrieval.Query, 256, ["albedo"]))
+  embed(retrieval.Texts(retrieval.Query, vector.numbers, ["albedo"]))
   |> result.replace(pick)
   |> result.map_error(fn(reason) {
     api.Failure(
       422,
       "embedding_failed",
-      pick.model <> " did not embed: " <> reason,
+      pick.name <> " did not embed: " <> reason,
     )
   })
 }
@@ -164,31 +179,31 @@ fn tried(
 /// The profiles that embed, and the chosen one when it is gone.
 fn profiles(
   embedders: List(retrieval.Embedder),
-  pick: Option(Pick),
+  pick: Option(Model),
 ) -> List(String) {
   let names = list.map(embedders, fn(embedder) { embedder.profile })
   case pick {
-    Some(Pick(profile, _)) -> list.unique([profile, ..names])
+    Some(Model(profile, _)) -> list.unique([profile, ..names])
     None -> names
   }
 }
 
 /// `pick` without `profile`. Another profile's stays chosen.
-fn cleared(pick: Option(Pick), profile: String) -> Option(Pick) {
+fn cleared(pick: Option(Model), profile: String) -> Option(Model) {
   case chosen(profile, pick) {
     Some(_) -> None
     None -> pick
   }
 }
 
-fn chosen(profile: String, pick: Option(Pick)) -> Option(String) {
+fn chosen(profile: String, pick: Option(Model)) -> Option(String) {
   case pick {
-    Some(Pick(name, model)) if name == profile -> Some(model)
+    Some(Model(name, model)) if name == profile -> Some(model)
     _ -> None
   }
 }
 
-fn resource(profile: String, pick: Option(Pick)) -> json.Json {
+fn resource(profile: String, pick: Option(Model)) -> json.Json {
   let model = chosen(profile, pick)
   json.object([
     #("url", json.string(collection <> "/" <> profile)),
@@ -205,7 +220,7 @@ fn resource(profile: String, pick: Option(Pick)) -> json.Json {
 
 fn page(
   profiles: List(String),
-  pick: Option(Pick),
+  pick: Option(Model),
 ) -> Result(json.Json, String) {
   let choose = fn(id, label, key, fields, model) {
     client_api.Action(
@@ -252,7 +267,7 @@ fn page(
   )
   client_api.page(client_api.Page(
     title: "embeddings",
-    summary: "one profile and model embeds text; when it is away, text is matched by words",
+    summary: "one profile and model embeds text; when it is away, text is matched by words. Asking about a whole transcript sends all of its text there",
     empty_state: "no saved profile can embed text",
     glance: None,
     actions:,

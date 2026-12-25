@@ -62,6 +62,8 @@ const imagegen_calls = "extensions/imagegen/src/albedo_ext_imagegen/calls.gleam"
 
 const photon_manager = "extensions/photon/src/albedo_ext_photon/manager.gleam"
 
+const ask_filler = "extensions/ask/src/albedo_ext_ask/filler.gleam"
+
 const clock = "packages/albedo_clock/src/albedo_clock.gleam"
 
 const memo = "packages/albedo_process/src/albedo_process/memo.gleam"
@@ -156,6 +158,18 @@ const reviewed = [
     "gleam/erlang/process.named_subject",
     HandleName,
     "published session callbacks wake the worker after supervisor restarts",
+  ),
+  Allowed(
+    ask_filler,
+    "gleam/otp/actor.named",
+    HandleName,
+    "the supervisor restarts the filler under its fresh per-store name",
+  ),
+  Allowed(
+    ask_filler,
+    "gleam/erlang/process.named_subject",
+    HandleName,
+    "routes and session observers wake the filler after supervisor restarts",
   ),
   Allowed(
     imagegen_calls,

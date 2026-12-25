@@ -4,6 +4,10 @@
 
 import albedo_ext_ask/attention
 import albedo_ext_ask/embeddings
+import albedo_ext_ask/filler.{type Filler}
+import albedo_ext_ask/near
+import albedo_ext_ask/transfer
+import albedo_ext_ask/vectors
 import albedo_sdk/capability
 import albedo_sdk/client_api
 import albedo_sdk/command
@@ -28,11 +32,7 @@ pub fn extension() -> extension.Extension {
     "Finds the lines that answer a question, through the profiles chosen on /attention",
     [],
     [
-      extension.ToolPlugin(
-        extension.ToolContribution(..extension.empty_tool_contribution, routes: [
-          #("ask", route),
-        ]),
-      ),
+      extension.StartupPlugin(start),
       extension.CommandPlugin([
         command.resource(
           "/attention",
@@ -47,17 +47,50 @@ pub fn extension() -> extension.Extension {
         page("/attention", "listAttentionProviders", attention.collection),
         page("/embeddings", "listEmbeddingProviders", embeddings.collection),
       ]),
-      extension.ServicePlugin(service.json(4096, dispatch)),
+      extension.FollowPlugin(vectors.follow),
+      extension.TransferPlugin(transfer.adapter()),
     ],
-    extension.no_initialise,
-    tables: [],
+    fn(setup) { vectors.initialise(setup.storage) },
+    tables: vectors.tables,
     uses:,
   )
 }
 
 /// The host capabilities this extension uses: it calls the profiles that score
-/// and embed, and announces changes to which ones it uses.
-const uses = [capability.Invalidate, capability.Providers]
+/// and embed, announces changes to which ones it uses, and reads the
+/// transcripts it embeds in the background.
+const uses = [capability.History, capability.Invalidate, capability.Providers]
+
+fn start(host: extension.Startup) -> Result(List(extension.Started), String) {
+  use filler <- result.map(filler.start(host.storage))
+  [
+    extension.StartedTool(
+      extension.ToolContribution(..extension.empty_tool_contribution, routes: [
+        #("ask", fn(context, method, args) {
+          route(filler, context, method, args)
+        }),
+      ]),
+    ),
+    extension.StartedService(
+      service.json(4096, fn(daemon, path, req) {
+        dispatch(filler, daemon, path, req)
+      }),
+    ),
+    extension.StartedManaged(fn(_) {
+      Ok(
+        extension.Managed(
+          ..extension.empty(),
+          observe: fn(session: extension.Session, event) {
+            case event {
+              extension.TurnEnded(_) -> filler.turn_ended(filler, session.id)
+              _ -> Nil
+            }
+          },
+        ),
+      )
+    }),
+  ]
+}
 
 fn page(name: String, operation: String, path: String) -> client_api.Command {
   client_api.Command(
@@ -69,18 +102,21 @@ fn page(name: String, operation: String, path: String) -> client_api.Command {
 }
 
 fn dispatch(
+  filler: Filler,
   daemon: extension.Daemon,
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   case path {
     ["attention", ..rest] -> attention.dispatch(daemon, rest, req)
-    ["embeddings", ..rest] -> embeddings.dispatch(daemon, rest, req)
+    ["embeddings", ..rest] ->
+      embeddings.dispatch(daemon, fn() { filler.changed(filler) }, rest, req)
     _ -> Error(api.Failure(404, "not_found", "ask resource not found"))
   }
 }
 
 fn route(
+  filler: Filler,
   context: host.Context,
   method: String,
   args: dynamic.Dynamic,
@@ -103,6 +139,30 @@ fn route(
       )
       attention.score(context.attenders(), question)
       |> result.map(json.nullable(_, json.array(_, json.float)))
+      |> result.map_error(fn(message) { #("unavailable", message) })
+    }
+    "ask.near" -> {
+      use question <- result.try(
+        rpc.args(
+          args,
+          ["question"],
+          decode.field("question", decode.string, decode.success),
+          "ask.near takes a question",
+        )
+        |> result.map_error(fn(message) { #("invalid", message) }),
+      )
+      near.find(
+        context.storage,
+        context.session,
+        context.embedders,
+        filler,
+        question,
+      )
+      |> result.map(
+        json.array(_, fn(place) {
+          json.preprocessed_array([json.int(place.0), json.int(place.1)])
+        }),
+      )
       |> result.map_error(fn(message) { #("unavailable", message) })
     }
     _ -> Error(#("unavailable", "unknown ask operation"))

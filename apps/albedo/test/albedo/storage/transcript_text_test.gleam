@@ -236,6 +236,7 @@ pub fn the_best_passages_come_back_at_their_lines_test() -> Nil {
         storage.host(ledger),
         "a",
         ["kettle", "click", "twice"],
+        [],
         bytes,
       )
     rows

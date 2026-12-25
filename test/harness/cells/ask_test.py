@@ -17,15 +17,21 @@ from albedo_plugins import transcript
 class Host:
     """Three transcript rows, and lines scored by whether they hold `key`."""
 
-    def __init__(self, key: str | None) -> None:
+    def __init__(self, key: str | None, near: list[list[int]] | None = None) -> None:
         self.key = key
+        self.near = near
         self.rows = {
             7: "[tool]\n" + "\n".join(f"line {n}" for n in range(600)),
             9: "[tool]\nshort answer",
         }
 
     async def __call__(self, method: str, args: dict[str, Any]) -> object:
+        if method == "ask.near":
+            if self.near is None:
+                raise HostError("unavailable", "the embedding model is away")
+            return self.near
         if method == "transcript.passages":
+            assert args["near"] == (self.near or [])
             return [
                 Record(
                     seq=seq,
@@ -80,14 +86,14 @@ def test_a_short_row_comes_back_whole() -> None:
 
 
 def test_a_match_does_not_lift_the_row_before_it() -> None:
-    assert ask(Host("short"), "short answer?") == (
+    assert ask(Host("short", near=[[9, 0]]), "short answer?") == (
         "[row 9]\n1: [tool]\n2: short answer\n"
         "[best row first; ask a row by its number for more of it]"
     )
 
 
 def test_a_passage_keeps_its_place_in_the_row() -> None:
-    output = ask(Host("line 431"), "which line is it?")
+    output = ask(Host("line 431", near=[]), "which line is it?")
     assert output.startswith("[row 7]\n...\n")
     assert "\n433: line 431\n" in output
     assert "\n...\n[best row first" in output
@@ -97,3 +103,9 @@ def test_a_failed_endpoint_falls_back_to_words_and_says_so() -> None:
     output = ask(Host(None), "what was the short answer?")
     assert "2: short answer" in output
     assert "[matched by words: stencil: Stencil answered HTTP 429]" in output
+
+
+def test_words_alone_answer_and_say_so_when_nothing_embeds_the_question() -> None:
+    output = ask(Host("short"), "short answer?")
+    assert "2: short answer" in output
+    assert "[rows found by words alone: the embedding model is away]" in output

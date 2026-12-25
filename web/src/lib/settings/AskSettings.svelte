@@ -115,7 +115,7 @@
       </Field>
       <Field
         label="model"
-        help="The embedding model, as the endpoint names it. It embeds a word before it is saved."
+        help="The embedding model, as the endpoint names it. Asking about a session's whole transcript sends all of its text there, tool output included."
         error={problem}
       >
         {#snippet control({ id, describedby, invalid })}<Input

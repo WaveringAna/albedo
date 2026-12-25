@@ -49,6 +49,28 @@ CREATE TABLE artifacts (
  created_at INTEGER NOT NULL,
  updated_at INTEGER NOT NULL
 );
+CREATE TABLE ask_dropped (id INTEGER PRIMARY KEY);
+CREATE TABLE ask_places (
+  ask_session INTEGER NOT NULL,
+  seq INTEGER NOT NULL,
+  line INTEGER NOT NULL,
+  vector_id INTEGER NOT NULL,
+  PRIMARY KEY(ask_session, seq, line)
+) WITHOUT ROWID;
+CREATE TABLE ask_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  session TEXT NOT NULL UNIQUE REFERENCES sessions(id) ON DELETE CASCADE,
+  profile TEXT NOT NULL,
+  model TEXT NOT NULL,
+  low INTEGER NOT NULL,
+  high INTEGER NOT NULL
+);
+CREATE TABLE ask_vectors (
+  id INTEGER PRIMARY KEY,
+  hash BLOB NOT NULL UNIQUE,
+  places INTEGER NOT NULL DEFAULT 0,
+  vector BLOB NOT NULL
+);
 CREATE TABLE breaking_migrations (
   name TEXT PRIMARY KEY,
   recorded_at INTEGER NOT NULL
@@ -815,6 +837,19 @@ CREATE INDEX work_cwd_id ON work(cwd,id);
 CREATE INDEX work_parent ON work(parent);
 CREATE INDEX work_session ON work(session);
 CREATE INDEX workspace_links_grp ON workspace_links(grp);
+CREATE TRIGGER ask_places_add AFTER INSERT ON ask_places
+BEGIN
+  UPDATE ask_vectors SET places=places+1 WHERE id=NEW.vector_id;
+END;
+CREATE TRIGGER ask_places_remove AFTER DELETE ON ask_places
+BEGIN
+  UPDATE ask_vectors SET places=places-1 WHERE id=OLD.vector_id;
+  DELETE FROM ask_vectors WHERE id=OLD.vector_id AND places=0;
+END;
+CREATE TRIGGER ask_sessions_drop AFTER DELETE ON ask_sessions
+BEGIN
+  INSERT INTO ask_dropped(id) VALUES(OLD.id);
+END;
 CREATE TRIGGER cells_stats AFTER INSERT ON cells WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='cells' AND NEW.rowid>b.counted_through AND NEW.rowid<=b.watermark) AND (unixepoch(NEW.created_at) IS NOT NULL) BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) SELECT unixepoch(NEW.created_at)/3600*3600000,'cell','',1 WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=NEW.session AND s.stage='importing') ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
 CREATE TRIGGER discord_memory_attached AFTER INSERT ON discord_bots
 BEGIN

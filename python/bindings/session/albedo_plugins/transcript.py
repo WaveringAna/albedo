@@ -1,6 +1,6 @@
 """`transcript`: this session's durable transcript rows, archived ones included."""
 
-from albedo_api import HostSlot, PythonApi, Record, Text, nested_record
+from albedo_api import HostError, HostSlot, PythonApi, Record, Text, nested_record
 from albedo_passages import POOL_CHARS, answer, pick, shown, stems
 
 SOURCE = "a conversation's transcript"
@@ -59,11 +59,12 @@ class Transcript:
             raise ValueError("200 <= max_chars <= 20000")
         if row is not None:
             return await self._ask_row(question, row, max_chars)
-        texts, places = await self._passages(words)
+        near, away = await self._near(question)
+        texts, places = await self._passages(words, near)
         picked = await pick(
             _STATE, question, SOURCE, texts, places, max_chars=max_chars
         )
-        notes = [f"[{picked.note}]"] if picked.note else []
+        notes = [f"[{note}]" for note in (away, picked.note) if note]
         if not picked.kept:
             return Text("\n".join(["[nothing in the transcript matched]", *notes]))
         blocks = [
@@ -91,14 +92,23 @@ class Transcript:
         )
         return Text("\n".join([*shown(lines, kept), *notes]))
 
+    async def _near(self, question: str) -> tuple[object, str]:
+        """Where the passages nearest in meaning are, best first, or none and why
+        when they could not be looked for."""
+        try:
+            return await _STATE("ask.near", {"question": question}), ""
+        except HostError as error:
+            return [], f"rows found by words alone: {error}"
+
     async def _passages(
-        self, words: list[str]
+        self, words: list[str], near: object
     ) -> tuple[dict[str, list[str]], list[tuple[str, int]]]:
-        """The rows whose passages match `words` best, blank where no passage
-        was picked, and the places of the lines that were."""
+        """The rows whose passages match `words` best or are in `near`, blank
+        where no passage was picked, and the places of the lines that were."""
         found = nested_record(
             await _STATE(
-                "transcript.passages", {"words": words, "bytes": POOL_CHARS}
+                "transcript.passages",
+                {"words": words, "near": near, "bytes": POOL_CHARS},
             )
         )
         if not isinstance(found, list):

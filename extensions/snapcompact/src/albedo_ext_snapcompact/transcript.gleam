@@ -76,17 +76,18 @@ pub fn routes() -> List(host.Route) {
           )
         }
         "transcript.passages" -> {
-          use #(words, bytes) <- result.try(rpc.args(
+          use #(words, near, bytes) <- result.try(rpc.args(
             args,
-            ["words", "bytes"],
+            ["words", "near", "bytes"],
             {
               use words <- decode.field("words", decode.list(decode.string))
+              use near <- decode.field("near", decode.list(place()))
               use bytes <- decode.field("bytes", decode.int)
-              decode.success(#(words, bytes))
+              decode.success(#(words, near, bytes))
             },
-            "transcript.passages takes a list of words and an integer bytes",
+            "transcript.passages takes a list of words, a list of near [seq, line] pairs and an integer bytes",
           ))
-          search.passages(context.storage, context.session, words, bytes)
+          search.passages(context.storage, context.session, words, near, bytes)
           |> result.map(json.array(_, picked))
         }
         _ -> Error("unknown transcript operation")
@@ -94,6 +95,12 @@ pub fn routes() -> List(host.Route) {
       |> result.map_error(fn(message) { #("transcript", message) })
     }),
   ]
+}
+
+fn place() -> decode.Decoder(#(Int, Int)) {
+  use seq <- decode.field(0, decode.int)
+  use line <- decode.field(1, decode.int)
+  decode.success(#(seq, line))
 }
 
 fn picked(row: search.Picked) -> json.Json {
