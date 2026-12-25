@@ -399,6 +399,9 @@ class PythonApi:
     # The id of the cell whose code is running, None outside one, so a plugin
     # can say which cell started its work. Absent when the host pre-dates it.
     cell: Callable[[], str | None] | None = None
+    # Whether the calling task outlived the cell that started it, so what it
+    # reads reaches no one. Absent when the host pre-dates it.
+    cell_ended: Callable[[], bool] | None = None
     # Registers one handler naming the jobs a cell started that still run, as
     # (id, command) pairs, so cells.cancel can say what outlives the cell.
     on_cell_jobs: Callable[[Callable[[str], list[tuple[str, str]]]], None] | None = None

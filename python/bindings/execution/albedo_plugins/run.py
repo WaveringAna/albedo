@@ -101,11 +101,17 @@ class _State:
     book: _JobBook = field(default_factory=_JobBook)
     announcer: asyncio.Task[None] | None = None
     current_cell: Callable[[], str | None] | None = None
+    cell_ended: Callable[[], bool] | None = None
     environment_hooks: list[Callable[[], None]] = field(default_factory=list)
     shims: list[run_shims.Shim] = field(default_factory=list)
 
 
 _STATE = _State()
+
+
+def _cell_ended() -> bool:
+    return _STATE.cell_ended is not None and _STATE.cell_ended()
+
 
 loop: asyncio.AbstractEventLoop
 capture_factory: Callable[[str], OutputCapture]
@@ -275,9 +281,13 @@ class Handle(JobOutput):
     service: bool = False
     _loop: asyncio.AbstractEventLoop
 
-    def poll(self) -> int | None:
-        if self.exit_code is not None:
+    def _mark_read(self) -> None:
+        """The result was read, by a cell that can still show it."""
+        if self.exit_code is not None and not _cell_ended():
             self._read = True
+
+    def poll(self) -> int | None:
+        self._mark_read()
         return self.exit_code
 
     @property
@@ -604,7 +614,8 @@ class Job(Handle):
         """Wait for the job. An await cut short (an interrupted cell, a
         wait_for deadline) never delivered the result and did not stop the
         job, so the cell says so, and the job still wakes the session when it
-        ends."""
+        ends. So does one left behind by its cell, such as a shield whose
+        deadline passed: nobody is there to read what it returns."""
         self._waiters += 1
         try:
             # The upstream jobs already run concurrently. They owe no wakes:
@@ -612,7 +623,7 @@ class Job(Handle):
             for job in upstream:
                 await asyncio.shield(job.task)
             await asyncio.shield(self.task)
-            self._awaited = True
+            self._awaited = not _cell_ended()
             notices.poke()
         except KeyboardInterrupt, asyncio.CancelledError:
             if self.traced and not self.task.done():
@@ -684,7 +695,7 @@ class Job(Handle):
                 continue
             if finished:
                 # The caller learns the job ended, with its last lines: read.
-                self._read = True
+                self._mark_read()
                 raise JobFailed(self, self._plain_tail(), waiting=pattern)
             if loop.time() >= deadline:
                 raise TimeoutError(
@@ -695,11 +706,6 @@ class Job(Handle):
 
     def _plain_tail(self) -> str:
         return plain(self.capture.tail().decode("utf-8", errors="replace"))
-
-    def _mark_read(self) -> None:
-        """output.read reached this job's channel; a finished result is read."""
-        if self.exit_code is not None:
-            self._read = True
 
     def _result_unread(self) -> bool:
         """Finished, and its result has reached no one yet."""
@@ -1346,6 +1352,7 @@ def setup(api: PythonApi) -> dict[str, object]:
         run_shell.refusal, sleep_hint="run() for programs or "
     )
     _STATE.current_cell = api.cell
+    _STATE.cell_ended = api.cell_ended
 
     async def stop_local_job(job_id: str) -> dict[str, object] | None:
         job = jobs.get(job_id)

@@ -918,6 +918,12 @@ def current_cell() -> str | None:
     return capture.id if capture is not None else None
 
 
+def cell_ended() -> bool:
+    """Whether this task outlived the cell that started it."""
+    cell_id = current_cell()
+    return cell_id is not None and cell_id not in ACTIVE_CAPTURES
+
+
 def background_capture(id: str) -> Capture:
     """A retained channel for a plugin's background work, addressable through
     `output`."""
@@ -1796,6 +1802,7 @@ def _build_python_api(modules: Sequence[str]) -> albedo_api.PythonApi:
         attach_host_media=attach_host_media,
         on_stop_job=STOP_HANDLERS.append,
         cell=current_cell,
+        cell_ended=cell_ended,
         on_cell_jobs=CELL_JOBS.append,
         on_job_view=JOB_VIEWS.append,
         on_event=lambda name, handler: EVENT_HANDLERS.setdefault(name, []).append(

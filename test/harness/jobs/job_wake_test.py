@@ -96,3 +96,28 @@ def test_reading_the_result_withdraws_its_notice() -> None:
         )
         assert withdrawn["args"]["keys"] == [notice["args"]["key"]]
         reply(owner, withdrawn, {"ok": True, "value": None})
+
+
+def test_a_wait_its_cell_gave_up_on_leaves_the_wake_owed() -> None:
+    with run_owner() as owner:
+        owner.send(
+            {
+                "type": "execute",
+                "id": "c1",
+                "code": "import asyncio\n"
+                "job = run('sleep', '1')\n"
+                "try:\n"
+                "    await asyncio.wait_for(asyncio.shield(job), 0.1)\n"
+                "except TimeoutError:\n"
+                "    pass\n",
+            }
+        )
+        owner.wait_for(lambda f: f.get("type") == "done" and f.get("id") == "c1")
+        assert len(posted(owner)["args"]["jobs"]) == 1
+
+
+def test_an_await_its_cell_finished_owes_no_wake() -> None:
+    with run_owner() as owner:
+        owner.send({"type": "execute", "id": "c1", "code": "await run('true')"})
+        owner.wait_for(lambda f: f.get("type") == "done" and f.get("id") == "c1")
+        owner.expect_no_call("jobs.completed", RETRY_WINDOW)
