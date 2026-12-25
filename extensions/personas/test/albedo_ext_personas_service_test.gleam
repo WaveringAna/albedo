@@ -867,6 +867,7 @@ fn dummy_tables() -> core_tables.Tables {
       window: unused_two,
       candidates: unused_three,
       holding: unused_four,
+      payloads: unused_four,
     ),
     mail: core_tables.Mail(
       statuses: unused_two,

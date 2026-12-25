@@ -220,6 +220,37 @@ pub fn rows_rank_by_the_rare_words_they_hold_test() -> Nil {
   Nil
 }
 
+/// A row's best passage comes back alone, at its own line, and the least
+/// relevant ones go first when the room runs out.
+pub fn the_best_passages_come_back_at_their_lines_test() -> Nil {
+  let #(host, ledger) = fixture()
+  let assert Ok(_) = transcript_text.install(ledger)
+  let filler = string.repeat("nothing of note happened here\n", 40)
+  insert(ledger, "a", 1, filler <> "the kettle clicked twice")
+  insert(ledger, "a", 2, "a kettle\n" <> filler)
+  insert(ledger, "b", 3, "the kettle clicked, somewhere else")
+  transcript_text.drain(ledger, fn() { True })
+  let picked = fn(bytes) {
+    let assert Ok(rows) =
+      search.passages(
+        storage.host(ledger),
+        "a",
+        ["kettle", "click", "twice"],
+        bytes,
+      )
+    rows
+  }
+  let assert [search.Picked(1, 42, [clicked])] = picked(1000)
+  assert list.last(clicked.lines) == Ok("the kettle clicked twice")
+  // The rendered row has a `[user]` line above its text.
+  assert clicked.line + list.length(clicked.lines) == 42
+  let assert [search.Picked(1, _, _), search.Picked(2, _, [opening])] =
+    picked(10_000)
+  assert opening.line == 0
+  let _ = host
+  Nil
+}
+
 pub fn the_index_narrows_a_search_without_losing_a_match_test() -> Nil {
   let #(host, ledger) = fixture()
   insert(ledger, "a", 1, "pushed to GIT.KLBR.NET just now")

@@ -75,23 +75,39 @@ pub fn routes() -> List(host.Route) {
             limit,
           )
         }
-        "transcript.ranked" -> {
-          use #(words, limit) <- result.try(rpc.args(
+        "transcript.passages" -> {
+          use #(words, bytes) <- result.try(rpc.args(
             args,
-            ["words", "limit"],
+            ["words", "bytes"],
             {
               use words <- decode.field("words", decode.list(decode.string))
-              use limit <- decode.field("limit", decode.int)
-              decode.success(#(words, limit))
+              use bytes <- decode.field("bytes", decode.int)
+              decode.success(#(words, bytes))
             },
-            "transcript.ranked takes a list of words and an integer limit",
+            "transcript.passages takes a list of words and an integer bytes",
           ))
-          search.ranked(context.storage, context.session, words, limit)
-          |> result.map(json.array(_, json.int))
+          search.passages(context.storage, context.session, words, bytes)
+          |> result.map(json.array(_, picked))
         }
         _ -> Error("unknown transcript operation")
       }
       |> result.map_error(fn(message) { #("transcript", message) })
     }),
   ]
+}
+
+fn picked(row: search.Picked) -> json.Json {
+  json.object([
+    #("seq", json.int(row.seq)),
+    #("lines", json.int(row.lines)),
+    #(
+      "passages",
+      json.array(row.passages, fn(passage) {
+        json.object([
+          #("line", json.int(passage.line)),
+          #("lines", json.array(passage.lines, json.string)),
+        ])
+      }),
+    ),
+  ])
 }

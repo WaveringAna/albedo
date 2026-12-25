@@ -336,6 +336,7 @@ fn open_test_store(
         window: honcho_test_support.unused_two,
         candidates: honcho_test_support.unused_three,
         holding: honcho_test_support.unused_four,
+        payloads: honcho_test_support.unused_four,
       ),
       mail: core_tables.Mail(
         statuses: honcho_test_support.unused_two,

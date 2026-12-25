@@ -1,11 +1,9 @@
 """`transcript`: this session's durable transcript rows, archived ones included."""
 
-import asyncio
-
 from albedo_api import HostSlot, PythonApi, Record, Text, nested_record
-from albedo_passages import answer, shown, stems
+from albedo_passages import POOL_CHARS, answer, pick, shown, stems
 
-ASK_ROWS = 40
+SOURCE = "a conversation's transcript"
 PAGE_CHARS = 8000
 ROW_CHARS = 400_000
 
@@ -59,40 +57,15 @@ class Transcript:
             raise ValueError("the question needs at least one searchable word")
         if not 200 <= max_chars <= 20_000:
             raise ValueError("200 <= max_chars <= 20000")
-        if row is None:
-            found = await _STATE(
-                "transcript.ranked", {"words": words, "limit": ASK_ROWS}
-            )
-            if not isinstance(found, list):
-                raise TypeError("transcript.ranked must return a list")
-            rows = sorted(seq for seq in found if isinstance(seq, int))
-        else:
-            rows = [row]
-        texts = dict(
-            zip(
-                map(str, rows),
-                await asyncio.gather(*(self._lines(seq) for seq in rows)),
-                strict=True,
-            )
-        )
         if row is not None:
-            whole = "\n".join(texts[str(row)])
-            if len(whole) <= max_chars:
-                return Text(f"{whole}\n[that is all of row {row}]")
-        picked = await answer(
-            _STATE, question, "a conversation's transcript", texts, max_chars
+            return await self._ask_row(question, row, max_chars)
+        texts, places = await self._passages(words)
+        picked = await pick(
+            _STATE, question, SOURCE, texts, places, max_chars=max_chars
         )
         notes = [f"[{picked.note}]"] if picked.note else []
         if not picked.kept:
-            where = f"row {row}" if row is not None else "the transcript"
-            return Text("\n".join([f"[nothing in {where} matched]", *notes]))
-        if row is not None:
-            lines, kept = texts[str(row)], picked.kept[str(row)]
-            notes.append(
-                f"[{len(kept)} of {len(lines)} lines of row {row}; ask it something "
-                f"else, or transcript.read({row}) for the rest]"
-            )
-            return Text("\n".join([*shown(lines, kept), *notes]))
+            return Text("\n".join(["[nothing in the transcript matched]", *notes]))
         blocks = [
             line
             for name, kept in picked.kept.items()
@@ -100,6 +73,46 @@ class Transcript:
         ]
         notes.append("[best row first; ask a row by its number for more of it]")
         return Text("\n".join([*blocks, *notes]))
+
+    async def _ask_row(self, question: str, row: int, max_chars: int) -> Text:
+        lines = await self._lines(row)
+        whole = "\n".join(lines)
+        if len(whole) <= max_chars:
+            return Text(f"{whole}\n[that is all of row {row}]")
+        name = str(row)
+        picked = await answer(_STATE, question, SOURCE, {name: lines}, max_chars)
+        notes = [f"[{picked.note}]"] if picked.note else []
+        if not picked.kept:
+            return Text("\n".join([f"[nothing in row {row} matched]", *notes]))
+        kept = picked.kept[name]
+        notes.append(
+            f"[{len(kept)} of {len(lines)} lines of row {row}; ask it something "
+            f"else, or transcript.read({row}) for the rest]"
+        )
+        return Text("\n".join([*shown(lines, kept), *notes]))
+
+    async def _passages(
+        self, words: list[str]
+    ) -> tuple[dict[str, list[str]], list[tuple[str, int]]]:
+        """The rows whose passages match `words` best, blank where no passage
+        was picked, and the places of the lines that were."""
+        found = nested_record(
+            await _STATE(
+                "transcript.passages", {"words": words, "bytes": POOL_CHARS}
+            )
+        )
+        if not isinstance(found, list):
+            raise TypeError("transcript.passages must return a list")
+        texts: dict[str, list[str]] = {}
+        places: list[tuple[str, int]] = []
+        for row in found:
+            name = str(row.seq)
+            text = texts[name] = [""] * row.lines
+            for passage in row.passages:
+                until = passage.line + len(passage.lines)
+                text[passage.line : until] = passage.lines
+                places.extend((name, n) for n in range(passage.line, until))
+        return texts, places
 
     async def _lines(self, seq: int) -> list[str]:
         """A row's text, without the header `read` puts over it."""

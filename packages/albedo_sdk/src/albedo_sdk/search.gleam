@@ -12,6 +12,7 @@ import albedo_bytes/scalars
 import albedo_sdk/compaction
 import albedo_sdk/core_tables
 import albedo_sdk/history
+import albedo_sdk/passages.{type Passage}
 import albedo_sdk/storage
 import albedo_sdk/tool
 import albedo_sdk/transcript_codec
@@ -146,6 +147,95 @@ pub fn ranked(
   })
   |> list.take(limit)
   |> list.map(fn(row) { row.0 })
+}
+
+/// A row, how many lines it has, and the passages of it that were picked, in
+/// order.
+pub type Picked {
+  Picked(seq: Int, lines: Int, passages: List(Passage))
+}
+
+/// How many of the rows `ranked` puts first have their passages ranked. On 114
+/// questions over real sessions, 100 rows lost five answers that 400 kept, and
+/// more rows found no others.
+const passage_rows = 400
+
+/// The payload bytes those rows may add up to, so a session of huge outputs
+/// cannot fill the daemon's memory.
+const passage_bytes = 33_554_432
+
+/// The passages of `session`'s rows that match `words` best, up to `bytes` of
+/// text, by row and in order. The words are stems, and `ranked`
+/// chooses the rows.
+pub fn passages(
+  ledger: storage.Storage,
+  session: String,
+  words: List(String),
+  bytes: Int,
+) -> Result(List(Picked), String) {
+  use _ <- result.try(permitted(ledger, "passages", session))
+  use seqs <- result.try(ranked(ledger, session, words, passage_rows))
+  use rows <- result.map(
+    storage.reading(ledger, transcript_of(ledger).payloads(
+      _,
+      session,
+      seqs,
+      passage_bytes,
+    )),
+  )
+  let cut =
+    list.map(rows, fn(row) {
+      let text =
+        transcript_codec.unpack(row.1, fn(_) { Error(Nil) })
+        |> result.map(tool.row_text)
+        |> result.unwrap("")
+      #(row.0, passages.cut(text))
+    })
+  let every =
+    list.flat_map(cut, fn(row) {
+      list.map(row.1, fn(passage) { #(row.0, passage) })
+    })
+  let kept =
+    passages.relevance(list.map(every, fn(entry) { entry.1 }), words)
+    |> list.zip(every)
+    |> list.filter(fn(entry) { entry.0 >. 0.0 })
+    |> list.sort(fn(a, b) { float.compare(b.0, a.0) })
+    |> fitting(bytes, [])
+    |> set.from_list
+  list.reverse(cut)
+  |> list.filter_map(fn(row) {
+    let picked =
+      list.filter(row.1, fn(passage) { set.contains(kept, #(row.0, passage)) })
+    case picked {
+      [] -> Error(Nil)
+      _ -> Ok(Picked(row.0, line_count(row.1), picked))
+    }
+  })
+}
+
+fn line_count(passages: List(Passage)) -> Int {
+  list.fold(passages, 0, fn(sum, passage) { sum + list.length(passage.lines) })
+}
+
+/// The entries before the first that `room` cannot hold.
+fn fitting(
+  entries: List(#(Float, #(Int, Passage))),
+  room: Int,
+  kept: List(#(Int, Passage)),
+) -> List(#(Int, Passage)) {
+  case entries {
+    [] -> kept
+    [#(_, entry), ..rest] -> {
+      let size =
+        list.fold({ entry.1 }.lines, 0, fn(size, line) {
+          size + string.code_unit_size(line)
+        })
+      case size > room {
+        True -> kept
+        False -> fitting(rest, room - size, [entry, ..kept])
+      }
+    }
+  }
 }
 
 /// Distinct trigrams of a lowercased search string.

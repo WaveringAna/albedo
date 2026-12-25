@@ -21,12 +21,12 @@
   `snapcompact_archive`, and declares no capabilities (`uses: []`). It registers
   schema initialization, `TransferPlugin`, `CleanPlugin`
   (`extension_sql.delete_session`), `FollowPlugin`, `ToolPlugin`
-  (`transcript.grep` and `transcript.read`), `FoldPlugin` (which exposes saved
-  archive text to other strategies), and `FeaturePlugin(rolling.owner())`.
-  `FollowPlugin` clears the session archive on `follow.Truncated` in the rewind
-  transaction. Cleanup, rewind following, and the fold reader skip a store with
-  no `snapcompact_archive` table yet, because both run for every declared
-  extension.
+  (`transcript.grep`, `transcript.read` and `transcript.passages`), `FoldPlugin`
+  (which exposes saved archive text to other strategies), and
+  `FeaturePlugin(rolling.owner())`. `FollowPlugin` clears the session archive on
+  `follow.Truncated` in the rewind transaction. Cleanup, rewind following, and
+  the fold reader skip a store with no `snapcompact_archive` table yet, because
+  both run for every declared extension.
 
 ## Frames and archive normalization
 

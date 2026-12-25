@@ -25,8 +25,15 @@ class Host:
         }
 
     async def __call__(self, method: str, args: dict[str, Any]) -> object:
-        if method == "transcript.ranked":
-            return [9, 7]
+        if method == "transcript.passages":
+            return [
+                Record(
+                    seq=seq,
+                    lines=len(lines := text.split("\n")),
+                    passages=[Record(line=at, lines=lines[at : at + 40])],
+                )
+                for seq, text, at in ((7, self.rows[7], 400), (9, self.rows[9], 0))
+            ]
         if method == "transcript.read":
             seq, offset, limit = args["seq"], args["offset"], args["limit"]
             text = f"[row #{seq} · now]\n{self.rows[seq]}"
@@ -77,6 +84,13 @@ def test_a_match_does_not_lift_the_row_before_it() -> None:
         "[row 9]\n1: [tool]\n2: short answer\n"
         "[best row first; ask a row by its number for more of it]"
     )
+
+
+def test_a_passage_keeps_its_place_in_the_row() -> None:
+    output = ask(Host("line 431"), "which line is it?")
+    assert output.startswith("[row 7]\n...\n")
+    assert "\n433: line 431\n" in output
+    assert "\n...\n[best row first" in output
 
 
 def test_a_failed_endpoint_falls_back_to_words_and_says_so() -> None:

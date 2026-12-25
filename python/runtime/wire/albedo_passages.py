@@ -163,6 +163,19 @@ async def answer(
     """The lines of `texts` that answer `question` best, each with the lines it
     stands among, within `max_chars`."""
     places = shortlist(texts, question)
+    return await pick(host, question, source, texts, places, max_chars=max_chars)
+
+
+async def pick(
+    host: Host,
+    question: str,
+    source: str,
+    texts: Mapping[str, Sequence[str]],
+    places: Sequence[tuple[str, int]],
+    *,
+    max_chars: int,
+) -> Answer:
+    """`answer` from the lines at `places` alone, as text names and indexes."""
     scores, note = await rate(
         host, question, source, [texts[name][n] for name, n in places]
     )

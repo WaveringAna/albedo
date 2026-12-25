@@ -15,6 +15,7 @@ import albedo_sdk/transcript.{
 import albedo_sdk/transcript_codec.{type SourceRow} as codec
 import albedo_sqlite
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -43,6 +44,7 @@ pub fn operations(
     window:,
     candidates:,
     holding:,
+    payloads:,
   )
 }
 
@@ -278,6 +280,27 @@ fn holding(
     query: index_query(trigrams),
     session:,
     limit:,
+  )
+}
+
+fn payloads(
+  db: sqlight.Connection,
+  session: String,
+  seqs: List(Int),
+  bytes: Int,
+) -> Result(List(#(Int, BitArray)), String) {
+  transcript_rows_sql.search_payloads(
+    db:,
+    seqs: json.to_string(json.array(seqs, json.int)),
+    bytes:,
+  )
+  |> result.map(
+    list.filter_map(_, fn(row) {
+      case row.session == session {
+        True -> Ok(#(row.seq, row.payload))
+        False -> Error(Nil)
+      }
+    }),
   )
 }
 

@@ -196,6 +196,11 @@ pub type Transcript {
     /// to the fourth argument's.
     holding: fn(Connection, String, List(String), Int) ->
       Result(List(Int), String),
+    /// The session's rows with these sequences, as `#(seq, payload)`, newest
+    /// first. They stop with the row, in the order asked for, that takes their
+    /// payloads past the fourth argument's bytes.
+    payloads: fn(Connection, String, List(Int), Int) ->
+      Result(List(#(Int, BitArray)), String),
   )
 }
 

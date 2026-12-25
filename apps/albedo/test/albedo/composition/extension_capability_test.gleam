@@ -1489,6 +1489,9 @@ fn search_and_request_calls() -> List(Call) {
     reads("albedo_sdk/search.ranked", fn(h, s) {
       outcome(search.ranked(h, s, ["needle"], 10))
     }),
+    reads("albedo_sdk/search.passages", fn(h, s) {
+      outcome(search.passages(h, s, ["needle"], 1000))
+    }),
     reads("albedo_sdk/search.running_call", fn(h, s) {
       outcome(search.running_call(h, s))
     }),

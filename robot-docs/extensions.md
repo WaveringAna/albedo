@@ -350,7 +350,12 @@ provider contracts:
 - [`sdk/search`](../packages/albedo_sdk/src/albedo_sdk/search.gleam) searches
   transcripts with bounded database reads. It unpacks transcript rows with a
   no-op image reader (`fn(_) { Error(Nil) }`) because `tool.row_text` formats
-  image metadata and prose without loading stored image payloads.
+  image metadata and prose without loading stored image payloads. For
+  `transcript.ask`, `passages` ranks the 400 rows that hold the rarest words of
+  the question by
+  [`sdk/passages`](../packages/albedo_sdk/src/albedo_sdk/passages.gleam), which
+  cuts a text into runs of whole lines of about 900 characters and scores them
+  with BM25. It reads those rows in one query, up to 32 MiB of payload.
 - [`sdk/sessions`](../packages/albedo_sdk/src/albedo_sdk/sessions.gleam) reads
   what the `sessions` table records about sessions, including their names,
   workspaces, and whether a transfer is importing or has moved them. See
@@ -1302,9 +1307,9 @@ stored history:
 - **Transcript:** `history.snapshot`, `source_stats`, `latest_user_seq`,
   `rows_before`, `fold_sources`, `conversation_page`, `uploaded_image`, `seqs`,
   `spans`, `tool.transcript_read`, `tool.source_page`, `search.newest`, `page`,
-  `page_without`, `running_call`, and `transcript_grep`. (`sdk/search` unpacks
-  transcript rows with a no-op image hash reader because `tool.row_text` formats
-  image metadata and prose.)
+  `page_without`, `running_call`, `ranked`, `passages`, and `transcript_grep`.
+  (`sdk/search` unpacks transcript rows with a no-op image hash reader because
+  `tool.row_text` formats image metadata and prose.)
 - **Request history:** `request_history.last_turn` and
   `request_history.outputs`.
 - **Images:** `images.bytes`.
