@@ -443,9 +443,8 @@ def test_fallback_search_globs_relative_and_absolute_targets() -> None:
                     ),
                     key=str,
                 ) == sorted([f"{prefix}/main.py", f"{prefix}/a/b.py"])
-                rows, _ = files_plugin._fallback_scan(
+                query = files_plugin._Query(
                     "needle",
-                    [target],
                     glob="src/*.py",
                     context=0,
                     max_results=50,
@@ -454,6 +453,7 @@ def test_fallback_search_globs_relative_and_absolute_targets() -> None:
                     hidden=False,
                     ignored=False,
                 )
+                rows, _ = files_plugin._fallback_scan(query, [target])
                 paths: list[str] = []
                 for row in rows:
                     assert isinstance(row, files_plugin.Match)
