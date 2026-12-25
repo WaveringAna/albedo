@@ -421,6 +421,55 @@ def test_history_renders_mentions_the_same_way() -> None:
         ]
 
 
+def test_a_mention_sent_as_it_was_delivered_is_a_mention() -> None:
+    raw = "<@100000000000000001> <@&500> <#300> <:blob:7> <a:blob:7> <t:7:R>"
+    with Gateway() as gateway:
+        bot = gateway.start()
+        bot.online()
+        bot.ask("guilds")
+        gateway.fake.post(
+            "300", raw, author=OTHER_BOT, guild_id="200", mentions=[ALICE]
+        )
+        delivered = bot.message()["content"]
+        assert "<@alice:100000000000000001> <@&Mod:500> <#general:300>" in delivered
+        bot.ask("send", channel_id="300", content=delivered, reply_to=None)
+        [sent] = gateway.fake.wait_for_sent(1)
+        bot.ask("edit", channel_id="300", message_id=sent["id"], content=delivered)
+        assert [sent["content"], gateway.fake.edits[0]["content"]] == [raw, raw]
+
+
+def test_a_name_someone_here_goes_by_is_a_mention() -> None:
+    alice, other = f"<@{ALICE['id']}>", f"<@{OTHER_BOT['id']}>"
+    written = {
+        "@alice hi @Otherbot's ears, thanks @alice.": (
+            f"{alice} hi {other}'s ears, thanks {alice}."
+        ),
+        # A handle, an address, a path, an escape, a stranger, and code.
+        "@alice.pet a@alice /@alice \\@alice @mallory @hook": None,
+        "`@alice` ```\n@alice\n``` <@999>": None,
+        "@everyone @here": None,
+    }
+    hook = {"id": "100000000000000009", "username": "hook"}
+    with Gateway() as gateway:
+        bot = gateway.start()
+        bot.online()
+        bot.ask("guilds")
+        gateway.fake.post(
+            "300", "hello", author=ALICE, guild_id="200", mentions=[OTHER_BOT]
+        )
+        bot.message()
+        gateway.fake.post(
+            "300", "deployed", author=hook, guild_id="200", webhook_id=hook["id"]
+        )
+        bot.message()
+        for text in written:
+            assert bot.ask("send", channel_id="300", content=text, reply_to=None)["ok"]
+        sent = gateway.fake.wait_for_sent(len(written))
+        assert [s["content"] for s in sent] == [
+            want or text for text, want in written.items()
+        ]
+
+
 def test_role_events_keep_role_mentions_current() -> None:
     with Gateway() as gateway:
         bot = gateway.start()

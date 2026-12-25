@@ -214,6 +214,13 @@ def split_content(text: str, limit: int = MAX_CONTENT) -> list[str]:
 MEMORY_REPLY = "**Honcho recall**\n"
 RECALL_COMMAND = re.compile(r"^(?:<@!?(\d+)>\s*)?!recall(?:\s|$)")
 MENTION_RE = re.compile(r"<(@!?|@&|#)(\d+)>")
+# Code, which is left as written, a mention with a name in it, or a bare @name.
+WRITTEN_MENTION_RE = re.compile(
+    r"```.*?```|`[^`\n]*`"
+    r"|<(@[!&]?|#)[^<>\n]+:(\d+)>"
+    r"|(?<![\w.<@/\\])@([\w.-]{2,32})",
+    re.DOTALL,
+)
 
 
 def recall_address(content: str) -> str | None:
@@ -473,13 +480,15 @@ class Rest:
 
 
 class Cache:
-    """Guild names, roles, and channels (threads included) from gateway events."""
+    """Guild names, roles, channels (threads included), and who has written there."""
 
     def __init__(self) -> None:
         self.guilds: dict[str, dict[str, object]] = {}
         # Role names by role id, by guild.
         self.roles: dict[str, dict[str, object]] = {}
         self.channels: dict[str, dict[str, object]] = {}
+        # User ids by lowercase username, by guild or DM channel.
+        self.people: dict[str, dict[str, str]] = {}
 
     def put_channel(self, guild_id: str | None, channel: dict[str, object]) -> None:
         channel_id = str(channel["id"])
@@ -491,6 +500,12 @@ class Cache:
             "position": channel.get("position", 0),
             "guild_id": guild_id or _opt_str(channel.get("guild_id")),
         }
+
+    def put_people(self, place: str, users: list[dict[str, object]]) -> None:
+        names = self.people.setdefault(place, {})
+        for user in users:
+            if name := _str(user.get("username")):
+                names[name.lower()] = str(user["id"])
 
     def drop_channel(self, channel_id: str) -> None:
         self.channels.pop(channel_id, None)
@@ -520,6 +535,7 @@ class Cache:
     def guild_delete(self, guild_id: str) -> None:
         self.guilds.pop(guild_id, None)
         self.roles.pop(guild_id, None)
+        self.people.pop(guild_id, None)
         for cid in [c for c, v in self.channels.items() if v["guild_id"] == guild_id]:
             del self.channels[cid]
 
@@ -1053,6 +1069,9 @@ class Bot:
         users = {
             str(m["id"]): str(m["username"]) for m in raw_mentions if m.get("username")
         }
+        # A webhook picks its own name, so it could pass for someone here.
+        seen = raw_mentions if raw.get("webhook_id") else [author, *raw_mentions]
+        self.cache.put_people(guild_id or channel_id, seen)
         if self.user and self.user.get("username"):
             users.setdefault(str(self.user["id"]), str(self.user["username"]))
         me = str(self.user["id"]) if self.user else None
@@ -1099,6 +1118,27 @@ class Bot:
             return f"<{marker}{name}:{snowflake}>"
 
         return MENTION_RE.sub(render, content)
+
+    def write_mentions(self, content: str, channel_id: str) -> str:
+        """The mentions the model wrote, as Discord reads them.
+
+        It writes the form `format_mentions` shows it, or the @username that
+        heads a message. A name nobody here goes by stays text.
+        """
+        channel = self.cache.channels.get(channel_id) or {}
+        people = self.cache.people.get(str(channel.get("guild_id") or channel_id), {})
+
+        def render(match: re.Match[str]) -> str:
+            kind, snowflake, name = match.groups()
+            if kind:
+                return f"<{kind}{snowflake}>"
+            if name:
+                for known in (name, name.rstrip(".-")):
+                    if user_id := people.get(known.lower()):
+                        return f"<@{user_id}>{name[len(known) :]}"
+            return match.group(0)
+
+        return WRITTEN_MENTION_RE.sub(render, content)
 
     async def know_channel(self, channel_id: str) -> None:
         """REST messages carry no guild_id, so look an unseen channel up once."""
@@ -1188,6 +1228,9 @@ class Bot:
     ) -> SentMessages:
         ids: list[str] = []
         prefix = MEMORY_REPLY if require_reply else ""
+        # A recalled answer quotes people. It should not ping them again.
+        if not require_reply:
+            content = self.write_mentions(content, channel_id)
         parts = split_content(content, MAX_CONTENT - len(prefix))
         for index, part in enumerate(parts):
             attached = files if files and index == len(parts) - 1 else None
@@ -1233,7 +1276,7 @@ class Bot:
     async def op_edit(self, req: dict[str, object]) -> dict[str, object]:
         """Replace a message's text; Discord keeps the attachments a PATCH does
         not name."""
-        content = str(req["content"])
+        content = self.write_mentions(str(req["content"]), str(req["channel_id"]))
         if len(content) > MAX_CONTENT:
             raise ValueError(
                 f"an edit cannot be split: {len(content)} characters is over "

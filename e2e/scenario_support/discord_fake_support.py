@@ -434,6 +434,7 @@ class FakeDiscord:
         sticker_items: list[dict[str, Any]] | None = None,
         nick: str | None = None,
         message_type: int | None = None,
+        webhook_id: str | None = None,
     ) -> str:
         """Store a message in the channel's history and push MESSAGE_CREATE;
         returns its id.
@@ -462,6 +463,7 @@ class FakeDiscord:
                 nick,
                 {
                     **({} if message_type is None else {"type": message_type}),
+                    **({} if webhook_id is None else {"webhook_id": webhook_id}),
                     "sticker_items": sticker_items or [],
                 },
             )
