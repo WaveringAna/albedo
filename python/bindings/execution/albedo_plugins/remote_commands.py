@@ -12,13 +12,15 @@ import albedo_hook as hook
 import albedo_notices
 import albedo_shell
 import albedo_ssh
-from albedo_api import OutputCapture, PythonApi, Text
-from albedo_output import JobOutput, plain, read_window
+from albedo_api import OutputCapture, PythonApi
 from albedo_plugins.run import (
+    COMMAND_SCALARS,
     NOTICE_RETRY,
     RETAINED_LIMIT,
-    JobFailed,
+    Handle,
     PendingText,
+    job_page,
+    job_record,
     notices,
 )
 
@@ -31,9 +33,6 @@ class LiveJob(TypedDict):
     service: bool  # nothing waits on its end
     started: int  # wall-clock milliseconds
     cell: NotRequired[str | None]
-
-
-COMMAND_SCALARS = 4096  # a command's preview, as local jobs report it
 
 
 def live_job(
@@ -100,22 +99,7 @@ class CommandJobs:
 
     def read(self, job_id: str, request: dict[str, object]) -> dict[str, object] | None:
         job = self.active.get(job_id) or self.done.get(job_id)
-        if job is None:
-            return None
-        offset, limit = request.get("offset"), request["limit"]
-        if offset is not None:
-            assert isinstance(offset, int)
-        assert isinstance(limit, int)
-        start, end, text = read_window(
-            job.capture, offset, limit, finished=job.duration is not None
-        )
-        return {
-            "ok": True,
-            "job": job.record(),
-            "offset": start,
-            "next_offset": end,
-            "text": text,
-        }
+        return None if job is None else job_page(job, request)
 
 
 class FallbackProcess(asyncio.SubprocessProtocol):
@@ -148,7 +132,7 @@ class FallbackProcess(asyncio.SubprocessProtocol):
         self.exited.set_result(code)
 
 
-class FallbackJob(JobOutput):
+class FallbackJob(Handle):
     """One command over the control connection when no kernel could boot.
 
     The same shape as a run job: await it, tail() it, stop() it. Killing the
@@ -329,22 +313,7 @@ class FallbackJob(JobOutput):
 
     def record(self) -> dict[str, object]:
         """An SSH command-mode job as the daemon lists it."""
-        begun = (time.time() - self._loop.time() + self.started) * 1000
-        return {
-            "id": self.id,
-            "command": self.command[:COMMAND_SCALARS],
-            "state": "running" if self.duration is None else "exited",
-            "exit_code": self.exit_code,
-            "timed_out": self.timed_out,
-            "service": False,
-            "kind": "command",
-            "parent_id": self.cell,
-            "started_at": int(begun),
-            "ended_at": None
-            if self.duration is None
-            else int(begun + self.duration * 1000),
-            "bytes": self.capture.seen,
-        }
+        return job_record(self)
 
     @property
     def _unreported(self) -> bool:
@@ -382,10 +351,6 @@ class FallbackJob(JobOutput):
             notices.watch(call, posted, lambda: not self._unreported)
             return
 
-    @override
-    def _satisfied(self) -> None:
-        notices.poke()
-
     def _notice(self) -> dict[str, object]:
         """The wake turn's display text, model text, and the facts behind both."""
         command = self.command[:200] + ("..." if len(self.command) > 200 else "")
@@ -420,6 +385,7 @@ class FallbackJob(JobOutput):
             "host": self._connection.host,
         }
 
+    @override
     def __await__(self) -> Generator[object, None, FallbackJob]:
         return self._wait().__await__()
 
@@ -447,23 +413,6 @@ class FallbackJob(JobOutput):
         exits and timeouts raise JobFailed unless check=False."""
         return PendingText(lambda: self._text(check=check))
 
-    async def _text(self, *, check: bool) -> Text:
-        await self
-        output = plain(self.read())
-        if check and (self.exit_code != 0 or self.timed_out):
-            raise JobFailed(self, output)
-        return Text(output)
-
-    def poll(self) -> int | None:
-        if self.exit_code is not None:
-            self._read = True
-        return self.exit_code
-
-    @property
-    def returncode(self) -> int | None:
-        """`exit_code` under subprocess's name; both spellings answer."""
-        return self.poll()
-
     async def stop(self) -> None:
         """End the ssh client; the remote command's fate is reported, not assumed."""
         self._read = True  # an explicit stop is its own report; no wake is owed
@@ -486,11 +435,3 @@ class FallbackJob(JobOutput):
         if hasattr(self, "_task"):
             with contextlib.suppress(Exception):  # noqa: AL010 -- drain stopped fallback job task
                 await self._task
-
-    @override
-    def __repr__(self) -> str:
-        return (
-            f"FallbackJob(id={self.id!r}, exit_code={self.exit_code!r}, "
-            f"timed_out={self.timed_out!r}, duration={self.duration!r}, "
-            f"bytes={self.capture.seen})"
-        )

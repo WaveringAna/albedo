@@ -149,6 +149,7 @@ SHUTDOWN_TERM = 0.25  # shared by every live group at shutdown
 SHUTDOWN_KILL = 1.0
 NOTICE_RETRY = 2.0  # seconds before announcing again to a host not ready yet
 NOTICE_COMMAND_CAP = 200  # command characters a wake notice carries
+COMMAND_SCALARS = 4096  # command characters the daemon's job list shows
 
 
 WAIT_POLL = 0.1  # seconds between looks at a job's output in wait_for
@@ -264,7 +265,69 @@ def _is_saved_job(value: object) -> TypeIs[_SavedJob]:
     )
 
 
-class Job(JobOutput):
+class Handle(JobOutput):
+    """What a run job and an ssh command-mode job share: the exit status,
+    the checked text, and the row the daemon's job book lists."""
+
+    id: str
+    cell: str | None
+    started: float
+    service: bool = False
+    _loop: asyncio.AbstractEventLoop
+
+    def poll(self) -> int | None:
+        if self.exit_code is not None:
+            self._read = True
+        return self.exit_code
+
+    @property
+    def returncode(self) -> int | None:
+        """`exit_code` under subprocess's name; both spellings answer."""
+        return self.poll()
+
+    async def _text(self, *, check: bool) -> Text:
+        await self
+        output = plain(self.read())
+        if check and (self.exit_code != 0 or self.timed_out):
+            raise JobFailed(self, output)
+        return Text(output)
+
+    def __await__(self) -> Generator[object, None, Handle]:
+        raise NotImplementedError
+
+    @override
+    def _satisfied(self) -> None:
+        notices.poke()
+
+    @override
+    def __repr__(self) -> str:
+        return (
+            f"{type(self).__name__}(id={self.id!r}, exit_code={self.exit_code!r}, "
+            f"timed_out={self.timed_out!r}, duration={self.duration!r}, "
+            f"bytes={self.capture.seen})"
+        )
+
+    def _record(self) -> dict[str, object]:
+        """What the daemon lists of one job, with wall-clock times in milliseconds."""
+        begun = (time.time() - self._loop.time() + self.started) * 1000
+        return {
+            "id": self.id,
+            "command": self.command[:COMMAND_SCALARS],
+            "state": "running" if self.duration is None else "exited",
+            "exit_code": self.exit_code,
+            "timed_out": self.timed_out,
+            "service": self.service,
+            "kind": "command",
+            "parent_id": self.cell,
+            "started_at": int(begun),
+            "ended_at": None
+            if self.duration is None
+            else int(begun + self.duration * 1000),
+            "bytes": self.capture.seen,
+        }
+
+
+class Job(Handle):
     """One background program and the process group it owns."""
 
     _stages_unavailable: bool = False
@@ -306,6 +369,7 @@ class Job(JobOutput):
             _STATE.current_cell() if _STATE.current_cell else None
         )  # the cell that started it
         self._hooked: hook.Call | None = hooked  # set by run()
+        self._loop = loop
         self.started: float = loop.time()
         self.duration: float | None = None  # seconds it ran, once it ended
         self.termination: albedo_proc.Termination | None = None
@@ -532,6 +596,7 @@ class Job(JobOutput):
         except TimeoutError:
             return process.returncode
 
+    @override
     def __await__(self) -> Generator[object, None, Job]:
         return self._wait().__await__()
 
@@ -564,11 +629,6 @@ class Job(JobOutput):
                 self._owe_unread()
         return self
 
-    def poll(self) -> int | None:
-        if self.exit_code is not None:
-            self._read = True
-        return self.exit_code
-
     def text(self, *, check: bool = True) -> PendingText:
         """Wait for the job and return its whole output as plain text: escape
         codes dropped, a redrawn line at its last draw. A job that exits
@@ -576,13 +636,6 @@ class Job(JobOutput):
         check=False. A slice taken before the await applies to the text, so
         `await job.text()[-2000:]` is its last 2000 characters."""
         return PendingText(lambda: self._text(check=check))
-
-    async def _text(self, *, check: bool) -> Text:
-        await self
-        output = plain(self.read())
-        if check and (self.exit_code != 0 or self.timed_out):
-            raise JobFailed(self, output)
-        return Text(output)
 
     @staticmethod
     def _matches_wait_pattern(line: str, pattern: str | re.Pattern[str]) -> bool:
@@ -643,11 +696,6 @@ class Job(JobOutput):
     def _plain_tail(self) -> str:
         return plain(self.capture.tail().decode("utf-8", errors="replace"))
 
-    @property
-    def returncode(self) -> int | None:
-        """`exit_code` under subprocess's name; both spellings answer."""
-        return self.poll()
-
     def _mark_read(self) -> None:
         """output.read reached this job's channel; a finished result is read."""
         if self.exit_code is not None:
@@ -661,10 +709,6 @@ class Job(JobOutput):
         """Queue the finished job's wake unless its result reached someone."""
         if host is not None and self._result_unread():
             owe(_Completion(self.id, self._result_unread, self._facts, self.capture))
-
-    @override
-    def _satisfied(self) -> None:
-        notices.poke()
 
     def _facts(self) -> _JobFacts:
         """What a wake notice says about this job."""
@@ -748,33 +792,6 @@ class Job(JobOutput):
             )
         return ending
 
-    @override
-    def __repr__(self) -> str:
-        return (
-            f"Job(id={self.id!r}, exit_code={self.exit_code!r}, "
-            f"timed_out={self.timed_out!r}, duration={self.duration!r}, "
-            f"bytes={self.capture.seen})"
-        )
-
-    def _record(self) -> dict[str, object]:
-        """What the daemon lists of one job, with wall-clock times in milliseconds."""
-        begun = (time.time() - loop.time() + self.started) * 1000
-        return {
-            "id": self.id,
-            "command": self.command[:4096],
-            "state": "running" if self.duration is None else "exited",
-            "exit_code": self.exit_code,
-            "timed_out": self.timed_out,
-            "service": self.service,
-            "kind": "command",
-            "parent_id": self.cell,
-            "started_at": int(begun),
-            "ended_at": None
-            if self.duration is None
-            else int(begun + self.duration * 1000),
-            "bytes": self.capture.seen,
-        }
-
     def _saved(self) -> _SavedJob | None:
         """A finished job as a later kernel restores it, or None when its
         output cannot be kept."""
@@ -812,7 +829,7 @@ class Job(JobOutput):
         self.duration = float(saved["duration"])
         self.started = loop.time() - (time.time() - float(saved["started"]))
         self.termination = albedo_proc.Termination(None, (), gone=True)
-        self.ending, self._done, self._remote = None, None, None
+        self.ending, self._done, self._remote, self._loop = None, None, None, loop
         self._awaited, self._waiters, self._starting = True, 0, False
         self._read = saved["read"]
         self.task = loop.create_future()
@@ -844,7 +861,7 @@ class Job(JobOutput):
         )
 
 
-job_record = Job._record  # noqa: SLF001  # internal export for the daemon job book
+job_record = Handle._record  # noqa: SLF001  # internal export for the daemon job book
 
 
 def _revive(
@@ -995,17 +1012,17 @@ def view_jobs(request: dict[str, object]) -> dict[str, object] | None:
         return {"ok": True, "jobs": [job_record(job) for job in shown[:MAX_LISTED]]}
     job_id = request["job"]
     job = jobs.get(job_id) if isinstance(job_id, str) else None
-    if job is None or not job.traced:
-        return None
+    return job_page(job, request) if job is not None and job.traced else None
+
+
+def job_page(job: Handle, request: dict[str, object]) -> dict[str, object]:
+    """The daemon's `job_read` of one job: a page of its output and its row."""
     offset, limit = request.get("offset"), request["limit"]
     assert isinstance(limit, int)
     if offset is not None:
         assert isinstance(offset, int)
     start, end, text = read_window(
-        job.capture,
-        offset,
-        limit,
-        finished=job.duration is not None,
+        job.capture, offset, limit, finished=job.duration is not None
     )
     return {
         "ok": True,
