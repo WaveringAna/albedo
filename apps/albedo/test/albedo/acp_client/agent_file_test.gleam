@@ -10,6 +10,7 @@ import albedo/acp_client/agent_file
 import albedo/support/scratch
 import albedo_file
 import albedo_file/info
+import albedo_file/revision
 import albedo_sdk/profiles
 import gleam/bit_array
 import gleam/dict
@@ -197,11 +198,13 @@ pub fn generated_files_are_kept_once_and_swept_after_a_week_test() -> Nil {
   let recent = keep("recent", now - 6 * day)
   let revived = keep("revived", now - 30 * day)
   assert keep("revived", now - day) == revived
-  // A file of another kind, and one albedo did not write, are not swept.
-  let assert Ok(Nil) =
-    albedo_file.write(directory <> "/albedo-notes.txt", <<"x":utf8>>)
-  let assert Ok(Nil) =
-    albedo_file.write(directory <> "/reviewer.md", <<"x":utf8>>)
+  // A file of another kind, and one albedo did not write, are not swept
+  // however old they are.
+  list.each(["albedo-notes.txt", "reviewer.md"], fn(name) {
+    let file = directory <> "/" <> name
+    let assert Ok(Nil) = albedo_file.write(file, <<"x":utf8>>)
+    let assert Ok(Nil) = revision.set_modified(file, now - 30 * day)
+  })
   assert agent_file.sweep_files(directory, ".md", own, now) == [stale <> ".md"]
   let assert Ok(left) = info.list(directory)
   assert list.sort(left, string.compare)

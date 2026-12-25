@@ -88,6 +88,9 @@ pub fn the_thought_level_is_set_under_the_agent_s_name_for_it_test() -> Nil {
   ]
   let assert Ok(ConfigOption(id: "thought_level", ..)) =
     options.named(both, options.thought_level)
+  // The category alone names it, whatever the agent calls the option.
+  let assert Ok(ConfigOption(id: "depth", ..)) =
+    options.named(list.take(both, 1), options.thought_level)
   assert options.named(omp, "mode") == Error(Nil)
 }
 
