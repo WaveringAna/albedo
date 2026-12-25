@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Mapping
-from typing import TypedDict, Unpack
+from typing import Any, TypedDict, Unpack
 
 from albedo_api import Record
 from albedo_api import nested_record as _record
@@ -18,6 +18,16 @@ class ElementQuery(TypedDict, total=False, extra_items=object):
     enabled: bool | None
     selected: bool | None
     exact: bool
+
+
+type Arguments = dict[str, Any]  # noqa: AL021  # the locals() of a binding method
+
+
+def call_args(scope: Arguments, varkw: str = "options") -> Arguments:
+    """A method's arguments, from its `locals()`, as keywords without `self`.
+    Call it before the method sets any other local, or that is passed on too."""
+    args = {key: value for key, value in scope.items() if key not in ("self", varkw)}
+    return args | scope.get(varkw, {})
 
 
 def as_record(raw: Mapping[str, object]) -> Record:
@@ -50,18 +60,7 @@ class Observation(Record):
         exact: bool = True,
         **fields: object,
     ) -> list[Record]:
-        return find(
-            self,
-            role=role,
-            label=label,
-            name=name,
-            text=text,
-            value=value,
-            enabled=enabled,
-            selected=selected,
-            exact=exact,
-            **fields,
-        )
+        return find(self, **call_args(locals(), "fields"))
 
     def one(self, **query: Unpack[ElementQuery]) -> Record:
         return one(self, **query)

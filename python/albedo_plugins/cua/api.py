@@ -29,6 +29,7 @@ from albedo_plugins.cua.observation import (
     ElementQuery,
     Observation,
     as_observation,
+    call_args,
     find,
     one,
     render,
@@ -988,16 +989,7 @@ class Cua:
         **options: object,
     ) -> Record:
         """Double-click an element or `(x, y)` on `target` (`double_click`)."""
-        return await self._secondary_click(
-            "double_click",
-            target,
-            element_or_x,
-            y,
-            element_token=element_token,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await self._secondary_click("double_click", **call_args(locals()))
 
     async def right_click(
         self,
@@ -1011,16 +1003,7 @@ class Cua:
         **options: object,
     ) -> Record:
         """Right-click an element or `(x, y)` on `target` (`right_click`)."""
-        return await self._secondary_click(
-            "right_click",
-            target,
-            element_or_x,
-            y,
-            element_token=element_token,
-            delivery_mode=delivery_mode,
-            timeout=timeout,
-            **options,
-        )
+        return await self._secondary_click("right_click", **call_args(locals()))
 
     async def move(
         self,
