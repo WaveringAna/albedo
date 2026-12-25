@@ -115,10 +115,11 @@ across all bot tables.
   `<#name:123>`, `<@&name:123>`). `discord.send`, `discord.dm` and
   `discord.edit` take that form or the raw one and send Discord the raw one.
   They also turn `@username`, as message headers show it, into a mention. The
-  bot process knows the username of anyone who wrote or was mentioned in that
-  server or DM since it started; any other name stays text, as does code.
-  Webhooks are left out because they choose their own names. Honcho memory reads
-  message content without the event header.
+  bot process remembers who wrote or was mentioned in that server or DM since it
+  started, and asks Discord once about any other name in a server. A name nobody
+  there goes by stays text, as does code. Webhooks are left out because they
+  choose their own names. Honcho memory reads message content without the event
+  header.
 - When `discord_memory` and `discord_gateway` peers are present and Honcho has
   `honcho.workspace`, a matching bot attachment and epoch, and an effective
   session grant, `!recall <question>` answers per `(bot, epoch, channel, user)`

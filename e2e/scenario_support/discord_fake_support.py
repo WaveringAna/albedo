@@ -451,7 +451,8 @@ class FakeDiscord:
                 **self.users.get(str(author["id"]), {}),
                 **author,
             }
-            self.users[str(user["id"])] = user
+            if webhook_id is None:
+                self.users[str(user["id"])] = user
             return self._add_message(
                 channel_id,
                 content,
@@ -1031,6 +1032,8 @@ class FakeDiscord:
             return 200, self._open_dm(str(data["recipient_id"]))
         if len(parts) == 2 and parts[0] == "users" and method == "GET":
             return self._user_route(parts[1])
+        if parts[0] == "guilds" and parts[2:] == ["members", "search"]:
+            return 200, self._search_members(query["query"])
         if parts[0] in ("interactions", "webhooks"):
             return self._interaction_route(method, parts, data)
         if len(parts) >= 2 and parts[0] == "channels":
@@ -1038,6 +1041,17 @@ class FakeDiscord:
                 return 404, {"message": "Unknown Channel", "code": 10003}
             return self._channel_route(method, parts, query, data)
         return 404, {"message": "404: Not Found", "code": 0}
+
+    def _search_members(self, query: str) -> list[dict[str, Any]]:
+        """Members whose username or nickname starts with `query`."""
+        return [
+            {"user": user, "nick": user.get("global_name")}
+            for user in self.users.values()
+            if any(
+                (name or "").lower().startswith(query.lower())
+                for name in (user["username"], user.get("global_name"))
+            )
+        ]
 
     def _open_dm(self, user_id: str) -> dict[str, Any]:
         if user_id not in self.dm_channels:

@@ -470,6 +470,29 @@ def test_a_name_someone_here_goes_by_is_a_mention() -> None:
         ]
 
 
+def test_a_name_nobody_has_seen_yet_is_looked_up_once() -> None:
+    namesake = {"id": "100000000000000007", "username": "bo", "global_name": "alice"}
+    longer = {"id": "100000000000000008", "username": "alice2", "global_name": None}
+    with Gateway() as gateway:
+        for user in (namesake, longer, ALICE):
+            gateway.fake.users[str(user["id"])] = user
+        bot = gateway.start()
+        bot.online()
+        bot.ask("guilds")
+
+        def send(text: str) -> str:
+            assert bot.ask("send", channel_id="300", content=text, reply_to=None)["ok"]
+            return gateway.fake.sent[-1]["content"]
+
+        # Discord takes too long, so the message goes without it.
+        gateway.fake.throttle(retry_after=30)
+        assert send("@alice?") == "@alice?"
+        for _ in range(2):
+            assert send("@Alice, @ali @here") == f"<@{ALICE['id']}>, @ali @here"
+        searches = [p for _, p in gateway.fake.requests if p.endswith("/search")]
+        assert len(searches) == 3
+
+
 def test_role_events_keep_role_mentions_current() -> None:
     with Gateway() as gateway:
         bot = gateway.start()

@@ -212,6 +212,8 @@ def split_content(text: str, limit: int = MAX_CONTENT) -> list[str]:
 
 
 MEMORY_REPLY = "**Honcho recall**\n"
+# A message goes out with names left as text rather than wait longer than this.
+FIND_PEOPLE_TIMEOUT = 5
 RECALL_COMMAND = re.compile(r"^(?:<@!?(\d+)>\s*)?!recall(?:\s|$)")
 MENTION_RE = re.compile(r"<(@!?|@&|#)(\d+)>")
 # Code, which is left as written, a mention with a name in it, or a bare @name.
@@ -487,7 +489,8 @@ class Cache:
         # Role names by role id, by guild.
         self.roles: dict[str, dict[str, object]] = {}
         self.channels: dict[str, dict[str, object]] = {}
-        # User ids by lowercase username, by guild or DM channel.
+        # User ids by lowercase username, by guild or DM channel. An empty id is
+        # a name Discord found nobody for.
         self.people: dict[str, dict[str, str]] = {}
 
     def put_channel(self, guild_id: str | None, channel: dict[str, object]) -> None:
@@ -1119,14 +1122,42 @@ class Bot:
 
         return MENTION_RE.sub(render, content)
 
-    def write_mentions(self, content: str, channel_id: str) -> str:
+    async def find_person(self, guild_id: str, name: str) -> None:
+        # The search matches nicknames and the start of a name too.
+        query = urllib.parse.urlencode({"query": name, "limit": 100})
+        members = await self.rest.call(
+            "GET", f"/guilds/{guild_id}/members/search?{query}"
+        )
+        users = [_dict(member.get("user")) for member in members]
+        found = [u for u in users if _str(u.get("username")).lower() == name]
+        self.cache.people.setdefault(guild_id, {}).setdefault(name, "")
+        self.cache.put_people(guild_id, found)
+
+    async def find_people(self, guild_id: str, content: str) -> None:
+        """Ask Discord once about each @name that nobody seen so far goes by."""
+        written = {
+            m[3].rstrip(".-").lower()
+            for m in WRITTEN_MENTION_RE.finditer(content)
+            if m[3]
+        }
+        seen = self.cache.people.get(guild_id, {})
+        try:
+            async with asyncio.timeout(FIND_PEOPLE_TIMEOUT):
+                for name in sorted(written - seen.keys() - {"", "everyone", "here"}):
+                    await self.find_person(guild_id, name)
+        except (OSError, RestError) as error:
+            log(f"could not look up the people a message names: {error!r}")
+
+    async def write_mentions(self, content: str, channel_id: str) -> str:
         """The mentions the model wrote, as Discord reads them.
 
         It writes the form `format_mentions` shows it, or the @username that
         heads a message. A name nobody here goes by stays text.
         """
         channel = self.cache.channels.get(channel_id) or {}
-        people = self.cache.people.get(str(channel.get("guild_id") or channel_id), {})
+        if guild_id := channel.get("guild_id"):
+            await self.find_people(str(guild_id), content)
+        people = self.cache.people.get(str(guild_id or channel_id), {})
 
         def render(match: re.Match[str]) -> str:
             kind, snowflake, name = match.groups()
@@ -1230,7 +1261,7 @@ class Bot:
         prefix = MEMORY_REPLY if require_reply else ""
         # A recalled answer quotes people. It should not ping them again.
         if not require_reply:
-            content = self.write_mentions(content, channel_id)
+            content = await self.write_mentions(content, channel_id)
         parts = split_content(content, MAX_CONTENT - len(prefix))
         for index, part in enumerate(parts):
             attached = files if files and index == len(parts) - 1 else None
@@ -1276,7 +1307,7 @@ class Bot:
     async def op_edit(self, req: dict[str, object]) -> dict[str, object]:
         """Replace a message's text; Discord keeps the attachments a PATCH does
         not name."""
-        content = self.write_mentions(str(req["content"]), str(req["channel_id"]))
+        content = await self.write_mentions(str(req["content"]), str(req["channel_id"]))
         if len(content) > MAX_CONTENT:
             raise ValueError(
                 f"an edit cannot be split: {len(content)} characters is over "
