@@ -98,10 +98,10 @@ Older caches without names still work.
 
 ## What a provider can do
 
-Every field of `ModelProvider` but its name is optional, and an extension starts
-from `extension.blank_provider`. `resolve` runs a session. `embed` turns texts
-into vectors, told whether they are queries or documents, and `attend` scores
-lines against a question
+Every field of `ModelProvider` but its name is optional, and an extension whose
+profiles chat starts from `extension.chat_provider`. `resolve` runs a session.
+`embed` turns texts into vectors, told whether they are queries or documents,
+and `attend` scores lines against a question
 ([`sdk/retrieval`](../packages/albedo_sdk/src/albedo_sdk/retrieval.gleam)).
 [Ask](../extensions/ask/README.md) chooses which profiles do those two.
 

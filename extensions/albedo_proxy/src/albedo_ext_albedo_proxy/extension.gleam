@@ -26,12 +26,7 @@ pub fn extension() -> extension.Extension {
     ["models"],
     [
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
-      extension.ModelProviderPlugin(
-        extension.ModelProvider(
-          ..extension.blank_provider(provider),
-          resolve: Some(resolve),
-        ),
-      ),
+      extension.ModelProviderPlugin(extension.chat_provider(provider, resolve)),
     ],
     extension.no_initialise,
     tables: [],

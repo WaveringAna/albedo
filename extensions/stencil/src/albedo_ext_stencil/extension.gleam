@@ -35,12 +35,14 @@ pub fn extension() -> extension.Extension {
         },
         reload: None,
       )),
-      extension.ModelProviderPlugin(
-        extension.ModelProvider(
-          ..extension.blank_provider(name),
-          attend: Some(attend),
-        ),
-      ),
+      extension.ModelProviderPlugin(extension.ModelProvider(
+        catalog_provider: name,
+        resolve: None,
+        fast_mode: None,
+        tiers: None,
+        embed: None,
+        attend: Some(attend),
+      )),
     ],
     extension.no_initialise,
     tables: [],

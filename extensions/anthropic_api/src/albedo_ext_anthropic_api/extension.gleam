@@ -35,8 +35,7 @@ pub fn extension() -> extension.Extension {
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider("anthropic-api"),
-          resolve: Some(resolve),
+          ..extension.chat_provider("anthropic-api", resolve),
           fast_mode: Some(fn(_) { extension.FastUnavailable(fast_error) }),
         ),
       ),

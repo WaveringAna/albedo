@@ -472,8 +472,7 @@ fn observed_providers(
     )
   let provider =
     extension.ModelProvider(
-      ..extension.blank_provider("ext"),
-      resolve: Some(fn(_) {
+      ..extension.chat_provider("ext", fn(_) {
         ping()
         None
       }),
@@ -1362,33 +1361,30 @@ pub fn count_uses_the_resolved_route_and_restores_the_callers_route_test() -> Ni
     _ -> route.Direct
   }
   let provider =
-    extension.ModelProvider(
-      ..extension.blank_provider(context.provider),
-      resolve: Some(fn(_) {
-        Some(
-          Ok(extension.Upstream(
-            "http://127.0.0.1",
-            types.Responses,
-            fn(_, _) { Error(types.Cancelled) },
-            fn(_) { None },
-            fn() { None },
-            fn(_) { [] },
-            types.any_images,
-            extension.NoCeiling,
-            None,
-            None,
-            Some(fn(_) {
-              case network_context.current() == expected {
-                True -> Ok(7)
-                False -> Error(types.ConnectionError("wrong count route"))
-              }
-            }),
-            files: None,
-            keeps_threads: False,
-          )),
-        )
-      }),
-    )
+    extension.chat_provider(context.provider, fn(_) {
+      Some(
+        Ok(extension.Upstream(
+          "http://127.0.0.1",
+          types.Responses,
+          fn(_, _) { Error(types.Cancelled) },
+          fn(_) { None },
+          fn() { None },
+          fn(_) { [] },
+          types.any_images,
+          extension.NoCeiling,
+          None,
+          None,
+          Some(fn(_) {
+            case network_context.current() == expected {
+              True -> Ok(7)
+              False -> Error(types.ConnectionError("wrong count route"))
+            }
+          }),
+          files: None,
+          keeps_threads: False,
+        )),
+      )
+    })
   let ext =
     extension.Extension(
       context.provider,

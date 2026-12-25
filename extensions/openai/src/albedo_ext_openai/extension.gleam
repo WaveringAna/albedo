@@ -58,8 +58,7 @@ pub fn extension() -> extension.Extension {
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider("openai"),
-          resolve: Some(resolve),
+          ..extension.chat_provider("openai", resolve),
           fast_mode: Some(fast_mode),
           embed: Some(embed),
         ),

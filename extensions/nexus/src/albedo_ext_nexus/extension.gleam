@@ -40,8 +40,7 @@ pub fn extension() -> extension.Extension {
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider(provider_name),
-          resolve: Some(resolve),
+          ..extension.chat_provider(provider_name, resolve),
           tiers: Some(tiers_for),
         ),
       ),

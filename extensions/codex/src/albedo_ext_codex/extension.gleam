@@ -43,8 +43,7 @@ pub fn extension() -> extension.Extension {
     [
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider("codex"),
-          resolve: Some(resolve),
+          ..extension.chat_provider("codex", resolve),
           fast_mode: Some(fast_mode),
         ),
       ),

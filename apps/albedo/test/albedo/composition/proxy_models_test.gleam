@@ -144,24 +144,19 @@ fn fixture() -> extension.Extension {
         None,
       )),
       extension.ModelProviderPlugin(
-        extension.ModelProvider(
-          ..extension.blank_provider(wire),
-          resolve: Some(fn(context: extension.ModelContext) {
-            use <- bool.guard(context.provider != wire, None)
-            let images = case context.profile {
-              "wav" -> Ok(#(None, ["audio/wav", "video/mp4"]))
-              "ogg" -> Ok(#(None, ["audio/ogg"]))
-              "blind" -> Ok(#(Some(0), ["audio/wav"]))
-              _ -> Error("signed out")
-            }
-            Some({
-              use #(max_images, media) <- result.map(images)
-              upstream(
-                types.ImageLimits(..types.any_images, max_images:, media:),
-              )
-            })
-          }),
-        ),
+        extension.chat_provider(wire, fn(context) {
+          use <- bool.guard(context.provider != wire, None)
+          let images = case context.profile {
+            "wav" -> Ok(#(None, ["audio/wav", "video/mp4"]))
+            "ogg" -> Ok(#(None, ["audio/ogg"]))
+            "blind" -> Ok(#(Some(0), ["audio/wav"]))
+            _ -> Error("signed out")
+          }
+          Some({
+            use #(max_images, media) <- result.map(images)
+            upstream(types.ImageLimits(..types.any_images, max_images:, media:))
+          })
+        }),
       ),
     ],
     extension.no_initialise,

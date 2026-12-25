@@ -322,30 +322,27 @@ fn fixture(calls: Subject(Call)) -> extension.Extension {
     [],
     [
       extension.ModelProviderPlugin(
-        extension.ModelProvider(
-          ..extension.blank_provider(wire),
-          resolve: Some(fn(context: extension.ModelContext) {
-            use <- bool.guard(context.provider != wire, None)
-            let store = case context.profile {
-              "held" | "other" ->
-                Some(
-                  extension.Files(
-                    upload: fn(name, mime, bytes) {
-                      let size = bit_array.byte_size(bytes)
-                      process.send(calls, Uploaded(name, mime, size))
-                      Ok("file_up_" <> int.to_string(size))
-                    },
-                    delete: fn(id) {
-                      process.send(calls, Deleted(id))
-                      Ok(Nil)
-                    },
-                  ),
-                )
-              _ -> None
-            }
-            Some(Ok(upstream(context.profile, store, calls)))
-          }),
-        ),
+        extension.chat_provider(wire, fn(context) {
+          use <- bool.guard(context.provider != wire, None)
+          let store = case context.profile {
+            "held" | "other" ->
+              Some(
+                extension.Files(
+                  upload: fn(name, mime, bytes) {
+                    let size = bit_array.byte_size(bytes)
+                    process.send(calls, Uploaded(name, mime, size))
+                    Ok("file_up_" <> int.to_string(size))
+                  },
+                  delete: fn(id) {
+                    process.send(calls, Deleted(id))
+                    Ok(Nil)
+                  },
+                ),
+              )
+            _ -> None
+          }
+          Some(Ok(upstream(context.profile, store, calls)))
+        }),
       ),
     ],
     extension.no_initialise,

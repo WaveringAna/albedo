@@ -44,8 +44,7 @@ pub fn extension() -> extension.Extension {
       extension.ModelsPlugin(extension.ModelCatalog(lookup, list_models, None)),
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider("anthropic"),
-          resolve: Some(resolve),
+          ..extension.chat_provider("anthropic", resolve),
           fast_mode: Some(fast.check),
         ),
       ),

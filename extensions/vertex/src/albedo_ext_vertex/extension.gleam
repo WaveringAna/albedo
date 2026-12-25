@@ -35,8 +35,7 @@ pub fn extension() -> extension.Extension {
     [
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider("google-vertex"),
-          resolve: Some(resolve),
+          ..extension.chat_provider("google-vertex", resolve),
           fast_mode: Some(fast_mode),
         ),
       ),

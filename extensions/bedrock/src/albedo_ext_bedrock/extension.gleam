@@ -46,8 +46,7 @@ pub fn extension() -> extension.Extension {
       )),
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider("amazon-bedrock"),
-          resolve: Some(resolve),
+          ..extension.chat_provider("amazon-bedrock", resolve),
           fast_mode: Some(fast_mode),
         ),
       ),

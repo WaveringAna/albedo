@@ -792,7 +792,8 @@ pub type Tiers {
 }
 
 /// What an extension does with a saved profile that names it. Each field but
-/// the first is None when it cannot; start from `blank_provider`.
+/// the first is None when it cannot; one that chats starts from
+/// `chat_provider`.
 pub type ModelProvider {
   ModelProvider(
     catalog_provider: String,
@@ -814,9 +815,12 @@ pub type ModelProvider {
   )
 }
 
-/// A provider that can do nothing yet, for record updates.
-pub fn blank_provider(catalog_provider: String) -> ModelProvider {
-  ModelProvider(catalog_provider, None, None, None, None, None)
+/// A provider whose profiles chat and do nothing else.
+pub fn chat_provider(
+  catalog_provider: String,
+  resolve: fn(ModelContext) -> Option(Result(Upstream, String)),
+) -> ModelProvider {
+  ModelProvider(catalog_provider, Some(resolve), None, None, None, None)
 }
 
 /// How to start the external agent a saved profile names, as the profile's

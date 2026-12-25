@@ -369,8 +369,7 @@ pub fn provider_extension(
     [
       extension.ModelProviderPlugin(
         extension.ModelProvider(
-          ..extension.blank_provider(provider),
-          resolve: Some(fn(context: extension.ModelContext) {
+          ..extension.chat_provider(provider, fn(context) {
             case context.provider == provider {
               True ->
                 Some(

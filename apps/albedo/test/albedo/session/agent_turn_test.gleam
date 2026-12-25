@@ -110,15 +110,12 @@ fn native(asked: Subject(Asked)) -> extension.Extension {
     [],
     [
       extension.ModelProviderPlugin(
-        extension.ModelProvider(
-          ..extension.blank_provider("native"),
-          resolve: Some(fn(context: extension.ModelContext) {
-            case context.provider == "native" {
-              True -> Some(Ok(upstream))
-              False -> None
-            }
-          }),
-        ),
+        extension.chat_provider("native", fn(context) {
+          case context.provider == "native" {
+            True -> Some(Ok(upstream))
+            False -> None
+          }
+        }),
       ),
     ],
     extension.no_initialise,
