@@ -550,23 +550,6 @@ class LazyNamespace(dict[str, object]):
         for name in self.pending.keys() & dict.keys(self):
             self.pending.pop(name, None)
 
-    def collect_pending(
-        self,
-        injected: set[str],
-        payload: dict[str, bytes | _Slice],
-        modules: dict[str, str],
-        skipped: list[dict[str, str]],
-    ) -> None:
-        self.reconcile()
-        skipped.extend({"name": n, "reason": r} for n, r in self.failures.items())
-        for name, entry in self.pending.items():
-            if name.startswith("_") or name in injected:
-                continue
-            if isinstance(entry, str):
-                modules[name] = entry
-            else:
-                payload[name] = entry
-
     def dump_value(
         self,
         serialiser: _Serialiser,
@@ -580,26 +563,6 @@ class LazyNamespace(dict[str, object]):
         finally:
             if self.saving is not None:
                 self.saving.active = False
-
-    def _load_pending(self, saved: dict[str, object]) -> None:
-        raw_names = saved.get("names", {})
-        if isinstance(raw_names, dict):
-            self.pending.update(
-                {
-                    name: entry
-                    for name, entry in raw_names.items()
-                    if isinstance(name, str) and isinstance(entry, (_Slice, bytes))
-                }
-            )
-        raw_modules = saved.get("modules", {})
-        if isinstance(raw_modules, dict):
-            self.pending.update(
-                {
-                    name: mod
-                    for name, mod in raw_modules.items()
-                    if isinstance(name, str) and isinstance(mod, str)
-                }
-            )
 
     def _defer_import(self, statement: object) -> bool:
         if not isinstance(statement, (ast.Import, ast.ImportFrom)):
@@ -656,41 +619,33 @@ class LazyNamespace(dict[str, object]):
         self,
         saved: dict[str, object],
         definitions: dict[str, str],
-        *,
         serialiser: _Serialiser,
         kind: str,
-        original: str | None,
-        output_lost: list[str] | None,
     ) -> dict[str, object]:
         self.reset_lazy(serialiser)
-        self._load_pending(saved)
+        self.pending.update(_entries(saved, "names", (_Slice, bytes)))
+        self.pending.update(_entries(saved, "modules", str))
         available = set(self.pending)
         failed: list[dict[str, str]] = []
         defs: list[str] = []
         for name, source in _saved_definitions(saved):
             reason = self._replay_lazy_definition(name, source)
             if reason is not None:
-                failed.append({"name": name, "reason": reason})
+                failed.append(_failure(name, reason))
                 continue
             _record_definition(definitions, name, source)
             available.add(name)
             defs.append(name)
         self.reconcile()
         _restore_cwd(saved)
-        result: dict[str, object] = {
+        return {
             "restored": sorted(available - self.failures.keys()),
             "lazy": sorted(self.pending),
             "defs": defs,
-            "failed": failed
-            + [{"name": n, "reason": r} for n, r in self.failures.items()],
+            "failed": failed + [_failure(n, r) for n, r in self.failures.items()],
             "skipped": saved.get("skipped", []),
             "engine": kind,
         }
-        if original is not None:
-            result["original_sha256"] = original
-        if output_lost is not None:
-            result["output_lost"] = output_lost
-        return result
 
 
 def _codec_fallback(
@@ -707,119 +662,82 @@ def _codec_fallback(
             pass
 
 
-def _collect_lazy_pending(
-    namespace: dict[str, object],
-    injected: set[str],
-    payload: dict[str, bytes | _Slice],
-    modules: dict[str, str],
-    skipped: list[dict[str, str]],
-) -> tuple[int, list[tuple[str, int]]]:
-    if isinstance(namespace, LazyNamespace):
-        namespace.collect_pending(injected, payload, modules, skipped)
-    total = sum(v.size if isinstance(v, _Slice) else len(v) for v in payload.values())
-    largest = [
-        (n, v.size if isinstance(v, _Slice) else len(v))
-        for n, v in payload.items()
-        if (v.size if isinstance(v, _Slice) else len(v)) >= 64 * 1024
-    ]
-    return total, largest
+def _size(entry: bytes | _Slice) -> int:
+    return entry.size if isinstance(entry, _Slice) else len(entry)
 
 
-def _dump_namespace_value(
-    namespace: dict[str, object],
-    serialiser: _Serialiser,
-    value: object,
-    shared: dict[int, str],
-) -> bytes:
-    if isinstance(namespace, LazyNamespace):
-        return namespace.dump_value(serialiser, value, shared)
-    return dumps_within(serialiser, value, STATE_MAX_VALUE, shared)
+def _failure(name: str, error: BaseException | str) -> dict[str, str]:
+    """A name a save or restore could not keep, and why."""
+    reason = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
+    return {"name": name, "reason": reason[:200]}
 
 
-def _serialise_namespace_entry(
-    name: str,
-    value: object,
-    *,
-    namespace: dict[str, object],
-    definitions: dict[str, str],
-    serialiser: _Serialiser,
-    shared: dict[int, str],
-    kind: str,
-    payload: dict[str, bytes | _Slice],
-    modules: dict[str, str],
-    skipped: list[dict[str, str]],
-    largest: list[tuple[str, int]],
-    total: int,
-) -> int:
-    if isinstance(value, types.ModuleType):
-        # A module cannot be pickled; its import name is enough to bind it again.
-        modules[name] = value.__name__
-        return total
-    replayed = name in definitions and isinstance(value, (types.FunctionType, type))
-    if replayed and kind == "pickle":
-        return total
-    try:
-        blob = _dump_namespace_value(namespace, serialiser, value, shared)
-    except BaseException as error:  # noqa: BLE001 -- skip unserializable user value and record reason
-        reason = (
-            f"over the {STATE_MAX_VALUE}-byte per-variable cap"
-            if isinstance(error, TooLarge)
-            else f"{type(error).__name__}: {error}"[:200]
+def _entries[T](
+    saved: dict[str, object], key: str, kind: type[T] | tuple[type[T], ...]
+) -> dict[str, T]:
+    """The str-keyed entries of a saved mapping whose values are `kind`."""
+    raw = saved.get(key, {})
+    if not isinstance(raw, dict):
+        return {}
+    return {n: v for n, v in raw.items() if isinstance(n, str) and isinstance(v, kind)}
+
+
+class _Saving:
+    """What one save keeps: values by name within STATE_MAX in all, modules by
+    import name, and the names it skipped with why."""
+
+    def __init__(
+        self,
+        namespace: dict[str, object],
+        definitions: dict[str, str],
+        injected: set[str],
+    ) -> None:
+        self.namespace, self.definitions = namespace, definitions
+        self.serialiser, self.kind = engine()
+        self.payload: dict[str, bytes | _Slice] = {}
+        self.modules: dict[str, str] = {}
+        self.skipped: list[dict[str, str]] = []
+        if isinstance(namespace, LazyNamespace):
+            namespace.reconcile()
+            self.skipped.extend(_failure(n, r) for n, r in namespace.failures.items())
+            for name, entry in namespace.pending.items():
+                if name.startswith("_") or name in injected:
+                    continue
+                if isinstance(entry, str):
+                    self.modules[name] = entry
+                else:
+                    self.payload[name] = entry
+        self.total = sum(map(_size, self.payload.values()))
+
+    def _dump(self, value: object, shared: dict[int, str]) -> bytes:
+        if isinstance(self.namespace, LazyNamespace):
+            return self.namespace.dump_value(self.serialiser, value, shared)
+        return dumps_within(self.serialiser, value, STATE_MAX_VALUE, shared)
+
+    def save(self, name: str, value: object, shared: dict[int, str]) -> None:
+        if isinstance(value, types.ModuleType):
+            # A module cannot be pickled; its import name is enough to bind it again.
+            self.modules[name] = value.__name__
+            return
+        replayed = name in self.definitions and isinstance(
+            value, (types.FunctionType, type)
         )
-        if not replayed:
-            skipped.append({"name": name, "reason": reason})
-        return total
-    if total + len(blob) > STATE_MAX:
-        skipped.append({"name": name, "reason": "saved state is full"})
-        return total
-    payload[name] = blob
-    total += len(blob)
-    if len(blob) >= 64 * 1024:
-        largest.append((name, len(blob)))
-    return total
-
-
-def _serialise_namespace_values(
-    namespace: dict[str, object],
-    definitions: dict[str, str],
-    injected: set[str],
-    serialiser: _Serialiser,
-    *,
-    kind: str,
-    payload: dict[str, bytes | _Slice],
-    modules: dict[str, str],
-    skipped: list[dict[str, str]],
-    largest: list[tuple[str, int]],
-    total: int,
-) -> int:
-    shared = {
-        id(value): name
-        for name, value in list(dict.items(namespace))
-        if not name.startswith("_")
-        and name not in injected
-        and isinstance(value, (types.FunctionType, type))
-    }
-    for name in list(dict.keys(namespace)):
-        if name.startswith("_") or name in injected:
-            continue
-        value = dict.get(namespace, name, injected)
-        if value is injected:
-            continue
-        total = _serialise_namespace_entry(
-            name,
-            value,
-            namespace=namespace,
-            definitions=definitions,
-            serialiser=serialiser,
-            shared=shared,
-            kind=kind,
-            payload=payload,
-            modules=modules,
-            skipped=skipped,
-            largest=largest,
-            total=total,
-        )
-    return total
+        if replayed and self.kind == "pickle":
+            return
+        try:
+            blob = self._dump(value, shared)
+        except BaseException as error:  # noqa: BLE001 -- skip unserializable user value and record reason
+            if not replayed:
+                cap = f"over the {STATE_MAX_VALUE}-byte per-variable cap"
+                self.skipped.append(
+                    _failure(name, cap if isinstance(error, TooLarge) else error)
+                )
+            return
+        if self.total + len(blob) > STATE_MAX:
+            self.skipped.append(_failure(name, "saved state is full"))
+            return
+        self.payload[name] = blob
+        self.total += len(blob)
 
 
 def _collect_definitions(
@@ -831,19 +749,10 @@ def _collect_definitions(
     for name, source in definitions.items():
         size = len(source.encode("utf-8"))
         if size > DEFINITION_MAX_VALUE:
-            skipped.append(
-                {
-                    "name": name,
-                    "reason": (
-                        f"definition is {size} bytes; "
-                        f"per-definition cap is {DEFINITION_MAX_VALUE}"
-                    ),
-                }
-            )
+            cap = f"per-definition cap is {DEFINITION_MAX_VALUE}"
+            skipped.append(_failure(name, f"definition is {size} bytes; {cap}"))
         elif definition_bytes + size > DEFINITION_MAX:
-            skipped.append(
-                {"name": name, "reason": "definitions are over the total source cap"}
-            )
+            skipped.append(_failure(name, "definitions are over the total source cap"))
         else:
             saved_definitions.append({"name": name, "source": source})
             definition_bytes += size
@@ -917,25 +826,20 @@ def save_state(
     """Serialise values and readable top-level definitions within fixed caps.
     `kernel` is the kernel's own state (retained output, the job book), saved
     as it is and handed back to load_state's `restore_kernel`."""
-    serialiser, kind = engine()
-    payload: dict[str, bytes | _Slice] = {}
-    modules: dict[str, str] = {}
-    skipped: list[dict[str, str]] = []
-    total, largest = _collect_lazy_pending(
-        namespace, injected, payload, modules, skipped
-    )
-    total = _serialise_namespace_values(
-        namespace,
-        definitions,
-        injected,
-        serialiser,
-        kind=kind,
-        payload=payload,
-        modules=modules,
-        skipped=skipped,
-        largest=largest,
-        total=total,
-    )
+    saving = _Saving(namespace, definitions, injected)
+    shared = {
+        id(v): n
+        for n, v in list(dict.items(namespace))
+        if not n.startswith("_")
+        and n not in injected
+        and isinstance(v, (types.FunctionType, type))
+    }
+    for name in list(dict.keys(namespace)):
+        if name.startswith("_") or name in injected:
+            continue
+        if (value := dict.get(namespace, name, injected)) is not injected:
+            saving.save(name, value, shared)
+    payload, modules, skipped = saving.payload, saving.modules, saving.skipped
     saved_definitions = _collect_definitions(definitions, skipped)
     try:
         cwd: str | None = str(Path.cwd())
@@ -960,6 +864,7 @@ def save_state(
     }
     if (error := _write_snapshot(path, snapshot, payload, log)) is not None:
         return {"error": error}
+    largest = [(n, _size(v)) for n, v in payload.items() if _size(v) >= 64 * 1024]
     largest.sort(key=lambda item: item[1], reverse=True)
     return {
         "saved": sorted(
@@ -968,8 +873,8 @@ def save_state(
         "defs": [item["name"] for item in saved_definitions],
         "skipped": skipped,
         "largest": [{"name": name, "bytes": size} for name, size in largest[:5]],
-        "bytes": total,
-        "engine": kind,
+        "bytes": saving.total,
+        "engine": saving.kind,
     }
 
 
@@ -1068,134 +973,113 @@ def _read_snapshot(
     return raw, writer, compatible, original
 
 
-def _restore_modules(
-    saved: dict[str, object],
-    namespace: dict[str, object],
-    restored: list[str],
-    failed: list[dict[str, str]],
-    *,
-    compatible: bool,
-) -> None:
-    if isinstance(namespace, LazyNamespace) and compatible:
-        return
-    raw_modules = saved.get("modules", {})
-    if not isinstance(raw_modules, dict):
-        return
-    for name, module in raw_modules.items():
-        if not isinstance(name, str) or not isinstance(module, str):
-            continue
+class _Restoring:
+    """One eager restore: values a foreign writer saved, or any saved values
+    restored into a plain dict, with what came back and what failed."""
+
+    def __init__(
+        self,
+        namespace: dict[str, object],
+        serialiser: _Serialiser,
+        *,
+        compatible: bool,
+        writer: str | None,
+    ) -> None:
+        self.namespace, self.serialiser = namespace, serialiser
+        self.compatible, self.writer = compatible, writer
+        self.restored: list[str] = []
+        self.failed: list[dict[str, str]] = []
+        self.values: dict[str, object] = {}  # the values loaded, by name
+        self.deferred: list[tuple[str, bytes]] = []
+        self.incompatible: dict[str, str] = {}
+
+    def import_modules(self, saved: dict[str, object]) -> None:
+        for name, module in _entries(saved, "modules", str).items():
+            try:
+                self.namespace[name] = importlib.import_module(module)
+            except BaseException as error:  # noqa: BLE001 -- record failed module import and continue restoring
+                self.failed.append(_failure(name, error))
+            else:
+                self.restored.append(name)
+
+    def _decode(self, blob: bytes) -> object:
+        if self.compatible:
+            return loads_shared(self.serialiser, blob, self.namespace)
+        return _load_portable(io.BytesIO(blob))
+
+    def _load(self, name: str, blob: bytes) -> bool:
+        """Loads one value; False when it names a saved value not loaded yet."""
         try:
-            namespace[name] = importlib.import_module(module)
-        except BaseException as error:  # noqa: BLE001 -- record failed module import and continue restoring
-            failed.append(
-                {"name": name, "reason": f"{type(error).__name__}: {error}"[:200]}
-            )
+            self.namespace[name] = self._decode(blob)
+        except MissingName:
+            return False
+        except IncompatibleValue as error:
+            reason = f"snapshot writer {self.writer or 'unknown'}: {error}"
+            self.incompatible[name] = reason[:200]
+        except AttributeError as error:
+            if self.compatible:
+                self.deferred.append((name, blob))
+            else:
+                self.failed.append(_failure(name, str(error)))
+        except BaseException as error:  # noqa: BLE001 -- record failed value unpickle and continue restoring
+            self.failed.append(_failure(name, error))
         else:
-            restored.append(name)
+            self.restored.append(name)
+            self.values[name] = self.namespace[name]
+        return True
 
+    def _finish(self, before_replay: dict[str, object]) -> None:
+        for name, blob in self.deferred:
+            try:
+                self.namespace[name] = loads_shared(
+                    self.serialiser, blob, self.namespace
+                )
+            except BaseException as error:  # noqa: BLE001 -- record failed deferred unpickle and continue restoring
+                self.failed.append(_failure(name, error))
+            else:
+                self.restored.append(name)
+        for name, reason in self.incompatible.items():
+            if name in self.namespace and (
+                name not in before_replay
+                or self.namespace[name] is not before_replay[name]
+            ):
+                self.restored.append(name)
+            else:
+                self.failed.append(_failure(name, reason))
 
-def _saved_name_entries(saved: dict[str, object]) -> list[tuple[str, bytes]]:
-    raw_names = saved.get("names", {})
-    if not isinstance(raw_names, dict):
-        return []
-    return [
-        (name, blob)
-        for name, blob in raw_names.items()
-        if isinstance(name, str) and isinstance(blob, bytes)
-    ]
-
-
-def _decode_saved_value(
-    serialiser: _Serialiser,
-    blob: bytes,
-    namespace: dict[str, object],
-    *,
-    compatible: bool,
-) -> object:
-    if compatible:
-        return loads_shared(serialiser, blob, namespace)
-    return _load_portable(io.BytesIO(blob))
-
-
-def _load_eager_entry(
-    name: str,
-    blob: bytes,
-    *,
-    namespace: dict[str, object],
-    serialiser: _Serialiser,
-    restored: list[str],
-    failed: list[dict[str, str]],
-    values: dict[str, object],
-    missing: list[tuple[str, bytes]],
-    deferred: list[tuple[str, bytes]],
-    incompatible: dict[str, str],
-    compatible: bool,
-    writer: str | None,
-) -> bool:
-    try:
-        namespace[name] = _decode_saved_value(
-            serialiser, blob, namespace, compatible=compatible
+    def restore(
+        self, saved: dict[str, object], definitions: dict[str, str], kind: str
+    ) -> dict[str, object]:
+        namespace = self.namespace
+        waiting = list(_entries(saved, "names", bytes).items())
+        while waiting:
+            # A value naming another saved value loads after it.
+            missing = [(n, blob) for n, blob in waiting if not self._load(n, blob)]
+            if len(missing) == len(waiting):
+                # What they name never loaded; replayed definitions may supply it.
+                self.deferred.extend(missing)
+                break
+            waiting = missing
+        # A single captured import may bind more names than its definition key.
+        # A pre-existing binding is not evidence that replay recovered a value.
+        before = {n: namespace[n] for n in self.incompatible if n in namespace}
+        defs = _replay_definitions(
+            saved, namespace, definitions, self.restored, self.failed
         )
-    except MissingName:
-        missing.append((name, blob))
-        return False
-    except IncompatibleValue as error:
-        incompatible[name] = f"snapshot writer {writer or 'unknown'}: {error}"[:200]
-    except AttributeError as error:
-        if compatible:
-            deferred.append((name, blob))
-        else:
-            failed.append({"name": name, "reason": str(error)[:200]})
-    except BaseException as error:  # noqa: BLE001 -- record failed value unpickle and continue restoring
-        failed.append(
-            {"name": name, "reason": f"{type(error).__name__}: {error}"[:200]}
-        )
-    else:
-        restored.append(name)
-        values[name] = namespace[name]
-    return True
-
-
-def _load_eager_values(
-    saved: dict[str, object],
-    namespace: dict[str, object],
-    serialiser: _Serialiser,
-    restored: list[str],
-    failed: list[dict[str, str]],
-    *,
-    compatible: bool,
-    writer: str | None,
-) -> tuple[dict[str, object], list[tuple[str, bytes]], dict[str, str]]:
-    incompatible: dict[str, str] = {}
-    deferred: list[tuple[str, bytes]] = []
-    # The values loaded, by name.
-    values: dict[str, object] = {}
-    waiting = _saved_name_entries(saved)
-    while waiting:
-        # A value naming another saved value loads after it.
-        progress = False
-        missing: list[tuple[str, bytes]] = []
-        for name, blob in waiting:
-            progress |= _load_eager_entry(
-                name,
-                blob,
-                namespace=namespace,
-                serialiser=serialiser,
-                restored=restored,
-                failed=failed,
-                values=values,
-                missing=missing,
-                deferred=deferred,
-                incompatible=incompatible,
-                compatible=compatible,
-                writer=writer,
-            )
-        waiting = missing
-        if not progress:
-            # What they name never loaded; replayed definitions may supply it.
-            deferred.extend(missing)
-            break
-    return values, deferred, incompatible
+        # Replay rebinds a class's name to a new class; the instances restored
+        # above belong to the loaded one. A replayed function keeps the replay:
+        # its globals are the live namespace, not the copy saved with it.
+        namespace.update({n: v for n, v in self.values.items() if isinstance(v, type)})
+        self._finish(before)
+        _restore_cwd(saved)
+        return {
+            "restored": sorted(set(self.restored)),
+            "defs": defs,
+            "failed": self.failed,
+            # What the save could not keep is as lost as what fails to load.
+            "skipped": saved.get("skipped", []),
+            "engine": kind,
+        }
 
 
 def _saved_definitions(saved: dict[str, object]) -> list[tuple[str, str]]:
@@ -1235,43 +1119,13 @@ def _replay_definitions(
                 compile(source, "<albedo:state>", "exec"), namespace
             )
         except BaseException as error:  # noqa: BLE001 -- record failed definition replay and continue restoring
-            failed.append(
-                {"name": name, "reason": f"{type(error).__name__}: {error}"[:200]}
-            )
+            failed.append(_failure(name, error))
         else:
             _record_definition(definitions, name, source)
             if name not in restored:
                 restored.append(name)
             defs.append(name)
     return defs
-
-
-def _finalize_eager_restore(
-    namespace: dict[str, object],
-    serialiser: _Serialiser,
-    deferred: list[tuple[str, bytes]],
-    incompatible: dict[str, str],
-    before_replay: dict[str, object],
-    *,
-    restored: list[str],
-    failed: list[dict[str, str]],
-) -> None:
-    for name, blob in deferred:
-        try:
-            namespace[name] = loads_shared(serialiser, blob, namespace)
-        except BaseException as error:  # noqa: BLE001 -- record failed deferred unpickle and continue restoring
-            failed.append(
-                {"name": name, "reason": f"{type(error).__name__}: {error}"[:200]}
-            )
-        else:
-            restored.append(name)
-    for name, reason in incompatible.items():
-        if name in namespace and (
-            name not in before_replay or namespace[name] is not before_replay[name]
-        ):
-            restored.append(name)
-        else:
-            failed.append({"name": name, "reason": reason})
 
 
 def _restore_sys_path(saved: dict[str, object]) -> None:
@@ -1313,10 +1167,11 @@ def load_state(
             "error": f"unreadable saved state: {type(error).__name__}: {error}"[:300],
         }
     serialiser, kind = engine()
-    restored: list[str] = []
-    failed: list[dict[str, str]] = []
     _restore_sys_path(saved)
-    _restore_modules(saved, namespace, restored, failed, compatible=compatible)
+    eager = _Restoring(namespace, serialiser, compatible=compatible, writer=writer)
+    lazy = namespace if isinstance(namespace, LazyNamespace) and compatible else None
+    if lazy is None:
+        eager.import_modules(saved)
     # Retained output and job book channels that did not come back; absent
     # when the state predates saving them.
     output_lost: list[str] | None = None
@@ -1325,54 +1180,11 @@ def load_state(
             output_lost = restore_kernel(saved["kernel"])
         except BaseException as error:  # noqa: BLE001 -- record kernel state restore failure without aborting namespace restore
             output_lost = [f"<kernel> {type(error).__name__}: {error}"[:200]]
-    if isinstance(namespace, LazyNamespace) and compatible:
-        return namespace.restore_lazy(
-            saved,
-            definitions,
-            serialiser=serialiser,
-            kind=kind,
-            original=original,
-            output_lost=output_lost,
-        )
-    values, deferred, incompatible = _load_eager_values(
-        saved,
-        namespace,
-        serialiser,
-        restored,
-        failed,
-        compatible=compatible,
-        writer=writer,
+    result = (
+        eager.restore(saved, definitions, kind)
+        if lazy is None
+        else lazy.restore_lazy(saved, definitions, serialiser, kind)
     )
-    # A single captured import may bind more names than its definition key.
-    # A pre-existing binding is not evidence that replay recovered a value.
-    before_replay = {
-        name: namespace[name] for name in incompatible if name in namespace
-    }
-    defs = _replay_definitions(saved, namespace, definitions, restored, failed)
-    # Replay rebinds a class's name to a new class; the instances restored
-    # above belong to the loaded one. A replayed function keeps the replay:
-    # its globals are the live namespace, not the copy saved with it.
-    namespace.update(
-        {name: value for name, value in values.items() if isinstance(value, type)}
-    )
-    _finalize_eager_restore(
-        namespace,
-        serialiser,
-        deferred,
-        incompatible,
-        before_replay,
-        restored=restored,
-        failed=failed,
-    )
-    _restore_cwd(saved)
-    result: dict[str, object] = {
-        "restored": sorted(set(restored)),
-        "defs": defs,
-        "failed": failed,
-        # What the save could not keep is as lost as what fails to load.
-        "skipped": saved.get("skipped", []),
-        "engine": kind,
-    }
     if original is not None:
         result["original_sha256"] = original
     if output_lost is not None:
