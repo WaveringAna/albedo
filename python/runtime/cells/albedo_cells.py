@@ -55,6 +55,7 @@ from albedo_cell_compile import (
     first_line,
     remember_source,
 )
+from albedo_cell_memory import fault_description
 from albedo_cell_tools import Cells, CellsRuntime, Output, Stream, parallel, show
 from albedo_protocol import parse_incoming
 lazy import albedo_cell_invoke
@@ -1153,13 +1154,6 @@ async def announce_cells() -> None:
     )
 
 
-def fault_description(error: BaseException) -> str:
-    try:
-        return repr(error)
-    except BaseException:  # noqa: BLE001 -- user exception __repr__ may fail during finalization
-        return "unprintable finalization error"
-
-
 def _record_cell_error(
     error: BaseException,
     capture: Capture,
@@ -1280,6 +1274,11 @@ def _append_background_notes(
         reread_output(done, capture)
 
 
+def _note_formatting_failed(done: dict[str, object], error: BaseException) -> None:
+    note = "\n[background result formatting failed: " + fault_description(error)
+    done["output"] = str(done.get("output", "")) + (note + "]\n")
+
+
 async def finish_background(
     message: albedo_api.Execute, task: asyncio.Task[dict[str, object]]
 ) -> None:
@@ -1289,11 +1288,7 @@ async def finish_background(
     try:
         _append_background_notes(message["id"], done, capture)
     except BaseException as error:  # noqa: BLE001 -- keep background result if note formatting fails
-        done["output"] = str(done.get("output", "")) + (
-            "\n[background result formatting failed: "
-            + fault_description(error)
-            + "]\n"
-        )
+        _note_formatting_failed(done, error)
     # Commit before the wake, so cells.info/read see the terminal outcome.
     journaled = True
     if message.get("durable", False):
@@ -1309,11 +1304,7 @@ async def finish_background(
                 capture.write(warning)
                 reread_output(done, capture)
             except BaseException as error:  # noqa: BLE001 -- keep background result if warning append fails
-                done["output"] = str(done.get("output", "")) + (
-                    "\n[background result formatting failed: "
-                    + fault_description(error)
-                    + "]\n"
-                )
+                _note_formatting_failed(done, error)
             if warning not in str(done["output"]):
                 done["output"] = str(done["output"]) + warning
     else:

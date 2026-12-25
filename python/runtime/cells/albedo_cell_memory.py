@@ -23,7 +23,7 @@ STAYING = (
 )
 
 
-def _fault_description(error: BaseException) -> str:
+def fault_description(error: BaseException) -> str:
     try:
         return repr(error)
     except BaseException:  # noqa: BLE001 -- user exception __repr__ may fail during finalization
@@ -72,6 +72,11 @@ class MemoryGuard:
         # Sockets shut down and pool tasks cancelled to stop an interrupted
         # cell's threads, until that cell's output says so.
         self._ended_waits = [0, 0]
+        # The sampler's round of stopping an interrupted cell's threads: whether
+        # one is on, when its interrupt was sent, and the threads unblocked.
+        self._stopping = False
+        self._told = 0.0
+        self._unblocked: set[int] = set()
 
     def _stop_cell_threads(self) -> int:
         """albedo_memory.stop_cell_threads, sparing the queue of asyncio.to_thread's
@@ -146,7 +151,7 @@ class MemoryGuard:
         except Exception as error:  # noqa: BLE001 -- report snapshot failure in restart notice instead of aborting
             return (
                 "the variables last saved to disk (saving them now failed:"
-                f" {_fault_description(error)})"
+                f" {fault_description(error)})"
             )
         raw_skipped = state.get("skipped")
         skipped = [
@@ -191,15 +196,7 @@ class MemoryGuard:
         capture.write(_held_note(RESTARTING.format(kept=kept)))
         return True
 
-    def _interrupt_over_threshold_cells(
-        self,
-        used: int,
-        now: float,
-        unblocked: set[int],
-        *,
-        stopping: bool,
-        told: float,
-    ) -> tuple[bool, float]:
+    def _interrupt_over_threshold_cells(self, used: int, now: float) -> None:
         for cell_id, (start, began) in list(self._cell_starts.items()):
             if now - began < albedo_memory.INTERVAL:
                 continue
@@ -207,32 +204,28 @@ class MemoryGuard:
             if capture is None or self._cell_interruptions.get(cell_id) == "memory":
                 continue  # already told; it is unwinding
             if used > albedo_memory.threshold(start):
-                if not stopping:
-                    told = now
-                    unblocked.clear()
+                if not self._stopping:
+                    self._told = now
+                    self._unblocked.clear()
                     self._ended_waits[:] = 0, 0
-                stopping = True
+                self._stopping = True
                 self._interrupt_cell(cell_id)
-        return stopping, told
 
-    def _check_memory_sample(
-        self, unblocked: set[int], *, stopping: bool, told: float
-    ) -> tuple[bool, float] | None:
+    def _check_memory_sample(self) -> bool:
+        """Takes one sample; False when nothing can tell the footprint."""
         used = albedo_memory.footprint()
         if used is None:
-            return None
+            return False
         now = time.monotonic()
-        stopping, told = self._interrupt_over_threshold_cells(
-            used, now, unblocked, stopping=stopping, told=told
-        )
-        if stopping:
+        self._interrupt_over_threshold_cells(used, now)
+        if self._stopping:
             over = used > albedo_memory.LIMIT
-            stopping = over and self._stop_cell_threads() > 0
-        if stopping and now - told >= albedo_memory.STOP_WAIT:
+            self._stopping = over and self._stop_cell_threads() > 0
+        if self._stopping and now - self._told >= albedo_memory.STOP_WAIT:
             self._ended_waits[0] += albedo_memory.unblock_cell_threads(
-                unblocked, self._link_descriptors()
+                self._unblocked, self._link_descriptors()
             )
-        return stopping, told
+        return True
 
     def run(self) -> None:
         """Interrupts every running cell once the kernel's footprint passes its
@@ -248,19 +241,14 @@ class MemoryGuard:
         shuts down the sockets such threads wait on. It does that here because
         the interrupted cell's own thread may be waiting for them, as
         `with ThreadPoolExecutor()` does on its way out."""
-        stopping = False
-        told = 0.0  # when the interrupt that began this round of stopping was sent
-        unblocked: set[int] = set()
         while True:
             time.sleep(albedo_memory.INTERVAL)
-            if not self._cell_starts and not stopping:
+            if not self._cell_starts and not self._stopping:
                 continue
+            stopping, told = self._stopping, self._told
             try:
-                sample = self._check_memory_sample(
-                    unblocked, stopping=stopping, told=told
-                )
-            except Exception:  # noqa: BLE001, S112 -- retry sampling if memory probe fails under pressure
-                continue  # an allocation failed at the limit: sample again
-            if sample is None:
-                return
-            stopping, told = sample
+                if not self._check_memory_sample():
+                    return
+            except Exception:  # noqa: BLE001 -- retry sampling if memory probe fails under pressure
+                # An allocation failed at the limit: sample again.
+                self._stopping, self._told = stopping, told

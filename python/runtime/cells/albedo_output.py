@@ -152,34 +152,22 @@ class JobOutput:
     def _satisfied(self) -> None:
         """The result reached someone: an owner withdraws its stored notice."""
 
-    def tail(self, n: int = 4000, *, lines: int | None = None) -> Text:
-        """The last n characters or lines, within the 64 KiB preview window."""
-        data = self.capture.tail()
-        result = excerpt(
-            data.decode("utf-8", errors="ignore"),
-            n,
-            lines,
-            end=True,
-            clipped=self.capture.seen > len(data),
-        )
+    def _excerpt(self, data: bytes, n: int, lines: int | None, *, end: bool) -> Text:
+        text = data.decode("utf-8", errors="ignore")
+        clipped = self.capture.seen > len(data)
+        result = excerpt(text, n, lines, end=end, clipped=clipped)
         if self.exit_code is not None:
             self._read = True
         return result
 
+    def tail(self, n: int = 4000, *, lines: int | None = None) -> Text:
+        """The last n characters or lines, within the 64 KiB preview window."""
+        return self._excerpt(self.capture.tail(), n, lines, end=True)
+
     def head(self, n: int = 4000, *, lines: int | None = None) -> Text:
         """The first n characters or lines, within the 64 KiB preview window."""
         size = min(OUTPUT_PREVIEW, self.capture.seen, self.capture.retained)
-        data = self.capture.read_bytes(0, size)
-        result = excerpt(
-            data.decode("utf-8", errors="ignore"),
-            n,
-            lines,
-            end=False,
-            clipped=self.capture.seen > len(data),
-        )
-        if self.exit_code is not None:
-            self._read = True
-        return result
+        return self._excerpt(self.capture.read_bytes(0, size), n, lines, end=False)
 
     def _require_complete(self) -> None:
         if self.duration is None:
