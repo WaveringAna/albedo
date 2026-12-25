@@ -26,7 +26,7 @@ import albedo_hook as hook
 import albedo_trace
 from albedo_api import HostError, HostSlot, PythonApi, Text, scoped_host
 from albedo_file_values import Rows, refuse_listing
-from albedo_passages import answer, relevance, shown, stems
+from albedo_passages import answer, asked, relevance, shown, stems
 from albedo_plugins import run as jobs
 
 _STATE = HostSlot("files")
@@ -555,10 +555,7 @@ class Files:
         like `read`. The files that hold most of its words are looked in, so
         use the names the code would use. One question a call: `parallel` asks
         several."""
-        if not stems(question):
-            raise ValueError("the question needs at least one searchable word")
-        if not 200 <= max_chars <= 20_000:
-            raise ValueError("200 <= max_chars <= 20000")
+        asked(question, max_chars)
         return Search(
             "files.ask",
             lambda: self._ask(question, path, glob=glob, max_chars=max_chars),

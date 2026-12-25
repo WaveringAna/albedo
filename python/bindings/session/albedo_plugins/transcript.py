@@ -1,7 +1,7 @@
 """`transcript`: this session's durable transcript rows, archived ones included."""
 
 from albedo_api import HostError, HostSlot, PythonApi, Record, Text, nested_record
-from albedo_passages import POOL_CHARS, answer, pick, shown, stems
+from albedo_passages import POOL_CHARS, answer, asked, pick, shown
 
 SOURCE = "a conversation's transcript"
 PAGE_CHARS = 8000
@@ -52,11 +52,7 @@ class Transcript:
         """The lines that answer `question`, numbered: of row `row`, or of the
         rows of the whole transcript that match it best. A row that fits in
         `max_chars` comes back whole."""
-        words = stems(question)
-        if not words:
-            raise ValueError("the question needs at least one searchable word")
-        if not 200 <= max_chars <= 20_000:
-            raise ValueError("200 <= max_chars <= 20000")
+        words = asked(question, max_chars)
         if row is not None:
             return await self._ask_row(question, row, max_chars)
         near, away = await self._near(question)

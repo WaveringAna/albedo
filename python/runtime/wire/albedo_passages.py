@@ -18,45 +18,12 @@ from albedo_api import Host, HostError
 WORD = re.compile(r"[A-Za-z\u00c0-\u1fff]+|[\u3040-\ud7ff]+|[0-9]+")
 CAMEL = re.compile(r"([a-z])([A-Z])")
 SUFFIX = re.compile(r"(?:ing|ed|es|s)$")
-COMMON = frozenset(
-    [
-        "a",
-        "an",
-        "and",
-        "are",
-        "as",
-        "at",
-        "be",
-        "by",
-        "can",
-        "do",
-        "does",
-        "for",
-        "from",
-        "how",
-        "i",
-        "in",
-        "is",
-        "it",
-        "its",
-        "of",
-        "on",
-        "or",
-        "that",
-        "the",
-        "this",
-        "to",
-        "was",
-        "what",
-        "when",
-        "where",
-        "which",
-        "who",
-        "why",
-        "will",
-        "with",
-    ]
-)
+COMMON = frozenset({
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "do", "does", "for",
+    "from", "how", "i", "in", "is", "it", "its", "of", "on", "or", "that", "the",
+    "this", "to", "was", "what", "when", "where", "which", "who", "why", "will",
+    "with",
+})  # fmt: skip
 # A line is worth showing at this share of the best line's score.
 SURE = 0.5
 AROUND = 6
@@ -78,6 +45,16 @@ class Answer:
 def stems(text: str) -> list[str]:
     words = (w.lower() for w in WORD.findall(CAMEL.sub(r"\1 \2", text)))
     return [SUFFIX.sub("", w) if len(w) > 4 else w for w in words if w not in COMMON]
+
+
+def asked(question: str, max_chars: int) -> list[str]:
+    """The stems of a question, refusing one that has none or a size out of range."""
+    words = stems(question)
+    if not words:
+        raise ValueError("the question needs at least one searchable word")
+    if not 200 <= max_chars <= 20_000:
+        raise ValueError("200 <= max_chars <= 20000")
+    return words
 
 
 def relevance(documents: Iterable[Counter[str]], question: str) -> list[float]:
