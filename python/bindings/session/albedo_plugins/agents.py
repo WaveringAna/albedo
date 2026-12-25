@@ -11,32 +11,28 @@ from typing import Literal, TypedDict, overload
 
 import albedo_hook as hook
 import albedo_resources
-from albedo_api import Host, HostError, PythonApi, Record, nested_record, scoped_host
+from albedo_api import (
+    HostError,
+    HostSlot,
+    PythonApi,
+    Record,
+    nested_record,
+    reply_as,
+    scoped_host,
+)
 from albedo_prompt_values import PromptLike, normalize
 from albedo_worktree import Worktree
 from albedo_worktree import decode as _worktree
 
 
 @dataclass
-class _State:
-    host: Host | None = None
+class _State(HostSlot):
+    plugin: str = "agents"
     models_seen: bool = False
     last_progress: float = 0.0
 
 
 _STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("agents plugin not initialized")
-    return _STATE.host
-
-
-def _as_dict(value: object, label: str) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError(f"expected dict from {label}, got {type(value).__name__}")
-    return value
 
 
 def _req_str(raw: dict[str, object], key: str) -> str:
@@ -86,7 +82,7 @@ def _session_matches(raw: object) -> list[SessionMatch] | None:
         raise TypeError(f"agent matches must be list or None, got {type(raw).__name__}")
     matches: list[SessionMatch] = []
     for item in raw:
-        entry = _as_dict(item, "agent match")
+        entry = reply_as(dict, item, "agent match")
         seq = entry["seq"]
         preview = entry["preview"]
         if type(seq) is not int or not isinstance(preview, str):
@@ -95,15 +91,9 @@ def _session_matches(raw: object) -> list[SessionMatch] | None:
     return matches
 
 
-def _agent_list(raw: object, method: str) -> list[Agent]:
-    if not isinstance(raw, list):
-        raise TypeError(f"expected list from {method}, got {type(raw).__name__}")
-    return [_agent(_as_dict(item, method)) for item in raw]
-
-
 async def _act(method: str, args: dict[str, object]) -> object:
     """A host call that changes another session, reported to the hooks."""
-    return await hook.around(method, args, lambda given: _host()(method, given))
+    return await hook.around(method, args, lambda given: _STATE(method, given))
 
 
 class MessagePage(Record):
@@ -236,21 +226,23 @@ class Agent:
             payload["cyber_access"] = checked_cyber
         if (wanted := _worktree_arg(worktree)) is not None:
             payload["worktree"] = wanted
-        return _agent(_as_dict(await _act("agents.spawn", payload), "agents.spawn"))
+        return _agent(
+            reply_as(dict, await _act("agents.spawn", payload), "agents.spawn")
+        )
 
     async def children(self) -> list[Agent]:
         if self.id != agents.self.id:
             raise PermissionError(
                 "children() lists your own: use agents.self.children()"
             )
-        return _agent_list(await _host()("agents.children", {}), "agents.children")
+        return await _STATE.records("agents.children", {}, _agent)
 
     async def siblings(self) -> list[Agent]:
         if self.id != agents.self.id:
             raise PermissionError(
                 "siblings() lists your own: use agents.self.siblings()"
             )
-        return _agent_list(await _host()("agents.siblings", {}), "agents.siblings")
+        return await _STATE.records("agents.siblings", {}, _agent)
 
     async def cancel(self, *, tree: bool = False) -> bool:
         """Stop this child's running turn; it keeps its session and work. With
@@ -276,7 +268,9 @@ class Agent:
         }
         if (checked_tier := _optional_non_empty_str("tier", tier)) is not None:
             payload["tier"] = checked_tier.strip()
-        return Record(_as_dict(await _act("agents.switch", payload), "agents.switch"))
+        return Record(
+            reply_as(dict, await _act("agents.switch", payload), "agents.switch")
+        )
 
     async def set_verifier(self, command: str | None) -> bool:
         """Replace this child's verifier command, or clear it with None. Only its
@@ -319,21 +313,14 @@ class Agent:
         row `through`, so `messages(n, through=n)` reads exactly row n. `offset` and
         `limit` count characters, not rows (at most 8000). Any session may read any
         other."""
-        return MessagePage(
-            _as_dict(
-                await _host()(
-                    "agents.messages",
-                    {
-                        "id": self.id,
-                        "seq": seq,
-                        "through": through,
-                        "offset": offset,
-                        "limit": limit,
-                    },
-                ),
-                "agents.messages",
-            )
-        )
+        arguments = {
+            "id": self.id,
+            "seq": seq,
+            "through": through,
+            "offset": offset,
+            "limit": limit,
+        }
+        return MessagePage(await _STATE.dict_reply("agents.messages", arguments))
 
     async def search_messages(
         self,
@@ -348,21 +335,16 @@ class Agent:
         oldest first; `after_seq` and `before_seq` search only the rows after and
         before a seq. A search of your own session does not count the call that
         runs it."""
+        arguments = {
+            "id": self.id,
+            "pattern": pattern,
+            "limit": limit,
+            "offset": offset,
+            "after_seq": after_seq,
+            "before_seq": before_seq,
+        }
         return MessageMatches(
-            _as_dict(
-                await _host()(
-                    "agents.search_messages",
-                    {
-                        "id": self.id,
-                        "pattern": pattern,
-                        "limit": limit,
-                        "offset": offset,
-                        "after_seq": after_seq,
-                        "before_seq": before_seq,
-                    },
-                ),
-                "agents.search_messages",
-            )
+            await _STATE.dict_reply("agents.search_messages", arguments)
         )
 
     async def delete(self) -> None:
@@ -483,16 +465,13 @@ async def _offered(cyber_access: str | None = None) -> list[str]:
     arguments: dict[str, object] = (
         {"cyber_access": cyber_access} if cyber_access else {}
     )
-    raw_models = await _host()("agents.models", arguments)
-    if not isinstance(raw_models, list):
-        raise TypeError(
-            f"expected list from agents.models, got {type(raw_models).__name__}"
-        )
-    models = [str(model) for model in raw_models]
+    models = [
+        str(model) for model in await _STATE.list_reply("agents.models", arguments)
+    ]
     if all("/" in model for model in models):
         return models
     # An older daemon lists bare ids for the caller's own profile.
-    provider = _as_dict(await _host()("agents.self", {}), "agents.self").get("provider")
+    provider = (await _STATE.dict_reply("agents.self", {})).get("provider")
     return [
         model if "/" in model or not provider else f"{provider}/{model}"
         for model in models
@@ -529,7 +508,7 @@ class Agents:
         arguments: dict[str, object] = {"tiers": True}
         if cyber_access:
             arguments["cyber_access"] = cyber_access
-        offered = _as_dict(await _host()("agents.models", arguments), "agents.models")
+        offered = await _STATE.dict_reply("agents.models", arguments)
         return {
             model: [str(tier) for tier in listed]
             for model, listed in offered.items()
@@ -574,18 +553,18 @@ class Agents:
             payload["tier"] = checked_tier.strip()
         if (wanted := _worktree_arg(worktree)) is not None:
             payload["worktree"] = wanted
-        return _agent(_as_dict(await _act("agents.start", payload), "agents.start"))
+        return _agent(
+            reply_as(dict, await _act("agents.start", payload), "agents.start")
+        )
 
     async def cancel_all(self, *, tree: bool = True) -> list[str]:
         """Stop the running turn of every one of your children, and with
         `tree=True` (the default) everything beneath them. Returns the ids of the
         sessions that were running. They keep their sessions and work."""
         stopped = await _act("agents.cancel_all", {"tree": tree})
-        if not isinstance(stopped, list):
-            raise TypeError(
-                f"expected list from agents.cancel_all, got {type(stopped).__name__}"
-            )
-        return [str(session_id) for session_id in stopped]
+        return [
+            str(session) for session in reply_as(list, stopped, "agents.cancel_all")
+        ]
 
     async def set_role(self, text: str, id: str | None = None) -> bool:
         """Set trimmed free-form role metadata on self, a child, or started peer."""
@@ -604,7 +583,7 @@ class Agents:
         if now - _STATE.last_progress < 10:
             return False
         _STATE.last_progress = now
-        return bool(await _host()("agents.progress", {"text": text.strip()}))
+        return bool(await _STATE("agents.progress", {"text": text.strip()}))
 
     async def get(self, to: object) -> Agent:
         """A live snapshot of "parent", a child or sibling by name, an agent
@@ -615,9 +594,7 @@ class Agents:
                 'agents.get(to): to is "parent", a name, '
                 "a session id, or an agent handle"
             )
-        return _agent(
-            _as_dict(await _host()("agents.get", {"to": target.strip()}), "agents.get")
-        )
+        return _agent(await _STATE.dict_reply("agents.get", {"to": target.strip()}))
 
     async def sessions(
         self,
@@ -638,18 +615,15 @@ class Agents:
         sessions but includes idle ones; set it false for history.
         `top_level_only` keeps sessions with no parent. Both filters apply
         before limit and offset."""
-        found = await _host()(
-            "agents.sessions",
-            {
-                "query": query,
-                "cwd": _directory(cwd),
-                "open_only": open_only,
-                "top_level_only": top_level_only,
-                "limit": limit,
-                "offset": offset,
-            },
-        )
-        return _agent_list(found, "agents.sessions")
+        arguments = {
+            "query": query,
+            "cwd": _directory(cwd),
+            "open_only": open_only,
+            "top_level_only": top_level_only,
+            "limit": limit,
+            "offset": offset,
+        }
+        return await _STATE.records("agents.sessions", arguments, _agent)
 
     def spawn(self, *_: object, **__: object) -> None:
         raise AttributeError(
@@ -686,12 +660,7 @@ class Resources:
                     "a session id, or an agent handle"
                 )
             arguments["to"] = target.strip()
-        raw_owners = await _host()("agents.resources", arguments)
-        if not isinstance(raw_owners, list):
-            raise TypeError(
-                f"expected list from agents.resources, got {type(raw_owners).__name__}"
-            )
-        owners = [_as_dict(item, "agents.resources") for item in raw_owners]
+        owners = await _STATE.records("agents.resources", arguments, dict)
         found = await _processes(owners)
         q = query.lower()
         proc = process.lower() if process else ""
@@ -745,7 +714,7 @@ class AgentsError(HostError):
 
 async def setup(api: PythonApi) -> dict[str, object]:
     _STATE.host = scoped_host(api.host, AgentsError)
-    agents.self = _agent(_as_dict(await _host()("agents.self", {}), "agents.self"))
+    agents.self = _agent(await _STATE.dict_reply("agents.self", {}))
     return {
         "agents": agents,
         "resources": resources,

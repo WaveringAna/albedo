@@ -13,9 +13,10 @@ import keyword
 from typing import Protocol, TypedDict
 
 import albedo_trace
-from albedo_api import Host, HostError, PythonApi, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, scoped_host
 
 RESERVED = frozenset({"catalog", "invoke", "help", "__init__"})
+_STATE = HostSlot("commands")
 
 
 class CommandArgument(TypedDict):
@@ -64,9 +65,9 @@ def _bind(
     return supplied
 
 
-async def _run(host: Host, summary: CommandSummary, wire: dict[str, object]) -> object:
+async def _run(summary: CommandSummary, wire: dict[str, object]) -> object:
     """Runs one command; a skill's activation is noted in the cell's trace."""
-    result = await host("commands.run", wire)
+    result = await _STATE("commands.run", wire)
     if summary.get("skill") and isinstance(result, dict):
         albedo_trace.skill(result)
     return result
@@ -110,12 +111,12 @@ def _signature(spec: list[CommandArgument]) -> inspect.Signature | None:
     return inspect.Signature(parameters)
 
 
-def _method(host: Host, summary: CommandSummary) -> _CommandMethod:
+def _method(summary: CommandSummary) -> _CommandMethod:
     spec = summary["arguments"]
 
     async def run(*args: object, **kwargs: object) -> object:
         supplied = _bind(spec, args, kwargs)
-        return await _run(host, summary, {"name": summary["name"], "args": supplied})
+        return await _run(summary, {"name": summary["name"], "args": supplied})
 
     run.__name__ = summary["method"]
     run.__qualname__ = "Commands." + summary["method"]
@@ -173,17 +174,11 @@ class Commands:
     boot is a typed async method; see the catalog for method names and
     help(commands.<method>) for one command's help."""
 
-    def __init__(self, host: Host) -> None:
-        self._host = host
-
     async def catalog(self) -> list[CommandSummary]:
         """Current session command catalog, including reloaded ones."""
-        raw = await self._host("commands.list", {})
-        if not isinstance(raw, list):
-            raise TypeError(
-                f"expected list from commands.list, got {type(raw).__name__}"
-            )
-        return [_as_summary(item) for item in raw]
+        return [
+            _as_summary(item) for item in await _STATE.list_reply("commands.list", {})
+        ]
 
     async def invoke(
         self, name: str, arguments: str | dict[str, object] = ""
@@ -214,7 +209,7 @@ class Commands:
                     if value is not None
                 },
             }
-        return await _run(self._host, summary, wire)
+        return await _run(summary, wire)
 
 
 class CommandsError(HostError):
@@ -226,8 +221,8 @@ async def setup(api: PythonApi) -> dict[str, object]:
     answers from the session's captured command list before any turn runs.
     The catalog's method names are unique and mintable by construction; the
     checks below keep a damaged catalog from breaking the kernel."""
-    host = scoped_host(api.host, CommandsError)
-    catalog = await Commands(host).catalog()
+    _STATE.host = scoped_host(api.host, CommandsError)
+    catalog = await Commands().catalog()
     bindings: dict[str, object] = {}
     for summary in catalog:
         method = summary["method"]
@@ -239,6 +234,6 @@ async def setup(api: PythonApi) -> dict[str, object]:
             or keyword.iskeyword(method)
         ):
             continue
-        bindings[method] = staticmethod(_method(host, summary))
+        bindings[method] = staticmethod(_method(summary))
     session_commands = type("SessionCommands", (Commands,), bindings)
-    return {"commands": session_commands(host), "CommandsError": CommandsError}
+    return {"commands": session_commands(), "CommandsError": CommandsError}

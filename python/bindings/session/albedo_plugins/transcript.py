@@ -1,21 +1,16 @@
 """`transcript`: this session's durable transcript rows, archived ones included."""
 
-from albedo_api import Host, PythonApi, Record, nested_record
+from albedo_api import HostSlot, PythonApi, Record, nested_record
+
+_STATE = HostSlot("transcript")
+
+
+async def _call(method: str, args: dict[str, object]) -> Record:
+    return nested_record(await _STATE.dict_reply("transcript." + method, args))
 
 
 class Transcript:
     """Read-only, paged search and reads over this session's transcript."""
-
-    def __init__(self, host: Host) -> None:
-        self._host = host
-
-    async def _call(self, method: str, args: dict[str, object]) -> Record:
-        result = nested_record(await self._host("transcript." + method, args))
-        if not isinstance(result, Record):
-            raise TypeError(
-                f"expected Record from transcript.{method}, got {type(result).__name__}"
-            )
-        return result
 
     async def grep(
         self,
@@ -26,7 +21,7 @@ class Transcript:
         before_seq: int | None = None,
     ) -> Record:
         """Rows containing `pattern`, case-insensitively, oldest first."""
-        return await self._call(
+        return await _call(
             "grep",
             {
                 "pattern": pattern,
@@ -41,11 +36,12 @@ class Transcript:
         self, seq: int, through: int | None = None, offset: int = 0, limit: int = 4000
     ) -> Record:
         """A page of rows as text from `seq` on, or through row `through`."""
-        return await self._call(
+        return await _call(
             "read",
             {"seq": seq, "through": through, "offset": offset, "limit": limit},
         )
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    return {"transcript": Transcript(api.host)}
+    _STATE.host = api.host
+    return {"transcript": Transcript()}

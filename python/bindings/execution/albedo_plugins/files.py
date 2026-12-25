@@ -23,17 +23,11 @@ lazy import tempfile
 
 import albedo_hook as hook
 import albedo_trace
-from albedo_api import Host, HostError, PythonApi, Text, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, Text, scoped_host
 from albedo_file_values import Rows, refuse_listing
 from albedo_plugins import run as jobs
 
-
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
+_STATE = HostSlot("files")
 
 READ_LIMIT = 16_000
 READ_CHUNK_BYTES = 64 * 1024
@@ -384,18 +378,11 @@ class Files:
             raise ValueError("index must be a nonnegative integer")
         if entry is not None and (type(entry) is not int or entry < 1):
             raise ValueError("entry must be a positive transcript position")
-        host_call = _STATE.host
-        if host_call is None:
-            raise RuntimeError("files plugin not initialized")
         before = 0
         while True:
-            result = await host_call(
+            result = await _STATE.dict_reply(
                 "files.image", {"entry": entry, "index": index, "before": before}
             )
-            if not isinstance(result, dict):
-                raise TypeError(
-                    f"expected dict from files.image, got {type(result).__name__}"
-                )
             data = result.get("data")
             if isinstance(data, str):
                 return base64.b64decode(data, validate=True)

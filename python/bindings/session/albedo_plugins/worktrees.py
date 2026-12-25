@@ -1,33 +1,13 @@
 """worktrees: create, list, query, inspect, and remove isolated VCS worktrees."""
 
-from dataclasses import dataclass
 from pathlib import Path
 
 import albedo_worktree
-from albedo_api import Host, PythonApi, Record, scoped_host
+from albedo_api import HostSlot, PythonApi, Record, reply_records, scoped_host
 from albedo_worktree import Worktree, WorktreeError
 from albedo_worktree import decode as _worktree
 
-
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("worktrees plugin not initialized")
-    return _STATE.host
-
-
-async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
+_STATE = HostSlot("worktrees")
 
 
 def _target(target: Worktree | str) -> str:
@@ -73,12 +53,12 @@ class Worktrees:
         arguments = _arguments(
             name=name, revision=revision, branch=branch, kind=kind, cwd=_cwd(cwd)
         )
-        return _worktree(await _host_dict("worktrees.create", arguments))
+        return _worktree(await _STATE.dict_reply("worktrees.create", arguments))
 
     async def get(self, target: Worktree | str, *, cwd: str | None = None) -> Worktree:
         """The worktree with this id, name, or path; a Worktree is looked up afresh."""
         arguments = _arguments(target=_target(target), cwd=_cwd(cwd))
-        return _worktree(await _host_dict("worktrees.get", arguments))
+        return _worktree(await _STATE.dict_reply("worktrees.get", arguments))
 
     async def _matching(
         self,
@@ -92,20 +72,14 @@ class Worktrees:
         arguments, substring = _list_arguments(
             repo=repo, session=session, include_all=include_all
         )
-        raw = await _host_dict("worktrees.list", arguments)
+        raw = await _STATE.dict_reply("worktrees.list", arguments)
         raw_sessions = raw.get("sessions") or {}
         if not isinstance(raw_sessions, dict):
             raise TypeError("worktrees.list sessions must be a dict")
-        raw_worktrees = raw["worktrees"]
-        if not isinstance(raw_worktrees, list):
-            raise TypeError("worktrees.list worktrees must be a list")
         needle = query.casefold()
         wanted = None if kind is None else kind.casefold()
         matched: WorktreeList = []
-        for item in raw_worktrees:
-            if not isinstance(item, dict):
-                raise TypeError("malformed worktrees.list entry")
-            wt = _worktree(item)
+        for wt in reply_records(raw["worktrees"], "worktrees.list", _worktree):
             session_info = raw_sessions.get(wt.session or "")
             owner = (
                 str(session_info.get("name", ""))
@@ -163,7 +137,7 @@ class Worktrees:
         Refuses mid-turn sessions without `force`.
         """
         arguments = _arguments(target=_target(target), force=force, cwd=_cwd(cwd))
-        return bool(await _host()("worktrees.remove", arguments))
+        return bool(await _STATE("worktrees.remove", arguments))
 
 
 def _list_arguments(

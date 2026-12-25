@@ -1,24 +1,11 @@
 """The session checklist: the model's binding to the checklist extension's
 `checklist.*` host route (extensions/checklist/src/albedo_ext_checklist)."""
 
-from dataclasses import dataclass
 from typing import TypedDict
 
-from albedo_api import Host, PythonApi
+from albedo_api import HostSlot, PythonApi
 
-
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("checklist plugin not initialized")
-    return _STATE.host
+_STATE = HostSlot("checklist")
 
 
 class ChecklistItem(TypedDict):
@@ -52,21 +39,18 @@ class Checklist:
 
     async def add(self, text: str) -> ChecklistItem:
         """Add an open item; returns it with its id."""
-        return _as_item(await _host()("checklist.add", {"text": text}))
+        return _as_item(await _STATE("checklist.add", {"text": text}))
 
     async def items(self) -> list[ChecklistItem]:
         """Session checklist items, open ones first."""
-        raw = await _host()("checklist.items", {})
-        if not isinstance(raw, list):
-            raise TypeError(
-                f"expected list from checklist.items, got {type(raw).__name__}"
-            )
-        return [_as_item(item) for item in raw]
+        return [
+            _as_item(item) for item in await _STATE.list_reply("checklist.items", {})
+        ]
 
     async def check(self, id: int) -> ChecklistItem:
         """Check off one of this session's items once it is done. Only the
         50 most recently checked items are kept."""
-        return _as_item(await _host()("checklist.check", {"id": id}))
+        return _as_item(await _STATE("checklist.check", {"id": id}))
 
 
 def setup(api: PythonApi) -> dict[str, object]:

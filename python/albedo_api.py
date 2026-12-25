@@ -119,6 +119,53 @@ def scoped_host(host: Host, error_type: type[HostError]) -> Host:
     return call
 
 
+@dataclass
+class HostSlot:
+    """A plugin's host, which its setup installs. Bound objects call through
+    the slot rather than holding the host, so a saved namespace keeps them;
+    the reply helpers raise TypeError when a reply has the wrong shape."""
+
+    plugin: str
+    host: Host | None = None
+
+    def __call__(self, method: str, args: dict[str, object]) -> Awaitable[object]:
+        if self.host is None:
+            raise RuntimeError(f"{self.plugin} plugin not initialized")
+        return self.host(method, args)
+
+    async def dict_reply(
+        self, method: str, args: dict[str, object]
+    ) -> dict[str, object]:
+        return reply_as(dict, await self(method, args), method)
+
+    async def list_reply(self, method: str, args: dict[str, object]) -> list[object]:
+        return reply_as(list, await self(method, args), method)
+
+    async def records[R](
+        self,
+        method: str,
+        args: dict[str, object],
+        kind: Callable[[dict[str, object]], R],
+    ) -> list[R]:
+        return reply_records(await self(method, args), method, kind)
+
+
+def reply_as[T](kind: type[T], reply: object, method: str) -> T:
+    if not isinstance(reply, kind):
+        raise TypeError(
+            f"expected {kind.__name__} from {method}, got {type(reply).__name__}"
+        )
+    return reply
+
+
+def reply_records[R](
+    reply: object, method: str, kind: Callable[[dict[str, object]], R]
+) -> list[R]:
+    """A list of dicts from `method`, each made a `kind`."""
+    entry = method + " entry"
+    return [kind(reply_as(dict, item, entry)) for item in reply_as(list, reply, method)]
+
+
 type Send = Callable[[dict[str, object]], None]
 # Shutdown callbacks run while the loop can still run code; returning an
 # awaitable lets a plugin clean up asynchronously.

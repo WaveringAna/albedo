@@ -12,27 +12,13 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
 import albedo_trace
-from albedo_api import Host, HostError, PythonApi, Record, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, Record, reply_as, scoped_host
 
-
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("artifacts plugin not initialized")
-    return _STATE.host
-
+_STATE = HostSlot("artifacts")
 
 FILE_LIMIT = 16 * 1024 * 1024
 VERSION_LIMIT = 64 * 1024 * 1024
@@ -64,13 +50,6 @@ class _ManifestEntry(TypedDict):
 
 
 Files = dict[str, "str | bytes | None"]
-
-
-async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
 
 
 def _manifest_entry(raw: object) -> _ManifestEntry:
@@ -137,22 +116,17 @@ async def _upload(files: dict[str, bytes]) -> builtins.list[_ManifestEntry]:
         for path, data in files.items()
     ]
     by_hash = {entry["hash"]: files[entry["path"]] for entry in manifest}
-    raw_missing = await _host()("artifacts.missing", {"hashes": builtins.list(by_hash)})
-    if not isinstance(raw_missing, list):
-        raise TypeError(
-            f"expected list from artifacts.missing, got {type(raw_missing).__name__}"
-        )
-    missing: builtins.list[str] = []
-    for digest in raw_missing:
-        if not isinstance(digest, str):
-            raise TypeError("artifacts.missing hashes must be strings")
-        missing.append(digest)
+    hashes: dict[str, object] = {"hashes": builtins.list(by_hash)}
+    missing = [
+        reply_as(str, digest, "artifacts.missing entry")
+        for digest in await _STATE.list_reply("artifacts.missing", hashes)
+    ]
     gate = asyncio.Semaphore(4)
 
     async def send(digest: str) -> None:
         async with gate:
             data = base64.b64encode(by_hash[digest]).decode("ascii")
-            await _host()("artifacts.upload", {"hash": digest, "data": data})
+            await _STATE("artifacts.upload", {"hash": digest, "data": data})
 
     await asyncio.gather(*(send(digest) for digest in missing))
     return manifest
@@ -177,7 +151,7 @@ def _cell() -> str | None:
 
 
 async def _save(arguments: dict[str, object]) -> Artifact:
-    saved = await _host_dict("artifacts.save", {**arguments, "cell": _cell()})
+    saved = await _STATE.dict_reply("artifacts.save", {**arguments, "cell": _cell()})
     raw_artifact = saved["artifact"]
     if not isinstance(raw_artifact, dict):
         raise TypeError("artifacts.save artifact must be a dict")
@@ -225,7 +199,7 @@ class Artifacts:
         entry: str | None,
         title: str | None,
     ) -> Artifact:
-        current = await _host_dict("artifacts.manifest", {"id": id})
+        current = await _STATE.dict_reply("artifacts.manifest", {"id": id})
         raw_files = current["files"]
         current_entry = current["entry"]
         if not isinstance(raw_files, list) or not isinstance(current_entry, str):
@@ -306,24 +280,13 @@ class Artifacts:
         """Artifacts newest change first; session="current" keeps this session's."""
         if session not in (None, "current"):
             raise ValueError('session is None (every session) or "current"')
-        items = await _host()(
-            "artifacts.list", {"limit": limit, "current": session == "current"}
-        )
-        if not isinstance(items, list):
-            raise TypeError(
-                f"expected list from artifacts.list, got {type(items).__name__}"
-            )
-        artifacts_list: builtins.list[Artifact] = []
-        for item in items:
-            if not isinstance(item, dict):
-                raise TypeError("malformed artifacts.list entry")
-            artifacts_list.append(Artifact(item))
-        return artifacts_list
+        arguments = {"limit": limit, "current": session == "current"}
+        return await _STATE.records("artifacts.list", arguments, Artifact)
 
     async def get(self, id: str, version: int | None = None) -> Artifact:
         """One version (the latest by default), with files as {path: size}."""
         return Artifact(
-            await _host_dict("artifacts.get", {"id": id, "version": version})
+            await _STATE.dict_reply("artifacts.get", {"id": id, "version": version})
         )
 
     async def read(
@@ -331,7 +294,7 @@ class Artifacts:
     ) -> str | bytes:
         """One file of a version, the entry page by default: str for text,
         bytes otherwise."""
-        reply = await _host_dict(
+        reply = await _STATE.dict_reply(
             "artifacts.read", {"id": id, "path": path, "version": version}
         )
         encoded = reply["data"]
@@ -345,7 +308,7 @@ class Artifacts:
 
     async def state(self, id: str) -> dict[str, str]:
         """What the page saved in its localStorage."""
-        reply = await _host_dict("artifacts.state", {"id": id})
+        reply = await _STATE.dict_reply("artifacts.state", {"id": id})
         raw_state = reply["state"]
         if not isinstance(raw_state, str):
             raise TypeError("artifacts.state state must be str")
@@ -356,17 +319,7 @@ class Artifacts:
 
     async def errors(self, id: str) -> builtins.list[Record]:
         """What failed in the page, oldest first (the newest 20 are kept)."""
-        raw = await _host()("artifacts.errors", {"id": id})
-        if not isinstance(raw, list):
-            raise TypeError(
-                f"expected list from artifacts.errors, got {type(raw).__name__}"
-            )
-        entries: builtins.list[Record] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise TypeError("malformed artifacts.errors entry")
-            entries.append(Record(item))
-        return entries
+        return await _STATE.records("artifacts.errors", {"id": id}, Record)
 
     async def url(self, id: str, version: int | None = None) -> str:
         """The page's address on the running albedo web.
@@ -375,12 +328,14 @@ class Artifacts:
         name, or a shared address, else loopback). Without a version it is the
         `latest/` address, which follows updates.
         """
-        reply = await _host_dict("artifacts.frame", {"id": id, "version": version})
+        reply = await _STATE.dict_reply(
+            "artifacts.frame", {"id": id, "version": version}
+        )
         frame_path = reply["path"]
         if not isinstance(frame_path, str):
             raise TypeError("artifacts.frame path must be str")
         try:
-            origin = await _host()("artifacts.web_origin", {})
+            origin = await _STATE("artifacts.web_origin", {})
         except ArtifactError as error:
             if error.code != "unavailable":
                 raise
@@ -391,11 +346,7 @@ class Artifacts:
                     'run("albedo", "web", "--no-open", service=True)'
                 ),
             ) from error
-        if not isinstance(origin, str):
-            raise TypeError(
-                f"expected str from artifacts.web_origin, got {type(origin).__name__}"
-            )
-        return origin.rstrip("/") + frame_path
+        return reply_as(str, origin, "artifacts.web_origin").rstrip("/") + frame_path
 
 
 artifacts = Artifacts()

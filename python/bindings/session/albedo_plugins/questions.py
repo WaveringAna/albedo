@@ -6,30 +6,10 @@ Binds `ask(...)` and `questions.*` to the `questions` extension's host route
 
 import builtins
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
 
-from albedo_api import Host, PythonApi, Record
+from albedo_api import HostSlot, PythonApi, Record
 
-
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("questions plugin not initialized")
-    return _STATE.host
-
-
-async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
+_STATE = HostSlot("questions")
 
 
 class AnswerRecord(Record):
@@ -91,6 +71,16 @@ def wrap_set(raw: dict[str, object]) -> QuestionSet:
     return QuestionSet(data)
 
 
+def _id(id: object, call: str) -> str:
+    if not isinstance(id, str) or not id.strip():
+        raise TypeError(f"{call}: id must be a non-empty string")
+    return id.strip()
+
+
+async def _settle(method: str, args: dict[str, object]) -> QuestionSet:
+    return wrap_set(await _STATE.dict_reply(method, args))
+
+
 def _normalize_target(to: object) -> str | None:
     if to is None:
         return None
@@ -133,7 +123,7 @@ async def ask(
     target = _normalize_target(to)
     if target is not None:
         payload["to"] = target
-    return wrap_set(await _host_dict("questions.ask", payload))
+    return await _settle("questions.ask", payload)
 
 
 class Questions:
@@ -160,23 +150,11 @@ class Questions:
         payload: dict[str, object] = {"incoming": bool(incoming)}
         if status is not None:
             payload["status"] = status
-        raw = await _host()("questions.list", payload)
-        if not isinstance(raw, list):
-            raise TypeError(
-                f"expected list from questions.list, got {type(raw).__name__}"
-            )
-        sets: builtins.list[QuestionSet] = []
-        for item in raw:
-            if not isinstance(item, dict):
-                raise TypeError("malformed questions.list entry")
-            sets.append(wrap_set(item))
-        return sets
+        return await _STATE.records("questions.list", payload, wrap_set)
 
     async def get(self, id: str) -> QuestionSet:
         """Fetch one question set by id with typed `.resolved` and `.answers`."""
-        if not isinstance(id, str) or not id.strip():
-            raise TypeError("questions.get(id): id must be a non-empty string")
-        return wrap_set(await _host_dict("questions.get", {"id": id.strip()}))
+        return await _settle("questions.get", {"id": _id(id, "questions.get(id)")})
 
     async def answer(
         self,
@@ -189,42 +167,28 @@ class Questions:
         labels/indices (for multi-select), custom text, `{selected, custom}`,
         or None (blank/skipped). Unspecified questions are recorded as blank.
         """
-        if not isinstance(id, str) or not id.strip():
-            raise TypeError(
-                "questions.answer(id, answers): id must be a non-empty string"
-            )
+        target = _id(id, "questions.answer(id, answers)")
         if not isinstance(answers, Mapping):
             raise TypeError("questions.answer(id, answers): answers must be a mapping")
-        return wrap_set(
-            await _host_dict(
-                "questions.answer",
-                {"id": id.strip(), "answers": dict(answers)},
-            )
+        return await _settle(
+            "questions.answer", {"id": target, "answers": dict(answers)}
         )
 
     async def dismiss(self, id: str, *, reason: str = "") -> QuestionSet:
         """Decline an open question set addressed to this agent."""
-        if not isinstance(id, str) or not id.strip():
-            raise TypeError("questions.dismiss(id): id must be a non-empty string")
-        return wrap_set(
-            await _host_dict("questions.dismiss", {"id": id.strip(), "reason": reason})
-        )
+        target = _id(id, "questions.dismiss(id)")
+        return await _settle("questions.dismiss", {"id": target, "reason": reason})
 
     async def withdraw(self, id: str, *, reason: str = "") -> QuestionSet:
         """Withdraw an open question set you asked (e.g. an async question you
         resolved yourself)."""
-        if not isinstance(id, str) or not id.strip():
-            raise TypeError("questions.withdraw(id): id must be a non-empty string")
-        return wrap_set(
-            await _host_dict("questions.withdraw", {"id": id.strip(), "reason": reason})
-        )
+        target = _id(id, "questions.withdraw(id)")
+        return await _settle("questions.withdraw", {"id": target, "reason": reason})
 
     async def wait(self, id: str) -> QuestionSet:
         """Promote an open async question set you asked to blocking and end
         this turn until it is answered."""
-        if not isinstance(id, str) or not id.strip():
-            raise TypeError("questions.wait(id): id must be a non-empty string")
-        return wrap_set(await _host_dict("questions.wait", {"id": id.strip()}))
+        return await _settle("questions.wait", {"id": _id(id, "questions.wait(id)")})
 
 
 def setup(api: PythonApi) -> dict[str, object]:

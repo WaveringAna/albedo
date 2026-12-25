@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from albedo_api import Bounded, Host, HostError, HostNow, Record
+from albedo_api import Bounded, HostError, HostNow, HostSlot, Record
 
 
 class Hook(Record):
@@ -20,8 +20,8 @@ class HooksError(HostError):
 
 
 @dataclass
-class State:
-    host: Host | None = None
+class State(HostSlot):
+    plugin: str = "hooks"
     host_now: HostNow | None = None
     bounded: Bounded | None = None
     namespace: dict[str, object] | None = None  # noqa: AL026 -- live Python REPL namespace.

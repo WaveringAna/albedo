@@ -1,7 +1,6 @@
 import builtins
-from dataclasses import dataclass
 
-from albedo_api import Host, PythonApi, Record
+from albedo_api import HostSlot, PythonApi, Record
 
 
 class Vent(Record):
@@ -19,24 +18,7 @@ class Vent(Record):
     resolved_by: str | None
 
 
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("paperclips plugin not initialized")
-    return _STATE.host
-
-
-def _vent(value: object, method: str) -> Vent:
-    if not isinstance(value, dict):
-        raise TypeError(f"expected dict from {method}, got {type(value).__name__}")
-    return Vent(value)
+_STATE = HostSlot("paperclips")
 
 
 class Paperclips:
@@ -44,30 +26,22 @@ class Paperclips:
         self, topic: str, message: str, suggestion: str = "", title: str = ""
     ) -> Vent:
         """Record one complaint for the user to review in /paperclips."""
-        value = await _host()(
-            "paperclips.vent",
-            {
-                "topic": topic,
-                "message": message,
-                "suggestion": suggestion,
-                "title": title,
-            },
-        )
-        return _vent(value, "paperclips.vent")
+        arguments = {
+            "topic": topic,
+            "message": message,
+            "suggestion": suggestion,
+            "title": title,
+        }
+        return Vent(await _STATE.dict_reply("paperclips.vent", arguments))
 
     async def list(self, limit: int = 20) -> builtins.list[Vent]:
         """Recent vents from every session, newest first."""
-        value = await _host()("paperclips.list", {"limit": limit})
-        if not isinstance(value, list):
-            raise TypeError(
-                f"expected list from paperclips.list, got {type(value).__name__}"
-            )
-        return [_vent(item, "paperclips.list") for item in value]
+        return await _STATE.records("paperclips.list", {"limit": limit}, Vent)
 
     async def resolve(self, id: int, note: str) -> Vent:
         """Close an open or acknowledged vent your change fixed."""
-        value = await _host()("paperclips.resolve", {"id": id, "note": note})
-        return _vent(value, "paperclips.resolve")
+        arguments: dict[str, object] = {"id": id, "note": note}
+        return Vent(await _STATE.dict_reply("paperclips.resolve", arguments))
 
 
 def setup(api: PythonApi) -> dict[str, object]:

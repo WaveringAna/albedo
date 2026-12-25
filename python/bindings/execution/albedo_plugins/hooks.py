@@ -10,21 +10,9 @@ import re
 from collections.abc import Callable
 
 import albedo_hook
-from albedo_api import Host, PythonApi, saved_source, scoped_host
+from albedo_api import PythonApi, saved_source, scoped_host
 from albedo_plugins.hooks_state import Hook, HooksError, matches, running, state
 lazy from albedo_plugins import hooks_runtime
-
-
-def _host() -> Host:
-    if state.host is None:
-        raise RuntimeError("hooks plugin not initialized")
-    return state.host
-
-
-def _hook(value: object, method: str) -> Hook:
-    if not isinstance(value, dict):
-        raise TypeError(f"expected dict from {method}, got {type(value).__name__}")
-    return Hook(value)
 
 
 class Hooks:
@@ -44,13 +32,13 @@ class Hooks:
                 "closures, so a restarted kernel can rebuild it from its source"
             )
         re.compile(matcher)
-        hook = _hook(
-            await _host()(
-                "hooks.set",
-                {"name": name, "event": event, "matcher": matcher, "source": source},
-            ),
-            "hooks.set",
-        )
+        arguments: dict[str, object] = {
+            "name": name,
+            "event": event,
+            "matcher": matcher,
+            "source": source,
+        }
+        hook = Hook(await state.dict_reply("hooks.set", arguments))
         state.live[hook.name] = (source, fn)
         if state.saved is not None:
             state.saved = [
@@ -61,16 +49,11 @@ class Hooks:
 
     async def list(self) -> builtins.list[Hook]:
         """The hooks this session set, by name."""
-        value = await _host()("hooks.list", {})
-        if not isinstance(value, builtins.list):
-            raise TypeError(
-                f"expected list from hooks.list, got {type(value).__name__}"
-            )
-        return [_hook(item, "hooks.list") for item in value]
+        return await state.records("hooks.list", {}, Hook)
 
     async def remove(self, name: str) -> bool:
         """Drop one hook; False when the session had none by that name."""
-        removed = bool(await _host()("hooks.remove", {"name": name}))
+        removed = bool(await state("hooks.remove", {"name": name}))
         state.live.pop(name, None)
         if state.saved is not None:
             state.saved = [h for h in state.saved if h.get("name") != name]
@@ -78,7 +61,7 @@ class Hooks:
 
     async def clear(self) -> None:
         """Drop every hook this session set."""
-        await _host()("hooks.clear", {})
+        await state("hooks.clear", {})
         state.live.clear()
         state.saved = []
 

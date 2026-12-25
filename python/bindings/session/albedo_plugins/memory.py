@@ -12,7 +12,7 @@ from contextlib import closing
 from typing import Self
 lazy import sqlite3  # only search needs it; not worth every kernel's boot
 
-from albedo_api import PythonApi, Text
+from albedo_api import PythonApi, Text, reply_as
 from albedo_file_values import Rows
 
 
@@ -46,16 +46,10 @@ class Memory:
         self._host = host
 
     def _host_str(self, method: str, args: dict[str, object]) -> str:
-        reply = self._host(method, args)
-        if not isinstance(reply, str):
-            raise TypeError(f"expected str from {method}, got {type(reply).__name__}")
-        return reply
+        return reply_as(str, self._host(method, args), method)
 
     def _host_dict(self, method: str, args: dict[str, object]) -> dict[str, object]:
-        reply = self._host(method, args)
-        if not isinstance(reply, dict):
-            raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-        return reply
+        return reply_as(dict, self._host(method, args), method)
 
     def _written(self, method: str, args: dict[str, object]) -> MemoryText:
         reply = self._host_dict(method, args)
@@ -116,18 +110,11 @@ class Memory:
     def _documents(self) -> tuple[list[tuple[str, str]], bool]:
         """(name, text) for every memory and journal file this workspace
         reads; a linked workspace's names lead with it."""
-        answer = self._host("memory.documents", {})
-        if not isinstance(answer, dict):
-            raise TypeError(
-                f"expected dict from memory.documents, got {type(answer).__name__}"
-            )
-        documents = answer["documents"]
-        if not isinstance(documents, list):
-            raise TypeError("malformed memory.documents reply")
+        answer = self._host_dict("memory.documents", {})
+        documents = reply_as(list, answer["documents"], "memory.documents")
         named: list[tuple[str, str]] = []
-        for document in documents:
-            if not isinstance(document, dict):
-                raise TypeError("malformed memory document entry")
+        for entry in documents:
+            document = reply_as(dict, entry, "memory.documents entry")
             path = document["path"]
             workspace = document["workspace"]
             text = document["text"]

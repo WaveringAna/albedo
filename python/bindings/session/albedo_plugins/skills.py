@@ -1,7 +1,5 @@
-from dataclasses import dataclass
-
 import albedo_trace
-from albedo_api import Host, HostError, PythonApi, Record, scoped_host
+from albedo_api import HostError, HostSlot, PythonApi, Record, scoped_host
 
 
 class SkillResources(Record):
@@ -23,31 +21,15 @@ class SkillPage(Record):
     size: int
 
 
-@dataclass
-class _State:
-    host: Host | None = None
-
-
-_STATE = _State()
-
-
-def _host() -> Host:
-    if _STATE.host is None:
-        raise RuntimeError("skills plugin not initialized")
-    return _STATE.host
-
-
-async def _host_dict(method: str, args: dict[str, object]) -> dict[str, object]:
-    reply = await _host()(method, args)
-    if not isinstance(reply, dict):
-        raise TypeError(f"expected dict from {method}, got {type(reply).__name__}")
-    return reply
+_STATE = HostSlot("skills")
 
 
 class Skills:
     async def resources(self, name: str) -> SkillResources:
         """List resource names without reading or executing their contents."""
-        return SkillResources(await _host_dict("skills.resources", {"name": name}))
+        return SkillResources(
+            await _STATE.dict_reply("skills.resources", {"name": name})
+        )
 
     async def read(
         self,
@@ -58,7 +40,7 @@ class Skills:
         limit: int = 16_384,
     ) -> SkillPage:
         """Read one bounded page from a cataloged skill resource."""
-        page = await _host_dict(
+        page = await _STATE.dict_reply(
             "skills.read",
             {"name": name, "resource": resource, "offset": offset, "limit": limit},
         )
