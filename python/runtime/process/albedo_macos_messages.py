@@ -33,22 +33,21 @@ OSASCRIPT_PATH = "/usr/bin/osascript"
 OSASCRIPT_TIMEOUT_SECONDS = 12.0
 SQLITE_TIMEOUT_SECONDS = 5.0
 
+# Tapback codes: 2000 + n adds the nth reaction kind, 3000 + n removes it.
+TAPBACK_KINDS = (
+    "loved",
+    "liked",
+    "disliked",
+    "laughed",
+    "emphasized",
+    "questioned",
+    "emoji",
+)
 TAPBACK_NAMES: frozendict[int, tuple[str, str]] = frozendict(
     {
-        2000: ("added", "loved"),
-        2001: ("added", "liked"),
-        2002: ("added", "disliked"),
-        2003: ("added", "laughed"),
-        2004: ("added", "emphasized"),
-        2005: ("added", "questioned"),
-        2006: ("added", "emoji"),
-        3000: ("removed", "loved"),
-        3001: ("removed", "liked"),
-        3002: ("removed", "disliked"),
-        3003: ("removed", "laughed"),
-        3004: ("removed", "emphasized"),
-        3005: ("removed", "questioned"),
-        3006: ("removed", "emoji"),
+        base + offset: (action, kind)
+        for base, action in ((2000, "added"), (3000, "removed"))
+        for offset, kind in enumerate(TAPBACK_KINDS)
     }
 )
 
@@ -183,12 +182,11 @@ class ContactBook:
         return record.name if record is not None else None
 
     def names_for(self, handles: list[str]) -> dict[str, str]:
-        resolved: dict[str, str] = {}
-        for handle in handles:
-            name = self.name_for(handle)
-            if name is not None:
-                resolved[handle] = name
-        return resolved
+        return {
+            handle: name
+            for handle in handles
+            if (name := self.name_for(handle)) is not None
+        }
 
     def search_terms_for(self, handle: str) -> list[str]:
         record = self.resolve(handle)
@@ -385,21 +383,14 @@ def _open_readonly(db_path: str) -> sqlite3.Connection:
 def _parse_scope(raw: object) -> ScopeFilter:
     if not isinstance(raw, dict):
         return ScopeFilter("allowlist", frozenset(), frozenset(), frozenset())
+
+    def names(key: str) -> frozenset[str]:
+        value = raw.get(key)
+        items = value if isinstance(value, list) else []
+        return frozenset(item for item in items if isinstance(item, str) and item)
+
     mode = str(raw.get("mode", "allowlist"))
-    handles = frozenset(
-        str(item) for item in _list_of_strings(raw.get("handles")) if item
-    )
-    guids = frozenset(str(item) for item in _list_of_strings(raw.get("guids")) if item)
-    group_ids = frozenset(
-        str(item) for item in _list_of_strings(raw.get("group_ids")) if item
-    )
-    return ScopeFilter(mode=mode, handles=handles, guids=guids, group_ids=group_ids)
-
-
-def _list_of_strings(value: object) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [item for item in value if isinstance(item, str)]
+    return ScopeFilter(mode, names("handles"), names("guids"), names("group_ids"))
 
 
 def _str_or_none(value: object) -> str | None:
@@ -481,6 +472,16 @@ def _open_address_book_db(db_path: Path) -> sqlite3.Connection | None:
     return conn
 
 
+def _by_owner(
+    conn: sqlite3.Connection, query: str, normalize: Callable[[str], str]
+) -> dict[int, list[str]]:
+    found: dict[int, list[str]] = {}
+    for owner, raw in conn.execute(query):
+        if normalized := normalize(str(raw)):
+            found.setdefault(int(owner), []).append(normalized)
+    return found
+
+
 def _read_contact_db_rows(
     conn: sqlite3.Connection,
 ) -> list[ContactRecord]:
@@ -493,22 +494,19 @@ def _read_contact_db_rows(
     required = {"ZABCDRECORD", "ZABCDPHONENUMBER", "ZABCDEMAILADDRESS"}
     if not required.issubset(tables):
         return []
-    phones_by_owner: dict[int, list[str]] = {}
-    for owner, number in conn.execute(
-        "SELECT ZOWNER, ZFULLNUMBER FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL"
-    ):
-        normalized = normalize_handle(str(number))
-        if normalized:
-            phones_by_owner.setdefault(int(owner), []).append(normalized)
-    emails_by_owner: dict[int, list[str]] = {}
-    for owner, addr in conn.execute(
-        "SELECT ZOWNER, ZADDRESS FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL"
-    ):
-        normalized = str(addr).strip().lower()
-        if normalized:
-            emails_by_owner.setdefault(int(owner), []).append(normalized)
+    phones_by_owner = _by_owner(
+        conn,
+        "SELECT ZOWNER, ZFULLNUMBER FROM ZABCDPHONENUMBER "
+        "WHERE ZFULLNUMBER IS NOT NULL",
+        normalize_handle,
+    )
+    emails_by_owner = _by_owner(
+        conn,
+        "SELECT ZOWNER, ZADDRESS FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL",
+        lambda addr: addr.strip().lower(),
+    )
     records: list[ContactRecord] = []
-    for pk, first, last, nick, org, fallback in conn.execute(
+    for pk, *parts in conn.execute(
         """
         SELECT Z_PK, COALESCE(ZFIRSTNAME, ''), COALESCE(ZLASTNAME, ''),
                COALESCE(ZNICKNAME, ''), COALESCE(ZORGANIZATION, ''),
@@ -520,24 +518,10 @@ def _read_contact_db_rows(
         emails = tuple(dict.fromkeys(emails_by_owner.get(int(pk), [])))
         if not phones and not emails:
             continue
-        name = _format_contact_name(
-            str(first).strip(),
-            str(last).strip(),
-            str(org).strip(),
-            str(nick).strip(),
-            str(fallback).strip(),
-        )
-        if not name:
-            continue
-        records.append(
-            ContactRecord(
-                name=name,
-                nickname=str(nick).strip(),
-                organization=str(org).strip(),
-                phones=phones,
-                emails=emails,
-            )
-        )
+        first, last, nick, org, fallback = (str(part).strip() for part in parts)
+        name = _format_contact_name(first, last, org, nick, fallback)
+        if name:
+            records.append(ContactRecord(name, nick, org, phones, emails))
     return records
 
 
@@ -687,19 +671,12 @@ def handle_contacts(request: dict[str, object]) -> dict[str, object]:
     address_book_dir = _str_or_none(request.get("address_book_dir"))
     limit = max(1, int(str(request.get("limit", 20))))
     needle = (_str_or_none(request.get("query")) or "").lower()
-    raw_scope = request.get("scope")
-    mode = "allowlist"
-    allowed: frozenset[str] = frozenset()
-    if isinstance(raw_scope, dict):
-        mode = str(raw_scope.get("mode", "allowlist"))
-        allowed = frozenset(
-            str(item) for item in _list_of_strings(raw_scope.get("handles")) if item
-        )
+    scope = _parse_scope(request.get("scope"))
     contacts = load_contacts(address_book_dir)
     results: list[dict[str, object]] = []
     seen: set[tuple[str, tuple[str, ...], tuple[str, ...]]] = set()
     for record in contacts.records:
-        if not _contact_in_scope(record, mode, allowed):
+        if not _contact_in_scope(record, scope.mode, scope.handles):
             continue
         if not _contact_matches_query(record, needle):
             continue
@@ -721,6 +698,20 @@ def handle_contacts(request: dict[str, object]) -> dict[str, object]:
     return {"contacts": results}
 
 
+def _chat_view(
+    chat: ChatRow, participants: list[str], contacts: ContactBook
+) -> dict[str, object]:
+    return {
+        "guid": chat.guid,
+        "identifier": chat.identifier,
+        "display_name": _chat_display_name(chat, contacts),
+        "service": chat.service,
+        "is_group": chat.is_group,
+        "participants": participants,
+        "participant_names": contacts.names_for(participants),
+    }
+
+
 def handle_chats(request: dict[str, object]) -> dict[str, object]:
     db_path = str(request.get("db_path", ""))
     limit = max(1, int(str(request.get("limit", 20))))
@@ -738,13 +729,7 @@ def handle_chats(request: dict[str, object]) -> dict[str, object]:
             last_at, preview = _latest_message(db, chat.rowid)
             results.append(
                 {
-                    "guid": chat.guid,
-                    "identifier": chat.identifier,
-                    "display_name": _chat_display_name(chat, contacts),
-                    "service": chat.service,
-                    "is_group": chat.is_group,
-                    "participants": participants,
-                    "participant_names": contacts.names_for(participants),
+                    **_chat_view(chat, participants, contacts),
                     "last_message_at": last_at,
                     "last_message_preview": preview,
                 }
@@ -802,17 +787,14 @@ def _message_attachments(
         """,
         (message_rowid,),
     ).fetchall()
-    attachments: list[dict[str, object]] = []
-    for transfer_name, filename, mime_type, total_bytes in rows:
-        name = str(transfer_name) or (Path(str(filename)).name if filename else "")
-        attachments.append(
-            {
-                "name": name,
-                "mime_type": str(mime_type),
-                "bytes": int(total_bytes),
-            }
-        )
-    return attachments
+    return [
+        {
+            "name": str(transfer) or (Path(str(filename)).name if filename else ""),
+            "mime_type": str(mime_type),
+            "bytes": int(total_bytes),
+        }
+        for transfer, filename, mime_type, total_bytes in rows
+    ]
 
 
 def _format_message_row(
@@ -857,7 +839,7 @@ def _format_message_row(
     return entry
 
 
-READ_MESSAGES_SQL = """
+MESSAGE_ROWS_SQL = """
 SELECT m.ROWID, m.guid, m.text, m.attributedBody, m.is_from_me,
        h.id, m.date, m.associated_message_type, m.associated_message_guid,
        m.thread_originator_guid, m.cache_has_attachments, cmj.chat_id
@@ -866,25 +848,16 @@ JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
 LEFT JOIN handle h ON h.ROWID = m.handle_id
 WHERE cmj.chat_id IN (SELECT value FROM json_each(?))
   AND COALESCE(m.item_type, 0) = 0
-  AND (? IS NULL OR m.date < ?)
-  AND (? IS NULL OR m.date > ?)
+  AND {filter}
 ORDER BY m.date DESC, m.ROWID DESC
 LIMIT ?
 """
-
-SEARCH_MESSAGES_SQL = """
-SELECT m.ROWID, m.guid, m.text, m.attributedBody, m.is_from_me,
-       h.id, m.date, m.associated_message_type, m.associated_message_guid,
-       m.thread_originator_guid, m.cache_has_attachments, cmj.chat_id
-FROM message m
-JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
-LEFT JOIN handle h ON h.ROWID = m.handle_id
-WHERE cmj.chat_id IN (SELECT value FROM json_each(?))
-  AND COALESCE(m.item_type, 0) = 0
-  AND COALESCE(m.associated_message_type, 0) = 0
-ORDER BY m.date DESC, m.ROWID DESC
-LIMIT ?
-"""
+READ_MESSAGES_SQL = MESSAGE_ROWS_SQL.format(
+    filter="(? IS NULL OR m.date < ?)\n  AND (? IS NULL OR m.date > ?)"
+)
+SEARCH_MESSAGES_SQL = MESSAGE_ROWS_SQL.format(
+    filter="COALESCE(m.associated_message_type, 0) = 0"
+)
 
 
 def _parse_time_bounds(
@@ -893,17 +866,13 @@ def _parse_time_bounds(
     after_iso: str | None,
 ) -> tuple[int | None, int | None]:
     nanoseconds = _detect_nanoseconds(db)
-    before_val = (
-        iso_to_apple_date(before_iso, nanoseconds=nanoseconds)
-        if before_iso is not None
-        else None
-    )
-    after_val = (
-        iso_to_apple_date(after_iso, nanoseconds=nanoseconds)
-        if after_iso is not None
-        else None
-    )
-    return before_val, after_val
+
+    def bound(value: str | None) -> int | None:
+        return (
+            None if value is None else iso_to_apple_date(value, nanoseconds=nanoseconds)
+        )
+
+    return bound(before_iso), bound(after_iso)
 
 
 def handle_read(request: dict[str, object]) -> dict[str, object]:
@@ -947,15 +916,7 @@ def handle_read(request: dict[str, object]) -> dict[str, object]:
             for row in reversed(rows)
         ]
         return {
-            "chat": {
-                "guid": primary.guid,
-                "identifier": primary.identifier,
-                "display_name": _chat_display_name(primary, contacts),
-                "service": primary.service,
-                "is_group": primary.is_group,
-                "participants": participants,
-                "participant_names": contacts.names_for(participants),
-            },
+            "chat": _chat_view(primary, participants, contacts),
             "messages": messages,
         }
 
@@ -1094,21 +1055,23 @@ def handle_send(request: dict[str, object], runner: CommandRunner) -> dict[str, 
     }
 
 
+READERS = frozendict(
+    status=handle_status,
+    contacts=handle_contacts,
+    chats=handle_chats,
+    read=handle_read,
+    search=handle_search,
+)
+
+
 def dispatch(request: dict[str, object], runner: CommandRunner) -> dict[str, object]:
     op = request.get("op")
-    if op == "status":
-        return handle_status(request)
-    if op == "contacts":
-        return handle_contacts(request)
-    if op == "chats":
-        return handle_chats(request)
-    if op == "read":
-        return handle_read(request)
-    if op == "search":
-        return handle_search(request)
     if op == "send":
         return handle_send(request, runner)
-    raise MessagesHelperError("unknown_op", f"unknown operation: {op}")
+    reader = READERS.get(str(op))
+    if reader is None:
+        raise MessagesHelperError("unknown_op", f"unknown operation: {op}")
+    return reader(request)
 
 
 def main() -> int:
