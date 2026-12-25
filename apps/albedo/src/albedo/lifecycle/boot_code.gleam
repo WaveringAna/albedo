@@ -400,7 +400,9 @@ fn publish_paths(paths: List(#(Charlist, Charlist))) -> Result(Nil, String) {
     list.map(get_path(), fn(path) {
       dict.get(replacements, path) |> result.unwrap(path)
     })
-  case set_path(published) {
+  // The published directories no longer change, so the code server can list
+  // each once instead of asking every one for every module it loads.
+  case set_path_cached(published, atom.create("cache")) {
     True -> Ok(Nil)
     False -> Error("code path not published")
   }
@@ -774,6 +776,9 @@ fn get_path() -> List(Charlist)
 
 @external(erlang, "code", "set_path")
 fn set_path(paths: List(Charlist)) -> Bool
+
+@external(erlang, "code", "set_path")
+fn set_path_cached(paths: List(Charlist), mode: Atom) -> Bool
 
 @external(erlang, "code", "lib_dir")
 fn lib_dir(app: Charlist) -> Charlist
