@@ -27,35 +27,32 @@ pub fn passages_hold_every_line_at_its_number_test() -> Nil {
   Nil
 }
 
+/// Each word matches the texts at these places alone.
 pub fn words_match_as_the_question_stems_them_test() -> Nil {
   let texts = [
-    "it timedOut while waiting", "HTTP 429 retries", "nothing", "4291 bus, 5",
-  ]
-  let scores = fn(word) {
-    passages.relevance(list.map(texts, fn(text) { Passage(0, [text]) }), [word])
-    |> list.map(fn(score) { score >. 0.0 })
-  }
-  assert scores("timed") == [False, False, False, False]
-  assert scores("tim") == [True, False, False, False]
-  assert scores("wait") == [True, False, False, False]
-  assert scores("429") == [False, True, False, False]
-  assert scores("retri") == [False, True, False, False]
-  assert scores("http") == [False, True, False, False]
-  assert scores("5") == [False, False, False, True]
-}
-
-pub fn words_of_any_alphabet_match_test() -> Nil {
-  let texts = [
+    "it timedOut while waiting", "HTTP 429 retries", "4291 bus, 5",
     "Jos\u{e9} said \u{201c}\u{c9}cole\u{201d}", "你在嗎？我來了。", "我用python寫",
     "ПРИВЕТ, мир",
   ]
-  let scores = fn(word) {
-    passages.relevance(list.map(texts, fn(text) { Passage(0, [text]) }), [word])
-    |> list.map(fn(score) { score >. 0.0 })
-  }
-  assert scores("josé") == [True, False, False, False]
-  assert scores("école") == [True, False, False, False]
-  assert scores("我來了") == [False, True, False, False]
-  assert scores("python") == [False, False, True, False]
-  assert scores("привет") == [False, False, False, True]
+  let passages = list.map(texts, fn(text) { Passage(0, [text]) })
+  use #(word, at) <- list.each([
+    #("timed", []),
+    #("tim", [0]),
+    #("wait", [0]),
+    #("429", [1]),
+    #("retri", [1]),
+    #("http", [1]),
+    #("5", [2]),
+    #("josé", [3]),
+    #("école", [3]),
+    #("我來了", [4]),
+    #("python", [5]),
+    #("привет", [6]),
+  ])
+  let found =
+    passages.relevance(passages, [word])
+    |> list.index_map(fn(score, at) { #(score, at) })
+    |> list.filter(fn(entry) { entry.0 >. 0.0 })
+    |> list.map(fn(entry) { entry.1 })
+  assert found == at as word
 }

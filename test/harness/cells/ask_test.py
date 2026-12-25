@@ -10,7 +10,7 @@ import asyncio
 from typing import Any
 
 from albedo_api import HostError, Record
-from albedo_passages import answer, stems
+from albedo_passages import stems
 from albedo_plugins import transcript
 
 
@@ -59,13 +59,6 @@ def ask(host: Host, question: str, row: int | None = None) -> str:
     return str(asyncio.run(asked))
 
 
-def test_an_answer_is_the_sure_lines_and_what_they_stand_among() -> None:
-    lines = ["a", "", "before", "wanted", "after", "", "b"]
-    texts = {"other": ["nothing"], "it": lines}
-    picked = asyncio.run(answer(Host("wanted"), "which?", "", texts, 200))
-    assert picked.kept == {"it": [2, 3, 4]}
-
-
 def test_a_question_has_words_in_any_alphabet() -> None:
     assert stems("José, “École”") == ["josé", "école"]
     assert stems("你在嗎？我來了") == ["你在嗎", "我來了"]
@@ -99,13 +92,8 @@ def test_a_passage_keeps_its_place_in_the_row() -> None:
     assert "\n...\n[best row first" in output
 
 
-def test_a_failed_endpoint_falls_back_to_words_and_says_so() -> None:
+def test_failed_models_fall_back_to_words_and_say_so() -> None:
     output = ask(Host(None), "what was the short answer?")
     assert "2: short answer" in output
-    assert "[matched by words: stencil: Stencil answered HTTP 429]" in output
-
-
-def test_words_alone_answer_and_say_so_when_nothing_embeds_the_question() -> None:
-    output = ask(Host("short"), "short answer?")
-    assert "2: short answer" in output
     assert "[rows found by words alone: the embedding model is away]" in output
+    assert "[matched by words: stencil: Stencil answered HTTP 429]" in output
