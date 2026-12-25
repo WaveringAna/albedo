@@ -6,6 +6,7 @@ import albedo_json
 import albedo_model as types
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type Json}
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
@@ -443,6 +444,34 @@ pub type ToolCall {
     /// The text blocks of its content.
     text: List(String),
   )
+}
+
+/// Whether `label`, an agent's name or title for one of its tool calls, is
+/// the tool `tool` of the MCP server `server` and nothing more. Agents spell
+/// that their own way: `mcp__albedo_python` (`omp`), `mcp_albedo.python`,
+/// `python (albedo MCP Server)`. A shell command that runs such a tool with
+/// arguments names more than the tool.
+pub fn names_tool(label: String, server: String, tool: String) -> Bool {
+  let words =
+    string.lowercase(label)
+    |> string.to_graphemes
+    |> list.map(fn(grapheme) {
+      case string.contains("abcdefghijklmnopqrstuvwxyz0123456789", grapheme) {
+        True -> grapheme
+        False -> " "
+      }
+    })
+    |> string.concat
+    |> string.split(" ")
+    |> list.filter(fn(word) { word != "" })
+  list.contains(words, string.lowercase(server))
+  && list.contains(words, tool)
+  && list.all(words, fn(word) {
+    list.contains(
+      [string.lowercase(server), tool, "mcp", "server", "tool"],
+      word,
+    )
+  })
 }
 
 pub type Update {

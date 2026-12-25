@@ -73,6 +73,30 @@ while True:
         read()
         update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c2', 'name': 'call_mcp_tool', 'status': 'completed', 'rawInput': mcp, 'rawOutput': 'x'})
         done(i)
+    elif text == 'python as omp':
+        update({'sessionUpdate': 'tool_call', 'toolCallId': 'c10', 'name': 'mcp__albedo_python', 'title': 'mcp__albedo_python', 'kind': 'other', 'status': 'pending', 'rawInput': {'code': '1'}})
+        read()
+        update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c10', 'status': 'completed', 'rawOutput': {'content': []}})
+        done(i)
+    elif text == 'python by title':
+        update({'sessionUpdate': 'tool_call', 'toolCallId': 'c11', 'title': 'mcp_albedo.python', 'kind': 'other', 'status': 'in_progress', 'rawInput': {'code': '1'}})
+        read()
+        update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c11', 'kind': 'other', 'status': 'completed'})
+        done(i)
+    elif text == 'fails':
+        update({'sessionUpdate': 'tool_call', 'toolCallId': 'c12', 'name': 'call_mcp_tool', 'status': 'in_progress', 'rawInput': mcp})
+        told = read()
+        done(i, 'cancelled' if told.get('method') == 'session/cancel' else 'end_turn')
+    elif text == 'one at a time':
+        update({'sessionUpdate': 'tool_call', 'toolCallId': 'c13', 'name': 'run_command', 'status': 'in_progress', 'rawInput': {'cmd': 'ls'}})
+        update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c13', 'status': 'completed', 'rawOutput': 'ok'})
+        early = read()
+        send({'jsonrpc': '2.0', 'id': early['id'], 'error': {'code': -32603, 'message': 'A turn is already running'}})
+        chunk('first')
+        done(i)
+        later = read()
+        chunk('then heard: ' + later['params']['prompt'][0]['text'])
+        done(later['id'])
     elif text == 'refused':
         update({'sessionUpdate': 'tool_call', 'toolCallId': 'c9', 'name': 'call_mcp_tool', 'status': 'in_progress', 'rawInput': mcp})
         update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c9', 'name': 'call_mcp_tool', 'status': 'failed', 'rawInput': mcp, 'rawOutput': 'tool python is not enabled for server albedo'})
@@ -271,12 +295,13 @@ fn play(
       doubted: fn(option) { process.send(log, "doubted:" <> option) },
       permit: driver.allow_once,
       refresh: fn() {
-        Ok(case prompt {
+        case prompt {
           "reset" ->
-            driver.Reset([#("model", "large")], Some("switched to large"))
-          "leave" -> driver.Gone
-          _ -> driver.Steady
-        })
+            Ok(driver.Reset([#("model", "large")], Some("switched to large")))
+          "leave" -> Ok(driver.Gone)
+          "fails" -> Error("the session went away")
+          _ -> Ok(driver.Steady)
+        }
       },
       stopping: fn(reply, held) {
         process.send(log, "stopping:" <> reply <> ":" <> int.to_string(held))
@@ -522,6 +547,55 @@ pub fn a_python_call_over_the_bridge_is_stored_once_by_the_turn_test() -> Nil {
   assert !string.contains(output, "the kernel restarted")
   assert string.contains(text, "no kernel here")
   assert string.ends_with(text, "\n\nthe kernel restarted")
+  assert bridge.python("tok", "{}") == bridge.NoTurn
+  close(scene)
+}
+
+// An agent that takes one prompt at a time refuses words sent while it
+// works. They are no failure of the turn: they go as its next prompt once
+// the first is answered, and that answer is the turn's.
+pub fn a_prompt_refused_mid_turn_waits_for_the_first_answer_test() -> Nil {
+  let scene = scene()
+  let assert #(Ok(driver.Finished(Some("then heard: also this"))), log) =
+    play(scene, "one at a time", [#(steered(types.User("also this")), False)])
+  assert list.contains(log, "Idle assistant:first| phase=final usage")
+  assert list.contains(
+    log,
+    "Idle assistant:then heard: also this| phase=final usage",
+  )
+  close(scene)
+}
+
+// Each agent has its own name for albedo's python tool, and most name a
+// call only when they announce it. The bridge stores the call, so none of
+// their reports of it is stored as a tool of the agent's own.
+pub fn other_agents_names_for_the_python_call_store_it_once_test() -> Nil {
+  let scene = scene()
+  list.each(["python as omp", "python by title"], fn(spoken) {
+    let caller =
+      process.spawn(fn() {
+        let _ = served(0)
+        connection.notify(scene.agent, "test/continue", json.null())
+      })
+    let assert #(Ok(driver.Finished(None)), log) = play(scene, spoken, [])
+    assert !process.is_alive(caller)
+    assert list.filter(log, string.starts_with(_, "Tool call:"))
+      == ["Tool call:python:{\"code\":\"1\"}"]
+    assert list.filter(log, string.starts_with(_, "running:"))
+      == ["running:python"]
+  })
+  close(scene)
+}
+
+// A turn that fails while its cell's result is on its way leaves the agent
+// waiting for that result. It is told to stop, and the answer it then gives
+// is recorded as the prompt's request.
+pub fn a_turn_that_fails_as_a_call_is_served_stops_the_agent_test() -> Nil {
+  let scene = scene()
+  process.spawn(fn() { served(0) })
+  let assert #(Error(loop.RunFailed("the session went away")), log) =
+    play(scene, "fails", [])
+  assert list.contains(log, "request:15/2")
   assert bridge.python("tok", "{}") == bridge.NoTurn
   close(scene)
 }

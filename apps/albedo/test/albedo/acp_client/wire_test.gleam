@@ -113,6 +113,28 @@ pub fn prompt_result_carries_stop_reason_and_usage_test() -> Nil {
     == wire.Stopped(wire.EndTurn, Some(wire.Usage(44_500, 462, 0, 0, 322)))
   assert read("{\"stopReason\":\"cancelled\"}", wire.stopped())
     == wire.Stopped(wire.Cancelled, None)
+  // `omp` counts what the cache held beside its input.
+  assert read(
+      "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":315,\"outputTokens\":94,\"totalTokens\":27673,\"cachedReadTokens\":27264}}",
+      wire.stopped(),
+    )
+    == wire.Stopped(wire.EndTurn, Some(wire.Usage(315, 94, 27_264, 0, 0)))
+}
+
+pub fn a_tool_label_names_albedo_s_python_only_when_it_names_nothing_else_test() -> Nil {
+  let python = wire.names_tool(_, "albedo", "python")
+  assert python("mcp__albedo_python")
+  assert python("mcp_albedo.python")
+  assert python("python (albedo MCP Server)")
+  assert python("Albedo: python")
+  // A shell command that runs the tool, another server's tool and another
+  // tool of this server are not that call.
+  assert !python("$ mcp__albedo_python 'print(6*7)'")
+  assert !python("mcp__albedo_python --help")
+  assert !python("mcp__other_python")
+  assert !python("mcp__albedo_search")
+  assert !python("python")
+  assert !python("call_mcp_tool")
 }
 
 pub fn text_and_thought_chunks_read_as_their_text_test() -> Nil {

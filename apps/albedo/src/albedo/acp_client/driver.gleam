@@ -150,6 +150,13 @@ type State {
     running: Dict(String, Running),
     /// Python calls the agent announced that have not arrived over MCP.
     announced: Int,
+    /// The ids of the agent's tool calls that are python calls of albedo's.
+    served: List(String),
+    /// The blocks `latest` was sent with.
+    asking: List(wire.Block),
+    /// Blocks of prompts the agent refused while it worked on an earlier
+    /// one, oldest first. They are sent once that one is answered.
+    held_back: List(wire.Block),
     /// Python calls that arrived over MCP ahead of their announcement.
     waiting: List(#(String, Subject(bridge.Answer))),
     /// Whether `turn.taken` was called.
@@ -214,6 +221,9 @@ pub fn run(turn: AgentTurn) -> Result(Ended, Failure) {
       thinking: "",
       running: dict.new(),
       announced: 0,
+      served: [],
+      asking: first,
+      held_back: [],
       waiting: [],
       taken: False,
       halted: False,
@@ -371,15 +381,27 @@ fn serve(
   arguments: String,
   reply: Subject(bridge.Answer),
 ) -> Result(Ended, Failure) {
-  use #(state, served) <- result.try(python(state, arguments))
-  // What joined the turn while the call ran is read with its result, as a
-  // model's next request carries both. Only words that ask for an answer
-  // are a prompt of their own.
-  use #(_, joined) <- result.try(
-    state.turn.drain_steering(True) |> result.map_error(RunFailed),
-  )
-  use boundary <- result.try(
-    state.turn.refresh() |> result.map_error(RunFailed),
+  let ran = {
+    use #(state, served) <- result.try(python(state, arguments))
+    // What joined the turn while the call ran is read with its result, as a
+    // model's next request carries both. Only words that ask for an answer
+    // are a prompt of their own.
+    use #(_, joined) <- result.try(
+      state.turn.drain_steering(True) |> result.map_error(RunFailed),
+    )
+    use boundary <- result.map(
+      state.turn.refresh() |> result.map_error(RunFailed),
+    )
+    #(state, served, joined, boundary)
+  }
+  // A turn that ends here, as one stopped while its cell ran, leaves the
+  // agent waiting for the call's result and then working on: it is told
+  // to stop.
+  use #(state, served, joined, boundary) <- result.try(
+    result.map_error(ran, fn(failure) {
+      cancel(state)
+      failure
+    }),
   )
   let #(riding, asking) = list.partition(joined, fn(row) { row.1 })
   let notes =
@@ -515,7 +537,12 @@ fn tool_reported(
   update: wire.Update,
   call: wire.ToolCall,
 ) -> Result(Ended, Failure) {
-  case ours(state, call), update, state.waiting {
+  let mine = ours(state, call)
+  let state = case mine && !list.contains(state.served, call.id) {
+    True -> State(..state, served: [call.id, ..state.served])
+    False -> state
+  }
+  case mine, update, state.waiting {
     True, wire.ToolCalled(_), [] ->
       loop(State(..state, announced: state.announced + 1))
     True, wire.ToolCalled(_), _ -> serve_waiting(state)
@@ -562,6 +589,8 @@ fn live_id(state: State) -> String {
 
 /// Whether `call` is the agent's view of a python call albedo's MCP server
 /// serves: the bridge stores that one, so the turn must not store it again.
+/// A later update of a call often names nothing but its id, so a call seen
+/// to be one stays one (`state.served`).
 fn ours(state: State, call: wire.ToolCall) -> Bool {
   let server =
     option.to_result(call.input, Nil)
@@ -569,10 +598,16 @@ fn ours(state: State, call: wire.ToolCall) -> Bool {
       json.parse(input, decode.at(["ServerName"], decode.string))
       |> result.replace_error(Nil)
     })
-  server == Ok(state.turn.server)
+  let labelled =
+    list.any(option.values([call.name, call.title]), fn(label) {
+      wire.names_tool(label, state.turn.server, "python")
+    })
+  list.contains(state.served, call.id)
+  || server == Ok(state.turn.server)
   || case dict.get(state.running, call.id) {
     Ok(_) -> False
-    Error(Nil) -> call.name == Some("call_mcp_tool") && call.input == None
+    Error(Nil) ->
+      labelled || call.name == Some("call_mcp_tool") && call.input == None
   }
 }
 
@@ -860,6 +895,7 @@ fn sent(state: State, blocks: List(wire.Block)) -> State {
   State(
     ..state,
     latest: send(state.turn, blocks),
+    asking: blocks,
     open: True,
     asked_ms: albedo_clock.system_ms(),
     // A prompt the agent already answered reports nothing more.
@@ -908,7 +944,24 @@ fn answered(
     }
     Ok(Error(_)) -> Error(RunFailed("the agent's answer could not be read"))
     Error(connection.Refused(rejection)) ->
-      Error(RunFailed("the agent refused the prompt: " <> rejection.message))
+      case state.superseded {
+        // An agent that takes one prompt at a time, as Mistral Vibe does,
+        // refuses one sent while it works. The earlier prompt is still the
+        // turn's, and this one waits for its answer.
+        [#(earlier, asked_ms), ..waiting] ->
+          loop(
+            State(
+              ..state,
+              latest: earlier,
+              asked_ms:,
+              superseded: waiting,
+              asking: [],
+              held_back: list.append(state.held_back, state.asking),
+            ),
+          )
+        [] ->
+          Error(RunFailed("the agent refused the prompt: " <> rejection.message))
+      }
     Error(connection.Gone(why)) -> {
       use _ <- result.try(flush(state, session_info.Interrupted, None, None))
       Error(RunFailed(why))
@@ -933,6 +986,10 @@ fn finished(state: State, used: Option(wire.Usage)) -> Result(Ended, Failure) {
         option.map(used, fn(_) { metadata(state) }),
         option.then(used, record(state, state.asked_ms, _)),
       ))
+      let state = case state.held_back {
+        [] -> state
+        blocks -> sent(State(..state, held_back: []), blocks)
+      }
       use state <- result.try(steered(state))
       case state.open {
         True -> loop(state)
