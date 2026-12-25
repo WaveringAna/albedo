@@ -128,5 +128,13 @@ pub fn an_agent_profile_takes_the_thought_levels_test() -> Nil {
   let assert Some(rules) =
     extension.profile_model([albedo_ext_acp.extension()], "acp")
   assert rules.efforts(profile("agy", "acp", Some(agy())), "any-model")
-    == Some([types.Low, types.Medium, types.High, types.XHigh])
+    == Some([
+      types.NoReasoning,
+      types.Minimal,
+      types.Low,
+      types.Medium,
+      types.High,
+      types.XHigh,
+      types.Max,
+    ])
 }

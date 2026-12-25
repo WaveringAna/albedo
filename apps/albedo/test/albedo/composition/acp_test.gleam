@@ -99,7 +99,17 @@ pub fn isolated() -> Nil {
       effort: Some(types.XHigh),
       fallback: Some(plain),
     )
-  let levels = [types.Low, types.Medium, types.High, types.XHigh]
+  // Every effort, until the agent says which levels its model has
+  // (`offers.efforts`).
+  let levels = [
+    types.NoReasoning,
+    types.Minimal,
+    types.Low,
+    types.Medium,
+    types.High,
+    types.XHigh,
+    types.Max,
+  ]
   let assert Ok(enabled) = runtime.global(host)
   let facts = extension.model_info(enabled, "acp", "local-default", None)
   // A caller outside a turn gets an upstream with limits and no stream.
@@ -147,9 +157,9 @@ pub fn isolated() -> Nil {
         choose("agy", "claude-opus-5-5", Some("xhigh")) == Ok(Some(whole)),
       ),
       #(
-        "an effort above the levels steps down to the highest",
+        "an effort is kept as asked while the agent has listed no levels",
         effort(choose("agy", "gemini-4-neon", Some("max")))
-          == Ok(Some(types.XHigh)),
+          == Ok(Some(types.Max)),
       ),
       #(
         "an inherited effort keeps the agent's own level",

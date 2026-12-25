@@ -70,8 +70,36 @@ pub fn a_model_takes_the_accepted_efforts_its_agent_listed_test() -> Nil {
     )
   assert offers.efforts(known, "neon", accepted) == [types.Low, types.High]
   assert offers.efforts(known, "none", accepted) == []
-  // A model no conversation was set to keeps what the profile accepts.
-  assert offers.efforts(known, "carbon", accepted) == accepted
+  // A model no conversation was set to takes what the agent listed for the
+  // others, and what the profile accepts when it listed nothing at all.
+  assert offers.efforts(known, "carbon", accepted) == [types.Low, types.High]
+  assert offers.efforts(nothing(), "carbon", accepted) == accepted
+}
+
+// `omp` calls the option `thinking` and its lowest level `off`: the levels
+// are kept under the names efforts have.
+pub fn levels_are_learned_under_any_agent_s_name_for_them_test() -> Nil {
+  let choices = list.map(_, fn(value) { Choice(value, value) })
+  let learned =
+    offers.learned(nothing(), [
+      ConfigOption("model", "Model", "model", "flash", choices(["flash"])),
+      ConfigOption(
+        "thinking",
+        "Thinking",
+        "thought_level",
+        "auto",
+        choices(["off", "auto", "high", "max"]),
+      ),
+    ])
+  assert learned.levels
+    == dict.from_list([#("flash", ["none", "auto", "high", "max"])])
+  assert offers.efforts(learned, "flash", [
+      types.NoReasoning,
+      types.Low,
+      types.High,
+      types.Max,
+    ])
+    == [types.NoReasoning, types.High, types.Max]
 }
 
 pub fn what_was_learned_is_kept_by_profile_and_command_test() -> Nil {

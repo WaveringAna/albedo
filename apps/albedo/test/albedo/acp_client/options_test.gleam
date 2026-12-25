@@ -51,6 +51,46 @@ pub fn a_level_the_agent_does_not_offer_is_not_asked_for_test() -> Nil {
     == [#("model", "zzz")]
 }
 
+/// Agents do not agree on what the thought level is called: `omp` gives it
+/// the id `thinking` in the category `thought_level`, Mistral Vibe the id
+/// and category `thinking`. It is set under the agent's id, and `none` is
+/// the agent's `off`.
+pub fn the_thought_level_is_set_under_the_agent_s_name_for_it_test() -> Nil {
+  let levels = fn(category, values) {
+    [
+      ConfigOption("model", "Model", "model", "a", [Choice("a", "A")]),
+      ConfigOption(
+        "thinking",
+        "Thinking",
+        category,
+        "auto",
+        list.map(values, Choice(_, "")),
+      ),
+    ]
+  }
+  let omp = levels("thought_level", ["off", "auto", "low", "high", "max"])
+  let by_id = levels("thinking", ["off", "high"])
+  assert options.changes(omp, options.wanted("a", Some("high"), None))
+    == [#("thinking", "high")]
+  assert options.changes(omp, options.wanted("a", Some("none"), None))
+    == [#("thinking", "off")]
+  assert options.changes(by_id, options.wanted("a", Some("none"), None))
+    == [#("thinking", "off")]
+  // A level the agent does not list is still skipped.
+  assert options.changes(by_id, options.wanted("a", Some("low"), None)) == []
+  let assert Ok(option) = options.named(omp, options.thought_level)
+  assert options.levels(option) == ["none", "auto", "low", "high", "max"]
+  // An option that is the thought level by its id comes before one that
+  // only shares the category.
+  let both = [
+    ConfigOption("depth", "Depth", "thought_level", "x", []),
+    ConfigOption("thought_level", "Thinking", "", "low", []),
+  ]
+  let assert Ok(ConfigOption(id: "thought_level", ..)) =
+    options.named(both, options.thought_level)
+  assert options.named(omp, "mode") == Error(Nil)
+}
+
 pub fn an_option_the_agent_does_not_report_is_left_alone_test() -> Nil {
   assert options.changes([], options.wanted("b", Some("high"), Some("plan")))
     == []

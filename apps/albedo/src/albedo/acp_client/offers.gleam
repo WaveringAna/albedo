@@ -6,6 +6,7 @@
 //// that learn about different profiles never overwrite each other, and so
 //// the model picker has the list after a restart.
 
+import albedo/acp_client/options
 import albedo/acp_client/wire.{type Choice, type ConfigOption, Choice}
 import albedo_file
 import albedo_model as types
@@ -32,22 +33,18 @@ pub type Offers {
   )
 }
 
-/// `known` with what `options` report. The `model` option's choices replace
-/// the models, and the `thought_level` option's choices are the levels of
-/// the model the conversation is on. Options that name no models change
-/// nothing.
-pub fn learned(known: Offers, options: List(ConfigOption)) -> Offers {
-  let named = fn(id) { list.find(options, fn(option) { option.id == id }) }
+/// `known` with what `reported` says. The `model` option's choices replace
+/// the models, and the thought level option's choices
+/// (`options.thought_level`) are the levels of the model the conversation
+/// is on, as efforts spell them. Options that name no models change nothing.
+pub fn learned(known: Offers, reported: List(ConfigOption)) -> Offers {
+  let named = options.named(reported, _)
   case named("model") {
     Error(Nil) | Ok(wire.ConfigOption(choices: [], ..)) -> known
     Ok(model) -> {
-      let levels = case named("thought_level"), model.current {
+      let levels = case named(options.thought_level), model.current {
         Ok(level), on if on != "" ->
-          dict.insert(
-            known.levels,
-            on,
-            list.map(level.choices, fn(choice) { choice.value }),
-          )
+          dict.insert(known.levels, on, options.levels(level))
         _, _ -> known.levels
       }
       let offered = fn(id) {
@@ -63,20 +60,24 @@ pub fn learned(known: Offers, options: List(ConfigOption)) -> Offers {
 }
 
 /// Of the efforts a profile `accepted`, the ones the agent listed as thought
-/// levels while a conversation was on `model`, and all of them for a model it
-/// listed none for. A level the agent names that is no effort of albedo's
-/// cannot be chosen.
+/// levels while a conversation was on `model`. For a model no conversation
+/// was on, the ones it listed for any model, and all of them when it listed
+/// none at all. A level the agent names that is no effort of albedo's cannot
+/// be chosen.
 pub fn efforts(
   offers: Offers,
   model: String,
   accepted: List(types.Effort),
 ) -> List(types.Effort) {
-  case dict.get(offers.levels, model) {
-    Ok(levels) ->
-      list.filter(accepted, fn(effort) {
-        list.contains(levels, types.effort_name(effort))
-      })
-    Error(Nil) -> accepted
+  let among = fn(levels) {
+    list.filter(accepted, fn(effort) {
+      list.contains(levels, types.effort_name(effort))
+    })
+  }
+  case dict.get(offers.levels, model), dict.values(offers.levels) {
+    Ok(levels), _ -> among(levels)
+    Error(Nil), [] -> accepted
+    Error(Nil), seen -> among(list.flatten(seen))
   }
 }
 
