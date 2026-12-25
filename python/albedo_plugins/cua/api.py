@@ -4,7 +4,7 @@ import asyncio
 import functools
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Unpack, override
 lazy import tempfile
 
@@ -14,7 +14,6 @@ from albedo_api import nested_record as _record
 from albedo_plugins.cua.driver import (
     CALL_TIMEOUT,
     CLIENT,
-    as_float,
     attach_from_result,
     configured,
     default_delivery,
@@ -363,6 +362,106 @@ def _as_window(raw: Mapping[str, object]) -> Window:
     return Window(rec if isinstance(rec, dict) else {})
 
 
+def _given(**values: object) -> dict[str, object]:
+    """The tool arguments a caller set: None means the driver's default."""
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _opt[V, T](convert: Callable[[V], T], value: V | None) -> T | None:
+    return None if value is None else convert(value)
+
+
+def _mode(spec: Mapping[str, object], delivery_mode: str | None) -> str | None:
+    return _opt(lambda mode: default_delivery(spec, mode), delivery_mode)
+
+
+def _strings(items: Sequence[object]) -> list[str]:
+    return [str(item) for item in items]
+
+
+def _flat(items: Sequence[str | list[str] | tuple[str, ...]]) -> list[str]:
+    return [
+        str(part)
+        for item in items
+        for part in (item if isinstance(item, (list, tuple)) else (item,))
+    ]
+
+
+async def _tool(
+    tool: str,
+    args: Mapping[str, object],
+    timeout: float,
+    *,
+    session_scoped: bool = True,
+) -> Record:
+    _, result = await CLIENT.call_tool(
+        tool, args, timeout=timeout, session_scoped=session_scoped
+    )
+    return result
+
+
+def _point(
+    tool: str,
+    element_or_x: object,
+    y: float | None,
+    element_token: str | None,
+    **with_coordinates: object,
+) -> dict[str, object]:
+    """The arguments that aim `tool` at an element token or at `(x, y)`.
+    `with_coordinates` is sent only with x and y, never with a token."""
+    token = element_token or extract_element_token(element_or_x)
+    if token is not None:
+        if y is not None:
+            raise ValueError("cannot combine an element token with a y coordinate")
+        return {"element_token": token}
+    if (
+        not isinstance(element_or_x, (int, float))
+        or isinstance(element_or_x, bool)
+        or y is None
+    ):
+        raise ValueError(
+            f"{tool} requires an element_token (or element record) "
+            "or x and y coordinates"
+        )
+    return {**with_coordinates, "x": float(element_or_x), "y": float(y)}
+
+
+async def _snapshot(
+    tool: str,
+    args: dict[str, object],
+    screenshot_out_file: str | os.PathLike[str] | None,
+    default_name: str,
+    *,
+    include_screenshot: bool,
+    timeout: float,
+) -> Observation:
+    """Run a state tool with a scratch screenshot path and attach the shot."""
+    with albedo_trace.unobserved():
+        scratch_dir = tempfile.TemporaryDirectory(prefix="albedo-cua-")
+    try:
+        with albedo_trace.unobserved():
+            out_path = await asyncio.to_thread(
+                prepare_screenshot_path,
+                screenshot_out_file,
+                scratch_dir.name,
+                default_name,
+                create_parent=include_screenshot,
+            )
+            if include_screenshot:
+                args["screenshot_out_file"] = str(out_path)
+        envelope, result = await CLIENT.call_tool(tool, args, timeout=timeout)
+        if include_screenshot:
+            attach_from_result(envelope, out_path)
+            if screenshot_out_file is None and result.get(
+                "screenshot_file_path"
+            ) == str(out_path):
+                result.pop("screenshot_file_path", None)
+    finally:
+        with albedo_trace.unobserved():
+            scratch_dir.cleanup()
+    return as_observation(result)
+
+
 class Cua:
     """Native desktop GUI control backed by `cua-driver`, and Cua Spaces as
     `cua.spaces`."""
@@ -437,9 +536,7 @@ class Cua:
         timeout: float = CALL_TIMEOUT,
     ) -> list[Record]:
         """List running and launchable desktop applications (`list_apps`)."""
-        _, result = await CLIENT.call_tool(
-            "list_apps", {}, timeout=timeout, session_scoped=False
-        )
+        result = await _tool("list_apps", {}, timeout, session_scoped=False)
         items = result.get("apps")
         return list(items) if isinstance(items, list) else []
 
@@ -459,11 +556,8 @@ class Cua:
                 args["pid"] = int(pid_val)
         elif pid is not None:
             args["pid"] = int(pid)
-        if on_screen_only is not None:
-            args["on_screen_only"] = bool(on_screen_only)
-        _, result = await CLIENT.call_tool(
-            "list_windows", args, timeout=timeout, session_scoped=False
-        )
+        args.update(_given(on_screen_only=_opt(bool, on_screen_only)))
+        result = await _tool("list_windows", args, timeout, session_scoped=False)
         items = result.get("windows")
         if not isinstance(items, list):
             return []
@@ -582,23 +676,19 @@ class Cua:
                 args.setdefault("bundle_id", name_or_bundle_id)
             else:
                 args.setdefault("name", name_or_bundle_id)
-        if bundle_id is not None:
-            args["bundle_id"] = bundle_id
-        if name is not None:
-            args["name"] = name
-        if launch_path is not None:
-            args["launch_path"] = launch_path
-        if urls is not None:
-            args["urls"] = list(urls)
-        if creates_new_application_instance is not None:
-            args["creates_new_application_instance"] = bool(
-                creates_new_application_instance
+        args.update(
+            _given(
+                bundle_id=bundle_id,
+                name=name,
+                launch_path=launch_path,
+                urls=_opt(list, urls),
+                creates_new_application_instance=_opt(
+                    bool, creates_new_application_instance
+                ),
+                additional_arguments=_opt(list, additional_arguments),
             )
-        if additional_arguments is not None:
-            args["additional_arguments"] = list(additional_arguments)
-        _, result = await CLIENT.call_tool(
-            "launch_app", args, timeout=timeout, session_scoped=False
         )
+        result = await _tool("launch_app", args, timeout, session_scoped=False)
         if (
             isinstance(result.get("pid"), int)
             and isinstance(result.get("windows"), list)
@@ -636,43 +726,22 @@ class Cua:
             "include_screenshot": bool(include_screenshot),
             "include_accessibility_tree": bool(include_accessibility_tree),
             "tree_format": tree_format,
+            **_given(
+                query=query,
+                max_elements=_opt(int, max_elements),
+                max_depth=_opt(int, max_depth),
+                max_image_dimension=_opt(int, max_image_dimension),
+                since=since,
+            ),
         }
-        if query is not None:
-            args["query"] = query
-        if max_elements is not None:
-            args["max_elements"] = int(max_elements)
-        if max_depth is not None:
-            args["max_depth"] = int(max_depth)
-        if max_image_dimension is not None:
-            args["max_image_dimension"] = int(max_image_dimension)
-        if since is not None:
-            args["since"] = since
-        with albedo_trace.unobserved():
-            scratch_dir = tempfile.TemporaryDirectory(prefix="albedo-cua-")
-        try:
-            with albedo_trace.unobserved():
-                out_path = await asyncio.to_thread(
-                    prepare_screenshot_path,
-                    screenshot_out_file,
-                    scratch_dir.name,
-                    "window.png",
-                    create_parent=bool(include_screenshot),
-                )
-                if include_screenshot:
-                    args["screenshot_out_file"] = str(out_path)
-            envelope, result = await CLIENT.call_tool(
-                "get_window_state", args, timeout=timeout
-            )
-            if include_screenshot:
-                attach_from_result(envelope, out_path)
-                if screenshot_out_file is None and result.get(
-                    "screenshot_file_path"
-                ) == str(out_path):
-                    result.pop("screenshot_file_path", None)
-        finally:
-            with albedo_trace.unobserved():
-                scratch_dir.cleanup()
-        return as_observation(result)
+        return await _snapshot(
+            "get_window_state",
+            args,
+            screenshot_out_file,
+            "window.png",
+            include_screenshot=bool(include_screenshot),
+            timeout=timeout,
+        )
 
     async def desktop(
         self,
@@ -683,33 +752,15 @@ class Cua:
     ) -> Observation:
         """Capture the primary desktop (`get_desktop_state`) and attach its
         screenshot."""
-        args: dict[str, object] = {}
-        if max_image_dimension is not None:
-            args["max_image_dimension"] = int(max_image_dimension)
-        with albedo_trace.unobserved():
-            scratch_dir = tempfile.TemporaryDirectory(prefix="albedo-cua-")
-        try:
-            with albedo_trace.unobserved():
-                out_path = await asyncio.to_thread(
-                    prepare_screenshot_path,
-                    screenshot_out_file,
-                    scratch_dir.name,
-                    "desktop.png",
-                    create_parent=True,
-                )
-                args["screenshot_out_file"] = str(out_path)
-            envelope, result = await CLIENT.call_tool(
-                "get_desktop_state", args, timeout=timeout
-            )
-            attach_from_result(envelope, out_path)
-            if screenshot_out_file is None and result.get(
-                "screenshot_file_path"
-            ) == str(out_path):
-                result.pop("screenshot_file_path", None)
-        finally:
-            with albedo_trace.unobserved():
-                scratch_dir.cleanup()
-        return as_observation(result)
+        args = _given(max_image_dimension=_opt(int, max_image_dimension))
+        return await _snapshot(
+            "get_desktop_state",
+            args,
+            screenshot_out_file,
+            "desktop.png",
+            include_screenshot=True,
+            timeout=timeout,
+        )
 
     async def zoom(
         self,
@@ -749,11 +800,7 @@ class Cua:
     ) -> Record:
         """Bring an application or window to the foreground (`bring_to_front`)."""
         pid, wid = pid_and_optional_wid(target, window_id)
-        args: dict[str, object] = {"pid": pid}
-        if wid is not None:
-            args["window_id"] = wid
-        _, result = await CLIENT.call_tool("bring_to_front", args, timeout=timeout)
-        return result
+        return await _tool("bring_to_front", _given(pid=pid, window_id=wid), timeout)
 
     async def kill(
         self,
@@ -764,12 +811,7 @@ class Cua:
         """Terminate an application process by `pid` or window/app record
         (`kill_app`)."""
         pid, _ = pid_and_optional_wid(target)
-        _, result = await CLIENT.call_tool(
-            "kill_app",
-            {"pid": pid},
-            timeout=timeout,
-        )
-        return result
+        return await _tool("kill_app", {"pid": pid}, timeout)
 
     async def clipboard(
         self,
@@ -783,23 +825,14 @@ class Cua:
         """Read the system clipboard (`clipboard_read`), or write `text` /
         `file_path` / `image_path` (`clipboard_write`)."""
         if text is None and file_path is None and image_path is None:
-            _, result = await CLIENT.call_tool(
-                "clipboard_read",
-                {
-                    "include_text": bool(include_text),
-                },
-                timeout=timeout,
-            )
-            return result
-        args: dict[str, object] = {}
-        if text is not None:
-            args["text"] = str(text)
+            args = {"include_text": bool(include_text)}
+            return await _tool("clipboard_read", args, timeout)
+        args = _given(text=_opt(str, text))
         if file_path is not None:
             args["file_path"] = await asyncio.to_thread(resolve_path, file_path)
         if image_path is not None:
             args["image_path"] = await asyncio.to_thread(resolve_path, image_path)
-        _, result = await CLIENT.call_tool("clipboard_write", args, timeout=timeout)
-        return result
+        return await _tool("clipboard_write", args, timeout)
 
     async def permissions(
         self,
@@ -809,13 +842,10 @@ class Cua:
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
         """Inspect Accessibility and Screen Recording grants (`check_permissions`)."""
-        args: dict[str, object] = {
-            "prompt": bool(prompt),
-        }
-        if probe_direct_capture is not None:
-            args["probe_direct_capture"] = bool(probe_direct_capture)
-        _, result = await CLIENT.call_tool("check_permissions", args, timeout=timeout)
-        return result
+        args = _given(
+            prompt=bool(prompt), probe_direct_capture=_opt(bool, probe_direct_capture)
+        )
+        return await _tool("check_permissions", args, timeout)
 
     async def health(
         self,
@@ -825,13 +855,8 @@ class Cua:
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
         """Run `cua-driver` health checks (`health_report`)."""
-        args: dict[str, object] = {}
-        if include is not None:
-            args["include"] = [str(item) for item in include]
-        if skip is not None:
-            args["skip"] = [str(item) for item in skip]
-        _, result = await CLIENT.call_tool("health_report", args, timeout=timeout)
-        return result
+        args = _given(include=_opt(_strings, include), skip=_opt(_strings, skip))
+        return await _tool("health_report", args, timeout)
 
     async def start_recording(
         self,
@@ -849,11 +874,9 @@ class Cua:
             "output_dir": resolved_dir,
             "record_video": bool(record_video),
             "include_accessibility_tree": bool(include_accessibility_tree),
+            **_given(state_timeout_ms=_opt(int, state_timeout_ms)),
         }
-        if state_timeout_ms is not None:
-            args["state_timeout_ms"] = int(state_timeout_ms)
-        _, result = await CLIENT.call_tool("start_recording", args, timeout=timeout)
-        return result
+        return await _tool("start_recording", args, timeout)
 
     async def stop_recording(
         self,
@@ -862,12 +885,7 @@ class Cua:
     ) -> Record:
         """Stop active trajectory/video recording and flush artifacts
         (`stop_recording`)."""
-        _, result = await CLIENT.call_tool(
-            "stop_recording",
-            {},
-            timeout=timeout,
-        )
-        return result
+        return await _tool("stop_recording", {}, timeout)
 
     async def recording_state(
         self,
@@ -875,12 +893,7 @@ class Cua:
         timeout: float = CALL_TIMEOUT,
     ) -> Record:
         """Inspect current trajectory/video recording status (`get_recording_state`)."""
-        _, result = await CLIENT.call_tool(
-            "get_recording_state",
-            {},
-            timeout=timeout,
-        )
-        return result
+        return await _tool("get_recording_state", {}, timeout)
 
     def render(
         self, observation: Mapping[str, object], *, max_chars: int = 8000
@@ -925,32 +938,9 @@ class Cua:
             "target": spec,
             "delivery_mode": default_delivery(spec, delivery_mode),
         }
-        token = element_token or extract_element_token(element_or_x)
-        if token is not None:
-            if y is not None:
-                raise ValueError("cannot combine an element token with a y coordinate")
-            args["element_token"] = token
-        elif (
-            isinstance(element_or_x, (int, float))
-            and not isinstance(element_or_x, bool)
-            and y is not None
-        ):
-            args["x"] = float(element_or_x)
-            args["y"] = float(y)
-        elif "x" in args and "y" in args:
-            args["x"] = as_float(args["x"], "x")
-            args["y"] = as_float(args["y"], "y")
-        else:
-            raise ValueError(
-                "click requires an element_token (or element record) "
-                "or x and y coordinates"
-            )
-        if button is not None:
-            args["button"] = button
-        if count is not None:
-            args["count"] = int(count)
-        _, result = await CLIENT.call_tool("click", args, timeout=timeout)
-        return result
+        args.update(_point("click", element_or_x, y, element_token))
+        args.update(_given(button=button, count=_opt(int, count)))
+        return await _tool("click", args, timeout)
 
     async def _secondary_click(
         self,
@@ -982,30 +972,9 @@ class Cua:
             "pid": spec["pid"],
             "delivery_mode": default_delivery(spec, delivery_mode),
         }
-        token = element_token or extract_element_token(element_or_x)
-        if token is not None:
-            if y is not None:
-                raise ValueError("cannot combine an element token with a y coordinate")
-            args["element_token"] = token
-        elif (
-            isinstance(element_or_x, (int, float))
-            and not isinstance(element_or_x, bool)
-            and y is not None
-        ):
-            args["window_id"] = spec["window_id"]
-            args["x"] = float(element_or_x)
-            args["y"] = float(y)
-        elif "x" in args and "y" in args:
-            args["window_id"] = spec["window_id"]
-            args["x"] = as_float(args["x"], "x")
-            args["y"] = as_float(args["y"], "y")
-        else:
-            raise ValueError(
-                f"{tool} requires an element_token (or element record) "
-                "or x and y coordinates"
-            )
-        _, result = await CLIENT.call_tool(tool, args, timeout=timeout)
-        return result
+        wid = spec["window_id"]
+        args.update(_point(tool, element_or_x, y, element_token, window_id=wid))
+        return await _tool(tool, args, timeout)
 
     async def double_click(
         self,
@@ -1070,8 +1039,7 @@ class Cua:
             "x": float(x),
             "y": float(y),
         }
-        _, result = await CLIENT.call_tool("move_cursor", args, timeout=timeout)
-        return result
+        return await _tool("move_cursor", args, timeout)
 
     async def drag(
         self,
@@ -1097,17 +1065,14 @@ class Cua:
             "from_y": float(from_y),
             "to_x": float(to_x),
             "to_y": float(to_y),
+            **_given(
+                delivery_mode=_mode(spec, delivery_mode),
+                duration_ms=_opt(int, duration_ms),
+                steps=_opt(int, steps),
+                button=button,
+            ),
         }
-        if delivery_mode is not None:
-            args["delivery_mode"] = default_delivery(spec, delivery_mode)
-        if duration_ms is not None:
-            args["duration_ms"] = int(duration_ms)
-        if steps is not None:
-            args["steps"] = int(steps)
-        if button is not None:
-            args["button"] = button
-        _, result = await CLIENT.call_tool("drag", args, timeout=timeout)
-        return result
+        return await _tool("drag", args, timeout)
 
     async def scroll(
         self,
@@ -1131,15 +1096,13 @@ class Cua:
             "x": float(x),
             "y": float(y),
             "direction": direction,
+            **_given(
+                amount=_opt(int, amount),
+                by=by,
+                delivery_mode=_mode(spec, delivery_mode),
+            ),
         }
-        if amount is not None:
-            args["amount"] = int(amount)
-        if by is not None:
-            args["by"] = by
-        if delivery_mode is not None:
-            args["delivery_mode"] = default_delivery(spec, delivery_mode)
-        _, result = await CLIENT.call_tool("scroll", args, timeout=timeout)
-        return result
+        return await _tool("scroll", args, timeout)
 
     async def type_text(
         self,
@@ -1160,17 +1123,13 @@ class Cua:
             **options,
             "target": spec,
             "text": str(text),
+            **_given(element_token=element_token or extract_element_token(element)),
         }
-        token = element_token or extract_element_token(element)
-        if token is not None:
-            args["element_token"] = token
         if x is not None and y is not None:
             args["x"] = float(x)
             args["y"] = float(y)
-        if delivery_mode is not None:
-            args["delivery_mode"] = default_delivery(spec, delivery_mode)
-        _, result = await CLIENT.call_tool("type_text", args, timeout=timeout)
-        return result
+        args.update(_given(delivery_mode=_mode(spec, delivery_mode)))
+        return await _tool("type_text", args, timeout)
 
     async def set_value(
         self,
@@ -1205,8 +1164,7 @@ class Cua:
                 "set_value requires an element record or element_token= "
                 "from cua.observe()"
             )
-        _, result = await CLIENT.call_tool("set_value", args, timeout=timeout)
-        return result
+        return await _tool("set_value", args, timeout)
 
     async def press_key(
         self,
@@ -1224,13 +1182,12 @@ class Cua:
             **options,
             "target": spec,
             "key": str(key),
+            **_given(
+                modifiers=_opt(_strings, modifiers),
+                delivery_mode=_mode(spec, delivery_mode),
+            ),
         }
-        if modifiers is not None:
-            args["modifiers"] = [str(m) for m in modifiers]
-        if delivery_mode is not None:
-            args["delivery_mode"] = default_delivery(spec, delivery_mode)
-        _, result = await CLIENT.call_tool("press_key", args, timeout=timeout)
-        return result
+        return await _tool("press_key", args, timeout)
 
     async def hotkey(
         self,
@@ -1242,12 +1199,7 @@ class Cua:
     ) -> Record:
         """Send a multi-key chord (at least 2 keys, e.g. `'cmd', 's'`) to
         `target` (`hotkey`)."""
-        flat: list[str] = []
-        for item in keys:
-            if isinstance(item, (list, tuple)):
-                flat.extend(str(k) for k in item)
-            else:
-                flat.append(str(item))
+        flat = _flat(keys)
         if len(flat) < 2:
             raise ValueError("hotkey requires at least two keys")
         spec = target_spec(target)
@@ -1255,11 +1207,9 @@ class Cua:
             **options,
             "target": spec,
             "keys": flat,
+            **_given(delivery_mode=_mode(spec, delivery_mode)),
         }
-        if delivery_mode is not None:
-            args["delivery_mode"] = default_delivery(spec, delivery_mode)
-        _, result = await CLIENT.call_tool("hotkey", args, timeout=timeout)
-        return result
+        return await _tool("hotkey", args, timeout)
 
     async def menu(
         self,
@@ -1270,24 +1220,11 @@ class Cua:
     ) -> Record:
         """Invoke an application menu path such as `'File', 'Save'` (`invoke_menu`)."""
         pid, wid = window_ids(target, window_id)
-        flat: list[str] = []
-        for item in path:
-            if isinstance(item, (list, tuple)):
-                flat.extend(str(part) for part in item)
-            else:
-                flat.append(str(item))
+        flat = _flat(path)
         if not flat:
             raise ValueError("menu requires at least one menu label")
-        _, result = await CLIENT.call_tool(
-            "invoke_menu",
-            {
-                "pid": pid,
-                "window_id": wid,
-                "path": flat,
-            },
-            timeout=timeout,
-        )
-        return result
+        args = {"pid": pid, "window_id": wid, "path": flat}
+        return await _tool("invoke_menu", args, timeout)
 
     async def frame(
         self,
@@ -1302,19 +1239,15 @@ class Cua:
     ) -> Record:
         """Set a top-level window's geometry (`set_window_frame`)."""
         pid, wid = window_ids(target, window_id)
-        _, result = await CLIENT.call_tool(
-            "set_window_frame",
-            {
-                "pid": pid,
-                "window_id": wid,
-                "x": float(x),
-                "y": float(y),
-                "width": float(width),
-                "height": float(height),
-            },
-            timeout=timeout,
-        )
-        return result
+        args = {
+            "pid": pid,
+            "window_id": wid,
+            "x": float(x),
+            "y": float(y),
+            "width": float(width),
+            "height": float(height),
+        }
+        return await _tool("set_window_frame", args, timeout)
 
     async def verify(
         self,
@@ -1337,11 +1270,11 @@ class Cua:
             "window_id": wid,
             "expect": predicates,
             "include_screenshot": bool(include_screenshot),
+            **_given(
+                timeout_ms=_opt(int, timeout_ms),
+                stable_samples=_opt(int, stable_samples),
+            ),
         }
-        if timeout_ms is not None:
-            args["timeout_ms"] = int(timeout_ms)
-        if stable_samples is not None:
-            args["stable_samples"] = int(stable_samples)
         envelope, result = await CLIENT.call_tool("verify_state", args, timeout=timeout)
         if include_screenshot:
             attach_from_result(envelope)

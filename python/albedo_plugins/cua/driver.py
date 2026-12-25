@@ -234,12 +234,6 @@ def target_spec(
     )
 
 
-def as_float(value: object, name: str) -> float:
-    if isinstance(value, (int, float, str)) and not isinstance(value, bool):
-        return float(value)
-    raise TypeError(f"{name} must be a number")
-
-
 def window_ids(target: object, window_id: int | None = None) -> tuple[int, int]:
     """Extract exact `(pid, window_id)` for window-only tools."""
     spec = target_spec(target, window_id)
