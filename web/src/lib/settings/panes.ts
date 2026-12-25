@@ -1,6 +1,7 @@
 import type { Component } from 'svelte';
 import { providerLabel } from './providers';
 import type { Auth, GlobalExtension, DeclaredSettingsSection } from '../api';
+import Ask from './AskSettings.svelte';
 import Discord from './DiscordSettings.svelte';
 import Mcp from './McpSettings.svelte';
 import Search from './WebSearchSettings.svelte';
@@ -28,6 +29,14 @@ const services = new Map<
     screen: NonNullable<Destination['screen']>;
   }
 >([
+  [
+    'ask',
+    {
+      label: 'ask',
+      description: 'Choose what finds the lines that answer a question.',
+      screen: Ask,
+    },
+  ],
   [
     'discord',
     {

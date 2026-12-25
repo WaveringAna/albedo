@@ -366,6 +366,10 @@ Adds no model tool or callable command.
 Earlier conversation may be archived as rendered frames or serialized text; the durable transcript keeps every row. await transcript.grep(pattern, limit=10, offset=0, after_seq=None, before_seq=None) finds a case-insensitive literal term in the text of messages and tool calls, oldest first (limit at most 20), naming each row's seq and kind; the cell that runs it is not counted. await transcript.read(seq, through=None, offset=0, limit=4000) reads rows as text from seq on, each starting with a `[row #N · timestamp]` header, through that row when given; offset and limit count characters (limit at most 8000) and next_offset continues the page. await transcript.ask(question, row=None, max_chars=1600) returns only the numbered lines that answer a question, from one row or, without row, from the whole transcript: ask before reading whole rows. Image payloads stay in the transcript.
 ```
 
+## stencil
+
+Adds no model tool or callable command.
+
 ## vertex
 
 Adds no model tool or callable command.

@@ -498,6 +498,9 @@ type ProviderProfile struct {
 	// API Bedrock API mode. Null or omission means messages; replay protocol is unchanged.
 	API *string `json:"api,omitempty" nullable:"true"`
 
+	// Chat Whether the profile can run a session. One that cannot only scores lines or embeds text, so clients leave it out of model pickers and never make it the default. Omission means it can.
+	Chat *bool `json:"chat,omitempty"`
+
 	// Effort Profile reasoning override. A supported level overrides the model default for inheriting sessions. Null, inherit, or default leaves the model default in control.
 	Effort   *string `json:"effort" nullable:"true"`
 	Endpoint *string `json:"endpoint" nullable:"true"`

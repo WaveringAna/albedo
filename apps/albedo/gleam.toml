@@ -83,6 +83,7 @@ albedo_ext_rolling = { path = "../../extensions/rolling" }
 albedo_ext_run = { path = "../../extensions/run" }
 albedo_ext_schedule = { path = "../../extensions/schedule" }
 albedo_ext_skills = { path = "../../extensions/skills" }
+albedo_ext_stencil = { path = "../../extensions/stencil" }
 albedo_ext_snapcompact = { path = "../../extensions/snapcompact" }
 albedo_ext_vertex = { path = "../../extensions/vertex" }
 albedo_ext_view = { path = "../../extensions/view" }

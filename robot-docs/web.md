@@ -1872,7 +1872,7 @@ window or the section picker in a narrow window. Model accounts live under
 **providers**, whereas service accounts live inside each tool under
 **extensions**. Follow the
 [client conventions](contributing.md#preserve-client-conventions) for settings
-labels. Other settings pages include
+labels. Other settings pages include [ask](../extensions/ask/README.md),
 [web search](../extensions/web_search/README.md),
 [webhooks](../extensions/webhooks/README.md), and
 [Discord](../extensions/discord/README.md). Their services enforce the

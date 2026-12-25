@@ -57,16 +57,16 @@ pub fn scores(
           body,
           decode.at(["answers", "line", "scores"], decode.list(number)),
         )
-        |> result.replace_error("the ask endpoint sent no scores"),
+        |> result.replace_error("Stencil sent no scores"),
       )
       case list.length(scores) == count {
         True -> Ok(scores)
-        False -> Error("the ask endpoint scored another number of lines")
+        False -> Error("Stencil scored another number of lines")
       }
     }
     _ ->
       Error(
-        "the ask endpoint answered HTTP "
+        "Stencil answered HTTP "
         <> int.to_string(status)
         <> ": "
         <> scalars.take(string.trim(body), 300),

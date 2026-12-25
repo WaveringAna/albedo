@@ -8,9 +8,10 @@ target = "erlang"
 
 [dependencies]
 gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+gleam_http = ">= 4.4.0 and < 5.0.0"
 gleam_json = ">= 3.1.0 and < 4.0.0"
-albedo_bytes = { path = "../../packages/albedo_bytes" }
-albedo_http = { path = "../../packages/albedo_http" }
+# 6.0.3 with a first-request idle timeout; see vendor/mist/ALBEDO.md.
+mist = { path = "../../vendor/mist" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
 
 [dev_dependencies]

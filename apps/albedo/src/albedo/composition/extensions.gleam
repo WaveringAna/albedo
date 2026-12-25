@@ -54,6 +54,7 @@ import albedo_ext_schedule
 import albedo_ext_searxng
 import albedo_ext_skills
 import albedo_ext_snapcompact
+import albedo_ext_stencil
 import albedo_ext_vertex
 import albedo_ext_view
 import albedo_ext_warm
@@ -126,6 +127,7 @@ pub fn declared() -> Config {
     albedo_ext_nexus.extension(),
     albedo_ext_albedo_proxy.extension(),
     albedo_ext_openai.extension(),
+    albedo_ext_stencil.extension(),
     albedo_ext_models.extension(),
     // After every other catalog: it answers for any model id a saved agent
     // profile names, so a catalog that knows the model answers first.
@@ -164,11 +166,11 @@ pub fn declared() -> Config {
     "run", "direnv", "nix", "mbx", "work", "mail", "jj", "git", "worktrees",
     "agents", "personas", "schedule", "ask", "files", "memory", "links",
     "instructions", "commands", "skills", "paperclips", "questions", "artifacts",
-    "models", "openai", "albedo-proxy", "codex", "nexus", "opencode-go",
-    "opencode-zen", "bedrock", "claude", "vertex", "google-ai-studio", "rolling",
-    "snapcompact-memory", "lcm-memory", "notes", "remote", "browser", "warm",
-    "exa", "perplexity", "mistral", "github-copilot", "web-search", "mcp",
-    "editor-mcp", "anthropic-api", "acp",
+    "models", "openai", "stencil", "albedo-proxy", "codex", "nexus",
+    "opencode-go", "opencode-zen", "bedrock", "claude", "vertex",
+    "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory", "notes",
+    "remote", "browser", "warm", "exa", "perplexity", "mistral",
+    "github-copilot", "web-search", "mcp", "editor-mcp", "anthropic-api", "acp",
   ]
   let names = list.map(installed, fn(item) { item.name })
   Config(installed, list.filter(defaults, list.contains(names, _)))

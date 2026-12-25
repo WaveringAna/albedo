@@ -74,6 +74,8 @@ follow [wiki authoring instructions](AGENTS.md) and
   reads.
 - [MCP](../extensions/mcp/README.md): configured servers, editor servers, and
   Python calls.
+- [Ask](../extensions/ask/README.md): which profiles score lines and embed text
+- [Stencil](../extensions/stencil/README.md): profiles that score lines
 - [Web search](../extensions/web_search/README.md): search bindings and provider
   selection.
 - [Paperclips](../extensions/paperclips/README.md): model reports and user

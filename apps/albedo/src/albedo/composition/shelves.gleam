@@ -35,6 +35,7 @@ const built_in = [
   #("codex", #("providers", "chatgpt plus/pro for codex models")),
   #("albedo-proxy", #("providers", "another albedo's models")),
   #("openai", #("providers", "openai-compatible api keys")),
+  #("stencil", #("providers", "stencil, for picking lines")),
   #("anthropic-api", #("providers", "anthropic-compatible api keys")),
   #("opencode-go", #("providers", "opencode go subscription")),
   #("opencode-zen", #("providers", "opencode zen gateway")),

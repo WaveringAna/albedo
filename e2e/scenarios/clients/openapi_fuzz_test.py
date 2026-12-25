@@ -134,6 +134,8 @@ SEEDED_READ_REQUESTS: tuple[_SeededRequest, ...] = (
     _SeededRequest("GET", "/extensions/artifacts/items"),
     _SeededRequest("GET", "/extensions/skills/loads", query_session=True),
     _SeededRequest("GET", "/extensions/web-search/providers"),
+    _SeededRequest("GET", "/extensions/ask/attention"),
+    _SeededRequest("GET", "/extensions/ask/embeddings"),
     _SeededRequest("GET", "/extensions/browser/sessions"),
     _SeededRequest(
         "GET", "/extensions/browser/sessions/{session_id}", needs_session=True

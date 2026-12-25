@@ -109,6 +109,42 @@ type BrowserViewPage struct {
 	Browsers []BrowserView `json:"browsers"`
 }
 
+// EmbeddingChoice defines model for EmbeddingChoice.
+type EmbeddingChoice struct {
+	Resource EmbeddingProviderResource `json:"resource"`
+}
+
+// EmbeddingChoiceRequest defines model for EmbeddingChoiceRequest.
+type EmbeddingChoiceRequest struct {
+	Model *ID `json:"model" nullable:"true"`
+}
+
+// EmbeddingProvider defines model for EmbeddingProvider.
+type EmbeddingProvider struct {
+	// Model The model it embeds with. Null when it is not chosen.
+	Model *ID `json:"model" nullable:"true"`
+
+	// Name The saved profile.
+	Name ID `json:"name"`
+}
+
+// EmbeddingProviderPage defines model for EmbeddingProviderPage.
+type EmbeddingProviderPage struct {
+	Items []EmbeddingProviderResource `json:"items"`
+	Next  any                         `json:"next" nullable:"true"`
+	Page  PageDescriptor              `json:"page"`
+}
+
+// EmbeddingProviderResource defines model for EmbeddingProviderResource.
+type EmbeddingProviderResource struct {
+	// ETag Strong opaque validator for the complete canonical representation.
+	ETag ETag `json:"etag"`
+
+	// URL Daemon-relative URL, including any representation query. No foreign origin or fragment.
+	URL   ResourceURL       `json:"url"`
+	Value EmbeddingProvider `json:"value"`
+}
+
 // JobCollection Examples: {"items":[],"live_job_count":0,"page":{"actions":[],"empty_state":"no background jobs running","glance":null,"rows":[],"summary":"0 background jobs running","title":"jobs"}}
 type JobCollection struct {
 	Items        []KernelJob    `json:"items"`
@@ -288,6 +324,45 @@ type PersonaWrite struct {
 	Workspace PersonaWorkspace `json:"workspace"`
 }
 
+// RankedProvider A provider's place in the order the user chose.
+type RankedProvider struct {
+	Enabled bool   `json:"enabled"`
+	Label   string `json:"label"`
+
+	// Name Opaque identity. Never infer a resource type or route from its contents.
+	Name     ID    `json:"name"`
+	Position int64 `json:"position"`
+}
+
+// RankedProviderChange defines model for RankedProviderChange.
+type RankedProviderChange struct {
+	Resource RankedProviderResource `json:"resource"`
+}
+
+// RankedProviderChangeRequest defines model for RankedProviderChangeRequest.
+type RankedProviderChangeRequest struct {
+	Change string `json:"change"`
+}
+
+// RankedProviderPage defines model for RankedProviderPage.
+type RankedProviderPage struct {
+	Items []RankedProviderResource `json:"items"`
+	Next  any                      `json:"next" nullable:"true"`
+	Page  PageDescriptor           `json:"page"`
+}
+
+// RankedProviderResource defines model for RankedProviderResource.
+type RankedProviderResource struct {
+	// ETag Strong opaque validator for the complete canonical representation.
+	ETag ETag `json:"etag"`
+
+	// URL Daemon-relative URL, including any representation query. No foreign origin or fragment.
+	URL ResourceURL `json:"url"`
+
+	// Value A provider's place in the order the user chose.
+	Value RankedProvider `json:"value"`
+}
+
 // SkillLoadList defines model for SkillLoadList.
 type SkillLoadList struct {
 	// Items First loaded first.
@@ -310,43 +385,6 @@ type SkillLoadSummary struct {
 
 	// Source The installed SKILL.md path the newest load used.
 	Source string `json:"source"`
-}
-
-// WebSearchProvider defines model for WebSearchProvider.
-type WebSearchProvider struct {
-	Enabled bool   `json:"enabled"`
-	Label   string `json:"label"`
-
-	// Name Opaque identity. Never infer a resource type or route from its contents.
-	Name     ID    `json:"name"`
-	Position int64 `json:"position"`
-}
-
-// WebSearchProviderChange defines model for WebSearchProviderChange.
-type WebSearchProviderChange struct {
-	Resource WebSearchProviderResource `json:"resource"`
-}
-
-// WebSearchProviderChangeRequest defines model for WebSearchProviderChangeRequest.
-type WebSearchProviderChangeRequest struct {
-	Change string `json:"change"`
-}
-
-// WebSearchProviderPage defines model for WebSearchProviderPage.
-type WebSearchProviderPage struct {
-	Items []WebSearchProviderResource `json:"items"`
-	Next  any                         `json:"next" nullable:"true"`
-	Page  PageDescriptor              `json:"page"`
-}
-
-// WebSearchProviderResource defines model for WebSearchProviderResource.
-type WebSearchProviderResource struct {
-	// ETag Strong opaque validator for the complete canonical representation.
-	ETag ETag `json:"etag"`
-
-	// URL Daemon-relative URL, including any representation query. No foreign origin or fragment.
-	URL   ResourceURL       `json:"url"`
-	Value WebSearchProvider `json:"value"`
 }
 
 // GetArtifactLatestVersionParams defines parameters for GetArtifactLatestVersion.
@@ -427,6 +465,12 @@ type ReportArtifactErrorTextRequestBody = ArtifactError
 // SaveArtifactStateTextRequestBody defines body for SaveArtifactState for text/plain ContentType.
 type SaveArtifactStateTextRequestBody = ArtifactState
 
+// ChangeAttentionProviderJSONRequestBody defines body for ChangeAttentionProvider for application/json ContentType.
+type ChangeAttentionProviderJSONRequestBody = RankedProviderChangeRequest
+
+// ChooseEmbeddingsJSONRequestBody defines body for ChooseEmbeddings for application/json ContentType.
+type ChooseEmbeddingsJSONRequestBody = EmbeddingChoiceRequest
+
 // ImportPersonaJSONRequestBody defines body for ImportPersona for application/json ContentType.
 type ImportPersonaJSONRequestBody = PersonaImport
 
@@ -443,7 +487,7 @@ type ReloadPersonasJSONRequestBody = PersonaReloadRequest
 type StopJobJSONRequestBody = StopJobJSONBody
 
 // ChangeWebSearchProviderJSONRequestBody defines body for ChangeWebSearchProvider for application/json ContentType.
-type ChangeWebSearchProviderJSONRequestBody = WebSearchProviderChangeRequest
+type ChangeWebSearchProviderJSONRequestBody = RankedProviderChangeRequest
 
 // NewReportArtifactErrorRequestWithTextBody calls the generic ReportArtifactError builder with text/plain body
 func NewReportArtifactErrorRequestWithTextBody(server string, frame string, version string, body ReportArtifactErrorTextRequestBody) (*http.Request, error) {
@@ -630,6 +674,80 @@ func NewGetArtifactRequest(server string, artifactID ArtifactID) (*http.Request,
 		return nil, err
 	}
 	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewListAttentionProvidersRequest constructs an http.Request for the ListAttentionProviders method
+func NewListAttentionProvidersRequest(server string) (*http.Request, error) {
+	queryURL, err := parseOperationURL(server, "/extensions/ask/attention")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewChangeAttentionProviderRequest calls the generic ChangeAttentionProvider builder with application/json body
+func NewChangeAttentionProviderRequest(server string, name ID, body ChangeAttentionProviderJSONRequestBody) (*http.Request, error) {
+	bodyReader, err := marshalJSONBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return NewChangeAttentionProviderRequestWithBody(server, name, "application/json", bodyReader)
+}
+
+// NewChangeAttentionProviderRequestWithBody constructs an http.Request for the ChangeAttentionProvider method, with any body, and a specified content type
+func NewChangeAttentionProviderRequestWithBody(server string, name ID, contentType string, body io.Reader) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "name", name, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/ask/attention/"+pathParam0)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewListEmbeddingProvidersRequest constructs an http.Request for the ListEmbeddingProviders method
+func NewListEmbeddingProvidersRequest(server string) (*http.Request, error) {
+	queryURL, err := parseOperationURL(server, "/extensions/ask/embeddings")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewChooseEmbeddingsRequest calls the generic ChooseEmbeddings builder with application/json body
+func NewChooseEmbeddingsRequest(server string, name ID, body ChooseEmbeddingsJSONRequestBody) (*http.Request, error) {
+	bodyReader, err := marshalJSONBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return NewChooseEmbeddingsRequestWithBody(server, name, "application/json", bodyReader)
+}
+
+// NewChooseEmbeddingsRequestWithBody constructs an http.Request for the ChooseEmbeddings method, with any body, and a specified content type
+func NewChooseEmbeddingsRequestWithBody(server string, name ID, contentType string, body io.Reader) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "name", name, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/ask/embeddings/"+pathParam0)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
 }
 
 // NewListBrowserSessionsRequest constructs an http.Request for the ListBrowserSessions method

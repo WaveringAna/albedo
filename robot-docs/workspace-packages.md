@@ -491,8 +491,9 @@ directory:
 - **Model providers.** `acp`,
   [`albedo_proxy`](../extensions/albedo_proxy/README.md), `anthropic_api`,
   `bedrock`, `claude`, `codex`, `github_copilot`, `google_ai_studio`, `mistral`,
-  `models`, `openai`, `opencode_go`, `opencode_zen`, `perplexity`, and `vertex`.
-- **Features.** `agents`, `artifacts`, `commands`,
+  `models`, `openai`, `opencode_go`, `opencode_zen`, `perplexity`, `stencil`,
+  and `vertex`.
+- **Features.** `agents`, `artifacts`, `ask`, `commands`,
   [`direnv`](../extensions/direnv/README.md), `discord`,
   [`honcho`](../extensions/honcho/README.md), `imagegen`, `links`,
   [`macos_messages`](../extensions/macos_messages/README.md), `mail`,

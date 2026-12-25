@@ -461,6 +461,7 @@ pub fn providers() -> List(String) {
     "mistral",
     "github-copilot",
     "google-ai-studio",
+    "stencil",
   ]
 }
 

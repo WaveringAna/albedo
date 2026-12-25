@@ -141,6 +141,14 @@ whether the provider is tried. `POST` takes
 `{"change": "up" | "down" | "toggle"}`. A move past either end leaves the order
 unchanged. An unknown name returns `404`.
 
+## Ask
+
+`/extensions/ask/attention` orders the profiles that score lines, with the same
+items and changes as web search. `/extensions/ask/embeddings` lists the profiles
+that embed text, and `POST` takes `{"model": "..."}` to use one or
+`{"model": null}` to stop. The model embeds a word before it is saved. One that
+cannot is `422` with `embedding_failed`, and the earlier choice stays.
+
 ## Schedule
 
 Scheduling is session-scoped. Once jobs cannot repeat, while recurring jobs and

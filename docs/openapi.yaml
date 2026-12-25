@@ -41,6 +41,7 @@ tags:
   - name: questions
   - name: artifacts
   - name: browser
+  - name: ask
   - name: web-search
   - name: skills
   - name: schedule
@@ -7484,19 +7485,19 @@ paths:
         - $ref: '#/components/parameters/IfMatch'
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
-  /extensions/web-search/providers:
+  /extensions/ask/attention:
     get:
-      operationId: listWebSearchProviders
-      summary: List web search providers in the order a search tries them
+      operationId: listAttentionProviders
+      summary: List the profiles that score lines in the order they are asked
       tags:
-        - web-search
+        - ask
       responses:
         '200':
           description: Successful result.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WebSearchProviderPage'
+                $ref: '#/components/schemas/RankedProviderPage'
         '401':
           $ref: '#/components/responses/Problem401'
         '403':
@@ -7506,23 +7507,23 @@ paths:
         '503':
           $ref: '#/components/responses/Problem503'
       description:
-        Requires enabled extension web-search. The global order lives in
-        extensions.json.
+        Requires enabled extension ask. The order lives in extensions.json, and
+        a profile it leaves out follows the named ones.
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
-  /extensions/web-search/providers/{name}:
+  /extensions/ask/attention/{name}:
     post:
-      operationId: changeWebSearchProvider
-      summary: Move a web search provider up or down, or turn it on or off
+      operationId: changeAttentionProvider
+      summary: Move a profile that scores lines up or down, or turn it on or off
       tags:
-        - web-search
+        - ask
       responses:
         '200':
           description: Successful result.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/WebSearchProviderChange'
+                $ref: '#/components/schemas/RankedProviderChange'
         '400':
           $ref: '#/components/responses/Problem400'
         '401':
@@ -7551,7 +7552,154 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/WebSearchProviderChangeRequest'
+              $ref: '#/components/schemas/RankedProviderChangeRequest'
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/ask/embeddings:
+    get:
+      operationId: listEmbeddingProviders
+      summary: List the profiles that embed text, with the chosen one's model
+      tags:
+        - ask
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingProviderPage'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Requires enabled extension ask. At most one profile has a model. A
+        chosen profile that is gone is still listed.
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+  /extensions/ask/embeddings/{name}:
+    post:
+      operationId: chooseEmbeddings
+      summary: Choose the profile and model that embed text, or none
+      tags:
+        - ask
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingChoice'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        The model embeds a word before it is saved, and one that cannot is
+        refused as `embedding_failed`. A null model stops using this profile,
+        and leaves another profile's choice as it was.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmbeddingChoiceRequest'
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/web-search/providers:
+    get:
+      operationId: listWebSearchProviders
+      summary: List web search providers in the order a search tries them
+      tags:
+        - web-search
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RankedProviderPage'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Requires enabled extension web-search. The global order lives in
+        extensions.json.
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+  /extensions/web-search/providers/{name}:
+    post:
+      operationId: changeWebSearchProvider
+      summary: Move a web search provider up or down, or turn it on or off
+      tags:
+        - web-search
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RankedProviderChange'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description: A move past either end leaves the order as it was.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RankedProviderChangeRequest'
         description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
@@ -13093,6 +13241,12 @@ components:
             - type: 'null'
         has_key:
           type: boolean
+        chat:
+          type: boolean
+          description:
+            Whether the profile can run a session. One that cannot only scores
+            lines or embeds text, so clients leave it out of model pickers and
+            never make it the default. Omission means it can.
         agent:
           anyOf:
             - $ref: '#/components/schemas/ProviderAgent'
@@ -23558,8 +23712,9 @@ components:
           $ref: '#/components/schemas/Glance'
       required: [items, next]
       additionalProperties: false
-    WebSearchProvider:
+    RankedProvider:
       type: object
+      description: A provider's place in the order the user chose.
       properties:
         name:
           $ref: '#/components/schemas/ID'
@@ -23573,7 +23728,7 @@ components:
           type: boolean
       required: [name, label, position, enabled]
       additionalProperties: false
-    WebSearchProviderResource:
+    RankedProviderResource:
       type: object
       properties:
         url:
@@ -23581,16 +23736,16 @@ components:
         etag:
           $ref: '#/components/schemas/ETag'
         value:
-          $ref: '#/components/schemas/WebSearchProvider'
+          $ref: '#/components/schemas/RankedProvider'
       required: [url, etag, value]
       additionalProperties: false
-    WebSearchProviderPage:
+    RankedProviderPage:
       type: object
       properties:
         items:
           type: array
           items:
-            $ref: '#/components/schemas/WebSearchProviderResource'
+            $ref: '#/components/schemas/RankedProviderResource'
           maxItems: 200
         next:
           type: 'null'
@@ -23598,7 +23753,7 @@ components:
           $ref: '#/components/schemas/PageDescriptor'
       required: [items, next, page]
       additionalProperties: false
-    WebSearchProviderChangeRequest:
+    RankedProviderChangeRequest:
       type: object
       properties:
         change:
@@ -23606,11 +23761,65 @@ components:
           enum: [up, down, toggle]
       required: [change]
       additionalProperties: false
-    WebSearchProviderChange:
+    RankedProviderChange:
       type: object
       properties:
         resource:
-          $ref: '#/components/schemas/WebSearchProviderResource'
+          $ref: '#/components/schemas/RankedProviderResource'
+      required: [resource]
+      additionalProperties: false
+    EmbeddingProvider:
+      type: object
+      properties:
+        name:
+          $ref: '#/components/schemas/ID'
+          description: The saved profile.
+        model:
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
+          description: The model it embeds with. Null when it is not chosen.
+      required: [name, model]
+      additionalProperties: false
+    EmbeddingProviderResource:
+      type: object
+      properties:
+        url:
+          $ref: '#/components/schemas/ResourceURL'
+        etag:
+          $ref: '#/components/schemas/ETag'
+        value:
+          $ref: '#/components/schemas/EmbeddingProvider'
+      required: [url, etag, value]
+      additionalProperties: false
+    EmbeddingProviderPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmbeddingProviderResource'
+          maxItems: 200
+        next:
+          type: 'null'
+        page:
+          $ref: '#/components/schemas/PageDescriptor'
+      required: [items, next, page]
+      additionalProperties: false
+    EmbeddingChoiceRequest:
+      type: object
+      properties:
+        model:
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
+      required: [model]
+      additionalProperties: false
+    EmbeddingChoice:
+      type: object
+      properties:
+        resource:
+          $ref: '#/components/schemas/EmbeddingProviderResource'
       required: [resource]
       additionalProperties: false
     ScheduleResource:

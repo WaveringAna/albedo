@@ -66,6 +66,30 @@ Recovery: `safe-read`.
 
 Recovery: `no-automatic-replay`.
 
+## listAttentionProviders
+
+`GET /extensions/ask/attention`
+
+Recovery: `safe-read`.
+
+## changeAttentionProvider
+
+`POST /extensions/ask/attention/{name}`
+
+Recovery: `no-automatic-replay`.
+
+## listEmbeddingProviders
+
+`GET /extensions/ask/embeddings`
+
+Recovery: `safe-read`.
+
+## chooseEmbeddings
+
+`POST /extensions/ask/embeddings/{name}`
+
+Recovery: `no-automatic-replay`.
+
 ## listDiscordBots
 
 `GET /extensions/discord/bots`

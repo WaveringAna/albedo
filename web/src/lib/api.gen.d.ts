@@ -2190,6 +2190,86 @@ export interface paths {
         patch: operations["patchPaperclips"];
         trace?: never;
     };
+    "/extensions/ask/attention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the profiles that score lines in the order they are asked
+         * @description Requires enabled extension ask. The order lives in extensions.json, and a profile it leaves out follows the named ones.
+         */
+        get: operations["listAttentionProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/ask/attention/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Move a profile that scores lines up or down, or turn it on or off
+         * @description A move past either end leaves the order as it was.
+         */
+        post: operations["changeAttentionProvider"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/ask/embeddings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the profiles that embed text, with the chosen one's model
+         * @description Requires enabled extension ask. At most one profile has a model. A chosen profile that is gone is still listed.
+         */
+        get: operations["listEmbeddingProviders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/ask/embeddings/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Choose the profile and model that embed text, or none
+         * @description The model embeds a word before it is saved, and one that cannot is refused as `embedding_failed`. A null model stops using this profile, and leaves another profile's choice as it was.
+         */
+        post: operations["chooseEmbeddings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/extensions/web-search/providers": {
         parameters: {
             query?: never;
@@ -3801,6 +3881,8 @@ export interface components {
             project: string | null;
             location: string | null;
             has_key: boolean;
+            /** @description Whether the profile can run a session. One that cannot only scores lines or embeds text, so clients leave it out of model pickers and never make it the default. Omission means it can. */
+            chat?: boolean;
             /** @description The external agent that runs this profile's turns. Null or omission means the profile sends its own model requests. */
             agent?: components["schemas"]["ProviderAgent"] | null;
         };
@@ -7804,28 +7886,51 @@ export interface components {
             page?: components["schemas"]["PageDescriptor"];
             glance?: components["schemas"]["Glance"];
         };
-        WebSearchProvider: {
+        /** @description A provider's place in the order the user chose. */
+        RankedProvider: {
             name: components["schemas"]["ID"];
             label: string;
             position: number;
             enabled: boolean;
         };
-        WebSearchProviderResource: {
+        RankedProviderResource: {
             url: components["schemas"]["ResourceURL"];
             etag: components["schemas"]["ETag"];
-            value: components["schemas"]["WebSearchProvider"];
+            value: components["schemas"]["RankedProvider"];
         };
-        WebSearchProviderPage: {
-            items: components["schemas"]["WebSearchProviderResource"][];
+        RankedProviderPage: {
+            items: components["schemas"]["RankedProviderResource"][];
             next: null;
             page: components["schemas"]["PageDescriptor"];
         };
-        WebSearchProviderChangeRequest: {
+        RankedProviderChangeRequest: {
             /** @enum {string} */
             change: "up" | "down" | "toggle";
         };
-        WebSearchProviderChange: {
-            resource: components["schemas"]["WebSearchProviderResource"];
+        RankedProviderChange: {
+            resource: components["schemas"]["RankedProviderResource"];
+        };
+        EmbeddingProvider: {
+            /** @description The saved profile. */
+            name: components["schemas"]["ID"];
+            /** @description The model it embeds with. Null when it is not chosen. */
+            model: components["schemas"]["ID"] | null;
+        };
+        EmbeddingProviderResource: {
+            url: components["schemas"]["ResourceURL"];
+            etag: components["schemas"]["ETag"];
+            value: components["schemas"]["EmbeddingProvider"];
+        };
+        EmbeddingProviderPage: {
+            items: components["schemas"]["EmbeddingProviderResource"][];
+            next: null;
+            page: components["schemas"]["PageDescriptor"];
+        };
+        EmbeddingChoiceRequest: {
+            model: components["schemas"]["ID"] | null;
+        };
+        EmbeddingChoice: {
+            resource: components["schemas"]["EmbeddingProviderResource"];
         };
         ScheduleResource: {
             url: components["schemas"]["ResourceURL"];
@@ -13122,6 +13227,125 @@ export interface operations {
             503: components["responses"]["Problem503"];
         };
     };
+    listAttentionProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RankedProviderPage"];
+                };
+            };
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            405: components["responses"]["Problem405"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    changeAttentionProvider: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        /** @description UTF-8 JSON; duplicate keys and unknown fields are rejected. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RankedProviderChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RankedProviderChange"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            413: components["responses"]["Problem413"];
+            415: components["responses"]["Problem415"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    listEmbeddingProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmbeddingProviderPage"];
+                };
+            };
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            405: components["responses"]["Problem405"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    chooseEmbeddings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                name: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        /** @description UTF-8 JSON; duplicate keys and unknown fields are rejected. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EmbeddingChoiceRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmbeddingChoice"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            413: components["responses"]["Problem413"];
+            415: components["responses"]["Problem415"];
+            422: components["responses"]["Problem422"];
+            503: components["responses"]["Problem503"];
+        };
+    };
     listWebSearchProviders: {
         parameters: {
             query?: never;
@@ -13137,7 +13361,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WebSearchProviderPage"];
+                    "application/json": components["schemas"]["RankedProviderPage"];
                 };
             };
             401: components["responses"]["Problem401"];
@@ -13158,7 +13382,7 @@ export interface operations {
         /** @description UTF-8 JSON; duplicate keys and unknown fields are rejected. */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebSearchProviderChangeRequest"];
+                "application/json": components["schemas"]["RankedProviderChangeRequest"];
             };
         };
         responses: {
@@ -13168,7 +13392,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["WebSearchProviderChange"];
+                    "application/json": components["schemas"]["RankedProviderChange"];
                 };
             };
             400: components["responses"]["Problem400"];

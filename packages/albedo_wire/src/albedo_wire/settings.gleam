@@ -70,6 +70,7 @@ pub type ProviderProfile {
     project: option.Option(String),
     location: option.Option(String),
     has_key: Bool,
+    chat: option.Option(Bool),
     agent: option.Option(ProviderAgent),
   )
 }
@@ -106,6 +107,7 @@ pub fn encode_provider_profile(value: ProviderProfile) -> json.Json {
     albedo_wire.required("project", json.nullable(value.project, json.string)),
     albedo_wire.required("location", json.nullable(value.location, json.string)),
     albedo_wire.required("has_key", json.bool(value.has_key)),
+    albedo_wire.optional("chat", value.chat, json.bool),
     albedo_wire.optional("agent", value.agent, encode_provider_agent),
   ])
 }

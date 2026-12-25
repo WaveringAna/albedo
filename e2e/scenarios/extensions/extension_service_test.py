@@ -24,6 +24,7 @@ def test_extension_routes_require_the_token_and_their_body_limit() -> None:
             (f"/extensions/schedule/jobs?session_id={session}", 65_536),
             (f"/extensions/run/sessions/{session}/jobs", 1024),
             ("/extensions/web-search/providers", 4096),
+            ("/extensions/ask/attention", 4096),
         ]
         for route, body_limit in routes:
             with pytest.raises(urllib.error.HTTPError) as caught:

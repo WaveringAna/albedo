@@ -35,7 +35,7 @@ class Host:
                 content=text[offset:end], next_offset=end if end < len(text) else None
             )
         if self.key is None:
-            raise HostError("unavailable", "the ask endpoint answered HTTP 429")
+            raise HostError("unavailable", "stencil: Stencil answered HTTP 429")
         assert all(line.strip() for line in args["lines"])
         return [1.0 if self.key in line else 0.0 for line in args["lines"]]
 
@@ -82,4 +82,4 @@ def test_a_match_does_not_lift_the_row_before_it() -> None:
 def test_a_failed_endpoint_falls_back_to_words_and_says_so() -> None:
     output = ask(Host(None), "what was the short answer?")
     assert "2: short answer" in output
-    assert "[matched by words: the ask endpoint answered HTTP 429]" in output
+    assert "[matched by words: stencil: Stencil answered HTTP 429]" in output

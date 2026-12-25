@@ -57,6 +57,14 @@ func OperationRecovery(operation string) RecoveryPolicy {
 		return RecoveryPolicy("safe-read")
 	case "deleteArtifact":
 		return RecoveryPolicy("no-automatic-replay")
+	case "listAttentionProviders":
+		return RecoveryPolicy("safe-read")
+	case "changeAttentionProvider":
+		return RecoveryPolicy("no-automatic-replay")
+	case "listEmbeddingProviders":
+		return RecoveryPolicy("safe-read")
+	case "chooseEmbeddings":
+		return RecoveryPolicy("no-automatic-replay")
 	case "listBrowserSessions":
 		return RecoveryPolicy("safe-read")
 	case "listBrowserViews":

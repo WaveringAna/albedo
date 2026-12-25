@@ -1,89 +1,93 @@
 //// Scores lines by how well they answer a question, for `files.ask` and
-//// `transcript.ask`. No endpoint is chosen by default, and without one those
-//// match by words.
+//// `transcript.ask`, through the saved profiles that can (`/attention`), and
+//// holds the choice of what embeds text (`/embeddings`).
 
-import albedo_ext_ask/wire
-import albedo_http/buffered
-import albedo_sdk/credentials
+import albedo_ext_ask/attention
+import albedo_ext_ask/embeddings
+import albedo_sdk/capability
+import albedo_sdk/client_api
+import albedo_sdk/command
 import albedo_sdk/extension
 import albedo_sdk/host
-import albedo_sdk/http
+import albedo_sdk/http_api as api
+import albedo_sdk/retrieval
 import albedo_sdk/rpc
-import albedo_sdk/settings
+import albedo_sdk/service
 import gleam/dynamic
 import gleam/dynamic/decode
+import gleam/http
+import gleam/http/request
+import gleam/http/response
 import gleam/json
-import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/result
-
-type Config {
-  Config(endpoint: Option(String), model: String, thinking: String)
-}
-
-fn config_section() -> settings.Section(Config) {
-  let endpoint =
-    settings.optional_text(
-      "endpoint",
-      "endpoint",
-      "URL that scores lines against a question in Stencil's spotlight format. The lines asked about are sent there.",
-    )
-  let model =
-    settings.text(
-      "model",
-      "model",
-      "Model the endpoint scores with.",
-      "whiskers-1.0.0",
-    )
-  let thinking =
-    settings.text(
-      "thinking",
-      "thinking",
-      "How hard the endpoint works: low or high.",
-      "high",
-    )
-  settings.section(
-    "ask",
-    "Ask",
-    settings.Tools,
-    [settings.field(endpoint), settings.field(model), settings.field(thinking)],
-    {
-      use endpoint <- settings.value(endpoint)
-      use model <- settings.value(model)
-      use thinking <- settings.value(thinking)
-      decode.success(Config(endpoint, model, thinking))
-    },
-    Ok,
-  )
-}
+import mist
 
 pub fn extension() -> extension.Extension {
   extension.Extension(
     "ask",
-    "Score lines against a question through a configured endpoint",
+    "Finds the lines that answer a question, through the profiles chosen on /attention",
     [],
     [
-      extension.SettingsPlugin(settings.declaration(config_section())),
       extension.ToolPlugin(
         extension.ToolContribution(..extension.empty_tool_contribution, routes: [
           #("ask", route),
         ]),
       ),
+      extension.CommandPlugin([
+        command.resource(
+          "/attention",
+          "Choose which profiles pick the lines that answer a question, and in what order.",
+        ),
+        command.resource(
+          "/embeddings",
+          "Choose the one profile and model that embeds text for finding it by meaning.",
+        ),
+      ]),
+      extension.ClientPlugin([
+        page("/attention", "listAttentionProviders", attention.collection),
+        page("/embeddings", "listEmbeddingProviders", embeddings.collection),
+      ]),
+      extension.ServicePlugin(service.json(4096, dispatch)),
     ],
     extension.no_initialise,
     tables: [],
-    uses: [],
+    uses:,
   )
 }
 
+/// The host capabilities this extension uses: it calls the profiles that score
+/// and embed, and announces changes to which ones it uses.
+const uses = [capability.Invalidate, capability.Providers]
+
+fn page(name: String, operation: String, path: String) -> client_api.Command {
+  client_api.Command(
+    name,
+    client_api.Read,
+    [],
+    client_api.operation_defaults(operation, http.Get, path, 200),
+  )
+}
+
+fn dispatch(
+  daemon: extension.Daemon,
+  path: List(String),
+  req: request.Request(BitArray),
+) -> Result(response.Response(mist.ResponseData), api.Failure) {
+  case path {
+    ["attention", ..rest] -> attention.dispatch(daemon, rest, req)
+    ["embeddings", ..rest] -> embeddings.dispatch(daemon, rest, req)
+    _ -> Error(api.Failure(404, "not_found", "ask resource not found"))
+  }
+}
+
 fn route(
-  _context: host.Context,
+  context: host.Context,
   method: String,
   args: dynamic.Dynamic,
 ) -> Result(json.Json, #(String, String)) {
   case method {
     "ask.score" -> {
-      use #(question, source, lines) <- result.try(
+      use question <- result.try(
         rpc.args(
           args,
           ["question", "source", "lines"],
@@ -91,50 +95,16 @@ fn route(
             use question <- decode.field("question", decode.string)
             use source <- decode.field("source", decode.string)
             use lines <- decode.field("lines", decode.list(decode.string))
-            decode.success(#(question, source, lines))
+            decode.success(retrieval.Question(question, source, lines))
           },
           "ask.score takes a question, a source and a list of lines",
         )
         |> result.map_error(fn(message) { #("invalid", message) }),
       )
-      score(question, source, lines)
+      attention.score(context.attenders(), question)
+      |> result.map(json.nullable(_, json.array(_, json.float)))
       |> result.map_error(fn(message) { #("unavailable", message) })
     }
     _ -> Error(#("unavailable", "unknown ask operation"))
-  }
-}
-
-/// Null without an endpoint.
-fn score(
-  question: String,
-  source: String,
-  lines: List(String),
-) -> Result(json.Json, String) {
-  use config <- result.try(settings.load_section(config_section()))
-  case config.endpoint {
-    None | Some("") -> Ok(json.null())
-    Some(endpoint) -> {
-      let headers = case
-        credentials.service(
-          settings.home(),
-          "ask",
-          decode.at(["apiKey"], decode.string),
-        )
-      {
-        Ok(key) if key != "" -> [#("authorization", "Bearer " <> key)]
-        _ -> []
-      }
-      use #(status, body) <- result.try(
-        http.post_json(
-          endpoint,
-          headers,
-          wire.request(config.model, config.thinking, question, source, lines),
-          buffered.Timeouts(60_000, 10_000),
-        )
-        |> result.replace_error("the ask endpoint could not be reached"),
-      )
-      wire.scores(status, body, list.length(lines))
-      |> result.map(json.array(_, json.float))
-    }
   }
 }

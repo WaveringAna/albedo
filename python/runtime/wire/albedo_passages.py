@@ -1,7 +1,7 @@
 """Picks the lines of a pile of texts that answer a question.
 
 `files.ask` runs it over files and `transcript.ask` over transcript rows. The
-host's `ask.score` rates the lines; without an endpoint they are matched by
+host's `ask.score` rates the lines; without a profile that can they are matched by
 their words."""
 
 import math

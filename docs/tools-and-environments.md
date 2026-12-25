@@ -73,10 +73,13 @@ of `extensions.json`, or set `$ALBEDO_CUA_DRIVER`, `$CUA_DRIVER_PATH`, or
 
 ## Code review images and web search
 
-Two built-in extensions cover diff review and web search:
+Built-in extensions cover diff review, finding lines, and web search:
 
 - **Code review images.** Enable `view` in `/extensions` so an agent reviews
   their own diffs as syntax-highlighted images before reporting work as done.
   Outside Nix, build the renderer first with `native/render/install.sh`.
+- **Finding lines.** `files.ask` and `transcript.ask` match by words until you
+  connect a provider that scores lines, such as Stencil, on `/login`. Run
+  `/attention` to order several.
 - **Web search.** `web-search` is enabled by default. Run `/web-search` to
   choose which search providers are used and in what order.

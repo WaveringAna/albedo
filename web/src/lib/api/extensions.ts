@@ -5,15 +5,16 @@ import { listSessions } from './sessions';
 export type CatalogCandidate = components['schemas']['CatalogCandidate'];
 export type GlobalExtension = components['schemas']['GlobalExtension'];
 
-export type WebSearchProvider = components['schemas']['WebSearchProvider'];
-export type WebSearchChange =
-  components['schemas']['WebSearchProviderChangeRequest']['change'];
+/** A provider and its place in the order the person chose. */
+export type RankedProvider = components['schemas']['RankedProvider'];
+export type RankedProviderChange =
+  components['schemas']['RankedProviderChangeRequest']['change'];
 
 /** Web search providers in the order a search tries them (global, in
  * extensions.json). 404 means the web-search extension is off. */
 export async function listWebSearchProviders(
   signal?: AbortSignal,
-): Promise<WebSearchProvider[]> {
+): Promise<RankedProvider[]> {
   const page = unwrap(
     await apiClient.GET('/extensions/web-search/providers', { signal }),
   );
@@ -24,8 +25,8 @@ export async function listWebSearchProviders(
  * either end leaves the order as it was. */
 export async function changeWebSearchProvider(
   name: string,
-  change: WebSearchChange,
-): Promise<WebSearchProvider> {
+  change: RankedProviderChange,
+): Promise<RankedProvider> {
   const result = unwrap(
     await apiClient.POST('/extensions/web-search/providers/{name}', {
       params: { path: { name } },
@@ -33,6 +34,56 @@ export async function changeWebSearchProvider(
     }),
   );
   return result.resource.value;
+}
+
+export type EmbeddingProvider = components['schemas']['EmbeddingProvider'];
+
+/** Profiles that score lines, in the order they are asked. 404 means the ask
+ * extension is off. */
+export async function listAttentionProviders(
+  signal?: AbortSignal,
+): Promise<RankedProvider[]> {
+  const page = unwrap(
+    await apiClient.GET('/extensions/ask/attention', { signal }),
+  );
+  return page.items.map((item) => item.value);
+}
+
+/** Moves or turns on or off one profile that scores lines. */
+export async function changeAttentionProvider(
+  name: string,
+  change: RankedProviderChange,
+): Promise<RankedProvider> {
+  const result = unwrap(
+    await apiClient.POST('/extensions/ask/attention/{name}', {
+      params: { path: { name } },
+      body: { change },
+    }),
+  );
+  return result.resource.value;
+}
+
+/** Profiles that embed text. At most one has a model: the one in use. */
+export async function listEmbeddingProviders(
+  signal?: AbortSignal,
+): Promise<EmbeddingProvider[]> {
+  const page = unwrap(
+    await apiClient.GET('/extensions/ask/embeddings', { signal }),
+  );
+  return page.items.map((item) => item.value);
+}
+
+/** Embeds text with `model` of this profile, or stops using it when null. */
+export async function chooseEmbeddings(
+  name: string,
+  model: string | null,
+): Promise<void> {
+  unwrap(
+    await apiClient.POST('/extensions/ask/embeddings/{name}', {
+      params: { path: { name } },
+      body: { model },
+    }),
+  );
 }
 
 /** Installed extensions and resolved global defaults; no session is selected or changed. */

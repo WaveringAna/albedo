@@ -1947,6 +1947,125 @@ pub fn side_question_session_request_decoder() -> decode.Decoder(
   )
 }
 
+/// A provider's place in the order the user chose.
+///
+/// The `RankedProvider` schema.
+pub type RankedProvider {
+  RankedProvider(name: ID, label: String, position: Int, enabled: Bool)
+}
+
+pub fn encode_ranked_provider(value: RankedProvider) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("name", encode_id(value.name)),
+    albedo_wire.required("label", json.string(value.label)),
+    albedo_wire.required("position", json.int(value.position)),
+    albedo_wire.required("enabled", json.bool(value.enabled)),
+  ])
+}
+
+/// The `RankedProviderResource` schema.
+pub type RankedProviderResource {
+  RankedProviderResource(url: ResourceURL, etag: ETag, value: RankedProvider)
+}
+
+pub fn encode_ranked_provider_resource(
+  value: RankedProviderResource,
+) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("url", encode_resource_url(value.url)),
+    albedo_wire.required("etag", encode_e_tag(value.etag)),
+    albedo_wire.required("value", encode_ranked_provider(value.value)),
+  ])
+}
+
+/// The `RankedProviderPage` schema.
+pub type RankedProviderPage {
+  RankedProviderPage(items: List(RankedProviderResource), page: PageDescriptor)
+}
+
+pub fn encode_ranked_provider_page(value: RankedProviderPage) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required(
+      "items",
+      json.array(value.items, encode_ranked_provider_resource),
+    ),
+    albedo_wire.required("next", json.null()),
+    albedo_wire.required("page", encode_page_descriptor(value.page)),
+  ])
+}
+
+/// The `RankedProviderChangeRequest` schema.
+pub type RankedProviderChangeRequest {
+  RankedProviderChangeRequest(change: RankedProviderChangeRequestChange)
+}
+
+pub fn ranked_provider_change_request_decoder() -> decode.Decoder(
+  RankedProviderChangeRequest,
+) {
+  albedo_wire.closed(["change"], {
+    use change <- decode.field(
+      "change",
+      ranked_provider_change_request_change_decoder(),
+    )
+    decode.success(RankedProviderChangeRequest(change: change))
+  })
+}
+
+pub type RankedProviderChangeRequestChange {
+  RankedProviderChangeRequestChangeUp
+  RankedProviderChangeRequestChangeDown
+  RankedProviderChangeRequestChangeToggle
+}
+
+pub fn ranked_provider_change_request_change_to_string(
+  value: RankedProviderChangeRequestChange,
+) -> String {
+  case value {
+    RankedProviderChangeRequestChangeUp -> "up"
+    RankedProviderChangeRequestChangeDown -> "down"
+    RankedProviderChangeRequestChangeToggle -> "toggle"
+  }
+}
+
+pub fn ranked_provider_change_request_change_from_string(
+  value: String,
+) -> Result(RankedProviderChangeRequestChange, Nil) {
+  case value {
+    "up" -> Ok(RankedProviderChangeRequestChangeUp)
+    "down" -> Ok(RankedProviderChangeRequestChangeDown)
+    "toggle" -> Ok(RankedProviderChangeRequestChangeToggle)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn ranked_provider_change_request_change_decoder() -> decode.Decoder(
+  RankedProviderChangeRequestChange,
+) {
+  use value <- decode.then(decode.string)
+  case ranked_provider_change_request_change_from_string(value) {
+    Ok(found) -> decode.success(found)
+    Error(Nil) ->
+      decode.failure(
+        RankedProviderChangeRequestChangeUp,
+        "RankedProviderChangeRequestChange",
+      )
+  }
+}
+
+/// The `RankedProviderChange` schema.
+pub type RankedProviderChange {
+  RankedProviderChange(resource: RankedProviderResource)
+}
+
+pub fn encode_ranked_provider_change(value: RankedProviderChange) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required(
+      "resource",
+      encode_ranked_provider_resource(value.resource),
+    ),
+  ])
+}
+
 /// The `ExtensionDeletion` schema.
 pub type ExtensionDeletion {
   ExtensionDeletion(id: ID, notification: Notification)

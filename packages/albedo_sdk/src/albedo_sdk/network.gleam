@@ -33,7 +33,7 @@ pub type Service {
 const extension_ids = [
   "albedo-proxy", "anthropic-api", "antigravity", "bedrock", "claude", "codex",
   "exa", "github-copilot", "google-ai-studio", "honcho", "mistral", "openai",
-  "opencode-go", "opencode-zen", "perplexity", "photon", "vertex",
+  "opencode-go", "opencode-zen", "perplexity", "photon", "stencil", "vertex",
 ]
 
 /// The keys `services` accepts besides `default`.
