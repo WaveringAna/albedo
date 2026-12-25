@@ -447,6 +447,7 @@ source_modules = [
 ]
 forbidden_modules = [
   "albedo_plugins.colab",
+  "albedo_plugins.colab_models",
   "albedo_plugins.cua",
   "albedo_plugins.cua_context",
   "albedo_plugins.cua_spaces",
@@ -480,6 +481,7 @@ forbidden_modules = [
   "albedo_plugins.browser",
   "albedo_plugins.checklist",
   "albedo_plugins.colab",
+  "albedo_plugins.colab_models",
   "albedo_plugins.commands",
   "albedo_plugins.direnv",
   "albedo_plugins.discord",
@@ -527,6 +529,7 @@ forbidden_modules = [
   "albedo_plugins.browser",
   "albedo_plugins.checklist",
   "albedo_plugins.colab",
+  "albedo_plugins.colab_models",
   "albedo_plugins.commands",
   "albedo_plugins.cua",
   "albedo_plugins.cua_context",
@@ -565,6 +568,7 @@ name = "Composed plugins do not import unrelated plugins"
 type = "forbidden"
 source_modules = [
   "albedo_plugins.colab",
+  "albedo_plugins.colab_models",
   "albedo_plugins.direnv",
   "albedo_plugins.discord",
   "albedo_plugins.files",

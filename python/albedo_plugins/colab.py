@@ -12,26 +12,14 @@ import json
 import re
 import secrets
 import shlex
-import threading
 import urllib.parse
-from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, TypedDict, Unpack, override
+from typing import TypedDict, Unpack, override
 lazy import http.client
 lazy import urllib.error
 lazy import uuid
 
-lazy from pydantic import (
-    AliasChoices,
-    BaseModel,
-    ConfigDict,
-    Field,
-    SecretStr,
-    TypeAdapter,
-    ValidationError,
-    field_validator,
-)
+lazy from pydantic import ValidationError
 
 import albedo_proc
 import albedo_proxy
@@ -39,6 +27,7 @@ import albedo_proxy_http
 import albedo_ssh
 from albedo_api import Host, PythonApi, Record
 from albedo_plugins.remote import RemoteConnection, RemoteError, remote
+lazy from albedo_plugins.colab_models import _AssignmentPayload, _AssignmentsPayload
 
 API_BASE = "https://colab.research.google.com"
 CONNECT_TIMEOUT = 60.0
@@ -150,152 +139,6 @@ class ColabStatus(Record):
     __repr__ = __str__
 
 
-_VARIANTS = {0: "CPU", 1: "GPU", 2: "TPU"}
-_SHAPES = {0: "standard", 1: "highmem"}
-
-
-class _SecretValue(Protocol):
-    def get_secret_value(self) -> str: ...
-
-
-class _RuntimeProxyPayload(Protocol):
-    @property
-    def url(self) -> str | None: ...
-    @property
-    def token(self) -> _SecretValue | None: ...
-    @property
-    def token_expires_in(self) -> int | None: ...
-
-
-class _AssignmentPayloadProto(Protocol):
-    @property
-    def endpoint(self) -> str | None: ...
-    @property
-    def id(self) -> str | None: ...
-    @property
-    def name(self) -> str | None: ...
-    @property
-    def variant(self) -> str: ...
-    @property
-    def accelerator(self) -> str | None: ...
-    @property
-    def shape(self) -> str: ...
-    @property
-    def status(self) -> str: ...
-    @property
-    def runtime_proxy_info(self) -> _RuntimeProxyPayload | None: ...
-
-
-class _AssignmentsEnvelopeProto(Protocol):
-    @property
-    def assignments(self) -> Sequence[_AssignmentPayloadProto]: ...
-
-
-class _ModelValidator[T](Protocol):
-    def model_validate(self, obj: object) -> T: ...
-
-
-class _ListAdapterProto(Protocol):
-    def validate_python(self, obj: object, /) -> Sequence[_AssignmentPayloadProto]: ...
-
-
-type _AssignmentModels = tuple[
-    _ModelValidator[_AssignmentPayloadProto],
-    _ModelValidator[_AssignmentsEnvelopeProto],
-    _ListAdapterProto,
-    type[ValidationError],
-]
-
-
-@dataclass
-class _State:
-    # `(assignment, assignments, list adapter, ValidationError)` once built.
-    models_cache: _AssignmentModels | None = None
-
-
-_models_lock = threading.Lock()
-_STATE = _State()
-
-
-def _assignment_models() -> _AssignmentModels:
-    """Build the assignment models on first use, once.
-
-    Loading this plugin at kernel startup must not pay for Pydantic's import
-    or model build; only a caller that parses an assignment does. Pydantic
-    stays bundled in the kernel environment for cells and for this parse.
-    """
-    cached = _STATE.models_cache
-    if cached is not None:
-        return cached
-    with _models_lock:
-        if _STATE.models_cache is not None:
-            return _STATE.models_cache
-
-        class _RuntimeProxyInfo(BaseModel):
-            model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-            url: str | None = None
-            token: SecretStr | None = None
-            token_expires_in: int | None = Field(
-                default=None,
-                validation_alias=AliasChoices(
-                    "tokenExpiresInSeconds", "token_expires_in"
-                ),
-            )
-
-        class _AssignmentPayload(BaseModel):
-            model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-            endpoint: str | None = None
-            id: str | None = None
-            name: str | None = None
-            variant: str = "GPU"
-            accelerator: str | None = None
-            shape: str = Field(
-                default="standard",
-                validation_alias=AliasChoices("machineShape", "shape"),
-            )
-            status: str = "active"
-            runtime_proxy_info: _RuntimeProxyInfo | None = Field(
-                default=None,
-                validation_alias=AliasChoices("runtimeProxyInfo", "runtime_proxy_info"),
-            )
-
-            @field_validator("variant", mode="before")
-            @classmethod
-            def _normalize_variant(cls, value: object) -> object:
-                if isinstance(value, int) and not isinstance(value, bool):
-                    if value in _VARIANTS:
-                        return _VARIANTS[value]
-                    raise ValueError(
-                        "variant enum must be 0 (CPU), 1 (GPU), or 2 (TPU)"
-                    )
-                return value
-
-            @field_validator("shape", mode="before")
-            @classmethod
-            def _normalize_shape(cls, value: object) -> object:
-                if isinstance(value, int) and not isinstance(value, bool):
-                    if value in _SHAPES:
-                        return _SHAPES[value]
-                    raise ValueError("shape enum must be 0 (standard) or 1 (highmem)")
-                return value
-
-        class _AssignmentsPayload(BaseModel):
-            model_config = ConfigDict(extra="ignore", populate_by_name=True)
-
-            assignments: list[_AssignmentPayload]
-
-        built: _AssignmentModels = (
-            _AssignmentPayload,
-            _AssignmentsPayload,
-            TypeAdapter(list[_AssignmentPayload]),
-            ValidationError,
-        )
-        _STATE.models_cache = built
-        return built
-
-
 def _format_loc(loc: tuple[int | str, ...]) -> str:
     text = ""
     for part in loc:
@@ -306,12 +149,10 @@ def _format_loc(loc: tuple[int | str, ...]) -> str:
     return text or "assignment"
 
 
-def _validation_error(
-    error: ValidationError, context: str, prefix: tuple[int | str, ...] = ()
-) -> ColabError:
+def _validation_error(error: ValidationError, context: str) -> ColabError:
     # Never include input values or context: they may carry the proxy token.
     details = "; ".join(
-        f"{_format_loc(prefix + tuple(err['loc']))}: {err['msg']}"
+        f"{_format_loc(tuple(err['loc']))}: {err['msg']}"
         for err in error.errors(
             include_url=False, include_context=False, include_input=False
         )
@@ -320,7 +161,7 @@ def _validation_error(
 
 
 def _instance_from_payload(
-    payload: _AssignmentPayloadProto,
+    payload: _AssignmentPayload,
     raw: dict[str, object],
     *,
     location: str = "endpoint",
@@ -447,48 +288,31 @@ def _parse_instance(item: object) -> ColabInstance:
         raise ColabError(
             "invalid Colab assignment: assignment: Input should be a valid object"
         )
-    assignment_payload, _, _, validation_error = _assignment_models()
     try:
-        payload = assignment_payload.model_validate(item)
-    except validation_error as error:
+        payload = _AssignmentPayload.model_validate(item)
+    except ValidationError as error:
         raise _validation_error(error, "Colab assignment") from None
     return _instance_from_payload(payload, item)
 
 
 def _parse_assignments(data: object) -> list[ColabInstance]:
-    if isinstance(data, dict):
-        _, assignments_payload, _, validation_error = _assignment_models()
-        try:
-            envelope = assignments_payload.model_validate(data)
-        except validation_error as error:
-            raise _validation_error(error, "Colab assignments response") from None
-        raw_items = data["assignments"]
-        return [
-            _instance_from_payload(
-                payload, raw, location=f"assignments[{index}].endpoint"
-            )
-            for index, (payload, raw) in enumerate(
-                zip(envelope.assignments, raw_items, strict=True)
-            )
-        ]
     if isinstance(data, list):
-        _, _, list_adapter, validation_error = _assignment_models()
-        try:
-            payloads = list_adapter.validate_python(data)
-        except validation_error as error:
-            raise _validation_error(
-                error, "Colab assignments response", prefix=("assignments",)
-            ) from None
-        return [
-            _instance_from_payload(
-                payload, raw, location=f"assignments[{index}].endpoint"
-            )
-            for index, (payload, raw) in enumerate(zip(payloads, data, strict=True))
-        ]
-    raise ColabError(
-        "invalid Colab assignments response: assignments: "
-        "Input should be a valid object with an 'assignments' list or a list"
-    )
+        data = {"assignments": data}
+    if not isinstance(data, dict):
+        raise ColabError(
+            "invalid Colab assignments response: assignments: "
+            "Input should be a valid object with an 'assignments' list or a list"
+        )
+    try:
+        envelope = _AssignmentsPayload.model_validate(data)
+    except ValidationError as error:
+        raise _validation_error(error, "Colab assignments response") from None
+    return [
+        _instance_from_payload(payload, raw, location=f"assignments[{index}].endpoint")
+        for index, (payload, raw) in enumerate(
+            zip(envelope.assignments, data["assignments"], strict=True)
+        )
+    ]
 
 
 def _find(candidates: list[ColabInstance], ref: str | ColabInstance) -> ColabInstance:

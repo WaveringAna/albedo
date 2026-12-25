@@ -17,8 +17,11 @@ requires `["remote"]`, and declares no capabilities or tables.
 `connect`, and Jupyter HTTP helpers (`runtime_status`, `contents`, `read`,
 `pull`).
 
-- Assignment payloads validate lazily on first parse using private Pydantic v2
-  models so unused kernels avoid Pydantic import cost.
+- Assignment payloads validate with private Pydantic v2 models in
+  [`colab_models.py`](../../python/albedo_plugins/colab_models.py). `colab.py`
+  imports that module on the first parse, so unused kernels avoid Pydantic's
+  import cost. Validation messages can name the model classes, so keep their
+  names.
 - `endpoint` takes precedence over `id`, and `machineShape` takes precedence
   over `shape`. Integer enums normalize to strings (`variant` maps `0` to `CPU`,
   `1` to `GPU`, and `2` to `TPU`, while `shape` maps `0` to `standard` and `1`

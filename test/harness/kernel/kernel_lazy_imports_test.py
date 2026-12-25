@@ -91,6 +91,7 @@ FORBIDDEN_AT_PRELOAD = (
 )
 SKIP_PRELOAD = (
     "colab",
+    "colab_models",
     "cua_spaces",
     "mcp_filters",
     "hooks_runtime",
