@@ -904,9 +904,22 @@ fn add_log_handler(path: String) -> atom.Atom {
       ),
       #(key("level"), key("warning")),
     ])
-  assert logger_add_handler(handler, atom.create("logger_std_h"), config)
-    == key("ok")
+  assert add_handler(handler, config, 3) == key("ok")
   handler
+}
+
+/// OTP refuses the handler when its file process takes over 5 seconds to
+/// start, which happens on a busy CI runner, so this tries up to `tries` times.
+fn add_handler(
+  handler: atom.Atom,
+  config: dynamic.Dynamic,
+  tries: Int,
+) -> dynamic.Dynamic {
+  let answer = logger_add_handler(handler, atom.create("logger_std_h"), config)
+  case answer == key("ok") || tries <= 1 {
+    True -> answer
+    False -> add_handler(handler, config, tries - 1)
+  }
 }
 
 fn key(name: String) -> dynamic.Dynamic {
