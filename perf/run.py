@@ -57,6 +57,16 @@ def robust_slope(points: Sequence[tuple[float, float]]) -> float:
     )
 
 
+def step_slope(points: Sequence[tuple[float, float]]) -> float:
+    """The median slope between neighbouring points. One lasting jump is in
+    one of these slopes wherever it falls. In mid-window it is in more than
+    half of the pairwise slopes, so `robust_slope` would report it."""
+    return statistics.median(
+        (y2 - y1) / (x2 - x1)
+        for (x1, y1), (x2, y2) in zip(points, points[1:], strict=False)
+    )
+
+
 def beam_kept(point: dict[str, Any]) -> int:
     """BEAM memory at a checkpoint without empty process heap space, which a
     GC resizes in steps, and without binaries no process references
@@ -334,7 +344,9 @@ def _add_kernel_and_pool_metrics(
             metrics,
             "kernel_cell_slope",
             [
-                slope(
+                # Python's table of interned strings grows by 540 KB when it
+                # fills, once in a run at most. That is not a cost per cell.
+                step_slope(
                     [
                         (
                             point["count"],
@@ -351,8 +363,9 @@ def _add_kernel_and_pool_metrics(
         # Older runs sampled before the first namespace checkpoint and could
         # mix different kernel PIDs in one slope. Their baselines are not
         # comparable to this continuously held, checkpointed workload.
-        for name in ("kernel_rest_anon", "kernel_cell_slope"):
-            metrics[name]["measurement"] = "rested-kernel-v2"
+        metrics["kernel_rest_anon"]["measurement"] = "rested-kernel-v2"
+        # v2 was a least-squares slope, which one jump moved by 12 KB a cell.
+        metrics["kernel_cell_slope"]["measurement"] = "rested-kernel-v3"
     if "pool" in runs:
         _record_metric(
             metrics,

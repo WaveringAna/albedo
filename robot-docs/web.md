@@ -1401,6 +1401,32 @@ entry's image references. Saved bytes can expire while the history remains (see
 
 ### Transcript streaming, scrolling, and queues
 
+The sessions a session started show in its transcript where they were started.
+[`withStarted`](../web/src/lib/transcript/agentTree.ts) places them between
+messages by creation time, and
+[`StartedSessions.svelte`](../web/src/lib/chat/StartedSessions.svelte) draws a
+row for each with its model and what it is doing. `watchStarted` in
+[`agents.ts`](../web/src/lib/sessions/agents.ts) polls
+`GET /sessions?started_by=` at the same pace as a family. The
+[terminal client](tui.md#chat-and-events) follows the same placement and pace.
+
+A session is closed out once it is closed, or archived with no turn in hand
+(`stateOf`); a turn that ends only makes it idle. Its row is then struck
+through. A reply links to a session as `[name](session:<id>)`, which
+`markdown.ts` turns into an anchor without an address.
+[`Markdown.svelte`](../web/src/lib/chat/Markdown.svelte) marks each link with
+its session's state as that changes, and crosses off a list item once every
+session it links to is closed out. The message itself never changes.
+
+[`AgentsView.svelte`](../web/src/lib/views/AgentsView.svelte) is the overview of
+everything one session started: its agents at any depth and the sessions of
+their own that it, or a click, began. It fills an `agents` window on a board, an
+undocked chip, and the phone's page.
+[`overview.ts`](../web/src/lib/sessions/overview.ts) groups the rows into
+working, idle and closed, searches them, and holds their order while the pointer
+is inside. The artifacts come from one read of the artifact list, repeated when
+a listed session starts or ends a turn.
+
 While a reply streams, `Transcript` keeps live text or thinking visible until a
 successful history read takes over. Because history can arrive ahead of the
 stream notification, the first remaining live segment's history boundary

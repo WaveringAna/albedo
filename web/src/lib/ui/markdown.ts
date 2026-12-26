@@ -375,10 +375,14 @@ export function preparer() {
   };
 }
 
-/** A link URL Words may keep: an in-page footnote anchor or a safe address. */
+const SESSION = /^session:[\w-]+$/;
+
+/** A link URL Words may keep: an in-page footnote anchor, a session by its id, or a safe address. */
 function urlTransform(url: string, key: 'href' | 'src') {
   // An image's address is checked where it becomes a link, below.
   if (key === 'src' || url.startsWith('#')) return url;
+  // Words refuses a scheme it does not know, so it is given an anchor.
+  if (SESSION.test(url)) return `#${url}`;
   return safeHref(url);
 }
 
@@ -398,7 +402,11 @@ const hooks: [RegExp, Record<string, Hook>][] = [
         !/^<a [^>]*href=/.test(html)
           ? html.replace(/^<a [^>]*>|<\/a>$/g, '')
           : /^<a [^>]*href="#/.test(html)
-            ? html
+            ? // The chat opens a session's link and shows how it is getting on.
+              html.replace(
+                /href="#session:([\w-]+)"/,
+                'href="#" data-session="$1"',
+              )
             : html.replace('<a ', `<a${external} `),
     },
   ],
@@ -859,4 +867,38 @@ export function renderDocument(
     renderer.disconnect();
     root.replaceChildren();
   };
+}
+
+// A link to a session, written `[name](session:<id>)`, shows how its session is
+// getting on now, and once the session is closed out the list item it stands in
+// is crossed off, without the message changing.
+
+const sessionLinks = (root: HTMLElement) => [
+  ...root.querySelectorAll<HTMLElement>('a[data-session]'),
+];
+
+/** The sessions a rendered message links to. */
+export function linkedSessions(root: HTMLElement): string[] {
+  return sessionLinks(root).map((link) => link.dataset.session!);
+}
+
+/** Marks each link, and the items that are done with, as `look` finds their sessions. */
+export function markSessionLinks(
+  root: HTMLElement,
+  look: (id: string) => { state: string; model: string } | undefined,
+) {
+  const items = new Set<HTMLElement>();
+  for (const link of sessionLinks(root)) {
+    const found = look(link.dataset.session!);
+    link.dataset.state = found?.state ?? 'unknown';
+    link.title = [found?.state, found?.model].filter(Boolean).join(' · ');
+    const item = link.closest('li');
+    if (item && root.contains(item)) items.add(item);
+  }
+  // An item that names several sessions is crossed off with the last of them.
+  for (const item of items)
+    item.toggleAttribute(
+      'data-done',
+      sessionLinks(item).every((link) => link.dataset.state === 'closed'),
+    );
 }

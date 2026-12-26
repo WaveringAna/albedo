@@ -59,7 +59,6 @@ import {
 import {
   arrangeCanvasNodes,
   buildSectionFromPicked,
-  computeFitAgents,
   computeTileMove,
   computeWindowMove,
   extractGiven,
@@ -222,8 +221,6 @@ export class Board {
   #dismissed = new Set<string>();
   /** In-memory detail for open display windows so they render without an extra trace fetch before reload. */
   #displays = new Map<string, string>();
-  /** Agents windows that have grown to their tree once, and been brought into view for it. */
-  #grown = new Set<string>();
   /** The last window pinched and its zoom before rounding, so a pinch's small steps add up rather than round away. */
   #pinched: { id: string; zoom: number } | null = null;
   #stop: () => void;
@@ -563,40 +560,15 @@ export class Board {
     );
   }
 
-  openAgents(rootId: string, parent?: string) {
-    const id = `agents:${rootId}`;
-    const fresh = !this.windows[id];
+  openAgents(sessionId: string, parent?: string) {
     this.#open(
-      { id, type: 'agents', data: { sessionId: rootId, parent } },
+      {
+        id: `agents:${sessionId}`,
+        type: 'agents',
+        data: { sessionId, parent },
+      },
       AGENTS.width,
     );
-    const placed = this.placedOf(id);
-    if (fresh && placed)
-      this.#patchData(id, 'agents', () => ({
-        fit: { width: placed.width, height: placed.height ?? 0 },
-      }));
-  }
-
-  fitAgents(id: string, width: number, height: number) {
-    const result = computeFitAgents({
-      root: this.root,
-      windows: this.windows,
-      id,
-      width,
-      height,
-      shownOf: (canvas) => this.#camera.shownOf(canvas),
-    });
-    if (!result) return;
-    this.#setPlaced(result.canvasId, id, (old) => ({
-      ...old,
-      width: result.fitted.width,
-      height: result.fitted.height,
-    }));
-    this.#patchData(id, 'agents', () => ({ fit: result.fitted }));
-    if (this.selected === id && !this.#grown.has(id) && result.grew) {
-      this.#grown.add(id);
-      this.#camera.withFlow(result.canvasId, () => this.reveal(id));
-    }
   }
 
   openReview(

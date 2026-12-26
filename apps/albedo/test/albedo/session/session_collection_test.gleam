@@ -43,6 +43,7 @@ fn filter(
   session_collection.Filter(
     parent: None,
     family: None,
+    started_by: None,
     workspace: None,
     search: None,
     archived: None,
@@ -171,5 +172,39 @@ pub fn the_empty_filter_uses_transcript_count_test() -> Nil {
     session_collection.ids(ledger, filter(None, None, Some(False)))
   assert list.sort(empty_ids, string.compare) == ["empty", "legacy"]
   assert list.sort(nonempty_ids, string.compare) == ["full"]
+  assert store.close(ledger) == Ok(Nil)
+}
+
+/// A session's own list is its direct children and the peers it started, and
+/// neither a grandchild nor another session's peer.
+pub fn the_started_by_filter_lists_children_and_peers_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = registry.initialise_core(ledger)
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "INSERT INTO sessions(id,cwd,model,protocol,created_at,activity_at,started_by) VALUES('lead','/tmp','test','chat',1,1,NULL),('child','/tmp','test','chat',2,2,NULL),('grandchild','/tmp','test','chat',3,3,NULL),('peer','/tmp','test','chat',4,4,'lead'),('stranger','/tmp','test','chat',5,5,'child')",
+      [],
+    )
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "INSERT INTO session_family(session,parent,name,depth,created_at) VALUES('child','lead','child',1,2),('grandchild','child','grandchild',2,3)",
+      [],
+    )
+  let started = fn(id) {
+    let assert Ok(ids) =
+      session_collection.ids(
+        ledger,
+        session_collection.Filter(
+          ..filter(None, None, None),
+          started_by: Some(id),
+        ),
+      )
+    list.sort(ids, string.compare)
+  }
+  assert started("lead") == ["child", "peer"]
+  assert started("child") == ["grandchild", "stranger"]
+  assert started("peer") == []
   assert store.close(ledger) == Ok(Nil)
 }

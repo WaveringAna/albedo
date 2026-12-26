@@ -108,14 +108,12 @@ export type StatsWindow = Of<
   'stats',
   { sessionId?: undefined; parent?: undefined; zoom?: number }
 >;
-/** The tree of child agents under a root session. */
+/** The overview of every session one session started. */
 export type AgentsWindow = Of<
   'agents',
   {
     sessionId: string;
     parent?: string;
-    /** The size the window last fitted itself to on a canvas; a size that differs is the person's own. */
-    fit?: { width: number; height: number };
     zoom?: number;
   }
 >;
@@ -247,7 +245,7 @@ export const ARTIFACT = { width: 720 };
 export const DISPLAY = { width: 680 };
 export const TRACE = { width: 940 };
 export const BROWSER = { width: 760 };
-export const AGENTS = { width: 760 };
+export const AGENTS = { width: 520 };
 export const USAGE = { width: 900 };
 export const STATS = { width: 1020 };
 /** Below this zoom a window's text is too small to read, so the view does not zoom out past it on its own. */

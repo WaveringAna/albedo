@@ -21,6 +21,7 @@ import pytest
 
 from compare import compare, load_budgets, print_summary
 from measurement import exited_kernels
+from run import step_slope
 from safety import SecretScanner
 from transport import decode_request_body
 from workloads import (
@@ -80,6 +81,19 @@ def test_measurement_changes_reset_only_the_baseline_not_the_ceiling() -> None:
     candidate["gated"]["cost"]["value"] = 201
     compare(candidate, candidate_result(100), budgets)
     assert candidate["gated"]["cost"]["verdict"] == "over_budget"
+
+
+def test_one_allocation_step_is_not_growth_per_cell() -> None:
+    counts = range(6, 37, 5)
+    ceiling = load_budgets()["metrics"]["kernel_cell_slope"]["ceiling"]
+    steady = [(count, 6_500 * count) for count in counts]
+    assert step_slope(steady) == 6_500
+    # The 540 KB step can fall between any two checkpoints.
+    for before in counts[:-1]:
+        stepped = [(x, y + (552_960 if x > before else 0)) for x, y in steady]
+        assert step_slope(stepped) == 6_500
+    # A leak in every cell is still over the ceiling.
+    assert step_slope([(x, y + 8_192 * x) for x, y in steady]) > ceiling
 
 
 def test_a_replaced_kernel_cannot_be_measured_as_retained_cell_growth() -> None:

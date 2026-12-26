@@ -549,7 +549,8 @@ pub fn initialise(store: store.Store) -> Result(Nil, String) {
         ))
         use _ <- result.try(conversation_sql.initialise(db: db))
         use _ <- result.try(recover_sessions(db))
-        conversation_sql.index_session_activity(db:)
+        use _ <- result.try(conversation_sql.index_session_activity(db:))
+        conversation_sql.index_session_origin(db:)
       })
     }),
   )

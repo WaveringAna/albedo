@@ -130,22 +130,30 @@ floor = 500_000
 # PEP 649 `__annotate__` code objects plus 73 `@override` function dicts:
 # 10,877,952 B in hosted CI at 1334643f, 10,897,408 B in a five-run local
 # replay (MAD 6,144 B, max 10,903,552 B), and 10,903,552 B under CPU/disk
-# stress (MAD 1,024 B, max 10,920,960 B). The 11.0 MB cap leaves room for
-# this fixed footprint and still catches an eager HTTP or serializer import.
+# stress (MAD 1,024 B, max 10,920,960 B). The 11.0 MB cap set then left room
+# for this fixed footprint and still caught an eager HTTP or serializer import.
 # Per-cell growth is gated separately; absolute PSS also depends on the
 # fixture's sharing cohort.
 # Command: python3 perf/run.py --mode replay --runs 5 --scenario pool --out FILE
 # Stress wrapper: python3 test/manual/stress.py <command>
 # Artifacts: /tmp/albedo-perf-lint-pool{,-stress}.json
 # CI artifact: https://sites.wisp.place/okami.mom/albedo-perf/f299ac2/
+# Imports added since moved hosted medians to 10,949,632-11,003,904 B from
+# 75e4bfe1 to 53aa2a4e (largest sample 11,035,648 B), so 11.0 MB failed on
+# noise. 11.1 MB clears that spread and is still under the 157 KB that the
+# synchronous HTTP client cost when it was preloaded.
 [metrics.kernel_forked_anon]
 kind = "memory"
 comparison = "absolute"
-ceiling = 11_000_000
+ceiling = 11_100_000
 
 # Kernel memory kept per cell over 30 cells after warm-up. 7.8 / 8.0 / 8.1 KB,
 # MAD <= 0.3 KB, as USS; main has measured 5.0-6.9 KB since. Read from Pss_Anon
 # plus SwapPss since 3f97c9e9 read -259 KB: its runner swapped the kernel out.
+# The median slope between checkpoints since 53aa2a4e read 18.3 KB: the
+# interned-string table grew 540 KB in the window in three of its five samples.
+# On 42 recorded samples the new slope reads 5.3-10.2 KB, and 5.3-8.6 KB as
+# batch medians.
 [metrics.kernel_cell_slope]
 kind = "memory"
 ceiling = 12_000

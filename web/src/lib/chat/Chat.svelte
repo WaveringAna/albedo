@@ -144,6 +144,8 @@
   import Markdown from './Markdown.svelte';
   import Receipt from './Receipt.svelte';
   import WorkSteps from './WorkSteps.svelte';
+  import StartedSessions from './StartedSessions.svelte';
+  import { pokeStarted, watchStarted } from '../sessions/agents';
   import ShellCommand from './ShellCommand.svelte';
   import { pendingShell, resolveShell } from './shellAttempts';
   import type { Scope } from '../transcript/changeset';
@@ -250,10 +252,15 @@
     if (history.state?.sheet === 'extensions') history.back();
     else extensionsOpen = false;
   }
-  function openAgentsTree() {
+  /** The overview of what this session started: a window on a board, a page over the chat elsewhere. */
+  function openAgents() {
+    sessionMenu = false;
+    if (!inline && !full && !layout.phone) {
+      boards.board?.openAgents(sessionId, windowId);
+      return;
+    }
     history.pushState({ ...history.state, sheet: 'agents' }, '');
     agentsOpen = true;
-    sessionMenu = false;
   }
   function closeAgents() {
     if (history.state?.sheet === 'agents') history.back();
@@ -482,7 +489,10 @@
   }
   const last = $derived(
     transcript.groups.findLast(
-      (group) => group.kind !== 'user' || group.state === 'seen',
+      (group) =>
+        // Sessions started by the work still going leave it the last thing said.
+        group.kind !== 'started' &&
+        (group.kind !== 'user' || group.state === 'seen'),
     ),
   );
   const activity = $derived(
@@ -1553,14 +1563,52 @@
     }
   }
 
+  /** Opens another session from this chat: in this view when it fills the screen, else beside it on the board. */
+  function openBeside(id: string) {
+    if (full) layout.focusSession(id);
+    else if (layout.phone) layout.open(id);
+    else boards.board?.openSession(id, windowId);
+  }
+
+  // A link to a session in a message (Markdown.svelte) opens it beside the chat.
+  $effect(() => {
+    const root = thread;
+    const follow = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest<HTMLElement>(
+        'a[data-session]',
+      );
+      if (link) openBeside(link.dataset.session!);
+    };
+    root?.addEventListener('click', follow);
+    return () => root?.removeEventListener('click', follow);
+  });
+
+  // The sessions this one started, by an agent's call or a click alike. The
+  // transcript places their rows; what each is doing comes with each read.
+  let started = $state.raw(new Map<string, Session>());
+  $effect(() =>
+    watchStarted(sessionId, (found) => {
+      if (!found) return;
+      started = new Map(found.map((session) => [session.id, session]));
+      transcript.started = found.map((session) => ({
+        id: session.id,
+        at: Date.parse(session.created_at ?? '') || 0,
+      }));
+    }),
+  );
+  // They start during a turn or by a click, which the session list hears of.
+  $effect(() => {
+    void running;
+    void sessions.revision;
+    pokeStarted(sessionId);
+  });
+
   /** Opens the session a side question continued in, the way any session opens here. */
   async function openContinued(id: string) {
     const draft = draftOf(id);
     draft.requestFocus();
     sessions.refresh();
-    if (full) layout.focusSession(id);
-    else if (layout.phone) layout.open(id);
-    else boards.board?.openSession(id, windowId);
+    openBeside(id);
     await tick();
     if (draft.focus) {
       draft.consumeFocusRequest();
@@ -1690,11 +1738,19 @@
         label="back to chat"
         onclick={closeAgents}
       />
-      <h1>agents</h1>
+      <h1>started sessions</h1>
     </header>
     {#await agentsView() then AgentsView}<AgentsView
-        sessionId={rootId}
+        {sessionId}
         onopen={(agent) => openAgent(agent, true)}
+        onartifact={(found) => {
+          closeAgents();
+          openArtifact({
+            id: found.id,
+            version: found.version,
+            title: found.title,
+          });
+        }}
       />{/await}
   </div>
 {/if}
@@ -1747,7 +1803,7 @@
       <MenuButton label="session menu" bind:open={sessionMenu}>
         {#snippet icon()}<Icon name="ellipsis" />{/snippet}
         {#if session?.parent_id}
-          <li><button onclick={openAgentsTree}>agent tree</button></li>
+          <li><button onclick={openAgents}>agents</button></li>
         {/if}
         <li><button onclick={openExtensions}>extensions</button></li>
         <li>
@@ -1762,13 +1818,7 @@
         </li>
       </MenuButton>
       <span class="top-tools">
-        <AgentsButton
-          {sessionId}
-          {rootId}
-          busy={running}
-          onopen={(agent) => openAgent(agent)}
-          ontree={openAgentsTree}
-        />
+        <AgentsButton {sessionId} {rootId} busy={running} onopen={openAgents} />
         <ArtifactsButton
           {sessionId}
           busy={running}
@@ -2089,6 +2139,15 @@
                 onartifact={openArtifact}
                 ondisplay={openDisplay}
               />
+            {:else if group.kind === 'started'}
+              <StartedSessions
+                block={group.key}
+                sessions={group.ids.flatMap((id) => started.get(id) ?? [])}
+                onopen={(session) => {
+                  sessions.adopt(session);
+                  openBeside(session.id);
+                }}
+              />
             {:else if group.kind === 'end'}
               {@const metaText = [
                 group.elapsedMs >= 1000 ? formatElapsed(group.elapsedMs) : '',
@@ -2245,7 +2304,7 @@
               title={working
                 .map((agent) => agent.name || 'untitled session')
                 .join('\n')}
-              onclick={openAgentsTree}
+              onclick={openAgents}
             >
               {running ? '' : 'waiting on '}{working.length}
               {working.length === 1 ? 'agent' : 'agents'}{running
@@ -3332,7 +3391,6 @@
     padding: 0;
     color: var(--accent);
     font: inherit;
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
     white-space: nowrap;
     background: none;
     border: 0;

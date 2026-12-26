@@ -212,6 +212,7 @@ type ChatModel struct {
 	settledLinesBytes   int64
 	statusRevision      uint64
 	statusPoll          uint64
+	startedPoll         uint64
 	scrollOffset        int
 	scrollLimit         int
 	dragDir             int
@@ -235,6 +236,7 @@ type ChatModel struct {
 	Stopping         bool
 	Stopped          bool
 	animationActive  bool
+	startedAnimating bool
 	// blurred is set while the terminal reports it is unfocused, where a face
 	// nobody sees is not worth a frame.
 	blurred bool
@@ -385,6 +387,9 @@ func (m *ChatModel) update(msg tea.Msg) (ChatModel, tea.Cmd) {
 	if cmd, handled := m.handleStreamStateMsg(msg); handled {
 		return *m, cmd
 	}
+	if cmd, handled := m.handleStartedMsgs(msg); handled {
+		return *m, cmd
+	}
 	return *m, m.updateComposer(msg, nil)
 }
 
@@ -510,7 +515,7 @@ func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
 		}
 		return m.waitForNextEvent()
 	}
-	before, entries := m.transcript, m.History.Len()
+	before, entries, running := m.transcript, m.History.Len(), m.Status.Running
 	refreshShellID := m.shellIDToRefresh(msg.Event)
 	m.handleStreamEvent(msg.Event)
 	var shellRefresh tea.Cmd
@@ -529,6 +534,9 @@ func (m *ChatModel) handleStreamEventMsg(msg ChatStreamEventMsg) tea.Cmd {
 		fade, window = m.cacheFadeCmd(), m.windowCmd()
 	}
 	reconcile := m.streamReconcileCmds(msg.Event)
+	if m.Status.Running != running {
+		reconcile = append(reconcile, m.startedCmd())
+	}
 	reconcile = append(reconcile, m.waitForNextEvent(), m.startAnimation(), window, fade, draw, shellRefresh)
 	return tea.Batch(reconcile...)
 }
@@ -1211,7 +1219,7 @@ func (m *ChatModel) focus(focused bool) tea.Cmd {
 	if m.blurred {
 		return nil
 	}
-	return tea.Batch(m.startAnimation(), m.statusCmd())
+	return tea.Batch(m.startAnimation(), m.statusCmd(), m.startedCmd(), m.animateStarted())
 }
 
 type NoticeKind uint8

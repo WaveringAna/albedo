@@ -2,17 +2,19 @@ package agents
 
 // The agents canvas orders and folds an agent's siblings in the client alone:
 // a daemon run cannot see which dot comes first, that a closed batch folds,
-// or that the order holds still while the selection moves. These cases mirror
-// web/scripts/tests/transcript/agent-order.test.mjs, so the two clients keep one rule.
+// or that the order holds still while the selection moves. The list's groups are
+// the web client's too (web/scripts/tests/transcript/overview.test.mjs).
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"albedo/cli/internal/daemon"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 type orderAgent struct {
@@ -67,6 +69,7 @@ var orderWorkingOldIdle = func() []orderAgent {
 func orderModel(t *testing.T, agents ...orderAgent) Model {
 	t.Helper()
 	m := New(nil, "root")
+	m.graph = true
 	m.Gen = 1
 	m.streamReady = true
 	m.SetSize(200, 60)
@@ -185,5 +188,77 @@ func TestAgentFindOpensTheFoldOfWhatItFinds(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.selected != "done-a" || !m.folds[fold].open {
 		t.Fatalf("enter should keep the agent found: selected %s, fold open %v", m.selected, m.folds[fold].open)
+	}
+}
+
+// listed is the list as it is drawn, without its style.
+func listed(m Model) string { return ansi.Strip(strings.Join(m.renderList(70, 40), "\n")) }
+
+func TestListGroupsAgentsAndSessionsStarted(t *testing.T) {
+	m := orderModel(t, append(slices.Clone(orderFamily), orderAgent{id: "deep", parent: "working", created: 7, activity: 30})...)
+	m.graph = false
+	created := time.Date(2026, 10, 14, 12, 50, 0, 0, time.UTC).UnixMilli()
+	peer := func(id string, running, archived bool) daemon.StartedSession {
+		return daemon.StartedSession{
+			Doing: "reading " + id,
+			ID:    id, Title: id, Model: "openai/gpt-6-luna", CreatedAt: &created, Archived: archived,
+			Status: daemon.AgentStatus{Running: running},
+		}
+	}
+	m, _ = m.Update(agentsStartedMsg{Gen: 1, Sessions: []daemon.StartedSession{peer("clicked", true, false), peer("shelved", false, true)}})
+	want := []string{"root", "clicked", "working", "recent-idle", "deep", "twin-a", "twin-b", "old-idle", "fold:root"}
+	if !slices.Equal(m.order, want) {
+		t.Fatalf("order = %v, want %v", m.order, want)
+	}
+	drawn := listed(m)
+	for _, part := range []string{"working 2", "idle 5", "▸ closed 2", "reading clicked", "gpt-6-luna", "under working"} {
+		if !strings.Contains(drawn, part) {
+			t.Errorf("the list lacks %q:\n%s", part, drawn)
+		}
+	}
+	// a snapshot of the tree says nothing of the sessions outside it
+	m, _ = m.Update(agentsSnapshotMsg{Gen: 1, Root: "root", Nodes: orderNodes(orderFamily...)})
+	if m.nodes["clicked"] == nil {
+		t.Fatal("a snapshot dropped a started session")
+	}
+	m, _ = m.Update(agentsStartedMsg{Gen: 1})
+	if m.nodes["clicked"] != nil {
+		t.Fatal("a session that is gone stayed listed")
+	}
+}
+
+func TestListFoldsClosedAgentsAndClicksFindRows(t *testing.T) {
+	m := orderModel(t, orderFamily...)
+	m.graph = false
+	m.layout()
+	m.selected = "fold:root"
+	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !slices.Contains(m.order, "closed") {
+		t.Fatalf("enter on the fold left it folded: %v", m.order)
+	}
+	view := strings.Split(ansi.Strip(m.View()), "\n")
+	for y, line := range view {
+		if strings.Contains(line, "old-idle") {
+			m, _ = m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 5, Y: y})
+			break
+		}
+	}
+	if m.selected != "old-idle" {
+		t.Fatalf("the click picked %q", m.selected)
+	}
+	m, _ = m.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
+	if !m.graph || !strings.Contains(ansi.Strip(m.View()), "◆ you") {
+		t.Fatal("ctrl+t did not draw the graph")
+	}
+}
+
+func TestSessionsThatArriveBeforeTheTreeLeaveTheSelection(t *testing.T) {
+	m := New(nil, "root")
+	m.Gen, m.streamReady = 1, true
+	m.SetSize(120, 40)
+	m, _ = m.Update(agentsStartedMsg{Gen: 1, Sessions: []daemon.StartedSession{{ID: "peer", Title: "peer"}}})
+	m, _ = m.Update(agentsSnapshotMsg{Gen: 1, Root: "root", Nodes: orderNodes(orderFamily...)})
+	if m.selected != "root" || !slices.Contains(m.order, "peer") {
+		t.Fatalf("selected %q of %v", m.selected, m.order)
 	}
 }

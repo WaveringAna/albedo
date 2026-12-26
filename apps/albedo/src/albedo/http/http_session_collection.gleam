@@ -34,10 +34,11 @@ fn collection_filter(
   let value = fn(name) { list.key_find(parameters, name) |> option.from_result }
   let parent = value("parent_id")
   let family = value("family_id")
+  let started_by = value("started_by")
   let sort = option.unwrap(value("sort"), "activity")
   use children <- result.try(http_api.boolean_parameter(parameters, "children"))
   use empty <- result.try(http_api.boolean_parameter(parameters, "empty"))
-  use _ <- result.try(validate_filter(sort, parent, family))
+  use _ <- result.try(validate_filter(sort, [parent, family, started_by]))
   use _ <- result.try(validate_parameter_lengths(parameters))
   use archived <- result.try(http_api.boolean_parameter(parameters, "archived"))
   use acp <- result.try(http_api.boolean_parameter(parameters, "acp"))
@@ -55,6 +56,7 @@ fn collection_filter(
   Ok(session_collection.Filter(
     parent,
     family,
+    started_by,
     value("workspace"),
     value("search"),
     archived,
@@ -71,15 +73,14 @@ fn collection_filter(
 
 fn validate_filter(
   sort: String,
-  parent: Option(String),
-  family: Option(String),
+  relations: List(Option(String)),
 ) -> Result(Nil, sdk_http_api.Failure) {
-  let bad_relation = parent != None && family != None
+  let bad_relation = list.length(option.values(relations)) > 1
   let bad_sort = !list.contains(["activity", "frequent"], sort)
   case bad_relation || bad_sort {
     True ->
       Error(sdk_http_api.invalid(
-        "choose one parent or family filter, and an activity/frequent sort",
+        "choose one parent, family or started_by filter, and an activity/frequent sort",
       ))
     False -> Ok(Nil)
   }
@@ -138,6 +139,7 @@ pub fn read(
       sdk_http_api.parameters(req, [
         "parent_id",
         "family_id",
+        "started_by",
         "workspace",
         "search",
         "archived",

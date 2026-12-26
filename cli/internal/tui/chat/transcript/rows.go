@@ -89,7 +89,7 @@ func renderPreview(entries []Entry, renderer Renderer, flags DisplayFlags, track
 		rows = append(rows, block...)
 	}
 	for i, entry := range entries {
-		block, _ := renderer.Settle(entries[:i], entry, flags)
+		block, _ := renderer.Settle(entries[:i], false, entry, flags)
 		// Inter-turn signoffs are synthetic; the following user entry
 		// supplies their durable boundary. The final signoff stays at zero.
 		if entry.Kind == EntryTurnEnd && entry.Seq == 0 && i+1 < len(entries) {

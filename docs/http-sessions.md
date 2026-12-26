@@ -56,14 +56,16 @@ projections.
 ## Collection reads
 
 `GET /sessions` accepts `sort=activity|frequent`, and optional `parent_id`,
-`family_id`, `workspace`, `search`, `archived`, `acp`, `worktree`, `pinned`,
-`children`, `empty`, and `needs_reload` filters:
+`family_id`, `started_by`, `workspace`, `search`, `archived`, `acp`, `worktree`,
+`pinned`, `children`, `empty`, and `needs_reload` filters:
 
 - `worktree=true` keeps only managed worktree sessions, while `worktree=false`
   excludes them, including sessions in
   [removed worktrees](../robot-docs/worktrees.md#filter-sessions-by-worktree).
-- `parent_id` and `family_id` are mutually exclusive. `family_id` selects the
-  containing root and all descendants.
+- `parent_id`, `family_id`, and `started_by` are mutually exclusive. `family_id`
+  selects the containing root and all descendants. `started_by` selects the
+  sessions one session started: its direct children, and the root peers recorded
+  as started by it.
 - `children=true` keeps only sessions with a parent, while `children=false`
   keeps only roots; without it both are listed.
 - `search` matches display names, ID prefixes, and the last segment of the

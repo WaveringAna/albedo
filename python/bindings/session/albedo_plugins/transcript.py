@@ -1,7 +1,7 @@
 """`transcript`: this session's durable transcript rows, archived ones included."""
 
 from albedo_api import HostError, HostSlot, PythonApi, Record, Text, nested_record
-from albedo_passages import POOL_CHARS, answer, asked, pick, shown
+lazy from albedo_passages import POOL_CHARS, answer, asked, pick, shown
 
 SOURCE = "a conversation's transcript"
 PAGE_CHARS = 8000

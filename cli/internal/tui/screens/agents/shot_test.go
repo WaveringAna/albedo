@@ -15,6 +15,7 @@ import (
 // agentsShotModel is agentsFixture's tree without a *testing.T, for the gallery.
 func agentsShotModel(width, height int) Model {
 	m := New(nil, "lead")
+	m.graph = true
 	m.Gen = 1
 	m.streamReady = true
 	m.SetSize(width, height)
@@ -31,8 +32,19 @@ func agentsShotModel(width, height int) Model {
 // agentsFamilyShot is a family with working, idle and closed agents: four
 // closed leaves under lead and two under coder fold, then keys are pressed.
 func agentsFamilyShot(selected string, keys ...tea.KeyPressMsg) func(width, height int) string {
+	return agentsFamily(true, selected, keys...)
+}
+
+// agentsListShot is the same family as the list draws it, with two sessions of
+// their own the lead started.
+func agentsListShot(selected string, keys ...tea.KeyPressMsg) func(width, height int) string {
+	return agentsFamily(false, selected, keys...)
+}
+
+func agentsFamily(graph bool, selected string, keys ...tea.KeyPressMsg) func(width, height int) string {
 	return func(width, height int) string {
 		m := New(nil, "lead")
+		m.graph = graph
 		m.Gen = 1
 		m.streamReady = true
 		m.SetSize(width, height)
@@ -66,6 +78,12 @@ func agentsFamilyShot(selected string, keys ...tea.KeyPressMsg) func(width, heig
 			node("fixture", "coder", 9, false, true),
 			node("probe", "coder", 10, false, true),
 		}})
+		if !graph {
+			m, _ = m.Update(agentsStartedMsg{Gen: 1, Sessions: []daemon.StartedSession{
+				{Doing: "nix flake check", ID: "macos", Title: "fix the macos build", Model: "anthropic/claude-opus-5", CreatedAt: at(11), ActivityAt: at(20), Status: daemon.AgentStatus{Running: true}},
+				{ID: "trace", Title: "rebuild the trace export", Model: "gpt-6-luna", CreatedAt: at(12), ActivityAt: at(18), Status: daemon.AgentStatus{BlockingReason: "waiting for a sign-in"}},
+			}})
+		}
 		m.selected = selected
 		for _, key := range keys {
 			m, _ = m.Update(key)
@@ -122,6 +140,9 @@ func agentsBare(msgs ...tea.Msg) func(width, height int) string {
 func init() {
 	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
 	tuishots.Register("agents",
+		tuishots.State{Name: "list", View: agentsListShot("macos")},
+		tuishots.State{Name: "list-closed", View: agentsListShot(agentsFoldPrefix+"lead", enter)},
+		tuishots.State{Name: "list-find", View: agentsListShot("macos", findKeys("bench")...)},
 		tuishots.State{Name: "graph", View: agentsShot(func(m *Model) { m.selected = "coder" })},
 		tuishots.State{Name: "graph-activity", View: agentsShot(func(m *Model) {
 			m.selected = "coder"

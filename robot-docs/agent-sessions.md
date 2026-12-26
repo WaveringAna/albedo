@@ -17,7 +17,9 @@ at startup, running calls in the caller's process outside actors. It returns
 
 ## Starting agents
 
-`agents.start` starts a root peer and `agents.self.spawn` spawns a child.
+`agents.start` starts a root peer and `agents.self.spawn` spawns a child. Both
+clients list the two kinds together in the chat of the session that started
+them, from `GET /sessions?started_by=`.
 [Conversation storage](../apps/albedo/src/albedo/history/conversation.gleam)
 commits session and origin before posting the task, leaving the peer started and
 idle if posting fails. Worktree selection runs before start, and workspaces are
@@ -86,11 +88,13 @@ for messaging.
 
 ## The order of agents
 
-Clients sort working agents before idle, then closed, ordered by most recent
-descendant activity so active children bring parent branches to the top of the
-list. Ties break by creation time and ID. Keep
-[TUI ordering](../cli/internal/tui/screens/agents/order.go) and
-[web ordering](../web/src/lib/transcript/agentTree.ts) aligned.
+Clients list what a session started in three groups: working, idle, then closed,
+which also holds archived sessions with no turn in hand. In a group a blocked
+session comes first, then the latest activity. Keep the
+[TUI list](../cli/internal/tui/screens/agents/list.go) and the
+[web overview](../web/src/lib/sessions/overview.ts) aligned. The TUI's graph
+[orders siblings](../cli/internal/tui/screens/agents/order.go) by the most
+recent descendant activity, so active children bring their parents' branches up.
 
 ## Deletion boundary
 

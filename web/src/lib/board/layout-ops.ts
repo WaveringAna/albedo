@@ -31,7 +31,6 @@ import {
   type Squeezed,
   type Tile,
 } from '../tiles/tree';
-import { growInto } from '../transcript/agentTree';
 import { command } from '../ui/keys';
 import {
   findFloatSpot,
@@ -759,56 +758,6 @@ export function buildSectionFromPicked(options: {
   return {
     sectionId: gathered.sectionId,
     root: settleCanvases(gathered.root, windows),
-  };
-}
-
-/** Computes a fitted size for an agents window on a canvas, or null if unchanged. */
-export function computeFitAgents(options: {
-  root: Tile;
-  windows: Record<string, Window>;
-  id: string;
-  width: number;
-  height: number;
-  shownOf: (canvas: string) => Viewport;
-}): {
-  canvasId: string;
-  fitted: { width: number; height: number };
-  grew: boolean;
-} | null {
-  const { root, windows, id, width, height, shownOf } = options;
-  const window = windows[id];
-  const at = holderOf(root, id);
-  if (window?.type !== 'agents' || !at || at.placed.tile.kind !== 'leaf')
-    return null;
-  const { canvas, placed } = at;
-  const others = canvas.children
-    .filter((other) => other !== placed && !isNotePlaced(other, windows))
-    .map((other) => placedBox(other, windows));
-  const pane = paneRect(canvas.id);
-  const zoom = shownOf(canvas.id).zoom;
-  const shown = pane
-    ? { width: pane.width / zoom - 48, height: pane.height / zoom - 140 }
-    : { width, height };
-  const fitted = growInto(
-    placedBox(placed, windows),
-    others,
-    {
-      width: Math.max(SIZE.minWidth, Math.min(width, shown.width)),
-      height: Math.max(SIZE.minHeight, Math.min(height, shown.height)),
-    },
-    GAP,
-  );
-  if (
-    fitted.width === placed.width &&
-    fitted.height === placed.height &&
-    window.data.fit?.width === fitted.width &&
-    window.data.fit?.height === fitted.height
-  )
-    return null;
-  return {
-    canvasId: canvas.id,
-    fitted,
-    grew: fitted.width > placed.width || fitted.height > (placed.height ?? 0),
   };
 }
 

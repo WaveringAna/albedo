@@ -6,6 +6,8 @@ import ComposerScene from './live/ComposerScene.svelte';
 import ComposerSceneSource from './live/ComposerScene.svelte?raw';
 import QuestionScene from './live/QuestionScene.svelte';
 import QuestionSceneSource from './live/QuestionScene.svelte?raw';
+import OverviewScene from './live/OverviewScene.svelte';
+import OverviewSceneSource from './live/OverviewScene.svelte?raw';
 import FaceScene from './live/FaceScene.svelte';
 import FaceSceneSource from './live/FaceScene.svelte?raw';
 import TierScene from './live/TierScene.svelte';
@@ -116,6 +118,60 @@ export default [
     tokens: ['--line', '--muted', '--success', '--danger', '--mono'],
     live: { demo: [ChatScene, { session: 'working', height: 560 }] },
     code: [['ChatScene.svelte', ChatSceneSource]],
+  },
+  {
+    group: V,
+    id: 'started-sessions',
+    isNew: true,
+    title: 'started sessions',
+    lede: 'the sessions this one started, listed where it started them. each row says which model runs it and how it is getting on, and opens it.',
+    demo: live('demo'),
+    do: [
+      'list every session started here, by an agent or by a click',
+      'keep a row where it was started while its state changes',
+      'cross off a closed or archived session, in its row and in the list item that links to it',
+    ],
+    dont: [
+      'announce each change of state',
+      'repeat a message for each one',
+      'cross off a session that only finished its turn',
+    ],
+    keys: [
+      ['Tab', 'through the rows'],
+      ['Enter or Space', 'opens the session'],
+    ],
+    a11y: [
+      'a list named sessions started here, with a button in each row',
+      'the state is a word in the name, not only a face or a colour',
+    ],
+    tokens: ['--subagent', '--muted', '--warning', '--hover'],
+    live: { demo: [ChatScene, { session: 'lead', height: 420 }] },
+    code: [['ChatScene.svelte', ChatSceneSource]],
+  },
+  {
+    group: V,
+    id: 'session-overview',
+    isNew: true,
+    title: 'session overview',
+    lede: 'everything one session started, in a window of its own: who is working, who is idle and who is closed out, with the artifacts each one made.',
+    demo: live('demo'),
+    do: [
+      'open it as a window on the board, and open what is picked beside it',
+      'hold the order still while the pointer is in the list',
+      'fold closed sessions until they are asked for or searched',
+    ],
+    dont: ['draw the agents a second way elsewhere'],
+    keys: [
+      ['Tab', 'through the artifacts, the search, the groups and the rows'],
+      ['Enter or Space', 'opens a session or an artifact, or folds a group'],
+    ],
+    a11y: [
+      'each group is a region with a disclosure button and its count',
+      'archive names the session it archives',
+    ],
+    tokens: ['--subagent', '--muted', '--warning', '--edge', '--hover'],
+    live: { demo: [OverviewScene, {}] },
+    code: [['OverviewScene.svelte', OverviewSceneSource]],
   },
   {
     group: V,

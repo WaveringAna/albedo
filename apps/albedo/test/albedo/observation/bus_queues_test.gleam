@@ -120,6 +120,7 @@ pub fn membership_keeps_a_session_that_moves_above_a_page_cursor_test() -> Nil {
     session_collection.Filter(
       parent: None,
       family: None,
+      started_by: None,
       workspace: Some("/membership"),
       search: None,
       archived: None,

@@ -1443,3 +1443,61 @@ func checkWrappedState(s WrappedState) error {
 	}
 	return nil
 }
+
+// StartedSession is a session another one started, and what it is doing.
+type StartedSession struct {
+	Session
+
+	// Doing is its newest progress in a line, or "".
+	Doing string
+}
+
+// Working reports whether the session has a turn in hand and nothing blocks it.
+func (s StartedSession) Working() bool {
+	return s.Status.Running && s.Status.BlockingReason == "" && !s.Closed
+}
+
+// ClosedOut reports whether the session is done with: closed, or archived with
+// no turn in hand.
+func (s StartedSession) ClosedOut() bool { return s.Closed || s.Archived && !s.Status.Running }
+
+// CreatedAtMs is when the session was created in Unix milliseconds, or 0.
+func (s StartedSession) CreatedAtMs() int64 { return value(s.CreatedAt) }
+
+// ListStartedSessions lists the sessions id started: its direct children and
+// the sessions of their own it started, by an agent's call or a click alike.
+func ListStartedSessions(ctx context.Context, conn *Connection, id string) ([]StartedSession, error) {
+	result := []StartedSession{}
+	query := protocol.ListSessionsParams{StartedBy: &id, Limit: new(int64(200))}
+	err := walkPages(func(next *string) (protocol.SessionPage, *string, error) {
+		query.Next = next
+		page, pageErr := readSessionPage(ctx, conn, query)
+		return page, page.Next, pageErr
+	}, func(page protocol.SessionPage) error {
+		for _, row := range page.Items {
+			result = append(result, StartedSession{Doing: summaryDoing(row), Session: summaryValue(row)})
+		}
+		return nil
+	}, "repeated session page")
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+// summaryDoing is what a listed session is doing: the title of its newest
+// call, else its latest progress, else the last line it wrote.
+func summaryDoing(row protocol.SessionSummary) string {
+	if n := len(row.CurrentProgress); n > 0 && value(row.CurrentProgress[n-1].Title) != "" {
+		return value(row.CurrentProgress[n-1].Title)
+	}
+	if latest := value(row.Activity.LatestProgress); latest != "" {
+		return latest
+	}
+	for _, line := range slices.Backward(row.Activity.Lines) {
+		if text := strings.TrimSpace(line.Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import AgentsButton from '../AgentsButton.svelte';
   import ArtifactsButton from '../ArtifactsButton.svelte';
   import { type ChipWindow, type WindowProps } from '../board/board.svelte';
   import { boards } from '../board/boards.svelte';
@@ -9,6 +8,7 @@
   import SkillsButton from '../SkillsButton.svelte';
   import { busy } from '../transcript/live.svelte';
   import { sessions } from '../sessions/sessions.svelte';
+  import AgentsView from '../views/AgentsView.svelte';
   import WindowFrame from './WindowFrame.svelte';
 
   // A chat title-bar chip torn off onto the canvas, tied to the chat window it
@@ -17,7 +17,6 @@
   let { id, data, selected }: WindowProps<ChipWindow> = $props();
   const session = $derived(sessions.byId.get(data.sessionId));
   const working = $derived(busy(session));
-  const rootId = $derived(session?.root_id ?? data.sessionId);
   const reading = $derived(sessions.readings.get(data.sessionId));
   const title = $derived(data.chip);
 
@@ -56,16 +55,19 @@
   {:else if data.chip === 'skills'}
     <SkillsButton sessionId={data.sessionId} busy={working} inline />
   {:else if data.chip === 'agents'}
-    <AgentsButton
+    <AgentsView
       sessionId={data.sessionId}
-      {rootId}
-      busy={working}
-      inline
-      onopen={(agent) => (
-        sessions.adopt(agent),
-        boards.board?.openSession(agent.id, data.parent)
+      onopen={(picked) => (
+        sessions.adopt(picked),
+        boards.board?.openSession(picked.id, data.parent)
       )}
-      ontree={() => boards.board?.openAgents(rootId, data.parent)}
+      onartifact={(artifact) =>
+        boards.board?.openArtifact(
+          artifact.id,
+          artifact.session_id,
+          artifact.version,
+          data.parent,
+        )}
     />
   {:else if data.chip === 'jobs'}
     <JobsButton

@@ -1,7 +1,16 @@
 // The guide daemon's answers, by method and path. Each is typed against the
 // API, so a change to what the client reads fails the guide's check.
 import type { components } from '../../src/lib/api.gen';
-import { histories, listed, queued, questions, sessions } from './data';
+import {
+  artifacts,
+  families,
+  histories,
+  listed,
+  queued,
+  questions,
+  sessions,
+  started,
+} from './data';
 import { statsNow, wrappedNow } from './stats';
 
 type Schema = components['schemas'];
@@ -107,7 +116,7 @@ const auth: Schema['Auth'] = { providers: [], accounts: [] };
 // The services a chat reads beside its transcript: the mail queue and questions.
 const extensions: Schema['ExtensionSettingsRead'] = {
   defaults: {},
-  inventory: ['mail', 'questions'].map((id) => ({
+  inventory: ['mail', 'questions', 'artifacts'].map((id) => ({
     id,
     description: '',
     requires: [],
@@ -198,10 +207,18 @@ const routes: Route[] = [
   [
     'GET',
     /^\/sessions$/,
-    (_, url) => ({
-      items: found(url.searchParams.get('search') ?? ''),
-      next: null,
-    }),
+    (_, url) => {
+      const by = url.searchParams.get('started_by');
+      const root = url.searchParams.get('family_id');
+      return {
+        items: by
+          ? (started[by] ?? [])
+          : root
+            ? (families[root] ?? [])
+            : found(url.searchParams.get('search') ?? ''),
+        next: null,
+      };
+    },
   ],
   ['GET', /^\/sessions\/([^/]+)$/, ([id]) => sessions.find((s) => s.id === id)],
   [
@@ -225,6 +242,17 @@ const routes: Route[] = [
     'GET',
     /^\/extensions\/questions\/sessions\/([^/]+)$/,
     ([id]) => ({ sets: questions.filter((set) => set.session_id === id) }),
+  ],
+  [
+    'GET',
+    /^\/extensions\/artifacts\/items$/,
+    (_, url) => {
+      const by = url.searchParams.get('session');
+      return {
+        items: artifacts.filter((made) => !by || made.session_id === by),
+        next: null,
+      };
+    },
   ],
   ['GET', /^\/models$/, () => models],
   ['GET', /^\/settings\/providers$/, () => providers],

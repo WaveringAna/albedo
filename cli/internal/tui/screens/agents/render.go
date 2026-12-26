@@ -8,6 +8,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/terminalui"
+	"albedo/cli/internal/tui/chat/started"
 
 	"albedo/cli/internal/terminalclient/chrome"
 
@@ -20,6 +21,10 @@ func nodeState(n *agentNode) string {
 		return "that's you"
 	case n.closed:
 		return "closed"
+	case n.blocked != "":
+		return "blocked"
+	case n.closedOut():
+		return "archived"
 	case n.session.Status.Phase != nil:
 		switch *n.session.Status.Phase {
 		case daemon.PhasePreparing:
@@ -122,6 +127,13 @@ func (m *Model) paneHeader() []string {
 	return append(rows, live)
 }
 
+func plural(n int, what string) string {
+	if n != 1 {
+		what += "s"
+	}
+	return fmt.Sprintf("%d %s", n, what)
+}
+
 // providerCall words what the provider reported for an agent's latest call, or
 // is empty when no call was reported.
 func providerCall(usage *daemon.Usage) string {
@@ -146,7 +158,7 @@ func (m *Model) foldPane(f *agentFold, width int) []string {
 		glyph, verb = "▾ ", "enter or ← folds them"
 	}
 	rows := []string{
-		chrome.DefaultStyles.Faint.Render(glyph) + chrome.DefaultStyles.Bold.Render(fmt.Sprintf("%d closed agents", len(f.members))),
+		chrome.DefaultStyles.Faint.Render(glyph) + chrome.DefaultStyles.Bold.Render(plural(len(f.members), "closed agent")),
 		chrome.DefaultStyles.Faint.Render(ansi.Truncate("under "+chrome.SingleLine(m.label(f.parent, ""))+" · "+verb, width, "…")),
 		"",
 	}
@@ -178,8 +190,10 @@ func (m *Model) pane(height int) []string {
 func drawTail(line tailLine, width, limit int) []string {
 	gutter, inner := "", width
 	format := func(s ...string) string { return strings.Join(s, "") }
+	text := line.text
 	switch line.kind {
 	case tailText:
+		text = started.Names(text)
 	case tailThinking:
 		format = func(s ...string) string { return chrome.DefaultStyles.Faint.Render(chrome.AnsiItalic + s[0]) }
 	case tailCode:
@@ -189,7 +203,7 @@ func drawTail(line tailLine, width, limit int) []string {
 	case tailMeta:
 		format = chrome.DefaultStyles.Faint.Render
 	}
-	wrapped := ansi.Hardwrap(line.text, max(8, inner), true)
+	wrapped := ansi.Hardwrap(text, max(8, inner), true)
 	start := len(wrapped)
 	for range limit {
 		index := strings.LastIndexByte(wrapped[:start], '\n')
@@ -244,6 +258,9 @@ func (m *Model) renderCanvas(width, height int) []string {
 	m.graphHeight = height
 	if height == 0 {
 		return nil
+	}
+	if !m.graph {
+		return m.renderList(width, height)
 	}
 	canvas := newCanvas(width, height, m.graphOffset(height))
 	m.drawEdges(canvas)
@@ -342,7 +359,7 @@ func (m *Model) hints() []chrome.Hint {
 	if m.input.Value() != "" {
 		verb, exit = "send", "clear draft"
 	}
-	hints := []chrome.Hint{{Key: "tab", Does: "next agent"}, {Key: "enter", Does: verb}, {Key: "ctrl+r", Does: "rename"}, {Key: "ctrl+x", Does: "delete"}, {Key: "ctrl+f", Does: "find"}, {Key: "esc", Does: exit}}
+	hints := []chrome.Hint{{Key: "tab", Does: "next agent"}, {Key: "enter", Does: verb}, {Key: "ctrl+r", Does: "rename"}, {Key: "ctrl+x", Does: "delete"}, {Key: "ctrl+f", Does: "find"}, {Key: "ctrl+t", Does: m.otherView()}, {Key: "esc", Does: exit}}
 	if f := m.folds[m.selected]; f != nil {
 		hints = []chrome.Hint{{Key: "tab", Does: "next agent"}, {Key: "enter", Does: "show"}, {Key: "ctrl+f", Does: "find"}, {Key: "esc", Does: exit}}
 		if f.open {

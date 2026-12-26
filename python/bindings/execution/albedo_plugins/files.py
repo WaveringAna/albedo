@@ -26,8 +26,8 @@ import albedo_hook as hook
 import albedo_trace
 from albedo_api import HostError, HostSlot, PythonApi, Text, scoped_host
 from albedo_file_values import Rows, refuse_listing
-from albedo_passages import answer, asked, relevance, shown, stems
 from albedo_plugins import run as jobs
+lazy from albedo_passages import answer, asked, relevance, shown, stems
 
 _STATE = HostSlot("files")
 

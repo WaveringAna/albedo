@@ -329,6 +329,20 @@ export async function listChildren(
   return page.items;
 }
 
+/** Every session a session started, its child agents and the root peers alike, with their own status. */
+export async function listStarted(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<Session[]> {
+  const page = unwrap(
+    await apiClient.GET('/sessions', {
+      params: { query: { started_by: sessionId, limit: 200 } },
+      signal,
+    }),
+  );
+  return page.items;
+}
+
 /** A whole family: the root session and every agent under it, however deep, with their own status. */
 export async function listFamily(
   rootId: string,

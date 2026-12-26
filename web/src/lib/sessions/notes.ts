@@ -61,7 +61,7 @@ export function windowName(board: Board, window: string): string {
     return `the artifact “${artifacts.get(node.artifact!)?.title ?? '…'}”`;
   if (node.kind === 'display') return `“${node.title || 'display'}” in ${name}`;
   if (node.kind === 'trace') return `the trace of ${name}`;
-  if (node.kind === 'agents') return `the agents of ${name}`;
+  if (node.kind === 'agents') return `the sessions ${name} started`;
   if (node.kind === 'extensions') return `the extensions of ${name}`;
   if (node.kind === 'chip')
     return `the ${node.chip === 'model' ? 'context' : node.chip} of ${name}`;
