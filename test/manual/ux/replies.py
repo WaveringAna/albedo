@@ -292,7 +292,8 @@ await questions.suggest([
      "description": "Pushed yesterday, nobody has read it.",
      "model": model, "worktree": True},
     {"name": "Work in a missing folder", "task": "Say hi, then stop.",
-     "description": "Its folder does not exist.", "model": model, "cwd": "/nowhere"},
+     "description": "Its folder does not exist.", "model": model,
+     "cwd": "/nowhere/a-folder-whose-path-is-longer-than-the-dock-is-wide/repository"},
 ])"""
 
 _ASK_REPLIES: tuple[tuple[str, Callable[[], Reply]], ...] = (

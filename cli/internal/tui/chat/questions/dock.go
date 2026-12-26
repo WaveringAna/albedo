@@ -870,7 +870,11 @@ func (d *Dock) dockHintRows(set *daemon.QuestionSet, width int, list ...chrome.H
 		out = append(out, chrome.DefaultStyles.Error.Render(ansi.Truncate("  "+d.errMsg, width, "…")))
 	}
 	if len(set.Questions) == 1 || d.review {
-		list = append(list, chrome.Hint{Key: "ctrl+d", Does: "dismiss"})
+		dismiss := chrome.Hint{Key: "ctrl+d", Does: "dismiss"}
+		if suggests(set) {
+			dismiss.Does = "dismiss all"
+		}
+		list = append(list, dismiss)
 	}
 	esc := chrome.Hint{Key: "esc", Does: "hide"}
 	if d.typing && !d.review && len(set.Questions[d.qIdx].Options) > 0 {

@@ -45,12 +45,18 @@ work.
 
 Click a suggestion, or press its number, to start it in a session of its own.
 You can start several. Each row shows the model and whether the session gets its
-own worktree. The session starts at once with the task Albedo wrote for it.
+own worktree. The session starts at once with the task Albedo wrote for it. When
+it finishes or has a question, it goes back to the Albedo that suggested it,
+which tells you.
+
+Dismiss one you do not want with its × in the web client or Ctrl+X in the
+terminal client. You can still start it while the others are open. **Dismiss
+all** clears the whole list.
 
 You can add a note to any suggestion, with the pencil in the web client or Space
-in the terminal client. Send it with the start, with a no, or on its own. A note
-on its own goes to the session that made the suggestion. Albedo's other
-questions take a note the same way, with or without an answer.
+in the terminal client. Send it with the start, with the dismissal, or on its
+own. A note on its own goes to the session that made the suggestion. Albedo's
+other questions take a note the same way, with or without an answer.
 
 ## Isolated worktrees
 

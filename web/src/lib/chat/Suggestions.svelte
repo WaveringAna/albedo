@@ -1,8 +1,8 @@
 <!--
   Sessions an agent suggested. Pressing a row has the daemon start that
   session as the agent defined it, with no turn between. Beside it the person
-  can say no, or write a note that goes with the start, with the no, or to the
-  agent alone.
+  can dismiss it, or write a note that goes with the start, with the dismissal,
+  or to the agent alone.
 -->
 <script lang="ts">
   import { tick } from 'svelte';
@@ -98,7 +98,7 @@
                 working
               </span>
             {:else if row.state === 'declined'}
-              declined
+              dismissed
             {:else}
               <Icon
                 name={row.state === 'failed' ? 'refresh-cw' : 'arrow-right'}
@@ -119,8 +119,8 @@
             <Button
               variant="ghost"
               icon="x"
-              label="decline {row.name}"
-              title="No"
+              label="dismiss {row.name}"
+              title="Dismiss"
               onclick={() => void reply(row.index, true)}
             />
           {/if}
@@ -154,7 +154,7 @@
               disabled={!row.note.trim()}
               onclick={() => void reply(row.index, true)}
             >
-              no, with the note
+              dismiss with the note
             </Button>
             <Button
               variant="primary"
@@ -176,6 +176,8 @@
 <style>
   .suggestions {
     display: grid;
+    /* a long path is cut short instead of widening every row past the dock */
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-3);
     max-height: min(480px, 50vh);
     margin: -4px;

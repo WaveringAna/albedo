@@ -161,14 +161,14 @@ func (d *Dock) suggestionRows(set *daemon.QuestionSet, width int, terse bool) []
 		return append(rows, "", ansi.Truncate(chrome.KeyHints(
 			chrome.Hint{Key: "enter", Does: "start with it"},
 			chrome.Hint{Key: "tab", Does: "just send it"},
-			chrome.Hint{Key: "ctrl+x", Does: "say no with it"},
+			chrome.Hint{Key: "ctrl+x", Does: "dismiss with it"},
 			chrome.Hint{Key: "esc", Does: "back"},
 		), width, "…"))
 	}
 	return append(rows, d.dockHintRows(set, width,
 		chrome.Hint{Key: "enter", Does: "start"},
 		chrome.Hint{Key: "space", Does: "note"},
-		chrome.Hint{Key: "ctrl+x", Does: "no"},
+		chrome.Hint{Key: "ctrl+x", Does: "dismiss"},
 		chrome.Hint{Key: chrome.VerticalKeys, Does: "select"},
 	)...)
 }
@@ -236,7 +236,7 @@ func suggestionNote(state string) string {
 	case startFailed:
 		return "failed, enter tries again"
 	case startDeclined:
-		return "declined"
+		return "dismissed"
 	default:
 		return ""
 	}

@@ -616,7 +616,10 @@ questions.push({
         suggestion(
           'Decide whether to keep trace exports',
           'conflicts with main in 39 files',
-          { worktree: false, effort: 'high' },
+          {
+            effort: 'high',
+            cwd: '/home/ana/projects/a-folder-whose-path-runs-past-the-dock',
+          },
         ),
         suggestion(
           'Land omp as an outside agent',

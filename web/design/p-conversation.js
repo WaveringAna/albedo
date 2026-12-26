@@ -227,7 +227,7 @@ export default [
     id: 'suggestions',
     isNew: true,
     title: 'suggested sessions',
-    lede: 'work an agent found, each ready to start. one press starts that session as the agent wrote it, and the row says how it went. a note can go with the start, with a no, or on its own.',
+    lede: 'work an agent found, each ready to start. one press starts that session as the agent wrote it, and the row says how it went. a note can go with the start, with a dismissal, or on its own.',
     demo: live('demo'),
     do: [
       'start the name with a verb and give one fact that helps choose',

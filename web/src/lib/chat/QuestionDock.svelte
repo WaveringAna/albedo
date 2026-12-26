@@ -348,7 +348,7 @@
           disabled={questions.submitting}
           onclick={() => void questions.dismiss(set)}
         >
-          dismiss
+          {suggesting ? 'dismiss all' : 'dismiss'}
         </Button>
         {#if !suggesting}
           <span class="spacer"></span>
