@@ -761,10 +761,13 @@ export function buildSectionFromPicked(options: {
   };
 }
 
-/** Reconciles an undo/redo step's saved layout against the windows currently open. */
+/**
+ * Reconciles an undo/redo step's saved layout against the windows open `now`.
+ * One the layout does not know opened by itself since, and stays where it is.
+ */
 export function reconcileStepLayout(
   layout: Layout,
-  windows: Record<string, Window>,
+  now: { root: Tile; floats: Float[]; windows: Record<string, Window> },
   placeNew: (
     root: Tile,
     id: string,
@@ -772,6 +775,7 @@ export function reconcileStepLayout(
     height: number | undefined,
   ) => Tile,
 ): { root: Tile; floats: Float[] } {
+  const { windows } = now;
   let root = layout.root;
   for (const window of windowsIn(root))
     if (!windows[window]) root = removeWindow(root, window);
@@ -782,7 +786,16 @@ export function reconcileStepLayout(
   ]);
   for (const window of Object.values(windows)) {
     if (shown.has(window.id)) continue;
-    if (window.type === 'note')
+    const float = now.floats.find(({ tile }) => tile.window === window.id);
+    const at = holderOf(now.root, window.id);
+    if (float) floats.push(float);
+    else if (
+      at?.placed.tile.kind === 'leaf' &&
+      find(root, at.canvas.id)?.kind === 'canvas'
+    ) {
+      const { tile, z: _, ...rect } = at.placed;
+      root = place(root, at.canvas.id, tile, rect);
+    } else if (window.type === 'note')
       floats.push({
         tile: leaf(window.id),
         ...findFloatSpot(),

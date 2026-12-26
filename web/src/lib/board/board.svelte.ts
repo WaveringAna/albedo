@@ -72,7 +72,7 @@ import {
   spotOfPane,
   ungroupOnCanvas,
 } from './layout-ops';
-import { forgetSavedBoard, loadBoard, saveBoard } from './storage';
+import { forgetSavedBoard, loadBoard, SharedBoard } from './storage';
 import {
   adoptedWidth,
   AGENTS,
@@ -113,6 +113,7 @@ import {
   type NoteWindow,
   type Pane,
   type Place,
+  type Saved,
   type Target,
   type Window,
   type WindowSummary,
@@ -252,29 +253,44 @@ export class Board {
     this.floats = saved.floats;
     this.#left = saved.left;
     this.away = saved.away;
-    const key = `albedo.board.v3:${id}`;
+    const now = () => {
+      // Read either way, so the save follows the root once a lift ends.
+      const { windows, floats, away, root: shown } = this;
+      const root = this.#camera.stamp(this.#before ?? shown);
+      return { windows, root, floats, left: this.#left, away };
+    };
+    const shared = new SharedBoard(id, saved, now, (next) => this.#share(next));
     this.#stop = $effect.root(() => {
+      $effect(() => shared.follow());
       $effect(() => {
-        const { windows, floats, away, root: shown } = this;
-        const views = this.#camera.snapshot();
-        const left = this.#left;
-        // Read either way, so the save follows the root once a lift ends.
-        const currentRoot = this.#before ?? shown;
+        now();
         clearTimeout(this.#save);
-        this.#save = setTimeout(
-          () =>
-            saveBoard(key, {
-              windows,
-              root: currentRoot,
-              views,
-              floats,
-              left,
-              away,
-            }),
-          250,
-        );
+        this.#save = setTimeout(() => shared.save(), 250);
       });
     });
+  }
+
+  /** Shows the board as another page left it. Not while a window is carried, whose place is not in the layout. */
+  #share(next: Saved): boolean {
+    if (this.lifted) return false;
+    const { settings } = this.windows;
+    // Edits not yet saved keep it open, as they do when it is closed here.
+    if (settings && !next.windows.settings && !this.canClose(['settings']))
+      next.windows.settings = settings;
+    const { root, floats } = reconcileStepLayout(
+      next,
+      { root: this.root, floats: this.floats, windows: next.windows },
+      (at, window, width, height) => this.#placeNew(at, window, width, height),
+    );
+    const gone = Object.keys(this.windows).filter((id) => !next.windows[id]);
+    for (const id of gone) this.#dismissed.add(id);
+    this.#close(gone, false);
+    this.windows = next.windows;
+    this.root = root;
+    this.floats = floats;
+    this.#left = next.left;
+    this.away = next.away;
+    return true;
   }
 
   /**
@@ -1713,7 +1729,7 @@ export class Board {
     };
     const reconciled = reconcileStepLayout(
       layout,
-      this.windows,
+      this,
       (root, windowId, width, height) =>
         this.#placeNew(root, windowId, width, height),
     );

@@ -486,13 +486,13 @@ connection at a time, and a second tab waits for the first tab to close before
 connecting on its own.
 
 The workspace must not load before the tab holds the connection. Its boards read
-browser storage when their module loads and save changes after 250 ms, so a
-waiting tab that loaded them early would later save an old board over the first
-tab's work. [`main.ts`](../web/src/main.ts) therefore resolves the route from
-the page first and imports only that route's component (the pairing gate on a
-paired page, `Popout` and `popouts.svelte` for `?pop=`, or `App`). A `?pop=`
-address is only a key to a record the opener left in `sessionStorage`, so a link
-from elsewhere opens the workspace and no window of its choosing.
+browser storage when their module loads and save changes after 250 ms, and a
+waiting tab has no use for the boards it would load early.
+[`main.ts`](../web/src/main.ts) therefore resolves the route from the page first
+and imports only that route's component (the pairing gate on a paired page,
+`Popout` and `popouts.svelte` for `?pop=`, or `App`). A `?pop=` address is only
+a key to a record the opener left in `sessionStorage`, so a link from elsewhere
+opens the workspace and no window of its choosing.
 [`PairedApp.svelte`](../web/src/PairedApp.svelte) imports `App` only when the
 gate shows the workspace. Do not import a module that reaches the boards from
 startup or from the pairing gate.
@@ -2025,6 +2025,29 @@ settings pane the status and its buttons move to a line of their own.
 The [HTTP API behavior guide](../docs/http-api-design.md) defines the browser
 client's ordering and recovery obligations, while
 [OpenAPI](../docs/openapi.yaml) owns its wire shapes.
+
+## One board in several tabs
+
+Tabs of one browser with the same board open share one saved record.
+`SharedBoard` in [`storage.ts`](../web/src/lib/board/storage.ts) keeps the board
+as the tab last saved it or took it in. When another tab saves, and again before
+each save of its own, the tab compares both with that copy and puts its own
+changes on what is saved.
+
+- A window goes only when a tab closed it. The record keeps the time of the last
+  200 closings and note edits, so a window missing without one was unknown to
+  the tab that saved, and stays. For a note closed in one tab and written in
+  another, the later wins.
+- A window one tab moved on a canvas stays moved. If two tabs moved the same
+  window, the last to save wins. Two tabs that save before either has seen the
+  other's save can lose one of their moves, but no window.
+- When both rearranged tiles, the arrangement already saved wins and other
+  windows are placed anew.
+- Each tab keeps its own canvas views, selection and undo history. A window that
+  did not change keeps its object, so what it shows does not load again.
+- Nothing is taken in while a window is being carried.
+
+The list of boards is not shared this way: the last tab to change it wins.
 
 ## Board parking and catalog cache
 

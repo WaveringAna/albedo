@@ -16,7 +16,9 @@ import {
 import {
   canvases,
   cleaned,
+  nodeIdOf,
   NOTE,
+  placedNodeOf,
   SIZE,
   sizeOf,
   sizesItself,
@@ -116,7 +118,7 @@ function named(tile: Tile): Tile {
   return tile;
 }
 
-export function loadBoard(id: string): Saved {
+export function loadBoard(id: string): Shared {
   const saved = read(`albedo.board.v3:${id}`);
   if (
     !saved ||
@@ -210,7 +212,8 @@ export function loadBoard(id: string): Saved {
       root: awayRoot,
     };
   }
-  return { windows, root, floats, left, away };
+  const { changed } = saved as Partial<Shared>;
+  return { windows, root, floats, left, away, changed };
 }
 
 /** The tree with each canvas's view as it now stands. */
@@ -226,20 +229,121 @@ export function withViews(root: Tile, views: Record<string, Viewport>): Tile {
   return next;
 }
 
-export function saveBoard(
-  key: string,
-  state: Saved & { views: Record<string, Viewport> },
-): void {
-  localStorage.setItem(
-    key,
-    JSON.stringify({
-      windows: state.windows,
-      root: withViews(state.root, state.views),
-      floats: state.floats,
-      left: state.left,
-      away: state.away,
-    }),
-  );
+/** A board as saved. `changed` is when each window was last closed, or each note written in: a window missing from it and from `windows` was never known to the page that saved. */
+type Shared = Saved & { changed?: Record<string, number> };
+
+/** Whether two parts of a board match, but for the canvases' views, which are each page's own. */
+function same(a: unknown, b: unknown): boolean {
+  const text = (part: unknown) =>
+    JSON.stringify(part, (key, value) => (key === 'viewport' ? 0 : value));
+  return text(a) === text(b);
+}
+
+/** What this page and another made of `base`, as one board. A window goes only when one of them closed it. */
+function joined(base: Saved, mine: Shared, theirs: Shared): Saved {
+  /** Mine when nothing differs, so what shows it does not start again. */
+  const pick = <T>(was: T, own: T, other: T, both = own): T => {
+    if (same(own, other) || same(other, was)) return own;
+    return same(own, was) ? other : both;
+  };
+  const windows: Record<string, Window> = {};
+  for (const id of Object.keys({ ...theirs.windows, ...mine.windows })) {
+    const [own, other, was] = [mine, theirs, base].map((at) => at.windows[id]);
+    const [here, gone] = own ? [mine, theirs] : [theirs, mine];
+    if (own && other) windows[id] = pick(was, own, other);
+    else if ((gone.changed?.[id] ?? 0) <= (here.changed?.[id] ?? 0))
+      windows[id] = own ?? other;
+  }
+  let moved = theirs.root;
+  for (const canvas of canvases(mine.root))
+    for (const placed of canvas.children) {
+      const { x, y, width, height } = placed;
+      const was = placedNodeOf(base.root, nodeIdOf(placed))?.placed;
+      if (
+        !was ||
+        same([x, y, width, height], [was.x, was.y, was.width, was.height])
+      )
+        continue;
+      moved = update(moved, canvas.id, (tile) => ({
+        ...(tile as Canvas),
+        children: (tile as Canvas).children.map((child) =>
+          nodeIdOf(child) === nodeIdOf(placed)
+            ? { ...child, x, y, width, height }
+            : child,
+        ),
+      }));
+    }
+  const views = canvases(mine.root).map(({ id, viewport }) => [id, viewport]);
+  return {
+    windows,
+    root: withViews(
+      pick(base.root, mine.root, theirs.root, moved),
+      Object.fromEntries(views),
+    ),
+    floats: pick(base.floats, mine.floats, theirs.floats),
+    left: pick(base.left, mine.left, theirs.left),
+    away: pick(base.away, mine.away, theirs.away),
+  };
+}
+
+/** The saved record of one board, which every page with that board open writes. `now` is the board here, and `show` shows it as another page left it, or is false when it cannot. */
+export class SharedBoard {
+  #key: string;
+  /** The board as this page last saved it or took it in. */
+  #base: Shared;
+
+  constructor(
+    private id: string,
+    loaded: Shared,
+    private now: () => Saved,
+    private show: (next: Saved) => boolean,
+  ) {
+    this.#key = `albedo.board.v3:${id}`;
+    this.#base = loaded;
+  }
+
+  /** Follows what other pages save. Returns how to stop. */
+  follow(): () => void {
+    const heard = ({ key }: StorageEvent) => {
+      if (key !== this.#key || !this.#take()) return;
+      // Written over something of this page's that it had not seen.
+      if (!same(this.now(), { ...this.#base, changed: undefined })) this.save();
+    };
+    addEventListener('storage', heard);
+    return () => removeEventListener('storage', heard);
+  }
+
+  save() {
+    if (!this.#take()) return;
+    this.#base = this.#own();
+    localStorage.setItem(this.#key, JSON.stringify(this.#base));
+  }
+
+  /** The board here, with a time for what was closed or written since `#base`. */
+  #own(): Shared {
+    const now = this.now();
+    const changed = { ...this.#base.changed };
+    for (const [id, was] of Object.entries(this.#base.windows)) {
+      const open = now.windows[id];
+      if (!open || (was.type === 'note' && !same(open, was)))
+        changed[id] = Date.now();
+    }
+    const times = Object.entries(changed).sort(([, a], [, b]) => a - b);
+    return { ...now, changed: Object.fromEntries(times.slice(-200)) };
+  }
+
+  /** Brings what is saved now into this page's board, under what changed here. */
+  #take(): boolean {
+    if (!localStorage.getItem(this.#key)) return true;
+    const [{ changed, ...mine }, theirs] = [this.#own(), loadBoard(this.id)];
+    const next = joined(this.#base, { ...mine, changed }, theirs);
+    if (!same(mine, next) && !this.show(next)) return false;
+    const times = { ...changed };
+    for (const [id, at] of Object.entries(theirs.changed ?? {}))
+      times[id] = Math.max(at, times[id] ?? 0);
+    this.#base = { ...theirs, changed: times };
+    return true;
+  }
 }
 
 export function forgetSavedBoard(id: string): void {
