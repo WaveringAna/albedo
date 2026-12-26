@@ -29,6 +29,7 @@ import hypothesis_profiles
 import subproc
 import wait
 from albedo_plugins.browser import (
+    launch,
     one,
     paths,
     pixels,
@@ -584,13 +585,16 @@ def test_spawn_launches_the_documented_executable(
             home_shell=home_shell,
             chromium=chromium,
         )
-        with mock.patch.dict(os.environ, env):
+        # A browser installed on this machine is not one of the fakes.
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(launch, "_platform_chrome_candidates", return_value=[]),
+        ):
             try:
                 found = _executable(requested.get("argument"), headless=headless)
             except LaunchError as error:
                 assert error.details["reason"] == "executable_not_found"
-                if sys.platform != "darwin" or explicit:
-                    assert expected is None
+                assert expected is None
             else:
                 assert Path(found) == expected
 

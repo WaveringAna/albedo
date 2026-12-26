@@ -149,7 +149,9 @@ func TestCtrlClickOpensTheNamedFileInTheEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = root.Close() }()
-	pipe, err := root.OpenFile("opened", os.O_RDWR|syscall.O_NONBLOCK, 0)
+	// Opened for both ends, so neither open waits. Go cannot poll a pipe on
+	// macOS, so a non-blocking read there fails instead of waiting.
+	pipe, err := root.OpenFile("opened", os.O_RDWR, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

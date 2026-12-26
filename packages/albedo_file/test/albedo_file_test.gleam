@@ -137,8 +137,12 @@ pub fn info_list_skips_non_utf8_and_maps_errors_test() -> Nil {
   let home_bytes = bit_array.from_string(home)
   let raw_invalid = <<home_bytes:bits, "/", 0xFF, 0xFE>>
   let raw_mixed = <<home_bytes:bits, "/pre", 0xFF, "post">>
-  let assert True = write_raw_path(raw_invalid, <<"bad1">>) == ok()
-  let assert True = write_raw_path(raw_mixed, <<"bad2">>) == ok()
+  // APFS refuses names that are not UTF-8, so macOS has none to skip.
+  let stores_invalid = os_type().1 != atom.create("darwin")
+  let wrote_invalid = write_raw_path(raw_invalid, <<"bad1">>) == ok()
+  let wrote_mixed = write_raw_path(raw_mixed, <<"bad2">>) == ok()
+  assert wrote_invalid == stores_invalid
+  assert wrote_mixed == stores_invalid
   let plain = albedo_file.join(home, "plain.txt")
   let utf8_name = albedo_file.join(home, "café.txt")
   let kanji_name = albedo_file.join(home, "日本語.txt")
@@ -162,9 +166,17 @@ pub fn info_list_skips_non_utf8_and_maps_errors_test() -> Nil {
     })
   assert process.receive(warnings, 0) == Error(Nil)
   let assert Ok(names) = listed
-  assert list.sort(names, string.compare)
-    == ["café.txt", "plain.txt", "日本語.txt"]
-  assert info.list_strict(home) == Error(info.Unreadable(atom.create("eilseq")))
+  let sorted = ["café.txt", "plain.txt", "日本語.txt"]
+  assert list.sort(names, string.compare) == sorted
+  let strict = info.list_strict(home)
+  case stores_invalid {
+    True -> {
+      assert strict == Error(info.Unreadable(atom.create("eilseq")))
+    }
+    False -> {
+      assert result.map(strict, list.sort(_, string.compare)) == Ok(sorted)
+    }
+  }
   let clean_dir = albedo_file.join(home, "clean")
   assert albedo_file.make_directory(clean_dir) == Ok(Nil)
   assert albedo_file.write(albedo_file.join(clean_dir, "café.txt"), <<"ok">>)
@@ -1012,6 +1024,8 @@ fn scratch(run: fn(String) -> Nil) -> Nil {
     <> "-"
     <> int.to_string(unique_integer([atom.create("positive")]))
   let assert True = make_dir(home) == ok()
+  // /tmp is itself a link on macOS, which would add a hop to every path.
+  let assert Ok(home) = albedo_file.canonicalize(home)
   albedo_protect.finally(fn() { run(home) }, fn() {
     let _ = del_dir_r(home)
     Nil

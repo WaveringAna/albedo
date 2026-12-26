@@ -186,7 +186,8 @@ def test_a_frame_nested_past_the_reader_is_refused_as_invalid() -> None:
     """A host reply holding deeply nested data is valid JSON the daemon
     writes, but Python's reader recurses on it. Its RecursionError would
     escape the session, which handles only the errors of a bad stream."""
-    depth = 100_000
+    # macOS gives Python a stack that takes 100,000 levels.
+    depth = 1_000_000
     data = b'{"seq":1,"ack":0,"frame":{"type":"reply","id":"r","value":'
     data += b'{"ok":true,"value":' + b"[" * depth + b"]" * depth + b"}}}"
     stream = io.BytesIO(struct.pack(">I", len(data)) + data)

@@ -15,7 +15,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
-ROOT = Path(os.environ.get("ALBEDO_TEST_TMP", "/tmp/albedo-tests"))
+# Resolved because code under test reports real paths, and /tmp is a link on macOS.
+ROOT = Path(os.environ.get("ALBEDO_TEST_TMP", "/tmp/albedo-tests")).resolve()
 
 
 def claim(name: str) -> Path:

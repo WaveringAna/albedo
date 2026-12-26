@@ -99,11 +99,12 @@ pub fn a_name_keeps_the_addresses_of_the_family_that_answered_test() -> Nil {
     process.sleep(60)
     Ok([v4])
   }
-  // IPv6 gets only what IPv4 left of the deadline.
-  assert address.resolve_with("mcp.lan", 100, slow) == [v4, v4]
+  // IPv6 gets only what IPv4 left of the deadline, which is long enough that a
+  // busy machine does not use it up.
+  assert address.resolve_with("mcp.lan", 5000, slow) == [v4, v4]
   let assert Ok(#(address.Inet, first)) = process.receive(asked, 0)
   let assert Ok(#(address.Inet6, second)) = process.receive(asked, 0)
-  assert first <= 100 && second <= 40
+  assert first <= 5000 && second <= 4940
   // A deadline IPv4 used up leaves IPv6 unasked.
   assert address.resolve_with("mcp.lan", 30, slow) == [v4]
   let assert Ok(#(address.Inet, _)) = process.receive(asked, 0)

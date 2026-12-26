@@ -677,6 +677,15 @@ fn make_symlink(target: String, link: String) -> Dynamic
 @external(erlang, "file", "write_file")
 fn write_raw_name(path: BitArray, bytes: BitArray) -> Dynamic
 
+/// The atoms `os:type/0` answers with on macOS.
+type OsName {
+  Unix
+  Darwin
+}
+
+@external(erlang, "os", "type")
+fn os_type() -> #(OsName, OsName)
+
 @external(erlang, "file", "rename")
 fn rename(from: String, to: String) -> Dynamic
 
@@ -865,10 +874,17 @@ pub fn remove_refuses_what_it_cannot_read_test() -> Nil {
       wt,
       False,
     )
-  // A file whose name is not UTF-8.
-  let _ = write_raw_name(<<wt:utf8, "/x":utf8, 255>>, <<"draft":utf8>>)
-  let assert Error(worktree.Unclean(_)) =
-    provider.remove(run(clean), repo, "wt", wt, False)
+  // A file whose name is not UTF-8. APFS refuses to create one, so macOS has
+  // none to find.
+  case os_type() == #(Unix, Darwin) {
+    True -> Nil
+    False -> {
+      let _ = write_raw_name(<<wt:utf8, "/x":utf8, 255>>, <<"draft":utf8>>)
+      let assert Error(worktree.Unclean(_)) =
+        provider.remove(run(clean), repo, "wt", wt, False)
+      Nil
+    }
+  }
   let assert True = worktree.is_file(wt <> "/.jj/repo")
   let _ = worktree.delete_tree(root)
   Nil

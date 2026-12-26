@@ -42,7 +42,9 @@ fn relink(target: String, link: String) -> Nil {
 fn root() -> String {
   let path = "/tmp/albedo-skill-files-" <> ids.random_hex(8)
   let assert Ok(Nil) = albedo_file.ensure_directory(path)
-  path
+  // Skills report real paths, and /tmp is a link on macOS.
+  let assert Ok(real) = albedo_file.canonicalize(path)
+  real
 }
 
 fn write(path: String, text: String) -> String {

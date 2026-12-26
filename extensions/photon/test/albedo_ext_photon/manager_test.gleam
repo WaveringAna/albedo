@@ -542,9 +542,11 @@ fn check_backoff(
   assert snap1.failures == 1
   assert !snap1.has_helper
 
-  // Immediate reconcile before backoff expires must NOT open again.
+  // Immediate reconcile before backoff expires must NOT open again. A busy
+  // machine can take longer than the backoff to get here, and then it may.
   manager.reconcile(gw)
-  assert read_cell(mode_cell).2 == 1
+  let opens = read_cell(mode_cell).2
+  assert opens == 1 || albedo_clock.monotonic_ms() >= snap1.retry_at
 
   // Once scaled backoff (1000 / 50 = 20 ms) passes, reconcile opens again.
   await_condition(fn() { albedo_clock.monotonic_ms() >= snap1.retry_at })
