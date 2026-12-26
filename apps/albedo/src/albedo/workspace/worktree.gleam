@@ -15,6 +15,7 @@ import albedo/workspace/local_run
 import albedo_bytes/digest
 import albedo_bytes/scalars
 import albedo_clock
+import albedo_file
 import albedo_sdk/follow
 import albedo_sdk/location
 import albedo_sdk/settings
@@ -496,7 +497,7 @@ pub fn remove(
   use _ <- result.try(storage.permit(ledger, module, "remove"))
   use wt <- result.try(find(ledger, providers, cwd, target))
   use <- bool.guard(
-    !string.starts_with(wt.path, base_dir() <> "/"),
+    !is_inside(base_dir(), wt.path),
     Error(
       "cannot remove external worktree outside "
       <> base_dir()
@@ -638,6 +639,16 @@ fn sessions_in(
   case wt.session {
     Some(id) -> [id, ..ids]
     None -> ids
+  }
+}
+
+/// Whether `path` is below `directory`. jj and git report real paths, so a
+/// directory reached through a symbolic link also matches by its real path.
+pub fn is_inside(directory: String, path: String) -> Bool {
+  string.starts_with(path, directory <> "/")
+  || case albedo_file.canonicalize(directory) {
+    Ok(real) -> string.starts_with(path, real <> "/")
+    Error(_) -> False
   }
 }
 

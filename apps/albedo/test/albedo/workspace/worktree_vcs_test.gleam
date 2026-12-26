@@ -10,6 +10,7 @@ import albedo_ext_jj/extension as jj
 import albedo_ext_work/extension as work_extension
 import albedo_ext_work/generated/sql/ledger_sql
 import albedo_ext_work/ledger as work
+import albedo_file
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/renderer
@@ -421,6 +422,21 @@ pub fn jj_remove_leaves_a_renamed_workspace_alone_test() -> Nil {
     assert string.split(names, "\n") |> list.contains("moved")
     assert string.split(names, "\n") |> list.contains("made")
   })
+}
+
+/// Regression: jj reports real paths, so a home behind a symbolic link refused
+/// to remove its own worktrees as external ones.
+pub fn a_linked_directory_holds_its_real_paths_test() -> Nil {
+  let base = scratch("linked-home")
+  let real = contract.join_path(base, "real")
+  let assert Ok(Nil) = contract.ensure_dir(real)
+  let link = contract.join_path(base, "link")
+  let _ = run("ln", ["-s", real, link], base)
+  let assert Ok(resolved) = albedo_file.canonicalize(real)
+  assert worktree.is_inside(link, link <> "/wt")
+  assert worktree.is_inside(link, resolved <> "/wt")
+  assert !worktree.is_inside(link, resolved <> "-other/wt")
+  assert !worktree.is_inside(link, base <> "/wt")
 }
 
 /// Regression: a clean checkout holding a tracked symbolic link removes

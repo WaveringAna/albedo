@@ -99,7 +99,9 @@ running sessions unless `force` is set. With `force`, it deletes the checkout
 even when the provider answers `Unclean`, but never when it answers `Elsewhere`.
 When the worktree's provider is not enabled, nothing can check whose the
 checkout is or what it holds, so `remove` refuses while the checkout is on disk,
-`force` included, and only drops the record of one that is gone.
+`force` included, and only drops the record of one that is gone. A path counts
+as inside `$ALBEDO_HOME/wt` by that name or by its real path, because jj and git
+report real paths when the home is reached through a symbolic link.
 
 Core deletes only the directory it found at the path before the provider looked
 ([`delete_verified`](../packages/albedo_sdk/src/albedo_sdk/worktree.gleam)): it
