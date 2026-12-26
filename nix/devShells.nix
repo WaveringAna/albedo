@@ -92,6 +92,8 @@ _: {
               uv
               python315
               cocogitto
+              # Apple's git stub fails under the DEVELOPER_DIR this shell sets.
+              git
               ruff
               nodejs
               ripgrep
