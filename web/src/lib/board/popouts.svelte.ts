@@ -10,13 +10,11 @@ import {
 import { boards } from './boards.svelte';
 import { layout } from '../ui/layout.svelte';
 import { readModelNames, readPalette, prefs } from '../ui/prefs.svelte';
-import { leaf } from '../tiles/tree';
 import { readText } from '../ui/foundation/type';
 import { paired } from '../pairing/mode';
 
 // A pane popped out of a board (a window, a section, a group, a canvas) is
-// shown by a page of its own, `/?pop=<board>&window=<the window>` or
-// `&pane=<its id>&tile=<its tile and windows>` (Popout.svelte), with its own
+// shown by a page of its own, `/?pop=<key>` (Popout.svelte), with its own
 // realm and socket, so it keeps going while the board's tab is hidden. The
 // board takes the pane off (Board.popOut) and remembers where it sat; when the
 // page closes the board puts it back (Board.bringBack) in the shape the page
@@ -37,33 +35,22 @@ type Page = NonNullable<ReturnType<typeof open>>;
 
 const params = new URLSearchParams(location.search);
 
-/** A pane's record longer than this goes to the page in sessionStorage, which a popup opened by this page starts with a copy of, and its address carries a key. */
-const LONG = 4000;
+/**
+ * Where a pane's record waits for its page. A popup this page opens starts with
+ * a copy of its sessionStorage, and no other page can write there. The address
+ * is only the key: any site can link to one, and showing a terminal window
+ * starts its shell.
+ */
+const record = (key: string) => `albedo.pop:${key}`;
+
+type Popped = { board: string; id: string; pane: Pane };
 
 /** On a popped-out pane's own page: the board it came from, the pane's id (a window's or a tile's), and the pane as it left. */
-export const popup = ((): { board: string; id: string; pane: Pane } | null => {
+export const popup = ((): Popped | null => {
   if (paired) return null;
-  const board = params.get('pop');
   try {
-    const window = params.get('window') && JSON.parse(params.get('window')!);
-    if (window)
-      return board && window.id && window.type
-        ? {
-            board,
-            id: window.id,
-            pane: { tile: leaf(window.id), windows: { [window.id]: window } },
-          }
-        : null;
-    const id = params.get('pane');
-    const tile = params.get('tile') ?? '';
-    const pane = JSON.parse(
-      tile.startsWith('@')
-        ? (sessionStorage.getItem(`albedo.pop:${tile.slice(1)}`) ?? '')
-        : tile,
-    );
-    return board && id && pane?.tile?.kind && pane.windows
-      ? { board, id, pane }
-      : null;
+    const held = sessionStorage.getItem(record(params.get('pop') ?? ''));
+    return held ? JSON.parse(held) : null;
   } catch {
     return null;
   }
@@ -96,21 +83,16 @@ export function popOut(id: string) {
     return;
   const rect = tileElement(id)?.getBoundingClientRect();
   const size = `width=${Math.round(Math.max(rect?.width ?? 0, 480))},height=${Math.round(Math.max(rect?.height ?? 0, 480))}`;
-  let query: Record<string, string> = {
-    pop: board.id,
-    window: JSON.stringify(window),
-  };
-  if (!window) {
-    const record = JSON.stringify(pane);
-    const stored = record.length > LONG ? uuidv7() : null;
-    if (stored) sessionStorage.setItem(`albedo.pop:${stored}`, record);
-    query = { pop: board.id, pane: id, tile: stored ? `@${stored}` : record };
-  }
+  const at = uuidv7();
+  const popped: Popped = { board: board.id, id, pane };
+  sessionStorage.setItem(record(at), JSON.stringify(popped));
   const page = open(
-    `${location.pathname}?${new URLSearchParams(query)}`,
+    `${location.pathname}?${new URLSearchParams({ pop: at })}`,
     `albedo:${board.id}:${id}`,
     `popup,${size}`,
   );
+  // The popup has its copy from the moment it opened.
+  sessionStorage.removeItem(record(at));
   if (!page) return;
   board.popOut(id);
   watch(board.id, id, page);

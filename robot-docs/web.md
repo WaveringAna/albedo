@@ -490,7 +490,9 @@ browser storage when their module loads and save changes after 250 ms, so a
 waiting tab that loaded them early would later save an old board over the first
 tab's work. [`main.ts`](../web/src/main.ts) therefore resolves the route from
 the page first and imports only that route's component (the pairing gate on a
-paired page, `Popout` and `popouts.svelte` for `?pop=`, or `App`).
+paired page, `Popout` and `popouts.svelte` for `?pop=`, or `App`). A `?pop=`
+address is only a key to a record the opener left in `sessionStorage`, so a link
+from elsewhere opens the workspace and no window of its choosing.
 [`PairedApp.svelte`](../web/src/PairedApp.svelte) imports `App` only when the
 gate shows the workspace. Do not import a module that reaches the boards from
 startup or from the pairing gate.
