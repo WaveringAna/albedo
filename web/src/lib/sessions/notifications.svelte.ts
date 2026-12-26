@@ -26,6 +26,11 @@ class Notifications {
   #icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
   #originalIcon = this.#icon?.href ?? '';
 
+  /** Whether this browser window is the one being used. */
+  get focused() {
+    return this.#focused;
+  }
+
   start() {
     const focus = () => {
       this.#focused = !document.hidden && document.hasFocus();

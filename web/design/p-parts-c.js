@@ -16,6 +16,8 @@ import PunchcardDemo from './live/PunchcardDemo.svelte';
 import PunchcardDemoSource from './live/PunchcardDemo.svelte?raw';
 import StatTileDemo from './live/StatTileDemo.svelte';
 import StatTileDemoSource from './live/StatTileDemo.svelte?raw';
+import SeparatorDemo from './live/SeparatorDemo.svelte';
+import SeparatorDemoSource from './live/SeparatorDemo.svelte?raw';
 import ShareCardDemo from './live/ShareCardDemo.svelte';
 import ShareCardDemoSource from './live/ShareCardDemo.svelte?raw';
 import StoryDemo from './live/StoryDemo.svelte';
@@ -206,13 +208,20 @@ export default [
     lede: 'a hairline between groups that space alone cannot separate.',
     demo: `
 <div style="width:min(360px,100%); display:grid; gap:14px"><span>above</span><hr class="sep"><span>below</span><div class="sep-label" role="separator" aria-label="yesterday">yesterday</div>
-<div style="display:flex; gap:12px; align-items:center; height:24px"><span>left</span><span class="sep" role="separator" aria-orientation="vertical"></span><span>right</span></div></div>`,
-    do: ['try more space first'],
+<div style="display:flex; gap:12px; align-items:center; height:24px"><span>left</span><span class="sep" role="separator" aria-orientation="vertical"></span><span>right</span></div></div>
+${live('demo')}`,
+    do: [
+      'try more space first',
+      'use the wavy one once in a list, for a place the reader looks for: what is new in a chat',
+    ],
     dont: ['box every group'],
     a11y: [
       'an <code>hr</code>, or <code>role="separator"</code> when it carries a label',
+      'the wave is decoration; the label says what follows',
     ],
-    tokens: ['--line'],
+    tokens: ['--line', '--accent'],
+    live: { demo: SeparatorDemo },
+    code: [['SeparatorDemo.svelte', SeparatorDemoSource]],
   },
   {
     group: C,

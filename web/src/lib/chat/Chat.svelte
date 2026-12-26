@@ -94,6 +94,7 @@
   import type { Usage } from '../transcript/context';
   import { watchFamily } from '../sessions/agents';
   import { workingBelow } from '../transcript/agentTree';
+  import { notifications } from '../sessions/notifications.svelte';
   import { sessions } from '../sessions/sessions.svelte';
   import { agentBubbleRole } from './mailRole';
   import { compose, drafts, finishNotes } from '../sessions/notes';
@@ -124,9 +125,19 @@
   import { VirtualList } from './virtual.svelte';
   import { holdBy, placeOf, type Place } from './place';
   import { ScrollPin, type ScrollSample } from './scroll-pin';
+  import {
+    firstUnseen,
+    landings,
+    lastSeen,
+    recordSeen,
+    saveSeen,
+    seenIn,
+    type Seen,
+  } from '../sessions/seen';
   import Composer from './Composer.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
   import Button from '../ui/parts/Button.svelte';
+  import Separator from '../ui/parts/Separator.svelte';
   import QueuePanel from './QueuePanel.svelte';
   import Clips from './Clips.svelte';
   import ImageGallery from './ImageGallery.svelte';
@@ -463,9 +474,11 @@
   function hover(event: PointerEvent) {
     const start = (event.target as Element).closest('.assistant, [data-end]');
     let row = start?.closest('.row') ?? null;
-    while (row && !row.firstElementChild?.matches('[data-end], .user'))
+    while (row && !row.querySelector(':scope > :is([data-end], .user)'))
       row = row.nextElementSibling;
-    hot = row?.firstElementChild?.getAttribute('data-end') ?? null;
+    hot =
+      row?.querySelector(':scope > [data-end]')?.getAttribute('data-end') ??
+      null;
   }
   const last = $derived(
     transcript.groups.findLast(
@@ -804,6 +817,73 @@
     if (!first && end.changed.files && end.turnId)
       untrack(() => review(end.key, end.turnId!, end.from));
   });
+
+  // What arrives while nobody looks at this chat goes under a "new" line. It
+  // is looked at while its page has focus and it is on screen: not in another
+  // tab of the board, behind a window that fills it or under the full-screen
+  // chat.
+  let onScreen = $state(false);
+  $effect(() => {
+    if (!scroller) return;
+    const view = scroller;
+    void boards.board?.expanded;
+    const observer = new IntersectionObserver((seen) => {
+      onScreen =
+        seen.at(-1)!.isIntersecting &&
+        view.checkVisibility({ visibilityProperty: true });
+    });
+    observer.observe(view);
+    return () => observer.disconnect();
+  });
+  const watched = $derived(
+    settled &&
+      notifications.focused &&
+      onScreen &&
+      (full || layout.phone || layout.split || !layout.focus),
+  );
+
+  /** Where the reader had got to when they last looked away, while something came after it. */
+  let left = $state.raw<Seen | null>(lastSeen(initialSession));
+  const landed = $derived(landings(transcript.entries));
+  const newFrom = $derived.by(() => {
+    if (!left || !settled) return null;
+    // Unread further back than the pages read so far: marked once they are in.
+    const first = transcript.entries[0];
+    if (transcript.more && first && first.position > left.position) return null;
+    return firstUnseen(transcript.groups, landed, left);
+  });
+
+  // A hidden page stops its stream and its reads, so on the way back what
+  // came meanwhile is still to arrive. It counts as unseen until the stream
+  // and one read have caught up, and what comes after as seen.
+  let caughtUp = $state(false);
+  $effect(() => {
+    if (!watched || caughtUp) return;
+    let gone = false;
+    const catchUp = async () => {
+      await transcript.poll().catch(() => {});
+      if (gone) return;
+      // Another window may have shown this session since.
+      left = lastSeen(initialSession);
+      if (newFrom === null) left = null;
+      caughtUp = true;
+    };
+    const wait = setTimeout(catchUp, transcript.streaming ? 0 : 3000);
+    return () => {
+      gone = true;
+      clearTimeout(wait);
+    };
+  });
+  $effect(() => {
+    if (caughtUp && watched) recordSeen(initialSession, seenIn(transcript));
+  });
+  $effect(() => {
+    if (watched || !caughtUp) return;
+    caughtUp = false;
+    saveSeen(initialSession);
+    left = lastSeen(initialSession);
+  });
+  $effect(() => () => saveSeen(initialSession));
 
   const replyLifetime = new AbortController();
   let historyStatus = $state<'loading' | 'ready' | 'failed'>('loading');
@@ -1270,6 +1350,7 @@
     observedAnswer?: string,
   ) {
     pinNow();
+    left = null;
     const board = boards.board;
     if (!board || !going.length)
       return transcript.send(text, images, files, observedAnswer);
@@ -1765,6 +1846,9 @@
         {#each drawn as item (item.key)}
           {@const group = transcript.groups[item.index]}
           <div class="row" data-index={item.index} data-key={item.key}>
+            {#if item.key === newFrom}
+              <div class="new"><Separator label="new" /></div>
+            {/if}
             {#if group.kind === 'user'}
               {@const unseen =
                 group.state === 'sending' || group.state === 'sent'}
@@ -2686,6 +2770,9 @@
   }
   .rows {
     gap: inherit;
+  }
+  .new {
+    margin-block: var(--space-4) var(--space-6);
   }
   .skeleton {
     position: absolute;

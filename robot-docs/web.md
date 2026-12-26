@@ -1295,6 +1295,31 @@ Returning to the browser does not clear other chats. The browser title and
 favicon count the same unread sessions. These cues need no system-notification
 permission and reset on page reload.
 
+### New text in a chat
+
+A chat marks the first thing that arrived while nobody looked at it with a "new"
+[`Separator`](../web/src/lib/ui/parts/Separator.svelte).
+[`Chat.svelte`](../web/src/lib/chat/Chat.svelte) counts a chat as looked at
+while its browser window has focus and the chat is on screen, so another browser
+tab or window, a closed chat, a hidden pane tab and a board under the
+full-screen chat all count as away. A chat beside the selected one is still
+looked at. Scrolling up is not looking away: "see new messages" covers that.
+
+[`seen.ts`](../web/src/lib/sessions/seen.ts) records how far each session was
+shown: the last history position, and how much reply text, thinking and running
+calls followed it. Text that was read while it streamed is therefore not new
+once it commits, and a reply that grew is. Your own messages, sign-offs and
+further steps on work already shown never start the new part. The place is kept
+in memory and saved to `localStorage` when the reader looks away, so it survives
+a closed chat or page for 30 days in that browser. Other browsers keep their
+own.
+
+A hidden page stops its stream and its history reads. On the way back the chat
+waits for the stream and one history read before it counts what it shows as
+seen. The line stays until the reader looks away again or sends a message. When
+the last place read is further back than the loaded pages, the line appears once
+the page holding it loads.
+
 ## Chat attachments
 
 ### Composer layout and file limits
