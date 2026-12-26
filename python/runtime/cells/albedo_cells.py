@@ -668,8 +668,9 @@ def display(
 
 async def end_turn(reason: str = "", *, force: bool = False) -> None:  # noqa: ARG001  # kept for compatibility; not sent anywhere
     """End this turn without user-facing output. Refuses if the current cell
-    has stdout/stderr output or attached media, unless `force=True`.
-    `reason` is not sent anywhere."""
+    has stdout/stderr output or attached media, unless `force=True`. The turn
+    goes on when another cell of the same step printed, attached media or
+    failed, so that result is read first. `reason` is not sent anywhere."""
     await albedo_cell_tools.end_turn_call(
         host=host,
         drain_final=lambda: drain(final=True),

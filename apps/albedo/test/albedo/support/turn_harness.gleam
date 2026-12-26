@@ -152,28 +152,49 @@ pub fn python(call_id: String, code: String) -> Reply {
 /// A reply that calls tool `name` with `{"code": code}`, as a model that
 /// names a tool it was not offered would.
 pub fn call(call_id: String, name: String, code: String) -> Reply {
-  let arguments = json.to_string(json.object([#("code", json.string(code))]))
-  let item =
-    types.replay_item(
-      types.Responses,
-      dynamic.properties([
-        #(dynamic.string("type"), dynamic.string("function_call")),
-        #(dynamic.string("id"), dynamic.string("fc_" <> call_id)),
-        #(dynamic.string("call_id"), dynamic.string(call_id)),
-        #(dynamic.string("name"), dynamic.string(name)),
-        #(dynamic.string("arguments"), dynamic.string(arguments)),
-      ]),
-    )
+  calls([types.ToolCall(call_id, name, code_arguments(code))])
+}
+
+pub fn pythons(cells: List(#(String, String))) -> Reply {
+  calls(
+    list.map(cells, fn(cell) {
+      types.ToolCall(cell.0, "python", code_arguments(cell.1))
+    }),
+  )
+}
+
+fn code_arguments(code: String) -> String {
+  json.to_string(json.object([#("code", json.string(code))]))
+}
+
+fn calls(tool_calls: List(types.ToolCall)) -> Reply {
+  let output =
+    list.map(tool_calls, fn(call) {
+      types.replay_item(
+        types.Responses,
+        dynamic.properties([
+          #(dynamic.string("type"), dynamic.string("function_call")),
+          #(dynamic.string("id"), dynamic.string("fc_" <> call.id)),
+          #(dynamic.string("call_id"), dynamic.string(call.id)),
+          #(dynamic.string("name"), dynamic.string(call.name)),
+          #(dynamic.string("arguments"), dynamic.string(call.arguments)),
+        ]),
+      )
+    })
   Reply(
-    [types.ArgumentsDelta(0, name, arguments)],
+    list.index_map(tool_calls, fn(call, index) {
+      types.ArgumentsDelta(index, call.name, call.arguments)
+    }),
     Ends(types.Turn(
       response_id: None,
-      output: [item],
-      tool_calls: [types.ToolCall(call_id, name, arguments)],
+      output:,
+      tool_calls:,
       usage: None,
       finish: types.ToolCalls,
       thought_ms: None,
-      call_indices: [#(call_id, 0)],
+      call_indices: list.index_map(tool_calls, fn(call, index) {
+        #(call.id, index)
+      }),
       thread: None,
     )),
   )

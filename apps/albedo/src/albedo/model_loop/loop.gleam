@@ -829,23 +829,36 @@ fn run_tool_calls(
 ) -> Result(Option(String), Failure) {
   let limits = state.upstream.images
   let held = runtime.clips_held(state.host, limits, history)
-  use #(ran, _) <- result.try(
+  use #(ran, _, unread) <- result.try(
     plain(
-      list.try_fold(turn.tool_calls, #([], held), fn(acc, call) {
-        run_tool_step(
+      list.try_fold(turn.tool_calls, #([], held, False), fn(acc, call) {
+        let #(ran, held, unread) = acc
+        let quieted = state.quieted()
+        use #(ran, held) <- result.map(run_tool_step(
           state,
           id,
           step,
           attempt,
           limits,
           turn.call_indices,
-          acc,
+          #(ran, held),
           call,
-        )
+        ))
+        // `end_turn()` already checked the cell that called it
+        let ended = !quieted && state.quieted()
+        let left = case ran {
+          [#(entry, _, _), ..] if !ended -> python_view.unread(entry.input)
+          _ -> False
+        }
+        #(ran, held, unread || left)
       }),
     )
-    |> result.map(fn(folded) { #(list.reverse(folded.0), folded.1) }),
+    |> result.map(fn(folded) { #(list.reverse(folded.0), folded.1, folded.2) }),
   )
+  case unread && state.quieted() {
+    True -> state.unquiet()
+    False -> Nil
+  }
   let results = list.map(ran, fn(item) { item.0 })
   let #(repeats, repeated) =
     repetition.step(state.repeats, list.filter_map(ran, fn(item) { item.2 }))

@@ -126,6 +126,27 @@ pub fn cell_calls(inputs: List(types.Input)) -> Set(String) {
   |> set.from_list
 }
 
+/// A backgrounded cell doesn't count because it wakes the session itself. A
+/// bare value doesn't either, it's usually only a receipt.
+pub fn unread(output: types.Input) -> Bool {
+  case output {
+    types.ToolOutput(_, _, [_, ..]) -> True
+    types.ToolOutput(_, stored, []) ->
+      json.parse(stored, unread_decoder()) |> result.unwrap(True)
+    _ -> False
+  }
+}
+
+fn unread_decoder() -> decode.Decoder(Bool) {
+  use status <- decode.field("status", decode.string)
+  use output <- decode.field("output", decode.string)
+  decode.success(case status {
+    "backgrounded" -> False
+    "ok" -> output != ""
+    _ -> True
+  })
+}
+
 /// The text view of a stored cell result. A call whose cell the tool could not
 /// run, or whose outcome it lost, reports the cell id and why, and reaches the
 /// model as saved. A call that could not run at all has an error reply, which
