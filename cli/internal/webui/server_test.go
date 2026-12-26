@@ -1282,3 +1282,16 @@ func TestRefusesWhatAnotherOriginsPageLoads(t *testing.T) {
 		}
 	}
 }
+
+// A page on another port of this host can set a cookie of the sign-in's name on
+// a longer path, which the browser then sends first.
+func TestAPlantedCookieDoesNotSignTheBrowserOut(t *testing.T) {
+	server, _ := newServer(t, func(http.ResponseWriter, *http.Request) {})
+	call := request(http.MethodGet, "/api/sessions", "")
+	call.Header.Set("Cookie", cookieName+"=junk; "+cookieName+"="+server.key)
+	response := httptest.NewRecorder()
+	server.ServeHTTP(response, call)
+	if response.Code != http.StatusOK {
+		t.Errorf("status %d", response.Code)
+	}
+}

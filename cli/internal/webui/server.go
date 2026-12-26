@@ -23,6 +23,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -395,8 +396,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.noAuth {
-		cookie, err := r.Cookie(cookieName)
-		if err != nil || !s.validKey(cookie.Value) {
+		// A page on another port can set a cookie of this name beside ours.
+		if !slices.ContainsFunc(r.CookiesNamed(cookieName), func(cookie *http.Cookie) bool { return s.validKey(cookie.Value) }) {
 			writeError(w, http.StatusUnauthorized, "web_signed_out", "open the link albedo web printed to sign this browser in")
 			return
 		}
