@@ -53,6 +53,10 @@ the bot can read. Each channel has a delivery mode and a mentions toggle:
 | `interrupts the turn` | Events steer a running turn at its next step.                                                                   |
 | `mentions only`       | Only messages that mention the bot, and reactions on bot-authored or already-delivered messages, are forwarded. |
 
+A reaction in a server channel never wakes the agent. It joins the running turn
+at its next step, or waits and arrives with whatever starts the next one. A
+reaction in a DM wakes the agent, since it may be the answer to a question.
+
 Albedo ingests conversational messages (`DEFAULT`, `REPLY`, and slash or
 context-menu replies) and skips Discord system notices such as pins, member
 joins, and boosts.

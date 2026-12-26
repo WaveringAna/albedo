@@ -106,6 +106,8 @@ across all bot tables.
 
 - In `tool` delivery mode, messages steer a running turn at its next step. In
   `turn` mode, messages wait until the running turn ends.
+- Reactions in server channels post as `NextTurn` in either mode, so they never
+  start a turn. Reactions in allowed DMs steer, and wake a resting session.
 - Setting `mentions only` filters out non-mentioning messages and unrelated
   reactions.
 - Allowed DMs deliver immediately. Non-allowed DMs create pending requests.

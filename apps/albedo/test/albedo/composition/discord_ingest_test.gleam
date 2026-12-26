@@ -327,7 +327,7 @@ fn apply(
           Some(self),
           reaction,
         )
-      let delivery = expected_delivery(model, channel, who, on_bot)
+      let delivery = expected_reaction(model, channel, who, on_bot)
       let _ = db
       post(model, ingest.reaction_letter_id(bot, reaction.id), delivery, False)
     }
@@ -444,6 +444,21 @@ fn expected_delivery(
         Some(#(_, True)) if !directed_at_bot -> None
         Some(#(delivery, _)) -> Some(steer_or_after(delivery))
       }
+  }
+}
+
+/// In a channel a reaction rides along whatever the delivery mode; in a DM it
+/// arrives as a message does.
+fn expected_reaction(
+  model: Model,
+  channel: Int,
+  who: Author,
+  on_bot: Bool,
+) -> Option(String) {
+  case channel, expected_delivery(model, channel, who, on_bot) {
+    0, delivery -> delivery
+    _, Some(_) -> Some("next_turn")
+    _, None -> None
   }
 }
 

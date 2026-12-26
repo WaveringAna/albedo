@@ -426,9 +426,14 @@ def test_the_bot_edits_and_deletes_only_what_it_sent() -> None:
             assert all(edit["allowed_mentions"] == {"parse": []} for edit in fake.edits)
             assert sum(method == "DELETE" for method, _ in fake.requests) == 2
 
+            # The channel's reaction starts no turn; it arrives with the DM's.
+            before = len(discord.requests())
+            fake.react(fake.edits[1]["channel_id"], fake.edits[1]["id"], OWNER)
+            fake.react(fake.edits[0]["channel_id"], fake.edits[0]["id"], OWNER)
             for edit in fake.edits:
-                fake.react(edit["channel_id"], edit["id"], OWNER)
                 place = "dm reaction" if edit["channel_id"] == dm else "in gastown"
                 header = event_header(discord, f"{place} · ")
                 assert "your message" in header and "corrected" in header, header
                 assert "swordfish" not in header, header
+            app.idle(discord.session, timeout=40)
+            assert len(discord.requests()) == before + 1

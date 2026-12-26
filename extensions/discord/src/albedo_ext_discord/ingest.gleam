@@ -271,6 +271,9 @@ fn ingest_reaction_for_recipient(
   }
 }
 
+/// A reaction in a server channel never starts a turn: it joins a running
+/// one, or waits for the next. In a DM it can be the person's whole answer,
+/// so there it wakes the session as a message would.
 fn reaction_delivery(
   db: storage.Storage,
   connection: sqlight.Connection,
@@ -319,10 +322,7 @@ fn guild_reaction_delivery(
         reaction,
       ))
       use <- bool.guard(when: !allowed, return: None)
-      Some(case config.delivery {
-        "tool" -> mail_value.Steer
-        _ -> mail_value.AfterTurn
-      })
+      Some(mail_value.NextTurn)
     }
   }
 }
