@@ -360,6 +360,25 @@ fn number(fix: Fixture, channel: String, number: Int) -> Option(String) {
   |> result.unwrap(None)
 }
 
+/// The gateway saves a message's number after the bot has answered the send, so
+/// a test that has seen the send may still be ahead of the number.
+fn wait_number(
+  fix: Fixture,
+  channel: String,
+  wanted: Int,
+  tries: Int,
+) -> Option(String) {
+  let found = number(fix, channel, wanted)
+  case found, tries {
+    Some(_), _ | None, 0 -> found
+    None, _ -> {
+      // nolint: albedo_test_sleep -- Polling for the write after the send.
+      process.sleep(10)
+      wait_number(fix, channel, wanted, tries - 1)
+    }
+  }
+}
+
 pub fn a_letter_turn_failure_goes_to_the_last_person_channel_test() -> Nil {
   let fix = start_fixture()
   add_message(fix, "300000000000000001", owner, "100000000000000001", False)
@@ -374,7 +393,7 @@ pub fn a_letter_turn_failure_goes_to_the_last_person_channel_test() -> Nil {
   assert text_field(op, "channel_id") == "300000000000000001"
   assert text_field(op, "content")
     == "-# the turn failed, the reason is in albedo"
-  assert number(fix, "300000000000000001", 2) != None
+  assert wait_number(fix, "300000000000000001", 2, 100) != None
   stop_fixture(fix)
 }
 
