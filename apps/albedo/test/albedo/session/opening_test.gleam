@@ -160,8 +160,7 @@ pub fn a_held_prefix_reads_what_the_whole_history_does_model_test() -> Nil {
     [cut, ..] -> {
       let assert Ok(whole) = open("p", upper, None, None)
       let assert Ok(first) = open("p", upper, Some(cut), None)
-      assert first.entries == whole.entries
-      assert first.window == None
+      check_opening(first, whole)
       case first.prefix {
         None -> Nil
         Some(prefix) -> {
@@ -170,26 +169,34 @@ pub fn a_held_prefix_reads_what_the_whole_history_does_model_test() -> Nil {
           // Read first: a whole read settles late results in the store.
           let assert Ok(held) = open("p", upper, Some(cut), Some(prefix))
           let assert Ok(whole) = open("p", upper, None, None)
-          assert held.entries == whole.entries || held.window != None
-          case held.window {
-            None -> Nil
-            Some(window) -> {
-              assert history_prefix.whole(window, held.entries)
-                == Ok(whole.entries)
-              let tail =
-                list.length(held.entries) - history_prefix.count(window)
-              assert list.take(held.entries, tail + 1)
-                == list.take(whole.entries, tail + 1)
-            }
-          }
+          check_opening(held, whole)
           // Another profile reads the rows differently: not under this prefix.
           let assert Ok(other) = open("q", upper, Some(cut), Some(prefix))
           let assert Ok(whole_other) = open("q", upper, None, None)
-          assert other.window == None
-          assert other.entries == whole_other.entries
+          check_opening(other, whole_other)
         }
       }
     }
+  }
+}
+
+/// An opening on a window stands for the `whole` history, and holds the
+/// prefix the window is on.
+fn check_opening(
+  opened: session_history.Opening,
+  whole: session_history.Opening,
+) -> Nil {
+  case opened.window, opened.prefix {
+    None, None -> {
+      assert opened.entries == whole.entries
+    }
+    Some(window), Some(_) -> {
+      assert history_prefix.whole(window, opened.entries) == Ok(whole.entries)
+      let tail = list.length(opened.entries) - history_prefix.count(window)
+      assert list.take(opened.entries, tail + 1)
+        == list.take(whole.entries, tail + 1)
+    }
+    _, _ -> panic as "a window and its prefix come together"
   }
 }
 
@@ -331,6 +338,27 @@ fn check_tail(parts: List(TailPart)) -> Nil {
   Nil
 }
 
+/// The turn that reads the whole transcript must not carry it through every
+/// step: it goes on with placeholders, as the turns after it do.
+pub fn a_turn_that_reads_everything_goes_on_with_the_window_test() -> Nil {
+  let ledger = store()
+  let cut = append(ledger, [types.User("old"), types.Assistant("a")]) + 1
+  let upper = append(ledger, [types.User("task"), types.Assistant("b")])
+  let assert Ok(first) =
+    session_history.opening(
+      ledger,
+      "s",
+      "p",
+      types.ChatCompletions,
+      upper,
+      Some(cut),
+      None,
+    )
+  assert first.window != None
+  let assert Some(prefix) = first.prefix
+  assert reopen(ledger, upper, cut, prefix).entries == first.entries
+}
+
 /// Rows that trade places keep every count and length; the prefix does not
 /// stand for them any more.
 pub fn rows_moved_before_the_cut_retire_the_prefix_test() -> Nil {
@@ -356,8 +384,8 @@ pub fn rows_moved_before_the_cut_retire_the_prefix_test() -> Nil {
       None,
       None,
     )
-  assert opened.window == None
-  assert opened.entries == whole.entries
+  assert opened.prefix != Some(prefix)
+  check_opening(opened, whole)
 }
 
 /// An image fit swaps the images of every row before it, the prefix's too.

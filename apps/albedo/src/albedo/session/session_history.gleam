@@ -264,8 +264,8 @@ fn opening_entries(
 }
 
 /// What a turn opens on: its history newest first, what stands in for the
-/// rows its strategy no longer reads, and the prefix to hold for the next
-/// turn when this one read them all.
+/// rows its strategy no longer reads, and the prefix that window is on, for
+/// the session to hold for the next turn.
 pub type Opening {
   Opening(
     entries: List(transcript.Entry),
@@ -276,7 +276,7 @@ pub type Opening {
 
 /// `opening_entries`, reading only the rows from `cut` on when `held`
 /// still describes the rows before it. Otherwise it reads them all, and
-/// holds their prefix once the rows from `cut` on read alone the same.
+/// keeps only their prefix once the rows from `cut` on read alone the same.
 pub fn opening(
   ledger: store.Store,
   session: String,
@@ -307,19 +307,23 @@ pub fn opening(
     Some(_) -> tail()
     None -> Ok(None)
   })
+  let windowed = fn(prefix, tail) {
+    let read = fn() { whole() |> result.map(list.reverse) }
+    Opening(
+      history_prefix.history(prefix, tail),
+      Some(history_prefix.window(prefix, read)),
+      Some(prefix),
+    )
+  }
   case held, held_tail {
-    Some(prefix), Some(tail) -> {
-      let read = fn() { whole() |> result.map(list.reverse) }
-      Ok(Opening(
-        history_prefix.history(prefix, tail),
-        Some(history_prefix.window(prefix, read)),
-        None,
-      ))
-    }
+    Some(prefix), Some(tail) -> Ok(windowed(prefix, tail))
     _, _ -> {
       use entries <- result.try(whole())
       use alone <- result.map(tail())
-      Opening(entries, None, holdable(entries, alone, key))
+      case alone, holdable(entries, alone, key) {
+        Some(tail), Some(prefix) -> windowed(prefix, tail)
+        _, _ -> Opening(entries, None, None)
+      }
     }
   }
 }

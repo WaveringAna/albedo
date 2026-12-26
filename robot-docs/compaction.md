@@ -61,11 +61,13 @@ report none. Notes layers read the whole history, so a strategy under any reads
 it all. A strategy that reports a horizon must not read history contents before
 it, except to size the request under a forced compaction.
 
-A turn under a horizon reads the whole transcript once, then the session holds
+The first turn under a horizon reads the whole transcript once and keeps only
 its [prefix](../apps/albedo/src/albedo/model_loop/history_prefix.gleam): how
 many inputs the rows before the cut project to, their newest entry, and what a
-request could match among them. Later turns under the same cut, profile,
-protocol and renames read only the rows from the cut on
+request could match among them. That turn already goes on with placeholders for
+those rows, so its steps do not project them again, and the session holds the
+prefix for the turns after it. Later turns under the same cut, profile, protocol
+and renames read only the rows from the cut on
 ([`session_history.opening`](../apps/albedo/src/albedo/session/session_history.gleam))
 and stand in placeholders for the rest, as long as no stored row before the cut
 changed since and no image fit is stored after it. Triggers in

@@ -5,14 +5,16 @@
 //// provider's cached prefix. Random sessions drive the real commit, opening,
 //// projection and request building, checking that the request from the turn's
 //// entries equals the one from a fresh read, that every history row keeps its
-//// own time, and that a request without a fold or protocol switch extends the
-//// previous one.
+//// own time, that a request without a fold or protocol switch extends the
+//// previous one, and that a turn opened at its strategy's horizon, with
+//// placeholders before it, sends the request the whole history makes.
 
 import albedo/composition/extensions
 import albedo/context/preparation
 import albedo/context/provider_request
 import albedo/history/conversation
 import albedo/kernel/result_view
+import albedo/model_loop/history_prefix
 import albedo/model_loop/model_request
 import albedo/runtime
 import albedo/session/family as core_family
@@ -90,6 +92,8 @@ type State {
     kernel: runtime.Prepared,
     /// Newest first, as the loop holds them.
     live: List(transcript.Entry),
+    /// What the turn's window is on, when it opened on one.
+    prefix: Option(history_prefix.Prefix),
     rendered: result_view.Rendered,
     next_call: Int,
     last: Option(List(types.Input)),
@@ -115,13 +119,14 @@ fn property(strategy: Strategy) -> Nil {
   albedo_protect.finally(
     fn() {
       use events <- albedo_property.run(15, events())
-      run_case(host, events)
+      let _state = run_case(host, events)
+      Nil
     },
     fn() { runtime.stop(host) },
   )
 }
 
-fn run_case(host: runtime.Runtime, events: List(Event)) -> Nil {
+fn run_case(host: runtime.Runtime, events: List(Event)) -> State {
   let session = "s" <> int.to_string(unique_integer())
   let assert Ok(_) =
     conversation.create(
@@ -152,26 +157,53 @@ fn run_case(host: runtime.Runtime, events: List(Event)) -> Nil {
       types.ChatCompletions,
       kernel,
       [],
+      None,
       result_view.fresh(),
       0,
       None,
       False,
     )
-  let _ = list.fold(events, start, apply)
-  Nil
+  list.fold(events, start, apply)
 }
 
 pub fn fold_summary_requests_keep_row_times_test() -> Nil {
   let host = host(CodingLcm)
   albedo_protect.finally(
     fn() {
-      run_case(host, [
-        User("first"),
-        Step("answer one", [], None, Some("steer"), None),
-        User("second"),
-        Step("answer two", [], None, Some("steer two"), None),
-        Fold,
-      ])
+      let _state =
+        run_case(host, [
+          User("first"),
+          Step("answer one", [], None, Some("steer"), None),
+          User("second"),
+          Step("answer two", [], None, Some("steer two"), None),
+          Fold,
+        ])
+      Nil
+    },
+    fn() { runtime.stop(host) },
+  )
+}
+
+/// A message and a fold arrive in the middle of a turn on a window.
+pub fn a_window_outlives_steering_and_a_fold_test() -> Nil {
+  let host = host(PersistentAgent)
+  albedo_protect.finally(
+    fn() {
+      let state =
+        run_case(host, [
+          User("first"),
+          Step("one", [Call("python", 1)], None, None, None),
+          User("second"),
+          Step("two", [], None, None, None),
+          Fold,
+          User("third"),
+          Step("three", [Call("python", 1)], None, Some("steer"), None),
+          Fold,
+          Step("four", [Call("python", 1)], None, None, None),
+        ])
+      let assert Some(prefix) = state.prefix
+      let assert Ok(Some(cut)) = runtime.history_horizon(host, state.kernel)
+      assert history_prefix.key(prefix).cut < cut
     },
     fn() { runtime.stop(host) },
   )
@@ -211,6 +243,7 @@ pub fn mixed_protocol_history_and_fold_cover_stored_rows_test() -> Nil {
           types.Responses,
           kernel,
           [],
+          None,
           result_view.fresh(),
           0,
           None,
@@ -527,12 +560,18 @@ fn stamp_row(ledger: store.Store, session: String, seq: Int) -> Int {
 
 /// A new turn reads its history from storage.
 fn reload(state: State) -> State {
-  State(..state, live: open(state), rendered: result_view.fresh())
+  let assert Ok(cut) = runtime.history_horizon(state.host, state.kernel)
+  State(
+    ..state,
+    live: open(state, None).entries,
+    prefix: open(state, cut).prefix,
+    rendered: result_view.fresh(),
+  )
 }
 
 /// The session's rows as the current provider and protocol read them, newest
 /// first.
-fn open(state: State) -> List(transcript.Entry) {
+fn open(state: State, cut: Option(Int)) -> session_history.Opening {
   let ledger = runtime.ledger(state.host)
   let assert Ok(snapshot) =
     conversation.committed_snapshot(ledger, state.session)
@@ -543,10 +582,10 @@ fn open(state: State) -> List(transcript.Entry) {
       state.provider,
       state.protocol,
       snapshot.upper,
-      None,
+      cut,
       None,
     )
-  opened.entries
+  opened
 }
 
 fn prepare(
@@ -679,7 +718,7 @@ fn request(state: State) -> State {
           prepared_live,
           state.rendered,
         )
-      let stored_entries = list.reverse(open(state))
+      let stored_entries = list.reverse(open(state, None).entries)
       assert entries_agree(live_entries, stored_entries)
         as "property 1: the turn's rows differ from a fresh read"
       let assert Ok(prepared_stored) =
@@ -700,6 +739,14 @@ fn request(state: State) -> State {
         as "property 1: a turn's request differs from a fresh read"
       assert built_live.prefix.replaced == built_stored.prefix.replaced
         as "property 1: the replaced count differs from a fresh read"
+      let _ =
+        option.map(state.prefix, check_window(
+          state,
+          instructions,
+          prompt,
+          built_live,
+          _,
+        ))
       check_times(built_live, prepared_live, live_entries, stored_entries)
       case state.last, state.changed {
         Some(previous), False -> {
@@ -720,6 +767,38 @@ fn request(state: State) -> State {
       )
     }
   }
+}
+
+/// The turn's request with placeholders for the rows before its window, equal
+/// to the `whole` one, images and all, so a provider is sent the same bytes.
+fn check_window(
+  state: State,
+  instructions: String,
+  prompt: provider_request.Prompt,
+  whole: provider_request.Built,
+  prefix: history_prefix.Prefix,
+) -> Nil {
+  let window = history_prefix.window(prefix, fn() { Error("unread") })
+  let count = history_prefix.count(window)
+  let tail = list.take(state.live, list.length(state.live) - count)
+  let entries = history_prefix.history(prefix, tail) |> list.reverse
+  let assert Ok(prepared) =
+    prepare(state, entries, instructions, False, False, no_summary)
+  let assert Ok(built) =
+    provider_request.build(
+      model,
+      None,
+      state.kernel,
+      types.any_images,
+      prompt,
+      entries,
+      prepared,
+      result_view.fresh(),
+    )
+  assert built.request == whole.request
+    as "property 3: a window changes the turn's request"
+  assert built.prefix == whole.prefix
+    as "property 3: a window changes the request's identity"
 }
 
 fn entries_agree(

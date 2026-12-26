@@ -915,10 +915,7 @@ fn execute_work(
             )
             |> result.map_error(loop.RunFailed),
           )
-          case opened.window {
-            Some(_) -> Nil
-            None -> opening.hold(opened.prefix)
-          }
+          opening.hold(opened.prefix)
           // The decoded rows are garbage now; the request built next
           // need not stack on them.
           let _collected = collect_garbage()
