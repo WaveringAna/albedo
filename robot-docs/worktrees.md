@@ -43,6 +43,12 @@ providers never spawn OS processes directly. `create` cleans up the checkout if
 recording in SQLite fails. `Request.kind` matches provider kinds
 case-insensitively.
 
+`create_for_agent` makes a repository of a plain folder with the first enabled
+provider that has an `adopt`, which is `git`. `adopt` commits every file Git
+does not ignore and removes its `.git` again when a step fails. Core refuses the
+home folder and its parents, and `git` refuses a folder that holds other
+repositories. `create`, behind `worktrees.create`, never adopts.
+
 Providers follow these rules:
 
 - Pass `--` before every path or ref argument, and refuse a ref or revision that

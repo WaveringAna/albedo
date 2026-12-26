@@ -159,6 +159,11 @@ func (m *ChatModel) handleBannerKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		m.syncLayout()
 		return nil, true
 	}
+	if msg.String() == "tab" && emptyComposer && m.offersRecentWork() {
+		var cmds []tea.Cmd
+		m.handleSubmittedCommand(recentWorkCommand, &cmds)
+		return tea.Batch(cmds...), true
+	}
 	if m.moved != nil {
 		if cmd, handled := m.answerMoved(msg); handled {
 			return cmd, true
@@ -239,6 +244,10 @@ func (m *ChatModel) handleQuestionsKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.settleQuestionsCmd(false)
 	case questions.Dismiss:
 		return m.settleQuestionsCmd(true)
+	case questions.Start, questions.Decline, questions.SendNote:
+		return m.decideSuggestionCmd(action)
+	case questions.Compose:
+		return m.handleKeyPress(msg)
 	case questions.Quit:
 		m.Close()
 		return func() tea.Msg { return ChatQuitMsg{} }
@@ -602,6 +611,10 @@ func (m *ChatModel) handleMouseWheel(msg tea.MouseWheelMsg, mouse tea.Mouse, lay
 }
 
 func (m *ChatModel) handlePasteMsg(msg tea.PasteMsg) (tea.Cmd, bool) {
+	if m.questions.Suggesting() {
+		m.questions.Stow()
+		m.syncLayout()
+	}
 	if m.questions.Focused() {
 		m.questions.Paste(msg.Content)
 		m.syncLayout()

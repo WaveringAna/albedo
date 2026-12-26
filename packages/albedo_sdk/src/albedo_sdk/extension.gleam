@@ -1227,6 +1227,9 @@ pub type Daemon {
     hosts: hosts.Hosts,
     /// The worktree origins linked workspace groups read (`sdk/links`).
     origins: worktree.Origins,
+    /// The host's worktree service over the providers enabled for the session
+    /// the argument names, as `host.Context.worktrees` is for its own.
+    worktrees: fn(String) -> Result(worktree.Worktrees, String),
     /// What each recipient hears about the workspaces that just joined its
     /// link group, by session: the `LinkedSummaryPlugin`s active in its loaded
     /// composition, in registry order. The host reads every recipient's
@@ -1697,6 +1700,7 @@ pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
     intake_port: gated_port(extension, daemon.intake_port),
     kernel_jobs: gated_daemon_kernel_jobs(extension, daemon),
     hosts: gated_hosts(extension, daemon.hosts),
+    worktrees: gated_daemon_worktrees(extension, daemon),
     linked_summaries: gated_daemon_linked_summaries(extension, daemon),
   )
 }
@@ -1811,6 +1815,18 @@ fn gated_worktrees(
   }
   use refusal <- gate(extension, capability.Worktrees, sessions)
   refused_worktrees(refusal)
+}
+
+fn gated_daemon_worktrees(
+  extension: Extension,
+  daemon: Daemon,
+) -> fn(String) -> Result(worktree.Worktrees, String) {
+  let sessions = {
+    use refusal <- gate(extension, capability.Sessions, daemon.worktrees)
+    fn(_) { Error(refusal()) }
+  }
+  use refusal <- gate(extension, capability.Worktrees, sessions)
+  fn(_) { Error(refusal()) }
 }
 
 fn refused_worktrees(refusal: fn() -> String) -> worktree.Worktrees {

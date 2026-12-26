@@ -3,7 +3,10 @@
   import QuestionDock from '../../src/lib/chat/QuestionDock.svelte';
   import { SessionQuestions } from '../../src/lib/runtime/questions.svelte';
 
-  const questions = new SessionQuestions('fields');
+  let { session = 'fields' }: { session?: string } = $props();
+
+  // svelte-ignore state_referenced_locally (the scene shows one session)
+  const questions = new SessionQuestions(session);
   questions.setEnabled(true);
   void questions.refresh();
   $effect(() => () => questions.destroy());

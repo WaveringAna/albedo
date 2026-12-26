@@ -12,14 +12,97 @@ import gleam/option
 
 /// The `QuestionOption` schema.
 pub type QuestionOption {
-  QuestionOption(label: String, description: String)
+  QuestionOption(
+    label: String,
+    description: String,
+    start: option.Option(SuggestedStart),
+  )
 }
 
 pub fn encode_question_option(value: QuestionOption) -> json.Json {
   albedo_wire.object([
     albedo_wire.required("label", json.string(value.label)),
     albedo_wire.required("description", json.string(value.description)),
+    albedo_wire.optional("start", value.start, encode_suggested_start),
   ])
+}
+
+/// Present on an option that is a suggested session. The daemon starts the session with these values when the person chooses it. The option's label is the session's name.
+///
+/// The `SuggestedStart` schema.
+pub type SuggestedStart {
+  SuggestedStart(
+    task: String,
+    model: String,
+    effort: option.Option(String),
+    tier: option.Option(String),
+    role: String,
+    cwd: String,
+    worktree: Bool,
+    state: SuggestedStartState,
+    starting_at: option.Option(Int),
+    session_id: option.Option(String),
+    error: String,
+    note: String,
+  )
+}
+
+pub fn encode_suggested_start(value: SuggestedStart) -> json.Json {
+  albedo_wire.object([
+    albedo_wire.required("task", json.string(value.task)),
+    albedo_wire.required("model", json.string(value.model)),
+    albedo_wire.required("effort", json.nullable(value.effort, json.string)),
+    albedo_wire.required("tier", json.nullable(value.tier, json.string)),
+    albedo_wire.required("role", json.string(value.role)),
+    albedo_wire.required("cwd", json.string(value.cwd)),
+    albedo_wire.required("worktree", json.bool(value.worktree)),
+    albedo_wire.required("state", encode_suggested_start_state(value.state)),
+    albedo_wire.required(
+      "starting_at",
+      json.nullable(value.starting_at, json.int),
+    ),
+    albedo_wire.required(
+      "session_id",
+      json.nullable(value.session_id, json.string),
+    ),
+    albedo_wire.required("error", json.string(value.error)),
+    albedo_wire.required("note", json.string(value.note)),
+  ])
+}
+
+pub type SuggestedStartState {
+  SuggestedStartStateReady
+  SuggestedStartStateStarting
+  SuggestedStartStateStarted
+  SuggestedStartStateFailed
+  SuggestedStartStateDeclined
+}
+
+pub fn suggested_start_state_to_string(value: SuggestedStartState) -> String {
+  case value {
+    SuggestedStartStateReady -> "ready"
+    SuggestedStartStateStarting -> "starting"
+    SuggestedStartStateStarted -> "started"
+    SuggestedStartStateFailed -> "failed"
+    SuggestedStartStateDeclined -> "declined"
+  }
+}
+
+pub fn suggested_start_state_from_string(
+  value: String,
+) -> Result(SuggestedStartState, Nil) {
+  case value {
+    "ready" -> Ok(SuggestedStartStateReady)
+    "starting" -> Ok(SuggestedStartStateStarting)
+    "started" -> Ok(SuggestedStartStateStarted)
+    "failed" -> Ok(SuggestedStartStateFailed)
+    "declined" -> Ok(SuggestedStartStateDeclined)
+    _ -> Error(Nil)
+  }
+}
+
+pub fn encode_suggested_start_state(value: SuggestedStartState) -> json.Json {
+  json.string(suggested_start_state_to_string(value))
 }
 
 /// The `QuestionItem` schema.
@@ -57,6 +140,7 @@ pub type QuestionAnswerEntry {
     indices: List(Int),
     custom: String,
     skipped: Bool,
+    note: String,
     value: dynamic.Dynamic,
   )
 }
@@ -67,6 +151,7 @@ pub fn encode_question_answer_entry(value: QuestionAnswerEntry) -> json.Json {
     albedo_wire.required("indices", json.array(value.indices, json.int)),
     albedo_wire.required("custom", json.string(value.custom)),
     albedo_wire.required("skipped", json.bool(value.skipped)),
+    albedo_wire.required("note", json.string(value.note)),
     albedo_wire.required("value", albedo_wire.encode_dynamic(value.value)),
   ])
 }
@@ -208,6 +293,85 @@ pub fn question_answer_request_decoder() -> decode.Decoder(
     decode.success(QuestionAnswerRequest(
       answers: answers,
       revision: revision,
+      via: via,
+    ))
+  })
+}
+
+/// The `SuggestionStartRequest` schema.
+pub type SuggestionStartRequest {
+  SuggestionStartRequest(
+    suggestion: Int,
+    note: option.Option(String),
+    via: option.Option(String),
+  )
+}
+
+pub fn suggestion_start_request_decoder() -> decode.Decoder(
+  SuggestionStartRequest,
+) {
+  albedo_wire.closed(["suggestion", "note", "via"], {
+    use suggestion <- decode.field(
+      "suggestion",
+      albedo_wire.integer(minimum: option.Some(0), maximum: option.None),
+    )
+    use note <- decode.optional_field(
+      "note",
+      option.None,
+      decode.map(albedo_wire.text_max(4000), option.Some),
+    )
+    use via <- decode.optional_field(
+      "via",
+      option.None,
+      decode.map(decode.string, option.Some),
+    )
+    decode.success(SuggestionStartRequest(
+      suggestion: suggestion,
+      note: note,
+      via: via,
+    ))
+  })
+}
+
+/// Needs `decline`, a `note`, or both.
+///
+/// The `SuggestionReplyRequest` schema.
+pub type SuggestionReplyRequest {
+  SuggestionReplyRequest(
+    suggestion: Int,
+    decline: option.Option(Bool),
+    note: option.Option(String),
+    via: option.Option(String),
+  )
+}
+
+pub fn suggestion_reply_request_decoder() -> decode.Decoder(
+  SuggestionReplyRequest,
+) {
+  albedo_wire.closed(["suggestion", "decline", "note", "via"], {
+    use suggestion <- decode.field(
+      "suggestion",
+      albedo_wire.integer(minimum: option.Some(0), maximum: option.None),
+    )
+    use decline <- decode.optional_field(
+      "decline",
+      option.None,
+      decode.map(decode.bool, option.Some),
+    )
+    use note <- decode.optional_field(
+      "note",
+      option.None,
+      decode.map(albedo_wire.text_max(4000), option.Some),
+    )
+    use via <- decode.optional_field(
+      "via",
+      option.None,
+      decode.map(decode.string, option.Some),
+    )
+    decode.success(SuggestionReplyRequest(
+      suggestion: suggestion,
+      decline: decline,
+      note: note,
       via: via,
     ))
   })

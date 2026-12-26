@@ -152,6 +152,7 @@ def _framework_and_api_symbols(
         photon.Photon.send_file,
         photon.Photon.reply_file,
         questions.Questions.dismiss,
+        questions.Questions.suggest,
         remote.Remote.configure,
         run.Job.stage_outcomes,
         transcript.Transcript.grep,

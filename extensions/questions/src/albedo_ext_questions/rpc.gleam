@@ -1,5 +1,6 @@
 //// Kernel host RPC handler for `questions.*`.
 
+import albedo_ext_questions/starting
 import albedo_questions/asking
 import albedo_questions/ledger
 import albedo_questions/types
@@ -7,6 +8,7 @@ import albedo_sdk/command
 import albedo_sdk/family
 import albedo_sdk/host
 import albedo_sdk/rpc
+import albedo_sdk/session_control
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -32,6 +34,7 @@ fn dispatch(
 ) -> Result(Json, ledger.Error) {
   case method {
     "questions.ask" -> ask(context, arguments)
+    "questions.suggest" -> suggest(context, arguments)
     "questions.list" -> list_sets(context, arguments)
     "questions.get" -> get_set(context, arguments)
     "questions.answer" -> answer_set(context, arguments)
@@ -90,6 +93,82 @@ fn ask(
     }
     Some(address) -> ask_agent(context, raw_questions, title, blocking, address)
   })
+  asking.announce(context.session_state, created)
+  types.set_to_json(created)
+}
+
+/// Offers the person sessions to start. Each model is checked now, while the
+/// agent can still correct it, since no turn follows the person's choice.
+fn suggest(
+  context: host.Context,
+  arguments: Dynamic,
+) -> Result(Json, ledger.Error) {
+  let decoder = {
+    use raw <- decode.field("suggestions", decode.dynamic)
+    use title <- decode.optional_field("title", "", decode.string)
+    decode.success(#(raw, title))
+  }
+  use #(raw, title) <- result.try(rpc.args(
+    arguments,
+    ["suggestions", "title"],
+    decoder,
+    ledger.Invalid("invalid questions.suggest arguments"),
+  ))
+  use question <- result.try(
+    types.parse_suggestions(raw) |> result.map_error(ledger.Invalid),
+  )
+  use member <- result.try(
+    family.get(context.storage, context.session)
+    |> result.map_error(ledger.Storage),
+  )
+  use <- bool.guard(
+    option.is_some(member),
+    Error(ledger.Forbidden(
+      "subagents cannot suggest sessions to the user; mail your parent the suggestions",
+    )),
+  )
+  use models <- result.try(
+    session_control.models(context.control, context.session, None)
+    |> result.map_error(ledger.Storage),
+  )
+  use options <- result.try(
+    list.try_map(question.options, fn(item) {
+      case item.start {
+        None -> Ok(item)
+        Some(start) ->
+          case starting.offered(models, start.model) {
+            Some(model) ->
+              Ok(
+                types.OptionItem(
+                  ..item,
+                  start: Some(types.Start(..start, model:)),
+                ),
+              )
+            None ->
+              Error(ledger.Invalid(
+                "unknown model for \""
+                <> item.label
+                <> "\": "
+                <> start.model
+                <> "; choose one from await agents.models()",
+              ))
+          }
+      }
+    }),
+  )
+  use created <- result.map(
+    ledger.create(
+      context.storage,
+      context.inbox,
+      context.session,
+      "",
+      None,
+      "",
+      title,
+      False,
+      [types.Question(..question, options:)],
+    ),
+  )
   asking.announce(context.session_state, created)
   types.set_to_json(created)
 }

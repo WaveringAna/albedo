@@ -326,6 +326,35 @@ export async function answerQuestionSet(
   );
 }
 
+/** Starts a suggested session; the reply's option says whether it did. */
+export async function startSuggestion(
+  setId: string,
+  suggestion: number,
+  note: string,
+): Promise<QuestionSet> {
+  return unwrap(
+    await apiClient.POST('/extensions/questions/sets/{set_id}/start', {
+      params: { path: { set_id: setId } },
+      body: { suggestion, note, via: 'web' },
+    }),
+  );
+}
+
+/** Says no to a suggested session, sends a note about it, or both. */
+export async function replyToSuggestion(
+  setId: string,
+  suggestion: number,
+  note: string,
+  decline: boolean,
+): Promise<QuestionSet> {
+  return unwrap(
+    await apiClient.POST('/extensions/questions/sets/{set_id}/reply', {
+      params: { path: { set_id: setId } },
+      body: { suggestion, note, decline, via: 'web' },
+    }),
+  );
+}
+
 export async function dismissQuestionSet(
   setId: string,
   reason = '',

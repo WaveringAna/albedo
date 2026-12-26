@@ -595,6 +595,7 @@ fn dummy_daemon(declared: storage.Storage) -> extension.Daemon {
     dummy_kernel_jobs(),
     dummy_hosts(),
     worktree.no_origins(),
+    fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
     declared,
   )

@@ -403,6 +403,18 @@ Recovery: `no-automatic-replay`.
 
 Recovery: `no-automatic-replay`.
 
+## replyToSuggestion
+
+`POST /extensions/questions/sets/{set_id}/reply`
+
+Recovery: `no-automatic-replay`.
+
+## startSuggestion
+
+`POST /extensions/questions/sets/{set_id}/start`
+
+Recovery: `no-automatic-replay`.
+
 ## listJobs
 
 `GET /extensions/run/sessions/{session_id}/jobs`

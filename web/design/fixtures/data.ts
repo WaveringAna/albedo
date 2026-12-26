@@ -565,6 +565,77 @@ export const questions: Schema['QuestionSet'][] = [
   },
 ];
 
+const suggestion = (
+  label: string,
+  description: string,
+  start: Partial<Schema['SuggestedStart']> = {},
+): Schema['QuestionOption'] => ({
+  label,
+  description,
+  start: {
+    task: description,
+    model: 'claude/claude-opus-5-5',
+    effort: null,
+    tier: null,
+    role: '',
+    cwd: '',
+    worktree: true,
+    state: 'ready',
+    starting_at: null,
+    session_id: null,
+    error: '',
+    note: '',
+    ...start,
+  },
+});
+
+questions.push({
+  ...questions[0],
+  id: 'suggested',
+  session_id: 'suggestions',
+  title: 'Suggested sessions',
+  questions: [
+    {
+      ...questions[0].questions[0],
+      id: 'start',
+      label: 'Start',
+      question: 'Pick any to start it in a new session.',
+      multi: true,
+      recommended: [],
+      options: [
+        suggestion(
+          'Land the unread output fix',
+          'two commits ahead of main, with no conflicts',
+          { state: 'started', session_id: 'working' },
+        ),
+        suggestion(
+          'Review the shared canvas',
+          'about 9,700 added lines covering drawing, web pages and voice notes',
+          { state: 'starting', starting_at: Date.parse(ago(0)) },
+        ),
+        suggestion(
+          'Decide whether to keep trace exports',
+          'conflicts with main in 39 files',
+          { worktree: false, effort: 'high' },
+        ),
+        suggestion(
+          'Land omp as an outside agent',
+          'only generated files conflict',
+          {
+            state: 'failed',
+            error: 'no folder at /home/ana/albedo-omp',
+          },
+        ),
+        suggestion(
+          'Rebuild the trace export',
+          'untouched since october, and main has moved on',
+          { state: 'declined', note: 'not before the release' },
+        ),
+      ],
+    },
+  ],
+});
+
 /** Messages waiting for a session's turn to end, by session. */
 export const queued: Record<string, Schema['QueueItem'][]> = {
   bubbles: [

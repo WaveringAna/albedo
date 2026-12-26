@@ -35,6 +35,23 @@ Use these controls and limits to monitor and coordinate active agents:
   `subagents.maxOpenChildren`. Each accepts a limit from 1 to 1000, or `-1` for
   no cap. When a child finishes and closes, their transcript and files remain.
 
+## Pick up recent work
+
+Run `/recent-work` when you want to know what is in flight. In an empty chat you
+can also choose **pick up recent work** in the web client or press Tab in the
+terminal client. Albedo looks at your recent sessions, branches, uncommitted
+changes, and the Tangled or GitHub remote, then suggests up to six pieces of
+work.
+
+Click a suggestion, or press its number, to start it in a session of its own.
+You can start several. Each row shows the model and whether the session gets its
+own worktree. The session starts at once with the task Albedo wrote for it.
+
+You can add a note to any suggestion, with the pencil in the web client or Space
+in the terminal client. Send it with the start, with a no, or on its own. A note
+on its own goes to the session that made the suggestion. Albedo's other
+questions take a note the same way, with or without an answer.
+
 ## Isolated worktrees
 
 Children share their parent's workspace unless they get their own checkout. Two
@@ -46,6 +63,9 @@ When you use worktrees, Albedo manages checkouts with these rules:
 
 - Albedo creates checkouts under `$ALBEDO_HOME/wt/<repo-slug>/<name>` with `jj`
   or `git`. `jj` wins when both manage the repository, unless you ask for `git`.
+- Albedo makes a plain folder a Git repository, with one first commit of its
+  files, when an agent there needs a worktree. It leaves your home folder and
+  folders that hold other repositories alone.
 - An agent in a worktree starts in the same subdirectory you were in.
 - Albedo never deletes worktrees automatically, even when their agent closes.
   Ask Albedo to remove the ones that are merged or abandoned.

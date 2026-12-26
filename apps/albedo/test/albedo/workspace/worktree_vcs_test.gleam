@@ -5,6 +5,7 @@ import albedo/storage/core_store
 import albedo/support/store_fixture
 import albedo/workspace/local_run
 import albedo/workspace/worktree
+import albedo_env
 import albedo_ext_git/extension as git
 import albedo_ext_jj/extension as jj
 import albedo_ext_work/extension as work_extension
@@ -305,6 +306,43 @@ pub fn git_remove_protects_detached_commits_test() -> Nil {
     )
   assert !contract.is_dir(wt.path)
   Nil
+}
+
+/// A session that needs its own worktree must not fail because its folder was
+/// never a repository, and must see the folder's files.
+pub fn an_agent_worktree_makes_a_plain_folder_a_repository_test() -> Nil {
+  let folder = scratch("plain-folder")
+  populate(folder)
+  let sub = contract.join_path(folder, "sub")
+  let providers = [jj.provider(), git.provider()]
+  let ledger = storage.host(new_ledger())
+  let make = fn(origin, name) {
+    worktree.create_for_agent(ledger, providers, [], origin, name, "tester")
+  }
+  let assert Ok(made) = make(folder, "first")
+  assert contract.is_file(contract.join_path(made.path, "sub/keep"))
+  assert run("git", ["status", "--porcelain"], folder) == ""
+  // The second one, from inside it, uses the same repository.
+  let assert Ok(second) = make(sub, "second")
+  assert second.repo == made.repo
+  assert run("git", ["rev-list", "--count", "HEAD"], folder)
+    |> string.trim
+    == "1"
+
+  // A folder of projects stays as it was.
+  let projects = scratch("projects")
+  run("git", ["clone", "-q", folder, "one"], projects)
+  let assert Error(refused) = make(projects, "third")
+  assert string.contains(refused, "other repositories")
+  assert !contract.is_dir(contract.join_path(projects, ".git"))
+
+  // Nothing makes a repository of the home folder or of what holds it.
+  let assert Some(home) = albedo_env.lookup("HOME")
+  let assert Error(_) = make(home, "home")
+  assert !contract.is_dir(contract.join_path(home, ".git"))
+  let missing = contract.join_path(scratch("no-folder"), "missing")
+  let assert Error(_) = make(missing, "gone")
+  assert !contract.is_dir(missing)
 }
 
 pub fn an_agent_worktree_accepts_a_free_form_peer_name_test() -> Nil {
@@ -672,6 +710,7 @@ fn swapping(root: String) -> contract.Provider {
         contract.ensure_dir(contract.join_path(path, "replacement"))
       Ok(Nil)
     },
+    adopt: None,
   )
 }
 

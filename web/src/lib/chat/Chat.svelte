@@ -1431,6 +1431,13 @@
     return () => controller.abort();
   });
 
+  // The built-in skill that finds work to pick up, offered in an empty chat.
+  const recentWork = $derived(
+    session?.moved || running
+      ? undefined
+      : commands.find((item) => item.slash_name === '/recent-work'),
+  );
+
   async function shell(commandText: string): Promise<boolean> {
     let attempt: ReturnType<typeof pendingShell>;
     try {
@@ -1888,6 +1895,16 @@
         <p class="quiet">
           <span aria-hidden="true">(˶ᵔ ᵕ ᵔ˶)</span> nothing here yet. say hi below
         </p>
+        {#if recentWork}
+          <p class="quiet">
+            <Button
+              icon="clock"
+              onclick={() => recentWork && void command(recentWork, '')}
+            >
+              pick up recent work
+            </Button>
+          </p>
+        {/if}
       {:else if transcript.more}
         <p class="quiet">earlier messages load as you scroll up</p>
       {/if}

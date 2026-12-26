@@ -89,7 +89,7 @@ fn text(longest: Int) -> Generator(String) {
 fn set() -> Generator(QuestionSet) {
   let option =
     qcheck.map2(text(119), text(400), fn(label, description) {
-      OptionItem("o" <> label, description)
+      OptionItem("o" <> label, description, None)
     })
   let question =
     qcheck.map4(

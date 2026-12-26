@@ -2,6 +2,7 @@
 package questions
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -19,16 +20,20 @@ type questionDraft struct {
 	selected  []int
 	custom    string
 	useCustom bool
+	// note goes with the answer, or alone when nothing is chosen.
+	note string
 }
 
 type Dock struct {
-	sets       []daemon.QuestionSet
-	drafts     map[string]map[string]*questionDraft
-	setIdx     int
-	qIdx       int
-	cursor     int
-	review     bool
-	typing     bool
+	sets   []daemon.QuestionSet
+	drafts map[string]map[string]*questionDraft
+	setIdx int
+	qIdx   int
+	cursor int
+	review bool
+	typing bool
+	// noting says that what is typed goes to the note.
+	noting     bool
 	stowed     bool
 	submitting bool
 	errMsg     string
@@ -121,6 +126,9 @@ func (d *Dock) isAnswered(setID string, q daemon.QuestionItem) bool {
 	if len(q.Options) == 0 {
 		return strings.TrimSpace(dr.custom) != ""
 	}
+	if strings.TrimSpace(dr.note) != "" {
+		return true
+	}
 	if q.Multi {
 		return len(dr.selected) > 0 || strings.TrimSpace(dr.custom) != ""
 	}
@@ -139,6 +147,19 @@ func (d *Dock) answeredCount(set daemon.QuestionSet) int {
 
 func (d *Dock) formatAnswer(setID string, q daemon.QuestionItem) string {
 	dr := d.draftFor(setID, q.ID)
+	choice := formatChoice(q, dr)
+	note := strings.TrimSpace(dr.note)
+	switch {
+	case note == "" || len(q.Options) == 0:
+		return choice
+	case choice == "":
+		return "note: " + note
+	default:
+		return choice + " · note: " + note
+	}
+}
+
+func formatChoice(q daemon.QuestionItem, dr *questionDraft) string {
 	if len(q.Options) == 0 {
 		return strings.TrimSpace(dr.custom)
 	}
@@ -166,6 +187,7 @@ func (d *Dock) formatAnswer(setID string, q daemon.QuestionItem) string {
 type questionOptionAnswer struct {
 	Selected []string `json:"selected"`
 	Custom   string   `json:"custom"`
+	Note     string   `json:"note"`
 }
 
 //nolint:forbidigo // daemon.ChatClient.AnswerQuestions requires map[string]any for polymorphic JSON answers
@@ -191,6 +213,13 @@ func (d *Dock) BuildPayload(set daemon.QuestionSet) map[string]any {
 }
 
 func buildOptionAnswer(question daemon.QuestionItem, draft *questionDraft) (questionOptionAnswer, bool) {
+	answer, chosen := buildChoice(question, draft)
+	answer.Note = strings.TrimSpace(draft.note)
+	return answer, chosen || answer.Note != ""
+}
+
+func buildChoice(question daemon.QuestionItem, draft *questionDraft) (questionOptionAnswer, bool) {
+	none := questionOptionAnswer{Selected: []string{}}
 	if question.Multi {
 		selected := make([]string, 0, len(draft.selected))
 		for _, idx := range draft.selected {
@@ -200,7 +229,7 @@ func buildOptionAnswer(question daemon.QuestionItem, draft *questionDraft) (ques
 		}
 		custom := strings.TrimSpace(draft.custom)
 		if len(selected) == 0 && custom == "" {
-			return questionOptionAnswer{}, false
+			return none, false
 		}
 		return questionOptionAnswer{Selected: selected, Custom: custom}, true
 	}
@@ -210,7 +239,7 @@ func buildOptionAnswer(question daemon.QuestionItem, draft *questionDraft) (ques
 	case len(draft.selected) > 0 && draft.selected[0] >= 0 && draft.selected[0] < len(question.Options):
 		return questionOptionAnswer{Selected: []string{question.Options[draft.selected[0]].Label}, Custom: ""}, true
 	default:
-		return questionOptionAnswer{}, false
+		return none, false
 	}
 }
 
@@ -242,7 +271,8 @@ func (d *Dock) applySets(sets []daemon.QuestionSet, composerBusy, forceOpen bool
 func (d *Dock) resetEmptySets() {
 	d.errMsg = ""
 	d.setIdx, d.qIdx, d.cursor = 0, 0, 0
-	d.review, d.typing, d.stowed = false, false, false
+	d.review, d.stowed = false, false
+	d.stopTyping()
 	d.drafts = nil
 }
 
@@ -280,9 +310,12 @@ func (d *Dock) selectActiveSet(sets []daemon.QuestionSet, activeID string) {
 	}
 	if cur != nil && d.qIdx >= len(cur.Questions) {
 		d.qIdx, d.cursor = 0, 0
-		d.review, d.typing = false, false
+		d.review = false
+		d.stopTyping()
 	}
 }
+
+func (d *Dock) stopTyping() { d.typing, d.noting = false, false }
 
 func (d *Dock) updateSetVisibility(hadOpen, newAny, newBlocking, composerBusy, forceOpen bool) {
 	switch {
@@ -293,12 +326,14 @@ func (d *Dock) updateSetVisibility(hadOpen, newAny, newBlocking, composerBusy, f
 		d.stowed = false
 		// Focus the newly arrived blocking set if we weren't already answering one.
 		if !hadOpen {
-			d.qIdx, d.cursor, d.review, d.typing = 0, 0, false, false
+			d.qIdx, d.cursor, d.review = 0, 0, false
+			d.stopTyping()
 		}
 	case !hadOpen && newAny:
 		// Async arrival: never steal keystrokes if user is typing in composer.
 		d.stowed = composerBusy
-		d.qIdx, d.cursor, d.review, d.typing = 0, 0, false, false
+		d.qIdx, d.cursor, d.review = 0, 0, false
+		d.stopTyping()
 	}
 }
 
@@ -332,10 +367,22 @@ const (
 	Submit
 	Dismiss
 	Quit
+	// Start asks for the suggested session BeginDecision names.
+	Start
+	// Compose hands the key to the composer, which the dock has uncovered.
+	Compose
+	// Decline and SendNote ask for the reply BeginReply names.
+	Decline
+	SendNote
 )
 
-// typeCustom appends typed or pasted text to the question's own-answer field.
-func (d *Dock) typeCustom(q daemon.QuestionItem, dr *questionDraft, text string) {
+// typeText appends typed or pasted text to the note when it is open, and
+// otherwise to the question's own-answer field.
+func (d *Dock) typeText(q daemon.QuestionItem, dr *questionDraft, text string) {
+	if d.noting {
+		dr.note += text
+		return
+	}
 	dr.custom += text
 	if !q.Multi && len(q.Options) > 0 {
 		dr.useCustom = true
@@ -354,13 +401,19 @@ func (d *Dock) Paste(text string) {
 	if text == "" {
 		return
 	}
+	d.errMsg = ""
+	if suggests(set) {
+		if d.noting {
+			d.suggestionDraft(set).note += text
+		}
+		return
+	}
 	q := set.Questions[d.qIdx]
-	if len(q.Options) > 0 {
+	if len(q.Options) > 0 && !d.noting {
 		d.cursor = len(q.Options)
 		d.typing = true
 	}
-	d.errMsg = ""
-	d.typeCustom(q, d.draftFor(set.ID, q.ID), text)
+	d.typeText(q, d.draftFor(set.ID, q.ID), text)
 }
 
 func (d *Dock) switchSet(delta int) {
@@ -368,7 +421,8 @@ func (d *Dock) switchSet(delta int) {
 		return
 	}
 	d.setIdx = (d.setIdx + delta + len(d.sets)) % len(d.sets)
-	d.qIdx, d.cursor, d.review, d.typing = 0, 0, false, false
+	d.qIdx, d.cursor, d.review = 0, 0, false
+	d.stopTyping()
 }
 
 func (d *Dock) HandleKey(msg tea.KeyPressMsg) Action {
@@ -384,6 +438,13 @@ func (d *Dock) HandleKey(msg tea.KeyPressMsg) Action {
 		return None
 	}
 	d.errMsg = ""
+	if suggests(set) {
+		return d.handleSuggestionKey(msg, key, set)
+	}
+	return d.handleQuestionKey(msg, key, set)
+}
+
+func (d *Dock) handleQuestionKey(msg tea.KeyPressMsg, key string, set *daemon.QuestionSet) Action {
 	total := len(set.Questions)
 
 	switch key {
@@ -393,10 +454,10 @@ func (d *Dock) HandleKey(msg tea.KeyPressMsg) Action {
 		return Dismiss
 	case "esc":
 		if d.typing && !d.review && len(set.Questions[d.qIdx].Options) > 0 {
-			d.typing = false
+			d.stopTyping()
 			return None
 		}
-		d.typing = false
+		d.stopTyping()
 		d.stowed = true
 		return None
 	}
@@ -439,55 +500,86 @@ func (d *Dock) handleReviewKey(key string, total int) Action {
 func (d *Dock) handleTypingKey(msg tea.KeyPressMsg, key string, q daemon.QuestionItem, dr *questionDraft, total int, freeOnly bool) Action {
 	switch key {
 	case "tab":
-		d.typing = false
+		d.stopTyping()
 		d.stepTab(total, 1)
 	case "shift+tab":
-		d.typing = false
+		d.stopTyping()
 		d.stepTab(total, -1)
+	case "up", "down":
+		// Leaves a field beside the options for the row above or below it.
+		if !freeOnly {
+			d.stopTyping()
+			d.moveCursor(q, key == "down")
+		}
 	case "enter":
 		return d.advance(total)
 	case "backspace", "ctrl+h":
 		d.backspaceCustom(q, dr, freeOnly)
 	case "ctrl+u":
-		dr.custom = ""
-		if !q.Multi && !freeOnly {
-			dr.useCustom = false
-		}
+		d.clearText(q, dr, freeOnly)
 	case "left", "right":
-		if dr.custom == "" {
-			delta := 1
-			if key == "left" {
-				delta = -1
-			}
-			d.typing = false
-			d.stepTab(total, delta)
-		}
+		d.leaveEmptyField(dr, key == "right", total)
 	default:
 		if msg.Text != "" {
-			d.typeCustom(q, dr, msg.Text)
+			d.typeText(q, dr, msg.Text)
 		}
 	}
 	return None
 }
 
-func (d *Dock) backspaceCustom(q daemon.QuestionItem, dr *questionDraft, freeOnly bool) {
-	runes := []rune(dr.custom)
-	if len(runes) == 0 {
+func (d *Dock) clearText(q daemon.QuestionItem, dr *questionDraft, freeOnly bool) {
+	if d.noting {
+		dr.note = ""
 		return
 	}
-	dr.custom = string(runes[:len(runes)-1])
+	dr.custom = ""
+	if !q.Multi && !freeOnly {
+		dr.useCustom = false
+	}
+}
+
+func dropLast(text string) string {
+	runes := []rune(text)
+	return string(runes[:max(0, len(runes)-1)])
+}
+
+// leaveEmptyField moves to the next or previous question, unless the field
+// holds text.
+func (d *Dock) leaveEmptyField(dr *questionDraft, forward bool, total int) {
+	text, delta := dr.custom, -1
+	if d.noting {
+		text = dr.note
+	}
+	if text != "" {
+		return
+	}
+	if forward {
+		delta = 1
+	}
+	d.stopTyping()
+	d.stepTab(total, delta)
+}
+
+func (d *Dock) backspaceCustom(q daemon.QuestionItem, dr *questionDraft, freeOnly bool) {
+	if d.noting {
+		dr.note = dropLast(dr.note)
+		return
+	}
+	if dr.custom == "" {
+		return
+	}
+	dr.custom = dropLast(dr.custom)
 	if !q.Multi && !freeOnly {
 		dr.useCustom = strings.TrimSpace(dr.custom) != ""
 	}
 }
 
 func (d *Dock) handleOptionKey(msg tea.KeyPressMsg, key string, set *daemon.QuestionSet, q daemon.QuestionItem, dr *questionDraft, total int) Action {
-	rowCount := len(q.Options) + 1 // the options, then the own-answer row
 	switch key {
 	case "down", "ctrl+n":
-		d.cursor = (d.cursor + 1) % rowCount
+		d.moveCursor(q, true)
 	case "up", "ctrl+p":
-		d.cursor = (d.cursor - 1 + rowCount) % rowCount
+		d.moveCursor(q, false)
 	case "right", "tab":
 		d.stepTab(total, 1)
 	case "left", "shift+tab":
@@ -496,7 +588,7 @@ func (d *Dock) handleOptionKey(msg tea.KeyPressMsg, key string, set *daemon.Ques
 		if d.cursor < len(q.Options) {
 			d.toggleOption(set.ID, q, d.cursor)
 		} else {
-			d.typing = true
+			d.openField(q, d.cursor)
 		}
 	case "enter":
 		return d.handleOptionEnter(q, dr, total)
@@ -506,9 +598,24 @@ func (d *Dock) handleOptionKey(msg tea.KeyPressMsg, key string, set *daemon.Ques
 	return None
 }
 
+// moveCursor walks the options, then the own-answer row, then the note.
+func (d *Dock) moveCursor(q daemon.QuestionItem, down bool) {
+	rows := len(q.Options) + 2
+	if down {
+		d.cursor = (d.cursor + 1) % rows
+	} else {
+		d.cursor = (d.cursor - 1 + rows) % rows
+	}
+}
+
+// openField starts typing in the own-answer row or the note.
+func (d *Dock) openField(q daemon.QuestionItem, row int) {
+	d.cursor, d.typing, d.noting = row, true, row > len(q.Options)
+}
+
 func (d *Dock) handleOptionEnter(q daemon.QuestionItem, dr *questionDraft, total int) Action {
-	if d.cursor == len(q.Options) {
-		d.typing = true
+	if d.cursor >= len(q.Options) {
+		d.openField(q, d.cursor)
 		return None
 	}
 	if !q.Multi {
@@ -525,9 +632,8 @@ func (d *Dock) handleOptionDefaultKey(msg tea.KeyPressMsg, key string, set *daem
 		if idx < len(q.Options) {
 			d.cursor = idx
 			d.toggleOption(set.ID, q, idx)
-		} else if idx == len(q.Options) {
-			d.cursor = idx
-			d.typing = true
+		} else if idx <= len(q.Options)+1 {
+			d.openField(q, idx)
 		}
 	case len(d.sets) > 1 && key == "[":
 		d.switchSet(-1)
@@ -535,9 +641,8 @@ func (d *Dock) handleOptionDefaultKey(msg tea.KeyPressMsg, key string, set *daem
 		d.switchSet(1)
 	case msg.Text != "":
 		// Any other character starts an own answer, so no letter is a command.
-		d.cursor = len(q.Options)
-		d.typing = true
-		d.typeCustom(q, dr, msg.Text)
+		d.openField(q, len(q.Options))
+		d.typeText(q, dr, msg.Text)
 	}
 }
 
@@ -561,7 +666,7 @@ func (d *Dock) stepTab(total, delta int) {
 }
 
 func (d *Dock) advance(total int) Action {
-	d.typing = false
+	d.stopTyping()
 	if total <= 1 {
 		return Submit
 	}
@@ -587,6 +692,9 @@ func (d *Dock) StowedRows(width int) []string {
 		return nil
 	}
 	meta := fmt.Sprintf(" · %d/%d", d.answeredCount(*set), len(set.Questions))
+	if suggests(set) {
+		meta = fmt.Sprintf(" · %d/%d started", startedCount(set), len(set.Questions[0].Options))
+	}
 	if len(d.sets) > 1 {
 		meta += fmt.Sprintf(" · +%d", len(d.sets)-1)
 	}
@@ -635,6 +743,13 @@ func (d *Dock) DockRows(width, termHeight int) []string {
 	}
 	narrow := width < 64
 	compact := termHeight > 0 && termHeight < 22
+	if suggests(set) {
+		return d.suggestionRows(set, width, narrow || compact)
+	}
+	return d.questionRows(set, width, narrow, compact)
+}
+
+func (d *Dock) questionRows(set *daemon.QuestionSet, width int, narrow, compact bool) []string {
 	total := len(set.Questions)
 
 	rows := make([]string, 0, 14)
@@ -670,10 +785,12 @@ func (d *Dock) DockRows(width, termHeight int) []string {
 
 	rows = append(rows, d.dockOptionRows(q, dr, width, narrow, compact)...)
 	rows = append(rows, d.dockCustomAnswerRows(q, dr, width)...)
+	rows = append(rows, d.dockNoteRows(q, dr, width)...)
 
 	var list []chrome.Hint
-	if q.Multi && !d.typing {
-		list = append(list, chrome.Hint{Key: "space", Does: "toggle"})
+	if !d.typing {
+		// Picks an option without sending, so a note can be added to it.
+		list = append(list, chrome.Hint{Key: "space", Does: "pick"})
 	}
 	list = append(list, next)
 	switch {
@@ -825,9 +942,37 @@ func (d *Dock) dockOptionRows(q daemon.QuestionItem, dr *questionDraft, width in
 	return rows
 }
 
+func (d *Dock) dockNoteRows(q daemon.QuestionItem, dr *questionDraft, width int) []string {
+	row := len(q.Options) + 1
+	focused := d.cursor == row
+	lead := "  "
+	if focused {
+		lead = chrome.DefaultStyles.Prompt.Render("› ")
+	}
+	mark := chrome.DefaultStyles.Faint.Render("+")
+	if dr.note != "" {
+		mark = chrome.DefaultStyles.Success.Render("+")
+	}
+	lead = fmt.Sprintf("%s%d. %s ", lead, row+1, mark)
+	return fieldRows(lead, dr.note, "Add a note, with or without an answer…", width, d.noting, focused)
+}
+
+// fieldRows draws a one-line field, or its placeholder while it is empty.
+func fieldRows(lead, text, placeholder string, width int, typing, bold bool) []string {
+	if text != "" {
+		return entryRows(lead, text, width, typing, bold)
+	}
+	cursor := ""
+	if typing {
+		cursor = chrome.DefaultStyles.Cursor.Render(" ")
+	}
+	return []string{ansi.Truncate(lead+cursor+chrome.DefaultStyles.Faint.Render(placeholder), width, "…")}
+}
+
 func (d *Dock) dockCustomAnswerRows(q daemon.QuestionItem, dr *questionDraft, width int) []string {
 	customIdx := len(q.Options)
-	customFocused := d.cursor == customIdx || d.typing
+	typing := d.typing && !d.noting
+	customFocused := d.cursor == customIdx || typing
 	customChosen := (q.Multi && strings.TrimSpace(dr.custom) != "") || (!q.Multi && dr.useCustom)
 	glyph := questionOptionGlyph(q.Multi, customChosen)
 	glyphStyled := chrome.DefaultStyles.Faint.Render(glyph)
@@ -839,16 +984,5 @@ func (d *Dock) dockCustomAnswerRows(q daemon.QuestionItem, dr *questionDraft, wi
 		lead = chrome.DefaultStyles.Prompt.Render("› ")
 	}
 	lead = fmt.Sprintf("%s%d. %s ", lead, customIdx+1, glyphStyled)
-	if dr.custom == "" {
-		placeholder := q.Placeholder
-		if placeholder == "" {
-			placeholder = "Something else…"
-		}
-		cursor := ""
-		if d.typing {
-			cursor = chrome.DefaultStyles.Cursor.Render(" ")
-		}
-		return []string{ansi.Truncate(lead+cursor+chrome.DefaultStyles.Faint.Render(placeholder), width, "…")}
-	}
-	return entryRows(lead, dr.custom, width, d.typing, customFocused)
+	return fieldRows(lead, dr.custom, cmp.Or(q.Placeholder, "Something else…"), width, typing, customFocused)
 }

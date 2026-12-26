@@ -55,6 +55,7 @@ fn daemon(harness: h.Harness) -> extension.Daemon {
     jobs.capability(harness.home),
     locations.capability(),
     worktree.origins(),
+    fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
     extension.unscoped(runtime.ledger(harness.host)),
   )

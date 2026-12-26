@@ -387,6 +387,7 @@ fn test_daemon(ledger_store: store.Store) -> sdk_extension.Daemon {
     test_jobs(),
     test_hosts(),
     worktree.no_origins(),
+    fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
     scoped,
   )

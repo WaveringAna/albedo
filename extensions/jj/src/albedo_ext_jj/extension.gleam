@@ -69,6 +69,7 @@ pub fn provider() -> worktree.Provider {
     create: create,
     list: list_workspaces,
     remove: remove,
+    adopt: None,
   )
 }
 

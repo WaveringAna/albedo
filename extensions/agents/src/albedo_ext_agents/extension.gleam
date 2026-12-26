@@ -819,6 +819,7 @@ fn rpc_start(
           tier,
           prompt_value,
           assistant_name,
+          True,
         ),
       )
       |> result.map(fn(info) { #(info, info.id) })

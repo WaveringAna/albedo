@@ -863,9 +863,26 @@ func (m *ChatModel) sidebarColumn() []string {
 
 // body is the transcript as the frame draws it: the viewport's rows, padded to
 // the pane's width and joined with the glance column.
+// recentWorkCommand is the built-in skill an empty chat offers.
+const recentWorkCommand = "/recent-work"
+
+func (m *ChatModel) emptyChat() bool {
+	return m.History.Len() == 0 && len(m.pendingUsers) == 0 && !m.transcript.HasLiveText() && m.toolLabel() == ""
+}
+
+// offersRecentWork reports a chat with nothing in it yet whose session has the
+// recent work skill.
+func (m *ChatModel) offersRecentWork() bool {
+	if !m.emptyChat() || !m.waitingForInput() || len(m.openingPreview) > 0 || m.moved != nil || m.movePending != nil || m.localPrompt.Pending() {
+		return false
+	}
+	_, ok := m.CommandMenu.InputCommand(recentWorkCommand)
+	return ok
+}
+
 func (m *ChatModel) body() []string {
 	shown := m.Viewport
-	if m.History.Len() == 0 && len(m.pendingUsers) == 0 && !m.transcript.HasLiveText() && m.toolLabel() == "" {
+	if m.emptyChat() {
 		textWidth := m.Renderer.FitTextWidth(m.Viewport.Width())
 		if len(m.openingPreview) > 0 {
 			rows := transcript.PreviewRows(m.openingPreview, m.Renderer, m.Flags)
@@ -874,6 +891,10 @@ func (m *ChatModel) body() []string {
 			shown.rows = nil
 			for _, line := range transcript.WrapOrChunkLine("What would you like to work on?", textWidth) {
 				shown.rows = append(shown.rows, m.Renderer.Rail(transcript.LaneNone)+chrome.DefaultStyles.Faint.Render(line))
+			}
+			if m.offersRecentWork() {
+				hint := chrome.KeyHints(chrome.Hint{Key: "tab", Does: "pick up recent work"})
+				shown.rows = append(shown.rows, "", m.Renderer.Rail(transcript.LaneNone)+ansi.Truncate(hint, textWidth, "…"))
 			}
 		}
 	}

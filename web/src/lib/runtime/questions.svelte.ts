@@ -2,6 +2,8 @@ import {
   answerQuestionSet,
   dismissQuestionSet,
   listSessionQuestions,
+  replyToSuggestion,
+  startSuggestion,
   type QuestionItem,
   type QuestionSet,
 } from '../api';
@@ -10,10 +12,12 @@ export interface QuestionDraft {
   selected: number[];
   custom: string;
   useCustom: boolean;
+  /** Sent beside the answer, or alone when nothing is chosen. */
+  note: string;
 }
 
 function emptyDraft(): QuestionDraft {
-  return { selected: [], custom: '', useCustom: false };
+  return { selected: [], custom: '', useCustom: false, note: '' };
 }
 
 export function buildAnswerPayload(
@@ -28,23 +32,31 @@ export function buildAnswerPayload(
       out[q.id] = custom || null;
       continue;
     }
+    const note = dr.note.trim();
     if (q.multi) {
       const selected = dr.selected
         .filter((i) => i >= 0 && i < q.options.length)
         .map((i) => q.options[i].label);
-      out[q.id] = selected.length > 0 || custom ? { selected, custom } : null;
+      out[q.id] =
+        selected.length > 0 || custom || note
+          ? { selected, custom, note }
+          : null;
       continue;
     }
     if (dr.useCustom && custom) {
-      out[q.id] = { selected: [], custom };
+      out[q.id] = { selected: [], custom, note };
     } else if (
       dr.selected.length > 0 &&
       dr.selected[0] >= 0 &&
       dr.selected[0] < q.options.length
     ) {
-      out[q.id] = { selected: [q.options[dr.selected[0]].label], custom: '' };
+      out[q.id] = {
+        selected: [q.options[dr.selected[0]].label],
+        custom: '',
+        note,
+      };
     } else {
-      out[q.id] = null;
+      out[q.id] = note ? { selected: [], custom: '', note } : null;
     }
   }
   return out;
@@ -57,6 +69,7 @@ export function isDraftAnswered(
   if (!draft) return false;
   const custom = draft.custom.trim();
   if (q.options.length === 0) return custom.length > 0;
+  if (draft.note.trim()) return true;
   if (q.multi) return draft.selected.length > 0 || custom.length > 0;
   return draft.selected.length > 0 || (draft.useCustom && custom.length > 0);
 }
@@ -67,6 +80,8 @@ export class SessionQuestions {
   activeIdx = $state(0);
   collapsed = $state(false);
   submitting = $state(false);
+  /** Suggestions asked for here and not yet answered, as `set:index`. */
+  starting = $state<string[]>([]);
   error = $state('');
   drafts = $state<Record<string, Record<string, QuestionDraft>>>({});
   #reqGen = 0;
@@ -152,6 +167,7 @@ export class SessionQuestions {
     if (!q.multi && q.options.length > 0) {
       const hasText = value.trim().length > 0;
       this.#setDraft(setId, q.id, {
+        ...cur,
         selected: hasText ? [] : cur.selected,
         custom: value,
         useCustom: hasText || cur.useCustom,
@@ -159,6 +175,11 @@ export class SessionQuestions {
       return;
     }
     this.#setDraft(setId, q.id, { ...cur, custom: value });
+  }
+
+  /** The note on question `key`, or on the suggestion at index `key`. */
+  setNote(setId: string, key: string, note: string) {
+    this.#setDraft(setId, key, { ...this.draft(setId, key), note });
   }
 
   clearQuestion(setId: string, qId: string) {
@@ -249,6 +270,43 @@ export class SessionQuestions {
     } finally {
       this.submitting = false;
     }
+  }
+
+  /** Starts one suggestion with its note. The daemon records how it went on
+   * the set. */
+  async start(set: QuestionSet, index: number): Promise<void> {
+    await this.#decide(set, index, (note) =>
+      startSuggestion(set.id, index, note),
+    );
+  }
+
+  /** Says no to one suggestion, or only sends its note. */
+  async reply(set: QuestionSet, index: number, decline: boolean) {
+    await this.#decide(set, index, (note) =>
+      replyToSuggestion(set.id, index, note, decline),
+    );
+  }
+
+  async #decide(
+    set: QuestionSet,
+    index: number,
+    send: (note: string) => Promise<QuestionSet>,
+  ): Promise<void> {
+    const start = set.questions[0]?.options[index]?.start;
+    if (!start || start.state === 'starting' || start.state === 'started')
+      return;
+    const key = `${set.id}:${index}`;
+    if (this.starting.includes(key)) return;
+    this.starting = [...this.starting, key];
+    this.error = '';
+    try {
+      await send(this.draft(set.id, String(index)).note.trim());
+      this.clearQuestion(set.id, String(index));
+    } catch (cause) {
+      this.error = String((cause as Error)?.message ?? cause);
+    }
+    await this.refresh();
+    this.starting = this.starting.filter((item) => item !== key);
   }
 
   async dismiss(set?: QuestionSet, reason = ''): Promise<void> {

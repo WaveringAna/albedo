@@ -23,7 +23,7 @@ fn set(target: Option(String), title: String, custom: String) -> QuestionSet {
         "auth",
         "Auth",
         "Which flow?",
-        [OptionItem("Device", "")],
+        [OptionItem("Device", "", None)],
         False,
         [],
         "",
@@ -32,8 +32,8 @@ fn set(target: Option(String), title: String, custom: String) -> QuestionSet {
     ],
     answers: Some(
       dict.from_list([
-        #("auth", AnswerEntry(["Device"], [0], "", False)),
-        #("notes", AnswerEntry([], [], custom, False)),
+        #("auth", AnswerEntry(["Device"], [0], "", False, "")),
+        #("notes", AnswerEntry([], [], custom, False, "")),
       ]),
     ),
     reason: "",

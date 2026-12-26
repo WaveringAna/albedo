@@ -69,8 +69,8 @@ pub type Capability {
   /// `searches`, `finders` and `imagegens` on `host.Context`, and `searches` and
   /// `finders` on `Daemon`: other extensions' providers.
   Providers
-  /// `worktrees` on `host.Context` and `Preparation`: create, find, and
-  /// remove worktrees through the host's service over the session's enabled
+  /// `worktrees` on `host.Context`, `Preparation`, and `Daemon`: create, find,
+  /// and remove worktrees through the host's service over a session's enabled
   /// providers (`sdk/worktree.Worktrees`). A worktree names the session that
   /// works in it, so the field needs `Sessions` too.
   Worktrees
@@ -145,6 +145,8 @@ pub const fields = [
   #("extension.Daemon", "intake_port", Intake),
   #("extension.Daemon", "kernel_jobs", KernelJobs),
   #("extension.Daemon", "hosts", Hosts),
+  #("extension.Daemon", "worktrees", Worktrees),
+  #("extension.Daemon", "worktrees", Sessions),
   #("extension.Preparation", "letters", Mail),
   #("extension.Preparation", "editor_overlay", EditorOverlay),
   #("extension.Preparation", "intake_port", Intake),

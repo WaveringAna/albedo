@@ -453,9 +453,15 @@ func (m *ChatModel) handleQuestionsSettledMsg(msg ChatQuestionsSettledMsg) tea.C
 		return nil
 	}
 	m.questions.Settled(msg.Err)
+	m.questions.Decided(msg.Decision, msg.Err)
 	m.syncLayout()
 	// Re-read after a refused answer too: the set may have settled elsewhere.
-	return m.loadQuestionsCmd(false)
+	reload := m.loadQuestionsCmd(false)
+	if msg.Decision.SetID == "" || msg.Err != nil {
+		return reload
+	}
+	// The session it started belongs in this chat now, not at the next poll.
+	return tea.Batch(reload, m.startedCmd())
 }
 
 func (m *ChatModel) handleStatusMsg(msg ChatStatusMsg) tea.Cmd {
@@ -1271,6 +1277,8 @@ type ChatQuestionsSettledMsg struct {
 	Err        error
 	SessionID  string
 	Generation int64
+	// Decision is set when a suggested session was started or answered.
+	Decision questions.Decision
 }
 
 // ChatModel integration commands
@@ -1322,6 +1330,28 @@ func (m *ChatModel) settleQuestionsCmd(dismiss bool) tea.Cmd {
 			_, err = client.AnswerQuestions(ctx, setID, rev, payload)
 		}
 		return ChatQuestionsSettledMsg{Err: err, SessionID: id, Generation: gen}
+	}
+}
+
+// decideSuggestionCmd starts the suggested session under the dock's cursor,
+// declines it, or only sends the note about it.
+func (m *ChatModel) decideSuggestionCmd(action questions.Action) tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	decision, ok := m.questions.BeginDecision()
+	if !ok {
+		return nil
+	}
+	client, ctx, id, gen := m.client, m.streamCtx, m.SessionID, m.Generation
+	return func() tea.Msg {
+		var err error
+		if action == questions.Start {
+			_, err = client.StartSuggestion(ctx, decision.SetID, decision.Index, decision.Note)
+		} else {
+			_, err = client.ReplyToSuggestion(ctx, decision.SetID, decision.Index, decision.Note, action == questions.Decline)
+		}
+		return ChatQuestionsSettledMsg{Err: err, SessionID: id, Generation: gen, Decision: decision}
 	}
 }
 

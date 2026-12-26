@@ -1,8 +1,8 @@
 """Canned replies for a UI review of the web client, served by fake_provider.py.
 
 The last user message picks one by keyword: d3, hostile, hang, slow, fail, tool,
-edit, make an artifact, ask me, ask on the side, quick jobs, think, code, table,
-long, brief. Anything else gets a short markdown answer.
+edit, make an artifact, ask me, ask on the side, recent-work, quick jobs, think,
+code, table, long, brief. Anything else gets a short markdown answer.
 
     python3 e2e/fake_provider.py test/manual/ux/replies.py
 """
@@ -284,9 +284,21 @@ def last_user_text(request: dict[str, Any]) -> str:
     return ""
 
 
+SUGGEST = """model = (await agents.models())[0]
+await questions.suggest([
+    {"name": "Fix the login retry", "task": "Say hi, then stop.",
+     "description": "Two tests on auth-retry still fail.", "model": model},
+    {"name": "Review the token store", "task": "Say hi, then stop.",
+     "description": "Pushed yesterday, nobody has read it.",
+     "model": model, "worktree": True},
+    {"name": "Work in a missing folder", "task": "Say hi, then stop.",
+     "description": "Its folder does not exist.", "model": model, "cwd": "/nowhere"},
+])"""
+
 _ASK_REPLIES: tuple[tuple[str, Callable[[], Reply]], ...] = (
     ("<answers", lambda: text("ok, going with those (\u30fb\u03c9\u30fb)")),
     ("ask on the side", lambda: python(ASK.replace("BLOCKING", "False"))),
+    ("recent-work", lambda: python(SUGGEST)),
     ("ask me", lambda: python(ASK.replace("BLOCKING", "True"))),
     # A wake notice names job ids, which can spell another keyword.
     ("background job", lambda: text("both jobs are back (\u30fb\u03c9\u30fb)")),

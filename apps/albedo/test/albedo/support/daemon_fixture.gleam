@@ -69,6 +69,7 @@ pub fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
     jobs.capability(home),
     locations.capability(),
     worktree.origins(),
+    fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
     extension.unscoped(runtime.ledger(host)),
   )

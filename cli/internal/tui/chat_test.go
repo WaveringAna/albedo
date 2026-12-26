@@ -491,13 +491,47 @@ func init() {
 			Options: []daemon.QuestionOption{{Label: "Backfill"}, {Label: "Lazy"}},
 		}},
 	}
+	suggested := daemon.QuestionSet{
+		ID: "q_03", Title: "Suggested sessions", Status: "open", Revision: 1,
+		Questions: []daemon.QuestionItem{{
+			ID: "start", Label: "Start", Question: "Which should start?", Multi: true,
+			Options: []daemon.QuestionOption{
+				{Label: "Fix the login retry", Description: "Two tests on auth-retry still fail.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-opus-5-5", State: "started", SessionID: new("peer")}},
+				{Label: "Review the token store", Description: "Pushed yesterday, nobody has read it.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-sonnet-5-5", State: "ready", Worktree: true}},
+				{Label: "Finish the CLI docs", Description: "The draft stops at the login page.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-haiku-5-5", State: "failed", Error: "no folder at /Users/ana/proj/docs"}},
+				{Label: "Rebuild the trace export", Description: "Stale since October.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-haiku-5-5", State: "declined", Note: "not before the release"}},
+			},
+		}},
+	}
+	emptyChatShot := func(w, h int) string {
+		m := NewChatModel(&daemon.Session{ID: "s", Workspace: "/Users/ana/proj/albedo", Model: "claude-opus-4-6", Provider: "claude"}, daemon.NewChatClient(daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil), "s"))
+		defer m.Close()
+		m.Status.Idle = true
+		m.CommandMenu.SetCatalog([]daemon.SessionCommand{{Name: "/recent-work", Delivery: "input"}})
+		m.SetSize(w, h)
+		m.refreshViewportContent()
+		return m.View()
+	}
 	tuishots.Register("questions",
+		tuishots.State{Name: "questions-suggested", View: shot(suggested, false, false, false, false, nil)},
+		tuishots.State{Name: "questions-suggested-note", View: shot(suggested, false, false, false, false, func(m *ChatModel) {
+			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyDown})
+			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+			m.questions.Paste("only the storage half, leave the refresh flow alone")
+		})},
+		tuishots.State{Name: "questions-suggested-stowed", View: shot(suggested, false, true, false, false, nil)},
+		tuishots.State{Name: "questions-recent-work-hint", View: emptyChatShot},
 		tuishots.State{Name: "questions-blocking", View: shot(sampleQuestionSet(true), false, false, false, false, nil)},
 		tuishots.State{Name: "questions-multi", View: shot(sampleQuestionSet(false), true, false, false, true, func(m *ChatModel) {
 			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
 		})},
 		tuishots.State{Name: "questions-own-answer", View: shot(sampleQuestionSet(true), false, false, false, false, func(m *ChatModel) {
 			m.questions.Paste("device code, but fall back to a pasted token when the poll times out behind a proxy")
+		})},
+		tuishots.State{Name: "questions-note", View: shot(single, false, false, false, false, func(m *ChatModel) {
+			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
+			m.questions.HandleKey(tea.KeyPressMsg{Code: '4', Text: "4"})
+			m.questions.Paste("but not on the replica")
 		})},
 		tuishots.State{Name: "questions-free-text", View: shot(sampleQuestionSet(true), false, false, false, true, func(m *ChatModel) {
 			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
