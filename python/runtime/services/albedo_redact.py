@@ -65,38 +65,42 @@ def integer(value: object) -> int:
     return value
 
 
-def decode(
-    request: Message,
-) -> tuple[int, list[tuple[str, str, list[engine.Keep]]]]:
+def ranges(keep: object) -> list[engine.Keep]:
+    """The ranges of an item that are copied unchanged."""
+    if not isinstance(keep, list):
+        raise Invalid
+    out = []
+    for item in keep:
+        if not isinstance(item, dict) or not isinstance(item.get("category"), str):
+            raise Invalid
+        start, end = integer(item.get("start")), integer(item.get("end"))
+        out.append(engine.Keep(start, end, item["category"]))
+    return out
+
+
+def entry(item: object) -> tuple[str, str, list[engine.Keep]]:
+    """The key, text and kept ranges of one item."""
+    if not isinstance(item, dict):
+        raise Invalid
+    key, text = item.get("key"), item.get("text")
+    if not isinstance(key, str) or not isinstance(text, str):
+        raise Invalid
+    return key, text, ranges(item.get("keep", []))
+
+
+def decode(request: Message) -> tuple[int, list[tuple[str, str, list[engine.Keep]]]]:
     """The batch number and (key, text, keep) items of a redact request."""
     batch = integer(request.get("batch"))
     items = request.get("items")
     if not isinstance(items, list) or not 0 < len(items) <= MAX_ITEMS:
         raise Invalid
-    parsed, keys, total = [], set(), 0
-    for item in items:
-        if not isinstance(item, dict):
-            raise Invalid
-        key, text, keep = item.get("key"), item.get("text"), item.get("keep", [])
-        if not isinstance(key, str) or key in keys or not isinstance(text, str):
-            raise Invalid
-        if not isinstance(keep, list) or not all(isinstance(k, dict) for k in keep):
-            raise Invalid
-        keys.add(key)
-        size = len(text.encode("utf-8", "surrogatepass"))
-        total += size
-        if size > MAX_ITEM_BYTES:
-            raise Invalid
-        ranges = [
-            engine.Keep(
-                integer(k.get("start")), integer(k.get("end")), k.get("category")
-            )
-            for k in keep
-        ]
-        if any(not isinstance(k.category, str) for k in ranges):
-            raise Invalid
-        parsed.append((key, text, ranges))
-    if total > MAX_BATCH_BYTES and len(parsed) > 1:
+    parsed = [entry(item) for item in items]
+    if len({key for key, _, _ in parsed}) < len(parsed):
+        raise Invalid
+    sizes = [len(text.encode("utf-8", "surrogatepass")) for _, text, _ in parsed]
+    if max(sizes) > MAX_ITEM_BYTES:
+        raise Invalid
+    if sum(sizes) > MAX_BATCH_BYTES and len(parsed) > 1:
         raise Invalid
     return batch, parsed
 
