@@ -173,6 +173,10 @@ def _command(
         # puts up a blocking "Keychain Not Found" panel before it can store its
         # cookie key. A profile albedo owns has no business in the keychain.
         command.append("--use-mock-keychain")
+    elif sys.platform == "linux":
+        # Otherwise Chrome asks the desktop's keyring for its cookie key, and
+        # while a locked keyring waits for its password no page loads.
+        command.append("--password-store=basic")
     if headless:
         command.extend(["--headless=new", "--disable-dev-shm-usage"])
     if not sandbox:
@@ -551,7 +555,8 @@ async def spawn(
     chrome-headless-shell to avoid macOS Dock tiles. Uses a temporary profile, loopback
     CDP and an OS-assigned port by default; never downloads a browser or
     silently disables its sandbox. On macOS it is kept off the login keychain
-    entirely, so it cannot raise the system Keychain panel. A supplied profile
+    entirely, so it cannot raise the system Keychain panel, and on Linux off the
+    desktop keyring, whose password prompt would hold up every page. A supplied profile
     must be empty or previously created by albedo and is preserved on close.
     ``Browser.close()`` or ``async with await spawn()`` stops owned Chrome and
     removes temporary data. ``disconnect()`` deliberately leaves it running until

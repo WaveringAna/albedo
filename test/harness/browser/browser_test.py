@@ -625,6 +625,17 @@ def test_macos_launches_stay_out_of_the_login_keychain() -> None:
     assert ("--use-mock-keychain" in command) == (sys.platform == "darwin")
 
 
+def test_linux_launches_stay_out_of_the_desktop_keyring() -> None:
+    # A locked keyring asks for its password on the desktop, where nobody may
+    # be, and Chrome loads no page until it is answered. A caller's own choice
+    # comes later in the argv, and Chrome takes the last.
+    own = "--password-store=gnome-libsecret"
+    command = _command("/opt/chrome", PROFILE, headless=True, sandbox=True, args=[own])
+    stores = [arg for arg in command if arg.startswith("--password-store")]
+    basic = ["--password-store=basic"] if sys.platform == "linux" else []
+    assert stores == [*basic, own]
+
+
 # Default screenshots live under the albedo home and are not kept forever.
 
 
