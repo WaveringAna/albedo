@@ -168,6 +168,30 @@ export default [
   },
   {
     group: V,
+    id: 'suggestions',
+    isNew: true,
+    title: 'suggested sessions',
+    lede: 'work an agent found, each ready to start. one press starts that session as the agent wrote it, and the row says how it went.',
+    demo: live('demo'),
+    do: [
+      'start the name with a verb and give one fact that helps choose',
+      'show the model and whether it gets its own worktree',
+    ],
+    dont: ['add a send button; the press is the choice'],
+    keys: [
+      ['1–6', 'start that session'],
+      ['Esc', 'fold'],
+    ],
+    a11y: [
+      'a list of real buttons; starting and started are said as well as drawn',
+      'a failed start says why and can be pressed again',
+    ],
+    tokens: ['--tint', '--raised', '--success', '--danger'],
+    live: { demo: [QuestionScene, { session: 'suggestions' }] },
+    code: [['QuestionScene.svelte', QuestionSceneSource]],
+  },
+  {
+    group: V,
     id: 'attachment',
     isNew: true,
     title: 'attachment',

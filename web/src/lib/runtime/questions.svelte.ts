@@ -2,6 +2,7 @@ import {
   answerQuestionSet,
   dismissQuestionSet,
   listSessionQuestions,
+  startSuggestion,
   type QuestionItem,
   type QuestionSet,
 } from '../api';
@@ -67,6 +68,8 @@ export class SessionQuestions {
   activeIdx = $state(0);
   collapsed = $state(false);
   submitting = $state(false);
+  /** Suggestions asked for here and not yet answered, as `set:index`. */
+  starting = $state<string[]>([]);
   error = $state('');
   drafts = $state<Record<string, Record<string, QuestionDraft>>>({});
   #reqGen = 0;
@@ -249,6 +252,24 @@ export class SessionQuestions {
     } finally {
       this.submitting = false;
     }
+  }
+
+  /** Starts one suggestion. The daemon records how it went on the set. */
+  async start(set: QuestionSet, index: number): Promise<void> {
+    const start = set.questions[0]?.options[index]?.start;
+    if (!start || start.state === 'starting' || start.state === 'started')
+      return;
+    const key = `${set.id}:${index}`;
+    if (this.starting.includes(key)) return;
+    this.starting = [...this.starting, key];
+    this.error = '';
+    try {
+      await startSuggestion(set.id, index);
+    } catch (cause) {
+      this.error = String((cause as Error)?.message ?? cause);
+    }
+    await this.refresh();
+    this.starting = this.starting.filter((item) => item !== key);
   }
 
   async dismiss(set?: QuestionSet, reason = ''): Promise<void> {

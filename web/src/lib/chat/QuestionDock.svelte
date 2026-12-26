@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { SessionQuestions } from '../runtime/questions.svelte';
+  import Suggestions from './Suggestions.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
   import Badge from '../ui/parts/Badge.svelte';
   import Button from '../ui/parts/Button.svelte';
@@ -30,19 +31,30 @@
   const heading = $derived(
     set?.title || (total === 1 ? 'Question' : `${total} questions`),
   );
+  /** A set that offers sessions to start takes no answer. */
+  const suggesting = $derived(!!set?.questions[0]?.options[0]?.start);
+  const started = $derived(
+    set?.questions[0]?.options.filter((opt) => opt.start?.state === 'started')
+      .length ?? 0,
+  );
   const isLast = $derived(idx >= total - 1);
 
   // Answering moves on to the next question; the last one sends the set.
   function answer(event: SubmitEvent) {
     event.preventDefault();
-    if (!set) return;
+    if (!set || suggesting) return;
     if (isLast) void questions.submit(set);
     else questions.activeIdx = idx + 1;
   }
 
   // ⌘↵ sends the whole set, before a field inside can take the key.
   function sendKey(event: KeyboardEvent) {
-    if (!set || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey))
+    if (
+      !set ||
+      suggesting ||
+      event.key !== 'Enter' ||
+      !(event.metaKey || event.ctrlKey)
+    )
       return;
     event.preventDefault();
     event.stopPropagation();
@@ -93,7 +105,10 @@
       return;
     if (/^[1-9]$/.test(event.key) && current.options.length > 0) {
       const pick = Number(event.key) - 1;
-      if (pick < current.options.length) {
+      if (suggesting) {
+        event.preventDefault();
+        void questions.start(set, pick);
+      } else if (pick < current.options.length) {
         event.preventDefault();
         questions.pickOption(set.id, current, pick);
       } else if (pick === current.options.length) {
@@ -118,7 +133,11 @@
     >
       <Icon name="message-circle-question" />
       <span class="q-collapsed-title">{heading}</span>
-      <span class="q-collapsed-meta">{done}/{total}</span>
+      <span class="q-collapsed-meta">
+        {suggesting
+          ? `${started}/${current.options.length} started`
+          : `${done}/${total}`}
+      </span>
       {#if questions.sets.length > 1}
         <span class="q-collapsed-meta">+{questions.sets.length - 1}</span>
       {/if}
@@ -168,7 +187,9 @@
         />
       </header>
 
-      {#if total > 1}
+      {#if suggesting}
+        <Suggestions {questions} {set} />
+      {:else if total > 1}
         <div class="q-tabs" role="tablist" aria-label="questions">
           {#each set.questions as item, qIdx (item.id)}
             <button
@@ -188,86 +209,89 @@
         </div>
       {/if}
 
-      <div class="q-body nowheel holds-wheel">
-        <fieldset class="q-fields">
-          <legend class="q-prompt">{current.question}</legend>
-          {#if current.options.length === 0}
-            <Textarea
-              rows={2}
-              aria-label={current.question}
-              placeholder={current.placeholder || 'Your answer…'}
-              value={dr.custom}
-              disabled={questions.submitting}
-              oninput={(e) =>
-                questions.setCustom(
-                  set.id,
-                  current,
-                  (e.currentTarget as HTMLTextAreaElement).value,
-                )}
-            />
-          {:else}
-            <div class="opt-list">
-              {#each current.options as opt, oIdx (oIdx)}
-                {@const chosen =
-                  dr.selected.includes(oIdx) &&
-                  (current.multi || !dr.useCustom)}
-                {@const isRec = current.recommended.includes(oIdx)}
-                <label class="opt-row" class:chosen>
-                  <input
-                    type={current.multi ? 'checkbox' : 'radio'}
-                    class="opt-ctrl"
-                    class:multi={current.multi}
-                    name="{set.id}:{current.id}"
-                    checked={chosen}
-                    disabled={questions.submitting}
-                    onclick={() => questions.pickOption(set.id, current, oIdx)}
-                  />
-                  <span class="opt-main">
-                    <span class="opt-top">
-                      <span class="opt-label">{opt.label}</span>
-                      {#if isRec}
-                        <Badge tone="accent">recommended</Badge>
+      {#if !suggesting}
+        <div class="q-body nowheel holds-wheel">
+          <fieldset class="q-fields">
+            <legend class="q-prompt">{current.question}</legend>
+            {#if current.options.length === 0}
+              <Textarea
+                rows={2}
+                aria-label={current.question}
+                placeholder={current.placeholder || 'Your answer…'}
+                value={dr.custom}
+                disabled={questions.submitting}
+                oninput={(e) =>
+                  questions.setCustom(
+                    set.id,
+                    current,
+                    (e.currentTarget as HTMLTextAreaElement).value,
+                  )}
+              />
+            {:else}
+              <div class="opt-list">
+                {#each current.options as opt, oIdx (oIdx)}
+                  {@const chosen =
+                    dr.selected.includes(oIdx) &&
+                    (current.multi || !dr.useCustom)}
+                  {@const isRec = current.recommended.includes(oIdx)}
+                  <label class="opt-row" class:chosen>
+                    <input
+                      type={current.multi ? 'checkbox' : 'radio'}
+                      class="opt-ctrl"
+                      class:multi={current.multi}
+                      name="{set.id}:{current.id}"
+                      checked={chosen}
+                      disabled={questions.submitting}
+                      onclick={() =>
+                        questions.pickOption(set.id, current, oIdx)}
+                    />
+                    <span class="opt-main">
+                      <span class="opt-top">
+                        <span class="opt-label">{opt.label}</span>
+                        {#if isRec}
+                          <Badge tone="accent">recommended</Badge>
+                        {/if}
+                      </span>
+                      {#if opt.description}
+                        <span class="opt-desc">{opt.description}</span>
                       {/if}
                     </span>
-                    {#if opt.description}
-                      <span class="opt-desc">{opt.description}</span>
-                    {/if}
-                  </span>
-                  {#if oIdx < 9}<kbd class="key" aria-hidden="true">
-                      {oIdx + 1}
-                    </kbd>{/if}
-                </label>
-              {/each}
+                    {#if oIdx < 9}<kbd class="key" aria-hidden="true">
+                        {oIdx + 1}
+                      </kbd>{/if}
+                  </label>
+                {/each}
 
-              <div class="custom-row" class:chosen={customChosen}>
-                <span
-                  class="opt-ctrl"
-                  class:multi={current.multi}
-                  aria-hidden="true"
-                ></span>
-                <Input
-                  data-custom={current.id}
-                  aria-label="something else"
-                  value={dr.custom}
-                  disabled={questions.submitting}
-                  placeholder={current.placeholder || 'Something else…'}
-                  onfocus={() => questions.activateCustom(set.id, current)}
-                  oninput={(e) =>
-                    questions.setCustom(
-                      set.id,
-                      current,
-                      (e.currentTarget as HTMLInputElement).value,
-                    )}
-                />
+                <div class="custom-row" class:chosen={customChosen}>
+                  <span
+                    class="opt-ctrl"
+                    class:multi={current.multi}
+                    aria-hidden="true"
+                  ></span>
+                  <Input
+                    data-custom={current.id}
+                    aria-label="something else"
+                    value={dr.custom}
+                    disabled={questions.submitting}
+                    placeholder={current.placeholder || 'Something else…'}
+                    onfocus={() => questions.activateCustom(set.id, current)}
+                    oninput={(e) =>
+                      questions.setCustom(
+                        set.id,
+                        current,
+                        (e.currentTarget as HTMLInputElement).value,
+                      )}
+                  />
+                </div>
               </div>
-            </div>
-          {/if}
-        </fieldset>
+            {/if}
+          </fieldset>
 
-        {#if questions.error}
-          <p class="q-error" role="alert">{questions.error}</p>
-        {/if}
-      </div>
+          {#if questions.error}
+            <p class="q-error" role="alert">{questions.error}</p>
+          {/if}
+        </div>
+      {/if}
 
       <footer class="q-foot">
         {#if questions.isAnswered(set.id, current)}
@@ -286,25 +310,27 @@
         >
           dismiss
         </Button>
-        <span class="spacer"></span>
-        {#if !isLast}
+        {#if !suggesting}
+          <span class="spacer"></span>
+          {#if !isLast}
+            <Button
+              disabled={questions.submitting}
+              onclick={() => (questions.activeIdx = idx + 1)}
+            >
+              {questions.isAnswered(set.id, current) ? 'next' : 'skip'}
+              <Icon name="arrow-right" size={14} />
+            </Button>
+          {/if}
           <Button
+            variant="primary"
+            busy={questions.submitting}
             disabled={questions.submitting}
-            onclick={() => (questions.activeIdx = idx + 1)}
+            onclick={() => void questions.submit(set)}
           >
-            {questions.isAnswered(set.id, current) ? 'next' : 'skip'}
-            <Icon name="arrow-right" size={14} />
+            send
+            <kbd class="send-key" aria-hidden="true">⌘↵</kbd>
           </Button>
         {/if}
-        <Button
-          variant="primary"
-          busy={questions.submitting}
-          disabled={questions.submitting}
-          onclick={() => void questions.submit(set)}
-        >
-          send
-          <kbd class="send-key" aria-hidden="true">⌘↵</kbd>
-        </Button>
       </footer>
     </form>
   {/if}
