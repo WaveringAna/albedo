@@ -154,3 +154,69 @@ print("VERIFIED:" + got.resolved.auth + ":" + ",".join(got.resolved.scopes))
             app, "GET", f"/extensions/questions/sessions/{session}?status=open"
         )
         assert after["sets"] == []
+
+
+def test_a_chosen_suggestion_starts_its_session_without_a_turn() -> None:
+    """The daemon runs the start an agent stored. Only the assembled daemon
+    joins the service to the session coordinator."""
+    peers: list[str] = []
+    turns = 0
+
+    def dispatch(request: dict[str, Any]) -> object:
+        raw = json.dumps(request["input"])
+        if "You are peer agent" in raw:
+            peers.append(raw)
+            return text("done")
+        nonlocal turns
+        turns += 1
+        if request["input"][-1].get("type") == "function_call_output":
+            return text("pick any")
+        return python(
+            """
+[model] = await agents.models()
+await questions.suggest([
+    {"name": "Fix the parser", "description": "Two tests fail.",
+     "task": "PARSER-BRIEF", "model": model},
+    {"name": "Isolated work", "task": "WORKTREE-BRIEF", "model": model,
+     "worktree": True},
+])
+"""
+        )
+
+    with Provider(dispatch) as provider, Albedo(provider, protocol="responses") as app:
+        session = app.session()
+        say(app, session, "what next")
+        listing = f"/extensions/questions/sessions/{session}?status=all"
+        [offered] = api_json(app, "GET", listing)["sets"]
+        assert not offered["blocking"]
+        path = f"/extensions/questions/sets/{offered['id']}/start"
+        app.idle(session)
+        asked = turns
+
+        started = api_json(app, "POST", path, {"suggestion": 0, "via": "web"})
+        [first, second] = started["questions"][0]["options"]
+        assert first["start"]["state"] == "started", first
+        assert second["start"]["state"] == "ready"
+        assert started["status"] == "open"
+        peer = first["start"]["session_id"]
+        app.idle(peer)
+        assert api_json(app, "GET", f"/sessions/{peer}")["name"] == "Fix the parser"
+        # It owes the suggesting session no answer, which would wake that session.
+        assert len(peers) == 1
+        assert "PARSER-BRIEF" in peers[0]
+
+        # A second choice of the same suggestion starts nothing.
+        with pytest.raises(HTTPError) as twice:
+            api_json(app, "POST", path, {"suggestion": 0})
+        assert twice.value.code == 409
+
+        # The workspace is no repository, so no worktree can be made. The set
+        # keeps the reason and the suggestion can be tried again.
+        failed = api_json(app, "POST", path, {"suggestion": 1})
+        assert failed["questions"][0]["options"][1]["start"]["state"] == "failed"
+        assert failed["questions"][0]["options"][1]["start"]["error"]
+        assert failed["status"] == "open"
+
+        # Neither choice gave the suggesting session a turn.
+        app.idle(session)
+        assert turns == asked

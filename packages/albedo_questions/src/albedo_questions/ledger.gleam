@@ -8,7 +8,8 @@ import albedo_bytes/ids
 import albedo_clock
 import albedo_questions/generated/sql/ledger_sql
 import albedo_questions/types.{
-  type AnswerEntry, type Question, type QuestionSet, Open, QuestionSet,
+  type AnswerEntry, type OptionItem, type Question, type QuestionSet, type Start,
+  Open, QuestionSet,
 }
 import albedo_sdk/input
 import albedo_sdk/letter
@@ -73,6 +74,10 @@ fn by_id(caller: storage.Storage) -> Result(storage.Storage, Error) {
 pub const max_open_per_session = 32
 
 const max_page = 100
+
+/// How long a start may stay unfinished before it can be tried again. The
+/// daemon can stop between claiming a start and recording its session.
+const start_claim_ms = 300_000
 
 pub type Error {
   Invalid(String)
@@ -276,6 +281,10 @@ pub fn answer(
     use <- storage.transaction_with(db, Storage)
     use current <- result.try(load_in(db, id))
     use _ <- result.try(check_can_answer(current, by_agent))
+    use <- bool.guard(
+      types.suggests(current),
+      Error(Invalid("start a suggestion instead of answering it")),
+    )
     let answers_json =
       Some(json.to_string(types.answers_to_json(current.questions, answers)))
     use settled <- result.try(settle_in(
@@ -319,7 +328,8 @@ pub fn answer(
 }
 
 /// Dismisses an open question set and atomically posts the dismissal to the
-/// asking session's inbox (`delivery: Steer`).
+/// asking session's inbox (`delivery: Steer`). Dismissing suggestions leaves
+/// a note for the session's next turn instead, since no turn waits on them.
 pub fn dismiss(
   caller: storage.Storage,
   inbox: input.Inbox,
@@ -356,16 +366,19 @@ pub fn dismiss(
         letter.Answer(unreviewed: False),
       )
     }
-    let posted =
-      input.Input(
-        to: settled.session,
-        from: from,
-        kind: kind,
-        text: format_dismissed_for_model(settled),
-        display: format_dismissed_display(settled),
-        delivery: letter.Steer,
-        key: input.Once("questions:dismiss:" <> settled.id),
-      )
+    let posted = case types.suggests(settled) {
+      True -> dismissed_note(settled)
+      False ->
+        input.Input(
+          to: settled.session,
+          from: from,
+          kind: kind,
+          text: format_dismissed_for_model(settled),
+          display: format_dismissed_display(settled),
+          delivery: letter.Steer,
+          key: input.Once("questions:dismiss:" <> settled.id),
+        )
+    }
     use _ <- result.map(
       inbox.post_in(db, posted)
       |> result.map_error(fn(refused) {
@@ -377,6 +390,166 @@ pub fn dismiss(
     )
     settled
   })
+}
+
+fn dismissed_note(set: QuestionSet) -> input.Input {
+  let display = format_dismissed_display(set)
+  input.Input(
+    ..input.note(
+      set.session,
+      "questions",
+      display,
+      "The user dismissed your suggested sessions ("
+        <> named(set)
+        <> ") without starting the rest.",
+    ),
+    key: input.Once("questions:dismiss:" <> set.id),
+  )
+}
+
+/// Takes the suggestion at `index` for one caller to start. A suggestion
+/// that has a session, or that another caller is starting, is a conflict. A
+/// failed one can be tried again.
+pub fn claim_start(
+  caller: storage.Storage,
+  id: String,
+  index: Int,
+) -> Result(#(QuestionSet, OptionItem, Start), Error) {
+  let now = albedo_clock.system_ms()
+  use store <- result.try(by_id(caller))
+  storage.query(store, fn(db) {
+    use <- storage.transaction_with(db, Storage)
+    use current <- result.try(load_in(db, id))
+    use _ <- result.try(check_can_answer(current, None))
+    use #(item, start) <- result.try(
+      types.suggestion(current, index)
+      |> result.replace_error(Invalid("this set has no such suggestion")),
+    )
+    use _ <- result.try(case start.state {
+      types.Ready | types.Failed(_) -> Ok(Nil)
+      types.Starting(at) if now - at > start_claim_ms -> Ok(Nil)
+      types.Starting(_) -> Error(Conflict("this session is already starting"))
+      types.Started(_) -> Error(Conflict("this session was already started"))
+    })
+    use claimed <- result.map(update_questions(
+      db,
+      id,
+      types.with_start_state(current, index, types.Starting(now)),
+      now,
+    ))
+    #(claimed, item, start)
+  })
+}
+
+/// Records what came of a claimed start and leaves the suggesting session a
+/// note for its next turn, without starting one. The set is answered once
+/// every suggestion has a session.
+pub fn finish_start(
+  caller: storage.Storage,
+  inbox: input.Inbox,
+  id: String,
+  index: Int,
+  outcome: Result(String, String),
+  via: String,
+) -> Result(QuestionSet, Error) {
+  use via <- result.try(types.validate_via(via) |> result.map_error(Invalid))
+  let now = albedo_clock.system_ms()
+  let state = case outcome {
+    Ok(session) -> types.Started(session)
+    Error(error) -> types.Failed(error)
+  }
+  use store <- result.try(by_id(caller))
+  storage.query(store, fn(db) {
+    use <- storage.transaction_with(db, Storage)
+    use current <- result.try(load_in(db, id))
+    use #(item, _) <- result.try(
+      types.suggestion(current, index)
+      |> result.replace_error(Invalid("this set has no such suggestion")),
+    )
+    let questions = types.with_start_state(current, index, state)
+    use updated <- result.try(update_questions(db, id, questions, now))
+    // A note that cannot be posted costs the agent a line, not the session.
+    let _posted = case outcome {
+      Ok(session) ->
+        inbox.post_in(db, started_note(updated, item, session, via))
+      Error(_) -> Ok(False)
+    }
+    case updated.status == Open && types.all_started(questions) {
+      False -> Ok(updated)
+      True ->
+        settle_in(
+          db,
+          id,
+          "answered",
+          Some(
+            json.to_string(types.answers_to_json(
+              questions,
+              every_option(questions),
+            )),
+          ),
+          "",
+          via,
+          0,
+          now,
+        )
+    }
+  })
+}
+
+fn started_note(
+  set: QuestionSet,
+  item: OptionItem,
+  session: String,
+  via: String,
+) -> input.Input {
+  input.Input(
+    ..input.note(
+      set.session,
+      "questions",
+      "started " <> item.label <> types.via_phrase(via),
+      "The user started your suggested session \""
+        <> item.label
+        <> "\" from "
+        <> named(set)
+        <> ". The daemon already created it as session "
+        <> session
+        <> " with the task you gave. Do not start it again.",
+    ),
+    key: input.Once("questions:start:" <> session),
+  )
+}
+
+fn every_option(questions: List(Question)) -> Dict(String, AnswerEntry) {
+  use answers, question <- list.fold(questions, dict.new())
+  dict.insert(
+    answers,
+    question.id,
+    types.AnswerEntry(
+      selected: list.map(question.options, fn(item) { item.label }),
+      indices: list.index_map(question.options, fn(_, index) { index }),
+      custom: "",
+      skipped: False,
+    ),
+  )
+}
+
+fn update_questions(
+  db: sqlight.Connection,
+  id: String,
+  questions: List(Question),
+  now: Int,
+) -> Result(QuestionSet, Error) {
+  use row <- result.try(
+    ledger_sql.update_questions(
+      db: db,
+      questions_json: json.to_string(types.questions_to_json(questions)),
+      now: now,
+      id: id,
+    )
+    |> albedo_sqlite.first(missing: "the question set is gone")
+    |> result.map_error(Storage),
+  )
+  from_row(row)
 }
 
 /// Withdraws an open question set owned by `session`. If it targeted another

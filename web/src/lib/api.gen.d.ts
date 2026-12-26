@@ -1925,6 +1925,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/extensions/questions/sets/{set_id}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start one suggested session
+         * @description Starts the session a suggestion holds, owned by the session that suggested it, without a model turn. One caller can start each suggestion. A start already running or done answers 409, and a failed one can be tried again. The set is answered once every suggestion has a session. Check the suggestion's `state` in the reply.
+         */
+        post: operations["startSuggestion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/extensions/questions/sets/{set_id}/dismiss": {
         parameters: {
             query?: never;
@@ -8385,6 +8405,24 @@ export interface components {
         QuestionOption: {
             label: string;
             description: string;
+            start?: components["schemas"]["SuggestedStart"];
+        };
+        /** @description Present on an option that is a suggested session. The daemon starts the session with these values when the person chooses it. The option's label is the session's name. */
+        SuggestedStart: {
+            task: string;
+            model: string;
+            effort: string | null;
+            tier: string | null;
+            role: string;
+            /** @description Empty for the suggesting session's own folder. */
+            cwd: string;
+            /** @description Whether the session runs in a new worktree. */
+            worktree: boolean;
+            /** @enum {string} */
+            state: "ready" | "starting" | "started" | "failed";
+            starting_at: number | null;
+            session_id: string | null;
+            error: string;
         };
         QuestionItem: {
             id: string;
@@ -8434,6 +8472,11 @@ export interface components {
                 [key: string]: unknown;
             };
             revision?: number;
+            via?: string;
+        };
+        SuggestionStartRequest: {
+            /** @description The suggestion's index in the set's options. */
+            suggestion: number;
             via?: string;
         };
         QuestionDismissRequest: {
@@ -12638,6 +12681,38 @@ export interface operations {
         };
         responses: {
             /** @description Question set settled and answers queued to the session. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuestionSet"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            409: components["responses"]["Problem409"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    startSuggestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                set_id: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestionStartRequest"];
+            };
+        };
+        responses: {
+            /** @description The set, with the suggestion started or its failure recorded. */
             200: {
                 headers: {
                     [name: string]: unknown;

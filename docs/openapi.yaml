@@ -6677,6 +6677,52 @@ paths:
         the answer the session reads says so.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+  /extensions/questions/sets/{set_id}/start:
+    post:
+      operationId: startSuggestion
+      summary: Start one suggested session
+      tags:
+        - questions
+      parameters:
+        - name: set_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestionStartRequest'
+      responses:
+        '200':
+          description:
+            The set, with the suggestion started or its failure recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionSet'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Starts the session a suggestion holds, owned by the session that
+        suggested it, without a model turn. One caller can start each
+        suggestion. A start already running or done answers 409, and a failed
+        one can be tried again. The set is answered once every suggestion has a
+        session. Check the suggestion's `state` in the reply.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
   /extensions/questions/sets/{set_id}/dismiss:
     post:
       operationId: dismissQuestionSet
@@ -24991,9 +25037,68 @@ components:
           type: string
         description:
           type: string
+        start:
+          $ref: '#/components/schemas/SuggestedStart'
       required:
         - label
         - description
+      additionalProperties: false
+    SuggestedStart:
+      type: object
+      description:
+        Present on an option that is a suggested session. The daemon starts the
+        session with these values when the person chooses it. The option's label
+        is the session's name.
+      properties:
+        task:
+          type: string
+        model:
+          type: string
+        effort:
+          type:
+            - string
+            - 'null'
+        tier:
+          type:
+            - string
+            - 'null'
+        role:
+          type: string
+        cwd:
+          type: string
+          description: Empty for the suggesting session's own folder.
+        worktree:
+          type: boolean
+          description: Whether the session runs in a new worktree.
+        state:
+          type: string
+          enum:
+            - ready
+            - starting
+            - started
+            - failed
+        starting_at:
+          type:
+            - integer
+            - 'null'
+        session_id:
+          type:
+            - string
+            - 'null'
+        error:
+          type: string
+      required:
+        - task
+        - model
+        - effort
+        - tier
+        - role
+        - cwd
+        - worktree
+        - state
+        - starting_at
+        - session_id
+        - error
       additionalProperties: false
     QuestionItem:
       type: object
@@ -25144,6 +25249,18 @@ components:
           type: string
       required:
         - answers
+      additionalProperties: false
+    SuggestionStartRequest:
+      type: object
+      properties:
+        suggestion:
+          type: integer
+          minimum: 0
+          description: The suggestion's index in the set's options.
+        via:
+          type: string
+      required:
+        - suggestion
       additionalProperties: false
     QuestionDismissRequest:
       type: object

@@ -6,10 +6,25 @@ Binds `ask(...)` and `questions.*` to the `questions` extension's host route
 
 import builtins
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 
 from albedo_api import HostSlot, PythonApi, Record
 
 _STATE = HostSlot("questions")
+
+_SUGGESTION_KEYS = frozenset(
+    {
+        "name",
+        "description",
+        "task",
+        "model",
+        "effort",
+        "tier",
+        "role",
+        "cwd",
+        "worktree",
+    }
+)
 
 
 class AnswerRecord(Record):
@@ -81,6 +96,10 @@ async def _settle(method: str, args: dict[str, object]) -> QuestionSet:
     return wrap_set(await _STATE.dict_reply(method, args))
 
 
+def _folder(cwd: str) -> str:
+    return str(Path(cwd).expanduser().resolve())
+
+
 def _normalize_target(to: object) -> str | None:
     if to is None:
         return None
@@ -139,6 +158,47 @@ class Questions:
     ) -> QuestionSet:
         """Ask structured questions (alias for top-level `ask(...)`)."""
         return await ask(questions, blocking=blocking, title=title, to=to)
+
+    async def suggest(
+        self,
+        suggestions: Sequence[Mapping[str, object]],
+        *,
+        title: str = "Suggested sessions",
+    ) -> QuestionSet:
+        """Offer the user 1-6 sessions to start (root sessions only).
+
+        Each is a dict `{name, task, model, description?, effort?, tier?,
+        role?, cwd?, worktree?}`, with the arguments `agents.start` takes.
+        `worktree=True` runs it in a fresh worktree of the repository at `cwd`
+        (default yours). The daemon starts a session when the user picks it,
+        without a turn of yours, so `task` must stand on its own.
+        """
+        if isinstance(suggestions, (str, bytes)) or not isinstance(
+            suggestions, Sequence
+        ):
+            raise TypeError("questions.suggest: suggestions must be a list of dicts")
+        if not isinstance(title, str):
+            raise TypeError("questions.suggest: title must be str")
+        offered = [dict(item) for item in suggestions]
+        for item in offered:
+            if unknown := item.keys() - _SUGGESTION_KEYS:
+                raise TypeError(
+                    f"questions.suggest: unknown keys {sorted(unknown)}; "
+                    f"use {sorted(_SUGGESTION_KEYS)}"
+                )
+            for key in ("name", "task", "model"):
+                value = item.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    raise TypeError(
+                        f"questions.suggest: each suggestion needs {key!r} as text"
+                        + ("; see agents.models()" if key == "model" else "")
+                    )
+            cwd = item.get("cwd")
+            if isinstance(cwd, str) and cwd:
+                item["cwd"] = _folder(cwd)
+        return await _settle(
+            "questions.suggest", {"suggestions": offered, "title": title}
+        )
 
     async def list(
         self,

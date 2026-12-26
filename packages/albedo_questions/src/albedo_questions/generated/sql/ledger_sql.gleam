@@ -12,6 +12,7 @@ import sqlight
 ///   src/albedo_questions/ledger/sql/list_session_sets.sql
 ///   src/albedo_questions/ledger/sql/promote_blocking.sql
 ///   src/albedo_questions/ledger/sql/settle_set.sql
+///   src/albedo_questions/ledger/sql/update_questions.sql
 pub type SetRow {
   SetRow(
     id: String,
@@ -244,6 +245,21 @@ pub fn settle_set(
       sqlight.text(id),
       sqlight.int(expected_revision),
     ],
+    expecting: set_row_decoder(),
+  )
+}
+
+/// Generated from src/albedo_questions/ledger/sql/update_questions.sql
+pub fn update_questions(
+  db db: sqlight.Connection,
+  questions_json questions_json: String,
+  now now: Int,
+  id id: String,
+) -> Result(List(SetRow), String) {
+  albedo_sqlite.rows(
+    "UPDATE question_sets SET questions_json = @questions_json, revision = revision + 1, updated_at = @now WHERE id = @id RETURNING id AS id, session, asker_name, target_session, target_name, title, blocking, status, questions_json, answers_json, reason, revision, created_at, updated_at, settled_at, settled_via",
+    on: db,
+    with: [sqlight.text(questions_json), sqlight.int(now), sqlight.text(id)],
     expecting: set_row_decoder(),
   )
 }

@@ -326,6 +326,19 @@ export async function answerQuestionSet(
   );
 }
 
+/** Starts a suggested session; the reply's option says whether it did. */
+export async function startSuggestion(
+  setId: string,
+  suggestion: number,
+): Promise<QuestionSet> {
+  return unwrap(
+    await apiClient.POST('/extensions/questions/sets/{set_id}/start', {
+      params: { path: { set_id: setId } },
+      body: { suggestion, via: 'web' },
+    }),
+  );
+}
+
 export async function dismissQuestionSet(
   setId: string,
   reason = '',

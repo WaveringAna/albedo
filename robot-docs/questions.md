@@ -35,6 +35,43 @@ output the model has not read. Put no dependent work after it in the same cell.
 turns an open set the caller asked into a blocking one and raises the quiet
 slot. `questions.withdraw(id, reason="")` closes a set the caller asked.
 
+## Suggested sessions
+
+`await questions.suggest(suggestions, title="Suggested sessions")` offers the
+person one to six sessions to start. Each suggestion is a dict with `name`,
+`task`, and `model`, and optional `description`, `effort`, `tier`, `role`,
+`cwd`, and `worktree`, with the meanings `agents.start` gives them. The daemon
+checks each model when the agent suggests it. A subagent cannot suggest
+sessions.
+
+The suggestions are stored as a set with one question whose options each carry a
+`start`. The set never blocks, and `answer` refuses it. When the person chooses
+one,
+[the service](../extensions/questions/src/albedo_ext_questions/service.gleam)
+claims it in the ledger, and
+[`starting.run`](../extensions/questions/src/albedo_ext_questions/starting.gleam)
+starts the stored session through the
+[coordinator](agent-sessions.md#starting-agents) as a root peer owned by the
+suggesting session. No model turn runs in between. Unlike a peer from
+`agents.start`, it owes the suggesting session no answer, since the answer would
+wake that session. It reports to the person in its own chat.
+
+The option's `start.state` moves from `ready` to `starting`, then to `started`
+with its `session_id` or to `failed` with an `error`. A claim lets one caller
+start each suggestion. A failed one can be tried again, and so can one still
+`starting` after five minutes, since the daemon may have stopped before it
+recorded the session. In that case the session can already exist, so check the
+session list before starting it again. A worktree made for a session that did
+not start is removed.
+
+Each started session leaves the suggesting session a `NextTurn` note, which
+never starts a turn. Dismissing the set leaves the same kind of note. The set is
+answered once every suggestion has a session.
+
+The built-in
+[`recent-work` skill](../apps/albedo/priv/skills/recent-work/SKILL.md) uses this
+to offer work it finds in sessions, branches, and the remote.
+
 ## Answers
 
 An answer maps each question id to an option label, a zero-based option index, a
@@ -90,6 +127,8 @@ request and resource fields.
 - `GET /sets/{set_id}` reads one set.
 - `POST /sets/{set_id}/answer` and `POST /sets/{set_id}/dismiss` settle a set
   addressed to the person. Both refuse a set addressed to an agent.
+- `POST /sets/{set_id}/start` starts the suggestion at a zero-based index. The
+  reply is 200 even when the session could not start, so read `start.state`.
 
 A settling request may carry the `revision` it read and a `via` naming the
 client. A revision that no longer matches is refused with 409. Promotion by
@@ -130,6 +169,12 @@ sets they read when a refresh fails.
 A set can also settle where a client hears no notice, as on a Discord card. The
 answer still arrives as the person's message, so each client reads the open sets
 again when a message lands while it holds one.
+
+Both docks draw a set of suggestions as rows that start their session when
+pressed, by a click in the web client or by Enter or a digit in either. The
+terminal dock returns to the composer as soon as the person types anything else.
+An empty chat offers `/recent-work` while its session has that skill, as a
+button in the web client and on Tab in the terminal client.
 
 ## Discord
 

@@ -23,7 +23,7 @@ fn set(target: Option(String), title: String, custom: String) -> QuestionSet {
         "auth",
         "Auth",
         "Which flow?",
-        [OptionItem("Device", "")],
+        [OptionItem("Device", "", None)],
         False,
         [],
         "",

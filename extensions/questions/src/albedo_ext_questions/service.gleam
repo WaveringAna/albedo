@@ -1,5 +1,6 @@
 //// HTTP endpoints and session sidebar glance for `/extensions/questions`.
 
+import albedo_ext_questions/starting
 import albedo_questions/ledger
 import albedo_questions/types
 import albedo_sdk/command
@@ -94,6 +95,37 @@ pub fn dispatch(
       notify(daemon, settled.session)
       Ok(api.reply(200, types.set_to_json(settled)))
     }
+    Post, ["sets", set_id, "start"] -> {
+      use #(index, via) <- result.try(
+        api.body(req, ["suggestion", "via"], {
+          use index <- decode.field("suggestion", decode.int)
+          use via <- decode.optional_field("via", "", decode.string)
+          decode.success(#(index, via))
+        }),
+      )
+      use via <- result.try(
+        types.validate_via(via) |> result.map_error(api.invalid),
+      )
+      use #(claimed, item, start) <- result.try(
+        ledger.claim_start(daemon.storage, set_id, index)
+        |> result.map_error(failure),
+      )
+      notify(daemon, claimed.session)
+      let outcome = starting.run(daemon, claimed.session, item.label, start)
+      use finished <- result.try(
+        ledger.finish_start(
+          daemon.storage,
+          daemon.inbox,
+          set_id,
+          index,
+          outcome,
+          via,
+        )
+        |> result.map_error(failure),
+      )
+      notify(daemon, finished.session)
+      Ok(api.reply(200, types.set_to_json(finished)))
+    }
     Post, ["sets", set_id, "dismiss"] -> {
       use #(reason, revision, via) <- result.try(
         api.body(req, ["reason", "revision", "via"], {
@@ -124,8 +156,10 @@ pub fn dispatch(
     }
     _, ["sessions", _] | _, ["sets", _] ->
       Ok(api.method_not_allowed([Get], "unsupported questions method"))
-    _, ["sets", _, "answer"] | _, ["sets", _, "dismiss"] ->
-      Ok(api.method_not_allowed([Post], "unsupported questions method"))
+    _, ["sets", _, "answer"]
+    | _, ["sets", _, "dismiss"]
+    | _, ["sets", _, "start"]
+    -> Ok(api.method_not_allowed([Post], "unsupported questions method"))
     _, _ -> Error(api.Failure(404, "not_found", "unknown questions endpoint"))
   }
 }

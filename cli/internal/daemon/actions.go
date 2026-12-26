@@ -1483,7 +1483,12 @@ var questionsVia = "terminal"
 type QuestionOption struct {
 	Label       string
 	Description string
+	// Start is set when the option is a suggested session, named by Label.
+	Start *SuggestedStart
 }
+
+// SuggestedStart uses the generated OpenAPI contract type.
+type SuggestedStart = protocol.SuggestedStart
 
 type QuestionItem struct {
 	ID          string
@@ -1520,6 +1525,7 @@ func questionSetValue(raw protocol.QuestionSet) QuestionSet {
 			opts = append(opts, QuestionOption{
 				Label:       opt.Label,
 				Description: opt.Description,
+				Start:       opt.Start,
 			})
 		}
 		recs := make([]int, 0, len(item.Recommended))
@@ -1594,6 +1600,27 @@ func (c *ChatClient) AnswerQuestions(ctx context.Context, setID string, revision
 			return protocol.NewAnswerQuestionSetRequest(base, setID, body)
 		},
 		Policy: noRecovery,
+	}, []int{http.StatusOK}, func(data []byte, _ int) error {
+		return json.Unmarshal(data, &raw)
+	})
+	if err != nil {
+		return QuestionSet{}, err
+	}
+	return questionSetValue(raw), nil
+}
+
+// StartSuggestion starts one suggested session. When the daemon could not, the
+// returned set's option holds the reason.
+func (c *ChatClient) StartSuggestion(ctx context.Context, setID string, index int) (QuestionSet, error) {
+	var raw protocol.QuestionSet
+	err := executeMutation(ctx, c.conn, operation{
+		Name: "start suggested session",
+		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
+			return protocol.NewStartSuggestionRequest(base, setID, protocol.SuggestionStartRequest{Suggestion: int64(index), Via: &questionsVia})
+		},
+		Policy: noRecovery,
+		// A new worktree of a large repository can take a while to check out.
+		Timeout: 2 * time.Minute,
 	}, []int{http.StatusOK}, func(data []byte, _ int) error {
 		return json.Unmarshal(data, &raw)
 	})

@@ -36,8 +36,40 @@ const max_reason = 500
 
 const max_via = 32
 
+const max_task = 16_000
+
+const max_setting = 200
+
+const max_cwd = 4096
+
 pub type OptionItem {
-  OptionItem(label: String, description: String)
+  /// `start` makes the option a suggestion: choosing it starts that session.
+  OptionItem(label: String, description: String, start: Option(Start))
+}
+
+/// The session an option starts, fixed when the agent suggested it. The
+/// option's label is the session's name.
+pub type Start {
+  Start(
+    task: String,
+    model: String,
+    effort: Option(String),
+    tier: Option(String),
+    role: String,
+    /// Empty for the suggesting session's own folder.
+    cwd: String,
+    /// Runs in a new worktree of the repository at `cwd`.
+    worktree: Bool,
+    state: StartState,
+  )
+}
+
+pub type StartState {
+  Ready
+  /// The daemon began starting it at this time, in milliseconds.
+  Starting(at: Int)
+  Started(session: String)
+  Failed(error: String)
 }
 
 pub type Question {
@@ -161,11 +193,11 @@ fn option_decoder() -> decode.Decoder(OptionItem) {
     {
       use label <- decode.field("label", decode.string)
       use description <- decode.optional_field("description", "", decode.string)
-      decode.success(OptionItem(label:, description:))
+      decode.success(OptionItem(label:, description:, start: None))
     },
     [
       decode.map(decode.string, fn(label) {
-        OptionItem(label:, description: "")
+        OptionItem(label:, description: "", start: None)
       }),
     ],
   )
@@ -315,7 +347,168 @@ fn validate_option(item: OptionItem) -> Result(OptionItem, String) {
       <> " characters",
     ),
   )
-  Ok(OptionItem(label:, description:))
+  Ok(OptionItem(label:, description:, start: item.start))
+}
+
+/// Validates the sessions an agent suggests, and makes the one question that
+/// offers them.
+pub fn parse_suggestions(raw: Dynamic) -> Result(Question, String) {
+  let item = {
+    use name <- decode.field("name", decode.string)
+    use task <- decode.field("task", decode.string)
+    use model <- decode.field("model", decode.string)
+    use description <- decode.optional_field("description", "", decode.string)
+    use effort <- decode.optional_field("effort", None, optional_text())
+    use tier <- decode.optional_field("tier", None, optional_text())
+    use role <- decode.optional_field("role", "", decode.string)
+    use cwd <- decode.optional_field("cwd", "", decode.string)
+    use worktree <- decode.optional_field("worktree", False, decode.bool)
+    decode.success(OptionItem(
+      label: name,
+      description:,
+      start: Some(Start(
+        task: string.trim(task),
+        model: string.trim(model),
+        effort: option.map(effort, string.lowercase),
+        tier:,
+        role: string.trim(role),
+        cwd: string.trim(cwd),
+        worktree:,
+        state: Ready,
+      )),
+    ))
+  }
+  use options <- result.try(
+    decode.run(raw, decode.list(item))
+    |> result.replace_error(
+      "suggestions must be a list of {name, task, model, description?, effort?, tier?, role?, cwd?, worktree?}",
+    ),
+  )
+  use <- bool.guard(options == [], Error("suggest at least one session"))
+  use _ <- result.try(list.try_each(options, validate_start))
+  let names =
+    list.map(options, fn(item) { string.lowercase(string.trim(item.label)) })
+  use <- bool.guard(
+    list.length(list.unique(names)) != list.length(names),
+    Error("each suggestion needs its own name"),
+  )
+  use question <- result.map(
+    validate_question(
+      Question(
+        id: "start",
+        label: "Start",
+        question: "Pick any to start it in a new session.",
+        options:,
+        multi: True,
+        recommended: [],
+        placeholder: "",
+      ),
+      0,
+      [],
+    ),
+  )
+  question
+}
+
+/// Trimmed text, with an empty string or null as `None`.
+fn optional_text() -> decode.Decoder(Option(String)) {
+  decode.optional(decode.string)
+  |> decode.map(fn(value) {
+    case option.map(value, string.trim) {
+      Some("") -> None
+      other -> other
+    }
+  })
+}
+
+fn validate_start(item: OptionItem) -> Result(Nil, String) {
+  case item.start {
+    None -> Ok(Nil)
+    Some(start) -> {
+      use <- bool.guard(
+        start.task == "",
+        Error("a suggestion's task cannot be empty"),
+      )
+      use <- bool.guard(
+        start.model == "",
+        Error("a suggestion names its model"),
+      )
+      use _ <- result.try(at_most("task", start.task, max_task))
+      use _ <- result.try(at_most("model", start.model, max_setting))
+      use _ <- result.try(at_most(
+        "effort",
+        option.unwrap(start.effort, ""),
+        max_setting,
+      ))
+      use _ <- result.try(at_most(
+        "tier",
+        option.unwrap(start.tier, ""),
+        max_setting,
+      ))
+      use _ <- result.try(at_most("role", start.role, max_setting))
+      at_most("cwd", start.cwd, max_cwd)
+    }
+  }
+}
+
+fn at_most(name: String, text: String, limit: Int) -> Result(Nil, String) {
+  use <- bool.guard(when: scalars.length(text) <= limit, return: Ok(Nil))
+  Error(
+    "a suggestion's "
+    <> name
+    <> " is at most "
+    <> int.to_string(limit)
+    <> " characters",
+  )
+}
+
+/// Whether the set offers sessions to start rather than questions to answer.
+pub fn suggests(set: QuestionSet) -> Bool {
+  list.any(set.questions, fn(question) {
+    list.any(question.options, fn(item) { option.is_some(item.start) })
+  })
+}
+
+/// The suggestion at `index`, counted from zero.
+pub fn suggestion(
+  set: QuestionSet,
+  index: Int,
+) -> Result(#(OptionItem, Start), Nil) {
+  use <- bool.guard(index < 0, Error(Nil))
+  let options = list.flat_map(set.questions, fn(question) { question.options })
+  case list.drop(options, index) {
+    [OptionItem(start: Some(start), ..) as item, ..] -> Ok(#(item, start))
+    _ -> Error(Nil)
+  }
+}
+
+/// The set's questions with the suggestion at `index` in `state`.
+pub fn with_start_state(
+  set: QuestionSet,
+  index: Int,
+  state: StartState,
+) -> List(Question) {
+  use question <- list.map(set.questions)
+  Question(
+    ..question,
+    options: list.index_map(question.options, fn(item, at) {
+      case at == index, item.start {
+        True, Some(start) ->
+          OptionItem(..item, start: Some(Start(..start, state:)))
+        _, _ -> item
+      }
+    }),
+  )
+}
+
+/// Whether every suggestion in these questions has a session.
+pub fn all_started(questions: List(Question)) -> Bool {
+  use question <- list.all(questions)
+  use item <- list.all(question.options)
+  case item.start {
+    Some(Start(state: Started(_), ..)) -> True
+    _ -> False
+  }
 }
 
 /// Raw incoming answer value for one question, accepting structured form
@@ -651,17 +844,72 @@ fn question_to_json(q: Question) -> Json {
 }
 
 fn option_to_json(opt: OptionItem) -> Json {
-  json.object([
+  let shown = [
     #("label", json.string(opt.label)),
     #("description", json.string(opt.description)),
+  ]
+  json.object(case opt.start {
+    None -> shown
+    Some(start) -> list.append(shown, [#("start", start_to_json(start))])
+  })
+}
+
+fn start_to_json(start: Start) -> Json {
+  let #(state, at, session, error) = case start.state {
+    Ready -> #("ready", None, None, "")
+    Starting(at) -> #("starting", Some(at), None, "")
+    Started(session) -> #("started", None, Some(session), "")
+    Failed(error) -> #("failed", None, None, error)
+  }
+  json.object([
+    #("task", json.string(start.task)),
+    #("model", json.string(start.model)),
+    #("effort", json.nullable(start.effort, json.string)),
+    #("tier", json.nullable(start.tier, json.string)),
+    #("role", json.string(start.role)),
+    #("cwd", json.string(start.cwd)),
+    #("worktree", json.bool(start.worktree)),
+    #("state", json.string(state)),
+    #("starting_at", json.nullable(at, json.int)),
+    #("session_id", json.nullable(session, json.string)),
+    #("error", json.string(error)),
   ])
+}
+
+fn stored_start_decoder() -> decode.Decoder(Start) {
+  use task <- decode.field("task", decode.string)
+  use model <- decode.field("model", decode.string)
+  use effort <- decode.field("effort", decode.optional(decode.string))
+  use tier <- decode.field("tier", decode.optional(decode.string))
+  use role <- decode.field("role", decode.string)
+  use cwd <- decode.field("cwd", decode.string)
+  use worktree <- decode.field("worktree", decode.bool)
+  use name <- decode.field("state", decode.string)
+  use at <- decode.field("starting_at", decode.optional(decode.int))
+  use session <- decode.field("session_id", decode.optional(decode.string))
+  use error <- decode.field("error", decode.string)
+  let made = fn(state) {
+    Start(task:, model:, effort:, tier:, role:, cwd:, worktree:, state:)
+  }
+  case name, at, session {
+    "ready", _, _ -> decode.success(made(Ready))
+    "starting", Some(at), _ -> decode.success(made(Starting(at)))
+    "started", _, Some(session) -> decode.success(made(Started(session)))
+    "failed", _, _ -> decode.success(made(Failed(error)))
+    _, _, _ -> decode.failure(made(Ready), "a suggestion's state")
+  }
 }
 
 pub fn decode_stored_questions(raw: String) -> Result(List(Question), String) {
   let opt = {
     use label <- decode.field("label", decode.string)
     use description <- decode.optional_field("description", "", decode.string)
-    decode.success(OptionItem(label:, description:))
+    use start <- decode.optional_field(
+      "start",
+      None,
+      decode.map(stored_start_decoder(), Some),
+    )
+    decode.success(OptionItem(label:, description:, start:))
   }
   let question_decoder = {
     use id <- decode.field("id", decode.string)

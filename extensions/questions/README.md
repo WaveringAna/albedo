@@ -9,8 +9,9 @@ to work.
 - The shared [`albedo_questions`](../../packages/albedo_questions/README.md)
   library holds the set types and the `question_sets` ledger, which this
   extension owns.
-- `rpc` serves the kernel's `questions.*` routes (`ask`, `list`, `get`,
-  `answer`, `dismiss`, `withdraw`, `wait`).
+- `rpc` serves the kernel's `questions.*` routes (`ask`, `suggest`, `list`,
+  `get`, `answer`, `dismiss`, `withdraw`, `wait`).
+- `starting` starts the session a chosen suggestion holds.
 - `service` serves the HTTP endpoints under `/extensions/questions/` and the
   session sidebar glance.
 - `transfer` carries a moved session's question sets to another daemon.
