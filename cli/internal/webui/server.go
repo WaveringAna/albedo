@@ -388,6 +388,12 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Checked before the sign-in: a page on another port of this host is the
+	// same site, so the browser sends this server's cookie with what it loads.
+	if foreignFetch(r) {
+		writeError(w, http.StatusForbidden, "origin_forbidden", "origin is not allowed")
+		return
+	}
 	if !s.noAuth {
 		cookie, err := r.Cookie(cookieName)
 		if err != nil || !s.validKey(cookie.Value) {
@@ -402,6 +408,15 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.proxy.ServeHTTP(w, r)
+}
+
+// foreignFetch reports whether the browser says a page of another origin made
+// r. It covers what carries no Origin, such as an image load. A request
+// without the header passes to the other checks: older browsers and programs
+// send none, and neither does any browser over plain http, loopback aside.
+func foreignFetch(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "same-site" || site == "cross-site"
 }
 
 func pairingOperation(method, path string) bool {

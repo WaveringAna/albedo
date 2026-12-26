@@ -53,6 +53,13 @@ the scheme's default port, and writes IPv6 literals in the compressed form from
 the URL Standard. A `--public-url` naming `[0:0::1]` therefore matches the
 `[::1]` a browser sends.
 
+A page on another port of the same host is the same site, so the browser sends
+the sign-in cookie with an image or script that page loads, and names no origin.
+The server refuses an API request whose `Sec-Fetch-Site` is `same-site` or
+`cross-site`. A request without that header is judged by the sign-in and the
+origin alone. Older browsers and programs send none, and so does every browser
+over plain `http` from another device, where this check adds nothing.
+
 The browser calls `/api`. The server strips that prefix, removes browser
 credentials and origin headers, and adds the daemon bearer token before
 forwarding the request. Because the daemon token stays in the gateway, any page

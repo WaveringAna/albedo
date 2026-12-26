@@ -1250,3 +1250,35 @@ func TestTheGatewayProvesItOwnsItsManifest(t *testing.T) {
 		}
 	}
 }
+
+// The browser sends the sign-in cookie with an image that a page on another
+// port of this host loads, and names no origin. What sends no Sec-Fetch-Site
+// is judged by the sign-in and the origin alone.
+func TestRefusesWhatAnotherOriginsPageLoads(t *testing.T) {
+	var reached atomic.Int32
+	server, _ := newServer(t, func(http.ResponseWriter, *http.Request) { reached.Add(1) })
+	for _, noAuth := range []bool{false, true} {
+		server.noAuth = noAuth
+		for _, test := range []struct {
+			site   string
+			status int
+		}{
+			{"same-site", http.StatusForbidden},
+			{"cross-site", http.StatusForbidden},
+			{"same-origin", http.StatusOK},
+			{"none", http.StatusOK},
+			{"", http.StatusOK},
+		} {
+			reached.Store(0)
+			call := request(http.MethodGet, "/api/sessions", server.key)
+			if test.site != "" {
+				call.Header.Set("Sec-Fetch-Site", test.site)
+			}
+			response := httptest.NewRecorder()
+			server.ServeHTTP(response, call)
+			if response.Code != test.status || (reached.Load() == 1) != (test.status == http.StatusOK) {
+				t.Errorf("Sec-Fetch-Site %q without sign-in %v: status %d, reached the daemon %d times", test.site, noAuth, response.Code, reached.Load())
+			}
+		}
+	}
+}
