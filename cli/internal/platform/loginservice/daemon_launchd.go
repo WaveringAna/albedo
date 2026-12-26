@@ -25,7 +25,11 @@ type LaunchdObservation struct {
 	State, Path      string
 	// OSReason is launchd's name for why the OS ended the last run, such as
 	// OS_REASON_CODESIGNING; such a run leaves no exit code or signal.
-	OSReason                                    string
+	OSReason string
+	// InheritedOverrides names the variables of the user's login session that
+	// can change which daemon runs or how, and that the service does not set
+	// itself. Values stay out because they can hold secrets.
+	InheritedOverrides                          []string
 	PID                                         int
 	Runs                                        uint64
 	Loaded, DomainAbsent, Disabled, NeverExited bool
@@ -351,6 +355,9 @@ func parseLaunchdBlockLines(key string, lines []string, start int) ([]string, in
 	if key == "LWCR" {
 		return parseLaunchdLWCRBlock(lines, start)
 	}
+	if key == "inherited environment" {
+		return parseLaunchdInheritedBlock(lines, start)
+	}
 	var entries []string
 	for i := start; i < len(lines)-1; i++ {
 		if lines[i] == "\t}" {
@@ -376,6 +383,36 @@ func parseLaunchdLWCRBlock(lines []string, start int) ([]string, int, error) {
 		entries = append(entries, lines[i])
 	}
 	return nil, 0, errors.New("unsupported LWCR metadata")
+}
+
+// parseLaunchdInheritedBlock takes the block's lines as they are. launchctl
+// prints the login session's variables without escaping, so a value can hold
+// braces or line breaks.
+func parseLaunchdInheritedBlock(lines []string, start int) ([]string, int, error) {
+	for i := start; i < len(lines)-1; i++ {
+		if lines[i] == "\t}" {
+			return lines[start:i], i, nil
+		}
+	}
+	return nil, 0, errors.New("unterminated launchd block")
+}
+
+var launchdRuntimeOverridePattern = regexp.MustCompile(`^\t\t((?:ALBEDO|DYLD|ERL)_[A-Za-z0-9_]+) => `)
+
+func inheritedOverrides(lines []string, declared map[string]string) []string {
+	var names []string
+	for _, line := range lines {
+		match := launchdRuntimeOverridePattern.FindStringSubmatch(line)
+		if match == nil {
+			continue
+		}
+		if _, ok := declared[match[1]]; ok {
+			continue
+		}
+		names = append(names, match[1])
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 func blockAssignments(lines []string, separator string) (map[string]string, error) {
@@ -430,6 +467,7 @@ func (s DaemonUnit) parseLaunchd(output string) (*LaunchdObservation, error) {
 	if err = s.validateLaunchdDefinition(job.Definition); err != nil {
 		return nil, invalidLaunchdField("environment")
 	}
+	job.InheritedOverrides = inheritedOverrides(fields.blocks["inherited environment"], job.Definition.Environment)
 	return job, nil
 }
 
@@ -712,13 +750,16 @@ func (s DaemonUnit) parseLaunchdBlock(key string, lines []string, scalars map[st
 	switch key {
 	case "LWCR":
 		return nil
+	case "inherited environment":
+		// The login session's variables, not part of the registration.
+		return nil
 	case "arguments":
 		if len(lines) != 3 || lines[0] != scalars["program"] || !launchdServeArguments(lines) {
 			return invalidLaunchdField(key)
 		}
 		job.Definition.Executable = lines[0]
 		return nil
-	case "environment", "default environment", "inherited environment", "semaphores":
+	case "environment", "default environment", "semaphores":
 		return s.parseLaunchdAssignmentBlock(key, lines, job)
 	case "probabilistic guard malloc policy":
 		return validateLaunchdGuardMallocPolicy(key, lines)
@@ -754,8 +795,6 @@ func (s DaemonUnit) parseLaunchdAssignmentBlock(key string, lines []string, job 
 		if len(values) != 1 || values["PATH"] != "/usr/bin:/bin:/usr/sbin:/sbin" {
 			return invalidLaunchdField(key)
 		}
-	case "inherited environment":
-		return validateLaunchdInheritedEnvironment(key, values)
 	case "semaphores":
 		if len(values) != 1 || values["successful exit"] != "0" {
 			return invalidLaunchdField(key)
@@ -779,15 +818,6 @@ func (s DaemonUnit) parseLaunchdEnvironment(values map[string]string) (map[strin
 		}
 	}
 	return values, nil
-}
-
-func validateLaunchdInheritedEnvironment(key string, values map[string]string) error {
-	for name, value := range values {
-		if (name != "SSH_AUTH_SOCK" && name != "DISPLAY") || value == "" || ambiguousLaunchd(value) {
-			return invalidLaunchdField(key)
-		}
-	}
-	return nil
 }
 
 func (s DaemonUnit) validateLaunchdCoalition(key string, lines []string) error {

@@ -34,6 +34,9 @@ func launchdStatus(view localdaemon.ServiceView) localdaemon.ServiceStatus {
 		if view.Class == localdaemon.ServiceRetrying {
 			notes = append(notes, fmt.Sprintf("launchd may retry; runs=%d%s", job.Runs, launchdExit(job)))
 		}
+		if len(job.InheritedOverrides) > 0 {
+			notes = append(notes, fmt.Sprintf("the login session sets %s, which can change how the daemon runs; to clear, run launchctl unsetenv %s", strings.Join(job.InheritedOverrides, ", "), strings.Join(job.InheritedOverrides, " ")))
+		}
 		status.Note = strings.Join(notes, "; ")
 	}
 	return status

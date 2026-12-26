@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -154,17 +155,33 @@ func TestLaunchdEnvironmentErrorDoesNotExposeValue(t *testing.T) {
 	}
 }
 
-func TestLaunchdInheritedDisplay(t *testing.T) {
+// Regression: one variable set for the login session, such as SSH_ASKPASS or
+// XQuartz's DISPLAY, made the registration unsupported, so a stopped daemon
+// could not be started again.
+func TestLaunchdAcceptsAnyInheritedEnvironment(t *testing.T) {
 	base := nativeCapture(t, "idle")
-	for _, inherited := range []string{
-		"\t\tDISPLAY => /private/tmp/com.apple.launchd.fixture/org.xquartz:0\n",
-		"\t\tDISPLAY => /private/tmp/com.apple.launchd.fixture/org.xquartz:0\n\t\tSSH_AUTH_SOCK => /tmp/fixture.sock\n",
+	for name, test := range map[string]struct {
+		inherited string
+		overrides []string
+	}{
+		"display":            {"\t\tDISPLAY => /private/tmp/com.apple.launchd.fixture/org.xquartz:0\n", nil},
+		"askpass":            {"\t\tSSH_ASKPASS_REQUIRE => force\n\t\tSSH_ASKPASS => /opt/askpass\n", nil},
+		"braces":             {"\t\tFIXTURE => {\"a\": 1}\n", nil},
+		"line break":         {"\t\tFIXTURE => first\nsecond\n", nil},
+		"empty":              {"\t\tFIXTURE => \n", nil},
+		"overrides":          {"\t\tERL_FLAGS => secret\n\t\tDYLD_INSERT_LIBRARIES => secret\n", []string{"DYLD_INSERT_LIBRARIES", "ERL_FLAGS"}},
+		"set by the service": {"\t\tALBEDO_HOME => /elsewhere\n", nil},
 	} {
-		input := strings.Replace(base, "\t\tSSH_AUTH_SOCK => /tmp/fixture.sock\n", inherited, 1)
-		job, err := fixtureUnit.parseLaunchd(input)
-		if err != nil || job.State != "not running" || job.ExitCode == nil || *job.ExitCode != 0 {
-			t.Fatalf("inherited DISPLAY: %+v %v", job, err)
-		}
+		t.Run(name, func(t *testing.T) {
+			input := strings.Replace(base, "\t\tSSH_AUTH_SOCK => /tmp/fixture.sock\n", test.inherited, 1)
+			job, err := fixtureUnit.parseLaunchd(input)
+			if err != nil || job.State != "not running" {
+				t.Fatalf("inherited environment refused: %+v %v", job, err)
+			}
+			if !slices.Equal(job.InheritedOverrides, test.overrides) {
+				t.Fatalf("overrides: got %q, want %q", job.InheritedOverrides, test.overrides)
+			}
+		})
 	}
 }
 
@@ -185,11 +202,7 @@ func TestLaunchdRejectsMalformedOrContradictoryOutput(t *testing.T) {
 		"duplicate block entry":       edit(base, "\t\tsuccessful exit => 0", "\t\tsuccessful exit => 0\n\t\tsuccessful exit => 0"),
 		"nested coalition state":      edit(base, "\t\ttype = resource", "\t\ttype = resource\n\t\tstate = {"),
 		"injected environment":        edit(base, "\t\tOSLogRateLimit => 64", "\t\tERL_FLAGS => secret\n\t\tOSLogRateLimit => 64"),
-		"inherited injection":         edit(base, "\t\tSSH_AUTH_SOCK", "\t\tDYLD_INSERT_LIBRARIES => x\n\t\tSSH_AUTH_SOCK"),
-		"inherited unknown alone":     edit(base, "SSH_AUTH_SOCK => /tmp/fixture.sock", "DYLD_INSERT_LIBRARIES => secret"),
-		"inherited empty display":     edit(base, "SSH_AUTH_SOCK => /tmp/fixture.sock", "DISPLAY => "),
-		"inherited display control":   edit(base, "SSH_AUTH_SOCK => /tmp/fixture.sock", "DISPLAY => secret\x1b"),
-		"inherited duplicate display": edit(base, "SSH_AUTH_SOCK => /tmp/fixture.sock", "DISPLAY => :0\n\t\tDISPLAY => :1"),
+		"inherited value fakes state": edit(base, "/tmp/fixture.sock", "a\n\t}\n\tstate = running"),
 		"unknown state":               edit(base, "state = not running", "state = waiting"),
 		"running without pid":         edit(base, "state = not running", "state = running"),
 		"not running with pid":        edit(running, "state = running", "state = not running"),
