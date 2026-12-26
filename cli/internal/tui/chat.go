@@ -456,7 +456,12 @@ func (m *ChatModel) handleQuestionsSettledMsg(msg ChatQuestionsSettledMsg) tea.C
 	m.questions.Decided(msg.Decision, msg.Err)
 	m.syncLayout()
 	// Re-read after a refused answer too: the set may have settled elsewhere.
-	return m.loadQuestionsCmd(false)
+	reload := m.loadQuestionsCmd(false)
+	if msg.Decision.SetID == "" || msg.Err != nil {
+		return reload
+	}
+	// The session it started belongs in this chat now, not at the next poll.
+	return tea.Batch(reload, m.startedCmd())
 }
 
 func (m *ChatModel) handleStatusMsg(msg ChatStatusMsg) tea.Cmd {

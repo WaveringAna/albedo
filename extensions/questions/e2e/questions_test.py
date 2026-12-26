@@ -210,6 +210,9 @@ await questions.suggest([
         peer = first["start"]["session_id"]
         app.idle(peer)
         assert api_json(app, "GET", f"/sessions/{peer}")["name"] == "Fix the parser"
+        # Both clients list it in the chat that suggested it.
+        listed = api_json(app, "GET", f"/sessions?started_by={session}")
+        assert [item["id"] for item in listed["items"]] == [peer]
         # It owes the suggesting session no answer, which would wake that session.
         assert len(peers) == 1
         assert "PARSER-BRIEF" in peers[0]

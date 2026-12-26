@@ -48,6 +48,7 @@ import (
 	"albedo/cli/internal/testutil/property"
 	"albedo/cli/internal/testutil/testwire"
 	"albedo/cli/internal/tui/chat/commandmenu"
+	"albedo/cli/internal/tui/chat/questions"
 	"albedo/cli/internal/tui/screens/pickers/personas"
 	"albedo/cli/internal/tui/screens/settings/accounts"
 )
@@ -1347,4 +1348,24 @@ func FuzzThumbnails(f *testing.F) {
 			}
 		}
 	})
+}
+
+// An idle chat polls its started sessions rarely, so a session started from a
+// suggestion went missing from it until the next poll.
+func TestAStartedSuggestionListsItsSessionAtOnce(t *testing.T) {
+	m := startedChat(t)
+	m.artifactConn = daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	settle := func(msg ChatQuestionsSettledMsg) bool {
+		msg.SessionID, msg.Generation = m.SessionID, m.Generation
+		before := m.startedPoll
+		m.handleQuestionsSettledMsg(msg)
+		return m.startedPoll != before
+	}
+	decision := questions.Decision{SetID: "q", Index: 1}
+	if !settle(ChatQuestionsSettledMsg{Decision: decision}) {
+		t.Error("a started suggestion did not read the started sessions")
+	}
+	if settle(ChatQuestionsSettledMsg{Decision: decision, Err: errors.New("refused")}) || settle(ChatQuestionsSettledMsg{}) {
+		t.Error("read the started sessions when nothing could have started")
+	}
 }
