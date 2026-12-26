@@ -29,7 +29,6 @@ dependencies = [
 name = "albedo-model"
 version = "0.1.0"
 dependencies = [
- "libc",
  "ort",
  "serde",
  "serde_json",

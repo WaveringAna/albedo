@@ -194,13 +194,27 @@ fn a_running_id_cannot_be_reused() {
 }
 
 #[test]
-fn an_idle_model_loads_again() {
-    let mut runner = Runner::start(&["--idle-seconds", "0"]);
-    for id in 0..20 {
-        runner.send(run(id, "tokens.onnx", "alice"));
+fn an_idle_model_loads_again_while_another_is_in_use() {
+    let mut runner = Runner::start(&["--idle-seconds", "1"]);
+    for id in 0..12 {
+        let model = if id % 11 == 0 {
+            "tokens.onnx"
+        } else {
+            "scores.onnx"
+        };
+        runner.send(run(id, model, "alice"));
         assert_eq!(runner.answer().1, done(id));
-        std::thread::sleep(Duration::from_millis(id % 3));
+        std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+#[test]
+fn the_runner_stops_when_its_last_model_is_idle() {
+    let mut runner = Runner::start(&["--idle-seconds", "1"]);
+    runner.send(run(1, "tokens.onnx", "alice"));
+    assert_eq!(runner.answer().1, done(1));
+    assert_eq!(runner.receive(), None);
+    assert_eq!(runner.child.wait().unwrap().code(), Some(0));
 }
 
 #[test]
@@ -250,6 +264,17 @@ fn the_end_of_input_stops_a_running_request() {
     assert_eq!(runner.receive().unwrap()["event"], "window");
     let (status, errors) = runner.finish();
     assert_eq!(status, Some(0), "{errors}");
+}
+
+#[test]
+fn a_closed_output_stops_the_runner() {
+    let mut runner = Runner::start(&[]);
+    runner.send(run(1, "tokens.onnx", &"word ".repeat(200_000)));
+    let Runner {
+        mut child, output, ..
+    } = runner;
+    drop(output);
+    assert_eq!(child.wait().unwrap().code(), Some(1));
 }
 
 #[test]

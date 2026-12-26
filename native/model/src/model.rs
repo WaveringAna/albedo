@@ -5,14 +5,11 @@ use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
 use std::path::Path;
-use std::sync::Arc;
 use tokenizers::{Encoding, Tokenizer, TruncationParams};
 
-pub type Runtime = Arc<Environment>;
-
 /// Loads the ONNX Runtime library, once per process.
-pub fn runtime(library: &Path) -> Option<Runtime> {
-    ort::init_from(library).ok()?.build().ok().map(Arc::new)
+pub fn runtime(library: &Path) -> Option<Environment> {
+    ort::init_from(library).ok()?.build().ok()
 }
 
 pub struct Model {
@@ -21,7 +18,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn load(runtime: &Runtime, spec: &Spec, threads: usize) -> Result<Model, Code> {
+    pub fn load(runtime: &Environment, spec: &Spec, threads: usize) -> Result<Model, Code> {
         if !spec.onnx.is_file() || !spec.tokenizer.is_file() {
             return Err(Code::ModelMissing);
         }
@@ -102,7 +99,7 @@ fn tokenizer(spec: &Spec) -> Option<Tokenizer> {
     Some(tokenizer)
 }
 
-fn session(runtime: &Runtime, onnx: &Path, threads: usize) -> ort::Result<Session> {
+fn session(runtime: &Environment, onnx: &Path, threads: usize) -> ort::Result<Session> {
     Session::builder(runtime)?
         .with_intra_threads(threads)?
         .commit_from_file(onnx)

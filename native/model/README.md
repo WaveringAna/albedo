@@ -1,9 +1,10 @@
 # albedo-model
 
 `albedo-model` runs local ONNX text classifiers on the CPU. One process serves
-every model. It loads a model on first use, keeps it loaded between requests and
-unloads it when idle. It never downloads anything: a request names files that
-are already on disk, and the caller checks their hashes.
+every model. It loads a model on first use, keeps it loaded between requests,
+unloads it when idle, and stops when no model is left. It never downloads
+anything: a request names files that are already on disk, and the caller checks
+their hashes.
 
 Nothing in the daemon starts it yet, so the daemon package and the release
 packages do not include it. `nix build .#model` builds it.
@@ -71,8 +72,16 @@ A failed request ends with `{"event": "error", "id": 1, "code": …}`:
 
 `{"event": "fatal", "code": …}` ends the process. The code is `runtime_missing`
 when ONNX Runtime does not load, and `invalid_request` for a frame that does not
-follow the protocol. Close standard input to stop the runner. It exits at once,
-without finishing running requests.
+follow the protocol.
+
+Close standard input to stop the runner. It drops running requests without an
+event and exits once each model finishes its current window. A model that is
+still loading finishes loading first, which takes about 3 seconds for the 305 MB
+secrets model. A caller in a hurry can kill it, because it writes nothing to
+disk.
+
+The runner also exits, with status 0, when its last model is unloaded. If it
+ends with a request unanswered, start it again and send the request again.
 
 An int8 model can label a few tokens differently on ARM and x86-64, because ONNX
 Runtime rounds differently in each processor's code.
@@ -85,7 +94,9 @@ a long scan waits for a window or two of that scan, not for all of it.
 
 `--threads N` sets the CPU threads each model uses. The default is the number of
 cores, up to 4. `--idle-seconds N` sets how long an unused model stays loaded.
-The default is 300.
+The default is 300. When the last model is unloaded, the runner exits, because
+the memory allocator would otherwise keep about 280 MB of what the secrets model
+used.
 
 ## Privacy
 
@@ -96,8 +107,8 @@ The official ONNX Runtime builds for Linux and macOS report usage to Microsoft
 by default from version 1.29.
 [`nix/packages/onnxruntime.nix`](../../nix/packages/onnxruntime.nix) pins the
 last release line without that code and refuses a library that contains the
-endpoint. The runner also sets `ORT_DISABLE_TELEMETRY=1` for a library named by
-`ALBEDO_ONNXRUNTIME_LIB`.
+endpoint. A library named by `ALBEDO_ONNXRUNTIME_LIB` skips that check, so a
+program that starts the runner must also set `ORT_DISABLE_TELEMETRY=1`.
 
 ## Build and test
 

@@ -7,7 +7,6 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-libc = "0.2"
 # A prerelease changes its API between releases, so the version is exact.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = [
   "load-dynamic",

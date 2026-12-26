@@ -5,16 +5,18 @@
 //! Input text can hold secrets. It never reaches an error, a log, or standard
 //! error: failures are named by a fixed code.
 
+#![forbid(unsafe_code)]
+
 mod model;
 mod pool;
 mod wire;
 
-use pool::Pool;
+use pool::{Pool, Shared};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
-use wire::{Code, Event, Output, Request};
+use wire::{Code, Event, Input, Output, Request};
 
 const USAGE: &str = "usage: albedo-model [--threads N] [--idle-seconds N]";
 const MAX_DEFAULT_THREADS: usize = 4;
@@ -36,11 +38,8 @@ fn main() -> ExitCode {
             eprintln!("albedo-model: panic at {}:{}", at.file(), at.line());
         }
     }));
-    // SAFETY: no other thread runs yet. The bundled runtime has no telemetry,
-    // but ALBEDO_ONNXRUNTIME_LIB can name one that does.
-    unsafe { std::env::set_var("ORT_DISABLE_TELEMETRY", "1") };
-
-    let output = Arc::new(Output::stdout());
+    let (inputs, received) = channel();
+    let output = Output::stdout(inputs.clone());
     let runtime = library().and_then(|path| model::runtime(&path));
     let Some(runtime) = runtime else {
         output.send(&Event::Fatal {
@@ -50,30 +49,55 @@ fn main() -> ExitCode {
     };
     output.send(&Event::Ready { protocol: 1 });
 
-    let pool = Pool::new(runtime, output.clone(), options.threads, options.idle);
-    let status = serve(&pool, &output);
-    // Leave without running the runtime's destructors, which race the models
-    // still running on other threads.
-    // SAFETY: `_exit` takes a plain status, and every frame is already written.
-    unsafe { libc::_exit(status) }
+    let stdin = inputs.clone();
+    std::thread::spawn(move || read(&stdin));
+    let shared = Shared::new(runtime, output, inputs, options.threads, options.idle);
+    // The scope waits for every model thread, so no model is running when the
+    // runtime's own cleanup starts.
+    std::thread::scope(|scope| {
+        let pool = Pool::new(scope, &shared);
+        serve(&pool, &received)
+    })
 }
 
-/// Handles requests until the input ends. Returns the exit status.
-fn serve(pool: &Pool, output: &Output) -> i32 {
-    let mut input = std::io::stdin().lock();
+/// Reads requests until the input ends or breaks the protocol. This thread can
+/// wait in a read forever, so nothing waits for it.
+fn read(inputs: &Sender<Input>) {
+    let mut stdin = std::io::stdin().lock();
     loop {
-        match wire::read(&mut input) {
-            Ok(None) => return 0,
-            Ok(Some(Request::Run(job))) => pool.submit(job),
-            Ok(Some(Request::Cancel { id })) => pool.cancel(id),
-            Err(_) => {
-                output.send(&Event::Fatal {
+        let input = match wire::read(&mut stdin) {
+            Ok(Some(request)) => Input::Request(request),
+            Ok(None) => Input::Ended,
+            Err(_) => Input::Invalid,
+        };
+        let last = !matches!(input, Input::Request(_));
+        if inputs.send(input).is_err() || last {
+            return;
+        }
+    }
+}
+
+/// Handles requests until there is a reason to stop.
+fn serve(pool: &Pool, inputs: &Receiver<Input>) -> ExitCode {
+    for input in inputs {
+        match input {
+            Input::Request(Request::Run(job)) => pool.submit(job),
+            Input::Request(Request::Cancel { id }) => pool.cancel(id),
+            Input::Ended => return ExitCode::SUCCESS,
+            Input::OutputClosed => return ExitCode::FAILURE,
+            // Stopping gives back all memory. The allocator would keep much of
+            // what the model used.
+            Input::Idle if pool.is_empty() => return ExitCode::SUCCESS,
+            Input::Idle => (),
+            Input::Invalid => {
+                pool.send(&Event::Fatal {
                     code: Code::InvalidRequest,
                 });
-                return 1;
+                return ExitCode::FAILURE;
             }
         }
     }
+    ExitCode::SUCCESS
 }
 
 fn options(mut args: impl Iterator<Item = String>) -> Option<Options> {

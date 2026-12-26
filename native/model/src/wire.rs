@@ -1,11 +1,25 @@
 //! Frames: a four-byte big-endian length, then one JSON object.
 
 use serde::{Deserialize, Serialize};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Stdout, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::mpsc::Sender;
 
 pub const MAX_FRAME: usize = 32 * 1024 * 1024;
+
+/// What the main thread acts on, in the order it happened.
+pub enum Input {
+    Request(Request),
+    /// The input ended between frames.
+    Ended,
+    /// A frame does not follow the protocol.
+    Invalid,
+    /// Nobody reads the output any more.
+    OutputClosed,
+    /// The last loaded model was unloaded.
+    Idle,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -99,27 +113,29 @@ pub fn read(input: &mut impl Read) -> io::Result<Option<Request>> {
 }
 
 /// Writes whole frames from any thread.
-pub struct Output(Mutex<Box<dyn Write + Send>>);
+pub struct Output {
+    writer: Mutex<Stdout>,
+    inputs: Sender<Input>,
+}
 
 impl Output {
-    pub fn stdout() -> Output {
-        Output(Mutex::new(Box::new(io::stdout())))
+    /// `inputs` hears when the reader of the output has gone.
+    pub fn stdout(inputs: Sender<Input>) -> Output {
+        Output {
+            writer: Mutex::new(io::stdout()),
+            inputs,
+        }
     }
 
-    /// Ends the process if the reader has gone, because nobody is left to
-    /// answer.
     pub fn send(&self, event: &Event) {
         let body = serde_json::to_vec(event).expect("events always encode");
         let mut frame = (body.len() as u32).to_be_bytes().to_vec();
         frame.extend(body);
-        let mut writer = self.0.lock().unwrap();
-        if writer
-            .write_all(&frame)
-            .and_then(|()| writer.flush())
-            .is_err()
-        {
-            // SAFETY: as in `main`, this skips the runtime's destructors.
-            unsafe { libc::_exit(1) }
+        let mut writer = self.writer.lock().unwrap();
+        let sent = writer.write_all(&frame).and_then(|()| writer.flush());
+        if sent.is_err() {
+            // Fails only when the main thread is already stopping.
+            let _ = self.inputs.send(Input::OutputClosed);
         }
     }
 }

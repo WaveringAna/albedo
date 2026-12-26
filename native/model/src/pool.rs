@@ -2,20 +2,22 @@
 //! another model. Requests for one model take turns window by window, so a
 //! short text does not wait for a long one to finish.
 
-use crate::model::{Model, Runtime};
-use crate::wire::{Code, Event, Job, Output, Spec};
+use crate::model::Model;
+use crate::wire::{Code, Event, Input, Job, Output, Spec};
+use ort::environment::Environment;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Mutex, MutexGuard};
+use std::thread::Scope;
 use std::time::Duration;
 use tokenizers::Encoding;
 
-pub struct Pool(Arc<Shared>);
-
-struct Shared {
-    runtime: Runtime,
-    output: Arc<Output>,
+/// What every model thread uses.
+pub struct Shared {
+    runtime: Environment,
+    output: Output,
+    inputs: Sender<Input>,
     threads: usize,
     idle: Duration,
     state: Mutex<State>,
@@ -26,32 +28,43 @@ struct State {
     workers: HashMap<Spec, Sender<Job>>,
     running: HashSet<u64>,
     cancelled: HashSet<u64>,
+    stopping: bool,
 }
 
-impl Pool {
-    pub fn new(runtime: Runtime, output: Arc<Output>, threads: usize, idle: Duration) -> Pool {
-        Pool(Arc::new(Shared {
-            runtime,
-            output,
-            threads,
-            idle,
-            state: Mutex::default(),
-        }))
+/// Starts model threads in a scope. Dropping it tells them all to stop, and the
+/// scope waits until they have.
+pub struct Pool<'scope, 'env> {
+    scope: &'scope Scope<'scope, 'env>,
+    shared: &'scope Shared,
+}
+
+impl<'scope, 'env> Pool<'scope, 'env> {
+    pub fn new(scope: &'scope Scope<'scope, 'env>, shared: &'scope Shared) -> Self {
+        Pool { scope, shared }
+    }
+
+    pub fn send(&self, event: &Event) {
+        self.shared.output.send(event);
+    }
+
+    /// Whether no model is loaded or loading.
+    pub fn is_empty(&self) -> bool {
+        self.shared.state().workers.is_empty()
     }
 
     pub fn submit(&self, job: Job) {
-        let mut state = self.0.state();
+        let mut state = self.shared.state();
         if !state.running.insert(job.id) {
             drop(state);
-            return self.0.output.send(&Event::Error {
+            return self.send(&Event::Error {
                 id: job.id,
                 code: Code::InvalidRequest,
             });
         }
         let worker = state.workers.entry(job.model.clone()).or_insert_with(|| {
             let (sender, jobs) = channel();
-            let (shared, spec) = (self.0.clone(), job.model.clone());
-            std::thread::spawn(move || Worker::new(shared, spec, jobs).work());
+            let worker = Worker::new(self.shared, job.model.clone(), jobs);
+            self.scope.spawn(move || worker.work());
             sender
         });
         // A worker leaves the map before it stops, under the same lock.
@@ -61,16 +74,46 @@ impl Pool {
     /// Stops a request before its next window. An id that is not running is
     /// ignored, because its last event may already be on the way.
     pub fn cancel(&self, id: u64) {
-        let mut state = self.0.state();
+        let mut state = self.shared.state();
         if state.running.contains(&id) {
             state.cancelled.insert(id);
         }
     }
 }
 
+impl Drop for Pool<'_, '_> {
+    fn drop(&mut self) {
+        let mut state = self.shared.state();
+        state.stopping = true;
+        // An idle worker wakes when its sender goes.
+        state.workers.clear();
+    }
+}
+
 impl Shared {
+    pub fn new(
+        runtime: Environment,
+        output: Output,
+        inputs: Sender<Input>,
+        threads: usize,
+        idle: Duration,
+    ) -> Shared {
+        Shared {
+            runtime,
+            output,
+            inputs,
+            threads,
+            idle,
+            state: Mutex::default(),
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
+    }
+
+    fn stopping(&self) -> bool {
+        self.state().stopping
     }
 
     fn cancelled(&self, id: u64) -> bool {
@@ -93,16 +136,16 @@ struct Active {
     windows: std::vec::IntoIter<Encoding>,
 }
 
-struct Worker {
-    shared: Arc<Shared>,
+struct Worker<'a> {
+    shared: &'a Shared,
     spec: Spec,
     jobs: Receiver<Job>,
     model: Option<Model>,
     active: VecDeque<Active>,
 }
 
-impl Worker {
-    fn new(shared: Arc<Shared>, spec: Spec, jobs: Receiver<Job>) -> Worker {
+impl<'a> Worker<'a> {
+    fn new(shared: &'a Shared, spec: Spec, jobs: Receiver<Job>) -> Worker<'a> {
         Worker {
             shared,
             spec,
@@ -126,17 +169,24 @@ impl Worker {
                             }
                             Err(_) => {
                                 state.workers.remove(&self.spec);
-                                drop(state);
-                                drop(self);
-                                return release_memory();
+                                if state.workers.is_empty() {
+                                    // Fails only when already stopping.
+                                    let _ = self.shared.inputs.send(Input::Idle);
+                                }
+                                return;
                             }
                         }
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
             }
-            while let Ok(job) = self.jobs.try_recv() {
+            while !self.shared.stopping()
+                && let Ok(job) = self.jobs.try_recv()
+            {
                 self.start(job);
+            }
+            if self.shared.stopping() {
+                return;
             }
             self.step();
         }
@@ -200,15 +250,5 @@ impl Worker {
             }
             Err(_) => Err(Code::RunFailed),
         }
-    }
-}
-
-/// Returns freed memory to the system. A tokenizer is many small allocations,
-/// which glibc otherwise keeps for reuse.
-fn release_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    // SAFETY: `malloc_trim` is safe to call from any thread.
-    unsafe {
-        libc::malloc_trim(0);
     }
 }
