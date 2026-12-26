@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"albedo/cli/internal/platform/config"
 )
 
 // Rotate only between daemon lifetimes, so offsets taken during a run stay valid.
@@ -32,7 +34,7 @@ func openDaemonLog(home string) (*os.File, error) {
 	if err := rotateDaemonLogIfNeeded(root, home); err != nil {
 		return nil, err
 	}
-	return root.OpenFile("daemon.log", os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	return config.OpenShared(root, "daemon.log", os.O_WRONLY|os.O_APPEND)
 }
 
 func rotateDaemonLogIfNeeded(root *os.Root, home string) error {

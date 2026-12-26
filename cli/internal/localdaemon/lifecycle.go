@@ -17,6 +17,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/platform/component"
+	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/platform/loginservice"
 )
 
@@ -474,7 +475,7 @@ func acquireLauncher(ctx context.Context, homeDir string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := root.OpenFile("launcher.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := config.OpenShared(root, "launcher.lock", os.O_RDWR)
 	_ = root.Close()
 	if err != nil {
 		return nil, err

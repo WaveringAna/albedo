@@ -373,7 +373,7 @@ func TestStartersConvergeOnOneDaemonThatOutlivesCancelledWaits(t *testing.T) {
 				if cancelled {
 					got := <-outcomes
 					if !schedule.cancelled[got.index] || !errors.Is(got.err, context.Canceled) {
-						t.Fatalf("starter %d ended before the release: %+v", got.index, got)
+						t.Fatalf("starter %d ended before the release: %v", got.index, got.err)
 					}
 				} else {
 					waiting++
@@ -383,7 +383,7 @@ func TestStartersConvergeOnOneDaemonThatOutlivesCancelledWaits(t *testing.T) {
 			for range waiting {
 				got := <-outcomes
 				if got.err != nil || got.pid != owner {
-					t.Fatalf("starter %d did not attach to daemon %d: %+v", got.index, owner, got)
+					t.Fatalf("starter %d did not attach to daemon %d: got %d, %v", got.index, owner, got.pid, got.err)
 				}
 			}
 			// The daemon a cancelled wait left is the one the next launch adopts.

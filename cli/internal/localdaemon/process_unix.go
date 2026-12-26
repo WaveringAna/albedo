@@ -19,6 +19,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"albedo/cli/internal/platform/config"
 )
 
 // detach starts the daemon in its own session so closing the launching
@@ -144,7 +146,7 @@ func lockDaemonLog(home string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := root.OpenFile("daemon-log.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	file, err := config.OpenShared(root, "daemon-log.lock", os.O_RDWR)
 	_ = root.Close()
 	if err != nil {
 		return nil, err

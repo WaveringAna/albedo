@@ -578,7 +578,7 @@ func serverLock(role string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock, err := root.OpenFile(role+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lock, err := config.OpenShared(root, role+".lock", os.O_RDWR)
 	_ = root.Close()
 	if err != nil {
 		return nil, err
