@@ -58,6 +58,9 @@ When you use worktrees, Albedo manages checkouts with these rules:
 
 - Albedo creates checkouts under `$ALBEDO_HOME/wt/<repo-slug>/<name>` with `jj`
   or `git`. `jj` wins when both manage the repository, unless you ask for `git`.
+- Albedo makes a plain folder a Git repository, with one first commit of its
+  files, when an agent there needs a worktree. It leaves your home folder and
+  folders that hold other repositories alone.
 - An agent in a worktree starts in the same subdirectory you were in.
 - Albedo never deletes worktrees automatically, even when their agent closes.
   Ask Albedo to remove the ones that are merged or abandoned.

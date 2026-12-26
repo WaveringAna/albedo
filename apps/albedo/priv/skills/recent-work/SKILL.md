@@ -70,7 +70,8 @@ await questions.suggest([
   Say that it must not push, merge, or delete a branch unless the user asks.
 - Set `worktree=True` for work that edits files, so sessions started together do
   not share a checkout. A new worktree has only committed files, so say in
-  `task` which branch to start from. Leave it off outside a repository.
+  `task` which branch to start from. A plain folder becomes a Git repository
+  when the first worktree is made.
 
 Then reply with what is in flight in a few sentences, most important first, and
 end the turn. Do not repeat the suggestions, since the user sees them as

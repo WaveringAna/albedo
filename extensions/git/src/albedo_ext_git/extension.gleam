@@ -30,7 +30,58 @@ pub fn provider() -> worktree.Provider {
     create: create,
     list: list_worktrees,
     remove: remove,
+    adopt: Some(adopt),
   )
+}
+
+/// The `.git` this made is removed again when a step fails, so a folder is
+/// either a repository with a commit or as it was.
+fn adopt(run: Runner, dir: String) -> Result(Nil, String) {
+  let dot_git = worktree.join_path(dir, ".git")
+  use <- bool.guard(
+    worktree.is_dir(dot_git) || worktree.is_file(dot_git),
+    Error(dir <> " already has a .git"),
+  )
+  let step = fn(args) { worktree.exec(run, "git", args, dir, 120_000) }
+  let made = {
+    use _ <- result.try(step(["init", "-q"]))
+    use _ <- result.try(step(["add", "-A"]))
+    // Git records a repository inside the folder as a bare link, so a
+    // worktree would lack its files. It has no entry in .gitmodules, which
+    // makes this fail.
+    use _ <- result.try(case step(["submodule", "status"]) {
+      Ok("") -> Ok(Nil)
+      _ -> Error("it holds other repositories, so choose one of them")
+    })
+    // A person without a git identity still gets the commit.
+    let identity = case step(["config", "user.email"]) {
+      Ok(_) -> []
+      Error(_) -> [
+        "-c",
+        "user.name=albedo",
+        "-c",
+        "user.email=albedo@localhost",
+      ]
+    }
+    step(
+      list.append(identity, [
+        "commit",
+        "-q",
+        "--allow-empty",
+        "--no-verify",
+        "--no-gpg-sign",
+        "-m",
+        "Start tracking this folder",
+      ]),
+    )
+  }
+  case made {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> {
+      let _removed = worktree.delete_tree(dot_git)
+      Error("could not make a git repository of " <> dir <> ": " <> error)
+    }
+  }
 }
 
 fn detect(run: Runner, dir: String) -> Option(worktree.Repo) {

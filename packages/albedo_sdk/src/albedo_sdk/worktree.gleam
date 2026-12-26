@@ -77,6 +77,10 @@ pub type Provider {
     /// path that was absent then is never deleted.
     remove: fn(local_command.Runner, Repo, String, String, Bool) ->
       Result(Nil, RemoveError),
+    /// Makes a repository of a directory that no provider claims, with its
+    /// files in a first commit, so a worktree of it can be made. `None` when
+    /// the tool has no such step.
+    adopt: Option(fn(local_command.Runner, String) -> Result(Nil, String)),
   )
 }
 
@@ -134,7 +138,8 @@ pub type Worktrees {
     create: fn(storage.Storage, Request) -> Result(Worktree, String),
     /// A new worktree for an agent of this name, which the session (the
     /// last argument) makes, from the directory (the second argument). A
-    /// taken name gets a suffix.
+    /// taken name gets a suffix. A directory outside any repository becomes
+    /// one first (`Provider.adopt`).
     create_for_agent: fn(storage.Storage, String, String, String) ->
       Result(Worktree, String),
     /// Record that a session (the last argument) works in the worktree

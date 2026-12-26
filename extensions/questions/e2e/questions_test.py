@@ -177,8 +177,8 @@ def test_a_chosen_suggestion_starts_its_session_without_a_turn() -> None:
 await questions.suggest([
     {"name": "Fix the parser", "description": "Two tests fail.",
      "task": "PARSER-BRIEF", "model": model},
-    {"name": "Isolated work", "task": "WORKTREE-BRIEF", "model": model,
-     "worktree": True},
+    {"name": "Lost folder", "task": "LOST-BRIEF", "model": model,
+     "cwd": "no-such-folder"},
 ])
 """
         )
@@ -210,8 +210,7 @@ await questions.suggest([
             api_json(app, "POST", path, {"suggestion": 0})
         assert twice.value.code == 409
 
-        # The workspace is no repository, so no worktree can be made. The set
-        # keeps the reason and the suggestion can be tried again.
+        # The set keeps the reason, and the suggestion can be tried again.
         failed = api_json(app, "POST", path, {"suggestion": 1})
         assert failed["questions"][0]["options"][1]["start"]["state"] == "failed"
         assert failed["questions"][0]["options"][1]["start"]["error"]
