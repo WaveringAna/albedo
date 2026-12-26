@@ -156,16 +156,17 @@ export function modifiers(event: {
 /**
  * What a key press types, for `Input.dispatchKeyEvent`'s `text`: the one
  * printable character it makes, and nothing for a key that types nothing — a
- * modifier, a dead key, or a chord the browser keeps for itself.
+ * modifier, a dead key, or a chord the browser keeps for itself. Enter types a
+ * carriage return, without which Chrome submits no form and breaks no line.
  */
 export function printable(event: {
   key: string;
   ctrlKey: boolean;
   metaKey: boolean;
 }): string {
-  return !event.ctrlKey && !event.metaKey && event.key.length === 1
-    ? event.key
-    : '';
+  if (event.ctrlKey || event.metaKey) return '';
+  if (event.key === 'Enter') return '\r';
+  return event.key.length === 1 ? event.key : '';
 }
 
 /** When a registration happened, in milliseconds; 0 when it says nothing usable. */

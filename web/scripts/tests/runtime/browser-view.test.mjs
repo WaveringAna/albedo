@@ -185,7 +185,11 @@ test('modifier bits are CDPs, and only a single printable key types', () => {
 
   assert.equal(printable({ key: 'a', ctrlKey: false, metaKey: false }), 'a');
   assert.equal(printable({ key: 'ä', ctrlKey: false, metaKey: false }), 'ä');
-  assert.equal(printable({ key: 'Enter', ctrlKey: false, metaKey: false }), '');
+  assert.equal(
+    printable({ key: 'Enter', ctrlKey: false, metaKey: false }),
+    '\r',
+  );
+  assert.equal(printable({ key: 'Enter', ctrlKey: true, metaKey: false }), '');
   assert.equal(printable({ key: 'Shift', ctrlKey: false, metaKey: false }), '');
   assert.equal(printable({ key: 'c', ctrlKey: true, metaKey: false }), '');
   assert.equal(printable({ key: 'v', ctrlKey: false, metaKey: true }), '');
