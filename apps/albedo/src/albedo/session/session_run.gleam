@@ -831,6 +831,7 @@ fn agent_turn(
       |> result.map(list.map(_, fn(entry: transcript.Entry) { entry.input }))
     },
     quieted: worker.quieted,
+    waits: worker.waiting,
     unquiet: worker.unquiet,
     upstream: worker.upstream,
     compacting: worker.report_compacting,

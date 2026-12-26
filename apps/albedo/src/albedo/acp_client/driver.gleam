@@ -9,6 +9,7 @@ import albedo/acp_client/jsonrpc
 import albedo/acp_client/prompt
 import albedo/acp_client/wire
 import albedo/history/conversation
+import albedo/kernel/result_view
 import albedo/model_loop/loop.{type Failure, ModelStopped, RunFailed}
 import albedo/model_loop/tool_step.{type ToolStep}
 import albedo/observation/events as view
@@ -46,6 +47,20 @@ const cancel_wait_ms = 2000
 /// the call after the announcement keeps the stored rows in order. An agent
 /// that announces nothing is served after this much quiet.
 const announce_wait_ms = 250
+
+/// How soon after a python result an agent's next call belongs to the same
+/// step as the one before: no model reads a result and writes a call in this
+/// time, so an agent that runs a step's calls in turn made it.
+const step_gap_ms = 300
+
+/// How long the result of a cell that ended the turn waits for the other
+/// cells the agent started with it.
+const settle_ms = 50
+
+/// How long a turn a cell ended waits for a call the agent announced and has
+/// not made: one that runs a step's calls in turn makes it once the ending
+/// cell's result is back.
+const sibling_wait_ms = 1000
 
 /// How long a python result waits for the agent to take the prompt that
 /// carries its clips. An agent answers the prompt it was working on as soon as
@@ -112,7 +127,11 @@ pub type AgentTurn {
     /// Whether a cell ended the turn without a reply (`end_turn()`), asked
     /// once the cell's result is stored.
     quieted: fn() -> Bool,
-    /// Clears that, when the turn goes on for words that ask for an answer.
+    /// Whether it ended to wait for an answer, which output the agent has
+    /// not read does not hold up (`turn.waiting`).
+    waits: fn() -> Bool,
+    /// Clears the quiet, when the turn goes on for words that ask for an
+    /// answer or for output the agent has not read.
     unquiet: fn() -> Nil,
     /// Takes what joined the turn since its last step. Its argument is
     /// whether the rows that only ride along are taken too
@@ -127,8 +146,20 @@ type Message {
   Answered(Result(decode.Dynamic, connection.Failure))
   /// A prompt a later one steered was answered.
   Superseded(connection.Reply, Result(decode.Dynamic, connection.Failure))
-  Python(arguments: String, reply: Subject(bridge.Answer))
+  Python(Call)
   Stop
+}
+
+/// A python call over MCP, and when it arrived on the monotonic clock.
+type Call {
+  Call(arguments: String, reply: Subject(bridge.Answer), asked_ms: Int)
+}
+
+/// A turn a cell ended, while the step's other cells may still come. The
+/// ending cell's result is held back meanwhile, since an agent that has every
+/// result asks its model to go on.
+type Closing {
+  Closing(until_ms: Int, held: Option(fn() -> Nil))
 }
 
 /// A tool call of the agent's own that has not finished.
@@ -140,7 +171,7 @@ type State {
   State(
     turn: AgentTurn,
     events: Subject(connection.Event),
-    calls: Subject(#(String, Subject(bridge.Answer))),
+    calls: Subject(Call),
     /// The prompt whose answer ends the turn. A prompt sent while another
     /// runs steers it, and the earlier one then answers `end_turn` at once.
     latest: connection.Reply,
@@ -168,7 +199,14 @@ type State {
     /// one, oldest first. They are sent once that one is answered.
     held_back: List(wire.Block),
     /// Python calls that arrived over MCP ahead of their announcement.
-    waiting: List(#(String, Subject(bridge.Answer))),
+    waiting: List(Call),
+    /// When the last python result went out, on the monotonic clock.
+    served_ms: Option(Int),
+    /// Whether a cell of the current step left output the agent's model has
+    /// not read (`result_view.unread`).
+    unread: Bool,
+    /// Set from the cell that ends the turn until the step's cells are done.
+    closing: Option(Closing),
     /// Whether `turn.taken` was called.
     taken: Bool,
     /// Whether the turn was stopped while it waited outside the loop.
@@ -235,6 +273,9 @@ pub fn run(turn: AgentTurn) -> Result(Ended, Failure) {
       asking: first,
       held_back: [],
       waiting: [],
+      served_ms: None,
+      unread: False,
+      closing: None,
       taken: False,
       halted: False,
       context: None,
@@ -260,12 +301,12 @@ fn send(turn: AgentTurn, blocks: List(wire.Block)) -> connection.Reply {
 /// its rows land in order with what the agent streamed before it.
 fn ask(
   driver: process.Pid,
-  calls: Subject(#(String, Subject(bridge.Answer))),
+  calls: Subject(Call),
   arguments: String,
 ) -> bridge.Answer {
   let reply = process.new_subject()
   let gone = process.monitor(driver)
-  process.send(calls, #(arguments, reply))
+  process.send(calls, Call(arguments, reply, albedo_clock.monotonic_ms()))
   let selector =
     process.new_selector()
     |> process.select(reply)
@@ -285,20 +326,80 @@ fn loop(state: State) -> Result(Ended, Failure) {
     process.new_selector()
     |> process.select_map(state.events, FromAgent)
     |> process.select_map(state.latest, Answered)
-    |> process.select_map(state.calls, fn(call) { Python(call.0, call.1) })
+    |> process.select_map(state.calls, Python)
     |> turn.select_stop(Stop)
   let selector =
     list.fold(state.superseded, selector, fn(selector, earlier) {
       process.select_map(selector, earlier.0, Superseded(earlier.0, _))
     })
-  let received = case state.waiting {
-    [] -> Ok(process.selector_receive_forever(selector))
-    _ -> process.selector_receive(selector, announce_wait_ms)
+  let received = case state.waiting, state.closing {
+    [], None -> Ok(process.selector_receive_forever(selector))
+    [], Some(closing) ->
+      process.selector_receive(
+        selector,
+        int.max(0, closing.until_ms - albedo_clock.monotonic_ms()),
+      )
+    _, _ -> process.selector_receive(selector, announce_wait_ms)
   }
-  case received {
-    Error(Nil) -> serve_waiting(state)
-    Ok(message) -> received_message(state, message)
+  case received, state.waiting {
+    Ok(message), _ -> received_message(state, message)
+    Error(Nil), [] -> close(state)
+    Error(Nil), _ -> serve_waiting(state)
   }
+}
+
+/// No other cell of the step came in time, so the turn a cell ended ends. A
+/// call the agent announced may wait for the ending cell's result: it is
+/// given that first, and a little longer.
+fn close(state: State) -> Result(Ended, Failure) {
+  case state.closing, state.announced > 0 {
+    Some(Closing(held: Some(_), ..)), True ->
+      loop(closing_until(released(state), sibling_wait_ms))
+    Some(Closing(held: Some(_), ..)), False -> {
+      // What arrived while the result was held was said before it.
+      use state <- result.try(flush(
+        state,
+        session_info.Tool,
+        Some("commentary"),
+        None,
+      ))
+      quit(released(state))
+    }
+    _, _ -> quit(state)
+  }
+}
+
+/// Ends the turn a cell ended, unless a `Stopping` hook holds it.
+fn quit(state: State) -> Result(Ended, Failure) {
+  let state = State(..state, closing: None)
+  use <- held(state, "")
+  cancel(state)
+  Ok(Finished(None))
+}
+
+fn closing_until(state: State, wait_ms: Int) -> State {
+  let held = option.then(state.closing, fn(closing) { closing.held })
+  let until_ms = albedo_clock.monotonic_ms() + wait_ms
+  State(..state, closing: Some(Closing(until_ms, held)))
+}
+
+/// `state` after giving the agent the ending cell's result, if it was held.
+fn released(state: State) -> State {
+  case state.closing {
+    Some(Closing(until_ms, Some(answer))) -> {
+      answer()
+      State(..state, closing: Some(Closing(until_ms, None)))
+    }
+    _ -> state
+  }
+}
+
+/// `state` once a turn that a cell ended goes on after all.
+fn reopened(state: State) -> State {
+  use <- bool.guard(state.closing == None, state)
+  let state = released(state)
+  state.turn.unquiet()
+  State(..state, closing: None)
 }
 
 fn received_message(state: State, message: Message) -> Result(Ended, Failure) {
@@ -333,28 +434,17 @@ fn received_message(state: State, message: Message) -> Result(Ended, Failure) {
     }
     Answered(outcome) -> answered(state, outcome)
     Superseded(reply, outcome) -> loop(superseded(state, reply, outcome))
-    Python(arguments, reply) -> called(state, arguments, reply)
+    Python(call) -> called(state, call)
     Stop -> stop(state)
   }
 }
 
 /// A python call arrived over MCP: it is served once the agent has
 /// announced it, so what the agent said first is stored first.
-fn called(
-  state: State,
-  arguments: String,
-  reply: Subject(bridge.Answer),
-) -> Result(Ended, Failure) {
+fn called(state: State, call: Call) -> Result(Ended, Failure) {
   case state.announced > 0 {
-    True ->
-      serve(State(..state, announced: state.announced - 1), arguments, reply)
-    False ->
-      loop(
-        State(
-          ..state,
-          waiting: list.append(state.waiting, [#(arguments, reply)]),
-        ),
-      )
+    True -> serve(State(..state, announced: state.announced - 1), call)
+    False -> loop(State(..state, waiting: list.append(state.waiting, [call])))
   }
 }
 
@@ -381,18 +471,14 @@ fn superseded(
 fn serve_waiting(state: State) -> Result(Ended, Failure) {
   case state.waiting {
     [] -> loop(state)
-    [#(arguments, reply), ..waiting] ->
-      serve(State(..state, waiting:), arguments, reply)
+    [call, ..waiting] -> serve(State(..state, waiting:), call)
   }
 }
 
-fn serve(
-  state: State,
-  arguments: String,
-  reply: Subject(bridge.Answer),
-) -> Result(Ended, Failure) {
+fn serve(state: State, call: Call) -> Result(Ended, Failure) {
+  let before = state.turn.quieted()
   let ran = {
-    use #(state, served) <- result.try(python(state, arguments))
+    use #(state, served, unread) <- result.try(python(state, call.arguments))
     // What joined the turn while the call ran is read with its result, as a
     // model's next request carries both. Only words that ask for an answer
     // are a prompt of their own.
@@ -402,12 +488,12 @@ fn serve(
     use boundary <- result.map(
       state.turn.refresh() |> result.map_error(RunFailed),
     )
-    #(state, served, joined, boundary)
+    #(state, served, unread, joined, boundary)
   }
   // A turn that ends here, as one stopped while its cell ran, leaves the
   // agent waiting for the call's result and then working on: it is told
   // to stop.
-  use #(state, served, joined, boundary) <- result.try(
+  use #(state, served, unread, joined, boundary) <- result.try(
     result.map_error(ran, fn(failure) {
       cancel(state)
       failure
@@ -430,6 +516,9 @@ fn serve(
   }
   let asking = list.map(asking, fn(row) { row.0.input })
   let quiet = state.turn.quieted()
+  // `end_turn()` already checked the cell that called it.
+  let #(state, quiet) =
+    weighed(state, call, quiet, unread && { before || !quiet })
   // A clip goes to the agent as a prompt, ahead of the result: sent while
   // the call is still open it steers the agent, whose model then reads the
   // result and the clip together. So does a picture, for an agent that
@@ -444,30 +533,85 @@ fn serve(
         blocks -> prompted(state, blocks) |> steered_by
       }
   }
-  process.send(
-    reply,
-    bridge.Answered(bridge.Served(
-      list.flatten([[served.text], notes, noted])
-        |> list.filter(fn(text) { text != "" })
-        |> string.join("\n\n"),
-      pictures,
-    )),
-  )
-  case boundary, quiet, asking {
-    Gone, _, _ -> {
+  let answer = fn() {
+    process.send(
+      call.reply,
+      bridge.Answered(bridge.Served(
+        list.flatten([[served.text], notes, noted])
+          |> list.filter(fn(text) { text != "" })
+          |> string.join("\n\n"),
+        pictures,
+      )),
+    )
+  }
+  State(..state, served_ms: Some(albedo_clock.monotonic_ms()))
+  |> cell_done(boundary, quiet, asking, answer)
+}
+
+/// Whether the turn still ends after `call`, which left output to read when
+/// `unread`: the agent reads output of the step's other cells first.
+fn weighed(
+  state: State,
+  call: Call,
+  quiet: Bool,
+  unread: Bool,
+) -> #(State, Bool) {
+  let unread = unread || { state.unread && same_step(state, call) }
+  let state = State(..state, unread:)
+  case quiet && unread && !state.turn.waits() {
+    True -> {
+      state.turn.unquiet()
+      #(reopened(state), False)
+    }
+    False -> #(state, quiet)
+  }
+}
+
+/// Gives the agent a cell's result with `answer`, now or once the step's
+/// other cells are done, and goes on with the turn or ends it.
+fn cell_done(
+  state: State,
+  boundary: Boundary,
+  quiet: Bool,
+  asking: List(types.Input),
+  answer: fn() -> Nil,
+) -> Result(Ended, Failure) {
+  case boundary, quiet, asking, state.closing {
+    Gone, _, _, _ -> {
+      let state = released(state)
+      answer()
       cancel(state)
       Ok(Left)
     }
-    _, True, [] ->
-      held(state, "", fn() {
-        cancel(state)
-        Ok(Finished(None))
-      })
-    _, True, _ -> {
+    _, True, [], None ->
+      loop(
+        State(..state, closing: Some(Closing(0, Some(answer))))
+        |> closing_until(settle_ms),
+      )
+    _, True, [], Some(_) -> {
+      answer()
+      loop(closing_until(state, settle_ms))
+    }
+    _, True, _, _ -> {
+      let state = reopened(state)
+      answer()
       state.turn.unquiet()
       loop(asked(state, asking))
     }
-    _, False, _ -> loop(asked(state, asking))
+    _, False, _, _ -> {
+      answer()
+      loop(asked(state, asking))
+    }
+  }
+}
+
+/// Whether `call` was made in the step of the call served before it: the
+/// agent made it before its model could have read that one's result.
+fn same_step(state: State, call: Call) -> Bool {
+  case state.closing, state.served_ms {
+    Some(_), _ -> True
+    None, Some(served_ms) -> call.asked_ms < served_ms + step_gap_ms
+    None, None -> False
   }
 }
 
@@ -790,11 +934,12 @@ fn flush_answer(
 }
 
 /// Runs a python call the agent made over MCP, through the path a model's
-/// own call takes: hooks, the kernel, the stored result.
+/// own call takes: hooks, the kernel, the stored result. Also answers whether
+/// that left output to read.
 fn python(
   state: State,
   arguments: String,
-) -> Result(#(State, bridge.Served), Failure) {
+) -> Result(#(State, bridge.Served, Bool), Failure) {
   let tools = state.turn.tools
   use state <- result.try(flush(
     state,
@@ -845,7 +990,7 @@ fn python(
           bridge.Served(string.join([body, ..added], "\n\n"), images)
         _ -> bridge.Served(string.join(added, "\n\n"), [])
       }
-      Ok(#(state, served))
+      Ok(#(state, served, result_view.unread(entry.input)))
     }
   }
 }
@@ -857,7 +1002,10 @@ fn steered(state: State) -> Result(State, Failure) {
   use #(_, joined) <- result.map(
     state.turn.drain_steering(False) |> result.map_error(RunFailed),
   )
-  asked(state, list.map(joined, fn(row) { row.0.input }))
+  case joined {
+    [] -> state
+    _ -> asked(reopened(state), list.map(joined, fn(row) { row.0.input }))
+  }
 }
 
 /// `state` after sending `inputs` as a prompt, when they hold any. A prompt
@@ -952,8 +1100,8 @@ fn answered(
   outcome: Result(decode.Dynamic, connection.Failure),
 ) -> Result(Ended, Failure) {
   let state = case outcome {
-    Ok(_) -> took(state)
-    Error(_) -> state
+    Ok(_) -> took(reopened(state))
+    Error(_) -> reopened(state)
   }
   case outcome |> result.map(decode.run(_, wire.stopped())) {
     Ok(Ok(wire.Stopped(wire.EndTurn, used))) ->

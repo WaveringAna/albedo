@@ -443,7 +443,18 @@ stored and before the agent reads it.
 - **`end_turn()`.** When a cell raised the quiet slot and nothing that asks for
   an answer joined, the driver answers the call, sends `session/cancel`, waits
   for the prompt's answer and ends the turn finished. Text the agent wrote after
-  the result is not stored.
+  the result is not stored. The step's other cells come first, as in the model
+  loop ([ending a turn](inbox.md#ending-a-turn-without-user-facing-output)):
+  each one runs, and the turn goes on when one left output the agent's model has
+  not read, unless a blocking question waits. An agent does not say which calls
+  its model made together, so the driver goes by time (`driver.same_step`). A
+  call that arrived before the last result went out, or within 300 ms after it,
+  belongs to that result's step, since no model reads a result and answers it
+  that fast. `omp` starts a step's calls together and announces each. The ending
+  cell's result is held for 50 ms while other calls may arrive. A call that was
+  announced and is still missing may be waiting for that result, so the driver
+  then gives it and waits one more second. A call that an agent makes in turn
+  after the ending cell, and did not announce, is not waited for.
 - **Hooks.** `Prompted` hooks are asked before the agent is contacted
   (`loop.prompt_hooks`). A block ends the turn with the message kept. `Stopping`
   hooks are asked when a prompt ends with nothing more to send, and before a

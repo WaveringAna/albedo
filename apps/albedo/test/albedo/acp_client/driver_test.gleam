@@ -124,6 +124,11 @@ while True:
         update({'sessionUpdate': 'tool_call_update', 'toolCallId': 'c5', 'name': 'call_mcp_tool', 'status': 'completed', 'rawInput': mcp, 'rawOutput': 'x'})
         chunk('noted, and nothing more to say')
         done(i, 'cancelled' if 'session/cancel' in got else 'end_turn')
+    elif text == 'quiet as it waits':
+        for n in ('c16', 'c17'):
+            update({'sessionUpdate': 'tool_call', 'toolCallId': n, 'name': 'call_mcp_tool', 'status': 'in_progress', 'rawInput': mcp})
+        got = gather(3)
+        done(i, 'cancelled' if 'session/cancel' in got else 'end_turn')
     elif text == 'quiet then asked':
         update({'sessionUpdate': 'tool_call', 'toolCallId': 'c6', 'name': 'call_mcp_tool', 'status': 'in_progress', 'rawInput': mcp})
         steer = gather(2)['session/prompt']
@@ -231,6 +236,19 @@ fn play(
   let assert Ok(prepared) = runtime.prepare_session(host, "s", "/tmp")
   let steers = process.new_subject()
   process.send(steers, steering)
+  // The number of the cell that ends the turn counts down to it, and stays
+  // at 0 until the turn goes on.
+  let ends = process.new_subject()
+  process.send(ends, case prompt {
+    "quiet as it waits" -> 2
+    "quiet" | "quiet then asked" -> 1
+    _ -> -1
+  })
+  let ending = fn(change) {
+    let assert Ok(left) = process.receive(ends, 0)
+    process.send(ends, change(left))
+    left == 0
+  }
   let result =
     driver.run(driver.AgentTurn(
       agent:,
@@ -247,7 +265,10 @@ fn play(
       tools: ToolStep(
         host:,
         prepared:,
-        acquire: fn() { Error("no kernel here") },
+        acquire: fn() {
+          let _ = ending(fn(left) { left - 1 })
+          Error("no kernel here")
+        },
         images: types.any_images,
         generation: "gen",
         run_id: "run-1",
@@ -328,8 +349,12 @@ fn play(
           _, _ -> []
         })
       },
-      quieted: fn() { string.starts_with(prompt, "quiet") },
-      unquiet: fn() { process.send(log, "unquiet") },
+      quieted: fn() { ending(fn(left) { left }) },
+      waits: fn() { prompt == "quiet as it waits" },
+      unquiet: fn() {
+        let _ = ending(fn(_) { -1 })
+        process.send(log, "unquiet")
+      },
       // The session answers a step that takes no riders with the rows
       // that ask for an answer, and leaves the others waiting.
       drain_steering: fn(riders) {
@@ -661,6 +686,23 @@ pub fn a_cell_that_ends_the_turn_stops_the_agent_and_keeps_nothing_after_test() 
     log,
     "Idle assistant:heard: one more thing| phase=final usage",
   )
+  close(scene)
+}
+
+// A cell that asks a blocking question ends the turn even beside a cell whose
+// output, here its failure, the agent has not read. Both cells run.
+pub fn a_turn_that_waits_for_an_answer_ends_over_unread_output_test() -> Nil {
+  let scene = scene()
+  list.each([1, 2], fn(_) {
+    process.spawn(fn() {
+      let _ = served(0)
+      connection.notify(scene.agent, "test/continue", json.null())
+    })
+  })
+  let assert #(Ok(driver.Finished(None)), log) =
+    play(scene, "quiet as it waits", [])
+  assert list.count(log, string.starts_with(_, "Tool call:")) == 2
+  assert !list.contains(log, "unquiet")
   close(scene)
 }
 

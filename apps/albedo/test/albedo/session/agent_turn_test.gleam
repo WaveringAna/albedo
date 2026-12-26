@@ -600,6 +600,46 @@ pub fn isolated() -> Nil {
   assert heard_more(peer, "session/cancel", 0, 100)
   io.println("ended quietly")
 
+  // Output of another cell of the step is read first, whichever ran first,
+  // so the agent goes on. That holds for an agent that starts a step's cells
+  // together, as `omp` does, and for one that runs them in turn.
+  list.each(
+    [
+      "together print('0 failed') ;; await end_turn()",
+      "together await end_turn() ;; print('0 failed')",
+      "together await end_turn() ;; raise ValueError('no table')",
+      "in turn print('0 failed') ;; await end_turn()",
+      "listed await end_turn() ;; print('0 failed')",
+    ],
+    fn(cells) {
+      let cancelled = count(peer, "session/cancel")
+      turn(a, cells)
+      let assert Ok(last) = list.last(h.transcript(a))
+      assert #(cells, said(last.input)) == #(cells, "read 2 results")
+      assert count(peer, "session/cancel") == cancelled
+    },
+  )
+  // A silent cell beside it runs, and the turn ends. So does a turn whose
+  // output was read in an earlier step.
+  list.each(
+    [
+      "together await end_turn() ;; kept = 41",
+      "together kept += 1 ;; await end_turn()",
+      "steps print('0 failed') ;; await end_turn()",
+    ],
+    fn(cells) {
+      let cancelled = count(peer, "session/cancel")
+      turn(a, cells)
+      let assert Ok(last) = list.last(h.transcript(a))
+      assert #(cells, said(last.input)) == #(cells, "")
+      assert heard_more(peer, "session/cancel", cancelled, 100)
+    },
+  )
+  turn(a, "python print(kept)")
+  let assert Ok(last) = list.last(h.transcript(a))
+  assert said(last.input) == "it printed 42"
+  io.println("read a step's cells")
+
   // The hooks around a turn are asked for an agent's turn too. A blocked
   // prompt stays in the transcript and never reaches the agent.
   let sent = list.length(prompts(peer))

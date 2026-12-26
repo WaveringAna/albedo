@@ -2,7 +2,11 @@
 //// handshake, opens and resumes conversations it remembers in a directory,
 //// takes config options, and answers prompts by their last line. A prompt
 //// that starts with `python ` runs the rest through the MCP address its
-//// conversation was given, as a real agent's tool call does. It writes
+//// conversation was given, as a real agent's tool call does. Several calls
+//// split by ` ;; ` are one step after `together `, all announced and started
+//// at once as `omp` does, or `in turn `, each announced and made once the one
+//// before it was answered, or `listed `, which announces them all first.
+//// After `steps ` each is a step of its own. It writes
 //// every request it receives to `log.ndjson` in its directory, and each
 //// tool result it read as a `test/result` entry. With `PEER_USED_STEP` it
 //// reports each conversation as that many tokens fuller per prompt, in a
@@ -33,7 +37,7 @@ import gleam/string
 
 const source =
   "
-import json, os, sys, time, urllib.request
+import json, os, sys, threading, time, urllib.request
 home = os.environ['PEER_DIR']
 with open(os.path.join(home, 'pid'), 'w') as mine:
     mine.write(str(os.getpid()))
@@ -77,6 +81,32 @@ def python(url, code):
     request = urllib.request.Request(url, data=body, headers={'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=120) as answer:
         return json.load(answer)['result']['content'][0]['text']
+def cells(session, mode, codes):
+    given = [{'ServerName': 'albedo', 'ToolName': 'python', 'Arguments': {'code': code}} for code in codes]
+    def announce(n):
+        update(session, {'sessionUpdate': 'tool_call', 'toolCallId': 'm%d' % n, 'name': 'call_mcp_tool', 'status': 'in_progress', 'rawInput': given[n]})
+    def run(n):
+        note({'method': 'test/result', 'params': {'text': python(known()[session], codes[n])}})
+    if mode == 'together':
+        for n in range(len(codes)):
+            announce(n)
+        calls = [threading.Thread(target=run, args=(n,)) for n in range(len(codes))]
+        for call in calls:
+            call.start()
+            time.sleep(0.02)
+        for call in calls:
+            call.join()
+    else:
+        if mode == 'listed':
+            for n in range(len(codes)):
+                announce(n)
+        for n in range(len(codes)):
+            if mode == 'steps' and n:
+                time.sleep(1)
+            if mode != 'listed':
+                announce(n)
+            run(n)
+    chunk(session, 'read %d results' % len(codes))
 for line in sys.stdin:
     m = json.loads(line)
     method, i, p = m.get('method'), m.get('id'), m.get('params') or {}
@@ -167,6 +197,9 @@ for line in sys.stdin:
             ran = json.JSONDecoder().raw_decode(read)[0]
             update(session, {'sessionUpdate': 'tool_call_update', 'toolCallId': 'c1', 'name': 'call_mcp_tool', 'status': 'completed', 'rawInput': given, 'rawOutput': 'x'})
             chunk(session, 'it printed ' + str(ran.get('output', '')).strip())
+        elif ' ;; ' in last:
+            mode = next(mode for mode in ('together', 'in turn', 'listed', 'steps') if last.startswith(mode + ' '))
+            cells(session, mode, last[len(mode) + 1:].split(' ;; '))
         elif last == 'hang':
             hanging[session] = i
             continue

@@ -177,6 +177,7 @@ pub fn main() -> Nil {
         refresh: fn() { Ok(driver.Steady) },
         stopping: fn(_, _) { Ok([]) },
         quieted: fn() { False },
+        waits: fn() { False },
         unquiet: fn() { Nil },
         drain_steering: fn(_) { Ok(#(1, [])) },
       ),

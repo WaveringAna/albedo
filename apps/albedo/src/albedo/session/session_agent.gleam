@@ -108,8 +108,10 @@ pub type Turn {
     /// the turn this many times: what they add (`loop.stop_hooks`).
     stopping: fn(String, Int) -> Result(List(types.Input), String),
     /// Whether a cell ended the turn without a reply, and how to clear that
-    /// (`turn.quieted`, `turn.unquiet`).
+    /// (`turn.quieted`, `turn.unquiet`), and whether it waits for an answer
+    /// (`turn.waiting`).
     quieted: fn() -> Bool,
+    waits: fn() -> Bool,
     unquiet: fn() -> Nil,
     /// Takes what joins the turn at a step: `session_run.drain_fn`.
     drain_steering: fn(Bool) -> Result(turn.Joined, String),
@@ -291,6 +293,7 @@ fn converse(
             refresh: fn() { boundary(turn, left) },
             stopping: turn.stopping,
             quieted: turn.quieted,
+            waits: turn.waits,
             unquiet: turn.unquiet,
             drain_steering: fn(riders) {
               use #(at, joined) <- result.map(turn.drain_steering(riders))
