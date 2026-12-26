@@ -44,6 +44,7 @@ pub type Op {
     tier: Option(String),
     prompts: Option(prompts.PromptSet),
     assistant_name: Option(String),
+    answered: Bool,
   )
   /// Switch an owned session at its next model request. A model other than
   /// the session's own drops its tier unless `tier` names one.
@@ -115,6 +116,9 @@ pub type Peer {
     tier: Option(String),
     prompts: Option(prompts.PromptSet),
     assistant_name: Option(String),
+    /// Whether the peer owes the caller an answer to its task. An answer
+    /// wakes the caller.
+    answered: Bool,
   )
 }
 
@@ -164,6 +168,7 @@ pub fn start(
       peer.tier,
       peer.prompts,
       peer.assistant_name,
+      peer.answered,
     )),
   )
   case reply {

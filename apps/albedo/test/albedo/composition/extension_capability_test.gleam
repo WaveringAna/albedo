@@ -577,6 +577,7 @@ fn daemon(world: World) -> extension.Daemon {
     answering_jobs(),
     hosts_answering(),
     worktree.origins(),
+    fn(_) { Ok(worktree.capability([], [])) },
     fn(_) { dict.from_list([#(own, ["linked"])]) },
     storage.host(world.ledger),
   )
@@ -689,7 +690,7 @@ fn contexts(
         "home", "inbox", "upstream", "models", "efforts", "model_info", "chats",
         "sessions", "searches", "finders", "invalidate", "tell_refused",
         "moved_host", "session_state", "control", "intake_port", "kernel_jobs",
-        "hosts", "origins", "linked_summaries", "storage",
+        "hosts", "origins", "worktrees", "linked_summaries", "storage",
       ],
       record_values(daemon(world)),
       fn(fixture) {
@@ -919,6 +920,7 @@ fn host_service_fields(world: World) -> List(Call) {
 
 fn daemon_catalog_fields(world: World) -> List(Call) {
   let inbox_answer = inbox_answers(world)
+  let worktrees_answer = worktrees_answer(world)
 
   [
     on_daemon(world, "inbox", [capability.Inbox], fn(d) {
@@ -942,6 +944,17 @@ fn daemon_catalog_fields(world: World) -> List(Call) {
     on_daemon(world, "linked_summaries", [capability.Sessions], fn(d) {
       present(d.linked_summaries([]) != dict.new())
     }),
+    on_daemon(
+      world,
+      "worktrees",
+      [capability.Worktrees, capability.Sessions],
+      fn(d) {
+        case d.worktrees(own) {
+          Ok(service) -> worktrees_answer(service)
+          Error(reason) -> outcome(Error(reason))
+        }
+      },
+    ),
     on_daemon(world, "searches", [capability.Providers], fn(d) {
       outcome(d.searches())
     }),

@@ -648,6 +648,7 @@ fn routing_daemon(home: String, ledger: store.Store) -> extension.Daemon {
     jobs.capability(home),
     locations.capability(),
     worktree.origins(),
+    fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
     extension.unscoped(ledger),
   )

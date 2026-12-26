@@ -102,6 +102,7 @@ fn start(
       tier:,
       prompts: None,
       assistant_name: None,
+      answered: True,
     ),
   )
   |> result_id(fn(info) { info.id })

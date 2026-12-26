@@ -53,6 +53,7 @@ import albedo_sdk/startup
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_sdk/worktree as sdk_worktree
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
@@ -1396,6 +1397,15 @@ pub fn key_environment(runtime: Runtime) -> KeyEnvironment {
 
 pub fn quarantined(runtime: Runtime) -> List(extension.Quarantined) {
   shared.read(runtime.installed).quarantined
+}
+
+/// The worktree service over the providers enabled for `session`.
+pub fn session_worktrees(
+  runtime: Runtime,
+  session: String,
+) -> Result(sdk_worktree.Worktrees, String) {
+  use enabled <- result.map(enabled_for(runtime, session))
+  worktree.capability(extension.worktree_providers(enabled), followers(runtime))
 }
 
 /// The history and workspace followers of every declared extension,

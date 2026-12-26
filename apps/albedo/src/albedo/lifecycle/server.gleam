@@ -1077,6 +1077,7 @@ fn daemon(
     jobs.capability(config.home),
     locations.capability(),
     worktree.origins(),
+    runtime.session_worktrees(host, _),
     fn(recipients) {
       linked_summaries.answer(host, recipients, linked_summaries.deadline_ms)
     },

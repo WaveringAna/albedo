@@ -764,6 +764,7 @@ fn test_daemon(
     test_jobs(),
     test_hosts(),
     worktree.no_origins(),
+    fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
     scoped,
   )

@@ -1410,6 +1410,7 @@ fn create_peer(
   tier: Option(String),
   prompts_value: Option(prompts.PromptSet),
   assistant_name: Option(String),
+  answered: Bool,
 ) -> Result(AgentPlan, String) {
   let db = runtime.ledger(state.host)
   use #(cached, _) <- result.try(
@@ -1484,7 +1485,16 @@ fn create_peer(
     // A peer's letter that cannot be posted leaves it started and idle.
     letter: fn(_) {
       let _posted =
-        post_task(db, info.id, caller, mail_value.RequestLetter, task)
+        post_task(
+          db,
+          info.id,
+          caller,
+          case answered {
+            True -> mail_value.RequestLetter
+            False -> mail_value.Message
+          },
+          task,
+        )
       Ok(Nil)
     },
     reply: fn(_) { agents.Started(info) },
@@ -1720,6 +1730,7 @@ fn agent_op(
       tier,
       prompt_values,
       assistant_name,
+      answered,
     ) -> #(
       state,
       create_peer(
@@ -1734,6 +1745,7 @@ fn agent_op(
         tier,
         prompt_values,
         assistant_name,
+        answered,
       ),
     )
     agents.Running(id) -> {

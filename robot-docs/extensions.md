@@ -1122,7 +1122,7 @@ constructor. A record update such as
 | `Upstream`        | `Daemon.upstream`                                                                                                                    |
 | `Models`          | `Daemon.models`, `Daemon.efforts`, and `Daemon.model_info`                                                                           |
 | `Providers`       | `searches` and `finders` on `host.Context` and `Daemon`, `imagegens` and `peers` on `host.Context`, and `Startup.peers`              |
-| `Worktrees`       | `worktrees` on `host.Context` and `Preparation`, with `Sessions`                                                                     |
+| `Worktrees`       | `worktrees` on `host.Context`, `Preparation`, and `Daemon`, with `Sessions`                                                          |
 | `Invalidate`      | `invalidate` on `Startup` and `Daemon`                                                                                               |
 | `EditorOverlay`   | `Preparation.editor_overlay`, and `Startup.editor_servers` with `Sessions`                                                           |
 | `Selection`       | `selection` on `command.Invocation` and `Startup`                                                                                    |
