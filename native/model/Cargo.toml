@@ -1,0 +1,24 @@
+[package]
+name = "albedo-model"
+version = "0.1.0"
+edition = "2024"
+description = "Runs local ONNX text classifiers on the CPU and keeps them loaded between requests"
+license = "AGPL-3.0-only"
+publish = false
+
+[dependencies]
+libc = "0.2"
+# A prerelease changes its API between releases, so the version is exact.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = [
+  "load-dynamic",
+  "std",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokenizers = { version = "0.22.2", default-features = false, features = [
+  "onig",
+] }
+
+[profile.release]
+lto = "thin"
+strip = true

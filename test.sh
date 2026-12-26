@@ -50,9 +50,12 @@ suite_command() {
     # The incremental cache costs about 300 MB per checkout to save seconds on one crate.
     CARGO_INCREMENTAL=0 cargo test --quiet --locked --manifest-path native/iroh/Cargo.toml &
     local iroh_pid=$!
+    cargo test --quiet --release --locked --manifest-path native/model/Cargo.toml &
+    local model_pid=$!
     local rust_status=0
     wait "$render_pid" || rust_status=1
     wait "$iroh_pid" || rust_status=1
+    wait "$model_pid" || rust_status=1
     return "$rust_status"
     ;;
   gleam)

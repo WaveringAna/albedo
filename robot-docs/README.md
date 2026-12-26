@@ -53,6 +53,8 @@ follow [wiki authoring instructions](AGENTS.md) and
   and client communication.
 - [Browser view](browser-view.md): the kernel's Chrome streamed to the web
   client, and input driven from it.
+- [Local models](../native/model/README.md): the runner for ONNX text
+  classifiers on the CPU, and its protocol.
 - [Image generation](../extensions/imagegen/README.md): drivers, references,
   output, and recovery.
 - [Command shims](shims.md) for [Nix](../extensions/nix/README.md),

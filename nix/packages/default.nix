@@ -7,6 +7,8 @@
   }: let
     chrome-headless-shell = pkgs.callPackage ./chrome-headless-shell.nix {};
     complexipy = pkgs.callPackage ./complexipy.nix {};
+    onnxruntime = pkgs.callPackage ./onnxruntime.nix {};
+    model = pkgs.callPackage ./model.nix {inherit onnxruntime;};
     render = pkgs.callPackage ./render.nix {};
     render-remote = pkgs.callPackage ./render-remote.nix {inherit render;};
     irohWeb = pkgs.callPackage ./iroh.nix {browser = true;};
@@ -103,7 +105,7 @@
   in {
     packages =
       {
-        inherit chrome-headless-shell complexipy render render-remote usageCore albedo tg daemon;
+        inherit chrome-headless-shell complexipy model onnxruntime render render-remote usageCore albedo tg daemon;
         deslop-please = pkgs.callPackage ./deslop-please.nix {};
         albedo-client = tui;
         albedo-server = mkServer daemon tui;

@@ -53,6 +53,16 @@ Apache-2.0, and the tree-sitter grammars its enabled `lang-*` features compile
 in, each under its own upstream license. They are fetched by Cargo, not vendored
 here; `native/render/Cargo.lock` pins their versions.
 
+## ONNX Runtime and tokenizers
+
+`albedo-model` loads ONNX Runtime 1.28.2
+(https://github.com/microsoft/onnxruntime), MIT, Copyright (c) Microsoft
+Corporation. Nix fetches Microsoft's build and installs its license and
+third-party notices beside it. The binary links tokenizers
+(https://github.com/huggingface/tokenizers), Apache-2.0, and Oniguruma
+(https://github.com/kkos/oniguruma), BSD-2-Clause. Cargo fetches both, and
+`native/model/Cargo.lock` pins their versions.
+
 ## linguist
 
 `apps/albedo/priv/linguist/languages.yml` and

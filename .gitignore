@@ -18,6 +18,7 @@ __pycache__/
 .DS_Store
 
 # no trailing slash: mbx leaves a symlink here
+/native/model/target
 /native/render/target
 /apps/albedo/priv/bin/*
 !/apps/albedo/priv/bin/albedo-build

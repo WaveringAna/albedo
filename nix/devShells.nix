@@ -74,9 +74,12 @@ _: {
       TZDIR = "${pkgs.tzdata}/share/zoneinfo";
       ALBEDO_PHOTON_DEPS = "${config.packages.albedo-photon-python}/lib/python3.15/site-packages";
     };
+    # The tests in native/model load it.
+    onnxruntimeEnv.ALBEDO_ONNXRUNTIME_LIB = "${config.packages.onnxruntime}/lib/${config.packages.onnxruntime.library}";
   in {
     devShells = {
       default = pkgs.mkShell (commonRuntimeEnv
+        // onnxruntimeEnv
         // {
           UV_TEST_WHEELS = config.packages.albedo-kernel-python.testWheels;
           # test/manual/iroh-pairing drives a browser with it.
@@ -149,6 +152,7 @@ _: {
       # Minimal CI shell for tests.yml (`compliance` + `units`). Pre-binds
       # albedo-lint and albedo-marmot to avoid nested flake evaluations.
       ci-tests = pkgs.mkShell (commonRuntimeEnv
+        // onnxruntimeEnv
         // {
           UV_TEST_WHEELS = config.packages.albedo-kernel-python.testWheels;
           PLAYWRIGHT_MODULE = "${pkgs.playwright-driver}";

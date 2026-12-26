@@ -59,6 +59,11 @@ cache:
     fallback: true
     when: always
     paths: [native/iroh/target]
+  - key: cargo-model
+    hash: [native/model/Cargo.lock, flake.lock]
+    fallback: true
+    when: always
+    paths: [native/model/target]
 
 steps:
   - name: compliance checks
@@ -72,3 +77,4 @@ steps:
       test/ci-skip-unchanged-cache.sh /workspace/.cache/go-build /workspace/.cache/go-mod -- cli flake.lock test.sh
       test/ci-skip-unchanged-cache.sh native/render/target /workspace/.cargo/registry -- native/render flake.lock test.sh
       test/ci-skip-unchanged-cache.sh native/iroh/target -- native/iroh flake.lock test.sh test/iroh-helper.sh
+      test/ci-skip-unchanged-cache.sh native/model/target -- native/model flake.lock test.sh
