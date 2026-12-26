@@ -6,7 +6,7 @@ kernels. See robot-docs/shims.md.
 """
 
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 lazy import shutil
@@ -15,13 +15,19 @@ lazy import tempfile
 
 @dataclass(frozen=True)
 class Shim:
-    """Wrap name when needs is on the job's PATH, after trying fallbacks."""
+    """Wrap name when needs is on the job's PATH, after trying fallbacks.
+
+    `env` is set for the job and `job_env` is asked for more as each job starts.
+    Neither goes into os.environ: a kernel whose environment changed is never
+    released when idle (albedo_quiescence).
+    """
 
     needs: str
     name: str
     script: str
     fallbacks: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
+    job_env: Callable[[], dict[str, str]] | None = None
 
 
 _written: set[Path] = set()
@@ -115,4 +121,7 @@ def prepend(
         return environment
     directories = [str(_directory(shim)) for shim in active]
     extra = {key: value for shim in active for key, value in shim.env}
+    for shim in active:
+        if shim.job_env is not None:
+            extra.update(shim.job_env())
     return {**base, **extra, "PATH": os.pathsep.join([*directories, path])}

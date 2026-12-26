@@ -13,7 +13,10 @@ import a plugin that the session never enables. Supply a
 [`Shim`](../python/bindings/execution/albedo_plugins/run_shims.py) with the
 program it needs, the name it wraps and the script to install. A plugin can also
 supply fallback directories and environment variables for jobs that use the
-wrapper.
+wrapper, with `job_env` for a value it learns only once a job starts. Never set
+such a value in `os.environ`: a kernel whose environment changed since it
+started is
+[never released when idle](../python/runtime/cells/albedo_quiescence.py).
 
 Keep the wrapper script and its lookup policy in the plugin. Start a shell
 wrapper with `#!/bin/sh` and a second line beginning with

@@ -258,3 +258,5 @@ def test_rex_acts_from_the_pane_that_last_opened_this_session() -> None:
         assert kernel.value(split) == "split from right: text"
         (panes / "right").unlink()
         assert kernel.value(split) == "split from no pane: text"
+        # a changed environment would keep the idle kernel from being released
+        assert not kernel.value("'ALBEDO_REX_SESSION' in os.environ")

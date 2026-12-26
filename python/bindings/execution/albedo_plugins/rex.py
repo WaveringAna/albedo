@@ -52,6 +52,7 @@ exec rex "$@"
 class _State:
     host: HostNow | None = None
     failure: type[Exception] = Exception
+    session: str | None = None
 
 
 _STATE = _State()
@@ -62,16 +63,23 @@ def setup(api: PythonApi) -> dict[str, object]:
     # inherited from the daemon, which another session's pane may have started
     for name in ("REX_BLOCK", SESSION):
         os.environ.pop(name, None)
-    run.on_prepare_environment(name_session)
-    run.register_shim(Shim(needs="rex", name="rex", script=REX, fallbacks=(APP,)))
+    run.register_shim(
+        Shim(
+            needs="rex",
+            name="rex",
+            script=REX,
+            fallbacks=(APP,),
+            job_env=name_session,
+        )
+    )
     return {}
 
 
-def name_session() -> None:
+def name_session() -> dict[str, str]:
     """Tell the wrapper which session this is, asking the daemon once. A daemon
     that does not answer leaves rex without a pane rather than failing the job."""
-    if SESSION in os.environ or _STATE.host is None:
-        return
-    with contextlib.suppress(_STATE.failure):
-        answer = _STATE.host("rex.session", {})
-        os.environ[SESSION] = reply_as(str, answer, "rex.session")
+    if _STATE.session is None and _STATE.host is not None:
+        with contextlib.suppress(_STATE.failure):
+            answer = _STATE.host("rex.session", {})
+            _STATE.session = reply_as(str, answer, "rex.session")
+    return {} if _STATE.session is None else {SESSION: _STATE.session}
