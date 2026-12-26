@@ -60,6 +60,9 @@ pub type Absence {
 /// again for a day: an OpenAI-compatible gateway rarely serves the endpoint.
 const absent = 86_400_000
 
+/// How long a failure that says little about the endpoint is remembered.
+const unanswered = 3_600_000
+
 fn missing() -> memo.Memo(Bool) {
   memo.new("token_count_absent", decode.bool)
 }
@@ -111,6 +114,7 @@ pub fn ask(endpoint: Endpoint, body: Json) -> Result(Int, types.Error) {
       })
       |> result.map_error(fn(error) {
         report(endpoint, error)
+        remember_unanswered(key, error)
         error
       })
     }
@@ -135,6 +139,18 @@ fn handle_refusal(
   endpoint.refusal(status, text)
 }
 
+/// A server without the endpoint can refuse a long request before it has read
+/// it, and hang up while it is still being sent: the 404 is lost, and every
+/// later request would be sent there too before its own call. An endpoint that
+/// has answered a count is asked again.
+fn remember_unanswered(key: String, error: types.Error) -> Nil {
+  case error, memo.get(served(), key) {
+    types.ConnectionError(_), Error(Nil) ->
+      memo.put_for(missing(), key, True, unanswered)
+    _, _ -> Nil
+  }
+}
+
 /// Logs a failed count once an hour for its endpoint: the request is then
 /// sized without it, so nothing else says why. An endpoint that turned out
 /// absent is the expected answer of a route without one, and is not logged.
@@ -145,7 +161,7 @@ fn report(endpoint: Endpoint, error: types.Error) -> Nil {
   {
     Ok(True), _ | _, Ok(True) -> Nil
     _, _ -> {
-      memo.put_for(reported(), endpoint.url, True, 3_600_000)
+      memo.put_for(reported(), endpoint.url, True, unanswered)
       log.warning(
         "token count at "
         <> endpoint.url

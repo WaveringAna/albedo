@@ -157,7 +157,9 @@ its `Endpoint` names. A refusal comes back as the provider's own error. Each
 endpoint defines what a refusal means, and those two states are remembered
 apart. `NotFound` marks the route absent for a day on a 404 or 405, and
 `AnyRefusal` marks it absent on any refusal for a credential the endpoint is not
-documented to take.
+documented to take. Either way, an endpoint that has not answered a count is
+left alone for an hour when the connection fails: a server without the route can
+hang up on a long request before its 404 is read.
 
 Providers use these count endpoints:
 
