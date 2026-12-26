@@ -235,6 +235,9 @@ type ChatModel struct {
 	TurnFailed       bool
 	Stopping         bool
 	Stopped          bool
+	// unseen is set when a reply finishes while the terminal is unfocused,
+	// until it is focused again.
+	unseen           bool
 	animationActive  bool
 	startedAnimating bool
 	// blurred is set while the terminal reports it is unfocused, where a face
@@ -1089,16 +1092,65 @@ func liveOutputNotes(shared string) map[string]string {
 	return notes
 }
 
+func (m *ChatModel) turnActive() bool {
+	return m.Status.Running || m.isSending || m.pendingSendCount() > 0
+}
+
+// waitsFor is what the session needs from the person before it can go on, or
+// "". A question asked while the turn goes on does not hold it up, and neither
+// do suggested sessions.
+func (m *ChatModel) waitsFor() tea.ProgramStatusKind {
+	switch {
+	case m.hostAuth != nil:
+		return tea.ProgramStatusKindAuth
+	case m.terms != nil || m.localPrompt.Pending():
+		return tea.ProgramStatusKindPermission
+	case m.questions.Asking() != "" && !m.turnActive():
+		return tea.ProgramStatusKindQuestion
+	}
+	return ""
+}
+
 func (m *ChatModel) paneActivity() string {
 	switch {
-	case m.terms != nil || m.localPrompt.Pending() || m.hostAuth != nil:
+	case m.waitsFor() != "":
 		return "blocked"
 	case m.streamStopped || m.connecting():
 		return "unknown"
-	case m.Status.Running || m.isSending || m.pendingSendCount() > 0 || m.backgroundJobCount() > 0:
+	case m.turnActive() || m.backgroundJobCount() > 0:
 		return "working"
 	default:
 		return "idle"
+	}
+}
+
+// programStatus is what the session reports over OSC 7501, with the open
+// question as its message.
+func (m *ChatModel) programStatus() tea.ProgramStatus {
+	status := tea.ProgramStatus{State: m.programState(), Kind: m.waitsFor()}
+	if status.Kind == tea.ProgramStatusKindQuestion {
+		status.Message = m.questions.Asking()
+	}
+	return status
+}
+
+// programState is the session's OSC 7501 state, "" while it is unknown. A
+// background job alone is not work in progress: a server left running would
+// hide that the reply is done.
+func (m *ChatModel) programState() tea.ProgramState {
+	switch {
+	case m.waitsFor() != "":
+		return tea.ProgramStateBlocked
+	case m.streamStopped || m.connecting():
+		return ""
+	case m.turnActive():
+		return tea.ProgramStateWorking
+	case m.TurnFailed:
+		return tea.ProgramStateError
+	case m.unseen:
+		return tea.ProgramStateDone
+	default:
+		return tea.ProgramStateIdle
 	}
 }
 
@@ -1224,6 +1276,7 @@ func (m *ChatModel) focus(focused bool) tea.Cmd {
 	if m.blurred {
 		return nil
 	}
+	m.unseen = false
 	return tea.Batch(m.startAnimation(), m.statusCmd(), m.startedCmd(), m.animateStarted())
 }
 

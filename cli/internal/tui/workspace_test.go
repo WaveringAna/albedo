@@ -778,6 +778,68 @@ func TestWindowTitleTracksActiveSession(t *testing.T) {
 	assertTitle("Listing name", second.ID)
 }
 
+// A terminal decides from the reported state whether to call someone over, so
+// each step of a session's life must reach it as the protocol means it.
+func TestProgramStatusFollowsTheSession(t *testing.T) {
+	t.Setenv("ALBEDO_WINDOW_TITLE", "")
+	conn := daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil)
+	session := daemon.Session{ID: "01901234-1234-5678-9012-123456789012", Title: "Fix\nlogin"}
+	app := NewWorkspace(conn, Bootstrap{Sessions: []daemon.Session{session}}, &session, "", false, nil)
+	t.Cleanup(func() { app.Chat.Close() })
+	stream := func(event daemon.StreamEvent) {
+		app.Client.Update(ChatStreamEventMsg{SessionID: session.ID, Generation: app.Chat.Generation, Event: event})
+	}
+	running := func(running bool) {
+		stream(daemon.StreamEvent{Type: "status", Status: &daemon.AgentStatus{Running: running, Idle: !running}})
+	}
+	finish := func(outcome daemon.TurnOutcome) {
+		running(true)
+		stream(daemon.StreamEvent{Type: daemon.EventTurnCompleted, Outcome: outcome})
+		running(false)
+	}
+	want := func(step string, state tea.ProgramState, kind tea.ProgramStatusKind, message string) {
+		t.Helper()
+		got := app.Client.View().ProgramStatus
+		if got == nil || *got != (tea.ProgramStatus{App: "albedo", State: state, Kind: kind, Message: message}) {
+			t.Fatalf("%s: status = %+v, want %s %s %q", step, got, state, kind, message)
+		}
+	}
+
+	if got := app.Client.View().ProgramStatus; got != nil {
+		t.Fatalf("status before the daemon answered = %+v", got)
+	}
+	running(false)
+	want("opened", tea.ProgramStateIdle, "", "")
+	running(true)
+	want("turn started", tea.ProgramStateWorking, "", "")
+	finish(daemon.OutcomeCompleted)
+	want("finished in view", tea.ProgramStateIdle, "", "")
+
+	app.Client.Update(tea.BlurMsg{})
+	finish(daemon.OutcomeInterrupted)
+	want("interrupted", tea.ProgramStateIdle, "", "")
+	finish(daemon.OutcomeCompleted)
+	want("finished out of view", tea.ProgramStateDone, "", "")
+	app.Client.Update(tea.FocusMsg{})
+	want("looked at", tea.ProgramStateIdle, "", "")
+	finish(daemon.OutcomeFailed)
+	want("failed", tea.ProgramStateError, "", "")
+
+	offer := daemon.QuestionSet{ID: "offer", Status: "open", Questions: []daemon.QuestionItem{{ID: "q", Question: "Start one?", Options: []daemon.QuestionOption{{Label: "Tidy", Start: &daemon.SuggestedStart{}}}}}}
+	app.Chat.questions.Loaded([]daemon.QuestionSet{offer}, 0, nil, false, false)
+	want("sessions suggested", tea.ProgramStateError, "", "")
+	set := sampleQuestionSet(true)
+	app.Chat.questions.Loaded([]daemon.QuestionSet{offer, set}, 0, nil, false, false)
+	running(true)
+	want("asked during a turn", tea.ProgramStateWorking, "", "")
+	running(false)
+	want("waiting for an answer", tea.ProgramStateBlocked, tea.ProgramStatusKindQuestion, "")
+	app.titleMode = titleName
+	want("titles on", tea.ProgramStateBlocked, tea.ProgramStatusKindQuestion, set.Questions[0].Question)
+	running(true)
+	want("titles on, working", tea.ProgramStateWorking, "", "Fix login")
+}
+
 // TestWindowTitleSanitizesUntrustedNames generates session names from printable
 // text mixed with C0 and C1 controls, escape sequences, bidi overrides, line
 // separators, and wide runes. The title goes into an OSC payload, so it must

@@ -631,6 +631,10 @@ func (m *ChatModel) applyStreamCompletion(evt daemon.StreamEvent) {
 		if evt.Outcome == daemon.OutcomeFailed {
 			m.TurnFailed = true
 		}
+		m.unseen = false
+		if evt.Outcome == daemon.OutcomeCompleted && !evt.Replayed {
+			m.unseen = m.blurred
+		}
 	}
 }
 

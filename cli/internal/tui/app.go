@@ -2,6 +2,7 @@
 package tui
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"maps"
@@ -1099,6 +1100,29 @@ func (m *Workspace) Attached() *terminalclient.Client {
 }
 func (m *Workspace) Size(width, height int) { m.Width, m.Height = width, height }
 func (m *Workspace) WindowTitle() string    { return windowTitle(m.titleMode, m.ActiveSession) }
+
+// ProgramStatus describes the visible session. Terminals show its message in
+// tabs and notifications, so it is sent only when window titles are on.
+func (m *Workspace) ProgramStatus() *tea.ProgramStatus {
+	status := tea.ProgramStatus{State: tea.ProgramStateIdle}
+	switch {
+	case m.State == AppStateLogin:
+		status = tea.ProgramStatus{State: tea.ProgramStateBlocked, Kind: tea.ProgramStatusKindAuth}
+	case m.ActiveSession != nil:
+		status = m.Chat.programStatus()
+		message := cmp.Or(status.Message, m.ActiveSession.Title)
+		status.Message = titleText(strings.Join(strings.Fields(message), " "), windowTitleNameLimit)
+	}
+	if status.State == "" {
+		return nil
+	}
+	if m.titleMode == titleOff {
+		status.Message = ""
+	}
+	status.App = "albedo"
+	return &status
+}
+
 func (m *Workspace) Overlay(content string) string {
 	if m.State != AppStateChat {
 		content = stripPrivateMarks(content)

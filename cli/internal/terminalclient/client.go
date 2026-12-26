@@ -72,6 +72,9 @@ type Workspace interface {
 	Receive(tea.Msg) (bool, tea.Cmd)
 	Size(int, int)
 	WindowTitle() string
+	// ProgramStatus is what the program tells the terminal it is doing, nil
+	// when it does not know.
+	ProgramStatus() *tea.ProgramStatus
 	Overlay(string) string
 	PointerModal() bool
 	DialogHints() []chrome.Hint
@@ -474,6 +477,7 @@ func renderHostView(host *Client, route Route) tea.View {
 	body := renderScreenBody(host, host.screens[route], footer)
 	view := tea.NewView(host.workspace.Overlay(body))
 	view.WindowTitle = host.workspace.WindowTitle()
+	view.ProgramStatus = host.workspace.ProgramStatus()
 	view.ReportFocus = true
 	view.AltScreen = true
 	view.MouseMode = tea.MouseModeCellMotion

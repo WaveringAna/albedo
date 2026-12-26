@@ -100,6 +100,17 @@ func (d *Dock) HasOpen() bool {
 	return len(d.sets) > 0
 }
 
+// Asking is the first open question that needs an answer, or "". Suggested
+// sessions can wait.
+func (d *Dock) Asking() string {
+	for i := range d.sets {
+		if !suggests(&d.sets[i]) {
+			return d.sets[i].Questions[0].Question
+		}
+	}
+	return ""
+}
+
 func (d *Dock) Focused() bool {
 	return len(d.sets) > 0 && !d.stowed
 }

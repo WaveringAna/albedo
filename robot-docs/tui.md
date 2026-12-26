@@ -117,6 +117,29 @@ or termination preserves the last report. An SSH attachment has no local resume
 command. Custom Albedo homes do not publish a command because the restored shell
 may use a different home.
 
+## Program status
+
+The TUI reports what the visible session is doing with
+[OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), which
+Rex and Tern show on tabs and in notifications. `Workspace.ProgramStatus` in
+[`app.go`](../cli/internal/tui/app.go) builds the report and Bubble Tea sends it
+when it changes. Other terminals ignore it.
+
+- `working` while a turn runs. A background job alone does not count, since a
+  server left running would hide that the reply is done.
+- `blocked` while the session waits for an answer (`question`), a sign-in
+  (`auth`), or a terms or direnv approval (`permission`). Suggested sessions can
+  wait, so they do not count.
+- `done` when a reply finishes while the terminal is unfocused, until it is
+  focused again.
+- `error` after a failed turn, until the next one.
+- `idle` otherwise, including after an interrupt. Nothing is reported while the
+  client is still connecting.
+
+Session names can be private, so the report carries no text unless
+`ALBEDO_WINDOW_TITLE` is set. It then holds the open question or the session's
+name.
+
 ## Herdr panes
 
 When launched in a Herdr pane with `herdr` on PATH, the terminal client reports
