@@ -79,6 +79,7 @@ albedo_ext_personas = { path = "../../extensions/personas" }
 albedo_ext_proxy = { path = "../../extensions/proxy" }
 albedo_ext_questions = { path = "../../extensions/questions" }
 albedo_ext_remote = { path = "../../extensions/remote" }
+albedo_ext_rex = { path = "../../extensions/rex" }
 albedo_ext_rolling = { path = "../../extensions/rolling" }
 albedo_ext_run = { path = "../../extensions/run" }
 albedo_ext_schedule = { path = "../../extensions/schedule" }

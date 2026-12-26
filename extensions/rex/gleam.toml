@@ -1,0 +1,11 @@
+name = "albedo_ext_rex"
+version = "0.1.0"
+description = "Point rex commands at the pane that has the session open."
+licences = ["AGPL-3.0-only"]
+gleam = ">= 1.19.0"
+target = "erlang"
+
+[dependencies]
+gleam_json = ">= 3.1.0 and < 4.0.0"
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+albedo_sdk = { path = "../../packages/albedo_sdk" }

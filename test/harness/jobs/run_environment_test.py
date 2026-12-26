@@ -7,6 +7,7 @@ test's own XDG directories. See extensions/direnv/README.md."""
 
 import ast
 import contextlib
+import json
 import os
 import shutil
 import sys
@@ -25,6 +26,14 @@ PROBE = '#!/bin/sh\necho "probe:${ALBEDO_DIRENV_PROBE-unset}"\n'
 FAKE_MBX = """#!/bin/sh
 echo "mbx $* sdk=${SDKROOT-unset} cc=${CC-unset} \
 mode=$MBX_CARGO_SHIM_MODE flags=$HOST_CFLAGS"
+"""
+FAKE_REX = """#!/bin/sh
+panes="$(dirname "$0")/panes"
+case "$1 $2" in
+  "block ls") ls "$panes" ;;
+  "block call") cat "$panes/$4" ;;
+  *) echo "$* from ${REX_BLOCK-no pane}: $(cat)" ;;
+esac
 """
 
 
@@ -198,3 +207,54 @@ def test_cargo_runs_through_mbx_without_what_keeps_builds_apart() -> None:
             # a shell that picks another compiler keeps it
             "mbx build sdk=unset cc=gcc mode=1 flags= -DALBEDO_NIX_ENV_abc",
         ]
+
+
+def test_rex_acts_from_the_pane_that_last_opened_this_session() -> None:
+    def record(session: str, at: str) -> str:
+        return json.dumps(
+            {
+                "records": [
+                    {"reported_at": at, "command": ["albedo", "resume", session]}
+                ]
+            },
+            separators=(",", ":"),
+        )
+
+    with contextlib.ExitStack() as stack:
+        home = stack.enter_context(tempfile.TemporaryDirectory())
+        # the pane the daemon was started from
+        kernel = Kernel(stack, {"ALBEDO_HOME": home, "REX_BLOCK": "daemon"}, "rex")
+        bin_dir = kernel.workspace / "bin"
+        panes = bin_dir / "panes"
+        panes.mkdir(parents=True)
+        (bin_dir / "rex").write_text(FAKE_REX)
+        (bin_dir / "rex").chmod(0o755)
+        (panes / "daemon").write_text(record("other", "2026-12-26T12:00:00Z"))
+        (panes / "left").write_text(record("mine", "2026-12-26T11:00:00Z"))
+        (panes / "right").write_text(record("mine", "2026-12-26T10:00:00Z"))
+        (panes / "shell").write_text('{"records":[]}')
+        split = (
+            f"path = {str(bin_dir)!r} + ':' + os.environ['PATH']\n"
+            "job = run('rex', 'split', env={'PATH': path}, stdin='text')\n"
+            "await job\njob.tail().strip()"
+        )
+
+        # A daemon that cannot say which session this is costs the pane, not
+        # the job, and the next job asks again.
+        for answer, pane in (
+            ({"ok": False, "code": "gone", "message": "restarting"}, "no pane"),
+            ({"ok": True, "value": "mine"}, "left"),
+        ):
+            kernel.owner.send({"type": "execute", "id": pane, "code": split})
+            call = kernel.owner.wait_for(lambda f: f.get("method") == "rex.session")
+            kernel.owner.send({"type": "reply", "id": call["id"], "value": answer})
+            done = kernel.owner.wait_for(
+                lambda f, id=pane: f.get("type") == "done" and f.get("id") == id, 30
+            )
+            assert ast.literal_eval(done["value"]) == f"split from {pane}: text"
+
+        # every command looks again, so a closed pane is never acted from
+        (panes / "left").unlink()
+        assert kernel.value(split) == "split from right: text"
+        (panes / "right").unlink()
+        assert kernel.value(split) == "split from no pane: text"

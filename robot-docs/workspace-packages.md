@@ -499,8 +499,9 @@ directory:
   [`macos_messages`](../extensions/macos_messages/README.md), `mail`,
   [`mbx`](../extensions/mbx/README.md), `mcp`, `memory`,
   [`nix`](../extensions/nix/README.md), `notes`, `paperclips`, `personas`,
-  `photon`, `proxy`, [`questions`](questions.md), `run`, `schedule`, `skills`,
-  `warm`, `web_search`, `webhooks`, and `work`.
+  `photon`, `proxy`, [`questions`](questions.md),
+  [`rex`](../extensions/rex/README.md), `run`, `schedule`, `skills`, `warm`,
+  `web_search`, `webhooks`, and `work`.
 - **Compaction extensions.** `lcm`, `persistent_agent`, `rolling`, and
   `snapcompact`.
 

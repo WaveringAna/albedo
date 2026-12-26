@@ -387,7 +387,7 @@ type = "layers"
 containers = ["albedo_plugins"]
 layers = [
   "colab | view | discord",
-  "remote | files | direnv | nix | mbx",
+  "remote | files | direnv | nix | mbx | rex",
   "run | questions",
   "run_shell | run_shims",
 ]
@@ -461,6 +461,7 @@ forbidden_modules = [
   "albedo_plugins.nix",
   "albedo_plugins.questions",
   "albedo_plugins.remote",
+  "albedo_plugins.rex",
   "albedo_plugins.run",
   "albedo_plugins.run_shell",
   "albedo_plugins.run_shims",
@@ -503,6 +504,7 @@ forbidden_modules = [
   "albedo_plugins.prompts",
   "albedo_plugins.questions",
   "albedo_plugins.remote",
+  "albedo_plugins.rex",
   "albedo_plugins.run",
   "albedo_plugins.run_shell",
   "albedo_plugins.run_shims",
@@ -551,6 +553,7 @@ forbidden_modules = [
   "albedo_plugins.prompts",
   "albedo_plugins.questions",
   "albedo_plugins.remote",
+  "albedo_plugins.rex",
   "albedo_plugins.run",
   "albedo_plugins.run_shell",
   "albedo_plugins.run_shims",
@@ -576,6 +579,7 @@ source_modules = [
   "albedo_plugins.nix",
   "albedo_plugins.questions",
   "albedo_plugins.remote",
+  "albedo_plugins.rex",
   "albedo_plugins.run",
   "albedo_plugins.run_shell",
   "albedo_plugins.run_shims",

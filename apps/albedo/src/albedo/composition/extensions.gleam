@@ -48,6 +48,7 @@ import albedo_ext_photon
 import albedo_ext_proxy
 import albedo_ext_questions
 import albedo_ext_remote
+import albedo_ext_rex
 import albedo_ext_rolling
 import albedo_ext_run
 import albedo_ext_schedule
@@ -86,6 +87,7 @@ pub fn declared() -> Config {
     albedo_ext_direnv.extension(),
     albedo_ext_nix.extension(),
     albedo_ext_mbx.extension(),
+    albedo_ext_rex.extension(),
     albedo_ext_work.extension(),
     albedo_ext_mail.extension(),
     albedo_ext_jj.extension(),
@@ -163,10 +165,10 @@ pub fn declared() -> Config {
     // Packaged extension constructors.
   ]
   let defaults = [
-    "run", "direnv", "nix", "mbx", "work", "mail", "jj", "git", "worktrees",
-    "agents", "personas", "schedule", "ask", "files", "memory", "links",
-    "instructions", "commands", "skills", "paperclips", "questions", "artifacts",
-    "models", "openai", "stencil", "albedo-proxy", "codex", "nexus",
+    "run", "direnv", "nix", "mbx", "rex", "work", "mail", "jj", "git",
+    "worktrees", "agents", "personas", "schedule", "ask", "files", "memory",
+    "links", "instructions", "commands", "skills", "paperclips", "questions",
+    "artifacts", "models", "openai", "stencil", "albedo-proxy", "codex", "nexus",
     "opencode-go", "opencode-zen", "bedrock", "claude", "vertex",
     "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory", "notes",
     "remote", "browser", "warm", "exa", "perplexity", "mistral",

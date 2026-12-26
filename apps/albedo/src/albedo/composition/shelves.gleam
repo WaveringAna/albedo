@@ -51,6 +51,7 @@ const built_in = [
   #("direnv", #("builtins", "load allowed .envrc files for jobs")),
   #("nix", #("builtins", "adapt nix for jj and cache dev shells")),
   #("mbx", #("builtins", "share cargo builds across checkouts")),
+  #("rex", #("builtins", "rex commands act from the chat's pane")),
   #("files", #("builtins", "read, search and edit files")),
   #("ask", #("builtins", "finds the lines that answer a question")),
   #("commands", #("builtins", "slash commands, shared with python")),

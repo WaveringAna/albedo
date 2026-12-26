@@ -1,9 +1,9 @@
 # Command shims
 
-The [Nix](../extensions/nix/README.md) and [mbx](../extensions/mbx/README.md)
-extensions independently wrap `nix` and `cargo` for
-[run](../extensions/run/README.md) jobs. Both are on by default. An absolute
-path to the underlying executable bypasses its wrapper.
+The [Nix](../extensions/nix/README.md), [mbx](../extensions/mbx/README.md), and
+[Rex](../extensions/rex/README.md) extensions independently wrap `nix`, `cargo`,
+and `rex` for [run](../extensions/run/README.md) jobs. All are on by default. An
+absolute path to the underlying executable bypasses its wrapper.
 
 ## Register a wrapper
 

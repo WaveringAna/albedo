@@ -16,7 +16,7 @@ packages = [
   { name = "albedo_ext_albedo_proxy", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_env", "albedo_model", "albedo_models_dev", "albedo_openai", "albedo_process", "albedo_sdk", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/albedo_proxy" },
   { name = "albedo_ext_anthropic_api", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_anthropic", "albedo_http", "albedo_model", "albedo_models_dev", "albedo_openai", "albedo_sdk", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/anthropic_api" },
   { name = "albedo_ext_artifacts", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_clock", "albedo_process", "albedo_sdk", "albedo_sqlite", "gleam_crypto", "gleam_http", "gleam_json", "gleam_stdlib", "mist", "sqlight"], source = "local", path = "../../extensions/artifacts" },
-  { name = "albedo_ext_ask", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_sdk", "gleam_http", "gleam_json", "gleam_stdlib", "mist"], source = "local", path = "../../extensions/ask" },
+  { name = "albedo_ext_ask", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_clock", "albedo_process", "albedo_sdk", "albedo_sqlite", "gleam_erlang", "gleam_http", "gleam_json", "gleam_otp", "gleam_stdlib", "mist", "sqlight"], source = "local", path = "../../extensions/ask" },
   { name = "albedo_ext_bedrock", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_anthropic", "albedo_bytes", "albedo_clock", "albedo_env", "albedo_file", "albedo_http", "albedo_model", "albedo_model_stream", "albedo_models_dev", "albedo_openai", "albedo_ports", "albedo_process", "albedo_sdk", "aws_event_stream", "aws_sigv4", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/bedrock" },
   { name = "albedo_ext_browser", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_clock", "albedo_ports", "albedo_process", "albedo_sdk", "gleam_erlang", "gleam_http", "gleam_json", "gleam_stdlib", "mist"], source = "local", path = "../../extensions/browser" },
   { name = "albedo_ext_checklist", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_sdk", "albedo_sqlite", "gleam_json", "gleam_stdlib", "sqlight"], source = "local", path = "../../extensions/checklist" },
@@ -60,6 +60,7 @@ packages = [
   { name = "albedo_ext_proxy", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_bytes", "albedo_clock", "albedo_env", "albedo_model", "albedo_process", "albedo_sdk", "albedo_sqlite", "gleam_erlang", "gleam_http", "gleam_json", "gleam_otp", "gleam_stdlib", "mist", "sqlight"], source = "local", path = "../../extensions/proxy" },
   { name = "albedo_ext_questions", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_questions", "albedo_sdk", "gleam_http", "gleam_json", "gleam_stdlib", "mist"], source = "local", path = "../../extensions/questions" },
   { name = "albedo_ext_remote", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_sdk", "gleam_stdlib"], source = "local", path = "../../extensions/remote" },
+  { name = "albedo_ext_rex", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_sdk", "gleam_json", "gleam_stdlib"], source = "local", path = "../../extensions/rex" },
   { name = "albedo_ext_rolling", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_rolling", "albedo_sdk", "albedo_sqlite", "gleam_stdlib", "sqlight"], source = "local", path = "../../extensions/rolling" },
   { name = "albedo_ext_run", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_clock", "albedo_sdk", "gleam_http", "gleam_json", "gleam_stdlib", "mist"], source = "local", path = "../../extensions/run" },
   { name = "albedo_ext_schedule", version = "0.1.0", build_tools = ["gleam"], requirements = ["albedo_clock", "albedo_sdk", "albedo_sqlite", "gleam_http", "gleam_json", "gleam_stdlib", "mist", "sqlight"], source = "local", path = "../../extensions/schedule" },
@@ -177,6 +178,7 @@ albedo_ext_photon = { path = "../../extensions/photon" }
 albedo_ext_proxy = { path = "../../extensions/proxy" }
 albedo_ext_questions = { path = "../../extensions/questions" }
 albedo_ext_remote = { path = "../../extensions/remote" }
+albedo_ext_rex = { path = "../../extensions/rex" }
 albedo_ext_rolling = { path = "../../extensions/rolling" }
 albedo_ext_run = { path = "../../extensions/run" }
 albedo_ext_schedule = { path = "../../extensions/schedule" }
