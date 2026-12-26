@@ -123,7 +123,6 @@ fn check_layered_usage(
     measured.of_reply(
       Some(types.Usage(900, 100, None, None, None, None, None)),
       [fold, note, ..history],
-      list.length(history),
     )
   let sizing =
     compaction.Sizing(..context.sizing, request: fn(rows) {

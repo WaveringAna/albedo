@@ -119,7 +119,6 @@ fn step(model: Model, op: Op) -> Model {
             types.Usage(tokens - 1, 1, None, None, None, None, None)
           }),
           sent,
-          list.length(sent),
         ),
         next:,
       )

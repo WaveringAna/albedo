@@ -15,15 +15,14 @@ import albedo_model/size
 import gleam/list
 import gleam/option.{type Option, None, Some}
 
-/// The provider's reported total for the last request, the transcript rows it
-/// covered, and how many history inputs it carried (as the strategy projected
-/// them, its reply included) with their chain: a later request whose first
-/// `sent` inputs have the same chain continues it. `changed` sizes what later
-/// requests carry in place of something the measured one did.
+/// The provider's reported total for the last request, and how many history
+/// inputs it carried (as the strategy projected them, its reply included) with
+/// their chain: a later request whose first `sent` inputs have the same chain
+/// continues it. `changed` sizes what later requests carry in place of
+/// something the measured one did.
 pub type ReportedUsage {
   ReportedUsage(
     tokens: Int,
-    history_items: Int,
     sent: Int,
     chain: String,
     changed: Option(size.Size),
@@ -41,7 +40,6 @@ fn carried(inputs: List(types.Input)) -> #(Int, String) {
 pub fn of_reply(
   usage: Option(types.Usage),
   sent: List(types.Input),
-  history_items: Int,
 ) -> Option(ReportedUsage) {
   case usage {
     None -> None
@@ -49,7 +47,6 @@ pub fn of_reply(
       let #(count, chain) = carried(sent)
       Some(ReportedUsage(
         usage.input_tokens + usage.output_tokens,
-        history_items,
         count,
         chain,
         None,

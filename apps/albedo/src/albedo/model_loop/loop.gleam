@@ -324,7 +324,6 @@ fn restored_usage(
       measured.of_reply(
         Some(usage),
         list.take(history, list.length(history) - list.length(after_response)),
-        list.length(inputs) - list.length(after_response),
       )
       |> option.to_result(Nil),
     )
@@ -581,7 +580,6 @@ fn respond(
       reported: measured.of_reply(
         turn.usage,
         list.append(history_inputs, replay),
-        list.length(inputs) + list.length(replay),
       ),
     )
   case turn.tool_calls {
