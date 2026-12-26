@@ -7,6 +7,7 @@ import albedo/kernel as python
 import albedo/runtime/admission
 import albedo/runtime/catalog as session_catalog
 import albedo/runtime/kernels
+import albedo/runtime/observation
 import albedo/runtime/preparation
 import albedo/runtime/shared
 import albedo/runtime/state as runtime_state
@@ -430,7 +431,7 @@ fn reconcile_application(
   reason: String,
 ) -> runtime_state.State {
   let loaded = dict.get(state.compositions, id) |> option.from_result
-  let candidate = application.candidate
+  let candidate = observation.sharing_basis(state, application.candidate)
   composition.published(candidate.composition, id)
   let state =
     runtime_state.State(
@@ -534,6 +535,7 @@ fn published(
   admission.release_generation(state.admission, generation)
   kernels.close_cached_at(state, id)
   composition.published(fresh.composition, id)
+  let fresh = observation.sharing_basis(state, fresh)
   // The reload's own discovery supersedes any retained observation.
   let state =
     runtime_state.State(

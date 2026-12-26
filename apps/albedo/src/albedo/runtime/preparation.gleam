@@ -448,6 +448,7 @@ pub fn composed(
           admission.release_generation(state.admission, generation)
           kernels.close_cached_at(state, id)
           composition.published(cached.composition, id)
+          let cached = observation.sharing_basis(state, cached)
           let state =
             runtime_state.State(
               ..state,

@@ -902,11 +902,14 @@ fn handle_observed(
     )
   })
   let state = case failure, discovered {
-    None, Ok(value) ->
+    None, Ok(value) -> {
+      let value =
+        observation.shared_basis(observation.retained_basis(state), value)
       runtime_state.State(
         ..state,
         desired: dict.insert(state.desired, id, value),
       )
+    }
     _, _ -> state
   }
   observation.deliver_observation(reply, observed, failure)

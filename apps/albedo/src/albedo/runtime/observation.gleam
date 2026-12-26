@@ -335,6 +335,25 @@ pub fn retained_basis(
   )
 }
 
+/// `value`, or the equal one already in `held`. A worker's message carries its
+/// own copy of what it found, so the runtime keeps this one instead: sessions
+/// with the same inputs then hold one snapshot between them.
+pub fn shared_basis(
+  held: List(runtime_state.Desired),
+  value: runtime_state.Desired,
+) -> runtime_state.Desired {
+  list.find(held, fn(known) { known == value }) |> result.unwrap(value)
+}
+
+/// `cached` for the runtime to keep, on the basis it already holds.
+pub fn sharing_basis(
+  state: runtime_state.State,
+  cached: runtime_state.Cached,
+) -> runtime_state.Cached {
+  let basis = option.map(cached.basis, shared_basis(retained_basis(state), _))
+  runtime_state.Cached(..cached, basis:)
+}
+
 pub fn observation_failure(
   state: runtime_state.State,
   id: String,

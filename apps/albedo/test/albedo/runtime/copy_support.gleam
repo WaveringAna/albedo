@@ -24,3 +24,7 @@ pub fn captured_words(term: a) -> Int {
 
 @external(erlang, "erlang", "process_info")
 fn process_info(pid: Pid, item: Atom) -> #(Atom, Int)
+
+/// The heap words `term` occupies, counting a part it holds twice once.
+@external(erlang, "erts_debug", "size")
+pub fn held_words(term: a) -> Int
