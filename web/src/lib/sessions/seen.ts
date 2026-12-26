@@ -99,6 +99,8 @@ export function firstUnseen(
     }
   };
   for (const group of groups) {
+    // Sessions it started follow the step that started them, which counts.
+    if (group.kind === 'started') continue;
     if (group.kind !== 'work') {
       if (fresh(group)) return group.key;
       continue;

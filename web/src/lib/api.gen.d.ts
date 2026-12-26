@@ -863,7 +863,7 @@ export interface paths {
         };
         /**
          * Browse sessions or watch collection changes
-         * @description Parent and family are exclusive. `children=true` lists only child sessions and `children=false` only roots; omitted lists both. `search` matches a title, an id prefix, or the last segment of the working directory. With at least three Unicode scalars it also matches literal text within a transcript row, ignoring case. A `sessions` follow on GET /events watches the list. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
+         * @description Only one of `parent_id`, `family_id` and `started_by` may be given. `started_by` lists every session that session started, its child agents and the root peers alike. `children=true` lists only child sessions and `children=false` only roots; omitted lists both. `search` matches a title, an id prefix, or the last segment of the working directory. With at least three Unicode scalars it also matches literal text within a transcript row, ignoring case. A `sessions` follow on GET /events watches the list. Subscribe, wait for ready, then read pages. Closure or overflow repeats this flow.
          */
         get: operations["listSessions"];
         put?: never;
@@ -10154,6 +10154,7 @@ export interface operations {
             query?: {
                 parent_id?: components["schemas"]["ID"];
                 family_id?: components["schemas"]["ID"];
+                started_by?: components["schemas"]["ID"];
                 workspace?: components["schemas"]["Workspace"];
                 search?: string;
                 archived?: boolean;

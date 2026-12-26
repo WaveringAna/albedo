@@ -611,6 +611,16 @@ func init() {
 				m.editing.loaded = m.TextArea.Value()
 			})
 		}},
+		tuishots.State{Name: "started-sessions", View: func(w, h int) string {
+			return renderChatShot(w, h, shotStarted)
+		}},
+		tuishots.State{Name: "started-sessions-selected", View: func(w, h int) string {
+			return renderChatShot(w, h, func(m *ChatModel) {
+				shotStarted(m)
+				m.selectStarted(true)
+				m.selectStarted(true)
+			})
+		}},
 		tuishots.State{Name: "queued-already-read", View: func(w, h int) string {
 			return renderChatShot(w, h, func(m *ChatModel) {
 				shotRunning(m)
@@ -620,6 +630,22 @@ func init() {
 			})
 		}},
 	)
+}
+
+// shotStarted is a turn that started four sessions, each getting on differently.
+func shotStarted(m *ChatModel) {
+	m.appendSettledEntry(transcript.Entry{Kind: transcript.EntryUser, ID: "started-ask", Text: "do all four of these at once", Timestamp: 1_000})
+	session := func(at int64, title, model, doing string, status daemon.AgentStatus) daemon.StartedSession {
+		return daemon.StartedSession{Doing: doing, ID: "started-" + title[:4], Title: title, Model: model, CreatedAt: &at, Status: status}
+	}
+	m.showStarted([]daemon.StartedSession{
+		session(2_000, "Fix the macOS build", "claude-opus-5-5", "running nix flake check", daemon.AgentStatus{Running: true}),
+		session(2_001, "Review the shared canvas", "gpt-6-luna", "", daemon.AgentStatus{Idle: true}),
+		session(2_002, "Rebuild the trace export on the current main branch", "openai/gpt-6-luna", "reading apps/albedo/src/albedo/history", daemon.AgentStatus{Running: true}),
+		session(2_003, "Update the pairing helper", "claude-haiku-5-5", "", daemon.AgentStatus{BlockingReason: "waiting for a sign-in"}),
+	})
+	m.appendSettledEntry(transcript.Entry{Kind: transcript.EntryAssistant, ID: "started-reply", Text: "All four are going. I'll read their results as they land.", Timestamp: 3_000})
+	m.refreshViewportContent()
 }
 
 const shotReply = `the footer was showing counts you can already see, so it now says when the daemon last polled.

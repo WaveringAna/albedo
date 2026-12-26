@@ -119,6 +119,30 @@ export default [
   },
   {
     group: V,
+    id: 'started-sessions',
+    isNew: true,
+    title: 'started sessions',
+    lede: 'the sessions this one started, listed where it started them. each row says which model runs it and how it is getting on, and opens it.',
+    demo: live('demo'),
+    do: [
+      'list every session started here, by an agent or by a click',
+      'keep a row where it was started while its state changes',
+    ],
+    dont: ['announce each change of state', 'repeat a message for each one'],
+    keys: [
+      ['Tab', 'through the rows'],
+      ['Enter or Space', 'opens the session'],
+    ],
+    a11y: [
+      'a list named sessions started here, with a button in each row',
+      'the state is a word in the name, not only a face or a colour',
+    ],
+    tokens: ['--subagent', '--muted', '--warning', '--hover'],
+    live: { demo: [ChatScene, { session: 'lead', height: 420 }] },
+    code: [['ChatScene.svelte', ChatSceneSource]],
+  },
+  {
+    group: V,
     id: 'code-block',
     isNew: true,
     title: 'code block',

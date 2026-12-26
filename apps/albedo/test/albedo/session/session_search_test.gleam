@@ -22,6 +22,7 @@ fn filter(
   session_collection.Filter(
     parent: None,
     family: None,
+    started_by: None,
     workspace: None,
     search:,
     archived: None,

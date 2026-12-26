@@ -17,7 +17,9 @@ at startup, running calls in the caller's process outside actors. It returns
 
 ## Starting agents
 
-`agents.start` starts a root peer and `agents.self.spawn` spawns a child.
+`agents.start` starts a root peer and `agents.self.spawn` spawns a child. Both
+clients list the two kinds together in the chat of the session that started
+them, from `GET /sessions?started_by=`.
 [Conversation storage](../apps/albedo/src/albedo/history/conversation.gleam)
 commits session and origin before posting the task, leaving the peer started and
 idle if posting fails. Worktree selection runs before start, and workspaces are

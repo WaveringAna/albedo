@@ -1116,6 +1116,7 @@ type Visit struct {
 type ListSessionsParams struct {
 	ParentID    *ID        `form:"parent_id,omitempty" json:"parent_id,omitempty"`
 	FamilyID    *ID        `form:"family_id,omitempty" json:"family_id,omitempty"`
+	StartedBy   *ID        `form:"started_by,omitempty" json:"started_by,omitempty"`
 	Workspace   *Workspace `form:"workspace,omitempty" json:"workspace,omitempty"`
 	Search      *string    `form:"search,omitempty" json:"search,omitempty"`
 	Archived    *bool      `form:"archived,omitempty" json:"archived,omitempty"`
@@ -1229,6 +1230,11 @@ func NewListSessionsRequest(server string, params *ListSessionsParams) (*http.Re
 		}
 		if params.FamilyID != nil {
 			if err = appendStyledQuery(&rawQueryFragments, "form", true, "family_id", *params.FamilyID, "string", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.StartedBy != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "started_by", *params.StartedBy, "string", ""); err != nil {
 				return nil, err
 			}
 		}

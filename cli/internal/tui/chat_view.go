@@ -1200,6 +1200,12 @@ func (m *ChatModel) defaultKeyHints() []chrome.Hint {
 	if slices.ContainsFunc(m.History.Entries(), func(entry transcript.Entry) bool { return entry.Kind == transcript.EntryShell }) {
 		hints = append(hints, chrome.Hint{Key: "ctrl+shift+o", Does: "shell output"}, chrome.Hint{Key: "ctrl+shift+x", Does: "stop shell"})
 	}
+	if m.Renderer.Started().Selected() != "" {
+		return []chrome.Hint{{Key: "enter", Does: "open"}, {Key: chrome.AltVerticalKeys, Does: "select"}, {Key: "esc", Does: "back"}}
+	}
+	if !m.Renderer.Started().Empty() {
+		hints = append(hints, chrome.Hint{Key: chrome.AltVerticalKeys, Does: "started sessions"})
+	}
 	if m.Status.Running || len(m.pendingUsers) > 0 {
 		hints = append(hints, chrome.Hint{Key: "esc", Does: "stop"})
 	}
@@ -1334,6 +1340,8 @@ func (m *ChatModel) actAtCol(row, col int) tea.Cmd {
 		}
 		m.AddNotice("opening artifact in your browser…")
 		return m.openArtifactAction(act.Key, false)
+	case transcript.VerbSession:
+		return m.openStarted(act.Key)
 	case "cancel":
 		return m.cancelShellCommand(act.Key)
 	case transcript.VerbMore:

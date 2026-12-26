@@ -123,6 +123,43 @@ const busy = (
     },
   });
 
+/** Sessions another one started, by the session that started them. */
+export const started: Record<string, Session[]> = {
+  lead: [
+    session('macos-build', 'fix the macos build', 0, {
+      created_at: ago(5.9),
+      status: status('running'),
+      activity: {
+        lines: [{ kind: 'tool', text: 'nix flake check' }],
+        output_scalars: 0,
+        output_utf8_bytes: 0,
+        observed_at: ago(0),
+        latest_input: null,
+        latest_answer: null,
+      },
+    }),
+    session('canvas-review', 'review the shared canvas', 2, {
+      created_at: ago(5.8),
+      model: 'gpt-6-luna',
+    }),
+    session(
+      'trace-export',
+      'rebuild the trace export on the current main branch',
+      1,
+      {
+        created_at: ago(5.7),
+        status: {
+          ...status('running'),
+          blocking_reason: {
+            code: 'sign_in',
+            detail: 'waiting for a sign-in',
+          },
+        },
+      },
+    ),
+  ],
+};
+
 /** The sessions the rail lists, newest first. */
 export const listed: Session[] = [
   session('fields', 'design system', 2),
@@ -148,6 +185,7 @@ export const sessions: Session[] = [
   ...listed,
   session('design', 'design system', 2),
   session('bubbles', 'design system', 3),
+  session('lead', 'three at once', 1),
   busy('preparing', 'preparing'),
   busy('thinking', 'generating', 'thinking'),
   busy('responding', 'generating', 'assistant'),
@@ -391,6 +429,11 @@ export const histories: Record<string, HistoryEntry[]> = {
     tool(0, 'run', check, 0, { running: true }),
   ],
   fields: fieldWork,
+  lead: [
+    said(7, 'do all three of these at once'),
+    tool(6, 'agents.start', 'start three sessions', 0.4),
+    answered(5, "all three are going. i'll read what they find as it lands."),
+  ],
   bubbles: [
     ...conversation,
     said(6, 'make a design system for albedo, with parts that flow together'),

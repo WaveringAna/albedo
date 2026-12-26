@@ -92,6 +92,9 @@ func (m *ChatModel) handleKeyPress(msg tea.KeyPressMsg) tea.Cmd {
 	if cmd, handled := m.handleOverlayKey(msg); handled {
 		return cmd
 	}
+	if cmd, handled := m.handleStartedKey(msg); handled {
+		return cmd
+	}
 	if cmd, handled := m.handleGlobalKey(msg); handled {
 		return cmd
 	}

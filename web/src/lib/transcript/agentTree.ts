@@ -866,3 +866,77 @@ export function growInto(
   }
   return { width, height };
 }
+
+// The sessions a session started, placed in its transcript. The daemon's
+// record of who started whom is the only source, so one an agent spawned in a
+// turn and one a click made without a turn read the same.
+
+/** A session another one started, and when, in ms. */
+export interface Started {
+  id: string;
+  at: number;
+}
+
+/** What of a transcript's group its place depends on. */
+interface GroupPlace {
+  kind: string;
+  key: string;
+  at?: number | null;
+  seed?: number;
+}
+
+/** The sessions started between two messages, by id. */
+export interface StartedGroup {
+  kind: 'started';
+  key: string;
+  ids: string[];
+}
+
+/** When a group was written; undefined when it does not say. */
+function writtenAt(group: GroupPlace): number | undefined {
+  if (group.kind === 'user') return group.at || undefined;
+  // A reply still streaming has no time yet: it is newer than everything else.
+  if (group.kind === 'assistant')
+    return (
+      group.at || (group.key.startsWith('live:') ? Number.MAX_VALUE : undefined)
+    );
+  // A sign-off is seeded by its turn's last moment, so what the turn started
+  // stays above it.
+  if (group.kind === 'end') return group.seed || undefined;
+  return undefined;
+}
+
+/**
+ * The groups with a row for the sessions started between each two messages:
+ * after the work that started them, before the message that followed. Sessions
+ * started in one gap share a row, oldest first. While older pages are still to
+ * load (`more`), one from before the first message shown is left out, since
+ * its place is not loaded.
+ */
+export function withStarted<G extends GroupPlace>(
+  groups: G[],
+  started: Started[],
+  more: boolean,
+): (G | StartedGroup)[] {
+  if (!started.length) return groups;
+  const waiting = [...started].sort(
+    (a, b) => a.at - b.at || a.id.localeCompare(b.id),
+  );
+  const woven: (G | StartedGroup)[] = [];
+  let first = true;
+  const place = (before: number) => {
+    let count = 0;
+    while (count < waiting.length && waiting[count].at < before) count++;
+    const ids = waiting.splice(0, count).map((session) => session.id);
+    if (ids.length && !(first && more))
+      woven.push({ kind: 'started', key: `started:${ids[0]}`, ids });
+    first = false;
+  };
+  for (const group of groups) {
+    const at = writtenAt(group);
+    if (at !== undefined) place(at);
+    woven.push(group);
+  }
+  place(Infinity);
+  return woven;
+}

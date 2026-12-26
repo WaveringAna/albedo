@@ -483,6 +483,8 @@ func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return nil, true
 	case agents.AttachMsg:
 		return m.handleAgentsAttachMsg(msg), true
+	case ChatOpenStartedMsg:
+		return m.openListed(msg.Session), true
 	case modelpicker.CancelMsg:
 		m.ModelPicker.Close()
 		m.State = AppStateChat
@@ -520,7 +522,11 @@ func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
 
 func (m *Workspace) handleAgentsAttachMsg(msg agents.AttachMsg) tea.Cmd {
 	m.Agents.Close()
-	session := msg.Session
+	return m.openListed(msg.Session)
+}
+
+// openListed opens session as the session list holds it, when it does.
+func (m *Workspace) openListed(session daemon.Session) tea.Cmd {
 	if i := slices.IndexFunc(m.Sessions, func(s daemon.Session) bool { return s.ID == session.ID }); i >= 0 {
 		session = m.Sessions[i]
 	}

@@ -1401,6 +1401,15 @@ entry's image references. Saved bytes can expire while the history remains (see
 
 ### Transcript streaming, scrolling, and queues
 
+The sessions a session started show in its transcript where they were started.
+[`withStarted`](../web/src/lib/transcript/agentTree.ts) places them between
+messages by creation time, and
+[`StartedSessions.svelte`](../web/src/lib/chat/StartedSessions.svelte) draws a
+row for each with its model and what it is doing. `watchStarted` in
+[`agents.ts`](../web/src/lib/sessions/agents.ts) polls
+`GET /sessions?started_by=` at the same pace as a family. The
+[terminal client](tui.md#chat-and-events) follows the same placement and pace.
+
 While a reply streams, `Transcript` keeps live text or thinking visible until a
 successful history read takes over. Because history can arrive ahead of the
 stream notification, the first remaining live segment's history boundary

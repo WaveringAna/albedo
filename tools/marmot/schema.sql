@@ -809,6 +809,7 @@ CREATE INDEX session_profiles_provider ON session_profiles(provider);
 CREATE UNIQUE INDEX session_selection_preference ON session_selection(session,kind,preference_key);
 CREATE INDEX session_visits_expiry ON session_visits(created_at);
 CREATE INDEX sessions_activity ON sessions(activity_seq DESC);
+CREATE INDEX sessions_started_by ON sessions(started_by) WHERE started_by IS NOT NULL;
 CREATE INDEX shell_commands_delivery ON shell_commands(session,delivery,history_seq);
 CREATE INDEX shell_commands_pending ON shell_commands(session,history_seq);
 CREATE INDEX snapcompact_frames_created ON snapcompact_frames(created_at);

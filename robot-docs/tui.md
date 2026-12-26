@@ -159,6 +159,16 @@ entries, including signoffs, while live commit events carry their own stamp and
 retire provisional output. If a turn cannot start, the reason appears above the
 transcript.
 
+The sessions this one started show as a row each where they were started, with
+the model, state and newest progress of each.
+[`stream.go`](../cli/internal/tui/stream.go) reads them from
+`GET /sessions?started_by=` and places them by creation time, so sessions an
+agent started and sessions a click started read the same. Click a row to open
+its session, or move to it with Alt+Up and Alt+Down and press Enter. A row whose
+place is in older history appears once that history loads. A row is always one
+line, so a change of state redraws it in place without laying out the
+transcript.
+
 A note made only of background job and cell completion lines folds to one
 summary row that opens to the full text.
 [`note.go`](../cli/internal/tui/chat/jobnote/note.go) reads those lines, and the

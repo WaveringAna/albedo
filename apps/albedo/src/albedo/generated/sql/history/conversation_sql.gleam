@@ -777,6 +777,15 @@ pub fn index_session_activity(
   )
 }
 
+/// Generated from src/albedo/history/conversation/sql/index_session_origin.sql
+pub fn index_session_origin(db db: sqlight.Connection) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "CREATE INDEX IF NOT EXISTS sessions_started_by ON sessions(started_by) WHERE started_by IS NOT NULL",
+    on: db,
+    with: [],
+  )
+}
+
 /// Generated from src/albedo/history/conversation/sql/index_transcript_uploads.sql
 pub fn index_transcript_uploads(
   db db: sqlight.Connection,

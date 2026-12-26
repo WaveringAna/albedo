@@ -22,6 +22,9 @@ const (
 	EntryCompacted EntryKind = "compacted"
 	// EntryTurnEnd closes a turn with its Outcome, length, and tool count.
 	EntryTurnEnd EntryKind = "turn_end"
+	// EntryStarted lists the sessions started between two entries. It is only
+	// drawn, never held in a history.
+	EntryStarted EntryKind = "started"
 )
 
 type Entry struct {
@@ -56,6 +59,8 @@ type Entry struct {
 	SizeBytes int64
 	Evicted   int
 	Tools     int
+	// started are the sessions an EntryStarted lists.
+	started []daemon.StartedSession
 	// Pending is a message of yours the daemon has not echoed back yet.
 	Pending   pending
 	ElapsedMs int64

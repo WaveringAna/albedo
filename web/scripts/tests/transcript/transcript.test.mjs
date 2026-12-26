@@ -119,6 +119,14 @@ const burstURL = moduleURL(
     ),
   ),
 );
+const startedURL = moduleURL(
+  stripTypeScriptTypes(
+    await readFile(
+      new URL('../../../src/lib/transcript/agentTree.ts', import.meta.url),
+      'utf8',
+    ),
+  ),
+);
 const jobNoteURL = moduleURL(
   stripTypeScriptTypes(
     await readFile(
@@ -134,6 +142,7 @@ const imports = new Map([
   ['./moods', moodsURL],
   ['./burst', burstURL],
   ['../runtime/job-note', jobNoteURL],
+  ['./agentTree', startedURL],
   ['../chat/drafts', draftsURL],
   ['../chat/attachments', attachmentsURL],
   ['./queueEdit', queueEditURL],

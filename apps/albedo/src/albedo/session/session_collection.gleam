@@ -31,6 +31,7 @@ pub type Filter {
   Filter(
     parent: Option(String),
     family: Option(String),
+    started_by: Option(String),
     workspace: Option(String),
     search: Option(String),
     archived: Option(Bool),
@@ -434,6 +435,10 @@ fn filter_in(
     None -> Ok(Nil)
     Some(id) -> session_lookup.info_in(db, id) |> result.replace(Nil)
   })
+  use _ <- result.try(case filter.started_by {
+    None -> Ok(Nil)
+    Some(id) -> session_lookup.info_in(db, id) |> result.replace(Nil)
+  })
   let group_clause = case group {
     None -> #("", [])
     Some(group) -> #(session_collection_sql.family_predicate, [
@@ -462,6 +467,13 @@ fn filter_in(
       session_collection_sql.parent_predicate,
       sqlight.text,
     ),
+    case filter.started_by {
+      None -> #("", [])
+      Some(id) -> #(session_collection_sql.started_by_predicate, [
+        sqlight.text(id),
+        sqlight.text(id),
+      ])
+    },
     value_clause(
       filter.workspace,
       session_collection_sql.workspace_predicate,

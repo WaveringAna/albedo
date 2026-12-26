@@ -144,6 +144,8 @@
   import Markdown from './Markdown.svelte';
   import Receipt from './Receipt.svelte';
   import WorkSteps from './WorkSteps.svelte';
+  import StartedSessions from './StartedSessions.svelte';
+  import { pokeStarted, watchStarted } from '../sessions/agents';
   import ShellCommand from './ShellCommand.svelte';
   import { pendingShell, resolveShell } from './shellAttempts';
   import type { Scope } from '../transcript/changeset';
@@ -482,7 +484,10 @@
   }
   const last = $derived(
     transcript.groups.findLast(
-      (group) => group.kind !== 'user' || group.state === 'seen',
+      (group) =>
+        // Sessions started by the work still going leave it the last thing said.
+        group.kind !== 'started' &&
+        (group.kind !== 'user' || group.state === 'seen'),
     ),
   );
   const activity = $derived(
@@ -1546,14 +1551,39 @@
     }
   }
 
+  /** Opens another session from this chat: in this view when it fills the screen, else beside it on the board. */
+  function openBeside(id: string) {
+    if (full) layout.focusSession(id);
+    else if (layout.phone) layout.open(id);
+    else boards.board?.openSession(id, windowId);
+  }
+
+  // The sessions this one started, by an agent's call or a click alike. The
+  // transcript places their rows; what each is doing comes with each read.
+  let started = $state.raw(new Map<string, Session>());
+  $effect(() =>
+    watchStarted(sessionId, (found) => {
+      if (!found) return;
+      started = new Map(found.map((session) => [session.id, session]));
+      transcript.started = found.map((session) => ({
+        id: session.id,
+        at: Date.parse(session.created_at ?? '') || 0,
+      }));
+    }),
+  );
+  // They start during a turn or by a click, which the session list hears of.
+  $effect(() => {
+    void running;
+    void sessions.revision;
+    pokeStarted(sessionId);
+  });
+
   /** Opens the session a side question continued in, the way any session opens here. */
   async function openContinued(id: string) {
     const draft = draftOf(id);
     draft.requestFocus();
     sessions.refresh();
-    if (full) layout.focusSession(id);
-    else if (layout.phone) layout.open(id);
-    else boards.board?.openSession(id, windowId);
+    openBeside(id);
     await tick();
     if (draft.focus) {
       draft.consumeFocusRequest();
@@ -2071,6 +2101,15 @@
                   review(group.key, turnId, from, path)}
                 onartifact={openArtifact}
                 ondisplay={openDisplay}
+              />
+            {:else if group.kind === 'started'}
+              <StartedSessions
+                block={group.key}
+                sessions={group.ids.flatMap((id) => started.get(id) ?? [])}
+                onopen={(session) => {
+                  sessions.adopt(session);
+                  openBeside(session.id);
+                }}
               />
             {:else if group.kind === 'end'}
               {@const metaText = [

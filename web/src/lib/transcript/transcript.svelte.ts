@@ -37,6 +37,7 @@ import type { Usage } from './context';
 import { follow, type SessionBatch } from '../api/stream';
 import type { components } from '../api.gen';
 import { formatGap, outcome, type Mood } from './moods';
+import { withStarted, type Started, type StartedGroup } from './agentTree';
 import { isNotWaiting, renewalDelay, waitingSend } from './queueEdit';
 
 // One session's transcript as the chat shows it. Entries arrive as history
@@ -272,7 +273,8 @@ function perEntry<K extends object, V>(compute: (key: K) => V): (key: K) => V {
 const AWAY_MS = 30 * 60_000;
 
 /** A turn's run of thinking and tool use, drawn as one collapsible step list. */
-export type Group = { kind: 'work'; key: string; steps: Block[] } | Block;
+export type Group =
+  { kind: 'work'; key: string; steps: Block[] } | StartedGroup | Block;
 
 /** an audio or video clip uses this too, told apart by `mime`. */
 export interface Picture {
@@ -670,7 +672,17 @@ export class Transcript {
   );
   /** Whether mid-turn prose folds into the work around it. */
   #collapse = () => false;
-  groups = $derived(this.#keepGroups(group(this.blocks, this.#collapse())));
+  /** The sessions this one started, which the chat follows (`watchStarted`). */
+  started = $state.raw<Started[]>([]);
+  groups = $derived(
+    this.#keepGroups(
+      withStarted(
+        group(this.blocks, this.#collapse()),
+        this.started,
+        this.more,
+      ),
+    ),
+  );
   /** Last time's blocks and groups by key, which `#keep` and `#keepGroups` reuse. */
   #shown = new Map<string, Block>();
   #shownGroups = new Map<string, Group>();

@@ -1,7 +1,14 @@
 // The guide daemon's answers, by method and path. Each is typed against the
 // API, so a change to what the client reads fails the guide's check.
 import type { components } from '../../src/lib/api.gen';
-import { histories, listed, queued, questions, sessions } from './data';
+import {
+  histories,
+  listed,
+  queued,
+  questions,
+  sessions,
+  started,
+} from './data';
 import { statsNow, wrappedNow } from './stats';
 
 type Schema = components['schemas'];
@@ -198,10 +205,15 @@ const routes: Route[] = [
   [
     'GET',
     /^\/sessions$/,
-    (_, url) => ({
-      items: found(url.searchParams.get('search') ?? ''),
-      next: null,
-    }),
+    (_, url) => {
+      const by = url.searchParams.get('started_by');
+      return {
+        items: by
+          ? (started[by] ?? [])
+          : found(url.searchParams.get('search') ?? ''),
+        next: null,
+      };
+    },
   ],
   ['GET', /^\/sessions\/([^/]+)$/, ([id]) => sessions.find((s) => s.id === id)],
   [
