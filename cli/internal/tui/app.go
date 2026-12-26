@@ -22,6 +22,7 @@ import (
 	"albedo/cli/internal/terminalclient/widgets"
 	"albedo/cli/internal/terminalui"
 	"albedo/cli/internal/tui/screens/agents"
+	"albedo/cli/internal/tui/screens/export"
 	contextscreen "albedo/cli/internal/tui/screens/inspect/context"
 	"albedo/cli/internal/tui/screens/inspect/page"
 	"albedo/cli/internal/tui/screens/inspect/quota"
@@ -66,6 +67,7 @@ const (
 	AppStatePersonasPage     = terminalclient.PersonasPage
 	AppStateStats            = terminalclient.Stats
 	AppStateWrapped          = terminalclient.Wrapped
+	AppStateExportPage       = terminalclient.Export
 )
 
 type pendingSessionIntents struct {
@@ -110,6 +112,7 @@ type Workspace struct {
 	settingsPath     []AppState
 	CapabilityPage   extensions.CapabilityPage
 	WebhooksPage     webhooks.Model
+	ExportPage       export.Model
 	ExtensionPicker  extensions.Picker
 	TreePicker       tree.Model
 	DiscordPage      discord.Model
@@ -427,6 +430,12 @@ func (m *Workspace) handleExtensionOpenMsgs(msg tea.Msg) (tea.Cmd, bool) {
 			m.WebhooksPage = webhooks.New(m.Conn, m.ActiveSession.ID)
 			return m.openScreen(AppStateWebhooksPage, &m.WebhooksPage), true
 		}
+	case export.OpenMsg:
+		if m.ActiveSession != nil {
+			m.ExportPage.Close()
+			m.ExportPage = export.New(m.Conn, m.ActiveSession.ID)
+			return m.openScreen(AppStateExportPage, &m.ExportPage), true
+		}
 	case discord.OpenMsg:
 		if m.ActiveSession != nil {
 			m.DiscordPage = discord.New(m.Conn, m.ActiveSession.ID)
@@ -490,7 +499,7 @@ func (m *Workspace) handleScreenDoneMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		m.ModelPicker.Close()
 		m.State = AppStateChat
 		return nil, true
-	case webhooks.DoneMsg, discord.DoneMsg, extensions.ExtensionPickerDoneMsg,
+	case webhooks.DoneMsg, export.DoneMsg, discord.DoneMsg, extensions.ExtensionPickerDoneMsg,
 		tree.CancelMsg, contextscreen.DoneMsg, extensions.CapabilityPageDoneMsg, page.CancelMsg,
 		quota.CancelMsg, usage.CancelMsg:
 		if !m.restoreSettings() {
@@ -843,6 +852,7 @@ func (m *Workspace) mount() {
 		terminalclient.Accounts:     terminalclient.BindPage(&m.Login),
 		terminalclient.Capabilities: terminalclient.BindPage(&m.CapabilityPage),
 		terminalclient.Webhooks:     terminalclient.BindPage(&m.WebhooksPage),
+		terminalclient.Export:       terminalclient.BindPage(&m.ExportPage),
 		terminalclient.Discord:      terminalclient.BindPage(&m.DiscordPage),
 		terminalclient.Config:       terminalclient.BindPage(&m.ConfigPage),
 		terminalclient.Settings:     terminalclient.BindPage(&m.Settings),
@@ -1211,7 +1221,7 @@ func (m *Workspace) initScreen() tea.Cmd {
 	case AppStateSessionPicker:
 		return tea.Batch(m.SessionPicker.Init(), m.SessionPicker.PreviewCmd())
 	case AppStateModelPicker, AppStateExtensionPicker, AppStateTreePicker, AppStateContextInspector,
-		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateDiscordPage,
+		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateExportPage, AppStateDiscordPage,
 		AppStateConfigPage, AppStateAgents, AppStateFolderPicker, AppStateQuota,
 		AppStateUsage, AppStateSettings, AppStatePersonaPicker, AppStatePersonasPage,
 		AppStateStats, AppStateWrapped, terminalclient.RouteCount:

@@ -15,6 +15,7 @@ import (
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/tui/chat/questions"
 	"albedo/cli/internal/tui/chat/transcript"
+	"albedo/cli/internal/tui/screens/export"
 	modelpicker "albedo/cli/internal/tui/screens/pickers/model"
 	"albedo/cli/internal/tui/screens/settings"
 	"albedo/cli/internal/tui/screens/settings/extensions"
@@ -713,7 +714,7 @@ func (m *ChatModel) isRecognizedCommand(input string) bool {
 	case "/a", "/agents", "/sessions", "/q", "/quit", "/exit", "/new", "/persona", "/personas", "/model", "/extensions",
 		"/plugins", "/tree", "/fork", "/btw", "/quota", "/usage", "/stats", "/wrapped", "/context", "/t", "/thinking", "/v", "/verbose",
 		"/status", "/login", "/accounts", "/mouse", "/skills", "/instructions", "/mcp", "/cd", "/effort", "/tier", "/compact", "/kernel", "/reload",
-		"/work", "/paperclips", "/webhooks", "/discord", "/config", "/settings":
+		"/work", "/paperclips", "/webhooks", "/export", "/discord", "/config", "/settings":
 		return true
 	}
 	// Text after a command that declares no arguments is a prompt that
@@ -907,6 +908,7 @@ var staticSlashCommands = map[string]tea.Msg{
 	"/ttl":          ChatOpenPageMsg{Command: "/ttl"},
 	"/requests":     ChatOpenPageMsg{Command: "/requests"},
 	"/webhooks":     webhooks.OpenMsg{},
+	"/export":       export.OpenMsg{},
 	"/discord":      discord.OpenMsg{},
 	"/settings":     settings.OpenMsg{},
 	"/config":       fields.OpenMsg{},

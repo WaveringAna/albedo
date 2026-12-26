@@ -59,6 +59,7 @@ var AppCommands = []ChatCommand{
 	{Name: "/instructions", Description: "view AGENTS.md and other instruction files"},
 	{Name: "/mcp", Description: "configure MCP servers and sign in"},
 	{Name: "/webhooks", Description: "configure signed webhooks and agent access"},
+	{Name: "/export", Description: "save a redacted copy of this session"},
 	{Name: "/discord", Description: "give sessions Discord bots: channels, DMs and invites"},
 	{Name: "/settings", Description: "browse connections, agent settings and preferences"},
 	{Name: "/config", Description: "edit all declared settings"},

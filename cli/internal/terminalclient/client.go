@@ -40,6 +40,7 @@ const (
 	PersonasPage
 	Stats
 	Wrapped
+	Export
 	RouteCount
 )
 
