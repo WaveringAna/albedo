@@ -491,7 +491,30 @@ func init() {
 			Options: []daemon.QuestionOption{{Label: "Backfill"}, {Label: "Lazy"}},
 		}},
 	}
+	suggested := daemon.QuestionSet{
+		ID: "q_03", Title: "Suggested sessions", Status: "open", Revision: 1,
+		Questions: []daemon.QuestionItem{{
+			ID: "start", Label: "Start", Question: "Which should start?", Multi: true,
+			Options: []daemon.QuestionOption{
+				{Label: "Fix the login retry", Description: "Two tests on auth-retry still fail.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-opus-5-5", State: "started", SessionID: new("peer")}},
+				{Label: "Review the token store", Description: "Pushed yesterday, nobody has read it.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-sonnet-5-5", State: "ready", Worktree: true}},
+				{Label: "Finish the CLI docs", Description: "The draft stops at the login page.", Start: &daemon.SuggestedStart{Task: "brief", Model: "claude/claude-haiku-5-5", State: "failed", Error: "the workspace is not a repository"}},
+			},
+		}},
+	}
+	emptyChatShot := func(w, h int) string {
+		m := NewChatModel(&daemon.Session{ID: "s", Workspace: "/Users/ana/proj/albedo", Model: "claude-opus-4-6", Provider: "claude"}, daemon.NewChatClient(daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil), "s"))
+		defer m.Close()
+		m.Status.Idle = true
+		m.CommandMenu.SetCatalog([]daemon.SessionCommand{{Name: "/recent-work", Delivery: "input"}})
+		m.SetSize(w, h)
+		m.refreshViewportContent()
+		return m.View()
+	}
 	tuishots.Register("questions",
+		tuishots.State{Name: "questions-suggested", View: shot(suggested, false, false, false, false, nil)},
+		tuishots.State{Name: "questions-suggested-stowed", View: shot(suggested, false, true, false, false, nil)},
+		tuishots.State{Name: "questions-recent-work-hint", View: emptyChatShot},
 		tuishots.State{Name: "questions-blocking", View: shot(sampleQuestionSet(true), false, false, false, false, nil)},
 		tuishots.State{Name: "questions-multi", View: shot(sampleQuestionSet(false), true, false, false, true, func(m *ChatModel) {
 			m.questions.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})

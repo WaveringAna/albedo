@@ -332,6 +332,10 @@ const (
 	Submit
 	Dismiss
 	Quit
+	// Start asks for the suggested session BeginStart names.
+	Start
+	// Compose hands the key to the composer, which the dock has uncovered.
+	Compose
 )
 
 // typeCustom appends typed or pasted text to the question's own-answer field.
@@ -347,7 +351,7 @@ func (d *Dock) typeCustom(q daemon.QuestionItem, dr *questionDraft, text string)
 // is one line, so line breaks become spaces.
 func (d *Dock) Paste(text string) {
 	set := d.activeSet()
-	if set == nil || d.submitting || d.review || d.qIdx < 0 || d.qIdx >= len(set.Questions) {
+	if set == nil || d.submitting || d.review || suggests(set) || d.qIdx < 0 || d.qIdx >= len(set.Questions) {
 		return
 	}
 	text = strings.Join(strings.Fields(text), " ")
@@ -384,6 +388,13 @@ func (d *Dock) HandleKey(msg tea.KeyPressMsg) Action {
 		return None
 	}
 	d.errMsg = ""
+	if suggests(set) {
+		return d.handleSuggestionKey(msg, key, set)
+	}
+	return d.handleQuestionKey(msg, key, set)
+}
+
+func (d *Dock) handleQuestionKey(msg tea.KeyPressMsg, key string, set *daemon.QuestionSet) Action {
 	total := len(set.Questions)
 
 	switch key {
@@ -587,6 +598,9 @@ func (d *Dock) StowedRows(width int) []string {
 		return nil
 	}
 	meta := fmt.Sprintf(" · %d/%d", d.answeredCount(*set), len(set.Questions))
+	if suggests(set) {
+		meta = fmt.Sprintf(" · %d/%d started", startedCount(set), len(set.Questions[0].Options))
+	}
 	if len(d.sets) > 1 {
 		meta += fmt.Sprintf(" · +%d", len(d.sets)-1)
 	}
@@ -635,6 +649,13 @@ func (d *Dock) DockRows(width, termHeight int) []string {
 	}
 	narrow := width < 64
 	compact := termHeight > 0 && termHeight < 22
+	if suggests(set) {
+		return d.suggestionRows(set, width, narrow || compact)
+	}
+	return d.questionRows(set, width, narrow, compact)
+}
+
+func (d *Dock) questionRows(set *daemon.QuestionSet, width int, narrow, compact bool) []string {
 	total := len(set.Questions)
 
 	rows := make([]string, 0, 14)

@@ -1317,6 +1317,22 @@ func (m *ChatModel) settleQuestionsCmd(dismiss bool) tea.Cmd {
 	}
 }
 
+// startSuggestionCmd starts the suggested session under the dock's cursor.
+func (m *ChatModel) startSuggestionCmd() tea.Cmd {
+	if m.client == nil {
+		return nil
+	}
+	setID, index, ok := m.questions.BeginStart()
+	if !ok {
+		return nil
+	}
+	client, ctx, id, gen := m.client, m.streamCtx, m.SessionID, m.Generation
+	return func() tea.Msg {
+		_, err := client.StartSuggestion(ctx, setID, index)
+		return ChatQuestionsSettledMsg{Err: err, SessionID: id, Generation: gen}
+	}
+}
+
 func (m *ChatModel) promptContext() localprompt.Context {
 	return localprompt.Context{
 		SessionID: m.SessionID, Generation: m.Generation, Workspace: m.Workspace,
