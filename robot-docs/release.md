@@ -84,6 +84,16 @@ under `libexec/albedo`, and seals the shipment after fixup. The
 `albedo-web` by store path, so switching to another package changes the unit and
 triggers an activation restart of the gateway.
 
+The shipment also carries static Linux `albedo-render` binaries that
+[remote kernels](../docs/remote-kernels.md#what-the-host-needs) stage over SSH.
+[Their package](../nix/packages/render-remote.nix) cross-compiles both
+architectures on every host with the official Rust toolchain, its published musl
+standard libraries, and Zig as the C compiler and linker. When a nixpkgs update
+changes the Rust version, the build stops on a hash mismatch. Copy the printed
+hashes into `stdHashes`. Do not cross-compile with `pkgsCross` or `pkgsStatic`,
+because installs would then build GCC and rustc from source. The
+[cross-tools check](testing.md#choose-checks) rejects them.
+
 [The lint module](../tools/lint/package.nix) selects its own executable
 shipment. [The client package](../nix/packages/tui.nix) builds the Go
 executables with `gomod2nix` from [cli/gomod2nix.toml](../cli/gomod2nix.toml).

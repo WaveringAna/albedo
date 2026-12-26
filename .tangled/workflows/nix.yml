@@ -1,6 +1,7 @@
 # Builds the packaged daemon, CLI, web assets, and Linux desktop app.
 # test.sh exercises the checkout.
-# Cross-system evaluation, default.nix evaluation, and the full `nix flake check`
+# Cross-system evaluation, the search for cross-compilers in every system's build
+# (test/checks/nix_cross_tools.py), default.nix evaluation, and the full `nix flake check`
 # suite (whose linters and workspace package tests duplicate checks.yml and
 # tests.yml) run when Nix, packaging, manifest, or lockfile inputs change, and
 # on manual runs. Every run builds the Home Manager check and the packaged
@@ -32,10 +33,12 @@ steps:
         ':(glob)**/package.json' ':(glob)**/package-lock.json' \
         ':(glob)**/gomod2nix.toml' ':(glob)**/uv.lock' \
         python/pyproject.toml tools/marmot/albedo-output.patch \
+        test/checks/nix_cross_tools.py test/subproc.py \
         apps/albedo/registry.awk apps/albedo/shipment-entrypoint.sh \
         cli/internal/platform/loginservice/testdata/home-manager/ \
         .tangled/workflows/nix.yml; then
         nix flake check --all-systems --no-build --option allow-import-from-derivation false
+        nix shell --inputs-from . nixpkgs#python315 -c python3 test/checks/nix_cross_tools.py
         nix-instantiate default.nix -A default --option allow-import-from-derivation false
         nix flake check -L
       else

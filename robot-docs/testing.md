@@ -33,8 +33,16 @@ For changes to Nix files, dependency manifests or locks, shipments or packaged
 assets, also run the [Nix workflow](../.tangled/workflows/nix.yml) checks before
 committing. Run
 `nix flake check --all-systems --no-build --option allow-import-from-derivation false`,
+[`python3 test/checks/nix_cross_tools.py`](../test/checks/nix_cross_tools.py),
 `nix-instantiate default.nix -A default --option allow-import-from-derivation false`,
 `nix flake check -L` and `nix build` for the affected packages.
+
+The cross-tools check fails when a package or development shell of any supported
+system needs a compiler built for another platform, such as the GCC in
+`pkgsCross` and `pkgsStatic`. Public caches lack those for some systems, so an
+install there would compile them. The check reads the build graph without
+building it, so a warm local store or cache cannot hide the problem. It does not
+detect other expensive builds, such as a native compiler with an override.
 
 ### Model tool reference
 

@@ -8,20 +8,7 @@
     chrome-headless-shell = pkgs.callPackage ./chrome-headless-shell.nix {};
     complexipy = pkgs.callPackage ./complexipy.nix {};
     render = pkgs.callPackage ./render.nix {};
-    # Both remote binaries cross-compile from the build platform: a native
-    # x86_64 set would pin its derivations to x86_64-linux, which an
-    # aarch64 builder cannot build.
-    renderRemote = let
-      static = set: set.pkgsStatic.callPackage ./render.nix {};
-    in {
-      x86_64 = static pkgs.pkgsCross.musl64;
-      aarch64 = static pkgs.pkgsCross.aarch64-multiplatform-musl;
-    };
-    renderRemoteDir = pkgs.runCommand "albedo-render-remote" {} ''
-      mkdir -p $out/linux-x86_64 $out/linux-aarch64
-      ln -s ${renderRemote.x86_64}/bin/albedo-render $out/linux-x86_64/albedo-render
-      ln -s ${renderRemote.aarch64}/bin/albedo-render $out/linux-aarch64/albedo-render
-    '';
+    render-remote = pkgs.callPackage ./render-remote.nix {inherit render;};
     irohWeb = pkgs.callPackage ./iroh.nix {browser = true;};
     usageCore = pkgs.callPackage ./usage-core.nix {src = inputs.usage-core;};
     tg = pkgs.callPackage "${inputs.tg}/nix/tg.nix" {};
@@ -117,8 +104,7 @@
   in {
     packages =
       {
-        inherit chrome-headless-shell complexipy render usageCore albedo tg daemon;
-        render-remote = renderRemoteDir;
+        inherit chrome-headless-shell complexipy render render-remote usageCore albedo tg daemon;
         deslop-please = pkgs.callPackage ./deslop-please.nix {};
         albedo-client = tui;
         albedo-server = mkServer daemon tui;
