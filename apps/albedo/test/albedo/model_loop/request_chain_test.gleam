@@ -63,7 +63,7 @@ pub fn chain_keeps_stride_and_tail_positions_test() -> Nil {
 
 pub fn chain_seed_preserves_the_persisted_digest_test() -> Nil {
   let inputs = inputs(40)
-  let prefix = requests.prefix("head", [], inputs, inputs, 0, None)
+  let prefix = requests.prefix("head", [], inputs, list.length(inputs), 0, None)
   requests.input_chain_from_head(prefix.head_hash, inputs)
   |> should.equal(
     "16:5a5c1b234a82,32:7040610f4beb,37:928177e6f8af,38:e51ad6f3746c,39:e07090796a9a,40:847f0b6a3f21",

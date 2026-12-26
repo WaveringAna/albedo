@@ -208,8 +208,8 @@ pub type Built {
   Built(
     request: types.Request,
     prefix: requests.Prefix,
-    /// The unprojected history as the model reads it.
-    original_view: List(types.Input),
+    /// How many inputs the unprojected history holds.
+    original: Int,
     /// The entries the request's history came from, oldest first.
     sent: List(transcript.Entry),
     /// Tool output views for the turn's next request to reuse.
@@ -229,21 +229,15 @@ pub fn build(
   rendered: python_view.Rendered,
 ) -> Result(Built, String) {
   use original_rows <- result.try(row.history(entries))
-  let #(original_view, rendered) = request_entries(entries, images, rendered)
+  let original = list.length(original_rows)
   let replaced = compaction.replaced(original_rows, prepared.rows)
-  let #(sent, view, rendered) = case prepared.rows == original_rows {
-    True -> #(entries, original_view, rendered)
-    False -> {
-      let sent = compaction.row_entries(prepared.rows)
-      let #(view, rendered) = request_entries(sent, images, rendered)
-      #(sent, view, rendered)
-    }
-  }
+  let sent = compaction.row_entries(prepared.rows)
+  let #(view, rendered) = request_entries(sent, images, rendered)
   let request = rendered_request(model, effort, kernel, images, prompt, view)
   Ok(Built(
     request,
-    request_prefix(request, original_view, replaced, prepared.observation),
-    original_view,
+    request_prefix(request, original, replaced, prepared.observation),
+    original,
     sent,
     rendered,
   ))
@@ -253,7 +247,7 @@ pub fn build(
 /// for the history compaction replaced.
 pub fn request_prefix(
   request: types.Request,
-  original: List(types.Input),
+  original: Int,
   replaced: Int,
   observation: Option(compaction.Observation),
 ) -> requests.Prefix {

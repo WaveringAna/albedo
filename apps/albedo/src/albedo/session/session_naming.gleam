@@ -464,7 +464,8 @@ fn generate(
       ids.random_hex(16),
       None,
     )
-  let prefix = requests.prefix(prompt, [], req.input, req.input, 0, None)
+  let prefix =
+    requests.prefix(prompt, [], req.input, list.length(req.input), 0, None)
   use answer <- result.try(loop.auxiliary(ctx, req, prefix, requests.Title))
   use reply <- result.try(answer.text)
   list.find(string.split(reply.text, "\n"), fn(line) { string.trim(line) != "" })

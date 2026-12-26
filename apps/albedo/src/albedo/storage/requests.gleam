@@ -93,17 +93,18 @@ pub type Prefix =
   request_history.Prefix
 
 /// The prefix identity of a projected request: `projected` is the history the
-/// request carries, `original` the durable history it stands in for, and
+/// request carries, `original` how many inputs of durable history it stands in
+/// for, `replaced` how many of those it does not carry as they were, and
 /// `strategy` the compaction strategy that prepared it, when one did.
 pub fn prefix(
   instructions: String,
   tools: List(types.Tool),
   projected: List(types.Input),
-  original: List(types.Input),
+  original: Int,
   replaced: Int,
   strategy: Option(String),
 ) -> Prefix {
-  let suffix = list.length(original) - replaced
+  let suffix = original - replaced
   Prefix(
     head_hash: head_hash(instructions, tools),
     inputs: list.length(projected),

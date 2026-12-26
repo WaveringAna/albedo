@@ -509,7 +509,7 @@ fn respond(
   let provider_request.Built(
     request:,
     prefix: _,
-    original_view: prefix_original,
+    original:,
     sent: history_entries,
     rendered:,
   ) = built
@@ -537,7 +537,7 @@ fn respond(
     turn_answer(
       state,
       step,
-      prefix_original,
+      original,
       compaction.row_inputs(history),
       request.input,
       prepared.observation,
@@ -638,7 +638,7 @@ fn respond(
 fn turn_answer(
   state: Loop,
   step: Int,
-  prefix_original: List(types.Input),
+  original: Int,
   history: List(types.Input),
   prepared_input: List(types.Input),
   observation: Option(compaction.Observation),
@@ -663,12 +663,7 @@ fn turn_answer(
         request,
       )
     let prefix =
-      provider_request.request_prefix(
-        request,
-        prefix_original,
-        replaced,
-        observation,
-      )
+      provider_request.request_prefix(request, original, replaced, observation)
     call(
       call_context(state, state.upstream),
       requests.Turn,
