@@ -43,6 +43,7 @@ pub type SuggestedStart {
     starting_at: option.Option(Int),
     session_id: option.Option(String),
     error: String,
+    note: String,
   )
 }
 
@@ -65,6 +66,7 @@ pub fn encode_suggested_start(value: SuggestedStart) -> json.Json {
       json.nullable(value.session_id, json.string),
     ),
     albedo_wire.required("error", json.string(value.error)),
+    albedo_wire.required("note", json.string(value.note)),
   ])
 }
 
@@ -73,6 +75,7 @@ pub type SuggestedStartState {
   SuggestedStartStateStarting
   SuggestedStartStateStarted
   SuggestedStartStateFailed
+  SuggestedStartStateDeclined
 }
 
 pub fn suggested_start_state_to_string(value: SuggestedStartState) -> String {
@@ -81,6 +84,7 @@ pub fn suggested_start_state_to_string(value: SuggestedStartState) -> String {
     SuggestedStartStateStarting -> "starting"
     SuggestedStartStateStarted -> "started"
     SuggestedStartStateFailed -> "failed"
+    SuggestedStartStateDeclined -> "declined"
   }
 }
 
@@ -92,6 +96,7 @@ pub fn suggested_start_state_from_string(
     "starting" -> Ok(SuggestedStartStateStarting)
     "started" -> Ok(SuggestedStartStateStarted)
     "failed" -> Ok(SuggestedStartStateFailed)
+    "declined" -> Ok(SuggestedStartStateDeclined)
     _ -> Error(Nil)
   }
 }
@@ -135,6 +140,7 @@ pub type QuestionAnswerEntry {
     indices: List(Int),
     custom: String,
     skipped: Bool,
+    note: String,
     value: dynamic.Dynamic,
   )
 }
@@ -145,6 +151,7 @@ pub fn encode_question_answer_entry(value: QuestionAnswerEntry) -> json.Json {
     albedo_wire.required("indices", json.array(value.indices, json.int)),
     albedo_wire.required("custom", json.string(value.custom)),
     albedo_wire.required("skipped", json.bool(value.skipped)),
+    albedo_wire.required("note", json.string(value.note)),
     albedo_wire.required("value", albedo_wire.encode_dynamic(value.value)),
   ])
 }
@@ -293,23 +300,80 @@ pub fn question_answer_request_decoder() -> decode.Decoder(
 
 /// The `SuggestionStartRequest` schema.
 pub type SuggestionStartRequest {
-  SuggestionStartRequest(suggestion: Int, via: option.Option(String))
+  SuggestionStartRequest(
+    suggestion: Int,
+    note: option.Option(String),
+    via: option.Option(String),
+  )
 }
 
 pub fn suggestion_start_request_decoder() -> decode.Decoder(
   SuggestionStartRequest,
 ) {
-  albedo_wire.closed(["suggestion", "via"], {
+  albedo_wire.closed(["suggestion", "note", "via"], {
     use suggestion <- decode.field(
       "suggestion",
       albedo_wire.integer(minimum: option.Some(0), maximum: option.None),
+    )
+    use note <- decode.optional_field(
+      "note",
+      option.None,
+      decode.map(albedo_wire.text_max(4000), option.Some),
     )
     use via <- decode.optional_field(
       "via",
       option.None,
       decode.map(decode.string, option.Some),
     )
-    decode.success(SuggestionStartRequest(suggestion: suggestion, via: via))
+    decode.success(SuggestionStartRequest(
+      suggestion: suggestion,
+      note: note,
+      via: via,
+    ))
+  })
+}
+
+/// Needs `decline`, a `note`, or both.
+///
+/// The `SuggestionReplyRequest` schema.
+pub type SuggestionReplyRequest {
+  SuggestionReplyRequest(
+    suggestion: Int,
+    decline: option.Option(Bool),
+    note: option.Option(String),
+    via: option.Option(String),
+  )
+}
+
+pub fn suggestion_reply_request_decoder() -> decode.Decoder(
+  SuggestionReplyRequest,
+) {
+  albedo_wire.closed(["suggestion", "decline", "note", "via"], {
+    use suggestion <- decode.field(
+      "suggestion",
+      albedo_wire.integer(minimum: option.Some(0), maximum: option.None),
+    )
+    use decline <- decode.optional_field(
+      "decline",
+      option.None,
+      decode.map(decode.bool, option.Some),
+    )
+    use note <- decode.optional_field(
+      "note",
+      option.None,
+      decode.map(albedo_wire.text_max(4000), option.Some),
+    )
+    use via <- decode.optional_field(
+      "via",
+      option.None,
+      decode.map(decode.string, option.Some),
+    )
+    decode.success(SuggestionReplyRequest(
+      suggestion: suggestion,
+      decline: decline,
+      note: note,
+      via: via,
+    ))
   })
 }
 

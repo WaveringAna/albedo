@@ -143,6 +143,30 @@ pub fn parse_questions_accepts_string_options_and_scalar_recommended_test() -> N
   |> should.equal([OptionItem("Alpha", "", None), OptionItem("Beta", "", None)])
 }
 
+/// A note must reach the agent beside a choice and without one, and must not
+/// be taken for the answer.
+pub fn a_note_stands_beside_an_answer_or_alone_test() -> Nil {
+  let qs = sample_questions()
+  let assert Ok(raw) =
+    json.parse(
+      "{\"auth\": {\"selected\": [\"Device code\"], \"note\": \" not on CI \"},
+        \"scopes\": {\"selected\": [], \"custom\": \"\", \"note\": \"ask me later\"}}",
+      decode.dynamic,
+    )
+  let assert Ok(answers) = types.normalize_answers(qs, raw)
+  let assert Ok(auth) = dict.get(answers, "auth")
+  assert auth.selected == ["Device code"]
+  assert auth.note == "not on CI" && !auth.skipped
+  let assert Ok(scopes) = dict.get(answers, "scopes")
+  assert scopes.note == "ask me later" && scopes.skipped
+  assert types.answer_summary(scopes) == None
+  let values = json.to_string(types.values_to_json(qs, answers))
+  assert string.contains(values, "\"auth\":\"Device code\"")
+  assert string.contains(values, "\"scopes\":null")
+  let stored = json.to_string(types.answers_to_json(qs, answers))
+  assert types.decode_stored_answers(Some(stored)) == Ok(Some(answers))
+}
+
 fn suggested(raw: String) -> Result(Question, String) {
   let assert Ok(value) = json.parse(raw, decode.dynamic)
   types.parse_suggestions(value)
@@ -185,11 +209,15 @@ pub fn suggestions_survive_storage_in_every_state_test() -> Nil {
     types.Starting(5),
     types.Started("new"),
     types.Failed("no model"),
+    types.Declined,
   ])
-  let questions = types.with_start_state(set, 1, state)
+  let questions =
+    types.with_start(set, 1, fn(start) {
+      types.Start(..start, state:, note: "only the tests")
+    })
   let stored = json.to_string(types.questions_to_json(questions))
   assert types.decode_stored_questions(stored) == Ok(questions)
-  assert !types.all_started(questions)
+  assert !types.all_decided(questions)
 }
 
 pub fn suggestions_that_could_not_start_are_refused_test() -> Nil {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { SessionQuestions } from '../runtime/questions.svelte';
   import Suggestions from './Suggestions.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
@@ -18,8 +19,12 @@
   const dr = $derived(
     set && current
       ? questions.draft(set.id, current.id)
-      : { selected: [], custom: '', useCustom: false },
+      : { selected: [], custom: '', useCustom: false, note: '' },
   );
+  /** The question whose empty note field is open, as `set:question`. */
+  let noting = $state('');
+  let noteField = $state<HTMLTextAreaElement | null>(null);
+  const noteKey = $derived(`${set?.id}:${current?.id}`);
   const customChosen = $derived(
     current
       ? current.multi
@@ -38,6 +43,13 @@
       .length ?? 0,
   );
   const isLast = $derived(idx >= total - 1);
+
+  async function openNote() {
+    noting = noteKey;
+    await tick();
+    noteField?.focus();
+    noteField?.scrollIntoView({ block: 'nearest' });
+  }
 
   // Answering moves on to the next question; the last one sends the set.
   function answer(event: SubmitEvent) {
@@ -286,6 +298,34 @@
               </div>
             {/if}
           </fieldset>
+          {#if current.options.length > 0}
+            {#if dr.note || noting === noteKey}
+              <Textarea
+                rows={2}
+                aria-label="note"
+                placeholder="A note with your answer, or on its own"
+                value={dr.note}
+                disabled={questions.submitting}
+                bind:element={noteField}
+                oninput={(e) =>
+                  questions.setNote(
+                    set.id,
+                    current.id,
+                    (e.currentTarget as HTMLTextAreaElement).value,
+                  )}
+              />
+            {:else}
+              <Button
+                variant="ghost"
+                icon="pencil"
+                class="add-note"
+                disabled={questions.submitting}
+                onclick={openNote}
+              >
+                add a note
+              </Button>
+            {/if}
+          {/if}
 
           {#if questions.error}
             <p class="q-error" role="alert">{questions.error}</p>
@@ -348,7 +388,7 @@
     padding: 0 10px;
     color: var(--muted);
     font: inherit;
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
+    font-size: calc(var(--type-xl) * var(--canvas-scale));
     text-align: start;
     background: var(--tint);
     border: 0;
@@ -380,7 +420,8 @@
     transform: rotate(180deg);
   }
 
-  /* The questionnaire: albedo asking, in the tint, choices lifted on it. */
+  /* The questionnaire: albedo asking, in the tint, choices lifted on it. It
+     is part of the chat, so all of its text is the chat's size. */
   .q-card {
     display: flex;
     flex-direction: column;
@@ -388,7 +429,7 @@
     width: 100%;
     margin-bottom: var(--space-4);
     padding: var(--space-6);
-    font-size: calc(var(--type-md) * var(--canvas-scale));
+    font-size: calc(var(--type-xl) * var(--canvas-scale));
     background: var(--tint);
     border-radius: var(--r-xl);
   }
@@ -400,7 +441,6 @@
     gap: var(--space-4);
     min-height: 20px;
     color: var(--muted);
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
   }
   .q-head > :global(.icon) {
     margin-inline: -1.62px -1.55px;
@@ -421,7 +461,6 @@
     padding: 0 6px;
     color: var(--muted);
     font: inherit;
-    font-size: calc(var(--type-xs) * var(--canvas-scale));
     font-variant-numeric: tabular-nums;
     background: transparent;
     border: 0;
@@ -467,7 +506,6 @@
     padding: 0 var(--space-4);
     color: var(--muted);
     font: inherit;
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
     font-weight: var(--weight-medium);
     white-space: nowrap;
     background: none;
@@ -501,7 +539,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    max-height: 280px;
+    max-height: min(480px, 50vh);
     margin: -4px;
     padding: 4px;
     overflow-y: auto;
@@ -519,7 +557,6 @@
     margin: 0 0 calc(2 * var(--space-3));
     padding: 0;
     color: var(--text);
-    font-size: calc(var(--type-lg) * var(--canvas-scale));
     font-weight: var(--weight-medium);
     text-wrap: pretty;
   }
@@ -625,7 +662,6 @@
   }
   .opt-desc {
     color: var(--muted);
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
   }
   .key {
     align-self: center;
@@ -634,7 +670,6 @@
   .q-error {
     margin: 0;
     color: var(--danger);
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
   }
 
   .q-foot {
@@ -649,6 +684,15 @@
   /* Text buttons side by side keep 16px between their words. */
   .q-foot :global(.btn[data-variant='ghost'] + .btn[data-variant='ghost']) {
     margin-inline-start: -16px;
+  }
+  .q-card :global(.btn:not(.collapse)),
+  .q-card :global(.input),
+  .q-card :global(.textarea) {
+    font-size: inherit;
+  }
+  .q-body > :global(.add-note) {
+    align-self: flex-start;
+    margin-inline-start: calc(-1 * var(--inset));
   }
   .spacer {
     flex: 1;

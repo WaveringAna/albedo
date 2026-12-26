@@ -79,11 +79,16 @@ type PaperclipResource struct {
 
 // QuestionAnswerEntry defines model for QuestionAnswerEntry.
 type QuestionAnswerEntry struct {
-	Custom   string          `json:"custom"`
-	Indices  []int64         `json:"indices"`
-	Selected []string        `json:"selected"`
-	Skipped  bool            `json:"skipped"`
-	Value    json.RawMessage `json:"value"`
+	Custom  string  `json:"custom"`
+	Indices []int64 `json:"indices"`
+
+	// Note What the person wrote beside the answer, or instead of one. Empty when they wrote nothing.
+	Note     string   `json:"note"`
+	Selected []string `json:"selected"`
+
+	// Skipped True when neither an option nor an own answer was given. A note may still be present.
+	Skipped bool            `json:"skipped"`
+	Value   json.RawMessage `json:"value"`
 }
 
 // QuestionAnswerRequest defines model for QuestionAnswerRequest.
@@ -276,10 +281,13 @@ type ScheduleResource struct {
 // SuggestedStart Present on an option that is a suggested session. The daemon starts the session with these values when the person chooses it. The option's label is the session's name.
 type SuggestedStart struct {
 	// Cwd Empty for the suggesting session's own folder.
-	Cwd        string  `json:"cwd"`
-	Effort     *string `json:"effort" nullable:"true"`
-	Error      string  `json:"error"`
-	Model      string  `json:"model"`
+	Cwd    string  `json:"cwd"`
+	Effort *string `json:"effort" nullable:"true"`
+	Error  string  `json:"error"`
+	Model  string  `json:"model"`
+
+	// Note What the person last wrote about the suggestion.
+	Note       string  `json:"note"`
 	Role       string  `json:"role"`
 	SessionID  *string `json:"session_id" nullable:"true"`
 	StartingAt *int64  `json:"starting_at" nullable:"true"`
@@ -291,8 +299,24 @@ type SuggestedStart struct {
 	Worktree bool `json:"worktree"`
 }
 
+// SuggestionReplyRequest Needs `decline`, a `note`, or both.
+type SuggestionReplyRequest struct {
+	// Decline Whether the person says no to the suggestion.
+	Decline *bool `json:"decline,omitempty"`
+
+	// Note Sent to the suggesting session as the person's message, which starts a turn. A decline without one waits for its next turn.
+	Note *string `json:"note,omitempty"`
+
+	// Suggestion The suggestion's index in the set's options.
+	Suggestion int64   `json:"suggestion"`
+	Via        *string `json:"via,omitempty"`
+}
+
 // SuggestionStartRequest defines model for SuggestionStartRequest.
 type SuggestionStartRequest struct {
+	// Note Added to the new session's task as the person's words.
+	Note *string `json:"note,omitempty"`
+
 	// Suggestion The suggestion's index in the set's options.
 	Suggestion int64   `json:"suggestion"`
 	Via        *string `json:"via,omitempty"`
@@ -480,6 +504,9 @@ type AnswerQuestionSetJSONRequestBody = QuestionAnswerRequest
 
 // DismissQuestionSetJSONRequestBody defines body for DismissQuestionSet for application/json ContentType.
 type DismissQuestionSetJSONRequestBody = QuestionDismissRequest
+
+// ReplyToSuggestionJSONRequestBody defines body for ReplyToSuggestion for application/json ContentType.
+type ReplyToSuggestionJSONRequestBody = SuggestionReplyRequest
 
 // StartSuggestionJSONRequestBody defines body for StartSuggestion for application/json ContentType.
 type StartSuggestionJSONRequestBody = SuggestionStartRequest
@@ -856,6 +883,34 @@ func NewDismissQuestionSetRequestWithBody(server string, setID ID, contentType s
 		return nil, err
 	}
 	queryURL, err := parseOperationURL(server, "/extensions/questions/sets/"+pathParam0+"/dismiss")
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewReplyToSuggestionRequest calls the generic ReplyToSuggestion builder with application/json body
+func NewReplyToSuggestionRequest(server string, setID ID, body ReplyToSuggestionJSONRequestBody) (*http.Request, error) {
+	bodyReader, err := marshalJSONBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return NewReplyToSuggestionRequestWithBody(server, setID, "application/json", bodyReader)
+}
+
+// NewReplyToSuggestionRequestWithBody constructs an http.Request for the ReplyToSuggestion method, with any body, and a specified content type
+func NewReplyToSuggestionRequestWithBody(server string, setID ID, contentType string, body io.Reader) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "set_id", setID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/questions/sets/"+pathParam0+"/reply")
 	if err != nil {
 		return nil, err
 	}

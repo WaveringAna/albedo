@@ -409,12 +409,15 @@ fn dismissed_note(set: QuestionSet) -> input.Input {
 
 /// Takes the suggestion at `index` for one caller to start. A suggestion
 /// that has a session, or that another caller is starting, is a conflict. A
-/// failed one can be tried again.
+/// failed or declined one can be started again. `note` is what the person
+/// wrote for the new session.
 pub fn claim_start(
   caller: storage.Storage,
   id: String,
   index: Int,
+  note: String,
 ) -> Result(#(QuestionSet, OptionItem, Start), Error) {
+  use note <- result.try(types.validate_note(note) |> result.map_error(Invalid))
   let now = albedo_clock.system_ms()
   use store <- result.try(by_id(caller))
   storage.query(store, fn(db) {
@@ -426,7 +429,7 @@ pub fn claim_start(
       |> result.replace_error(Invalid("this set has no such suggestion")),
     )
     use _ <- result.try(case start.state {
-      types.Ready | types.Failed(_) -> Ok(Nil)
+      types.Ready | types.Failed(_) | types.Declined -> Ok(Nil)
       types.Starting(at) if now - at > start_claim_ms -> Ok(Nil)
       types.Starting(_) -> Error(Conflict("this session is already starting"))
       types.Started(_) -> Error(Conflict("this session was already started"))
@@ -434,16 +437,18 @@ pub fn claim_start(
     use claimed <- result.map(update_questions(
       db,
       id,
-      types.with_start_state(current, index, types.Starting(now)),
+      types.with_start(current, index, fn(start) {
+        types.Start(..start, state: types.Starting(now), note:)
+      }),
       now,
     ))
-    #(claimed, item, start)
+    #(claimed, item, types.Start(..start, note:))
   })
 }
 
 /// Records what came of a claimed start and leaves the suggesting session a
 /// note for its next turn, without starting one. The set is answered once
-/// every suggestion has a session.
+/// every suggestion is started or declined.
 pub fn finish_start(
   caller: storage.Storage,
   inbox: input.Inbox,
@@ -466,7 +471,10 @@ pub fn finish_start(
       types.suggestion(current, index)
       |> result.replace_error(Invalid("this set has no such suggestion")),
     )
-    let questions = types.with_start_state(current, index, state)
+    let questions =
+      types.with_start(current, index, fn(start) {
+        types.Start(..start, state:)
+      })
     use updated <- result.try(update_questions(db, id, questions, now))
     // A note that cannot be posted costs the agent a line, not the session.
     let _posted = case outcome {
@@ -474,26 +482,126 @@ pub fn finish_start(
         inbox.post_in(db, started_note(updated, item, session, via))
       Error(_) -> Ok(False)
     }
-    case updated.status == Open && types.all_started(questions) {
-      False -> Ok(updated)
-      True ->
-        settle_in(
-          db,
-          id,
-          "answered",
-          Some(
-            json.to_string(types.answers_to_json(
-              questions,
-              every_option(questions),
-            )),
-          ),
-          "",
-          via,
-          0,
-          now,
-        )
-    }
+    settle_decided(db, updated, via, now)
   })
+}
+
+fn settle_decided(
+  db: sqlight.Connection,
+  set: QuestionSet,
+  via: String,
+  now: Int,
+) -> Result(QuestionSet, Error) {
+  use <- bool.guard(
+    set.status != Open || !types.all_decided(set.questions),
+    Ok(set),
+  )
+  let answers =
+    types.answers_to_json(set.questions, types.started_answers(set.questions))
+  settle_in(
+    db,
+    set.id,
+    "answered",
+    Some(json.to_string(answers)),
+    "",
+    via,
+    0,
+    now,
+  )
+}
+
+/// Records what the person said about a suggestion without starting it: no,
+/// a note, or both. A note is the person writing to the suggesting session,
+/// so it reaches that session as their message. A no without one waits for
+/// the session's next turn.
+pub fn reply(
+  caller: storage.Storage,
+  inbox: input.Inbox,
+  id: String,
+  index: Int,
+  decline: Bool,
+  note: String,
+  via: String,
+) -> Result(QuestionSet, Error) {
+  use note <- result.try(types.validate_note(note) |> result.map_error(Invalid))
+  use via <- result.try(types.validate_via(via) |> result.map_error(Invalid))
+  use <- bool.guard(
+    !decline && note == "",
+    Error(Invalid("decline the suggestion, write a note, or both")),
+  )
+  let now = albedo_clock.system_ms()
+  use store <- result.try(by_id(caller))
+  storage.query(store, fn(db) {
+    use <- storage.transaction_with(db, Storage)
+    use current <- result.try(load_in(db, id))
+    use _ <- result.try(check_can_answer(current, None))
+    use #(item, start) <- result.try(
+      types.suggestion(current, index)
+      |> result.replace_error(Invalid("this set has no such suggestion")),
+    )
+    use _ <- result.try(case start.state {
+      types.Ready | types.Failed(_) | types.Declined -> Ok(Nil)
+      types.Starting(_) -> Error(Conflict("this session is already starting"))
+      types.Started(_) -> Error(Conflict("this session was already started"))
+    })
+    let state = case decline {
+      True -> types.Declined
+      False -> start.state
+    }
+    use updated <- result.try(update_questions(
+      db,
+      id,
+      types.with_start(current, index, fn(start) {
+        types.Start(..start, state:, note:)
+      }),
+      now,
+    ))
+    use _ <- result.try(
+      inbox.post_in(db, reply_input(updated, item, decline, note, via))
+      |> result.map_error(fn(refused) {
+        case refused {
+          input.Full -> Conflict("the session's inbox is full")
+          input.Failed(msg) -> Storage(msg)
+        }
+      }),
+    )
+    settle_decided(db, updated, via, now)
+  })
+}
+
+fn reply_input(
+  set: QuestionSet,
+  item: OptionItem,
+  decline: Bool,
+  note: String,
+  via: String,
+) -> input.Input {
+  let #(said, shown) = case decline {
+    True -> #("declined", "declined ")
+    False -> #("wrote a note about, and has not started,", "note on ")
+  }
+  let text =
+    "The user "
+    <> said
+    <> " your suggested session \""
+    <> item.label
+    <> "\" from "
+    <> named(set)
+    <> "."
+  let display = shown <> item.label <> types.via_phrase(via)
+  case note {
+    "" -> input.note(set.session, "questions", display, text)
+    _ ->
+      input.Input(
+        to: set.session,
+        from: input.Person,
+        kind: letter.Input(letter.Typed),
+        text: text <> " Their note:\n" <> note,
+        display: display <> ": " <> note,
+        delivery: letter.Steer,
+        key: input.Unkeyed,
+      )
+  }
 }
 
 fn started_note(
@@ -513,23 +621,15 @@ fn started_note(
         <> named(set)
         <> ". The daemon already created it as session "
         <> session
-        <> " with the task you gave. Do not start it again.",
+        <> " with the task you gave"
+        <> case item.start {
+        Some(types.Start(note:, ..)) if note != "" ->
+          " and their note: " <> note <> "\n"
+        _ -> ". "
+      }
+        <> "Do not start it again.",
     ),
     key: input.Once("questions:start:" <> session),
-  )
-}
-
-fn every_option(questions: List(Question)) -> Dict(String, AnswerEntry) {
-  use answers, question <- list.fold(questions, dict.new())
-  dict.insert(
-    answers,
-    question.id,
-    types.AnswerEntry(
-      selected: list.map(question.options, fn(item) { item.label }),
-      indices: list.index_map(question.options, fn(_, index) { index }),
-      custom: "",
-      skipped: False,
-    ),
   )
 }
 
@@ -723,11 +823,12 @@ pub fn format_answers_for_model(set: QuestionSet) -> String {
   let bullets =
     list.map(set.questions, fn(q) {
       let entry = dict.get(answers, q.id) |> result.unwrap(types.blank_answer())
-      let summary = case types.answer_summary(entry) {
-        None -> "(blank / skipped)"
-        Some(text) -> text
+      let summary = case types.answer_summary(entry), entry.note {
+        None, "" -> "(blank / skipped)"
+        None, _ -> "(no choice, only a note)"
+        Some(text), _ -> text
       }
-      "- " <> q.id <> " (" <> q.label <> "): " <> summary
+      "- " <> q.id <> " (" <> q.label <> "): " <> summary <> note_line(entry)
     })
   let values_json = json.to_string(types.values_to_json(set.questions, answers))
   let body = string.join(bullets, "\n") <> "\n\ntyped values: " <> values_json
@@ -762,9 +863,16 @@ fn format_answers_display(set: QuestionSet) -> String {
         None -> "—"
         Some(text) -> text
       }
-      "  " <> q.label <> ": " <> value
+      "  " <> q.label <> ": " <> value <> note_line(entry)
     })
   header <> "\n" <> string.join(lines, "\n")
+}
+
+fn note_line(entry: AnswerEntry) -> String {
+  case entry.note {
+    "" -> ""
+    note -> "\n    note: " <> note
+  }
 }
 
 /// What the asking session reads when `set` is dismissed, framed as
@@ -847,7 +955,7 @@ fn format_request_for_agent(set: QuestionSet) -> String {
   <> string.join(items, "\n")
   <> "\n\nAnswer with `await questions.answer(\""
   <> set.id
-  <> "\", {\"<id>\": <label | index | list | custom | None>})` or decline with `await questions.dismiss(\""
+  <> "\", {\"<id>\": <label | index | list | custom | None>})` (or `{\"selected\": [<label>], \"note\": <text>}` to add a note) or decline with `await questions.dismiss(\""
   <> set.id
   <> "\", reason=...)`. Unspecified questions are recorded as blank/skipped."
   <> "\n</question-request>"

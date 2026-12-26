@@ -78,4 +78,5 @@ end the turn. Do not repeat the suggestions, since the user sees them as
 buttons. If nothing is worth starting, say that and suggest nothing.
 
 Do not act on a pick. The daemon has already started that session, and a note at
-your next turn names it.
+your next turn names it. A message about a suggestion the user did not start is
+for you: answer it, and suggest a changed version if they ask for one.

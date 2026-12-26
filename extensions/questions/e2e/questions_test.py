@@ -90,6 +90,7 @@ print("ASKED:" + q.id)
 got = await questions.get({qid!r})
 assert got.status == "answered"
 assert got.resolved.auth == "Device code"
+assert got.answers.auth.note == "not on CI"
 assert got.resolved.scopes == ["Read", "deploy:preview"]
 assert got.resolved.notes is None
 assert got.answers.notes.skipped is True
@@ -129,7 +130,11 @@ print("VERIFIED:" + got.resolved.auth + ":" + ",".join(got.resolved.scopes))
             f"/extensions/questions/sets/{qset['id']}/answer",
             {
                 "answers": {
-                    "auth": {"selected": ["Device code"], "custom": ""},
+                    "auth": {
+                        "selected": ["Device code"],
+                        "custom": "",
+                        "note": "not on CI",
+                    },
                     "scopes": {"selected": ["Read"], "custom": "deploy:preview"},
                     "notes": None,
                 },
@@ -160,6 +165,7 @@ def test_a_chosen_suggestion_starts_its_session_without_a_turn() -> None:
     """The daemon runs the start an agent stored. Only the assembled daemon
     joins the service to the session coordinator."""
     peers: list[str] = []
+    seen: list[str] = []
     turns = 0
 
     def dispatch(request: dict[str, Any]) -> object:
@@ -169,7 +175,8 @@ def test_a_chosen_suggestion_starts_its_session_without_a_turn() -> None:
             return text("done")
         nonlocal turns
         turns += 1
-        if request["input"][-1].get("type") == "function_call_output":
+        seen.append(raw)
+        if turns > 1:
             return text("pick any")
         return python(
             """
@@ -177,6 +184,8 @@ def test_a_chosen_suggestion_starts_its_session_without_a_turn() -> None:
 await questions.suggest([
     {"name": "Fix the parser", "description": "Two tests fail.",
      "task": "PARSER-BRIEF", "model": model},
+    {"name": "Isolated work", "task": "WORKTREE-BRIEF", "model": model,
+     "worktree": True},
     {"name": "Lost folder", "task": "LOST-BRIEF", "model": model,
      "cwd": "no-such-folder"},
 ])
@@ -194,7 +203,7 @@ await questions.suggest([
         asked = turns
 
         started = api_json(app, "POST", path, {"suggestion": 0, "via": "web"})
-        [first, second] = started["questions"][0]["options"]
+        [first, second, _] = started["questions"][0]["options"]
         assert first["start"]["state"] == "started", first
         assert second["start"]["state"] == "ready"
         assert started["status"] == "open"
@@ -211,11 +220,38 @@ await questions.suggest([
         assert twice.value.code == 409
 
         # The set keeps the reason, and the suggestion can be tried again.
-        failed = api_json(app, "POST", path, {"suggestion": 1})
-        assert failed["questions"][0]["options"][1]["start"]["state"] == "failed"
-        assert failed["questions"][0]["options"][1]["start"]["error"]
-        assert failed["status"] == "open"
+        failed = api_json(app, "POST", path, {"suggestion": 2})
+        assert failed["questions"][0]["options"][2]["start"]["state"] == "failed"
+        assert failed["questions"][0]["options"][2]["start"]["error"]
+
+        # The workspace is a plain folder, which becomes a repository. The note
+        # goes to the new session.
+        isolated = api_json(
+            app, "POST", path, {"suggestion": 1, "note": "ONLY-THE-LEXER"}
+        )
+        third = isolated["questions"][0]["options"][1]["start"]
+        assert third["state"] == "started", third
+        app.idle(third["session_id"])
+        assert "WORKTREE-BRIEF" in peers[1]
+        assert "ONLY-THE-LEXER" in peers[1]
+        assert isolated["status"] == "open"
 
         # Neither choice gave the suggesting session a turn.
         app.idle(session)
         assert turns == asked
+
+        # A note alone decides nothing and is the user's message to the agent.
+        reply = path.removesuffix("start") + "reply"
+        noted = api_json(app, "POST", reply, {"suggestion": 2, "note": "WHICH-ONE"})
+        assert noted["status"] == "open"
+        wait_until(
+            lambda: turns > asked and "WHICH-ONE" in seen[-1],
+            seconds=20,
+            message="the note did not reach the suggesting session",
+        )
+        app.idle(session)
+
+        # Saying no to the last one settles the set.
+        declined = api_json(app, "POST", reply, {"suggestion": 2, "decline": True})
+        assert declined["questions"][0]["options"][2]["start"]["state"] == "declined"
+        assert declined["status"] == "answered"

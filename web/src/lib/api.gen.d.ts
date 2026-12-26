@@ -1936,9 +1936,29 @@ export interface paths {
         put?: never;
         /**
          * Start one suggested session
-         * @description Starts the session a suggestion holds, owned by the session that suggested it, without a model turn. One caller can start each suggestion. A start already running or done answers 409, and a failed one can be tried again. The set is answered once every suggestion has a session. Check the suggestion's `state` in the reply.
+         * @description Starts the session a suggestion holds, owned by the session that suggested it, without a model turn. One caller can start each suggestion. A start already running or done answers 409, and a failed or declined one can be started again. The set is answered once every suggestion is started or declined. Check the suggestion's `state` in the reply.
          */
         post: operations["startSuggestion"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/questions/sets/{set_id}/reply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Decline a suggested session or send a note about it
+         * @description Records the person's no, a note, or both, without starting the session. A suggestion that is starting or started answers 409. The set is answered once every suggestion is started or declined.
+         */
+        post: operations["replyToSuggestion"];
         delete?: never;
         options?: never;
         head?: never;
@@ -8419,10 +8439,12 @@ export interface components {
             /** @description Whether the session runs in a new worktree. */
             worktree: boolean;
             /** @enum {string} */
-            state: "ready" | "starting" | "started" | "failed";
+            state: "ready" | "starting" | "started" | "failed" | "declined";
             starting_at: number | null;
             session_id: string | null;
             error: string;
+            /** @description What the person last wrote about the suggestion. */
+            note: string;
         };
         QuestionItem: {
             id: string;
@@ -8437,7 +8459,10 @@ export interface components {
             selected: string[];
             indices: number[];
             custom: string;
+            /** @description True when neither an option nor an own answer was given. A note may still be present. */
             skipped: boolean;
+            /** @description What the person wrote beside the answer, or instead of one. Empty when they wrote nothing. */
+            note: string;
             value: unknown;
         };
         QuestionSet: {
@@ -8477,6 +8502,18 @@ export interface components {
         SuggestionStartRequest: {
             /** @description The suggestion's index in the set's options. */
             suggestion: number;
+            /** @description Added to the new session's task as the person's words. */
+            note?: string;
+            via?: string;
+        };
+        /** @description Needs `decline`, a `note`, or both. */
+        SuggestionReplyRequest: {
+            /** @description The suggestion's index in the set's options. */
+            suggestion: number;
+            /** @description Whether the person says no to the suggestion. */
+            decline?: boolean;
+            /** @description Sent to the suggesting session as the person's message, which starts a turn. A decline without one waits for its next turn. */
+            note?: string;
             via?: string;
         };
         QuestionDismissRequest: {
@@ -12713,6 +12750,38 @@ export interface operations {
         };
         responses: {
             /** @description The set, with the suggestion started or its failure recorded. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QuestionSet"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            409: components["responses"]["Problem409"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    replyToSuggestion: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                set_id: components["schemas"]["ID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SuggestionReplyRequest"];
+            };
+        };
+        responses: {
+            /** @description The set, with the reply recorded. */
             200: {
                 headers: {
                     [name: string]: unknown;

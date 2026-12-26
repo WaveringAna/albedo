@@ -28,12 +28,14 @@ _SUGGESTION_KEYS = frozenset(
 
 
 class AnswerRecord(Record):
-    """Typed answer for one question: .selected, .indices, .custom, .skipped, .value."""
+    """Typed answer for one question: .selected, .indices, .custom, .skipped,
+    .value, .note (what they wrote beside the answer, or instead of one)."""
 
     selected: list[str]
     indices: list[int]
     custom: str
     skipped: bool
+    note: str
     value: object
 
 
@@ -43,7 +45,8 @@ class QuestionSet(Record):
 
     `.resolved` maps each question id to its typed answer (`str | list[str] | None`)
     once settled (or `None` while still open). `.answers` maps each question id
-    to an `AnswerRecord` (`selected`, `indices`, `custom`, `skipped`, `value`).
+    to an `AnswerRecord` (`selected`, `indices`, `custom`, `skipped`, `note`,
+    `value`). A note is not part of the typed answer, so read it too.
     `.settled_via` is where the person settled it ("discord", "terminal",
     "web"), or "" when their client did not say.
     """
@@ -224,8 +227,9 @@ class Questions:
         """Answer an open question set addressed to this agent.
 
         `answers` maps question id -> option label, 0-based index, list of
-        labels/indices (for multi-select), custom text, `{selected, custom}`,
-        or None (blank/skipped). Unspecified questions are recorded as blank.
+        labels/indices (for multi-select), custom text,
+        `{selected, custom, note}`, or None (blank/skipped). Unspecified questions
+        are recorded as blank.
         """
         target = _id(id, "questions.answer(id, answers)")
         if not isinstance(answers, Mapping):

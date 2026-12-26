@@ -1611,16 +1611,35 @@ func (c *ChatClient) AnswerQuestions(ctx context.Context, setID string, revision
 
 // StartSuggestion starts one suggested session. When the daemon could not, the
 // returned set's option holds the reason.
-func (c *ChatClient) StartSuggestion(ctx context.Context, setID string, index int) (QuestionSet, error) {
+func (c *ChatClient) StartSuggestion(ctx context.Context, setID string, index int, note string) (QuestionSet, error) {
 	var raw protocol.QuestionSet
 	err := executeMutation(ctx, c.conn, operation{
 		Name: "start suggested session",
 		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewStartSuggestionRequest(base, setID, protocol.SuggestionStartRequest{Suggestion: int64(index), Via: &questionsVia})
+			return protocol.NewStartSuggestionRequest(base, setID, protocol.SuggestionStartRequest{Suggestion: int64(index), Note: &note, Via: &questionsVia})
 		},
 		Policy: noRecovery,
 		// A new worktree of a large repository can take a while to check out.
 		Timeout: 2 * time.Minute,
+	}, []int{http.StatusOK}, func(data []byte, _ int) error {
+		return json.Unmarshal(data, &raw)
+	})
+	if err != nil {
+		return QuestionSet{}, err
+	}
+	return questionSetValue(raw), nil
+}
+
+// ReplyToSuggestion declines a suggested session, sends a note about it to the
+// session that suggested it, or both.
+func (c *ChatClient) ReplyToSuggestion(ctx context.Context, setID string, index int, note string, decline bool) (QuestionSet, error) {
+	var raw protocol.QuestionSet
+	err := executeMutation(ctx, c.conn, operation{
+		Name: "reply to suggested session",
+		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
+			return protocol.NewReplyToSuggestionRequest(base, setID, protocol.SuggestionReplyRequest{Suggestion: int64(index), Note: &note, Decline: &decline, Via: &questionsVia})
+		},
+		Policy: noRecovery,
 	}, []int{http.StatusOK}, func(data []byte, _ int) error {
 		return json.Unmarshal(data, &raw)
 	})

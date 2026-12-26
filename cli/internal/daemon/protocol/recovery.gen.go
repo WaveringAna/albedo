@@ -167,6 +167,8 @@ func OperationRecovery(operation string) RecoveryPolicy {
 		return RecoveryPolicy("no-automatic-replay")
 	case "dismissQuestionSet":
 		return RecoveryPolicy("no-automatic-replay")
+	case "replyToSuggestion":
+		return RecoveryPolicy("no-automatic-replay")
 	case "startSuggestion":
 		return RecoveryPolicy("no-automatic-replay")
 	case "listJobs":

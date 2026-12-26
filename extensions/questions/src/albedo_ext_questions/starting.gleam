@@ -66,7 +66,7 @@ fn start_at(
     daemon.control,
     session_control.Peer(
       caller:,
-      task: start.task <> chosen,
+      task: start.task <> chosen <> note(start),
       name:,
       model: start.model,
       cwd:,
@@ -79,6 +79,15 @@ fn start_at(
     ),
   )
   |> result.map(fn(info) { info.id })
+}
+
+fn note(start: Start) -> String {
+  case start.note {
+    "" -> ""
+    written ->
+      "\n\nThe user added this note when they started it. It wins where it differs from the task above:\n"
+      <> written
+  }
 }
 
 fn base_folder(

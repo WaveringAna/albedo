@@ -61,6 +61,8 @@ pub type Start {
     /// Runs in a new worktree of the repository at `cwd`.
     worktree: Bool,
     state: StartState,
+    /// What the person wrote beside the suggestion.
+    note: String,
   )
 }
 
@@ -70,6 +72,8 @@ pub type StartState {
   Starting(at: Int)
   Started(session: String)
   Failed(error: String)
+  /// The person said no to it. They can still start it while the set is open.
+  Declined
 }
 
 pub type Question {
@@ -89,7 +93,10 @@ pub type AnswerEntry {
     selected: List(String),
     indices: List(Int),
     custom: String,
+    /// Neither an option nor an own answer was given. A note may still say why.
     skipped: Bool,
+    /// What the person wrote beside their answer, or instead of one.
+    note: String,
   )
 }
 
@@ -375,6 +382,7 @@ pub fn parse_suggestions(raw: Dynamic) -> Result(Question, String) {
         cwd: string.trim(cwd),
         worktree:,
         state: Ready,
+        note: "",
       )),
     ))
   }
@@ -482,33 +490,57 @@ pub fn suggestion(
   }
 }
 
-/// The set's questions with the suggestion at `index` in `state`.
-pub fn with_start_state(
+/// The set's questions with the suggestion at `index` changed by `change`.
+pub fn with_start(
   set: QuestionSet,
   index: Int,
-  state: StartState,
+  change: fn(Start) -> Start,
 ) -> List(Question) {
   use question <- list.map(set.questions)
   Question(
     ..question,
     options: list.index_map(question.options, fn(item, at) {
       case at == index, item.start {
-        True, Some(start) ->
-          OptionItem(..item, start: Some(Start(..start, state:)))
+        True, Some(start) -> OptionItem(..item, start: Some(change(start)))
         _, _ -> item
       }
     }),
   )
 }
 
-/// Whether every suggestion in these questions has a session.
-pub fn all_started(questions: List(Question)) -> Bool {
+/// Whether the person started or declined every suggestion in these questions.
+pub fn all_decided(questions: List(Question)) -> Bool {
   use question <- list.all(questions)
   use item <- list.all(question.options)
   case item.start {
-    Some(Start(state: Started(_), ..)) -> True
+    Some(Start(state: Started(_), ..)) | Some(Start(state: Declined, ..)) ->
+      True
     _ -> False
   }
+}
+
+/// The answer a decided set of suggestions records: the sessions started.
+pub fn started_answers(questions: List(Question)) -> Dict(String, AnswerEntry) {
+  use answers, question <- list.fold(questions, dict.new())
+  let started =
+    list.index_map(question.options, fn(item, index) { #(index, item) })
+    |> list.filter_map(fn(pair) {
+      case { pair.1 }.start {
+        Some(Start(state: Started(_), ..)) -> Ok(#(pair.0, { pair.1 }.label))
+        _ -> Error(Nil)
+      }
+    })
+  dict.insert(
+    answers,
+    question.id,
+    AnswerEntry(
+      selected: list.map(started, fn(pair) { pair.1 }),
+      indices: list.map(started, fn(pair) { pair.0 }),
+      custom: "",
+      skipped: started == [],
+      note: "",
+    ),
+  )
 }
 
 /// Raw incoming answer value for one question, accepting structured form
@@ -519,7 +551,7 @@ type RawAnswer {
   RawText(String)
   RawIndex(Int)
   RawList(List(RawScalar))
-  RawObject(selected: List(RawScalar), custom: String)
+  RawObject(selected: List(RawScalar), custom: String, note: String)
 }
 
 type RawScalar {
@@ -557,7 +589,13 @@ fn raw_answer_decoder() -> decode.Decoder(RawAnswer) {
           decode.optional(decode.string)
             |> decode.map(option.unwrap(_, "")),
         )
-        decode.success(RawObject(selected:, custom:))
+        use note <- decode.optional_field(
+          "note",
+          "",
+          decode.optional(decode.string)
+            |> decode.map(option.unwrap(_, "")),
+        )
+        decode.success(RawObject(selected:, custom:, note:))
       },
     ],
   )
@@ -596,20 +634,33 @@ fn normalize_one(q: Question, raw: RawAnswer) -> Result(AnswerEntry, String) {
     RawText(text) -> normalize_text_answer(q, text)
     RawIndex(idx) -> normalize_index_answer(q, idx)
     RawList(items) -> normalize_list_answer(q, items, "")
-    RawObject(selected, custom) -> normalize_object_answer(q, selected, custom)
+    RawObject(selected, custom, note) -> {
+      use note <- result.try(validate_note(note))
+      use entry <- result.map(normalize_object_answer(q, selected, custom))
+      AnswerEntry(..entry, note:)
+    }
   }
 }
 
 pub fn blank_answer() -> AnswerEntry {
-  AnswerEntry(selected: [], indices: [], custom: "", skipped: True)
+  AnswerEntry(selected: [], indices: [], custom: "", skipped: True, note: "")
+}
+
+pub fn validate_note(text: String) -> Result(String, String) {
+  check_length("a note", text)
 }
 
 fn check_custom(text: String) -> Result(String, String) {
+  check_length("custom answer", text)
+}
+
+fn check_length(name: String, text: String) -> Result(String, String) {
   let trimmed = string.trim(text)
   case scalars.length(trimmed) > max_custom_answer {
     True ->
       Error(
-        "custom answer is at most "
+        name
+        <> " is at most "
         <> int.to_string(max_custom_answer)
         <> " characters",
       )
@@ -659,6 +710,7 @@ fn normalize_text_answer(
             indices: [],
             custom: trimmed,
             skipped: False,
+            note: "",
           ))
         options ->
           case find_option_by_label(options, trimmed) {
@@ -668,6 +720,7 @@ fn normalize_text_answer(
                 indices: [idx],
                 custom: "",
                 skipped: False,
+                note: "",
               ))
             None ->
               Ok(AnswerEntry(
@@ -675,6 +728,7 @@ fn normalize_text_answer(
                 indices: [],
                 custom: trimmed,
                 skipped: False,
+                note: "",
               ))
           }
       }
@@ -686,7 +740,13 @@ fn normalize_index_answer(
   idx: Int,
 ) -> Result(AnswerEntry, String) {
   use #(i, label) <- result.map(find_option_by_index(q.options, idx))
-  AnswerEntry(selected: [label], indices: [i], custom: "", skipped: False)
+  AnswerEntry(
+    selected: [label],
+    indices: [i],
+    custom: "",
+    skipped: False,
+    note: "",
+  )
 }
 
 fn normalize_list_answer(
@@ -730,7 +790,7 @@ fn normalize_list_answer(
   let indices = list.map(final_pairs, fn(p) { p.0 })
   let selected = list.map(final_pairs, fn(p) { p.1 })
   let skipped = selected == [] && final_custom == ""
-  Ok(AnswerEntry(selected:, indices:, custom: final_custom, skipped:))
+  Ok(AnswerEntry(selected:, indices:, custom: final_custom, skipped:, note: ""))
 }
 
 fn accumulate_list_item(
@@ -780,6 +840,7 @@ fn normalize_object_answer(
         indices: [],
         custom: trimmed,
         skipped: trimmed == "",
+        note: "",
       )
     }
     _, _ -> normalize_list_answer(q, selected, custom)
@@ -860,6 +921,7 @@ fn start_to_json(start: Start) -> Json {
     Starting(at) -> #("starting", Some(at), None, "")
     Started(session) -> #("started", None, Some(session), "")
     Failed(error) -> #("failed", None, None, error)
+    Declined -> #("declined", None, None, "")
   }
   json.object([
     #("task", json.string(start.task)),
@@ -873,6 +935,7 @@ fn start_to_json(start: Start) -> Json {
     #("starting_at", json.nullable(at, json.int)),
     #("session_id", json.nullable(session, json.string)),
     #("error", json.string(error)),
+    #("note", json.string(start.note)),
   ])
 }
 
@@ -888,14 +951,16 @@ fn stored_start_decoder() -> decode.Decoder(Start) {
   use at <- decode.field("starting_at", decode.optional(decode.int))
   use session <- decode.field("session_id", decode.optional(decode.string))
   use error <- decode.field("error", decode.string)
+  use note <- decode.field("note", decode.string)
   let made = fn(state) {
-    Start(task:, model:, effort:, tier:, role:, cwd:, worktree:, state:)
+    Start(task:, model:, effort:, tier:, role:, cwd:, worktree:, state:, note:)
   }
   case name, at, session {
     "ready", _, _ -> decode.success(made(Ready))
     "starting", Some(at), _ -> decode.success(made(Starting(at)))
     "started", _, Some(session) -> decode.success(made(Started(session)))
     "failed", _, _ -> decode.success(made(Failed(error)))
+    "declined", _, _ -> decode.success(made(Declined))
     _, _, _ -> decode.failure(made(Ready), "a suggestion's state")
   }
 }
@@ -955,6 +1020,7 @@ fn answer_entry_to_json(q: Question, entry: AnswerEntry) -> Json {
     #("indices", json.array(entry.indices, json.int)),
     #("custom", json.string(entry.custom)),
     #("skipped", json.bool(entry.skipped)),
+    #("note", json.string(entry.note)),
     #("value", answer_value_json(q, entry)),
   ])
 }
@@ -990,7 +1056,14 @@ pub fn decode_stored_answers(
         )
         use custom <- decode.optional_field("custom", "", decode.string)
         use skipped <- decode.optional_field("skipped", False, decode.bool)
-        decode.success(AnswerEntry(selected:, indices:, custom:, skipped:))
+        use note <- decode.optional_field("note", "", decode.string)
+        decode.success(AnswerEntry(
+          selected:,
+          indices:,
+          custom:,
+          skipped:,
+          note:,
+        ))
       }
       json.parse(text, decode.dict(decode.string, entry))
       |> result.map(Some)

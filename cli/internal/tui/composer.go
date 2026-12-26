@@ -241,8 +241,8 @@ func (m *ChatModel) handleQuestionsKey(msg tea.KeyPressMsg) tea.Cmd {
 		return m.settleQuestionsCmd(false)
 	case questions.Dismiss:
 		return m.settleQuestionsCmd(true)
-	case questions.Start:
-		return m.startSuggestionCmd()
+	case questions.Start, questions.Decline, questions.SendNote:
+		return m.decideSuggestionCmd(action)
 	case questions.Compose:
 		return m.handleKeyPress(msg)
 	case questions.Quit:

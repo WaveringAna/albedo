@@ -6718,9 +6718,53 @@ paths:
       description:
         Starts the session a suggestion holds, owned by the session that
         suggested it, without a model turn. One caller can start each
-        suggestion. A start already running or done answers 409, and a failed
-        one can be tried again. The set is answered once every suggestion has a
-        session. Check the suggestion's `state` in the reply.
+        suggestion. A start already running or done answers 409, and a failed or
+        declined one can be started again. The set is answered once every
+        suggestion is started or declined. Check the suggestion's `state` in the
+        reply.
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+  /extensions/questions/sets/{set_id}/reply:
+    post:
+      operationId: replyToSuggestion
+      summary: Decline a suggested session or send a note about it
+      tags:
+        - questions
+      parameters:
+        - name: set_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestionReplyRequest'
+      responses:
+        '200':
+          description: The set, with the reply recorded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionSet'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Records the person's no, a note, or both, without starting the session.
+        A suggestion that is starting or started answers 409. The set is
+        answered once every suggestion is started or declined.
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
   /extensions/questions/sets/{set_id}/dismiss:
@@ -25077,6 +25121,7 @@ components:
             - starting
             - started
             - failed
+            - declined
         starting_at:
           type:
             - integer
@@ -25087,6 +25132,9 @@ components:
             - 'null'
         error:
           type: string
+        note:
+          type: string
+          description: What the person last wrote about the suggestion.
       required:
         - task
         - model
@@ -25099,6 +25147,7 @@ components:
         - starting_at
         - session_id
         - error
+        - note
       additionalProperties: false
     QuestionItem:
       type: object
@@ -25145,12 +25194,21 @@ components:
           type: string
         skipped:
           type: boolean
+          description:
+            True when neither an option nor an own answer was given. A note may
+            still be present.
+        note:
+          type: string
+          description:
+            What the person wrote beside the answer, or instead of one. Empty
+            when they wrote nothing.
         value: {}
       required:
         - selected
         - indices
         - custom
         - skipped
+        - note
         - value
       additionalProperties: false
     QuestionSet:
@@ -25257,6 +25315,32 @@ components:
           type: integer
           minimum: 0
           description: The suggestion's index in the set's options.
+        note:
+          type: string
+          maxLength: 4000
+          description: Added to the new session's task as the person's words.
+        via:
+          type: string
+      required:
+        - suggestion
+      additionalProperties: false
+    SuggestionReplyRequest:
+      type: object
+      description: Needs `decline`, a `note`, or both.
+      properties:
+        suggestion:
+          type: integer
+          minimum: 0
+          description: The suggestion's index in the set's options.
+        decline:
+          type: boolean
+          description: Whether the person says no to the suggestion.
+        note:
+          type: string
+          maxLength: 4000
+          description:
+            Sent to the suggesting session as the person's message, which starts
+            a turn. A decline without one waits for its next turn.
         via:
           type: string
       required:

@@ -472,6 +472,7 @@ const suggestion = (
     starting_at: null,
     session_id: null,
     error: '',
+    note: '',
     ...start,
   },
 });
@@ -510,8 +511,13 @@ questions.push({
           'only generated files conflict',
           {
             state: 'failed',
-            error: 'no version control found at /home/ana/albedo',
+            error: 'no folder at /home/ana/albedo-omp',
           },
+        ),
+        suggestion(
+          'Rebuild the trace export',
+          'untouched since october, and main has moved on',
+          { state: 'declined', note: 'not before the release' },
         ),
       ],
     },

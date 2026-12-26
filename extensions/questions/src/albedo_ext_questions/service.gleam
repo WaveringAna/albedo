@@ -30,6 +30,22 @@ fn failure(error: ledger.Error) -> api.Failure {
   }
 }
 
+fn user_sets(
+  daemon: extension.Daemon,
+  session_id: String,
+  status: String,
+) -> Result(List(types.QuestionSet), api.Failure) {
+  case status {
+    "open" ->
+      ledger.list_open_user_sets(daemon.storage, session_id)
+      |> result.map_error(failure)
+    "all" ->
+      ledger.list_all_user_sets(daemon.storage, session_id)
+      |> result.map_error(failure)
+    _ -> Error(api.invalid("status must be 'open' or 'all'"))
+  }
+}
+
 pub fn dispatch(
   daemon: extension.Daemon,
   path: List(String),
@@ -44,15 +60,7 @@ pub fn dispatch(
   case req.method, path {
     Get, ["sessions", session_id] -> {
       let status = list.key_find(query, "status") |> result.unwrap("open")
-      use sets <- result.try(case status {
-        "open" ->
-          ledger.list_open_user_sets(daemon.storage, session_id)
-          |> result.map_error(failure)
-        "all" ->
-          ledger.list_all_user_sets(daemon.storage, session_id)
-          |> result.map_error(failure)
-        _ -> Error(api.invalid("status must be 'open' or 'all'"))
-      })
+      use sets <- result.try(user_sets(daemon, session_id, status))
       Ok(api.reply(
         200,
         json.object([#("sets", json.array(sets, types.set_to_json))]),
@@ -96,18 +104,19 @@ pub fn dispatch(
       Ok(api.reply(200, types.set_to_json(settled)))
     }
     Post, ["sets", set_id, "start"] -> {
-      use #(index, via) <- result.try(
-        api.body(req, ["suggestion", "via"], {
+      use #(index, note, via) <- result.try(
+        api.body(req, ["suggestion", "note", "via"], {
           use index <- decode.field("suggestion", decode.int)
+          use note <- decode.optional_field("note", "", decode.string)
           use via <- decode.optional_field("via", "", decode.string)
-          decode.success(#(index, via))
+          decode.success(#(index, note, via))
         }),
       )
       use via <- result.try(
         types.validate_via(via) |> result.map_error(api.invalid),
       )
       use #(claimed, item, start) <- result.try(
-        ledger.claim_start(daemon.storage, set_id, index)
+        ledger.claim_start(daemon.storage, set_id, index, note)
         |> result.map_error(failure),
       )
       notify(daemon, claimed.session)
@@ -125,6 +134,31 @@ pub fn dispatch(
       )
       notify(daemon, finished.session)
       Ok(api.reply(200, types.set_to_json(finished)))
+    }
+    Post, ["sets", set_id, "reply"] -> {
+      use #(index, decline, note, via) <- result.try(
+        api.body(req, ["suggestion", "decline", "note", "via"], {
+          use index <- decode.field("suggestion", decode.int)
+          use decline <- decode.optional_field("decline", False, decode.bool)
+          use note <- decode.optional_field("note", "", decode.string)
+          use via <- decode.optional_field("via", "", decode.string)
+          decode.success(#(index, decline, note, via))
+        }),
+      )
+      use replied <- result.try(
+        ledger.reply(
+          daemon.storage,
+          daemon.inbox,
+          set_id,
+          index,
+          decline,
+          note,
+          via,
+        )
+        |> result.map_error(failure),
+      )
+      notify(daemon, replied.session)
+      Ok(api.reply(200, types.set_to_json(replied)))
     }
     Post, ["sets", set_id, "dismiss"] -> {
       use #(reason, revision, via) <- result.try(
@@ -159,6 +193,7 @@ pub fn dispatch(
     _, ["sets", _, "answer"]
     | _, ["sets", _, "dismiss"]
     | _, ["sets", _, "start"]
+    | _, ["sets", _, "reply"]
     -> Ok(api.method_not_allowed([Post], "unsupported questions method"))
     _, _ -> Error(api.Failure(404, "not_found", "unknown questions endpoint"))
   }

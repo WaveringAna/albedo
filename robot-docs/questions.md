@@ -64,9 +64,17 @@ recorded the session. In that case the session can already exist, so check the
 session list before starting it again. A worktree made for a session that did
 not start is removed.
 
+The person can write a note on a suggestion. Sent with the start, it is added to
+the new session's task. They can also decline a suggestion, with or without a
+note, which sets `start.state` to `declined`. A declined suggestion can still be
+started while the set is open. A note sent without starting or declining changes
+no state.
+
 Each started session leaves the suggesting session a `NextTurn` note, which
-never starts a turn. Dismissing the set leaves the same kind of note. The set is
-answered once every suggestion has a session.
+never starts a turn. A decline without a note and a dismissal of the set leave
+the same kind of note. A note sent without a start is a message from the person,
+so it wakes the suggesting session. The set is answered once every suggestion is
+started or declined.
 
 The built-in
 [`recent-work` skill](../apps/albedo/priv/skills/recent-work/SKILL.md) uses this
@@ -75,16 +83,21 @@ to offer work it finds in sessions, branches, and the remote.
 ## Answers
 
 An answer maps each question id to an option label, a zero-based option index, a
-list of labels and indices, free text, a `{selected, custom}` object, or null.
-Labels match without regard to case. Text that matches no option is kept as a
-custom answer. A question left out is recorded as skipped. An unknown question
-id or an index outside the options is refused. A single-select question keeps
-one option, and an option wins over custom text given with it.
+list of labels and indices, free text, a `{selected, custom, note}` object, or
+null. Labels match without regard to case. Text that matches no option is kept
+as a custom answer. A question left out is recorded as skipped. An unknown
+question id or an index outside the options is refused. A single-select question
+keeps one option, and an option wins over custom text given with it.
+
+`note` is what the person adds to an answer, up to the length of a custom
+answer. It never counts as the answer: a note with nothing chosen resolves to
+`None` with `skipped` set, and the `<answers>` block says that there was no
+choice.
 
 `questions.get(id)` returns the set with `.answers`, the selected labels,
-indices, custom text, and skipped flag for each question, and `.resolved`, one
-value for each question: a string, a list of strings for `multi`, or `None`. A
-session can read only sets it asked or was asked.
+indices, custom text, note, and skipped flag for each question, and `.resolved`,
+one value for each question: a string, a list of strings for `multi`, or `None`.
+A session can read only sets it asked or was asked.
 
 ## Delivery
 
@@ -128,7 +141,10 @@ request and resource fields.
 - `POST /sets/{set_id}/answer` and `POST /sets/{set_id}/dismiss` settle a set
   addressed to the person. Both refuse a set addressed to an agent.
 - `POST /sets/{set_id}/start` starts the suggestion at a zero-based index. The
-  reply is 200 even when the session could not start, so read `start.state`.
+  reply is 200 even when the session could not start, so read `start.state`. It
+  takes an optional `note`.
+- `POST /sets/{set_id}/reply` sends a `note` about a suggestion, declines it
+  with `decline`, or both.
 
 A settling request may carry the `revision` it read and a `via` naming the
 client. A revision that no longer matches is refused with 409. Promotion by
@@ -152,8 +168,9 @@ composer holds text. Escape folds the dock, and Tab on an empty composer or
 In the dock, digits pick options, and any other character starts the person's
 own answer, so no letter is a command. Enter moves to the next question and
 sends from the review tab or from a single question. Ctrl+Enter or Alt+Enter
-sends from anywhere. Ctrl+D dismisses the set. Page Up and Page Down still
-scroll the transcript.
+sends from anywhere. Space picks an option without sending, and the last row
+takes a note. Ctrl+D dismisses the set. Page Up and Page Down still scroll the
+transcript.
 
 [The web dock](../web/src/lib/chat/QuestionDock.svelte) sits above the composer
 and draws from the store in
@@ -163,15 +180,18 @@ answer and checkboxes for several. Digits pick options, and ↑ and ↓ walk the
 options and the field for the person's own answer, taking a single choice as
 they land on it. Enter moves to the next question and sends from the last.
 Ctrl+Enter or ⌘↵ sends from anywhere, and Escape folds the dock. Both clients
-send `{selected, custom}` objects and the revision they read. Both keep the last
-sets they read when a refresh fails.
+send `{selected, custom, note}` objects and the revision they read. Both keep
+the last sets they read when a refresh fails.
 
 A set can also settle where a client hears no notice, as on a Discord card. The
 answer still arrives as the person's message, so each client reads the open sets
 again when a message lands while it holds one.
 
 Both docks draw a set of suggestions as rows that start their session when
-pressed, by a click in the web client or by Enter or a digit in either. The
+pressed, by a click in the web client or by Enter or a digit in either. In the
+terminal, Space opens a note for the row and Ctrl+X declines it. While the note
+is open, Enter starts with it and Tab sends only the note. The web rows have a
+button for each. All text in the web dock has the size of the chat's text. The
 terminal dock returns to the composer as soon as the person types anything else.
 An empty chat offers `/recent-work` while its session has that skill, as a
 button in the web client and on Tab in the terminal client.

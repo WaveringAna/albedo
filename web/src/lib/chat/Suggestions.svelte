@@ -1,28 +1,41 @@
 <!--
-  Sessions an agent suggested. Each row is a button: choosing it has the
-  daemon start that session as the agent defined it, with no turn between.
+  Sessions an agent suggested. Pressing a row has the daemon start that
+  session as the agent defined it, with no turn between. Beside it the person
+  can say no, or write a note that goes with the start, with the no, or to the
+  agent alone.
 -->
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { QuestionSet } from '../api';
   import type { SessionQuestions } from '../runtime/questions.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
   import { homePath } from '../ui/format';
+  import Button from '../ui/parts/Button.svelte';
+  import Textarea from '../ui/parts/Textarea.svelte';
 
   let { questions, set }: { questions: SessionQuestions; set: QuestionSet } =
     $props();
+
+  /** The suggestion whose note is open, as `set:index`. */
+  let noting = $state('');
+  let noteField = $state<HTMLTextAreaElement | null>(null);
 
   const rows = $derived(
     (set.questions[0]?.options ?? []).flatMap((option, index) => {
       const start = option.start;
       if (!start) return [];
-      const asked = questions.starting.includes(`${set.id}:${index}`);
+      const key = `${set.id}:${index}`;
+      const asked = questions.starting.includes(key);
       return [
         {
           index,
+          key,
           name: option.label,
           description: option.description,
           state: asked && start.state !== 'started' ? 'starting' : start.state,
           error: start.error,
+          sent: start.note,
+          note: questions.draft(set.id, String(index)).note,
           settings: [
             start.model,
             start.effort,
@@ -36,45 +49,123 @@
       ];
     }),
   );
+
+  async function toggleNote(key: string) {
+    noting = noting === key ? '' : key;
+    await tick();
+    noteField?.focus();
+    noteField?.closest('.suggestion')?.scrollIntoView({ block: 'nearest' });
+  }
+
+  async function reply(index: number, decline: boolean) {
+    await questions.reply(set, index, decline);
+    if (!questions.error) noting = '';
+  }
 </script>
 
 <ul class="suggestions nowheel holds-wheel">
   {#each rows as row (row.index)}
-    <li>
-      <button
-        type="button"
-        class="suggestion"
-        data-state={row.state}
-        aria-disabled={row.state === 'starting' || row.state === 'started'}
-        onclick={() => void questions.start(set, row.index)}
-      >
-        <span class="main">
-          <span class="name">{row.name}</span>
-          {#if row.state === 'failed'}
-            <span class="failed" role="alert">
-              {row.error || 'it did not start'}. try again?
-            </span>
-          {:else if row.description}
-            <span class="description">{row.description}</span>
-          {/if}
-          <span class="settings">{row.settings}</span>
-        </span>
-        <span class="state" role="status">
-          {#if row.state === 'started'}
-            <Icon name="check" /><span class="sr-only">started</span>
-          {:else if row.state === 'starting'}
-            <span class="turning"><Icon name="loader" /></span><span
-              class="sr-only"
-            >
-              starting
-            </span>
-          {:else}
-            <Icon
-              name={row.state === 'failed' ? 'refresh-cw' : 'arrow-right'}
+    {@const settled = row.state === 'starting' || row.state === 'started'}
+    <li class="suggestion" data-state={row.state}>
+      <div class="row">
+        <button
+          type="button"
+          class="start"
+          aria-disabled={settled}
+          onclick={() => void questions.start(set, row.index)}
+        >
+          <span class="main">
+            <span class="name">{row.name}</span>
+            {#if row.state === 'failed'}
+              <span class="failed" role="alert">
+                {row.error || 'it did not start'}. try again?
+              </span>
+            {:else if row.description}
+              <span class="detail">{row.description}</span>
+            {/if}
+            {#if row.sent}
+              <span class="detail">your note: {row.sent}</span>
+            {/if}
+            <span class="settings">{row.settings}</span>
+          </span>
+          <span class="state" role="status">
+            {#if row.state === 'started'}
+              <Icon name="check" /><span class="sr-only">started</span>
+            {:else if row.state === 'starting'}
+              <span class="turning"><Icon name="loader" /></span><span
+                class="sr-only"
+              >
+                working
+              </span>
+            {:else if row.state === 'declined'}
+              declined
+            {:else}
+              <Icon
+                name={row.state === 'failed' ? 'refresh-cw' : 'arrow-right'}
+              />
+            {/if}
+          </span>
+        </button>
+        {#if !settled}
+          <Button
+            variant="ghost"
+            icon="pencil"
+            label="write a note about {row.name}"
+            title="Note"
+            pressed={noting === row.key}
+            onclick={() => void toggleNote(row.key)}
+          />
+          {#if row.state !== 'declined'}
+            <Button
+              variant="ghost"
+              icon="x"
+              label="decline {row.name}"
+              title="No"
+              onclick={() => void reply(row.index, true)}
             />
           {/if}
-        </span>
-      </button>
+        {/if}
+      </div>
+      {#if noting === row.key && !settled}
+        <div class="note">
+          <Textarea
+            rows={2}
+            aria-label="note about {row.name}"
+            placeholder="Anything to add?"
+            value={row.note}
+            bind:element={noteField}
+            oninput={(e) =>
+              questions.setNote(
+                set.id,
+                String(row.index),
+                (e.currentTarget as HTMLTextAreaElement).value,
+              )}
+          />
+          <div class="note-foot">
+            <Button
+              variant="ghost"
+              disabled={!row.note.trim()}
+              onclick={() => void reply(row.index, false)}
+            >
+              just send the note
+            </Button>
+            <Button
+              variant="ghost"
+              disabled={!row.note.trim()}
+              onclick={() => void reply(row.index, true)}
+            >
+              no, with the note
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!row.note.trim()}
+              onclick={() => void questions.start(set, row.index)}
+            >
+              start with the note
+            </Button>
+          </div>
+        </div>
+      {/if}
     </li>
   {/each}
 </ul>
@@ -86,38 +177,54 @@
   .suggestions {
     display: grid;
     gap: var(--space-3);
-    max-height: 340px;
+    max-height: min(480px, 50vh);
     margin: -4px;
     padding: 4px;
     overflow-y: auto;
     list-style: none;
   }
   .suggestion {
+    background: var(--raised);
+    border-radius: var(--r-lg);
+    box-shadow: var(--rise);
+  }
+  .suggestion:is([data-state='starting'], [data-state='started']) {
+    background: transparent;
+    box-shadow: none;
+  }
+  .row {
     display: flex;
     align-items: center;
+    padding-inline-end: var(--space-3);
+  }
+  .suggestion:is([data-state='starting'], [data-state='started']) .row {
+    padding-inline-end: 0;
+  }
+  .start {
+    display: flex;
+    flex: 1;
+    align-items: center;
     gap: var(--space-5);
-    width: 100%;
+    min-width: 0;
     padding: 10px 12px;
     color: var(--text);
     font: inherit;
     text-align: start;
-    background: var(--raised);
+    background: none;
     border: 0;
     border-radius: var(--r-lg);
-    box-shadow: var(--rise);
     cursor: pointer;
     transition: background-color var(--dur-quick) ease;
   }
-  .suggestion:hover {
-    background: color-mix(in oklab, var(--raised), var(--text) 4%);
+  .start:hover {
+    background: var(--hover);
   }
-  .suggestion:focus-visible {
+  .start:focus-visible {
     outline: var(--ring);
     outline-offset: var(--ring-offset);
   }
-  .suggestion[aria-disabled='true'] {
-    background: transparent;
-    box-shadow: none;
+  .start[aria-disabled='true'] {
+    background: none;
     cursor: default;
   }
   .main {
@@ -129,16 +236,21 @@
   .name {
     font-weight: var(--weight-medium);
   }
-  .suggestion[aria-disabled='true'] .name {
+  .suggestion:is(
+      [data-state='starting'],
+      [data-state='started'],
+      [data-state='declined']
+    )
+    .name {
     color: var(--muted);
   }
-  .description,
+  .detail,
   .settings,
   .failed {
     margin: 0;
     color: var(--muted);
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
     text-wrap: pretty;
+    overflow-wrap: anywhere;
   }
   .settings {
     overflow: hidden;
@@ -156,6 +268,16 @@
   }
   .suggestion[data-state='started'] .state {
     color: var(--success);
+  }
+  .note {
+    display: grid;
+    gap: var(--space-3);
+    padding: 0 12px 10px;
+  }
+  .note-foot {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .turning {
     display: inline-flex;
