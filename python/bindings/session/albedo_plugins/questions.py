@@ -148,6 +148,28 @@ async def ask(
     return await _settle("questions.ask", payload)
 
 
+def _checked_suggestion(suggestion: Mapping[str, object]) -> dict[str, object]:
+    """A copy of one suggestion with its folder resolved. Raises `TypeError` for
+    an unknown key or a missing name, task or model."""
+    item = dict(suggestion)
+    if unknown := item.keys() - _SUGGESTION_KEYS:
+        raise TypeError(
+            f"questions.suggest: unknown keys {sorted(unknown)}; "
+            f"use {sorted(_SUGGESTION_KEYS)}"
+        )
+    for key in ("name", "task", "model"):
+        value = item.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise TypeError(
+                f"questions.suggest: each suggestion needs {key!r} as text"
+                + ("; see agents.models()" if key == "model" else "")
+            )
+    cwd = item.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        item["cwd"] = _folder(cwd)
+    return item
+
+
 class Questions:
     """Manage structured question sets asked by or addressed to this session."""
 
@@ -182,23 +204,7 @@ class Questions:
             raise TypeError("questions.suggest: suggestions must be a list of dicts")
         if not isinstance(title, str):
             raise TypeError("questions.suggest: title must be str")
-        offered = [dict(item) for item in suggestions]
-        for item in offered:
-            if unknown := item.keys() - _SUGGESTION_KEYS:
-                raise TypeError(
-                    f"questions.suggest: unknown keys {sorted(unknown)}; "
-                    f"use {sorted(_SUGGESTION_KEYS)}"
-                )
-            for key in ("name", "task", "model"):
-                value = item.get(key)
-                if not isinstance(value, str) or not value.strip():
-                    raise TypeError(
-                        f"questions.suggest: each suggestion needs {key!r} as text"
-                        + ("; see agents.models()" if key == "model" else "")
-                    )
-            cwd = item.get("cwd")
-            if isinstance(cwd, str) and cwd:
-                item["cwd"] = _folder(cwd)
+        offered = [_checked_suggestion(item) for item in suggestions]
         return await _settle(
             "questions.suggest", {"suggestions": offered, "title": title}
         )
