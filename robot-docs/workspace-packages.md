@@ -305,6 +305,14 @@ Two packages hold OAuth client and JWT signing primitives:
   signature. A bad key returns a typed `InvalidKey`. The package binds
   `public_key` from Gleam.
 
+### Local models
+
+- [`albedo_local_models`](../packages/albedo_local_models/README.md) finds a
+  pinned Hugging Face model in albedo's own folder or a Hugging Face cache, or
+  downloads and verifies it. `look` reads sizes only, and `ensure` returns
+  verified paths for [`albedo-model`](../native/model/README.md) to run. Nothing
+  in the daemon uses it yet.
+
 ### Extension SDK
 
 `albedo_sdk` holds the extension, plugin, command, tool, storage, settings,
@@ -667,6 +675,7 @@ aws_sigv4           (none)
 aws_event_stream    (none)
 albedo_model     -> albedo_http, albedo_json, albedo_process, albedo_protect
 albedo_model_stream -> albedo_clock, albedo_http, albedo_model
+albedo_local_models -> albedo_bytes, albedo_file, albedo_http
 albedo_openai    -> albedo_bytes, albedo_http, albedo_json, albedo_model,
                     albedo_model_stream, albedo_sse
 albedo_anthropic -> albedo_json, albedo_model, albedo_model_stream
@@ -684,7 +693,7 @@ albedo_rolling   -> albedo_model, albedo_sdk, albedo_sqlite
 albedo_questions -> albedo_bytes, albedo_clock, albedo_sdk, albedo_sqlite
 albedo_ext_<dir> -> albedo_sdk, and the general packages, provider packages
                     and shared libraries its gleam.toml names
-albedo           -> every package above
+albedo           -> every package above except albedo_local_models
 ```
 
 The shared libraries have these users:

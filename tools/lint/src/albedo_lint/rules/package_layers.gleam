@@ -67,8 +67,8 @@ fn tier_of(package: String) -> Result(Int, Nil) {
     // Tier 3: file, SQLite, HTTP API wire, and provider-neutral model
     // contracts (Tiers 0..2)
     "albedo_file" | "albedo_model" | "albedo_sqlite" | "albedo_wire" -> Ok(3)
-    // Tier 4: streaming model pump (Tiers 0..3)
-    "albedo_model_stream" -> Ok(4)
+    // Tier 4: streaming model pump and local model files (Tiers 0..3)
+    "albedo_local_models" | "albedo_model_stream" -> Ok(4)
     // Tier 5: provider wire protocols (Tiers 0..4)
     "albedo_anthropic" | "albedo_gemini" | "albedo_openai" -> Ok(5)
     // Tier 6: OpenCode shared provider wire over OpenAI (Tiers 0..5)

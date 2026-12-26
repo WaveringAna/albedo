@@ -1,0 +1,21 @@
+name = "albedo_local_models"
+version = "0.1.0"
+description = "Finds a pinned Hugging Face model on this machine, or downloads and verifies it"
+# The albedo repository's licence; see robot-docs/workspace-packages.md.
+licences = ["AGPL-3.0-only"]
+gleam = ">= 1.19.0"
+target = "erlang"
+
+[dependencies]
+gleam_stdlib = ">= 1.0.0 and < 2.0.0"
+gleam_crypto = ">= 1.0.0 and < 2.0.0"
+albedo_bytes = { path = "../albedo_bytes" }
+albedo_file = { path = "../albedo_file" }
+albedo_http = { path = "../albedo_http" }
+
+[dev_dependencies]
+albedo_env = { path = "../albedo_env" }
+gleam_erlang = ">= 1.3.0 and < 2.0.0"
+gleam_http = ">= 4.4.0 and < 5.0.0"
+gleeunit = ">= 1.0.0 and < 2.0.0"
+mist = { path = "../../vendor/mist" }

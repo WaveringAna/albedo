@@ -992,7 +992,7 @@ upward edges:
 | 1    | `albedo_bytes`, `albedo_clock`, `albedo_jwt`                                                                                  | Same package and tier 0    |
 | 2    | `albedo_http`, `albedo_json`, `albedo_oauth`, `albedo_ports`, `albedo_process`, `albedo_property`, `albedo_sse`, `albedo_web` | Same package and tiers 0–1 |
 | 3    | `albedo_file`, `albedo_model`, `albedo_sqlite`, `albedo_wire`                                                                 | Same package and tiers 0–2 |
-| 4    | `albedo_model_stream`                                                                                                         | Same package and tiers 0–3 |
+| 4    | `albedo_local_models`, `albedo_model_stream`                                                                                  | Same package and tiers 0–3 |
 | 5    | `albedo_anthropic`, `albedo_gemini`, `albedo_openai`                                                                          | Same package and tiers 0–4 |
 | 6    | `albedo_opencode`                                                                                                             | Same package and tiers 0–5 |
 | 7    | `albedo_sdk`                                                                                                                  | Same package and tiers 0–6 |
