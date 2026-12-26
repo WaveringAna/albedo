@@ -171,8 +171,13 @@ def test_a_chosen_suggestion_starts_its_session_without_a_turn() -> None:
     def dispatch(request: dict[str, Any]) -> object:
         raw = json.dumps(request["input"])
         if "You are peer agent" in raw:
+            result = "PARSER-RESULT" if "PARSER-BRIEF" in raw else "WORKTREE-RESULT"
+            if result in raw:
+                return text("done")
+            if "You owe a reply to" in raw:
+                return python(f"await mail.submit({session!r}, {result!r})")
             peers.append(raw)
-            return text("done")
+            return text("finished, and forgot to answer")
         nonlocal turns
         turns += 1
         seen.append(raw)
@@ -213,9 +218,18 @@ await questions.suggest([
         # Both clients list it in the chat that suggested it.
         listed = api_json(app, "GET", f"/sessions?started_by={session}")
         assert [item["id"] for item in listed["items"]] == [peer]
-        # It owes the suggesting session no answer, which would wake that session.
+        # A session that stops without answering is told that it owes the
+        # answer, which wakes the suggesting session. The start gave no turn.
+        wait_until(
+            lambda: "PARSER-RESULT" in seen[-1],
+            seconds=30,
+            message="the first result did not reach the suggesting session",
+        )
+        app.idle(session)
+        assert all("PARSER-RESULT" in raw for raw in seen[asked:])
         assert len(peers) == 1
         assert "PARSER-BRIEF" in peers[0]
+        asked = turns
 
         # A second choice of the same suggestion starts nothing.
         with pytest.raises(HTTPError) as twice:
@@ -234,14 +248,17 @@ await questions.suggest([
         )
         third = isolated["questions"][0]["options"][1]["start"]
         assert third["state"] == "started", third
-        app.idle(third["session_id"])
+        wait_until(
+            lambda: "WORKTREE-RESULT" in seen[-1],
+            seconds=30,
+            message="the second result did not reach the suggesting session",
+        )
+        app.idle(session)
+        assert all("WORKTREE-RESULT" in raw for raw in seen[asked:])
         assert "WORKTREE-BRIEF" in peers[1]
         assert "ONLY-THE-LEXER" in peers[1]
         assert isolated["status"] == "open"
-
-        # Neither choice gave the suggesting session a turn.
-        app.idle(session)
-        assert turns == asked
+        asked = turns
 
         # A note alone decides nothing and is the user's message to the agent.
         reply = path.removesuffix("start") + "reply"

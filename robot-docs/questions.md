@@ -52,9 +52,9 @@ claims it in the ledger, and
 [`starting.run`](../extensions/questions/src/albedo_ext_questions/starting.gleam)
 starts the stored session through the
 [coordinator](agent-sessions.md#starting-agents) as a root peer owned by the
-suggesting session. No model turn runs in between. Unlike a peer from
-`agents.start`, it owes the suggesting session no answer, since the answer would
-wake that session. It reports to the person in its own chat.
+suggesting session. No model turn runs in between. Like a peer from
+`agents.start`, it owes the suggesting session an answer. The answer arrives as
+mail and wakes that session, which tells the person what came of the work.
 
 The option's `start.state` moves from `ready` to `starting`, then to `started`
 with its `session_id` or to `failed` with an `error`. A claim lets one caller

@@ -13,13 +13,20 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-/// Ends the brief of a chosen session, which works for the person who chose
-/// it. An answer to the suggesting session would only wake it.
-const chosen =
-  "\n\nThe user chose to start this session from a suggestion and reads it directly. Report here. The session that suggested it does not wait for an answer."
+/// Ends the brief of a chosen session, which works for the session that
+/// suggested it. That session talks to the person.
+fn chosen(caller: String) -> String {
+  "\n\nThe user chose to start this work, which session "
+  <> caller
+  <> " suggested. Work for that session. Take questions and blockers to it with `await mail.request(\""
+  <> caller
+  <> "\", question)`, and always finish by sending it your result with `await mail.submit(\""
+  <> caller
+  <> "\", result)`, also after it has answered a question. It tells the user. The user can also read this chat and write to you here."
+}
 
 /// Starts the root peer `start` describes, owned by the session that
-/// suggested it, as `agents.start` does. It owes that session no answer.
+/// suggested it, as `agents.start` does, and owes that session an answer.
 /// Returns the new session's ID.
 pub fn run(
   daemon: extension.Daemon,
@@ -66,7 +73,7 @@ fn start_at(
     daemon.control,
     session_control.Peer(
       caller:,
-      task: start.task <> chosen <> note(start),
+      task: start.task <> chosen(caller) <> note(start),
       name:,
       model: start.model,
       cwd:,
@@ -75,7 +82,6 @@ fn start_at(
       tier: start.tier,
       prompts: None,
       assistant_name: None,
-      answered: False,
     ),
   )
   |> result.map(fn(info) { info.id })
