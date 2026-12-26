@@ -3,6 +3,7 @@
 package started
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -66,11 +67,12 @@ func (s List) Working() bool {
 	return slices.ContainsFunc(s.sessions, daemon.StartedSession.Working)
 }
 
-// SamePlaces reports whether other puts the same rows in the same places, so
-// that only what the rows say can differ.
+// SamePlaces reports whether other puts the same rows in the same places and
+// has the same sessions closed out, so that only what the rows say can differ:
+// closing one out also crosses it off in the messages that link to it.
 func (s List) SamePlaces(other List) bool {
 	return slices.EqualFunc(s.sessions, other.sessions, func(a, b daemon.StartedSession) bool {
-		return a.ID == b.ID && a.CreatedAtMs() == b.CreatedAtMs()
+		return a.ID == b.ID && a.CreatedAtMs() == b.CreatedAtMs() && a.ClosedOut() == b.ClosedOut()
 	})
 }
 
@@ -128,7 +130,10 @@ func (s List) Row(session daemon.StartedSession, width int) string {
 	if session.Status.BlockingReason != "" {
 		stateStyle = chrome.DefaultStyles.Warning
 	}
-	const lead = "↳ "
+	lead := "↳ "
+	if session.ClosedOut() {
+		lead = "✓ "
+	}
 	room := max(1, width-ansi.StringWidth(lead)-ansi.StringWidth(mark))
 	facts := ""
 	if model != "" {
@@ -141,8 +146,8 @@ func (s List) Row(session daemon.StartedSession, width int) string {
 		facts += ansi.Truncate(" · "+doing, left, "…")
 	}
 	nameStyle := chrome.DefaultStyles.Bold
-	if session.Closed {
-		nameStyle = chrome.DefaultStyles.Muted
+	if session.ClosedOut() {
+		nameStyle = chrome.DefaultStyles.Muted.Strikethrough(true)
 	}
 	row := style(lead, chrome.DefaultStyles.Busy.Render) + style(name, nameStyle.Render) +
 		style(mark, chrome.DefaultStyles.Agent.Render) + style(facts, stateStyle.Render)
@@ -162,6 +167,52 @@ func stateOf(session daemon.StartedSession) (state, detail string) {
 		return "working", chrome.SingleLine(session.Doing)
 	case session.Closed:
 		return "closed", ""
+	case session.ClosedOut():
+		return "archived", ""
 	}
 	return "idle", ""
+}
+
+var (
+	// sessionLink is a link to a session as a message writes it.
+	sessionLink = regexp.MustCompile(`\[([^\[\]\n]+)\]\(session:([\w-]+)\)`)
+	listItem    = regexp.MustCompile(`^(\s*(?:[-*+]|\d{1,9}[.)])\s+)(\S.*)$`)
+	fenceLine   = regexp.MustCompile("^\\s*(?:```|~~~)")
+)
+
+// Link writes the session links of a message's Markdown as the terminal shows
+// them: the session's name, ticked once it is closed out. A list item is
+// crossed off once every session it links to is.
+func (s List) Link(text string) string {
+	if !strings.Contains(text, "](session:") {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	fenced := false
+	for i, line := range lines {
+		if fenceLine.MatchString(line) {
+			fenced = !fenced
+		}
+		links := sessionLink.FindAllStringSubmatch(line, -1)
+		if fenced || len(links) == 0 {
+			continue
+		}
+		done := func(link []string) bool {
+			session, ok := s.Find(link[2])
+			return ok && session.ClosedOut()
+		}
+		item := listItem.FindStringSubmatch(line)
+		if item != nil && !slices.ContainsFunc(links, func(link []string) bool { return !done(link) }) {
+			lines[i] = item[1] + "✓ ~~" + sessionLink.ReplaceAllString(item[2], "$1") + "~~"
+			continue
+		}
+		lines[i] = sessionLink.ReplaceAllStringFunc(line, func(found string) string {
+			link := sessionLink.FindStringSubmatch(found)
+			if done(link) {
+				return "✓ ~~" + link[1] + "~~"
+			}
+			return "**" + link[1] + "**"
+		})
+	}
+	return strings.Join(lines, "\n")
 }

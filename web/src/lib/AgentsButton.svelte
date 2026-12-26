@@ -1,141 +1,104 @@
 <script lang="ts">
   import type { Session } from './api';
-  import { pokeFamily, stateOf, watchFamily } from './sessions/agents';
-  import { descendants, ranksOf } from './transcript/agentTree';
-  import { ago } from './ui/format';
-  import MenuButton from './MenuButton.svelte';
+  import {
+    pokeFamily,
+    pokeStarted,
+    stateOf,
+    watchFamily,
+    watchStarted,
+  } from './sessions/agents';
+  import { gather } from './sessions/overview';
+  import { descendants } from './transcript/agentTree';
   import Icon from './ui/foundation/Icon.svelte';
+  import Button from './ui/parts/Button.svelte';
 
-  // The agents a session started, below the one the window shows: a branching
-  // icon, with how many are working, that lists them (closed ones too) and
-  // opens the tree of the whole family. Nothing shows until the session has
-  // started an agent.
+  // Opens the overview of what a session started, with how many of them are
+  // working. Nothing shows until the session has started one.
   let {
     sessionId,
     rootId,
     busy = false,
     up = false,
-    inline = false,
     onopen,
-    ontree,
   }: {
     sessionId: string;
     rootId: string;
     busy?: boolean;
+    /** Under the composer, where it reads as one of the composer's chips. */
     up?: boolean;
-    inline?: boolean;
-    onopen: (agent: Session) => void;
-    ontree: () => void;
+    onopen: () => void;
   } = $props();
   let family = $state.raw<Session[]>([]);
-  let listed = $state(false);
-  // Working first, then by latest turn; the order holds while the list is open, so no row moves under the pointer.
-  let settled = new Map<string, number[]>();
-  const ranks = $derived(
-    (settled = ranksOf(
-      family,
-      (agent) => stateOf(agent) === 'working',
-      listed ? settled : undefined,
-    )),
-  );
-  const agents = $derived(
-    descendants(family, sessionId, (agent) => ranks.get(agent.id) ?? []),
-  );
-  /** How far down the family this window's own session is, so the list indents what is below it, not what is below the root. */
-  const own = $derived(
-    family.find((session) => session.id === sessionId)?.depth ?? 0,
-  );
+  let started = $state.raw<Session[]>([]);
+  const listed = $derived(gather(descendants(family, sessionId), started));
   const working = $derived(
-    agents.filter((agent) => stateOf(agent) === 'working').length,
+    listed.filter((session) => stateOf(session) === 'working').length,
+  );
+  const label = $derived(
+    working
+      ? `sessions this one started, ${working} working`
+      : 'sessions this one started',
   );
 
-  $effect(() => watchFamily(rootId, (found) => found && (family = found)));
+  $effect(() => {
+    family = [];
+    return watchFamily(rootId, (found) => found && (family = found));
+  });
+  $effect(() => {
+    started = [];
+    return watchStarted(sessionId, (found) => found && (started = found));
+  });
 
-  // The root starts its agents during a turn, so its turn starting or ending is when to look, not a long wait later.
-  // An agent's own turns follow from a read, which is already the look.
+  // A session starts others during a turn, so its turn starting or ending is when to look, not a long wait later.
   let turn: boolean | undefined;
   $effect(() => {
-    if (sessionId === rootId && turn !== undefined && turn !== busy)
+    if (turn !== undefined && turn !== busy) {
       pokeFamily(rootId);
+      pokeStarted(sessionId);
+    }
     turn = busy;
   });
 </script>
 
-{#if agents.length || inline}
-  <MenuButton
-    label="agents"
-    count={working}
-    live={working > 0}
-    {up}
-    {inline}
-    bind:open={listed}
-  >
-    {#snippet icon()}<Icon name="git-fork" />{/snippet}
-    <li class="tree" data-chip-target="agents:{rootId}">
-      <button class="open" onclick={() => ((listed = false), ontree())}>
-        <span class="name">open tree</span>
-        <span class="state">
-          {agents.length}
-          {agents.length === 1 ? 'agent' : 'agents'}
-        </span>
-      </button>
-    </li>
-    {#each agents as agent (agent.id)}
-      <li data-chip-target="session:{agent.id}">
-        <button onclick={() => ((listed = false), onopen(agent))}>
-          <span
-            class="name"
-            title="{agent.name || 'untitled session'} · {agent.model ??
-              'no model yet'}"
-            style:padding-left="{(agent.depth - own - 1) * 12}px"
-          >
-            {agent.name || 'untitled session'}
-          </span>
-          <span class="state" class:working={stateOf(agent) === 'working'}>
-            {stateOf(agent)}
-          </span>
-          <span class="when">{ago(agent.activity_at)}</span>
-        </button>
-      </li>
-    {/each}
-  </MenuButton>
+{#if listed.length}
+  <span class="agents nodrag" class:live={working > 0} class:chip={up}>
+    <Button
+      variant="ghost"
+      size="sm"
+      aria-label={label}
+      title={label}
+      onclick={onopen}
+    >
+      <Icon name="message-circle" />
+      {#if working}<span class="count">{working}</span>{/if}
+    </Button>
+  </span>
 {/if}
 
 <style>
-  .name {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+  .agents {
+    display: inline-flex;
   }
-  .state {
-    color: var(--muted);
-    font-size: calc(var(--type-sm) * var(--ui-scale));
-    white-space: nowrap;
+  /* The same insets as the menu buttons beside it (MenuButton.svelte). */
+  .agents :global(.btn) {
+    padding-inline: calc((var(--h) - 14px) / 2);
   }
-  .state.working {
+  .agents :global(.btn:has(> svg:only-child)) {
+    width: var(--h);
+    padding: 0;
+  }
+  .agents :global(.btn > svg) {
+    --icon: 14px;
+  }
+  .agents.live :global(.btn) {
     color: var(--accent);
   }
-  /* Opening the tree is an action, not one of the agents: it stays on top and reads as a button. */
-  .tree {
-    position: sticky;
-    top: 0;
-    z-index: 1;
-    padding-bottom: var(--space-2);
-    background: var(--rows-ground, var(--raised));
+  .agents.chip :global(.btn) {
+    gap: var(--space-3);
+    line-height: 1;
   }
-  .tree > .open {
-    color: var(--accent);
-    background: var(--accent-soft);
-  }
-  @media (hover: hover) {
-    .tree > .open:hover {
-      background: color-mix(in oklab, var(--accent-soft), var(--accent) 8%);
-    }
-  }
-  /* the tree row has no time, so its count ends where the rows' times end */
-  .tree .state {
-    grid-column: 2 / -1;
-    justify-self: end;
-    color: inherit;
+  .count {
+    font-weight: var(--weight-regular);
+    font-variant-numeric: tabular-nums;
   }
 </style>

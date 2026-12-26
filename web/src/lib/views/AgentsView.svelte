@@ -1,673 +1,485 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
-  import type { Session } from '../api';
-  import { stateOf, watchFamily } from '../sessions/agents';
-  import {
-    BAR,
-    CARD,
-    fitView,
-    hoverLineage,
-    layoutTree,
-    ranksOf,
-    shapeOf,
-    withoutInactive,
-    type Placed,
-  } from '../transcript/agentTree';
-  import { boards } from '../board/boards.svelte';
-  import { busy } from '../transcript/live.svelte';
+  import { listArtifacts, type Artifact, type Session } from '../api';
   import LiveFace from '../LiveFace.svelte';
+  import { serviceEnabled } from '../runtime/services.svelte';
+  import {
+    markOf,
+    pokeFamily,
+    pokeStarted,
+    sayingOf,
+    stateOf,
+    watchFamily,
+    watchStarted,
+  } from '../sessions/agents';
+  import {
+    gather,
+    overviewGroups,
+    type OverviewRow,
+    type SessionState,
+  } from '../sessions/overview';
+  import { sessions } from '../sessions/sessions.svelte';
+  import { descendants } from '../transcript/agentTree';
+  import { ago } from '../ui/format';
+  import { modelName } from '../ui/modelEffort';
+  import Icon from '../ui/foundation/Icon.svelte';
   import Button from '../ui/parts/Button.svelte';
-  import { shortModelId } from '../ui/format';
-  import { pixels, zoomFactor } from '../ui/wheel';
+  import Input from '../ui/parts/Input.svelte';
 
-  // One family as a tree: active branches growing right, closed folds and
-  // finished branches balanced left, with closed leaf sets folded per parent
-  // into a `▸ N closed agents` deck that unfolds in place without shrinking
-  // the active view. Hovering any card highlights its ancestor chain and
-  // steps down gently across descendant depths.
+  // Everything one session started, in one list: its agents however deep, and
+  // the sessions of their own it or a click began. Grouped by whether each is
+  // working, idle or closed out, with what each is doing, its model and the
+  // artifacts it made. The same list fills a board window, an undocked chip
+  // and the phone's page.
   let {
     sessionId,
     onopen,
-    onfit,
+    onartifact,
   }: {
     sessionId: string;
-    onopen: (agent: Session) => void;
-    onfit?: (content: { width: number; height: number }) => void;
+    onopen: (session: Session) => void;
+    onartifact: (artifact: Artifact) => void;
   } = $props();
 
-  /** The room around the tree when it is fitted. */
-  const PAD = 48;
-  /** Inside a card, either side. */
-  const CARD_PAD = 12;
-  /** How far a view may zoom, how far fitting may enlarge it, and the size the window is made for it at. */
-  const SCALE = { min: 0.25, max: 2.5, fit: 1.35, home: 1.15 };
+  /** How many artifacts the strip shows before "all". */
+  const STRIP = 4;
 
-  let family = $state.raw<Session[]>([]);
-  let loaded = $state(false);
+  const own = $derived(sessions.byId.get(sessionId));
+  const rootId = $derived(own?.root_id ?? sessionId);
+  let family = $state.raw<Session[] | null>(null);
+  let started = $state.raw<Session[] | null>(null);
   let failed = $state(false);
-  let surface = $state<HTMLElement>();
-  let box = $state({ width: 0, height: 0 });
-  let view = $state({ x: 0, y: 0, k: 1 });
-  let fitted = true;
-  let drag = $state<{
-    x: number;
-    y: number;
-    at: { x: number; y: number };
-  } | null>(null);
-  let expanded = $state.raw<Set<string>>(new Set());
-  let hoveredId = $state<string | null>(null);
+  let artifacts = $state.raw<Artifact[]>([]);
+  let query = $state('');
+  let everyArtifact = $state(false);
+  // Closed sessions wait folded; a search looks in every group.
+  let folded = $state<Record<SessionState, boolean>>({
+    working: false,
+    idle: false,
+    closed: true,
+  });
 
-  $effect(() =>
-    watchFamily(sessionId, (found) => {
+  $effect(() => {
+    if (!own && sessions.loaded) void sessions.ensure(sessionId);
+  });
+  $effect(() => {
+    family = null;
+    return watchFamily(rootId, (found) => {
       if (found) family = found;
-      loaded = !!found;
       failed = !found;
-    }),
-  );
-
-  // How wide a card wants to be: as wide as its name and short model or activity
-  // snippet (up to a limit), measured in the fonts the card is drawn in.
-  let fonts = $state(0);
-  let ruler: CanvasRenderingContext2D | null = null;
-  $effect(() => {
-    document.fonts?.ready.then(() => fonts++);
-  });
-
-  function shortModel(model: string | null | undefined): string {
-    if (!model) return 'no model yet';
-    return shortModelId(model).replace(/^claude-/, '');
-  }
-
-  function snippetOf(session: Session, hideModel = false): string {
-    const progress = session.current_progress?.findLast((item) =>
-      item.title?.trim(),
-    );
-    if (progress?.title) return progress.title.trim();
-    const line = session.activity?.lines.findLast((item) => item.text.trim());
-    if (line?.text) return line.text.trim();
-    if (session.role?.trim()) return session.role.trim();
-    if (hideModel) return 'starting…';
-    return shortModel(session.model);
-  }
-
-  function makeWanted() {
-    fonts;
-    ruler ??= document.createElement('canvas').getContext('2d');
-    if (!surface || !ruler) return () => CARD.minWidth;
-    const style = getComputedStyle(surface);
-    const sans = style.fontFamily;
-    const mono = style.getPropertyValue('--mono');
-    const measure = (text: string, font: string) => {
-      ruler!.font = font;
-      return ruler!.measureText(text).width;
-    };
-    return (session: Session) => {
-      const name = measure(
-        session.name || 'untitled session',
-        `500 12px ${sans}`,
-      );
-      if (session.id.startsWith('fold:')) {
-        const sub = measure(shortModel(session.model), `10px ${mono}`);
-        return Math.max(name, sub) + CARD_PAD * 2 + 16;
-      }
-      const tag = measure(shortModel(session.model), `10px ${mono}`);
-      const top = name + (session.closed ? 16 : Math.max(48, tag + 14));
-      const sub = session.closed
-        ? 0
-        : Math.min(220, measure(snippetOf(session), `11px ${sans}`));
-      return Math.max(top, sub) + CARD_PAD * 2 + 8;
-    };
-  }
-
-  const HIDE_KEY = 'albedo.agents.hideInactive';
-  const remembered = () => {
-    try {
-      return localStorage.getItem(HIDE_KEY) === '1';
-    } catch {
-      return false;
-    }
-  };
-  let hideInactive = $state(remembered());
-  function toggleInactive() {
-    hideInactive = !hideInactive;
-    try {
-      localStorage.setItem(HIDE_KEY, hideInactive ? '1' : '0');
-    } catch {
-      // Not remembered, still applied.
-    }
-  }
-  const active = $derived(
-    withoutInactive(
-      family,
-      sessionId,
-      (session) => stateOf(session) === 'working',
-    ),
-  );
-  const hasInactive = $derived(active.length < family.length);
-  const shownFamily = $derived(hideInactive ? active : family);
-  const hidden = $derived(family.length - shownFamily.length);
-
-  // Siblings go working first, then by their latest turn; the order holds while a card is hovered.
-  let settled = new Map<string, number[]>();
-  const holding = $derived(hoveredId !== null);
-  const ranks = $derived(
-    (settled = ranksOf(family, busy, holding ? settled : undefined)),
-  );
-  const tree = $derived(
-    layoutTree(
-      shownFamily,
-      sessionId,
-      makeWanted(),
-      expanded,
-      (session) => ranks.get(session.id) ?? [],
-    ),
-  );
-  const lineage = $derived(hoverLineage(tree.nodes, hoveredId));
-  const working = $derived(
-    new Set(family.filter(busy).map((session) => session.id)),
-  );
-  // The agents that have a window on this board.
-  const shown = $derived(
-    new Set(
-      boards.board?.list.flatMap((node) =>
-        node.type === 'session' ? [node.data.sessionId] : [],
-      ) ?? [],
-    ),
-  );
-
-  // The window sizes itself to hold the active/core tree (`fitBox`, ignoring unfolded closed pills) with its room around it.
-  $effect(() => {
-    if (tree.nodes.length) {
-      onfit?.({
-        width: tree.fitBox.width * SCALE.home + PAD * 2,
-        height: tree.fitBox.height * SCALE.home + PAD * 2 + BAR,
-      });
-    }
-  });
-
-  const unscale = () =>
-    surface && surface.clientWidth
-      ? surface.getBoundingClientRect().width / surface.clientWidth
-      : 1;
-
-  function fit() {
-    if (!tree.nodes.length || !box.width || !box.height) return;
-    view = fitView(box, tree.fitBox, PAD, BAR, SCALE.min, SCALE.fit);
-    fitted = true;
-  }
-
-  $effect(() => {
-    tree;
-    box.width;
-    box.height;
-    if (fitted) fit();
-  });
-
-  const AUTO_KEY = 'albedo.agents.autoFit';
-  const rememberedAuto = () => {
-    try {
-      return localStorage.getItem(AUTO_KEY) !== '0';
-    } catch {
-      return true;
-    }
-  };
-  let auto = $state(rememberedAuto());
-  function toggleAuto() {
-    auto = !auto;
-    try {
-      localStorage.setItem(AUTO_KEY, auto ? '1' : '0');
-    } catch {
-      // Not remembered, still applied.
-    }
-    if (auto) fit();
-  }
-  let shape = '';
-  $effect(() => {
-    const now = shapeOf(tree.nodes);
-    if (now !== shape && shape !== '' && auto) untrack(fit);
-    shape = now;
-  });
-
-  function toggleFold(node: Placed) {
-    if (!node.fold) return;
-    const prevX = node.x;
-    const prevY = node.y;
-    const parentId = node.fold.parentId;
-    const next = new Set(expanded);
-    if (next.has(parentId)) next.delete(parentId);
-    else next.add(parentId);
-    expanded = next;
-    fitted = false;
-    queueMicrotask(() => {
-      const after = tree.nodes.find((candidate) => candidate.id === node.id);
-      if (after) {
-        view = {
-          ...view,
-          x: view.x + (prevX - after.x) * view.k,
-          y: view.y + (prevY - after.y) * view.k,
-        };
-      }
     });
-  }
-
-  function zoomAt(factor: number, point: { x: number; y: number }) {
-    const k = Math.min(SCALE.max, Math.max(SCALE.min, view.k * factor));
-    const ratio = k / view.k;
-    view = {
-      k,
-      x: point.x - (point.x - view.x) * ratio,
-      y: point.y - (point.y - view.y) * ratio,
-    };
-    fitted = false;
-  }
-
-  const zoomBy = (factor: number) =>
-    zoomAt(factor, { x: box.width / 2, y: box.height / 2 });
-
+  });
   $effect(() => {
-    if (!surface) return;
-    const element = surface;
-    const wheel = (event: WheelEvent) => {
-      if (event.defaultPrevented) return;
-      event.preventDefault();
-      const scale = unscale();
-      if (event.ctrlKey || event.metaKey) {
-        const rect = element.getBoundingClientRect();
-        zoomAt(zoomFactor(event), {
-          x: (event.clientX - rect.left) / scale,
-          y: (event.clientY - rect.top) / scale,
-        });
-      } else {
-        view = {
-          ...view,
-          x: view.x - pixels(event, event.deltaX) / scale,
-          y: view.y - pixels(event, event.deltaY) / scale,
-        };
-        fitted = false;
-      }
-    };
-    element.addEventListener('wheel', wheel, { passive: false });
-    return () => element.removeEventListener('wheel', wheel);
+    started = null;
+    return watchStarted(sessionId, (found) => {
+      if (found) started = found;
+      failed = !found;
+    });
   });
 
-  function grab(event: PointerEvent) {
-    if (event.button !== 0 || (event.target as Element).closest('button'))
+  const listed = $derived(
+    gather(descendants(family ?? [], sessionId), started ?? []),
+  );
+  /** The agent's own starter, so its overview leads back up. */
+  const parent = $derived(
+    own?.parent_id
+      ? family?.find((session) => session.id === own.parent_id)
+      : undefined,
+  );
+
+  // Artifacts are read when the list opens and whenever a session in it
+  // starts or ends a turn, since a turn is what makes one.
+  const artifactsOn = $derived(serviceEnabled('artifacts'));
+  const turns = $derived(
+    listed.map((session) => `${session.id}:${stateOf(session)}`).join(),
+  );
+  $effect(() => {
+    if (!artifactsOn) {
+      artifacts = [];
       return;
-    // Pointer capture alone still lets the browser extend a selection into other windows.
-    event.preventDefault();
-    drag = { x: event.clientX, y: event.clientY, at: { x: view.x, y: view.y } };
-    (event.currentTarget as Element).setPointerCapture(event.pointerId);
+    }
+    void turns;
+    const reading = new AbortController();
+    listArtifacts({ signal: reading.signal }).then(
+      (found) => {
+        if (!reading.signal.aborted) artifacts = found;
+      },
+      () => {},
+    );
+    return () => reading.abort();
+  });
+  const made = $derived.by(() => {
+    const ids = new Set([sessionId, ...listed.map((session) => session.id)]);
+    return artifacts.filter((artifact) => ids.has(artifact.session_id));
+  });
+
+  // Under the pointer the order holds, so no row moves as it is clicked.
+  let held = $state.raw<string[]>([]);
+  const groups = $derived(
+    overviewGroups(listed, { state: stateOf, query, artifacts: made, held }),
+  );
+  function hold() {
+    held = groups.flatMap((group) => group.rows.map((row) => row.session.id));
   }
 
-  function move(event: PointerEvent) {
-    if (!drag) return;
-    const scale = unscale();
-    view = {
-      ...view,
-      x: drag.at.x + (event.clientX - drag.x) / scale,
-      y: drag.at.y + (event.clientY - drag.y) / scale,
-    };
-    fitted = false;
+  async function archive(session: Session, archived: boolean) {
+    await sessions.mark(session.id, { archived });
+    pokeFamily(rootId);
+    pokeStarted(sessionId);
   }
+
+  const nameOf = (session: Session) => session.name || 'untitled session';
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions (only holds the order still; the rows are the controls) -->
 <div
-  class="tree nowheel holds-wheel zooms-itself"
-  class:moving={drag !== null}
-  bind:this={surface}
-  bind:clientWidth={box.width}
-  bind:clientHeight={box.height}
-  role="presentation"
-  onpointerdown={grab}
-  onpointermove={move}
-  onpointerup={() => (drag = null)}
-  onpointercancel={() => (drag = null)}
+  class="overview nowheel"
+  onpointerenter={hold}
+  onpointerleave={() => (held = [])}
 >
-  {#if tree.nodes.length}
-    <div
-      class="stage"
-      class:has-hover={hoveredId !== null}
-      style:width="{tree.width}px"
-      style:height="{tree.height}px"
-      style:transform="translate({view.x}px, {view.y}px) scale({view.k})"
-    >
-      <svg width={tree.width} height={tree.height} aria-hidden="true">
-        {#each tree.links as link (link.id)}
-          {@const hop = lineage.downEdgeHop.get(link.id)}
-          <path
-            d={link.d}
-            class:hop-up={lineage.upEdges.has(link.id)}
-            class:hop-down-1={hop === 1}
-            class:hop-down-2={hop === 2}
-            class:hop-down-3={hop === 3}
-          />
+  {#if parent}
+    <button class="up" onclick={() => onopen(parent)}>
+      <Icon name="arrow-up" size={14} />
+      <span>started by {nameOf(parent)}</span>
+    </button>
+  {/if}
+
+  {#if made.length}
+    <section class="made" aria-label="artifacts">
+      <h3>
+        artifacts <span class="count">{made.length}</span>
+        {#if made.length > STRIP}
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={everyArtifact}
+            onclick={() => (everyArtifact = !everyArtifact)}
+          >
+            {everyArtifact ? 'show fewer' : 'view all'}
+          </Button>
+        {/if}
+      </h3>
+      <div class="strip" class:every={everyArtifact}>
+        {#each everyArtifact ? made : made.slice(0, STRIP) as artifact (artifact.id)}
+          <button
+            class="card"
+            title={artifact.title}
+            onclick={() => onartifact(artifact)}
+          >
+            <Icon name="trace-artifact" size={14} />
+            <span>{artifact.title}</span>
+          </button>
         {/each}
-      </svg>
-      {#each tree.nodes as node (node.id)}
-        {@const { session, x, y, width, height, compact, fold, isLead } = node}
-        {@const nodeHop = lineage.downNodeHop.get(node.id)}
-        <button
-          class="agent"
-          class:working={!fold && working.has(session.id)}
-          class:closed={!fold && session.closed}
-          class:compact
-          class:fold-card={!!fold}
-          class:open-hub={!!fold?.expanded}
-          class:shown={!fold && shown.has(session.id)}
-          class:node-hovered={hoveredId === node.id}
-          class:node-ancestor={lineage.ancestors.has(node.id)}
-          class:node-down-1={nodeHop === 1}
-          class:node-down-2={nodeHop === 2}
-          class:node-down-3={nodeHop === 3}
-          style:left="{x}px"
-          style:top="{y}px"
-          style:width="{width}px"
-          style:height="{height}px"
-          title={fold
-            ? `${fold.count} closed agents`
-            : `${session.name || 'untitled session'} · ${session.model ?? 'no model yet'}`}
-          onmouseenter={() => (hoveredId = node.id)}
-          onmouseleave={() => {
-            if (hoveredId === node.id) hoveredId = null;
-          }}
-          onclick={() => (fold ? toggleFold(node) : onopen(session))}
-        >
-          {#if fold}
-            <span class="name fold-name">{session.name}</span>
-            <span class="fold-sub">{shortModel(fold.model)}</span>
-          {:else if compact}
-            <span class="name">{session.name || 'untitled session'}</span>
-            {#if !node.parentId?.startsWith('fold:')}<span class="meta-tag">
-                {stateOf(session)}
-              </span>{/if}
-          {:else}
-            {@const topShowsModel = !isLead && working.has(session.id)}
-            <span class="top-row">
-              <span class="name">{session.name || 'untitled session'}</span>
-              {#if isLead && working.has(session.id)}
-                <span class="face-inline"><LiveFace {session} /></span>
-              {:else}
-                <span class="meta-tag">
-                  {topShowsModel ? shortModel(session.model) : stateOf(session)}
-                </span>
-              {/if}
-            </span>
-            <span class="activity-snip">
-              {snippetOf(session, topShowsModel)}
-            </span>
-          {/if}
-        </button>
-      {/each}
+      </div>
+    </section>
+  {/if}
+
+  {#if listed.length}
+    <div class="find">
+      <Input
+        type="search"
+        size="sm"
+        placeholder="find a session"
+        aria-label="find a session"
+        bind:value={query}
+      />
     </div>
-    <div class="controls">
-      {#if hasInactive || hideInactive}
+  {/if}
+
+  {#each groups as group (group.state)}
+    {@const open = !!query.trim() || !folded[group.state]}
+    <section aria-label={group.state}>
+      <button
+        class="fold"
+        aria-expanded={open}
+        onclick={() => (folded[group.state] = !folded[group.state])}
+      >
+        <Icon name="chevron-right" size={14} />{group.state}
+        <span class="count">{group.rows.length}</span>
+      </button>
+      {#if open}
+        <ul>
+          {#each group.rows as row (row.session.id)}{@render entry(row)}{/each}
+        </ul>
+      {/if}
+    </section>
+  {:else}
+    {#if query.trim()}
+      <p class="none">nothing matches</p>
+    {:else if family && started}
+      <p class="none">this session has not started any others</p>
+    {:else if failed}
+      <p class="none" role="alert">could not read the sessions; trying again</p>
+    {:else}
+      <p class="none" role="status">reading the sessions…</p>
+    {/if}
+  {/each}
+  {#if sessions.problem}<p class="none" role="alert">{sessions.problem}</p>{/if}
+</div>
+
+{#snippet entry({ session, parent: above, artifacts: own }: OverviewRow)}
+  {@const state = stateOf(session)}
+  {@const blocked = !!session.status.blocking_reason}
+  <li
+    data-state={blocked ? 'blocked' : state}
+    data-chip-target="session:{session.id}"
+  >
+    <button class="row" onclick={() => onopen(session)}>
+      <Icon name={markOf(session)} size={14} />
+      <span class="name" title={nameOf(session)}>{nameOf(session)}</span>
+      <span class="live">
+        {#if state === 'working' && !blocked}<LiveFace {session} />{/if}
+      </span>
+      <span class="when">{ago(session.activity_at)}</span>
+      <span class="saying">{sayingOf(session)}</span>
+      {#if session.model}<span class="model" title={session.model}>
+          {modelName({ id: session.model })}
+        </span>{/if}
+      {#if above}<span class="above">under {nameOf(above)}</span>{/if}
+    </button>
+    {#if !session.closed && state !== 'working'}
+      {@const archived = session.preferences.archived}
+      <span class="act">
         <Button
           variant="ghost"
           size="sm"
-          pressed={hideInactive}
-          title={hideInactive
-            ? 'show every agent again'
-            : 'hide the agents that are not working'}
-          onclick={toggleInactive}
-        >
-          {hideInactive
-            ? `show inactive${hidden ? ` (${hidden})` : ''}`
-            : 'hide inactive'}
-        </Button>
-      {/if}
-      <Button
-        variant="ghost"
-        size="sm"
-        icon="minus"
-        label="Zoom out"
-        title="zoom out"
-        onclick={() => zoomBy(1 / 1.25)}
-      />
-      <Button
-        variant="ghost"
-        size="sm"
-        icon="plus"
-        label="Zoom in"
-        title="zoom in"
-        onclick={() => zoomBy(1.25)}
-      />
-      <Button
-        variant="ghost"
-        size="sm"
-        pressed={auto}
-        title={auto
-          ? 'stop fitting the tree again as agents come and go'
-          : 'fit the tree again whenever agents come or go'}
-        onclick={toggleAuto}
+          icon={archived ? 'archive' : 'check'}
+          label="{archived ? 'unarchive' : 'archive'} {nameOf(session)}"
+          title={archived ? 'unarchive' : 'archive'}
+          onclick={() => archive(session, !archived)}
+        />
+      </span>
+    {/if}
+    {#each own as artifact (artifact.id)}
+      <button
+        class="product"
+        title={artifact.title}
+        onclick={() => onartifact(artifact)}
       >
-        auto-fit
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        aria-label="Fit the tree"
-        title="fit the tree"
-        onclick={fit}
-      >
-        fit
-      </Button>
-    </div>
-  {:else}
-    <p class="quiet" class:error={failed}>
-      {#if loaded}
-        no agents here <span aria-hidden="true">(・_・ )</span>
-      {:else if failed}
-        <span aria-hidden="true">(｡•︿•｡)</span> couldn't read the agents
-      {:else}
-        reading the agents… <span aria-hidden="true">(・ω・)ﾉ</span>
-      {/if}
-    </p>
-  {/if}
-</div>
+        <Icon name="trace-artifact" size={14} />
+        <span>{artifact.title}</span>
+      </button>
+    {/each}
+  </li>
+{/snippet}
 
 <style>
-  .tree {
-    position: relative;
-    flex: 1;
+  .overview {
+    flex: 1 1 auto;
     min-height: 0;
-    overflow: hidden;
-    background: var(--well);
-    cursor: grab;
-    touch-action: none;
-    user-select: none;
+    padding: var(--space-4);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    font-size: calc(var(--type-md) * var(--ui-scale));
+    line-height: 1.45;
+    scrollbar-width: thin;
+    scrollbar-color: var(--edge) transparent;
   }
-  .tree.moving {
-    cursor: grabbing;
+  /* Undocked as a chip the list is as tall as itself, up to a cap. */
+  :global(.window-slot[data-place='canvas'] .window.auto-height) .overview {
+    max-height: 420px;
   }
-  .stage {
-    position: absolute;
-    top: 0;
-    left: 0;
-    transform-origin: 0 0;
-  }
-  svg {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: visible;
-  }
-  path {
-    fill: none;
-    stroke: var(--muted);
-    stroke-width: 1.3;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    opacity: 0.22;
-    transition:
-      opacity var(--dur-base) ease,
-      stroke var(--dur-base) ease,
-      stroke-width var(--dur-base) ease;
-  }
-  .stage.has-hover path {
-    opacity: 0.14;
-  }
-  .stage.has-hover path.hop-up {
-    stroke: var(--accent);
-    stroke-width: 1.75;
-    opacity: 0.9;
-  }
-  .stage.has-hover path.hop-down-1 {
-    stroke: var(--accent);
-    stroke-width: 1.55;
-    opacity: 0.62;
-  }
-  .stage.has-hover path.hop-down-2 {
-    stroke: var(--accent);
-    stroke-width: 1.4;
-    opacity: 0.42;
-  }
-  .stage.has-hover path.hop-down-3 {
-    stroke: var(--accent);
-    stroke-width: 1.35;
-    opacity: 0.3;
-  }
-  .agent {
-    position: absolute;
-    display: grid;
-    align-content: center;
-    gap: 2px;
-    padding: 0 12px;
-    color: var(--text);
+  button:where(:not(:global(.btn))) {
+    color: inherit;
     font: inherit;
     text-align: start;
-    background: var(--raised);
+    background: none;
     border: 0;
-    border-radius: var(--r-lg);
-    box-shadow: var(--rise);
+    border-radius: var(--r-sm);
     cursor: pointer;
-    transition:
-      opacity var(--dur-base) ease,
-      background-color var(--dur-quick) ease,
-      box-shadow var(--dur-quick) ease;
+    transition: background-color var(--dur-quick) ease;
   }
-  .agent:hover {
-    background-image: linear-gradient(var(--hover), var(--hover));
+  button:where(:not(:global(.btn))):focus-visible {
+    outline: var(--ring);
+    outline-offset: -2px;
   }
-  .stage.has-hover .agent {
-    opacity: 0.45;
+  @media (hover: hover) {
+    :is(.row, .up, .product, .card):hover {
+      background: var(--hover);
+    }
+    .fold:hover {
+      color: var(--text);
+    }
   }
-  .stage.has-hover .agent.node-ancestor {
-    opacity: 1;
-  }
-  .stage.has-hover .agent.node-down-1 {
-    opacity: 0.95;
-  }
-  .stage.has-hover .agent.node-down-2 {
-    opacity: 0.85;
-  }
-  .stage.has-hover .agent.node-down-3 {
-    opacity: 0.76;
-  }
-  .stage.has-hover .agent.node-hovered {
-    opacity: 1;
-    background-image: linear-gradient(var(--hover), var(--hover));
-    box-shadow:
-      inset 0 0 0 1.5px var(--accent),
-      var(--float);
-  }
-  .agent.shown {
-    box-shadow:
-      0 0 0 2px var(--focus),
-      var(--rise);
-  }
-  /* Opaque dimmed surface for closed pills so lines never bleed through. */
-  .agent.closed {
-    color: var(--muted);
-    background: var(--field);
-    box-shadow: none;
-  }
-  .agent.compact {
+  .up,
+  .product,
+  .card {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--space-4);
-    border-radius: var(--r-md);
-    padding: 0 10px;
-  }
-  .agent.fold-card {
-    background: var(--raised);
-    box-shadow:
-      var(--rise),
-      3px 3px 0 color-mix(in oklab, var(--raised) 60%, var(--field)),
-      6px 6px 0 var(--field);
-    align-content: center;
-  }
-  .agent.fold-card.open-hub {
-    background: var(--accent-soft);
-    box-shadow: none;
-  }
-  .top-row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
     gap: var(--space-3);
     min-width: 0;
   }
-  /* The card lines stay at their base size: cards are measured and laid out in
-     px (agentTree.ts), and the tree's own zoom is what makes them bigger. */
-  .name {
+  :is(.up, .product, .card) > span,
+  .name,
+  .saying,
+  .model,
+  .above {
+    min-width: 0;
     overflow: hidden;
-    font-size: var(--type-sm);
-    font-weight: var(--weight-medium);
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .fold-name {
-    color: var(--accent);
+  .up {
+    width: 100%;
+    padding: 6px var(--space-3);
   }
-  .fold-sub {
-    overflow: hidden;
+  .up,
+  .product {
     color: var(--muted);
-    font-family: var(--mono);
-    font-size: var(--type-2xs);
-    white-space: nowrap;
-    text-overflow: ellipsis;
+    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
-  .face-inline {
-    flex-shrink: 0;
-    color: var(--accent);
-    font-size: var(--type-xs);
-    white-space: nowrap;
-  }
-  .meta-tag {
-    flex-shrink: 0;
-    color: var(--muted);
-    font-family: var(--mono);
-    font-size: var(--type-2xs);
-    white-space: nowrap;
-  }
-  .activity-snip {
-    overflow: hidden;
-    color: var(--muted);
-    font-size: var(--type-xs);
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .node-hovered .activity-snip {
-    color: var(--text);
-  }
-  /* The tree's own view controls: a small raised tray of quiet buttons. */
-  .controls {
-    position: absolute;
-    right: var(--space-5);
-    bottom: var(--space-5);
+  h3,
+  .fold {
     display: flex;
-    gap: var(--space-1);
-    padding: var(--space-2);
-    background: var(--raised);
-    border-radius: var(--r-lg);
-    box-shadow: var(--float);
+    align-items: center;
+    gap: var(--space-3);
+    margin: 0;
+    padding: var(--space-4) var(--space-3) var(--space-2);
+    color: var(--muted);
+    font-size: calc(var(--type-xs) * var(--ui-scale));
+    font-weight: var(--weight-medium);
   }
-  .quiet {
-    margin: var(--space-7);
+  h3 :global(.btn) {
+    margin-inline-start: auto;
+  }
+  .fold {
+    width: 100%;
+  }
+  .fold > :global(.icon) {
+    transition: transform var(--dur-quick) ease;
+  }
+  .fold[aria-expanded='true'] > :global(.icon) {
+    transform: rotate(90deg);
+  }
+  .count {
+    color: var(--faint);
+    font-weight: var(--weight-regular);
+    font-variant-numeric: tabular-nums;
+  }
+  .strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: var(--space-3);
+    padding: 0 var(--space-3) var(--space-3);
+  }
+  .card {
+    padding: var(--space-3) var(--space-4);
+    font-size: calc(var(--type-sm) * var(--ui-scale));
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+  .find {
+    padding: var(--space-3) var(--space-3) 0;
+  }
+  ul {
+    display: grid;
+    gap: 1px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  li {
+    position: relative;
+    display: grid;
+    min-width: 0;
+  }
+  /* Two lines on one edge: the name with when it moved, then what it is doing with its model. */
+  .row {
+    display: grid;
+    grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto;
+    align-items: baseline;
+    column-gap: var(--space-3);
+    min-width: 0;
+    padding: 6px var(--space-3);
+  }
+  .row > :global(.icon) {
+    align-self: center;
+    color: var(--subagent);
+  }
+  .name {
+    font-weight: var(--weight-medium);
+  }
+  .when,
+  .saying,
+  .model,
+  .above {
+    color: var(--muted);
+    font-size: calc(var(--type-sm) * var(--ui-scale));
+  }
+  .when {
+    justify-self: end;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .saying {
+    grid-column: 2 / 4;
+  }
+  .model {
+    grid-column: 4;
+    max-width: 18ch;
+  }
+  .above {
+    grid-column: 2 / -1;
+  }
+  /* The archive button takes the time's place while the row is pointed at. */
+  .act {
+    position: absolute;
+    top: 4px;
+    right: var(--space-2);
+    opacity: 0;
+  }
+  li:focus-within .act {
+    opacity: 1;
+  }
+  li:has(.act):focus-within .when {
+    visibility: hidden;
+  }
+  @media (hover: hover) {
+    li:hover .act {
+      opacity: 1;
+    }
+    li:has(.act):hover .when {
+      visibility: hidden;
+    }
+  }
+  /* A finger has nothing to point with, so the button keeps a place of its own. */
+  @media (hover: none) {
+    .act {
+      top: -1px;
+      opacity: 1;
+    }
+    li:has(.act) .when {
+      margin-inline-end: 30px;
+    }
+  }
+  /* What it made hangs from the row by an elbow. */
+  .product {
+    position: relative;
+    margin-inline-start: 26px;
+    padding: 3px var(--space-3);
+  }
+  .product::before {
+    position: absolute;
+    top: 0;
+    left: -10px;
+    width: 8px;
+    height: 50%;
+    border: solid var(--edge);
+    border-width: 0 0 1px 1px;
+    border-end-start-radius: var(--r-sm);
+    content: '';
+  }
+  [data-state='closed'] .name {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  [data-state='closed'] .row > :global(.icon) {
     color: var(--muted);
   }
-  .quiet.error {
-    color: var(--danger);
+  [data-state='blocked'] :is(.saying, .row > :global(.icon)) {
+    color: var(--warning);
+  }
+  .none {
+    margin: 0;
+    padding: var(--space-5) var(--space-3);
+    color: var(--muted);
   }
 </style>

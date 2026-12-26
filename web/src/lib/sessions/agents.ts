@@ -1,10 +1,13 @@
 import { listFamily, listStarted, type Session } from '../api';
 import { FAMILY_MS, familyDelay } from '../transcript/agentTree';
 import { busy } from '../transcript/live.svelte';
+import type { IconName } from '../ui/foundation/icons';
+import type { SessionState } from './overview';
 import { sessions } from './sessions.svelte';
+import { doing } from './triage';
 
 // The agents a session started (robot-docs/agent-sessions.md). A family is read whole
-// from its root, so a button in any window of it and the tree window show the
+// from its root, so a button in any window of it and the overview window show the
 // same agents, and they share one read of it rather than each making their own
 // (`familyDelay` says how often; a turn starting or ending reads it at once, `pokeFamily`).
 // The sessions one session started, which can be roots of their own, are read
@@ -131,7 +134,26 @@ export function pokeStarted(sessionId: string) {
   started.get(sessionId)?.poke();
 }
 
-/** What an agent is doing, in a word. */
-export function stateOf(session: Session): 'working' | 'idle' | 'closed' {
-  return session.closed ? 'closed' : busy(session) ? 'working' : 'idle';
+/** What an agent is doing, in a word. One the person archived is closed out once its turn ends. */
+export function stateOf(session: Session): SessionState {
+  if (session.closed) return 'closed';
+  if (busy(session)) return 'working';
+  return session.preferences.archived ? 'closed' : 'idle';
+}
+
+/** The icon beside a session's name that says how it is getting on. */
+export function markOf(session: Session): IconName {
+  if (session.status.blocking_reason) return 'circle-alert';
+  return stateOf(session) === 'closed' ? 'circle-check' : 'message-circle';
+}
+
+/** The line under a session's name: the obstacle, the work in hand, or the last it said. */
+export function sayingOf(session: Session): string {
+  const blocked = session.status.blocking_reason;
+  if (blocked) return blocked.detail || blocked.code;
+  const said = doing(session);
+  const state = stateOf(session);
+  if (state === 'working') return said || state;
+  const word = state === 'closed' && !session.closed ? 'archived' : state;
+  return [word, said].filter(Boolean).join(' · ');
 }

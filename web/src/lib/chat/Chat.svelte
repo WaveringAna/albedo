@@ -252,10 +252,15 @@
     if (history.state?.sheet === 'extensions') history.back();
     else extensionsOpen = false;
   }
-  function openAgentsTree() {
+  /** The overview of what this session started: a window on a board, a page over the chat elsewhere. */
+  function openAgents() {
+    sessionMenu = false;
+    if (!inline && !full && !layout.phone) {
+      boards.board?.openAgents(sessionId, windowId);
+      return;
+    }
     history.pushState({ ...history.state, sheet: 'agents' }, '');
     agentsOpen = true;
-    sessionMenu = false;
   }
   function closeAgents() {
     if (history.state?.sheet === 'agents') history.back();
@@ -1558,6 +1563,19 @@
     else boards.board?.openSession(id, windowId);
   }
 
+  // A link to a session in a message (Markdown.svelte) opens it beside the chat.
+  $effect(() => {
+    const root = thread;
+    const follow = (event: MouseEvent) => {
+      const link = (event.target as Element | null)?.closest<HTMLElement>(
+        'a[data-session]',
+      );
+      if (link) openBeside(link.dataset.session!);
+    };
+    root?.addEventListener('click', follow);
+    return () => root?.removeEventListener('click', follow);
+  });
+
   // The sessions this one started, by an agent's call or a click alike. The
   // transcript places their rows; what each is doing comes with each read.
   let started = $state.raw(new Map<string, Session>());
@@ -1713,11 +1731,19 @@
         label="back to chat"
         onclick={closeAgents}
       />
-      <h1>agents</h1>
+      <h1>started sessions</h1>
     </header>
     {#await agentsView() then AgentsView}<AgentsView
-        sessionId={rootId}
+        {sessionId}
         onopen={(agent) => openAgent(agent, true)}
+        onartifact={(found) => {
+          closeAgents();
+          openArtifact({
+            id: found.id,
+            version: found.version,
+            title: found.title,
+          });
+        }}
       />{/await}
   </div>
 {/if}
@@ -1770,7 +1796,7 @@
       <MenuButton label="session menu" bind:open={sessionMenu}>
         {#snippet icon()}<Icon name="ellipsis" />{/snippet}
         {#if session?.parent_id}
-          <li><button onclick={openAgentsTree}>agent tree</button></li>
+          <li><button onclick={openAgents}>agents</button></li>
         {/if}
         <li><button onclick={openExtensions}>extensions</button></li>
         <li>
@@ -1785,13 +1811,7 @@
         </li>
       </MenuButton>
       <span class="top-tools">
-        <AgentsButton
-          {sessionId}
-          {rootId}
-          busy={running}
-          onopen={(agent) => openAgent(agent)}
-          ontree={openAgentsTree}
-        />
+        <AgentsButton {sessionId} {rootId} busy={running} onopen={openAgents} />
         <ArtifactsButton
           {sessionId}
           busy={running}
@@ -2267,7 +2287,7 @@
               title={working
                 .map((agent) => agent.name || 'untitled session')
                 .join('\n')}
-              onclick={openAgentsTree}
+              onclick={openAgents}
             >
               {running ? '' : 'waiting on '}{working.length}
               {working.length === 1 ? 'agent' : 'agents'}{running

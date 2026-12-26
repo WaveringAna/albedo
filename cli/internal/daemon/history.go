@@ -1457,6 +1457,10 @@ func (s StartedSession) Working() bool {
 	return s.Status.Running && s.Status.BlockingReason == "" && !s.Closed
 }
 
+// ClosedOut reports whether the session is done with: closed, or archived with
+// no turn in hand.
+func (s StartedSession) ClosedOut() bool { return s.Closed || s.Archived && !s.Status.Running }
+
 // CreatedAtMs is when the session was created in Unix milliseconds, or 0.
 func (s StartedSession) CreatedAtMs() int64 { return value(s.CreatedAt) }
 

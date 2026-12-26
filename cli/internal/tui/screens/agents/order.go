@@ -5,9 +5,8 @@ import (
 	"slices"
 )
 
-// The order and folding of an agent's siblings, the same rule as the web
-// client's agents menu and tree (web/src/lib/agentTree.ts); robot-docs/agent-sessions.md
-// "the order of agents" describes it once for both.
+// The order and folding of an agent's siblings in the graph; robot-docs/agent-sessions.md
+// "the order of agents" describes it, and the groups of the list.
 
 // agentRank is where an agent goes among its siblings, lowest first: working,
 // then idle, then closed, and within each the latest turn (its start or end)
@@ -24,7 +23,7 @@ func (a agentRank) compare(b agentRank) int {
 func rankOf(n *agentNode) agentRank {
 	state := 1
 	switch {
-	case n.closed:
+	case n.closedOut():
 		state = 2
 	case n.running:
 		state = 0

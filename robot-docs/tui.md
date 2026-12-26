@@ -44,7 +44,11 @@ and input with the
 [conversation renderer](../cli/internal/terminalui/conversation.go), preserving
 terminal image sequences and transcript selection coordinates. The
 [agents screen](../cli/internal/tui/screens/agents/view.go) owns its tree,
-draft, and outstanding sends, drawing the graph into a
+draft, and outstanding sends. It opens on
+[a list](../cli/internal/tui/screens/agents/list.go) of all the session started,
+grouped as the [web overview](web.md#transcript-streaming-scrolling-and-queues)
+is, polling for the sessions outside its tree. `ctrl+t` swaps the list for the
+graph of the tree and its mail, drawn into a
 [viewport-sized buffer](../cli/internal/tui/screens/agents/canvas.go). Screens
 share [palette and controls](../cli/internal/terminalclient/chrome/theme.go) and
 the [picker search matcher](../cli/internal/terminalui/pickersearch/search.go).
@@ -167,7 +171,9 @@ agent started and sessions a click started read the same. Click a row to open
 its session, or move to it with Alt+Up and Alt+Down and press Enter. A row whose
 place is in older history appears once that history loads. A row is always one
 line, so a change of state redraws it in place without laying out the
-transcript.
+transcript. Closing a session out does lay it out again, because
+[`List.Link`](../cli/internal/tui/chat/started/list.go) then ticks the links to
+it in replies and strikes through the list items that are done.
 
 A note made only of background job and cell completion lines folds to one
 summary row that opens to the full text.

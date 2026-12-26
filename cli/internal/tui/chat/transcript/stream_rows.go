@@ -73,7 +73,7 @@ func (l *liveRender) grow(r Renderer, entry Entry, flags DisplayFlags) bool {
 		// a thought hides its text until tools and thinking are shown
 		return true
 	}
-	finished, open, ok := l.blocks.grow(entry.Text, r.TextWidth(), false)
+	finished, open, ok := l.blocks.grow(r.linked(entry), r.TextWidth(), false)
 	if !ok {
 		return false
 	}

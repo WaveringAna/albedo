@@ -168,6 +168,13 @@ test('rendered text holds only markup Words makes, safe links and no images', ()
   );
 });
 
+test('a link to a session carries its id and no address', () => {
+  const html = render('- [fix it](session:01a0-b2): the build');
+  assert.match(html, /<a [^>]*href="#" data-session="01a0-b2"/);
+  assert.doesNotMatch(html, /target=/);
+  assert.doesNotMatch(render('[x](session:a/../b)'), /href=/);
+});
+
 test('every tag-shaped character a model wrote still shows', () => {
   check(
     fc.property(markdown, (text) => {

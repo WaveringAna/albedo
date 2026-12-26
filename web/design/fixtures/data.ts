@@ -127,6 +127,9 @@ const busy = (
 export const started: Record<string, Session[]> = {
   lead: [
     session('macos-build', 'fix the macos build', 0, {
+      parent_id: 'lead',
+      root_id: 'lead',
+      depth: 1,
       created_at: ago(5.9),
       status: status('running'),
       activity: {
@@ -157,8 +160,67 @@ export const started: Record<string, Session[]> = {
         },
       },
     ),
+    session('unread-text', 'mark unseen text in web sessions', 3, {
+      created_at: ago(5.6),
+      preferences: { pinned: false, pin_order: null, archived: true, opens: 2 },
+    }),
   ],
 };
+
+/** A session's family, by the session at its root. */
+export const families: Record<string, Session[]> = {
+  lead: [
+    started.lead[0],
+    session('macos-linker', 'find what the linker drops', 0, {
+      parent_id: 'macos-build',
+      root_id: 'lead',
+      depth: 2,
+      created_at: ago(3),
+      model: 'gpt-6-luna',
+      status: status('running'),
+      activity: {
+        lines: [{ kind: 'tool', text: 'otool -L result/bin/albedo' }],
+        output_scalars: 0,
+        output_utf8_bytes: 0,
+        observed_at: ago(0),
+        latest_input: null,
+        latest_answer: null,
+      },
+    }),
+    session('old-notes', 'read the release notes', 40, {
+      parent_id: 'lead',
+      root_id: 'lead',
+      depth: 1,
+      closed: true,
+    }),
+  ],
+};
+
+const page = (
+  id: string,
+  title: string,
+  session_id: string,
+): Schema['Artifact'] => ({
+  id,
+  key: 'guide',
+  title,
+  version: 1,
+  versions: 1,
+  entry: 'index.html',
+  session_id,
+  session_name: null,
+  session_deleted: false,
+  workspace: '/home/ana/albedo',
+  created_at: Date.now() - 180_000,
+  updated_at: Date.now() - 120_000,
+  bytes: 4096,
+});
+
+/** The artifacts sessions made. */
+export const artifacts = [
+  page('canvas-findings', 'shared canvas findings', 'canvas-review'),
+  page('build-timeline', 'macos build timeline', 'macos-build'),
+];
 
 /** The sessions the rail lists, newest first. */
 export const listed: Session[] = [
@@ -186,6 +248,7 @@ export const sessions: Session[] = [
   session('design', 'design system', 2),
   session('bubbles', 'design system', 3),
   session('lead', 'three at once', 1),
+  ...started.lead,
   busy('preparing', 'preparing'),
   busy('thinking', 'generating', 'thinking'),
   busy('responding', 'generating', 'assistant'),
@@ -432,7 +495,13 @@ export const histories: Record<string, HistoryEntry[]> = {
   lead: [
     said(7, 'do all three of these at once'),
     tool(6, 'agents.start', 'start three sessions', 0.4),
-    answered(5, "all three are going. i'll read what they find as it lands."),
+    answered(
+      5,
+      "all of these are going. i'll read what they find as it lands.\n\n" +
+        '- [fix the macos build](session:macos-build): the linker error on darwin\n' +
+        '- [review the shared canvas](session:canvas-review): what stops it landing\n' +
+        '- [mark unseen text](session:unread-text): what you have not read yet',
+    ),
   ],
   bubbles: [
     ...conversation,

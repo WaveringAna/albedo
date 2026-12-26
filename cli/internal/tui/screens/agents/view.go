@@ -18,8 +18,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-// The orchestrator view: every agent in the active session's tree as a dot,
-// drawn in terminal cells. Running agents jam on their output rate, and mail
+// The orchestrator view: everything the active session's tree started, listed by
+// how it is getting on, or with ctrl+t every agent of the tree as a dot, drawn
+// in terminal cells. In that graph running agents jam on their output rate, and mail
 // travels the edges as a packet of blocks. The daemon's agents stream feeds
 // it; the selected agent's tail sits beside it, and what you type goes to
 // that agent as you.
@@ -102,6 +103,8 @@ func (m agentsStreamClosedMsg) gen() int  { return m.Gen }
 func (m agentsReconnectMsg) gen() int     { return m.Gen }
 func (m agentsFrameMsg) gen() int         { return m.Gen }
 func (m agentsSettleMsg) gen() int        { return m.Gen }
+func (m agentsStartedMsg) gen() int       { return m.Gen }
+func (m agentsStartedPollMsg) gen() int   { return m.Gen }
 
 type agentMail struct {
 	who      string
@@ -136,6 +139,9 @@ type agentNode struct {
 	lineKind                       tailKind
 	running, closed                bool
 	peer                           bool // reached by mail, outside the tree
+	started                        bool // a session of its own that this one started
+	blocked                        string
+	doing                          string // a started session's newest progress; an agent's comes with its events
 	seeded                         bool
 }
 
@@ -195,6 +201,7 @@ type Model struct {
 	streamReady             bool
 	snapshotInFlight        bool
 	snapshotDirty           bool
+	graph                   bool // draws the tree and its mail in place of the list
 	ticking                 bool // a frame tick is in flight
 }
 
@@ -246,6 +253,7 @@ func (m *Model) Reopen(conn *daemon.Connection, sessionID string) {
 		next.pendingOperations = m.pendingOperations
 	}
 	next.input.SetValue(m.input.Value())
+	next.graph = m.graph
 	*m = next
 }
 
@@ -260,7 +268,7 @@ func (m *Model) Init() tea.Cmd {
 	m.viewGen++
 	m.Gen++
 	m.ticking = true
-	cmds := []tea.Cmd{m.startStream(m.Gen), m.frameCmd(m.Gen), textinput.Blink}
+	cmds := []tea.Cmd{m.startStream(m.Gen), m.startedCmd(), m.frameCmd(m.Gen), textinput.Blink}
 	for id, pending := range m.pendingOperations {
 		if !pending.Expired && !pending.InFlight {
 			cmds = append(cmds, agentOperationTick(id, m.viewGen))
@@ -307,6 +315,10 @@ func (m *Model) updateStream(msg tea.Msg) (tea.Cmd, bool) {
 		return m.restartStream(), true
 	case agentsSnapshotRetryMsg:
 		return m.handleSnapshotRetry(), true
+	case agentsStartedMsg:
+		return m.handleStarted(msg), true
+	case agentsStartedPollMsg:
+		return m.startedCmd(), true
 	default:
 		return nil, false
 	}
@@ -409,7 +421,8 @@ func (m *Model) handleSnapshot(msg agentsSnapshotMsg) tea.Cmd {
 		n.depth = wire.Depth
 		n.running = wire.Running
 		n.closed = wire.Closed
-		n.peer = false
+		n.blocked = wire.Session.Status.BlockingReason
+		n.peer, n.started = false, false
 		if wire.Address != nil {
 			n.address = *wire.Address
 		}
@@ -417,6 +430,7 @@ func (m *Model) handleSnapshot(msg agentsSnapshotMsg) tea.Cmd {
 			n.parent = *wire.Parent
 		}
 	}
+	m.keepStarted(previous)
 	if m.nodes[m.selected] == nil {
 		m.selected = m.root
 	}

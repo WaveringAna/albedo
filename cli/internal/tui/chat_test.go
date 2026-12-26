@@ -1857,6 +1857,35 @@ func TestStartedSessionsBeforeTheLoadedHistoryWaitForIt(t *testing.T) {
 	}
 }
 
+func TestALinkToAStartedSessionIsCrossedOffWhenItIsClosedOut(t *testing.T) {
+	m := startedChat(t)
+	m.appendSettledEntry(transcript.Entry{
+		Kind: transcript.EntryAssistant, ID: "a3", Timestamp: 60,
+		Text: "- [fix alpha](session:alpha): the build\n- [read beta](session:beta): the notes",
+	})
+	item := func(word string) string {
+		for _, row := range m.frameLines {
+			if strings.Contains(ansi.Strip(row), word) {
+				return row
+			}
+		}
+		return ""
+	}
+	alpha, beta := startedSession("alpha", 22, false), startedSession("beta", 25, false)
+	m.readStarted(alpha, beta)
+	if row := ansi.Strip(item("the build")); !strings.Contains(row, "fix alpha: the build") || strings.Contains(row, "✓") {
+		t.Fatalf("an idle session's item reads %q", row)
+	}
+	alpha.Archived = true
+	m.readStarted(alpha, beta)
+	if row := ansi.Strip(item("the build")); !strings.Contains(row, "✓ fix alpha: the build") {
+		t.Fatalf("an archived session's item reads %q", row)
+	}
+	if row := item("the build"); !strings.Contains(row, "9") || strings.Contains(ansi.Strip(item("the notes")), "✓") {
+		t.Fatalf("only the archived session's item is crossed off: %q", row)
+	}
+}
+
 func TestStartedRowsChangeInPlace(t *testing.T) {
 	m := startedChat(t)
 	m.readStarted(startedSession("alpha", 22, true), startedSession("late", 50, true))

@@ -88,7 +88,7 @@ func (m *Model) restartStream() tea.Cmd {
 	}
 	m.packets, m.floats = nil, nil
 	m.ticking = false
-	return m.startStream(m.Gen)
+	return tea.Batch(m.startStream(m.Gen), m.startedCmd())
 }
 
 func waitAgents(events <-chan tea.Msg, gen int) tea.Cmd {

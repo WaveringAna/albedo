@@ -180,6 +180,10 @@ func (m *Model) dispatchKey(msg tea.KeyPressMsg, key string, empty bool) tea.Cmd
 	switch key {
 	case "ctrl+f":
 		return m.openFind()
+	case "ctrl+t":
+		m.graph = !m.graph
+		m.layout()
+		return nil
 	case "ctrl+l":
 		return m.restartStream()
 	case "ctrl+r":

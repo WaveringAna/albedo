@@ -2,6 +2,8 @@
 // API, so a change to what the client reads fails the guide's check.
 import type { components } from '../../src/lib/api.gen';
 import {
+  artifacts,
+  families,
   histories,
   listed,
   queued,
@@ -114,7 +116,7 @@ const auth: Schema['Auth'] = { providers: [], accounts: [] };
 // The services a chat reads beside its transcript: the mail queue and questions.
 const extensions: Schema['ExtensionSettingsRead'] = {
   defaults: {},
-  inventory: ['mail', 'questions'].map((id) => ({
+  inventory: ['mail', 'questions', 'artifacts'].map((id) => ({
     id,
     description: '',
     requires: [],
@@ -207,10 +209,13 @@ const routes: Route[] = [
     /^\/sessions$/,
     (_, url) => {
       const by = url.searchParams.get('started_by');
+      const root = url.searchParams.get('family_id');
       return {
         items: by
           ? (started[by] ?? [])
-          : found(url.searchParams.get('search') ?? ''),
+          : root
+            ? (families[root] ?? [])
+            : found(url.searchParams.get('search') ?? ''),
         next: null,
       };
     },
@@ -237,6 +242,17 @@ const routes: Route[] = [
     'GET',
     /^\/extensions\/questions\/sessions\/([^/]+)$/,
     ([id]) => ({ sets: questions.filter((set) => set.session_id === id) }),
+  ],
+  [
+    'GET',
+    /^\/extensions\/artifacts\/items$/,
+    (_, url) => {
+      const by = url.searchParams.get('session');
+      return {
+        items: artifacts.filter((made) => !by || made.session_id === by),
+        next: null,
+      };
+    },
   ],
   ['GET', /^\/models$/, () => models],
   ['GET', /^\/settings\/providers$/, () => providers],

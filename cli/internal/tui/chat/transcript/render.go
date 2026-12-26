@@ -675,7 +675,7 @@ func (r Renderer) renderMessageEntry(before prior, entry Entry, flags DisplayFla
 	if entry.Live {
 		render = renderGrowing
 	}
-	body := render(entry.Text, width)
+	body := render(r.linked(entry), width)
 	if entry.IsPersonMessage() {
 		body = r.foldTall(entry, body)
 	}
@@ -1048,6 +1048,15 @@ func (r Renderer) ShowStarted(sessions []daemon.StartedSession) (Renderer, bool)
 	moved := !r.started.SamePlaces(next)
 	r.started = next
 	return r, moved
+}
+
+// linked is an entry's text with the links to sessions in a reply written as
+// they stand now.
+func (r Renderer) linked(entry Entry) string {
+	if entry.Kind != EntryAssistant {
+		return entry.Text
+	}
+	return r.started.Link(entry.Text)
 }
 
 // SelectStarted puts the keyboard on the row of session id, or on none for "".

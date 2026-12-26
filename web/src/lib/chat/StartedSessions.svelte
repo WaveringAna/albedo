@@ -1,9 +1,7 @@
 <script lang="ts">
   import type { Session } from '../api';
   import LiveFace from '../LiveFace.svelte';
-  import { stateOf } from '../sessions/agents';
-  import { doing } from '../sessions/triage';
-  import { ago } from '../ui/format';
+  import { markOf, sayingOf, stateOf } from '../sessions/agents';
   import { modelName } from '../ui/modelEffort';
   import Icon from '../ui/foundation/Icon.svelte';
 
@@ -19,15 +17,6 @@
     sessions: Session[];
     onopen: (session: Session) => void;
   } = $props();
-
-  /** What the row says under the name: the obstacle, the work in hand, or when it last moved. */
-  function detail(session: Session): string {
-    const blocked = session.status.blocking_reason;
-    if (blocked) return blocked.detail || blocked.code;
-    if (stateOf(session) === 'working') return doing(session);
-    const when = ago(session.activity_at);
-    return [stateOf(session), when].filter(Boolean).join(' · ');
-  }
 </script>
 
 <ul class="started" data-block={block} aria-label="sessions started here">
@@ -39,13 +28,13 @@
         data-state={blocked ? 'blocked' : state}
         onclick={() => onopen(session)}
       >
-        <Icon name="message-circle" size={14} />
+        <Icon name={markOf(session)} size={14} />
         <span class="name">{session.name || 'untitled session'}</span>
         {#if state === 'working' && !blocked}<LiveFace {session} />{/if}
         {#if session.model}<span class="model" title={session.model}>
             {modelName({ id: session.model })}
           </span>{/if}
-        <span class="detail">{detail(session)}</span>
+        <span class="detail">{sayingOf(session)}</span>
       </button>
     </li>
   {/each}
@@ -119,7 +108,12 @@
     min-width: 100%;
     font-size: calc(var(--type-sm) * var(--canvas-scale));
   }
+  /* Closed out: done with, not only finished. */
   [data-state='closed'] .name {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  button[data-state='closed'] :global(.icon) {
     color: var(--muted);
   }
   [data-state='blocked'] .detail {

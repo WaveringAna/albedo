@@ -1,6 +1,14 @@
 <script lang="ts">
+  import { stateOf } from '../sessions/agents';
+  import { sessions } from '../sessions/sessions.svelte';
   import { announce } from '../ui/foundation/announce';
-  import { markdownView, renderDocument } from '../ui/markdown';
+  import {
+    linkedSessions,
+    markdownView,
+    markSessionLinks,
+    renderDocument,
+  } from '../ui/markdown';
+  import { modelName } from '../ui/modelEffort';
 
   // `streaming` is a reply still arriving: unfinished emphasis, links and
   // code show finished, and only the changed end is redrawn. `changed`
@@ -36,6 +44,36 @@
     if (element && changed) return renderDocument(element, text, changed);
   });
 
+  // Links to sessions follow their sessions, long after the message is written.
+  // This runs after the text is drawn above, which may have replaced them.
+  let linked = $state.raw<string[]>([]);
+  $effect(() => {
+    void changed;
+    linked =
+      element && text.includes('session:') ? linkedSessions(element) : [];
+  });
+  $effect(() => {
+    for (const id of linked) void sessions.ensure(id);
+  });
+  $effect(() => {
+    if (!element || !linked.length) return;
+    const known = sessions.byId;
+    markSessionLinks(element, (id) => {
+      const session = known.get(id);
+      return (
+        session && {
+          state: session.status.blocking_reason ? 'blocked' : stateOf(session),
+          model: session.model ? modelName({ id: session.model }) : '',
+        }
+      );
+    });
+  });
+  // A session's link has no address: the chat around it opens the session.
+  function stay(event: MouseEvent) {
+    if ((event.target as Element | null)?.closest('a[data-session]'))
+      event.preventDefault();
+  }
+
   // Words writes "Copied" on a code block's button once the clipboard has
   // the code; a screen reader is told as well.
   function copied(event: MouseEvent) {
@@ -54,7 +92,11 @@
   $effect(() => {
     const root = element;
     root?.addEventListener('click', copied);
-    return () => root?.removeEventListener('click', copied);
+    root?.addEventListener('click', stay);
+    return () => {
+      root?.removeEventListener('click', copied);
+      root?.removeEventListener('click', stay);
+    };
   });
 </script>
 
@@ -115,6 +157,51 @@
   }
   .markdown :global(a[href]:hover) {
     text-decoration-color: currentColor;
+  }
+  /* A session's link says how the session is getting on: a dot while it is
+     open, turning while it works, and a tick once it is closed out, when the
+     item it stands in is crossed off. */
+  .markdown :global(a[data-session]::before) {
+    display: inline-block;
+    box-sizing: border-box;
+    width: 0.62em;
+    height: 0.62em;
+    margin-inline-end: 0.35em;
+    border: 1.5px solid currentColor;
+    border-radius: 50%;
+    content: '';
+  }
+  .markdown :global(a[data-session][data-state='working']::before) {
+    border-block-start-color: transparent;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .markdown :global(a[data-session][data-state='working']::before) {
+      animation: session-working 1s linear infinite;
+    }
+  }
+  @keyframes -global-session-working {
+    to {
+      rotate: 1turn;
+    }
+  }
+  .markdown :global(a[data-session][data-state='blocked']) {
+    color: var(--warning);
+  }
+  .markdown :global(a[data-session][data-state='closed']::before) {
+    width: 0.38em;
+    height: 0.68em;
+    margin-inline: 0.12em 0.47em;
+    border-width: 0 1.5px 1.5px 0;
+    border-radius: 0;
+    rotate: 40deg;
+  }
+  .markdown :global(:is(a[data-session][data-state='closed'], li[data-done])),
+  .markdown :global(li[data-done] *) {
+    color: var(--muted);
+  }
+  .markdown :global(a[data-session][data-state='closed']),
+  .markdown :global(li[data-done]) {
+    text-decoration: line-through;
   }
   /* STIX Two has a small x-height, so maths is scaled up to sit with the
      text, by as much as KaTeX did. A wide formula scrolls in its box instead

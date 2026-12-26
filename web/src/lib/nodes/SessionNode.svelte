@@ -132,11 +132,7 @@
         {rootId}
         busy={working}
         up={under}
-        onopen={(agent) => (
-          sessions.adopt(agent),
-          board?.openSession(agent.id, id)
-        )}
-        ontree={() => board?.openAgents(rootId, id)}
+        onopen={() => board?.openAgents(data.sessionId, id)}
       />
     </span>
   {/if}
