@@ -45,7 +45,11 @@ const sessionsURL = moduleURL(
 const extensionsURL = moduleURL(
   (await typeless('../../../src/lib/api/extensions.ts'))
     .replace("'./client'", JSON.stringify(clientURL))
-    .replace("'./sessions'", JSON.stringify(sessionsURL)),
+    .replace("'./sessions'", JSON.stringify(sessionsURL))
+    .replace(
+      "'./transport'",
+      JSON.stringify(import.meta.resolve('../../../src/lib/api/transport.ts')),
+    ),
 );
 const apiURL = moduleURL(
   `export * from ${JSON.stringify(clientURL)};\nexport * from ${JSON.stringify(sessionsURL)};\nexport * from ${JSON.stringify(extensionsURL)};`,

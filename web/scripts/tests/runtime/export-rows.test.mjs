@@ -2,7 +2,7 @@
 // be missing from them and every redaction must sit on the text it names.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readable } from '../../../src/lib/runtime/export-rows.ts';
+import { readable } from '../../../src/lib/sessions/export/export-rows.ts';
 
 const finding = (path, start, end, category, target = 'value') => ({
   line: 1,

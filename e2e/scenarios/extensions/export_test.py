@@ -29,8 +29,8 @@ import pytest
 
 from harness import Albedo, Provider, Reply, alive, operation_id, text, wait_until
 
-HERE = Path(__file__).resolve().parent
-FIXTURES = HERE.parents[2] / "test/fixtures/redaction"
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = ROOT / "test/fixtures/redaction"
 BASE = "/extensions/export"
 EMAIL = "ana.export@example.com"
 TOKEN = "ghp_A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
@@ -81,7 +81,7 @@ class ModelServer:
             )
         )
         self.runner = self.root / "albedo-model"
-        shutil.copy(HERE / "export_fixture_runner.py", self.runner)
+        shutil.copy(ROOT / "e2e/fixtures/export_fixture_runner.py", self.runner)
 
     def serve(self, handler: http.server.BaseHTTPRequestHandler) -> None:
         self.requests += 1

@@ -18,8 +18,8 @@
   import ArtifactsButton from '../ArtifactsButton.svelte';
   import SkillsButton from '../SkillsButton.svelte';
   import JobsButton from '../JobsButton.svelte';
-  import ExportButton from '../ExportButton.svelte';
-  import { sessionExports } from '../runtime/exports.svelte';
+  import ExportButton from '../sessions/export/ExportButton.svelte';
+  import { sessionExports } from '../sessions/export/exports.svelte';
   import { serviceEnabled } from '../runtime/services.svelte';
   import EditorServersButton from '../EditorServersButton.svelte';
   import { sessions } from '../sessions/sessions.svelte';

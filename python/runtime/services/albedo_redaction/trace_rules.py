@@ -1,7 +1,7 @@
 # Vendored from nekomimi-llc/egemma-pii-secrets at revision
 # 98eba7d519b1e639d6fb4ebbe83355d6f01a6502 (trace_rules.py, sha256
 # 3a3a811e7d1baa66a6861838ad7ffe887dcecfe6f355c1bf2f03a386615d7742), Apache-2.0.
-# Only formatted: test/harness/redaction/redaction_test.py checks that its syntax tree
+# Only formatted: test/harness/tooling/redaction_test.py checks that its syntax tree
 # matches the upstream file. Put albedo's changes in overlay.py, not here.
 import base64
 import binascii

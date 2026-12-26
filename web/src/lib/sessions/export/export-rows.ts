@@ -1,4 +1,4 @@
-import type { ExportCategory, ExportFinding } from '../api';
+import type { ExportCategory, ExportFinding } from '../../api';
 
 // A redacted trace row for reading: its type and each piece of text in it,
 // with the redactions marked. A finding names a string by JSON Pointer and

@@ -39,7 +39,7 @@ const apiURL = moduleURL(`
   export const saveExport = async (id) => call('save', id);
 `);
 const { daemon } = await import(apiURL);
-const base = new URL('../../../src/lib/runtime/', import.meta.url);
+const base = new URL('../../../src/lib/sessions/export/', import.meta.url);
 const rows = stripTypeScriptTypes(
   await readFile(new URL('export-rows.ts', base), 'utf8'),
   { mode: 'transform' },
@@ -53,7 +53,7 @@ const code = compileModule(
 ).js.code.replace(
   /from (['"])(.*?)\1/g,
   (_, _quote, path) =>
-    `from ${JSON.stringify(path === '../api' ? apiURL : path === './export-rows' ? moduleURL(rows) : import.meta.resolve(path))}`,
+    `from ${JSON.stringify(path === '../../api' ? apiURL : path === './export-rows' ? moduleURL(rows) : import.meta.resolve(path))}`,
 );
 const { sessionExports, Pace, duration, megabytes } = await import(
   moduleURL(code)

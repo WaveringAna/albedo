@@ -9,7 +9,7 @@
     removeExportModel,
     type ExportModel,
   } from '../api';
-  import { megabytes } from '../runtime/exports.svelte';
+  import { megabytes } from '../sessions/export/exports.svelte';
 
   // The models albedo runs on the daemon's own machine. The Hugging Face
   // cache folder is a declared field, which the shared editor shows below.

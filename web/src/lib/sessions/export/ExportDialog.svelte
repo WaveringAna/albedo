@@ -1,18 +1,22 @@
 <script lang="ts">
-  import Button from './ui/parts/Button.svelte';
-  import Checkbox from './ui/parts/Checkbox.svelte';
-  import Dialog from './ui/parts/Dialog.svelte';
-  import ProgressBar from './ui/parts/ProgressBar.svelte';
-  import Segmented from './ui/parts/Segmented.svelte';
-  import { daemonMachine, type ExportCategory, type ExportJob } from './api';
+  import Button from '../../ui/parts/Button.svelte';
+  import Checkbox from '../../ui/parts/Checkbox.svelte';
+  import Dialog from '../../ui/parts/Dialog.svelte';
+  import ProgressBar from '../../ui/parts/ProgressBar.svelte';
+  import Segmented from '../../ui/parts/Segmented.svelte';
+  import {
+    daemonMachine,
+    type ExportCategory,
+    type ExportJob,
+  } from '../../api';
   import {
     CATEGORY,
     duration,
     megabytes,
     omission,
     type ExportFlow,
-  } from './runtime/exports.svelte';
-  import type { Segment } from './runtime/export-rows';
+  } from './exports.svelte';
+  import type { Segment } from './export-rows';
 
   // /export: one button gets the model if it is missing and redacts a copy on
   // the daemon's machine; the person reads the copy, then saves it. Closing

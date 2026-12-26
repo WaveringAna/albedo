@@ -7,7 +7,7 @@ at revision `98eba7d519b1e639d6fb4ebbe83355d6f01a6502`, under the Apache License
 `3a3a811e7d1baa66a6861838ad7ffe887dcecfe6f355c1bf2f03a386615d7742`. The copy
 here is only reformatted. Its canonical syntax tree has SHA-256
 `55b5f8108074a637da9186f89042317ad0a34c6e77cedd20f263ef4871b9b13d`, which
-`test/harness/redaction/redaction_test.py` checks.
+`test/harness/tooling/redaction_test.py` checks.
 
 `spans_from` and `merge` in `engine.py` port `_spans_from` and `_merge` from
 `redact.py` at the same revision. That file has SHA-256

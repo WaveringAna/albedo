@@ -16,7 +16,7 @@ import {
   type ExportModel,
   type ExportOmissionKind,
   type ExportScope,
-} from '../api';
+} from '../../api';
 import { readable, type ReadableRow } from './export-rows';
 
 // One export of each session: chosen, run on the daemon, checked and saved.

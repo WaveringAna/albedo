@@ -153,7 +153,7 @@
   import ArtifactsButton from '../ArtifactsButton.svelte';
   import SkillsButton from '../SkillsButton.svelte';
   import JobsButton from '../JobsButton.svelte';
-  import ExportButton from '../ExportButton.svelte';
+  import ExportButton from '../sessions/export/ExportButton.svelte';
   import EditorServersButton from '../EditorServersButton.svelte';
   import { headline } from '../runtime/jobs.svelte';
   import BrowsersButton from '../BrowsersButton.svelte';
@@ -171,7 +171,7 @@
   } from '../runtime/commands';
   import { openWrapped, recap } from '../usage/wrapped.svelte';
   import { SideQuestions } from '../runtime/side-questions.svelte';
-  import { sessionExports } from '../runtime/exports.svelte';
+  import { sessionExports } from '../sessions/export/exports.svelte';
   import { serviceEnabled } from '../runtime/services.svelte';
   import { SessionQuestions } from '../runtime/questions.svelte';
   import { layout } from '../ui/layout.svelte';

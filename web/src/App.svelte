@@ -63,10 +63,12 @@
   const statsView = lazy(() => import('./lib/views/StatsView.svelte'));
   const wrappedOverlay = lazy(() => import('./lib/WrappedOverlay.svelte'));
   const newSession = lazy(() => import('./lib/NewSession.svelte'));
-  const exportDialog = lazy(() => import('./lib/ExportDialog.svelte'));
+  const exportDialog = lazy(
+    () => import('./lib/sessions/export/ExportDialog.svelte'),
+  );
   import { deleteArtifact, listArtifacts, type Artifact } from './lib/api';
   import { artifacts } from './lib/runtime/artifacts.svelte';
-  import { sessionExports } from './lib/runtime/exports.svelte';
+  import { sessionExports } from './lib/sessions/export/exports.svelte';
   import * as popouts from './lib/board/popouts.svelte';
   import {
     closeWrapped,

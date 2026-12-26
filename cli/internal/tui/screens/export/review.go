@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/platform/archive"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/tui/screens/screenstate"
 )
@@ -427,7 +428,7 @@ func (m *Model) pathKey(msg tea.KeyPressMsg) tea.Cmd {
 		v.path, m.Error = nil, ""
 		return nil
 	case "enter":
-		path, exists, err := daemon.ArchivePath(strings.TrimSpace(v.path.Value()))
+		path, exists, err := archive.Path(strings.TrimSpace(v.path.Value()))
 		switch {
 		case err != nil:
 			m.Error = err.Error()
@@ -477,7 +478,7 @@ func (m *Model) saved(msg savedMsg) {
 	switch {
 	case errors.Is(msg.Err, context.Canceled):
 		m.Notice = "Stopped; nothing was saved."
-	case errors.Is(msg.Err, daemon.ErrArchiveExists):
+	case errors.Is(msg.Err, archive.ErrExists):
 		m.Error = "A file appeared at " + chrome.HomePath(v.target) + " meanwhile, so nothing was saved."
 	case msg.Err != nil:
 		m.Error = "Nothing was saved: " + failure(msg.Err)
