@@ -17,10 +17,13 @@
 //// starts until startup settles with Discord active.
 
 import albedo/history/conversation
+import albedo/session/family
 import albedo/session/inbox
 import albedo/storage/core_store
 import albedo/support/scratch
 import albedo/support/store_fixture
+import albedo/transfer/moves
+import albedo/transfer/transfers
 import albedo_ext_discord/extension as discord_extension
 import albedo_ext_discord/ledger
 import albedo_ext_discord/manager
@@ -29,15 +32,21 @@ import albedo_ext_discord/port
 import albedo_model as types
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
+import albedo_sdk/input
 import albedo_sdk/kernel as sdk_kernel
 import albedo_sdk/peers
 import albedo_sdk/selection
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
+import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/otp/actor
+import gleam/result
 
 const bot = "bot-1"
 
@@ -200,6 +209,170 @@ pub fn a_line_from_before_a_disable_cannot_undo_it_test() -> Nil {
   assert state(gateway) == "disabled"
   none_launched(launches)
   stop(gateway, home)
+}
+
+type BotCall {
+  RecordedCall(
+    fields: List(#(String, json.Json)),
+    reply: Subject(Result(Dynamic, String)),
+  )
+  RecordedCalls(reply: Subject(List(List(#(String, json.Json)))))
+}
+
+fn recording_bot() -> Subject(BotCall) {
+  let assert Ok(started) =
+    actor.new([])
+    |> actor.on_message(fn(state, message) {
+      case message {
+        RecordedCall(fields, reply) -> {
+          process.send(reply, Error("fake bot"))
+          actor.continue([fields, ..state])
+        }
+        RecordedCalls(reply) -> {
+          process.send(reply, list.reverse(state))
+          actor.continue(state)
+        }
+      }
+    })
+    |> actor.start
+  started.data
+}
+
+fn recording_opener(
+  launches: Subject(Launch),
+  calls: Subject(BotCall),
+) -> port.Opener {
+  fn(env, on_line) {
+    let assert Ok(token) = list.key_find(env, "ALBEDO_DISCORD_TOKEN")
+    let pid = process.spawn_unlinked(fn() { process.sleep_forever() })
+    process.send(launches, Launch(token, on_line, pid))
+    let stop = fn() { process.kill(pid) }
+    Ok(port.Bot(
+      pid,
+      fn(fields, _timeout) { actor.call(calls, 5000, RecordedCall(fields, _)) },
+      stop,
+      stop,
+    ))
+  }
+}
+
+/// An inbox whose letters never wait: every posted letter counts as read.
+fn read_inbox() -> input.Inbox {
+  input.Inbox(
+    initialise: fn(_) { Ok(Nil) },
+    post: fn(_, _) { Ok(True) },
+    post_in: fn(_, _) { Ok(True) },
+    post_image_event_in: fn(_, _) { Ok(True) },
+    defer_events_in: fn(_, _, _, _) { Ok(Nil) },
+    withdraw: fn(_, _, _) { Ok(False) },
+    waiting: fn(_, _, _) { Ok([]) },
+  )
+}
+
+fn text_field(fields: List(#(String, json.Json)), name: String) -> String {
+  let assert Ok(dynamic) =
+    json.parse(json.to_string(json.object(fields)), decode.dynamic)
+  decode.run(dynamic, {
+    use value <- decode.optional_field(name, "", decode.string)
+    decode.success(value)
+  })
+  |> result.unwrap("")
+}
+
+fn wait_typing(calls: Subject(BotCall), channel: String, tries: Int) -> Bool {
+  let seen = actor.call(calls, 5000, RecordedCalls)
+  let typed =
+    list.any(seen, fn(fields) {
+      text_field(fields, "op") == "typing"
+      && text_field(fields, "channel_id") == channel
+    })
+  case typed || tries == 0 {
+    True -> typed
+    False -> {
+      // nolint: albedo_test_sleep -- Polling for the spawned typing request.
+      process.sleep(10)
+      wait_typing(calls, channel, tries - 1)
+    }
+  }
+}
+
+/// A bot started while its session's turn is at `stage` hears `Responding`
+/// with a message it read, and answers whether it asked Discord to show
+/// typing there. The turn's `TurnStarted` is not heard: the bot was not live.
+fn typing_after_responding(stage: session_info.Stage) -> Bool {
+  let home = scratch.directory("discord-manager-")
+  let assert Ok(db) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(db)
+  let assert Ok(_) = moves.initialise(db)
+  let assert Ok(_) = transfers.initialise(db)
+  let assert Ok(_) = family.initialise(db)
+  let assert Ok(_) =
+    conversation.create(
+      db,
+      session_info.Info(
+        "s",
+        "discord",
+        "/tmp",
+        "scripted",
+        "m",
+        types.Responses,
+        session_info.Idle,
+        None,
+        None,
+        None,
+        False,
+        None,
+        None,
+        None,
+      ),
+    )
+  write(
+    db,
+    "UPDATE sessions SET stage = '"
+      <> session_info.stage_name(stage)
+      <> "' WHERE id = 's'",
+  )
+  let assert Ok(Nil) = store_fixture.publish_defaults(db, ["discord"])
+  let scope = storage.new(db, "discord", ledger.tables)
+  let assert Ok(Nil) = ledger.initialise(scope, inbox.extension_inbox())
+  write(
+    db,
+    "INSERT INTO discord_bots(id,session,name,token,owner_id) VALUES('"
+      <> bot
+      <> "','s','bot','token-a','100000000000000001')",
+  )
+  let launches = process.new_subject()
+  let calls = recording_bot()
+  let gateway = manager.new()
+  let assert Ok(_) =
+    manager.start_with(
+      gateway,
+      scope,
+      home,
+      read_inbox(),
+      fn(_, _, _) { Nil },
+      fn(_) { True },
+      recording_opener(launches, calls),
+      None,
+    )
+  manager.reconcile(gateway)
+  let launch = launched(launches)
+  launch.line(
+    "{\"type\":\"status\",\"state\":\"online\",\"user\":{\"id\":\"900000000000000001\",\"username\":\"albedo-bot\"}}",
+  )
+  assert state(gateway) == "online"
+  launch.line(
+    "{\"type\":\"message\",\"message\":{\"id\":\"100000000000000001\",\"channel_id\":\"200000000000000002\",\"is_dm\":true,\"content\":\"hi\",\"author\":{\"id\":\"100000000000000001\",\"username\":\"owner\"}}}",
+  )
+  manager.observe(gateway, "s", extension.Responding)
+  let typed = wait_typing(calls, "200000000000000002", 100)
+  stop(gateway, home)
+  typed
+}
+
+pub fn a_bot_started_mid_turn_shows_typing_when_the_model_answers_test() -> Nil {
+  assert typing_after_responding(session_info.Model)
+  assert !typing_after_responding(session_info.Idle)
 }
 
 pub fn a_bot_process_that_stops_writing_is_killed_and_restarted_test() -> Nil {

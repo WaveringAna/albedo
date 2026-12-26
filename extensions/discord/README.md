@@ -175,7 +175,10 @@ Once a turn's model begins to answer (the session's `Responding` event), the bot
 shows itself typing (`POST /channels/{id}/typing`) in each channel whose message
 the turn has read, every 7 seconds on the manager's tick, until the turn ends or
 the bot sends there. Nothing shows while the turn prepares, compacts, waits on
-the provider, or restarts a request for a new message. A turn that ends drops
+the provider, or restarts a request for a new message. A bot that starts
+while its session's turn is already running (the stored stage is `model` or
+`tool`) starts preparing, so the turn's later `Responding` still shows typing.
+A turn that ends drops
 the letters it read, answered or not, so a later turn does not show typing for
 them. [`typing.gleam`](src/albedo_ext_discord/typing.gleam) decides which
 channels are due; the manager hears turns through its managed `observe`

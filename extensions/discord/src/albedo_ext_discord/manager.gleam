@@ -25,11 +25,13 @@ import albedo_http/route
 import albedo_process/actor_call
 import albedo_questions/ledger as questions
 import albedo_sdk/extension
+import albedo_sdk/history
 import albedo_sdk/input
 import albedo_sdk/log
 import albedo_sdk/network
 import albedo_sdk/network_context
 import albedo_sdk/peers
+import albedo_sdk/session_info
 import albedo_sdk/settings
 import albedo_sdk/storage
 import gleam/bool
@@ -916,7 +918,7 @@ fn reconcile_bot(
         True -> {
           let live = case current {
             Ok(live) -> stop(live)
-            Error(Nil) -> fresh("", route)
+            Error(Nil) -> fresh("", route, typing.new())
           }
           put(
             state,
@@ -938,9 +940,9 @@ fn reconcile_with(
     Ok(live) if live.token == token && live.route == route -> live
     Ok(live) -> {
       let _stopped = stop(live)
-      fresh(token, route)
+      fresh(token, route, typing_for(state, row.session))
     }
-    Error(_) -> fresh(token, route)
+    Error(_) -> fresh(token, route, typing_for(state, row.session))
   }
   let live = Live(..live, session: row.session)
   case state.deliverable(row.session), row.enabled, token {
@@ -1001,7 +1003,11 @@ fn reconcile_with(
   }
 }
 
-fn fresh(token: String, route: Result(route.Route, String)) -> Live {
+fn fresh(
+  token: String,
+  route: Result(route.Route, String),
+  typing: typing.Typing,
+) -> Live {
   let now = albedo_clock.monotonic_ms()
   Live(
     token,
@@ -1013,10 +1019,38 @@ fn fresh(token: String, route: Result(route.Route, String)) -> Live {
     now,
     False,
     "",
-    typing.new(),
+    typing,
     now,
     None,
   )
+}
+
+/// A bot whose session's turn is already running starts preparing, as if it
+/// heard `TurnStarted`, so the turn's later `Responding` is not dropped.
+fn typing_for(state: State, session: String) -> typing.Typing {
+  case turn_running(state.db, session) {
+    True -> typing.started(typing.new())
+    False -> typing.new()
+  }
+}
+
+/// Whether the session's last committed turn stage says a turn is running:
+/// `model` or `tool`; `idle` and `interrupted` say none is.
+fn turn_running(db: storage.Storage, session: String) -> Bool {
+  case history.sessions(db, "", False, False) {
+    Ok(sessions) ->
+      list.any(sessions, fn(entry) {
+        let info = entry.0
+        info.id == session
+        && {
+          case info.stage {
+            session_info.Model | session_info.Tool -> True
+            _ -> False
+          }
+        }
+      })
+    Error(_) -> False
+  }
 }
 
 fn disabled(live: Live, detail: String) -> Live {
