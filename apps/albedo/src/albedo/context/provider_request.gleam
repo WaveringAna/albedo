@@ -133,25 +133,35 @@ pub fn prompt_for(pin: Pin, kernel: runtime.Prepared) -> Prompt {
   }
 }
 
-/// The pin a request for `history`, projected from `original`, is sent
-/// under. Strategies may rebuild recap text every request, but the count of
-/// original inputs they stand in for only grows when compaction runs, so a
-/// pin's first request records that count and a later, larger one drops it.
-pub fn settled(
-  pin: Pin,
-  original: List(compaction.Row),
+/// How a projection stands to the whole history behind it: how many inputs
+/// that holds, and how many of them the projection replaced.
+pub type Extent {
+  Extent(original: Int, replaced: Int)
+}
+
+/// The extent of `projected` over `history`, which starts after the `omitted`
+/// inputs a turn's window only counts.
+pub fn extent(
   history: List(compaction.Row),
-) -> Pin {
+  projected: List(compaction.Row),
+  omitted: Int,
+) -> Extent {
+  Extent(
+    omitted + list.length(history),
+    omitted + compaction.replaced(history, projected),
+  )
+}
+
+/// The pin a request of `extent` is sent under. Strategies may rebuild recap
+/// text every request, but the count of original inputs they stand in for only
+/// grows when compaction runs, so a pin's first request records that count and
+/// a later, larger one drops it.
+pub fn settled(pin: Pin, extent: Extent) -> Pin {
   case pin {
     Unpinned -> Unpinned
-    Pinned(prompt, baseline) -> {
-      let head = compaction.replaced(original, history)
-      case baseline {
-        None -> Pinned(prompt, Some(head))
-        Some(previous) if previous == head -> pin
-        Some(_) -> Unpinned
-      }
-    }
+    Pinned(prompt, None) -> Pinned(prompt, Some(extent.replaced))
+    Pinned(_, Some(previous)) if previous == extent.replaced -> pin
+    Pinned(_, Some(_)) -> Unpinned
   }
 }
 
@@ -208,8 +218,7 @@ pub type Built {
   Built(
     request: types.Request,
     prefix: requests.Prefix,
-    /// How many inputs the unprojected history holds.
-    original: Int,
+    extent: Extent,
     /// The entries the request's history came from, oldest first.
     sent: List(transcript.Entry),
     /// Tool output views for the turn's next request to reuse.
@@ -217,46 +226,42 @@ pub type Built {
   )
 }
 
-/// The request `prompt` and `prepared` make of `entries`, oldest first.
+/// The request `prompt` and `prepared` make, whose rows have `extent`.
 pub fn build(
   model: String,
   effort: Option(types.Effort),
   kernel: runtime.Prepared,
   images: types.ImageLimits,
   prompt: Prompt,
-  entries: List(transcript.Entry),
+  extent: Extent,
   prepared: compaction.Prepared,
   rendered: python_view.Rendered,
-) -> Result(Built, String) {
-  use original_rows <- result.try(row.history(entries))
-  let original = list.length(original_rows)
-  let replaced = compaction.replaced(original_rows, prepared.rows)
+) -> Built {
   let sent = compaction.row_entries(prepared.rows)
   let #(view, rendered) = request_entries(sent, images, rendered)
   let request = rendered_request(model, effort, kernel, images, prompt, view)
-  Ok(Built(
+  Built(
     request,
-    request_prefix(request, original, replaced, prepared.observation),
-    original,
+    request_prefix(request, extent, prepared.observation),
+    extent,
     sent,
     rendered,
-  ))
+  )
 }
 
 /// The request's prefix identity: its head, and the projection that stands in
 /// for the history compaction replaced.
 pub fn request_prefix(
   request: types.Request,
-  original: Int,
-  replaced: Int,
+  extent: Extent,
   observation: Option(compaction.Observation),
 ) -> requests.Prefix {
   requests.prefix(
     option.unwrap(request.instructions, ""),
     request.tools,
     request.input,
-    original,
-    replaced,
+    extent.original,
+    extent.replaced,
     option.map(observation, fn(observation) { observation.strategy }),
   )
 }
@@ -358,15 +363,17 @@ pub fn rebuild_observed(
       ))
     }
   })
-  use built <- result.try(build(
-    model,
-    effort,
-    kernel,
-    upstream.images,
-    prompt_for(settled(pin, original_rows, prepared.rows), kernel),
-    original_entries,
-    prepared,
-    python_view.fresh(),
-  ))
+  let extent = extent(original_rows, prepared.rows, 0)
+  let built =
+    build(
+      model,
+      effort,
+      kernel,
+      upstream.images,
+      prompt_for(settled(pin, extent), kernel),
+      extent,
+      prepared,
+      python_view.fresh(),
+    )
   Ok(#(built.request, built.prefix, prepared.observation))
 }

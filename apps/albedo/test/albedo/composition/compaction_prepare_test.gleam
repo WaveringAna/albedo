@@ -20,7 +20,6 @@ import albedo_sdk/compaction/row
 import albedo_sdk/compaction_prompt
 import albedo_sdk/extension
 import albedo_sdk/store
-import albedo_sdk/transcript
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/list
@@ -545,38 +544,4 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
     assert process.receive(folds, 0) == Ok(Nil)
     assert process.receive(folds, 0) == Error(Nil)
   })
-}
-
-pub fn placeholder_row_is_refused_test() -> Nil {
-  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
-  let entry =
-    transcript.Entry(
-      types.User("old"),
-      None,
-      None,
-      None,
-      Some(transcript.SourceRef("s", 0)),
-      None,
-      False,
-    )
-  let assert Ok([placeholder]) = row.history([entry])
-  let strategy =
-    compaction.Strategy(
-      "fake",
-      fn(_, _) { Ok(compaction.View([placeholder], None, False, 0)) },
-      fn(_, _) { Ok(False) },
-      True,
-      compaction.no_horizon,
-    )
-  let scenario =
-    Scenario(False, False, False, [], Ok(False), 0, None, False, False)
-  compaction.prepare(
-    strategy,
-    [],
-    context(scenario, ledger, process.new_subject()),
-    history(),
-  )
-  |> should.equal(Error(
-    "history row 0 is a placeholder from before the turn's cut",
-  ))
 }

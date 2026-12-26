@@ -53,24 +53,26 @@ to that point. Report the real count. A `0` puts notes ahead of the folds and
 breaks the cached prefix on every notes change.
 
 A strategy may report a `horizon`: a user row's seq such that, until a forced
-compaction, `project` and `compact` read of the history before it only its
-length. `coding-lcm` and `persistent-agent` report the newest user row their
-frontier folded, through
+compaction, `project` and `compact` read nothing of the history before it.
+`coding-lcm` and `persistent-agent` report the newest user row their frontier
+folded, through
 [`albedo_lcm.horizon`](../packages/albedo_lcm/src/albedo_lcm.gleam); the others
 report none. Notes layers read the whole history, so a strategy under any reads
-it all. A strategy that reports a horizon must not read history contents before
-it, except to size the request under a forced compaction.
+it all. A turn hands such a strategy only the rows from the horizon on and the
+newest input before them, and adds the inputs it left out to the observation's
+`before_items`. Before a forced compaction, which may size the whole history, it
+reads them in.
 
 The first turn under a horizon reads the whole transcript once and keeps only
 its [prefix](../apps/albedo/src/albedo/model_loop/history_prefix.gleam): how
-many inputs the rows before the cut project to, their newest entry, and what a
-request could match among them. That turn already goes on with placeholders for
-those rows, so its steps do not project them again, and the session holds the
-prefix for the turns after it. Later turns under the same cut, profile, protocol
-and renames read only the rows from the cut on
+many inputs the rows before the cut project to, their newest entry, and the ids
+of their python calls. That turn already goes on without those rows, so its
+steps cost nothing for them, and the session holds the prefix for the turns
+after it. Later turns under the same cut, profile, protocol and renames read
+only the rows from the cut on
 ([`session_history.opening`](../apps/albedo/src/albedo/session/session_history.gleam))
-and stand in placeholders for the rest, as long as no stored row before the cut
-changed since and no image fit is stored after it. Triggers in
+and only count the rest, as long as no stored row before the cut changed since
+and no image fit is stored after it. Triggers in
 [the transcript tracking script](../apps/albedo/src/albedo/history/conversation/sql/install_transcript_tracking.sql)
 log every change to a stored row other than an append in `transcript_rewrites`,
 so a write that rewrites, moves, deletes or reinserts a row needs no step of its
@@ -79,30 +81,22 @@ own to retire a prefix. A
 rewrite log on the source daemon. The destination builds its own prefix from the
 transferred transcript.
 
-The loop compares each request with that history the way it would with the whole
-one: it reads in the user rows a request input could match, and reads the whole
-history when a request could match any other input before the cut or holds a
-placeholder, a tool result in the history reads as a cell's only because of a
-python call before the cut, the rendered request's shared end reaches past the
-newest prefix input, or a compaction is forced. Change those comparisons
-together with
-[`history_prefix.exact`](../apps/albedo/src/albedo/model_loop/history_prefix.gleam),
-and keep the cut at a user row: a projection merges nothing across one.
+The loop reads the whole history in when a tool result in the tail reads as a
+cell's only because of a python call before the cut, when the request's shared
+end with the history reaches the newest prefix input, or when a compaction is
+forced. Keep the cut at a user row: a projection merges nothing across one.
 
 The [model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) shares one
 whole read per window across usage restoration, token counts, summaries and
 requests. The turn process keeps only the rows before the cut or the read error.
 Each caller supplies its current tail, including any new tool results. The
-process drops the cached result when the turn ends. Before a whole read, each
-probe reuses the user rows earlier probes fetched. Repeated request text looks
-up one group of candidates, including every occurrence in the prefix.
+process drops the cached result when the turn ends. Counts that outlive a
+request, such as the replaced inputs in its prefix identity, include what the
+window left out
+([`provider_request.Extent`](../apps/albedo/src/albedo/context/provider_request.gleam)).
 
-When `exact` refuses a prefix, the warning names the session, cut and last
-history row before the shared suffix (`last_unshared_seq`). `placeholder` and
-`fingerprint` give the zero-based request index. `fingerprint` also gives a
-candidate prefix row, not proof of equality. `reads_differently` gives the tool
-result row and its index from the newest end of the tail. A row without a source
-has seq `none`.
+When a tool result refuses the prefix, the warning names the session, the cut,
+the result's row and its index from the newest end of the tail.
 
 Keep the lazy image readers in the
 [turn loader](../apps/albedo/src/albedo/history/conversation_transcript.gleam)

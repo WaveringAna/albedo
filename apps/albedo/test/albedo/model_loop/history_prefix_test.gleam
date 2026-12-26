@@ -31,8 +31,9 @@ pub fn split_counts_and_reads_the_whole_prefix_test() -> Nil {
   let assert Ok(#(prefix, tail)) = history_prefix.split(whole, key)
   let window = history_prefix.window(prefix, fn() { Ok(whole) })
   history_prefix.count(window) |> should.equal(2)
+  history_prefix.omitted(window) |> should.equal(1)
   let held = history_prefix.history(prefix, list.reverse(tail))
-  assert list.length(held) == 3
+  assert list.length(held) == 2
   assert history_prefix.whole(window, held) |> result.is_ok
 }
 

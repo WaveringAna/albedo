@@ -1,7 +1,7 @@
 //// The rows before a turn's cut, held as what the turn's history needs of
 //// them once its strategy reads only the rows from the cut on (its
-//// horizon). The turn loads only those rows and stands in placeholders for
-//// the rest, keeping the newest entry before the cut real.
+//// horizon). The turn loads only those rows and the newest entry before the
+//// cut, and counts the rest.
 
 import albedo/history/conversation
 import albedo/kernel/result_view
@@ -79,30 +79,13 @@ pub fn key(prefix: Prefix) -> Key {
 }
 
 /// The turn's newest-first history: `tail`, read from the cut on, then the
-/// prefix's newest entry and a placeholder for each input before it.
+/// prefix's newest entry. The `omitted` inputs before it are only counted.
 pub fn history(
   prefix: Prefix,
   tail: List(transcript.Entry),
 ) -> List(transcript.Entry) {
-  let session = case prefix.last.source {
-    Some(source) -> source.session
-    None -> ""
-  }
-  let placeholder =
-    transcript.Entry(
-      placeholder_input,
-      None,
-      None,
-      None,
-      Some(transcript.SourceRef(session, 0)),
-      None,
-      False,
-    )
-  list.flatten([tail, [prefix.last], list.repeat(placeholder, prefix.count - 1)])
+  list.append(tail, [prefix.last])
 }
-
-const placeholder_input =
-  types.User("\u{0}albedo: an input before this turn's cut\u{0}")
 
 pub fn window(
   prefix: Prefix,
@@ -128,6 +111,17 @@ pub fn with_reads(window: Option(Window), run: fn() -> a) -> a {
 /// How many inputs the prefix projects to, its newest included.
 pub fn count(window: Window) -> Int {
   window.prefix.count
+}
+
+/// How many inputs come before the turn's history, which starts at the
+/// prefix's newest.
+pub fn omitted(window: Window) -> Int {
+  window.prefix.count - 1
+}
+
+/// The entries of `history`, newest first, from the cut on.
+pub fn tail(history: List(transcript.Entry)) -> List(transcript.Entry) {
+  list.take(history, list.length(history) - 1)
 }
 
 pub fn loaded(window: Window) -> Bool {
@@ -156,15 +150,13 @@ fn read_prefix(window: Window) -> Result(List(transcript.Entry), String) {
   }
 }
 
-/// `history`, newest first as `history` built it, with the prefix read
-/// whole in place of its placeholders.
+/// `history`, newest first as `history` built it, with the prefix read whole.
 pub fn whole(
   window: Window,
   history: List(transcript.Entry),
 ) -> Result(List(transcript.Entry), String) {
   use prefix <- result.map(read_prefix(window))
-  let tail = list.take(history, list.length(history) - window.prefix.count)
-  list.append(tail, prefix)
+  list.append(tail(history), prefix)
 }
 
 pub type Refusal {

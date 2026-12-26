@@ -15,6 +15,7 @@ import albedo/session/session_fixture
 import albedo/session/turn
 import albedo/support/store_fixture
 import albedo_model as types
+import albedo_model/size
 import albedo_property
 import albedo_protect
 import albedo_sdk/compaction
@@ -124,7 +125,13 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
       "fixture",
       fn(context: compaction.Context, history) {
         process.send(projections, "project")
-        let tail = list.drop(history, 2)
+        let tail =
+          list.filter(history, fn(item) {
+            case row.entry(item).source {
+              Some(transcript.SourceRef(_, seq)) -> seq >= 3
+              None -> False
+            }
+          })
         list.each(probes, fn(probe) {
           let total = context.sizing.request([row.wrote(head(probe)), ..tail])
           case total.measured {
@@ -132,7 +139,20 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
             _ -> Nil
           }
         })
-        Ok(compaction.View([row.wrote(head(request)), ..tail], None, False, 1))
+        let rows = [row.wrote(head(request)), ..tail]
+        let observation =
+          compaction.sized_observation(
+            "fixture",
+            "",
+            "",
+            "",
+            100,
+            None,
+            size.total([]),
+            list.length(history),
+            list.length(rows),
+          )
+        Ok(compaction.View(rows, Some(observation), False, 1))
       },
       fn(_, _) { Error("unexpected fold") },
       False,
@@ -196,7 +216,18 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
         Error(types.Cancelled)
       }),
     )
-  let state = loop.Loop(..state, upstream: route, window: Some(window))
+  let counts = process.new_subject()
+  let state =
+    loop.Loop(
+      ..state,
+      upstream: route,
+      window: Some(window),
+      record_context: fn(_, _, _, _, observation, _) {
+        let assert Some(compaction.Observation(before_items: Some(items), ..)) =
+          observation
+        process.send(counts, int.to_string(items))
+      },
+    )
   let assert Ok(_) =
     loop.run(state, "run-1", history_prefix.history(prefix, tail), 0)
   let log = drain(events, [])
@@ -209,6 +240,10 @@ fn check_reads(probes: List(Bool), request: Bool, tools: Int) -> Nil {
     == list.count(probes, fn(probe) { probe == request })
   assert list.count(projections, fn(event) { event == "project" }) == tools + 2
   assert !history_prefix.loaded(window)
+  // The window left one of the five inputs out; a tool step adds two.
+  assert drain(counts, [])
+    == list.repeat(Nil, tools + 1)
+    |> list.index_map(fn(_, step) { int.to_string(5 + 2 * step) })
 }
 
 pub fn a_request_restarted_before_it_answers_announces_nothing_test() -> Nil {

@@ -13,6 +13,7 @@ import albedo_sdk/hook
 import albedo_sdk/projection
 import albedo_sdk/python_repair
 import albedo_sdk/transcript
+import gleam/int
 import gleam/list
 import gleam/option.{Some}
 import gleam/result
@@ -29,6 +30,8 @@ pub type Preparation {
     upstream: extension.Upstream,
     /// The system prompt the request carries.
     instructions: String,
+    /// How many older inputs the history leaves out, which its counts include.
+    omitted: Int,
     summarize: fn(compaction.SummaryRequest) ->
       Result(compaction.Summary, compaction.SummaryError),
     /// Whether the provider still caches the last request's prefix.
@@ -78,10 +81,24 @@ pub fn prepare(
     compaction_hooks.lifecycle(
       compaction_hooks.Session(from.kernel, from.publish, from.report),
       trigger,
-      list.length(entries),
+      from.omitted + list.length(entries),
       from.ask,
     ),
   )
+  |> result.map(fn(prepared) {
+    compaction.Prepared(
+      ..prepared,
+      observation: option.map(prepared.observation, fn(observation) {
+        compaction.Observation(
+          ..observation,
+          before_items: option.map(observation.before_items, int.add(
+            _,
+            from.omitted,
+          )),
+        )
+      }),
+    )
+  })
 }
 
 /// The repair the host applies to each replay item before a model sees it:

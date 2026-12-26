@@ -80,6 +80,7 @@ pub fn prepare(
       profile: from.profile,
       upstream:,
       instructions: from.instructions,
+      omitted: 0,
       summarize: summarize(from, Some(opened), _),
       // The conversation is asked while it holds the turns: there is no
       // cache to outlive, since the agent keeps what it was sent.

@@ -192,9 +192,10 @@ fn check_opening(
     }
     Some(window), Some(_) -> {
       assert history_prefix.whole(window, opened.entries) == Ok(whole.entries)
-      let tail = list.length(opened.entries) - history_prefix.count(window)
-      assert list.take(opened.entries, tail + 1)
-        == list.take(whole.entries, tail + 1)
+      assert opened.entries
+        == list.take(whole.entries, list.length(opened.entries))
+      assert list.length(opened.entries) + history_prefix.omitted(window)
+        == list.length(whole.entries)
     }
     _, _ -> panic as "a window and its prefix come together"
   }
@@ -339,7 +340,7 @@ fn check_tail(parts: List(TailPart)) -> Nil {
 }
 
 /// The turn that reads the whole transcript must not carry it through every
-/// step: it goes on with placeholders, as the turns after it do.
+/// step: it goes on without the rows before the cut, as the turns after it do.
 pub fn a_turn_that_reads_everything_goes_on_with_the_window_test() -> Nil {
   let ledger = store()
   let cut = append(ledger, [types.User("old"), types.Assistant("a")]) + 1

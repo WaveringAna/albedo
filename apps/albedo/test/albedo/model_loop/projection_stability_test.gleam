@@ -6,8 +6,8 @@
 //// projection and request building, checking that the request from the turn's
 //// entries equals the one from a fresh read, that every history row keeps its
 //// own time, that a request without a fold or protocol switch extends the
-//// previous one, and that a turn opened at its strategy's horizon, with
-//// placeholders before it, sends the request the whole history makes.
+//// previous one, and that a turn opened at its strategy's horizon, without the
+//// rows before it, sends the request the whole history makes.
 
 import albedo/composition/extensions
 import albedo/context/preparation
@@ -707,33 +707,15 @@ fn request(state: State) -> State {
       let live_entries = list.reverse(state.live)
       let assert Ok(prepared_live) =
         prepare(state, live_entries, instructions, False, False, no_summary)
-      let assert Ok(built_live) =
-        provider_request.build(
-          model,
-          None,
-          state.kernel,
-          types.any_images,
-          prompt,
-          live_entries,
-          prepared_live,
-          state.rendered,
-        )
+      let built_live =
+        built(state, live_entries, prepared_live, 0, state.rendered)
       let stored_entries = list.reverse(open(state, None).entries)
       assert entries_agree(live_entries, stored_entries)
         as "property 1: the turn's rows differ from a fresh read"
       let assert Ok(prepared_stored) =
         prepare(state, stored_entries, instructions, False, False, no_summary)
-      let assert Ok(built_stored) =
-        provider_request.build(
-          model,
-          None,
-          state.kernel,
-          types.any_images,
-          prompt,
-          stored_entries,
-          prepared_stored,
-          result_view.fresh(),
-        )
+      let built_stored =
+        built(state, stored_entries, prepared_stored, 0, result_view.fresh())
       assert compaction.fingerprint(built_live.request.input)
         == compaction.fingerprint(built_stored.request.input)
         as "property 1: a turn's request differs from a fresh read"
@@ -743,7 +725,6 @@ fn request(state: State) -> State {
         option.map(state.prefix, check_window(
           state,
           instructions,
-          prompt,
           built_live,
           _,
         ))
@@ -769,12 +750,33 @@ fn request(state: State) -> State {
   }
 }
 
-/// The turn's request with placeholders for the rows before its window, equal
-/// to the `whole` one, images and all, so a provider is sent the same bytes.
+/// The request `prepared` makes of `entries`, which start after `omitted`
+/// inputs.
+fn built(
+  state: State,
+  entries: List(transcript.Entry),
+  prepared: compaction.Prepared,
+  omitted: Int,
+  rendered: result_view.Rendered,
+) -> provider_request.Built {
+  let assert Ok(history) = row.history(entries)
+  provider_request.build(
+    model,
+    None,
+    state.kernel,
+    types.any_images,
+    provider_request.kernel_prompt(state.kernel),
+    provider_request.extent(history, prepared.rows, omitted),
+    prepared,
+    rendered,
+  )
+}
+
+/// The turn's request from its window's rows, equal to the `whole` one, images
+/// and all, so a provider is sent the same bytes.
 fn check_window(
   state: State,
   instructions: String,
-  prompt: provider_request.Prompt,
   whole: provider_request.Built,
   prefix: history_prefix.Prefix,
 ) -> Nil {
@@ -784,15 +786,12 @@ fn check_window(
   let entries = history_prefix.history(prefix, tail) |> list.reverse
   let assert Ok(prepared) =
     prepare(state, entries, instructions, False, False, no_summary)
-  let assert Ok(built) =
-    provider_request.build(
-      model,
-      None,
-      state.kernel,
-      types.any_images,
-      prompt,
+  let built =
+    built(
+      state,
       entries,
       prepared,
+      history_prefix.omitted(window),
       result_view.fresh(),
     )
   assert built.request == whole.request

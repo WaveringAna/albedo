@@ -697,9 +697,10 @@ pub type Strategy {
     /// working notes in what it folds turns them off.
     notes: Bool,
     /// A user row's seq such that, until a forced compaction, `project` and
-    /// `compact` read of the history before it only how long it is: the
-    /// request comes from that row on and from the strategy's own state. A
-    /// turn then reads only those rows from the transcript. None reads all.
+    /// `compact` read nothing of the history before it: the request comes from
+    /// that row on and from the strategy's own state. A turn then hands them
+    /// only those rows and the newest input before them, and adds what it left
+    /// out to the observation's `before_items`. None reads all.
     horizon: fn(storage.Storage, String) -> Result(Option(Int), String),
   )
 }
@@ -1365,7 +1366,6 @@ fn resolve(
   resolution: Resolution,
   rows: List(Row),
 ) -> Result(List(Row), String) {
-  use _ <- result.try(check_placeholder(rows))
   use _ <- result.try(check_order(rows, resolution.positions, -1))
   check_results(rows, resolution, set.new())
 }
@@ -1376,21 +1376,6 @@ fn row_name(row: Row) -> String {
     Some(#(_, seq, part)) ->
       "history row " <> int.to_string(seq) <> " part " <> int.to_string(part)
     None -> "history row without a stored source"
-  }
-}
-
-fn check_placeholder(rows: List(Row)) -> Result(Nil, String) {
-  case
-    list.find(rows, fn(item) {
-      case row.entry(item).source {
-        Some(transcript.SourceRef(_, 0)) -> True
-        _ -> False
-      }
-    })
-  {
-    Ok(row) ->
-      Error(row_name(row) <> " is a placeholder from before the turn's cut")
-    Error(_) -> Ok(Nil)
   }
 }
 

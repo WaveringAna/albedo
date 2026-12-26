@@ -160,7 +160,7 @@ pub type Loop {
     /// request reuses them and renders only what the step added.
     rendered: python_view.Rendered,
     /// What stands in for the rows before the turn's cut, while its history
-    /// holds placeholders for them.
+    /// leaves them out.
     window: Option(history_prefix.Window),
     /// The upstream for calls that must only stop on cancel, not a restart.
     cancel_upstream: extension.Upstream,
@@ -419,7 +419,7 @@ fn rebuilt(
     None,
     None,
   ))
-  use #(_, _, _, built) <- result.map(build_prepared(state, inputs, projected))
+  use #(_, _, built) <- result.map(build_prepared(state, inputs, projected))
   #(built.request, built.prefix, projected)
 }
 
@@ -445,9 +445,9 @@ fn check_reads(
   case state.window {
     None -> Ok(#(state, inputs))
     Some(window) -> {
-      let tail =
-        list.take(inputs, list.length(inputs) - history_prefix.count(window))
-      case history_prefix.reads_differently(window, tail) {
+      case
+        history_prefix.reads_differently(window, history_prefix.tail(inputs))
+      {
         Ok(_) -> Ok(#(state, inputs))
         Error(reason) -> {
           log.warning(
@@ -464,35 +464,31 @@ fn check_reads(
 }
 
 /// Build from the same projection even when the rendered suffix requires
-/// replacing the placeholders with the whole prefix.
+/// reading the whole prefix in.
 fn build_prepared(
   state: Loop,
   inputs: List(transcript.Entry),
   prepared: compaction.Prepared,
-) -> Result(
-  #(Loop, List(transcript.Entry), List(compaction.Row), provider_request.Built),
-  String,
-) {
-  let entries = list.reverse(inputs)
-  use original_rows <- result.try(row.history(entries))
-  let pin = provider_request.settled(state.pin, original_rows, prepared.rows)
-  use built <- result.try(provider_request.build(
-    state.model,
-    state.effort,
-    state.prepared,
-    state.upstream.images,
-    provider_request.prompt_for(pin, state.prepared),
-    entries,
-    prepared,
-    state.rendered,
-  ))
-  case reaches_cut(state, built.prefix) {
-    False -> Ok(#(state, inputs, original_rows, built))
-    True -> {
-      use #(state, inputs) <- result.try(read_whole(state, inputs))
-      build_prepared(state, inputs, prepared)
-    }
-  }
+) -> Result(#(Loop, List(transcript.Entry), provider_request.Built), String) {
+  use history <- result.try(row.history(list.reverse(inputs)))
+  let extent = provider_request.extent(history, prepared.rows, omitted(state))
+  use <- bool.lazy_guard(when: reaches_cut(state, extent), return: fn() {
+    use #(state, inputs) <- result.try(read_whole(state, inputs))
+    build_prepared(state, inputs, prepared)
+  })
+  let built =
+    provider_request.build(
+      state.model,
+      state.effort,
+      state.prepared,
+      state.upstream.images,
+      provider_request.settled(state.pin, extent)
+        |> provider_request.prompt_for(state.prepared),
+      extent,
+      prepared,
+      state.rendered,
+    )
+  Ok(#(state, inputs, built))
 }
 
 /// Sends the request `prepared` makes of `inputs`, and goes on from its answer.
@@ -503,24 +499,22 @@ fn respond(
   step: Int,
   prepared: compaction.Prepared,
 ) -> Result(Option(String), Failure) {
-  use #(state, inputs, original_rows, built) <- result.try(
+  use #(state, inputs, built) <- result.try(
     plain(build_prepared(state, inputs, prepared)),
   )
   let provider_request.Built(
     request:,
     prefix: _,
-    original:,
+    extent:,
     sent: history_entries,
     rendered:,
   ) = built
   let history = prepared.rows
-  let #(state, history) = settle_pin(state, original_rows, history)
+  let state = settle_pin(state, extent)
   case state.pin {
-    Unpinned ->
-      state.report_pin(Some(compaction.replaced(original_rows, history)))
+    Unpinned -> state.report_pin(Some(extent.replaced))
     Pinned(..) -> Nil
   }
-  let replaced = compaction.replaced(original_rows, history)
   let history_inputs = compaction.row_inputs(history)
   let state = warn_small(Loop(..state, rendered:), prepared.observation)
   state.record_context(
@@ -537,11 +531,10 @@ fn respond(
     turn_answer(
       state,
       step,
-      original,
+      extent,
       compaction.row_inputs(history),
       request.input,
       prepared.observation,
-      replaced,
     )
   let first = answer(request)
   use <- overflowed(state, id, inputs, step, first)
@@ -638,11 +631,10 @@ fn respond(
 fn turn_answer(
   state: Loop,
   step: Int,
-  original: Int,
+  extent: provider_request.Extent,
   history: List(types.Input),
   prepared_input: List(types.Input),
   observation: Option(compaction.Observation),
-  replaced: Int,
 ) -> fn(types.Request) -> Result(Attempt(Called), Failure) {
   let #(run_id, publish, progress_delta) = #(
     state.run_id,
@@ -662,8 +654,7 @@ fn turn_answer(
         observation,
         request,
       )
-    let prefix =
-      provider_request.request_prefix(request, original, replaced, observation)
+    let prefix = provider_request.request_prefix(request, extent, observation)
     call(
       call_context(state, state.upstream),
       requests.Turn,
@@ -1371,6 +1362,7 @@ fn prepare(
       profile: state.profile,
       upstream: state.upstream,
       instructions: provider_request.prompt_text(request_prompt(state)),
+      omitted: omitted(state),
       summarize: summarize(state, _),
       cached: fn() { cached(state) },
       sizing: sizing(state),
@@ -1870,14 +1862,19 @@ fn read_whole(
   }
 }
 
-/// Whether the request's shared suffix with the history reaches past the
-/// newest input before the cut, into placeholders that stand for inputs it
-/// might have matched too.
-fn reaches_cut(state: Loop, prefix: requests.Prefix) -> Bool {
-  case state.window, prefix.replaced {
-    Some(window), Some(replaced) -> replaced < history_prefix.count(window)
-    _, _ -> False
+/// Whether the request's shared suffix with the history reaches the newest
+/// input before the cut, and so might reach past it into inputs the turn did
+/// not read.
+fn reaches_cut(state: Loop, extent: provider_request.Extent) -> Bool {
+  case state.window {
+    Some(window) -> extent.replaced < history_prefix.count(window)
+    None -> False
   }
+}
+
+/// How many inputs come before the turn's history without being in it.
+fn omitted(state: Loop) -> Int {
+  option.map(state.window, history_prefix.omitted) |> option.unwrap(0)
 }
 
 /// The seqs of this session's transcript rows a request carried.
@@ -2063,18 +2060,14 @@ fn request(
 /// Keeps the pin while compaction has replaced no further inputs. More
 /// replaced inputs mean compaction rewrote history, so the cached prompt is
 /// already lost: the pin is dropped and the current system prompt is used.
-fn settle_pin(
-  state: Loop,
-  original: List(compaction.Row),
-  history: List(compaction.Row),
-) -> #(Loop, List(compaction.Row)) {
-  let pin = provider_request.settled(state.pin, original, history)
+fn settle_pin(state: Loop, extent: provider_request.Extent) -> Loop {
+  let pin = provider_request.settled(state.pin, extent)
   case state.pin, pin {
     Pinned(_, None), Pinned(_, head) -> state.report_pin(head)
     Pinned(_, Some(_)), Unpinned -> state.report_pin(None)
     _, _ -> Nil
   }
-  #(Loop(..state, pin:), history)
+  Loop(..state, pin:)
 }
 
 fn summarize(
