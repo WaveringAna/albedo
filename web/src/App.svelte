@@ -1739,7 +1739,7 @@
   }
   /* lift the bracket glyph, whose ink sits low in the em box */
   .start :global(kbd.bracket) {
-    padding-bottom: 8px;
+    padding-bottom: 0.36em;
   }
   .brand {
     font-size: calc(var(--type-lg) * var(--ui-scale));
