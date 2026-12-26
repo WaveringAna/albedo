@@ -180,6 +180,10 @@ var (
 	fenceLine   = regexp.MustCompile("^\\s*(?:```|~~~)")
 )
 
+// Names writes each session link in text as the session's name alone, for a
+// view that shows a message without its Markdown.
+func Names(text string) string { return sessionLink.ReplaceAllString(text, "$1") }
+
 // Link writes the session links of a message's Markdown as the terminal shows
 // them: the session's name, ticked once it is closed out. A list item is
 // crossed off once every session it links to is.

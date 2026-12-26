@@ -8,6 +8,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/terminalui"
+	"albedo/cli/internal/tui/chat/started"
 
 	"albedo/cli/internal/terminalclient/chrome"
 
@@ -189,8 +190,10 @@ func (m *Model) pane(height int) []string {
 func drawTail(line tailLine, width, limit int) []string {
 	gutter, inner := "", width
 	format := func(s ...string) string { return strings.Join(s, "") }
+	text := line.text
 	switch line.kind {
 	case tailText:
+		text = started.Names(text)
 	case tailThinking:
 		format = func(s ...string) string { return chrome.DefaultStyles.Faint.Render(chrome.AnsiItalic + s[0]) }
 	case tailCode:
@@ -200,7 +203,7 @@ func drawTail(line tailLine, width, limit int) []string {
 	case tailMeta:
 		format = chrome.DefaultStyles.Faint.Render
 	}
-	wrapped := ansi.Hardwrap(line.text, max(8, inner), true)
+	wrapped := ansi.Hardwrap(text, max(8, inner), true)
 	start := len(wrapped)
 	for range limit {
 		index := strings.LastIndexByte(wrapped[:start], '\n')

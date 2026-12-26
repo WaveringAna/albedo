@@ -28,7 +28,7 @@
         data-state={blocked ? 'blocked' : state}
         onclick={() => onopen(session)}
       >
-        <Icon name={markOf(session)} size={14} />
+        <Icon name={markOf(session)} size={16} />
         <span class="name">{session.name || 'untitled session'}</span>
         {#if state === 'working' && !blocked}<LiveFace {session} />{/if}
         {#if session.model}<span class="model" title={session.model}>
@@ -46,7 +46,7 @@
     gap: var(--space-1);
     margin: 0;
     padding: 0;
-    font-size: calc(var(--type-md) * var(--canvas-scale));
+    font-size: calc(var(--type-xl) * var(--canvas-scale));
     line-height: 1.45;
     list-style: none;
   }
@@ -99,14 +99,12 @@
     grid-column: 4;
     justify-self: end;
     max-width: 20ch;
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
   }
   .detail {
     grid-column: 2 / -1;
     /* Takes the row's width without widening the model's column. */
     width: 0;
     min-width: 100%;
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
   }
   /* Closed out: done with, not only finished. */
   [data-state='closed'] .name {

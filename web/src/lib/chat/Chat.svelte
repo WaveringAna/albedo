@@ -3374,7 +3374,6 @@
     padding: 0;
     color: var(--accent);
     font: inherit;
-    font-size: calc(var(--type-sm) * var(--canvas-scale));
     white-space: nowrap;
     background: none;
     border: 0;

@@ -85,3 +85,11 @@ func TestReopenKeepsDraftAndResolvesOnlyRetainedOperations(t *testing.T) {
 		t.Fatal("late send result did not reconcile with the reopened view")
 	}
 }
+
+// The tail shows a reply as plain text, so a session link reads as the name.
+func TestTailNamesLinkedSessions(t *testing.T) {
+	rows := drawTail(tailLine{kind: tailText, text: "- [scout](session:0a1b-2c): the linker error"}, 60, 5)
+	if len(rows) != 1 || rows[0] != "- scout: the linker error" {
+		t.Fatalf("tail drew %q", rows)
+	}
+}

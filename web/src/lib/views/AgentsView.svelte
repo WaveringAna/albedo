@@ -138,7 +138,7 @@
 >
   {#if parent}
     <button class="up" onclick={() => onopen(parent)}>
-      <Icon name="arrow-up" size={14} />
+      <Icon name="arrow-up" size={16} />
       <span>started by {nameOf(parent)}</span>
     </button>
   {/if}
@@ -165,7 +165,7 @@
             title={artifact.title}
             onclick={() => onartifact(artifact)}
           >
-            <Icon name="trace-artifact" size={14} />
+            <Icon name="trace-artifact" size={16} />
             <span>{artifact.title}</span>
           </button>
         {/each}
@@ -177,7 +177,6 @@
     <div class="find">
       <Input
         type="search"
-        size="sm"
         placeholder="find a session"
         aria-label="find a session"
         bind:value={query}
@@ -193,7 +192,7 @@
         aria-expanded={open}
         onclick={() => (folded[group.state] = !folded[group.state])}
       >
-        <Icon name="chevron-right" size={14} />{group.state}
+        <Icon name="chevron-right" size={16} />{group.state}
         <span class="count">{group.rows.length}</span>
       </button>
       {#if open}
@@ -224,7 +223,7 @@
     data-chip-target="session:{session.id}"
   >
     <button class="row" onclick={() => onopen(session)}>
-      <Icon name={markOf(session)} size={14} />
+      <Icon name={markOf(session)} size={16} />
       <span class="name" title={nameOf(session)}>{nameOf(session)}</span>
       <span class="live">
         {#if state === 'working' && !blocked}<LiveFace {session} />{/if}
@@ -255,7 +254,7 @@
         title={artifact.title}
         onclick={() => onartifact(artifact)}
       >
-        <Icon name="trace-artifact" size={14} />
+        <Icon name="trace-artifact" size={16} />
         <span>{artifact.title}</span>
       </button>
     {/each}
@@ -269,10 +268,16 @@
     padding: var(--space-4);
     overflow-y: auto;
     overscroll-behavior: contain;
-    font-size: calc(var(--type-md) * var(--ui-scale));
+    font-size: calc(var(--type-xl) * var(--canvas-scale));
     line-height: 1.45;
     scrollbar-width: thin;
     scrollbar-color: var(--edge) transparent;
+  }
+  /* One size throughout, the chat's: weight and colour tell a heading, a name and a detail apart. */
+  h3,
+  .overview :global(.btn),
+  .overview :global(.input) {
+    font-size: inherit;
   }
   /* Undocked as a chip the list is as tall as itself, up to a cap. */
   :global(.window-slot[data-place='canvas'] .window.auto-height) .overview {
@@ -325,7 +330,6 @@
   .up,
   .product {
     color: var(--muted);
-    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   h3,
   .fold {
@@ -335,7 +339,6 @@
     margin: 0;
     padding: var(--space-4) var(--space-3) var(--space-2);
     color: var(--muted);
-    font-size: calc(var(--type-xs) * var(--ui-scale));
     font-weight: var(--weight-medium);
   }
   h3 :global(.btn) {
@@ -363,7 +366,6 @@
   }
   .card {
     padding: var(--space-3) var(--space-4);
-    font-size: calc(var(--type-sm) * var(--ui-scale));
     box-shadow: inset 0 0 0 1px var(--line);
   }
   .find {
@@ -402,7 +404,6 @@
   .model,
   .above {
     color: var(--muted);
-    font-size: calc(var(--type-sm) * var(--ui-scale));
   }
   .when {
     justify-self: end;
