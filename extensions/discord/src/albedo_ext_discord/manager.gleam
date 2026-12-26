@@ -98,6 +98,8 @@ pub opaque type Message {
 type Retyping {
   TurnStarted(session: String)
   Responding(session: String)
+  Writing(session: String, code: String)
+  Called(session: String)
   TurnEnded(session: String, cancelled: Bool)
   Sent(bot: String, channel: String)
 }
@@ -136,6 +138,7 @@ type State {
     /// Whether the discord extension may deliver for `session`.
     deliverable: fn(String) -> Bool,
     debounce_ms: Int,
+    typing_mode: String,
     /// Starts a bot process: `port.open` outside tests.
     open: port.Opener,
     memory: Option(memory.Hooks),
@@ -227,6 +230,7 @@ pub fn start_with(
         deliverable,
         // The queued reconciliation reads settings before launching any bot.
         config.default_debounce,
+        "thinking",
         open,
         memory,
         self,
@@ -298,7 +302,7 @@ pub fn request(
 }
 
 /// Tells the manager how a session's turn goes, so its bot shows itself
-/// typing where the turn's messages came from once its model answers.
+/// typing where the turn's messages came from, as its typing setting says.
 pub fn observe(
   manager: Manager,
   session: String,
@@ -309,6 +313,10 @@ pub fn observe(
       actor_call.try_send(subject(manager), Retype(TurnStarted(session)))
     extension.Responding ->
       actor_call.try_send(subject(manager), Retype(Responding(session)))
+    extension.CallWriting(_, code) ->
+      actor_call.try_send(subject(manager), Retype(Writing(session, code)))
+    extension.CallSent(_) ->
+      actor_call.try_send(subject(manager), Retype(Called(session)))
     extension.TurnFailed(reason) ->
       actor_call.try_send(subject(manager), TurnFailed(session, reason))
     extension.TurnEnded(cancelled) ->
@@ -540,13 +548,41 @@ fn restart_silent(state: State, fired: Int) -> State {
 fn retype(state: State, retyping: Retyping) -> State {
   case retyping {
     TurnStarted(session) -> turned(state, session, typing.started)
-    Responding(session) -> turned(state, session, typing.responding)
+    Responding(session) -> respond(state, session)
+    Writing(session, code) -> writing(state, session, code)
+    Called(session) -> called(state, session)
     TurnEnded(session, cancelled) ->
       turned(finish_notice(state, session, cancelled), session, typing.ended(
         _,
         waiting(state, session),
       ))
     Sent(bot, channel) -> retyped(state, bot, typing.sent(_, channel))
+  }
+}
+
+fn respond(state: State, session: String) -> State {
+  case state.typing_mode {
+    "thinking" -> turned(state, session, typing.responding)
+    _ -> state
+  }
+}
+
+fn writing(state: State, session: String, code: String) -> State {
+  case state.typing_mode {
+    "tool" -> turned(state, session, typing.responding)
+    "send" ->
+      case string.contains(code, "discord.send(") {
+        True -> turned(state, session, typing.responding)
+        False -> state
+      }
+    _ -> state
+  }
+}
+
+fn called(state: State, session: String) -> State {
+  case state.typing_mode {
+    "thinking" -> state
+    _ -> turned(state, session, typing.called)
   }
 }
 
@@ -869,7 +905,12 @@ pub fn changed(invalidate: Invalidate, bot: String) -> Nil {
 /// memory peer that has yet to settle: a bot started before then could deliver
 /// a message the peer never captures.
 fn reconciled(state: State) -> State {
-  let state = State(..state, debounce_ms: config.debounce_ms())
+  let state =
+    State(
+      ..state,
+      debounce_ms: config.debounce_ms(),
+      typing_mode: config.typing_mode(),
+    )
   let settled = case state.memory {
     Some(hooks) -> hooks.settled()
     None -> True

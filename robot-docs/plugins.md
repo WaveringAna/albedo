@@ -66,6 +66,10 @@ must only send and return. Once a turn's inputs commit, the observer reports
 of the turn whose model began to answer, at its first thinking, text, or tool
 call arguments, or with a whole answer. Preparation, compaction, retry waits,
 and a request restarted or failed before it answered report none.
+`CallWriting(name, code)` reports a tool call being written whenever the
+session shows a generating progress snapshot, at most about ten times a second:
+`name` is the tool and `code` is the last 512 scalars of a Python call's decoded
+code, empty when there is none. Every observer hears it.
 
 Resource close callbacks must be idempotent. `OwnedManagedPlugin` returns
 `Result(Option(Owned), String)`. `extension.owned(contribution, adopt, close)`

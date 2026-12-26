@@ -2462,6 +2462,7 @@ fn handle(
         fragment,
         reply,
         ProgressFlush,
+        signals(),
       )
     ToolProgressRunning(
       id,
@@ -2482,6 +2483,7 @@ fn handle(
         name,
         reply,
         ProgressFlush,
+        signals(),
       )
     ToolProgressReset(id, attempt, reply) ->
       session_progress.tool_progress_reset(state, id, attempt, reply)
@@ -2493,7 +2495,8 @@ fn handle(
         reply,
         ProgressFlush,
       )
-    ProgressFlush(token) -> session_progress.tool_progress_flush(state, token)
+    ProgressFlush(token) ->
+      session_progress.tool_progress_flush(state, token, signals())
     PublishOutput -> actor.continue(session_state.publish_due(state))
     CheckpointKernel(token) ->
       session_kernel_ops.handle_checkpoint_kernel(state, token, Checkpointed)

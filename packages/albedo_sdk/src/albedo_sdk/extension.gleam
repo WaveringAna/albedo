@@ -374,6 +374,11 @@ pub type SessionEvent {
   /// once for each request that answers, never for one restarted or failed
   /// before it did.
   Responding
+  /// A turn's model is writing a tool call: `name` is the tool and `code` is
+  /// the last 512 scalars of a Python call's code so far, empty when there
+  /// is none. Heard whenever the session shows a generating progress
+  /// snapshot, at most about ten times a second.
+  CallWriting(name: String, code: String)
   /// A turn failed before it finished; heard just before `TurnEnded`, only
   /// when the run failed and was not cancelled.
   TurnFailed(reason: String)

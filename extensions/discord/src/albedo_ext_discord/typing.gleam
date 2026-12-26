@@ -1,8 +1,8 @@
 //// Which channels a bot shows itself typing in: those whose messages its
-//// session's running turn has read, from when the turn's model starts to
-//// answer until the turn ends or the bot sends there. Discord drops the
-//// indicator about ten seconds after each request, or when the bot sends, so
-//// a shown channel is asked again every `refresh_ms` while the turn answers.
+//// session's running turn has read, while the manager's typing mode has the
+//// bot responding. Discord drops the indicator about ten seconds after each
+//// request, or when the bot sends, so a shown channel is asked again every
+//// `refresh_ms` while it responds.
 
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -39,11 +39,20 @@ pub fn started(typing: Typing) -> Typing {
   Typing(..typing, turn: Preparing)
 }
 
-/// The running turn's model began to answer.
+/// The running turn's request is responding.
 pub fn responding(typing: Typing) -> Typing {
   case typing.turn {
     Idle -> typing
     Preparing | Responding -> Typing(..typing, turn: Responding)
+  }
+}
+
+/// The request is over: typing goes back to preparing, so no indicator is
+/// refreshed until a later request responds.
+pub fn called(typing: Typing) -> Typing {
+  case typing.turn {
+    Idle -> typing
+    Preparing | Responding -> Typing(..typing, turn: Preparing)
   }
 }
 
@@ -62,10 +71,10 @@ pub fn sent(typing: Typing, channel: String) -> Typing {
   Typing(..typing, shown: dict.delete(typing.shown, channel))
 }
 
-/// While the turn's model answers, the unread letters that `waiting` no
-/// longer names were read by the turn and show their channels; answers the
-/// channels whose indicator is due at `now`, stamped as requested. `waiting`
-/// is asked only then.
+/// While the bot responds, the unread letters that `waiting` no longer names
+/// were read by the turn and show their channels; answers the channels whose
+/// indicator is due at `now`, stamped as requested. `waiting` is asked only
+/// then.
 pub fn due(
   typing: Typing,
   waiting: fn(List(String)) -> List(String),

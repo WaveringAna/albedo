@@ -481,10 +481,13 @@ pub fn handle_report_sent(
 ) -> actor.Next(State(message), message) {
   process.send(reply, Nil)
   case turn.live(state.activity, id) {
-    True -> session_shared.observe(state, extension.CallSent(call), signals)
-    False -> Nil
+    True -> {
+      let state = session_progress.flush_generating(state, signals)
+      session_shared.observe(state, extension.CallSent(call), signals)
+      actor.continue(state)
+    }
+    False -> actor.continue(state)
   }
-  actor.continue(state)
 }
 
 @internal

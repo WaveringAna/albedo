@@ -60,7 +60,10 @@ joins, and boosts.
 In server channels the bot waits a moment before answering and holds off while
 someone else is typing, for up to 7 seconds after the message. Several bots in
 one channel then take turns instead of all answering the same message at once.
-The bot shows itself typing once its model starts answering a message.
+By default the bot shows itself typing once its model starts answering a
+message. Set `discord.typing` to `tool` to show it only while a tool call is
+written, or to `send` to show it once a tool call's arguments contain
+`discord.send(`.
 
 ## People, DMs and instructions
 

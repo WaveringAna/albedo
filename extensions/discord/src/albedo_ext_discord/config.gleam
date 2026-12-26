@@ -1,7 +1,6 @@
 import albedo_sdk/input
 import albedo_sdk/settings
 import gleam/dynamic/decode
-import gleam/result
 
 pub const default_debounce = 1500
 
@@ -16,17 +15,45 @@ fn debounce() -> settings.Setting(Int) {
   )
 }
 
-pub fn section() -> settings.Section(Int) {
+fn typing() -> settings.Setting(String) {
+  settings.text(
+    "typing",
+    "typing indicator",
+    "When the bot shows itself typing: thinking (default, from its model's first output until the turn ends), tool (only while a request writes a tool call), or send (from when a tool call's arguments contain discord.send( until the request is over).",
+    "thinking",
+  )
+}
+
+pub fn section() -> settings.Section(#(Int, String)) {
   settings.section(
     "discord",
     "Discord",
     settings.Tools,
-    [settings.field(debounce())],
-    settings.value(debounce(), decode.success),
-    Ok,
+    [settings.field(debounce()), settings.field(typing())],
+    {
+      use debounce_ms <- settings.value(debounce())
+      use typing <- settings.value(typing())
+      decode.success(#(debounce_ms, typing))
+    },
+    fn(config) {
+      case config.1 {
+        "thinking" | "tool" | "send" -> Ok(config)
+        _ -> Error("discord typing must be thinking, tool, or send")
+      }
+    },
   )
 }
 
 pub fn debounce_ms() -> Int {
-  settings.load_section(section()) |> result.unwrap(default_debounce)
+  case settings.load_section(section()) {
+    Ok(#(debounce_ms, _)) -> debounce_ms
+    Error(_) -> default_debounce
+  }
+}
+
+pub fn typing_mode() -> String {
+  case settings.load_section(section()) {
+    Ok(#(_, typing)) -> typing
+    Error(_) -> "thinking"
+  }
 }

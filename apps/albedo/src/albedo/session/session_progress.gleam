@@ -17,6 +17,7 @@ import albedo/session/turn
 import albedo/storage/images
 import albedo/usage/usage
 import albedo_clock
+import albedo_sdk/extension
 import albedo_sdk/session_control
 import gleam/bool
 import gleam/erlang/process.{type Subject}
@@ -36,6 +37,7 @@ pub fn tool_progress_delta(
   fragment: String,
   reply: Subject(Bool),
   on_flush: fn(Int) -> message,
+  signals: session_shared.Signals(message),
 ) -> actor.Next(State(message), message) {
   use <- bool.lazy_guard(when: !turn.live(state.activity, run_id), return: fn() {
     session_shared.answer(state, reply, False)
@@ -57,7 +59,14 @@ pub fn tool_progress_delta(
   let overflow = was_enabled && !tool_progress_state.enabled(progress)
   let clear_previous = { invalidates_progress && had_calls } || overflow
   let state =
-    apply_tool_progress(state, progress, snapshot, clear_previous, on_flush)
+    apply_tool_progress(
+      state,
+      progress,
+      snapshot,
+      clear_previous,
+      on_flush,
+      signals,
+    )
   session_shared.answer(state, reply, True)
 }
 
@@ -72,6 +81,7 @@ pub fn tool_progress_running(
   name: String,
   reply: Subject(Bool),
   on_flush: fn(Int) -> message,
+  signals: session_shared.Signals(message),
 ) -> actor.Next(State(message), message) {
   use <- bool.lazy_guard(when: !turn.live(state.activity, run_id), return: fn() {
     session_shared.answer(state, reply, False)
@@ -98,6 +108,7 @@ pub fn tool_progress_running(
       snapshot,
       invalidates_progress && had_calls,
       on_flush,
+      signals,
     )
   session_shared.answer(state, reply, True)
 }
@@ -108,6 +119,7 @@ fn apply_tool_progress(
   snapshot: Option(tool_progress_state.Snapshot),
   clear_previous: Bool,
   on_flush: fn(Int) -> message,
+  signals: session_shared.Signals(message),
 ) -> State(message) {
   let state = case clear_previous {
     True -> invalidate_progress_timer(state)
@@ -119,11 +131,31 @@ fn apply_tool_progress(
     False -> state
   }
   let state = case snapshot {
-    Some(snapshot) ->
-      session_state.emit(state, view.tool_progress_event(snapshot))
+    Some(snapshot) -> show_snapshot(state, snapshot, signals)
     None -> state
   }
   schedule_progress_flush(state, on_flush)
+}
+
+fn show_snapshot(
+  state: State(message),
+  snapshot: tool_progress_state.Snapshot,
+  signals: session_shared.Signals(message),
+) -> State(message) {
+  let state = session_state.emit(state, view.tool_progress_event(snapshot))
+  case snapshot.phase {
+    tool_progress_state.Generating ->
+      session_shared.observe(
+        state,
+        extension.CallWriting(snapshot.name, case snapshot.code {
+          Some(#(_, code)) -> code
+          None -> ""
+        }),
+        signals,
+      )
+    tool_progress_state.Running -> Nil
+  }
+  state
 }
 
 @internal
@@ -207,6 +239,7 @@ fn schedule_progress_flush(
 pub fn tool_progress_flush(
   state: State(message),
   token: Int,
+  signals: session_shared.Signals(message),
 ) -> actor.Next(State(message), message) {
   case state.progress_timer, state.progress_timer_token == token {
     Some(_), True -> {
@@ -220,12 +253,28 @@ pub fn tool_progress_flush(
         )
       let state =
         list.fold(snapshots, state, fn(state, snapshot) {
-          session_state.emit(state, view.tool_progress_event(snapshot))
+          show_snapshot(state, snapshot, signals)
         })
       actor.continue(state)
     }
     _, _ -> actor.continue(state)
   }
+}
+
+/// Shows pending generating previews before a call is announced sent, and
+/// stops the timer so none arrives after it.
+@internal
+pub fn flush_generating(
+  state: State(message),
+  signals: session_shared.Signals(message),
+) -> State(message) {
+  let state = invalidate_progress_timer(state)
+  let #(progress, snapshots) =
+    tool_progress_state.flush_dirty(state.tool_progress)
+  let state = session_state.State(..state, tool_progress: progress)
+  list.fold(snapshots, state, fn(state, snapshot) {
+    show_snapshot(state, snapshot, signals)
+  })
 }
 
 @internal

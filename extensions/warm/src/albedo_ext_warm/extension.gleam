@@ -141,6 +141,7 @@ pub fn step(env: Env, warmer: Warmer, message: Message) -> Warmer {
     // A turn's start changes nothing a ping repeats; its calls report it.
     Observed(_, extension.TurnStarted(_))
     | Observed(_, extension.Responding)
+    | Observed(_, extension.CallWriting(..))
     | Observed(_, extension.TurnFailed(_)) -> warmer
     Observed(_, extension.TurnEnded(cancelled: True)) -> warmer
     // Whether work still waits is asked when the ping would go out, as

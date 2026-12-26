@@ -20,16 +20,21 @@ import albedo/history/conversation
 import albedo/session/family
 import albedo/session/inbox
 import albedo/storage/core_store
+import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo/support/store_fixture
+import albedo/support/turn_harness as h
 import albedo/transfer/moves
 import albedo/transfer/transfers
+import albedo_env
 import albedo_ext_discord/extension as discord_extension
 import albedo_ext_discord/ledger
 import albedo_ext_discord/manager
 import albedo_ext_discord/memory
 import albedo_ext_discord/port
 import albedo_model as types
+import albedo_property
+import albedo_protect
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
 import albedo_sdk/input
@@ -47,6 +52,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/string
 
 const bot = "bot-1"
 
@@ -296,10 +302,10 @@ fn wait_typing(calls: Subject(BotCall), channel: String, tries: Int) -> Bool {
   }
 }
 
-/// A bot started while its session's turn is at `stage` hears `Responding`
-/// with a message it read, and answers whether it asked Discord to show
-/// typing there. The turn's `TurnStarted` is not heard: the bot was not live.
-fn typing_after_responding(stage: session_info.Stage) -> Bool {
+/// A manager with its bot online at `stage` and its recording bot.
+fn typing_world(
+  stage: session_info.Stage,
+) -> #(manager.Manager, Subject(BotCall), String, Launch) {
   let home = scratch.directory("discord-manager-")
   let assert Ok(db) = store_fixture.start(":memory:", core_store.tables())
   let assert Ok(_) = conversation.initialise(db)
@@ -361,9 +367,23 @@ fn typing_after_responding(stage: session_info.Stage) -> Bool {
     "{\"type\":\"status\",\"state\":\"online\",\"user\":{\"id\":\"900000000000000001\",\"username\":\"albedo-bot\"}}",
   )
   assert state(gateway) == "online"
+  #(gateway, calls, home, launch)
+}
+
+fn say(launch: Launch, channel: String) -> Nil {
   launch.line(
-    "{\"type\":\"message\",\"message\":{\"id\":\"100000000000000001\",\"channel_id\":\"200000000000000002\",\"is_dm\":true,\"content\":\"hi\",\"author\":{\"id\":\"100000000000000001\",\"username\":\"owner\"}}}",
+    "{\"type\":\"message\",\"message\":{\"id\":\"100000000000000001\",\"channel_id\":\""
+    <> channel
+    <> "\",\"is_dm\":true,\"content\":\"hi\",\"author\":{\"id\":\"100000000000000001\",\"username\":\"owner\"}}}",
   )
+}
+
+/// A bot started while its session's turn is at `stage` hears `Responding`
+/// with a message it read, and answers whether it asked Discord to show
+/// typing there. The turn's `TurnStarted` is not heard: the bot was not live.
+fn typing_after_responding(stage: session_info.Stage) -> Bool {
+  let #(gateway, calls, home, launch) = typing_world(stage)
+  say(launch, "200000000000000002")
   manager.observe(gateway, "s", extension.Responding)
   let typed = wait_typing(calls, "200000000000000002", 100)
   stop(gateway, home)
@@ -373,6 +393,136 @@ fn typing_after_responding(stage: session_info.Stage) -> Bool {
 pub fn a_bot_started_mid_turn_shows_typing_when_the_model_answers_test() -> Nil {
   assert typing_after_responding(session_info.Model)
   assert !typing_after_responding(session_info.Idle)
+}
+
+pub fn typing_modes_follow_the_setting_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(120)
+  let home = scratch.directory("discord-typing-modes-")
+  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
+  fresh_vm.run(
+    "'albedo@composition@discord_manager_test':isolated_typing_modes()",
+    [#("ALBEDO_HOME", home), #("HOME", home)],
+  )
+}
+
+/// Runs in the VM the test starts, where `discord.typing` is read from a
+/// private `ALBEDO_HOME`.
+pub fn isolated_typing_modes() -> Nil {
+  let home = albedo_env.get("ALBEDO_HOME")
+  set_typing(home, "")
+  let #(gateway, calls, dir, launch) = typing_world(session_info.Idle)
+  say(launch, "200000000000000002")
+  manager.observe(gateway, "s", extension.TurnStarted(None))
+  manager.observe(
+    gateway,
+    "s",
+    extension.CallWriting("python", "discord.send("),
+  )
+  assert !wait_typing(calls, "200000000000000002", 20)
+  manager.observe(gateway, "s", extension.Responding)
+  assert wait_typing(calls, "200000000000000002", 100)
+  manager.observe(gateway, "s", extension.TurnEnded(False))
+  set_typing(home, "tool")
+  manager.reconcile(gateway)
+  say(launch, "200000000000000003")
+  manager.observe(gateway, "s", extension.TurnStarted(None))
+  manager.observe(gateway, "s", extension.Responding)
+  assert !wait_typing(calls, "200000000000000003", 20)
+  manager.observe(gateway, "s", extension.CallWriting("python", ""))
+  assert wait_typing(calls, "200000000000000003", 100)
+  manager.observe(gateway, "s", extension.TurnEnded(False))
+  set_typing(home, "send")
+  manager.reconcile(gateway)
+  say(launch, "200000000000000004")
+  manager.observe(gateway, "s", extension.TurnStarted(None))
+  manager.observe(gateway, "s", extension.CallWriting("python", "discord.dm("))
+  assert !wait_typing(calls, "200000000000000004", 20)
+  manager.observe(
+    gateway,
+    "s",
+    extension.CallWriting("python", "discord.send("),
+  )
+  assert wait_typing(calls, "200000000000000004", 100)
+  manager.observe(gateway, "s", extension.TurnEnded(False))
+  send_shows_once_through_the_real_progress_path(gateway, calls, launch)
+  stop(gateway, dir)
+  Nil
+}
+
+fn set_typing(home: String, typing: String) -> Nil {
+  let value = case typing {
+    "" -> "{}"
+    value -> "{\"discord\":{\"typing\":\"" <> value <> "\"}}"
+  }
+  let _ = scratch.write(home, "extensions.json", value)
+  Nil
+}
+
+fn forward_to_manager(
+  gateway: manager.Manager,
+  heard: Subject(String),
+) -> extension.Extension {
+  extension.Extension(
+    "typing-listener",
+    "forwards session events to the manager",
+    [],
+    [
+      extension.ManagedPlugin(fn(_) {
+        Ok(
+          extension.Managed(..extension.empty(), observe: fn(_, event) {
+            manager.observe(gateway, "s", event)
+            case event {
+              extension.CallWriting(name, code) ->
+                process.send(heard, "writing:" <> name <> ":" <> code)
+              extension.CallSent(_) -> process.send(heard, "sent")
+              _ -> Nil
+            }
+          }),
+        )
+      }),
+    ],
+    extension.no_initialise,
+    tables: [],
+    uses: [],
+  )
+}
+
+fn send_shows_once_through_the_real_progress_path(
+  gateway: manager.Manager,
+  calls: Subject(BotCall),
+  launch: Launch,
+) -> Nil {
+  let channel = "200000000000000005"
+  say(launch, channel)
+  let heard = process.new_subject()
+  let assert h.Reply([types.ArgumentsDelta(0, name, arguments)], h.Ends(turn)) =
+    h.python("c1", "# discord.send(")
+  let assert [before, after] = string.split(arguments, "discord.")
+  let reply =
+    h.Reply(
+      [
+        types.ArgumentsDelta(0, name, before <> "discord."),
+        types.ArgumentsDelta(0, name, after),
+      ],
+      h.Ends(turn),
+    )
+  let harness =
+    h.start([reply, h.text("done")], [forward_to_manager(gateway, heard)])
+  let _ = h.say(harness, "hello")
+  h.idle(harness, 60_000)
+  assert wait_typing(calls, channel, 100)
+  assert actor.call(calls, 5000, RecordedCalls)
+    |> list.count(fn(fields) {
+      text_field(fields, "op") == "typing"
+      && text_field(fields, "channel_id") == channel
+    })
+    == 1
+  assert process.receive(heard, 10_000) == Ok("writing:python:# discord.")
+  assert process.receive(heard, 10_000) == Ok("writing:python:# discord.send(")
+  assert process.receive(heard, 10_000) == Ok("sent")
+  assert process.receive(heard, 10_000) == Ok("sent")
+  assert process.receive(heard, 100) == Error(Nil)
+  h.stop(harness)
 }
 
 pub fn a_bot_process_that_stops_writing_is_killed_and_restarted_test() -> Nil {

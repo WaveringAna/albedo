@@ -124,6 +124,22 @@ pub fn typing_shows_read_channels_while_a_turns_model_answers_test_() -> albedo_
   Nil
 }
 
+pub fn typing_stops_when_the_request_is_over_and_shows_again_for_the_next_call_test() -> Nil {
+  let typing = typing.started(typing.new()) |> typing.posted("l1", "c1")
+  let waiting = fn(_) { [] }
+  let #(typing, channels) = typing.due(typing, waiting, 0)
+  assert channels == []
+  let typing = typing.responding(typing)
+  let #(typing, channels) = typing.due(typing, waiting, 0)
+  assert channels == ["c1"]
+  let typing = typing.called(typing)
+  let #(typing, channels) = typing.due(typing, waiting, 20_000)
+  assert channels == []
+  let typing = typing.responding(typing)
+  let #(_, channels) = typing.due(typing, waiting, 20_000)
+  assert channels == ["c1"]
+}
+
 /// The inbox, answering which of the letters asked about it still holds.
 fn held(model: Model) -> fn(List(String)) -> List(String) {
   fn(letters) {
