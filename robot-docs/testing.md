@@ -42,7 +42,10 @@ system needs a compiler built for another platform, such as the GCC in
 `pkgsCross` and `pkgsStatic`. Public caches lack those for some systems, so an
 install there would compile them. The check reads the build graph without
 building it, so a warm local store or cache cannot hide the problem. It does not
-detect other expensive builds, such as a native compiler with an override.
+detect other expensive builds, such as a native compiler with an override. CI
+runs it on every push. The other Nix checks run only when the last commit of a
+push changes a Nix input, because Tangled does not give a workflow the commit
+the branch was on before.
 
 ### Model tool reference
 

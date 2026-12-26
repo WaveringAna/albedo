@@ -1,11 +1,11 @@
 # Builds the packaged daemon, CLI, web assets, and Linux desktop app.
 # test.sh exercises the checkout.
-# Cross-system evaluation, the search for cross-compilers in every system's build
-# (test/checks/nix_cross_tools.py), default.nix evaluation, and the full `nix flake check`
+# Cross-system evaluation, default.nix evaluation, and the full `nix flake check`
 # suite (whose linters and workspace package tests duplicate checks.yml and
 # tests.yml) run when Nix, packaging, manifest, or lockfile inputs change, and
-# on manual runs. Every run builds the Home Manager check and the packaged
-# albedo outputs.
+# on manual runs. Every run searches each system's build for cross-compilers
+# (test/checks/nix_cross_tools.py) and builds the Home Manager check and the
+# packaged albedo outputs.
 when:
   - event: ['push', 'pull_request']
     branch: ['main']
@@ -23,6 +23,12 @@ environment:
     extra-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= albedo.cachix.org-1:IS9j0mxv++EvWfedcgFRTQFBUBL+H/ahWy0LzK67qJ0= tg.cachix.org-1:e2ux5xNOJcVN2s4iA0+Q1Ptc50scVTx63EDRr8S6B+Q=
 
 steps:
+  # Never gated on changed paths: ci-paths-changed.sh sees only the last commit
+  # of a push, because Tangled does not say which commit the branch was on.
+  - name: check that no output builds a cross-compiler
+    command:
+      nix shell --inputs-from . nixpkgs#python315 -c python3
+      test/checks/nix_cross_tools.py
   - name: evaluate and check Nix packaging
     command: |
       if test/ci-paths-changed.sh \
@@ -33,12 +39,10 @@ steps:
         ':(glob)**/package.json' ':(glob)**/package-lock.json' \
         ':(glob)**/gomod2nix.toml' ':(glob)**/uv.lock' \
         python/pyproject.toml tools/marmot/albedo-output.patch \
-        test/checks/nix_cross_tools.py test/subproc.py \
         apps/albedo/registry.awk apps/albedo/shipment-entrypoint.sh \
         cli/internal/platform/loginservice/testdata/home-manager/ \
         .tangled/workflows/nix.yml; then
         nix flake check --all-systems --no-build --option allow-import-from-derivation false
-        nix shell --inputs-from . nixpkgs#python315 -c python3 test/checks/nix_cross_tools.py
         nix-instantiate default.nix -A default --option allow-import-from-derivation false
         nix flake check -L
       else
