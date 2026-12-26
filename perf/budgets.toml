@@ -146,6 +146,10 @@ ceiling = 11_000_000
 # Kernel memory kept per cell over 30 cells after warm-up. 7.8 / 8.0 / 8.1 KB,
 # MAD <= 0.3 KB, as USS; main has measured 5.0-6.9 KB since. Read from Pss_Anon
 # plus SwapPss since 3f97c9e9 read -259 KB: its runner swapped the kernel out.
+# The median slope between checkpoints since 53aa2a4e read 18.3 KB: the
+# interned-string table grew 540 KB in the window in three of its five samples.
+# On 42 recorded samples the new slope reads 5.3-10.2 KB, and 5.3-8.6 KB as
+# batch medians.
 [metrics.kernel_cell_slope]
 kind = "memory"
 ceiling = 12_000

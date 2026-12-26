@@ -44,17 +44,17 @@ surplus response fails replay. See `request_digests` and `Recordings` in
 [`budgets.toml`](../perf/budgets.toml) defines each gate, its unit, ceiling, and
 tolerance floor. Keep workload and calibration rationale with those entries.
 
-| Family                  | Meaning and interpretation                                                                                                                                                                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Repeated samples        | `summary` reports the median and median absolute deviation, or MAD. A single sample cannot estimate noise.                                                                                                                                        |
-| BEAM retained memory    | `beam_kept` subtracts unused process-heap space and binaries not referenced by a process from major-GC total memory. That metric is not process RSS or USS.                                                                                       |
-| Growth                  | `robust_slope` uses the median of pairwise slopes for retained BEAM growth. Process-memory and kernel-cell growth use least squares. Turn and kernel-cell metrics omit their configured warm-up region. Warm-up retention is reported separately. |
-| Linux process memory    | `measurement.tree` reads PSS and private-memory counters from `smaps_rollup`. Anonymous PSS and the private estimate include `SwapPss`, so swapping does not make owned memory disappear. That measurement is not plain resident USS.             |
-| Kernel and pool memory  | Kernel startup, retained cell growth, fork sharing, and pool observations have different scopes. Use the named gate's definition rather than summing tiles. Some pool comparisons are diagnostic rather than gated.                               |
-| Physical disk writes    | `measurement.Writes` totals `write_bytes` minus `cancelled_write_bytes` over the tracked process tree. Reaped child counters and last observations account for exited processes.                                                                  |
-| Per-file write activity | The preloaded write shim records bytes returned by intercepted write calls. The shim misses some writes and measures calls rather than physical page writeback. Its output identifies files, not an additive breakdown of physical disk totals.   |
-| Disk windows            | `write_window` applies workload-specific windows. Long-run disk gates exclude warm-up and count write calls to every file except `home/albedo.sqlite`, leaving lumpy WAL backfill timing out of `disk_appended_per_turn`.                         |
-| HTTP bytes              | [`transport.py`](../perf/transport.py) counts request and response bytes through the local proxy. Replay preserves response bytes, not provider latency or upstream packet timing.                                                                |
+| Family                  | Meaning and interpretation                                                                                                                                                                                                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repeated samples        | `summary` reports the median and median absolute deviation, or MAD. A single sample cannot estimate noise.                                                                                                                                                                                                                  |
+| BEAM retained memory    | `beam_kept` subtracts unused process-heap space and binaries not referenced by a process from major-GC total memory. That metric is not process RSS or USS.                                                                                                                                                                 |
+| Growth                  | `robust_slope` uses the median of pairwise slopes for retained BEAM growth. Process-memory growth uses least squares. Kernel-cell growth uses `step_slope`, the median slope between neighbouring checkpoints. Turn and kernel-cell metrics omit their configured warm-up region. Warm-up retention is reported separately. |
+| Linux process memory    | `measurement.tree` reads PSS and private-memory counters from `smaps_rollup`. Anonymous PSS and the private estimate include `SwapPss`, so swapping does not make owned memory disappear. That measurement is not plain resident USS.                                                                                       |
+| Kernel and pool memory  | Kernel startup, retained cell growth, fork sharing, and pool observations have different scopes. Use the named gate's definition rather than summing tiles. Some pool comparisons are diagnostic rather than gated.                                                                                                         |
+| Physical disk writes    | `measurement.Writes` totals `write_bytes` minus `cancelled_write_bytes` over the tracked process tree. Reaped child counters and last observations account for exited processes.                                                                                                                                            |
+| Per-file write activity | The preloaded write shim records bytes returned by intercepted write calls. The shim misses some writes and measures calls rather than physical page writeback. Its output identifies files, not an additive breakdown of physical disk totals.                                                                             |
+| Disk windows            | `write_window` applies workload-specific windows. Long-run disk gates exclude warm-up and count write calls to every file except `home/albedo.sqlite`, leaving lumpy WAL backfill timing out of `disk_appended_per_turn`.                                                                                                   |
+| HTTP bytes              | [`transport.py`](../perf/transport.py) counts request and response bytes through the local proxy. Replay preserves response bytes, not provider latency or upstream packet timing.                                                                                                                                          |
 
 The [scenario definitions](../perf/workloads.py) set warm-up periods and timer
 scaling for the kernel pool. Read the metric and window together before
@@ -89,12 +89,19 @@ again. A held kernel that is still running but missing from the tree fails the
 run, as does one that stays held after it exits.
 [`measurement.py`](../perf/measurement.py) owns this check.
 
-`kernel_rest_anon` and `kernel_cell_slope` carry the `rested-kernel-v2`
-measurement tag. Older measurements could include late initialization or a
-replacement process and cannot supply their comparison baseline. The first
-passing result under this contract seeds later regression checks.
-`kernel_forked_anon` uses a fixed absolute cost cap for the configured sharing
-cohort and the default serializer environment.
+`kernel_rest_anon` carries the `rested-kernel-v2` measurement tag, and
+`kernel_cell_slope` carries `rested-kernel-v3`. Measurements before v2 could
+include late initialization or a replacement process. In v2 `kernel_cell_slope`
+was a least-squares slope, which read one 540 KB step in the last checkpoint as
+12 KB for every cell. Neither can supply the comparison baseline. The first
+passing result under each tag seeds later regression checks.
+
+The step is CPython growing its table of interned strings from 408 KB to 940 KB.
+A kernel starts with that table nearly full, so whether the growth falls inside
+the measured cells depends on how many names it has already interned.
+`kernel_cell_slope` leaves the step out by design, so it cannot show a cost that
+a kernel pays only once. `kernel_forked_anon` uses a fixed absolute cost cap for
+the configured sharing cohort and the default serializer environment.
 
 Structural regressions that do not require a full replay run in the unit suites
 on every pull request:
