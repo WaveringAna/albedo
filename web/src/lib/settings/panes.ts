@@ -3,6 +3,7 @@ import { providerLabel } from './providers';
 import type { Auth, GlobalExtension, DeclaredSettingsSection } from '../api';
 import Ask from './AskSettings.svelte';
 import Discord from './DiscordSettings.svelte';
+import LocalModels from './LocalModelsSettings.svelte';
 import Mcp from './McpSettings.svelte';
 import Search from './WebSearchSettings.svelte';
 import Webhooks from './WebhooksSettings.svelte';
@@ -43,6 +44,14 @@ const services = new Map<
       label: 'Discord',
       description: 'Connect Discord channels and direct messages to a session.',
       screen: Discord,
+    },
+  ],
+  [
+    'export',
+    {
+      label: 'local models',
+      description: 'Models albedo runs on its own machine, for exports.',
+      screen: LocalModels,
     },
   ],
   [

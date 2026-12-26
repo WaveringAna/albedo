@@ -63,8 +63,10 @@
   const statsView = lazy(() => import('./lib/views/StatsView.svelte'));
   const wrappedOverlay = lazy(() => import('./lib/WrappedOverlay.svelte'));
   const newSession = lazy(() => import('./lib/NewSession.svelte'));
+  const exportDialog = lazy(() => import('./lib/ExportDialog.svelte'));
   import { deleteArtifact, listArtifacts, type Artifact } from './lib/api';
   import { artifacts } from './lib/runtime/artifacts.svelte';
+  import { sessionExports } from './lib/runtime/exports.svelte';
   import * as popouts from './lib/board/popouts.svelte';
   import {
     closeWrapped,
@@ -1572,7 +1574,7 @@
     />{/await}
 {/if}
 
-{#if recap.ready !== null}
+{#if recap.ready !== null && !sessionExports.told}
   {@const year = recap.ready}
   <Toast
     icon="sparkles"
@@ -1580,6 +1582,29 @@
     desc="a little look back at the year, whenever you like"
     action={{ label: 'open', run: () => openWrapped(year) }}
     ondismiss={() => (recap.ready = null)}
+  />
+{/if}
+
+{#if sessionExports.shown}
+  {@const flow = sessionExports.shown}
+  {#await exportDialog() then ExportDialog}<ExportDialog
+      {flow}
+      title={sessions.byId.get(flow.sessionId)?.name || 'untitled session'}
+      onclose={sessionExports.close}
+    />{/await}
+{:else if sessionExports.told}
+  {@const flow = sessionExports.told}
+  {@const ready = flow.step === 'review'}
+  <Toast
+    icon={ready ? 'circle-check' : 'triangle-alert'}
+    tone={ready ? 'success' : 'danger'}
+    title={ready ? 'The redacted copy is ready' : 'The export stopped'}
+    desc={sessions.byId.get(flow.sessionId)?.name || 'untitled session'}
+    action={{
+      label: ready ? 'review' : 'open',
+      run: () => sessionExports.open(flow.sessionId),
+    }}
+    ondismiss={() => (sessionExports.told = null)}
   />
 {/if}
 

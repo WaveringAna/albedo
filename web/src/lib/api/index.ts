@@ -24,3 +24,4 @@ export * from './integrations';
 export * from './pairing';
 export * from './settings';
 export * from './stats';
+export * from './exports';

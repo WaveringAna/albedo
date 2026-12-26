@@ -153,6 +153,7 @@
   import ArtifactsButton from '../ArtifactsButton.svelte';
   import SkillsButton from '../SkillsButton.svelte';
   import JobsButton from '../JobsButton.svelte';
+  import ExportButton from '../ExportButton.svelte';
   import EditorServersButton from '../EditorServersButton.svelte';
   import { headline } from '../runtime/jobs.svelte';
   import BrowsersButton from '../BrowsersButton.svelte';
@@ -170,6 +171,7 @@
   } from '../runtime/commands';
   import { openWrapped, recap } from '../usage/wrapped.svelte';
   import { SideQuestions } from '../runtime/side-questions.svelte';
+  import { sessionExports } from '../runtime/exports.svelte';
   import { serviceEnabled } from '../runtime/services.svelte';
   import { SessionQuestions } from '../runtime/questions.svelte';
   import { layout } from '../ui/layout.svelte';
@@ -1488,6 +1490,9 @@
     answer = null;
     if (chosen === btwCommand) return btw(rest);
     if (chosen === cdCommand) return cd(rest);
+    // The catalogue's /export lists a session's exports; the dialog does the
+    // whole job.
+    if (chosen.slash_name === '/export') return sessionExports.open(sessionId);
     if (chosen === statsCommand || chosen === wrappedCommand)
       return recapCommand(chosen, rest);
     if (chosen.slash_name === '/questions') {
@@ -1816,6 +1821,18 @@
             copy session id
           </button>
         </li>
+        {#if serviceEnabled('export')}
+          <li>
+            <button
+              onclick={() => {
+                sessionMenu = false;
+                sessionExports.open(sessionId);
+              }}
+            >
+              export this session
+            </button>
+          </li>
+        {/if}
       </MenuButton>
       <span class="top-tools">
         <AgentsButton {sessionId} {rootId} busy={running} onopen={openAgents} />
@@ -2497,7 +2514,7 @@
     {#key composerDraft}
       <Composer
         remote={!!session?.location?.host}
-        tools={full ? tools : inline ? runLine : chips}
+        tools={full ? tools : inline ? phoneLine : chips}
         {glance}
         {rests}
         draft={composerDraft}
@@ -2589,6 +2606,11 @@
   {/if}
 {/snippet}
 
+{#snippet phoneLine()}
+  {@render runLine()}
+  <ExportButton {sessionId} />
+{/snippet}
+
 {#snippet tools()}
   {@render runLine()}
   <ArtifactsButton
@@ -2614,6 +2636,7 @@
     busy={running}
     up
   />
+  <ExportButton {sessionId} start />
   <JobsButton {sessionId} up onopen={(job) => onopen?.({ kind: 'job', job })} />
   <Button
     variant="ghost"
