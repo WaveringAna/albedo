@@ -1,9 +1,11 @@
 """Translate refused commands into calls to the active run binding."""
 
+import getopt
 import os
 import re
 import shlex
 from collections.abc import Sequence
+from pathlib import Path
 
 from albedo_shell import Refused, shell_script
 
@@ -34,6 +36,43 @@ def call(
     if env:
         parts.append(f"env={env!r}")
     return f"run({', '.join(parts)})"
+
+
+SSH_OPTIONS = "46AaCfGgKkMNnqsTtVvXxYyZB:b:c:D:E:e:F:I:i:J:L:l:m:O:o:P:p:Q:R:S:W:w:"
+SSH_SILENT = frozenset("FGiJNOQVW")
+
+
+def ssh_target(argv: Sequence[str]) -> str | None:
+    """The remote.connect() target for an ssh call that runs a remote command;
+    None for tunnels, control calls, and calls with no remote command."""
+    if not argv or Path(argv[0]).name != "ssh":
+        return None
+    try:
+        options, rest = getopt.getopt(list(argv[1:]), SSH_OPTIONS)
+    except getopt.GetoptError:
+        return None
+    if len(rest) < 2 or any(flag[1:] in SSH_SILENT for flag, _ in options):
+        return None
+    values = dict(options)
+    destination = rest[0]
+    port = values.get("-p")
+    if destination.startswith("ssh://"):
+        return None if "-l" in values or port is not None else destination
+    dest_user, _, host = destination.rpartition("@")
+    if not host or (port is not None and not port.isdigit()):
+        return None
+    login = values.get("-l") or dest_user
+    who = f"{login}@" if login else ""
+    return f"ssh://{who}{host}:{port}" if port else who + host
+
+
+def ssh_hint(target: str) -> str:
+    """One line naming the remote.connect() call that keeps an ssh destination."""
+    return (
+        f"ssh {target} runs one command per sign-in. "
+        f'remote.connect("{target}") keeps one connection: '
+        f'rem = await remote.connect("{target}"); await rem.run("uname").text()'
+    )
 
 
 def _unquoted(script: str) -> str:

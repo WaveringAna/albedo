@@ -52,6 +52,7 @@ from albedo_api import (
     Send,
     Text,
     check_timeout,
+    plugin_module,
 )
 from albedo_output import JobOutput, plain, read_window
 from albedo_plugins import run_shell, run_shims
@@ -104,6 +105,8 @@ class _State:
     cell_ended: Callable[[], bool] | None = None
     environment_hooks: list[Callable[[], None]] = field(default_factory=list)
     shims: list[run_shims.Shim] = field(default_factory=list)
+    remote: bool = False
+    ssh_hinted: set[str] = field(default_factory=set)
 
 
 _STATE = _State()
@@ -1247,6 +1250,7 @@ def run(
     command = hooked.arguments.get("command")
     if isinstance(command, str) and command != line:
         argv = shlex.split(command)
+    _hint_ssh(argv)
     return start(
         argv,
         timeout,
@@ -1257,6 +1261,17 @@ def run(
         hooked=hooked,
         priority=priority,
     )
+
+
+def _hint_ssh(argv: list[str]) -> None:
+    """Name remote.connect() once per ssh destination this kernel runs."""
+    if not _STATE.remote:
+        return
+    target = run_shell.ssh_target(argv)
+    if target is None or target in _STATE.ssh_hinted:
+        return
+    _STATE.ssh_hinted.add(target)
+    print(run_shell.ssh_hint(target))
 
 
 def start(
@@ -1353,6 +1368,9 @@ def setup(api: PythonApi) -> dict[str, object]:
     )
     _STATE.current_cell = api.cell
     _STATE.cell_ended = api.cell_ended
+    _STATE.remote = any(
+        plugin_module(name) == "albedo_plugins.remote" for name in api.modules
+    )
 
     async def stop_local_job(job_id: str) -> dict[str, object] | None:
         job = jobs.get(job_id)

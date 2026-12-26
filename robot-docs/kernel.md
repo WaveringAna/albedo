@@ -388,6 +388,13 @@ to general `run()` guidance when a pipeline has a missing command or when nested
 shell commands or multiple directory changes would make it lose the working
 directory.
 
+When a job runs `ssh` with a remote command, the
+[ssh parser](../python/bindings/execution/albedo_plugins/run_shell.py) prints a
+one-line hint once per destination naming the
+[remote](../python/bindings/execution/albedo_plugins/remote.py) binding's
+`remote.connect()` call that keeps one connection. Tunnels, control calls, and
+kernels without the remote binding print nothing.
+
 Bind a job before awaiting it when later calls need its handle. Start
 independent jobs before waiting for their results. Read bounded previews with
 `job.tail` or use the output-read interface for larger results. Do not treat a
