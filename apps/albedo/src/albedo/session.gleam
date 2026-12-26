@@ -293,7 +293,7 @@ pub type Message {
   HoldLapsed(String, Int)
   ReleaseInput(String, Subject(Nil))
   /// Let the running turn end without user-facing output (`turn.quiet`).
-  QuietTurn(Subject(Result(Nil, String)))
+  QuietTurn(waits: Bool, reply: Subject(Result(Nil, String)))
   /// Put an edited message in place of the waiting one under its id.
   EditInput(Submission, Subject(Result(Nil, Refusal)))
   CancelInput(
@@ -2226,7 +2226,8 @@ fn handle(
         reply,
         Nil,
       )
-    QuietTurn(reply) -> session_queue.handle_quiet_turn(state, reply)
+    QuietTurn(waits, reply) ->
+      session_queue.handle_quiet_turn(state, waits, reply)
     EditInput(submission, reply) ->
       session_shared.transition(
         reply,
@@ -2873,7 +2874,7 @@ fn read_only(message: Message) -> Bool {
     | ReadName(_)
     | Read(_, _)
     | ReadContext(_)
-    | QuietTurn(_)
+    | QuietTurn(..)
     | Idle(_) -> True
     _ -> False
   }
@@ -3048,8 +3049,8 @@ fn command_op(
         command.JsonState(json.object([#("arranged", json.bool(True))])),
       )
       |> result.map_error(command.Other)
-    command.QuietTurn ->
-      actor_call.try_call(session, 15_000, QuietTurn)
+    command.QuietTurn(waits) ->
+      actor_call.try_call(session, 15_000, QuietTurn(waits, _))
       |> result.replace_error("the session did not answer")
       |> result.flatten
       |> result.replace(

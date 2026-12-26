@@ -729,6 +729,7 @@ fn turn_loop(
     refresh_fn(owner, run_id, messages, stop),
     fn() { exclusive || turn.quieted(stop) },
     fn() { turn.quieted(stop) },
+    fn() { turn.waiting(stop) },
     fn() { turn.unquiet(stop) },
     repetition.new(),
     isolated,

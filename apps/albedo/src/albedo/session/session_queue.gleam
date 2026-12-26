@@ -569,9 +569,10 @@ pub fn handle_abort(
 @internal
 pub fn handle_quiet_turn(
   state: State(message),
+  waits: Bool,
   reply: Subject(Result(Nil, String)),
 ) -> actor.Next(State(message), message) {
-  session_shared.answer(state, reply, case turn.quiet(state.activity) {
+  session_shared.answer(state, reply, case turn.quiet(state.activity, waits) {
     True -> Ok(Nil)
     False -> Error("no turn is running")
   })

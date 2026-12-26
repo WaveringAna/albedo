@@ -195,8 +195,9 @@ pub type StateOp {
   QueueArrange(ids: List(String))
   /// End the running turn without user-facing output once this step's tool
   /// calls finish. Cleared if steering or a `Stopping` hook continues the
-  /// turn onto another step.
-  QuietTurn
+  /// turn onto another step. So does output of the step's other cells that the
+  /// model has not read, unless the turn `waits` for an answer.
+  QuietTurn(waits: Bool)
   /// Whether the session's kernel is stale and what keeps it.
   KernelReport
   /// Swap a stale kernel now, ending its live jobs as a restart would.
@@ -261,7 +262,7 @@ pub fn other_session_needs(op: StateOp) -> Option(Capability) {
     | Refresh
     | ReloadCatalogs
     | ExtensionChanged(..)
-    | QuietTurn
+    | QuietTurn(..)
     | KernelReport
     | KernelUpgrade
     | KernelRestart
@@ -297,7 +298,7 @@ pub fn operation_name(op: StateOp) -> String {
     QueueRead(..) -> "QueueRead"
     QueueDrop(..) -> "QueueDrop"
     QueueArrange(..) -> "QueueArrange"
-    QuietTurn -> "QuietTurn"
+    QuietTurn(..) -> "QuietTurn"
     KernelReport -> "KernelReport"
     KernelUpgrade -> "KernelUpgrade"
     KernelRestart -> "KernelRestart"

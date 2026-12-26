@@ -73,16 +73,29 @@ pub fn a_turn_shows_compacting_until_its_request_is_prepared_test() -> Nil {
 }
 
 pub fn unquiet_clears_only_the_quiet_slot_test() -> Nil {
-  turn.quiet(turn.Resting) |> should.be_false
+  turn.quiet(turn.Resting, False) |> should.be_false
   let active = running("a")
   let assert turn.Running(run) = active
   turn.quieted(run.stop) |> should.be_false
-  turn.quiet(active) |> should.be_true
+  turn.quiet(active, False) |> should.be_true
   turn.quieted(run.stop) |> should.be_true
   turn.raised(run.stop) |> should.be_false
   turn.unquiet(run.stop)
   turn.quieted(run.stop) |> should.be_false
   turn.raised(run.stop) |> should.be_false
+}
+
+pub fn ending_quietly_keeps_a_turn_waiting_for_its_answer_test() -> Nil {
+  let active = running("a")
+  let assert turn.Running(run) = active
+  assert turn.quiet(active, False)
+  assert !turn.waiting(run.stop)
+  assert turn.quiet(active, True)
+  assert turn.quiet(active, False)
+  assert turn.waiting(run.stop)
+  turn.unquiet(run.stop)
+  assert !turn.waiting(run.stop)
+  assert !turn.quieted(run.stop)
 }
 
 pub fn repeated_interrupt_preserves_the_tools_cut_off_by_the_first_test() -> Nil {

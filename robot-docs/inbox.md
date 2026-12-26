@@ -399,15 +399,16 @@ rename, and `end_turn` falls back to it if an older daemon refuses
 When the step's tool calls finish, the turn ends without another model request
 unless steering inputs or a `Stopping` hook hold it open. It also continues when
 another cell of the step printed, attached media or failed, because the model
-has not read that result yet (`result_view.unread`). A backgrounded cell lets
-the turn end, because it wakes the session when it finishes. A turn an external
-agent runs ends without looking at the step's other cells: the agent's prompt is
-[cancelled](acp-client.md#request-boundaries) as it reads the cell's result.
-When the turn continues onto another step, its quiet state resets for that step,
-so subsequent steps stay active and must call `end_turn()` again if they should
-also end without user-facing output. The optional `reason` stays in the cell and
-is sent nowhere. Without a running turn, the call fails with
-`"no turn is running"`.
+has not read that result yet (`result_view.unread`). A blocking question ends
+the turn regardless (`turn.waiting`), and the model reads the output with the
+answer. A backgrounded cell lets the turn end, because it wakes the session when
+it finishes. A turn an external agent runs ends without looking at the step's
+other cells: the agent's prompt is [cancelled](acp-client.md#request-boundaries)
+as it reads the cell's result. When the turn continues onto another step, its
+quiet state resets for that step, so subsequent steps stay active and must call
+`end_turn()` again if they should also end without user-facing output. The
+optional `reason` stays in the cell and is sent nowhere. Without a running turn,
+the call fails with `"no turn is running"`.
 
 - The quiet slot belongs to the step that raised it and resets whenever steering
   or a `Stopping` hook continues the turn, and each new turn starts without it.

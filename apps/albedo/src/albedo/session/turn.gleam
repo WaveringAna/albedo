@@ -361,11 +361,15 @@ pub fn select_restart(
 }
 
 /// End the running turn without user-facing output once this step's tool
-/// calls finish. False when no turn runs.
-pub fn quiet(activity: Activity) -> Bool {
+/// calls finish. False when no turn runs. A turn that `waits` for an answer
+/// still does when another cell of the step only ends it quietly.
+pub fn quiet(activity: Activity, waits: Bool) -> Bool {
   case activity {
     Running(Run(work: Turn(..), stop:, ..)) -> {
-      atomic.put(stop.cells, 2, 1)
+      atomic.put(stop.cells, 2, case waits || waiting(stop) {
+        True -> 2
+        False -> 1
+      })
       True
     }
     _ -> False
@@ -380,7 +384,13 @@ pub fn unquiet(latch: Latch) -> Nil {
 
 /// Whether the session let this step end without user-facing output.
 pub fn quieted(latch: Latch) -> Bool {
-  atomic.get(latch.cells, 2) == 1
+  atomic.get(latch.cells, 2) != 0
+}
+
+/// Whether the step ended the turn to wait for an answer, so output the model
+/// has not read must not keep it going.
+pub fn waiting(latch: Latch) -> Bool {
+  atomic.get(latch.cells, 2) == 2
 }
 
 /// Tell a run's worker its cancel latch went up, so a worker waiting on its

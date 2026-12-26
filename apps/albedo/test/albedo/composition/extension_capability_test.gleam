@@ -1728,7 +1728,7 @@ fn operations() -> List(command.StateOp) {
     command.QueueRead(1),
     command.QueueDrop([]),
     command.QueueArrange([]),
-    command.QuietTurn,
+    command.QuietTurn(False),
     command.KernelReport,
     command.KernelUpgrade,
     command.KernelRestart,
@@ -1774,7 +1774,7 @@ fn other_session_needs(op: command.StateOp) -> Option(Capability) {
     | command.Submit(..)
     | command.Refresh
     | command.ReloadCatalogs
-    | command.QuietTurn
+    | command.QuietTurn(..)
     | command.KernelReport
     | command.KernelUpgrade
     | command.KernelRestart

@@ -76,7 +76,7 @@ pub fn handle(
     // `cells.end_turn`; `cells.no_reply` stays accepted for older kernels.
     "cells.end_turn" | "cells.no_reply" -> {
       use _ <- result.try(rpc.fields(args, [], "end_turn takes no arguments"))
-      command.state_json(session_state.state, command.QuietTurn)
+      command.state_json(session_state.state, command.QuietTurn(waits: False))
       |> result.map_error(command.state_error_text)
     }
     "cells.read"

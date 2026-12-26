@@ -446,6 +446,7 @@ fn fixture_loop(
     fn() { Ok(loop.Unchanged) },
     fn() { turn.quieted(stop) },
     fn() { turn.quieted(stop) },
+    fn() { turn.waiting(stop) },
     fn() { turn.unquiet(stop) },
     repetition.new(),
     False,

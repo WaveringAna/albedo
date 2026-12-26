@@ -20,8 +20,9 @@ pub fn both_end_turn_and_no_reply_routes_quiet_a_running_turn_test() -> Nil {
     command.Context(
       fn(op) {
         case op, running {
-          command.QuietTurn, True -> Ok(command.JsonState(json.null()))
-          command.QuietTurn, False -> Error(command.Other("no turn is running"))
+          command.QuietTurn(False), True -> Ok(command.JsonState(json.null()))
+          command.QuietTurn(False), False ->
+            Error(command.Other("no turn is running"))
           _, _ -> Error(command.Other("unexpected operation"))
         }
       },

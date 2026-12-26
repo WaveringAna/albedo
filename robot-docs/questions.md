@@ -29,11 +29,11 @@ asking itself and a target that is closed.
 
 A blocking `ask` raises the turn's quiet slot, as
 [`end_turn`](inbox.md#ending-a-turn-without-user-facing-output) does, so the
-turn ends when the cell's step finishes. Put no dependent work after it in the
-same cell. `blocking=False` returns at once and the turn continues.
-`questions.wait(id)` turns an open set the caller asked into a blocking one and
-raises the quiet slot. `questions.withdraw(id, reason="")` closes a set the
-caller asked.
+turn ends when the cell's step finishes, even when another cell of the step left
+output the model has not read. Put no dependent work after it in the same cell.
+`blocking=False` returns at once and the turn continues. `questions.wait(id)`
+turns an open set the caller asked into a blocking one and raises the quiet
+slot. `questions.withdraw(id, reason="")` closes a set the caller asked.
 
 ## Answers
 

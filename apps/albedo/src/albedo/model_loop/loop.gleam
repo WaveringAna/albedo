@@ -139,6 +139,8 @@ pub type Loop {
     /// Whether `end_turn()` ended this step during its tool calls, so the loop
     /// checks steering and `Stopping` hooks before finishing or continuing.
     quieted: fn() -> Bool,
+    /// Whether the step ended the turn to wait for an answer (`turn.waiting`).
+    waiting: fn() -> Bool,
     /// Clears the quiet state when steering or a `Stopping` hook continues
     /// the turn onto the next step.
     unquiet: fn() -> Nil,
@@ -855,7 +857,7 @@ fn run_tool_calls(
     )
     |> result.map(fn(folded) { #(list.reverse(folded.0), folded.1, folded.2) }),
   )
-  case unread && state.quieted() {
+  case unread && !state.waiting() {
     True -> state.unquiet()
     False -> Nil
   }
