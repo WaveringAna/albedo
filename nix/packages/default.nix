@@ -57,7 +57,9 @@
         ../../cli/internal
         ../../cli/test
         ../../cli/third_party
+        ../../test/checks/go_deadcode.py
         ../../test/checks/go_gosec_codes.py
+        ../../test/subproc.py
       ];
     };
     goLintCheck =
@@ -82,7 +84,7 @@
       '';
     goDeadcodeCheck =
       pkgs.runCommand "albedo-go-deadcode" {
-        nativeBuildInputs = [pkgs.go_1_27 pkgs.gotools];
+        nativeBuildInputs = [pkgs.go_1_27 pkgs.gotools pkgs.python315];
       } ''
         export HOME=$(mktemp -d)
         export GOCACHE="$HOME/go-build"
@@ -94,11 +96,8 @@
         chmod -R u+w src
         ln -s ${tui.vendorEnv} src/vendor
         cd src
-        findings=$(deadcode -test ./internal/... ./cmd/...)
-        if [ -n "$findings" ]; then
-          printf '%s\n' "$findings" >&2
-          exit 1
-        fi
+        # Every supported platform, so a helper only another one calls stays.
+        python3 ${goLintSrc}/test/checks/go_deadcode.py "$PWD"
         touch "$out"
       '';
   in {
