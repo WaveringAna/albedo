@@ -55,6 +55,8 @@ follow [wiki authoring instructions](AGENTS.md) and
   client, and input driven from it.
 - [Local models](../native/model/README.md): the runner for ONNX text
   classifiers on the CPU, and its protocol.
+- [Trace export](../extensions/export/README.md): a redacted copy of a session,
+  checked by a person before it is saved.
 - [Image generation](../extensions/imagegen/README.md): drivers, references,
   output, and recovery.
 - [Command shims](shims.md) for [Nix](../extensions/nix/README.md),

@@ -69,6 +69,7 @@ var tagSections = map[string]string{
 	"run":        sectionExtensions,
 	"browser":    sectionExtensions,
 	"ask":        sectionExtensions,
+	"export":     sectionExtensions,
 	"web-search": sectionExtensions,
 }
 

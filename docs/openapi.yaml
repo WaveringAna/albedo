@@ -47,6 +47,7 @@ tags:
   - name: schedule
   - name: links
   - name: webhooks
+  - name: export
   - name: photon
   - name: discord
   - name: proxy
@@ -8325,6 +8326,502 @@ paths:
         - $ref: '#/components/parameters/IfMatch'
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+  /extensions/export/model:
+    get:
+      operationId: getExportModel
+      summary: Read what this machine has of the redaction model
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      description:
+        Looks at names and sizes in albedo's model folder and the Hugging Face
+        caches of the daemon's machine. It reads no file and never starts a
+        download; an export does that itself.
+      responses:
+        '200':
+          description: The model state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportModel'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+    delete:
+      operationId: deleteExportModel
+      summary: Delete albedo's copy of the model
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+      description:
+        Deletes a finished or partial copy from albedo's folder. A copy in a
+        Hugging Face cache stays, because other tools own it. Refused with
+        `model_in_use` while an export runs.
+      responses:
+        '200':
+          description: What the machine still has.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportModel'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '409':
+          $ref: '#/components/responses/Problem409'
+  /extensions/export/sessions/{session_id}/exports:
+    parameters:
+      - name: session_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      operationId: createExport
+      summary: Start a redacted trace export of a session
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: repeat-identical-intent
+      description:
+        Identified create. Captures the session's transcript and provider
+        request boundary at once; rows and requests added later stay out. The
+        job first finds the model on the daemon's machine or downloads it from
+        Hugging Face, continuing an earlier download, and then redacts the copy.
+        A first create answers 202; the same id with the same session and scope
+        answers 200 with the job; another intent is `export_conflict`. One
+        export runs per daemon, and another is refused with `export_busy`.
+        `runner_missing` refuses an export on a build that cannot run the model.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportCreate'
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+      responses:
+        '200':
+          description: The existing job with this id and intent.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJob'
+        '202':
+          description: The new job, running.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJob'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+    get:
+      operationId: listExports
+      summary: List a session's exports, newest first
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Next'
+      responses:
+        '200':
+          description: A page of jobs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJobPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+  /extensions/export/exports/{export_id}:
+    parameters:
+      - $ref: '#/components/parameters/ExportId'
+    get:
+      operationId: getExport
+      summary: Read one export
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      description:
+        The ETag names the job's revision; approval requires it. Progress is
+        live only while the job runs.
+      responses:
+        '200':
+          description: The job.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJob'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+    delete:
+      operationId: deleteExport
+      summary: Remove one export's derived copy
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+      description:
+        Stops a running export, then removes the job, its findings and its
+        files. The session's history is never touched.
+      responses:
+        '204':
+          description: Removed.
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+  /extensions/export/exports/{export_id}/preview:
+    parameters:
+      - $ref: '#/components/parameters/ExportId'
+    get:
+      operationId: previewExport
+      summary: Read the redacted trace for review
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      description:
+        Pages the exact bytes archived as `trace.jsonl`, one item per row or per
+        piece of a long row. Pieces carry at most 256 KiB, end on a UTF-8
+        boundary, and name their byte `offset` within the row; a client joins a
+        row's pieces before reading it as JSON. Only for exports in review or
+        ready (`export_not_reviewable`).
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          description: Items per page, at most 200.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 200
+            default: 50
+        - $ref: '#/components/parameters/Next'
+      responses:
+        '200':
+          description: A page of rows.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportPreviewPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+  /extensions/export/exports/{export_id}/findings:
+    parameters:
+      - $ref: '#/components/parameters/ExportId'
+    get:
+      operationId: listExportFindings
+      summary: List the redactions in the redacted trace
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      description:
+        In report order, by line and then by position in the row. The same
+        findings as `redaction-report.json`. Only for exports in review or
+        ready.
+      parameters:
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 1000
+            default: 200
+        - name: line_from
+          in: query
+          required: false
+          description: The first trace line to list findings for.
+          schema:
+            type: integer
+            minimum: 0
+            default: 1
+        - $ref: '#/components/parameters/Next'
+      responses:
+        '200':
+          description: A page of findings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportFindingPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+  /extensions/export/exports/{export_id}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ExportId'
+    post:
+      operationId: approveExport
+      summary: Approve a reviewed export for download
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: refresh-before-edit
+      description:
+        Requires `If-Match` with the ETag the reviewer read and `reviewed` true.
+        The server enforces the gate, and only an approved export can be
+        downloaded.
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExportApprove'
+      responses:
+        '200':
+          description: The job, ready.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJob'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '412':
+          $ref: '#/components/responses/Problem412'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '428':
+          $ref: '#/components/responses/Problem428'
+  /extensions/export/exports/{export_id}/archive:
+    parameters:
+      - $ref: '#/components/parameters/ExportId'
+    get:
+      operationId: downloadExport
+      summary: Download an approved export
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
+      description:
+        A stored (uncompressed) ZIP holding `trace.jsonl`,
+        `redaction-report.json` and `manifest.json`, in that order, at most 2
+        GiB. Ready exports only (`export_not_ready`). One `Range` of `bytes=N-`
+        or `bytes=N-M` answers 206; `If-Range` with the ETag keeps a resume on
+        the same bytes. The ETag is `"sha256-<hex>"`, the job's
+        `archive.sha256`.
+      parameters:
+        - name: Range
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: If-Range
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The archive.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '206':
+          description: A range of the archive.
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
+        '416':
+          description: The range is outside the archive.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '409':
+          $ref: '#/components/responses/Problem409'
+  /extensions/export/exports/{export_id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ExportId'
+    post:
+      operationId: cancelExport
+      summary: Cancel an export
+      tags:
+        - export
+      x-albedo-audience: extension
+      x-albedo-recovery: no-automatic-replay
+      description:
+        Stops a running export before answering, and keeps what a stopped model
+        download fetched; a reviewed or ready export loses its files. Nothing
+        becomes downloadable. Failed and cancelled exports answer as they are.
+      responses:
+        '200':
+          description: The job, cancelled.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJob'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '503':
+          $ref: '#/components/responses/Problem503'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
   /extensions/webhooks/hooks:
     get:
       operationId: listHooks
@@ -11535,6 +12032,13 @@ components:
         Default header only. Each hook may configure another header and prefix.
         HMAC-SHA256 over exact raw bytes; bearer is not an alternative.
   parameters:
+    ExportId:
+      name: export_id
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     IrohSignerId:
       description: Ed25519 public signing key in lowercase hexadecimal.
       name: signer_id
@@ -11748,6 +12252,355 @@ components:
           schema:
             $ref: '#/components/schemas/Problem'
   schemas:
+    ExportModel:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          state,
+          owner,
+          repository,
+          revision,
+          bytes_total,
+          bytes_missing,
+          runnable,
+        ]
+      properties:
+        state:
+          type: string
+          enum: [absent, partial, ready]
+          description:
+            partial is a download that stopped, which the next export continues.
+        owner:
+          description:
+            Whose folder holds the model - albedo's own, or the Hugging Face
+            cache. Null while nothing usable is there.
+          oneOf:
+            - type: string
+              enum: [albedo, hugging_face]
+            - type: 'null'
+        repository:
+          type: string
+          description: The Hugging Face repository.
+        revision:
+          type: string
+          description: The pinned commit of the repository.
+        bytes_total:
+          type: integer
+          minimum: 0
+        bytes_missing:
+          type: integer
+          minimum: 0
+          description: What the next export would download.
+        runnable:
+          type: boolean
+          description: Whether this build includes the program that runs it.
+    ExportJobError:
+      type: object
+      additionalProperties: false
+      required: [code, detail]
+      description: Why an export failed, and a fixed sentence; never trace text.
+      properties:
+        code:
+          type: string
+          enum:
+            [
+              download_stopped,
+              download_refused,
+              download_damaged,
+              disk_full,
+              model_unwritable,
+              route_unusable,
+              runner_missing,
+              model_unusable,
+              worker_failed,
+              worker_timeout,
+              worker_invalid_reply,
+              too_large,
+              known_secret_survived,
+              key_collision,
+              source_unreadable,
+              credentials_unreadable,
+              storage_failed,
+              interrupted,
+              trace_too_large,
+              internal,
+            ]
+        detail:
+          type: string
+        bytes_needed:
+          type: integer
+          minimum: 0
+          description: With disk_full, what the download still needs.
+        bytes_free:
+          type: integer
+          minimum: 0
+          description: With disk_full, what the disk had free.
+    ExportCreate:
+      type: object
+      additionalProperties: false
+      required: [id, scope]
+      properties:
+        id:
+          type: string
+          description: A lowercase UUIDv7 the client chooses.
+        scope:
+          type: string
+          enum: [session, turn]
+          description:
+            The whole history, or the rows from the newest user row through the
+            boundary.
+    ExportApprove:
+      type: object
+      additionalProperties: false
+      required: [reviewed]
+      properties:
+        reviewed:
+          type: boolean
+          description: Must be true. It records that a person checked the copy.
+    ExportCategory:
+      type: string
+      enum:
+        [
+          person,
+          address,
+          gov_id,
+          email,
+          financial,
+          phone,
+          sensitive,
+          date_of_birth,
+          ip_address,
+          secret_token,
+          secret_password,
+          secret_connection,
+          secret_private_key,
+          opaque_blob,
+          known_secret,
+        ]
+    ExportOmissionKind:
+      type: string
+      enum:
+        [
+          encrypted_reasoning,
+          provider_opaque,
+          image,
+          attachment,
+          tool_output_truncated,
+          oversized_text,
+          undecodable_row,
+        ]
+    ExportCategoryCount:
+      type: object
+      additionalProperties: false
+      required: [category, count]
+      properties:
+        category:
+          $ref: '#/components/schemas/ExportCategory'
+        count:
+          type: integer
+          minimum: 0
+    ExportOmissionCount:
+      type: object
+      additionalProperties: false
+      required: [kind, count]
+      properties:
+        kind:
+          $ref: '#/components/schemas/ExportOmissionKind'
+        count:
+          type: integer
+          minimum: 0
+    ExportJob:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          id,
+          session_id,
+          scope,
+          state,
+          phase,
+          created_at,
+          updated_at,
+          first,
+          upper,
+          request_upper,
+          progress,
+          findings,
+          lines,
+          categories,
+          omissions,
+          archive,
+          error,
+          revision,
+        ]
+      properties:
+        id:
+          type: string
+        session_id:
+          type: string
+        scope:
+          type: string
+          enum: [session, turn]
+        state:
+          type: string
+          enum: [running, review, ready, failed, cancelled]
+        phase:
+          description: What a running job is doing; null otherwise.
+          oneOf:
+            - type: string
+              enum: [checking, downloading, collecting, scanning, packaging]
+            - type: 'null'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        first:
+          type: integer
+          description:
+            The first transcript position covered; upper + 1 when none is.
+        upper:
+          type: integer
+          description: The last transcript position covered.
+        request_upper:
+          type: integer
+          description: The last provider request id covered.
+        progress:
+          type: object
+          additionalProperties: false
+          required: [done, total]
+          description:
+            Live while the job runs, for its phase - bytes of the model while
+            downloading, Unicode scalars of free text while scanning. Afterwards
+            it says how far the scan got.
+          properties:
+            done:
+              type: integer
+              minimum: 0
+            total:
+              type: integer
+              minimum: 0
+        findings:
+          type: integer
+          minimum: 0
+        lines:
+          type: integer
+          minimum: 0
+          description: Rows in the redacted trace, from review on.
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportCategoryCount'
+        omissions:
+          type: array
+          description:
+            What the trace leaves out, by kind. Attachments recorded before
+            albedo kept file metadata cannot be listed.
+          items:
+            $ref: '#/components/schemas/ExportOmissionCount'
+        archive:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required: [bytes, sha256]
+              properties:
+                bytes:
+                  type: integer
+                  minimum: 0
+                sha256:
+                  type: string
+            - type: 'null'
+        error:
+          oneOf:
+            - $ref: '#/components/schemas/ExportJobError'
+            - type: 'null'
+        revision:
+          type: integer
+          minimum: 1
+    ExportJobPage:
+      type: object
+      additionalProperties: false
+      required: [items, next]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportJob'
+        next:
+          type: [string, 'null']
+    ExportPreviewLine:
+      type: object
+      additionalProperties: false
+      required: [line, offset, text, complete]
+      properties:
+        line:
+          type: integer
+          minimum: 1
+          description: The trace row, from 1.
+        offset:
+          type: integer
+          minimum: 0
+          description: The piece's UTF-8 byte offset within the row.
+        text:
+          type: string
+          description: The row's bytes from offset, without its newline.
+        complete:
+          type: boolean
+          description: Whether this piece ends the row.
+    ExportPreviewPage:
+      type: object
+      additionalProperties: false
+      required: [items, next]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportPreviewLine'
+        next:
+          type: [string, 'null']
+    ExportFinding:
+      type: object
+      additionalProperties: false
+      required: [line, path, target, category, source, start, end]
+      description:
+        One redaction. start and end are Unicode scalar offsets into the
+        redacted string at path (the key itself when target is key) as archived,
+        covering the marker; never offsets into the original.
+      properties:
+        line:
+          type: integer
+          minimum: 1
+        path:
+          type: string
+          description: A JSON Pointer into the row's object.
+        target:
+          type: string
+          enum: [value, key]
+        category:
+          $ref: '#/components/schemas/ExportCategory'
+        source:
+          type: string
+          enum: [model, rule, keep]
+          description: keep marks an exact known-secret redaction.
+        start:
+          type: integer
+          minimum: 0
+        end:
+          type: integer
+          minimum: 1
+    ExportFindingPage:
+      type: object
+      additionalProperties: false
+      required: [items, next]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportFinding'
+        next:
+          type: [string, 'null']
     IrohEndpointId:
       type: string
       pattern: '^[0-9a-f]{64}$'

@@ -425,6 +425,7 @@ fn test_store() -> store.Store {
         last_turn: honcho_test_support.unused_two,
         outputs: honcho_test_support.unused_three,
       ),
+      trace: core_tables.untraced(),
       transfers: core_tables.Transfers(
         occurrence: honcho_test_support.unused_four,
       ),

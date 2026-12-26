@@ -155,7 +155,8 @@ pub fn ensure(
   use _ <- result.try(room(store, folder, missing_bytes(store, model, absent)))
   use _ <- result.try(fetch_all(store, model, absent, report))
   report(Checking)
-  use fetched <- result.map(list.try_map(absent, install(folder, _)))
+  // Check every file before reporting one, so all the damaged ones go now.
+  use fetched <- result.map(list.map(absent, install(folder, _)) |> result.all)
   prune(folder, model)
   list.filter_map(model.files, fn(file) {
     list.find(list.append(found, fetched), fn(here) { here.file == file })

@@ -68,6 +68,8 @@ if [ -e /dev/fuse ]; then fuse=(--device /dev/fuse --cap-add SYS_ADMIN); fi
         cat /tmp/iroh.log
         exit 1
     }
+    # The model runner starts with the ONNX Runtime it ships with.
+    env -u ALBEDO_ONNXRUNTIME_LIB "$release_root/bin/albedo-model" </dev/null | grep -aqF "\"event\":\"ready\""
     albedo daemon --stop
     for _ in $(seq 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
     if kill -0 "$pid" 2>/dev/null; then echo "daemon $pid still running"; exit 1; fi

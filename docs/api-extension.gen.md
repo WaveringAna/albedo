@@ -168,6 +168,72 @@ Recovery: `safe-read`.
 
 Recovery: `no-automatic-replay`.
 
+## getExport
+
+`GET /extensions/export/exports/{export_id}`
+
+Recovery: `safe-read`.
+
+## deleteExport
+
+`DELETE /extensions/export/exports/{export_id}`
+
+Recovery: `no-automatic-replay`.
+
+## approveExport
+
+`POST /extensions/export/exports/{export_id}/approve`
+
+Recovery: `refresh-before-edit`.
+
+## downloadExport
+
+`GET /extensions/export/exports/{export_id}/archive`
+
+Recovery: `safe-read`.
+
+## cancelExport
+
+`POST /extensions/export/exports/{export_id}/cancel`
+
+Recovery: `no-automatic-replay`.
+
+## listExportFindings
+
+`GET /extensions/export/exports/{export_id}/findings`
+
+Recovery: `safe-read`.
+
+## previewExport
+
+`GET /extensions/export/exports/{export_id}/preview`
+
+Recovery: `safe-read`.
+
+## getExportModel
+
+`GET /extensions/export/model`
+
+Recovery: `safe-read`.
+
+## deleteExportModel
+
+`DELETE /extensions/export/model`
+
+Recovery: `no-automatic-replay`.
+
+## listExports
+
+`GET /extensions/export/sessions/{session_id}/exports`
+
+Recovery: `safe-read`.
+
+## createExport
+
+`POST /extensions/export/sessions/{session_id}/exports`
+
+Recovery: `repeat-identical-intent`.
+
 ## readHonchoSession
 
 `GET /extensions/honcho/sessions/{session_id}`

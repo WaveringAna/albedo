@@ -93,6 +93,28 @@ func OperationRecovery(operation string) RecoveryPolicy {
 		return RecoveryPolicy("safe-read")
 	case "deleteDiscordRequest":
 		return RecoveryPolicy("no-automatic-replay")
+	case "getExport":
+		return RecoveryPolicy("safe-read")
+	case "deleteExport":
+		return RecoveryPolicy("no-automatic-replay")
+	case "approveExport":
+		return RecoveryPolicy("refresh-before-edit")
+	case "downloadExport":
+		return RecoveryPolicy("safe-read")
+	case "cancelExport":
+		return RecoveryPolicy("no-automatic-replay")
+	case "listExportFindings":
+		return RecoveryPolicy("safe-read")
+	case "previewExport":
+		return RecoveryPolicy("safe-read")
+	case "getExportModel":
+		return RecoveryPolicy("safe-read")
+	case "deleteExportModel":
+		return RecoveryPolicy("no-automatic-replay")
+	case "listExports":
+		return RecoveryPolicy("safe-read")
+	case "createExport":
+		return RecoveryPolicy("repeat-identical-intent")
 	case "readHonchoSession":
 		return RecoveryPolicy("safe-read")
 	case "changeHonchoSession":

@@ -145,6 +145,162 @@ type EmbeddingProviderResource struct {
 	Value EmbeddingProvider `json:"value"`
 }
 
+// ExportApprove defines model for ExportApprove.
+type ExportApprove struct {
+	// Reviewed Must be true. It records that a person checked the copy.
+	Reviewed bool `json:"reviewed"`
+}
+
+// ExportCategory defines model for ExportCategory.
+type ExportCategory = string
+
+// ExportCategoryCount defines model for ExportCategoryCount.
+type ExportCategoryCount struct {
+	Category ExportCategory `json:"category"`
+	Count    int64          `json:"count"`
+}
+
+// ExportCreate defines model for ExportCreate.
+type ExportCreate struct {
+	// ID A lowercase UUIDv7 the client chooses.
+	ID string `json:"id"`
+
+	// Scope The whole history, or the rows from the newest user row through the boundary.
+	Scope string `json:"scope"`
+}
+
+// ExportFinding One redaction. start and end are Unicode scalar offsets into the redacted string at path (the key itself when target is key) as archived, covering the marker; never offsets into the original.
+type ExportFinding struct {
+	Category ExportCategory `json:"category"`
+	End      int64          `json:"end"`
+	Line     int64          `json:"line"`
+
+	// Path A JSON Pointer into the row's object.
+	Path string `json:"path"`
+
+	// Source keep marks an exact known-secret redaction.
+	Source string `json:"source"`
+	Start  int64  `json:"start"`
+	Target string `json:"target"`
+}
+
+// ExportFindingPage defines model for ExportFindingPage.
+type ExportFindingPage struct {
+	Items []ExportFinding `json:"items"`
+	Next  *string         `json:"next" nullable:"true"`
+}
+
+// ExportJob defines model for ExportJob.
+type ExportJob struct {
+	Archive *struct {
+		Bytes  int64  `json:"bytes"`
+		Sha256 string `json:"sha256"`
+	} `json:"archive" nullable:"true"`
+	Categories []ExportCategoryCount `json:"categories"`
+	CreatedAt  string                `json:"created_at"`
+	Error      *ExportJobError       `json:"error" nullable:"true"`
+	Findings   int64                 `json:"findings"`
+
+	// First The first transcript position covered; upper + 1 when none is.
+	First int64  `json:"first"`
+	ID    string `json:"id"`
+
+	// Lines Rows in the redacted trace, from review on.
+	Lines int64 `json:"lines"`
+
+	// Omissions What the trace leaves out, by kind. Attachments recorded before albedo kept file metadata cannot be listed.
+	Omissions []ExportOmissionCount `json:"omissions"`
+
+	// Phase What a running job is doing; null otherwise.
+	Phase *string `json:"phase" nullable:"true"`
+
+	// Progress Live while the job runs, for its phase - bytes of the model while downloading, Unicode scalars of free text while scanning. Afterwards it says how far the scan got.
+	Progress struct {
+		Done  int64 `json:"done"`
+		Total int64 `json:"total"`
+	} `json:"progress"`
+
+	// RequestUpper The last provider request id covered.
+	RequestUpper int64  `json:"request_upper"`
+	Revision     int64  `json:"revision"`
+	Scope        string `json:"scope"`
+	SessionID    string `json:"session_id"`
+	State        string `json:"state"`
+	UpdatedAt    string `json:"updated_at"`
+
+	// Upper The last transcript position covered.
+	Upper int64 `json:"upper"`
+}
+
+// ExportJobError Why an export failed, and a fixed sentence; never trace text.
+type ExportJobError struct {
+	// BytesFree With disk_full, what the disk had free.
+	BytesFree *int64 `json:"bytes_free,omitempty"`
+
+	// BytesNeeded With disk_full, what the download still needs.
+	BytesNeeded *int64 `json:"bytes_needed,omitempty"`
+	Code        string `json:"code"`
+	Detail      string `json:"detail"`
+}
+
+// ExportJobPage defines model for ExportJobPage.
+type ExportJobPage struct {
+	Items []ExportJob `json:"items"`
+	Next  *string     `json:"next" nullable:"true"`
+}
+
+// ExportModel defines model for ExportModel.
+type ExportModel struct {
+	// BytesMissing What the next export would download.
+	BytesMissing int64 `json:"bytes_missing"`
+	BytesTotal   int64 `json:"bytes_total"`
+
+	// Owner Whose folder holds the model - albedo's own, or the Hugging Face cache. Null while nothing usable is there.
+	Owner *string `json:"owner" nullable:"true"`
+
+	// Repository The Hugging Face repository.
+	Repository string `json:"repository"`
+
+	// Revision The pinned commit of the repository.
+	Revision string `json:"revision"`
+
+	// Runnable Whether this build includes the program that runs it.
+	Runnable bool `json:"runnable"`
+
+	// State partial is a download that stopped, which the next export continues.
+	State string `json:"state"`
+}
+
+// ExportOmissionCount defines model for ExportOmissionCount.
+type ExportOmissionCount struct {
+	Count int64              `json:"count"`
+	Kind  ExportOmissionKind `json:"kind"`
+}
+
+// ExportOmissionKind defines model for ExportOmissionKind.
+type ExportOmissionKind = string
+
+// ExportPreviewLine defines model for ExportPreviewLine.
+type ExportPreviewLine struct {
+	// Complete Whether this piece ends the row.
+	Complete bool `json:"complete"`
+
+	// Line The trace row, from 1.
+	Line int64 `json:"line"`
+
+	// Offset The piece's UTF-8 byte offset within the row.
+	Offset int64 `json:"offset"`
+
+	// Text The row's bytes from offset, without its newline.
+	Text string `json:"text"`
+}
+
+// ExportPreviewPage defines model for ExportPreviewPage.
+type ExportPreviewPage struct {
+	Items []ExportPreviewLine `json:"items"`
+	Next  *string             `json:"next" nullable:"true"`
+}
+
 // JobCollection Examples: {"items":[],"live_job_count":0,"page":{"actions":[],"empty_state":"no background jobs running","glance":null,"rows":[],"summary":"0 background jobs running","title":"jobs"}}
 type JobCollection struct {
 	Items        []KernelJob    `json:"items"`
@@ -402,6 +558,39 @@ type ListArtifactsParams struct {
 	Session *ID `form:"session,omitempty" json:"session,omitempty"`
 }
 
+// ApproveExportParams defines parameters for ApproveExport.
+type ApproveExportParams struct {
+	IfMatch string `json:"If-Match"`
+}
+
+// DownloadExportParams defines parameters for DownloadExport.
+type DownloadExportParams struct {
+	Range   *string `json:"Range,omitempty"`
+	IfRange *string `json:"If-Range,omitempty"`
+}
+
+// ListExportFindingsParams defines parameters for ListExportFindings.
+type ListExportFindingsParams struct {
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// LineFrom The first trace line to list findings for.
+	LineFrom *int64 `form:"line_from,omitempty" json:"line_from,omitempty"`
+	Next     *Next  `form:"next,omitempty" json:"next,omitempty"`
+}
+
+// PreviewExportParams defines parameters for PreviewExport.
+type PreviewExportParams struct {
+	// Limit Items per page, at most 200.
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+	Next  *Next  `form:"next,omitempty" json:"next,omitempty"`
+}
+
+// ListExportsParams defines parameters for ListExports.
+type ListExportsParams struct {
+	Limit *Limit `form:"limit,omitempty" json:"limit,omitempty"`
+	Next  *Next  `form:"next,omitempty" json:"next,omitempty"`
+}
+
 // ImportPersonaParams defines parameters for ImportPersona.
 type ImportPersonaParams struct {
 	IfMatch     *ETag   `json:"If-Match,omitempty"`
@@ -470,6 +659,12 @@ type ChangeAttentionProviderJSONRequestBody = RankedProviderChangeRequest
 
 // ChooseEmbeddingsJSONRequestBody defines body for ChooseEmbeddings for application/json ContentType.
 type ChooseEmbeddingsJSONRequestBody = EmbeddingChoiceRequest
+
+// ApproveExportJSONRequestBody defines body for ApproveExport for application/json ContentType.
+type ApproveExportJSONRequestBody = ExportApprove
+
+// CreateExportJSONRequestBody defines body for CreateExport for application/json ContentType.
+type CreateExportJSONRequestBody = ExportCreate
 
 // ImportPersonaJSONRequestBody defines body for ImportPersona for application/json ContentType.
 type ImportPersonaJSONRequestBody = PersonaImport
@@ -787,6 +982,287 @@ func NewOpenBrowserViewRequest(server string, sessionID ID, browserID ID) (*http
 		return nil, err
 	}
 	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewDeleteExportRequest constructs an http.Request for the DeleteExport method
+func NewDeleteExportRequest(server string, exportID ExportID) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0)
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+}
+
+// NewGetExportRequest constructs an http.Request for the GetExport method
+func NewGetExportRequest(server string, exportID ExportID) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0)
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewApproveExportRequest calls the generic ApproveExport builder with application/json body
+func NewApproveExportRequest(server string, exportID ExportID, params *ApproveExportParams, body ApproveExportJSONRequestBody) (*http.Request, error) {
+	bodyReader, err := marshalJSONBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return NewApproveExportRequestWithBody(server, exportID, params, "application/json", bodyReader)
+}
+
+// NewApproveExportRequestWithBody constructs an http.Request for the ApproveExport method, with any body, and a specified content type
+func NewApproveExportRequestWithBody(server string, exportID ExportID, params *ApproveExportParams, contentType string, body io.Reader) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0+"/approve")
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Content-Type", contentType)
+
+	if params != nil {
+
+		var headerParam0 string
+
+		headerParam0, err = runtime.StyleParamWithOptions("simple", false, "If-Match", params.IfMatch, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+		if err != nil {
+			return nil, err
+		}
+
+		req.Header.Set("If-Match", headerParam0)
+
+	}
+	return req, nil
+}
+
+// NewDownloadExportRequest constructs an http.Request for the DownloadExport method
+func NewDownloadExportRequest(server string, exportID ExportID, params *DownloadExportParams) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0+"/archive")
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Range != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithOptions("simple", false, "Range", *params.Range, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("Range", headerParam0)
+		}
+
+		if params.IfRange != nil {
+			var headerParam1 string
+
+			headerParam1, err = runtime.StyleParamWithOptions("simple", false, "If-Range", *params.IfRange, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationHeader, Type: "string", Format: ""})
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("If-Range", headerParam1)
+		}
+
+	}
+	return req, nil
+}
+
+// NewCancelExportRequest constructs an http.Request for the CancelExport method
+func NewCancelExportRequest(server string, exportID ExportID) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0+"/cancel")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodPost, queryURL.String(), nil)
+}
+
+// NewListExportFindingsRequest constructs an http.Request for the ListExportFindings method
+func NewListExportFindingsRequest(server string, exportID ExportID, params *ListExportFindingsParams) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0+"/findings")
+	if err != nil {
+		return nil, err
+	}
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+		if params.Limit != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "limit", *params.Limit, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.LineFrom != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "line_from", *params.LineFrom, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.Next != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "next", *params.Next, "string", ""); err != nil {
+				return nil, err
+			}
+		}
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewPreviewExportRequest constructs an http.Request for the PreviewExport method
+func NewPreviewExportRequest(server string, exportID ExportID, params *PreviewExportParams) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "export_id", exportID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/exports/"+pathParam0+"/preview")
+	if err != nil {
+		return nil, err
+	}
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+		if params.Limit != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "limit", *params.Limit, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.Next != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "next", *params.Next, "string", ""); err != nil {
+				return nil, err
+			}
+		}
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewDeleteExportModelRequest constructs an http.Request for the DeleteExportModel method
+func NewDeleteExportModelRequest(server string) (*http.Request, error) {
+	queryURL, err := parseOperationURL(server, "/extensions/export/model")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+}
+
+// NewGetExportModelRequest constructs an http.Request for the GetExportModel method
+func NewGetExportModelRequest(server string) (*http.Request, error) {
+	queryURL, err := parseOperationURL(server, "/extensions/export/model")
+	if err != nil {
+		return nil, err
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewListExportsRequest constructs an http.Request for the ListExports method
+func NewListExportsRequest(server string, sessionID string, params *ListExportsParams) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "session_id", sessionID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/sessions/"+pathParam0+"/exports")
+	if err != nil {
+		return nil, err
+	}
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+		if params.Limit != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "limit", *params.Limit, "integer", ""); err != nil {
+				return nil, err
+			}
+		}
+		if params.Next != nil {
+			if err = appendStyledQuery(&rawQueryFragments, "form", true, "next", *params.Next, "string", ""); err != nil {
+				return nil, err
+			}
+		}
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+	return http.NewRequest(http.MethodGet, queryURL.String(), nil)
+}
+
+// NewCreateExportRequest calls the generic CreateExport builder with application/json body
+func NewCreateExportRequest(server string, sessionID string, body CreateExportJSONRequestBody) (*http.Request, error) {
+	bodyReader, err := marshalJSONBody(body)
+	if err != nil {
+		return nil, err
+	}
+	return NewCreateExportRequestWithBody(server, sessionID, "application/json", bodyReader)
+}
+
+// NewCreateExportRequestWithBody constructs an http.Request for the CreateExport method, with any body, and a specified content type
+func NewCreateExportRequestWithBody(server string, sessionID string, contentType string, body io.Reader) (*http.Request, error) {
+	pathParam0, err := stylePathParam("simple", false, "session_id", sessionID, "string", "")
+	if err != nil {
+		return nil, err
+	}
+	queryURL, err := parseOperationURL(server, "/extensions/export/sessions/"+pathParam0+"/exports")
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
 }
 
 // NewImportPersonaRequest calls the generic ImportPersona builder with application/json body

@@ -2465,6 +2465,189 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/extensions/export/model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read what this machine has of the redaction model
+         * @description Looks at names and sizes in albedo's model folder and the Hugging Face caches of the daemon's machine. It reads no file and never starts a download; an export does that itself.
+         */
+        get: operations["getExportModel"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete albedo's copy of the model
+         * @description Deletes a finished or partial copy from albedo's folder. A copy in a Hugging Face cache stays, because other tools own it. Refused with `model_in_use` while an export runs.
+         */
+        delete: operations["deleteExportModel"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/sessions/{session_id}/exports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        /** List a session's exports, newest first */
+        get: operations["listExports"];
+        put?: never;
+        /**
+         * Start a redacted trace export of a session
+         * @description Identified create. Captures the session's transcript and provider request boundary at once; rows and requests added later stay out. The job first finds the model on the daemon's machine or downloads it from Hugging Face, continuing an earlier download, and then redacts the copy. A first create answers 202; the same id with the same session and scope answers 200 with the job; another intent is `export_conflict`. One export runs per daemon, and another is refused with `export_busy`. `runner_missing` refuses an export on a build that cannot run the model.
+         */
+        post: operations["createExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/exports/{export_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read one export
+         * @description The ETag names the job's revision; approval requires it. Progress is live only while the job runs.
+         */
+        get: operations["getExport"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove one export's derived copy
+         * @description Stops a running export, then removes the job, its findings and its files. The session's history is never touched.
+         */
+        delete: operations["deleteExport"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/exports/{export_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Read the redacted trace for review
+         * @description Pages the exact bytes archived as `trace.jsonl`, one item per row or per piece of a long row. Pieces carry at most 256 KiB, end on a UTF-8 boundary, and name their byte `offset` within the row; a client joins a row's pieces before reading it as JSON. Only for exports in review or ready (`export_not_reviewable`).
+         */
+        get: operations["previewExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/exports/{export_id}/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * List the redactions in the redacted trace
+         * @description In report order, by line and then by position in the row. The same findings as `redaction-report.json`. Only for exports in review or ready.
+         */
+        get: operations["listExportFindings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/exports/{export_id}/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve a reviewed export for download
+         * @description Requires `If-Match` with the ETag the reviewer read and `reviewed` true. The server enforces the gate, and only an approved export can be downloaded.
+         */
+        post: operations["approveExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/exports/{export_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Download an approved export
+         * @description A stored (uncompressed) ZIP holding `trace.jsonl`, `redaction-report.json` and `manifest.json`, in that order, at most 2 GiB. Ready exports only (`export_not_ready`). One `Range` of `bytes=N-` or `bytes=N-M` answers 206; `If-Range` with the ETag keeps a resume on the same bytes. The ETag is `"sha256-<hex>"`, the job's `archive.sha256`.
+         */
+        get: operations["downloadExport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/extensions/export/exports/{export_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel an export
+         * @description Stops a running export before answering, and keeps what a stopped model download fetched; a reviewed or ready export loses its files. Nothing becomes downloadable. Failed and cancelled exports answer as they are.
+         */
+        post: operations["cancelExport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/extensions/webhooks/hooks": {
         parameters: {
             query?: never;
@@ -3279,6 +3462,134 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ExportModel: {
+            /**
+             * @description partial is a download that stopped, which the next export continues.
+             * @enum {string}
+             */
+            state: "absent" | "partial" | "ready";
+            /** @description Whose folder holds the model - albedo's own, or the Hugging Face cache. Null while nothing usable is there. */
+            owner: ("albedo" | "hugging_face") | null;
+            /** @description The Hugging Face repository. */
+            repository: string;
+            /** @description The pinned commit of the repository. */
+            revision: string;
+            bytes_total: number;
+            /** @description What the next export would download. */
+            bytes_missing: number;
+            /** @description Whether this build includes the program that runs it. */
+            runnable: boolean;
+        };
+        /** @description Why an export failed, and a fixed sentence; never trace text. */
+        ExportJobError: {
+            /** @enum {string} */
+            code: "download_stopped" | "download_refused" | "download_damaged" | "disk_full" | "model_unwritable" | "route_unusable" | "runner_missing" | "model_unusable" | "worker_failed" | "worker_timeout" | "worker_invalid_reply" | "too_large" | "known_secret_survived" | "key_collision" | "source_unreadable" | "credentials_unreadable" | "storage_failed" | "interrupted" | "trace_too_large" | "internal";
+            detail: string;
+            /** @description With disk_full, what the download still needs. */
+            bytes_needed?: number;
+            /** @description With disk_full, what the disk had free. */
+            bytes_free?: number;
+        };
+        ExportCreate: {
+            /** @description A lowercase UUIDv7 the client chooses. */
+            id: string;
+            /**
+             * @description The whole history, or the rows from the newest user row through the boundary.
+             * @enum {string}
+             */
+            scope: "session" | "turn";
+        };
+        ExportApprove: {
+            /** @description Must be true. It records that a person checked the copy. */
+            reviewed: boolean;
+        };
+        /** @enum {string} */
+        ExportCategory: "person" | "address" | "gov_id" | "email" | "financial" | "phone" | "sensitive" | "date_of_birth" | "ip_address" | "secret_token" | "secret_password" | "secret_connection" | "secret_private_key" | "opaque_blob" | "known_secret";
+        /** @enum {string} */
+        ExportOmissionKind: "encrypted_reasoning" | "provider_opaque" | "image" | "attachment" | "tool_output_truncated" | "oversized_text" | "undecodable_row";
+        ExportCategoryCount: {
+            category: components["schemas"]["ExportCategory"];
+            count: number;
+        };
+        ExportOmissionCount: {
+            kind: components["schemas"]["ExportOmissionKind"];
+            count: number;
+        };
+        ExportJob: {
+            id: string;
+            session_id: string;
+            /** @enum {string} */
+            scope: "session" | "turn";
+            /** @enum {string} */
+            state: "running" | "review" | "ready" | "failed" | "cancelled";
+            /** @description What a running job is doing; null otherwise. */
+            phase: ("checking" | "downloading" | "collecting" | "scanning" | "packaging") | null;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /** @description The first transcript position covered; upper + 1 when none is. */
+            first: number;
+            /** @description The last transcript position covered. */
+            upper: number;
+            /** @description The last provider request id covered. */
+            request_upper: number;
+            /** @description Live while the job runs, for its phase - bytes of the model while downloading, Unicode scalars of free text while scanning. Afterwards it says how far the scan got. */
+            progress: {
+                done: number;
+                total: number;
+            };
+            findings: number;
+            /** @description Rows in the redacted trace, from review on. */
+            lines: number;
+            categories: components["schemas"]["ExportCategoryCount"][];
+            /** @description What the trace leaves out, by kind. Attachments recorded before albedo kept file metadata cannot be listed. */
+            omissions: components["schemas"]["ExportOmissionCount"][];
+            archive: {
+                bytes: number;
+                sha256: string;
+            } | null;
+            error: components["schemas"]["ExportJobError"] | null;
+            revision: number;
+        };
+        ExportJobPage: {
+            items: components["schemas"]["ExportJob"][];
+            next: string | null;
+        };
+        ExportPreviewLine: {
+            /** @description The trace row, from 1. */
+            line: number;
+            /** @description The piece's UTF-8 byte offset within the row. */
+            offset: number;
+            /** @description The row's bytes from offset, without its newline. */
+            text: string;
+            /** @description Whether this piece ends the row. */
+            complete: boolean;
+        };
+        ExportPreviewPage: {
+            items: components["schemas"]["ExportPreviewLine"][];
+            next: string | null;
+        };
+        /** @description One redaction. start and end are Unicode scalar offsets into the redacted string at path (the key itself when target is key) as archived, covering the marker; never offsets into the original. */
+        ExportFinding: {
+            line: number;
+            /** @description A JSON Pointer into the row's object. */
+            path: string;
+            /** @enum {string} */
+            target: "value" | "key";
+            category: components["schemas"]["ExportCategory"];
+            /**
+             * @description keep marks an exact known-secret redaction.
+             * @enum {string}
+             */
+            source: "model" | "rule" | "keep";
+            start: number;
+            end: number;
+        };
+        ExportFindingPage: {
+            items: components["schemas"]["ExportFinding"][];
+            next: string | null;
+        };
         IrohEndpointId: string;
         IrohInviteRequest: {
             name?: components["schemas"]["IrohBrowserName"];
@@ -8672,6 +8983,7 @@ export interface components {
         };
     };
     parameters: {
+        ExportId: string;
         /** @description Ed25519 public signing key in lowercase hexadecimal. */
         IrohSignerId: components["schemas"]["IrohEndpointId"];
         /** @description Per-connection ACP attachment capability, generated by the client. Separate from the daemon bearer token; the daemon keeps only a digest in memory and never returns or logs it. */
@@ -13933,6 +14245,389 @@ export interface operations {
             413: components["responses"]["Problem413"];
             415: components["responses"]["Problem415"];
             428: components["responses"]["Problem428"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    getExportModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The model state. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportModel"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    deleteExportModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What the machine still has. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportModel"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            409: components["responses"]["Problem409"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    listExports: {
+        parameters: {
+            query?: {
+                limit?: components["parameters"]["Limit"];
+                next?: components["parameters"]["Next"];
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of jobs. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportJobPage"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    createExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        /** @description UTF-8 JSON; duplicate keys and unknown fields are rejected. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportCreate"];
+            };
+        };
+        responses: {
+            /** @description The existing job with this id and intent. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportJob"];
+                };
+            };
+            /** @description The new job, running. */
+            202: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportJob"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            409: components["responses"]["Problem409"];
+            413: components["responses"]["Problem413"];
+            415: components["responses"]["Problem415"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    getExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportJob"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    deleteExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    previewExport: {
+        parameters: {
+            query?: {
+                /** @description Items per page, at most 200. */
+                limit?: number;
+                next?: components["parameters"]["Next"];
+            };
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPreviewPage"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            409: components["responses"]["Problem409"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    listExportFindings: {
+        parameters: {
+            query?: {
+                limit?: number;
+                /** @description The first trace line to list findings for. */
+                line_from?: number;
+                next?: components["parameters"]["Next"];
+            };
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of findings. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportFindingPage"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            409: components["responses"]["Problem409"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    approveExport: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": string;
+            };
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportApprove"];
+            };
+        };
+        responses: {
+            /** @description The job, ready. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportJob"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            409: components["responses"]["Problem409"];
+            412: components["responses"]["Problem412"];
+            413: components["responses"]["Problem413"];
+            415: components["responses"]["Problem415"];
+            428: components["responses"]["Problem428"];
+            503: components["responses"]["Problem503"];
+        };
+    };
+    downloadExport: {
+        parameters: {
+            query?: never;
+            header?: {
+                Range?: string;
+                "If-Range"?: string;
+            };
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The archive. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description A range of the archive. */
+            206: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            409: components["responses"]["Problem409"];
+            /** @description The range is outside the archive. */
+            416: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            503: components["responses"]["Problem503"];
+        };
+    };
+    cancelExport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                export_id: components["parameters"]["ExportId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The job, cancelled. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportJob"];
+                };
+            };
+            400: components["responses"]["Problem400"];
+            401: components["responses"]["Problem401"];
+            403: components["responses"]["Problem403"];
+            404: components["responses"]["Problem404"];
+            405: components["responses"]["Problem405"];
+            406: components["responses"]["Problem406"];
+            413: components["responses"]["Problem413"];
+            415: components["responses"]["Problem415"];
             503: components["responses"]["Problem503"];
         };
     };

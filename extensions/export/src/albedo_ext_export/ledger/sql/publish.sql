@@ -1,0 +1,2 @@
+-- albedo: binds findings:INTEGER, archive_bytes:INTEGER, lines:INTEGER, scanned:INTEGER, now:INTEGER, id:TEXT
+UPDATE export_jobs SET state='review',findings=@findings,categories=@categories,omissions=@omissions,archive_bytes=@archive_bytes,archive_sha256=@archive_sha256,rules_version=@rules_version,lines=@lines,progress_done=@scanned,progress_total=@scanned,updated_at=@now,revision=revision+1 WHERE id=@id AND state='running' RETURNING id AS id!

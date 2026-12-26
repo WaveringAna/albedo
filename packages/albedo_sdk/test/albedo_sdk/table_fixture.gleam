@@ -64,6 +64,7 @@ pub fn tables() -> core_tables.Tables {
     ),
     images: core_tables.Images(payload: unused_two, insert: unused_two),
     requests: core_tables.Requests(last_turn: unused_two, outputs: unused_three),
+    trace: core_tables.untraced(),
     transfers: core_tables.Transfers(occurrence: unused_four),
   )
 }

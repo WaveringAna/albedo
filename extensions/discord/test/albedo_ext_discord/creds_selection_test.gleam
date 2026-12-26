@@ -147,6 +147,7 @@ fn make_tables(cfg: TestTablesConfig) -> core_tables.Tables {
     ),
     mail: core_tables.Mail(..tables.mail, statuses: fn(_, _) { Ok([]) }),
     images: core_tables.Images(..tables.images, insert: fn(_, _) { Ok(Nil) }),
+    trace: core_tables.untraced(),
     transfers: core_tables.Transfers(occurrence: fn(_, _, _, _) { Ok(None) }),
   )
 }

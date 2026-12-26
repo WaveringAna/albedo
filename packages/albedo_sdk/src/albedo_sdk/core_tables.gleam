@@ -42,6 +42,7 @@ pub type Tables {
     images: Images,
     requests: Requests,
     transfers: Transfers,
+    trace: Trace,
   )
 }
 
@@ -289,6 +290,96 @@ pub type Images {
 pub type Payload {
   Bytes(BitArray)
   Text(String)
+}
+
+/// Core's reads for `sdk/trace_source`: a session's rows and requests as a
+/// trace export reports them. Each runs on the caller's snapshot.
+pub type Trace {
+  Trace(
+    /// The session's highest transcript sequence and request ID, 0 with none.
+    boundary: fn(Connection, String) -> Result(#(Int, Int), String),
+    /// The newest user row at or below the third argument.
+    newest_user: fn(Connection, String, Int) -> Result(Option(Int), String),
+    /// The sequence and payload bytes of up to 128 rows after the third
+    /// argument and at or below the fourth.
+    sizes: fn(Connection, String, Int, Int) -> Result(List(#(Int, Int)), String),
+    /// The rows after the third argument and at or below the fourth.
+    rows: fn(Connection, String, Int, Int) -> Result(List(TraceRow), String),
+    /// A page of the requests in the range, in ID order.
+    requests: fn(Connection, String, RequestRange) ->
+      Result(List(TraceRequest), String),
+  )
+}
+
+/// The operations of a store without core's history, such as a test's: every
+/// read fails.
+pub fn untraced() -> Trace {
+  let missing = "this store has no history"
+  Trace(
+    boundary: fn(_, _) { Error(missing) },
+    newest_user: fn(_, _, _) { Error(missing) },
+    sizes: fn(_, _, _, _) { Error(missing) },
+    rows: fn(_, _, _, _) { Error(missing) },
+    requests: fn(_, _, _) { Error(missing) },
+  )
+}
+
+/// A stored transcript row with what the daemon recorded beside it.
+pub type TraceRow {
+  TraceRow(
+    seq: Int,
+    payload: BitArray,
+    timestamp: Option(Int),
+    thought_ms: Option(Int),
+    phase: Option(String),
+    /// The row's kind as `transcript.kind_json` stores it.
+    kind: Option(String),
+    tool_title: Option(String),
+    tool_failed: Bool,
+    turn_id: Option(String),
+    input_id: Option(String),
+    produced_by: Option(Int),
+    first_sent_by: Option(Int),
+    /// The files a person attached: each name and size, never a path.
+    files: List(#(String, Int)),
+  )
+}
+
+/// Requests with an ID after `after` and at most `request_upper`: those
+/// attached to a row from `first` through `upper`, and unattached ones sent
+/// after the last request attached before `first`. At most `limit`.
+pub type RequestRange {
+  RequestRange(
+    first: Int,
+    upper: Int,
+    after: Int,
+    request_upper: Int,
+    limit: Int,
+  )
+}
+
+/// A provider request without its account or the provider's error text.
+pub type TraceRequest {
+  TraceRequest(
+    id: Int,
+    /// The transcript row its response became, within the range.
+    position: Option(Int),
+    kind: String,
+    profile: String,
+    provider: String,
+    model: String,
+    effort: Option(String),
+    started_ms: Int,
+    finished_ms: Int,
+    outcome: String,
+    status: Option(Int),
+    input_tokens: Option(Int),
+    cached_input_tokens: Option(Int),
+    cache_creation_tokens: Option(Int),
+    output_tokens: Option(Int),
+    reasoning_tokens: Option(Int),
+    total_tokens: Option(Int),
+  )
 }
 
 /// Reads of core's `provider_requests` table, which records each model call.

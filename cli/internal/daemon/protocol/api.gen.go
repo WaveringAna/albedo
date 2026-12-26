@@ -678,6 +678,9 @@ type Workspace = string
 // AttachmentTokenOptional 32 random bytes, canonical unpadded base64url (the last character carries no stray bits).
 type AttachmentTokenOptional = AttachmentToken
 
+// ExportID defines model for ExportId.
+type ExportID = string
+
 // IfMatch Strong opaque validator for the complete canonical representation.
 type IfMatch = ETag
 

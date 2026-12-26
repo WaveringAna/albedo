@@ -13,6 +13,10 @@ RUSTUP_URL=https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-lin
 RUST_VERSION=1.99.1
 IROH_TARGET=x86_64-unknown-linux-musl
 RG_URL=https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
+# Below 1.29, whose official builds report usage to Microsoft
+# (nix/packages/onnxruntime.nix).
+ORT_URL=https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-linux-x64-1.28.2.tgz
+ORT_SHA256=d7209b8751b27b862b0c76332c2e20e203396edb5dab700ecf4bb485cf147415
 NFPM_URL=https://github.com/goreleaser/nfpm/releases/download/v2.49.0/nfpm_2.49.0_Linux_x86_64.tar.gz
 # The AppImage runtime: a static ELF the squashfs is appended to. Assembling the
 # image by hand never executes an AppImage, which hosts that hand AppImages to a
@@ -151,6 +155,20 @@ PYTHONPATH="$tree/lib/photon:python/runtime/services" "$tree/python/bin/python3"
 cargo +"$RUST_VERSION" build --release --locked --manifest-path native/iroh/Cargo.toml \
   --target "$IROH_TARGET" --target-dir /cache/iroh-target --bin albedo-iroh
 install -m 755 "/cache/iroh-target/$IROH_TARGET/release/albedo-iroh" "$tree/bin/albedo-iroh"
+
+# The runner loads ONNX Runtime from ../lib/onnxruntime, which finds the C++
+# libraries that ship for Photon.
+cargo +"$RUST_VERSION" build --release --locked --manifest-path native/model/Cargo.toml \
+  --target-dir /cache/model-target --bin albedo-model
+install -m 755 /cache/model-target/release/albedo-model "$tree/bin/albedo-model"
+patchelf --set-rpath "\$ORIGIN/../lib/photon/native" "$tree/bin/albedo-model"
+ort="$(fetch "$ORT_URL")"
+echo "$ORT_SHA256  $ort" | sha256sum --check --quiet
+mkdir -p "$tree/lib/onnxruntime"
+tar -xzf "$ort" -C /tmp
+cp -L /tmp/onnxruntime-linux-x64-*/lib/libonnxruntime.so "$tree/lib/onnxruntime/libonnxruntime.so"
+cp /tmp/onnxruntime-linux-x64-*/{LICENSE,ThirdPartyNotices.txt} "$tree/lib/onnxruntime/"
+patchelf --set-rpath "\$ORIGIN/../photon/native" "$tree/lib/onnxruntime/libonnxruntime.so"
 
 CGO_ENABLED=0 go -C cli build -trimpath -ldflags "-s -w" -o "$tree/bin/" ./cmd/albedo...
 

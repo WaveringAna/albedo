@@ -185,6 +185,8 @@ max-complexity = 10
 
 [tool.ruff.lint.per-file-ignores]
 "python/**" = ["ASYNC109"]
+# Vendored: redaction_test.py pins its syntax tree to the model's revision.
+"python/runtime/services/albedo_redaction/trace_rules.py" = ["ALL"]
 "test/**" = [
   "ANN401",
   "ARG001",

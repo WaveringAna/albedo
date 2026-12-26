@@ -292,6 +292,8 @@ pub const session_functions = [
   #("albedo_sdk/tool", "source_page", History),
   #("albedo_sdk/request_history", "last_turn", History),
   #("albedo_sdk/request_history", "outputs", History),
+  #("albedo_sdk/trace_source", "capture", History),
+  #("albedo_sdk/trace_source", "collect", History),
   #("albedo_sdk/images", "bytes", History),
   #("albedo/kernel/journal", "get", History),
   #("albedo/kernel/journal", "find_call", History),

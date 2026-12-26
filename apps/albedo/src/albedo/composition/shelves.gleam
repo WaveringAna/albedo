@@ -59,6 +59,7 @@ const built_in = [
   #("skills", #("builtins", "agent skills on demand")),
   #("personas", #("builtins", "imported versioned agent personas")),
   #("memory", #("builtins", "project memory and a journal")),
+  #("export", #("builtins", "save a session with secrets removed")),
   #("links", #("builtins", "linked workspaces share memory")),
   #("work", #("builtins", "the shared work ledger")),
   #("mail", #("builtins", "letters between sessions")),

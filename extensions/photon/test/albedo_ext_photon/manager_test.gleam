@@ -857,6 +857,7 @@ fn fixture_tables() -> core_tables.Tables {
     mail: mail_tables(),
     images: core_tables.Images(payload: unused_two, insert: fn(_, _) { Ok(Nil) }),
     requests: core_tables.Requests(last_turn: unused_two, outputs: unused_three),
+    trace: core_tables.untraced(),
     transfers: core_tables.Transfers(occurrence: unused_four),
   )
 }

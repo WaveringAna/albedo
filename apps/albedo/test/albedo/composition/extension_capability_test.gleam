@@ -65,6 +65,7 @@ import albedo_sdk/sessions
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/tool
+import albedo_sdk/trace_source
 import albedo_sdk/transcript
 import albedo_sdk/transcript_codec
 import albedo_sdk/transfer
@@ -1522,6 +1523,22 @@ fn search_and_request_calls() -> List(Call) {
     }),
     reads("albedo_sdk/request_history.outputs", fn(h, s) {
       outcome(requests.outputs(h, s, [2]))
+    }),
+    reads("albedo_sdk/trace_source.capture", fn(h, s) {
+      outcome(trace_source.capture(h, s, trace_source.WholeSession))
+    }),
+    reads("albedo_sdk/trace_source.collect", fn(h, s) {
+      let bounds = trace_source.Bounds(s, trace_source.WholeSession, 1, 1, 0)
+      outcome(
+        trace_source.collect(
+          h,
+          bounds,
+          1000,
+          Nil,
+          fn(_, _) { Ok(Nil) },
+          fn(_, _) { Ok(Nil) },
+        ),
+      )
     }),
   ]
 }

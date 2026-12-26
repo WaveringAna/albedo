@@ -16,6 +16,7 @@ import albedo_ext_cua
 import albedo_ext_direnv
 import albedo_ext_discord
 import albedo_ext_exa
+import albedo_ext_export
 import albedo_ext_files
 import albedo_ext_git
 import albedo_ext_github_copilot
@@ -151,6 +152,7 @@ pub fn declared() -> Config {
     albedo_ext_view.extension(),
     albedo_ext_proxy.extension(),
     albedo_ext_webhooks.extension(),
+    albedo_ext_export.extension(),
     // `honcho` registers `discord.memory` before `discord` starts reconciling.
     albedo_ext_honcho.extension(),
     albedo_ext_discord.extension(),
@@ -166,12 +168,12 @@ pub fn declared() -> Config {
   ]
   let defaults = [
     "run", "direnv", "nix", "mbx", "rex", "work", "mail", "jj", "git",
-    "worktrees", "agents", "personas", "schedule", "ask", "files", "memory",
-    "links", "instructions", "commands", "skills", "paperclips", "questions",
-    "artifacts", "models", "openai", "stencil", "albedo-proxy", "codex", "nexus",
-    "opencode-go", "opencode-zen", "bedrock", "claude", "vertex",
-    "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory", "notes",
-    "remote", "browser", "warm", "exa", "perplexity", "mistral",
+    "worktrees", "agents", "personas", "schedule", "ask", "export", "files",
+    "memory", "links", "instructions", "commands", "skills", "paperclips",
+    "questions", "artifacts", "models", "openai", "stencil", "albedo-proxy",
+    "codex", "nexus", "opencode-go", "opencode-zen", "bedrock", "claude",
+    "vertex", "google-ai-studio", "rolling", "snapcompact-memory", "lcm-memory",
+    "notes", "remote", "browser", "warm", "exa", "perplexity", "mistral",
     "github-copilot", "web-search", "mcp", "editor-mcp", "anthropic-api", "acp",
   ]
   let names = list.map(installed, fn(item) { item.name })

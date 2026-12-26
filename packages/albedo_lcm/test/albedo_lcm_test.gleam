@@ -93,6 +93,7 @@ fn stub_store() -> store.Store {
         last_turn: unused_query_2,
         outputs: unused_query_3,
       ),
+      trace: core_tables.untraced(),
       transfers: core_tables.Transfers(occurrence: unused_query_4),
     )
   let assert Ok(ledger) = store.start(":memory:", fn(_) { Ok(Nil) }, tables)

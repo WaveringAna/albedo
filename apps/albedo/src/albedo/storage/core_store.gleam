@@ -8,6 +8,7 @@ import albedo/storage/images
 import albedo/storage/mail
 import albedo/storage/requests
 import albedo/storage/session_rows
+import albedo/storage/trace_rows
 import albedo/storage/transcript_rows
 import albedo/transfer/transfers
 import albedo_sdk/core_tables
@@ -22,5 +23,6 @@ pub fn tables() -> core_tables.Tables {
     images: images.operations(),
     requests: requests.operations(),
     transfers: transfers.operations(),
+    trace: trace_rows.operations(),
   )
 }
