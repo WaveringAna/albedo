@@ -157,6 +157,8 @@ Moving a session between daemons is a separate transfer.
 and import, and
 [`http_transfers`](../apps/albedo/src/albedo/http/http_transfers.gleam) defines
 the HTTP routes.
+[`transfer/segments`](../apps/albedo/src/albedo/transfer/segments.gleam) exports
+adapter segments and plans row offsets for the import.
 [`transfer/codec`](../apps/albedo/src/albedo/transfer/codec.gleam) owns the
 segment format and streams rows through SQLite statements prepared on the
 caller's connection, and its module comment defines the cell encoding. A
@@ -201,22 +203,23 @@ on the way out or back is simply made again. The target's routes are in
 The activation call carries everything activation needs: the source's protocol,
 the profile and model each session runs on, the profile switches the client
 picked, and the relatives each moved session leaves on the source. The target
-verifies a staged import first and checks with `child_models.fits` that each
-session the client switched can run on the profile picked for it. When one
-can't, it answers 422 `profile_unavailable` with each session's fit, before
-anything applies. A session on its own profile goes live all the same. When the
-target lacks the profile, its input waits there until someone signs in or picks
-another model. When the profile there does not list the model, the session still
-asks for it, as it does on the machine it left, and the provider may refuse. A
-session that names no profile is refused, since it would run on whatever profile
-is active there. The source allows this in the activation (`allow_unfit`), and
-without that every session must fit, because an older source may name a profile
-it only guessed. The target's check says it takes such sessions (`takes_unfit`).
-A target that doesn't say so would refuse them only after the copy, so preflight
-refuses the move and names what to do. It records the profile switches and
-relatives with the first activation, and applies them in the commit that makes
-the sessions live. The answer waits up to ten seconds for the import to go live,
-so a small move needs no poll.
+verifies a staged import first.
+[`move_profiles`](../apps/albedo/src/albedo/transfer/move_profiles.gleam) checks
+with `child_models.fits` that each session the client switched can run on the
+profile picked for it. When one can't, it answers 422 `profile_unavailable` with
+each session's fit, before anything applies. A session on its own profile goes
+live all the same. When the target lacks the profile, its input waits there
+until someone signs in or picks another model. When the profile there does not
+list the model, the session still asks for it, as it does on the machine it
+left, and the provider may refuse. A session that names no profile is refused,
+since it would run on whatever profile is active there. The source allows this
+in the activation (`allow_unfit`), and without that every session must fit,
+because an older source may name a profile it only guessed. The target's check
+says it takes such sessions (`takes_unfit`). A target that doesn't say so would
+refuse them only after the copy, so preflight refuses the move and names what to
+do. It records the profile switches and relatives with the first activation, and
+applies them in the commit that makes the sessions live. The answer waits up to
+ten seconds for the import to go live, so a small move needs no poll.
 
 Once the import is live, its status names the origin of the target's intake
 listener (`intake_url`). A binding's `locate` is its path on that listener, so

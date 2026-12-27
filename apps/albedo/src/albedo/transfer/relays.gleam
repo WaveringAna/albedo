@@ -260,19 +260,44 @@ pub fn call_json_within(
   decoder: decode.Decoder(a),
   timeout_ms: Int,
 ) -> Result(a, Trouble) {
+  use answer <- result.try(send_json(relay, method, path, body, timeout_ms))
+  answered(answer, decoder)
+}
+
+/// Unlike forwarding, a move checks the target's protocol on every reply.
+pub fn ask(
+  relay: Relay,
+  host: String,
+  method: String,
+  path: String,
+  body: String,
+  timeout_ms: Int,
+  decoder: decode.Decoder(a),
+) -> Result(a, Trouble) {
+  use answer <- result.try(send_json(relay, method, path, body, timeout_ms))
+  use answer <- result.try(speaking(host, answer))
+  answered(answer, decoder)
+}
+
+fn send_json(
+  relay: Relay,
+  method: String,
+  path: String,
+  body: String,
+  timeout_ms: Int,
+) -> Result(#(Int, BitArray), Trouble) {
   let content_type = case body {
     "" -> ""
     _ -> "application/json"
   }
-  use answer <- result.try(call(
+  call(
     relay,
     method,
     path,
     content_type,
     bit_array.from_string(body),
     timeout_ms,
-  ))
-  answered(answer, decoder)
+  )
 }
 
 pub fn answered(

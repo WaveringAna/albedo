@@ -16,6 +16,7 @@ import albedo/generated/sql/transfer/moves_sql
 import albedo/network/webhook_intake
 import albedo/storage/mail
 import albedo/transfer/forwarding
+import albedo/transfer/move_profiles
 import albedo/transfer/relays
 import albedo/transfer/transfer_files
 import albedo/transfer/transfers.{type Refusal, Refusal}
@@ -158,21 +159,7 @@ pub type Preflight {
     protocol: Option(Int),
     home: Option(String),
     sessions: List(String),
-    runs_there: List(RunsThere),
-  )
-}
-
-/// Whether one session of a move can run on the target: its profile there
-/// offering its model, else why not and which other profiles there offer it.
-pub type RunsThere {
-  RunsThere(
-    session: String,
-    name: String,
-    ok: Bool,
-    profile: String,
-    model: String,
-    reason: Option(String),
-    alternatives: List(String),
+    runs_there: List(move_profiles.RunsThere),
   )
 }
 
@@ -601,10 +588,6 @@ const preflight_ssh_ms = 5000
 /// A relay still starting has not shown the daemon out of reach.
 const preflight_relay_open_ms = 5000
 
-/// The target's check reads table columns and lists each profile's models
-/// within one first fetch (8 s).
-const preflight_check_ms = 10_000
-
 /// Whether `session` could move to `target` now, answered within the 30 s
 /// the terminal client waits even when every step is slow: the session's
 /// scope at rest, the target's daemon reachable over ssh, and one call
@@ -676,13 +659,26 @@ fn ask_target(
   found: Preflight,
 ) -> Preflight {
   let found = Preflight(..found, home: Some(relay.home))
-  case checked(ledger, home_dir, adapters, session, relay, found) {
+  let checked = {
+    use segments <- result.try(
+      transfers.shape(ledger, home_dir, adapters, session)
+      |> result.map_error(relays.Refused),
+    )
+    use wants <- result.try(
+      move_profiles.wanted(ledger, found.sessions, []) |> retried,
+    )
+    move_profiles.check(ledger, relay, found.host, segments, wants)
+  }
+  case checked {
     Error(trouble) -> unavailable(found, trouble)
     Ok(#(runs, blocking)) ->
-      preflight_runs(
-        Preflight(..found, protocol: Some(transfer.protocol)),
-        runs,
-        blocking,
+      Preflight(
+        ..found,
+        protocol: Some(transfer.protocol),
+        available: blocking == None,
+        reason: blocking,
+        code: option.map(blocking, fn(_) { "profile_unavailable" }),
+        runs_there: runs,
       )
   }
 }
@@ -701,210 +697,11 @@ fn unavailable(found: Preflight, trouble: relays.Trouble) -> Preflight {
   )
 }
 
-/// `blocking` is why the target would refuse these sessions, if it would.
-/// What it can't run yet but takes is only a reason to show.
-fn preflight_runs(
-  found: Preflight,
-  runs: List(RunsThere),
-  blocking: Option(String),
-) -> Preflight {
-  let code = option.map(blocking, fn(_) { "profile_unavailable" })
-  Preflight(
-    ..found,
-    available: blocking == None,
-    reason: blocking,
-    code:,
-    runs_there: runs,
-  )
-}
-
-/// Why the target would refuse sessions it can't run and has no other
-/// profile for. One that takes them (`takes_unfit`) still refuses a session
-/// that names no profile, which would run there on whatever profile is
-/// active instead of waiting.
-fn blocked(
-  host: String,
-  runs: List(RunsThere),
-  takes_unfit: Bool,
-) -> Option(String) {
-  let #(unnamed, named) = list.partition(runs, fn(run) { run.profile == "" })
-  let nameless =
-    cannot_run(unnamed)
-    |> option.map(string.append(_, ": choose its model with /model first"))
-  use <- option.lazy_or(nameless)
-  use <- bool.guard(takes_unfit, None)
-  use reason <- option.map(cannot_run(named))
-  reason
-  <> ": sign in there first, or update albedo on "
-  <> host
-  <> " to move without it"
-}
-
-/// The target's `POST /transfers/check`, which writes nothing there: given
-/// what this daemon exports for `session` (its rows and its files' owners)
-/// and what each session in scope runs on, it answers whether it would
-/// stage them, whether each can run there, and whether one that can't moves
-/// all the same. Answers what each runs on there and what blocks the move.
-fn checked(
-  ledger: store.Store,
-  home: String,
-  adapters: List(transfer.Adapter),
-  session: String,
-  relay: relays.Relay,
-  found: Preflight,
-) -> Result(#(List(RunsThere), Option(String)), relays.Trouble) {
-  use segments <- result.try(
-    transfers.shape(ledger, home, adapters, session)
-    |> result.map_error(relays.Refused),
-  )
-  use wants <- result.try(wanted(ledger, found.sessions, []) |> retried)
-  use #(fits, takes_unfit) <- result.try(
-    ask(
-      relay,
-      found.host,
-      "POST",
-      "/transfers/check",
-      transfers.encode_shape(segments, wants),
-      preflight_check_ms,
-      {
-        use fits <- decode.field("sessions", decode.list(fit_decoder()))
-        // A daemon from before it took such sessions does not say.
-        use takes_unfit <- decode.optional_field(
-          "takes_unfit",
-          False,
-          decode.bool,
-        )
-        decode.success(#(fits, takes_unfit))
-      },
-    )
-    |> result.map_error(fn(trouble) {
-      case trouble {
-        relays.Refused(refusal) -> relays.Refused(relays.checked(refusal))
-        _ -> trouble
-      }
-    }),
-  )
-  let runs = runs_there(ledger, found.host, wants, fits)
-  Ok(#(runs, blocked(found.host, runs, takes_unfit)))
-}
-
 fn remote_path(target: location.Location) -> String {
   case target {
     location.Remote(_, _, path) -> path
     location.Local(path) -> path
   }
-}
-
-/// The reason of the first session that can't run there and has no other
-/// profile to run on.
-fn cannot_run(runs: List(RunsThere)) -> Option(String) {
-  list.find_map(runs, fn(run) {
-    case run.ok, run.alternatives, run.reason {
-      False, [], Some(reason) -> Ok(reason)
-      _, _, _ -> Error(Nil)
-    }
-  })
-  |> option.from_result
-}
-
-/// One session's fit as a target answers it: (session, ok, problem,
-/// alternatives).
-fn fit_decoder() -> decode.Decoder(
-  #(String, Bool, Option(String), List(String)),
-) {
-  use session <- decode.field("session_id", decode.string)
-  use ok <- decode.field("ok", decode.bool)
-  use problem <- decode.field("problem", decode.optional(decode.string))
-  use alternatives <- decode.field("alternatives", decode.list(decode.string))
-  decode.success(#(session, ok, problem, alternatives))
-}
-
-/// Whether each of `wants` can run on `host`, as the target's `fits` say.
-fn runs_there(
-  ledger: store.Store,
-  host: String,
-  wants: List(#(String, String, String)),
-  fits: List(#(String, Bool, Option(String), List(String))),
-) -> List(RunsThere) {
-  list.map(wants, fn(want) {
-    let #(session, profile, model) = want
-    let #(ok, problem, alternatives) =
-      list.find_map(fits, fn(found) {
-        case found.0 == session {
-          True -> Ok(#(found.1, found.2, found.3))
-          False -> Error(Nil)
-        }
-      })
-      |> result.unwrap(#(False, Some("no_profile"), []))
-    let reason = case ok, problem {
-      True, _ -> None
-      False, _ if profile == "" -> Some("the session names no provider profile")
-      False, Some("no_model") ->
-        Some(
-          host
-          <> "'s "
-          <> profile
-          <> " profile does not list "
-          <> model
-          <> " and may refuse it",
-        )
-      False, _ -> Some(host <> " has no " <> profile <> " profile")
-    }
-    RunsThere(
-      session,
-      family.name_of(storage.host(ledger), session),
-      ok,
-      profile,
-      model,
-      reason,
-      alternatives,
-    )
-  })
-}
-
-/// Each session's (id, profile, model): the profile `profiles` maps it to,
-/// else the one its row names. A row from before sessions kept one names
-/// none, and the target's own default for it need not be this daemon's.
-fn wanted(
-  ledger: store.Store,
-  sessions: List(String),
-  profiles: List(#(String, String)),
-) -> Result(List(#(String, String, String)), String) {
-  let ids = json.to_string(json.array(sessions, json.string))
-  use rows <- result.map(
-    store.reading(ledger, moves_sql.wanted(db: _, param: ids)),
-  )
-  use session <- list.filter_map(sessions)
-  use row <- result.map(list.find(rows, fn(row) { row.id == session }))
-  let profile = list.key_find(profiles, session) |> result.unwrap(row.provider)
-  #(session, profile, row.model)
-}
-
-/// One JSON call to a target's transfer routes, refused as another protocol
-/// when the answer says the target speaks one (`relays.speaking`).
-fn ask(
-  relay: relays.Relay,
-  host: String,
-  method: String,
-  path: String,
-  body: String,
-  timeout_ms: Int,
-  decoder: decode.Decoder(a),
-) -> Result(a, relays.Trouble) {
-  let content_type = case body {
-    "" -> ""
-    _ -> "application/json"
-  }
-  use answer <- result.try(relays.call(
-    relay,
-    method,
-    path,
-    content_type,
-    bit_array.from_string(body),
-    timeout_ms,
-  ))
-  use answer <- result.try(relays.speaking(host, answer))
-  relays.answered(answer, decoder)
 }
 
 // ---- the driver -------------------------------------------------------------
@@ -1177,7 +974,7 @@ fn stage(
   use #(_, parsed) <- result.try(
     relays.remote(move.target) |> result.map_error(relays.Refused),
   )
-  ask(
+  relays.ask(
     relay,
     relays.host_name(parsed),
     "PUT",
@@ -1204,7 +1001,7 @@ fn staged(
   relay: relays.Relay,
 ) -> Result(Status, relays.Trouble) {
   case
-    ask(
+    relays.ask(
       relay,
       relays.target_host(move.target),
       "GET",
@@ -1308,7 +1105,7 @@ fn activate(
   let host = relays.target_host(move.target)
   use sessions <- result.try(sessions(driver.ledger, driver.id) |> retried)
   use wants <- result.try(
-    wanted(driver.ledger, sessions, move.profiles) |> retried,
+    move_profiles.wanted(driver.ledger, sessions, move.profiles) |> retried,
   )
   use family <- result.try(relatives(driver, sessions))
   let request =
@@ -1338,8 +1135,8 @@ fn activate(
     }
     Error(relays.Refused(Refusal("profile_unavailable", detail))) ->
       Error(
-        relays.Refused(cannot_run_there(
-          driver,
+        relays.Refused(move_profiles.activation_refusal(
+          driver.ledger,
           host,
           wants,
           move.profiles,
@@ -1376,48 +1173,6 @@ fn activate(
   // until this daemon collects them.
   collect(driver.ledger, move.target)
   Ok(Next)
-}
-
-/// The refusal of a move whose session can't run on the target, naming the
-/// first such session from the fits the target's 422 carries. A session the
-/// move switches to another profile comes first: a target that takes the rest
-/// as they are refuses only those.
-fn cannot_run_there(
-  driver: Driver,
-  host: String,
-  wants: List(#(String, String, String)),
-  switched: List(#(String, String)),
-  answer: #(Int, BitArray),
-  detail: String,
-) -> Refusal {
-  let fits =
-    bit_array.to_string(answer.1)
-    |> result.try(fn(text) {
-      json.parse(
-        text,
-        decode.field("sessions", decode.list(fit_decoder()), decode.success),
-      )
-      |> result.replace_error(Nil)
-    })
-    |> result.unwrap([])
-  let #(first, rest) =
-    runs_there(driver.ledger, host, wants, fits)
-    |> list.filter(fn(run) { !run.ok })
-    |> list.partition(fn(run) {
-      result.is_ok(list.key_find(switched, run.session))
-    })
-  case fits, list.first(list.append(first, rest)) {
-    [_, ..], Ok(run) ->
-      Refusal(
-        "profile_unavailable",
-        run.name
-          <> " ("
-          <> run.session
-          <> "): "
-          <> option.unwrap(run.reason, "it can't run there"),
-      )
-    _, _ -> Refusal("profile_unavailable", detail)
-  }
 }
 
 /// The relatives of the moved sessions that stay here, so "parent" and
@@ -1485,7 +1240,7 @@ fn settled(
   relay: relays.Relay,
   host: String,
 ) -> Result(Status, relays.Trouble) {
-  use status <- result.try(ask(
+  use status <- result.try(relays.ask(
     relay,
     host,
     "GET",

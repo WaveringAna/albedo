@@ -12,13 +12,12 @@ import albedo/generated/sql/storage/session_rows_sql
 import albedo/generated/sql/transfer/transfers_sql
 import albedo_sdk/session_info
 import albedo_sqlite
-import albedo_sqlite/identifier
 import albedo_sqlite/schema
 
-import albedo/kernel/cell_storage
 import albedo/session/inbox
 import albedo/storage/migrations/pending_inputs_inbox
 import albedo/transfer/codec
+import albedo/transfer/segments
 import albedo/transfer/transfer_files
 import albedo_clock
 import albedo_protect
@@ -312,14 +311,10 @@ pub fn export(
           use #(root, workspace, sessions) <- result.try(scope(db, session))
           use watermark <- result.try(watermark(db, sessions))
           let scope = transfer.Scope(home, sessions, workspace)
-          use images <- result.try(images(db, adapters, scope))
-          use rows <- result.try(export_rows(db, adapters, scope, images, dir))
-          use files <- result.try(export_files(
-            adapters,
-            scope,
-            dir,
-            list.length(rows),
-          ))
+          use #(rows, files) <- result.try(
+            segments.export(db, adapters, scope, dir)
+            |> result.map_error(Refusal("export_failed", _)),
+          )
           Ok(Manifest(
             id,
             origin,
@@ -327,7 +322,10 @@ pub fn export(
             workspace,
             sessions,
             watermark,
-            list.append(rows, files),
+            list.append(
+              list.map(rows, Entry(Rows, _)),
+              list.map(files, Entry(File, _)),
+            ),
           ))
         })
       case exported {
@@ -588,121 +586,6 @@ fn watermark(
     |> result.map(int.max(highest, _))
   })
   |> native
-}
-
-/// The image hashes every owner's rows name, for `transfer_images(hash)`,
-/// with those the moved sessions' kernel cells name. Core owns the kernel
-/// journal and its connection-taking reads, so it collects the cells'
-/// hashes itself rather than the adapter that carries their rows.
-fn images(
-  db: sqlight.Connection,
-  adapters: List(Adapter),
-  scope: transfer.Scope,
-) -> Result(List(String), Refusal) {
-  use owned <- result.try(
-    list.try_map(adapters, fn(adapter) {
-      adapter.images(db, scope)
-      |> result.map_error(fn(reason) {
-        Refusal("export_failed", adapter.name <> " images: " <> reason)
-      })
-    }),
-  )
-  use cells <- result.try(
-    cell_storage.export_image_hashes(db, scope.sessions)
-    |> result.map_error(fn(reason) {
-      Refusal("export_failed", "kernel cell images: " <> reason)
-    }),
-  )
-  Ok(list.unique(list.flatten([cells, ..owned])))
-}
-
-/// Every owner's tables, owners in order and each owner's tables as declared.
-fn export_rows(
-  db: sqlight.Connection,
-  adapters: List(Adapter),
-  scope: transfer.Scope,
-  images: List(String),
-  dir: String,
-) -> Result(List(Entry), Refusal) {
-  adapters
-  |> list.flat_map(fn(adapter) {
-    list.map(adapter.tables, fn(table) { #(adapter, table) })
-  })
-  |> list.index_map(fn(item, index) { #(index, item) })
-  |> list.try_map(fn(indexed) {
-    let #(index, #(adapter, table)) = indexed
-    let owner = adapter.name
-    let of_table = fn(entries: List(#(String, String))) {
-      list.filter_map(entries, fn(entry) {
-        case entry.0 == table.name {
-          True -> Ok(entry.1)
-          False -> Error(Nil)
-        }
-      })
-    }
-    let path = dir <> "/" <> int.to_string(index) <> ".seg"
-    albedo_protect.guarded(fn() {
-      use segment <- result.try(codec.export_redacted(
-        table,
-        owner,
-        db,
-        scope.sessions,
-        scope.workspace,
-        images,
-        path,
-        unbounded,
-        of_table(adapter.redacted),
-        of_table(adapter.disabled),
-      ))
-      transfer_files.private(path) |> result.replace(segment)
-    })
-    |> result.map(Entry(Rows, _))
-    |> result.map_error(fn(reason) {
-      Refusal("export_failed", owner <> "/" <> table.name <> ": " <> reason)
-    })
-  })
-}
-
-const unbounded = 9_223_372_036_854_775_807
-
-fn export_files(
-  adapters: List(Adapter),
-  scope: transfer.Scope,
-  dir: String,
-  first: Int,
-) -> Result(List(Entry), Refusal) {
-  use owned <- result.try(
-    list.try_map(adapters, fn(adapter) {
-      adapter.files(scope)
-      |> result.map(list.map(_, fn(file) { #(adapter.name, file) }))
-      |> result.map_error(fn(reason) {
-        Refusal("export_failed", adapter.name <> " files: " <> reason)
-      })
-    }),
-  )
-  owned
-  |> list.flatten
-  |> list.index_map(fn(item, index) { #(first + index, item) })
-  |> list.try_map(fn(indexed) {
-    let #(index, #(owner, file)) = indexed
-    let target = dir <> "/" <> int.to_string(index) <> ".seg"
-    let #(name, written) = case file {
-      transfer.OnDisk(name, path) -> #(
-        name,
-        transfer_files.copy_file(path, target, unbounded),
-      )
-      transfer.Contents(name, bytes) -> #(
-        name,
-        transfer_files.write_file(target, bytes),
-      )
-    }
-    case written {
-      Ok(#(bytes, digest)) ->
-        Ok(Entry(File, transfer.Segment(owner, name, 0, [], 0, bytes, digest)))
-      Error(reason) ->
-        Error(Refusal("export_failed", owner <> "/" <> name <> ": " <> reason))
-    }
-  })
 }
 
 // ---- target ----------------------------------------------------------------
@@ -1100,7 +983,7 @@ pub fn record_occurrences(
         <> "; occurrences follow activation",
     )),
   )
-  let shift = offset(found.activation)
+  let shift = segments.offset(option.unwrap(found.activation.offsets, []))
   let occurrences =
     list.map(occurrences, fn(occurrence) {
       list.fold(adapters, occurrence, fn(occurrence, adapter) {
@@ -1360,37 +1243,29 @@ fn prepare(
   id: String,
   found: Imported,
 ) -> Result(Nil, Refusal) {
-  let sequences =
-    adapters
-    |> list.flat_map(fn(adapter) { adapter.shifts })
-    |> list.map(fn(shift) { shift.sequence })
-    |> list.unique
-  use surveyed <- result.try(survey_sequences(
-    ledger,
-    home,
-    adapters,
-    id,
-    found,
-    sequences,
-  ))
-  let #(highest, tables) = surveyed
-  let reserved =
-    list.map(tables, fn(table) {
-      let #(sequence, sql) = table
-      let top =
-        highest
-        |> list.filter(fn(seen) { seen.0 == sequence })
-        |> list.fold(0, fn(top, seen) { int.max(top, seen.1) })
-      #(sequence, sql, top)
-    })
-  use _ <- result.try(list.try_each(reserved, validate_reservation))
+  let rows = staged_segments(home, id, found, Rows)
+  use reserved <- result.try(
+    segments.survey(
+      ledger,
+      adapters,
+      rows,
+      found.manifest.workspace,
+      found.workspace,
+    )
+    |> result.map_error(fn(failure) {
+      case failure {
+        segments.Unsupported(detail) -> Refusal("transfer_unsupported", detail)
+        segments.Collision(detail) -> Refusal("transfer_collision", detail)
+        segments.ImportFailed(detail) -> Refusal("import_failed", detail)
+        segments.Storage(detail) -> Refusal("storage", detail)
+      }
+    }),
+  )
   transact(ledger, id, Importing, fn(db, current) {
     case current.activation.offsets {
       Some(_) -> Ok(#(Importing, current.activation))
       None -> {
-        use offsets <- result.try(
-          list.try_map(reserved, reserve_sequence(db, _)),
-        )
+        use offsets <- result.try(segments.reserve(db, reserved))
         Ok(#(
           Importing,
           Activation(..current.activation, offsets: Some(offsets), error: None),
@@ -1399,147 +1274,6 @@ fn prepare(
     }
   })
   |> result.replace(Nil)
-}
-
-fn survey_sequences(
-  ledger: store.Store,
-  home: String,
-  adapters: List(Adapter),
-  id: String,
-  found: Imported,
-  sequences: List(transfer.Sequence),
-) -> Result(
-  #(List(#(transfer.Sequence, Int)), List(#(transfer.Sequence, List(String)))),
-  Refusal,
-) {
-  store.snapshot(ledger, fn(db) {
-    use highest <- result.try(
-      found.manifest.entries
-      |> list.index_map(fn(entry, index) { #(index, entry) })
-      |> list.try_map(fn(indexed) {
-        survey(db, home, adapters, id, found, indexed.0, indexed.1)
-      }),
-    )
-    use tables <- result.try(
-      list.try_map(sequences, fn(sequence) {
-        transfers_sql.prepare(db: db, name: sequence_table(sequence))
-        |> result.map(fn(sql) { #(sequence, sql) })
-        |> native
-      }),
-    )
-    Ok(#(list.flatten(highest), tables))
-  })
-}
-
-fn validate_reservation(
-  item: #(transfer.Sequence, List(String), Int),
-) -> Result(Nil, Refusal) {
-  case item {
-    #(sequence, [sql], top) if top > 0 ->
-      case string.contains(string.uppercase(sql), "AUTOINCREMENT") {
-        True -> Ok(Nil)
-        False ->
-          Error(Refusal(
-            "transfer_unsupported",
-            sequence_table(sequence)
-              <> " numbers rows without AUTOINCREMENT, so imported numbers cannot be reserved",
-          ))
-      }
-    _ -> Ok(Nil)
-  }
-}
-
-fn reserve_sequence(
-  db: sqlight.Connection,
-  item: #(transfer.Sequence, List(String), Int),
-) -> Result(#(String, Int), String) {
-  let #(sequence, sql, top) = item
-  case sql {
-    [] -> Ok(#(sequence_key(sequence), 0))
-    _ -> reserve(db, sequence, top)
-  }
-}
-
-/// One segment's survey: the highest number of each sequence it holds.
-fn survey(
-  db: sqlight.Connection,
-  home: String,
-  adapters: List(Adapter),
-  id: String,
-  found: Imported,
-  index: Int,
-  entry: Entry,
-) -> Result(List(#(transfer.Sequence, Int)), Refusal) {
-  case entry {
-    Entry(File, _) -> Ok([])
-    Entry(Rows, segment) -> {
-      let named = segment.owner <> "/" <> segment.name
-      use adapter <- result.try(
-        owner(adapters, segment.owner)
-        |> result.map_error(Refusal("import_failed", _)),
-      )
-      use #(maxima, held) <- result.try(
-        codec.survey(
-          db,
-          segment_path(home, id, Import, index, ".seg"),
-          segment,
-          changes(adapter, segment.name, fn(_) { 0 }, found),
-          !list.contains(adapter.shared, segment.name),
-        )
-        |> result.map_error(fn(reason) {
-          Refusal("import_failed", named <> ": " <> reason)
-        }),
-      )
-      use <- bool.guard(
-        held,
-        Error(Refusal(
-          "transfer_collision",
-          named
-            <> " here already holds a row with the same key as one the move brings; nothing was imported",
-        )),
-      )
-      Ok(
-        list.filter_map(maxima, fn(seen) {
-          list.find(adapter.shifts, fn(shift) {
-            shift.table == segment.name && shift.column == seen.0
-          })
-          |> result.map(fn(shift) { #(shift.sequence, seen.1) })
-        }),
-      )
-    }
-  }
-}
-
-/// The offset for `sequence`: the highest number its table has used. Raises
-/// the table's AUTOINCREMENT counter past `top` imported numbers.
-fn reserve(
-  db: sqlight.Connection,
-  sequence: transfer.Sequence,
-  top: Int,
-) -> Result(#(String, Int), String) {
-  let table_name = sequence_table(sequence)
-  use table <- result.try(identifier.parse(table_name))
-  use offset <- result.try(
-    transfers_sql.sequence_offset(db:, table:, table_name:)
-    |> albedo_sqlite.first(missing: "sequence unavailable"),
-  )
-  let through = offset + top
-  // Check the signed range before either statement can change the counter.
-  use <- bool.guard(
-    through < -unbounded - 1 || through > unbounded,
-    Error("transfer sequence exceeds SQLite's signed integer range"),
-  )
-  use _ <- result.try(transfers_sql.raise_sequence(
-    db:,
-    table_name:,
-    seq: through,
-  ))
-  use _ <- result.try(transfers_sql.create_sequence(
-    db:,
-    table_name:,
-    seq: through,
-  ))
-  Ok(#(sequence_key(sequence), offset))
 }
 
 /// Applies one batch of the current row segment, moving to the next segment
@@ -1560,14 +1294,21 @@ fn insert_step(
       ))
     [Entry(File, _), ..] -> Ok(#(Importing, next(activation, 1)))
     [Entry(Rows, segment), ..] -> {
-      use adapter <- result.try(owner(adapters, segment.owner))
+      let shift = segments.offset(option.unwrap(activation.offsets, []))
+      use #(changes, keep) <- result.try(segments.plan(
+        adapters,
+        segment,
+        shift,
+        found.manifest.workspace,
+        found.workspace,
+      ))
       use cursor <- result.try(
         codec.insert(
           db,
           segment_path(home, id, Import, activation.segment, ".seg"),
           segment,
-          changes(adapter, segment.name, offset(activation), found),
-          list.contains(adapter.shared, segment.name),
+          changes,
+          keep,
           activation.cursor,
           batch_rows,
           batch_bytes,
@@ -1606,7 +1347,12 @@ fn install(
   let scope = transfer.Scope(home, found.manifest.sessions, found.workspace)
   let origin =
     transfer.Origin(found.manifest.origin, id, found.manifest.workspace)
-  let staged = staged_files(home, id, found)
+  let staged =
+    staged_segments(home, id, found, File)
+    |> list.map(fn(item) {
+      let #(path, segment) = item
+      #(segment.owner, transfer.Staged(segment.name, path))
+    })
   use lost <- result.try(
     list.try_fold(adapters, [], fn(lost, adapter) {
       case list.key_filter(staged, adapter.name) {
@@ -1697,24 +1443,21 @@ fn install(
   })
 }
 
-fn staged_files(
+/// The segment path uses its index in the full manifest, before filtering.
+fn staged_segments(
   home: String,
   id: String,
   found: Imported,
-) -> List(#(String, transfer.Staged)) {
+  kind: Kind,
+) -> List(#(String, Segment)) {
   found.manifest.entries
   |> list.index_map(fn(entry, index) { #(index, entry) })
   |> list.filter_map(fn(indexed) {
-    case indexed.1 {
-      Entry(File, segment) ->
-        Ok(#(
-          segment.owner,
-          transfer.Staged(
-            segment.name,
-            segment_path(home, id, Import, indexed.0, ".seg"),
-          ),
-        ))
-      Entry(Rows, _) -> Error(Nil)
+    let #(index, entry) = indexed
+    case entry.kind == kind {
+      True ->
+        Ok(#(segment_path(home, id, Import, index, ".seg"), entry.segment))
+      False -> Error(Nil)
     }
   })
 }
@@ -1813,16 +1556,14 @@ pub fn apply_segment(
   source: String,
   destination: String,
 ) -> Result(Nil, String) {
-  use adapter <- result.try(owner(adapters, segment.owner))
-  let changes = changes_for(adapter, segment.name, offset, source, destination)
-  apply_from(
-    db,
-    path,
+  use #(changes, keep) <- result.try(segments.plan(
+    adapters,
     segment,
-    changes,
-    list.contains(adapter.shared, segment.name),
-    codec.Cursor(0, 0),
-  )
+    offset,
+    source,
+    destination,
+  ))
+  apply_from(db, path, segment, changes, keep, codec.Cursor(0, 0))
 }
 
 fn apply_from(
@@ -1847,79 +1588,12 @@ fn apply_from(
   apply_from(db, path, segment, changes, keep, next)
 }
 
-fn owner(adapters: List(Adapter), name: String) -> Result(Adapter, String) {
-  list.find(adapters, fn(adapter) { adapter.name == name })
-  |> result.replace_error("this daemon has no extension " <> name)
-}
-
-fn changes(
-  adapter: Adapter,
-  table: String,
-  offset: fn(transfer.Sequence) -> Int,
-  found: Imported,
-) -> codec.Changes {
-  changes_for(adapter, table, offset, found.manifest.workspace, found.workspace)
-}
-
-/// What `adapter` declares for `table`'s cells, with each sequence's offset.
-fn changes_for(
-  adapter: Adapter,
-  table: String,
-  offset: fn(transfer.Sequence) -> Int,
-  source: String,
-  destination: String,
-) -> codec.Changes {
-  codec.Changes(
-    list.filter_map(adapter.shifts, fn(shift) {
-      case shift.table == table {
-        True -> Ok(#(shift.column, offset(shift.sequence)))
-        False -> Error(Nil)
-      }
-    }),
-    list.filter_map(adapter.rewrites, fn(rewrite) {
-      case rewrite.table == table {
-        True -> Ok(#(rewrite.column, rewrite.rewrite(_, offset)))
-        False -> Error(Nil)
-      }
-    }),
-    list.filter_map(adapter.workspaces, fn(cell) {
-      case cell.0 == table {
-        True -> Ok(cell.1)
-        False -> Error(Nil)
-      }
-    }),
-    source,
-    destination,
-  )
-}
-
-fn offset(activation: Activation) -> fn(transfer.Sequence) -> Int {
-  let offsets = option.unwrap(activation.offsets, [])
-  fn(sequence) {
-    list.key_find(offsets, sequence_key(sequence)) |> result.unwrap(0)
-  }
-}
-
 fn next(activation: Activation, step: Int) -> Activation {
   Activation(
     ..activation,
     segment: activation.segment + step,
     cursor: codec.Cursor(0, 0),
   )
-}
-
-fn sequence_table(sequence: transfer.Sequence) -> String {
-  case sequence {
-    transfer.Transcript -> "transcript"
-    transfer.RowId(table) -> table
-  }
-}
-
-fn sequence_key(sequence: transfer.Sequence) -> String {
-  case sequence {
-    transfer.Transcript -> "transcript"
-    transfer.RowId(table) -> "rowid:" <> table
-  }
 }
 
 fn sessions_json(found: Imported) -> String {
