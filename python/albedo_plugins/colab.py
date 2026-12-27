@@ -12,21 +12,21 @@ import json
 import re
 import secrets
 import shlex
-import urllib.parse
 from pathlib import Path
 from typing import TypedDict, Unpack, override
 lazy import http.client
 lazy import urllib.error
+lazy import urllib.parse
 lazy import uuid
 
 lazy from pydantic import ValidationError
 
 import albedo_proc
 import albedo_proxy
-import albedo_proxy_http
 import albedo_ssh
 from albedo_api import Host, PythonApi, Record
 from albedo_plugins.remote import RemoteConnection, RemoteError, remote
+lazy import albedo_proxy_http
 lazy from albedo_plugins.colab_models import _AssignmentPayload, _AssignmentsPayload
 
 API_BASE = "https://colab.research.google.com"

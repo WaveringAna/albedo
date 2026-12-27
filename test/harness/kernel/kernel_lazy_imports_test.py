@@ -91,7 +91,6 @@ FORBIDDEN_AT_PRELOAD = (
     "uuid",
 )
 SKIP_PRELOAD = (
-    "colab",
     "colab_models",
     "cua_spaces",
     "mcp_filters",

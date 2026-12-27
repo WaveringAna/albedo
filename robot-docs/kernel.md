@@ -1017,10 +1017,7 @@ adoption.
 
 The list does not cover every shipped module. A zygote exits after a minute
 without forks, and from then on each kernel it forked keeps the modules it
-imported as private memory. Every plugin module together costs about 3.1 MB of
-USS over the bare spare, against 1.1 MB for the default list, with most of the
-difference coming from `colab` pulling in `http.client` and `urllib.request`
-through `proxy`.
+imported as private memory.
 
 Importing a module can also have side effects. For example, `cua` registers
 itself as `cua` in `sys.modules`, which would shadow a workspace module of that
