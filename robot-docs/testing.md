@@ -4,6 +4,13 @@ Run repository scripts from the root inside
 [`nix develop`](../nix/devShells.nix). Use [the gate](#the-gate) before
 committing. Keep the default selection locally unless you need the full CI run.
 
+The [default development shell](../nix/devShells.nix) looks for `mbx` on `PATH`.
+If its installation includes the executable `libexec/mbx/cargo` shim, the shell
+runs the pinned Cargo through it so worktrees can reuse compiled dependencies.
+Otherwise the shell uses Cargo directly. CI shells skip this hook.
+[Albedo jobs](../extensions/mbx/README.md) keep their own Cargo wrapper and
+`ALBEDO_NO_MBX` opt-out.
+
 ## Choose checks
 
 Run the affected suites and the checks below. Passing named suites to
