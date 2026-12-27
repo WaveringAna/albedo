@@ -1,5 +1,7 @@
+import albedo/history/conversation
 import albedo/runtime
 import albedo/session
+import albedo/session/command_state
 import albedo/session/session_fixture
 import albedo/storage/mail
 import albedo/support/poll
@@ -7,8 +9,10 @@ import albedo/support/turn_harness as h
 import albedo_ext_rolling
 import albedo_model as types
 import albedo_property
+import albedo_sdk/command
 import albedo_sdk/letter as mail_value
 import albedo_sdk/store
+import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
 
@@ -89,6 +93,40 @@ pub fn safety_refusal_halts_mail_wake_until_model_switch_test_() -> albedo_prope
   let requests = non_title_requests(harness)
   assert list.map(requests, fn(r) { r.model }) == ["first", "second"]
   let assert Ok([]) = mail.queued(db, harness.id)
+  h.stop(harness)
+}
+
+pub fn a_queued_tier_does_not_restart_refused_mail_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let reached = process.new_subject()
+  let h.Reply(events, failure) = safety_failure()
+  let reply = h.Reply(events, h.AfterRelease(reached, failure))
+  let harness =
+    h.start_with_catalog([reply, h.text("unexpected retry")], [], catalog())
+  let db = runtime.ledger(harness.host)
+  let _ = h.say(harness, "first")
+  let assert Ok(release) = process.receive(reached, 20_000)
+  let assert Ok(_) =
+    command_state.context(harness.id).state(command.TierSelect(
+      Some("fast"),
+      command.UserCall,
+    ))
+  process.send(release, Nil)
+  h.idle(harness, 20_000)
+  let assert Ok(snapshot) = conversation.capture(db, harness.id)
+  assert snapshot.configuration.tier == Some("fast")
+  let assert Ok(_) =
+    mail.post(
+      db,
+      mail.new_id(),
+      harness.id,
+      None,
+      "test",
+      mail_value.Message,
+      "follow-up",
+    )
+  assert_stays_halted(harness, 1)
+  let assert Ok([_]) = mail.queued(db, harness.id)
   h.stop(harness)
 }
 

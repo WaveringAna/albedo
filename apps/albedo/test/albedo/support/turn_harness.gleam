@@ -45,6 +45,8 @@ pub type Ending {
   Ends(types.Turn)
   /// The stream fails with this error after its events.
   Fails(types.Error)
+  /// Deliver the ending only after the test releases the request.
+  AfterRelease(reached: Subject(Subject(Nil)), outcome: Ending)
   /// The stream sends `reached` once its events are delivered, then waits
   /// until the run is stopped.
   Hangs(reached: Subject(Nil))
@@ -339,12 +341,14 @@ fn play(
       case ending {
         Ends(turn) -> Ok(turn)
         Fails(error) -> Error(error)
-        Waits(reached, turn) -> {
+        AfterRelease(reached, outcome) -> {
           let release = process.new_subject()
           process.send(reached, release)
           let assert Ok(Nil) = process.receive(release, 60_000)
-          Ok(turn)
+          play([], outcome, on_event)
         }
+        Waits(reached, turn) ->
+          play([], AfterRelease(reached, Ends(turn)), on_event)
         Hangs(reached) -> {
           process.send(reached, Nil)
           // The worker selects the stop wake itself; this helper only waits

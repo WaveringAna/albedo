@@ -282,6 +282,9 @@ these changes clears the halt:
 - a rewind reloads the session
 - a person sends a prompt
 
+Changing only the effort or service tier does not clear the halt, even when the
+choice was queued during the refused turn.
+
 Because `safety_halted` lives in actor state rather than the database, a daemon
 restart clears it.
 

@@ -352,9 +352,7 @@ fn commit_switch(
   case outcome {
     Error(error) -> #(state, Error(error))
     Ok(#(saved, Some(entry))) -> {
-      let changed =
-        session_state.State(..changed, safety_halted: None)
-        |> session_history.remember([entry.input], timestamp)
+      let changed = session_history.remember(changed, [entry.input], timestamp)
       let changed = case turn.running(changed.activity) {
         None -> changed
         Some(_) -> session_state.State(..changed, history: None)
