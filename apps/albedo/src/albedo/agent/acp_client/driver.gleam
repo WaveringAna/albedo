@@ -104,7 +104,7 @@ pub type AgentTurn {
     /// Records a prompt the agent answered as one provider request: when it
     /// was sent, when it was answered, and the usage the agent reported for
     /// it. Answers the request row's id.
-    recorded: fn(Int, Int, types.Usage) -> Option(Int),
+    recorded: fn(Int, Int, wire.Usage) -> Option(Int),
     /// Told each time the agent reports what its conversation holds: the
     /// tokens in it, and the window they fill.
     context: fn(Int, Int) -> Nil,
@@ -1101,7 +1101,7 @@ fn sent(state: State, blocks: List(wire.Block)) -> State {
 
 /// Records the prompt sent at `asked_ms` as a request answered now.
 fn record(state: State, asked_ms: Int, used: wire.Usage) -> Option(Int) {
-  state.turn.recorded(asked_ms, albedo_clock.system_ms(), wire.reported(used))
+  state.turn.recorded(asked_ms, albedo_clock.system_ms(), used)
 }
 
 fn answered(

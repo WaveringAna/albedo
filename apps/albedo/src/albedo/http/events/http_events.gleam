@@ -1,5 +1,6 @@
 //// Multiplexed, bounded session and collection follows owned by one socket.
 
+import albedo/http/event_delivery
 import albedo/http/events/event_command
 import albedo/http/sessions/http_session_collection as collection
 import albedo/http/sessions/http_session_stream as stream
@@ -19,10 +20,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
-import gleam/string
 import mist
-
-const follow_limit = 64
 
 type Wake {
   Wake(key: String, incarnation: Int)
@@ -110,11 +108,7 @@ fn send(
   connection: mist.WebsocketConnection,
   frame: String,
 ) -> Result(Nil, Nil) {
-  use <- bool.guard(
-    when: string.code_unit_size(frame) > sdk_http_api.response_limit,
-    return: Error(Nil),
-  )
-  mist.send_text_frame(connection, frame) |> result.replace_error(Nil)
+  event_delivery.send(frame, mist.send_text_frame(connection, _))
 }
 
 fn batch(
@@ -288,12 +282,7 @@ fn subscribe(
   target: event_command.Target,
   connection: mist.WebsocketConnection,
 ) -> mist.Next(State, Wake) {
-  let admission = case
-    dict.has_key(state.follows, key) || dict.size(state.follows) < follow_limit
-  {
-    True -> Ok(Nil)
-    False -> Error(refusal.failure(refusal.FollowLimit(follow_limit)))
-  }
+  let admission = event_delivery.admit(state.follows, key)
   let state = case admission {
     Ok(_) -> drop(state, key)
     Error(_) -> state

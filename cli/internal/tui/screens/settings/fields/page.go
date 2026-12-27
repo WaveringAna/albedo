@@ -34,8 +34,8 @@ import (
 // lists its entries under it and a choices field its rows. enter or ctrl+e
 // edits the highlighted field or map entry, ctrl+d deletes an entry, left and
 // right pick a choice and save it, ctrl+x drops a field's saved value so the
-// default applies again, and every save carries the group validator last
-// read.
+// default applies again (for Prometheus it saves off), and every save
+// carries the group validator last read.
 type Model struct {
 	screenstate.PageStatus
 	widgets.ListView
@@ -109,8 +109,9 @@ type OpenMsg struct{}
 // The row a declared field draws as, and the one a declared section with no
 // fields draws as, so its problem is visible without enter.
 const (
-	chatDisplaySection = "/settings/ui"
-	liveOutputKey      = "live_output"
+	uiSection     = "/settings/ui"
+	prometheusKey = "prometheus"
+	liveOutputKey = "live_output"
 	// liveOutputRow is the one row of the live output field: what sessions
 	// without their own choice follow.
 	liveOutputRow  = "sessions"
@@ -131,6 +132,7 @@ var configCategories = []struct {
 	{daemon.SettingModelsAndCaching, "models & caching"},
 	{daemon.SettingTools, "tools"},
 	{"chat_display", "chat"},
+	{prometheusKey, "daemon"},
 	{configTerminal, "terminal"},
 }
 
@@ -419,20 +421,20 @@ func configOptions(place configPlace) []string {
 	return options
 }
 
-// save sends one value under the observed group validator; a nil value is
-// JSON null, which drops the saved value so the default applies. The
+// save sends one value under the observed group validator. A nil value
+// clears a declared field; uiPatch maps it for shared preferences. The
 // terminal's own section is written to its file instead.
 func (m *Model) save(section, key string, value json.RawMessage) (Model, tea.Cmd) {
 	m.Saving, m.Error = true, ""
 	m.Generation = screenstate.NextGeneration()
 	conn, gen, etag, uiETag := m.Conn, m.Generation, m.ETag, m.UI.ETag
-	if section == prefsFile || section == chatDisplaySection {
+	if section == prefsFile || section == uiSection {
 		sections := slices.DeleteFunc(slices.Clone(m.Sections), func(s daemon.ExtensionSettingsSection) bool {
-			return s.Name == prefsFile || s.Name == chatDisplaySection
+			return s.Name == prefsFile || s.Name == uiSection
 		})
 		return *m, func() tea.Msg {
-			if section == chatDisplaySection {
-				patch, err := chatDisplayPatch(key, value)
+			if section == uiSection {
+				patch, err := uiPatch(key, value)
 				if err != nil {
 					return configSavedMsg{Err: err, Gen: gen}
 				}
@@ -454,6 +456,9 @@ func (m *Model) save(section, key string, value json.RawMessage) (Model, tea.Cmd
 // Sections keep the daemon's order within their category.
 func (m *Model) adopt(settings daemon.ExtensionSettings, follow string) {
 	m.Sections, m.ETag = append(slices.Clone(settings.Sections), m.chatDisplaySection(), terminalSection()), settings.ETag
+	if m.supportsPrometheus() {
+		m.Sections = append(m.Sections, prometheusSection(*m.UI.Prometheus, m.UI.PrometheusStatus))
+	}
 	slices.SortStableFunc(m.Sections, func(a, b daemon.ExtensionSettingsSection) int {
 		ai, _ := configCategory(a.Category)
 		bi, _ := configCategory(b.Category)
@@ -487,7 +492,7 @@ func (m *Model) chatDisplaySection() daemon.ExtensionSettingsSection {
 		modes = append(modes, mode.Mode)
 	}
 	return daemon.ExtensionSettingsSection{
-		Name:     chatDisplaySection,
+		Name:     uiSection,
 		Category: "chat_display",
 		Label:    "display",
 		Fields: []daemon.ExtensionSetting{{
@@ -509,10 +514,61 @@ func (m *Model) chatDisplaySection() daemon.ExtensionSettingsSection {
 	}
 }
 
-// chatDisplayPatch is the ui settings change one chat display value makes; a
-// nil value restores the field's default.
-func chatDisplayPatch(key string, value json.RawMessage) (protocol.UISettingsPatch, error) {
-	if key == liveOutputKey {
+// Older daemons omit the switch and its read-only startup outcome.
+func (m *Model) supportsPrometheus() bool {
+	return m.UI.Prometheus != nil && m.UI.PrometheusStatus != ""
+}
+
+func prometheusSection(enabled bool, status string) daemon.ExtensionSettingsSection {
+	return daemon.ExtensionSettingsSection{
+		Name: uiSection, Category: prometheusKey, Label: "metrics",
+		Description: "Loopback only. Changes apply when the shared daemon restarts. Set ALBEDO_METRICS_PORT and ALBEDO_METRICS_TOKEN at startup. For live status, query “up” in Prometheus.",
+		Fields: []daemon.ExtensionSetting{{
+			Key: prometheusKey, Label: string(settings.PrometheusMetrics), Kind: daemon.SettingBoolean,
+			Description: "last startup: " + prometheusListener(enabled, status),
+			Default:     daemon.SettingValue{Boolean: new(false)},
+			Saved:       daemon.SettingValue{Boolean: &enabled},
+		}},
+	}
+}
+
+// A saved preference does not start or stop this daemon's listener.
+func prometheusListener(enabled bool, status string) string {
+	switch status {
+	case "running":
+		if !enabled {
+			return "running · restart daemon to stop"
+		}
+		return "running"
+	case "off":
+		if enabled {
+			return "off · restart daemon to apply"
+		}
+		return "off"
+	case "unconfigured":
+		return "missing configuration"
+	case "invalid_config":
+		return "invalid config · check daemon logs"
+	case "bind_failed":
+		return "could not bind port"
+	default:
+		return "listener status unknown"
+	}
+}
+
+// uiPatch changes a single shared preference. A nil value restores its default
+// except for Prometheus, where it explicitly saves off.
+func uiPatch(key string, value json.RawMessage) (protocol.UISettingsPatch, error) {
+	switch key {
+	case prometheusKey:
+		var enabled bool
+		if len(value) > 0 {
+			if err := json.Unmarshal(value, &enabled); err != nil {
+				return protocol.UISettingsPatch{}, err
+			}
+		}
+		return protocol.UISettingsPatch{Prometheus: protocol.SetPatch(enabled)}, nil
+	case liveOutputKey:
 		var picks map[string]string
 		if len(value) > 0 {
 			if err := json.Unmarshal(value, &picks); err != nil {
@@ -543,11 +599,14 @@ func (m *Model) paneLeadingRows() []widgets.ListRow {
 	return rows
 }
 
-func configSectionDestination(sectionName string) settings.Destination {
-	switch sectionName {
+func configSectionDestination(section daemon.ExtensionSettingsSection) settings.Destination {
+	switch section.Name {
 	case prefsFile:
 		return settings.TerminalDisplay
-	case chatDisplaySection:
+	case uiSection:
+		if section.Category == prometheusKey {
+			return settings.PrometheusMetrics
+		}
 		return settings.ChatDisplay
 	default:
 		return settings.ExtensionFields
@@ -558,7 +617,7 @@ func (m *Model) includesSection(section daemon.ExtensionSettingsSection) bool {
 	if m.paneOwner != "" && section.Name != m.paneOwner {
 		return false
 	}
-	if m.destination != "" && m.destination != configSectionDestination(section.Name) {
+	if m.destination != "" && m.destination != configSectionDestination(section) {
 		return false
 	}
 	return len(section.Fields) > 0 || m.paneOwner == "" || section.Problem != ""
@@ -639,6 +698,9 @@ func (m *Model) placeEntry(place configPlace) widgets.ListRow {
 		entry.Detail = func(width int) []string { return m.entryDetails(place, width) }
 	}
 	switch {
+	case section.Category == prometheusKey:
+		entry.Desc = setting.Description
+		entry.Tag = chrome.DefaultStyles.Bold.Render("requested " + chrome.OnOff(*setting.Saved.Boolean))
 	case place.add:
 		entry.Name = "  + " + configAddEntry
 	case setting.Kind == daemon.SettingMap && place.entry != "":
@@ -660,7 +722,7 @@ func (m *Model) placeEntry(place configPlace) widgets.ListRow {
 // choiceNote is what a pick does, for the picks that say: the live output
 // modes.
 func choiceNote(place configPlace, pick string) string {
-	if place.section.Name != chatDisplaySection || place.setting.Key != liveOutputKey {
+	if place.section.Name != uiSection || place.setting.Key != liveOutputKey {
 		return ""
 	}
 	i := slices.IndexFunc(daemon.LiveOutputModes, func(mode daemon.LiveOutputMode) bool { return mode.Mode == pick })
@@ -708,6 +770,10 @@ func configTag(setting daemon.ExtensionSetting) string {
 // holds now.
 func (m *Model) settingDetails(section daemon.ExtensionSettingsSection, setting daemon.ExtensionSetting, width int) []string {
 	lines := widgets.PaneTitle(setting.Label, setting.Description, width)
+	if section.Category == prometheusKey {
+		lines = append(lines, widgets.FactRows("requested", chrome.OnOff(*setting.Saved.Boolean), width)...)
+		return append(lines, widgets.PaneNote(section.Description, width)...)
+	}
 	if setting.Kind == daemon.SettingInfo {
 		return append(lines, widgets.FactRows("value", setting.Saved.String(), width)...)
 	}
@@ -775,7 +841,11 @@ func (m *Model) hints(place configPlace, ok bool) []chrome.Hint {
 	hints := []chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}}
 	hints = append(hints, m.placeActionHints(place, ok)...)
 	if ok && place.resettable() {
-		hints = append(hints, chrome.Hint{Key: "ctrl+x", Does: "reset"})
+		action := "reset"
+		if place.section.Category == prometheusKey {
+			action = "save off"
+		}
+		hints = append(hints, chrome.Hint{Key: "ctrl+x", Does: action})
 	}
 	return append(hints, chrome.Hint{Key: "ctrl+r", Does: "refresh"}, chrome.Hint{Key: "esc", Does: "back"})
 }
@@ -854,6 +924,9 @@ func (m *Model) summary() string {
 	if !ok {
 		return ""
 	}
+	if place.section.Category == prometheusKey {
+		return place.setting.Description
+	}
 	if place.setting.Kind == daemon.SettingInfo {
 		return place.setting.Saved.String()
 	}
@@ -879,6 +952,8 @@ func (m *Model) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 		empty = "loading settings…"
 	case m.Error != "" && len(m.Sections) == 0:
 		empty = "could not load settings"
+	case m.destination == settings.PrometheusMetrics && !m.supportsPrometheus():
+		empty = "this daemon does not support Prometheus metrics"
 	}
 	title := "/config"
 	if m.destination != "" {

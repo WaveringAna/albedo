@@ -43,7 +43,7 @@ type Effect {
   Salvaged(note_only: Bool)
   Published(attempt: Int, delay: Int)
   Reset(attempt: Int)
-  Slept(delay: Int)
+  Slept(error: types.Error, delay: Int)
 }
 
 type Outcome {
@@ -175,7 +175,7 @@ fn model_loop(
           case case_.cancel_at == attempt + 1 {
             True -> #(list.reverse(effects), Failed(types.Cancelled))
             False -> {
-              let effects = [Slept(delay), Reset(attempt), ..effects]
+              let effects = [Slept(error, delay), Reset(attempt), ..effects]
               case salvage {
                 Kept -> #(list.reverse(effects), ResumedAt(attempt + 1, faults))
                 _ -> model_loop(case_, attempt + 1, faults, effects)
@@ -230,7 +230,7 @@ fn run(case_: Case) -> #(List(Effect), Outcome) {
           SalvageFails -> Error("disk full")
         }
       },
-      fn(delay) { record(Slept(delay)) },
+      fn(error, delay) { record(Slept(error, delay)) },
       case_.first,
       case_.faults,
     )
@@ -260,7 +260,7 @@ pub fn a_provider_that_never_answers_gets_eight_attempts_test() -> Nil {
   let slept =
     list.filter_map(effects, fn(effect) {
       case effect {
-        Slept(delay) -> Ok(delay)
+        Slept(_, delay) -> Ok(delay)
         _ -> Error(Nil)
       }
     })
@@ -295,11 +295,23 @@ pub fn the_first_loop_is_dropped_and_the_second_is_kept_test() -> Nil {
   let #(effects, outcome) = run(Case([loops], 1, faults.none, 0))
   assert outcome == ResumedAt(2, looped)
   assert effects
-    == [Ran(1), Salvaged(True), Published(2, 250), Reset(1), Slept(250)]
+    == [
+      Ran(1),
+      Salvaged(True),
+      Published(2, 250),
+      Reset(1),
+      Slept(types.Looped, 250),
+    ]
   let #(effects, outcome) = run(Case([loops], 2, looped, 0))
   assert outcome == ResumedAt(3, looped)
   assert effects
-    == [Ran(2), Salvaged(False), Published(3, 500), Reset(2), Slept(500)]
+    == [
+      Ran(2),
+      Salvaged(False),
+      Published(3, 500),
+      Reset(2),
+      Slept(types.Looped, 500),
+    ]
 }
 
 fn observed_outcome(

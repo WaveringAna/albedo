@@ -46,7 +46,7 @@ pub fn a_recovered_cell_reads_its_stored_image_through_a_bound_handle_test() -> 
     journal.settle(
       host,
       "owner/call",
-      Ok(outcome),
+      Ok(python.Report(outcome, None)),
       [],
       Some(#("owner", "show()")),
     )

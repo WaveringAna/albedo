@@ -11,6 +11,8 @@
 //// test builds its own with `private` so other tests in the same VM cannot
 //// add events to its queues.
 
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_process/atomic.{type Atomic}
 import albedo_process/registry.{type Registry}
@@ -350,6 +352,10 @@ fn admit_pending(
         invalidated || invalidates,
       )
       case replace(bus.queues, ref, previous, next) {
+        True if invalidates && !invalidated -> {
+          metrics.count(metric.BusInvalidated)
+          wake(notify, control)
+        }
         True -> wake(notify, control)
         False ->
           admit(
@@ -381,6 +387,7 @@ fn overflow(
     return: Nil,
   )
   let _deleted = ets_delete(bus.queues, ref)
+  metrics.count(metric.BusOverflow)
   wake(notify, control)
 }
 

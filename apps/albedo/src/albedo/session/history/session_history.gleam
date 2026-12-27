@@ -17,6 +17,8 @@ import albedo/records/storage/images
 import albedo/records/turn
 import albedo/runtime
 import albedo/session/session_state
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_model as types
 import albedo_sdk/history
 import albedo_sdk/message_content
@@ -31,6 +33,43 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
 import gleam/string
+
+/// Count each actual transcript load, including an opening's tail read
+/// and any subsequent full read. Settlement and attribution are separate.
+fn read_history(
+  read: fn() -> Result(List(transcript.Entry), String),
+) -> Result(List(transcript.Entry), String) {
+  metrics.count(metric.HistoryRead)
+  metrics.time(metric.HistoryLoad, read)
+  |> result.map_error(fn(reason) {
+    metrics.count(metric.HistoryReadFailed)
+    reason
+  })
+}
+
+fn project_history(
+  project: fn() -> Result(List(transcript.Entry), String),
+) -> Result(List(transcript.Entry), String) {
+  metrics.time(metric.HistoryProjection, project)
+  |> result.map_error(fn(reason) {
+    metrics.count(metric.HistoryProjectionFailed)
+    reason
+  })
+}
+
+fn project_chronological(
+  entries: List(transcript.Entry),
+  provider: String,
+  protocol: types.Protocol,
+) -> Result(List(transcript.Entry), String) {
+  use <- project_history
+  projection.entries_for_model_chronological(
+    entries,
+    provider,
+    protocol,
+    preparation.replay_repair,
+  )
+}
 
 pub fn projected_for(
   history: Option(List(transcript.Entry)),
@@ -49,13 +88,15 @@ pub fn projected_entries(
 ) -> Result(List(transcript.Entry), String) {
   case history {
     None -> Error("transcript is not loaded")
-    Some(history) ->
+    Some(history) -> {
+      use <- project_history
       projection.entries_for_model(
         history,
         provider,
         protocol,
         preparation.replay_repair,
       )
+    }
   }
 }
 
@@ -242,10 +283,15 @@ pub fn ensure_history(
   state: session_state.State(message),
 ) -> Result(session_state.State(message), String) {
   case state.history {
-    Some(_) -> Ok(state)
+    Some(_) -> {
+      metrics.count(metric.HistoryHit)
+      Ok(state)
+    }
     None -> {
       let ledger = runtime.ledger(state.host)
-      use entries <- result.try(conversation.load_entries(ledger, state.info.id))
+      use entries <- result.try(
+        read_history(fn() { conversation.load_entries(ledger, state.info.id) }),
+      )
       // Transcripts saved before results were kept beside their calls.
       let #(entries, moves) = tool_results.settle_entries(entries)
       use _ <- result.try(conversation.move_rows(ledger, state.info.id, moves))
@@ -296,7 +342,9 @@ fn opening_entries(
   protocol: types.Protocol,
   upper: Int,
 ) -> Result(List(transcript.Entry), String) {
-  conversation.load_entries_through(ledger, session, upper)
+  read_history(fn() {
+    conversation.load_entries_through(ledger, session, upper)
+  })
   |> result.try(fn(entries) {
     // Transcripts saved before results were kept beside their calls.
     let #(entries, moves) = tool_results.settle_entries(entries)
@@ -304,12 +352,7 @@ fn opening_entries(
     |> result.replace(entries)
   })
   |> result.try(attributed(ledger, session, provider, _))
-  |> result.try(projection.entries_for_model_chronological(
-    _,
-    provider,
-    protocol,
-    preparation.replay_repair,
-  ))
+  |> result.try(project_chronological(_, provider, protocol))
   |> result.map_error(fn(error) { "cannot prepare model history: " <> error })
 }
 
@@ -482,12 +525,11 @@ fn tail_entries(
 ) -> Result(Option(List(transcript.Entry)), String) {
   let read = {
     use fitted <- result.try(conversation.fitted_from(ledger, session, key.cut))
-    use entries <- result.try(conversation.load_entries_between(
-      ledger,
-      session,
-      key.cut - 1,
-      upper,
-    ))
+    use entries <- result.try(
+      read_history(fn() {
+        conversation.load_entries_between(ledger, session, key.cut - 1, upper)
+      }),
+    )
     use revision <- result.map(conversation.prefix_revision(
       ledger,
       session,
@@ -505,11 +547,7 @@ fn tail_entries(
       entries
       |> follow_renames(key.renames)
       |> tag_unknown_provider(provider)
-      |> projection.entries_for_model_chronological(
-        provider,
-        protocol,
-        preparation.replay_repair,
-      )
+      |> project_chronological(provider, protocol)
       |> result.map(Some)
       |> result.map_error(fn(error) {
         "cannot prepare model history: " <> error
@@ -963,13 +1001,10 @@ pub fn entries_through(
   protocol: types.Protocol,
   upper: Int,
 ) -> Result(List(transcript.Entry), String) {
-  conversation.load_entries_through(ledger, session, upper)
+  read_history(fn() {
+    conversation.load_entries_through(ledger, session, upper)
+  })
   |> result.map(fn(entries) { tool_results.settle_entries(entries).0 })
   |> result.try(attributed(ledger, session, provider, _))
-  |> result.try(projection.entries_for_model_chronological(
-    _,
-    provider,
-    protocol,
-    preparation.replay_repair,
-  ))
+  |> result.try(project_chronological(_, provider, protocol))
 }

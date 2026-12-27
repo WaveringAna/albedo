@@ -47,7 +47,14 @@ used or resets within the next 15 minutes. Failed polls use exponential backoff
 based on the ordinary interval, with the exponent capped at six and the wait
 capped at one hour. When discovery removes an account, its in-flight poll can
 finish and record its reading. Only accounts still listed by discovery are
-scheduled again. See
+scheduled again.
+
+Disabling the poller clears listings and backoff but keeps running polls
+reserved. The poller matches each reply or crash to its worker before allowing
+another poll of that account. If discovery spans a disabled tick or returns
+while disabled, its [outcome](metrics.md#account-pressure-and-retry-layers)
+still counts but cannot restore the listing. Discovery can run again on its
+usual cadence. See
 [`load_settings` and `is_busy`](../apps/albedo/src/albedo/platform/accounts/quota.gleam),
 and
 [`tick`, `polled`, and `wait_seconds`](../apps/albedo/src/albedo/platform/accounts/quota_schedule.gleam).

@@ -304,25 +304,28 @@ pub type StopReason {
 /// Tokens of one prompt's requests, as the agent counted them.
 pub type Usage {
   Usage(
-    input: Int,
-    output: Int,
-    cached_read: Int,
-    cached_write: Int,
-    thought: Int,
+    input: Option(Int),
+    output: Option(Int),
+    cached_read: Option(Int),
+    cached_write: Option(Int),
+    thought: Option(Int),
   )
 }
 
 /// `used` as a provider reports usage: its input counts what was read from
-/// and written to the cache.
+/// and written to the cache. Keep the ledger's zero defaults here, not in
+/// the decoder: metrics distinguish omitted counts from explicit zeros.
 pub fn reported(used: Usage) -> types.Usage {
+  let read = option.unwrap(used.cached_read, 0)
+  let write = option.unwrap(used.cached_write, 0)
   types.Usage(
-    input_tokens: used.input + used.cached_read + used.cached_write,
-    output_tokens: used.output,
-    cached_input_tokens: Some(used.cached_read),
-    cache_creation_tokens: Some(used.cached_write),
+    input_tokens: option.unwrap(used.input, 0) + read + write,
+    output_tokens: option.unwrap(used.output, 0),
+    cached_input_tokens: Some(read),
+    cache_creation_tokens: Some(write),
     cache_write_5m_tokens: None,
     cache_write_1h_tokens: None,
-    reasoning_tokens: Some(used.thought),
+    reasoning_tokens: Some(option.unwrap(used.thought, 0)),
   )
 }
 
@@ -343,11 +346,11 @@ pub fn stopped() -> Decoder(Stopped) {
   let usage = {
     use used <- option.map(option.flatten(result.usage))
     Usage(
-      option.unwrap(used.input_tokens, 0),
-      option.unwrap(used.output_tokens, 0),
-      option.unwrap(used.cached_read_tokens, 0),
-      option.unwrap(used.cached_write_tokens, 0),
-      option.unwrap(used.thought_tokens, 0),
+      input: used.input_tokens,
+      output: used.output_tokens,
+      cached_read: used.cached_read_tokens,
+      cached_write: used.cached_write_tokens,
+      thought: used.thought_tokens,
     )
   }
   Stopped(reason, usage)

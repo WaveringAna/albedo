@@ -1,12 +1,12 @@
-//// Opt-in admission measurements; disabled runtimes retain no samples.
-////
-//// Measurements run in the runtime process itself, so no tracing copies
-//// runtime state into another mailbox. Only compact timestamps survive each
-//// sample, kept in the runtime process's dictionary. Each event is one JSON
-//// line appended to the file `ALBEDO_ADMISSION_MEASURE` names.
+//// Worker metrics keep one start time per active ticket in the runtime
+//// process dictionary. Only the separate `ALBEDO_ADMISSION_MEASURE` JSONL
+//// trace samples queues or writes to disk. Neither copies runtime state into
+//// another mailbox.
 
 import albedo/runtime/admission
 import albedo/runtime/state as runtime_state
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_env
 import albedo_file
@@ -85,15 +85,32 @@ pub fn sample(state: runtime_state.State) -> Nil {
   }
 }
 
-/// A worker started on `request`: how long it waited in the queue.
-pub fn started(ticket: Reference, request: runtime_state.BootRequest) -> Nil {
-  case path() {
+type Start {
+  Timed(since: Int)
+  Traced(since: Int, path: String, class: String, wait: Int, measured: Bool)
+}
+
+/// The shutdown worker has no queued request, but is still monitored work.
+pub fn started(
+  ticket: Reference,
+  request: Option(runtime_state.BootRequest),
+) -> Nil {
+  // A JSONL trace can begin during recovery before the metrics listener is
+  // installed. Only report a service time if we observed the same start.
+  let started = metrics.timer()
+  case started {
+    Some(_) -> metrics.count(metric.WorkerStarted)
     None -> Nil
-    Some(path) -> {
+  }
+  case path(), request {
+    Some(path), Some(request) -> {
       let now = albedo_clock.monotonic_us()
       let class = class(request)
       let wait = now - { dict.get(times(), key(request)) |> result.unwrap(now) }
-      local.put(start_key(ticket), #(now, class, wait))
+      local.put(
+        start_key(ticket),
+        Traced(now, path, class, wait, started != None),
+      )
       emit(path, [
         #("event", json.string("started")),
         #("ticket", json.string(ticket_id(ticket))),
@@ -102,14 +119,46 @@ pub fn started(ticket: Reference, request: runtime_state.BootRequest) -> Nil {
         #("wait_us", json.int(wait)),
       ])
     }
+    _, _ ->
+      case started {
+        Some(now) -> local.put(start_key(ticket), Timed(now))
+        None -> Nil
+      }
   }
 }
 
-/// A started worker finished with `outcome`: how long it ran.
-pub fn finished(ticket: Reference, outcome: String) -> Nil {
-  case local.take(start_key(ticket)), path() {
-    Some(#(since, class, wait)), Some(path) -> {
-      let now = albedo_clock.monotonic_us()
+pub type Settlement {
+  Reported(runtime_state.Message)
+  Exited
+}
+
+/// Both settlement paths consume the same start, even on worker death.
+pub fn finished(ticket: Reference, settlement: Settlement) -> Nil {
+  case local.take(start_key(ticket)) {
+    None -> Nil
+    Some(start) -> record(ticket, start, settlement)
+  }
+}
+
+fn record(ticket: Reference, start: Start, settlement: Settlement) -> Nil {
+  let now = albedo_clock.monotonic_us()
+  case start {
+    Traced(measured: False, ..) -> Nil
+    _ -> {
+      metrics.observe_us(metric.WorkerService, now - start.since)
+      metrics.count(case settlement {
+        Reported(_) -> metric.WorkerFinished
+        Exited -> metric.WorkerExited
+      })
+    }
+  }
+  case start {
+    Timed(_) -> Nil
+    Traced(since, path, class, wait, _) -> {
+      let outcome = case settlement {
+        Reported(message) -> outcome(message)
+        Exited -> "worker_death"
+      }
       emit(path, [
         #("event", json.string("finished")),
         #("ticket", json.string(ticket_id(ticket))),
@@ -120,7 +169,6 @@ pub fn finished(ticket: Reference, outcome: String) -> Nil {
         #("queue_and_service_us", json.int(wait + now - since)),
       ])
     }
-    _, _ -> Nil
   }
 }
 
@@ -216,7 +264,7 @@ fn queued() -> local.Key(Nil, Dict(Key, Int)) {
   local.key("albedo/runtime/measurement/queued", Nil)
 }
 
-fn start_key(ticket: Reference) -> local.Key(Reference, #(Int, String, Int)) {
+fn start_key(ticket: Reference) -> local.Key(Reference, Start) {
   local.key("albedo/runtime/measurement/started", ticket)
 }
 
@@ -235,7 +283,7 @@ fn external_size(value: a) -> Int
 fn ref_to_list(reference: Reference) -> Charlist
 
 /// Worker completion describes its result, rather than merely its arrival.
-pub fn outcome(message: runtime_state.Message) -> String {
+fn outcome(message: runtime_state.Message) -> String {
   case message {
     runtime_state.Stopped(_, _, Ok(_))
     | runtime_state.SpareStopped(_, _, Ok(_)) -> "confirmed_stop"

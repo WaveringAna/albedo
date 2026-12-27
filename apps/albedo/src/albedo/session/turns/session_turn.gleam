@@ -37,6 +37,8 @@ import albedo/session/work/child_failure
 import albedo/session/work/session_run
 import albedo/session/work/session_salvage
 import albedo/session/work/session_submission
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_model as types
 import albedo_model/size
@@ -342,17 +344,25 @@ fn start_turn(
 ) -> State(message) {
   let Opening(kernel, client, driver, run_id, submissions, accepted, commit) =
     opening
-  session_shared.start_worker(
-    state,
-    kernel,
-    client,
-    session_run.ThroughOpening,
-    turn.Turn(None),
-    driver,
-    run_id,
-    hooks.signals,
-  )
-  |> session_state.write_then(commit, fn(state, committed) {
+  let state =
+    session_shared.start_worker(
+      state,
+      kernel,
+      client,
+      session_run.ThroughOpening,
+      turn.Turn(None),
+      driver,
+      run_id,
+      hooks.signals,
+    )
+  // Both writes include the writer queue and delivery back to this actor.
+  let opening = metrics.timer()
+  session_state.write_then(state, commit, fn(state, committed) {
+    metrics.elapsed(metric.TurnOpening, opening)
+    case committed {
+      Error(_) -> metrics.count(metric.TurnOpenFailed)
+      Ok(_) -> Nil
+    }
     opened(state, run_id, submissions, accepted, committed, hooks)
   })
 }
@@ -373,6 +383,8 @@ fn opened(
     Ok(#(timestamp, boundary)), run -> {
       let state = case run {
         Some(run) -> {
+          let run = turn.Run(..run, opened_at_us: metrics.timer())
+          metrics.count(metric.TurnOpened)
           // Extensions hear the turn begin before its worker may act.
           session_shared.observe(
             state,
@@ -710,10 +722,15 @@ fn finish_turn(
   }
   // The run holds the session until its end is durable, so nothing starts
   // behind a turn the store still calls running.
+  let settling = case run.work {
+    turn.Turn(..) -> metrics.timer()
+    _ -> None
+  }
   session_state.State(..state, finishing: True)
   |> session_state.write_then(
     fn() { conversation.finish_turn(ledger, completion, record_answer) },
     fn(state, persisted) {
+      observe_settlement(state, run, outcome, persisted, settling)
       // Its requesters' answers are posted before the session reads idle, so
       // whoever waits on it sees them once it does.
       let #(state, answers) = case run.work, run.cancelled, persisted {
@@ -731,6 +748,32 @@ fn finish_turn(
     },
   )
   |> actor.continue
+}
+
+// A stop can wake the worker before the opening write has landed. By the
+// time this write lands, the actor knows whether the turn actually opened.
+fn observe_settlement(
+  state: State(message),
+  run: turn.Run,
+  outcome: Result(Nil, String),
+  persisted: Result(Int, String),
+  settling: Option(Int),
+) -> Nil {
+  case turn.owner(state.activity, run.id) {
+    Some(turn.Run(opened: True, work: turn.Turn(..), ..)) -> {
+      metrics.elapsed(metric.TurnSettlement, settling)
+      metrics.count(case run.cancelled, outcome {
+        True, _ -> metric.TurnCancelled
+        False, Ok(_) -> metric.TurnSucceeded
+        False, Error(_) -> metric.TurnFailed
+      })
+      case persisted {
+        Ok(_) -> Nil
+        Error(_) -> metrics.count(metric.TurnFinishFailed)
+      }
+    }
+    _ -> Nil
+  }
 }
 
 fn external_answer_recorder(
@@ -786,6 +829,9 @@ fn finished_turn(
   let state = session_state.State(..state, finishing: False)
   let state =
     session_progress.clear_tool_progress(session_state.flush_output(state))
+  turn.owner(state.activity, run.id)
+  |> option.then(fn(active) { active.opened_at_us })
+  |> metrics.elapsed(metric.TurnLifetime, _)
   let state =
     session_state.retire_run(state, run.work)
     |> session_workspace_ops.follow_up(hooks.workspace)

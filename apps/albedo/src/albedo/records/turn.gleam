@@ -78,6 +78,8 @@ pub type Run {
     cut_off: List(String),
     /// Whether the session opened it (`open`): its inputs are committed.
     opened: Bool,
+    /// Monotonic time of the opening commit's receipt when recording metrics.
+    opened_at_us: Option(Int),
     compaction: Option(compaction.Progress),
   )
 }
@@ -89,7 +91,7 @@ pub fn new_run(
   stop: Latch,
   work: Work,
 ) -> Run {
-  Run(id, pid, monitor, False, stop, work, None, [], False, None)
+  Run(id, pid, monitor, False, stop, work, None, [], False, None, None)
 }
 
 /// the worker can check for stop even if the session actor stalls.

@@ -1,11 +1,12 @@
-// The live output choice: the global default in the shared ui settings and a
-// session's own choice, against the real stores compiled with only their
-// HTTP calls stubbed, plus the words each choice reads as.
+// Shared ui settings (one validator, metrics startup state independent of
+// saved intent) and session live output. Compile the real stores and stub
+// only HTTP to exercise rejected saves and delayed reads.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { compileModule } from 'svelte/compiler';
+import { check, fc } from '../../property.mjs';
 
 const moduleURL = (code) =>
   `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
@@ -137,6 +138,9 @@ test('name and live output save against the one validator of the ui group', asyn
   api.reset();
   api.replies.groups.push(ui({}, '"u1"'));
   await uiSettings.refresh();
+  const older = Promise.withResolvers();
+  api.replies.groups.push(() => older.promise);
+  const reading = uiSettings.refresh();
   api.replies.settings.push(ui({ assistant_name: 'bunny' }, '"u2"'));
   assert.equal(await uiSettings.saveName(' bunny ', '"u1"'), true);
   api.replies.settings.push(
@@ -147,8 +151,36 @@ test('name and live output save against the one validator of the ui group', asyn
     { group: 'ui', etag: '"u1"', patch: { assistant_name: 'bunny' } },
     { group: 'ui', etag: '"u2"', patch: { live_output: 'off' } },
   ]);
+  older.resolve(ui({}, '"u1"'));
+  await reading;
   assert.equal(uiSettings.liveOutput, 'off');
   assert.equal(uiSettings.etag, '"u3"');
+  assert.equal(api.calls.reads.length, 2);
+});
+
+test('a delayed metrics save cannot erase newer settings invalidations', async () => {
+  api.reset();
+  const snapshot = (prometheus, etag) =>
+    ui({ prometheus, prometheus_status: 'off' }, etag);
+  api.replies.groups.push(snapshot(false, '"u1"'));
+  await uiSettings.refresh();
+
+  const patch = Promise.withResolvers();
+  api.replies.settings.push(() => patch.promise);
+  const saving = uiSettings.save({ prometheus: true });
+  // Our write committed, then another client turned metrics back off. Both
+  // invalidations reach us before the response to our own write.
+  const latest = snapshot(false, '"u3"');
+  api.replies.groups.push(latest, latest);
+  await uiSettings.refresh();
+  await uiSettings.refresh();
+  patch.resolve(snapshot(true, '"u2"'));
+  assert.equal(await saving, true);
+  assert.equal(uiSettings.etag, '"u3"');
+  assert.equal(uiSettings.prometheus.requested, false);
+  assert.equal(uiSettings.prometheus.restartRequired, false);
+  assert.equal(api.calls.reads.length, 2);
+  assert.equal(api.calls.settings.length, 1);
 });
 
 test('a stale live output save reads the group again and reports it', async () => {
@@ -160,8 +192,80 @@ test('a stale live output save reads the group again and reports it', async () =
   assert.equal(await uiSettings.save({ live_output: 'off' }), false);
   assert.equal(uiSettings.liveOutput, 'capped');
   assert.equal(uiSettings.etag, '"u9"');
-  assert.match(uiSettings.error, /settings changed/);
+  assert.match(uiSettings.error.message, /settings changed/);
   assert.equal(uiSettings.saving, false);
+});
+
+test('a metrics edit changes the request until restart, not the startup result', async () => {
+  await check(
+    fc.asyncProperty(
+      fc.constantFrom(
+        ['running', true],
+        ['off', false],
+        ['unconfigured', false],
+        ['invalid_config', false],
+        ['bind_failed', false],
+      ),
+      async ([status, running]) => {
+        api.reset();
+        const snapshot = (prometheus, etag) =>
+          ui({ prometheus, prometheus_status: status }, etag);
+        api.replies.groups.push(snapshot(running, '"u1"'));
+        await uiSettings.refresh();
+        assert.equal(uiSettings.prometheus.restartRequired, false);
+
+        api.replies.settings.push(snapshot(!running, '"u2"'));
+        await uiSettings.save({ prometheus: !running });
+        assert.deepEqual(uiSettings.prometheus, {
+          requested: !running,
+          status,
+          restartRequired: true,
+        });
+
+        // The rejected edit must not leave the switch available if we
+        // reconnected to a daemon that doesn't support it.
+        api.replies.settings.push(stale());
+        api.replies.groups.push(ui({}, '"u3"'));
+        assert.equal(await uiSettings.save({ prometheus: running }), false);
+        assert.equal(uiSettings.prometheus, null);
+      },
+    ),
+  );
+});
+
+test('refresh after a metrics conflict retries neither the switch nor a failed name draft', async () => {
+  api.reset();
+  const saved = (etag) =>
+    ui({ prometheus: true, prometheus_status: 'running' }, etag);
+  api.replies.groups.push(
+    saved('"u1"'),
+    saved('"u2"'),
+    saved('"u3"'),
+    saved('"u4"'),
+    saved('"u5"'),
+  );
+  await uiSettings.refresh();
+  api.replies.settings.push(stale(), stale(), stale());
+  const draft = ' bunny ';
+  const saveName = () => uiSettings.saveName(draft, uiSettings.etag);
+  assert.equal(await saveName(), false);
+  await uiSettings.recovery(draft, saveName).run();
+  assert.deepEqual(api.calls.settings.at(-1), {
+    group: 'ui',
+    etag: '"u2"',
+    patch: { assistant_name: 'bunny' },
+  });
+
+  assert.equal(await uiSettings.save({ prometheus: false }), false);
+  assert.equal(uiSettings.etag, '"u4"');
+  assert.equal(uiSettings.prometheus.requested, true);
+  assert.match(uiSettings.error.message, /toggle/i);
+  const action = uiSettings.recovery(draft, saveName);
+  await action.run();
+  assert.equal(api.calls.settings.length, 3);
+  assert.equal(action.label, 'refresh');
+  assert.equal(uiSettings.etag, '"u5"');
+  assert.equal(uiSettings.error, null);
 });
 
 test('a session choice saves with If-Match and updates the session record', async () => {

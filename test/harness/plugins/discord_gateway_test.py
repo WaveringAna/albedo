@@ -486,7 +486,11 @@ def test_a_name_nobody_has_seen_yet_is_looked_up_once() -> None:
 
         # Discord takes too long, so the message goes without it.
         gateway.fake.throttle(retry_after=30)
-        assert send("@alice?") == "@alice?"
+        reply = bot.ask("send", channel_id="300", content="@alice?", measure_v1=True)
+        assert reply["ok"] and gateway.fake.sent[-1]["content"] == "@alice?"
+        work = reply["work_v1"]
+        assert work["requests"] == 2 and work["rate_limits"] == 1
+        assert 0 < work["backoff_us"] <= work["elapsed_us"]
         for _ in range(2):
             assert send("@Alice, @ali @here") == f"<@{ALICE['id']}>, @ali @here"
         searches = [p for _, p in gateway.fake.requests if p.endswith("/search")]
@@ -946,8 +950,41 @@ def test_rate_limited_requests_are_retried() -> None:
         bot = gateway.start()
         bot.online()
         gateway.fake.throttle(2, retry_after=0.1)
-        reply = bot.ask("user", user_id=gateway.fake.bot["id"])
+        reply = bot.ask("user", user_id=gateway.fake.bot["id"], measure_v1=True)
         assert reply["ok"], reply
+        work = reply["work_v1"]
+        assert work["requests"] == 3 and work["rate_limits"] == 2
+        assert 0 < work["backoff_us"] <= work["elapsed_us"]
+
+
+def test_work_belongs_only_to_the_command_that_requested_it() -> None:
+    async def run() -> None:
+        emitted = Emitted()
+        with Gateway() as gateway, patch.object(albedo_discord, "emit", emitted.record):
+            fake = gateway.fake
+            bot = albedo_discord.Bot(fake.token, fake.api_url, None)
+            send = {"op": "send", "channel_id": "300", "measure_v1": True}
+            await asyncio.gather(
+                bot.handle({**send, "id": 1, "content": "a" * 2001}),
+                bot.handle({**send, "id": 2, "channel_id": "404", "content": "b"}),
+                bot.handle({"id": 3, "op": "user", "user_id": "@me"}),
+                bot.handle({"id": 4, "op": "guilds", "measure_v1": 1}),
+            )
+        replies = {line["id"]: line for line in emitted.lines}
+        assert replies[1]["ok"] and set(replies[1]["result"]) == {"ids", "channel_id"}
+        assert not replies[2]["ok"] and "404" in replies[2]["error"]
+        for request_id, attempts in [(1, 2), (2, 1)]:
+            work = replies[request_id]["work_v1"]
+            assert work == {
+                "elapsed_us": work["elapsed_us"],
+                "requests": attempts,
+                "rate_limits": 0,
+                "backoff_us": 0,
+            }
+            assert all(type(v) is int and 0 <= v < 1 << 53 for v in work.values())
+        assert "work_v1" not in replies[3] and "work_v1" not in replies[4]
+
+    asyncio.run(run())
 
 
 def test_forced_close_resumes_the_session_without_a_new_identify() -> None:

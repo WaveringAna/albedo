@@ -9,6 +9,8 @@ import albedo/observation/events as view
 import albedo/records/history/conversation
 import albedo/records/storage/requests
 import albedo/runtime
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_model as types
 import albedo_sdk/hook
 import albedo_sdk/session_info
@@ -78,25 +80,36 @@ pub fn run(
   case from.progress_running(step, attempt, output_index, call.id, call.name) {
     False -> Error("cancelled before tool execution")
     True -> {
+      metrics.count(metric.ToolStarted)
+      let started = metrics.timer()
       let invoked = invoke(from, call, clip_room)
+      metrics.elapsed(metric.ToolWait, started)
+      // A pre-call halt or fatal error leaves no output. A post-call halt
+      // still commits the result and does not change the invocation outcome.
+      case invoked {
+        Error(_) -> metrics.count(metric.ToolAborted)
+        Ok(_) -> Nil
+      }
       // Drop the running projection before committing the result. A reset
       // racing with that commit must not snapshot the just-finished call.
       from.progress_finish(progress_id)
       use Invoked(call, output, failed, added, halt) <- result.try(invoked)
-      use committed <- result.try(from.commit(
-        [output],
-        session_info.Tool,
-        None,
-        Some(conversation.ToolIdentity(
-          progress_id,
-          tool_progress.call_title(call),
-          failed,
-        )),
-        conversation.no_follow,
-      ))
+      let committed =
+        from.commit(
+          [output],
+          session_info.Tool,
+          None,
+          Some(conversation.ToolIdentity(
+            progress_id,
+            tool_progress.call_title(call),
+            failed,
+          )),
+          conversation.no_follow,
+        )
       use entry <- result.try(case committed {
-        [entry] -> Ok(entry)
-        _ -> Error("tool result commit did not answer one row")
+        Ok([entry]) -> Ok(entry)
+        Ok(_) -> commit_failed("tool result commit did not answer one row")
+        Error(why) -> commit_failed(why)
       })
       let position = option.map(entry.source, fn(source) { source.seq })
       let saved = saved_trace(from, output)
@@ -107,6 +120,11 @@ pub fn run(
       }
     }
   }
+}
+
+fn commit_failed(why: String) -> Result(transcript.Entry, String) {
+  metrics.count(metric.ToolCommitFailed)
+  Error(why)
 }
 
 /// The trace the kernel saved for the cell a tool result names.
@@ -156,13 +174,18 @@ fn invoke(
       arguments: option.unwrap(calling.arguments, call.arguments),
     )
   use #(output, failed) <- result.try(case calling.block {
-    Some(reason) ->
+    Some(reason) -> {
+      metrics.count(metric.ToolBlocked)
       Ok(#(model_request.refused(call, "blocked by a hook: " <> reason), True))
+    }
     None ->
       case from.acquire() {
         // The model hears why and may go on; a cancelled turn stops at its
         // next checkpoint.
-        Error(why) -> Ok(#(model_request.refused(call, why), True))
+        Error(why) -> {
+          metrics.count(metric.ToolUnavailable)
+          Ok(#(model_request.refused(call, why), True))
+        }
         Ok(kernel) ->
           runtime.invoke(
             from.host,

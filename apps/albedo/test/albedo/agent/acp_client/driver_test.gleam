@@ -302,7 +302,8 @@ fn play(
         },
       ),
       taken: fn() { process.send(log, "taken") },
-      recorded: fn(asked_ms, answered_ms, used: types.Usage) {
+      recorded: fn(asked_ms, answered_ms, report: wire.Usage) {
+        let used = wire.reported(report)
         process.send(
           log,
           "request:"

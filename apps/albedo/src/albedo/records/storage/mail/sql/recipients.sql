@@ -1,4 +1,10 @@
-SELECT recipient AS recipient! FROM mail
+-- returns: DispatchRow
+SELECT
+  recipient AS recipient!,
+  CAST(COUNT(*) AS INTEGER) AS count!,
+  CAST(CASE WHEN typeof(MIN(created_at)) = 'integer'
+            THEN MIN(created_at) ELSE 0 END AS INTEGER) AS oldest!
+FROM mail
 WHERE
 -- albedo: include waiting.sql.inc
 AND deliver IN ('steer', 'wait', 'alone')

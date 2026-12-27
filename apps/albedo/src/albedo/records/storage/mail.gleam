@@ -17,6 +17,9 @@
 import albedo/generated/sql/records/storage/mail_sql
 import albedo/platform/bus/bus
 import albedo/records/storage/migrations/mail_kinds
+import albedo/telemetry/inbox_metrics
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_bytes/ids
 import albedo_bytes/scalars
 import albedo_clock
@@ -524,7 +527,7 @@ pub fn bounce_closed_in(
   case dropped {
     [] -> Ok(Nil)
     rows -> {
-      store.after_commit(connection, fn() { mailbox_tell(recipient) })
+      dropped_and_tell(connection, recipient, rows)
       use label <- result.try(session_label_in(connection, recipient))
       let sender_name = case label {
         "" -> recipient
@@ -646,6 +649,7 @@ pub fn put(
   case inserted {
     True ->
       store.after_commit(connection, fn() {
+        metrics.count(metric.InboxInserted)
         case is_letter(letter.kind) {
           True ->
             bus.mailed(
@@ -778,10 +782,25 @@ fn withdraw_in(
     case rows {
       [] -> False
       _ -> {
-        store.after_commit(connection, fn() { mailbox_tell(recipient) })
+        dropped_and_tell(connection, recipient, rows)
         True
       }
     }
+  })
+}
+
+fn dropped_and_tell(
+  connection: sqlight.Connection,
+  recipient: String,
+  rows: List(a),
+) -> Nil {
+  let count = case metrics.enabled() {
+    True -> list.length(rows)
+    False -> 0
+  }
+  store.after_commit(connection, fn() {
+    metrics.add(metric.InboxDropped, count)
+    mailbox_tell(recipient)
   })
 }
 
@@ -929,7 +948,37 @@ fn waiting_rows(
 /// leaves unread; a row that does not start a turn waits for its session to
 /// load for another reason.
 pub fn recipients(db: store.Store) -> Result(List(String), String) {
-  store.reading(db, fn(connection) { mail_sql.recipients(db: connection) })
+  let scan = store.reading(db, mail_sql.recipients(db: _))
+  case scan, metrics.enabled() {
+    Error(error), False -> Error(error)
+    Error(error), True -> {
+      metrics.count(metric.InboxScanFailed)
+      metrics.set(metric.InboxDispatchTimestamp, 0)
+      Error(error)
+    }
+    Ok(rows), False -> Ok(list.map(rows, fn(row) { row.recipient }))
+    Ok(rows), True -> Ok(sample_dispatch(rows))
+  }
+}
+
+/// The first group's minimum is the oldest across all candidates. As for
+/// consumption, only positive, nonfuture wall timestamps give a known age.
+fn sample_dispatch(rows: List(mail_sql.DispatchRow)) -> List(String) {
+  let #(count, recipients) =
+    list.map_fold(rows, 0, fn(total, row) {
+      #(total + row.count, row.recipient)
+    })
+  let now = albedo_clock.system_ms()
+  let age = case rows {
+    [row, ..] if row.oldest > 0 && row.oldest <= now ->
+      { now - row.oldest } / 1000
+    _ -> 0
+  }
+  metrics.count(metric.InboxScanReturned)
+  metrics.set(metric.InboxDispatchRows, count)
+  metrics.set(metric.InboxDispatchOldestSeconds, age)
+  metrics.set(metric.InboxDispatchTimestamp, now / 1000)
+  recipients
 }
 
 /// Which of `ids` still wait for `recipient`.
@@ -981,27 +1030,22 @@ pub fn receive(
   recipient: String,
   ids: List(String),
 ) -> Result(Nil, String) {
+  use <- bool.guard(ids == [], Ok(Nil))
   let now = albedo_clock.system_ms()
-  use _ <- result.try(case ids {
-    [] -> Ok(Nil)
-    _ ->
-      mail_sql.closed_receive(db: connection, recipient:, ids: letter_ids(ids))
-      |> result.try(fn(rows) {
-        case rows {
-          [] -> Ok(Nil)
-          _ -> Error("session is closed")
-        }
-      })
+  use closed <- result.try(mail_sql.closed_receive(
+    db: connection,
+    recipient:,
+    ids: letter_ids(ids),
+  ))
+  use <- bool.guard(closed != [], Error("session is closed"))
+  list.try_fold(ids, inbox_metrics.start(), fn(batch, id) {
+    case mail_sql.receive(db: connection, now: Some(now), id:, recipient:) {
+      Ok([created_at]) -> Ok(inbox_metrics.consumed(batch, created_at, now))
+      Ok(_) -> Error("mail " <> id <> " no longer waits for this session")
+      Error(error) -> Error(error)
+    }
   })
-  list.try_each(ids, fn(id) {
-    mail_sql.receive(db: connection, now: Some(now), id:, recipient:)
-    |> result.try(fn(rows) {
-      case rows {
-        [_] -> Ok(Nil)
-        _ -> Error("mail " <> id <> " no longer waits for this session")
-      }
-    })
-  })
+  |> result.map(inbox_metrics.after_commit(connection, _))
 }
 
 /// Take waiting rows out of `recipient`'s queue for good, in the caller's
@@ -1014,7 +1058,20 @@ pub fn drop_in(
 ) -> Result(List(String), String) {
   let now = albedo_clock.system_ms()
   list.try_map(ids, fn(id) {
-    mail_sql.drop(db: connection, now: Some(now), id:, recipient:)
+    use rows <- result.map(mail_sql.drop(
+      db: connection,
+      now: Some(now),
+      id:,
+      recipient:,
+    ))
+    case rows != [] && metrics.enabled() {
+      True ->
+        store.after_commit(connection, fn() {
+          metrics.count(metric.InboxDropped)
+        })
+      False -> Nil
+    }
+    rows
   })
   |> result.map(list.flatten)
 }

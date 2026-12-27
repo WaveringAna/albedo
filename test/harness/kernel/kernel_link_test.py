@@ -33,6 +33,19 @@ from hypothesis import strategies as st
 import albedo_link
 import hypothesis_profiles
 
+
+def test_timing_cannot_push_a_valid_trace_over_the_wire_limit() -> None:
+    # Control characters expand sixfold in the encoded frame.
+    core = {"activities": [{"detail": "\x01" * 3000}]}
+    base = {"type": "trace", "id": "cell", "trace": core}
+    timing = '{"delivery":[{"serial":1}],"delivery_truncated":true}'
+    frame = {**base, "delivery_json_v1": timing}
+    assert albedo_link.encode_frame(frame) == albedo_link.encode(frame)
+    with patch.object(albedo_link, "MAX_FRAME", len(albedo_link.encode(base)) + 40):
+        assert albedo_link.encode_frame(frame) == albedo_link.encode(base)
+    assert frame["delivery_json_v1"] == timing
+
+
 # Frames from every coalescing kind, on a few keys so copies replace each
 # other, and must-deliver kinds; padding varies the size against the bound.
 outbox_frames = st.builds(

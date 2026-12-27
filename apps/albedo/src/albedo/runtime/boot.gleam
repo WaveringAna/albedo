@@ -138,11 +138,9 @@ fn work(
 ) -> runtime_state.State {
   let self = state.self
   let ticket = reference.new()
+  measurement.started(ticket, request)
   let class = case request {
-    Some(request) -> {
-      measurement.started(ticket, request)
-      work_class(request)
-    }
+    Some(request) -> work_class(request)
     None -> runtime_state.StopWork
   }
   let runtime = process.subject_owner(self) |> result.unwrap(process.self())
@@ -208,7 +206,7 @@ pub fn finish(
   outcome: runtime_state.Message,
 ) -> Result(runtime_state.State, Nil) {
   use work <- result.map(dict.get(state.working, ticket))
-  measurement.finished(ticket, measurement.outcome(outcome))
+  measurement.finished(ticket, measurement.Reported(outcome))
   process.demonitor_process(work.monitor)
   runtime_state.State(..state, working: dict.delete(state.working, ticket))
   |> requests.settled(ticket, work.request)
@@ -227,7 +225,7 @@ pub fn exited(
     process.PortDown(..) -> Error(Nil)
   }
   use #(ticket, work) <- result.map(found)
-  measurement.finished(ticket, "worker_death")
+  measurement.finished(ticket, measurement.Exited)
   #(
     runtime_state.State(..state, working: dict.delete(state.working, ticket))
       |> requests.settled(ticket, work.request),

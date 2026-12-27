@@ -75,6 +75,19 @@ def encode_frame(frame: Mapping[str, object]) -> bytes:
     call acts on, so a `call` frame is refused instead, as `encode` refuses
     NaN in any frame.
     """
+    data = _frame_bytes(frame)
+    # Keep room for the sequence envelope and subsequent trace readback,
+    # including up to 16 late timings. Count actual bytes after escaping.
+    if (
+        len(data) > MAX_FRAME - 16_384
+        and frame.get("type") == "trace"
+        and "delivery_json_v1" in frame
+    ):
+        return _frame_bytes({k: v for k, v in frame.items() if k != "delivery_json_v1"})
+    return data
+
+
+def _frame_bytes(frame: Mapping[str, object]) -> bytes:
     try:
         return encode(frame)
     except UnicodeEncodeError:

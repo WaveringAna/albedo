@@ -307,6 +307,13 @@ terminal clients connected to the daemon. Press Ctrl+X on the field to restore
 through `PATCH /settings/ui`; each row and the detail pane say what `stream`,
 `capped`, and `off` do, and Ctrl+X restores `capped`.
 
+Under **daemon**, **Prometheus metrics** edits the [shared request](settings.md)
+for the next daemon start. Enter toggles it. Ctrl+X saves off. The startup
+result is separate. The
+[settings form](../cli/internal/tui/screens/settings/fields/page.go) requires
+both fields from the daemon. See
+[operator setup](../docs/daemon-lifecycle.md#prometheus-metrics).
+
 `/live-output` reads the open session's mode as
 `live output: off (this session)` or `live output: capped (default)`. With
 `stream`, `capped`, `off`, or `default` it patches the session configuration's

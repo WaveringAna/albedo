@@ -42,6 +42,7 @@ import albedo_sdk/context_block
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/profiles
+import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/bool
 import gleam/erlang/process.{type Subject}
@@ -478,6 +479,34 @@ fn provider(choice: AgentChoice) -> String {
   "acp:" <> choice.executable
 }
 
+/// Fill the request's usage from the ACP reply. The ledger keeps its zero
+/// defaults. Coverage requires both input and output and counts only the
+/// optional fields the agent supplied.
+pub fn record_prompt(
+  database: store.Store,
+  call: requests.Call,
+  used: wire.Usage,
+) -> Result(Int, String) {
+  let reported = wire.reported(used)
+  let observed = case used.input, used.output {
+    Some(_), Some(_) ->
+      Some(
+        types.Usage(
+          ..reported,
+          cached_input_tokens: used.cached_read,
+          cache_creation_tokens: used.cached_write,
+          reasoning_tokens: used.thought,
+        ),
+      )
+    _, _ -> None
+  }
+  requests.record_with_observation(
+    database,
+    requests.Call(..call, usage: Some(reported)),
+    observed,
+  )
+}
+
 /// Records one prompt the agent answered as a provider request of the run,
 /// with the tokens the agent reported and no price, since an agent names
 /// none. Answers the row's id, or None when it could not be written.
@@ -486,10 +515,10 @@ fn recorded(
   kind: requests.Kind,
   asked_ms: Int,
   answered_ms: Int,
-  used: types.Usage,
+  used: wire.Usage,
 ) -> Option(Int) {
   let recorded =
-    requests.record(
+    record_prompt(
       runtime.ledger(turn.tools.host),
       requests.Call(
         session: turn.session,
@@ -502,7 +531,7 @@ fn recorded(
         started_ms: asked_ms,
         finished_ms: answered_ms,
         outcome: requests.Completed,
-        usage: Some(used),
+        usage: None,
         // Albedo built no request, so nothing here matches one it builds.
         prefix: requests.direct_prefix("", [], []),
         cache_marks: [],
@@ -514,6 +543,7 @@ fn recorded(
         output_room: None,
         kept: None,
       ),
+      used,
     )
   case recorded {
     Ok(row) -> Some(row)
@@ -588,7 +618,7 @@ type From {
     turn: Turn,
     spec: keeper.Spec,
     handoff: agent_handoff.Handoff,
-    recorded: fn(requests.Kind) -> fn(Int, Int, types.Usage) -> Option(Int),
+    recorded: fn(requests.Kind) -> fn(Int, Int, wire.Usage) -> Option(Int),
   )
 }
 

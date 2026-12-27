@@ -14,6 +14,8 @@
 
 import albedo/runtime/admission/owner.{type Phase, type SlotInfo} as admission_owner
 import albedo/runtime/admission/relay as admission_relay
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_env/log
 import albedo_process
@@ -229,6 +231,7 @@ pub fn start(
           admission_owner.Owner(
             runtime: monitor,
             watches: dict.new(),
+            next_sample_us: None,
             selector: process.new_selector()
               |> process.select_map(wake, fn(_) { admission_owner.Woken })
               |> process.select_monitors(admission_owner.Down),
@@ -285,6 +288,7 @@ fn submit_alive(
     True -> Error(OwnerStopped)
     False if bytes > max_bytes -> {
       update_counter(table, RefusedCount, #(3, 1))
+      metrics.count(metric.AdmissionOversize)
       Error(PayloadTooLarge)
     }
     False -> {
@@ -303,11 +307,21 @@ fn submit_alive(
       {
         Error(Nil) -> {
           update_counter(table, RefusedCount, #(3, 1))
+          metrics.count(full_metric(class))
           Error(Overloaded)
         }
         Ok(accepted) -> register_submission(accepted, class, id, bytes, failed)
       }
     }
+  }
+}
+
+fn full_metric(class: Class) -> metric.Counter {
+  case class {
+    Preparation -> metric.AdmissionPreparationFull
+    Observation -> metric.AdmissionObservationFull
+    Lifecycle -> metric.AdmissionLifecycleFull
+    Control -> metric.AdmissionControlFull
   }
 }
 
@@ -410,7 +424,20 @@ fn reserve(
       anchor: None,
     )
   case swap(pool.table, Free(key), row) {
-    True -> Ok(Ticket(pool:, key:, reference:, gate:))
+    True -> {
+      metrics.count(case class {
+        Preparation -> metric.AdmissionPreparationReserved
+        Observation -> metric.AdmissionObservationReserved
+        Lifecycle -> metric.AdmissionLifecycleReserved
+        Control -> metric.AdmissionControlReserved
+      })
+      // A later slot proves a failed probe, not how many are still occupied.
+      case index > 1 {
+        True -> metrics.count(metric.AdmissionContended)
+        False -> Nil
+      }
+      Ok(Ticket(pool:, key:, reference:, gate:))
+    }
     False -> reserve(pool, class, id, payload, failed, bytes, gate, index + 1)
   }
 }
@@ -638,6 +665,7 @@ fn fail(ticket: Ticket, reason: String, deliver: Bool) -> Bool {
       {
         True -> {
           increment(ticket.pool.table, CancelledCount)
+          metrics.count(metric.AdmissionCancelled)
           case claim(ticket, 2) && deliver {
             True -> safely(failed, reason)
             False -> Nil
@@ -737,6 +765,7 @@ fn finish_release(table: Table, relay: Option(Subject(Nil))) -> Nil {
     None -> Nil
   }
   increment(table, CompletedCount)
+  metrics.count(metric.AdmissionReleased)
 }
 
 pub fn bind(ticket: Ticket, id: String, generation: a) -> Nil {
@@ -919,8 +948,14 @@ fn reserve_required(
           anchor:,
         )
       case insert_new(table, row) {
-        True -> wake(pool)
-        False -> release_anchor(anchor)
+        True -> {
+          metrics.count(metric.AdmissionCleanupReserved)
+          wake(pool)
+        }
+        False -> {
+          metrics.count(metric.AdmissionCleanupCoalesced)
+          release_anchor(anchor)
+        }
       }
     }
     _ -> Nil
@@ -1015,9 +1050,14 @@ pub fn running(pool: Pool, id: String, generation: a) -> Nil {
 
 pub fn running_ticket(ticket: Ticket) -> Nil {
   case lookup(ticket) {
-    Ok(Slot(phase: admission_owner.Forwarded, ..) as row) ->
+    Ok(Slot(phase: admission_owner.Forwarded, since:, ..) as row) ->
       case replace(ticket, row, Slot(..row, phase: admission_owner.Running)) {
-        True -> Nil
+        // A reservation may span several workers. Only the first marks it running.
+        True ->
+          case metrics.timer() {
+            None -> Nil
+            Some(now) -> metrics.observe_us(metric.AdmissionWait, now - since)
+          }
         False -> running_ticket(ticket)
       }
     _ -> Nil
@@ -1088,6 +1128,7 @@ fn update_max(table: Table, counter: Counter, value: Int) -> Nil {
 /// race an already-sent successful shutdown reply.
 fn finish_owner(pool: Pool) -> Nil {
   insert(pool.table, Flag(Closing, True))
+  metrics.set(metric.AdmissionTimestamp, 0)
   admission_relay.finish_relays(rows(pool), fail, release)
 }
 
@@ -1115,12 +1156,16 @@ fn take_credit(
   case index > slots {
     True -> {
       update_counter(table, CleanupRefused, #(3, 1))
+      metrics.count(metric.AdmissionCleanupFull)
       False
     }
     False -> {
       let key = CreditKey(index)
       case swap(table, FreeCredit(key), Credit(key, id, generation)) {
-        True -> True
+        True -> {
+          metrics.count(metric.AdmissionCreditTaken)
+          True
+        }
         False -> take_credit(table, id, generation, index + 1)
       }
     }
@@ -1132,8 +1177,10 @@ pub fn release_generation(pool: Pool, generation: a) -> Nil {
   list.each(
     match_object(table, Credit(wildcard(), wildcard(), coerce(generation))),
     fn(row) {
-      swap(table, row, FreeCredit(row.key))
-      Nil
+      case swap(table, row, FreeCredit(row.key)) {
+        True -> metrics.count(metric.AdmissionCreditReleased)
+        False -> Nil
+      }
     },
   )
 }
@@ -1150,7 +1197,10 @@ pub fn background(pool: Pool, run: fn() -> Nil) -> Result(Ticket, Refusal) {
 
 fn reserve_background(pool: Pool, run: fn() -> Nil) -> Result(Ticket, Refusal) {
   let bytes = retained_bytes(run)
-  use <- bool.guard(when: bytes > max_bytes, return: Error(PayloadTooLarge))
+  use <- bool.lazy_guard(when: bytes > max_bytes, return: fn() {
+    metrics.count(metric.AdmissionOversize)
+    Error(PayloadTooLarge)
+  })
   let reference = reference.new()
   let gate = new_gate()
   let row =
@@ -1244,10 +1294,11 @@ pub fn unknown_generation(pool: Pool, generation: a) -> Nil {
     match_object(table, Credit(wildcard(), wildcard(), coerce(generation))),
     fn(row) {
       case row {
-        Credit(key:, id:, generation:) -> {
-          swap(table, row, UnknownCredit(key, id, generation))
-          Nil
-        }
+        Credit(key:, id:, generation:) ->
+          case swap(table, row, UnknownCredit(key, id, generation)) {
+            True -> metrics.count(metric.AdmissionCreditUnknown)
+            False -> Nil
+          }
         _ -> Nil
       }
     },

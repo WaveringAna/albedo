@@ -48,6 +48,7 @@ pub type Outgoing {
     clip_room: Int,
     max_clip_bytes: Int,
     snapshots: Bool,
+    cell_metrics: Bool,
     timeout_ms: Int,
   )
   Shutdown
@@ -109,6 +110,10 @@ pub fn encode(frame: Outgoing) -> String {
         #("max_clip_bytes", json.int(frame.max_clip_bytes)),
         #("snapshots", json.bool(frame.snapshots)),
         #("timeout_ms", json.int(frame.timeout_ms)),
+        ..case frame.cell_metrics {
+          True -> [#("cell_metrics_v1", json.bool(True))]
+          False -> []
+        }
       ])
     Shutdown ->
       json.object([#("type", json.string("shutdown"))]) |> json.to_string

@@ -122,15 +122,34 @@ pub fn prompt_result_carries_stop_reason_and_usage_test() -> Nil {
       "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":44500,\"outputTokens\":462,\"cachedReadTokens\":0,\"cachedWriteTokens\":0,\"thoughtTokens\":322,\"totalTokens\":44962}}",
       wire.stopped(),
     )
-    == wire.Stopped(wire.EndTurn, Some(wire.Usage(44_500, 462, 0, 0, 322)))
+    == wire.Stopped(
+      wire.EndTurn,
+      Some(wire.Usage(Some(44_500), Some(462), Some(0), Some(0), Some(322))),
+    )
   assert read("{\"stopReason\":\"cancelled\"}", wire.stopped())
     == wire.Stopped(wire.Cancelled, None)
+  // A null report yields no request; an empty object still records a prompt.
+  assert read("{\"stopReason\":\"end_turn\",\"usage\":null}", wire.stopped())
+    == wire.Stopped(wire.EndTurn, None)
+  assert read("{\"stopReason\":\"end_turn\",\"usage\":{}}", wire.stopped())
+    == wire.Stopped(
+      wire.EndTurn,
+      Some(wire.Usage(None, None, None, None, None)),
+    )
+  let assert Error(_) =
+    json.parse(
+      "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":1.0}}",
+      wire.stopped(),
+    )
   // `omp` counts what the cache held beside its input.
   assert read(
       "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":315,\"outputTokens\":94,\"totalTokens\":27673,\"cachedReadTokens\":27264}}",
       wire.stopped(),
     )
-    == wire.Stopped(wire.EndTurn, Some(wire.Usage(315, 94, 27_264, 0, 0)))
+    == wire.Stopped(
+      wire.EndTurn,
+      Some(wire.Usage(Some(315), Some(94), Some(27_264), None, None)),
+    )
 }
 
 pub fn a_tool_label_names_albedo_s_python_only_when_it_names_nothing_else_test() -> Nil {

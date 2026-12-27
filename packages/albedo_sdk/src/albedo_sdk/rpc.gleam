@@ -1,6 +1,7 @@
 //// The kernel's host calls: a method and native arguments in, and
 //// `{"ok": true, "value"}` or `{"ok": false, "code", "message"}` out.
 
+import albedo_protect
 import albedo_sdk/host
 import albedo_sdk/settings
 import albedo_sdk/settings_documents
@@ -9,7 +10,7 @@ import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json.{type Json}
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -20,13 +21,34 @@ pub fn handle(
   method: String,
   args: Dynamic,
 ) -> String {
+  dispatch(routes, context, method, args) |> reply
+}
+
+/// Like `handle`, but lets the caller attach `delivery_v1` to the envelope
+/// after dispatch. The observer sees only whether the route succeeded.
+pub fn handle_observed(
+  routes: List(host.Route),
+  context: host.Context,
+  method: String,
+  args: Dynamic,
+  observe: fn(Bool) -> Option(Json),
+) -> String {
+  use <- observed_reply(observe)
+  dispatch(routes, context, method, args)
+}
+
+fn dispatch(
+  routes: List(host.Route),
+  context: host.Context,
+  method: String,
+  args: Dynamic,
+) -> Result(Json, #(String, String)) {
   let found =
     list.find(routes, fn(route) { string.starts_with(method, route.0 <> ".") })
   case found {
     Ok(#(_, run)) -> run(context, method, args)
     Error(_) -> Error(#("unavailable", "extension capability unavailable"))
   }
-  |> reply
 }
 
 /// Decode an argument object with exactly the declared set of possible keys.
@@ -59,15 +81,44 @@ pub fn fields(
 /// Serialize a host-call result to the kernel envelope: ok and value on
 /// success, or ok=false with code and message on failure.
 pub fn reply(answer: Result(Json, #(String, String))) -> String {
-  case answer {
-    Ok(value) -> json.object([#("ok", json.bool(True)), #("value", value)])
-    Error(#(code, message)) ->
-      json.object([
-        #("ok", json.bool(False)),
-        #("code", json.string(error_code(code))),
-        #("message", json.string(message)),
-      ])
+  encode(answer, [])
+}
+
+/// Catch only observer exceptions. Retrying the route could repeat an effect.
+@internal
+pub fn observed_reply(
+  observe: fn(Bool) -> Option(Json),
+  run: fn() -> Result(Json, #(String, String)),
+) -> String {
+  let answer = run()
+  case albedo_protect.rescue(fn() { observe(result.is_ok(answer)) }) {
+    Ok(Some(data)) -> {
+      let observed = encode(answer, [#("delivery_v1", data)])
+      // Leave space for the host and sequence envelopes under the kernel's
+      // 8 MiB packet limit. Re-encode only, never dispatch a second time.
+      case string.code_unit_size(observed) > 8_388_608 - 16_384 {
+        True -> reply(answer)
+        False -> observed
+      }
+    }
+    Ok(None) | Error(_) -> reply(answer)
   }
+}
+
+fn encode(
+  answer: Result(Json, #(String, String)),
+  extra: List(#(String, Json)),
+) -> String {
+  case answer {
+    Ok(value) -> [#("ok", json.bool(True)), #("value", value), ..extra]
+    Error(#(code, message)) -> [
+      #("ok", json.bool(False)),
+      #("code", json.string(error_code(code))),
+      #("message", json.string(message)),
+      ..extra
+    ]
+  }
+  |> json.object
   |> json.to_string
 }
 

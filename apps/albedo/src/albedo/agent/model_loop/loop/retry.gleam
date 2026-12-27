@@ -3,7 +3,9 @@
 
 import albedo/agent/model_loop/faults.{type Faults}
 import albedo/agent/model_loop/model_request
+import albedo/agent/model_loop/retry_metrics
 import albedo/observation/events as view
+import albedo/records/storage/requests
 import albedo/records/turn
 import albedo_clock
 import albedo_env/log
@@ -37,14 +39,14 @@ pub const attempts = 8
 /// through `salvage`, and the call resumes from it instead. The first answer
 /// of a step that loops leaves only a note: its calls never ran, and a model
 /// that reads its own repeats may start on another.
-/// `sleep` waits out each backoff; the loop passes `backoff`.
+/// `sleep` waits out each backoff for the error that triggered it.
 pub fn retry_stream(
   run: fn(Int) -> Result(a, types.Error),
   publish: fn(view.Event) -> Bool,
   run_id: String,
   reset_progress: fn(Int) -> Nil,
   salvage: fn(Recovery) -> Result(List(transcript.Entry), String),
-  sleep: fn(Int) -> Nil,
+  sleep: fn(types.Error, Int) -> Nil,
   attempt: Int,
   spent: Faults,
 ) -> Result(Attempt(a), types.Error) {
@@ -84,7 +86,7 @@ pub fn retry_stream(
         return: Error(types.Cancelled),
       )
       reset_progress(attempt)
-      sleep(delay)
+      sleep(error, delay)
       case kept {
         [] ->
           retry_stream(
@@ -107,10 +109,17 @@ pub fn retry_stream(
 /// the worker's latch and wakes it (`turn.cancel` and `turn.cancel_call`), so
 /// the wait ends at once and the next attempt finds the run cancelled, rather
 /// than holding an interrupted turn for up to 16 s.
-pub fn backoff(delay_ms: Int) -> Nil {
-  let _woken =
+pub fn backoff(kind: requests.Kind, error: types.Error, delay_ms: Int) -> Nil {
+  let wait = fn() {
     process.new_selector()
     |> turn.select_stop(Nil)
     |> process.selector_receive(albedo_clock.delay_ms(delay_ms))
-  Nil
+  }
+  case kind {
+    requests.Turn -> retry_metrics.backoff(error, wait)
+    _ -> {
+      let _woken = wait()
+      Nil
+    }
+  }
 }

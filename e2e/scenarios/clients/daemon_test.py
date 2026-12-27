@@ -1015,12 +1015,18 @@ def test_boot_code_survives_install_changes() -> None:
 
         route = "/settings/ui"
         with app.api(route) as response:
-            tools = json.load(response)["tools"]
+            ui = json.load(response)
             etag = response.headers["ETag"]
+        # The HTTP field filter is separate from the settings validator. The
+        # shared preference can change without rewriting the startup result.
+        patch = {"tools": not ui["tools"], "prometheus": not ui["prometheus"]}
         with app.api(
-            route, {"tools": not tools}, method="PATCH", headers={"If-Match": etag}
+            route, patch, method="PATCH", headers={"If-Match": etag}
         ) as response:
-            assert json.load(response)["resource"]["value"]["tools"] == (not tools)
+            saved = json.load(response)["resource"]["value"]
+            assert saved["tools"] == patch["tools"]
+            assert saved["prometheus"] == patch["prometheus"]
+            assert saved["prometheus_status"] == ui["prometheus_status"]
         assert not (app.home / ".settings-recovery").exists()
         with app.api("/server") as response:
             notices = json.load(response)["notices"]

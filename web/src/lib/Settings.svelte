@@ -149,7 +149,8 @@
         {
           id: 'appearance',
           label: 'appearance',
-          description: 'Choose the theme, colours, and type for this browser.',
+          description:
+            'Choose this browser’s theme, colours, and fonts. Below, set the shared daemon’s assistant name, live output, and Prometheus metrics when available.',
         },
         {
           id: 'layout',

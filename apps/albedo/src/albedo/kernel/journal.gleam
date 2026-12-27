@@ -3,16 +3,23 @@
 import albedo/generated/sql/kernel/journal_sql
 import albedo/kernel as python
 import albedo/kernel/cell_codec
+import albedo/kernel/cell_metrics
 import albedo/kernel/protocol/cell_status
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_bytes/ids
+import albedo_bytes/term
 import albedo_clock
+import albedo_json/fields
 import albedo_model as types
 import albedo_sdk/images
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/bool
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -100,6 +107,7 @@ pub fn finish(
   storage.query(ledger, fn(db) {
     store.transaction(db, fn() { finish_in(ledger, db, id, outcome) })
   })
+  |> result.map(fn(_) { count_settled(outcome) })
 }
 
 fn finish_in(
@@ -130,6 +138,15 @@ fn finish_in(
 /// Why `settle` refused an outcome: the journal holds one for the cell already.
 pub const already_finished = "cell already finished or missing"
 
+/// Only `cells.finish` knows the saved parent without another journal read.
+pub fn settle_saved(
+  ledger: storage.Storage,
+  cell: Cell,
+  report: python.Report,
+) -> Result(Nil, String) {
+  settle_report(ledger, cell.id, Ok(report), [], None, cell.parent)
+}
+
 /// Record how an execution ended, unless it has not: a cell that outlived
 /// its deadline while out of reach, or returns early as backgrounded, stays
 /// started until the kernel records its final result. `traces` (cell id and
@@ -138,10 +155,22 @@ pub const already_finished = "cell already finished or missing"
 pub fn settle(
   ledger: storage.Storage,
   id: String,
-  outcome: Result(python.Outcome, python.Error),
+  report: Result(python.Report, python.Error),
   traces: List(#(String, Dynamic)),
   unsaved: Option(#(String, String)),
 ) -> Result(Nil, String) {
+  settle_report(ledger, id, report, traces, unsaved, None)
+}
+
+fn settle_report(
+  ledger: storage.Storage,
+  id: String,
+  report: Result(python.Report, python.Error),
+  traces: List(#(String, Dynamic)),
+  unsaved: Option(#(String, String)),
+  parent: Option(String),
+) -> Result(Nil, String) {
+  let outcome = result.map(report, fn(reply) { reply.outcome })
   let finished = case outcome {
     Error(python.Detached) -> False
     Ok(python.Outcome(status: cell_status.Backgrounded, ..)) -> False
@@ -167,6 +196,32 @@ pub fn settle(
       list.try_each(traces, fn(trace) { save_trace_in(db, trace.0, trace.1) })
     })
   })
+  |> result.map(fn(_) {
+    count_settled(outcome)
+    case report, parent {
+      // A nested rerun shares its enclosing execution's counters.
+      Ok(python.Report(observation: None, ..)), Some(_) if finished ->
+        metrics.count(metric.BindingNested)
+      Ok(reply), _ if finished -> cell_metrics.record(reply.observation)
+      _, _ -> Nil
+    }
+  })
+}
+
+// Only the first successful finish commits. Count outside the transaction,
+// after trace writes too: a failed trace rolls the outcome back.
+fn count_settled(outcome: Result(python.Outcome, python.Error)) -> Nil {
+  case outcome {
+    Error(python.Detached) -> Nil
+    Error(_) -> metrics.count(metric.SettledUnavailable)
+    Ok(finished) ->
+      case finished.status {
+        cell_status.Backgrounded -> Nil
+        cell_status.Succeeded -> metrics.count(metric.SettledSuccess)
+        cell_status.Failed -> metrics.count(metric.SettledError)
+        cell_status.Interrupted -> metrics.count(metric.SettledInterrupted)
+      }
+  }
 }
 
 /// Finds the newest cell for a tool call: exact base id, or the newest
@@ -337,6 +392,18 @@ pub fn prepare(
   replacements: List(#(String, String)),
   allow_partial: Bool,
 ) -> Result(Cell, String) {
+  prepare_with_source(ledger, id, replacements, allow_partial)
+  |> result.map(fn(saved) { saved.0 })
+}
+
+/// Return whether the source had error status for the kernel to echo.
+/// A source still running then may have a different status by finish time.
+pub fn prepare_with_source(
+  ledger: storage.Storage,
+  id: String,
+  replacements: List(#(String, String)),
+  allow_partial: Bool,
+) -> Result(#(Cell, Bool), String) {
   use original <- result.try(get(ledger, id))
   use _ <- result.try(case original.started && !allow_partial {
     True ->
@@ -356,7 +423,15 @@ pub fn prepare(
       parent: Some(id),
     )),
   )
-  Ok(Cell(new_id, original.session, source, False, Some(id), None))
+  metrics.count(metric.RerunSaved)
+  let failed = case original.outcome {
+    Some(Ok(python.Outcome(status: cell_status.Failed, ..))) -> {
+      metrics.count(metric.RerunAfterFailure)
+      True
+    }
+    _ -> False
+  }
+  Ok(#(Cell(new_id, original.session, source, False, Some(id), None), failed))
 }
 
 fn save_trace_in(
@@ -364,10 +439,13 @@ fn save_trace_in(
   id: String,
   value: Dynamic,
 ) -> Result(Nil, String) {
+  use trace <- result.try(
+    public_trace(value) |> result.replace_error("invalid cell trace"),
+  )
   journal_sql.save_trace_in(
     db: db,
     id: Some(id),
-    payload: cell_codec.pack_trace(value),
+    payload: cell_codec.pack_trace(trace),
   )
 }
 
@@ -375,7 +453,7 @@ pub fn trace(ledger: storage.Storage, id: String) -> Option(Json) {
   saved_trace(ledger, id) |> option.map(types.encode_value)
 }
 
-/// The trace saved for cell `id`, as the kernel sent it. `None` as well
+/// The public trace saved for cell `id`. `None` as well
 /// when the handle may not read the cell's session.
 pub fn saved_trace(ledger: storage.Storage, id: String) -> Option(Dynamic) {
   storage.reading(ledger, fn(connection) {
@@ -394,8 +472,32 @@ pub fn saved_trace(ledger: storage.Storage, id: String) -> Option(Dynamic) {
     permitted(ledger, "saved_trace", row.1)
     |> result.replace_error(Nil)
     |> result.try(fn(_) { cell_codec.unpack_trace(row.0) })
+    |> result.try(public_trace)
   })
   |> option.from_result
+}
+
+/// Delivery observations belong to `cells.trace`, not the public ToolTrace.
+/// Apply this to both journal rows and fork snapshots before sizing or copying.
+pub fn history_trace() -> decode.Decoder(Dynamic) {
+  use values <- decode.map(decode.dict(decode.string, decode.dynamic))
+  values
+  |> dict.drop(private_fields)
+  |> term.to_dynamic
+}
+
+const private_fields = [
+  "delivery", "delivery_truncated", "delivery_late", "delivery_json_v1",
+]
+
+// A v1 reader can publish the entire stored map. Also filter legacy or
+// replayed payloads that arrived with private keys inside the trace.
+fn public_trace(trace: Dynamic) -> Result(Dynamic, Nil) {
+  use <- bool.guard(
+    list.all(private_fields, fields.absent(trace, _)),
+    Ok(trace),
+  )
+  decode.run(trace, history_trace()) |> result.replace_error(Nil)
 }
 
 /// History captures retrieve the selected cells on their existing connection.
@@ -417,6 +519,7 @@ pub fn traces_in(
   ))
   list.try_map(rows, fn(row) {
     cell_codec.unpack_trace(row.payload)
+    |> result.try(public_trace)
     |> result.map(fn(value) { #(row.id, value) })
     |> result.replace_error("invalid saved cell trace")
   })

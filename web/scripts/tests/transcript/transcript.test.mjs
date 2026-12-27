@@ -96,6 +96,14 @@ const queueEditURL = moduleURL(
     ),
   ),
 );
+const liveFrameURL = moduleURL(
+  stripTypeScriptTypes(
+    await readFile(
+      new URL('../../../src/lib/ui/foundation/liveText.ts', import.meta.url),
+      'utf8',
+    ),
+  ),
+);
 const api = await import(apiURL);
 const streamURL = moduleURL(`
   let receiver;
@@ -146,6 +154,7 @@ const imports = new Map([
   ['../chat/drafts', draftsURL],
   ['../chat/attachments', attachmentsURL],
   ['./queueEdit', queueEditURL],
+  ['../ui/foundation/liveText', liveFrameURL],
 ]);
 // Components the panels under test import, compiled the same way they are.
 const iconsURL = moduleURL(
@@ -854,6 +863,109 @@ function heldReads() {
   return asked;
 }
 const liveIds = (transcript) => transcript.live.map((item) => item.id);
+
+test('opted-in live text measures one frame opportunity and counts lost rows locally', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const name = 'albedo.liveFrames';
+  const entries = () => performance.getEntriesByName(name);
+  const frames = new Set();
+  function advance() {
+    const [frame] = frames;
+    frames.delete(frame);
+    frame();
+  }
+  let now = 0;
+  let option = 'true';
+  const document = new EventTarget();
+  globalThis.window = {
+    document,
+    localStorage: {
+      getItem: (key) => (key === 'albedo.debug.liveFrames' ? option : null),
+    },
+    performance: {
+      now: () => now,
+      clearMeasures: performance.clearMeasures.bind(performance),
+      measure: performance.measure.bind(performance),
+    },
+    requestAnimationFrame(fn) {
+      frames.add(fn);
+      return fn;
+    },
+    cancelAnimationFrame: (fn) => frames.delete(fn),
+  };
+  t.after(() => {
+    delete globalThis.window;
+    performance.clearMeasures(name);
+  });
+  // Reimport as on a page reload, preserving the stream and API fixtures.
+  async function open() {
+    const code = resolveImports(js.code).replace(
+      liveFrameURL,
+      `${liveFrameURL}#${option}`,
+    );
+    const { Transcript } = await import(moduleURL(code));
+    const transcript = new Transcript('private-session');
+    transcript.attach();
+    return transcript;
+  }
+  function emit(message_id, text, type = 'text') {
+    stream.emit({ events: [{ type, data: { message_id, text } }] });
+  }
+  const disabled = await open();
+  emit('off', 'secret');
+  assert.equal(disabled.groups.at(-1).frame, undefined);
+  disabled.detach();
+  option = '1';
+  const transcript = await open();
+  t.after(() => transcript.detach());
+  transcript.frameEligible = () => false;
+  emit('parked', 'inert window');
+  assert.equal(transcript.groups.at(-1).frame, undefined);
+  transcript.frameEligible = () => true;
+  emit('thought', 'private', 'thinking');
+  emit('first', '');
+  now = 10;
+  emit('first', 'answer');
+  now = 20;
+  emit('first', ' continued');
+  assert.equal(frames.size, 0);
+  const unmount = transcript.groups.at(-1).frame.rendered();
+  advance();
+  assert.equal(entries().length, 0);
+  now = 40;
+  advance();
+  unmount();
+  assert.deepEqual(entries()[0].detail, {
+    samples: 1,
+    lost: 0,
+    sumMs: 30,
+    maxMs: 30,
+    lastMs: 30,
+  });
+
+  emit('replaced', 'superseded');
+  emit('hidden', 'answer');
+  transcript.groups.at(-1).frame.rendered();
+  advance();
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(frames.size, 0);
+  document.hidden = false;
+  emit('folded', 'not mounted');
+  t.mock.timers.tick(5000);
+  emit('detached', 'answer');
+  transcript.groups.at(-1).frame.rendered();
+  transcript.detach();
+  assert.equal(frames.size, 0);
+  assert.equal(entries().length, 1);
+  assert.deepEqual(entries()[0].detail, {
+    samples: 1,
+    lost: 4,
+    sumMs: 30,
+    maxMs: 30,
+    lastMs: 30,
+  });
+});
 
 test('a reply committed while an earlier read is in flight stays live until a later read brings its entry', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });

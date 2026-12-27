@@ -32,6 +32,7 @@ import albedo/kernel/driver/driver_probes
 import albedo/kernel/driver/driver_shutdown
 import albedo/kernel/driver/driver_startup
 import albedo/kernel/driver/driver_wire
+import albedo/kernel/driver/recovery_metrics
 import albedo/kernel/process/native
 import albedo/kernel/process/process_probe
 import albedo/kernel/process/recovery
@@ -41,6 +42,8 @@ import albedo/kernel/process/wedge
 import albedo/kernel/protocol/cell_status
 import albedo/kernel/protocol/frame as kernel_frame
 import albedo/kernel/protocol/wire
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_process
 import gleam/bit_array
@@ -442,13 +445,22 @@ fn loop(state: State) -> Nil {
 /// probe ticks directly.
 @internal
 pub fn step(state: State, message: driver.Message) -> Next {
-  case message {
+  let next = case message {
     driver.FromCaller(request) -> requested(request, state)
     driver.FromTimer(tick) -> ticked(tick, state)
     driver.FromKernel(event) -> kernel_event(event, state)
     driver.Down(down) -> caller_down(down, state)
     driver.Ignored -> Continue(state)
   }
+  case next {
+    Halt ->
+      recovery_metrics.finish_reconnect(
+        state.reconnect_started_us,
+        recovered: False,
+      )
+    Continue(_) -> Nil
+  }
+  next
 }
 
 fn requested(request: driver.Request, state: State) -> Next {
@@ -498,6 +510,7 @@ fn requested(request: driver.Request, state: State) -> Next {
     driver.StopJobs(reply) -> stop_kernel_jobs(reply, state)
     driver.Stop(reply) -> stop_kernel(reply, state)
     driver.Detach(reply) -> {
+      let state = driver.abandon_probe(state)
       driver.conn_close(state.conn)
       process.send(reply, Nil)
       Halt
@@ -867,12 +880,18 @@ fn tick_probe(state: State) -> Next {
       sample: fn() { sample(state) },
     )
   case driver_probes.probe_tick(probe, ctx) {
-    driver_probes.ProbeReset(updated) | driver_probes.ProbeContinue(updated) ->
+    driver_probes.ProbeReset(updated) -> {
+      let next = driver.apply_probe(driver.abandon_probe(state), updated)
+      Continue(driver.notice(state, next))
+    }
+    driver_probes.ProbeContinue(updated) ->
       Continue(driver.notice(state, driver.apply_probe(state, updated)))
     driver_probes.ProbeSend(frame, updated) -> {
       let next = driver.apply_probe(state, updated)
+      metrics.count(metric.ProbeStarted)
+      let started = metrics.timer()
       driver.write(next, string_tree.from_string(frame))
-      Continue(driver.notice(state, next))
+      Continue(driver.notice(state, State(..next, probe_started_us: started)))
     }
     driver_probes.ProbeSynthesize(verdict, first, updated) -> {
       let next =
@@ -997,6 +1016,7 @@ fn handle_wire_data(data: BitArray, state: State) -> Next {
 }
 
 fn handle_runtime_frame(frame: kernel_frame.Frame, next: State) -> Next {
+  driver.observe_done(frame, next)
   use <- bool.lazy_guard(when: driver_codec.restarts(frame), return: fn() {
     restart(frame, next)
   })
@@ -1005,13 +1025,22 @@ fn handle_runtime_frame(frame: kernel_frame.Frame, next: State) -> Next {
 
 fn handle_runtime_hello(greeting: Dynamic, next: State) -> Next {
   case driver.hello(greeting, next) {
-    Ok(greeted) -> Continue(driver.notice(next, greeted))
+    Ok(greeted) -> Continue(driver.notice(next, finish_reconnect(greeted)))
     Error(#(reason, kept)) -> {
       native.log(KernelLink(reason))
       driver.conn_close(kept.conn)
       bridge_lost(kept, False)
     }
   }
+}
+
+fn finish_reconnect(state: State) -> State {
+  // An incompatible protocol accepts a hello but discards the outbox.
+  recovery_metrics.finish_reconnect(
+    state.reconnect_started_us,
+    recovered: state.stale != Some(driver.Protocol),
+  )
+  State(..state, reconnect_started_us: None)
 }
 
 fn caller_down(down: process.Down, state: State) -> Next {
@@ -1042,6 +1071,8 @@ fn caller_down(down: process.Down, state: State) -> Next {
 /// too. Anything else is a dropped connection, and the kernel is attached
 /// again.
 fn bridge_lost(state: State, gone_reported: Bool) -> Next {
+  metrics.count(metric.ProbeDisconnected)
+  let state = driver.abandon_probe(state)
   use <- bool.lazy_guard(
     when: gone_reported && driver_startup.gone(state.remote, state.target),
     return: fn() {
@@ -1053,7 +1084,11 @@ fn bridge_lost(state: State, gone_reported: Bool) -> Next {
       )
     },
   )
-  let lost = lost_at(reattach_later(State(..state, conn: None, busy: False)))
+  let reconnect_started_us =
+    recovery_metrics.start_reconnect(state.reconnect_started_us)
+  let disconnected =
+    State(..state, conn: None, busy: False, reconnect_started_us:)
+  let lost = lost_at(reattach_later(disconnected))
   Continue(driver.notice(state, lost))
 }
 
@@ -1262,6 +1297,13 @@ fn probe_answered(seq: Int, state: State) -> State {
   let #(matched, previous, updated) =
     driver_probes.probe_answered(seq, driver.probe_state(state))
   use <- bool.guard(when: !matched, return: state)
+  case state.probe_started_us {
+    Some(_) -> {
+      metrics.elapsed(metric.ProbeRoundtrip, state.probe_started_us)
+      metrics.count(metric.ProbeAnswered)
+    }
+    None -> Nil
+  }
   case previous {
     Some(verdict) ->
       native.log(KernelAnsweringAgain(
@@ -1271,7 +1313,7 @@ fn probe_answered(seq: Int, state: State) -> State {
       ))
     None -> Nil
   }
-  driver.apply_probe(state, updated)
+  driver.apply_probe(State(..state, probe_started_us: None), updated)
 }
 
 fn synthesize_background(verdict: wedge.Verdict, state: State) -> State {
@@ -1422,6 +1464,8 @@ fn shutdown_state(
   term: Int,
   kill: Int,
 ) -> #(Result(Nil, String), State, Dict(String, Proc)) {
+  // Shutdown drains frames but no longer handles pongs, even if it fails.
+  let state = driver.abandon_probe(state)
   let asked = case state.conn {
     None -> state
     Some(_) ->

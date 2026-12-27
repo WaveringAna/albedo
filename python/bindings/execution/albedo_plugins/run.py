@@ -37,6 +37,7 @@ lazy import shutil
 lazy import tempfile
 
 import albedo_capture
+import albedo_cell_metrics
 import albedo_hook as hook
 import albedo_notices
 import albedo_proc
@@ -1179,6 +1180,18 @@ def register_shim(shim: run_shims.Shim) -> None:
     _STATE.shims.append(shim)
 
 
+def _check_run_timeout(timeout: float) -> None:
+    try:
+        check_timeout(timeout)
+    except ValueError:
+        # Other callers include job.wait_for. A user-defined comparison can
+        # raise its own ValueError, unrelated to the timeout range check.
+        kind = type(timeout)
+        if kind is int or kind is float or kind is bool:
+            albedo_cell_metrics.reject("run_timeout")
+        raise
+
+
 def run(
     program: object,
     *args: object,
@@ -1218,7 +1231,7 @@ def run(
     server, a file watcher): you are not waiting for it to finish, so it
     does not keep your prompt cache warm while you are idle.
     """
-    check_timeout(timeout)
+    _check_run_timeout(timeout)
     if not (stdin is None or isinstance(stdin, (str, bytes, os.PathLike, Job))):
         raise TypeError(
             "stdin is text, bytes, a path, or a job on this kernel, "

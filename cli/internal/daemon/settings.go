@@ -23,7 +23,10 @@ type ReloadResult struct{ Message, Warning string }
 type UIPreferences struct {
 	AssistantName string
 	// LiveOutput is the live output mode of sessions without their own.
-	LiveOutput       string
+	LiveOutput string
+	// Prometheus is requested at the next daemon start; nil on older daemons.
+	Prometheus       *bool
+	PrometheusStatus string
 	DismissedNotices []string
 	WebAllow         []string
 	ProxyAllow       []string
@@ -384,7 +387,12 @@ func DismissNotice(ctx context.Context, conn *Connection, id string) (UIPreferen
 }
 
 func uiPreferences(wire protocol.UISettings, etag string) UIPreferences {
-	return UIPreferences{AssistantName: value(wire.AssistantName), LiveOutput: cmp.Or(value(wire.LiveOutput), DefaultLiveOutput), DismissedNotices: wire.DismissedNotices, WebAllow: wire.WebAllow, ProxyAllow: wire.ProxyAllow, Thinking: wire.Thinking, Tools: wire.Tools, ETag: etag}
+	return UIPreferences{
+		AssistantName: value(wire.AssistantName), LiveOutput: cmp.Or(value(wire.LiveOutput), DefaultLiveOutput),
+		Prometheus: wire.Prometheus, PrometheusStatus: value(wire.PrometheusStatus),
+		DismissedNotices: wire.DismissedNotices, WebAllow: wire.WebAllow, ProxyAllow: wire.ProxyAllow,
+		Thinking: wire.Thinking, Tools: wire.Tools, ETag: etag,
+	}
 }
 
 // PatchSessionUI pins or archives one session. Session lists carry no ETag,

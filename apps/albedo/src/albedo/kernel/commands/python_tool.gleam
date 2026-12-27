@@ -7,6 +7,8 @@ import albedo/kernel as python
 import albedo/kernel/execution/tool as cell_tool
 import albedo/kernel/journal
 import albedo/kernel/protocol/cell_status
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_model as types
 import albedo_sdk/extension
 import albedo_sdk/history as conversation
@@ -116,7 +118,11 @@ fn invoke(
           context.call_id,
           code,
         )
-        |> result.map_error(extension.Fatal),
+        |> result.map_error(fn(reason) {
+          // name_call only rejects oversized source; it does not save it.
+          metrics.count(metric.CellInvalid)
+          extension.Fatal(reason)
+        }),
       )
       let rerun_note =
         "; the code is saved, rerun it with await cells.run('" <> id <> "')"
@@ -134,7 +140,7 @@ fn invoke(
               Ok(Some(_)) -> True
               _ -> False
             },
-            True,
+            python.ModelCell,
           )
           |> result.map_error(annotate_invalid_cell(code, rerun_note, _))
         Error(bad) ->
@@ -145,7 +151,9 @@ fn invoke(
             <> rerun_note,
           ))
       }
-      let outcome = result.map(ran, fn(ran) { ran.0 })
+      let report = result.map(ran, fn(ran) { ran.0 })
+      let outcome = result.map(report, fn(reply) { reply.outcome })
+      count_reply(outcome)
       let failed = case ran {
         Ok(#(_, Some(failed))) -> failed
         _ -> id
@@ -167,7 +175,7 @@ fn invoke(
         journal.settle(
           context.storage,
           id,
-          outcome,
+          report,
           traces,
           Some(#(context.session, code)),
         )
@@ -175,13 +183,34 @@ fn invoke(
       )
       Ok(outcome_output(context, id, outcome, failed))
     }
-    Error(_) ->
+    Error(_) -> {
+      metrics.count(metric.CellInvalid)
       Ok(extension.Output(
         "{\"error\":\"expected code (string) and optional timeout_ms (integer)\"}",
         [],
         True,
       ))
+    }
   }
+}
+
+/// Count once before settlement. Neither recovery nor a background cell's
+/// eventual completion is a second invocation.
+fn count_reply(outcome: Result(python.Outcome, python.Error)) -> Nil {
+  metrics.count(case outcome {
+    Ok(python.Outcome(status: cell_status.Succeeded, ..)) ->
+      metric.CellSucceeded
+    Ok(python.Outcome(status: cell_status.Backgrounded, ..)) ->
+      metric.CellBackgrounded
+    Ok(python.Outcome(status: cell_status.Failed, ..)) -> metric.CellFailed
+    Ok(python.Outcome(status: cell_status.Interrupted, ..)) ->
+      metric.CellInterrupted
+    Error(python.Invalid(_)) -> metric.CellInvalid
+    Error(python.Busy) -> metric.CellBusy
+    Error(python.Lost) -> metric.CellLost
+    Error(python.Detached) -> metric.CellDetached
+    Error(python.Unavailable(_)) -> metric.CellUnavailable
+  })
 }
 
 fn cell_arguments() -> decode.Decoder(#(String, Result(Int, String))) {
@@ -389,10 +418,10 @@ fn annotate_invalid_cell(
 fn claimed(
   context: extension.Context,
   id: String,
-  outcome: python.Outcome,
+  report: python.Report,
 ) -> Result(python.Outcome, python.Error) {
-  let _settled = journal.settle(context.storage, id, Ok(outcome), [], None)
-  Ok(outcome)
+  let _settled = journal.settle(context.storage, id, Ok(report), [], None)
+  Ok(report.outcome)
 }
 
 fn recover(context: extension.Context) -> option.Option(extension.Output) {

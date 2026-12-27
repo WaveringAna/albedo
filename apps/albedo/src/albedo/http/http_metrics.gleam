@@ -1,6 +1,6 @@
 //// The metrics listener has no access to the daemon router or its bearer.
 
-import albedo/observation/metrics
+import albedo/telemetry/metrics
 import albedo_sdk/http_api
 import gleam/bool
 import gleam/bytes_tree

@@ -31,6 +31,8 @@ import albedo/records/usage/usage
 import albedo/runtime
 import albedo/runtime/request/clip_cost
 import albedo/runtime/state as runtime_state
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_model as types
 import albedo_model/size
@@ -1383,6 +1385,7 @@ fn prepare(
   original_entries: List(transcript.Entry),
   trigger: hook.CompactionTrigger,
 ) -> Result(compaction.Prepared, String) {
+  use <- metrics.time(metric.Preparation)
   preparation.prepare(
     preparation.Preparation(
       host: state.host,
@@ -1462,12 +1465,27 @@ fn sizing(state: Loop) -> compaction.Sizing {
   // A count that fails, or a provider extension's encoder that raises, only
   // leaves the request to the reported and estimated sizes.
   let counted = fn(rows) {
-    use count <- option.then(state.upstream.count)
-    let request = request(state, prompt, compaction.row_entries(rows))
-    case albedo_protect.attempt(fn() { count(request) }) {
-      Ok(Ok(tokens)) -> Some(tokens)
-      Ok(Error(_)) -> None
-      Error(crash) -> {
+    let outcome =
+      option.map(state.upstream.count, fn(count) {
+        let request = request(state, prompt, compaction.row_entries(rows))
+        use <- metrics.time(metric.CountCallback)
+        albedo_protect.attempt(fn() { count(request) })
+      })
+    case outcome {
+      None -> {
+        metrics.count(metric.CountUnavailable)
+        None
+      }
+      Some(Ok(Ok(tokens))) -> {
+        metrics.count(metric.CountSucceeded)
+        Some(tokens)
+      }
+      Some(Ok(Error(_))) -> {
+        metrics.count(metric.CountFailed)
+        None
+      }
+      Some(Error(crash)) -> {
+        metrics.count(metric.CountRaised)
         log.warning("token count raised: " <> crash)
         None
       }
@@ -1475,22 +1493,32 @@ fn sizing(state: Loop) -> compaction.Sizing {
   }
   compaction.Sizing(
     request: fn(rows) {
+      use <- metrics.time(metric.Sizing)
       let inputs = compaction.row_inputs(rows)
-      measured.request_size(
-        counted(rows),
-        state.reported,
-        inputs,
-        size.estimate(route, _),
-        fn() {
-          let empty = request(state, prompt, [])
-          size.estimate_request(
-            route,
-            option.unwrap(empty.instructions, ""),
-            empty.tools,
-            inputs,
-          )
-        },
-      )
+      let total =
+        measured.request_size(
+          counted(rows),
+          state.reported,
+          inputs,
+          size.estimate(route, _),
+          fn() {
+            let empty = request(state, prompt, [])
+            size.estimate_request(
+              route,
+              option.unwrap(empty.instructions, ""),
+              empty.tools,
+              inputs,
+            )
+          },
+        )
+      // Classify the contribution, not whether prior usage was available:
+      // a changed prefix or a zero-token report contributes no measured tokens.
+      metrics.count(case total.counted, total.measured {
+        True, _ -> metric.SizeCounted
+        False, 0 -> metric.SizeEstimated
+        False, _ -> metric.SizeContinued
+      })
+      total
     },
     rows: fn(rows) {
       row_sizes(runtime.ledger(state.host), state.session, route, rows)
@@ -1558,7 +1586,7 @@ fn call(
     state.run_id,
     reset_progress,
     salvage,
-    retry.backoff,
+    fn(error, delay) { retry.backoff(kind, error, delay) },
     first,
     faults,
   )

@@ -160,6 +160,18 @@ func init() {
 		tuishots.State{Name: "live-output", View: chatDisplayShot("capped", down)},
 		tuishots.State{Name: "live-output-pick", View: chatDisplayShot("off", down, down)},
 		tuishots.State{Name: "live-output-saving", View: chatDisplayShot("capped", down, down, right)},
+		tuishots.State{Name: "prometheus-filter", View: configShot(func(m *Model) {
+			ui := daemon.UIPreferences{Prometheus: new(true), PrometheusStatus: "running"}
+			*m, _ = m.Update(LoadedMsg{Gen: m.Generation, UI: ui, Settings: daemon.ExtensionSettings{Sections: gallerySections}})
+		}, typed("prometheus")...)},
+		tuishots.State{Name: "prometheus-off", View: prometheusShot(new(false), "off")},
+		tuishots.State{Name: "prometheus-start", View: prometheusShot(new(true), "off")},
+		tuishots.State{Name: "prometheus-running", View: prometheusShot(new(true), "running")},
+		tuishots.State{Name: "prometheus-stop", View: prometheusShot(new(false), "running")},
+		tuishots.State{Name: "prometheus-unconfigured", View: prometheusShot(new(true), "unconfigured")},
+		tuishots.State{Name: "prometheus-invalid", View: prometheusShot(new(true), "invalid_config")},
+		tuishots.State{Name: "prometheus-bind-failed", View: prometheusShot(new(true), "bind_failed")},
+		tuishots.State{Name: "prometheus-unsupported", View: prometheusShot(nil, "")},
 	)
 }
 
@@ -205,6 +217,16 @@ func chatDisplayShot(liveOutput string, keys ...tea.Msg) func(width, height int)
 		for _, key := range keys {
 			m, _ = m.Update(key)
 		}
+		return m.View()
+	}
+}
+
+func prometheusShot(enabled *bool, status string) func(width, height int) string {
+	return func(width, height int) string {
+		m := ForDestination(nil, settings.PrometheusMetrics, nil, nil)
+		m.SetSize(width, height)
+		ui := daemon.UIPreferences{Prometheus: enabled, PrometheusStatus: status, ETag: `"ui-a"`}
+		m, _ = m.Update(LoadedMsg{Gen: m.Generation, UI: ui})
 		return m.View()
 	}
 }

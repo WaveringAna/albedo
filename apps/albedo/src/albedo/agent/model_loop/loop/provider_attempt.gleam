@@ -3,14 +3,15 @@
 //// it cost and how it ended. Whether another attempt follows is the loop's.
 
 import albedo/agent/model_loop/model_request
+import albedo/agent/model_loop/retry_metrics
 import albedo/agent/model_loop/runaway
 import albedo/observation/events as view
-import albedo/observation/metrics
 import albedo/platform/settings/repetition
 import albedo/records/history/prompt_pins
 import albedo/records/storage/requests
 import albedo/records/storage/stream_trace
 import albedo/records/turn
+import albedo/telemetry/metrics
 import albedo_env/log
 import albedo_model as types
 import albedo_model/size
@@ -111,10 +112,8 @@ pub fn run(call: Call, attempt: Int) -> Result(Called, types.Error) {
     keep_warm(call, request, marks, started)
     |> result.map_error(types.InvalidRequest),
   )
-  let observation = case kind {
-    requests.Turn -> metrics.start(upstream.protocol)
-    _ -> None
-  }
+  let observation =
+    retry_metrics.start_attempt(kind, upstream.protocol, attempt)
   let streamed =
     upstream.stream(threaded, fn(event) {
       metrics.observe(observation, event)
@@ -137,7 +136,7 @@ pub fn run(call: Call, attempt: Int) -> Result(Called, types.Error) {
       }
     })
   let outcome = model_request.claim_stream_result(gate, streamed)
-  metrics.finish(observation, outcome)
+  retry_metrics.finish_attempt(observation, outcome)
   whole_output(outcome, trace, kind, publish)
   let finished = requests.now()
   let _logged =

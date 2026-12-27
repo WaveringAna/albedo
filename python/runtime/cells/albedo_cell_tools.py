@@ -27,6 +27,7 @@ from types import CodeType
 from typing import Protocol, override
 
 import albedo_api
+import albedo_cell_metrics
 import albedo_memory
 import albedo_output
 from albedo_capture import CELL_PREVIEW, PREVIEW, Capture
@@ -195,6 +196,8 @@ def display_on(
     fields = {"content": content, "title": title, "description": description}
     for field, value in fields.items():
         if not isinstance(value, str):
+            if field == "content":
+                albedo_cell_metrics.reject("display_content")
             raise TypeError(f"display {field} must be str, not {type(value).__name__}")
     if capture is None or capture.kind != "cell" or not active:
         raise RuntimeError(
@@ -229,12 +232,14 @@ async def parallel(*items: object, return_exceptions: bool = False) -> list[obje
         if isinstance(item, Iterable) and not isinstance(item, (str, bytes)):
             for part in item:
                 if not inspect.isawaitable(part):
+                    albedo_cell_metrics.reject("parallel_argument")
                     raise TypeError(
                         "parallel takes awaitables, not "
                         f"{type(part).__name__} in an iterable"
                     )
                 calls.append(part)
             continue
+        albedo_cell_metrics.reject("parallel_argument")
         raise TypeError(
             "parallel takes awaitables or an iterable of them, not "
             f"{type(item).__name__}"
@@ -314,6 +319,7 @@ class Output:
         Resume at page.next_offset. An unchanged offset means no more bytes
         can be read yet."""
         if limit > PREVIEW:
+            albedo_cell_metrics.reject("output_limit")
             raise ValueError(
                 f"limit is at most {PREVIEW} per read; "
                 "page through the rest with offset="
@@ -335,13 +341,15 @@ class Output:
         )
 
 
-def _saved_cell_fields(raw: object, method: str) -> tuple[str, str]:
+def _saved_cell_fields(raw: object, method: str) -> tuple[str, str, dict[str, bool]]:
     if not isinstance(raw, dict):
         raise TypeError(f"expected cell dict from {method}")
     cell_id, source = raw.get("id"), raw.get("source")
     if not isinstance(cell_id, str) or not isinstance(source, str):
         raise TypeError(f"expected id and source strings from {method}")
-    return cell_id, source
+    failed = raw.get("source_failed_v1")
+    observation = {"source_failed_v1": failed} if isinstance(failed, bool) else {}
+    return cell_id, source, observation
 
 
 def _forward_saved_cell_output(outer: Capture, capture: Capture, cell_id: str) -> None:
@@ -449,7 +457,7 @@ class Cells:
         if not isinstance(limit, int) or limit < 1:
             raise ValueError("limit must be a positive byte count")
         self._runtime.cell_read(id)
-        _, source = _saved_cell_fields(
+        _, source, _ = _saved_cell_fields(
             await self._runtime.host("cells.read", {"id": id}), "cells.read"
         )
         lines = source.splitlines(keepends=True)
@@ -518,7 +526,7 @@ class Cells:
         pairs = _parse_replacements(replacements)
         if check:
             return await self._check_draft(id, pairs)
-        cell_id, cell_source = _saved_cell_fields(
+        cell_id, cell_source, observation = _saved_cell_fields(
             await self._runtime.host(
                 "cells.prepare",
                 {"id": id, "replacements": pairs, "allow_partial": allow_partial},
@@ -572,6 +580,7 @@ class Cells:
                     "value": text,
                     "truncated": capture.seen > CELL_PREVIEW,
                     "images": self._runtime.result_images(capture),
+                    **observation,
                 },
             },
         )

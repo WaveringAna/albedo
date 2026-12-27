@@ -109,7 +109,12 @@ const standby_handover =
 
 const bus_queues = "apps/albedo/src/albedo/platform/bus/bus_queues.gleam"
 
-const metrics = "apps/albedo/src/albedo/observation/metrics.gleam"
+const followup = "apps/albedo/src/albedo/telemetry/followup.gleam"
+
+const delivery_receipts =
+  "apps/albedo/src/albedo/telemetry/delivery_receipts.gleam"
+
+const metrics = "apps/albedo/src/albedo/telemetry/metrics.gleam"
 
 const stalls = "apps/albedo/src/albedo/observation/stalls.gleam"
 
@@ -590,6 +595,36 @@ const reviewed = [
     "ets:lookup",
     Subscriptions,
     "reads a subscriber entry or its pending event queue from the bus's ETS tables",
+  ),
+  Allowed(
+    followup,
+    "ets:new",
+    Facility,
+    "owns up to 1024 hashed per-session follow-up markers for this registry",
+  ),
+  Allowed(
+    followup,
+    "ets:lookup",
+    Facility,
+    "checks one marker for exact session identity before counting or consuming it",
+  ),
+  Allowed(
+    delivery_receipts,
+    "ets:new",
+    Facility,
+    "owns 256 late timing slots and 256 private cell reports in the enabled registry",
+  ),
+  Allowed(
+    delivery_receipts,
+    "ets:lookup",
+    Facility,
+    "retrieves a report or late timing only for an authorized trace and matching identity",
+  ),
+  Allowed(
+    delivery_receipts,
+    "ets:insert",
+    Facility,
+    "replaces one bounded slot on a private cell report or late helper reply",
   ),
   Allowed(
     metrics,

@@ -769,7 +769,7 @@ pub fn run(root: String) -> Nil {
     root,
     extension_raw_store.rule,
     "alpha/raw.gleam",
-    "import albedo_sdk/core_tables\nimport albedo_sdk/extension/grants\nimport albedo_sdk/oauth_flows\nimport albedo_sdk/published_defaults\nimport albedo_sdk/settings_documents\nimport albedo_sdk/generated/sql/links_sql\npub fn go(a, b, c, d, e, f) { #(a, b, c, d, e, f) }",
+    "import albedo_sdk/core_tables\nimport albedo_sdk/extension/grants\nimport albedo_sdk/oauth_flows\nimport albedo_sdk/helper_trace\nimport albedo_sdk/observation\nimport albedo_sdk/published_defaults\nimport albedo_sdk/settings_documents\nimport albedo_sdk/generated/sql/links_sql\npub fn go(a, b, c, d, e, f, g, h) { #(a, b, c, d, e, f, g, h) }",
     [
       #(
         "albedo_sdk/core_tables is internal to the daemon host",
@@ -782,6 +782,14 @@ pub fn run(root: String) -> Nil {
       #(
         "albedo_sdk/oauth_flows is internal to the daemon host",
         "import albedo_sdk/oauth_flows",
+      ),
+      #(
+        "albedo_sdk/helper_trace is internal to the daemon host",
+        "import albedo_sdk/helper_trace",
+      ),
+      #(
+        "albedo_sdk/observation is internal to the daemon host",
+        "import albedo_sdk/observation",
       ),
       #(
         "albedo_sdk/published_defaults is internal to the daemon host",

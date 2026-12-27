@@ -35,6 +35,17 @@ pub opaque type Checkpoint {
   Checkpoint(subject: Subject(Message), owner: process.Pid)
 }
 
+/// Result of one PASSIVE checkpoint. Frame counts describe the current
+/// WAL cycle, not the number of frames copied by this attempt.
+pub type Backfill {
+  Full(log: Int)
+  Partial(log: Int, checkpointed: Int)
+  /// SQLite returned no usable frame counts, e.g. -1/-1 outside WAL mode.
+  Unknown
+  /// The checkpoint query failed.
+  Failed
+}
+
 type Message {
   Tick
   Close(Subject(Result(Nil, String)))
@@ -46,6 +57,7 @@ type State {
     db: sqlight.Connection,
     self: Subject(Message),
     wal: String,
+    observe: fn() -> fn(Backfill) -> Nil,
     /// `PRAGMA data_version` when last read: it changes when another
     /// connection commits.
     version: Int,
@@ -161,6 +173,17 @@ pub fn start(
   uri: String,
   path: String,
 ) -> Result(Checkpoint, actor.StartError) {
+  start_observed(uri, path, fn() { fn(_) { Nil } })
+}
+
+/// Like `start`, calling `observe()` just before each PASSIVE query and its
+/// returned function on the result, including the final attempt on shutdown.
+/// Both run on the checkpointer and must not block, raise or access SQLite.
+pub fn start_observed(
+  uri: String,
+  path: String,
+  observe: fn() -> fn(Backfill) -> Nil,
+) -> Result(Checkpoint, actor.StartError) {
   let writer = process.self()
   actor.new_with_initialiser(60_000, fn(self) {
     use db <- result.try(sqlight.open(uri) |> result.map_error(string.inspect))
@@ -173,7 +196,7 @@ pub fn start(
         let _timer = albedo_clock.send_after(self, tick_ms, Tick)
         let wal = path <> "-wal"
         let state =
-          State(db, self, wal, data_version(db), Error(Nil), #(<<>>, 0))
+          State(db, self, wal, observe, data_version(db), Error(Nil), #(<<>>, 0))
         Ok(
           actor.initialised(state)
           |> actor.selecting(
@@ -204,7 +227,7 @@ fn handle_message(
       actor.continue(state)
     }
     Close(reply) -> {
-      let _backfilled = backfill(state.db)
+      let _backfilled = backfill(state)
       process.send(
         reply,
         albedo_sqlite.close(state.db) |> result.map_error(string.inspect),
@@ -212,7 +235,7 @@ fn handle_message(
       actor.stop()
     }
     WriterStopped -> {
-      let _backfilled = backfill(state.db)
+      let _backfilled = backfill(state)
       let _closed = albedo_sqlite.close(state.db)
       actor.stop()
     }
@@ -238,7 +261,7 @@ fn tick(state: State) -> State {
       let cycle = wal_frames(state.wal)
       let over = cycle_over_size_bound(cycle, state.backfilled)
       let due = at - since >= albedo_clock.delay_ms(backfill_age_ms) || over
-      use <- bool.guard(when: !due || !backfill(state.db), return: waiting)
+      use <- bool.guard(when: !due || !backfill(state), return: waiting)
       State(..waiting, pending_since: Error(Nil), backfilled: case cycle {
         Ok(#(salt, frames, _)) -> #(salt, frames)
         Error(Nil) -> state.backfilled
@@ -272,14 +295,33 @@ fn data_version(db: sqlight.Connection) -> Int {
 /// Whether every WAL frame reached the database. PASSIVE never waits for a
 /// reader or writer lock, so a pinned reader leaves frames for a later tick
 /// instead of blocking commits.
-fn backfill(db: sqlight.Connection) -> Bool {
-  case checkpoint_sql.backfill(db:) {
-    Ok([row]) -> row.log == row.checkpointed
-    Ok(_) -> False
+fn backfill(state: State) -> Bool {
+  let finish = state.observe()
+  case checkpoint_sql.backfill(db: state.db) {
+    Ok([row]) -> {
+      finish(outcome(row))
+      // Preserve the retry decision even when counts are unavailable.
+      row.log == row.checkpointed
+    }
+    Ok(_) -> {
+      finish(Unknown)
+      False
+    }
     Error(error) -> {
+      finish(Failed)
       log.warning("albedo_sqlite checkpoint: " <> error)
       False
     }
+  }
+}
+
+fn outcome(row: checkpoint_sql.BackfillRow) -> Backfill {
+  case row {
+    checkpoint_sql.BackfillRow(0, frames, done) if done >= 0 && done == frames ->
+      Full(frames)
+    checkpoint_sql.BackfillRow(0, frames, done) if done >= 0 && done < frames ->
+      Partial(frames, done)
+    _ -> Unknown
   }
 }
 

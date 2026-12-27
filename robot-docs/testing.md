@@ -219,7 +219,8 @@ kernel reads them as its link session does with `albedo_link.read_frame` and
 and are read by `wire.decode` and `frame.read`. The contract checks four rules:
 
 - The kernel accepts every daemon frame and packet, and re-encoding reads back
-  as the same value.
+  as the same value. Execute frames carry all settings, including explicit
+  nulls. The optional `cell_metrics_v1` hint appears only on opt-in, as `true`.
 - The daemon reads every kernel frame type with its sequence, ack, kind, and
   binary payload, and the frame's value survives the daemon's decode and encode.
 - The kernel rejects any daemon frame that has a missing or mistyped required

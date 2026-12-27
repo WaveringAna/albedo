@@ -13,6 +13,8 @@
 //// `erlang:system_monitor` and the process and term inspection behind each
 //// line have no Gleam library, so they are bound here directly.
 
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_bytes/term
 import albedo_bytes/text
 import albedo_clock
@@ -169,7 +171,9 @@ fn loop(
     Late(late) -> {
       let due = options.now() + options.tick_ms
       case late >= options.late_wake {
-        True ->
+        True -> {
+          metrics.count(metric.StallWake)
+          metrics.observe_us(metric.StallLateness, late * 1000)
           report(
             options,
             events,
@@ -183,6 +187,7 @@ fn loop(
               ],
             ),
           )
+        }
         False -> loop(options, events, closed, window, due)
       }
     }
@@ -224,6 +229,11 @@ fn report(
       )
     }
     False -> {
+      // Overload takes precedence when both limits apply.
+      case overloaded {
+        True -> metrics.count(metric.StallDropped)
+        False -> metrics.count(metric.StallSuppressed)
+      }
       // The first drop arms the window's close, which reports the count
       // even if no stall follows.
       case window.dropped {
@@ -267,7 +277,7 @@ fn describe(event: Dynamic) -> String {
   case decode.run(event, monitor_event()) {
     Error(_) -> "stall: unexpected monitor event"
     Ok(#(source, kind, info)) -> {
-      let summary = summary(kind, info)
+      let summary = observe_and_summarize(kind, info)
       case is_pid(source) {
         True ->
           format("stall: ~s ~s in ~s", [
@@ -293,15 +303,28 @@ fn monitor_event() -> decode.Decoder(#(Dynamic, Atom, Dynamic)) {
   decode.success(#(source, kind, info))
 }
 
-fn summary(kind: Atom, info: Dynamic) -> String {
+/// Count recognized events even when the report will be left out.
+fn observe_and_summarize(kind: Atom, info: Dynamic) -> String {
   case atom.to_string(kind) {
-    "long_gc" -> format("~b ms", [property(info, Timeout)])
-    "long_schedule" ->
+    "long_gc" -> {
+      metrics.count(metric.StallGc)
+      format("~b ms", [property(info, Timeout)])
+    }
+    "long_schedule" -> {
+      metrics.count(metric.StallSchedule)
       case is_list(info) {
         True -> format("~b ms", [property(info, Timeout)])
         False -> ""
       }
-    "large_heap" -> format("~b words", [property(info, HeapSize)])
+    }
+    "large_heap" -> {
+      metrics.count(metric.StallHeap)
+      format("~b words", [property(info, HeapSize)])
+    }
+    "busy_port" | "busy_dist_port" -> {
+      metrics.count(metric.StallPort)
+      ""
+    }
     _ -> ""
   }
 }

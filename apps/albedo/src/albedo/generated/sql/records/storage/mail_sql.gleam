@@ -23,6 +23,12 @@ pub type CrossedRow {
 }
 
 /// Shared return type for queries in this directory:
+///   src/albedo/records/storage/mail/sql/recipients.sql
+pub type DispatchRow {
+  DispatchRow(recipient: String, count: Int, oldest: Int)
+}
+
+/// Shared return type for queries in this directory:
 ///   src/albedo/records/storage/mail/sql/awaiting_counts.sql
 ///   src/albedo/records/storage/mail/sql/owed_counts.sql
 pub type SessionCountRow {
@@ -88,6 +94,13 @@ fn crossed_row_decoder() -> decode.Decoder(CrossedRow) {
     reply_created:,
     reply_delivered:,
   ))
+}
+
+fn dispatch_row_decoder() -> decode.Decoder(DispatchRow) {
+  use recipient <- decode.field(0, decode.string)
+  use count <- decode.field(1, decode.int)
+  use oldest <- decode.field(2, decode.int)
+  decode.success(DispatchRow(recipient:, count:, oldest:))
 }
 
 fn session_count_row_decoder() -> decode.Decoder(SessionCountRow) {
@@ -876,26 +889,28 @@ pub fn receive(
   now now: Option(Int),
   id id: String,
   recipient recipient: String,
-) -> Result(List(String), String) {
+) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "UPDATE mail SET delivered_at = @now, payload = NULL, held_until = NULL WHERE id = @id AND recipient = @recipient AND delivered_at IS NULL AND dropped_at IS NULL RETURNING id AS id",
+    "UPDATE mail SET delivered_at = @now, payload = NULL, held_until = NULL WHERE id = @id AND recipient = @recipient AND delivered_at IS NULL AND dropped_at IS NULL RETURNING CAST(created_at AS INTEGER) AS created_at",
     on: db,
     with: [
       sqlight.nullable(sqlight.int, now),
       sqlight.text(id),
       sqlight.text(recipient),
     ],
-    expecting: decode.field(0, decode.string, decode.success),
+    expecting: decode.field(0, decode.int, decode.success),
   )
 }
 
 /// Generated from src/albedo/records/storage/mail/sql/recipients.sql
-pub fn recipients(db db: sqlight.Connection) -> Result(List(String), String) {
+pub fn recipients(
+  db db: sqlight.Connection,
+) -> Result(List(DispatchRow), String) {
   albedo_sqlite.rows(
-    "SELECT recipient AS recipient FROM mail WHERE delivered_at IS NULL AND dropped_at IS NULL AND deliver IN ('steer', 'wait', 'alone') AND recipient NOT IN (SELECT id FROM sessions WHERE stage = 'importing') AND NOT (kind IN ('task', 'request', 'message', 'result', 'unreviewed', 'webhook', 'event', 'job') AND ( EXISTS ( SELECT 1 FROM session_family WHERE session_family.session = mail.recipient AND session_family.closed_at IS NOT NULL ) OR EXISTS ( SELECT 1 FROM sessions WHERE sessions.id = mail.recipient AND sessions.peer_closed_at IS NOT NULL ) )) GROUP BY recipient ORDER BY MIN(created_at)",
+    "SELECT recipient AS recipient, CAST(COUNT(*) AS INTEGER) AS count, CAST(CASE WHEN typeof(MIN(created_at)) = 'integer' THEN MIN(created_at) ELSE 0 END AS INTEGER) AS oldest FROM mail WHERE delivered_at IS NULL AND dropped_at IS NULL AND deliver IN ('steer', 'wait', 'alone') AND recipient NOT IN (SELECT id FROM sessions WHERE stage = 'importing') AND NOT (kind IN ('task', 'request', 'message', 'result', 'unreviewed', 'webhook', 'event', 'job') AND ( EXISTS ( SELECT 1 FROM session_family WHERE session_family.session = mail.recipient AND session_family.closed_at IS NOT NULL ) OR EXISTS ( SELECT 1 FROM sessions WHERE sessions.id = mail.recipient AND sessions.peer_closed_at IS NOT NULL ) )) GROUP BY recipient ORDER BY MIN(created_at)",
     on: db,
     with: [],
-    expecting: decode.field(0, decode.string, decode.success),
+    expecting: dispatch_row_decoder(),
   )
 }
 

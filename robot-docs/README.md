@@ -96,6 +96,8 @@ follow [wiki authoring instructions](AGENTS.md) and
   request gate.
 - [Provider requests](provider-requests.md): transport, recorded attempts, and
   usage.
+- [Prometheus metrics](metrics.md): turn phases, model attempts, tools, kernels
+  and runtime pressure.
 - [Outbound proxies](network.md): direct or proxied outbound routes per service.
 - [Proxy](../extensions/proxy/README.md): OpenAI-compatible Chat Completions
   endpoint and request translation.

@@ -579,9 +579,10 @@ pub fn traces_in(
         session:,
         cell_ids:,
       ))
+      let decoder = journal.history_trace()
       use captured <- result.try(
         list.try_map(snapshots, fn(row) {
-          json.parse(row.payload, decode.dynamic)
+          json.parse(row.payload, decoder)
           |> result.map(fn(value) { #(row.cell_id, value) })
           |> result.replace_error("invalid saved transcript trace")
         }),

@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.parse
 from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, TypedDict
 
@@ -401,6 +402,36 @@ def download_media(url: str, api: str, proxy: albedo_proxy.Route | None) -> byte
     raise ValueError("discord redirected the download too many times")
 
 
+class CommandWork:
+    """One command's local work, never its arguments or result."""
+
+    def __init__(self) -> None:
+        self.started_ns = time.monotonic_ns()
+        self.requests = 0
+        self.rate_limits = 0
+        self.backoff_ns = 0
+
+    def snapshot(self) -> dict[str, int]:
+        limit = (1 << 53) - 1
+        return {
+            "elapsed_us": min((time.monotonic_ns() - self.started_ns) // 1000, limit),
+            "requests": min(self.requests, limit),
+            "rate_limits": min(self.rate_limits, limit),
+            "backoff_us": min(self.backoff_ns // 1000, limit),
+        }
+
+
+# Each stdin command runs in its own task. to_thread carries its context into
+# the REST worker without attributing gateway traffic or other commands to it.
+_command_work: ContextVar[CommandWork | None] = ContextVar("command_work", default=None)
+
+
+def _reply(request_id: object, *, ok: bool, **fields: object) -> None:
+    if work := _command_work.get():
+        fields["work_v1"] = work.snapshot()
+    emit({"type": "reply", "id": request_id, "ok": ok, **fields})
+
+
 class Rest:
     def __init__(self, base: str, token: str, proxy: albedo_proxy.Route | None) -> None:
         if urllib.parse.urlsplit(base).scheme not in {"http", "https"}:
@@ -430,6 +461,8 @@ class Rest:
         request.add_header("User-Agent", "DiscordBot (albedo, 1)")
         if data is not None:
             request.add_header("Content-Type", content_type)
+        if work := _command_work.get():
+            work.requests += 1
         try:
             with albedo_proxy_http.urlopen(request, self.proxy, timeout=30) as response:
                 status, raw, headers = (
@@ -455,6 +488,20 @@ class Rest:
             wait = float(headers["Retry-After"])
         return min(max(wait, 0.0), 60.0)
 
+    async def _backoff(self, parsed: object, headers: dict[str, str]) -> None:
+        work = _command_work.get()
+        if work is None:
+            await asyncio.sleep(self._retry_delay(parsed, headers))
+            return
+        work.rate_limits += 1
+        delay = self._retry_delay(parsed, headers)
+        start = time.monotonic_ns()
+        try:
+            await asyncio.sleep(delay)
+        finally:
+            # A mention lookup can time out mid-sleep and still send the text.
+            work.backoff_ns += time.monotonic_ns() - start
+
     @staticmethod
     def _error_message(parsed: object) -> str:
         message = parsed.get("message") if isinstance(parsed, dict) else None
@@ -472,7 +519,7 @@ class Rest:
                 self._once, method, path, body, files
             )
             if status == 429:
-                await asyncio.sleep(self._retry_delay(parsed, headers))
+                await self._backoff(parsed, headers)
                 continue
             if status >= 400:
                 code = parsed.get("code") if isinstance(parsed, dict) else None
@@ -1520,14 +1567,16 @@ class Bot:
             "catch_up": self.op_catch_up,
         }
         request_id = req.get("id")
-        try:
-            handler = handlers.get(str(req.get("op")))
-            if handler is None:
-                raise ValueError(f"unknown op: {req.get('op')}")
-            result = await handler(req)
-            emit({"type": "reply", "id": request_id, "ok": True, "result": result})
-        except Exception as error:  # noqa: BLE001 -- every command failure becomes an error reply
-            emit({"type": "reply", "id": request_id, "ok": False, "error": str(error)})
+        work = CommandWork() if req.get("measure_v1") is True else None
+        with _command_work.set(work):
+            try:
+                handler = handlers.get(str(req.get("op")))
+                if handler is None:
+                    raise ValueError(f"unknown op: {req.get('op')}")
+                result = await handler(req)
+                _reply(request_id, ok=True, result=result)
+            except Exception as error:  # noqa: BLE001 -- every command failure becomes an error reply
+                _reply(request_id, ok=False, error=str(error))
 
 
 async def read_commands(bot: Bot, tasks: set[asyncio.Task[None]]) -> None:

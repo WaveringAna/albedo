@@ -57,13 +57,8 @@ def read_daemon_packet(case: dict[str, object]) -> dict[str, object]:
         if not isinstance(seq, int) or isinstance(seq, bool):
             return {"outcome": "ack", "ack": ack if _is_int(ack) else None}
         frame = albedo_protocol.parse_incoming(message.get("frame"))
-        # Older senders can omit settings. The current daemon must send all
-        # of them, including explicit nulls, even when the reader has defaults.
-        if (
-            frame["type"] == "execute"
-            and frame.keys() != albedo_protocol.Execute.__annotations__.keys()
-        ):
-            raise ValueError("execute keys differ from the kernel contract")
+        if frame["type"] == "execute":
+            _check_execute_keys(frame)
     except (OSError, EOFError, TypeError, ValueError) as error:
         return {"outcome": "rejected", "error": f"{type(error).__name__}: {error}"}
     except Exception as error:  # noqa: BLE001  # the session thread would die on these
@@ -77,6 +72,16 @@ def read_daemon_packet(case: dict[str, object]) -> dict[str, object]:
         "frame": frame,
         "echo": b64(echo),
     }
+
+
+def _check_execute_keys(frame: albedo_protocol.Execute) -> None:
+    # Older senders can omit settings. The current daemon sends every setting,
+    # including explicit nulls, but opts into metrics with literal true only.
+    expected = set(albedo_protocol.Execute.__annotations__)
+    if frame.get("cell_metrics_v1") is not True:
+        expected.remove("cell_metrics_v1")
+    if frame.keys() != expected:
+        raise ValueError("execute keys differ from the kernel contract")
 
 
 def cast_str(value: object) -> str:

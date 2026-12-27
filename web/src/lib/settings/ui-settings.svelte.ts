@@ -1,4 +1,4 @@
-import { patchSettingsGroup, readSettingsGroup } from '../api';
+import { ApiError, patchSettingsGroup, readSettingsGroup } from '../api';
 import type { components } from '../api.gen';
 
 type UI = components['schemas']['UISettings'];
@@ -74,45 +74,83 @@ export function describeLiveOutput(
 class UISettings {
   name = $state('');
   liveOutput = $state<LiveOutput>(DEFAULT_LIVE_OUTPUT);
+  prometheus = $state<{
+    requested: boolean;
+    status: NonNullable<UI['prometheus_status']>;
+    restartRequired: boolean;
+  } | null>(null);
   etag = $state('');
-  error = $state('');
+  error = $state<{ message: string; failedName?: string } | null>(null);
   saving = $state(false);
   #revision = 0;
+  #patching = false;
 
   #take(value: UI, etag: string) {
     this.name = value.assistant_name ?? '';
     this.liveOutput = value.live_output ?? DEFAULT_LIVE_OUTPUT;
+    // A save changes the request, never this daemon's startup result. Older
+    // daemons omit both fields and cannot accept a metrics edit.
+    const { prometheus: requested, prometheus_status: status } = value;
+    this.prometheus =
+      typeof requested === 'boolean' && status
+        ? {
+            requested,
+            status,
+            restartRequired: requested !== (status === 'running'),
+          }
+        : null;
     this.etag = etag;
   }
 
   async refresh() {
     const revision = ++this.#revision;
+    // An invalidation can already be for a later write. Let the PATCH
+    // settle, then read once for all invalidations during that request.
+    if (this.#patching) return;
     try {
       const read = await readSettingsGroup<UI>('ui');
       if (revision !== this.#revision) return;
       this.#take(read.value, read.etag);
-      this.error = '';
+      this.error = null;
     } catch (error) {
-      if (revision === this.#revision) this.error = String(error);
+      if (revision === this.#revision) this.error = { message: String(error) };
     }
   }
 
   /** Saves against `etag`; on failure reads the group again and returns false. */
   async save(patch: UIPatch, etag = this.etag) {
+    const revision = ++this.#revision;
+    this.#patching = true;
     this.saving = true;
-    this.error = '';
+    this.error = null;
     try {
       const saved = await patchSettingsGroup<UI>('ui', etag, patch);
-      this.#revision++;
+      this.#patching = false;
       this.#take(saved.value, saved.etag);
+      if (revision !== this.#revision) await this.refresh();
       return true;
     } catch (error) {
+      this.#patching = false;
       await this.refresh();
-      this.error = String(error);
+      const message =
+        patch.prometheus !== undefined &&
+        error instanceof ApiError &&
+        error.status === 412 &&
+        this.prometheus
+          ? 'Settings changed elsewhere. Your metrics change wasn’t saved. Refresh only reloads settings. Review the switch and toggle it again if needed.'
+          : String(error);
+      this.error = { message, failedName: patch.assistant_name };
       return false;
     } finally {
       this.saving = false;
     }
+  }
+
+  // Errors are shared across windows, but only the rejected draft can retry.
+  recovery(draftName: string | null, saveName: () => Promise<void>) {
+    return draftName !== null && this.error?.failedName === draftName.trim()
+      ? { label: 'retry name', run: saveName }
+      : { label: 'refresh', run: () => this.refresh() };
   }
 
   saveName(name: string, etag: string) {

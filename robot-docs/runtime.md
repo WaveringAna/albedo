@@ -207,7 +207,8 @@ for the other. Kernel stops have two separate worker slots, and spare stops use
 preparation slots. The scheduler preserves the oldest eligible request within
 each class. Monitored `Work` tickets count active workers, including obsolete
 generations. Results require acknowledgment, and worker exits run the existing
-abandonment handlers.
+abandonment handlers. See [runtime metrics](metrics.md#runtime-pressure) for the
+separate reservation and worker populations.
 
 A composition observation never waits for its own session's preparation. A
 remote session's preparation refreshes the project mirror over SSH, which can

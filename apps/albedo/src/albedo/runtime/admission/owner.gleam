@@ -1,13 +1,16 @@
 //// Owner event loop, watcher sweeps, and reservation metric aggregation for
 //// `runtime/admission`.
 
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
+import albedo_clock
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process.{type Monitor, type Pid, type Subject}
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam/set
 
 /// How often the owner rescans rows without a wake.
@@ -51,6 +54,7 @@ pub type Owner(ticket) {
   Owner(
     runtime: Monitor,
     watches: Dict(Monitor, ticket),
+    next_sample_us: Option(Int),
     selector: process.Selector(OwnerEvent),
     list_rows: fn() -> List(SlotInfo(ticket)),
     clear_wake: fn() -> Nil,
@@ -90,16 +94,17 @@ pub fn loop(owner: Owner(ticket)) -> Nil {
     }
     Ok(Woken) -> {
       owner.clear_wake()
-      loop(Owner(..owner, watches: sweep(owner)))
+      loop(sweep(owner))
     }
-    Error(Nil) -> loop(Owner(..owner, watches: sweep(owner)))
+    Error(Nil) -> loop(sweep(owner))
   }
 }
 
-fn sweep(owner: Owner(ticket)) -> Dict(Monitor, ticket) {
+fn sweep(owner: Owner(ticket)) -> Owner(ticket) {
+  let rows = owner.list_rows()
+  let next_sample_us = sample(rows, metrics.timer(), owner.next_sample_us)
   let ordered =
-    owner.list_rows()
-    |> list.sort(fn(left, right) { int.compare(left.order, right.order) })
+    list.sort(rows, fn(left, right) { int.compare(left.order, right.order) })
   let live = set.from_list(list.map(ordered, fn(slot) { slot.ticket }))
   let retained =
     dict.filter(owner.watches, fn(watch, ticket) {
@@ -112,9 +117,46 @@ fn sweep(owner: Owner(ticket)) -> Dict(Monitor, ticket) {
       }
     })
   let watched = set.from_list(dict.values(retained))
-  list.fold(ordered, retained, fn(watches, slot) {
-    sweep_row(owner, watched, watches, slot)
-  })
+  let watches =
+    list.fold(ordered, retained, fn(watches, slot) {
+      sweep_row(owner, watched, watches, slot)
+    })
+  Owner(..owner, watches:, next_sample_us:)
+}
+
+/// The daemon has one admission owner. The listener starts later, so sample
+/// on the first enabled sweep and at most once a second thereafter. Only the
+/// current sweep's pre-forward metadata is needed, never another ETS read.
+pub fn sample(
+  rows: List(SlotInfo(ticket)),
+  now_us: Option(Int),
+  next_us: Option(Int),
+) -> Option(Int) {
+  case now_us, next_us {
+    None, _ -> None
+    Some(now), Some(next) if now < next -> next_us
+    Some(now), _ -> {
+      let timestamp = albedo_clock.system_seconds()
+      let #(occupied, waiting, oldest_us) =
+        list.fold(rows, #(0, 0, 0), fn(counts, slot) {
+          let #(used, queued, oldest) = counts
+          case slot.owned, slot.phase {
+            True, _ -> counts
+            False, Queued | False, Forwarded -> #(
+              used + 1,
+              queued + 1,
+              int.max(oldest, now - slot.since),
+            )
+            False, _ -> #(used + 1, queued, oldest)
+          }
+        })
+      metrics.set(metric.AdmissionOccupied, occupied)
+      metrics.set(metric.AdmissionWaiting, waiting)
+      metrics.set(metric.AdmissionOldestSeconds, oldest_us / 1_000_000)
+      metrics.set(metric.AdmissionTimestamp, timestamp)
+      Some(now + 1_000_000)
+    }
+  }
 }
 
 fn sweep_row(

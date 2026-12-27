@@ -354,6 +354,14 @@ only while `sdk_selection.deliverable` holds for their session and a non-empty
 token resolves through `ledger.resolve_token`, and starts none until the memory
 peer settles (see [peer discovery](#peer-discovery)).
 
+A helper request timeout stops the caller waiting, not an accepted POST. Check
+the intended destination. Empty history can race a pending send, so recheck
+later rather than treating absence as permission to resend. One send can issue
+several POSTs, and a partial failure can leave messages visible. With metrics
+enabled,
+[the cell trace](../../robot-docs/metrics.md#one-call-in-a-finished-cell) can
+show a late helper answer separately from the original timeout.
+
 The helper reconnects to the gateway with backoff, and every wait in an attempt
 has a bound: 15 seconds to connect, 30 for `HELLO`, 60 more for `READY` or
 `RESUMED`, two heartbeat intervals plus 10 seconds between messages once live

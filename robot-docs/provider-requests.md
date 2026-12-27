@@ -11,16 +11,16 @@ bodies.
 
 ## Turn stream metrics
 
-When [metrics are enabled](../docs/daemon-lifecycle.md#prometheus-metrics), the
-[model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) counts each
-Turn call to `upstream.stream`, including each retry. Account rotation and
-socket resends inside a call share its attempt. Auxiliary requests, proxy
-traffic and external agents are outside this population. The only protocol
+When [metrics are enabled](../docs/daemon-lifecycle.md#prometheus-metrics),
+[`provider_attempt.run`](../apps/albedo/src/albedo/agent/model_loop/loop/provider_attempt.gleam)
+counts each Turn call to `upstream.stream`, including each retry. Account
+rotation and socket resends inside a call share its attempt. Auxiliary requests,
+proxy traffic and external agents are outside this population. The only protocol
 labels are `api_protocol="responses"` and `api_protocol="chat_completions"`.
 They identify API compatibility.
 
 - `albedo_session_model_attempt_starts_total` counts calls that reached the
-  stream after the restart and publication checks.
+  stream after publication, restart and cache checks.
 - `albedo_session_model_attempts_in_flight` counts tracked calls with live
   owners. A killed worker leaves its start without a terminal observation.
 - `albedo_session_model_attempt_outcomes_total` counts the result after the
@@ -30,19 +30,26 @@ They identify API compatibility.
   from stream start to the first nonempty `TextDelta` before publication checks.
   Thinking, tool arguments and textless calls contribute no sample. This
   measures receipt at the loop. It cannot establish browser delivery or provider
-  token timing. Buckets end at 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60 and
-  120 seconds, plus infinity.
+  token timing. Buckets end at 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120,
+  300 and 600 seconds, plus infinity.
+- `albedo_session_model_first_head_duration_seconds` stops at the first
+  `Responded` event the loop receives. A refusal may precede success on a
+  different account. This is not the first byte on the socket. The
+  [HTTP transport](../packages/albedo_model_stream/src/albedo_model_stream/http.gleam)
+  can withhold a head while trying recovery. A stream without that event
+  contributes no sample.
+- `albedo_session_model_attempt_duration_seconds` ends at the observed result
+  after the gate, including errors, cancellations and tool-only successes. First
+  head and full attempts use the same protocol labels and buckets as first text.
+- `albedo_session_model_retries_total` counts numbered Turn attempts after the
+  first that reach the stream, including resumptions. A new request with a fresh
+  retry budget is not itself a retry.
+  `albedo_model_retry_backoff_duration_seconds` measures the actual wait for
+  [Turn retries](../apps/albedo/src/albedo/agent/model_loop/loop/retry.gleam).
+  Cancellation can end a wait early and prevent the next attempt entirely.
 
-The [registry](../apps/albedo/src/albedo/observation/metrics.gleam) resets at
-daemon startup without replaying history.
-`albedo_metrics_start_timestamp_seconds` dates initialization and
-`albedo_metrics_collection_timestamp_seconds` dates the live read. Samples can
-change between counter reads. Producers queue no messages. At 256 occupied
-attempt slots a new start increments `albedo_metrics_dropped_attempts_total` and
-contributes only to starts. One collection at a time reads seven families (47
-series) with a 250 ms deadline and an 8192-byte response limit. Busy, failed,
-timed-out and oversized collections return HTTP 503. No stale snapshot or
-synthetic zero replaces them.
+See [Prometheus metrics](metrics.md) for registry limits, dropped attempts,
+preparation, sizing, tool calls and the lifetime of a whole turn.
 
 ## Account rotation
 
@@ -294,7 +301,8 @@ accepted timeout ends the call. When an intervening attempt breaks after
 streaming output, the resumed call carries forward both the attempt number and
 the accepted-timeout count. A successful response starts a fresh budget for the
 next model step. See
-[`retry_stream` and `go_on`](../apps/albedo/src/albedo/agent/model_loop/loop.gleam).
+[`retry_stream`](../apps/albedo/src/albedo/agent/model_loop/loop/retry.gleam)
+and [`go_on`](../apps/albedo/src/albedo/agent/model_loop/loop.gleam).
 
 ## Transport
 

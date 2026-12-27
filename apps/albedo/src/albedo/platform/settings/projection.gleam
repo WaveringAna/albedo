@@ -3,6 +3,7 @@
 //// versions and hand edits can exceed the bounds of the public settings view.
 
 import albedo/platform/settings/live_output
+import albedo/platform/settings/metrics_settings
 import albedo_model as types
 import albedo_sdk/context_limits
 import albedo_sdk/credential_store
@@ -43,6 +44,7 @@ type UI {
     web_allow: List(String),
     proxy_allow: List(String),
     live_output: live_output.Mode,
+    prometheus: Bool,
   )
 }
 
@@ -69,7 +71,10 @@ fn nonempty(value: Dynamic) -> Dynamic {
   }
 }
 
-pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
+pub fn ui_group(
+  picker: Dynamic,
+  status: metrics_settings.Status,
+) -> Result(Dynamic, Error) {
   let text = {
     use text <- decode.then(decode.string)
     case
@@ -103,6 +108,14 @@ pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
       live_output.default_mode,
       live_output.decoder(),
     )
+    // Only absence inherits the operator opt-in. Show bad saved data as off
+    // so clients can still read notices and repair it with a boolean PATCH.
+    use prometheus <- decode.optional_field(
+      "prometheus",
+      status == metrics_settings.Running
+        || status == metrics_settings.BindFailed,
+      decode.one_of(decode.bool, [decode.success(False)]),
+    )
     decode.success(UI(
       assistant_name,
       thinking,
@@ -111,6 +124,7 @@ pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
       web_allow,
       proxy_allow,
       mode,
+      prometheus,
     ))
   }
   use ui <- result.try(
@@ -138,6 +152,8 @@ pub fn ui_group(picker: Dynamic) -> Result(Dynamic, Error) {
             dynamic.list(list.map(ui.proxy_allow, dynamic.string)),
           ),
           #("live_output", dynamic.string(live_output.name(ui.live_output))),
+          #("prometheus", dynamic.bool(ui.prometheus)),
+          #("prometheus_status", dynamic.string(metrics_settings.name(status))),
         ]),
       )
   }
@@ -148,6 +164,7 @@ pub fn groups(
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
   chats: fn(String) -> Bool,
+  status: metrics_settings.Status,
 ) -> Result(Dynamic, Error) {
   use config <- result.try(
     dict.get(documents, "config.json") |> result.replace_error(InvalidSection),
@@ -177,7 +194,7 @@ pub fn groups(
   )
   use composition <- result.try(composition_groups(documents, mcp))
   use models <- result.try(model_settings(extensions))
-  use ui <- result.try(ui_group(picker))
+  use ui <- result.try(ui_group(picker, status))
   let providers =
     view.object([
       #("default_profile", nonempty(value(named, "active", view.null()))),

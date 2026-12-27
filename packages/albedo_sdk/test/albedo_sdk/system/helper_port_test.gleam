@@ -1,12 +1,15 @@
 //// Tests for `albedo_sdk/helper_port`: pre-handshake crash handling, bounded
 //// incomplete line accumulation and recovery, synchronous `close`, and a
-//// `kill` that ends a helper too stuck to exit on its own.
+//// `kill` that ends a helper too stuck to exit on its own. Only the live
+//// reader can test timeout cancellation against duplicate and late replies.
 
 import albedo_clock
 import albedo_ports/subprocess
 import albedo_property
 import albedo_property/poll
+import albedo_protect
 import albedo_sdk/helper_port
+import albedo_sdk/helper_trace
 import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -126,6 +129,198 @@ pub fn oversized_pipe_line_and_sync_close_recover_cleanly_test() -> Nil {
   assert !process.is_alive(pid)
   // Repeated close is idempotent.
   helper_port.close(helper)
+}
+
+// The reader gets the delayed replies, including duplicates, before the next
+// call's own answer. That answer is a barrier, not a race against a sleep.
+fn with_reply_pipe(run: fn(helper_port.Helper) -> Nil) -> Nil {
+  let assert Ok(python) = subprocess.on_path("python3")
+  let script =
+    "
+import json, sys
+held = []
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['op'] == 'plain':
+        assert 'measure_v1' not in req
+    else:
+        assert req['measure_v1'] is True
+    reply = dict(type='reply', id=req['id'], ok=req.get('ok', True),
+                 result=req.get('index', -1), error='refused')
+    if 'work' in req:
+        reply['work_v1'] = req['work']
+    if req['op'] == 'hold':
+        held.append(reply)
+        continue
+    for old in reversed(held):
+        print(json.dumps(old))
+        print(json.dumps(old))
+    held.clear()
+    print(json.dumps(reply))
+"
+  let unsolicited = process.new_subject()
+  let assert Ok(helper) =
+    helper_port.open_command(python, ["-u", "-c", script], 65_536, fn(line) {
+      process.send(unsolicited, line)
+    })
+  albedo_protect.finally(fn() { run(helper) }, fn() {
+    helper_port.close(helper)
+  })
+  assert process.receive(unsolicited, 0) == Error(Nil)
+}
+
+fn work_fields(n: Int) -> List(#(String, json.Json)) {
+  [
+    #("elapsed_us", json.int(n)),
+    #("requests", json.int(3)),
+    #("rate_limits", json.int(1)),
+    #("backoff_us", json.int(0)),
+  ]
+}
+
+pub fn work_is_optional_and_never_changes_the_answer_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(30)
+  use helper <- with_reply_pipe
+  let late = process.new_subject()
+  albedo_property.run(6, qcheck.bounded_int(0, 1000), fn(n) {
+    use ok <- list.each([True, False])
+    let valid = work_fields(n)
+    let assert [_, ..rest] = valid
+    let cases = [
+      #([], None),
+      #(valid, Some(helper_trace.Work(n, 3, 1, 0))),
+      #(
+        work_fields(9_007_199_254_740_991),
+        Some(helper_trace.Work(9_007_199_254_740_991, 3, 1, 0)),
+      ),
+      #(work_fields(9_007_199_254_740_992 + n), None),
+      #(work_fields(-1 - n), None),
+      #(rest, None),
+      #([#("elapsed_us", json.bool(True)), ..rest], None),
+      #([#("extra", json.int(n)), ..valid], None),
+    ]
+    use #(fields, expected) <- list.each(cases)
+    helper_trace.begin(fn(kind, _, _) { process.send(late, kind) })
+    let work = case fields {
+      [] -> []
+      _ -> [#("work", json.object(fields))]
+    }
+    let reply =
+      helper_port.call(
+        helper,
+        [#("op", json.string("call")), #("ok", json.bool(ok)), ..work],
+        10_000,
+      )
+    let assert Some(span) = helper_trace.finish()
+    assert span.before_us >= 0 && span.wait_us >= 0
+    assert span.work == expected
+    case ok {
+      True -> {
+        let assert Ok(value) = reply
+        assert decode.run(value, decode.int) == Ok(-1)
+        assert span.outcome == helper_trace.Answered
+      }
+      False -> {
+        assert reply == Error("refused")
+        assert span.outcome == helper_trace.Refused
+      }
+    }
+  })
+  let assert Ok(value) =
+    helper_port.call(
+      helper,
+      [
+        #("op", json.string("plain")),
+        #("work", json.object(work_fields(1))),
+      ],
+      10_000,
+    )
+  assert decode.run(value, decode.int) == Ok(-1)
+  assert helper_trace.finish() == None
+  helper_port.close(helper)
+  helper_trace.begin(fn(kind, _, _) { process.send(late, kind) })
+  let assert Error(_) = helper_port.call(helper, [], 10_000)
+  let assert Some(helper_trace.Span(
+    outcome: helper_trace.Unavailable,
+    work: None,
+    ..,
+  )) = helper_trace.finish()
+  assert process.receive(late, 0) == Error(Nil)
+}
+
+pub fn timeouts_observe_only_their_own_first_late_reply_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(30)
+  use helper <- with_reply_pipe
+  let late = process.new_subject()
+  // Fill the reader's budget plus one. The oldest must be evicted even
+  // before the helper answers anything, and must not be reported again.
+  let waits =
+    list.repeat(Nil, helper_port.max_late + 1)
+    |> list.index_map(fn(_, index) {
+      helper_trace.begin(fn(kind, elapsed, work) {
+        process.send(late, #(index, kind, elapsed, work))
+        case index == helper_port.max_late {
+          True -> panic as "failed observer"
+          False -> Nil
+        }
+      })
+      let ok = index % 2 == 0
+      let fields = [
+        #("op", json.string("hold")),
+        #("index", json.int(index)),
+        #("ok", json.bool(ok)),
+        #("work", json.object(work_fields(index))),
+      ]
+      assert helper_port.call(helper, fields, 0)
+        == Error("timed out waiting for the helper process")
+      let assert Some(helper_trace.Span(
+        wait_us: wait,
+        outcome: helper_trace.TimedOut,
+        work: None,
+        ..,
+      )) = helper_trace.finish()
+      #(index, wait, ok)
+    })
+  let assert Ok(#(0, helper_trace.Evicted, _, None)) =
+    process.receive(late, 10_000)
+  let assert Ok(value) =
+    helper_port.call(helper, [#("op", json.string("plain"))], 10_000)
+  assert decode.run(value, decode.int) == Ok(-1)
+  list.each(list.reverse(list.drop(waits, 1)), fn(expected) {
+    let #(index, wait, ok) = expected
+    let assert Ok(#(seen, kind, elapsed, work)) = process.receive(late, 0)
+    assert seen == index
+    assert elapsed >= wait
+    assert work == Some(helper_trace.Work(index, 3, 1, 0))
+    assert kind
+      == case ok {
+        True -> helper_trace.LateSuccess
+        False -> helper_trace.LateError
+      }
+  })
+  helper_port.close(helper)
+  assert process.receive(late, 0) == Error(Nil)
+}
+
+// Force the interleaving a pipe cannot reliably schedule: the caller's
+// receive expires, but before it can record the timeout the reader replies.
+pub fn a_reply_racing_cancellation_still_counts_as_late_test() -> Nil {
+  let late = process.new_subject()
+  let frame = json.object([#("work_v1", json.object(work_fields(7)))])
+  let assert Ok(reply) = json.parse(json.to_string(frame), decode.dynamic)
+  helper_trace.begin(fn(kind, _, work) { process.send(late, #(kind, work)) })
+  let assert Some(wait) = helper_trace.start()
+  helper_trace.reply(wait, True, reply)
+  assert process.receive(late, 0) == Error(Nil)
+  helper_trace.timed_out(wait)
+  let assert Some(helper_trace.Span(
+    outcome: helper_trace.TimedOut,
+    work: None,
+    ..,
+  )) = helper_trace.finish()
+  assert process.receive(late, 0)
+    == Ok(#(helper_trace.LateSuccess, Some(helper_trace.Work(7, 3, 1, 0))))
+  assert process.receive(late, 0) == Error(Nil)
 }
 
 pub fn kill_ends_a_helper_that_ignores_stdin_test() -> Nil {

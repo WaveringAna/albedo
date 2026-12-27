@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal, TypedDict, overload
 
+import albedo_cell_metrics
 import albedo_hook as hook
 import albedo_resources
 from albedo_api import (
@@ -192,7 +193,7 @@ class Agent:
             raise PermissionError(
                 "only agents.self.spawn(...) starts children: you spawn your own"
             )
-        selection = _selection(model, prompts, assistant_name)
+        selection = _checked_selection("spawn", model, prompts, assistant_name)
         _require_non_empty_str("task", task)
         _require_non_empty_str("name", name)
         checked_effort = _optional_non_empty_str("effort", effort)
@@ -377,6 +378,26 @@ def _agent(raw: dict[str, object]) -> Agent:
     )
 
 
+def _checked_selection(
+    operation: Literal["spawn", "start"],
+    model: str | None,
+    prompts: PromptLike | None,
+    assistant_name: str | None,
+) -> dict[str, object]:
+    observation = albedo_cell_metrics.current.get()
+    if observation is None:
+        return _selection(model, prompts, assistant_name)
+    try:
+        selection = _selection(model, prompts, assistant_name)
+    except TypeError, ValueError:
+        observation.selection(
+            operation, "missing" if model is None and prompts is None else "invalid"
+        )
+        raise
+    observation.selection(operation, "ok")
+    return selection
+
+
 def _selection(
     model: str | None, prompts: PromptLike | None, assistant_name: str | None
 ) -> dict[str, object]:
@@ -534,7 +555,7 @@ class Agents:
         `tier` works as in agents.self.spawn.
         `worktree=True` runs it in a fresh worktree of the repository at `cwd`
         (default yours), a Worktree runs it in that one."""
-        selection = _selection(model, prompts, assistant_name)
+        selection = _checked_selection("start", model, prompts, assistant_name)
         if not all(isinstance(value, str) and value.strip() for value in (task, name)):
             raise TypeError("task and name must be non-empty strings")
         if effort is not None and (not isinstance(effort, str) or not effort.strip()):

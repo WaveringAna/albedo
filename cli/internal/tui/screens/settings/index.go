@@ -31,6 +31,7 @@ const (
 	ExtensionFields    Destination = "all settings"
 	TerminalDisplay    Destination = "terminal display"
 	ChatDisplay        Destination = "chat display"
+	PrometheusMetrics  Destination = "Prometheus metrics"
 )
 
 type Index struct {
@@ -166,6 +167,7 @@ func (m *Index) setDestinations(hasSession bool) {
 		add("agent", ExtensionDirectory, "configure an extension or browse all settings")
 		add("preferences", TerminalDisplay, "appearance and behavior in this terminal", "model names", "session filter")
 		add("preferences", ChatDisplay, "sender labels and live output shared across clients", "assistant name", "live output", "streaming")
+		add("preferences", PrometheusMetrics, "opt in to loopback metrics on shared daemon restart", "observability")
 	}
 	for _, pane := range m.panes {
 		addRow("", "extension/"+pane.Owner, pane.Label, pane.Description, pane.Owner)

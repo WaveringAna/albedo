@@ -17,8 +17,15 @@ owns attachment and compatibility checks.
 
 ## Prometheus metrics
 
-Metrics are off by default. To enable them, set both variables in the daemon's
-environment before startup, then restart the daemon.
+Metrics are off by default. In the terminal, open `/settings` and choose
+**Prometheus metrics**. In the WebUI, open **settings → appearance**. Both
+controls save the same daemon-wide preference. The switch shows the requested
+state. The text beside it tells you what happened at the last daemon start.
+
+**Restart the daemon to apply a change**, including turning metrics off. A
+running listener continues serving until then. Restarting clears the counters.
+Before turning metrics on, supply both variables to the daemon process at each
+start, not to the browser or a client attached to an existing daemon.
 
 - Set `ALBEDO_METRICS_PORT` to a free, fixed TCP port from 1 through 65535.
 - Set `ALBEDO_METRICS_TOKEN` to a separate random secret of 32 to 256 ASCII
@@ -26,6 +33,26 @@ environment before startup, then restart the daemon.
   with `python3 -c 'import secrets; print(secrets.token_hex(32))'`. Store the
   same secret in a private file readable by Prometheus. Never give Prometheus
   the daemon token or `daemon.json`.
+
+With no saved preference, a valid pair enables metrics even on first launch. Use
+`albedo daemon status` to identify who starts the daemon. For a standalone
+daemon, let active work finish, run `albedo daemon --stop`, then run
+`albedo daemon` with both variables exported.
+
+For a managed service, check with the service owner before enabling metrics.
+Exporting variables in the client shell or rerunning the installer does not
+restart the service. On [Linux](#linux-services-installed-by-the-cli), the CLI
+installer does not copy either variable into the unit. Do not add them with
+`Environment=`, `EnvironmentFile=` or a custom drop-in. The CLI's
+[ownership checks](../cli/internal/platform/loginservice/daemon.go) reject these
+changes and can block lifecycle commands even if attachment works.
+
+An explicit off takes precedence over both variables. Saving on without the
+variables does not start a listener. If startup reports missing or invalid
+configuration, check both variables and that `picker.json` is readable. For a
+bind failure, free the configured port or choose another. Restart, then check
+`up` in Prometheus. Settings never return the port or bearer. See the
+[operator guide](metrics.md) for queries.
 
 For a local Prometheus server and port 9384, add this job to `scrape_configs`:
 
@@ -48,8 +75,23 @@ metrics. It never searches for an alternate metrics port.
 
 Monitor Prometheus `up` for failed scrapes. A successful scrape establishes that
 the registry answered. It says nothing about kernel or provider health. See
-[Turn stream metrics](../robot-docs/provider-requests.md#turn-stream-metrics)
-for coverage, limits and reset behavior.
+[Prometheus metrics](../robot-docs/metrics.md) for coverage of turns, model
+calls, tools, cells, storage, schedules and daemon pressure, including limits
+and reset behavior. To compare the time spent waiting for tools with time spent
+on model calls, graph the following rates separately. They measure seconds of
+work per second across sessions, not fractions of a turn.
+
+```promql
+rate(albedo_tool_wait_duration_seconds_sum[5m])
+```
+
+```promql
+sum by (job, instance) (rate(albedo_session_model_attempt_duration_seconds_sum[5m]))
+```
+
+For tool failures, group `rate(albedo_tool_outcomes_total[5m])` by `outcome`. A
+blocked call and a tool returning an error are different outcomes. A tool call
+can run many Python operations, including ones whose errors the code catches.
 
 ## Connection flow
 

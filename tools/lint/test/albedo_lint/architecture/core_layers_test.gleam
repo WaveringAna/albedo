@@ -474,7 +474,7 @@ pub fn run(root: String) -> Nil {
 // Exercise the full order in both directions, including imports between
 // a subsystem's nested modules and its top-level module.
 const tiers = [
-  ["generated"],
+  ["generated", "telemetry"],
   [
     "platform/accounts",
     "platform/bus",

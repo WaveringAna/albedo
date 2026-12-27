@@ -4,6 +4,8 @@ import albedo_clock
 import albedo_env/log
 import albedo_ports
 import albedo_process
+import albedo_process/actor_call
+import albedo_sdk/helper_trace.{type Wait}
 import albedo_sdk/host_resources
 import gleam/bit_array
 import gleam/bool
@@ -27,8 +29,12 @@ pub opaque type Helper {
 type Outcome =
   Result(Dynamic, String)
 
+type Pending {
+  Pending(reply: Subject(Outcome), wait: Option(Wait))
+}
+
 type Command {
-  Call(fields: List(#(String, json.Json)), reply: Subject(Outcome))
+  Call(fields: List(#(String, json.Json)), pending: Pending)
   Cancel(reply: Subject(Outcome))
   Notify(List(#(String, json.Json)))
   Close
@@ -46,10 +52,15 @@ type Reader {
     port: Port,
     on_line: fn(String) -> Nil,
     next: Int,
-    pending: Dict(Int, Subject(Outcome)),
+    pending: Dict(Int, Pending),
+    late: List(#(Int, Wait)),
     lines: LineBuffer,
   )
 }
+
+/// Maximum cancelled observations per reader, oldest evicted first.
+@internal
+pub const max_late = 64
 
 /// How long `open` waits for the port to open.
 const open_timeout = 10_000
@@ -171,7 +182,7 @@ fn start(
             })
           read(
             selector,
-            Reader(port, on_line, 1, dict.new(), empty_line_buffer()),
+            Reader(port, on_line, 1, dict.new(), [], empty_line_buffer()),
           )
         }
       }
@@ -192,18 +203,9 @@ fn read(selector: process.Selector(Event), reader: Reader) -> Nil {
         Error(Nil) -> shut(reader)
       }
     }
-    Commanded(Call(fields, reply)) ->
-      read(selector, request(reader, fields, reply))
-    Commanded(Cancel(reply)) ->
-      read(
-        selector,
-        Reader(
-          ..reader,
-          pending: dict.filter(reader.pending, fn(_, waiting) {
-            waiting != reply
-          }),
-        ),
-      )
+    Commanded(Call(fields, pending)) ->
+      read(selector, request(reader, fields, pending))
+    Commanded(Cancel(reply)) -> read(selector, cancel(reader, reply))
     Ported(message) ->
       case message {
         albedo_ports.LineData(chunk, False) ->
@@ -289,9 +291,44 @@ fn shut(reader: Reader) -> Nil {
 }
 
 fn fail_pending(reader: Reader) -> Nil {
-  dict.each(reader.pending, fn(_, reply) {
-    process.send(reply, Error("the helper process exited"))
-  })
+  dict.each(reader.pending, fn(_, waiting) { fail(waiting) })
+  list.each(reader.late, fn(entry) { helper_trace.evict(entry.1) })
+}
+
+fn fail(waiting: Pending) -> Nil {
+  case waiting.wait {
+    Some(wait) -> helper_trace.evict(wait)
+    None -> Nil
+  }
+  process.send(waiting.reply, Error("the helper process exited"))
+}
+
+// Cancel withdraws only the reply address, not the helper's work. Keep
+// neither that address nor the request in the bounded late-reply list.
+fn cancel(reader: Reader, reply: Subject(Outcome)) -> Reader {
+  let found =
+    dict.fold(reader.pending, Error(Nil), fn(found, id, waiting) {
+      case waiting.reply == reply {
+        True -> Ok(#(id, waiting.wait))
+        False -> found
+      }
+    })
+  use match <- result_or(found, reader)
+  let #(id, wait) = match
+  let pending = dict.delete(reader.pending, id)
+  case wait {
+    None -> Reader(..reader, pending:)
+    Some(wait) -> {
+      let keep = case reader.late, list.length(reader.late) >= max_late {
+        [#(_, oldest), ..rest], True -> {
+          helper_trace.evict(oldest)
+          rest
+        }
+        late, _ -> late
+      }
+      Reader(..reader, pending:, late: list.append(keep, [#(id, wait)]))
+    }
+  }
 }
 
 type Reply {
@@ -323,28 +360,45 @@ fn reply_decoder() -> decode.Decoder(Reply) {
 /// A reply answers its pending request; every other line goes to `on_line`.
 fn line_from(reader: Reader, line: BitArray) -> Reader {
   use text <- result_or(bit_array.to_string(line), reader)
-  let kind =
+  let parsed =
     json.parse(text, {
       use kind <- decode.optional_field("type", "", decode.string)
-      decode.success(kind)
+      decode.map(decode.dynamic, fn(frame) { #(kind, frame) })
     })
-  case kind {
+  case parsed {
     Error(_) -> reader
-    Ok("reply") ->
-      case json.parse(text, reply_decoder()) {
-        Ok(Reply(Some(id), outcome)) ->
-          case dict.get(reader.pending, id) {
-            Ok(waiting) -> {
-              process.send(waiting, outcome)
-              Reader(..reader, pending: dict.delete(reader.pending, id))
-            }
-            Error(_) -> reader
-          }
-        _ -> reader
-      }
+    Ok(#("reply", frame)) -> {
+      use reply <- result_or(decode.run(frame, reply_decoder()), reader)
+      use id <- result_or(option.to_result(reply.id, Nil), reader)
+      deliver(reader, id, reply.outcome, frame)
+    }
     Ok(_) -> {
       reader.on_line(text)
       reader
+    }
+  }
+}
+
+fn deliver(
+  reader: Reader,
+  id: Int,
+  outcome: Outcome,
+  frame: Dynamic,
+) -> Reader {
+  case dict.get(reader.pending, id) {
+    Ok(waiting) -> {
+      case waiting.wait {
+        Some(wait) -> helper_trace.reply(wait, result.is_ok(outcome), frame)
+        None -> Nil
+      }
+      process.send(waiting.reply, outcome)
+      Reader(..reader, pending: dict.delete(reader.pending, id))
+    }
+    Error(_) -> {
+      use popped <- result_or(list.key_pop(reader.late, id), reader)
+      let #(wait, late) = popped
+      helper_trace.reply(wait, result.is_ok(outcome), frame)
+      Reader(..reader, late:)
     }
   }
 }
@@ -364,7 +418,7 @@ fn result_or(value: Result(a, e), default: b, next: fn(a) -> b) -> b {
 fn request(
   reader: Reader,
   fields: List(#(String, json.Json)),
-  reply: Subject(Outcome),
+  waiting: Pending,
 ) -> Reader {
   let id = reader.next
   let line = json.to_string(json.object([#("id", json.int(id)), ..fields]))
@@ -373,10 +427,10 @@ fn request(
       Reader(
         ..reader,
         next: id + 1,
-        pending: dict.insert(reader.pending, id, reply),
+        pending: dict.insert(reader.pending, id, waiting),
       )
     Error(Nil) -> {
-      process.send(reply, Error("the helper process exited"))
+      fail(waiting)
       reader
     }
   }
@@ -389,24 +443,33 @@ pub fn call(
   fields: List(#(String, json.Json)),
   timeout: Int,
 ) -> Result(Dynamic, String) {
-  let reply = process.new_subject()
-  let monitor = process.monitor(helper.pid)
-  process.send(helper.commands, Call(fields, reply))
+  let wait = helper_trace.start()
+  let fields = case wait {
+    Some(_) -> [#("measure_v1", json.bool(True)), ..fields]
+    None -> fields
+  }
+  // Retire the alias even if the reader sent a payload concurrently with
+  // the timeout. No late reply can stay in the caller's mailbox.
+  use reply, monitor <- actor_call.with_reply(helper.pid)
+  process.send(helper.commands, Call(fields, Pending(reply, wait)))
   let selector =
     process.new_selector()
-    |> process.select(reply)
-    |> process.select_specific_monitor(monitor, fn(_) {
-      Error("the helper process is not running")
-    })
+    |> process.select_map(reply, Some)
+    |> process.select_specific_monitor(monitor, fn(_) { None })
   case process.selector_receive(selector, timeout) {
-    Ok(outcome) -> {
-      process.demonitor_process(monitor)
-      outcome
+    Ok(answer) -> {
+      case wait {
+        Some(wait) -> helper_trace.received(wait, option.is_some(answer))
+        None -> Nil
+      }
+      option.unwrap(answer, Error("the helper process is not running"))
     }
     Error(Nil) -> {
-      process.demonitor_process(monitor)
+      case wait {
+        Some(wait) -> helper_trace.timed_out(wait)
+        None -> Nil
+      }
       process.send(helper.commands, Cancel(reply))
-      let _drained = process.receive(reply, 0)
       Error("timed out waiting for the helper process")
     }
   }

@@ -5,6 +5,8 @@ import albedo/assembly/composition/composition
 import albedo/kernel as python
 import albedo/kernel/execution/tool as cell_tool
 import albedo/runtime/state as runtime_state
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_model as types
 import albedo_sdk/extension
 import albedo_sdk/store
@@ -63,7 +65,8 @@ pub fn invoke(
 ) -> Result(#(types.Input, Bool), String) {
   use _ <- result.try(owned_by(runtime, session.owner))
   case tool_call(runtime, session, Some(turn), call, images, clip_room) {
-    Error(_) ->
+    Error(_) -> {
+      metrics.count(metric.ToolUnknown)
       Ok(#(
         refusal(
           call,
@@ -71,15 +74,24 @@ pub fn invoke(
         ),
         True,
       ))
+    }
     Ok(#(tool, context)) ->
       case extension.invoke(tool, context, call.arguments) {
-        Ok(output) ->
+        Ok(output) -> {
+          metrics.count(case output.failed {
+            True -> metric.ToolFailed
+            False -> metric.ToolSucceeded
+          })
           Ok(#(
             types.ToolOutput(call.id, output.text, output.images),
             output.failed,
           ))
+        }
         // A refusal is this call's answer; only `Fatal` ends the turn.
-        Error(extension.Refused(message)) -> Ok(#(refusal(call, message), True))
+        Error(extension.Refused(message)) -> {
+          metrics.count(metric.ToolRefused)
+          Ok(#(refusal(call, message), True))
+        }
         Error(extension.Fatal(message)) -> Error(message)
       }
   }
@@ -99,6 +111,7 @@ pub fn as_cell(
   case !declared(call.name) && declared(cell_tool.name) && binding(call.name) {
     False -> call
     True -> {
+      metrics.count(metric.ToolRewritten)
       let code = json.object([#("code", json.string(binding_cell(call)))])
       types.ToolCall(
         ..call,

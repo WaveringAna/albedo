@@ -478,12 +478,15 @@ A closed connection's finished jobs leave the book.
 
 ## Unresponsive kernels
 
-While a kernel has work, the
-[driver](../apps/albedo/src/albedo/kernel/driver.gleam) sends it a `{"ping": n}`
-every 5 seconds. Work means a cell someone waits for, cells the kernel reported
-live, backgrounded cells, or a hello still owed after a daemon restart. The
-link's reader thread responds with `{"pong": n}` whenever it can take the GIL.
-After three unanswered pings,
+While a connected kernel has work, the
+[driver](../apps/albedo/src/albedo/kernel/driver/owner.gleam) checks it every 5
+seconds. Work means a cell someone waits for, cells the kernel reported live,
+backgrounded cells, or a hello still owed after a daemon restart. A
+[probe tick](../apps/albedo/src/albedo/kernel/driver/driver_probes.gleam) sends
+`{"ping": n}` only when no ping is outstanding. The link's reader thread
+responds with `{"pong": n}` whenever it can take the GIL. An unanswered tick is
+not another ping (see [probe metrics](metrics.md#kernel-probes)). After three
+unanswered ticks,
 [`wedge.classify`](../apps/albedo/src/albedo/kernel/process/wedge.gleam) judges
 the process from two samples that
 [`process_probe`](../apps/albedo/src/albedo/kernel/process/process_probe.gleam)
@@ -676,11 +679,13 @@ After changing a daemon request in `Incoming`, run
 constructors and encoder branches in
 [`wire.gleam`](../apps/albedo/src/albedo/kernel/protocol/wire.gleam) from those
 same classes. Classify new tags in the generator. Replies and interrupts keep
-their handwritten encoders. The daemon supplies all `execute` settings, even
-those the kernel accepts as absent. It sends `null` for absent `max_fps` and
-`hook_scope.names`, but omits absent `job_read.offset` and `restore.originals`.
-Run the [kernel frame contract](testing.md#cross-language-contracts) to check
-both readers.
+their handwritten encoders. The daemon supplies every `execute` setting except
+`cell_metrics_v1`, which it sends only as `true` on opt-in. It sends `null` for
+absent `turn`, `max_fps` and `hook_scope.names`, but omits absent
+`job_read.offset` and `restore.originals`. The kernel accepts an omitted `turn`
+from older daemons. Run the
+[kernel frame contract](testing.md#cross-language-contracts) to check both
+readers.
 
 The checks are read from the `TypedDict` classes themselves. Each class in the
 `Incoming` and `RemoteMessage` unions is compiled once, keyed by its `type`,
@@ -735,6 +740,11 @@ Reserve `unobserved()` for work that should leave no trace.
 Importing a module is not one of a cell's activities. Python's import system
 opens each module's source, bytecode and directory itself, and the trace skips
 what it opens. A cell that opens such a file itself still records the read.
+
+With metrics on, [selected host calls](metrics.md#one-call-in-a-finished-cell)
+can add temporary session-local timings to `cells.trace`. These ride beside the
+public trace on the wire and are not saved in the journal. A timeout does not
+cancel a remote effect. Inspect external state before repeating a write.
 
 A cell's trace records a diff for each file it changed, up to sixteen changes. A
 new file that cannot be snapshotted (binary, unreadable, or past 128 KiB) earns
@@ -1024,6 +1034,10 @@ itself as `cua` in `sys.modules`, which would shadow a workspace module of that
 name in sessions that never enabled it.
 [python_modules_test.gleam](../apps/albedo/test/albedo/kernel/process/python_modules_test.gleam)
 checks that every declared and preloaded name is a shipped module.
+
+For opt-in per-execution aggregates, stage definitions, compatibility and
+coverage limits, see
+[Python execution metrics](metrics.md#python-execution-and-agent-creation).
 
 ## Related pages
 

@@ -4,6 +4,24 @@ The Svelte client in [`web/`](../web/src/App.svelte) uses either the local web
 gateway or a paired iroh connection to the daemon. It shares session behavior
 with the [terminal client](tui.md).
 
+## Local live text timing
+
+In browser developer tools set
+`localStorage.setItem('albedo.debug.liveFrames', '1')` and reload. To disable,
+remove that key and reload. The
+[live row](../web/src/lib/ui/foundation/liveText.ts) starts on its first
+nonempty new text delta, not thinking or history replay. Parked inert chat
+replicas are excluded. Each eligible view can observe the same reply.
+[Markdown](../web/src/lib/chat/Markdown.svelte) schedules two frame callbacks
+from the DOM update. This allows a render opportunity, not proof of paint or
+visibility. Inspect
+`performance.getEntriesByName('albedo.liveFrames').at(-1)?.detail`. The page
+replaces one local entry with `samples`, `lost`, `sumMs`, `maxMs` and `lastMs`
+(last success). Hidden, replaced, detached, unmounted or five-second expired
+probes count as lost. One probe per transcript can be pending. No timing or
+message identifier goes to storage, the daemon or Prometheus. Reload clears
+observations. See [server metrics](metrics.md) for separate delivery intervals.
+
 ## Desktop app
 
 The [desktop package](../nix/packages/desktop.nix) bundles the
@@ -1906,10 +1924,18 @@ other clients.
 In **appearance**, **assistant name** sets the sender label above replies across
 all web and terminal clients connected to the daemon. Press Enter or leave the
 field to save, or clear it to restore `albedo`. **live output** below it sets
-the `ui` group's default pace, with a line explaining each value. Both save
-through
+the `ui` group's default pace, with a line explaining each value.
+[**Prometheus metrics**](../web/src/lib/settings/BrowserSettings.svelte) changes
+what the shared daemon will do on restart, not a local browser option. Its
+status shows the last startup result. See
+[operator setup](../docs/daemon-lifecycle.md#prometheus-metrics). All three
+fields save through
 [`ui-settings.svelte.ts`](../web/src/lib/settings/ui-settings.svelte.ts), which
 holds the group's one validator, so saving one does not make the other stale.
+Only a rejected assistant name matching the current draft offers **retry name**.
+Other errors offer **refresh**, which never submits an edit. A save fences older
+reads. Settings invalidations received while the patch is outstanding share one
+fresh read after the response, even if the save succeeded.
 
 [`Settings.svelte`](../web/src/lib/Settings.svelte) owns the settings interface.
 Each board has its own settings window; opening settings reveals the current

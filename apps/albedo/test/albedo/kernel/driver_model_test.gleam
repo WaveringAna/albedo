@@ -289,6 +289,7 @@ fn exec_cell(harness: Harness, cell: Int) -> #(Harness, Expect, Bool) {
       clip_room: 0,
       max_clip_bytes: 0,
       snapshots: False,
+      cell_metrics: False,
       timeout_ms: 1000,
     ))
   let harness =
@@ -591,6 +592,7 @@ pub fn a_kernel_spinning_in_native_code_is_backgrounded_then_held_to_its_deadlin
           clip_room: 0,
           max_clip_bytes: 0,
           snapshots: False,
+          cell_metrics: False,
           timeout_ms: 300_000,
         )),
         300_000,

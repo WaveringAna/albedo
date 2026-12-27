@@ -13,6 +13,7 @@ import albedo_protect
 import albedo_sdk/core_tables
 import albedo_sdk/generated/sql/store_sql
 import albedo_sdk/log
+import albedo_sdk/observation
 import albedo_sqlite
 import albedo_sqlite/checkpoint
 import albedo_sqlite/readers
@@ -61,6 +62,7 @@ type Message {
     callback: String,
     alone: Bool,
     run: fn(sqlight.Connection) -> #(Bool, fn() -> Nil),
+    queued: Option(Int),
   )
   Close(Subject(Result(Nil, String)))
   StopBeforeClose(reply: Subject(Nil), stop: fn() -> Nil)
@@ -156,11 +158,18 @@ fn handle_message(
 ) -> actor.Next(State, Message) {
   let State(db, resources, subject, users, closed) = state
   case message {
-    Run(..) as first ->
-      case group(db, subject, first) {
+    Run(queued:, ..) as first -> {
+      // Dispatch to a group ends the wait, even when the group later
+      // rolls back and the writer reruns each callback on its own.
+      observation.elapsed(observation.WriterWait, queued)
+      let finish = observation.writer_group()
+      let leftover = group(db, subject, first)
+      finish()
+      case leftover {
         None -> actor.continue(state)
-        Some(leftover) -> handle_message(state, leftover)
+        Some(next) -> handle_message(state, next)
       }
+    }
     StopBeforeClose(reply, stop) -> {
       let updated = State(db, resources, subject, [stop, ..users], closed)
       process.send(reply, Nil)
@@ -262,10 +271,16 @@ fn run_batch(
   batch: List(Message),
 ) -> List(fn() -> Nil) {
   case run_batch_grouped(db, batch) {
-    Ok(results) -> results
+    Ok(results) -> {
+      observation.count(observation.StoreBatchCommitted)
+      results
+    }
     // Nothing was acknowledged: each run again on its own, so each
     // caller hears its own outcome.
-    Error(_) -> list.map(batch, run_one(db, _))
+    Error(_) -> {
+      observation.count(observation.StoreBatchFallback)
+      list.map(batch, run_one(db, _))
+    }
   }
 }
 
@@ -284,7 +299,9 @@ fn run_batch_grouped(
       }),
     )
     let committing = albedo_clock.monotonic_ms()
+    let started = observation.timer()
     let committed = store_sql.commit_write(db:)
+    observation.elapsed(observation.BatchCommit, started)
     log_commit(list.length(batch), committing)
     use _ <- result.map(committed)
     results
@@ -310,8 +327,10 @@ fn gather(
     _ ->
       case process.receive(subject, 0) {
         Error(Nil) -> #(list.reverse(taken), None)
-        Ok(Run(alone: False, ..) as run) ->
+        Ok(Run(alone: False, queued:, ..) as run) -> {
+          observation.elapsed(observation.WriterWait, queued)
           gather(subject, [run, ..taken], room - 1)
+        }
         Ok(other) -> #(list.reverse(taken), Some(other))
       }
   }
@@ -319,10 +338,12 @@ fn gather(
 
 fn run_one(db: sqlight.Connection, message: Message) -> fn() -> Nil {
   case message {
-    Run(caller, callback, _, run) -> {
+    Run(caller, callback, _, run, ..) -> {
       let began = albedo_clock.monotonic_ms()
       let _cleared = take_committed()
+      let started = observation.timer()
       let #(keep_committed, delivery) = run(db)
+      observation.elapsed(observation.WriterCallback, started)
       let committed = take_committed()
       log_duration(caller, callback, began)
       albedo_process.collect_over(131_072)
@@ -382,7 +403,11 @@ fn open_wal_connections(
     }
     Ok(captures) ->
       case
-        checkpoint.start(uri <> "?mode=rw&cache=private", path)
+        checkpoint.start_observed(
+          uri <> "?mode=rw&cache=private",
+          path,
+          observation.checkpoint,
+        )
         |> result.map_error(string.inspect)
       {
         Ok(worker) -> Ok(Some(FileConnections(pool, captures, worker)))
@@ -606,10 +631,16 @@ fn run_message(
   run: fn(sqlight.Connection) -> a,
   delivered: fn(a) -> Nil,
 ) -> Message {
-  Run(process.self(), albedo_process.callback_name(run), alone, fn(db) {
-    let value = run(db)
-    #(True, fn() { delivered(value) })
-  })
+  Run(
+    process.self(),
+    albedo_process.callback_name(run),
+    alone,
+    fn(db) {
+      let value = run(db)
+      #(True, fn() { delivered(value) })
+    },
+    observation.timer(),
+  )
 }
 
 /// Loans the separate capture lane until its callback returns. No actor may
@@ -624,7 +655,8 @@ pub fn capture_snapshot(
 ) -> a {
   case store.captures {
     None -> run(None)
-    Some(pool) -> in_snapshot(pool, fn(db) { run(Some(db)) })
+    Some(pool) ->
+      in_snapshot(pool, observation.CaptureWait, fn(db) { run(Some(db)) })
   }
 }
 
@@ -633,7 +665,7 @@ pub fn snapshot(store: Store, run: fn(sqlight.Connection) -> a) -> a {
   let Store(readers: pool, ..) = store
   case pool {
     None -> query_alone(store, read_only(_, run))
-    Some(pool) -> in_snapshot(pool, run)
+    Some(pool) -> in_snapshot(pool, observation.ReaderWait, run)
   }
 }
 
@@ -647,8 +679,12 @@ fn read_only(db: sqlight.Connection, run: fn(sqlight.Connection) -> a) -> a {
 
 /// `run` in one read transaction on a connection from `pool`; panics once the
 /// store has closed, since `run` chooses the result type.
-fn in_snapshot(pool: readers.Pool, run: fn(sqlight.Connection) -> a) -> a {
-  readers.run(pool, fn(db) {
+fn in_snapshot(
+  pool: readers.Pool,
+  wait: observation.Duration,
+  run: fn(sqlight.Connection) -> a,
+) -> a {
+  run_reader(pool, wait, fn(db) {
     store_sql.begin_read(db:) |> require_ok
     let value = run(db)
     store_sql.rollback(db:) |> require_ok
@@ -656,6 +692,22 @@ fn in_snapshot(pool: readers.Pool, run: fn(sqlight.Connection) -> a) -> a {
   })
   |> result.replace_error(closed)
   |> require_ok
+}
+
+/// End the wait at admission, before opening a snapshot or running any SQL.
+fn run_reader(
+  pool: readers.Pool,
+  wait: observation.Duration,
+  run: fn(sqlight.Connection) -> a,
+) -> Result(a, Nil) {
+  case observation.timer() {
+    None -> readers.run(pool, run)
+    Some(_) as queued ->
+      readers.run(pool, fn(db) {
+        observation.elapsed(wait, queued)
+        run(db)
+      })
+  }
 }
 
 fn call_subject(
@@ -719,10 +771,16 @@ fn fallible_run_message(
   run: fn(sqlight.Connection) -> Result(a, String),
   delivered: fn(Result(a, String)) -> Nil,
 ) -> Message {
-  Run(process.self(), albedo_process.callback_name(run), alone, fn(db) {
-    let value = run_writing(db, run)
-    #(True, fn() { delivered(value) })
-  })
+  Run(
+    process.self(),
+    albedo_process.callback_name(run),
+    alone,
+    fn(db) {
+      let value = run_writing(db, run)
+      #(True, fn() { delivered(value) })
+    },
+    observation.timer(),
+  )
 }
 
 /// Runs a fallible operation on a reader, or returns an error if it closed.
@@ -734,7 +792,7 @@ pub fn reading(
 ) -> Result(a, String) {
   case store.readers {
     None -> try_submit(store, True, read_only(_, run))
-    Some(pool) -> readers.run(pool, run)
+    Some(pool) -> run_reader(pool, observation.ReaderWait, run)
   }
   |> result.replace_error(closed)
   |> result.flatten
@@ -745,7 +803,8 @@ pub fn reading(
 /// rolled-back `transaction`, or a batch commit that failed before its runs
 /// are retried. A `writing` run that answers `Error` without rolling back
 /// keeps it, because what it wrote commits. Call it inside a `query`,
-/// `query_then` or `writing` run. `callback` must only send.
+/// `query_then` or `writing` run. `callback` must only send or update
+/// fixed atomic observations. Never block or make a store call here.
 pub fn after_commit(_db: sqlight.Connection, callback: fn() -> Nil) -> Nil {
   register_committed(callback)
 }

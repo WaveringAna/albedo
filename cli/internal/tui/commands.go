@@ -683,7 +683,7 @@ func (m *Workspace) openSettingsDestination(dest settings.Destination) tea.Cmd {
 	case settings.ExtensionDirectory:
 		m.Settings.ToggleDirectory(m.ActiveSession != nil)
 		return nil
-	case settings.ChatDisplay, settings.TerminalDisplay, settings.ExtensionFields:
+	case settings.ChatDisplay, settings.TerminalDisplay, settings.PrometheusMetrics, settings.ExtensionFields:
 		return m.openConfigPageFor(dest, nil)
 	case settings.ManageExtensions:
 		_, cmd := m.Receive(extensions.OpenPickerMsg{})

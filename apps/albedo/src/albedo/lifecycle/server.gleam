@@ -14,6 +14,7 @@ import albedo/http/http_api
 import albedo/http/http_iroh
 import albedo/http/http_metrics
 import albedo/http/iroh/iroh
+import albedo/http/request_metrics
 import albedo/http/sessions/http_active_output
 import albedo/http/sessions/http_session_collection
 import albedo/http/sessions/http_sessions
@@ -32,13 +33,13 @@ import albedo/lifecycle/boot_code
 import albedo/lifecycle/build_identity
 import albedo/lifecycle/lifecycle
 import albedo/observation/inspection
-import albedo/observation/metrics
 import albedo/observation/stalls
 import albedo/platform/accounts/quota
 import albedo/platform/bus/bus
 import albedo/platform/host/host_memory
 import albedo/platform/network/webhook_intake
 import albedo/platform/refusal
+import albedo/platform/settings/metrics_settings
 import albedo/platform/settings/settings
 import albedo/records/storage/active_output_store
 import albedo/records/storage/inbox
@@ -49,6 +50,7 @@ import albedo/runtime/services/command_state
 import albedo/runtime/services/linked_summaries
 import albedo/runtime/services/session_control
 import albedo/session/registry.{type Config, type Message, Config, Shutdown}
+import albedo/telemetry/metrics
 import albedo/workspace/locations
 import albedo/workspace/worktree
 import albedo_bytes/scalars
@@ -64,6 +66,7 @@ import albedo_sdk/migration
 import albedo_sdk/oauth_flows
 import albedo_sdk/profiles as configuration
 import albedo_sdk/startup
+import albedo_sdk/store
 import albedo_sdk/usage_feed
 import albedo_sqlite
 import albedo_wire/proxy as wire_proxy
@@ -225,7 +228,10 @@ fn start(
     http_agent_mcp.route,
   ))
   // Optional metrics must never displace a configured service.
-  start_metrics(metrics_config)
+  metrics_settings.start(config.home, metrics_config, start_metrics(
+    _,
+    store.owner(runtime.ledger(host)),
+  ))
   iroh.supervise(config.home, port, iroh_name, boundary.iroh_ingress)
   startup.finished("services", services_began)
   webhook_intake.publish(intake_port)
@@ -306,26 +312,21 @@ fn default_webhook_port(home: String) -> Int {
 /// A restarted intake that fails this many starts in a row stops for good.
 const intake_restarts = 5
 
-fn start_metrics(config: Result(Option(http_metrics.Config), String)) -> Nil {
-  case config {
-    Ok(None) -> Nil
-    Error(reason) -> log.error("metrics disabled: " <> reason)
-    Ok(Some(listener_config)) -> {
-      let registry = metrics.new()
-      case
-        bind_listener(
-          "metrics listener on 127.0.0.1:",
-          listener_config.port,
-          1,
-          listener.Always,
-          http_metrics.route(listener_config, registry, _),
-        )
-      {
-        Ok(_) -> metrics.install(registry)
-        Error(reason) -> log.error("metrics disabled: " <> reason)
-      }
-    }
-  }
+fn start_metrics(
+  config: http_metrics.Config,
+  owner: process.Pid,
+) -> Result(Nil, String) {
+  let registry = metrics.with_writer(metrics.new(), owner)
+  use _ <- result.try(
+    bind_listener(
+      "metrics listener on 127.0.0.1:",
+      config.port,
+      1,
+      listener.Always,
+      http_metrics.route(config, registry, _),
+    ),
+  )
+  Ok(metrics.install(registry))
 }
 
 fn resolve_port(port: Int) -> Result(Int, String) {
@@ -424,6 +425,7 @@ fn route(
   boundary: HttpBoundary,
   req: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
+  use <- request_metrics.observe()
   case
     request_guard.http_request(fn() {
       handle_request(config, registry, boundary, req)

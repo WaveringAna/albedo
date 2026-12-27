@@ -5,7 +5,10 @@ import albedo/agent/context/compaction_hooks
 import albedo/agent/context/provider_request
 import albedo/observation/events as view
 import albedo/runtime
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_model as types
+import albedo_process/local
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row
 import albedo_sdk/extension
@@ -13,9 +16,10 @@ import albedo_sdk/hook
 import albedo_sdk/projection
 import albedo_sdk/python_repair
 import albedo_sdk/transcript
+import gleam/bool
 import gleam/int
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 
 /// What preparing a history takes from whoever drives the turn.
@@ -59,6 +63,7 @@ pub fn prepare(
       from.omitted + list.length(entries),
       from.ask,
     )
+  use observed <- measure_fold(trigger, lifecycle)
   runtime.prepare_view_scoped(
     from.host,
     from.kernel,
@@ -92,7 +97,7 @@ pub fn prepare(
         layers,
         context,
         history,
-        lifecycle,
+        observed,
         from.retry,
       )
     },
@@ -111,6 +116,56 @@ pub fn prepare(
       }),
     )
   })
+}
+
+// The SDK calls before synchronously at most once per preparation, including
+// planned folds. Only changed folds get after, and preparation can still fail
+// after a commit. Scope the start to this call so a projection alone never
+// produces an outcome, even after a failed or nested preparation.
+fn measure_fold(
+  trigger: hook.CompactionTrigger,
+  lifecycle: compaction.Lifecycle,
+  run: fn(compaction.Lifecycle) -> Result(compaction.Prepared, String),
+) -> Result(compaction.Prepared, String) {
+  use <- bool.lazy_guard(!metrics.enabled(), fn() { run(lifecycle) })
+  let start = local.key("albedo/context/preparation/fold", Nil)
+  use <- local.with_value(start, None)
+  let answer =
+    run(
+      compaction.Lifecycle(
+        before: fn(folding) {
+          local.put(start, metrics.timer())
+          metrics.count(case trigger {
+            hook.Automatic -> metric.CompactionAutomatic
+            hook.Manual -> metric.CompactionManual
+            hook.Overflow -> metric.CompactionOverflow
+          })
+          lifecycle.before(folding)
+        },
+        after: fn(folding, committed) {
+          metrics.count(metric.CompactionCommitted)
+          lifecycle.after(folding, committed)
+        },
+      ),
+    )
+  case option.flatten(local.get(start)) {
+    None -> Nil
+    Some(at) -> {
+      metrics.elapsed(metric.Compaction, Some(at))
+      metrics.count(case answer {
+        // The native loop can keep going with a fresh projection after a
+        // failed automatic fold. That is not a successful no-op.
+        Error(_)
+        | Ok(compaction.Prepared(
+            observation: Some(compaction.Observation(status: "fold_failed", ..)),
+            ..,
+          )) -> metric.CompactionFailed
+        Ok(compaction.Prepared(compacted: True, ..)) -> metric.CompactionChanged
+        Ok(_) -> metric.CompactionUnchanged
+      })
+    }
+  }
+  answer
 }
 
 /// The repair the host applies to each replay item before a model sees it:

@@ -189,6 +189,21 @@ pub fn the_kernel_reads_every_daemon_packet(peer: Peer) -> Nil {
         assert echo_seq == seq && echo_ack == ack
         let assert Ok(sent) = albedo_json.decode(<<wire.encode(frame):utf8>>)
         assert echoed == sent as describe(packet, result)
+        case frame {
+          wire.Execute(turn:, cell_metrics:, ..) -> {
+            let echoed_turn =
+              decode.run(
+                echoed,
+                decode.at(["turn"], decode.optional(decode.string)),
+              )
+            assert echoed_turn == Ok(turn) as describe(packet, result)
+            let hint =
+              decode.run(echoed, decode.at(["cell_metrics_v1"], decode.bool))
+            assert { hint == Ok(True) } == cell_metrics
+              as describe(packet, result)
+          }
+          _ -> Nil
+        }
       }
       AckOnly(ack:) -> {
         let assert Ok("ack") =
@@ -380,7 +395,7 @@ fn outgoing() -> Generator(wire.Outgoing) {
 }
 
 fn execute() -> Generator(wire.Outgoing) {
-  qcheck.map2(
+  qcheck.map3(
     qcheck.tuple6(
       text(),
       text(),
@@ -397,7 +412,8 @@ fn execute() -> Generator(wire.Outgoing) {
       qcheck.bool(),
       any_int(),
     ),
-    fn(a, b) {
+    qcheck.bool(),
+    fn(a, b, cell_metrics) {
       let #(id, code, durable, max_edge, text_only, media) = a
       let #(turn, max_fps, clip_room, max_clip_bytes, snapshots, timeout_ms) = b
       wire.Execute(
@@ -412,6 +428,7 @@ fn execute() -> Generator(wire.Outgoing) {
         clip_room:,
         max_clip_bytes:,
         snapshots:,
+        cell_metrics:,
         timeout_ms:,
       )
     },

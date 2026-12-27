@@ -10,6 +10,8 @@
 //// apart as a warm append or a cache-busting rewrite without storing any
 //// request body. Requests are never stored, only hashed.
 
+import albedo/telemetry/delivery
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_sqlite
 
@@ -377,13 +379,30 @@ pub fn thread(
 /// seq the call produced, once the row is committed. The same transaction adds
 /// the figures of the row to the total cost of the session.
 pub fn record(database: store.Store, call: Call) -> Result(Int, String) {
+  record_with_observation(database, call, call.usage)
+}
+
+/// Like `record`, but observe only what the provider actually supplied when
+/// `call.usage` includes defaults required by the ledger.
+pub fn record_with_observation(
+  database: store.Store,
+  call: Call,
+  observed: Option(types.Usage),
+) -> Result(Int, String) {
   let Call(session:, reported:, ..) = call
-  store.query(database, fn(db) {
-    use <- store.transaction(db)
-    use id <- result.try(insert_request(db, call))
-    use _ <- result.try(spend_in(db, session, reported.cost))
-    Ok(id)
-  })
+  let saved =
+    store.query(database, fn(db) {
+      use <- store.transaction(db)
+      use id <- result.try(insert_request(db, call))
+      use _ <- result.try(spend_in(db, session, reported.cost))
+      Ok(id)
+    })
+  metrics.request(kind_name(call.kind), result.is_ok(saved), observed)
+  case call.kind {
+    Turn -> delivery.request(session, result.is_ok(saved), observed)
+    _ -> Nil
+  }
+  saved
 }
 
 /// Adds the figures of this call to the total cost of the session, in the same

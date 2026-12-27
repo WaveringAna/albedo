@@ -38,6 +38,8 @@ Use these pages to run and manage the daemon:
 
 - [Daemon attachment and local startup](daemon-lifecycle.md) covers discovery,
   startup, restarts, and login services.
+- [Reading Albedo metrics](metrics.md) covers Prometheus setup, interpreting
+  delays and failures, quota pressure, usage and caching.
 - [Manage Albedo with home-manager](home-manager.md) covers declarative
   installation and user services.
 

@@ -344,6 +344,16 @@ fn initial() -> List(transcript.Entry) {
   ]
 }
 
+/// Run another loop contract against this in-memory provider and session.
+pub fn with_replies(
+  replies: List(Result(types.Turn, types.Error)),
+  plugin: extension.Extension,
+  check: fn(loop.Loop) -> Nil,
+) -> Nil {
+  use state, _ <- scripted(list.map(replies, Request(False, [], _)), plugin)
+  check(state)
+}
+
 fn scripted(
   script: List(Request),
   plugin: extension.Extension,

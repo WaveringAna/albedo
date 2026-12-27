@@ -1,6 +1,7 @@
 <script lang="ts">
   import { stateOf } from '../sessions/agents';
   import { sessions } from '../sessions/sessions.svelte';
+  import { liveFramesEnabled, type LiveFrame } from '../ui/foundation/liveText';
   import { announce } from '../ui/foundation/announce';
   import {
     linkedSessions,
@@ -18,10 +19,12 @@
     text,
     changed,
     streaming = false,
+    frame,
   }: {
     text: string;
     changed?: ReadonlySet<number>;
     streaming?: boolean;
+    frame?: LiveFrame;
   } = $props();
   let element = $state<HTMLElement>();
   let view = $state.raw<ReturnType<typeof markdownView>>();
@@ -39,6 +42,15 @@
   $effect(() => {
     view?.update(text, streaming);
   });
+
+  // After the DOM update above. Depend on the probe's identity, not text:
+  // another delta must not cancel the two frames already in flight.
+  if (liveFramesEnabled) {
+    const probe = $derived(frame);
+    $effect(() => {
+      if (view) return probe?.rendered();
+    });
+  }
 
   $effect(() => {
     if (element && changed) return renderDocument(element, text, changed);

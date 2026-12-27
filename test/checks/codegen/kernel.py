@@ -65,8 +65,15 @@ def _fields(tag: str, shape: type) -> tuple[dict[str, object], frozenset[str]]:
         omitted -= {"originals"}
         del fields["originals"]
     if tag == "execute":
+        # The reader tolerates any hint, but the writer only sends literal true.
+        if (
+            "cell_metrics_v1" not in optional
+            or fields.pop("cell_metrics_v1") is not object
+        ):
+            raise ValueError("execute requires an optional cell_metrics_v1 hint")
         # Keep the positional constructor and JSON order used by the daemon.
         fields["snapshots"] = fields.pop("snapshots")
+        fields["cell_metrics"] = bool
         fields["timeout_ms"] = fields.pop("timeout_ms")
     if tag == "shutdown":
         if fields:
@@ -91,6 +98,8 @@ def _variant(tag: str, shape: type) -> tuple[str, str]:
         params.append(f"{name}: {gleam}")
     declaration = f"{variant}({', '.join(params)})" if params else variant
     pattern = f"{variant}(..)" if params else variant
+    if tag == "execute":
+        del fields["cell_metrics"]  # Appended only on opt-in below.
     if tag == "job_read":
         # The wire puts offset first. The constructor takes job first.
         fields = {"offset": fields.pop("offset"), **fields}
@@ -100,6 +109,11 @@ def _variant(tag: str, shape: type) -> tuple[str, str]:
         for name, hint in fields.items()
         if name != "id"
     ]
+    if tag == "execute":
+        pairs.append(
+            "..case frame.cell_metrics { "
+            'True -> [#("cell_metrics_v1", json.bool(True))] False -> [] }'
+        )
     body = f"[{', '.join(pairs)}]"
     if omitted:
         body = f"option.values({body})"

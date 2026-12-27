@@ -29,45 +29,50 @@ pub type Slot {
   )
 }
 
+pub type Discovery {
+  Idle
+  Enumerating
+  /// Still running, but a disabled tick invalidated its listing.
+  Discarding
+}
+
 pub type Schedule {
   Schedule(
     slots: Dict(String, Slot),
-    /// A discovery is running now.
-    enumerating: Bool,
+    discovery: Discovery,
     last_enumerated: Int,
   )
 }
 
 /// What the poller must start.
 pub type Effect {
-  /// List the accounts; answer with `enumerated`, or `enumeration_ended`.
+  /// List the accounts; answer with `discovery_returned`, or `enumeration_ended`.
   Enumerate
   /// Poll this account; answer with `polled`.
   Poll(key: String)
 }
 
 pub fn new() -> Schedule {
-  Schedule(dict.new(), False, 0)
+  Schedule(dict.new(), Idle, 0)
 }
 
 /// A tick at `now`: discovery when its cadence is due and none is running,
-/// and a poll of every listed account that is due and not polling. Turned
-/// off, the schedule forgets every account.
+/// and a poll of every listed account that is due and not polling. Turning
+/// polling off forgets listings and backoff, but cannot stop running polls.
 pub fn tick(
   schedule: Schedule,
   settings: Settings,
   now: Int,
 ) -> #(Schedule, List(Effect)) {
-  use <- bool.guard(
-    when: !settings.enabled,
-    return: #(Schedule(..schedule, slots: dict.new()), []),
-  )
+  use <- bool.lazy_guard(!settings.enabled, fn() {
+    #(disabled(schedule, now), [])
+  })
   let #(schedule, discovery) = case
-    schedule.enumerating,
+    schedule.discovery,
     now - schedule.last_enumerated >= settings.poll_seconds * 1000
   {
-    False, True -> #(
-      Schedule(..schedule, enumerating: True, last_enumerated: now),
+    Idle, True -> #(
+      Schedule(..schedule, discovery: Enumerating, last_enumerated: now),
       [Enumerate],
     )
     _, _ -> #(schedule, [])
@@ -88,7 +93,39 @@ pub fn tick(
   )
 }
 
-/// Discovery listed `keys` at `now`. A new account is due at once; one that
+fn disabled(schedule: Schedule, now: Int) -> Schedule {
+  // Rediscovery must not start a second poll before the first settles.
+  let slots =
+    dict.fold(schedule.slots, dict.new(), fn(slots, key, slot) {
+      case slot.polling {
+        True -> dict.insert(slots, key, Slot(now, 0, True, False))
+        False -> slots
+      }
+    })
+  let discovery = case schedule.discovery {
+    Idle -> Idle
+    Enumerating | Discarding -> Discarding
+  }
+  Schedule(..schedule, slots:, discovery:)
+}
+
+/// Only a discovery that stayed enabled can replace the watched targets.
+/// If its reply is the first observation of disablement, forget listings and
+/// backoff just as on a disabled tick, retaining only running reservations.
+pub fn discovery_returned(
+  schedule: Schedule,
+  settings: Settings,
+  keys: List(String),
+  now: Int,
+) -> #(Schedule, Bool) {
+  case settings.enabled, schedule.discovery {
+    False, _ -> #(enumeration_ended(disabled(schedule, now)), False)
+    True, Discarding -> #(enumeration_ended(schedule), False)
+    True, _ -> #(enumerated(schedule, keys, now), True)
+  }
+}
+
+/// Apply an accepted listing. A new account is due at once; one that
 /// is polling now finishes first even if it is gone, so its reading is kept.
 pub fn enumerated(
   schedule: Schedule,
@@ -110,12 +147,12 @@ pub fn enumerated(
         _, _ -> slots
       }
     })
-  Schedule(..schedule, slots:, enumerating: False)
+  Schedule(..schedule, slots:, discovery: Idle)
 }
 
 /// Discovery ended without a list, as when its process crashed.
 pub fn enumeration_ended(schedule: Schedule) -> Schedule {
-  Schedule(..schedule, enumerating: False)
+  Schedule(..schedule, discovery: Idle)
 }
 
 /// A poll of `key` attempted at `attempted_at` finished. An account

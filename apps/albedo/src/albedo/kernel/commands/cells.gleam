@@ -7,17 +7,23 @@ import albedo/kernel/execution/state_file
 import albedo/kernel/journal
 import albedo/kernel/protocol/cell_status
 import albedo/kernel/protocol/cell_title
+import albedo/telemetry/delivery
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_sdk/command
 import albedo_sdk/input
 import albedo_sdk/notice
 import albedo_sdk/rpc
 import albedo_sdk/settings
 import albedo_sdk/storage
+import gleam/bool
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option, None, Some}
 import gleam/result
+
+const source_failed = "source_failed_v1"
 
 /// Session metadata is requested by the kernel and its plugins, not injected
 /// into the kernel environment. `session.state` is the path of the session's
@@ -102,6 +108,10 @@ pub fn handle(
     _ -> Error("unknown cells operation")
   }
   |> result.map_error(fn(message) {
+    case method {
+      "cells.prepare" -> metrics.count(metric.RerunRejected)
+      _ -> Nil
+    }
     case message {
       _ if message == journal.already_finished -> #("finished", message)
       _ -> #("cell", message)
@@ -196,11 +206,12 @@ fn cells(
   case method {
     "cells.read" -> {
       use _ <- result.try(parse(args, ["id"], decode.success(Nil)))
-      Ok(to_json(cell))
+      Ok(to_json(cell, []))
     }
     "cells.trace" -> {
       use _ <- result.try(parse(args, ["id"], decode.success(Nil)))
-      journal.trace(scope, id)
+      journal.saved_trace(scope, id)
+      |> option.map(delivery.trace(session, id, _))
       |> option.to_result(
         "no trace for that cell; a trace is recorded when the cell finishes",
       )
@@ -219,17 +230,26 @@ fn cells(
       journal.mark_started(scope, id, call) |> result.replace(json.null())
     }
     "cells.finish" -> {
-      use outcome <- result.try(parse(
+      use report <- result.try(parse(
         args,
         ["id", "outcome"],
-        decode.field("outcome", python.outcome_decoder(), decode.success),
+        decode.field("outcome", python.report_decoder(), decode.success),
       ))
-      case outcome.id == id {
-        True ->
-          journal.settle(scope, id, Ok(outcome), [], None)
-          |> result.replace(json.null())
+      use _ <- result.try(case report.outcome.id == id {
         False -> Error("cell result id differs")
+        True -> journal.settle_saved(scope, cell, report)
+      })
+      // Only a kernel finish report has both the saved parent and an
+      // accepted outcome. Upgrade interruptions bypass this route.
+      case cell.parent, report.outcome.status {
+        None, _ | _, cell_status.Backgrounded -> Nil
+        Some(_), cell_status.Succeeded ->
+          count_rerun(args, metric.RerunSucceeded)
+        Some(_), cell_status.Failed -> count_rerun(args, metric.RerunFailed)
+        Some(_), cell_status.Interrupted ->
+          count_rerun(args, metric.RerunInterrupted)
       }
+      Ok(json.null())
     }
     "cells.draft" -> {
       use replacements <- result.try(parse(
@@ -239,24 +259,57 @@ fn cells(
       ))
       journal.draft(scope, id, replacements) |> result.map(json.string)
     }
-    "cells.prepare" -> {
-      let decoder = {
-        use replacements <- decode.then(replacements_decoder())
-        use allow <- decode.field("allow_partial", decode.bool)
-        decode.success(#(replacements, allow))
-      }
-      use #(replacements, allow) <- result.try(parse(
-        args,
-        ["id", "replacements", "allow_partial"],
-        decoder,
-      ))
-      journal.prepare(scope, id, replacements, allow) |> result.map(to_json)
-    }
+    "cells.prepare" -> prepare(scope, id, args)
     _ -> Error("unknown cell operation")
   }
 }
 
-fn to_json(cell: journal.Cell) -> json.Json {
+fn prepare(
+  scope: storage.Storage,
+  id: String,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  let decoder = {
+    use replacements <- decode.then(replacements_decoder())
+    use allow <- decode.field("allow_partial", decode.bool)
+    decode.success(#(replacements, allow))
+  }
+  use #(replacements, allow) <- result.try(parse(
+    args,
+    ["id", "replacements", "allow_partial"],
+    decoder,
+  ))
+  use #(copy, failed) <- result.try(journal.prepare_with_source(
+    scope,
+    id,
+    replacements,
+    allow,
+  ))
+  let extra = case metrics.enabled() {
+    True -> [#(source_failed, json.bool(failed))]
+    False -> []
+  }
+  Ok(to_json(copy, extra))
+}
+
+// Decode the kernel's optional echo separately from the durable outcome.
+// A missing or malformed hint must never reject a finish.
+fn count_rerun(
+  args: dynamic.Dynamic,
+  counter: fn(metric.Source) -> metric.Counter,
+) -> Nil {
+  use <- bool.guard(!metrics.enabled(), Nil)
+  let source = case
+    decode.run(args, decode.at(["outcome", source_failed], decode.bool))
+  {
+    Ok(True) -> metric.FailedSource
+    Ok(False) -> metric.OtherSource
+    Error(_) -> metric.UnknownSource
+  }
+  metrics.count(counter(source))
+}
+
+fn to_json(cell: journal.Cell, extra: List(#(String, json.Json))) -> json.Json {
   json.object([
     #("id", json.string(cell.id)),
     #("source", json.string(cell.source)),
@@ -265,5 +318,6 @@ fn to_json(cell: journal.Cell) -> json.Json {
     #("finished", json.bool(cell.outcome != None)),
     #("status", json.string(status(cell))),
     #("duration", json.nullable(duration(cell), json.float)),
+    ..extra
   ])
 }

@@ -67,25 +67,18 @@ pub fn a_question_is_answered_by_what_the_agent_wrote_test() -> Nil {
       process.self(),
       process.new_subject(),
     )
+  let usage = Some(wire.Usage(Some(10), Some(2), Some(5), Some(0), Some(1)))
   let said = fn(text) { ask.ask(agent, "conv", [wire.Text(text)], Some(12)) }
   // Text of another conversation and thinking are not the answer. A
   // permission request is answered as cancelled, and any other is refused.
   assert said("answer")
-    == Ok(ask.Answer(
-      "one cancelled -32601",
-      wire.EndTurn,
-      Some(wire.Usage(10, 2, 5, 0, 1)),
-    ))
+    == Ok(ask.Answer("one cancelled -32601", wire.EndTurn, usage))
   assert said("refuse")
     == Error(ask.Refused("the agent refused the prompt: out of quota"))
   // More text than the agent takes in one prompt goes as several, in order,
   // and the last one's answer is the answer.
   assert said("long\nquestion\nto the END")
-    == Ok(ask.Answer(
-      "3 prompts: long/question/to the END",
-      wire.EndTurn,
-      Some(wire.Usage(10, 2, 5, 0, 1)),
-    ))
+    == Ok(ask.Answer("3 prompts: long/question/to the END", wire.EndTurn, usage))
   // A stopped worker tells the agent and waits no longer.
   let asker = process.self()
   process.spawn(fn() { turn.cancel_call(asker, turn.latch()) })

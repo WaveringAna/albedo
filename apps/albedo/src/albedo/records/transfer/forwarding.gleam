@@ -22,6 +22,8 @@ import albedo/records/storage/mail
 import albedo/records/storage/sessions/family as daemon_family
 import albedo/records/transfer/relays
 import albedo/records/transfer/transfer_files
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo/workspace/ssh
 import albedo_clock
 import albedo_env/log as env_log
@@ -222,6 +224,8 @@ fn queue(
     host: host,
     direction: direction(peer),
   ))
+  // INSERT OR IGNORE confirms a handoff, not necessarily a new outbox row.
+  |> result.map(fn(_) { metrics.count(metric.ForwardHandoff) })
 }
 
 /// Pushed to a `host:/abs` target, collected by a daemon's identity.
@@ -268,10 +272,7 @@ fn pusher(
           Some(relay) -> Ok(relay)
           None -> relays.reach(peer, ssh.boot_wait_ms, relay_open_ms)
         })
-        relays.call_json(
-          relay,
-          ops.op_admit_forwarded_mail,
-          [],
+        let body =
           wire.encode_admit_forwarded_mail_request(
             wire.AdmitForwardedMailRequest(
               origin: transfer_files.identity(settings.home())
@@ -280,10 +281,17 @@ fn pusher(
               letters:,
             ),
           )
-            |> http.json_body,
-          relays.call_ms,
-          with_legacy_acks(wire.admit_forwarded_mail_response200_decoder()),
-        )
+          |> http.json_body
+        metrics.time(metric.ForwardPush, fn() {
+          relays.call_json(
+            relay,
+            ops.op_admit_forwarded_mail,
+            [],
+            body,
+            relays.call_ms,
+            with_legacy_acks(wire.admit_forwarded_mail_response200_decoder()),
+          )
+        })
         |> result.map(fn(reply) { #(relay, reply.acks) })
         |> result.map_error(fn(trouble) {
           relays.close(relay)
@@ -297,6 +305,7 @@ fn pusher(
           pusher(db, peer, Some(relay), 0)
         }
         Error(trouble) -> {
+          metrics.count(metric.ForwardPushFailed)
           let _marked = unreachable(db, peer, relays.describe(trouble))
           let _poked = pause(relays.backoff(attempt))
           pusher(db, peer, None, attempt + 1)
@@ -350,17 +359,22 @@ fn settle_acks(
 ) -> Nil {
   list.each(acks, fn(ack) {
     case ack.error, ack.retry {
-      None, _ ->
-        log({
-          let delivered_at = albedo_clock.system_ms()
+      None, _ -> {
+        let delivered_at = albedo_clock.system_ms()
+        let marked =
           store.writing(db, forwarding_sql.settle_acks(
             db: _,
             delivered_at: Some(delivered_at),
             id: ack.id,
             peer: peer,
           ))
-        })
-      Some(_), True -> Nil
+        // A replayed ACK can succeed without changing a row.
+        case marked {
+          Ok(_) -> metrics.count(metric.ForwardAcknowledged)
+          Error(reason) -> env_log.warning("forwarding: " <> reason)
+        }
+      }
+      Some(_), True -> metrics.count(metric.ForwardRetry)
       Some(reason), False ->
         case list.find(letters, fn(letter) { letter.id == ack.id }) {
           Ok(letter) ->
@@ -477,6 +491,7 @@ fn bounce(
     })
   case marked {
     Ok([host]) -> {
+      metrics.count(metric.ForwardBounced)
       let name = recipient_name(db, sender, recipient)
       let body =
         "not delivered: "
@@ -715,10 +730,7 @@ fn collector(
       Some(relay) -> Ok(relay)
       None -> relays.reach(peer, ssh.boot_wait_ms, relay_open_ms)
     })
-    relays.call_json(
-      relay,
-      ops.op_collect_forwarded_mail,
-      [],
+    let body =
       wire.encode_collect_forwarded_mail_request(
         wire.CollectForwardedMailRequest(
           origin: transfer_files.identity(settings.home()) |> result.unwrap(""),
@@ -727,10 +739,17 @@ fn collector(
           wait_ms: wait,
         ),
       )
-        |> http.json_body,
-      wait + 60_000,
-      wire.collect_forwarded_mail_response200_decoder(),
-    )
+      |> http.json_body
+    metrics.time(metric.ForwardCollect, fn() {
+      relays.call_json(
+        relay,
+        ops.op_collect_forwarded_mail,
+        [],
+        body,
+        wait + 60_000,
+        wire.collect_forwarded_mail_response200_decoder(),
+      )
+    })
     |> result.map(fn(reply) { #(relay, reply.letters) })
     |> result.map_error(fn(trouble) {
       relays.close(relay)
@@ -743,6 +762,7 @@ fn collector(
       collector(db, peer, related, Some(relay), acks, 0)
     }
     Error(_) -> {
+      metrics.count(metric.ForwardCollectFailed)
       let _poked = pause(relays.backoff(attempt))
       collector(db, peer, related, None, acks, attempt + 1)
     }
@@ -761,13 +781,6 @@ fn guard_related(
 }
 
 // ---- this daemon ------------------------------------------------------------
-
-fn log(outcome: Result(Nil, String)) -> Nil {
-  case outcome {
-    Ok(_) -> Nil
-    Error(reason) -> env_log.warning("forwarding: " <> reason)
-  }
-}
 
 /// The table `albedo_forward_listeners`, from peer to the closure that wakes
 /// its waiting collect call.

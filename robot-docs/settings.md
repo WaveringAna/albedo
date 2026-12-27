@@ -18,6 +18,21 @@ it at each delta, so a save reaches running sessions at once. A session's
 configuration `live_output` overrides it, and null follows it. That override
 changes without an idle session, a change note, or a history boundary.
 
+The shared [Prometheus switch](../docs/daemon-lifecycle.md#prometheus-metrics)
+writes only `prometheus` (a boolean in `picker.json`) via `PATCH /settings/ui`.
+Without a saved value, a valid operator port and token imply on, even if binding
+failed. A saved false wins. The
+[startup decision](../apps/albedo/src/albedo/platform/settings/metrics_settings.gleam)
+reads the recovered document under the settings lock. An invalid or timed-out
+read cannot enable metrics. The
+[projection](../apps/albedo/src/albedo/platform/settings/projection.gleam)
+returns a separate read-only `prometheus_status` of `off`, `running`,
+`unconfigured`, `invalid_config` or `bind_failed`. This is a startup result, not
+a live probe. It does not change on PATCH. An invalid saved switch projects as
+false without rewriting the file, so clients can still read notices and repair
+it with a boolean patch. This does not recover an unreadable document. Older
+daemons can omit both fields. Never put the scrape secret in the settings store.
+
 ## HTTP resources
 
 [`settings/settings.gleam`](../apps/albedo/src/albedo/platform/settings/settings.gleam)

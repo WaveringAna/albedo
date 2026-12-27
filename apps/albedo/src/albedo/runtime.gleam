@@ -862,7 +862,7 @@ pub fn execute(
     session.id,
     code,
   ))
-  let outcome =
+  let report =
     python.execute_saved(
       session.kernel,
       id,
@@ -872,17 +872,17 @@ pub fn execute(
       types.any_images,
       types.any_images.clip_budget,
       False,
-      False,
+      python.RuntimeCell,
     )
     |> result.map(fn(ran) { ran.0 })
   use _ <- result.try(journal.settle(
     storage.host(runtime.ledger),
     id,
-    outcome,
+    report,
     [],
     None,
   ))
-  Ok(Execution(id, outcome))
+  Ok(Execution(id, result.map(report, fn(reply) { reply.outcome })))
 }
 
 pub fn cell(runtime: Runtime, id: String) -> Result(journal.Cell, String) {

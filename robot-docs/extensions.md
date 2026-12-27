@@ -847,11 +847,11 @@ or a reader's. Two lint rules enforce the contract in extension code:
 
 - `albedo_extension_raw_store` flags imports of internal and generated SDK
   modules (`albedo_sdk/store`, `albedo_sdk/core_tables`,
-  `albedo_sdk/extension/*`, `albedo_sdk/oauth_flows`,
-  `albedo_sdk/published_defaults`, `albedo_sdk/settings_documents`, and
-  `albedo_sdk/generated/sql/*`), host-only functions in the storage, peer,
-  credential, settings, migration, host resource and extension modules,
-  raw-connection data functions
+  `albedo_sdk/extension/*`, `albedo_sdk/oauth_flows`, `albedo_sdk/helper_trace`,
+  `albedo_sdk/observation`, `albedo_sdk/published_defaults`,
+  `albedo_sdk/settings_documents`, and `albedo_sdk/generated/sql/*`), host-only
+  functions in the storage, peer, credential, settings, migration, host resource
+  and extension modules, raw-connection data functions
   (`albedo_sdk/images.{read_in,store_images,insert}` and
   `albedo_sdk/follow.apply`), and `storage.owned_by` outside a shared library.
   See [raw store access](gleam-lint.md#raw-store-access) for the full list.

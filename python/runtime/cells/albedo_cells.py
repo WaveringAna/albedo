@@ -22,6 +22,7 @@ import time
 import traceback
 import weakref
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from time import monotonic_ns
 from types import CodeType, FrameType, ModuleType
 from typing import NamedTuple, override
 lazy import shutil
@@ -34,6 +35,7 @@ import albedo_capture
 import albedo_cell_compile
 import albedo_cell_jobs
 import albedo_cell_memory
+import albedo_cell_metrics
 import albedo_cell_tools
 import albedo_layout
 import albedo_link
@@ -524,14 +526,47 @@ async def host(method: str, args: dict[str, object]) -> object:
         return await _host(method, args)
 
 
+DELIVERY_BYTES = 8192
+_DELIVERY_METHODS = frozenset(
+    {
+        "discord.send",
+        "discord.dm",
+        "discord.history",
+        "agents.spawn",
+        "agents.start",
+        "agents.get",
+        "agents.children",
+        "agents.sessions",
+    }
+)
+
+
+def _delivery_start(method: str) -> int | None:
+    if albedo_cell_metrics.current.get() is None:
+        return None
+    if type(method) is str and method in _DELIVERY_METHODS:
+        with contextlib.suppress(Exception):  # noqa: AL010 -- timing must not prevent a host call
+            return monotonic_ns()
+    return None
+
+
 async def _host(method: str, args: dict[str, object]) -> object:
     key = secrets.token_hex(16)
     future: asyncio.Future[albedo_protocol.HostReply] = LOOP.create_future()
     PENDING[key] = future
     try:
+        started = _delivery_start(method)
         # Arguments the daemon could not read raise ValueError here.
         send({"type": "call", "id": key, "method": method, "args": args})
         answer = await future
+        if started is not None:
+            with contextlib.suppress(Exception):  # noqa: AL010 -- observation cannot replace a result or error
+                kernel_us = (monotonic_ns() - started) // 1000
+                capture = CELL.get()
+                if capture is not None:
+                    capture.trace.delivered(
+                        method, kernel_us, answer.get("delivery_v1"), ok=answer["ok"]
+                    )
     finally:
         _ = PENDING.pop(key, None)
     if answer["ok"]:
@@ -867,12 +902,14 @@ async def evaluate(
     *,
     durable: bool = False,
     on_started: Callable[[], None] | None = None,
+    observation: albedo_cell_metrics.Observation | None = None,
 ) -> object:
     ACTIVE_CAPTURES.add(cell_id)
     prefix: CodeType | None = None
     tree: ast.Module | None = None
     try:
         prefix, suffix, tree = compile_cell(source, "<albedo:" + cell_id + ">")
+        albedo_cell_metrics.compiled(observation)
         remember_source(source, "<albedo:" + cell_id + ">")
         value = await _run_compiled_cell(
             prefix,
@@ -1141,7 +1178,14 @@ def deliver_trace(capture: Capture, source: str | None = None) -> None:
     payload = capture.finish_trace()
     if source is not None:
         payload["calls"] = albedo_cell_compile.called_bindings(source, INJECTED)
-    send({"type": "trace", "id": capture.id, "trace": payload})
+    frame: dict[str, object] = {"type": "trace", "id": capture.id, "trace": payload}
+    # Older drivers persist `trace` verbatim but ignore unknown siblings.
+    with contextlib.suppress(Exception):  # noqa: AL010 -- optional timings must not lose the trace
+        if report := capture.trace.delivery_report():
+            encoded = albedo_link.encode(report)
+            if len(encoded) <= DELIVERY_BYTES:
+                frame["delivery_json_v1"] = encoded.decode()
+    send(frame)
     capture.release_trace()
 
 
@@ -1220,7 +1264,13 @@ async def execute_cell(
     capture: Capture,
     on_started: Callable[[], None] | None = None,
 ) -> dict[str, object]:
+    observation = (
+        albedo_cell_metrics.Observation()
+        if message.get("cell_metrics_v1") is True
+        else None
+    )
     token = CELL.set(capture)
+    observed = albedo_cell_metrics.current.set(observation)
     status, value, failed = "ok", "", None
     stuck = False
     tail = contextlib.ExitStack()
@@ -1233,6 +1283,7 @@ async def execute_cell(
             message["code"],
             capture.id,
             durable=message.get("durable", False),
+            observation=observation,
             on_started=on_started,
         )
         if result is not None:
@@ -1240,6 +1291,7 @@ async def execute_cell(
     except KeyboardInterrupt, asyncio.CancelledError, albedo_memory.CellMemoryCap:
         status = "interrupted"
         reason = CELL_INTERRUPTIONS.get(capture.id, "")
+        report = albedo_cell_metrics.finish(observation, status, reason)
         if reason == "deadline":
             capture.write("\n[cell deadline exceeded; execution interrupted]\n")
         elif reason == "memory":
@@ -1247,8 +1299,12 @@ async def execute_cell(
     except BaseException as error:  # noqa: BLE001 -- record any user cell failure as cell error outcome
         status = "error"
         failed = _record_cell_error(error, capture, message["code"], tail)
+        report = albedo_cell_metrics.finish(observation, status)
+    else:
+        report = albedo_cell_metrics.finish(observation, status)
     finally:
         _ = swap_sink(None)
+        albedo_cell_metrics.current.reset(observed)
         CELL.reset(token)
     try:
         # The cell's code has finished; what follows is optional bookkeeping, and
@@ -1267,6 +1323,7 @@ async def execute_cell(
             "truncated": capture.seen > CELL_PREVIEW,
             "images": result_images(capture),
             "failed": failed,
+            **report,
         }
         tail.close()
     except BaseException as error:  # noqa: BLE001 -- fall back to failed_outcome if result assembly fails

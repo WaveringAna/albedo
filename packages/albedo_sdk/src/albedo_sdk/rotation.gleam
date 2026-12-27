@@ -17,8 +17,8 @@ import albedo_model as types
 import albedo_openai
 import albedo_sdk/accounts
 import albedo_sdk/extension
+import albedo_sdk/observation
 import gleam/bit_array
-import gleam/bool
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -304,11 +304,16 @@ fn retry_rejected(
   on_account: fn(account) -> Nil,
   failed: Result(types.Turn, types.Error),
 ) -> Result(types.Turn, types.Error) {
+  observation.count(observation.RotationCredentialRejected)
   pool.reject(account)
-  use <- bool.guard(when: budget.renewed, return: failed)
-  case next_distinct_account(pool, account) {
+  let next = case budget.renewed {
+    True -> None
+    False -> next_distinct_account(pool, account)
+  }
+  case next {
     Some(next) -> {
       on_account(next)
+      observation.count(observation.RotationHop)
       stream(
         pool,
         next,
@@ -318,7 +323,7 @@ fn retry_rejected(
         on_account,
       )
     }
-    None -> failed
+    None -> exhausted(failed)
   }
 }
 
@@ -332,6 +337,7 @@ fn retry_rate_limited(
   limit: types.RateLimit,
   failed: Result(types.Turn, types.Error),
 ) -> Result(types.Turn, types.Error) {
+  observation.count(observation.RotationRateLimited)
   let marked = case pool.mark(account, limit) {
     Some(Recorded(summary)) ->
       Some(Marked(
@@ -350,6 +356,7 @@ fn retry_rate_limited(
   case next, list.drop(waits, budget.waits), marked {
     Some(next), _, _ -> {
       on_account(next)
+      observation.count(observation.RotationHop)
       stream(
         pool,
         next,
@@ -359,10 +366,10 @@ fn retry_rate_limited(
         on_account,
       )
     }
-    None, _, Some(Marked(types.Lasting, _)) -> failed
+    None, _, Some(Marked(types.Lasting, _)) -> exhausted(failed)
     None, [delay, ..], _ ->
       wait_and_retry(pool, request, on_event, budget, on_account, delay, failed)
-    None, [], _ -> failed
+    None, [], _ -> exhausted(failed)
   }
 }
 
@@ -389,6 +396,7 @@ fn wait_and_retry(
   delay: Int,
   failed: Result(types.Turn, types.Error),
 ) -> Result(types.Turn, types.Error) {
+  observation.count(observation.RotationWait)
   budget.pause(delay)
   case pool.current() {
     Ok(retry) -> {
@@ -402,8 +410,16 @@ fn wait_and_retry(
         on_account,
       )
     }
-    Error(_) -> failed
+    Error(_) -> exhausted(failed)
   }
+}
+
+// The request has no retry left, not necessarily an empty account pool.
+fn exhausted(
+  failed: Result(types.Turn, types.Error),
+) -> Result(types.Turn, types.Error) {
+  observation.count(observation.RotationExhausted)
+  failed
 }
 
 type Slot

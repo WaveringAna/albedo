@@ -12,6 +12,7 @@ import albedo_openai
 import albedo_openai/catalog
 import albedo_process/memo
 import albedo_sdk/network_context
+import albedo_sdk/observation
 import gleam/dynamic/decode
 import gleam/json.{type Json}
 import gleam/option.{None}
@@ -82,43 +83,63 @@ fn memo_key(endpoint: Endpoint) -> String {
 pub fn ask(endpoint: Endpoint, body: Json) -> Result(Int, types.Error) {
   let key = memo_key(endpoint)
   case memo.get(missing(), key) {
-    Ok(True) -> Error(types.Unsupported("this route has no count endpoint"))
-    _ -> {
-      let refusal = fn(status, text) {
-        handle_refusal(endpoint, key, status, text)
-      }
-      http.with_body(
-        http.Exchange(
-          endpoint.url,
-          endpoint.headers,
-          json.to_string_tree(body),
-          30_000,
-          None,
-          answer_limit,
-          refusal,
-        ),
-        network_context.transport(),
-        answer_limit,
-        True,
-        fn(_) { types.Continue },
-        fn(answer) {
-          json.parse(answer, decode.at(endpoint.field, decode.int))
-          |> result.replace_error(types.InvalidEvent(
-            "the count endpoint answered no count",
-          ))
-        },
-      )
-      |> result.map(fn(count) {
-        memo.put_for(served(), key, True, absent)
-        count
+    Ok(True) -> {
+      observation.count(observation.CountSkipped)
+      Error(types.Unsupported("this route has no count endpoint"))
+    }
+    _ -> exchange(endpoint, key, body)
+  }
+}
+
+fn exchange(
+  endpoint: Endpoint,
+  key: String,
+  body: Json,
+) -> Result(Int, types.Error) {
+  let request =
+    http.Exchange(
+      endpoint.url,
+      endpoint.headers,
+      json.to_string_tree(body),
+      30_000,
+      None,
+      answer_limit,
+      fn(status, text) { handle_refusal(endpoint, key, status, text) },
+    )
+  let transport = network_context.transport()
+  let started = observation.timer()
+  let answer =
+    http.with_body(
+      request,
+      transport,
+      answer_limit,
+      True,
+      fn(_) { types.Continue },
+      fn(answer) {
+        json.parse(answer, decode.at(endpoint.field, decode.int))
+        |> result.replace_error(types.InvalidEvent(
+          "the count endpoint answered no count",
+        ))
+      },
+    )
+  observation.elapsed(observation.CountExchange, started)
+  case answer {
+    Ok(_) -> {
+      observation.count(observation.CountAnswered)
+      memo.put_for(served(), key, True, absent)
+    }
+    Error(error) -> {
+      observation.count(case error {
+        types.Refused(..) -> observation.CountRefused
+        types.ConnectionError(_) | types.Timeout(..) ->
+          observation.CountTransportError
+        _ -> observation.CountInvalid
       })
-      |> result.map_error(fn(error) {
-        report(endpoint, error)
-        remember_unanswered(key, error)
-        error
-      })
+      report(endpoint, error)
+      remember_unanswered(key, error)
     }
   }
+  answer
 }
 
 fn handle_refusal(

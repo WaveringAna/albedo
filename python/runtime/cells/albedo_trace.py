@@ -27,6 +27,7 @@ _UNDIFFED = contextvars.ContextVar("albedo_trace_undiffed", default=False)
 LIMIT = 128 * 1024
 SNAPSHOT_BUDGET = 256 * 1024
 ACTIVITY_LIMIT = 64
+DELIVERY_LIMIT = 16
 CHANGE_LIMIT = 16
 DETAIL_LIMIT = 16_000
 # The audit events a trace records.
@@ -111,13 +112,72 @@ def _omit(before: str | SnapshotState, after: str | SnapshotState) -> bool:
     return before == after and before is not SnapshotState.UNAVAILABLE
 
 
+def _serial(value: object) -> bool:
+    return type(value) is int and 0 < value < 1 << 63
+
+
+def _measurement(value: object) -> bool:
+    return type(value) is int and 0 <= value < 1 << 53
+
+
+def _delivery_hint(raw: object) -> dict[str, object] | None:
+    """Rebuild only the known fields. Never include a payload or error string."""
+    if not isinstance(raw, dict):
+        return None
+    phase = raw.get("phase")
+    if phase not in (
+        "no_helper",
+        "after_commit_error",
+        "answered",
+        "refused",
+        "timeout",
+        "unavailable",
+        "unknown",
+    ):
+        return None
+    if not _serial(raw.get("serial")) or not _measurement(raw.get("host_us")):
+        return None
+    fields: dict[str, object] = {
+        "phase": phase,
+        "serial": raw["serial"],
+        "host_us": raw["host_us"],
+    }
+    if "previous_serial" in raw and _serial(raw["previous_serial"]):
+        fields["previous_serial"] = raw["previous_serial"]
+    if _measurement(raw.get("before_us")) and _measurement(raw.get("wait_us")):
+        fields.update(before_us=raw["before_us"], wait_us=raw["wait_us"])
+        work = raw.get("work")
+        if (
+            isinstance(work, dict)
+            and work.keys() == {"elapsed_us", "requests", "rate_limits", "backoff_us"}
+            and all(_measurement(value) for value in work.values())
+        ):
+            fields["work"] = work.copy()
+    return fields if len(fields) == len(raw) else None
+
+
 class Trace:
     def __init__(self, *, snapshots: bool = False) -> None:
         self.snapshots = snapshots
         self.activities: dict[tuple[str, str], dict[str, object]] = {}
+        self.delivery: list[dict[str, object]] = []
+        self.delivery_truncated = False
         self.before: dict[str, str | SnapshotState] = {}
         self.truncated: bool = False
         self.sealed: bool = False
+
+    def delivered(self, method: str, kernel_us: int, hint: object, *, ok: bool) -> None:
+        """Completed host replies, not a claim about their external effects."""
+        if self.sealed or self.delivery_truncated or not _measurement(kernel_us):
+            return
+        fields = _delivery_hint(hint)
+        if fields is None:
+            return
+        if len(self.delivery) == DELIVERY_LIMIT:
+            self.delivery_truncated = True
+            return
+        fields.update(method=method, kernel_us=kernel_us, ok=ok)
+        self.delivery.append(fields)
 
     def _reject_activity(self) -> bool:
         """Whether to drop an activity: the trace is sealed, or out of slots,
@@ -232,6 +292,15 @@ class Trace:
             "removed": sum(line.startswith("-") for line in lines[2:]),
         }
 
+    def delivery_report(self) -> dict[str, object]:
+        """Private timings, never part of the persistable trace from finish()."""
+        if not self.delivery:
+            return {}
+        report: dict[str, object] = {"delivery": self.delivery.copy()}
+        if self.delivery_truncated:
+            report["delivery_truncated"] = True
+        return report
+
     def finish(self) -> dict[str, object]:
         if self.sealed:
             raise RuntimeError("trace is already sealed")
@@ -277,6 +346,7 @@ class Trace:
             raise RuntimeError("trace must be sealed before release")
         self.before.clear()
         self.activities.clear()
+        self.delivery.clear()
 
 
 @functools.cache

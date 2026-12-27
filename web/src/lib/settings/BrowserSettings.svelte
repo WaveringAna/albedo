@@ -1085,15 +1085,57 @@
           {/each}
         </dl>
       </div>
-      {#if uiSettings.error}<p class="error" role="alert">
-          {uiSettings.error}
-          <Button
-            size="sm"
-            onclick={draftName === null ? () => uiSettings.refresh() : saveName}
+      {#if uiSettings.prometheus}
+        {@const metrics = uiSettings.prometheus}
+        <div class="row">
+          <Field
+            inline
+            label="Prometheus metrics"
+            help="opt in to a local metrics endpoint for the shared daemon. changes apply on restart."
           >
-            retry
-          </Button>
-        </p>{/if}
+            {#snippet control({ id, describedby })}
+              <Switch
+                {id}
+                aria-describedby="{describedby} {uid}-metrics"
+                checked={metrics.requested}
+                disabled={!uiSettings.etag || uiSettings.saving}
+                onclick={(event) => {
+                  event.preventDefault();
+                  void uiSettings.save({ prometheus: !metrics.requested });
+                }}
+              />
+            {/snippet}
+          </Field>
+          <p class="note metrics" id="{uid}-metrics" role="status">
+            last daemon start:
+            {#if metrics.status === 'running'}running.
+            {:else if metrics.status === 'off'}off.
+            {:else if metrics.status === 'unconfigured'}missing configuration.
+            {:else if metrics.status === 'invalid_config'}invalid configuration.
+              check the daemon startup logs.
+            {:else if metrics.status === 'bind_failed'}the daemon could not bind
+              the metrics port.
+            {/if}
+            {#if metrics.restartRequired}
+              {#if !metrics.requested}
+                restart the daemon to stop metrics.
+              {:else if metrics.status === 'bind_failed'}
+                check that the port is available, then restart the daemon.
+              {:else}
+                the operator must restart the daemon with ALBEDO_METRICS_PORT
+                and ALBEDO_METRICS_TOKEN set.
+              {/if}
+            {/if}
+          </p>
+        </div>
+      {/if}
+      {#if uiSettings.error}
+        {@const action = uiSettings.recovery(draftName, saveName)}
+        <p class="error" role="alert">
+          {uiSettings.error.message}
+          <Button size="sm" onclick={action.run}>{action.label}</Button>
+        </p>
+      {/if}
     </SettingsPanel>
   {/if}
   {#if section === 'layout'}
@@ -1254,6 +1296,10 @@
     margin: 0;
     color: var(--muted);
     font-size: calc(var(--type-sm) * var(--ui-scale));
+  }
+  .metrics {
+    margin-top: var(--space-3);
+    overflow-wrap: anywhere;
   }
   .error {
     display: flex;

@@ -15000,6 +15000,18 @@ components:
     UISettings:
       type: object
       properties:
+        prometheus:
+          type: boolean
+          description:
+            Request the shared loopback metrics listener at the next daemon
+            start. The operator must also supply a separate metrics port and
+            bearer.
+        prometheus_status:
+          type: string
+          enum: ['off', running, unconfigured, invalid_config, bind_failed]
+          description:
+            Startup result for this daemon. Saving prometheus does not change it
+            until the daemon restarts. Not a live scrape health check.
         assistant_name:
           description:
             Sender label shared by web and terminal chats. Empty uses albedo.
@@ -15050,6 +15062,12 @@ components:
       x-gleam-codec: encode
       type: object
       properties:
+        prometheus:
+          type: boolean
+          description:
+            Request the shared loopback metrics listener at the next daemon
+            start. The operator must also supply a separate metrics port and
+            bearer.
         assistant_name:
           description:
             Sender label shared by web and terminal chats. Empty uses albedo.

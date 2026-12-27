@@ -30,6 +30,8 @@ class Execute(TypedDict, closed=True):
     code: str
     turn: NotRequired[str | None]
     durable: NotRequired[bool]
+    # Ignore unrecognized hints; only literal true opts into the v1 aggregate.
+    cell_metrics_v1: NotRequired[object]
     snapshots: NotRequired[bool]
     max_edge: NotRequired[int]
     text_only: NotRequired[bool]
@@ -43,12 +45,15 @@ class Execute(TypedDict, closed=True):
 class HostSuccess(TypedDict, closed=True):
     ok: Literal[True]
     value: object
+    # A bad observation must not reject an otherwise valid reply.
+    delivery_v1: NotRequired[object]
 
 
 class HostFailure(TypedDict, closed=True):
     ok: Literal[False]
     code: str
     message: str
+    delivery_v1: NotRequired[object]
 
 
 HostReply = HostSuccess | HostFailure

@@ -25,6 +25,11 @@ import {
   type ShellCommand,
 } from '../api';
 import { oneLine, type Trace } from './burst';
+import {
+  appendLive,
+  type Live,
+  type LiveFrame,
+} from '../ui/foundation/liveText';
 import { summarizeJobNote } from '../runtime/job-note';
 import {
   attachmentBytes,
@@ -76,6 +81,7 @@ export type Block =
       text: string;
       speaker?: string;
       plate: boolean;
+      frame?: LiveFrame;
       phase: HistoryEntry['phase'];
       /** When the entry was written; a reply still streaming has none. */
       at?: number;
@@ -170,15 +176,6 @@ export function displayedIn(
         ]
       : [],
   );
-}
-
-/** Output the session is writing now, before it commits: one message of thinking or reply. */
-interface Live {
-  id: string;
-  /** History already durable when the stream began this segment. */
-  after: number;
-  kind: 'text' | 'thinking';
-  text: string;
 }
 
 // stream notes stay where they arrived across later turns, and after is null until initial load finishes
@@ -628,6 +625,8 @@ export class Transcript {
   compaction = $state<CompactionProgress | null>(null);
   streaming = $state(false);
   live = $state.raw<Live[]>([]);
+  #frame?: LiveFrame;
+  frameEligible?: () => boolean;
   #notes = $state.raw<LiveNote[]>([]);
   progress = $state.raw<Progress[]>([]);
   shellCommands = $state.raw<ShellCommand[]>([]);
@@ -897,6 +896,7 @@ export class Transcript {
   }
 
   detach() {
+    this.#frame?.cancel();
     this.#stop?.();
     this.#stop = null;
     if (this.streaming) {
@@ -947,6 +947,7 @@ export class Transcript {
   }
 
   #applyReset(snapshot: Extract<SessionBatch, { kind: 'reset' }>['snapshot']) {
+    this.#frame?.cancel();
     this.#applyStatus(snapshot.status);
     // A usage object with no measurement and no spend is not usage. A
     // spend alone still shows the cost of the session.
@@ -1026,23 +1027,21 @@ export class Transcript {
           const at = this.live.findIndex(
             (item) => item.id === event.data.message_id,
           );
-          if (at < 0)
-            this.live = [
-              ...this.live,
-              {
-                id: event.data.message_id,
-                kind: event.type,
-                text: event.data.text,
-                after:
-                  this.#streamPosition ?? this.entries.at(-1)?.position ?? 0,
-              },
-            ];
-          else
-            this.live = this.live.map((item, index) =>
-              index === at
-                ? { ...item, text: item.text + event.data.text }
-                : item,
-            );
+          const next = appendLive(
+            this.live[at],
+            event.data.message_id,
+            event.type,
+            event.data.text,
+            this.#streamPosition ?? this.entries.at(-1)?.position ?? 0,
+            this.#frame,
+            this.frameEligible,
+          );
+          if (next.frame && next.frame !== this.live[at]?.frame)
+            this.#frame = next.frame;
+          this.live =
+            at < 0
+              ? [...this.live, next]
+              : this.live.map((item, index) => (index === at ? next : item));
           break;
         }
         case 'shell_command': {
@@ -1136,7 +1135,11 @@ export class Transcript {
   #dropLive(committed: Set<string>) {
     if (!committed.size) return;
     for (const id of committed) this.#replacing.delete(id);
-    this.live = this.live.filter((item) => !committed.has(item.id));
+    this.live = this.live.filter((item) => {
+      if (!committed.has(item.id)) return true;
+      item.frame?.cancel();
+      return false;
+    });
   }
 
   async send(
@@ -1822,6 +1825,7 @@ export class Transcript {
           key: `live:${item.id}`,
           text: item.text,
           plate: speaker !== 'albedo',
+          ...(item.frame && { frame: item.frame }),
           phase: null,
         });
     }

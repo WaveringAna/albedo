@@ -14,6 +14,9 @@ import albedo/records/transfer/transfers
 import albedo/records/usage/wrapped
 import albedo/runtime
 import albedo/session
+import albedo/session/schedule_metrics
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_env/log
 import albedo_sdk/extension
@@ -38,6 +41,7 @@ type Lookup =
 pub fn run(host: runtime.Runtime, schedules: Bool, lookup: Lookup) -> Nil {
   case schedules {
     True -> {
+      use <- metrics.time(metric.ScheduleDispatch)
       let db = runtime.ledger(host)
       let _pruned_ops = operations.prune(db)
       let _pruned_creation = conversation.prune_creation(db)
@@ -49,18 +53,25 @@ pub fn run(host: runtime.Runtime, schedules: Bool, lookup: Lookup) -> Nil {
         albedo_clock.system_ms(),
       )
       dispatch_schedules(host, lookup)
+      dispatch_mail(host, lookup)
     }
-    False -> Nil
+    False -> dispatch_mail(host, lookup)
   }
-  dispatch_mail(host, lookup)
 }
 
 fn dispatch_schedules(host: runtime.Runtime, lookup: Lookup) -> Nil {
   let time = albedo_clock.system_seconds()
   list.each(runtime.schedules(host), fn(due) {
     case due(runtime.ledger(host), time) {
-      Error(error) -> log.warning("scheduler query failed: " <> error)
-      Ok(jobs) -> list.each(jobs, dispatch_schedule(host, lookup, _))
+      Error(error) -> {
+        metrics.count(metric.ScheduleQueryFailed)
+        log.warning("scheduler query failed: " <> error)
+      }
+      Ok(jobs) ->
+        list.each(jobs, fn(job) {
+          schedule_metrics.occurrence_age(time, job.next_at)
+          dispatch_schedule(host, lookup, job)
+        })
     }
   })
 }
@@ -158,27 +169,37 @@ fn dispatch_schedule(
     lookup(job.session)
   {
     // The daemon this session moved from ran it after its export.
-    True, _ -> advance(db, job)
-    False, Error(_) -> Nil
+    True, _ -> advance(db, job, metric.ScheduleTransferred)
+    False, Error(_) -> metrics.count(metric.ScheduleLookupFailed)
     // A heartbeat skips a busy session.
-    False, Ok(_) if skipped -> advance(db, job)
+    False, Ok(_) if skipped -> advance(db, job, metric.ScheduleHeartbeatSkipped)
     False, Ok(_) ->
       case moves.moved(db, job.session) {
-        Ok(Some(_)) ->
+        Ok(Some(_)) -> {
+          metrics.count(metric.ScheduleMoved)
           moves.refuse(
             db,
             core_transfer.adapters(runtime.installed(host)),
             transfer.Arrival(transfer.schedule, id, job.session),
           )
+        }
         Ok(None) ->
           case store_occurrence(db, job, id) {
-            Ok(True) -> moves.ran_schedule(db, job.session, job.id, job.next_at)
-            Ok(False) -> Nil
+            Ok(True) -> {
+              metrics.count(metric.SchedulePosted)
+              moves.ran_schedule(db, job.session, job.id, job.next_at)
+            }
+            Ok(False) -> metrics.count(metric.ScheduleStale)
             // A full inbox or a failed write: the next tick tries again.
-            Error(error) ->
+            Error(error) -> {
+              metrics.count(metric.SchedulePostFailed)
               log.warning("schedule occurrence not queued: " <> error)
+            }
           }
-        Error(error) -> log.warning("schedule move check failed: " <> error)
+        Error(error) -> {
+          metrics.count(metric.ScheduleMoveCheckFailed)
+          log.warning("schedule move check failed: " <> error)
+        }
       }
   }
 }
@@ -223,10 +244,17 @@ fn store_occurrence(
   })
 }
 
-fn advance(db: store.Store, job: extension.Due) -> Nil {
+fn advance(
+  db: store.Store,
+  job: extension.Due,
+  skipped: metric.Counter,
+) -> Nil {
   case store.query(db, job.advance(_, albedo_clock.system_seconds())) {
-    Ok(_) -> Nil
-    Error(error) ->
+    Ok(True) -> metrics.count(skipped)
+    Ok(False) -> metrics.count(metric.ScheduleStale)
+    Error(error) -> {
+      metrics.count(metric.ScheduleAdvanceFailed)
       log.warning("schedule occurrence could not be advanced: " <> error)
+    }
   }
 }

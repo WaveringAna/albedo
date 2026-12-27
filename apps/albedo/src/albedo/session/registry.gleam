@@ -53,7 +53,11 @@ import albedo/session/registry/drain
 import albedo/session/registry/maintenance
 import albedo/session/registry/registry_creation
 import albedo/session/registry/session_preferences
+import albedo/session/schedule_metrics
 import albedo/session/session/creation as session_creation
+import albedo/telemetry/delivery
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_env/log
 import albedo_process/registry as keyed
 import albedo_protect
@@ -166,7 +170,8 @@ pub type Message {
   Host(Subject(Result(runtime.Runtime, Refusal)))
   WorkerDown(process.Down)
   Sweep
-  ScheduleTick
+  /// Monotonic deadline when armed with metrics enabled.
+  ScheduleTick(due_us: Option(Int))
   /// A stored letter may be deliverable now: it was posted while its recipient
   /// was not running, or a recipient that refused it while busy has come to
   /// rest.
@@ -267,7 +272,7 @@ fn serve(state: State, message: Message) -> actor.Next(State, a) {
     RenameProfiles(renames) -> handle_rename_profiles(state, renames)
     SessionDeleted(id) ->
       actor.continue(State(..state, sessions: dict.delete(state.sessions, id)))
-    ScheduleTick -> handle_schedule_tick(state)
+    ScheduleTick(due_us) -> handle_schedule_tick(state, due_us)
     MailWaiting -> handle_mail_waiting(state)
     Sweep -> handle_sweep(state)
     Shutdown(stop_kernels, deadline_ms) ->
@@ -460,11 +465,23 @@ fn handle_rename_profiles(
   actor.continue(State(..state, sessions: sessions))
 }
 
-fn handle_schedule_tick(state: State) -> actor.Next(State, a) {
-  let _timer =
-    albedo_clock.send_after(state.self, state.config.tick_ms, ScheduleTick)
+fn arm_schedule_tick(self: Subject(Message), tick_ms: Int) -> Nil {
+  let due_us = schedule_metrics.tick_due_us(tick_ms)
+  let _timer = albedo_clock.send_after(self, tick_ms, ScheduleTick(due_us))
+  Nil
+}
+
+fn handle_schedule_tick(
+  state: State,
+  due_us: Option(Int),
+) -> actor.Next(State, a) {
+  schedule_metrics.tick_lateness(due_us)
+  arm_schedule_tick(state.self, state.config.tick_ms)
   case state.scheduling {
-    Some(_) -> actor.continue(state)
+    Some(_) -> {
+      metrics.count(metric.ScheduleTickSkipped)
+      actor.continue(state)
+    }
     None -> actor.continue(dispatch(state, True))
   }
 }
@@ -634,7 +651,7 @@ fn refuse(state: State, message: Message) -> Nil {
     WorkerDown(_)
     | SessionDeleted(_)
     | Sweep
-    | ScheduleTick
+    | ScheduleTick(_)
     | MailWaiting
     | Shutdown(..) -> Nil
   }
@@ -996,7 +1013,7 @@ fn open_registry(
 ) -> Nil {
   let _sweep_timer =
     albedo_clock.send_after(self, sweep_interval(config), Sweep)
-  let _tick_timer = albedo_clock.send_after(self, config.tick_ms, ScheduleTick)
+  arm_schedule_tick(self, config.tick_ms)
   // The backlog of a home from before the text index.
   let _drainer =
     process.spawn_unlinked(fn() { transcript_text.drain(ledger, fn() { True }) })
@@ -1439,6 +1456,7 @@ fn run_agent_plan(
       use #(info, member) <- result.try(
         commit() |> result.map_error(refusal.explain),
       )
+      delivery.agent_committed()
       use _ <- result.try(
         call(registry, HoldAgent(info, member, _))
         |> result.map_error(refusal.explain),

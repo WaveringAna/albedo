@@ -15,6 +15,7 @@
 
 import albedo/platform/settings/live_output
 import albedo/platform/settings/mcp_changes
+import albedo/platform/settings/metrics_settings
 import albedo/platform/settings/projection
 import albedo_json
 import albedo_model as types
@@ -181,13 +182,16 @@ pub fn observe_group(
     "ui" -> {
       use picker <- result.try(load(home, "picker.json"))
       use ui <- result.try(
-        projected(projection.ui_group(patch.dynamic_of(picker))),
+        projected(projection.ui_group(
+          patch.dynamic_of(picker),
+          metrics_settings.status(home),
+        )),
       )
       Ok(dict.from_list([#("ui", ui)]))
     }
     _ -> {
       use documents <- result.try(documents(home))
-      groups(documents, declarations, mcp, chats)
+      groups(home, documents, declarations, mcp, chats)
     }
   })
   use revisions <- result.try(load(home, revisions_file))
@@ -364,6 +368,7 @@ fn unconnected(name: String, failure: mcp_check.Failure) -> Refusal {
 fn matched(inputs: Inputs, etag: String) -> Result(#(Object, Object), Refusal) {
   use documents <- result.try(documents(inputs.home))
   use groups <- result.try(groups(
+    inputs.home,
     documents,
     inputs.declarations,
     inputs.mcp,
@@ -453,6 +458,7 @@ fn publish(
 ) -> Result(Publication, Refusal) {
   let group = inputs.group
   use groups <- result.try(groups(
+    inputs.home,
     next,
     inputs.declarations,
     inputs.mcp,
@@ -1439,7 +1445,7 @@ fn ui_candidate(
   use _ <- result.try(
     patch.fields(patch, [
       "assistant_name", "thinking", "tools", "dismissed_notices", "web_allow",
-      "proxy_allow", "live_output",
+      "proxy_allow", "live_output", "prometheus",
     ]),
   )
   use _ <- result.try(
@@ -1641,13 +1647,20 @@ fn saved_config(documents: Object) -> Result(Object, Refusal) {
 }
 
 fn groups(
+  home: String,
   documents: Object,
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
   chats: fn(String) -> Bool,
 ) -> Result(Object, Refusal) {
   use groups <- result.try(
-    projected(projection.groups(documents, declarations, mcp, chats)),
+    projected(projection.groups(
+      documents,
+      declarations,
+      mcp,
+      chats,
+      metrics_settings.status(home),
+    )),
   )
   patch.object_or_invalid(groups)
 }

@@ -28,6 +28,8 @@ const blocked_modules = [
   store,
   "albedo_sdk/core_tables",
   "albedo_sdk/oauth_flows",
+  "albedo_sdk/helper_trace",
+  "albedo_sdk/observation",
   "albedo_sdk/published_defaults",
   "albedo_sdk/settings_documents",
 ]

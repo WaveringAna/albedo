@@ -933,7 +933,7 @@ Gleam compiler could accept a pair of imports between directories.
 
 | Tier | Subsystems under `albedo/`                                                                       |
 | ---- | ------------------------------------------------------------------------------------------------ |
-| 0    | `generated`                                                                                      |
+| 0    | `generated`, `telemetry`                                                                         |
 | 1    | `platform/accounts`, `platform/bus`, `platform/network`, `platform/refusal`, `platform/settings` |
 | 2    | `platform/host`                                                                                  |
 | 3    | `workspace`                                                                                      |
@@ -1106,6 +1106,7 @@ extension modules (`layout.extension_of`) and shared library modules
 
 - imports of internal and generated SDK modules (`albedo_sdk/store`,
   `albedo_sdk/core_tables`, `albedo_sdk/extension/*`, `albedo_sdk/oauth_flows`,
+  `albedo_sdk/helper_trace`, `albedo_sdk/observation`,
   `albedo_sdk/published_defaults`, `albedo_sdk/settings_documents`, and any
   module under `albedo_sdk/generated/sql/`)
 - calls or references to host-only functions in `albedo_sdk/storage` (`new`,

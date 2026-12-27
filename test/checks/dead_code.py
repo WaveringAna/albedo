@@ -26,7 +26,9 @@ SCHEMA_READERS = {
         "CommandSummary": [WHITELIST]
     },
     PYTHON / "runtime/wire/albedo_protocol.py": {
-        "Execute": [WHITELIST],
+        "Execute": [PYTHON / "runtime/cells/albedo_cells.py", WHITELIST],
+        "HostSuccess": [PYTHON / "runtime/cells/albedo_cells.py"],
+        "HostFailure": [PYTHON / "runtime/cells/albedo_cells.py"],
         "State": [PYTHON / "runtime/cells/albedo_cells.py"],
         "MirrorState": [PYTHON / "runtime/cells/albedo_cell_invoke.py"],
     },

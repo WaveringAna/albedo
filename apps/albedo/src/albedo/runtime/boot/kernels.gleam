@@ -2,6 +2,7 @@
 //// session's Python kernel, and the routes a kernel's host calls come in on.
 
 import albedo/platform/network/webhook_intake
+import albedo/telemetry/delivery
 
 import albedo/assembly/composition/composition
 import albedo/kernel as python
@@ -26,7 +27,6 @@ import albedo_env/log
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/host
-import albedo_sdk/rpc
 import albedo_sdk/store
 import gleam/bool
 import gleam/dict
@@ -130,7 +130,7 @@ pub fn kernel_routes(
       extension.unscoped(owner),
       webhook_intake.port,
     )
-  fn(method, args) { rpc.handle(routes, context, method, args) }
+  fn(method, args) { delivery.handle(routes, context, method, args) }
 }
 
 /// Boot a kernel over one composition. A failed boot keeps the composition:

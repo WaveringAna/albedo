@@ -1,8 +1,13 @@
 /// Legacy schema migrations preserve titles and event timestamps; E2E uses current schemas.
+import albedo/generated/sql/kernel/journal_sql
 import albedo/generated/sql/records/history/conversation_sql
+import albedo/generated/sql/records/history/history_sql
 import albedo/generated/sql/records/storage/migrations/conversation_columns_sql
 import albedo/generated/sql/records/storage/sessions/session_configuration_sql
 import albedo/generated/sql/records/storage/sessions/session_personas_sql
+import albedo/kernel as python
+import albedo/kernel/cell_codec
+import albedo/kernel/journal
 import albedo/records/history/conversation
 import albedo/records/history/projection
 import albedo/records/history/source_pages
@@ -28,6 +33,7 @@ import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/dynamic
 import gleam/dynamic/decode
+import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
@@ -242,6 +248,60 @@ pub fn transcript_timestamps_migrate_without_invention_and_roundtrip_test() -> N
   source_pages.read_range(ledger, range) |> should.equal(Ok(page))
   runtime.stop(restarted)
   scratch.remove_database(path)
+}
+
+/// History merges journal rows and fork snapshots. Neither may publish the
+/// private delivery fields, even if a snapshot arrived with them already set.
+pub fn delivery_observations_never_enter_the_cell_journal_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let scope = storage.host(ledger)
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = conversation.create(ledger, session("s"))
+  let assert Ok(_) = journal.initialise(scope)
+  let fields =
+    "\"activities\":[],\"changes\":[],\"truncated\":false,\"calls\":[\"run\"]"
+  let raw =
+    "{"
+    <> fields
+    <> ",\"delivery\":[{}],\"delivery_truncated\":true,\"delivery_late\":[{}]"
+    <> ",\"delivery_json_v1\":\"private\"}"
+  let assert Ok(trace) = json.parse(raw, decode.dynamic)
+  let assert Ok(expected) = json.parse("{" <> fields <> "}", decode.dynamic)
+  let assert Ok(_) =
+    journal.settle(
+      scope,
+      "live",
+      Error(python.Lost),
+      [#("live", trace)],
+      Some(#("s", "pass")),
+    )
+  // A downgraded reader sees the stored v1 payload without any filtering.
+  let assert Ok([row]) =
+    store.snapshot(ledger, journal_sql.saved_trace(db: _, id: "live"))
+  assert cell_codec.unpack_trace(row.payload) == Ok(expected)
+
+  // Simulate older entries with private fields in both sources.
+  let assert Ok(_) =
+    store.writing(ledger, journal_sql.save_trace_in(
+      db: _,
+      id: Some("live"),
+      payload: cell_codec.pack_trace(trace),
+    ))
+  let assert Ok(_) =
+    store.writing(ledger, history_sql.copy_captured_trace(
+      db: _,
+      session: "s",
+      cell_id: "copy",
+      payload: raw,
+    ))
+  let assert Ok(rows) =
+    store.snapshot(ledger, conversation.traces_in(_, "s", ["live", "copy"]))
+  list.each(["live", "copy"], fn(id) {
+    let assert Ok(value) = list.key_find(rows, id)
+    assert value == expected
+  })
+  assert journal.saved_trace(scope, "live") == Some(expected)
+  assert store.close(ledger) == Ok(Nil)
 }
 
 /// A schedule and an actual prompt both enter the transcript in the user

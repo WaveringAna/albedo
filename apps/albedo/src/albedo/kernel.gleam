@@ -1,5 +1,6 @@
 //// One trusted CPython process per session. POSIX, Python 3.15+.
 
+import albedo/kernel/cell_metrics
 import albedo/kernel/driver
 import albedo/kernel/driver/owner as driver_owner
 import albedo/kernel/execution/state_file
@@ -11,6 +12,8 @@ import albedo/kernel/protocol/cell_status.{type CellStatus}
 import albedo/kernel/protocol/wire
 import albedo/platform/host/environment
 import albedo/platform/host/python_tree
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo/workspace/ssh
 import albedo_bytes/ids
 import albedo_clock
@@ -152,6 +155,12 @@ pub type Outcome {
   )
 }
 
+/// A live kernel reply. Only the outcome is stored or rendered; the journal
+/// consumes the optional observation after a confirmed settlement.
+pub type Report {
+  Report(outcome: Outcome, observation: Option(cell_metrics.Observation))
+}
+
 fn start_native(boot: driver.Boot) -> Result(Kernel, Error) {
   driver_owner.start(boot) |> result.map_error(from_driver)
 }
@@ -173,9 +182,16 @@ pub fn execute(
     types.any_images,
     types.any_images.clip_budget,
     False,
-    None,
+    RuntimeCell,
   )
-  |> result.map(fn(ran) { ran.0 })
+  |> result.map(fn(ran) { ran.0.outcome })
+}
+
+/// Only direct model calls save the source with the outgoing frame. Runtime
+/// calls have already saved it or are not journaled.
+pub type CellOrigin {
+  ModelCell
+  RuntimeCell
 }
 
 /// `images` are the session provider's limits: `show_image` refuses an image
@@ -183,8 +199,7 @@ pub fn execute(
 /// model does not read, and the cell fails there, where the model can see why.
 /// A failed cell also names the saved cell the error came from, which is a
 /// `cells.run` copy when the failure was nested. `turn` is the turn whose call
-/// this is, which `end_turn` in the cell names. With `save`, the cell row is
-/// written in the commit that saves the frame executing it instead of before.
+/// this is, which `end_turn` in the cell names.
 pub fn execute_saved(
   kernel: Kernel,
   id: String,
@@ -194,12 +209,8 @@ pub fn execute_saved(
   images: types.ImageLimits,
   clip_room: Int,
   snapshots: Bool,
-  save: Bool,
-) -> Result(#(Outcome, Option(String)), Error) {
-  let save = case save {
-    True -> Some(code)
-    False -> None
-  }
+  origin: CellOrigin,
+) -> Result(#(Report, Option(String)), Error) {
   run(
     kernel,
     id,
@@ -210,7 +221,7 @@ pub fn execute_saved(
     images,
     clip_room,
     snapshots,
-    save,
+    origin,
   )
 }
 
@@ -224,8 +235,8 @@ fn run(
   images: types.ImageLimits,
   clip_room: Int,
   snapshots: Bool,
-  save: Option(String),
-) -> Result(#(Outcome, Option(String)), Error) {
+  origin: CellOrigin,
+) -> Result(#(Report, Option(String)), Error) {
   let size = string.code_unit_size(code)
   let size_error = case size > 1_048_576 {
     True ->
@@ -261,23 +272,26 @@ fn run(
           clip_room: int.max(clip_room, 0),
           max_clip_bytes: images.max_clip_bytes,
           snapshots:,
+          cell_metrics: metrics.enabled(),
           timeout_ms:,
         ))
-      use response <- result.try(execute_native(
-        kernel,
-        id,
-        command,
-        timeout_ms,
-        save,
-      ))
+      use response <- result.try(case origin {
+        ModelCell -> {
+          // Dispatch through the first reply, including the driver's outbox
+          // commit but not response decoding, image reads or later settlement.
+          use <- metrics.time(metric.CellReply)
+          execute_native(kernel, id, command, timeout_ms, Some(code))
+        }
+        RuntimeCell -> execute_native(kernel, id, command, timeout_ms, None)
+      })
       let decoder = {
-        use outcome <- decode.then(outcome_decoder())
+        use report <- decode.then(report_decoder())
         use failed <- decode.optional_field(
           "failed",
           None,
           decode.optional(decode.string),
         )
-        decode.success(#(outcome, failed))
+        decode.success(#(report, failed))
       }
       json.parse(response, decoder)
       |> result.replace_error(Unavailable("invalid kernel response"))
@@ -290,7 +304,7 @@ fn run(
 /// session when it ends). None when it knows no such cell, does not answer
 /// before the `open_claims` deadline, or is out of reach or on another
 /// bundle, which would end its link on a frame it does not know.
-pub fn claim(kernel: Kernel, id: String) -> Option(Outcome) {
+pub fn claim(kernel: Kernel, id: String) -> Option(Report) {
   let current = case stale(kernel) {
     Some(Bundle) | Some(Protocol) -> False
     _ -> True
@@ -303,7 +317,7 @@ pub fn claim(kernel: Kernel, id: String) -> Option(Outcome) {
     decode.optional_field(
       "done",
       None,
-      decode.map(outcome_decoder(), Some),
+      decode.map(report_decoder(), Some),
       decode.success,
     )
   use <- bool.guard(!current || !linked, None)
@@ -642,6 +656,12 @@ pub fn alive(kernel: Kernel) -> Bool {
 /// stop that failed to confirm every process, but serves nothing again.
 pub fn stopped(kernel: Kernel) -> Bool {
   driver.stopped(kernel)
+}
+
+pub fn report_decoder() -> decode.Decoder(Report) {
+  use outcome <- decode.then(outcome_decoder())
+  use frame <- decode.map(decode.dynamic)
+  Report(outcome, cell_metrics.read(frame))
 }
 
 pub fn outcome_decoder() -> decode.Decoder(Outcome) {

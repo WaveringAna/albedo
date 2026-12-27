@@ -94,7 +94,7 @@ fn subsystem_name(subsystem: Subsystem) -> String {
 
 fn tier_of(subsystem: Subsystem) -> Result(Int, Nil) {
   case subsystem {
-    Child("generated") -> Ok(0)
+    Child("generated") | Child("telemetry") -> Ok(0)
     Child("platform/accounts")
     | Child("platform/bus")
     | Child("platform/network")

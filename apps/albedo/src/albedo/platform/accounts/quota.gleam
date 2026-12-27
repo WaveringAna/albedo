@@ -14,7 +14,9 @@
 //// derives what it needs from these rows.
 
 import albedo/generated/sql/platform/accounts/quota_sql
+import albedo/platform/accounts/quota_metrics
 import albedo/platform/accounts/quota_schedule as schedule
+import albedo/telemetry/metrics
 import albedo_bytes/scalars
 import albedo_clock
 import albedo_env/log
@@ -85,6 +87,31 @@ pub opaque type Watched {
   )
 }
 
+/// Accumulate in reverse so a failed route can mark the whole discovery as
+/// partial without losing targets from other sources or changing their order.
+type Discovery {
+  Discovery(reversed: List(Watched), partial: Bool)
+}
+
+fn collect(
+  found: Discovery,
+  extension: String,
+  source: usage_feed.Source,
+  targets: fn() -> List(Target),
+) -> Discovery {
+  let service = network.Extension(extension)
+  case network_context.routed(service, fn() { Ok(targets()) }) {
+    Error(_) -> Discovery(..found, partial: True)
+    Ok(accounts) -> {
+      let reversed =
+        list.fold(accounts, found.reversed, fn(acc, target) {
+          [Watched(target, source.heal, service), ..acc]
+        })
+      Discovery(..found, reversed:)
+    }
+  }
+}
+
 /// The accounts this daemon can poll, with credentials refreshed the way
 /// requests refresh them: every source's sign-in accounts, then each saved
 /// profile the source of its extension maps to a feed.
@@ -92,33 +119,27 @@ fn enumerate(
   home: String,
   sources: List(#(String, usage_feed.Source)),
   keys: KeyEnvironment,
-) -> List(Watched) {
+) -> Discovery {
   let accounts =
-    list.flat_map(sources, fn(entry) {
-      let source = entry.1
-      network_context.routed(network.Extension(entry.0), fn() {
-        Ok(source.accounts(home, keys))
+    list.fold(sources, Discovery([], False), fn(found, entry) {
+      let #(extension, source) = entry
+      use <- collect(found, extension, source)
+      source.accounts(home, keys)
+    })
+  case configuration.providers(home) {
+    Error(_) -> Discovery(..accounts, partial: True)
+    Ok(profiles) ->
+      list.fold(profiles, accounts, fn(found, profile) {
+        // Neither a missing quota source nor a profile without a feed is an error.
+        case list.key_find(sources, profile.extension) {
+          Error(Nil) -> found
+          Ok(source) -> {
+            use <- collect(found, profile.extension, source)
+            result.values([source.profile(home, profile.name, keys)])
+          }
+        }
       })
-      |> result.unwrap([])
-      |> list.map(Watched(_, source.heal, network.Extension(entry.0)))
-    })
-  let profiles =
-    configuration.providers(home)
-    |> result.unwrap([])
-    |> list.filter_map(fn(profile) {
-      use source <- result.try(list.key_find(sources, profile.extension))
-      use route <- result.try(
-        network.resolve(network.Extension(profile.extension))
-        |> result.replace_error(Nil),
-      )
-      use target <- result.map(
-        network_context.with_route(route, fn() {
-          source.profile(home, profile.name, keys)
-        }),
-      )
-      Watched(target, source.heal, network.Extension(profile.extension))
-    })
-  list.append(accounts, profiles)
+  }
 }
 
 // ---- the poller ---------------------------------------------------------
@@ -126,11 +147,19 @@ fn enumerate(
 pub type Message {
   Tick
   /// The account list, as a spawn saw it.
-  Enumerated(List(Watched))
-  /// One poll finished: the account key, whether it failed, and whether it
-  /// is busy.
-  Polled(key: String, failed: Bool, busy: Bool, attempted_at: Int)
+  Enumerated(targets: List(Watched), partial: Bool)
+  /// Scheduling uses the worker's own failed and busy flags, not the metrics.
+  Polled(
+    pid: process.Pid,
+    failed: Bool,
+    busy: Bool,
+    outcome: quota_metrics.Outcome,
+  )
   Down(process.Down)
+}
+
+type PollWorker {
+  PollWorker(monitor: process.Monitor, attempt: quota_metrics.Attempt)
 }
 
 type State {
@@ -145,7 +174,8 @@ type State {
     /// What each scheduled account polls.
     watched: Dict(String, Watched),
     /// The process polling each account now, so a crash frees its slot.
-    polls: Dict(process.Pid, String),
+    polls: Dict(process.Pid, PollWorker),
+    snapshot: quota_metrics.Snapshot,
     self: Subject(Message),
     /// A tick is already scheduled.
     ticking: Bool,
@@ -177,6 +207,7 @@ pub fn start(
         schedule.new(),
         dict.new(),
         dict.new(),
+        quota_metrics.new(),
         self,
         True,
         None,
@@ -201,7 +232,15 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   case message {
     Tick -> {
       let #(next, effects) = schedule.tick(state.schedule, settings, now)
-      let state = State(..state, schedule: next, ticking: False)
+      let snapshot =
+        quota_metrics.refresh(
+          state.snapshot,
+          next,
+          settings,
+          quota_metrics.Tick,
+          now,
+        )
+      let state = State(..state, schedule: next, ticking: False, snapshot:)
       let state = case settings.enabled {
         False -> State(..state, watched: dict.new())
         True -> state
@@ -211,47 +250,107 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       })
       |> retick(settings)
     }
-    Enumerated(targets) -> {
+    Enumerated(targets, partial) -> {
       let listed =
         list.map(targets, fn(watched) { #(key_of(watched.target), watched) })
-      let next =
-        schedule.enumerated(
+      let #(next, accepted) =
+        schedule.discovery_returned(
           state.schedule,
+          settings,
           list.map(listed, fn(entry) { entry.0 }),
           now,
         )
-      // A gone account still polling keeps what it polls until it finishes.
-      let fresh = dict.from_list(listed)
-      let kept =
-        dict.filter(state.watched, fn(key, _) {
-          dict.has_key(next.slots, key) && !dict.has_key(fresh, key)
-        })
-      let watched = dict.merge(kept, fresh)
-      State(..state, schedule: next, watched:, enumerating: None)
+      // Running polls already hold their targets. Keep only the live listing;
+      // the discovery outcome still counts even when its listing was dropped.
+      let watched = case accepted {
+        True -> dict.from_list(listed)
+        False -> dict.new()
+      }
+      let snapshot =
+        quota_metrics.refresh(
+          state.snapshot,
+          next,
+          settings,
+          quota_metrics.Discovered(partial),
+          now,
+        )
+      State(..state, schedule: next, watched:, enumerating: None, snapshot:)
       |> retick(settings)
     }
-    Polled(key, failed, busy, attempted_at) ->
-      finished(state, key, failed, busy, attempted_at, settings)
-      |> retick(settings)
-    Down(process.ProcessDown(_, pid, _)) ->
-      case state.enumerating, dict.get(state.polls, pid) {
-        Some(enumerating), _ if enumerating == pid ->
-          State(
-            ..state,
-            schedule: schedule.enumeration_ended(state.schedule),
-            enumerating: None,
+    Polled(pid, failed, busy, outcome) ->
+      case dict.get(state.polls, pid) {
+        Error(Nil) -> actor.continue(state)
+        Ok(PollWorker(monitor, attempt)) -> {
+          process.demonitor_process(monitor)
+          finished(
+            state,
+            attempt.key,
+            failed,
+            busy,
+            attempt.dispatched_at,
+            settings,
           )
-          |> retick(settings)
-        // A spawned poll that crashed never answers `Polled`: free its slot
-        // and back the account off, so a crashing feed cannot wedge the
-        // schedule.
-        _, Ok(key) ->
-          finished(state, key, True, False, now, settings) |> retick(settings)
-        _, Error(Nil) -> actor.continue(state)
+          |> settled(pid, attempt, outcome, settings, now)
+        }
       }
+    Down(process.ProcessDown(monitor, pid, _)) ->
+      worker_down(state, monitor, pid, settings, now)
     // The poller monitors processes only; a port is never one of them.
     Down(process.PortDown(_, _, _)) -> actor.continue(state)
   }
+}
+
+fn worker_down(
+  state: State,
+  monitor: process.Monitor,
+  pid: process.Pid,
+  settings: Settings,
+  now: Int,
+) -> actor.Next(State, Message) {
+  case state.enumerating, dict.get(state.polls, pid) {
+    Some(enumerating), _ if enumerating == pid ->
+      State(
+        ..state,
+        schedule: schedule.enumeration_ended(state.schedule),
+        snapshot: quota_metrics.refresh(
+          state.snapshot,
+          state.schedule,
+          settings,
+          quota_metrics.DiscoveryFailed,
+          now,
+        ),
+        enumerating: None,
+      )
+      |> retick(settings)
+    // A spawned poll that crashed never answers `Polled`: free its slot
+    // and back the account off, so a crashing feed cannot wedge the
+    // schedule.
+    _, Ok(PollWorker(expected, attempt)) if monitor == expected ->
+      finished(state, attempt.key, True, False, now, settings)
+      |> settled(pid, attempt, quota_metrics.Crash, settings, now)
+    _, _ -> actor.continue(state)
+  }
+}
+
+fn settled(
+  state: State,
+  pid: process.Pid,
+  attempt: quota_metrics.Attempt,
+  outcome: quota_metrics.Outcome,
+  settings: Settings,
+  now: Int,
+) -> actor.Next(State, Message) {
+  let snapshot =
+    quota_metrics.finished(
+      state.snapshot,
+      attempt,
+      outcome,
+      state.schedule,
+      settings,
+      now,
+    )
+  State(..state, snapshot:, polls: dict.delete(state.polls, pid))
+  |> retick(settings)
 }
 
 fn finished(
@@ -264,15 +363,10 @@ fn finished(
 ) -> State {
   let next =
     schedule.polled(state.schedule, key, failed, busy, attempted_at, settings)
-  State(
-    ..state,
-    schedule: next,
-    polls: dict.filter(state.polls, fn(_, polling) { polling != key }),
-    watched: case dict.has_key(next.slots, key) {
-      True -> state.watched
-      False -> dict.delete(state.watched, key)
-    },
-  )
+  State(..state, schedule: next, watched: case dict.has_key(next.slots, key) {
+    True -> state.watched
+    False -> dict.delete(state.watched, key)
+  })
 }
 
 /// Account discovery and each poll run off the poller: a refresh may wait on
@@ -286,7 +380,11 @@ fn run_effect(state: State, effect: schedule.Effect, now: Int) -> State {
       let keys = state.keys
       let pid =
         process.spawn_unlinked(fn() {
-          process.send(self, Enumerated(enumerate(home, sources, keys)))
+          let found = enumerate(home, sources, keys)
+          process.send(
+            self,
+            Enumerated(list.reverse(found.reversed), found.partial),
+          )
         })
       let _monitor = process.monitor(pid)
       State(..state, enumerating: Some(pid))
@@ -298,13 +396,14 @@ fn run_effect(state: State, effect: schedule.Effect, now: Int) -> State {
           let fetch = state.fetch
           let database = state.database
           let home = state.home
+          let attempt = quota_metrics.Attempt(key, now, metrics.timer())
           let pid =
             process.spawn_unlinked(fn() {
-              let #(failed, busy) = run(fetch, database, watched, home)
-              process.send(self, Polled(key, failed, busy, now))
+              let #(failed, busy, outcome) = run(fetch, database, watched, home)
+              process.send(self, Polled(process.self(), failed, busy, outcome))
             })
-          let _monitor = process.monitor(pid)
-          State(..state, polls: dict.insert(state.polls, pid, key))
+          let worker = PollWorker(process.monitor(pid), attempt)
+          State(..state, polls: dict.insert(state.polls, pid, worker))
         }
       }
   }
@@ -337,7 +436,7 @@ fn run(
   database: store.Store,
   watched: Watched,
   home: String,
-) -> #(Bool, Bool) {
+) -> #(Bool, Bool, quota_metrics.Outcome) {
   let target = watched.target
   let now = albedo_clock.system_ms()
   case
@@ -348,11 +447,15 @@ fn run(
     Ok(report) -> {
       record(database, target, report.plan, report.limits, report.error, now)
       watched.heal(home, target.label, report.limits)
-      #(report.error != None, is_busy(report, now))
+      #(
+        report.error != None,
+        is_busy(report, now),
+        quota_metrics.report(report, now),
+      )
     }
     Error(message) -> {
       record(database, target, None, [], Some(message), now)
-      #(True, False)
+      #(True, False, quota_metrics.DriverError)
     }
   }
 }

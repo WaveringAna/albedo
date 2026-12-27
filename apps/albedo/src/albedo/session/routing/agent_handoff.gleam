@@ -58,7 +58,7 @@ pub type Handoff {
     compacting: fn(compaction.ProgressUpdate) -> Nil,
     /// Records a summary the agent wrote as one provider request: when it
     /// was asked, when it was answered, and the usage the agent reported.
-    recorded: fn(Int, Int, types.Usage) -> Option(Int),
+    recorded: fn(Int, Int, wire.Usage) -> Option(Int),
   )
 }
 
@@ -275,7 +275,7 @@ fn asked(
   })
   let row =
     option.then(answer.usage, fn(used) {
-      from.recorded(asked_ms, albedo_clock.system_ms(), wire.reported(used))
+      from.recorded(asked_ms, albedo_clock.system_ms(), used)
     })
   case wire.executor_error(answer.text) {
     Some(failure) -> Error(ask.Refused(failure))

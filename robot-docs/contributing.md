@@ -275,10 +275,12 @@ Keep read-modify-write work on the writer through
 [`store.query`](../packages/albedo_sdk/src/albedo_sdk/store.gleam). Use
 `query_then` when an actor must remain responsive while a write commits. Publish
 the result after commit, not after enqueueing. Call `store.after_commit` inside
-a `query` or `query_then` run to send post-commit notifications on the writer. A
-rolled-back transaction drops registered callbacks. A run that returns an error
-without rolling back keeps them, because what it wrote has committed. Each
-callback must only send.
+a `query`, `query_then`, or `writing` run to register a callback on the writer.
+A rolled-back transaction drops registered callbacks. A run that returns an
+error without rolling back keeps them, because what it wrote has committed. Each
+callback must only send or update fixed atomic observations. For observations,
+prepare bounded counts before registration. Never scan rows, call the store or
+another actor, or wait on a lock in the callback.
 
 Never read settings or take the settings lock inside a writer callback. The only
 lock order is settings lock, then writer: core configuration, default

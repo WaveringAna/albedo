@@ -563,6 +563,8 @@
   });
 
   let scroller = $state<HTMLElement>();
+  // Parked desktop windows can keep receiving the same stream as a phone.
+  transcript.frameEligible = () => !!scroller && !scroller.closest('[inert]');
   let thread = $state<HTMLElement>();
   let top = $state<HTMLElement>();
   let list = $state<HTMLElement>();
@@ -2135,6 +2137,7 @@
                 <Markdown
                   text={group.text}
                   streaming={group.key.startsWith('live:')}
+                  frame={group.frame}
                 />
               </div>
             {:else if group.kind === 'shell'}

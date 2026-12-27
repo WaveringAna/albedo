@@ -10,6 +10,8 @@ import albedo/kernel/driver/driver_codec
 import albedo/kernel/driver/driver_probes
 import albedo/kernel/driver/driver_shutdown
 import albedo/kernel/driver/driver_wire
+import albedo/kernel/driver/recovery_metrics
+import albedo/kernel/job_metrics
 import albedo/kernel/link
 import albedo/kernel/process/native
 import albedo/kernel/process/process_probe
@@ -20,6 +22,9 @@ import albedo/kernel/protocol/blobs
 import albedo/kernel/protocol/cell_status.{type CellStatus}
 import albedo/kernel/protocol/frame as kernel_frame
 import albedo/kernel/protocol/wire
+import albedo/telemetry/delivery
+import albedo/telemetry/metric
+import albedo/telemetry/metrics
 import albedo_clock
 import albedo_process/local
 import albedo_process/registry.{type Registry}
@@ -283,6 +288,8 @@ pub type State {
     kernel_bundle: Option(String),
     retries: Int,
     reattach: Option(Reference),
+    /// A runtime loss spans retries and outbox replay, not initial attachment.
+    reconnect_started_us: Option(Int),
     flush_armed: Bool,
     give_up: Option(Int),
     stale: Option(Stale),
@@ -292,6 +299,9 @@ pub type State {
     probe_armed: Bool,
     probe_seq: Int,
     probe_outstanding: Option(Int),
+    /// A measured ping belongs to one connection. The liveness policy can
+    /// keep its outstanding sequence across a reconnect until hello.
+    probe_started_us: Option(Int),
     probe_misses: Int,
     probe_cpu: wedge.Window,
     unresponsive: Option(wedge.Verdict),
@@ -364,6 +374,7 @@ pub fn detached(
     kernel_bundle: None,
     retries: 0,
     reattach: None,
+    reconnect_started_us: None,
     flush_armed: False,
     give_up: None,
     stale: None,
@@ -373,6 +384,7 @@ pub fn detached(
     probe_armed: False,
     probe_seq: 0,
     probe_outstanding: None,
+    probe_started_us: None,
     probe_misses: 0,
     probe_cpu: None,
     unresponsive: None,
@@ -1059,6 +1071,7 @@ pub fn hello(
     |> result.map_error(fn(reason) { #(reason, state) }),
   )
   // A kernel that greets can run Python: a probe it owed is forgiven.
+  let state = abandon_probe(state)
   let state =
     apply_probe(
       State(
@@ -1184,7 +1197,10 @@ pub fn handle_frame(received: kernel_frame.Frame, state: State) -> State {
     kernel_frame.Job, _ -> journal(frame, track(received, state))
     kernel_frame.Cells, _ -> handle_cells_frame(received, frame, state)
     kernel_frame.Jobs, _ -> receive_job_counts(received, state)
-    kernel_frame.Trace, _ -> journal(frame, state)
+    kernel_frame.Trace, _ -> {
+      delivery.remember(state.session, frame)
+      journal(frame, state)
+    }
     _, _ -> track(received, state)
   }
 }
@@ -1272,11 +1288,35 @@ fn handle_cells_frame(
   }
 }
 
+@internal
+pub fn observe_done(frame: kernel_frame.Frame, state: State) -> Nil {
+  use id, outcome <- recovery_metrics.observe_done(frame, state.clock.now)
+  case dict.get(state.started, id), dict.get(state.running, id) {
+    Ok(Started(at:, ..)), _ -> Some(#(metric.CellTerminalDirect(outcome), at))
+    _, Ok(Running(at:, ..)) -> Some(#(metric.CellTerminalLate(outcome), at))
+    _, _ -> None
+  }
+}
+
+fn finish_elapsed(
+  id: String,
+  frame: Dynamic,
+  state: State,
+) -> Option(#(metric.TerminalResult, Int)) {
+  use <- recovery_metrics.finish_elapsed(id, frame, state.clock.now)
+  case dict.get(state.running, id) {
+    Ok(Running(durable: True, at:, ..)) -> Some(at)
+    _ -> None
+  }
+}
+
 fn receive_host_call(id: String, frame: Dynamic, state: State) -> State {
-  let state = case driver_codec.finished_call_id(frame) {
-    Some(finished) ->
-      State(..state, running: dict.delete(state.running, finished))
-    None -> state
+  let #(state, elapsed) = case driver_codec.finished_call_id(frame) {
+    Some(finished) -> #(
+      State(..state, running: dict.delete(state.running, finished)),
+      finish_elapsed(finished, frame, state),
+    )
+    None -> #(state, None)
   }
   case
     driver_wire.classify_host_call(
@@ -1292,10 +1332,9 @@ fn receive_host_call(id: String, frame: Dynamic, state: State) -> State {
       let host = state.host
       // Work requests never block interrupt or timeout handling.
       process.spawn_unlinked(fn() {
-        process.send(
-          parent,
-          HostReply(id, driver_codec.host_call(host, method, args)),
-        )
+        let answer = driver_codec.host_call(host, method, args)
+        recovery_metrics.observe_finish(elapsed, answer)
+        process.send(parent, HostReply(id, answer))
       })
       let call = PendingCall(state.in_seq, replayable)
       State(..state, calls: dict.insert(state.calls, id, call))
@@ -1360,8 +1399,13 @@ pub fn track(received: kernel_frame.Frame, state: State) -> State {
   case driver_codec.decode_track(received, state.clock.wall()) {
     driver_codec.AddGroup(id, group) ->
       owns(state, dict.insert(state.groups, id, group))
-    driver_codec.RemoveGroup(id) -> owns(state, dict.delete(state.groups, id))
+    driver_codec.RemoveGroup(id) -> {
+      let groups = dict.delete(state.groups, id)
+      job_metrics.removed(state.groups, groups, received.body)
+      owns(state, groups)
+    }
     driver_codec.LogJobCleanupFailed(id, cleanup) -> {
+      metrics.count(metric.JobCleanupFailed)
       native.log(JobCleanupFailed(id, cleanup))
       state
     }
@@ -1506,7 +1550,18 @@ pub fn probe_state(state: State) -> driver_probes.ProbeState {
 }
 
 @internal
+pub fn abandon_probe(state: State) -> State {
+  use <- bool.guard(when: state.probe_started_us == None, return: state)
+  metrics.count(metric.ProbeAbandoned)
+  State(..state, probe_started_us: None)
+}
+
+@internal
 pub fn apply_probe(state: State, probe: driver_probes.ProbeState) -> State {
+  case probe.misses > state.probe_misses {
+    True -> metrics.count(metric.ProbeTick)
+    False -> Nil
+  }
   State(
     ..state,
     probe_armed: probe.armed,
