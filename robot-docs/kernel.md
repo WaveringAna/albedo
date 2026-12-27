@@ -83,7 +83,8 @@ still running, retry from that offset when more output arrives.
 Use a positive limit of at least four bytes to fit any UTF-8 character. A page
 can read up to 64 KiB and raises if the requested bytes are no longer retained.
 Pages ignore invalid UTF-8 bytes. Use `job.save(path)` for the original job
-output bytes when the completed output is fully retained.
+output bytes when the completed output is fully retained. Files in
+`$ALBEDO_HOME/output` are deleted after 14 days, or up to a day later.
 
 ## Ownership
 
