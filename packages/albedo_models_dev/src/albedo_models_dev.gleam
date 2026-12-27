@@ -273,45 +273,60 @@ pub fn complete_model(
   endpoint: Option(String),
 ) -> extension.ModelInfo {
   case lookup(info.model, endpoint) {
-    Some(found) -> fill_info(info, found)
+    Some(found) ->
+      with_fallback(
+        info,
+        found,
+        source: info.source <> "; enriched from " <> found.source,
+      )
     None -> info
   }
 }
 
-fn fill_info(
-  base: extension.ModelInfo,
-  found: extension.ModelInfo,
+/// `info` with every fact it leaves unstated taken from `fallback`. An empty
+/// list, a `None` and a blank provider state nothing. The model id stays
+/// `info`'s, and `source` names where the combined facts came from.
+pub fn with_fallback(
+  info: extension.ModelInfo,
+  fallback: extension.ModelInfo,
+  source source: String,
 ) -> extension.ModelInfo {
+  let effort_facts = case info.default_effort, fallback.default_effort {
+    None, Some(_) -> fallback
+    _, _ -> info
+  }
   extension.ModelInfo(
-    ..base,
-    display_name: option.or(base.display_name, found.display_name),
-    provider: case base.provider {
-      "" -> found.provider
-      p -> p
+    model: info.model,
+    provider: case info.provider {
+      "" -> fallback.provider
+      provider -> provider
     },
-    context_tokens: option.or(base.context_tokens, found.context_tokens),
+    context_tokens: option.or(info.context_tokens, fallback.context_tokens),
     max_context_tokens: option.or(
-      base.max_context_tokens,
-      found.max_context_tokens,
+      info.max_context_tokens,
+      fallback.max_context_tokens,
     ),
     max_output_tokens: option.or(
-      base.max_output_tokens,
-      found.max_output_tokens,
+      info.max_output_tokens,
+      fallback.max_output_tokens,
     ),
-    input_modalities: fallback_list(
-      base.input_modalities,
-      found.input_modalities,
+    input_modalities: stated_or(
+      info.input_modalities,
+      fallback.input_modalities,
     ),
-    endpoint: option.or(base.endpoint, found.endpoint),
-    environment: fallback_list(base.environment, found.environment),
-    source: base.source <> "; enriched from " <> found.source,
-    efforts: fallback_list(base.efforts, found.efforts),
+    endpoint: option.or(info.endpoint, fallback.endpoint),
+    environment: stated_or(info.environment, fallback.environment),
+    source:,
+    efforts: stated_or(info.efforts, fallback.efforts),
+    default_effort: effort_facts.default_effort,
+    default_effort_source: effort_facts.default_effort_source,
+    display_name: option.or(info.display_name, fallback.display_name),
   )
 }
 
-fn fallback_list(base: List(a), fallback: List(a)) -> List(a) {
-  case base {
+fn stated_or(stated: List(a), fallback: List(a)) -> List(a) {
+  case stated {
     [] -> fallback
-    _ -> base
+    _ -> stated
   }
 }
