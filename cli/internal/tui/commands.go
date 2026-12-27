@@ -757,7 +757,7 @@ func (m *Workspace) handleUISaved(msg uiSavedMsg) tea.Cmd {
 	// One save runs at a time, so this answer always ends it.
 	m.UISaving = false
 	m.SessionPicker.FinishPreferenceSave(nil)
-	if msg.Session == "" && msg.Gen != m.SettingsGen {
+	if msg.Session == "" && msg.SettingsGen != m.SettingsGen {
 		// The settings read an invalidation asked for waited on this save.
 		return m.loadSettingsCmd(m.SettingsGen)
 	}
@@ -776,8 +776,7 @@ func (m *Workspace) handleUISaved(msg uiSavedMsg) tea.Cmd {
 		return nil
 	}
 	// The listing in flight predates the save and would undo it.
-	m.SessionGen++
-	return m.loadSessionsCmd(m.SessionGen)
+	return m.loadSessionsCmd()
 }
 
 func (m *Workspace) handleOpenRecorded(msg uiSavedMsg) tea.Cmd {
@@ -799,7 +798,7 @@ func (m *Workspace) handleSessionPreference(msg sessionlist.PreferenceMsg) tea.C
 	}
 	m.UISaving = true
 	m.SettingsGen++
-	m.SessionGen++
+	m.ListingGen++
 	patch := daemon.UIPreferencesPatch{ETag: msg.ETag}
 	switch msg.Field {
 	case "pinned":
@@ -814,7 +813,7 @@ func (m *Workspace) handleSessionPreference(msg sessionlist.PreferenceMsg) tea.C
 func (m *Workspace) ApplyUI(prefs daemon.UIPreferences) {
 	nameChanged := prefs.ETag != "" && m.UI.AssistantName != prefs.AssistantName
 	if len(prefs.SessionETags) != 0 || len(prefs.Opens) != 0 {
-		m.SessionGen++ // Earlier listings predate these acknowledged session facts.
+		m.ListingGen++ // Earlier listings predate these acknowledged session facts.
 	}
 	if prefs.ETag != "" {
 		if m.UI.AssistantName != prefs.AssistantName {
@@ -909,7 +908,7 @@ func (m *Workspace) patchUICmd(session string, patch daemon.UIPreferencesPatch, 
 		} else {
 			prefs, err = daemon.PatchSessionUI(context.Background(), conn, session, patch)
 		}
-		return uiSavedMsg{Prefs: prefs, Gen: gen, Session: session, Action: sessionAction(patch), Err: err}
+		return uiSavedMsg{Prefs: prefs, SettingsGen: gen, Session: session, Action: sessionAction(patch), Err: err}
 	}
 }
 

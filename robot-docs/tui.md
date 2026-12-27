@@ -573,6 +573,13 @@ or unavailable-extension catalogs keep ordinary creation. Pending discovery
 clears old choices, and generations fence late catalog replies and queued
 choices. A failed read returns to the session list with a visible error.
 
+The picker then stays up with `Creating the session…` until the session opens.
+Refreshing the list, recorded opens and preference saves do not affect that.
+When the outcome is uncertain, the picker says it is checking and asks again
+every 15 seconds. A refusal returns to the screen `new session` was chosen on
+and shows the reason there. Escape returns there at once, and a session created
+anyway joins the list without opening.
+
 In an idle chat, `/persona` opens the same picker for the current session. The
 selection is conditional on the configuration ETag captured when the picker
 opened, and errors leave the picker available to retry. While applying, the

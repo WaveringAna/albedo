@@ -124,6 +124,17 @@ func init() {
 			m := newPickerShot(width, height)
 			return m.ViewWithFooter(chrome.FooterLine)
 		}},
+		tuishots.State{Name: "new-session-creating", View: func(width, height int) string {
+			m := newPickerShot(width, height)
+			m, _ = m.Update(personasLoadedMsg{Gen: m.Generation()})
+			return m.ViewWithFooter(chrome.FooterLine)
+		}},
+		tuishots.State{Name: "new-session-checking", View: func(width, height int) string {
+			m := newPickerShot(width, height)
+			m, _ = m.Update(personasLoadedMsg{Gen: m.Generation()})
+			m, _ = m.Update(CreationUncertainMsg{})
+			return m.ViewWithFooter(chrome.FooterLine)
+		}},
 		tuishots.State{Name: "session-persona-loading", View: func(width, height int) string {
 			m := sessionPickerShot(width, height)
 			return m.ViewWithFooter(chrome.FooterLine)

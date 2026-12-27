@@ -43,6 +43,21 @@ Carry the starting generation on every asynchronous request and reply. Use
 Commands can outlive a closed screen, so reopening the screen must use a new
 generation. Also invalidate in-flight requests when their target changes.
 
+Give each kind of reply its own counter. The
+[Workspace](../cli/internal/tui/app.go) outlives every screen, so a counter two
+kinds share there lets work of one kind silently drop the other's reply:
+refreshing the session list once kept a session the user had just created from
+opening. `ListingGen` and `CreationGen` have distinct types, so the compiler
+refuses to mix them, and
+[`go_reply_generations.py`](../test/checks/go_reply_generations.py), part of the
+`go-lint` check, fails when one Workspace counter is compared with the `Gen` of
+two message types. A part that owns its generation, such as `m.greeting.gen`, is
+exempt.
+
+Keep the user on a screen that says what is happening until a reply settles it.
+Clear old messages when a refresh is asked for, not when it lands, so it cannot
+wipe a failure reported meanwhile.
+
 Keep the last valid rows after a failed refresh. A reply without a listing does
 not establish that the listing is empty. Re-read state after a mutation,
 including a refused mutation. Follow

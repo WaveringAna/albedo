@@ -24,6 +24,10 @@ type NewSessionMsg struct {
 	Gen       int
 }
 
+// CreationUncertainMsg reports that the daemon has not said whether the session
+// was created, and that it is being asked again.
+type CreationUncertainMsg struct{}
+
 // LoadFailedMsg reports that the persona catalog could not be loaded.
 type LoadFailedMsg struct {
 	Err        error
@@ -93,8 +97,12 @@ type Picker struct {
 	forSession bool
 	loading    bool
 	changing   bool
-	defaults   bool
-	closed     bool
+	// creating says the choice is made and its session is being created.
+	creating bool
+	// checking says the creation's outcome is unknown and being read again.
+	checking bool
+	defaults bool
+	closed   bool
 }
 
 func newSearchInput(width int) textinput.Model {
@@ -139,6 +147,9 @@ func (m *Picker) Generation() int { return m.gen }
 // Changing reports whether a session persona update is in flight.
 func (m *Picker) Changing() bool { return m.changing }
 
+// Creating reports whether the chosen session is being created.
+func (m *Picker) Creating() bool { return m.creating }
+
 func (m *Picker) SetSize(width, height int) {
 	m.width = width
 	m.height = height
@@ -170,6 +181,9 @@ func (m *Picker) Update(msg tea.Msg) (Picker, tea.Cmd) {
 		return m.handleSelected(msg)
 	case sessionPersonaUpdatedMsg:
 		return m.handleSessionUpdated(msg)
+	case CreationUncertainMsg:
+		m.checking = m.creating
+		return *m, nil
 	}
 	return m.handleInput(msg)
 }
@@ -185,7 +199,7 @@ func (m *Picker) handleLoaded(msg personasLoadedMsg) (Picker, tea.Cmd) {
 		return *m, func() tea.Msg { return LoadFailedMsg{Gen: gen, ForSession: forSession, Err: err} }
 	}
 	if len(msg.Personas) == 0 && !m.forSession {
-		m.closed = true
+		m.creating = true
 		gen, workspace := m.gen, m.workspace
 		return *m, func() tea.Msg { return NewSessionMsg{Gen: gen, Workspace: workspace} }
 	}
@@ -219,7 +233,7 @@ func (m *Picker) populate(catalog []daemon.Persona) {
 }
 
 func (m *Picker) handleSelected(msg pickerSelectedMsg) (Picker, tea.Cmd) {
-	if m.loading || m.changing || m.closed || msg.ForSession != m.forSession || msg.Gen != m.gen {
+	if m.loading || m.changing || m.creating || m.closed || msg.ForSession != m.forSession || msg.Gen != m.gen {
 		return *m, nil
 	}
 	if m.forSession {
@@ -233,7 +247,7 @@ func (m *Picker) handleSelected(msg pickerSelectedMsg) (Picker, tea.Cmd) {
 			return sessionPersonaUpdatedMsg{Session: updated, Err: err, Gen: gen, SessionID: session.ID}
 		}
 	}
-	m.closed = true
+	m.creating = true
 	gen, workspace, id := m.gen, m.workspace, msg.ID
 	return *m, func() tea.Msg { return NewSessionMsg{Gen: gen, Workspace: workspace, PersonaID: id} }
 }
@@ -263,11 +277,11 @@ func (m *Picker) handleInput(msg tea.Msg) (Picker, tea.Cmd) {
 	if m.closed {
 		return *m, nil
 	}
-	if m.loading {
+	if m.loading || m.creating {
 		if key, ok := msg.(tea.KeyPressMsg); ok {
 			switch key.String() {
 			case "esc", "ctrl+c", "ctrl+d":
-				m.loading = false
+				m.loading, m.creating = false, false
 				m.closed = true
 				gen, forSession := m.gen, m.forSession
 				return *m, func() tea.Msg { return CancelMsg{Gen: gen, ForSession: forSession} }
@@ -344,6 +358,13 @@ func (m *Picker) ViewWithFooter(render chrome.FooterRenderer) string {
 	if m.changing {
 		return chrome.DefaultStyles.Faint.Render("Changing persona…") + "\n" + m.Keys(m.width, render)
 	}
+	if m.creating {
+		status := "Creating the session…"
+		if m.checking {
+			status = "Not sure whether that session was created. Checking…"
+		}
+		return chrome.DefaultStyles.Faint.Render(status) + "\n" + m.Keys(m.width, render)
+	}
 	if m.loading {
 		return chrome.DefaultStyles.Faint.Render("Loading personas…") + "\n" + m.Keys(m.width, render)
 	}
@@ -369,7 +390,7 @@ func (m *Picker) Keys(width int, render chrome.FooterRenderer) string {
 	if m.changing {
 		return render(width, []chrome.Hint{{Key: "ctrl+c", Does: "quit"}}, "", false)
 	}
-	if m.loading {
+	if m.loading || m.creating {
 		return render(width, []chrome.Hint{{Key: "esc", Does: "cancel"}}, "", false)
 	}
 	hints := []chrome.Hint{

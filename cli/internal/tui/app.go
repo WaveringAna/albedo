@@ -139,8 +139,12 @@ type Workspace struct {
 
 	titleMode   titleMode
 	SettingsGen int
-	// SessionGen invalidates earlier session-list and session-creation replies.
-	SessionGen      int
+	// ListingGen invalidates earlier session listings. A newer listing, or a
+	// change an older one would undo, moves it.
+	ListingGen listingGen
+	// CreationGen is the user's latest session choice. Only another choice moves
+	// it, so a list refresh never keeps a created session from opening.
+	CreationGen     creationGen
 	SessionFactsGen int
 	CatalogGen      int
 	ModelGen        int
@@ -669,9 +673,9 @@ func (m *Workspace) handlePersonaPickerMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		if !m.personaPickerReady(msg.Gen) {
 			return nil, true
 		}
-		m.State = m.personaReturnState
-		m.SessionGen++
-		return m.createSessionCmd(m.SessionGen, msg.Workspace, msg.PersonaID), true
+		// The picker stays up, saying so, until the session opens or fails.
+		m.CreationGen++
+		return m.createSessionCmd(m.CreationGen, msg.Workspace, msg.PersonaID), true
 	case personas.CancelMsg:
 		m.handlePersonaCancel(msg)
 		return nil, true
@@ -694,7 +698,7 @@ func (m *Workspace) handlePersonaCancel(msg personas.CancelMsg) {
 		return
 	}
 	if !msg.ForSession {
-		m.SessionGen++
+		m.CreationGen++
 	}
 	m.State = m.personaReturnState
 }
@@ -756,8 +760,7 @@ func (m *Workspace) handleLoginCancelMsg() tea.Cmd {
 	}
 	m.State = AppStateSessionPicker
 	m.updateSessionPickerItems()
-	m.SessionGen++
-	return tea.Batch(cleanup, m.SessionPicker.Init(), m.loadSessionsCmd(m.SessionGen))
+	return tea.Batch(cleanup, m.SessionPicker.Init(), m.loadSessionsCmd())
 }
 
 func (m *Workspace) handleSessionPickerSelectMsg(msg widgets.PickerSelectMsg) (tea.Cmd, bool) {
@@ -901,10 +904,17 @@ type Bootstrap struct {
 	Settings daemon.Settings
 }
 
+// Each reply type has its own generation type, so one kind of work cannot
+// invalidate the other's replies.
+type (
+	listingGen  int
+	creationGen int
+)
+
 type sessionsLoadedMsg struct {
 	Err      error
 	Sessions []daemon.Session
-	Gen      int
+	Gen      listingGen
 	Notice   string
 }
 
@@ -916,20 +926,20 @@ type sessionDeletedMsg struct {
 
 type sessionCreationRecoveryMsg struct {
 	Handle *daemon.OperationHandle
-	Gen    int
+	Gen    creationGen
 }
 
 type sessionCreationPreparedMsg struct {
 	Conn   *daemon.Connection
 	Handle *daemon.OperationHandle
-	Gen    int
+	Gen    creationGen
 }
 
 type sessionCreatedMsg struct {
 	Handle  *daemon.OperationHandle
 	Err     error
 	Session daemon.Session
-	Gen     int
+	Gen     creationGen
 }
 
 type commandCatalogLoadedMsg struct {
@@ -983,12 +993,13 @@ type settingsLoadedMsg struct {
 }
 
 type uiSavedMsg struct {
-	Err     error
-	Prefs   daemon.UIPreferences
-	Gen     int
-	Session string // the pinned or archived session; empty for shared preferences
-	Action  string // what a session's save did: archive, restore, pin or unpin
-	Open    bool
+	Err   error
+	Prefs daemon.UIPreferences
+	// SettingsGen is the settings generation the save started in.
+	SettingsGen int
+	Session     string // the pinned or archived session; empty for shared preferences
+	Action      string // what a session's save did: archive, restore, pin or unpin
+	Open        bool
 }
 
 type TreeRewindReloadMsg struct {
@@ -1251,8 +1262,8 @@ func (m *Workspace) openLoginFor(name string, destination settings.Destination, 
 func (m *Workspace) openSessions() tea.Cmd {
 	m.State = AppStateSessionPicker
 	m.updateSessionPickerItems()
-	m.SessionGen++
-	return tea.Batch(m.SessionPicker.Init(), m.loadSessionsCmd(m.SessionGen), m.refreshSettingsCmd())
+	m.CreationGen++
+	return tea.Batch(m.SessionPicker.Init(), m.loadSessionsCmd(), m.refreshSettingsCmd())
 }
 
 type screen interface {

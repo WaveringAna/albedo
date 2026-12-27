@@ -59,6 +59,7 @@ check_gleam_lint() {
 check_go_lint() {
   CGO_ENABLED=0 go -C cli vet ./...
   python3 test/checks/go_gosec_codes.py cli
+  python3 test/checks/go_reply_generations.py
   (cd cli && golangci-lint run ./internal/... ./cmd/... ./test/...)
   (cd cli/tools/apigen && golangci-lint run --config ../../.golangci.yml ./...)
 }

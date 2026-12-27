@@ -604,7 +604,7 @@ func TestPersonaDraftSurvivesBackgroundSessionNavigation(t *testing.T) {
 		app.PersonasPage = personas.NewPage(conn, initial.Workspace, false, editorCommand)
 		app.State = AppStatePersonasPage
 		created := daemon.Session{ID: "new", Workspace: "/workspace"}
-		var event tea.Msg = sessionCreatedMsg{Gen: app.SessionGen, Session: created}
+		var event tea.Msg = sessionCreatedMsg{Gen: app.CreationGen, Session: created}
 		if rapid.Bool().Draw(t, "side question") {
 			event = ChatSideQuestionOpenMsg{SessionID: initial.ID, Generation: app.Chat.Generation, Session: created}
 		}

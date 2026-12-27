@@ -441,6 +441,98 @@ func (fake *creationReceiptFake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// startScreen is the session list of a daemon with no personas.
+func startScreen(t *testing.T) *Workspace {
+	t.Helper()
+	conn := testutil.AttachDaemon(t, func(w http.ResponseWriter, _ *http.Request) {
+		testwire.WriteProblem(w, http.StatusNotFound, "not_found", "no personas extension")
+	})
+	app := NewWorkspace(conn, Bootstrap{}, nil, "/work", false, nil)
+	t.Cleanup(func() { app.Chat.Close() })
+	return app
+}
+
+// startCreation chooses "new session" on the start screen and returns the
+// admitted creation, before the daemon answers it.
+func startCreation(t *testing.T, app *Workspace) sessionCreationPreparedMsg {
+	t.Helper()
+	var msg tea.Msg = widgets.PickerSelectMsg{ID: "new"}
+	for range 4 {
+		cmd := app.Client.Dispatch(msg)
+		if cmd == nil {
+			t.Fatalf("%T started nothing", msg)
+		}
+		msg = cmd()
+		if prepared, ok := msg.(sessionCreationPreparedMsg); ok {
+			app.Client.Dispatch(prepared)
+			return prepared
+		}
+	}
+	t.Fatalf("choosing a new session ended at %T", msg)
+	return sessionCreationPreparedMsg{}
+}
+
+// Nothing but the user's own choice may keep a session they created from
+// opening. Refreshing the list used to count as one, which left them back on
+// the session list with an empty session and no message.
+func TestListActivityKeepsACreatedSessionOpening(t *testing.T) {
+	activity := map[string]func(*Workspace){
+		"none":           func(*Workspace) {},
+		"recorded open":  func(app *Workspace) { app.ApplyUI(daemon.UIPreferences{Opens: map[string]int{"other": 1}}) },
+		"new listing":    func(app *Workspace) { app.loadSessionsCmd() },
+		"listing landed": func(app *Workspace) { app.Client.Dispatch(sessionsLoadedMsg{Gen: app.ListingGen}) },
+		"refused deletion": func(app *Workspace) {
+			app.handleSessionDeletedMsg(sessionDeletedMsg{ID: "x", Result: &daemon.DeletionResult{}})
+		},
+		"preference change": func(app *Workspace) { app.handleSessionPreference(sessionlist.PreferenceMsg{ID: "x", Field: "pinned"}) },
+	}
+	for name, happen := range activity {
+		t.Run(name, func(t *testing.T) {
+			app := startScreen(t)
+			prepared := startCreation(t, app)
+			if app.State != AppStatePersonaPicker || !app.PersonaPicker.Creating() {
+				t.Fatalf("state %v does not say the session is being created", app.State)
+			}
+			happen(app)
+			app.Client.Dispatch(sessionCreatedMsg{Handle: prepared.Handle, Gen: prepared.Gen, Session: daemon.Session{ID: prepared.Handle.ID(), Workspace: "/work"}})
+			if app.State != AppStateChat || app.ActiveSession == nil || app.ActiveSession.ID != prepared.Handle.ID() {
+				t.Fatalf("the created session did not open: state %v, active %+v", app.State, app.ActiveSession)
+			}
+		})
+	}
+}
+
+// A creation that fails or is left with escape returns to the start screen,
+// and a failure is still on it after a listing asked for earlier lands.
+func TestCreationThatDoesNotOpenReturnsWithItsReason(t *testing.T) {
+	app := startScreen(t)
+	app.loadSessionsCmd()
+	prepared := startCreation(t, app)
+	uncertain := &daemon.UncertainOutcomeError{Operation: "create session", Handle: prepared.Handle, Cause: errors.New("acknowledgement lost")}
+	if app.Client.Dispatch(sessionCreatedMsg{Handle: prepared.Handle, Gen: prepared.Gen, Err: uncertain}) == nil || app.State != AppStatePersonaPicker {
+		t.Fatalf("state %v stopped waiting for an uncertain creation", app.State)
+	}
+	app.Client.Dispatch(sessionCreatedMsg{Handle: prepared.Handle, Gen: prepared.Gen, Err: &daemon.APIError{StatusCode: http.StatusBadRequest, Code: "invalid_request"}})
+	app.Client.Dispatch(sessionsLoadedMsg{Gen: app.ListingGen})
+	if app.State != AppStateSessionPicker || !app.Notices.HasError() {
+		t.Fatalf("a refused creation left state %v with notices %v", app.State, app.Notices)
+	}
+
+	left := startCreation(t, app)
+	cancel := app.Client.Dispatch(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if cancel == nil {
+		t.Fatal("escape did nothing while a session was being created")
+	}
+	app.Client.Dispatch(cancel())
+	app.Client.Dispatch(sessionCreatedMsg{Handle: left.Handle, Gen: left.Gen, Session: daemon.Session{ID: left.Handle.ID(), Workspace: "/work"}})
+	if app.State != AppStateSessionPicker || app.ActiveSession != nil {
+		t.Fatalf("a creation the user left opened anyway: state %v", app.State)
+	}
+	if _, listed := app.session(left.Handle.ID()); !listed {
+		t.Fatal("a creation the user left is missing from the list")
+	}
+}
+
 // A creation whose outcome is uncertain is recovered after the user has
 // opened another session: the created session joins the list once, and the
 // user's choice stays open.
@@ -469,7 +561,7 @@ func TestUncertainCreationRecoveryKeepsTheSelectedSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admit := app.Client.Dispatch(sessionCreationPreparedMsg{Conn: conn, Handle: handle, Gen: app.SessionGen})
+	admit := app.Client.Dispatch(sessionCreationPreparedMsg{Conn: conn, Handle: handle, Gen: app.CreationGen})
 	if admit == nil {
 		t.Fatal("prepared creation was not admitted")
 	}
@@ -774,7 +866,7 @@ func TestWindowTitleTracksActiveSession(t *testing.T) {
 	})
 	assertTitle("Snapshot name", second.ID)
 	snapshot.Title = "Listing name"
-	app.Client.Update(sessionsLoadedMsg{Gen: app.SessionGen, Sessions: []daemon.Session{snapshot}})
+	app.Client.Update(sessionsLoadedMsg{Gen: app.ListingGen, Sessions: []daemon.Session{snapshot}})
 	assertTitle("Listing name", second.ID)
 }
 

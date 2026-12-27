@@ -249,7 +249,7 @@ func TestCreationExpiryStopsRecoveryWithoutSwitchingSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gen := app.SessionGen
+	gen := app.CreationGen
 	app.handleSessionCreationPreparedMsg(sessionCreationPreparedMsg{Handle: handle, Gen: gen})
 	app.setChatSession(other, false)
 	uncertain := &daemon.UncertainOutcomeError{Operation: "create session", Handle: handle, Cause: errors.New("acknowledgement lost")}

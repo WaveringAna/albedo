@@ -65,7 +65,7 @@ func TestPersonaPickerTakesOnlyItsCurrentCatalogAndChoice(t *testing.T) {
 			t.Fatal("a choice from an earlier picker started a session")
 		}
 		m, cmd = m.Update(pickerSelectedMsg{ID: "reviewer", Gen: current})
-		if cmd == nil || !m.closed {
+		if cmd == nil || !m.Creating() {
 			t.Fatal("the current choice did not start a session")
 		}
 		msg, ok := cmd().(NewSessionMsg)
@@ -117,8 +117,8 @@ func TestPersonaCatalogAbsenceIsEmptyAndOtherRefusalsAreErrors(t *testing.T) {
 	m := newPickerShot(100, 30)
 	var cmd tea.Cmd
 	m, cmd = m.Update(personasLoadedMsg{Gen: m.Generation()})
-	if m.loading || !m.closed || cmd == nil {
-		t.Fatalf("an empty catalogue kept the picker open: loading=%v closed=%v", m.loading, m.closed)
+	if m.loading || !m.Creating() || cmd == nil {
+		t.Fatalf("an empty catalogue did not start a session: loading=%v creating=%v", m.loading, m.creating)
 	}
 	create, ok := cmd().(NewSessionMsg)
 	if !ok || create.PersonaID != "" || create.Workspace != "/work/project" {
