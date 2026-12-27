@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { createApiHome } from '../../../src/lib/api/transport.ts';
 import { check, fc } from '../../property.mjs';
 
 test('a paired exchange can fail or be canceled without closing the peer', async (t) => {
@@ -64,7 +65,7 @@ test('a paired exchange can fail or be canceled without closing the peer', async
     )
     .replace(
       /import [^;]* from '\.\.\/api\/transport';/,
-      'const notifyApiConnected = () => {};',
+      'const defaultHome = {};',
     )
     .replace(/import [^;]* from '\.\.\/api';/, '')
     .replace(
@@ -81,10 +82,13 @@ test('a paired exchange can fail or be canceled without closing the peer', async
     states.push(state),
   );
   t.after(() => transport.close());
+  const home = createApiHome(transport);
+  const connected = t.mock.fn();
+  t.after(home.onApiReconnect(connected));
   transport.retry();
   await setImmediate();
 
-  await assert.rejects(transport.fetch('/sessions', {}), /stream reset/);
+  await assert.rejects(home.apiFetch('/api/sessions'), /stream reset/);
   const response = await transport.fetch('/sessions', {});
   const reader = response.body.getReader();
   const read = reader.read();
@@ -107,6 +111,7 @@ test('a paired exchange can fail or be canceled without closing the peer', async
   t.mock.timers.tick(500);
   await setImmediate();
   assert.equal(connect.mock.callCount(), 2);
+  assert.equal(connected.mock.callCount(), 2);
 });
 
 // Firefox has no `Request.body`. A transport that checks it before reading
@@ -147,7 +152,7 @@ test('a request body is sent where Request has no body property', async (t) => {
     )
     .replace(
       /import [^;]* from '\.\.\/api\/transport';/,
-      'const notifyApiConnected = () => {};',
+      'const defaultHome = {};',
     )
     .replace(/import [^;]* from '\.\.\/api';/, '')
     .replace(
@@ -199,7 +204,7 @@ test('a staged move settles over its own connection', async () => {
     );
   const transportURL = moduleURL(`
     export const apiFetch = () => { throw new Error('sent over the page'); };
-    export const notifyApiConnected = () => {};
+    export const defaultHome = {};
   `);
   const settled = [];
   globalThis.settled = settled;
@@ -376,7 +381,7 @@ test('a refused protocol reloads the page or retries', async (t) => {
     )
     .replace(
       /import [^;]* from '\.\.\/api\/transport';/,
-      'const notifyApiConnected = () => {};',
+      'const defaultHome = {};',
     )
     .replace(/import [^;]* from '\.\.\/api';/, '')
     .replace(
@@ -431,7 +436,7 @@ test('the other-version state lasts until a connection or another failure', asyn
     )
     .replace(
       /import [^;]* from '\.\.\/api\/transport';/,
-      'const notifyApiConnected = () => {};',
+      'const defaultHome = {};',
     )
     .replace(/import [^;]* from '\.\.\/api';/, '')
     .replace(

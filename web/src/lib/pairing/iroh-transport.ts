@@ -13,7 +13,8 @@ import {
 } from './pairing-key';
 import { protocolMatched, reloadForProtocol } from './startup';
 import {
-  notifyApiConnected,
+  defaultHome,
+  type ApiHome,
   type ApiSocket,
   type ApiTransport,
 } from '../api/transport';
@@ -142,7 +143,7 @@ const confirmMs = 15_000;
 const recheckMs = 10_000;
 
 /** A connection through a relay being moved to, beside the one in use. */
-export type Proof = { client: IrohClient; close(): void };
+export type Proof = { home: ApiHome; client: IrohClient; close(): void };
 
 /**
  * Connects with pairing `id` through `relay`, keeping the connection the page
@@ -156,6 +157,7 @@ export async function proveRelay(
   until: number,
   signal: AbortSignal,
 ): Promise<Proof> {
+  const home = defaultHome;
   let delay = retryFirst;
   for (;;) {
     signal.throwIfAborted();
@@ -165,7 +167,7 @@ export async function proveRelay(
         client.close();
         signal.throwIfAborted();
       }
-      return { client, close: () => client.close() };
+      return { home, client, close: () => client.close() };
     } catch (error) {
       if (signal.aborted || grantDenied(error) || invalidCredential(error))
         throw error;
@@ -187,16 +189,14 @@ export async function proveRelay(
   }
 }
 
-/** The page's paired connection, while it has one. */
-let active: IrohTransport | undefined;
-
 /**
  * Checks the staged move over the page's connection. A screen waiting on a
  * move hears a reconnect once the move is settled, also when a reconnect
  * already settled it while the screen was still waiting.
  */
 export function recheckMove() {
-  active?.recheck(true);
+  const active = defaultHome.transport;
+  if (active instanceof IrohTransport) active.recheck(true);
 }
 
 /**
@@ -205,7 +205,9 @@ export function recheckMove() {
  * no paired connection to replace.
  */
 export function adoptConnection(proof: Proof) {
-  if (active) active.adopt(proof.client);
+  const active = defaultHome.transport;
+  if (proof.home === defaultHome && active instanceof IrohTransport)
+    active.adopt(proof.client);
   else proof.close();
 }
 
@@ -237,6 +239,7 @@ export function protocolMismatch(error: unknown): boolean {
 }
 
 export class IrohTransport implements ApiTransport {
+  readonly lifecycle = new EventTarget();
   #client?: IrohClient;
   #pending?: Promise<void>;
   #timer?: ReturnType<typeof setTimeout>;
@@ -250,13 +253,17 @@ export class IrohTransport implements ApiTransport {
     private readonly onState: (state: LinkState) => void,
   ) {
     window.addEventListener('online', this.retry);
-    active = this;
   }
 
   #report(state: LinkState) {
     if (this.#state === state) return;
     this.#state = state;
     this.onState(state);
+    if (state === 'connected') this.#notifyConnected();
+  }
+
+  #notifyConnected() {
+    this.lifecycle.dispatchEvent(new Event('connected'));
   }
 
   retry = () => {
@@ -272,7 +279,6 @@ export class IrohTransport implements ApiTransport {
 
   close() {
     this.#closed = true;
-    if (active === this) active = undefined;
     window.removeEventListener('online', this.retry);
     clearTimeout(this.#timer);
     clearTimeout(this.#recheck);
@@ -314,14 +320,14 @@ export class IrohTransport implements ApiTransport {
       .then(async ({ moving }) => {
         if (this.#client !== client) return;
         if (!moving) {
-          if (announce) notifyApiConnected();
+          if (announce) this.#notifyConnected();
           return;
         }
         const outcome = await settleMove(this.signer, client, moving);
+        if (this.#client !== client) return;
         if (outcome === 'moved' || outcome === 'unchanged')
-          notifyApiConnected();
-        else if (this.#client === client && !this.#closed)
-          this.#recheck = setTimeout(() => this.recheck(), recheckMs);
+          this.#notifyConnected();
+        else this.#recheck = setTimeout(() => this.recheck(), recheckMs);
       })
       .catch(() => {});
   };

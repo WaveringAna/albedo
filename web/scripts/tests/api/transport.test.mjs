@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   apiFetch,
+  createApiHome,
   installApiTransport,
   prioritizeHistory,
 } from '../../../src/lib/api/transport.ts';
@@ -47,4 +48,23 @@ test('paired history goes first without delaying writes or sending cancelled rea
   t.mock.timers.tick(100);
   await other;
   assert.equal(sent.at(-1), '/settings/ui');
+});
+
+test('history on one machine does not hold reads on another', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const sent = [];
+  const home = (name) =>
+    createApiHome({
+      async fetch(path) {
+        sent.push(name + path);
+      },
+    });
+  const [desk, laptop] = [home('desk'), home('laptop')];
+  const release = desk.prioritizeHistory();
+  const waiting = desk.apiFetch('/api/models');
+  await laptop.apiFetch('/api/models');
+  assert.deepEqual(sent, ['laptop/models']);
+  release();
+  await waiting;
+  assert.equal(sent.at(-1), 'desk/models');
 });

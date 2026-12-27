@@ -1,7 +1,7 @@
-// A tab multiplexes its live follows over one WebSocket, and each follow
+// A home multiplexes its live follows over one WebSocket, and each follow
 // resumes after its last fully handled batch.
 import type { components } from '../api.gen';
-import { openApiSocket, type ApiSocket } from './transport';
+import { defaultHome, type ApiHome, type ApiSocket } from './transport';
 
 type Schema = components['schemas'];
 type SessionEvent = Extract<
@@ -365,219 +365,259 @@ function sessionBatchOf(
   };
 }
 
-let nextKey = 0;
-let socket: ApiSocket | null = null;
-let socketDelay = RETRY.first;
-let reconnect: ReturnType<typeof setTimeout> | undefined;
-const follows = new Set<Follow>();
-const attachments = new Map<string, Follow>();
+type EventStream = ReturnType<typeof createStream>;
+const streams = new WeakMap<ApiHome, EventStream>();
 
-function forgetAttachment(follow: Follow) {
-  if (follow.key) attachments.delete(follow.key);
-  follow.key = undefined;
-}
-
-function disconnected(follow: Follow) {
-  clearTimeout(follow.retry);
-  follow.retry = undefined;
-  forgetAttachment(follow);
-  follow.onState(false);
-}
-
-function closeSocket() {
-  clearTimeout(reconnect);
-  reconnect = undefined;
-  const previous = socket;
-  socket = null;
-  previous?.close();
-  for (const follow of follows.values()) disconnected(follow);
-}
-
-function active(follow: Follow) {
-  return !document.hidden || follow.background;
-}
-
-function hasActive() {
-  return [...follows.values()].some(active);
-}
-
-document.addEventListener('visibilitychange', () => {
-  if (!hasActive()) closeSocket();
-  else {
-    for (const follow of follows.values()) {
-      if (!active(follow) && follow.key) {
-        if (socket?.readyState === WebSocket.OPEN)
-          socket.send(JSON.stringify({ key: follow.key, type: 'stop' }));
-        disconnected(follow);
-      }
-    }
-    ensureSocket();
-    for (const follow of follows.values())
-      if (active(follow)) sendFollow(follow);
+/** All follows for a home share its event socket, even across retries. */
+export function eventStream(home: ApiHome) {
+  let stream = streams.get(home);
+  if (!stream) {
+    stream = createStream(home);
+    streams.set(home, stream);
   }
-});
+  return stream;
+}
 
-function ensureSocket() {
-  if (!hasActive() || socket) return;
-  clearTimeout(reconnect);
-  reconnect = undefined;
-  const ws = openApiSocket('/events');
-  socket = ws;
-  let lastMessage = Date.now();
+function createStream(home: ApiHome) {
+  let nextKey = 0;
+  let socket: ApiSocket | null = null;
+  let socketDelay = RETRY.first;
+  let opening: ReturnType<typeof setTimeout> | undefined;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
-  const timeout = setTimeout(() => ws.close(), 5000);
+  let reconnect: ReturnType<typeof setTimeout> | undefined;
+  const follows = new Set<Follow>();
+  const attachments = new Map<string, Follow>();
 
-  ws.onopen = () => {
-    clearTimeout(timeout);
-    if (socket !== ws || !hasActive()) {
-      ws.close();
+  function forgetAttachment(follow: Follow) {
+    if (follow.key) attachments.delete(follow.key);
+    follow.key = undefined;
+  }
+
+  function disconnected(follow: Follow) {
+    clearTimeout(follow.retry);
+    follow.retry = undefined;
+    forgetAttachment(follow);
+    follow.onState(false);
+  }
+
+  function clearSocketTimers() {
+    clearTimeout(opening);
+    clearInterval(heartbeat);
+  }
+
+  function closeSocket() {
+    clearSocketTimers();
+    clearTimeout(reconnect);
+    reconnect = undefined;
+    const previous = socket;
+    socket = null;
+    previous?.close();
+    for (const follow of follows.values()) disconnected(follow);
+  }
+
+  function active(follow: Follow) {
+    return !document.hidden || follow.background;
+  }
+
+  function hasActive() {
+    return [...follows.values()].some(active);
+  }
+
+  function visibilityChanged() {
+    if (!hasActive()) closeSocket();
+    else {
+      for (const follow of follows.values()) {
+        if (!active(follow) && follow.key) {
+          if (socket?.readyState === WebSocket.OPEN)
+            socket.send(JSON.stringify({ key: follow.key, type: 'stop' }));
+          disconnected(follow);
+        }
+      }
+      ensureSocket();
+      for (const follow of follows.values())
+        if (active(follow)) sendFollow(follow);
+    }
+  }
+
+  function ensureSocket() {
+    if (!hasActive() || socket) return;
+    clearTimeout(reconnect);
+    reconnect = undefined;
+    const ws = home.openApiSocket('/events');
+    socket = ws;
+    let lastMessage = Date.now();
+    opening = setTimeout(() => ws.close(), 5000);
+
+    ws.onopen = () => {
+      if (socket !== ws || !hasActive()) {
+        ws.close();
+        return;
+      }
+      clearTimeout(opening);
+      socketDelay = RETRY.first;
+      heartbeat = setInterval(() => {
+        if (Date.now() - lastMessage > 45000) ws.close();
+        else if (ws.readyState === WebSocket.OPEN)
+          ws.send(JSON.stringify({ type: 'ping' }));
+      }, 15000);
+      for (const follow of follows.values()) sendFollow(follow);
+    };
+    ws.onmessage = (event) => {
+      if (socket !== ws) return;
+      lastMessage = Date.now();
+      try {
+        receive(String(event.data));
+      } catch {
+        ws.close();
+      }
+    };
+    ws.onerror = () => ws.close();
+    ws.onclose = () => {
+      if (socket !== ws) return;
+      clearSocketTimers();
+      socket = null;
+      for (const follow of follows.values()) disconnected(follow);
+      if (hasActive()) {
+        const wait = socketDelay;
+        socketDelay = Math.min(RETRY.most, socketDelay * 2);
+        reconnect = setTimeout(ensureSocket, wait);
+      }
+    };
+  }
+
+  function sendFollow(follow: Follow) {
+    if (
+      !active(follow) ||
+      follow.key ||
+      !socket ||
+      socket.readyState !== WebSocket.OPEN
+    )
+      return;
+    clearTimeout(follow.retry);
+    follow.retry = undefined;
+    const key = `tab-${++nextKey}`;
+    const value =
+      follow.kind === 'list'
+        ? { key, type: 'sessions' }
+        : {
+            key,
+            type: 'session',
+            session_id: follow.sessionId,
+            tail: 0,
+            ...follow.after,
+          };
+    socket.send(JSON.stringify(value));
+    follow.key = key;
+    attachments.set(key, follow);
+  }
+
+  function consume(follow: Follow, value: unknown) {
+    if (!follows.has(follow) || !active(follow)) return;
+    if (!record<Schema['ResetBatch']>(value) || !Array.isArray(value.events))
+      throw new Error('invalid stream batch');
+    const first: unknown = value.events[0];
+    if (record(first) && first.type === 'failure') return;
+    if (follow.kind === 'session') {
+      const batch = sessionBatchOf(value, value.events);
+      follow.onBatch(batch);
+      follow.after = {
+        after_generation: batch.generation,
+        after_seq: batch.cursor,
+      };
+    } else {
+      follow.onEvents(
+        decodeEvents<CollectionEvent>(value.events, collectionPayloads),
+      );
+    }
+    follow.delay = RETRY.first;
+    if (follows.has(follow)) follow.onState(true);
+  }
+
+  function receive(raw: string) {
+    let value: unknown;
+    try {
+      value = JSON.parse(raw);
+    } catch {
       return;
     }
-    socketDelay = RETRY.first;
-    heartbeat = setInterval(() => {
-      if (Date.now() - lastMessage > 45000) ws.close();
-      else if (ws.readyState === WebSocket.OPEN)
-        ws.send(JSON.stringify({ type: 'ping' }));
-    }, 15000);
-    for (const follow of follows.values()) sendFollow(follow);
-  };
-  ws.onmessage = (event) => {
-    if (socket !== ws) return;
-    lastMessage = Date.now();
-    try {
-      receive(String(event.data));
-    } catch {
-      ws.close();
-    }
-  };
-  ws.onerror = () => ws.close();
-  ws.onclose = () => {
-    clearTimeout(timeout);
-    clearInterval(heartbeat);
-    if (socket !== ws) return;
-    socket = null;
-    for (const follow of follows.values()) disconnected(follow);
-    if (hasActive()) {
-      const wait = socketDelay;
-      socketDelay = Math.min(RETRY.most, socketDelay * 2);
-      reconnect = setTimeout(ensureSocket, wait);
-    }
-  };
-}
-
-function sendFollow(follow: Follow) {
-  if (
-    !active(follow) ||
-    follow.key ||
-    !socket ||
-    socket.readyState !== WebSocket.OPEN
-  )
-    return;
-  clearTimeout(follow.retry);
-  follow.retry = undefined;
-  const key = `tab-${++nextKey}`;
-  const value =
-    follow.kind === 'list'
-      ? { key, type: 'sessions' }
-      : {
-          key,
-          type: 'session',
-          session_id: follow.sessionId,
-          tail: 0,
-          ...follow.after,
-        };
-  socket.send(JSON.stringify(value));
-  follow.key = key;
-  attachments.set(key, follow);
-}
-
-function consume(follow: Follow, value: unknown) {
-  if (!follows.has(follow) || !active(follow)) return;
-  if (!record<Schema['ResetBatch']>(value) || !Array.isArray(value.events))
-    throw new Error('invalid stream batch');
-  const first: unknown = value.events[0];
-  if (record(first) && first.type === 'failure') return;
-  if (follow.kind === 'session') {
-    const batch = sessionBatchOf(value, value.events);
-    follow.onBatch(batch);
-    follow.after = {
-      after_generation: batch.generation,
-      after_seq: batch.cursor,
-    };
-  } else {
-    follow.onEvents(
-      decodeEvents<CollectionEvent>(value.events, collectionPayloads),
-    );
-  }
-  follow.delay = RETRY.first;
-  if (follows.has(follow)) follow.onState(true);
-}
-
-function receive(raw: string) {
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch {
-    return;
-  }
-  if (!record(value) || typeof value.key !== 'string') return;
-  const follow = attachments.get(value.key);
-  if (!follow) return;
-  if ('batch' in value) {
-    consume(follow, value.batch);
-  } else if (value.end || value.failure) {
-    disconnected(follow);
-    if (!active(follow)) return;
-    const wait = follow.delay;
-    follow.delay = Math.min(RETRY.most, follow.delay * 2);
-    follow.retry = setTimeout(() => {
-      follow.retry = undefined;
+    if (!record(value) || typeof value.key !== 'string') return;
+    const follow = attachments.get(value.key);
+    if (!follow) return;
+    if ('batch' in value) {
+      consume(follow, value.batch);
+    } else if (value.end || value.failure) {
+      disconnected(follow);
       if (!follows.has(follow) || !active(follow)) return;
-      ensureSocket();
-      sendFollow(follow);
-    }, wait);
-  }
-}
-
-function subscribe(
-  subscription: Subscription,
-  onState: (connected: boolean) => void,
-  background = false,
-): () => void {
-  const follow: Follow = {
-    ...subscription,
-    background,
-    onState,
-    delay: RETRY.first,
-  };
-  follows.add(follow);
-  ensureSocket();
-  // onopen handles pending follows; an already-open socket needs this one now.
-  sendFollow(follow);
-  return () => {
-    follows.delete(follow);
-    const key = follow.key;
-    forgetAttachment(follow);
-    clearTimeout(follow.retry);
-    if (key && socket?.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify({ key, type: 'stop' }));
+      const wait = follow.delay;
+      follow.delay = Math.min(RETRY.most, follow.delay * 2);
+      follow.retry = setTimeout(() => {
+        follow.retry = undefined;
+        if (!follows.has(follow) || !active(follow)) return;
+        ensureSocket();
+        sendFollow(follow);
+      }, wait);
     }
-    if (!hasActive()) closeSocket();
-  };
+  }
+
+  function subscribe(
+    subscription: Subscription,
+    onState: (connected: boolean) => void,
+    background = false,
+  ): () => void {
+    const follow: Follow = {
+      ...subscription,
+      background,
+      onState,
+      delay: RETRY.first,
+    };
+    if (!follows.size)
+      document.addEventListener('visibilitychange', visibilityChanged);
+    follows.add(follow);
+    try {
+      ensureSocket();
+      // onopen handles pending follows; an open socket needs this one now.
+      sendFollow(follow);
+    } catch (error) {
+      stop();
+      throw error;
+    }
+    return stop;
+
+    function stop() {
+      if (!follows.delete(follow)) return;
+      if (!follows.size)
+        document.removeEventListener('visibilitychange', visibilityChanged);
+      const key = follow.key;
+      forgetAttachment(follow);
+      clearTimeout(follow.retry);
+      if (key && socket?.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ key, type: 'stop' }));
+      }
+      if (!hasActive()) closeSocket();
+    }
+  }
+
+  function follow(
+    sessionId: string,
+    onBatch: (batch: SessionBatch) => void,
+    onState: (connected: boolean) => void,
+  ): () => void {
+    return subscribe({ kind: 'session', sessionId, onBatch }, onState);
+  }
+
+  function followSessions(
+    onEvents: (events: CollectionEvent[]) => void,
+    onState: (connected: boolean) => void,
+    background = false,
+  ): () => void {
+    return subscribe({ kind: 'list', onEvents }, onState, background);
+  }
+
+  return { follow, followSessions };
 }
 
-export function follow(
-  sessionId: string,
-  onBatch: (batch: SessionBatch) => void,
-  onState: (connected: boolean) => void,
-): () => void {
-  return subscribe({ kind: 'session', sessionId, onBatch }, onState);
-}
+export const follow: EventStream['follow'] = (...args) =>
+  eventStream(defaultHome).follow(...args);
 
-export function followSessions(
-  onEvents: (events: CollectionEvent[]) => void,
-  onState: (connected: boolean) => void,
-  background = false,
-): () => void {
-  return subscribe({ kind: 'list', onEvents }, onState, background);
-}
+export const followSessions: EventStream['followSessions'] = (...args) =>
+  eventStream(defaultHome).followSessions(...args);

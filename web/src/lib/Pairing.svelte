@@ -34,7 +34,7 @@
   import { reloadForProtocol } from './pairing/startup';
   import Button from './ui/parts/Button.svelte';
   import Input from './ui/parts/Input.svelte';
-  import { installApiTransport, notifyApiConnected } from './api/transport';
+  import { installApiTransport } from './api/transport';
   import {
     pairKey,
     readDismissed,
@@ -272,10 +272,7 @@
     const next = new IrohTransport(signer, (update) => {
       linkState = update;
       readVersion(update);
-      if (update === 'connected') {
-        hasConnected = true;
-        notifyApiConnected();
-      }
+      if (update === 'connected') hasConnected = true;
       if (update === 'revoked' || update === 'invalid-pairing') disconnect();
       if (update === 'revoked') {
         // The computer no longer accepts this key, so nothing is left to

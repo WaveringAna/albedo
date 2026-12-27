@@ -606,8 +606,16 @@ reports a closed connection, the transport reconnects without resending a failed
 API operation. A session follow resumes from its last handled cursor, and the
 session list refreshes when its follow returns. A clear grant denial or a
 missing signing key stops retries, requiring the user to pair again with a new
-invitation. See [`transport.ts`](../web/src/lib/api/transport.ts) for the shared
-request layer.
+invitation.
+
+Use [`createApiHome(transport)`](../web/src/lib/api/transport.ts) for a separate
+paired connection or `createApiHome()` for the local gateway. Pass the same home
+to [`eventStream(home)`](../web/src/lib/api/stream.ts) for session and
+collection follows. The page helpers use `defaultHome`. Installing a new page
+transport leaves existing follows, retries and reconnect listeners on their
+original home. Call each subscription's stop function when done. The last follow
+releases the event socket and the visibility listener. The owner of an
+`IrohTransport` must also call `close()` to stop connection retries.
 
 Before a peer proves a grant, `albedo-iroh` admits at most eight connections at
 once, giving each five seconds after admission. Up to eight additional arrivals
@@ -617,6 +625,14 @@ gets one more second to read its refusal, but its slot frees before that second
 starts so the queue accounting holds. Slow strangers therefore cannot block a
 paired browser from reconnecting, though sustained contention can delay it by a
 few backoff retries.
+
+The [transport module](../native/iroh/src/transport.rs) builds endpoints for one
+relay and dials peers by endpoint ID. The browser and relay probes use fresh
+keys. The [companion](../native/iroh/src/companion.rs) holds one
+[`Identity`](../native/iroh/src/transport/identity.rs) across relay moves so
+both listeners use the same key under the same directory lock. The listener
+starts with one bidirectional stream. The companion grants more streams only
+after admission.
 
 The [wire module](../native/iroh/src/lib.rs) defines the message format with
 length-prefixed JSON headers and length-prefixed text or binary socket messages,

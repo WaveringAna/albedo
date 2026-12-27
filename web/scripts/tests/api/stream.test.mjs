@@ -1,6 +1,7 @@
 // Exercise the browser transport with explicitly delivered frames. Daemon E2E
 // tests cannot hold a stop acknowledgement across a visibility change.
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
@@ -11,7 +12,7 @@ const source = stripTypeScriptTypes(
     'utf8',
   ),
 );
-const transport = `data:text/javascript;base64,${Buffer.from(source.replace("'./transport'", JSON.stringify(import.meta.resolve('../../../src/lib/api/transport.ts')))).toString('base64')}`;
+const apiUrl = import.meta.resolve('../../../src/lib/api/transport.ts');
 
 async function browser(t, name) {
   const tab = Object.assign(new EventTarget(), { hidden: false });
@@ -21,7 +22,8 @@ async function browser(t, name) {
     readyState = 0;
     sent = [];
 
-    constructor() {
+    constructor(url) {
+      this.url = url;
       sockets.push(this);
     }
 
@@ -47,8 +49,87 @@ async function browser(t, name) {
   globalThis.document = tab;
   globalThis.location = new URL('http://localhost');
   t.mock.property(globalThis, 'WebSocket', Socket);
-  return { tab, sockets, ...(await import(transport + '#' + name)) };
+  const url = `${apiUrl}#${name}`;
+  const code = source.replace("'./transport'", JSON.stringify(url));
+  const stream = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  return { tab, sockets, api: await import(url), ...(await import(stream)) };
 }
+
+test('a home keeps its socket, listeners and resume cursor when the page changes homes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { api, tab, sockets, follow, eventStream } = await browser(t, 'homes');
+  const local = api.defaultHome;
+  const localEvents = [];
+  const remoteEvents = [];
+  const reconnects = [];
+  const stopLocal = follow(
+    'chat',
+    (batch) => localEvents.push(batch.cursor),
+    () => {},
+  );
+  t.after(stopLocal);
+  const [first] = sockets;
+  first.open();
+  const send = (socket, cursor) =>
+    socket.receive({
+      key: socket.sent[0].key,
+      batch: { events: [], generation: 'actor', cursor },
+    });
+  send(first, 4);
+
+  const lifecycle = new EventTarget();
+  api.installApiTransport({
+    lifecycle,
+    fetch: async (path) => new Response(path),
+    socket: (path) => new WebSocket('paired:' + path),
+  });
+  const stopRemote = follow(
+    'chat',
+    (batch) => remoteEvents.push(batch.cursor),
+    () => {},
+  );
+  t.after(stopRemote);
+  const remote = sockets[1];
+  assert.equal(remote.url, 'paired:/events');
+  remote.open();
+  send(remote, 9);
+  const stopList = eventStream(local).followSessions(
+    () => {},
+    () => {},
+  );
+  t.after(stopList);
+  assert.equal(first.sent[1].type, 'sessions');
+  stopList();
+
+  t.mock.method(globalThis, 'fetch', async (url) => new Response(url));
+  assert.equal(
+    await (await local.apiFetch('/api/server')).text(),
+    '/api/server',
+  );
+  assert.equal(await (await api.apiFetch('/api/server')).text(), '/server');
+  t.after(local.onApiReconnect(() => reconnects.push('local')));
+  t.after(api.onApiReconnect(() => reconnects.push('remote')));
+  lifecycle.dispatchEvent(new Event('connected'));
+  assert.deepEqual(reconnects, ['remote']);
+
+  first.close();
+  t.mock.timers.tick(500);
+  const resumed = sockets[2];
+  assert.equal(resumed.url, 'ws://localhost/api/events');
+  resumed.open();
+  assert.equal(resumed.sent[0].after_seq, 4);
+  assert.equal(resumed.sent.length, 1);
+  resumed.close();
+  stopLocal();
+  t.mock.timers.tick(5000);
+  assert.equal(sockets.length, 3);
+  assert.equal(remote.sent.length, 1);
+  send(remote, 10);
+  assert.deepEqual(localEvents, [4]);
+  assert.deepEqual(remoteEvents, [9, 10]);
+  stopRemote();
+  assert.equal(getEventListeners(tab, 'visibilitychange').length, 0);
+});
 
 test('a resumed follow ignores buffered frames from its stopped attachment', async (t) => {
   const { tab, sockets, follow, followSessions } = await browser(t, 'resume');
