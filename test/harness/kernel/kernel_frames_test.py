@@ -97,7 +97,7 @@ def daemon_frames() -> tuple[set[str], set[str]]:
     # wire.encode writes every frame the daemon sends.
     wire = (NATIVE / "wire.gleam").read_text()
     produced = set(re.findall(r'#\("type", json.string\("([a-z_]+)"\)\)', wire))
-    produced |= set(re.findall(r'typed\("([a-z_]+)"', wire))
+    produced |= set(re.findall(r'\btyped\(\s*"([a-z_]+)"', wire))
     produced |= set(re.findall(r'^\s*\w+ -> "([a-z_]+)"$', frame, re.M))
     produced |= set(re.findall(r'\\"type\\":\\"([a-z_]+)\\"', wire))
     return produced, consumed

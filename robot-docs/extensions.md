@@ -1107,35 +1107,46 @@ extension with no capabilities passes `uses: []`. Set `uses` only in the
 constructor. A record update such as
 `extension.Extension(..bundled, plugins: ...)` keeps its record's declaration.
 
-| Capability        | Context fields                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `Inbox`           | `inbox` on `Setup`, `Startup`, `Daemon`, `host.Context`, and `transfer.Activation`                                                   |
-| `Mail`            | `letters` on `Preparation` and `host.Context`, and `host.Context.send_mail`                                                          |
-| `SessionControl`  | `control` on `Daemon` and `host.Context`                                                                                             |
-| `SessionState`    | `session_state` on `Daemon` and `host.Context`                                                                                       |
-| `Sessions`        | `Daemon.sessions`, `Daemon.linked_summaries`, `host.Context.kernel_resources` with `KernelResources`, and worktrees with `Worktrees` |
-| `History`         | none (the SDK reads another session's history)                                                                                       |
-| `Correspondence`  | none (the SDK reads and changes another session's letters)                                                                           |
-| `Remote`          | `host.Context.correspondents` and `ask_moved`, and `Daemon.tell_refused` and `moved_host`                                            |
-| `Intake`          | `intake_port` on `Daemon`, `Preparation`, `host.Context` and `command.Invocation`, and `transfer.BindingsContext.intake_url`         |
-| `ShellOutput`     | `host.Context.read_shell_output`                                                                                                     |
-| `Upstream`        | `Daemon.upstream`                                                                                                                    |
-| `Models`          | `Daemon.models`, `Daemon.efforts`, and `Daemon.model_info`                                                                           |
-| `Providers`       | `searches` and `finders` on `host.Context` and `Daemon`, `imagegens` and `peers` on `host.Context`, and `Startup.peers`              |
-| `Worktrees`       | `worktrees` on `host.Context`, `Preparation`, and `Daemon`, with `Sessions`                                                          |
-| `Invalidate`      | `invalidate` on `Startup` and `Daemon`                                                                                               |
-| `EditorOverlay`   | `Preparation.editor_overlay`, and `Startup.editor_servers` with `Sessions`                                                           |
-| `Selection`       | `selection` on `command.Invocation` and `Startup`                                                                                    |
-| `KernelJobs`      | `Daemon.kernel_jobs`                                                                                                                 |
-| `KernelResources` | `host.Context.kernel_resources`, with `Sessions`                                                                                     |
-| `KernelEvents`    | `Startup.kernel_events`, with `Sessions`                                                                                             |
-| `CellMedia`       | `host.Context.stage_media` for the calling session's cell                                                                            |
-| `Hosts`           | `hosts` on `Daemon` and `Preparation`                                                                                                |
+<!-- BEGIN GENERATED capabilities -->
+<!-- prettier-ignore -->
+| Capability | Context fields |
+| --- | --- |
+| `CellMedia` | `host.Context.stage_media` |
+| `EditorOverlay` | `extension.Preparation.editor_overlay`, `extension.Startup.editor_servers` with `Sessions` |
+| `Hosts` | `extension.Daemon.hosts`, `extension.Preparation.hosts` |
+| `Inbox` | `host.Context.inbox`, `extension.Daemon.inbox`, `extension.Startup.inbox`, `extension.Setup.inbox`, `transfer.Activation.inbox` |
+| `Intake` | `host.Context.intake_port`, `extension.Daemon.intake_port`, `extension.Preparation.intake_port`, `transfer.BindingsContext.intake_url`, `command.Invocation.intake_port` |
+| `Invalidate` | `host.Context.invalidate`, `extension.Daemon.invalidate`, `extension.Startup.invalidate`, `command.Invocation.invalidate` |
+| `KernelEvents` | `extension.Startup.kernel_events` with `Sessions` |
+| `KernelJobs` | `extension.Daemon.kernel_jobs` |
+| `KernelResources` | `host.Context.kernel_resources` with `Sessions` |
+| `Mail` | `host.Context.letters`, `host.Context.send_mail`, `extension.Preparation.letters` |
+| `Models` | `extension.Daemon.models`, `extension.Daemon.efforts`, `extension.Daemon.model_info`, `extension.Daemon.chats` |
+| `Providers` | `host.Context.searches`, `host.Context.finders`, `host.Context.imagegens`, `host.Context.peers`, `extension.Daemon.searches`, `extension.Daemon.finders`, `extension.Startup.peers` |
+| `Remote` | `host.Context.correspondents`, `host.Context.ask_moved`, `extension.Daemon.tell_refused`, `extension.Daemon.moved_host` |
+| `Selection` | `extension.Startup.selection`, `command.Invocation.selection` |
+| `SessionControl` | `host.Context.control`, `extension.Daemon.control` |
+| `SessionState` | `host.Context.session_state`, `extension.Daemon.session_state` |
+| `Sessions` | `host.Context.worktrees` with `Worktrees`, `host.Context.kernel_resources` with `KernelResources`, `extension.Daemon.sessions`, `extension.Daemon.linked_summaries`, `extension.Daemon.worktrees` with `Worktrees`, `extension.Preparation.worktrees` with `Worktrees`, `extension.Startup.kernel_events` with `KernelEvents`, `extension.Startup.editor_servers` with `EditorOverlay` |
+| `ShellOutput` | `host.Context.read_shell_output` |
+| `Upstream` | `extension.Daemon.upstream` |
+| `Worktrees` | `host.Context.worktrees` with `Sessions`, `extension.Daemon.worktrees` with `Sessions`, `extension.Preparation.worktrees` with `Sessions` |
+
+<!-- END GENERATED capabilities -->
+
+`History` and `Correspondence` have no context field. They let the SDK read
+another session's history and read or change another session's letters
+([cross-session reads](#cross-session-history-and-correspondence)).
+`host.Context.stage_media` stages media only for the calling session's cell. The
+`command.Context` that `session_state` supplies has its own `intake_port`, which
+also needs `Intake`.
 
 `capability.fields` in
-[`sdk/capability`](../packages/albedo_sdk/src/albedo_sdk/capability.gleam) holds
-this table, the host gate denies those exact fields, and the lint rule reads the
-constant from source.
+[`sdk/capability`](../packages/albedo_sdk/src/albedo_sdk/capability.gleam) is
+the source of this table. To regenerate it, run
+`python3 test/checks/generate.py capabilities` inside `nix develop`. The host
+gate denies those exact fields, and the lint rule reads the constant from
+source.
 [`extension_capability_test`](../apps/albedo/test/albedo/composition/extension_capability_test.gleam)
 keeps its own copy of this section's rules, written by hand. It runs every host
 call the section names, including each capability field, listed function, and
@@ -1156,8 +1167,7 @@ Every other context field is plain data that the host always passes:
   the session's own data
 
 `ModelContext`, `compaction.Context`, `web_search.Query`, and `hook.Context`
-carry no capability. A command's `command.Invocation` carries one capability,
-`selection`.
+carry no capability.
 
 ### Runtime capability gates
 
@@ -1178,11 +1188,13 @@ with a stand-in of the same type:
   `Error(Nil)` as it does while the listener is down, and job book reads return
   `Unavailable` with that text.
 - `Daemon.models`, the reader `Daemon.efforts` returns, `Daemon.sessions`, and
-  the selection's `raised_caps` return an empty list, while `session_allows`,
-  `enabled_by_default`, `session_enabled`, `session_enabled_in`, `deliverable`,
-  and `deliverable_in` return `False`. `invalidate` and `tell_refused` do
-  nothing. `moved_host`, `intake_url`, and the reader `Daemon.model_info`
-  returns answer `None`.
+  the selection's `raised_caps` return an empty list, and
+  `Daemon.linked_summaries` returns an empty dictionary. `Daemon.chats`,
+  `session_allows`, `enabled_by_default`, `session_enabled`,
+  `session_enabled_in`, `deliverable`, and `deliverable_in` return `False`.
+  `invalidate` and `tell_refused` do nothing. `moved_host`, `intake_url`,
+  `Startup.editor_servers`, and the reader `Daemon.model_info` returns answer
+  `None`.
 - On `host.Context`, a denied `Providers` capability passes empty lists for
   `searches` and `imagegens` without logging because reading a list calls
   nothing. On `Startup.peers` and `host.Context.peers`, a denied `Providers`
@@ -1191,8 +1203,9 @@ with a stand-in of the same type:
   `Unavailable`, and whose `lookup` therefore logs once per hour and returns
   `None`.
 - A denied `worktrees` capability (missing `Worktrees` or `Sessions`) returns
-  the refusal on every operation, and returns `None` from `for_session` and
-  `running_occupant`.
+  the refusal on every operation, except that `for_session` and
+  `running_occupant` return `None` and `for_sessions` returns an empty
+  dictionary.
 - A denied `hosts` capability reports every host as `unreachable` with the
   refusal as its detail, and returns the refusal from `exists` and `workspace`.
 

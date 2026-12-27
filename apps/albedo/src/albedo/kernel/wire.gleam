@@ -10,6 +10,9 @@
 //// `encode` writes every frame the daemon sends a kernel. The kernel reads
 //// them with `albedo_protocol.parse_incoming`, and `test/contract` checks the
 //// two sides against each other.
+////
+//// Generated sections come from `python/runtime/wire/albedo_protocol.py`.
+//// Run `python3 test/checks/generate.py kernel` instead of editing them.
 
 import albedo/kernel/frame as kernel_frame
 import albedo_protect
@@ -17,14 +20,22 @@ import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string_tree.{type StringTree}
 
 /// A frame the daemon sends a kernel, before its sequence envelope.
+///
+/// `Execute` runs a cell. `Snapshot` saves the namespace to `path`. `Restore`
+/// revives it with the archive at `originals` when the kernel can read it.
+///
+/// `Event` is unsolicited. No answer frame comes back: a handler that must
+/// report something does so with an ordinary host call, whose reply ledger
+/// makes it exactly-once. The outbox persists the event like any other frame,
+/// so a reattach resends it and sequence dedup drops the repeat. `payload`
+/// stays typed until this encoder.
 pub type Outgoing {
-  /// Run a cell.
+  // BEGIN GENERATED requests
   Execute(
     id: String,
     code: String,
@@ -38,27 +49,19 @@ pub type Outgoing {
     snapshots: Bool,
     timeout_ms: Int,
   )
+  Shutdown
+  JobStop(id: String)
+  Event(id: String, name: String, payload: json.Json)
+  Snapshot(id: String, path: String)
+  Restore(id: String, path: String, originals: Option(String))
+  // END GENERATED requests
   /// The answer to the kernel's host call `id`: `value` is the host's reply,
   /// already encoded as `{"ok": true, "value": ...}` or
   /// `{"ok": false, "code": ..., "message": ...}`.
   Reply(id: String, value: String)
   Interrupt(id: String, reason: InterruptReason)
-  Shutdown
-  JobStop(id: String)
   /// Ask the kernel something it answers with a frame of the same type.
   Ask(id: String, question: Question)
-  /// An unsolicited event for the kernel's plugins to handle. No answer
-  /// frame comes back: a handler that must report something does so with an
-  /// ordinary host call, whose reply ledger makes it exactly-once. The frame
-  /// is persisted in the outbox like any other, so a reattach resends it and
-  /// the kernel's sequence dedup drops the repeat. `payload` stays typed until
-  /// this encoder.
-  Event(id: String, name: String, payload: json.Json)
-  /// Save the namespace to `path`.
-  Snapshot(id: String, path: String)
-  /// Revive the namespace saved at `path`, with the archive of original
-  /// files at `originals` when the kernel can read it.
-  Restore(id: String, path: String, originals: Option(String))
 }
 
 /// Why the daemon interrupts a cell.
@@ -67,14 +70,15 @@ pub type InterruptReason {
   Cancelled
 }
 
-/// What an `Ask` asks.
+/// What an `Ask` asks. `JobRead` requests one page of output, the last page
+/// when `offset` is None. `CellClaim` requests a cell's result after a restart.
 pub type Question {
+  // BEGIN GENERATED questions
   HookScope(epoch: Int, names: Option(List(String)))
   JobList
-  /// One page of job `job`'s output; `offset` None for the page that ends it.
   JobRead(job: String, offset: Option(Int), limit: Int)
-  /// Cell `cell`'s result after a restart.
   CellClaim(cell: String)
+  // END GENERATED questions
 }
 
 /// The kind of answer a question gets back.
@@ -90,10 +94,9 @@ fn question_kind(question: Question) -> kernel_frame.AskKind {
 /// `frame` as the JSON text the envelope carries.
 pub fn encode(frame: Outgoing) -> String {
   case frame {
+    // BEGIN GENERATED encode requests
     Execute(..) ->
-      json.object([
-        #("type", json.string("execute")),
-        #("id", json.string(frame.id)),
+      typed("execute", frame.id, [
         #("code", json.string(frame.code)),
         #("durable", json.bool(frame.durable)),
         #("max_edge", json.int(frame.max_edge)),
@@ -105,30 +108,37 @@ pub fn encode(frame: Outgoing) -> String {
         #("snapshots", json.bool(frame.snapshots)),
         #("timeout_ms", json.int(frame.timeout_ms)),
       ])
-      |> json.to_string
+    Shutdown ->
+      json.object([#("type", json.string("shutdown"))]) |> json.to_string
+    JobStop(..) -> typed("job_stop", frame.id, [])
+    Event(..) ->
+      typed("event", frame.id, [
+        #("name", json.string(frame.name)),
+        #("payload", frame.payload),
+      ])
+    Snapshot(..) ->
+      typed("snapshot", frame.id, [#("path", json.string(frame.path))])
+    Restore(..) ->
+      typed(
+        "restore",
+        frame.id,
+        option.values([
+          Some(#("path", json.string(frame.path))),
+          option.map(frame.originals, fn(v) { #("originals", json.string(v)) }),
+        ]),
+      )
+    // END GENERATED encode requests
     Reply(id:, value:) -> reply(id, value)
     Interrupt(id:, reason:) ->
       typed("interrupt", id, [
         #("reason", json.string(interrupt_reason(reason))),
       ])
-    Shutdown ->
-      json.object([#("type", json.string("shutdown"))]) |> json.to_string
-    JobStop(id:) -> typed("job_stop", id, [])
-    Event(id:, name:, payload:) ->
-      typed("event", id, [#("name", json.string(name)), #("payload", payload)])
     Ask(id:, question:) ->
       typed(
         kernel_frame.ask_name(question_kind(question)),
         id,
         ask_fields(question),
       )
-    Snapshot(id:, path:) ->
-      typed("snapshot", id, [#("path", json.string(path))])
-    Restore(id:, path:, originals:) ->
-      typed("restore", id, [
-        #("path", json.string(path)),
-        ..restore_originals(originals)
-      ])
   }
 }
 
@@ -141,35 +151,20 @@ fn interrupt_reason(reason: InterruptReason) -> String {
 
 fn ask_fields(question: Question) -> List(#(String, json.Json)) {
   case question {
-    HookScope(epoch:, names:) -> [
-      #("epoch", json.int(epoch)),
-      #("names", json.nullable(names, json.array(_, json.string))),
+    // BEGIN GENERATED encode questions
+    HookScope(..) -> [
+      #("epoch", json.int(question.epoch)),
+      #("names", json.nullable(question.names, json.array(_, json.string))),
     ]
     JobList -> []
-    JobRead(job:, offset:, limit:) -> job_read_fields(job, offset, limit)
-    CellClaim(cell:) -> [#("cell", json.string(cell))]
-  }
-}
-
-fn job_read_fields(
-  job: String,
-  offset: Option(Int),
-  limit: Int,
-) -> List(#(String, json.Json)) {
-  let offset_fields = case offset {
-    None -> []
-    Some(at) -> [#("offset", json.int(at))]
-  }
-  list.append(offset_fields, [
-    #("job", json.string(job)),
-    #("limit", json.int(limit)),
-  ])
-}
-
-fn restore_originals(originals: Option(String)) -> List(#(String, json.Json)) {
-  case originals {
-    None -> []
-    Some(archive) -> [#("originals", json.string(archive))]
+    JobRead(..) ->
+      option.values([
+        option.map(question.offset, fn(v) { #("offset", json.int(v)) }),
+        Some(#("job", json.string(question.job))),
+        Some(#("limit", json.int(question.limit))),
+      ])
+    CellClaim(..) -> [#("cell", json.string(question.cell))]
+    // END GENERATED encode questions
   }
 }
 

@@ -351,6 +351,17 @@ separately, and both Rust crates. It also checks iroh for
 temporary package that preserves their paths. When adding a project, include its
 root in the runner so imports resolve against its manifest.
 
+Run `python3 test/checks/generate.py` inside `nix develop` to update the
+[shared contracts](../test/checks/generate.py). Pass `kernel`, `webhooks` or
+`capabilities` to regenerate one. The `contracts-generated` compliance check
+runs `python3 test/checks/generate.py --check` and reports drift without
+rewriting tracked files. Edit the
+[kernel frame types](../python/runtime/wire/albedo_protocol.py),
+[webhook method signatures](../python/bindings/services/albedo_plugins/webhooks.py)
+or [capability fields](../packages/albedo_sdk/src/albedo_sdk/capability.gleam),
+then commit the regenerated outputs with their source. Keep the independent wire
+and permission tests handwritten.
+
 The [docs check](../test/checks/docs_drift.py) covers relative links in
 contributor and bundled skills as well as the guides. It checks wiki heading
 structure and [index](README.md) coverage. Generated model contributions have a

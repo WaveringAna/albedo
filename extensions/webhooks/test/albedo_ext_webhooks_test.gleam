@@ -5,6 +5,7 @@
 import albedo_bytes/digest
 import albedo_bytes/ids
 import albedo_ext_webhooks/extension as webhooks_ext
+import albedo_ext_webhooks/generated/request
 import albedo_ext_webhooks/ledger as webhooks
 import albedo_ext_webhooks/transfer as webhooks_transfer
 import albedo_sdk/core_tables
@@ -32,6 +33,32 @@ import sqlight
 
 pub fn main() -> Nil {
   gleeunit.main()
+}
+
+pub fn webhook_optional_secret_and_required_fields_test() -> Nil {
+  let name = #(dynamic.string("name"), dynamic.string("build"))
+  let secret = dynamic.string("secret")
+  let create = fn(fields) {
+    request.decode("webhooks.create", dynamic.properties([name, ..fields]))
+  }
+  assert create([]) == Ok(request.Create("build", None))
+  assert create([#(secret, dynamic.nil())]) == Ok(request.Create("build", None))
+  assert create([#(secret, dynamic.string("s"))])
+    == Ok(request.Create("build", Some("s")))
+  let invalid = Error("invalid webhook arguments")
+  assert create([#(secret, dynamic.int(3))]) == invalid
+  assert create([#(dynamic.string("extra"), dynamic.int(3))]) == invalid
+  let id = #(dynamic.string("id"), dynamic.string("hook"))
+  let revision = #(dynamic.string("revision"), dynamic.int(3))
+  let header = #(dynamic.string("header"), dynamic.string("x-signature"))
+  // The Python caller supplies its default. A raw frame must carry the prefix.
+  let missing = dynamic.properties([id, revision, header])
+  assert request.decode("webhooks.configure", missing) == invalid
+  assert request.decode("webhooks.enable", dynamic.properties([id])) == invalid
+  assert request.decode("webhooks.enable", dynamic.properties([id, revision]))
+    == Ok(request.Enable("hook", 3))
+  assert request.decode("webhooks.other", missing)
+    == Error("unknown webhook method")
 }
 
 fn sign(body: BitArray, secret: String) -> String {

@@ -660,6 +660,18 @@ not booleans, booleans are not integers, and strings are never coerced. Unknown
 fields are kept, because frames such as `done` and job views carry payloads
 their types only partly describe.
 
+After changing a daemon request in `Incoming`, run
+`python3 test/checks/generate.py kernel` in `nix develop`.
+[The generator](../test/checks/codegen/kernel.py) derives the marked
+constructors and encoder branches in
+[`wire.gleam`](../apps/albedo/src/albedo/kernel/wire.gleam) from those same
+classes. Classify new tags in the generator. Replies and interrupts keep their
+handwritten encoders. The daemon supplies all `execute` settings, even those the
+kernel accepts as absent. It sends `null` for absent `max_fps` and
+`hook_scope.names`, but omits absent `job_read.offset` and `restore.originals`.
+Run the [kernel frame contract](testing.md#cross-language-contracts) to check
+both readers.
+
 The checks are read from the `TypedDict` classes themselves. Each class in the
 `Incoming` and `RemoteMessage` unions is compiled once, keyed by its `type`,
 into one check per declared field, so a field added to a class is checked

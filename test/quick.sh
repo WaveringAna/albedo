@@ -20,7 +20,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 hygiene=(format docs-links deslop python-type-lint python-dead-code python-complexity uv-lock gomod2nix-lock gleam-lint go-lint go-deadcode)
-compliance=(python-types python-layers property-wrappers marmot packages model-tools api-generated web-generated)
+compliance=(python-types python-layers property-wrappers marmot packages model-tools api-generated web-generated contracts-generated)
 
 # One function per check, named check_<name with - as _>. `--list` prints the body.
 check_format() {
@@ -97,6 +97,9 @@ check_model_tools() {
     gleam run -m albedo/manual/model_tools
   ) | sed -n '/^## /,$p' >"$scratch/model-tools.md"
   sed -n '/^## /,$p' docs/model-tools.md | diff -u - "$scratch/model-tools.md"
+}
+check_contracts_generated() {
+  python3 test/checks/generate.py --check
 }
 check_api_generated() {
   go -C cli/tools/apigen run . -check
