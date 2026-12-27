@@ -43,10 +43,10 @@ tracks SSH command-mode jobs through launch, completion, and retention.
   the launch error. The job leaves the live list and its captured output records
   the failure. After launch, losing the client can leave the remote command
   running.
-- Dropped connections require a fresh `remote.connect`. Failures raise
+- Dropped SSH connections require a fresh `remote.connect`. Failures raise
   `RemoteError`.
 
-## Paired kernel workshop
+## Paired kernels
 
 [`remote_iroh.py`](../../python/albedo_plugins/remote_iroh.py) resolves `box`
 and `iroh://box/absolute/path` against a private peer directory under
@@ -57,18 +57,35 @@ its own interpreter and must have the requested kernel bundle.
 
 The visiting kernel opens `visit.sock` in that directory. Each stream starts
 with a versioned JSON line and a reply. The kernel stream then carries ordinary
-kernel frames. File reads and writes use separate streams on the same link. The
-[loopback example](../../native/iroh/examples/kernel_link.rs) and
-[test host](../../test/fixtures/remote_host/paired.py) exercise this contract.
-Normal daemon startup does not yet create peer directories or serve visits.
-Browser pairing does not enable kernel access.
+kernel frames. File reads and writes use separate streams on the same link.
+
+The [mesh](../../native/iroh/src/mesh/mod.rs) authenticates the other endpoint
+using a separate ALPN from browser pairing. The
+[controller](../../python/runtime/services/mesh/controller.py) checks membership
+on every stream, including streams on an existing connection. The
+[receiving service](../../python/runtime/services/albedo_visits.py) uses the
+host interpreter, bundle and module allowlist. The host supplies the workspace
+and the peer name. The requested working directory and transferred files have to
+be under that workspace. File transfers accept at most 64 MiB. An interrupted
+upload leaves the old file intact. This is not a sandbox. A kernel grant lets
+the visitor run code as the host user.
+
+The [manual example](../../native/iroh/examples/kernel_link.rs) uses two
+loopback processes. `id` opens or creates a private state directory and prints
+the public endpoint ID. `host` takes its own state directory, the visitor ID and
+the receiving socket. `visit` takes the visitor state directory, the host ID,
+the address reported by `host` and the local socket. The
+[test fixture](../../test/fixtures/remote_host/paired.py) handles startup and
+cleanup. The daemon serves visits only after you
+[enable the mesh](../../docs/mesh.md).
 
 From the repository root in `nix develop`, run the real iroh variant:
 
 ```sh
 cargo build --locked --manifest-path native/iroh/Cargo.toml --example kernel_link
 ALBEDO_TEST_KERNEL_LINK="$PWD/native/iroh/target/debug/examples/kernel_link" \
-  python3 -m pytest -q test/harness/remote/remote_plugin_test.py -k paired_name
+  python3 -m pytest -q test/harness/remote/{remote_plugin,iroh_visit}_test.py \
+  -k 'paired_name or rejected_peer or reject_unavailable'
 ```
 
 See [the detached kernel](../../robot-docs/kernel.md).

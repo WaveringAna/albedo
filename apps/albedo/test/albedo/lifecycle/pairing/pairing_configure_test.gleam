@@ -226,6 +226,7 @@ pub fn address_changes_follow_the_tag_and_name_their_fields_test() -> Nil {
         c.web_url,
         c.relay,
         c.automatic,
+        False,
       )
     let invitation = pairing.pending("code", None, 0)
     let state =
@@ -307,7 +308,8 @@ pub fn turning_pairing_on_measures_once_and_saves_the_choice_test() -> Nil {
         dict.from_list([#("id", iroh_grants.Browser("id", "phone", 1, 2))])
       False -> dict.new()
     }
-    let grants = Grants(c.enabled, browsers, [], None, c.relay, c.automatic)
+    let grants =
+      Grants(c.enabled, browsers, [], None, c.relay, c.automatic, False)
     let measures =
       !c.enabled
       && c.relay == None

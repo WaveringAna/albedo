@@ -73,6 +73,7 @@ fn grants() -> qcheck.Generator(Grants) {
   ))
   Grants(
     enabled:,
+    mesh_paused: !enabled,
     browsers: list.map(browsers, fn(browser) { #(browser.id, browser) })
       |> dict.from_list,
     revoked:,

@@ -406,7 +406,7 @@ fn replay(ops: List(Op), wall: Int) -> Nil {
   let world =
     World(
       state: pairing.State(
-        Grants(False, dict.new(), [], None, None, None),
+        Grants(False, dict.new(), [], None, None, None, False),
         None,
       ),
       model: Model(False, dict.new(), dict.new(), [], None, None),
@@ -465,7 +465,7 @@ const y = "bbbbbbbb11111111111111111111111111111111111111111111111111111111"
 
 fn issued() -> pairing.State {
   pairing.State(
-    Grants(True, dict.new(), [], None, None, None),
+    Grants(True, dict.new(), [], None, None, None, False),
     Some(pairing.pending("live", None, 0)),
   )
 }

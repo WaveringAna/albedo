@@ -148,6 +148,26 @@ It preserves the record and does not authorize attachment, shutdown, or launch.
 Stop that daemon with its matching client, then launch the protocol 5 client.
 The current client does not call older API routes.
 
+## Machine mesh
+
+The mesh is off by default. After publishing `daemon.json`, the active daemon
+checks `$ALBEDO_HOME/mesh/enabled` once a second. A standby does not run this
+check. The flag must be a regular file with mode `0600`. Without it, the daemon
+starts no mesh helper and contacts no mesh relay.
+
+With the flag present, the daemon runs `runtime/services/mesh/serve.py` under
+the kernel interpreter with the kernel's filtered environment. The helper starts
+`albedo-iroh mesh` with a machine identity separate from the browser pairing
+identity. It reads the local loopback port and bearer from `daemon.json`. The
+daemon passes no credentials on the command line.
+
+Removing the flag or stopping the daemon closes the helper's stdin. The helper
+then stops its child. Replacing the flag to change a name does not restart the
+helper. If startup fails or the helper exits while enabled, the daemon retries
+with a delay that doubles from one second to one minute. After a minute of
+uptime, the next failure starts again at one second. Browser pairing and the
+mesh have separate supervisors.
+
 ## Pairing process
 
 Pairing needs a second process next to the daemon, `albedo-iroh`. It registers
@@ -156,9 +176,9 @@ request to the daemon on loopback. Read
 [Pair a browser on another device](web.md#pair-a-browser-on-another-device) for
 the user steps.
 
-The daemon starts `albedo-iroh` when you create the first invitation, and it
-also starts the process at daemon startup while pairing stays on. A daemon that
-never pairs starts no such process and contacts no relay.
+The daemon starts `albedo-iroh serve` on the first browser invitation and at
+daemon startup while browser pairing stays on. A daemon with both browser
+pairing and the mesh off starts no `albedo-iroh` process and contacts no relay.
 
 After the relay is ready, the companion also tries to listen on `127.0.0.1:4319`
 for encrypted iroh traffic from `https://app.albedo.sh`. This port serves no

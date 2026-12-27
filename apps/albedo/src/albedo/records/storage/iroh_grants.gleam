@@ -26,6 +26,9 @@ pub type Grants {
     web_url: Option(String),
     relay: Option(String),
     automatic_relay: Option(String),
+    // An explicit pause also excludes visitors. A fresh home allows visitors
+    // once it joins a mesh, without starting a permanent pairing service.
+    mesh_paused: Bool,
   )
 }
 
@@ -53,7 +56,8 @@ pub type Loaded {
 pub fn load(home: String) -> Result(Loaded, Nil) {
   use bytes <- result.try(albedo_file.read_optional(path(home)))
   case bytes {
-    None -> Ok(Loaded(Grants(False, dict.new(), [], None, None, None), True))
+    None ->
+      Ok(Loaded(Grants(False, dict.new(), [], None, None, None, False), True))
     Some(bytes) -> {
       use content <- result.try(bit_array.to_string(bytes))
       decode(content) |> result.map(Loaded(_, False))
@@ -97,6 +101,7 @@ pub fn encode(grants: Grants) -> String {
       [
         #("version", json.int(version)),
         #("enabled", json.bool(grants.enabled)),
+        #("mesh_paused", json.bool(grants.mesh_paused)),
         #("browsers", json.array(dict.values(grants.browsers), browser_json)),
         #("revoked", json.array(grants.revoked, json.string)),
       ],
@@ -144,6 +149,8 @@ fn decoder() -> decode.Decoder(Grants) {
     _ -> decode.failure(False, "signer grant version 1 or 2")
   })
   use enabled <- decode.field("enabled", decode.bool)
+  // A disabled file from before mesh introductions may record a pause.
+  use mesh_paused <- decode.optional_field("mesh_paused", !enabled, decode.bool)
   use browsers <- decode.field("browsers", decode.list(browser_decoder()))
   use revoked <- decode.field("revoked", decode.list(decode.string))
   use web_url <- decode.optional_field(
@@ -180,6 +187,7 @@ fn decoder() -> decode.Decoder(Grants) {
     web_url,
     relay,
     automatic_relay,
+    mesh_paused,
   ))
 }
 

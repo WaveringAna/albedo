@@ -1,6 +1,7 @@
 //// Companion spawning, credential publication, line-protocol parsing, and
 //// durable grants operations for `albedo/http/iroh/iroh`.
 
+import albedo/http/iroh/browser_access.{type Access}
 import albedo/http/iroh/pairing.{
   type Addresses, type Change, type Endpoint, type Invitation, Invitation,
 }
@@ -311,16 +312,17 @@ pub fn should_measure(state: GrantsState) -> Bool {
 
 pub fn browser_listing(
   state: GrantsState,
+  serving: Bool,
 ) -> Result(#(Bool, List(Browser), Addresses, Bool), Refusal) {
   use current <- result.map(grants(state))
   let browsers =
     dict.values(current.browsers)
     |> list.sort(fn(left, right) { string.compare(left.id, right.id) })
   #(
-    current.enabled,
+    current.enabled || serving,
     browsers,
     addresses(current),
-    pairing.measures(current, albedo_env.get("ALBEDO_IROH_RELAY")),
+    !serving && pairing.measures(current, albedo_env.get("ALBEDO_IROH_RELAY")),
   )
 }
 
@@ -328,19 +330,24 @@ pub fn browser_listing(
 /// against the grants, the open invitation, and the environment now.
 pub fn plan(
   state: GrantsState,
+  serving: Bool,
   invite: Option(pairing.Pending),
   observed: String,
   web_url: Change,
   relay: Change,
 ) -> Result(pairing.Reconfiguration, Refusal) {
   use current <- result.try(grants(state))
-  pairing.configure(
+  use change <- result.map(pairing.configure(
     pairing.State(current, invite),
     albedo_env.get("ALBEDO_IROH_RELAY"),
     observed,
     web_url,
     relay,
-  )
+  ))
+  // An active mesh-only endpoint must move via the same handshake as a
+  // local endpoint. Its addresses may change without enabling local pairing.
+  let move = serving && change.addresses.relay != addresses(current).relay
+  pairing.Reconfiguration(..change, restart: change.restart || move)
 }
 
 pub fn enable(
@@ -427,11 +434,19 @@ pub fn rename(
 
 pub fn revoke(
   state: GrantsState,
+  access: Access,
   id: String,
   save_fn: fn(Grants) -> Result(Nil, iroh_grants.SaveError),
   chose_fn: fn(String) -> Nil,
 ) -> #(GrantsState, Bool, Result(Nil, Refusal)) {
-  case result.map(grants(state), pairing.revoke(_, id)) {
+  let decided =
+    result.map(grants(state), fn(current) {
+      case visiting(current, access, id) {
+        True -> Some(pairing.remove_signer(current, id))
+        False -> pairing.revoke(current, id)
+      }
+    })
+  case decided {
     Error(reason) -> #(state, False, Error(reason))
     Ok(None) -> #(state, False, Ok(Nil))
     Ok(Some(next)) ->
@@ -439,6 +454,42 @@ pub fn revoke(
         #(saved_state, Ok(Nil)) -> #(saved_state, True, Ok(Nil))
         #(saved_state, Error(reason)) -> #(saved_state, False, Error(reason))
       }
+  }
+}
+
+pub fn settled_for_mesh(
+  access: Access,
+  state: GrantsState,
+  sync: fn() -> Result(Nil, Nil),
+) -> GrantsState {
+  use <- bool.guard(!browser_access.online(access), state)
+  settled(state, sync) |> result.unwrap(state)
+}
+
+pub fn durable(state: GrantsState) -> Result(Grants, Nil) {
+  use <- bool.guard(state.unsynced, Error(Nil))
+  state.grants
+}
+
+pub type VisitorAction {
+  KeepHelper
+  StartHelper
+  StopHelper
+}
+
+pub fn visitor_action(
+  grants: Result(Grants, Nil),
+  access: Access,
+  running: Bool,
+  retrying: Bool,
+  measuring: Bool,
+) -> VisitorAction {
+  case grants, browser_access.active(access), running, retrying, measuring {
+    Ok(Grants(enabled: False, ..)), True, False, False, False -> StartHelper
+    Ok(Grants(enabled: False, ..)), False, True, _, _
+    | Ok(Grants(enabled: False, ..)), False, _, True, _
+    -> StopHelper
+    _, _, _, _, _ -> KeepHelper
   }
 }
 
@@ -477,8 +528,15 @@ pub fn build_invitation(
   #(invite, pending)
 }
 
+fn visiting(grants: Grants, access: Access, id: String) -> Bool {
+  !grants.mesh_paused
+  && browser_access.visiting(access, id)
+  && !list.contains(grants.revoked, id)
+}
+
 pub fn authorized_browser(
   state: GrantsState,
+  access: Access,
   companion_token: Option(String),
   token: String,
   id: String,
@@ -492,7 +550,10 @@ pub fn authorized_browser(
     None -> Error(refusal.IrohAuthenticationRequired)
   })
   use current <- result.try(grants(state))
-  pairing.authorized(current, id) |> result.replace(current)
+  let local = current.enabled && result.is_ok(pairing.authorized(current, id))
+  use <- bool.guard(local, Ok(current))
+  use <- bool.guard(visiting(current, access, id), Ok(current))
+  Error(refusal.IrohBrowserForbidden)
 }
 
 pub fn flush_grants(

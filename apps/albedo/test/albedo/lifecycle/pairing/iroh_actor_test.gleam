@@ -36,11 +36,14 @@ import albedo/http/iroh/iroh.{type Caller, type Message, Local, Paired}
 import albedo/http/iroh/pairing
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/storage/iroh_grants.{type Grants, Grants}
+import albedo/support/scratch
 import albedo_bytes/ids
 import albedo_clock
+import albedo_file
 import albedo_ports
 import albedo_process/atomic
 import albedo_property/poll
+import albedo_protect
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -48,6 +51,7 @@ import gleam/erlang/atom
 import gleam/erlang/port.{type Port}
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
+import gleam/json
 
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -125,7 +129,7 @@ type File {
 fn disk() -> Subject(Disk) {
   let assert Ok(started) =
     actor.new(File(
-      Grants(False, dict.new(), [], None, None, None),
+      Grants(False, dict.new(), [], None, None, None, False),
       False,
       False,
       None,
@@ -166,7 +170,10 @@ fn harness_with(delivery_ms: Int) -> Harness {
 }
 
 fn empty() -> iroh_grants.Loaded {
-  iroh_grants.Loaded(Grants(False, dict.new(), [], None, None, None), True)
+  iroh_grants.Loaded(
+    Grants(False, dict.new(), [], None, None, None, False),
+    True,
+  )
 }
 
 fn harness_loading(delivery_ms: Int, loaded: iroh_grants.Loaded) -> Harness {
@@ -221,7 +228,27 @@ fn harness_timed(
   timing: iroh.Timing,
   now: fn() -> Int,
 ) -> Harness {
-  let ingress = iroh.ingress("iroh_actor_test-" <> ids.random_url(8))
+  harness_at(
+    "iroh_actor_test-" <> ids.random_url(8),
+    delivery_ms,
+    loaded,
+    move_ms,
+    probe,
+    timing,
+    now,
+  )
+}
+
+fn harness_at(
+  home: String,
+  delivery_ms: Int,
+  loaded: iroh_grants.Loaded,
+  move_ms: #(Int, Int),
+  probe: Probe,
+  timing: iroh.Timing,
+  now: fn() -> Int,
+) -> Harness {
+  let ingress = iroh.ingress(home)
   let started = process.new_subject()
   let commands = process.new_subject()
   let probes = process.new_subject()
@@ -475,7 +502,15 @@ pub fn a_revoke_whose_directory_sync_fails_stays_in_force_test() -> Nil {
 /// removed. The save that wrote it may never have synced its directory.
 fn loaded_after_a_revoke() -> iroh_grants.Loaded {
   iroh_grants.Loaded(
-    Grants(True, dict.new(), [phone], None, None, Some(pairing.default_relay)),
+    Grants(
+      True,
+      dict.new(),
+      [phone],
+      None,
+      None,
+      Some(pairing.default_relay),
+      False,
+    ),
     False,
   )
 }
@@ -1268,6 +1303,186 @@ pub fn an_invitation_still_measuring_at_its_deadline_is_refused_test() -> Nil {
   assert !enabled(harness)
   assert saved_choice(harness) == None
   assert process.receive(harness.started, 100) == Error(Nil)
+}
+
+fn mesh_home(body: fn(String) -> Nil) -> Nil {
+  let home = scratch.directory("mesh-signers-")
+  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
+  assert albedo_file.write_private(home <> "/mesh/enabled", <<"{}">>) == Ok(Nil)
+  visitors(home, [phone], 60)
+  body(home)
+}
+
+fn visitors(home: String, signers: List(String), seconds: Int) -> Nil {
+  let data =
+    json.object([
+      #("expires", json.int(albedo_clock.system_seconds() + seconds)),
+      #("signers", json.array(signers, json.string)),
+    ])
+    |> json.to_string
+  assert albedo_file.write_private(home <> "/mesh/visitors.json", <<data:utf8>>)
+    == Ok(Nil)
+}
+
+fn on_mesh(home: String, loaded: iroh_grants.Loaded) -> Harness {
+  harness_at(
+    home,
+    5000,
+    loaded,
+    #(wait_ms, wait_ms),
+    Answer(None),
+    long(),
+    albedo_clock.monotonic_ms,
+  )
+}
+
+fn refresh(harness: Harness) -> Nil {
+  process.send(harness.owner, iroh.RefreshVisitors)
+  settle(harness)
+}
+
+fn announced(home: String) -> #(Bool, List(String), String, String) {
+  let decoder = {
+    use enabled <- decode.field("enabled", decode.bool)
+    use signers <- decode.field("signers", decode.list(decode.string))
+    use endpoint <- decode.optional_field("endpoint", "", decode.string)
+    use relay <- decode.optional_field("relay", "", decode.string)
+    decode.success(#(enabled, signers, endpoint, relay))
+  }
+  let assert Ok(snapshot) =
+    json.parse(scratch.read(home, "mesh/browser.json"), decoder)
+  snapshot
+}
+
+pub fn a_visitor_can_connect_without_a_local_pairing_test() -> Nil {
+  use home <- mesh_home()
+  use harness <- with(on_mesh(home, empty()))
+  let helper = started(harness)
+  let credential = helper.credential
+  ready(harness, credential)
+  assert iroh.call(harness.owner, iroh.Connected(credential, phone, _))
+    == Ok(Nil)
+  assert iroh.call(harness.owner, iroh.Authorize(credential, phone, _))
+    == Ok(Nil)
+  assert iroh.call(harness.owner, iroh.Authorize("wrong", phone, _))
+    == Error(refusal.IrohAuthenticationRequired)
+  assert iroh.call(harness.owner, iroh.Authorize(credential, laptop, _))
+    == Error(refusal.IrohBrowserForbidden)
+  assert enabled(harness)
+  assert listing(harness).browsers == []
+  assert announced(home) == #(True, [], endpoint_id, relay)
+  assert process.call(harness.disk, 1000, Visible) == empty().grants
+  visitors(home, [phone], -1)
+  refresh(harness)
+  assert !running(helper.port)
+  assert !enabled(harness)
+  assert announced(home) == #(True, [], "", "")
+}
+
+pub fn local_and_mesh_grants_remain_independent_test() -> Nil {
+  use home <- mesh_home()
+  use harness <- with(on_mesh(home, empty()))
+  let helper = started(harness)
+  let credential = helper.credential
+  ready(harness, credential)
+  let assert Ok(invite) = answer(send_invite(harness, Local))
+  assert iroh.call(harness.owner, iroh.Redeem(
+      credential,
+      invite.code,
+      laptop,
+      "laptop",
+      _,
+    ))
+    == Ok(Nil)
+  settle(harness)
+  assert announced(home) == #(True, [laptop], endpoint_id, relay)
+  let caller = phone_via(helper, relay)
+  let assert Ok(_) = iroh.call(harness.owner, iroh.ListBrowsers(caller, _))
+  let _ = prepared(harness, helper)
+  albedo_file.delete(home <> "/mesh/visitors.json")
+  refresh(harness)
+  assert command(harness) == "abort 1"
+  assert iroh.call(harness.owner, iroh.ListBrowsers(caller, _))
+    == Error(refusal.IrohBrowserForbidden)
+  assert iroh.call(harness.owner, iroh.Connected(credential, phone, _))
+    == Error(refusal.IrohBrowserForbidden)
+  assert iroh.call(harness.owner, iroh.Authorize(credential, laptop, _))
+    == Ok(Nil)
+  visitors(home, [phone, laptop], 60)
+  refresh(harness)
+  list.each([phone, laptop], fn(id) {
+    assert iroh.call(harness.owner, iroh.Revoke(Local, id, _)) == Ok(Nil)
+    assert iroh.call(harness.owner, iroh.Authorize(credential, id, _))
+      == Error(refusal.IrohBrowserForbidden)
+  })
+  refresh(harness)
+  assert announced(home) == #(True, [], endpoint_id, relay)
+  assert iroh.call(harness.owner, iroh.Authorize(credential, phone, _))
+    == Error(refusal.IrohBrowserForbidden)
+}
+
+pub fn unsynced_grants_do_not_extend_to_peers_test() -> Nil {
+  use home <- mesh_home()
+  use harness <- with(on_mesh(home, empty()))
+  let credential = next_helper(harness)
+  ready(harness, credential)
+  let assert Ok(invite) = answer(send_invite(harness, Local))
+  process.send(harness.disk, FailSync(True))
+  assert code(
+      iroh.call(harness.owner, iroh.Redeem(
+        credential,
+        invite.code,
+        laptop,
+        "laptop",
+        _,
+      )),
+    )
+    == Some("request_unavailable")
+  refresh(harness)
+  assert announced(home) == #(False, [], "", "")
+  process.send(harness.disk, FailSync(False))
+  refresh(harness)
+  assert announced(home) == #(True, [laptop], endpoint_id, relay)
+}
+
+pub fn a_pause_without_local_grants_survives_restart_test() -> Nil {
+  use home <- mesh_home()
+  let harness = on_mesh(home, empty())
+  let helper = started(harness)
+  assert iroh.call(harness.owner, iroh.Disable(Local, _)) == Ok(Nil)
+  refresh(harness)
+  assert !running(helper.port)
+  assert announced(home) == #(False, [], "", "")
+  let saved = process.call(harness.disk, 1000, Visible)
+  with(harness, fn(_) { Nil })
+  let assert Ok(grants) = iroh_grants.decode(iroh_grants.encode(saved))
+  use next <- with(on_mesh(home, iroh_grants.Loaded(grants, False)))
+  refresh(next)
+  assert !enabled(next)
+  assert process.receive(next.started, 0) == Error(Nil)
+}
+
+pub fn visitors_never_start_a_helper_without_a_network_mesh_test() -> Nil {
+  use home <- mesh_home()
+  let flag = home <> "/mesh/enabled"
+  assert albedo_file.write_private(flag, <<"{\"relay\":\"local\"}">>) == Ok(Nil)
+  use harness <- with(on_mesh(home, empty()))
+  refresh(harness)
+  assert albedo_file.read_optional(home <> "/mesh/browser.json") == Ok(None)
+  albedo_file.delete(flag)
+  refresh(harness)
+  assert process.receive(harness.started, 0) == Error(Nil)
+  visitors(home, [phone], 3600)
+  assert albedo_file.write_private(flag, <<"{}">>) == Ok(Nil)
+  refresh(harness)
+  assert process.receive(harness.started, 0) == Error(Nil)
+  visitors(home, [phone], 45)
+  refresh(harness)
+  let helper = started(harness)
+  albedo_file.delete(flag)
+  refresh(harness)
+  assert !running(helper.port)
+  assert albedo_file.read_optional(home <> "/mesh/browser.json") == Ok(None)
 }
 
 fn save_grants(

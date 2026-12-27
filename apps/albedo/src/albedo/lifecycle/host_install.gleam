@@ -92,6 +92,16 @@ fn open_python(request: PythonScript) -> Result(Port, String) {
 /// interpreter, with the request's variables added to the cleaned
 /// environment.
 fn open_kernel_script(request: PythonScript) -> Result(Port, String) {
+  open_kernel_program(request, [], [])
+}
+
+/// The kernel launch policy with additional interpreter flags and script
+/// arguments for daemon-owned programs.
+pub fn open_kernel_program(
+  request: PythonScript,
+  flags: List(String),
+  arguments: List(String),
+) -> Result(Port, String) {
   case python_tree.local_paths() {
     Error(python_tree.Unavailable(reason)) -> Error(reason)
     Ok(#(python, kernel)) ->
@@ -100,10 +110,13 @@ fn open_kernel_script(request: PythonScript) -> Result(Port, String) {
         albedo_ports.ExitStatus,
         albedo_ports.UseStdio,
         albedo_ports.Hide,
-        albedo_ports.Args([
-          "-u",
-          albedo_file.join(albedo_file.dirname(kernel), request.script),
-        ]),
+        albedo_ports.Args(
+          list.append(flags, [
+            "-u",
+            albedo_file.join(albedo_file.dirname(kernel), request.script),
+            ..arguments
+          ]),
+        ),
         albedo_ports.Env(list.append(environment.clean(), additions(request))),
         ..request.settings
       ])

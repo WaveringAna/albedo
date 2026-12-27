@@ -496,7 +496,8 @@ fn ingress_failure(reason: refusal.Refusal) -> Response(ResponseData) {
   }
 }
 
-fn endpoint_id(value: String) -> Bool {
+@internal
+pub fn endpoint_id(value: String) -> Bool {
   string.code_unit_size(value) == 64
   && string.lowercase(value) == value
   && result.is_ok(bit_array.base16_decode(value))

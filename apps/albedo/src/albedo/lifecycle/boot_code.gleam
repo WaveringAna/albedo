@@ -9,6 +9,7 @@ import albedo/lifecycle/boot_manifest
 import albedo/platform/host/python_tree
 import albedo_bytes/term
 import albedo_env
+import albedo_file
 import albedo_file/native_path
 import albedo_ports
 import albedo_process
@@ -216,6 +217,11 @@ pub fn load_applications(names: List(Atom)) -> Nil {
     |> list.flat_map(app_modules)
     |> ensure_loaded
   Nil
+}
+
+/// The runtime that launched this daemon, even if PATH names a different one.
+pub fn runtime_executable() -> String {
+  albedo_file.join(charlist.to_string(root_dir()), "bin/erl")
 }
 
 /// Whether the Erlang install this node was started from is gone.

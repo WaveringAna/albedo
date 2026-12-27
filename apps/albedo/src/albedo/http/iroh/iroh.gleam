@@ -95,6 +95,7 @@
 //// in `Timing`. Pairing turns on only while the helper's whole start still
 //// fits, so an invitation that fails for time saves nothing.
 
+import albedo/http/iroh/browser_access.{type Access}
 import albedo/http/iroh/iroh_companion.{
   type Credentials, type GrantsState, GrantsState,
 }
@@ -102,6 +103,7 @@ import albedo/http/iroh/iroh_relay
 import albedo/http/iroh/pairing.{
   type Addresses, type Change, type Endpoint, type Invitation,
 }
+import albedo/platform/host/optional_service
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/storage/iroh_grants.{type Browser, type Grants, Grants}
 import albedo_bytes/ids
@@ -111,17 +113,13 @@ import albedo_ports
 import albedo_process/actor_call
 import albedo_protect
 import gleam/bool
-import gleam/erlang/atom
 import gleam/erlang/port.{type Port}
 import gleam/erlang/process.{type Name, type Selector, type Subject, type Timer}
 import gleam/erlang/reference.{type Reference}
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
-import gleam/otp/static_supervisor as supervisor
-import gleam/otp/supervision
 import gleam/result
-import gleam/string
 
 const connection_flush_ms = 60_000
 
@@ -262,6 +260,7 @@ pub type Message {
   Delivered(String, String, Subject(Result(Nil, Refusal)))
   RetireExpired(Reference)
   Boot
+  RefreshVisitors
   Retry(Reference)
   Starting(Port)
   InvitationExpired(Reference)
@@ -396,6 +395,7 @@ type State {
     /// Durable grants and whether their directory sync is pending.
     /// See "Durability" in the module comment.
     grants_state: GrantsState,
+    access: Access,
     companion: Option(Companion),
     retiring: Option(Retiring),
     invite: Option(pairing.Pending),
@@ -423,36 +423,9 @@ pub fn supervise(
   ingress: Ingress,
 ) -> Nil {
   let effects = companion_effects(home, port, ingress)
-  let daemon = process.self()
-  let _supervisor =
-    process.spawn_unlinked(fn() {
-      process.trap_exits(True)
-      let daemon_down = process.monitor(daemon)
-      case
-        supervisor.new(supervisor.OneForOne)
-        |> supervisor.add(supervision.worker(fn() { start(effects, name) }))
-        |> supervisor.start
-      {
-        Error(error) ->
-          log.error(
-            "pairing service could not start: " <> string.inspect(error),
-          )
-        Ok(started) -> {
-          let daemon_stopped =
-            process.new_selector()
-            |> process.select_specific_monitor(daemon_down, fn(_) { True })
-            |> process.select_trapped_exits(fn(_) { False })
-            |> process.selector_receive_forever
-          case daemon_stopped {
-            True ->
-              process.send_abnormal_exit(started.pid, atom.create("shutdown"))
-            False -> log.warning("pairing service stopped")
-          }
-          iroh_companion.erase_credentials(ingress.key)
-        }
-      }
-    })
-  Nil
+  optional_service.supervise("pairing", fn() { start(effects, name) }, fn() {
+    iroh_companion.erase_credentials(ingress.key)
+  })
 }
 
 fn companion_effects(home: String, port: Int, ingress: Ingress) -> Effects {
@@ -489,6 +462,7 @@ pub fn start(effects: Effects, name: Name(Message)) -> actor.StartResult(Nil) {
         effects:,
         owner:,
         subject:,
+        access: browser_access.new(),
         grants_state:,
         companion: None,
         retiring: None,
@@ -504,6 +478,7 @@ pub fn start(effects: Effects, name: Name(Message)) -> actor.StartResult(Nil) {
         next_tag: 1,
       )
     process.send(subject, Boot)
+    process.send(subject, RefreshVisitors)
     Ok(actor.initialised(state) |> actor.selecting(selector(state)))
   })
   |> actor.named(name)
@@ -555,6 +530,7 @@ fn request(
 }
 
 fn handle(state: State, message: Message) -> actor.Next(State, Message) {
+  let previous = state
   let state = case message {
     Invite(caller, started, name, reply) ->
       handle_invite(state, caller, started, name, reply)
@@ -599,12 +575,16 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       acknowledge_delivery(state, token, stream, reply)
     RetireExpired(id) -> retirement_expired(state, id)
     Boot -> boot_enabled(state)
+    RefreshVisitors -> {
+      let _timer = albedo_clock.send_after(state.subject, 1000, RefreshVisitors)
+      refresh_visitors(state)
+    }
     Retry(id) -> retry_companion(state, id)
     InvitationExpired(id) -> invitation_expired(state, id)
     Starting(port) -> startup_expired(state, port)
     PortEvent(port, event) -> companion_event(state, port, event)
   }
-  let state = publish(state)
+  let state = publish(previous, state)
   actor.continue(state) |> actor.with_selector(selector(state))
 }
 
@@ -645,7 +625,12 @@ fn list_browsers(
   process.send(
     reply,
     admitted(state, caller)
-      |> result.try(fn(_) { iroh_companion.browser_listing(state.grants_state) })
+      |> result.try(fn(_) {
+        iroh_companion.browser_listing(
+          state.grants_state,
+          state.companion != None,
+        )
+      })
       |> result.map(fn(listing) {
         Listing(listing.0, listing.1, listing.2, listing.3)
       }),
@@ -805,6 +790,46 @@ fn retirement_expired(state: State, id: Reference) -> State {
   }
 }
 
+fn refresh_visitors(state: State) -> State {
+  let access =
+    browser_access.refresh(
+      state.effects.ingress.key,
+      state.access,
+      state.grants_state.grants,
+    )
+  let grants_state =
+    iroh_companion.settled_for_mesh(
+      access,
+      state.grants_state,
+      state.effects.sync,
+    )
+  let state = State(..state, access:, grants_state:)
+  let state = case state.moving, state.companion {
+    Some(move), Some(helper) ->
+      case authorize(state, helper.token, move.signer) {
+        Ok(_) -> state
+        Error(reason) -> abandon_move(state, reason)
+      }
+    _, _ -> state
+  }
+  let action =
+    iroh_companion.visitor_action(
+      state.grants_state.grants,
+      access,
+      state.companion != None,
+      state.retry != None,
+      state.measuring != None,
+    )
+  case action {
+    iroh_companion.StartHelper -> start_companion(state, state.effects.find())
+    iroh_companion.StopHelper -> {
+      let state = stop_companion(cancel_move(state), Local)
+      State(..state, retry: None, retry_ms: initial_retry_ms)
+    }
+    iroh_companion.KeepHelper -> state
+  }
+}
+
 fn boot_enabled(state: State) -> State {
   case state.grants_state.grants, state.companion, state.retry {
     Ok(Grants(enabled: True, ..)), None, None ->
@@ -815,7 +840,8 @@ fn boot_enabled(state: State) -> State {
 
 fn retry_companion(state: State, id: Reference) -> State {
   case state.retry {
-    Some(active) if active == id -> start_companion(state, state.effects.find())
+    Some(active) if active == id ->
+      refresh_visitors(boot_enabled(State(..state, retry: None)))
     _ -> state
   }
 }
@@ -859,7 +885,18 @@ fn admitted(state: State, caller: Caller) -> Result(Nil, Refusal) {
 
 /// Publishes the credentials HTTP ingress may let through when they changed:
 /// a companion started, retired, or stopped.
-fn publish(state: State) -> State {
+fn publish(previous: State, state: State) -> State {
+  let endpoint =
+    option.then(state.companion, fn(companion) { companion.endpoint })
+  let access =
+    browser_access.publish(
+      state.effects.ingress.key,
+      state.access,
+      iroh_companion.durable(state.grants_state),
+      option.map(endpoint, fn(endpoint) { #(endpoint.id, endpoint.relay) }),
+      previous.companion != state.companion
+        || previous.grants_state != state.grants_state,
+    )
   let credentials =
     iroh_companion.sync_credentials(
       state.effects.ingress.key,
@@ -867,7 +904,7 @@ fn publish(state: State) -> State {
       option.map(state.companion, fn(companion) { companion.token }),
       option.map(state.retiring, fn(retiring) { retiring.companion.token }),
     )
-  State(..state, credentials:)
+  State(..state, credentials:, access:)
 }
 
 fn selector(state: State) -> Selector(Message) {
@@ -1047,6 +1084,7 @@ fn plan(
 ) -> Result(pairing.Reconfiguration, Refusal) {
   iroh_companion.plan(
     state.grants_state,
+    state.companion != None,
     state.invite,
     observed,
     web_url,
@@ -1121,9 +1159,14 @@ fn enable(
       state.effects.chose,
     )
   let state = State(..state, grants_state:)
-  case started {
-    Some(binary) -> #(start_companion(state, Ok(binary)), outcome)
-    None -> #(state, outcome)
+  let state = case outcome {
+    Ok(_) -> State(..state, access: browser_access.resume(state.access))
+    Error(_) -> state
+  }
+  case started, state.companion, outcome {
+    Some(binary), None, _ -> #(start_companion(state, Ok(binary)), outcome)
+    None, None, Ok(_) -> #(boot_enabled(state), outcome)
+    _, _, _ -> #(state, outcome)
   }
 }
 
@@ -1157,25 +1200,27 @@ fn disable(state: State, caller: Caller) -> #(State, Result(Nil, Refusal)) {
         // The file still says pairing is on, but the computer asked for the
         // helper to stop, and it stops until the next start or invitation.
         Local -> #(
-          cancel_waiting(stop_companion(state, Local), reason),
+          cancel_waiting(stop_companion(paused_state(state), Local), reason),
           Error(reason),
         )
         Paired(..) -> #(state, Error(reason))
       }
     }
     iroh_companion.DisableSaved(grants_state:, invite:) -> {
-      let state = cancel_waiting(State(..state, grants_state:), paused())
-      #(
-        State(
-          ..stop_companion(state, caller),
-          invite:,
-          retry: None,
-          retry_ms: initial_retry_ms,
-        ),
-        Ok(Nil),
-      )
+      let state =
+        cancel_waiting(State(..paused_state(state), grants_state:), paused())
+      #(State(..stop_companion(state, caller), invite:), Ok(Nil))
     }
   }
+}
+
+fn paused_state(state: State) -> State {
+  State(
+    ..state,
+    access: browser_access.stop(state.access),
+    retry: None,
+    retry_ms: initial_retry_ms,
+  )
 }
 
 fn paused() -> Refusal {
@@ -1195,7 +1240,9 @@ fn request_invitation(
   name: Option(String),
   reply: Subject(Result(Invitation, Refusal)),
 ) -> State {
-  case iroh_companion.should_measure(state.grants_state) {
+  case
+    state.companion == None && iroh_companion.should_measure(state.grants_state)
+  {
     True -> await_measurement(state, caller, deadline, name, reply)
     False -> turn_on(state, caller, deadline, name, None, reply)
   }
@@ -1431,6 +1478,7 @@ fn authorized_browser(
 ) -> Result(Grants, Refusal) {
   iroh_companion.authorized_browser(
     state.grants_state,
+    state.access,
     option.map(state.companion, fn(companion) { companion.token }),
     token,
     id,
@@ -1518,6 +1566,7 @@ fn revoke(state: State, id: String) -> #(State, Result(Nil, Refusal)) {
   let #(grants_state, was_revoked, outcome) =
     iroh_companion.revoke(
       state.grants_state,
+      state.access,
       id,
       state.effects.save,
       state.effects.chose,

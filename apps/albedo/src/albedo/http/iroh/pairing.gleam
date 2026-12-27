@@ -258,12 +258,16 @@ pub fn record_connection(
 /// or `None` when it is not paired.
 pub fn revoke(grants: Grants, signer: String) -> Option(Grants) {
   use <- bool.guard(when: !dict.has_key(grants.browsers, signer), return: None)
-  Some(
-    Grants(..grants, browsers: dict.delete(grants.browsers, signer), revoked: [
-      signer,
-      ..grants.revoked
-    ]),
-  )
+  Some(remove_signer(grants, signer))
+}
+
+/// A visiting signer has no local browser record. An explicit revoke on
+/// this computer still prevents a peer from introducing it again.
+pub fn remove_signer(grants: Grants, signer: String) -> Grants {
+  Grants(..grants, browsers: dict.delete(grants.browsers, signer), revoked: [
+    signer,
+    ..grants.revoked
+  ])
 }
 
 /// The grants to save after renaming a paired app: `Error` when `signer` is
@@ -326,7 +330,7 @@ pub fn enable(
       })
     _, _, _ -> grants.automatic_relay
   }
-  Some(Grants(..grants, enabled: True, automatic_relay:))
+  Some(Grants(..grants, enabled: True, automatic_relay:, mesh_paused: False))
 }
 
 /// The automatic choice to save for a measurement: the measured relay when
@@ -343,10 +347,10 @@ fn choice(measured: Option(String)) -> String {
 }
 
 /// Pausing keeps every grant and drops the open invitation. `None` when
-/// pairing is already off.
+/// pairing is already paused.
 pub fn disable(state: State) -> Option(State) {
-  use <- bool.guard(when: !state.grants.enabled, return: None)
-  Some(State(Grants(..state.grants, enabled: False), None))
+  use <- bool.guard(!state.grants.enabled && state.grants.mesh_paused, None)
+  Some(State(Grants(..state.grants, enabled: False, mesh_paused: True), None))
 }
 
 /// The addresses in effect for `grants`. `environment_relay` is the value of
