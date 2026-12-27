@@ -1499,7 +1499,10 @@ pub fn scoped_tool(
   extension: Extension,
   ledger: store.Store,
 ) -> Tool {
-  let scope = storage_of(extension, ledger)
+  bind_tool(tool, storage_of(extension, ledger))
+}
+
+fn bind_tool(tool: Tool, scope: storage.Storage) -> Tool {
   Tool(
     ..tool,
     invoke: fn(context: Context, arguments) {
@@ -1527,7 +1530,7 @@ pub fn scoped(
   let scope = storage_of(extension, ledger)
   Managed(
     ..value,
-    tools: list.map(value.tools, scoped_tool(_, extension, ledger)),
+    tools: list.map(value.tools, bind_tool(_, scope)),
     routes: list.map(value.routes, fn(route) {
       let #(namespace, handle) = route
       #(namespace, fn(context: host.Context, method, arguments) {
