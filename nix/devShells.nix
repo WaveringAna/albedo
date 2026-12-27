@@ -57,6 +57,40 @@ _: {
       fi
     '';
     runtimeShellHook = kernelPathHook + gitCeilingHook;
+    # run_shims.py recognizes this directory and header and removes the
+    # wrapper before jobs install their own cargo shim (or opt out of mbx).
+    devCargo = pkgs.writeTextFile {
+      name = "albedo-dev-cargo";
+      destination = "/shims/mbx/cargo";
+      executable = true;
+      text = ''
+        #!/bin/sh
+        # albedo's cargo: keep mbx on the shell's pinned toolchain.
+        export CARGO=${pkgs.cargo}/bin/cargo
+        # An interactive shell may have put the upstream shim first again.
+        if [ -n "''${MBX_CARGO_SHIM_DEPTH:-}" ] || [ ! -x "''${ALBEDO_MBX_SHIM:-}" ]; then
+          exec "$CARGO" "$@"
+        fi
+        exec "$ALBEDO_MBX_SHIM" "$@"
+      '';
+    };
+    mbxHook = ''
+      # Resolve profile symlinks to find the optional shim shipped by mbx.
+      if mbxBin="$(type -P mbx)" && mbxBin="$(realpath "$mbxBin")"; then
+        mbxDir="''${mbxBin%/bin/mbx}/libexec/mbx"
+        if [[ -f "$mbxDir/cargo" && -x "$mbxDir/cargo" ]]; then
+          export ALBEDO_MBX_SHIM="$mbxDir/cargo"
+          mbxPath=":$PATH:"
+          for mbxEntry in "$mbxDir" ${devCargo}/shims/mbx; do
+            while [[ "$mbxPath" == *":$mbxEntry:"* ]]; do
+              mbxPath="''${mbxPath/":$mbxEntry:"/:}"
+            done
+          done
+          export PATH="${devCargo}/shims/mbx''${mbxPath%:}"
+        fi
+      fi
+      unset mbxBin mbxDir mbxPath mbxEntry
+    '';
     rustPackages = with pkgs; [
       cargo
       rustc
@@ -119,7 +153,7 @@ _: {
               (pkgs.callPackage ./packages/wasm-bindgen-cli.nix {})
             ]
             ++ lib.attrValues config.treefmt.build.programs;
-          shellHook = runtimeShellHook;
+          shellHook = runtimeShellHook + mbxHook;
         });
 
       # Minimal CI shell for checks.yml (`test/quick.sh hygiene`). Pre-binds
