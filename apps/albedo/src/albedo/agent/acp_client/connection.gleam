@@ -2,7 +2,7 @@
 //// A process of its own holds the port, so the agent outlives any one turn:
 //// it ends when its owner exits, when it is closed, or when the agent does.
 
-import albedo/acp_client/jsonrpc
+import albedo/agent/acp_client/jsonrpc
 import albedo_ports
 import albedo_ports/subprocess
 import albedo_process

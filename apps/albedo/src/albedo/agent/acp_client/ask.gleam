@@ -4,10 +4,10 @@
 //// meanwhile is refused. It runs in the calling process, which may be a
 //// turn's worker being stopped.
 
-import albedo/acp_client/connection.{type Connection}
-import albedo/acp_client/prompt
-import albedo/acp_client/wire
-import albedo/session/turn
+import albedo/agent/acp_client/connection.{type Connection}
+import albedo/agent/acp_client/prompt
+import albedo/agent/acp_client/wire
+import albedo/records/turn
 import albedo_clock
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}

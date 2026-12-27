@@ -50,7 +50,7 @@ pub fn python(token: String, arguments: String) -> Answer {
 const port_key = "port"
 
 fn listener() -> pinned.Pinned(Int) {
-  pinned.new("albedo/acp_client/bridge")
+  pinned.new("albedo/agent/acp_client/bridge")
 }
 
 /// Records the port the agent listener bound. Only the server calls this.

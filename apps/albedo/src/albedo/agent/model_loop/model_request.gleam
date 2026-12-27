@@ -1,13 +1,13 @@
 //// Request building, prompt rendering, entry matching, sizing, and outcome
-//// formatting helpers for `albedo/model_loop/loop`.
+//// formatting helpers for `albedo/agent/model_loop/loop`.
 
-import albedo/context/provider_request.{type Prompt, Prompt}
-import albedo/kernel/result_view as python_view
-import albedo/kernel/tool as cell_tool
-import albedo/model_loop/repetition
+import albedo/agent/context/provider_request.{type Prompt, Prompt}
+import albedo/agent/model_loop/repetition
+import albedo/kernel/execution/result_view as python_view
+import albedo/kernel/execution/tool as cell_tool
+import albedo/records/storage/requests
+import albedo/records/turn
 import albedo/runtime
-import albedo/session/turn
-import albedo/storage/requests
 import albedo_bytes/scalars
 import albedo_model as types
 import albedo_model/refusal
@@ -516,11 +516,7 @@ pub fn separate_summary(
   types.Request(
     ..base,
     input: summary_inputs(base.input),
-    options: types.Options(
-      ..base.options,
-      tool_choice: Some(types.NoTool),
-      cache: False,
-    ),
+    options: types.one_off_text(base.options),
   )
 }
 

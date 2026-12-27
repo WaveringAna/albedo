@@ -5,18 +5,18 @@
 //// and holds it to the session's model and mode. A turn that is stopped
 //// leaves the agent as it was, and the keeper ends with its owner.
 
-import albedo/acp_client/agent_file
-import albedo/acp_client/backoff
-import albedo/acp_client/bridge
-import albedo/acp_client/connection.{type Connection}
-import albedo/acp_client/jsonrpc
-import albedo/acp_client/options
-import albedo/acp_client/sign_in.{type SignIn}
-import albedo/acp_client/wire
-import albedo/session/turn
-import albedo/storage/agent_conversations.{
+import albedo/agent/acp_client/agent_file
+import albedo/agent/acp_client/backoff
+import albedo/agent/acp_client/bridge
+import albedo/agent/acp_client/connection.{type Connection}
+import albedo/agent/acp_client/jsonrpc
+import albedo/agent/acp_client/options
+import albedo/agent/acp_client/sign_in.{type SignIn}
+import albedo/agent/acp_client/wire
+import albedo/records/storage/sessions/agent_conversations.{
   type Context, type Conversation, Conversation,
 }
+import albedo/records/turn
 import albedo_bytes/ids
 import albedo_clock
 import albedo_sdk/store

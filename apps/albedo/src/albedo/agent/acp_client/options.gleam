@@ -1,7 +1,7 @@
 //// The settings albedo asks of an agent's conversation: which of them differ
 //// from what the agent reports, and so need a `session/set_config_option`.
 
-import albedo/acp_client/wire.{type ConfigOption}
+import albedo/agent/acp_client/wire.{type ConfigOption}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result

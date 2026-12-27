@@ -6,8 +6,8 @@
 //// that learn about different profiles never overwrite each other, and so
 //// the model picker has the list after a restart.
 
-import albedo/acp_client/options
-import albedo/acp_client/wire.{type Choice, type ConfigOption, Choice}
+import albedo/agent/acp_client/options
+import albedo/agent/acp_client/wire.{type Choice, type ConfigOption, Choice}
 import albedo_file
 import albedo_model as types
 import gleam/bit_array

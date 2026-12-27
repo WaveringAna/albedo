@@ -1,8 +1,8 @@
 //// Prepares the history a turn shows its model: the active compaction
 //// strategy's projection of it, folded first when a fold is due.
 
-import albedo/context/compaction_hooks
-import albedo/context/provider_request
+import albedo/agent/context/compaction_hooks
+import albedo/agent/context/provider_request
 import albedo/observation/events as view
 import albedo/runtime
 import albedo_model as types

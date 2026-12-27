@@ -3,8 +3,8 @@
 //// horizon). The turn loads only those rows and the newest entry before the
 //// cut, and counts the rest.
 
-import albedo/history/conversation
-import albedo/kernel/result_view
+import albedo/kernel/execution/result_view
+import albedo/records/history/profile_names
 import albedo_model as types
 import albedo_process/local
 import albedo_sdk/transcript
@@ -22,7 +22,7 @@ pub type Key {
     cut: Int,
     provider: String,
     protocol: types.Protocol,
-    renames: List(conversation.ProfileRename),
+    renames: List(profile_names.ProfileRename),
     revision: Int,
   )
 }

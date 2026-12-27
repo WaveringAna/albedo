@@ -3,19 +3,19 @@
 //// serves the python calls the agent makes over MCP, and delivers steering.
 //// It runs in the turn's worker process.
 
-import albedo/acp_client/bridge
-import albedo/acp_client/connection.{type Connection}
-import albedo/acp_client/jsonrpc
-import albedo/acp_client/prompt
-import albedo/acp_client/wire
-import albedo/history/conversation
-import albedo/kernel/result_view
-import albedo/model_loop/loop.{type Failure, ModelStopped, RunFailed}
-import albedo/model_loop/tool_step.{type ToolStep}
+import albedo/agent/acp_client/bridge
+import albedo/agent/acp_client/connection.{type Connection}
+import albedo/agent/acp_client/jsonrpc
+import albedo/agent/acp_client/prompt
+import albedo/agent/acp_client/wire
+import albedo/agent/model_loop/loop.{type Failure, ModelStopped, RunFailed}
+import albedo/agent/model_loop/tool_step.{type ToolStep}
+import albedo/kernel/commands/tool_progress
+import albedo/kernel/execution/result_view
 import albedo/observation/events as view
-import albedo/observation/tool_progress
-import albedo/session/turn
-import albedo/usage/usage
+import albedo/records/history/conversation
+import albedo/records/turn
+import albedo/records/usage/usage
 import albedo_bytes/ids
 import albedo_clock
 import albedo_model as types
@@ -317,7 +317,20 @@ fn ask(
   answer
 }
 
+type Next {
+  Continue(State)
+  Done(Ended)
+}
+
 fn loop(state: State) -> Result(Ended, Failure) {
+  case next(state) {
+    Ok(Continue(state)) -> loop(state)
+    Ok(Done(ended)) -> Ok(ended)
+    Error(failure) -> Error(failure)
+  }
+}
+
+fn next(state: State) -> Result(Next, Failure) {
   use <- bool.lazy_guard(state.halted, fn() {
     stop(State(..state, halted: False))
   })
@@ -350,10 +363,10 @@ fn loop(state: State) -> Result(Ended, Failure) {
 /// No other cell of the step came in time, so the turn a cell ended ends. A
 /// call the agent announced may wait for the ending cell's result: it is
 /// given that first, and a little longer.
-fn close(state: State) -> Result(Ended, Failure) {
+fn close(state: State) -> Result(Next, Failure) {
   case state.closing, state.announced > 0 {
     Some(Closing(held: Some(_), ..)), True ->
-      loop(closing_until(released(state), sibling_wait_ms))
+      Ok(Continue(closing_until(released(state), sibling_wait_ms)))
     Some(Closing(held: Some(_), ..)), False -> {
       // What arrived while the result was held was said before it.
       use state <- result.try(flush(
@@ -369,11 +382,11 @@ fn close(state: State) -> Result(Ended, Failure) {
 }
 
 /// Ends the turn a cell ended, unless a `Stopping` hook holds it.
-fn quit(state: State) -> Result(Ended, Failure) {
+fn quit(state: State) -> Result(Next, Failure) {
   let state = State(..state, closing: None)
   use <- held(state, "")
   cancel(state)
-  Ok(Finished(None))
+  Finished(None)
 }
 
 fn closing_until(state: State, wait_ms: Int) -> State {
@@ -401,7 +414,7 @@ fn reopened(state: State) -> State {
   State(..state, closing: None)
 }
 
-fn received_message(state: State, message: Message) -> Result(Ended, Failure) {
+fn received_message(state: State, message: Message) -> Result(Next, Failure) {
   case message {
     // An agent holds other conversations too, and reports on each.
     FromAgent(connection.Notified(method, params)) ->
@@ -409,7 +422,7 @@ fn received_message(state: State, message: Message) -> Result(Ended, Failure) {
         True, Ok(#(conversation, update))
           if conversation == state.turn.conversation
         -> updated(took(state), update)
-        _, _ -> loop(state)
+        _, _ -> Ok(Continue(state))
       }
     FromAgent(connection.Requested(id, method, params)) -> {
       case
@@ -425,14 +438,15 @@ fn received_message(state: State, message: Message) -> Result(Ended, Failure) {
             "albedo does not serve " <> method,
           )
       }
-      loop(state)
+      Ok(Continue(state))
     }
     FromAgent(connection.Ended(why)) -> {
       use _ <- result.try(flush(state, session_info.Interrupted, None, None))
       Error(RunFailed(why))
     }
     Answered(outcome) -> answered(state, outcome)
-    Superseded(reply, outcome) -> loop(superseded(state, reply, outcome))
+    Superseded(reply, outcome) ->
+      Ok(Continue(superseded(state, reply, outcome)))
     Python(call) -> called(state, call)
     Stop -> stop(state)
   }
@@ -440,11 +454,11 @@ fn received_message(state: State, message: Message) -> Result(Ended, Failure) {
 
 /// A python call arrived over MCP: it is served once the agent has
 /// announced it, so what the agent said first is stored first.
-fn called(state: State, call: Call) -> Result(Ended, Failure) {
-  case state.announced > 0 {
-    True -> serve(State(..state, announced: state.announced - 1), call)
-    False -> loop(State(..state, waiting: list.append(state.waiting, [call])))
-  }
+fn called(state: State, call: Call) -> Result(Next, Failure) {
+  use <- bool.lazy_guard(state.announced > 0, fn() {
+    serve(State(..state, announced: state.announced - 1), call)
+  })
+  Ok(Continue(State(..state, waiting: list.append(state.waiting, [call]))))
 }
 
 /// An earlier prompt was answered: the usage it reports is one request
@@ -467,14 +481,14 @@ fn superseded(
 }
 
 /// Serves the oldest python call that waits for its announcement.
-fn serve_waiting(state: State) -> Result(Ended, Failure) {
+fn serve_waiting(state: State) -> Result(Next, Failure) {
   case state.waiting {
-    [] -> loop(state)
+    [] -> Ok(Continue(state))
     [call, ..waiting] -> serve(State(..state, waiting:), call)
   }
 }
 
-fn serve(state: State, call: Call) -> Result(Ended, Failure) {
+fn serve(state: State, call: Call) -> Result(Next, Failure) {
   let before = state.turn.quieted()
   let ran = {
     use #(state, served, unread) <- result.try(python(state, call.arguments))
@@ -574,34 +588,34 @@ fn cell_done(
   quiet: Bool,
   asking: List(types.Input),
   answer: fn() -> Nil,
-) -> Result(Ended, Failure) {
+) -> Result(Next, Failure) {
   case boundary, quiet, asking, state.closing {
     Gone, _, _, _ -> {
       let state = released(state)
       answer()
       cancel(state)
-      Ok(Left)
+      Ok(Done(Left))
     }
     // A serial agent may already have the ending cell's result. Hold the
     // next silent result in its place until the driver cancels the prompt.
     _, True, [], None | _, True, [], Some(Closing(held: None, ..)) ->
-      loop(
+      Ok(Continue(
         State(..state, closing: Some(Closing(0, Some(answer))))
         |> closing_until(settle_ms),
-      )
+      ))
     _, True, [], Some(_) -> {
       answer()
-      loop(closing_until(state, settle_ms))
+      Ok(Continue(closing_until(state, settle_ms)))
     }
     _, True, _, _ -> {
       let state = reopened(state)
       answer()
       state.turn.unquiet()
-      loop(asked(state, asking))
+      Ok(Continue(asked(state, asking)))
     }
     _, False, _, _ -> {
       answer()
-      loop(asked(state, asking))
+      Ok(Continue(asked(state, asking)))
     }
   }
 }
@@ -653,14 +667,14 @@ fn cancel(state: State) -> Nil {
   }
 }
 
-fn updated(state: State, update: wire.Update) -> Result(Ended, Failure) {
+fn updated(state: State, update: wire.Update) -> Result(Next, Failure) {
   let publish = state.turn.tools.publish
   let run_id = state.turn.tools.run_id
   case update {
     wire.MessageChunk(text) -> {
       let state = responding(state)
       case publish(view.Text(run_id, live_id(state) <> ":0:0", text)) {
-        True -> loop(State(..state, text: state.text <> text))
+        True -> Ok(Continue(State(..state, text: state.text <> text)))
         False -> stop(state)
       }
     }
@@ -669,7 +683,7 @@ fn updated(state: State, update: wire.Update) -> Result(Ended, Failure) {
       let shown =
         publish(view.Thinking(run_id, live_id(state) <> ":thinking", text, None))
       case shown {
-        True -> loop(State(..state, thinking: state.thinking <> text))
+        True -> Ok(Continue(State(..state, thinking: state.thinking <> text)))
         False -> stop(state)
       }
     }
@@ -677,13 +691,13 @@ fn updated(state: State, update: wire.Update) -> Result(Ended, Failure) {
       tool_reported(state, update, call)
     wire.ContextUsed(used, size) -> {
       state.turn.context(used, size)
-      loop(State(..state, context: Some(used)))
+      Ok(Continue(State(..state, context: Some(used))))
     }
     wire.OptionsChanged(options) -> {
       state.turn.options(options)
-      loop(state)
+      Ok(Continue(state))
     }
-    wire.Titled(_) | wire.Unread(_) -> loop(state)
+    wire.Titled(_) | wire.Unread(_) -> Ok(Continue(state))
   }
 }
 
@@ -693,7 +707,7 @@ fn tool_reported(
   state: State,
   update: wire.Update,
   call: wire.ToolCall,
-) -> Result(Ended, Failure) {
+) -> Result(Next, Failure) {
   let mine = ours(state, call)
   let state = case mine && !list.contains(state.served, call.id) {
     True -> State(..state, served: [call.id, ..state.served])
@@ -701,24 +715,18 @@ fn tool_reported(
   }
   case mine, update, state.waiting {
     True, wire.ToolCalled(_), [] ->
-      loop(State(..state, announced: state.announced + 1))
+      Ok(Continue(State(..state, announced: state.announced + 1)))
     True, wire.ToolCalled(_), _ -> serve_waiting(state)
     // The agent failed a call it announced before the call reached
     // albedo, so no result of albedo's will show what happened.
     True, wire.ToolChanged(_), _
       if call.status == Some(wire.Failed) && state.announced > 0
     -> {
-      use state <- result.try(agent_tool(
-        State(..state, announced: state.announced - 1),
-        call,
-      ))
-      loop(state)
+      agent_tool(State(..state, announced: state.announced - 1), call)
+      |> result.map(Continue)
     }
-    True, _, _ -> loop(state)
-    False, _, _ -> {
-      use state <- result.try(agent_tool(state, call))
-      loop(state)
-    }
+    True, _, _ -> Ok(Continue(state))
+    False, _, _ -> result.map(agent_tool(state, call), Continue)
   }
 }
 
@@ -1099,7 +1107,7 @@ fn record(state: State, asked_ms: Int, used: wire.Usage) -> Option(Int) {
 fn answered(
   state: State,
   outcome: Result(decode.Dynamic, connection.Failure),
-) -> Result(Ended, Failure) {
+) -> Result(Next, Failure) {
   let state = case outcome {
     Ok(_) -> took(reopened(state))
     Error(_) -> reopened(state)
@@ -1134,7 +1142,7 @@ fn answered(
         // refuses one sent while it works. The earlier prompt is still the
         // turn's, and this one waits for its answer.
         [#(earlier, asked_ms), ..waiting] ->
-          loop(
+          Ok(Continue(
             State(
               ..state,
               latest: earlier,
@@ -1143,7 +1151,7 @@ fn answered(
               asking: [],
               held_back: list.append(state.held_back, state.asking),
             ),
-          )
+          ))
         [] ->
           Error(RunFailed("the agent refused the prompt: " <> rejection.message))
       }
@@ -1159,7 +1167,7 @@ fn answered(
 /// it is the agent saying it could not run the turn. The turn ends there
 /// unless something still asks for an answer: words that arrived as the
 /// agent finished, or a `Stopping` hook.
-fn finished(state: State, used: Option(wire.Usage)) -> Result(Ended, Failure) {
+fn finished(state: State, used: Option(wire.Usage)) -> Result(Next, Failure) {
   case wire.executor_error(state.text) {
     Some(failure) -> Error(RunFailed(failure))
     None -> {
@@ -1177,8 +1185,8 @@ fn finished(state: State, used: Option(wire.Usage)) -> Result(Ended, Failure) {
       }
       use state <- result.try(steered(state))
       case state.open {
-        True -> loop(state)
-        False -> held(state, reply, fn() { Ok(Finished(spoken(reply))) })
+        True -> Ok(Continue(state))
+        False -> held(state, reply, fn() { Finished(spoken(reply)) })
       }
     }
   }
@@ -1198,24 +1206,24 @@ fn spoken(reply: String) -> Option(String) {
 fn held(
   state: State,
   reply: String,
-  otherwise: fn() -> Result(Ended, Failure),
-) -> Result(Ended, Failure) {
+  otherwise: fn() -> Ended,
+) -> Result(Next, Failure) {
   use added <- result.try(
     state.turn.stopping(reply, state.held) |> result.map_error(RunFailed),
   )
   let asking = asked(State(..state, held: state.held + 1), added)
   case asking.latest == state.latest {
-    True -> otherwise()
+    True -> Ok(Done(otherwise()))
     False -> {
       state.turn.unquiet()
-      loop(asking)
+      Ok(Continue(asking))
     }
   }
 }
 
 /// The turn was stopped: the agent is told, what it streamed is kept, and
 /// the turn ends without waiting long for the agent to agree.
-fn stop(state: State) -> Result(Ended, Failure) {
+fn stop(state: State) -> Result(Next, Failure) {
   connection.notify(
     state.turn.agent,
     wire.cancel_method,
@@ -1259,7 +1267,7 @@ fn metadata(state: State) -> usage.Metadata {
       usage.from_completion(
         state.turn.model,
         None,
-        usage.now(),
+        albedo_clock.system_ms(),
         None,
         elapsed,
         None,
@@ -1267,7 +1275,7 @@ fn metadata(state: State) -> usage.Metadata {
     Some(tokens) ->
       usage.Metadata(
         state.turn.model,
-        usage.now(),
+        albedo_clock.system_ms(),
         Some(usage.Tokens(tokens, 0, None, None, None, None, None)),
         None,
         elapsed,

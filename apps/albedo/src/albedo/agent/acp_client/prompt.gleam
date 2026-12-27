@@ -2,7 +2,7 @@
 //// steer the turn as content blocks, and, for an agent that holds none of
 //// the session's earlier turns, those turns as text ahead of them.
 
-import albedo/acp_client/wire
+import albedo/agent/acp_client/wire
 import albedo_model as types
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row

@@ -1,12 +1,12 @@
 //// Builds the request a provider is sent: its prompt, the history as the
 //// model reads it, and the prefix identity the request is recorded under.
 
-import albedo/history/conversation
-import albedo/history/tool_results
-import albedo/kernel/result_view as python_view
+import albedo/kernel/execution/result_view as python_view
+import albedo/records/history/prompt_pins
+import albedo/records/history/tool_results
+import albedo/records/storage/requests
 import albedo/runtime
-import albedo/runtime/clip_cost
-import albedo/storage/requests
+import albedo/runtime/request/clip_cost
 import albedo_model as types
 import albedo_model/size
 import albedo_sdk/compaction
@@ -121,7 +121,7 @@ fn readable(
 /// anyway, can drop the pin.
 pub type Pin {
   Unpinned
-  Pinned(prompt: conversation.PinnedPrompt, head: Option(Int))
+  Pinned(prompt: prompt_pins.PinnedPrompt, head: Option(Int))
 }
 
 /// The prompt a request carries: the pinned one while a pin holds, else the

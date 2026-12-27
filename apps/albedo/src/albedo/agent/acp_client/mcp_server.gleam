@@ -3,10 +3,10 @@
 //// (`bridge`). This module answers one JSON-RPC message; the HTTP route
 //// that carries it is `http/http_agent_mcp`.
 
-import albedo/acp_client/bridge
-import albedo/acp_client/jsonrpc
-import albedo/acp_client/prompt
-import albedo/kernel/python_tool
+import albedo/agent/acp_client/bridge
+import albedo/agent/acp_client/jsonrpc
+import albedo/agent/acp_client/prompt
+import albedo/kernel/commands/python_tool
 import albedo_json
 import albedo_model as types
 import gleam/dynamic.{type Dynamic}

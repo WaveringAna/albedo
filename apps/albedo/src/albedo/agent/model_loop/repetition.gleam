@@ -3,18 +3,14 @@
 //// compares with the one before it, so a turn keeps one step and a count.
 //// See robot-docs/sessions.md, "Repeating steps".
 
-import albedo/model_loop/similarity
+import albedo/agent/model_loop/similarity
+import albedo/platform/settings/repetition.{type Settings}
 import albedo_bytes/scalars
 import albedo_sdk/settings
-import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
-
-pub type Settings {
-  Settings(steps: settings.Limit, similarity: Int, text: settings.Limit)
-}
 
 /// A python cell one step ran: its code and the bindings its trace says it
 /// called.
@@ -60,7 +56,7 @@ const compared = 8192
 /// any. Once a run is reported the count starts again, so a model that goes
 /// on repeating hears about it once per `steps` steps.
 pub fn step(watch: Watch, cells: List(Cell)) -> #(Watch, Option(Repeated)) {
-  let found = option.lazy_unwrap(watch.settings, load)
+  let found = option.lazy_unwrap(watch.settings, repetition.load)
   let reset = Watch(Some(found), None, 0)
   case found.steps, signature(cells) {
     settings.Unlimited, _ | _, None -> #(reset, None)
@@ -116,82 +112,5 @@ fn similar(last: Step, step: Step, found: Settings) -> Bool {
     last.code,
     step.code,
     int.to_float(found.similarity) /. 100.0,
-  )
-}
-
-fn load() -> Settings {
-  case settings.load_section(section()) {
-    Ok(found) -> found
-    Error(_) ->
-      Settings(
-        settings.Limited(default_steps),
-        default_similarity,
-        settings.Limited(default_text),
-      )
-  }
-}
-
-/// How many bytes of repeated text stop a stream (`runaway.looping`).
-pub fn text_limit() -> settings.Limit {
-  load().text
-}
-
-const default_steps = 8
-
-const default_similarity = 80
-
-const default_text = 2048
-
-fn steps_setting() -> settings.Setting(settings.Limit) {
-  settings.limit(
-    "steps",
-    "repeating steps",
-    "How many consecutive steps of a turn that call the same bindings with nearly the same code tell the model it may be repeating itself. -1 never tells it.",
-    settings.Limited(default_steps),
-    2,
-    1000,
-  )
-}
-
-fn similarity_setting() -> settings.Setting(Int) {
-  settings.whole(
-    "similarity",
-    "code similarity",
-    "How alike, in percent, one step's code must be to the step before it to count as a repeat (difflib's ratio).",
-    default_similarity,
-    1,
-    100,
-  )
-}
-
-fn text_setting() -> settings.Setting(settings.Limit) {
-  settings.limit(
-    "text",
-    "repeating text",
-    "How many bytes of one short text written over and over stop a reply, which then goes on from there. -1 never stops it.",
-    settings.Limited(default_text),
-    256,
-    1_000_000,
-  )
-}
-
-/// The `repetition` section, which the daemon declares itself.
-pub fn section() -> settings.Section(Settings) {
-  settings.section(
-    "repetition",
-    "repeating steps",
-    settings.Agents,
-    [
-      settings.field(steps_setting()),
-      settings.field(similarity_setting()),
-      settings.field(text_setting()),
-    ],
-    {
-      use steps <- settings.value(steps_setting())
-      use similarity <- settings.value(similarity_setting())
-      use text <- settings.value(text_setting())
-      decode.success(Settings(steps, similarity, text))
-    },
-    Ok,
   )
 }

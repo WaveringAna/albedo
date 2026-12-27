@@ -9,7 +9,7 @@
 //// The loop keeps the value between its steps and rebuilds it after a
 //// restart from the request ledger; see compaction.md#request-preparation.
 
-import albedo/storage/requests
+import albedo/records/storage/requests
 import albedo_model as types
 import albedo_model/size
 import gleam/list

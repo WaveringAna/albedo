@@ -10,10 +10,10 @@
 //// its own and keeps how far it got under the profile's name, for the form
 //// to read (`progress`) and to give up (`cancel`).
 
-import albedo/acp_client/connection
-import albedo/acp_client/keeper
-import albedo/acp_client/offers.{type Offers}
-import albedo/acp_client/sign_in.{type SignIn}
+import albedo/agent/acp_client/connection
+import albedo/agent/acp_client/keeper
+import albedo/agent/acp_client/offers.{type Offers}
+import albedo/agent/acp_client/sign_in.{type SignIn}
 import albedo_env/log
 import albedo_file
 import albedo_process

@@ -4,27 +4,27 @@ import albedo_env/log
 import albedo_protect
 import albedo_sdk/session_info
 
-import albedo/context/preparation
-import albedo/context/provider_request.{type Pin, type Prompt, Pinned, Unpinned}
-import albedo/history/conversation
+import albedo/agent/context/preparation
+import albedo/agent/context/provider_request.{
+  type Pin, type Prompt, Pinned, Unpinned,
+}
+import albedo/agent/model_loop/history_prefix
+import albedo/agent/model_loop/loop/provider_attempt.{type Called, Called}
+import albedo/agent/model_loop/measured
+import albedo/agent/model_loop/model_request
+import albedo/agent/model_loop/repetition
+import albedo/agent/model_loop/tool_step.{type Told, type ToolStep, ToolStep}
 import albedo/kernel as python
-import albedo/kernel/result_view as python_view
-import albedo/model_loop/history_prefix
-import albedo/model_loop/measured
-import albedo/model_loop/model_request
-import albedo/model_loop/repetition
-import albedo/model_loop/runaway
-import albedo/model_loop/tool_step.{type Told, type ToolStep, ToolStep}
+import albedo/kernel/execution/result_view as python_view
 import albedo/observation/events as view
-import albedo/observation/metrics
-import albedo/observation/stream_trace
+import albedo/records/history/conversation
+import albedo/records/storage/requests
+import albedo/records/turn
+import albedo/records/usage/cache_fade
+import albedo/records/usage/usage
 import albedo/runtime
-import albedo/runtime/clip_cost
+import albedo/runtime/request/clip_cost
 import albedo/runtime/state as runtime_state
-import albedo/session/turn
-import albedo/storage/requests
-import albedo/usage/cache_fade
-import albedo/usage/usage
 import albedo_clock
 import albedo_model as types
 import albedo_model/size
@@ -35,7 +35,6 @@ import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/message_content
 import albedo_sdk/projection
-import albedo_sdk/settings
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/bool
@@ -292,7 +291,7 @@ fn restored_usage(
       previous.model != state.model
         || previous.profile != state.profile
         || previous.effort != option.map(state.effort, types.effort_name)
-        || previous.provider != provider(state.upstream),
+        || previous.provider != provider_attempt.provider(state.upstream),
       Error(Nil),
     )
     use #(request, prefix, projected) <- result.try(
@@ -710,7 +709,7 @@ fn thread_for(
     state.session,
     requests.Route(
       state.profile,
-      provider(state.upstream),
+      provider_attempt.provider(state.upstream),
       state.upstream.account(),
       request.model,
     ),
@@ -718,11 +717,6 @@ fn thread_for(
     request.input,
   )
   |> Some
-}
-
-/// How requests reach `upstream`, as their rows name it.
-fn provider(upstream: extension.Upstream) -> String {
-  types.protocol_name(upstream.protocol) <> ":" <> upstream.endpoint
 }
 
 /// The prompt size for `output_room`: reuses the compaction observation's
@@ -789,7 +783,7 @@ fn completion_usage(
     usage.from_completion(
       state.model,
       turn.usage,
-      usage.now(),
+      albedo_clock.system_ms(),
       cache,
       Some(int.max(0, sent.finished_ms - sent.started_ms)),
       cache_loss,
@@ -1470,65 +1464,6 @@ pub fn row_sizes(
   model_request.row_sizes(ledger, session, route, rows)
 }
 
-/// The event a stream let through that carried its first output announces
-/// the answer.
-fn first_output(
-  control: types.Control,
-  silent: Bool,
-  trace: stream_trace.Trace,
-  kind: requests.Kind,
-  publish: fn(view.Event) -> Bool,
-) -> types.Control {
-  use <- bool.guard(
-    when: control != types.Continue || !silent || !stream_trace.answered(trace),
-    return: control,
-  )
-  responding(kind, publish)
-}
-
-/// Stops a stream whose text keeps repeating, and marks why it stopped.
-fn stop_looping(
-  control: types.Control,
-  limit: settings.Limit,
-  event: types.Event,
-  trace: stream_trace.Trace,
-) -> types.Control {
-  use <- bool.guard(
-    when: control == types.Stop || !runaway.looping(limit, event),
-    return: control,
-  )
-  stream_trace.mark_looped(trace)
-  types.Stop
-}
-
-/// A provider that answers whole streams no output to announce.
-fn whole_output(
-  outcome: Result(types.Turn, types.Error),
-  trace: stream_trace.Trace,
-  kind: requests.Kind,
-  publish: fn(view.Event) -> Bool,
-) -> Nil {
-  use <- bool.guard(
-    when: stream_trace.answered(trace) || !model_request.has_output(outcome),
-    return: Nil,
-  )
-  let _control = responding(kind, publish)
-  Nil
-}
-
-/// Tells the session a turn's model began to answer; compaction and auxiliary
-/// calls answer no one.
-fn responding(
-  kind: requests.Kind,
-  publish: fn(view.Event) -> Bool,
-) -> types.Control {
-  use <- bool.guard(when: kind != requests.Turn, return: types.Continue)
-  case publish(view.Responding) {
-    True -> types.Continue
-    False -> types.Stop
-  }
-}
-
 /// Streams one provider call, recording one provider request per attempt: what
 /// it cost, how it ended, and the prefix identity it went out with. The row
 /// id of the attempt that succeeded is answered so its transcript seq can be
@@ -1553,151 +1488,27 @@ fn call(
   accepted_timeouts accepted_timeouts: Int,
   restart restart: Option(turn.Latch),
 ) -> Result(Attempt(Called), types.Error) {
+  let call =
+    provider_attempt.Call(
+      ledger: state.ledger,
+      upstream: state.upstream,
+      session: state.session,
+      profile: state.profile,
+      run_id: state.run_id,
+      report_call: state.report_call,
+      kind:,
+      request:,
+      prompt_size:,
+      prefix:,
+      input_chain:,
+      thread:,
+      publish:,
+      on_event:,
+      progress_event:,
+      restart:,
+    )
   retry_stream(
-    fn(attempt) {
-      let started_event = case kind {
-        requests.Summarizer -> view.Checkpoint
-        _ -> view.ProviderStarted
-      }
-      let gate = option.map(restart, turn.begin_request)
-      use _ <- result.try(case publish(started_event) {
-        True -> Ok(Nil)
-        False -> Error(types.Cancelled)
-      })
-      // a restart at ProviderStarted never reached the provider.
-      use <- bool.guard(
-        option.map(restart, turn.restart_pending) |> option.unwrap(False),
-        Error(types.Cancelled),
-      )
-      // Resolved once per attempt: calibration, this call's own included,
-      // can move the limit before the call is reported or restored, so the
-      // request streamed is the one reported and recorded.
-      let request = case prompt_size {
-        Some(total) -> extension.as_sent_sized(state.upstream, request, total)
-        None -> extension.as_sent(state.upstream, request)
-      }
-      let started = requests.now()
-      let trace = stream_trace.new(started)
-      // Only the wire sees the thread: extensions derive requests of their
-      // own from the call they are told of, and those must not join it.
-      let threaded =
-        types.Request(
-          ..request,
-          options: types.Options(..request.options, thread:),
-        )
-      let text_limit = repetition.text_limit()
-      runaway.reset()
-      let marks = state.upstream.cache_marks(request)
-      // Saved before the call goes out: one that is stopped or crashes can warm
-      // the cache without reporting anything.
-      use _ <- result.try(
-        keep_warm(state, request, marks, started)
-        |> result.map_error(types.InvalidRequest),
-      )
-      let observation = case kind {
-        requests.Turn -> metrics.start(state.upstream.protocol)
-        _ -> None
-      }
-      let streamed =
-        state.upstream.stream(threaded, fn(event) {
-          metrics.observe(observation, event)
-          let silent = !stream_trace.answered(trace)
-          stream_trace.observe(trace, event, requests.now())
-          model_request.forward_stream_event(
-            gate,
-            event,
-            on_event,
-            progress_event,
-            attempt,
-          )
-          |> first_output(silent, trace, kind, publish)
-          |> stop_looping(text_limit, event, trace)
-        })
-        |> result.map_error(fn(error) {
-          case error, stream_trace.looped(trace) {
-            types.Cancelled, True -> types.Looped
-            _, _ -> error
-          }
-        })
-      let outcome = model_request.claim_stream_result(gate, streamed)
-      metrics.finish(observation, outcome)
-      whole_output(outcome, trace, kind, publish)
-      let finished = requests.now()
-      let _logged =
-        keep_warm(state, request, marks, finished)
-        |> result.map_error(log.warning)
-      let reported = stream_trace.reported(trace)
-      // A failed call costs what its stream last metered.
-      let usage = case streamed {
-        Ok(turn) -> turn.usage
-        Error(_) -> reported.usage
-      }
-      // The account label is read after the attempt: rotation records which
-      // account served while the request streams.
-      let row =
-        requests.record(
-          state.ledger,
-          requests.Call(
-            state.session,
-            kind,
-            state.profile,
-            provider(state.upstream),
-            state.upstream.account(),
-            request.model,
-            option.map(request.options.effort, types.effort_name),
-            started,
-            finished,
-            case
-              option.map(restart, turn.restart_pending) |> option.unwrap(False)
-            {
-              True ->
-                requests.Failed(None, "restarted to include a new message")
-              False -> requests.outcome(outcome)
-            },
-            usage,
-            prefix,
-            marks,
-            state.run_id,
-            input_chain,
-            stream_trace.streamed(trace),
-            reported,
-            request.max_output_tokens,
-            request.options.output_room,
-            option.from_result(outcome)
-              |> option.then(requests.kept(prefix.head_hash, request.input, _)),
-          ),
-        )
-      let row = case row {
-        Ok(id) -> Some(id)
-        Error(error) -> {
-          log.warning(
-            "provider request record failed for session "
-            <> state.session
-            <> ": "
-            <> error,
-          )
-          None
-        }
-      }
-      let sent =
-        extension.SentCall(
-          request,
-          prefix,
-          usage,
-          marks,
-          state.profile,
-          state.upstream.endpoint,
-          state.upstream.protocol,
-          started,
-          finished,
-        )
-      // Extensions hear a turn's call as sent, never a rebuilt one.
-      report_sent_turn(kind, outcome, state, sent)
-      case outcome {
-        Ok(turn) -> Ok(Called(attempt, row, turn, sent))
-        Error(error) -> Error(error)
-      }
-    },
+    provider_attempt.run(call, _),
     publish,
     state.run_id,
     reset_progress,
@@ -1709,48 +1520,6 @@ fn call(
   |> restart_or(restart)
 }
 
-/// Beyond the lifetime a call asked for: the provider's own retries can hold a
-/// call back about a minute before it goes out, and clocks differ a little.
-const warmth_spare_ms = 600_000
-
-/// Saves how long the provider may keep the prompt this call carries, counted
-/// from `from`. Only a lifetime the call asked for has an end; nobody promises
-/// one for what a provider caches by itself.
-fn keep_warm(
-  state: CallContext,
-  request: types.Request,
-  marks: List(types.CacheMark),
-  from: Int,
-) -> Result(Nil, String) {
-  // A call that asks for no caching carries a prompt of its own.
-  use <- bool.guard(when: !request.options.cache, return: Ok(Nil))
-  let lifetimes = list.map(marks, fn(mark) { mark.ttl_seconds })
-  let until = case list.reduce(lifetimes, int.max) {
-    Ok(seconds) -> from + seconds * 1000 + warmth_spare_ms
-    Error(Nil) -> conversation.warm_for_good
-  }
-  conversation.extend_prompt_warmth(state.ledger, state.session, until)
-  |> result.map_error(fn(error) {
-    "the end of the prompt's cache could not be saved: " <> error
-  })
-}
-
-fn report_sent_turn(
-  kind: requests.Kind,
-  outcome: Result(types.Turn, types.Error),
-  state: CallContext,
-  sent: extension.SentCall,
-) -> Nil {
-  case kind, outcome {
-    requests.Turn, Ok(_) ->
-      case state.report_call {
-        Some(report) -> report(sent)
-        None -> Nil
-      }
-    _, _ -> Nil
-  }
-}
-
 fn restart_or(
   outcome: Result(Attempt(a), types.Error),
   restart: Option(turn.Latch),
@@ -1760,17 +1529,6 @@ fn restart_or(
     return: Ok(Restarted),
   )
   outcome
-}
-
-/// One provider call that ended: the attempt that made it, the request row
-/// that it left, the turn that it settled, and the call as it went out.
-type Called {
-  Called(
-    attempt: Int,
-    row: Option(Int),
-    turn: types.Turn,
-    sent: extension.SentCall,
-  )
 }
 
 /// How a provider call ended for its turn.
