@@ -28,7 +28,7 @@ pub fn shake(
     Ok(media) ->
       case selectors {
         [] -> {
-          let #(state, clips) = clips(state)
+          let #(state, clips) = clips(state, media)
           #(state, Ok(listing(media, clips)))
         }
         _ ->
@@ -174,7 +174,7 @@ fn drop(
           view.StaleContext,
           "/sessions/" <> state.info.id <> "/context",
         )
-      let #(state, clips) = clips(state)
+      let #(state, clips) = clips(state, left)
       let ids = ids(media)
       let gone =
         list.filter(media, fn(item) { list.contains(dropped, item.hash) })
@@ -301,20 +301,28 @@ type Clips {
 
 fn clips(
   state: session_state.State(message),
+  media: List(images.Media),
 ) -> #(session_state.State(message), Clips) {
   case session_provider.configured_client(state) {
     Error(_) -> #(state, Clips(None, types.request_clip_budget))
     Ok(#(state, client)) -> {
       let budget = client.images.clip_budget
-      case session_history.ensure_history(state) {
-        Error(_) -> #(state, Clips(None, budget))
-        Ok(state) -> #(
-          state,
-          Clips(
-            Some(budget - session_history.clip_room(state, client.images)),
-            budget,
-          ),
-        )
+      // loading the history takes seconds in a long session
+      let clips_listed =
+        list.any(media, fn(item) { kind_name(item.mime_type) != "image" })
+      case clips_listed {
+        False -> #(state, Clips(Some(0), budget))
+        True ->
+          case session_history.ensure_history(state) {
+            Error(_) -> #(state, Clips(None, budget))
+            Ok(state) -> #(
+              state,
+              Clips(
+                Some(budget - session_history.clip_room(state, client.images)),
+                budget,
+              ),
+            )
+          }
       }
     }
   }
