@@ -3,11 +3,11 @@
 //// albedo_sqlite_sync_gate.c once per VM and registers it as SQLite's
 //// default VFS; while no gate is armed it syncs as SQLite does.
 
+import albedo_property/poll
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/charlist.{type Charlist}
-import gleam/erlang/process
 import gleam/list
 import gleam/string
 
@@ -79,15 +79,7 @@ pub fn release(prefix: String, kind: Kind) -> Nil {
 }
 
 fn wait_marker(path: String, want: Bool, ms: Int) -> Bool {
-  case is_file(path) == want, ms <= 0 {
-    True, _ -> True
-    False, True -> False
-    False, False -> {
-      // nolint: albedo_test_sleep -- Polling interval waiting for sync gate marker file state.
-      process.sleep(10)
-      wait_marker(path, want, ms - 10)
-    }
-  }
+  poll.eventually(ms, 10, fn() { is_file(path) == want })
 }
 
 fn marker(prefix: String, kind: Kind, suffix: String) -> String {

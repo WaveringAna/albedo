@@ -11,12 +11,12 @@ import albedo_http/framing
 import albedo_http/route
 import albedo_http/test_server.{
   type Fixture, ChunkedTrickle, CloseAfterHeaders, CloseDelimited, CloseEnds,
-  ContentLength, DropSecond, HeaderProbe, KeepAlive, LateEnd, SilentBody,
-  SilentHead, SlowEnd,
+  ContentLength, DropSecond, HeaderProbe, HoldEnd, KeepAlive, SilentBody,
+  SilentHead,
 }
 import albedo_http/tls
+import albedo_property/poll
 import gleam/bit_array
-
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -213,6 +213,7 @@ pub fn a_silent_body_is_awaited_past_the_timeout_test() -> Nil {
     )
   let assert Ok(albedo_http.Headers(200, _, False)) =
     albedo_http.receive(connection)
+  let _ = albedo_clock.send_after(test_server.paused(fixture), 800, Nil)
   body(connection, <<>>) |> should.equal(Ok(<<"hello world, all">>))
   albedo_http.close(connection)
   test_server.stop(fixture)
@@ -267,29 +268,40 @@ pub fn a_kept_connection_the_server_dropped_is_replaced_test() -> Nil {
 /// which the fixture sends 10 ms later. A request sent at once waits for
 /// that connection instead of opening one the fixture would refuse.
 pub fn a_finished_exchange_keeps_its_connection_before_the_response_ends_test() -> Nil {
-  let fixture = test_server.start(SlowEnd)
+  let fixture = test_server.start(HoldEnd)
   first_chunk(test_server.url(fixture), Ok)
   |> should.equal(Ok(<<"hello world, all">>))
-  first_chunk(test_server.url(fixture), Ok)
-  |> should.equal(Ok(<<"hello world, all">>))
-  test_server.stop(fixture)
+  let _ = albedo_clock.send_after(test_server.paused(fixture), 10, Nil)
+  check_reuse(fixture)
 }
 
 /// The same request, with the terminator arriving past the pool's wait for
 /// it: the retry reuses the connection once the response has ended.
 pub fn a_connection_that_ends_after_the_wait_is_still_reused_test() -> Nil {
-  let fixture = test_server.start(LateEnd)
+  let fixture = test_server.start(HoldEnd)
+  let url = test_server.url(fixture)
+  first_chunk(url, Ok) |> should.equal(Ok(<<"hello world, all">>))
+  let resume = test_server.paused(fixture)
+  let attempt =
+    albedo_http.open(albedo_http.options(), url, [], string_tree.new(), 10_000)
+  process.send(resume, Nil)
+  let assert Error(albedo_http.TransportError("connection failed: econnrefused")) =
+    attempt
+  check_reuse(fixture)
+}
+
+fn check_reuse(fixture: Fixture) -> Nil {
   first_chunk(test_server.url(fixture), Ok)
   |> should.equal(Ok(<<"hello world, all">>))
-  first_chunk(test_server.url(fixture), Ok)
-  |> should.equal(Ok(<<"hello world, all">>))
+  process.send(test_server.paused(fixture), Nil)
   test_server.stop(fixture)
 }
 
 pub fn a_failed_exchange_closes_its_connection_test() -> Nil {
-  let fixture = test_server.start(SlowEnd)
+  let fixture = test_server.start(HoldEnd)
   first_chunk(test_server.url(fixture), fn(_) { Error(Nil) })
   |> should.equal(Error(Nil))
+  process.send(test_server.paused(fixture), Nil)
   test_server.await_closed(fixture) |> should.be_true
   test_server.stop(fixture)
 }
@@ -363,25 +375,19 @@ pub fn a_gathered_read_takes_what_trickled_in_test() -> Nil {
 /// A server that closes while the socket is held still ends a close-delimited
 /// body, over TCP and TLS.
 pub fn a_close_during_a_gathered_read_ends_the_body_test() -> Nil {
-  let plain = test_server.start(CloseEnds)
-  let assert Ok(connection) =
-    opened(albedo_http.options(), test_server.url(plain), 5)
-  let assert Ok(albedo_http.Headers(200, _, False)) =
-    albedo_http.receive(connection)
-  gathered(connection, <<>>, 0).0
-  |> should.equal(Ok(<<"hello world, all">>))
-  albedo_http.close(connection)
-  test_server.stop(plain)
-
+  let check = fn(fixture, options) {
+    let assert Ok(connection) = opened(options, test_server.url(fixture), 5)
+    let assert Ok(albedo_http.Headers(200, _, False)) =
+      albedo_http.receive(connection)
+    let _ = albedo_clock.send_after(test_server.paused(fixture), 20, Nil)
+    let #(read, _) = gathered(connection, <<>>, 0)
+    albedo_http.close(connection)
+    test_server.stop(fixture)
+    assert read == Ok(<<"hello world, all">>)
+  }
+  check(test_server.start(CloseEnds), albedo_http.options())
   let secure = test_server.start_tls(CloseEnds)
-  let assert Ok(connection) =
-    opened(trusting(secure), test_server.url(secure), 5)
-  let assert Ok(albedo_http.Headers(200, _, False)) =
-    albedo_http.receive(connection)
-  gathered(connection, <<>>, 0).0
-  |> should.equal(Ok(<<"hello world, all">>))
-  albedo_http.close(connection)
-  test_server.stop(secure)
+  check(secure, trusting(secure))
 }
 
 /// The body read through gathered reads that each wait 30 ms, and how many
@@ -528,19 +534,18 @@ fn opened(
   url: String,
   attempts: Int,
 ) -> Result(albedo_http.Connection, albedo_http.Error) {
-  case albedo_http.open(options, url, [], string_tree.new(), 10_000) {
-    Ok(connection) -> Ok(connection)
-    Error(albedo_http.TransportError(reason)) ->
-      case attempts > 1 && string.contains(reason, "econnrefused") {
-        True -> {
-          // nolint: albedo_test_sleep -- Retry backoff waiting for test HTTP listener socket to accept connections.
-          process.sleep(100)
-          opened(options, url, attempts - 1)
-        }
-        False -> Error(albedo_http.TransportError(reason))
+  poll.settle_attempts(
+    attempts,
+    100,
+    fn() { albedo_http.open(options, url, [], string_tree.new(), 10_000) },
+    fn(outcome) {
+      case outcome {
+        Error(albedo_http.TransportError(reason)) ->
+          !string.contains(reason, "econnrefused")
+        _ -> True
       }
-    Error(error) -> Error(error)
-  }
+    },
+  )
 }
 
 fn body(

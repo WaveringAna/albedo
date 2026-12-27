@@ -13,7 +13,8 @@ import albedo_clock
 import albedo_ext_bedrock/converse_events.{type Reply}
 import albedo_ext_bedrock/converse_http
 import albedo_ext_bedrock/converse_http_fixture.{
-  type Fixture, Delay, Disconnect, Finish, Headers, Raw, ReceiveRequest, Send,
+  type Fixture, Disconnect, Finish, Headers, Raw, ReceiveRequest, Send,
+  WatchForClose,
 } as peer
 import albedo_ext_bedrock/converse_stream
 import albedo_model as types
@@ -445,7 +446,7 @@ pub fn the_first_event_deadline_ends_at_the_first_whole_frame_test() -> Nil {
       Error(types.Timeout(types.AwaitingFirstEvent, 200)),
     ),
     #(
-      [Headers, Send(first), Delay(250), Send(rest), Finish],
+      [Headers, Send(first), WatchForClose(250), Send(rest), Finish],
       Ok(direct(text_reply())),
     ),
   ])
@@ -455,9 +456,11 @@ pub fn the_first_event_deadline_ends_at_the_first_whole_frame_test() -> Nil {
       ..request(fixture),
       first_event_timeout_ms: Some(200),
     )
-  let result = converse_http.exchange(exchange, reducer(), ignore)
+  let outcome = converse_http.exchange(exchange, reducer(), ignore)
+  let released = result.is_ok(expected) || peer.await_closed(fixture)
   peer.stop(fixture)
-  assert result == expected
+  assert outcome == expected
+  assert released as "the timed-out connection stayed open"
 }
 
 /// TCP bytes arrive inside the budget, but the last header line does not.
@@ -467,11 +470,11 @@ pub fn slow_http_header_drips_cannot_extend_the_first_event_deadline_test() -> N
   let fixture =
     peer.start(200, content_type, [
       Raw(<<"HTTP/1.1 200 fixture\r\n">>),
-      Delay(70),
+      WatchForClose(70),
       Raw(<<"content-type: application/vnd.amazon.eventstream\r\n">>),
-      Delay(70),
+      WatchForClose(70),
       Raw(<<"transfer-encoding: chunked\r\n">>),
-      Delay(70),
+      WatchForClose(70),
       Raw(<<"\r\n">>),
       Send(bytes(text_reply())),
       Finish,
@@ -503,13 +506,13 @@ pub fn slow_http_chunk_line_drips_cannot_extend_the_first_event_deadline_test() 
       Raw(bit_array.from_string(
         int.to_base16(bit_array.byte_size(bytes)) <> ";fixture=",
       )),
-      Delay(150),
+      WatchForClose(150),
       Raw(<<"a">>),
-      Delay(150),
+      WatchForClose(150),
       Raw(<<"b">>),
-      Delay(150),
+      WatchForClose(150),
       Raw(<<"c">>),
-      Delay(150),
+      WatchForClose(150),
       Raw(bit_array.concat([<<"\r\n">>, bytes, <<"\r\n">>])),
       Finish,
     ])
@@ -579,9 +582,9 @@ pub fn reasoning_time_is_measured_across_the_stream_test() -> Nil {
     peer.start(200, content_type, [
       Headers,
       Send(start_frame),
-      Delay(30),
+      WatchForClose(30),
       Send(thinking),
-      Delay(30),
+      WatchForClose(30),
       Send(bit_array.concat(rest)),
       Finish,
     ])

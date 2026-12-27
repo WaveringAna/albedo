@@ -19,3 +19,4 @@ albedo_sdk = { path = "../../packages/albedo_sdk" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"
+albedo_property = { path = "../../packages/albedo_property" }

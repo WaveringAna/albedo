@@ -10,6 +10,7 @@ import albedo_ext_photon/manager
 import albedo_file
 import albedo_ports/subprocess
 import albedo_property
+import albedo_property/poll
 import albedo_protect
 import albedo_sdk/capability
 import albedo_sdk/core_tables
@@ -990,19 +991,7 @@ fn await_ready(gw: manager.Manager, pair: Pair) -> helper_port.Helper {
 }
 
 fn await_condition(check: fn() -> Bool) -> Nil {
-  await_condition_loop(check, albedo_clock.monotonic_ms() + 10_000)
-}
-
-fn await_condition_loop(check: fn() -> Bool, deadline: Int) -> Nil {
-  case check() {
-    True -> Nil
-    False -> {
-      assert albedo_clock.monotonic_ms() < deadline
-      // nolint: albedo_test_sleep -- Polling interval in await_condition_loop.
-      process.sleep(5)
-      await_condition_loop(check, deadline)
-    }
-  }
+  assert poll.eventually(10_000, 5, check)
 }
 
 type CellMsg(s) {
