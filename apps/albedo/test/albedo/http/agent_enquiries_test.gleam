@@ -11,6 +11,7 @@ import albedo/runtime
 import albedo/session/session_provider
 import albedo/settings/settings
 import albedo/support/agent_peer
+import albedo/support/poll
 import albedo/support/scratch
 import albedo_file
 import albedo_property
@@ -19,7 +20,6 @@ import albedo_sdk/profiles
 import gleam/bit_array
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/erlang/process
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
@@ -76,15 +76,14 @@ fn peer(home: String, name: String) -> String {
   directory
 }
 
-fn answered(home: String, name: String, tries: Int) -> enquiry.Progress {
-  case enquiry.progress(home, name), tries {
-    Ok(enquiry.Asking), tries if tries > 0 -> {
-      // nolint: albedo_test_sleep -- Polling helper: enquiry progress is read from its registry, which sends no event.
-      process.sleep(50)
-      answered(home, name, tries - 1)
-    }
-    Ok(progress), _ -> progress
-    Error(Nil), _ -> enquiry.Failed("no enquiry")
+fn answered(home: String, name: String, timeout_ms: Int) -> enquiry.Progress {
+  let progress =
+    poll.settle(timeout_ms, 50, fn() { enquiry.progress(home, name) }, fn(got) {
+      got != Ok(enquiry.Asking)
+    })
+  case progress {
+    Ok(progress) -> progress
+    Error(Nil) -> enquiry.Failed("no enquiry")
   }
 }
 
@@ -109,7 +108,7 @@ pub fn a_form_asks_the_agent_it_has_not_saved_test_() -> albedo_property.Timed {
   // The agent the form describes is asked, and nothing is saved for it.
   assert begun("new", Some("acp"), Some(change(directory, [])))
     == Ok(enquiry.Asking)
-  let assert enquiry.Answered(told) = answered(home, "new", 400)
+  let assert enquiry.Answered(told) = answered(home, "new", 20_000)
   assert list.map(told.models, fn(model) { model.value }) == ["small", "large"]
   assert agent_peer.methods(directory) == ["initialize", "session/new"]
   assert profiles.named(home, "new") == Error(profiles.NotConfigured)

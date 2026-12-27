@@ -44,14 +44,11 @@ import albedo_sdk/selection
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
-import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/otp/actor
-import gleam/result
 import gleam/string
 
 const bot = "bot-1"
@@ -62,13 +59,20 @@ type Launch {
   Launch(token: String, line: fn(String) -> Nil, pid: process.Pid)
 }
 
-fn opener(launches: Subject(Launch)) -> port.Opener {
+fn opener(
+  launches: Subject(Launch),
+  on_call: fn(List(#(String, json.Json))) -> Nil,
+) -> port.Opener {
   fn(env, on_line) {
     let assert Ok(token) = list.key_find(env, "ALBEDO_DISCORD_TOKEN")
     let pid = process.spawn_unlinked(fn() { process.sleep_forever() })
     process.send(launches, Launch(token, on_line, pid))
     let stop = fn() { process.kill(pid) }
-    Ok(port.Bot(pid, fn(_, _) { Error("fake bot") }, stop, stop))
+    let call = fn(fields, _timeout) {
+      on_call(fields)
+      Error("fake bot")
+    }
+    Ok(port.Bot(pid, call, stop, stop))
   }
 }
 
@@ -120,7 +124,7 @@ fn start_gated(
       inbox.extension_inbox(),
       fn(_, _, _) { Nil },
       fn(_) { True },
-      opener(launches),
+      opener(launches, fn(_) { Nil }),
       memory,
     )
   #(db, home, gateway, launches)
@@ -217,48 +221,19 @@ pub fn a_line_from_before_a_disable_cannot_undo_it_test() -> Nil {
   stop(gateway, home)
 }
 
-type BotCall {
-  RecordedCall(
-    fields: List(#(String, json.Json)),
-    reply: Subject(Result(Dynamic, String)),
-  )
-  RecordedCalls(reply: Subject(List(List(#(String, json.Json)))))
-}
-
-fn recording_bot() -> Subject(BotCall) {
-  let assert Ok(started) =
-    actor.new([])
-    |> actor.on_message(fn(state, message) {
-      case message {
-        RecordedCall(fields, reply) -> {
-          process.send(reply, Error("fake bot"))
-          actor.continue([fields, ..state])
-        }
-        RecordedCalls(reply) -> {
-          process.send(reply, list.reverse(state))
-          actor.continue(state)
-        }
-      }
-    })
-    |> actor.start
-  started.data
-}
-
-fn recording_opener(
-  launches: Subject(Launch),
-  calls: Subject(BotCall),
-) -> port.Opener {
-  fn(env, on_line) {
-    let assert Ok(token) = list.key_find(env, "ALBEDO_DISCORD_TOKEN")
-    let pid = process.spawn_unlinked(fn() { process.sleep_forever() })
-    process.send(launches, Launch(token, on_line, pid))
-    let stop = fn() { process.kill(pid) }
-    Ok(port.Bot(
-      pid,
-      fn(fields, _timeout) { actor.call(calls, 5000, RecordedCall(fields, _)) },
-      stop,
-      stop,
-    ))
+fn record_typing(
+  typing: Subject(String),
+  fields: List(#(String, json.Json)),
+) -> Nil {
+  let request = json.to_string(json.object(fields))
+  let decoder = {
+    use op <- decode.field("op", decode.string)
+    use channel <- decode.field("channel_id", decode.string)
+    decode.success(#(op, channel))
+  }
+  case json.parse(request, decoder) {
+    Ok(#("typing", channel)) -> process.send(typing, channel)
+    _ -> Nil
   }
 }
 
@@ -275,37 +250,9 @@ fn read_inbox() -> input.Inbox {
   )
 }
 
-fn text_field(fields: List(#(String, json.Json)), name: String) -> String {
-  let assert Ok(dynamic) =
-    json.parse(json.to_string(json.object(fields)), decode.dynamic)
-  decode.run(dynamic, {
-    use value <- decode.optional_field(name, "", decode.string)
-    decode.success(value)
-  })
-  |> result.unwrap("")
-}
-
-fn wait_typing(calls: Subject(BotCall), channel: String, tries: Int) -> Bool {
-  let seen = actor.call(calls, 5000, RecordedCalls)
-  let typed =
-    list.any(seen, fn(fields) {
-      text_field(fields, "op") == "typing"
-      && text_field(fields, "channel_id") == channel
-    })
-  case typed || tries == 0 {
-    True -> typed
-    False -> {
-      // nolint: albedo_test_sleep -- Polling for the spawned typing request.
-      process.sleep(10)
-      wait_typing(calls, channel, tries - 1)
-    }
-  }
-}
-
-/// A manager with its bot online at `stage` and its recording bot.
 fn typing_world(
   stage: session_info.Stage,
-) -> #(manager.Manager, Subject(BotCall), String, Launch) {
+) -> #(manager.Manager, Subject(String), String, Launch) {
   let home = scratch.directory("discord-manager-")
   let assert Ok(db) = store_fixture.start(":memory:", core_store.tables())
   let assert Ok(_) = conversation.initialise(db)
@@ -348,7 +295,7 @@ fn typing_world(
       <> "','s','bot','token-a','100000000000000001')",
   )
   let launches = process.new_subject()
-  let calls = recording_bot()
+  let typing = process.new_subject()
   let gateway = manager.new()
   let assert Ok(_) =
     manager.start_with(
@@ -358,7 +305,7 @@ fn typing_world(
       read_inbox(),
       fn(_, _, _) { Nil },
       fn(_) { True },
-      recording_opener(launches, calls),
+      opener(launches, record_typing(typing, _)),
       None,
     )
   manager.reconcile(gateway)
@@ -367,7 +314,7 @@ fn typing_world(
     "{\"type\":\"status\",\"state\":\"online\",\"user\":{\"id\":\"900000000000000001\",\"username\":\"albedo-bot\"}}",
   )
   assert state(gateway) == "online"
-  #(gateway, calls, home, launch)
+  #(gateway, typing, home, launch)
 }
 
 fn say(launch: Launch, channel: String) -> Nil {
@@ -378,21 +325,24 @@ fn say(launch: Launch, channel: String) -> Nil {
   )
 }
 
-/// A bot started while its session's turn is at `stage` hears `Responding`
-/// with a message it read, and answers whether it asked Discord to show
-/// typing there. The turn's `TurnStarted` is not heard: the bot was not live.
-fn typing_after_responding(stage: session_info.Stage) -> Bool {
-  let #(gateway, calls, home, launch) = typing_world(stage)
+/// A bot started mid-turn misses `TurnStarted`. The stored stage determines
+/// whether `Responding` starts typing for the message the turn read.
+fn typing_after_responding(
+  stage: session_info.Stage,
+  timeout: Int,
+) -> Result(String, Nil) {
+  let #(gateway, typing, home, launch) = typing_world(stage)
   say(launch, "200000000000000002")
   manager.observe(gateway, "s", extension.Responding)
-  let typed = wait_typing(calls, "200000000000000002", 100)
+  let typed = process.receive(typing, timeout)
   stop(gateway, home)
   typed
 }
 
 pub fn a_bot_started_mid_turn_shows_typing_when_the_model_answers_test() -> Nil {
-  assert typing_after_responding(session_info.Model)
-  assert !typing_after_responding(session_info.Idle)
+  assert typing_after_responding(session_info.Model, 10_000)
+    == Ok("200000000000000002")
+  assert typing_after_responding(session_info.Idle, 1000) == Error(Nil)
 }
 
 pub fn typing_modes_follow_the_setting_test_() -> albedo_property.Timed {
@@ -410,7 +360,7 @@ pub fn typing_modes_follow_the_setting_test_() -> albedo_property.Timed {
 pub fn isolated_typing_modes() -> Nil {
   let home = albedo_env.get("ALBEDO_HOME")
   set_typing(home, "")
-  let #(gateway, calls, dir, launch) = typing_world(session_info.Idle)
+  let #(gateway, typing, dir, launch) = typing_world(session_info.Idle)
   say(launch, "200000000000000002")
   manager.observe(gateway, "s", extension.TurnStarted(None))
   manager.observe(
@@ -418,33 +368,33 @@ pub fn isolated_typing_modes() -> Nil {
     "s",
     extension.CallWriting("python", "discord.send("),
   )
-  assert !wait_typing(calls, "200000000000000002", 20)
+  assert process.receive(typing, 200) == Error(Nil)
   manager.observe(gateway, "s", extension.Responding)
-  assert wait_typing(calls, "200000000000000002", 100)
+  assert process.receive(typing, 10_000) == Ok("200000000000000002")
   manager.observe(gateway, "s", extension.TurnEnded(False))
   set_typing(home, "tool")
   manager.reconcile(gateway)
   say(launch, "200000000000000003")
   manager.observe(gateway, "s", extension.TurnStarted(None))
   manager.observe(gateway, "s", extension.Responding)
-  assert !wait_typing(calls, "200000000000000003", 20)
+  assert process.receive(typing, 200) == Error(Nil)
   manager.observe(gateway, "s", extension.CallWriting("python", ""))
-  assert wait_typing(calls, "200000000000000003", 100)
+  assert process.receive(typing, 10_000) == Ok("200000000000000003")
   manager.observe(gateway, "s", extension.TurnEnded(False))
   set_typing(home, "send")
   manager.reconcile(gateway)
   say(launch, "200000000000000004")
   manager.observe(gateway, "s", extension.TurnStarted(None))
   manager.observe(gateway, "s", extension.CallWriting("python", "discord.dm("))
-  assert !wait_typing(calls, "200000000000000004", 20)
+  assert process.receive(typing, 200) == Error(Nil)
   manager.observe(
     gateway,
     "s",
     extension.CallWriting("python", "discord.send("),
   )
-  assert wait_typing(calls, "200000000000000004", 100)
+  assert process.receive(typing, 10_000) == Ok("200000000000000004")
   manager.observe(gateway, "s", extension.TurnEnded(False))
-  send_shows_once_through_the_real_progress_path(gateway, calls, launch)
+  send_shows_once_through_the_real_progress_path(gateway, typing, launch)
   stop(gateway, dir)
   Nil
 }
@@ -489,7 +439,7 @@ fn forward_to_manager(
 
 fn send_shows_once_through_the_real_progress_path(
   gateway: manager.Manager,
-  calls: Subject(BotCall),
+  typing: Subject(String),
   launch: Launch,
 ) -> Nil {
   let channel = "200000000000000005"
@@ -510,18 +460,13 @@ fn send_shows_once_through_the_real_progress_path(
     h.start([reply, h.text("done")], [forward_to_manager(gateway, heard)])
   let _ = h.say(harness, "hello")
   h.idle(harness, 60_000)
-  assert wait_typing(calls, channel, 100)
-  assert actor.call(calls, 5000, RecordedCalls)
-    |> list.count(fn(fields) {
-      text_field(fields, "op") == "typing"
-      && text_field(fields, "channel_id") == channel
-    })
-    == 1
+  assert process.receive(typing, 10_000) == Ok(channel)
   assert process.receive(heard, 10_000) == Ok("writing:python:# discord.")
   assert process.receive(heard, 10_000) == Ok("writing:python:# discord.send(")
   assert process.receive(heard, 10_000) == Ok("sent")
   assert process.receive(heard, 10_000) == Ok("sent")
   assert process.receive(heard, 100) == Error(Nil)
+  assert process.receive(typing, 0) == Error(Nil)
   h.stop(harness)
 }
 

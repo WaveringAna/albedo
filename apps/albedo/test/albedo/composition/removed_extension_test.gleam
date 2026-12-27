@@ -12,10 +12,10 @@ import albedo/lifecycle/host_install
 import albedo/lifecycle/host_memory
 import albedo/runtime
 import albedo/session
-import albedo/session/session_activity
 import albedo/session/session_fixture
 import albedo/settings/settings
 import albedo/support/fresh_vm
+import albedo/support/poll
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness.{type Harness, Harness} as h
@@ -32,7 +32,7 @@ import gleam/erlang/process
 import gleam/io
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{None}
 import gleam/string
 import sqlight
 
@@ -92,19 +92,22 @@ fn begin(
   Harness(host, home, workspace, id, process.new_subject(), worker)
 }
 
-/// What holds the session's waiting inputs back, once something does.
-fn blocked(harness: Harness, tries: Int) -> String {
-  case h.session_summary(harness).status, tries {
-    session_activity.Status(blocking_reason: Some(reason), ..), _ -> reason
-    _, 0 -> panic as "the session never said why its input waits"
-    _, _ -> {
-      case tries % 50 {
-        0 -> io.println("waiting")
-        _ -> Nil
-      }
-      // nolint: albedo_test_sleep -- Polling helper: the session summary is read until it names why its input waits.
-      process.sleep(100)
-      blocked(harness, tries - 1)
+/// What holds the session's waiting inputs back, once something does. It
+/// prints as it waits, since the VM that started this one gives up on a
+/// silent one.
+fn blocked(harness: Harness, remaining_ms: Int) -> String {
+  let reason =
+    poll.until(5000, 100, fn() {
+      h.session_summary(harness).status.blocking_reason
+      |> option.to_result(Nil)
+    })
+  case reason {
+    Ok(reason) -> reason
+    Error(Nil) if remaining_ms <= 5000 ->
+      panic as "the session never said why its input waits"
+    Error(Nil) -> {
+      io.println("waiting")
+      blocked(harness, remaining_ms - 5000)
     }
   }
 }
@@ -191,7 +194,7 @@ pub fn isolated() -> Nil {
   // notice instead of failing a turn or the session.
   let old = begin(host, home, workspace, "old", "gem", "gemini-3.5-pro-high")
   let _ = h.say(old, "hello")
-  assert blocked(old, 600) == told
+  assert blocked(old, 60_000) == told
   assert list.map(h.transcript(old), fn(entry) { entry.input }) == []
   io.println("told")
 

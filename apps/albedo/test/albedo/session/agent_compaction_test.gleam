@@ -29,6 +29,7 @@ import albedo/session/session_fixture
 import albedo/storage/agent_conversations
 import albedo/support/agent_peer
 import albedo/support/fresh_vm
+import albedo/support/poll
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness.{type Harness, Harness} as h
@@ -277,38 +278,38 @@ fn begin(
 /// VM that started this one gives up on a silent one.
 fn turn(harness: Harness, text: String) -> Nil {
   let _ = h.say(harness, text)
-  rest(harness, 1200)
+  rest(harness, 120_000)
   io.println("turn done: " <> text)
 }
 
 /// Whether the inspector shows `wanted` as the request's size while the
 /// session's turn is still running.
-fn running_size(harness: Harness, wanted: size.Total, tries: Int) -> Bool {
-  let assert Ok(inspected) = session.prepared_context(harness.session, None)
-  let shown = context_snapshot.request_size(inspected) == Some(wanted)
-  case h.session_summary(harness).status.phase, shown, tries {
-    session_activity.Idle, _, _ | _, False, 0 -> False
-    _, True, _ -> True
-    _, False, _ -> {
-      // nolint: albedo_test_sleep -- Polling helper: the prepared context is read until it shows the agent's size.
-      process.sleep(50)
-      running_size(harness, wanted, tries - 1)
-    }
-  }
+fn running_size(harness: Harness, wanted: size.Total, timeout_ms: Int) -> Bool {
+  let shown_while_running =
+    poll.until(timeout_ms, 50, fn() {
+      let assert Ok(inspected) = session.prepared_context(harness.session, None)
+      let shown = context_snapshot.request_size(inspected) == Some(wanted)
+      case h.session_summary(harness).status.phase, shown {
+        // The turn is over, so the size can no longer show while it runs.
+        session_activity.Idle, _ -> Ok(False)
+        _, True -> Ok(True)
+        _, False -> Error(Nil)
+      }
+    })
+  shown_while_running == Ok(True)
 }
 
-fn rest(harness: Harness, tries: Int) -> Nil {
-  case h.session_summary(harness).status.phase, tries {
-    session_activity.Idle, _ -> Nil
-    _, 0 -> panic as "the session did not come to rest"
-    _, _ -> {
-      case tries % 50 {
-        0 -> io.println("waiting")
-        _ -> Nil
-      }
-      // nolint: albedo_test_sleep -- Polling helper: the session summary is read until the session rests.
-      process.sleep(100)
-      rest(harness, tries - 1)
+fn rest(harness: Harness, remaining_ms: Int) -> Nil {
+  let idle =
+    poll.eventually(5000, 100, fn() {
+      h.session_summary(harness).status.phase == session_activity.Idle
+    })
+  case idle {
+    True -> Nil
+    False if remaining_ms <= 5000 -> panic as "the session did not come to rest"
+    False -> {
+      io.println("waiting")
+      rest(harness, remaining_ms - 5000)
     }
   }
 }
@@ -359,18 +360,13 @@ fn saved(
   ledger: store.Store,
   session: String,
   settled: fn(Option(String)) -> Bool,
-  tries: Int,
+  timeout_ms: Int,
 ) -> Option(String) {
-  let assert Ok(row) = agent_conversations.load(ledger, session)
-  let id = option.map(row, fn(row) { row.id })
-  case settled(id), tries {
-    True, _ | _, 0 -> id
-    False, _ -> {
-      // nolint: albedo_test_sleep -- Polling helper: the stored conversation row is read until it settles.
-      process.sleep(20)
-      saved(ledger, session, settled, tries - 1)
-    }
+  let load = fn() {
+    let assert Ok(row) = agent_conversations.load(ledger, session)
+    option.map(row, fn(row) { row.id })
   }
+  poll.settle(timeout_ms, 20, load, settled)
 }
 
 fn summaries(ledger: store.Store, session: String) -> Int {
@@ -533,7 +529,7 @@ pub fn isolated() -> Nil {
   assert loaded(folds, "a") == None
   assert asked_summaries(peer) == 2
   let assert Ok(#("conv-1", ["NOW-zq"])) = list.last(prompts(peer))
-  assert saved(ledger, "a", fn(id) { id == Some("conv-1") }, 100)
+  assert saved(ledger, "a", fn(id) { id == Some("conv-1") }, 2000)
     == Some("conv-1")
   io.println("summary failed, conversation kept")
 
@@ -570,7 +566,7 @@ pub fn isolated() -> Nil {
   assert string.contains(earlier, "heard GROWN-zq")
   assert !string.contains(earlier, "FACT1-zq")
   assert !string.contains(earlier, "AGAIN-zq")
-  assert saved(ledger, "a", fn(id) { id == Some("conv-2") }, 100)
+  assert saved(ledger, "a", fn(id) { id == Some("conv-2") }, 2000)
     == Some("conv-2")
   assert summaries(ledger, "a") == 1
   let assert Ok(last) = list.last(h.transcript(a))
@@ -590,7 +586,7 @@ pub fn isolated() -> Nil {
   let assert Ok(report) = session.compact_session(a.session, None)
   assert report.state == "compacted"
   assert report.effective_strategy == Some("folding")
-  assert saved(ledger, "a", fn(id) { id == None }, 100) == None
+  assert saved(ledger, "a", fn(id) { id == None }, 2000) == None
   assert summaries(ledger, "a") == 2
   turn(a, "LATER-zq")
   assert opened(peer) == [1, 1, 1]
@@ -638,8 +634,8 @@ pub fn isolated() -> Nil {
   // is the one the agent named.
   let c = begin(host, home, workspace, "c", "agent", "small")
   let _ = h.say(c, "python await asyncio.sleep(3); print(7)")
-  assert running_size(c, size.Total(40_000, False, 0, None), 400)
-  rest(c, 1200)
+  assert running_size(c, size.Total(40_000, False, 0, None), 20_000)
+  rest(c, 120_000)
   let assert Ok(ended) = session.prepared_context(c.session, None)
   let assert Some([_]) = context_snapshot.retained_tool_calls(ended)
   let assert Ok(window) = session.read_compact_at(c.session)
