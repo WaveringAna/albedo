@@ -13,7 +13,8 @@
 //// from 250 ms, one more go for an accepted timeout, a salvaged attempt
 //// resuming instead of retrying, and a first loop asked again from scratch.
 
-import albedo/model_loop/loop.{type Faults, Answered, Faults, Resumed}
+import albedo/model_loop/faults.{type Faults, Faults}
+import albedo/model_loop/loop.{Answered, Resumed}
 import albedo/observation/events as view
 import albedo_model as types
 import albedo_property
@@ -136,6 +137,16 @@ fn accepted(error: types.Error) -> Bool {
   }
 }
 
+/// The step's faults after `error`, and whether the answer it ended is dropped.
+fn faulted(faults: Faults, error: types.Error) -> #(Faults, Bool) {
+  let looped = error == types.Looped
+  let silent = case accepted(error) {
+    True -> faults.accepted_timeouts + 1
+    False -> faults.accepted_timeouts
+  }
+  #(Faults(silent, faults.looped || looped), looped && !faults.looped)
+}
+
 /// The model of the ladder: the effects in order and the outcome.
 fn model(case_: Case) -> #(List(Effect), Outcome) {
   model_loop(case_, case_.first, case_.faults, [])
@@ -151,14 +162,8 @@ fn model_loop(
   case at(case_.script, attempt - case_.first) {
     Error(Nil) | Ok(Succeeds) -> #(list.reverse(effects), AnsweredAt(attempt))
     Ok(Fails(error, salvage)) -> {
-      let silent = case accepted(error) {
-        True -> faults.accepted_timeouts + 1
-        False -> faults.accepted_timeouts
-      }
-      let looped = error == types.Looped
-      let dropped = looped && !faults.looped
-      let faults = Faults(silent, faults.looped || looped)
-      case attempt < 8 && transient(error) && silent <= 1 {
+      let #(faults, dropped) = faulted(faults, error)
+      case attempt < 8 && transient(error) && faults.accepted_timeouts <= 1 {
         False -> #(list.reverse(effects), Failed(error))
         True -> {
           let assert Ok(delay) = at(waits, attempt - 1)
@@ -247,8 +252,7 @@ pub fn the_retry_ladder_follows_its_documented_policy_test() -> Nil {
 /// seven doubling waits, about 32 s.
 pub fn a_provider_that_never_answers_gets_eight_attempts_test() -> Nil {
   let silent = Fails(types.Timeout(types.AwaitingHeaders, 1000), Nothing)
-  let #(effects, outcome) =
-    run(Case(list.repeat(silent, 9), 1, loop.no_faults, 0))
+  let #(effects, outcome) = run(Case(list.repeat(silent, 9), 1, faults.none, 0))
   assert outcome == Failed(types.Timeout(types.AwaitingHeaders, 1000))
   assert list.count(effects, is_ran) == 8
   let slept =
@@ -273,7 +277,7 @@ fn is_ran(effect: Effect) -> Bool {
 pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
   let silent = Fails(types.Timeout(types.AwaitingFirstEvent, 1000), Nothing)
   let broken = Fails(types.UnexpectedEnd, Kept)
-  let #(_, outcome) = run(Case([silent, broken], 1, loop.no_faults, 0))
+  let #(_, outcome) = run(Case([silent, broken], 1, faults.none, 0))
   assert outcome == ResumedAt(3, Faults(1, False))
   // The resumed call starts with that budget spent.
   let #(effects, outcome) = run(Case([silent], 3, Faults(1, False), 0))
@@ -285,7 +289,7 @@ pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
 /// again as it was. The next one is kept, with the note that says what it did.
 pub fn the_first_loop_is_dropped_and_the_second_is_kept_test() -> Nil {
   let loops = Fails(types.Looped, Kept)
-  let #(effects, outcome) = run(Case([loops, loops], 1, loop.no_faults, 0))
+  let #(effects, outcome) = run(Case([loops, loops], 1, faults.none, 0))
   assert outcome == ResumedAt(3, Faults(0, True))
   assert effects
     == [

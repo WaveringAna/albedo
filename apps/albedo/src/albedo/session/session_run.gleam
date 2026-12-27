@@ -3,6 +3,7 @@
 import albedo/acp_client/keeper
 import albedo/history/conversation
 import albedo/kernel/result_view
+import albedo/model_loop/faults
 import albedo/model_loop/history_prefix
 import albedo/model_loop/loop
 import albedo/model_loop/repetition
@@ -725,7 +726,7 @@ fn turn_loop(
     0,
     salvage_fn(owner, ledger, run_id, messages, waiting: 10_000),
     0,
-    loop.no_faults,
+    faults.none,
     refresh_fn(owner, run_id, messages, stop),
     fn() { exclusive || turn.quieted(stop) },
     fn() { turn.quieted(stop) },

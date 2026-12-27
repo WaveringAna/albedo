@@ -9,6 +9,7 @@ import albedo/context/provider_request.{type Pin, type Prompt, Pinned, Unpinned}
 import albedo/history/conversation
 import albedo/kernel as python
 import albedo/kernel/result_view as python_view
+import albedo/model_loop/faults.{type Faults}
 import albedo/model_loop/history_prefix
 import albedo/model_loop/measured
 import albedo/model_loop/model_request
@@ -576,7 +577,7 @@ fn respond(
     Loop(
       ..state,
       spent: 0,
-      faults: no_faults,
+      faults: faults.none,
       reported: measured.of_reply(
         turn.usage,
         list.append(history_inputs, replay),
@@ -1181,7 +1182,7 @@ fn auxiliary_turn(
       requests.Title | requests.Side -> attempts
       _ -> 1
     },
-    faults: no_faults,
+    faults: faults.none,
     restart: None,
   )
   |> result.try(whole)
@@ -1783,13 +1784,6 @@ pub type Attempt(a) {
   Resumed(kept: List(transcript.Entry), next: Int, faults: Faults)
 }
 
-/// What went wrong in a step's earlier attempts and is only forgiven so often.
-pub type Faults {
-  Faults(accepted_timeouts: Int, looped: Bool)
-}
-
-pub const no_faults = Faults(0, False)
-
 /// For calls that keep nothing a broken stream showed, so never resume.
 fn keep_nothing(_reason: String) -> Result(List(transcript.Entry), String) {
   Ok([])
@@ -1957,11 +1951,6 @@ fn fading(state: Loop, sent: extension.SentCall) -> Option(cache_fade.Fade) {
 /// handoff or a host whose ephemeral ports sit in TIME_WAIT.
 const attempts = 8
 
-/// Retries for a call that timed out after the provider accepted it. The
-/// provider was generating, and billing, the whole time, and the identical
-/// request most likely thinks just as long again, so it gets one more go.
-const accepted_timeout_retries = 1
-
 /// Reissue transient transport and gateway failures. A failed attempt that
 /// showed nothing is sent again as it was; one that showed output keeps it
 /// through `salvage`, and the call resumes from it instead. The first answer
@@ -1976,29 +1965,23 @@ pub fn retry_stream(
   salvage: fn(String) -> Result(List(transcript.Entry), String),
   sleep: fn(Int) -> Nil,
   attempt: Int,
-  faults: Faults,
+  spent: Faults,
 ) -> Result(Attempt(a), types.Error) {
   case run(attempt) {
     Ok(value) -> Ok(Answered(value))
     Error(error) -> {
-      let accepted = model_request.accepted_timeout(error)
-      let accepted_timeouts = case accepted {
-        True -> faults.accepted_timeouts + 1
-        False -> faults.accepted_timeouts
-      }
+      let dropped = faults.first_loop(spent, error)
+      let spent = faults.add(spent, error)
       use <- bool.guard(
         when: attempt >= attempts
           || !model_request.retryable(error)
-          || accepted_timeouts > accepted_timeout_retries,
+          || !faults.forgiven(spent),
         return: Error(error),
       )
       let reason = model_request.retry_reason(error)
       let delay = int.bitwise_shift_left(250, attempt - 1)
-      let first_loop = error == types.Looped && !faults.looped
-      let faults =
-        Faults(accepted_timeouts, faults.looped || error == types.Looped)
       // Before the retry notice, which discards the attempt's live output.
-      let kept = case first_loop {
+      let kept = case dropped {
         True -> Ok([])
         False -> salvage(model_request.cut_off(error))
       }
@@ -2030,9 +2013,9 @@ pub fn retry_stream(
             salvage,
             sleep,
             attempt + 1,
-            faults,
+            spent,
           )
-        kept -> Ok(Resumed(kept, attempt + 1, faults))
+        kept -> Ok(Resumed(kept, attempt + 1, spent))
       }
     }
   }
@@ -2158,7 +2141,7 @@ fn summarize(
       fn(_) { Nil },
       keep_nothing,
       1,
-      faults: no_faults,
+      faults: faults.none,
       restart: None,
     )
     |> result.try(whole)

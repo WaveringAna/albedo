@@ -6,6 +6,7 @@
 
 import albedo/context/provider_request
 import albedo/kernel/result_view
+import albedo/model_loop/faults
 import albedo/model_loop/history_prefix
 import albedo/model_loop/loop
 import albedo/model_loop/repetition
@@ -477,7 +478,7 @@ fn fixture_loop(
     0,
     fn(_) { Ok([]) },
     0,
-    loop.no_faults,
+    faults.none,
     fn() { Ok(loop.Unchanged) },
     fn() { turn.quieted(stop) },
     fn() { turn.quieted(stop) },
