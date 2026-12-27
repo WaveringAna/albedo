@@ -39,6 +39,7 @@ from albedo_plugins import remote, remote_commands
 from albedo_plugins import run as local_run
 from albedo_protocol import RemoteMessage
 from fixtures.python_api import plugin_api
+from fixtures.remote_host.paired import paired
 from fixtures.remote_host.remote_host_support import (
     FAKE_SSH,
     FakeHostError,
@@ -664,10 +665,98 @@ def test_a_host_that_needs_a_sign_in_names_the_command_for_it() -> None:
         fx.run(_a_host_that_needs_a_sign_in_names_the_command_for_it(fx))
 
 
+def test_connection_identity_includes_cwd_user_python_and_modules() -> None:
+    def dial(target: dict[str, str | None], *_: object) -> remote.RemoteConnection:
+        return remote.RemoteConnection(target)
+
+    with Kernel() as fx, patch.object(remote, "_open", side_effect=dial):
+        fx.add_cleanup(fx.remote.close_all)
+        first = fx.run(fx.connect(host="alice@box:/work"))
+        first._used_at = 0
+        same = fx.run(fx.connect(host="alice@box", remote_cwd="/work"))
+        assert same is first and first._used_at > 0
+        fx.run(fx.connect(host="bob@box:/work"))
+        fx.run(fx.connect(host="alice@box:/other"))
+        fx.run(fx.remote.connect("alice@box:/work", python="/other/python"))
+        fx.run(fx.connect(host="alice@box:/work", modules=[]))
+        assert len(fx.remote.connections()) == 5
+
+
+async def _concurrent_visits(fx: Kernel) -> None:
+    started, ready = asyncio.Event(), asyncio.Event()
+
+    async def dial(
+        target: dict[str, str | None], *_: object
+    ) -> remote.RemoteConnection:
+        started.set()
+        await ready.wait()
+        return remote.RemoteConnection(target)
+
+    with patch.object(remote, "_open", side_effect=dial) as opening:
+        first = asyncio.create_task(fx.connect())
+        other = asyncio.create_task(fx.connect())
+        await started.wait()
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        ready.set()
+        connection = await other
+        assert await fx.connect() is connection
+        opening.assert_awaited_once()
+        await fx.remote.close_all()
+        assert connection.closed
+
+        for shutdown in (False, True):
+            started.clear()
+            ready.clear()
+            last = asyncio.create_task(fx.connect())
+            await started.wait()
+            if shutdown:
+                await fx.remote.close_all()
+            else:
+                last.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await last
+            assert not fx.remote.connections()
+
+
+def test_cancel_boot_only_after_last_waiter_or_shutdown() -> None:
+    with Kernel() as fx:
+        fx.run(_concurrent_visits(fx))
+
+
+async def _reconnect(fx: Kernel) -> None:
+    fx.add_cleanup(fx.remote.close_all)
+    degraded, first, second, third = [
+        remote.RemoteConnection({"host": "loopback"}) for _ in range(4)
+    ]
+    degraded.degraded = remote.RemoteBootError("python unavailable")
+    attempts = [remote.RemoteError("offline"), degraded, first, second, third]
+    with patch.object(remote, "_open", side_effect=attempts):
+        with pytest.raises(remote.RemoteError, match="offline"):
+            await fx.connect()
+        assert await fx.connect() is degraded
+        assert await fx.connect() is first
+        assert not degraded.closed
+        first._lost()
+        assert await fx.connect() is second
+        closing = asyncio.create_task(second.close(), eager_start=True)
+        assert await fx.connect() is third
+        await closing
+        second._lost()
+        assert await fx.connect() is third
+
+
+def test_retry_after_failure_degradation_loss_and_close() -> None:
+    with Kernel() as fx:
+        fx.run(_reconnect(fx))
+
+
 async def _connect_boots_the_kernel_and_answers_every_tool(fx: Kernel) -> None:
     rem = await fx.connect()
     fx.add_cleanup(rem.close)
     assert "kernel" in repr(rem)
+    assert await fx.connect(host="loopback", modules=remote.default_modules()) is rem
     names = (await rem.tools())["names"]
     assert isinstance(names, list)
     assert "run" in names
@@ -698,6 +787,41 @@ async def _connect_boots_the_kernel_and_answers_every_tool(fx: Kernel) -> None:
     assert "tail" in dir(job)  # dir() mixes local and mirrored names
     ending = await job.stop  # awaiting an uncalled method runs it
     assert ending.gone
+
+
+def test_paired_name_and_uri_share_one_kernel_and_do_not_use_ssh() -> None:
+    async def exercise(fx: Kernel, home: Path, cwd: Path) -> None:
+        connect = fx.remote.connect
+        async with paired(home, Path(fx.workspace)) as peer:
+            rem, other = await asyncio.gather(
+                connect("box", remote_cwd=fx.workspace),
+                connect(f"iroh://box{fx.workspace}"),
+            )
+            try:
+                assert rem is other
+                assert peer.boots == 1
+                assert await rem.run("pwd").text() == str(cwd) + "\n"
+                data = bytes(range(256)) * 1024
+                await rem.write("blob", data)
+                assert await other.read("blob") == data
+                names = (await rem.tools())["names"]
+                assert isinstance(names, list) and "files" in names
+            finally:
+                await rem.close()
+            await asyncio.wait_for(peer.stopped.wait(), 5)
+        with pytest.raises(remote.RemoteError, match="iroh visit failed"):
+            await connect("box")
+        with pytest.raises(remote.RemoteError, match="no paired machine"):
+            await connect("iroh://unknown")
+        assert remote.resolve("ssh://box")["host"] == "ssh://box"
+
+    with (
+        Kernel() as fx,
+        tempfile.TemporaryDirectory(dir="/tmp") as short,
+        patch.dict(os.environ, {"ALBEDO_HOME": short}),
+        patch.object(remote, "ssh_run", side_effect=AssertionError("unexpected SSH")),
+    ):
+        fx.run(exercise(fx, Path(short), Path(fx.workspace).resolve()))
 
 
 def test_connect_boots_the_kernel_and_answers_every_tool() -> None:

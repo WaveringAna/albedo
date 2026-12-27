@@ -1,7 +1,7 @@
-"""Remote kernels over SSH: every harness tool, on another machine.
+"""Remote kernels over SSH or a paired link: every harness tool, on another machine.
 
-connect() stages albedo's python bundle on the target, boots the same kernel
-over one long-lived ssh connection, and answers its host-route calls against
+On SSH, connect() stages the bundle before boot. A paired home supplies
+the same bundle. Both run one kernel and answer host-route calls against
 this session's daemon, so session tools (work, skills, cells) keep running
 where the daemon runs while machine tools (run, files) run on the target.
 Both kernels load the same content-hashed bundle, so a tool's remote shape
@@ -9,8 +9,7 @@ matches its local one and results cross as real objects.
 
 Every call is one reference: the reply inlines the value when it can cross and
 keeps the object live over there otherwise, so methods can be called on the
-remote object either way. If the kernel cannot boot, the connection degrades
-to command mode -- only rem.run() -- and says so at connect.
+remote object either way. Only SSH supports degraded command mode.
 """
 
 import asyncio
@@ -41,7 +40,7 @@ from albedo_api import (
 )
 from albedo_capture import MAX_CLIP_BYTES
 from albedo_file_values import refuse_listing
-from albedo_plugins import run_shell
+from albedo_plugins import remote_iroh, run_shell
 from albedo_plugins.remote_commands import CommandJobs, FallbackJob, LiveJob
 from albedo_plugins.remote_commands import live_job as _live_job
 from albedo_plugins.remote_errors import (
@@ -90,8 +89,42 @@ VIEW_TIMEOUT = 3.0  # seconds a host has to list or page its jobs; the daemon wa
 READ = MAX_CLIP_BYTES + 1
 
 
+type _KernelKey = tuple[frozenset[tuple[str, str | None]], tuple[str, ...]]
+
+
+@dataclass
+class _Opening:
+    task: asyncio.Task[RemoteConnection]
+    waiters: int = 0
+
+    async def join(self, key: _KernelKey) -> RemoteConnection:
+        self.waiters += 1
+        try:
+            connection = await asyncio.shield(self.task)
+            # Only the first waiter publishes the result. The last waiter can
+            # cancel even after boot succeeds but before anyone receives it.
+            if _STATE.pool.get(key) is self:
+                del _STATE.pool[key]
+                connection.register(key)
+            if connection not in connections:
+                raise RemoteLost(f"the connection to {connection.host} was closed")
+            return connection
+        finally:
+            self.waiters -= 1
+            if not self.waiters and _STATE.pool.get(key) is self:
+                del _STATE.pool[key]
+                await self.cancel()
+
+    async def cancel(self) -> None:
+        self.task.cancel()
+        (result,) = await asyncio.gather(self.task, return_exceptions=True)
+        if isinstance(result, RemoteConnection):
+            await result.close()
+
+
 @dataclass
 class _State:
+    pool: dict[_KernelKey, _Opening | RemoteConnection] = field(default_factory=dict)
     session_modules: list[str] = field(default_factory=list)
     api: PythonApi = field(init=False)
     command_jobs: CommandJobs = field(init=False)
@@ -147,13 +180,13 @@ connections: list[RemoteConnection] = []
 
 
 def parse_target(arg: str) -> dict[str, str | None]:
-    """Split `user@host[:/path]` or `ssh://user@host[:port][/path]`. ssh takes
-    the URI as its target, path left out; in the scp form a colon not followed
-    by a path stays in the host."""
-    if arg.startswith("ssh://"):
-        authority, slash, path = arg.removeprefix("ssh://").partition("/")
+    """Keep the scheme and authority for SSH and iroh, without the path.
+    In the scp form a colon not followed by a path stays in the host."""
+    if arg.startswith(("ssh://", remote_iroh.SCHEME)):
+        scheme, rest = arg.split("://", 1)
+        authority, slash, path = rest.partition("/")
         return {
-            "host": f"ssh://{authority}",
+            "host": f"{scheme}://{authority}",
             "remote_cwd": f"/{path}" if slash else None,
         }
     head, separator, tail = arg.partition(":")
@@ -193,7 +226,23 @@ def resolve(
             target["remote_cwd"] = settings().get("remoteCwd")
     if remote_cwd is not None:
         target["remote_cwd"] = remote_cwd
-    target["python"] = python if python is not None else settings().get("python")
+    return _route(target, python, settings)
+
+
+def _route(
+    target: dict[str, str | None],
+    python: str | None,
+    settings: Callable[[], dict[str, str]],
+) -> dict[str, str | None]:
+    name = str(target["host"])
+    route = remote_iroh.route(name)
+    if route is not None:
+        if python is not None:
+            raise RemoteError("a paired machine supplies its own Python interpreter")
+        target["host"] = remote_iroh.SCHEME + name.removeprefix(remote_iroh.SCHEME)
+        target["iroh"] = route
+    else:
+        target["python"] = python if python is not None else settings().get("python")
     return target
 
 
@@ -249,11 +298,13 @@ async def ssh_run(
     )
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(stdin), effective)
-    except TimeoutError:
+    except (TimeoutError, asyncio.CancelledError) as error:
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         with contextlib.suppress(OSError):
             await process.wait()
+        if isinstance(error, asyncio.CancelledError):
+            raise
         raise RemoteTimeout(
             f"ssh command did not finish in {effective:g}s: {script}"
         ) from None
@@ -291,10 +342,12 @@ class _ShellRunner(Protocol):
 
 
 class RemoteConnection:
-    """One ssh channel owning one remote kernel, or degraded to plain commands."""
+    """One remote kernel channel, or an SSH host degraded to plain commands."""
 
     def __init__(self, target: dict[str, str | None]) -> None:
         self.target = target
+        self._pool_key: _KernelKey | None = None
+        self._closing: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._stdin = None
         self._stdout = None
@@ -326,6 +379,22 @@ class RemoteConnection:
         self._used_at = 0.0
         self._calls = 0
         self._idle_watch: asyncio.Task[None] | None = None
+
+    def register(self, key: _KernelKey) -> None:
+        """Track command jobs too, but retry kernel boot after degraded SSH."""
+        self._require_open()
+        if self.degraded is None:
+            self._pool_key = key
+            _STATE.pool[key] = self
+        connections.append(self)
+        self.start_idle_watch()
+
+    def _unregister(self) -> None:
+        key = self._pool_key
+        if key is not None and _STATE.pool.get(key) is self:
+            del _STATE.pool[key]
+        if self in connections:
+            connections.remove(self)
 
     def _require_open(self) -> None:
         if self.closed:
@@ -463,7 +532,6 @@ class RemoteConnection:
         if remote_cwd:
             inner = albedo_shell.sh(t"CDPATH= cd -- {remote_cwd} && {inner:raw}")
         script = in_login_shell(inner)
-        self._handshake = loop.create_future()
         self._process = await asyncio.create_subprocess_exec(
             *ssh_base(self.host),
             self.host,
@@ -475,9 +543,21 @@ class RemoteConnection:
         )
         self._stdin, self._stdout = self._process.stdin, self._process.stdout
         self._drain = loop.create_task(self._drain_stderr())
+        await self._ready(timeout)
+
+    async def boot_iroh(self, path: str, modules: list[str], timeout: float) -> None:
+        async with remote_iroh.visit(timeout):
+            self._stdout, self._stdin, cwd = await remote_iroh.kernel(
+                path, self.host, self.target.get("remote_cwd"), modules
+            )
+            self.target["remote_cwd"] = cwd
+            await self._ready(timeout)
+
+    async def _ready(self, timeout: float) -> None:
+        self._handshake = loop.create_future()
         self._reader = loop.create_task(self._read_frames())
         try:
-            frame = await asyncio.wait_for(asyncio.shield(self._handshake), timeout)
+            frame = await asyncio.wait_for(self._handshake, timeout)
         except TimeoutError:
             raise RemoteBootError(f"kernel did not say ready in {timeout:g}s") from None
         if frame["type"] == "startup_error":
@@ -650,13 +730,16 @@ class RemoteConnection:
         """The channel died: every pending call and reference learns it once,
         and the jobs nobody here claimed wake the session instead of running
         forever in a supervisor that no longer has a connection."""
+        self._unregister()
+        if self.target.get("iroh") and self._stdin is not None:
+            self._stdin.close()
         if self._idle_watch is not None:
             self._idle_watch.cancel()
             self._idle_watch = None
         if self._handshake is not None and not self._handshake.done():
             self._handshake.set_exception(
                 RemoteBootError(
-                    "the ssh channel closed at startup: "
+                    "the remote channel closed at startup: "
                     + bytes(self._stderr_tail).decode(errors="replace").strip()[:500]
                 )
             )
@@ -1076,7 +1159,7 @@ class RemoteConnection:
                 raise ValueError(error)
         raise RemoteError(error or f"{self.host} could not read the job")
 
-    # --- ssh conveniences, both modes ---
+    # --- file transfers ---
 
     async def read(
         self,
@@ -1087,7 +1170,7 @@ class RemoteConnection:
         """A remote file over the control connection, not the kernel: its
         text, or its bytes when it is not UTF-8."""
         remote = _remote_path(self, path)
-        data = await self._ssh(albedo_shell.sh(t"cat {remote}"), timeout)
+        data = await self._file(remote, timeout)
         try:
             return data.decode()
         except UnicodeDecodeError:
@@ -1118,20 +1201,34 @@ class RemoteConnection:
             return bytes(source)
         if isinstance(source, (str, os.PathLike)):
             remote = _remote_path(self, os.fspath(source))
-            return await self._ssh(albedo_shell.sh(t"head -c {READ} {remote}"), timeout)
+            return await self._file(remote, timeout, limit=READ)
         raise TypeError(
             f"show_media takes bytes or a remote path, not {type(source).__name__}"
         )
 
-    async def _ssh(
+    async def _file(
         self,
-        script: str,
+        remote: str,
         timeout: float,
         stdin: bytes | None = None,
+        *,
+        limit: int | None = None,
     ) -> bytes:
         self._require_open()
         self._calls += 1
         try:
+            if path := self.target.get("iroh"):
+                check_timeout(timeout)
+                absolute = str(Path(self.target["remote_cwd"] or "/") / remote)
+                return await remote_iroh.transfer(
+                    path, absolute, timeout, data=stdin, limit=limit
+                )
+            if stdin is not None:
+                script = albedo_shell.sh(t"cat > {remote}")
+            elif limit is not None:
+                script = albedo_shell.sh(t"head -c {limit} {remote}")
+            else:
+                script = albedo_shell.sh(t"cat {remote}")
             code, stdout, stderr = await ssh_run(
                 self.host, in_login_shell(script), timeout=timeout, stdin=stdin
             )
@@ -1164,7 +1261,7 @@ class RemoteConnection:
             body = data if text == shown else str(text).encode()
             remote = _remote_path(self, str(given["file_path"]))
             effective = _transfer_timeout(len(body)) if timeout is None else timeout
-            await self._ssh(albedo_shell.sh(t"cat > {remote}"), effective, body)
+            await self._file(remote, effective, body)
 
         arguments: dict[str, object] = {
             "file_path": path,
@@ -1280,7 +1377,11 @@ class RemoteConnection:
         return f"<remote {self.host} ({state})>"
 
     async def _stop_process(self) -> None:
-        if self._process is None or self._process.returncode is not None:
+        if self._process is None:
+            if self.target.get("iroh") and self._stdin is not None:
+                self._stdin.close()
+            return
+        if self._process.returncode is not None:
             return
         with contextlib.suppress(OSError, RuntimeError, ValueError):
             await self._send({"type": "shutdown"})
@@ -1303,12 +1404,18 @@ class RemoteConnection:
         self._pending.clear()
 
     async def close(self) -> None:
-        """End the kernel and its channel: shutdown frame, then the signal ladder."""
+        """Close the shared visit for every caller in this session."""
         watch, self._idle_watch = self._idle_watch, None
         if watch is not None and watch is not asyncio.current_task():
             watch.cancel()
+        self._unregister()
         if self.closed and self._process is None:
             return
+        if self._closing is None:
+            self._closing = loop.create_task(self._finish_close())
+        await asyncio.shield(self._closing)
+
+    async def _finish_close(self) -> None:
         await self._stop_process()
         self.closed = True
         self.lost = self.lost or f"the connection to {self.host} was closed"
@@ -1322,8 +1429,6 @@ class RemoteConnection:
             *(task for task in (self._reader, self._drain) if task is not None),
             return_exceptions=True,
         )
-        if self in connections:
-            connections.remove(self)
 
     async def __aenter__(self) -> RemoteConnection:
         return self
@@ -1350,12 +1455,51 @@ def default_modules() -> list[str]:
     return [name for name in _STATE.session_modules if name != "remote"]
 
 
+async def _open(
+    target: dict[str, str | None], modules: list[str], timeout: float
+) -> RemoteConnection:
+    if path := target.get("iroh"):
+        connection = RemoteConnection(target)
+        try:
+            await connection.boot_iroh(path, modules, timeout)
+        except BaseException:
+            await connection.close()
+            raise
+        return connection
+    code, _, stderr = await ssh_run(
+        str(target["host"]), "true", timeout=CONNECT_TIMEOUT
+    )
+    if code != 0:
+        raise RemoteError(refusal(str(target["host"]), stderr))
+    if target["remote_cwd"] is None:
+        code, stdout, _ = await ssh_run(
+            str(target["host"]), "pwd", timeout=CONNECT_TIMEOUT
+        )
+        if code == 0:
+            target["remote_cwd"] = stdout.decode(errors="replace").strip() or None
+    connection = RemoteConnection(target)
+    try:
+        await connection.boot(modules, timeout)
+    except RemoteBootError as error:
+        await connection.enter_degraded(error)
+        print(
+            f"[remote] kernel boot failed on {target['host']}: {error}; "
+            "degraded to ssh command mode: rem.run(program, *args) still works; "
+            "for pipes or shell syntax use rem.shell('git log --oneline | rg fix') "
+            "(bash on the host; no remote process supervision)"
+        )
+    except asyncio.CancelledError:
+        await connection.close()
+        raise
+    return connection
+
+
 class Remote:
     """The namespace bound into the kernel as `remote`."""
 
     @staticmethod
     def configure(host: str, remote_cwd: str | None = None) -> dict[str, str | None]:
-        """Resolve `user@host[:/path]` once and keep it for later connections."""
+        """Keep a machine name or an explicit transport target for later visits."""
         target = parse_target(host)
         if remote_cwd is not None:
             target["remote_cwd"] = remote_cwd
@@ -1372,41 +1516,27 @@ class Remote:
         modules: list[str] | None = None,
         timeout: float = HANDSHAKE_TIMEOUT,
     ) -> RemoteConnection:
-        """Boot this session's kernel on a remote host, or degrade to commands.
+        """Reuse this session's remote kernel, or open a new connection.
 
         The target resolves per call: an explicit `host=`, then the value
         `remote.configure` stored, then `$ALBEDO_SSH`, then the `remote`
-        section of extensions.json. If the host is reachable but the kernel
+        section of extensions.json. If an SSH host is reachable but the kernel
         cannot boot, the connection still returns, prints a warning, and
         answers `rem.run()`, degraded-only `rem.shell()`, `rem.read`, `rem.write`,
         and `rem.show_image`.
         """
         target = resolve(host, remote_cwd, python)
-        code, _, stderr = await ssh_run(
-            str(target["host"]), "true", timeout=CONNECT_TIMEOUT
-        )
-        if code != 0:
-            raise RemoteError(refusal(str(target["host"]), stderr))
-        if target["remote_cwd"] is None:
-            code, stdout, _ = await ssh_run(
-                str(target["host"]), "pwd", timeout=CONNECT_TIMEOUT
-            )
-            if code == 0:
-                target["remote_cwd"] = stdout.decode(errors="replace").strip() or None
-        connection = RemoteConnection(target)
-        try:
-            await connection.boot(modules, timeout)
-        except RemoteBootError as error:
-            await connection.enter_degraded(error)
-            print(
-                f"[remote] kernel boot failed on {target['host']}: {error}; "
-                "degraded to ssh command mode: rem.run(program, *args) still works; "
-                "for pipes or shell syntax use rem.shell('git log --oneline | rg fix') "
-                "(bash on the host; no remote process supervision)"
-            )
-        connections.append(connection)
-        connection.start_idle_watch()
-        return connection
+        selected = list(modules) if modules is not None else default_modules()
+        # Opening can fill in the login directory. Match the requested cwd.
+        key = (frozenset(target.items()), tuple(selected))
+        entry = _STATE.pool.get(key)
+        if isinstance(entry, RemoteConnection):
+            entry.touch()
+            return entry
+        if entry is None:
+            entry = _Opening(loop.create_task(_open(target, selected, timeout)))
+            _STATE.pool[key] = entry
+        return await entry.join(key)
 
     @staticmethod
     def connections() -> ReadyList[RemoteConnection]:
@@ -1416,8 +1546,12 @@ class Remote:
     @staticmethod
     async def close_all() -> None:
         """Kernel shutdown: end every connection inside the cleanup deadline."""
-        for connection in list(connections):
-            await connection.close()
+        opening = [e for e in _STATE.pool.values() if isinstance(e, _Opening)]
+        _STATE.pool.clear()
+        await asyncio.gather(
+            *(entry.cancel() for entry in opening),
+            *(connection.close() for connection in connections),
+        )
 
 
 def _closed_connection(
@@ -1497,7 +1631,9 @@ def setup(api: PythonApi) -> dict[str, object]:
     _STATE.command_jobs = CommandJobs(api, _report_live)
     _STATE.session_modules = list(api.modules)
     api.on_shutdown(Remote.close_all)
-    api.owns_resources(lambda: any(not connection.closed for connection in connections))
+    api.owns_resources(
+        lambda: bool(_STATE.pool) or any(not c.closed for c in connections)
+    )
     api.on_stop_job(stop_remote_job)
     api.on_job_view(view_jobs)
     api.on_cell_jobs(cell_jobs)
