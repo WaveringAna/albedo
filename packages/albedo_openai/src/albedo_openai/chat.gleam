@@ -592,7 +592,7 @@ fn assistant_message(
     #(dynamic.string("role"), dynamic.string("assistant")),
     #(dynamic.string("content"), case content {
       Some(content) -> dynamic.string(content)
-      None -> json_null()
+      None -> term.json_null()
     }),
   ]
   let fields = case refusal {
@@ -629,8 +629,4 @@ fn tool_dynamic(call: types.ToolCall) -> dynamic.Dynamic {
       ]),
     ),
   ])
-}
-
-fn json_null() -> dynamic.Dynamic {
-  term.json_null()
 }

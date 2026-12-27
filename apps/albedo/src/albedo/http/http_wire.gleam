@@ -6,7 +6,6 @@ import albedo/http/http_configuration
 import albedo/observation/context_snapshot
 import albedo/observation/events
 import albedo/observation/stream_trace
-import albedo/observation/tool_progress
 import albedo/session
 import albedo/session/family
 import albedo/session/session_activity
@@ -37,18 +36,6 @@ pub fn cursor(cursor: session.Cursor) -> json.Json {
     #("generation", json.string(cursor.generation)),
     #("sequence", json.int(cursor.sequence)),
   ])
-}
-
-fn status(status: session_activity.Status) -> json.Json {
-  events.status(status)
-}
-
-fn activity(activity: session_activity.Projection) -> json.Json {
-  events.activity(activity)
-}
-
-fn progress(snapshot: tool_progress.Snapshot) -> json.Json {
-  events.progress(snapshot)
 }
 
 /// The fields a session's summary shares between a live capture and a
@@ -143,9 +130,12 @@ pub fn summary_fields(capture: session.Capture) -> List(#(String, json.Json)) {
       capture.preview,
     ),
     [
-      #("status", status(capture.status)),
-      #("current_progress", json.array(capture.current_progress, progress)),
-      #("activity", activity(capture.activity)),
+      #("status", events.status(capture.status)),
+      #(
+        "current_progress",
+        json.array(capture.current_progress, events.progress),
+      ),
+      #("activity", events.activity(capture.activity)),
       #("cursor", cursor(capture.cursor)),
       #(
         "pending_switch",
@@ -192,8 +182,8 @@ pub fn summary(
         durable.preview,
       ),
       [
-        #("status", status(status_value)),
-        #("activity", activity(activity_value)),
+        #("status", events.status(status_value)),
+        #("activity", events.activity(activity_value)),
         #(
           "current_progress",
           json.array(
@@ -201,7 +191,7 @@ pub fn summary(
               None -> []
               Some(live) -> live.current_progress
             },
-            progress,
+            events.progress,
           ),
         ),
         #(

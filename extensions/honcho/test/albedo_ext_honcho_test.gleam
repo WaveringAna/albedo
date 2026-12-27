@@ -36,6 +36,7 @@ import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -312,7 +313,7 @@ fn lookup_env(name: String) -> Option(String) {
 
 fn with_home(settings_json: String, body: fn(String) -> Nil) -> Nil {
   let previous = lookup_env("ALBEDO_HOME")
-  let home = "/tmp/albedo-honcho-test-" <> int_string(unique_integer())
+  let home = "/tmp/albedo-honcho-test-" <> int.to_string(unique_integer())
   let _ = raw_putenv(to_charlist("ALBEDO_HOME"), to_charlist(home))
   let assert Ok(Nil) =
     albedo_file.replace(
@@ -334,9 +335,6 @@ fn with_home(settings_json: String, body: fn(String) -> Nil) -> Nil {
     }
   }
 }
-
-@external(erlang, "erlang", "integer_to_binary")
-fn int_string(value: Int) -> String
 
 fn test_store() -> store.Store {
   let tables =

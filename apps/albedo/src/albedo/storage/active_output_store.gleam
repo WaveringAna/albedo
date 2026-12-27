@@ -493,7 +493,9 @@ pub fn clear_draft(home: String, session: String) -> Nil {
   let _cleared =
     albedo_protect.attempt(fn() {
       use <- bool.guard(when: !valid_session(session), return: Nil)
-      draft_locked(home, session, fn() { delete(draft_path(home, session)) })
+      draft_locked(home, session, fn() {
+        albedo_file.delete(draft_path(home, session))
+      })
     })
   Nil
 }
@@ -517,8 +519,11 @@ fn read_meta_entry(
   session: String,
   name: String,
 ) -> Result(SpillMeta, Nil) {
-  use <- bool.guard(when: extension(name) != ".meta", return: Error(Nil))
-  read_spill_meta(home, rootname(name), session)
+  use <- bool.guard(
+    when: albedo_file.extension(name) != ".meta",
+    return: Error(Nil),
+  )
+  read_spill_meta(home, albedo_file.rootname(name), session)
 }
 
 fn read_spill_meta(
@@ -604,8 +609,8 @@ pub fn revoke(home: String, session: String) -> Nil {
 }
 
 fn revoke_entry(home: String, session: String, name: String) -> Nil {
-  use <- bool.guard(when: extension(name) != ".meta", return: Nil)
-  let id = rootname(name)
+  use <- bool.guard(when: albedo_file.extension(name) != ".meta", return: Nil)
+  let id = albedo_file.rootname(name)
   let _deleted =
     albedo_protect.attempt(fn() {
       use meta <- result.try(metadata(home, id))
@@ -633,17 +638,17 @@ fn cleanup(home: String, now: Int) -> Nil {
 /// Whether nothing holds `name`: an undecodable or expired `.meta`, a `.data`
 /// without its `.meta`, an expired unheld draft, or a temporary file.
 fn removable(home: String, name: String, now: Int) -> Bool {
-  case extension(name) {
-    ".meta" -> meta_removable(home, rootname(name), now)
+  case albedo_file.extension(name) {
+    ".meta" -> meta_removable(home, albedo_file.rootname(name), now)
     ".data" -> {
-      let id = rootname(name)
-      valid_id(id) && !is_file(meta_path(home, id))
+      let id = albedo_file.rootname(name)
+      valid_id(id) && !albedo_file.is_file(meta_path(home, id))
     }
     ".json" ->
       case string.starts_with(name, "draft-") {
         False -> False
         True ->
-          case read_file(join(directory(home), name)) {
+          case read_file(albedo_file.join(directory(home), name)) {
             Ok(bytes) -> draft_removable(bytes, now)
             Error(_) -> True
           }
@@ -687,10 +692,11 @@ fn spill_fresh(path: String, meta: Dynamic, now: Int) -> Bool {
 
 fn cleanup_file(home: String, name: String, now: Int) -> Nil {
   use <- bool.guard(when: !removable(home, name, now), return: Nil)
-  case extension(name) {
-    ".tmp" | ".json" -> delete(join(directory(home), name))
+  case albedo_file.extension(name) {
+    ".tmp" | ".json" ->
+      albedo_file.delete(albedo_file.join(directory(home), name))
     _ -> {
-      let _deleted = delete_content(home, rootname(name))
+      let _deleted = delete_content(home, albedo_file.rootname(name))
       Nil
     }
   }
@@ -808,19 +814,19 @@ fn meta_expires(meta: Dynamic) -> Result(Int, String) {
 }
 
 fn meta_bool(key: MetadataKey, meta: Dynamic, default: Bool) -> Bool {
-  map_get(key, meta, to_dynamic(default))
+  map_get(key, meta, term.to_dynamic(default))
   |> decode.run(decode.bool)
   |> result.unwrap(default)
 }
 
 fn meta_int(key: MetadataKey, meta: Dynamic, default: Int) -> Int {
-  map_get(key, meta, to_dynamic(default))
+  map_get(key, meta, term.to_dynamic(default))
   |> decode.run(decode.int)
   |> result.unwrap(default)
 }
 
 fn meta_string(key: MetadataKey, meta: Dynamic, default: String) -> String {
-  map_get(key, meta, to_dynamic(default))
+  map_get(key, meta, term.to_dynamic(default))
   |> decode.run(decode.string)
   |> result.unwrap(default)
 }
@@ -930,15 +936,15 @@ fn save_bytes(path: String, bytes: BitArray) -> Result(Nil, String) {
 fn instance() -> Dynamic {
   let lock = #(atom.create("albedo_active_output"), Instance)
   case pinned.get(instance_pin(), "instance") {
-    Ok(id) -> to_dynamic(id)
+    Ok(id) -> term.to_dynamic(id)
     Error(Nil) ->
       trans(#(lock, process.self()), fn() {
         case pinned.get(instance_pin(), "instance") {
-          Ok(id) -> to_dynamic(id)
+          Ok(id) -> term.to_dynamic(id)
           Error(Nil) -> {
             let id = crypto.strong_random_bytes(16)
             pinned.put(instance_pin(), "instance", id)
-            to_dynamic(id)
+            term.to_dynamic(id)
           }
         }
       })
@@ -1002,23 +1008,23 @@ fn guarded(run: fn() -> Result(a, String)) -> Result(a, String) {
 }
 
 fn directory(home: String) -> String {
-  join(home, "active-output")
+  albedo_file.join(home, "active-output")
 }
 
 fn data_path(home: String, id: String) -> String {
-  join(directory(home), id <> ".data")
+  albedo_file.join(directory(home), id <> ".data")
 }
 
 fn meta_path(home: String, id: String) -> String {
-  join(directory(home), id <> ".meta")
+  albedo_file.join(directory(home), id <> ".meta")
 }
 
 fn usage_path(home: String) -> String {
-  join(directory(home), "usage.etf")
+  albedo_file.join(directory(home), "usage.etf")
 }
 
 fn draft_path(home: String, session: String) -> String {
-  join(directory(home), "draft-" <> session <> ".json")
+  albedo_file.join(directory(home), "draft-" <> session <> ".json")
 }
 
 fn valid_session(session: String) -> Bool {
@@ -1069,18 +1075,6 @@ type MetadataKey {
 @external(erlang, "global", "trans")
 fn trans(id: #(key, Pid), run: fn() -> a) -> a
 
-fn join(directory: String, name: String) -> String {
-  albedo_file.join(directory, name)
-}
-
-fn extension(name: String) -> String {
-  albedo_file.extension(name)
-}
-
-fn rootname(name: String) -> String {
-  albedo_file.rootname(name)
-}
-
 fn list_dir(directory: String) -> Result(List(String), file_info.Error) {
   file_info.list(directory)
 }
@@ -1089,16 +1083,8 @@ fn is_dir(path: String) -> Bool {
   albedo_file.is_directory(path)
 }
 
-fn is_file(path: String) -> Bool {
-  albedo_file.is_file(path)
-}
-
 fn read_file(path: String) -> Result(BitArray, Nil) {
   albedo_file.read(path)
-}
-
-fn delete(path: String) -> Nil {
-  albedo_file.delete(path)
 }
 
 @external(erlang, "file", "open")
@@ -1133,7 +1119,3 @@ fn binary_to_charlist(text: String) -> Dynamic
 
 @external(erlang, "gleam_stdlib", "identity")
 fn unsafe_text(bytes: BitArray) -> String
-
-fn to_dynamic(value: a) -> Dynamic {
-  term.to_dynamic(value)
-}

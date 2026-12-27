@@ -152,13 +152,16 @@ fn recover_captures(
   use running <- result.try(shell_commands_sql.recover_captures(db:))
   list.try_each(running, fn(row) {
     let path = capture_path(root, row.session, row.id)
-    case file_size(path) {
+    case shell_capture.size(path) {
       Error("missing") -> Ok(Nil)
       Error(error) -> Error(error)
       Ok(size) -> {
-        use kept <- result.try(complete(path, int.min(size, row.output_bytes)))
+        use kept <- result.try(shell_capture.complete(
+          path,
+          int.min(size, row.output_bytes),
+        ))
         use _ <- result.try(case kept < size {
-          True -> truncate(path, kept)
+          True -> shell_capture.truncate(path, kept)
           False -> Ok(Nil)
         })
         shell_commands_sql.save_recovered_capture(
@@ -176,20 +179,20 @@ fn recover_captures(
 /// Removes capture files no row names: a crash between a session's deletion
 /// and its files' removal, or a fork whose transaction did not commit.
 fn sweep_captures(db: sqlight.Connection, root: String) -> Result(Nil, String) {
-  use sessions <- result.try(entries(root))
+  use sessions <- result.try(shell_capture.entries(root))
   list.try_each(sessions, fn(session) {
-    use names <- result.try(entries(root <> "/" <> session))
+    use names <- result.try(shell_capture.entries(root <> "/" <> session))
     use kept <- result.try(shell_commands_sql.sweep_captures(
       db: db,
       session: session,
     ))
     case kept {
-      [] -> remove(root <> "/" <> session)
+      [] -> shell_capture.remove(root <> "/" <> session)
       _ ->
         list.try_each(names, fn(name) {
           case list.contains(kept, name) {
             True -> Ok(Nil)
-            False -> remove(capture_path(root, session, name))
+            False -> shell_capture.remove(capture_path(root, session, name))
           }
         })
     }
@@ -429,12 +432,15 @@ fn append_running_in(
       )
     False -> current.output
   }
+  let bytes = <<text:utf8>>
   use _ <- result.try(case capture_root(db) {
     Some(root) ->
-      write_at(capture_path(root, session, id), current.output_bytes, <<
-        text:utf8,
-      >>)
-    None -> insert_chunks(db, session, id, current.output_bytes, <<text:utf8>>)
+      shell_capture.write_at(
+        capture_path(root, session, id),
+        current.output_bytes,
+        bytes,
+      )
+    None -> insert_chunks(db, session, id, current.output_bytes, bytes)
   })
   use _ <- result.try(shell_commands_sql.append(
     db: db,
@@ -487,7 +493,7 @@ fn insert_chunks(
 fn capture_root(db: sqlight.Connection) -> Option(String) {
   case schema.main_database_path(db) {
     Ok("") | Error(_) -> None
-    Ok(file) -> Some(directory_of(file) <> "/shell-output")
+    Ok(file) -> Some(albedo_file.dirname(file) <> "/shell-output")
   }
 }
 
@@ -503,7 +509,9 @@ pub fn sync(
   session: String,
   id: String,
 ) -> Result(Nil, String) {
-  with_root(ledger, fn(root) { sync_file(capture_path(root, session, id)) })
+  with_root(ledger, fn(root) {
+    shell_capture.sync(capture_path(root, session, id))
+  })
 }
 
 /// Removes a deleted session's capture files, after its rows are gone.
@@ -511,7 +519,7 @@ pub fn remove_session(
   ledger: store.Store,
   session: String,
 ) -> Result(Nil, String) {
-  with_root(ledger, fn(root) { remove(root <> "/" <> session) })
+  with_root(ledger, fn(root) { shell_capture.remove(root <> "/" <> session) })
 }
 
 fn with_root(
@@ -523,46 +531,6 @@ fn with_root(
     Ok(None) -> Ok(Nil)
     Error(error) -> Error(error)
   }
-}
-
-fn directory_of(path: String) -> String {
-  albedo_file.dirname(path)
-}
-
-fn write_at(path: String, offset: Int, bytes: BitArray) -> Result(Nil, String) {
-  shell_capture.write_at(path, offset, bytes)
-}
-
-fn read_at(path: String, offset: Int, length: Int) -> Result(BitArray, String) {
-  shell_capture.read_at(path, offset, length)
-}
-
-fn file_size(path: String) -> Result(Int, String) {
-  shell_capture.size(path)
-}
-
-fn complete(path: String, size: Int) -> Result(Int, String) {
-  shell_capture.complete(path, size)
-}
-
-fn truncate(path: String, size: Int) -> Result(Nil, String) {
-  shell_capture.truncate(path, size)
-}
-
-fn sync_file(path: String) -> Result(Nil, String) {
-  shell_capture.sync(path)
-}
-
-fn link(source: String, target: String) -> Result(Nil, String) {
-  shell_capture.link(source, target)
-}
-
-fn remove(path: String) -> Result(Nil, String) {
-  shell_capture.remove(path)
-}
-
-fn entries(path: String) -> Result(List(String), String) {
-  shell_capture.entries(path)
 }
 
 pub fn finish(
@@ -682,7 +650,7 @@ pub fn output(
     use #(bytes, start) <- result.try(case capture_root(db) {
       Some(root) ->
         case
-          read_at(
+          shell_capture.read_at(
             capture_path(root, session, id),
             offset,
             int.min(limit + 4, c.output_bytes - offset),
@@ -1088,10 +1056,10 @@ pub fn copy_in(
       ))
       list.try_each(ids, fn(id) {
         let path = capture_path(root, source, id)
-        case file_size(path) {
+        case shell_capture.size(path) {
           Error("missing") -> Ok(Nil)
           Error(error) -> Error(error)
-          Ok(_) -> link(path, capture_path(root, branch, id))
+          Ok(_) -> shell_capture.link(path, capture_path(root, branch, id))
         }
       })
     }

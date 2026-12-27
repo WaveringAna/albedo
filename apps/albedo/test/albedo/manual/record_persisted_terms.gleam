@@ -262,7 +262,7 @@ fn transcripts() -> Nil {
     "legacy-user-image-single",
     term_codec.encode(#(
       1,
-      tuple([
+      dynamic.array([
         to_dynamic(atom.create("user_image")),
         to_dynamic("one"),
         packed_image,
@@ -274,7 +274,7 @@ fn transcripts() -> Nil {
     "legacy-tool-output",
     term_codec.encode(#(
       1,
-      tuple([
+      dynamic.array([
         to_dynamic(atom.create("tool_output")),
         to_dynamic("call-3"),
         to_dynamic("old"),
@@ -349,7 +349,7 @@ fn cells() -> Nil {
     to_dynamic("2"),
     to_dynamic(True),
   ]
-  let ok = fn(fields) { term_codec.encode(#(1, Ok(tuple(fields)))) }
+  let ok = fn(fields) { term_codec.encode(#(1, Ok(dynamic.array(fields)))) }
   write(
     "cell",
     "legacy-8",
@@ -598,11 +598,8 @@ fn write(family: String, name: String, bytes: BitArray) -> Nil {
 }
 
 fn encode_tuple(fields: List(Dynamic)) -> BitArray {
-  term_codec.encode(tuple(fields))
+  term_codec.encode(dynamic.array(fields))
 }
-
-@external(erlang, "erlang", "list_to_tuple")
-fn tuple(fields: List(Dynamic)) -> Dynamic
 
 @external(erlang, "gleam_stdlib", "identity")
 fn to_dynamic(value: a) -> Dynamic

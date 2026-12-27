@@ -26,10 +26,6 @@ pub type Declared {
 pub type Refusal =
   #(Int, String, String)
 
-fn null() -> Dynamic {
-  settings_store.null()
-}
-
 fn object(fields: List(#(String, Dynamic))) -> Dynamic {
   dynamic.properties(
     list.map(fields, fn(field) { #(dynamic.string(field.0), field.1) }),
@@ -57,7 +53,7 @@ pub fn project(declared: List(Declared), document: Dynamic) -> Dynamic {
               saved |> result.unwrap(dynamic.properties([])),
             )
           {
-            Ok(_) -> null()
+            Ok(_) -> settings_store.null()
             Error(reason) -> dynamic.string(reason)
           }
           object([
@@ -83,14 +79,15 @@ pub fn project(declared: List(Declared), document: Dynamic) -> Dynamic {
 }
 
 fn field_value(field: Field, values: Dict(String, Dynamic)) -> Dynamic {
+  let null = settings_store.null()
   let saved = dict.get(values, field.key)
   let #(kind, default, minimum, maximum, value) = case field.kind {
-    Info(read) -> #("info", null(), null(), null(), dynamic.string(read()))
+    Info(read) -> #("info", null, null, null, dynamic.string(read()))
     Toggle(default) -> #(
       "boolean",
       dynamic.bool(default),
-      null(),
-      null(),
+      null,
+      null,
       saved_as(saved, decode.bool, dynamic.bool),
     )
     Whole(default, minimum, maximum) -> #(
@@ -103,8 +100,8 @@ fn field_value(field: Field, values: Dict(String, Dynamic)) -> Dynamic {
     Text(default) -> #(
       "text",
       optional(default, dynamic.string),
-      null(),
-      null(),
+      null,
+      null,
       saved_as(saved, decode.string, dynamic.string),
     )
     Capped(default, minimum, maximum) -> #(
@@ -114,8 +111,8 @@ fn field_value(field: Field, values: Dict(String, Dynamic)) -> Dynamic {
       dynamic.int(maximum),
       saved_as(saved, decode.int, dynamic.int),
     )
-    Pairs -> #("map", null(), null(), null(), names(saved))
-    Choices(..) -> #("choices", null(), null(), null(), names(saved))
+    Pairs -> #("map", null, null, null, names(saved))
+    Choices(..) -> #("choices", null, null, null, names(saved))
   }
   let #(rows, options, options_from) = case field.kind {
     Choices(rows, fixed, from) -> #(
@@ -130,7 +127,7 @@ fn field_value(field: Field, values: Dict(String, Dynamic)) -> Dynamic {
       dynamic.list(list.map(fixed, dynamic.string)),
       dynamic.string(from),
     )
-    _ -> #(null(), null(), null())
+    _ -> #(null, null, null)
   }
   object([
     #("key", dynamic.string(field.key)),
@@ -175,7 +172,7 @@ fn saved_as(
 fn optional(value: Option(a), encode: fn(a) -> Dynamic) -> Dynamic {
   case value {
     Some(value) -> encode(value)
-    None -> null()
+    None -> settings_store.null()
   }
 }
 

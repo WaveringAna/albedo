@@ -8,16 +8,8 @@ import albedo_file
 import gleam/dynamic/decode
 import gleam/json
 
-fn home(run: fn(String) -> Nil) -> Nil {
-  sdk_c_support.home(run)
-}
-
-fn mode(path: String) -> Int {
-  sdk_c_support.mode(path)
-}
-
 pub fn bedrock_cache_preserves_entries_and_ignores_non_objects_test() -> Nil {
-  home(fn(home) {
+  sdk_c_support.home(fn(home) {
     let name = "bedrock-inference-profiles.json"
     assert albedo_file.write_private(albedo_file.join(home, name), <<"[]":utf8>>)
       == Ok(Nil)
@@ -26,7 +18,7 @@ pub fn bedrock_cache_preserves_entries_and_ignores_non_objects_test() -> Nil {
     profiles.save(home, "second", "model-two")
     assert profiles.saved(home, "first") == Ok("model-one")
     assert profiles.saved(home, "second") == Ok("model-two")
-    assert mode(home <> "/" <> name) == 384
+    assert sdk_c_support.mode(home <> "/" <> name) == 384
     assert albedo_file.write_private(albedo_file.join(home, name), <<
         "{\"unknown\":{\"nested\":[1,true,null]}}":utf8,
       >>)
@@ -42,19 +34,11 @@ pub fn bedrock_cache_preserves_entries_and_ignores_non_objects_test() -> Nil {
 }
 
 pub fn unreadable_existing_cache_is_not_replaced_test() -> Nil {
-  use home <- home
-  unreadable_cache(home)
-}
-
-fn unreadable_cache(home: String) -> Nil {
+  use home <- sdk_c_support.home
   sdk_c_support.unreadable_cache(home)
 }
 
 pub fn codex_migrates_legacy_unicode_home_cache_test() -> Nil {
-  use home <- home
-  codex_legacy(home)
-}
-
-fn codex_legacy(home: String) -> Nil {
+  use home <- sdk_c_support.home
   sdk_c_support.codex_legacy(home)
 }

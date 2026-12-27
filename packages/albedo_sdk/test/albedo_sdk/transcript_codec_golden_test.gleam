@@ -36,20 +36,21 @@ pub fn packed_rows_are_byte_identical_test() -> Nil {
   list.each(inputs, fn(entry) {
     let key = "pack." <> entry.0
     let packed = transcript_codec.pack(entry.1)
-    assert #(key, hex(packed)) == #(key, value(golden, key))
+    assert #(key, digest.hex(packed)) == #(key, value(golden, key))
     // Every packed row decodes, and packs back to the same bytes.
     let repacked =
       transcript_codec.unpack(packed, read)
-      |> result.map(fn(input) { hex(transcript_codec.pack(input)) })
-    assert #(key, repacked) == #(key, Ok(hex(packed)))
+      |> result.map(fn(input) { digest.hex(transcript_codec.pack(input)) })
+    assert #(key, repacked) == #(key, Ok(digest.hex(packed)))
   })
-  assert hex(transcript_codec.pack_fit("note", hash(), stored()))
+  assert digest.hex(transcript_codec.pack_fit("note", hash(), stored()))
     == value(golden, "pack_fit")
   let listed =
     list.filter_map(["user", "user_image", "tool_image"], fn(name) {
       list.key_find(inputs, name)
     })
-  assert hex(transcript_codec.pack_list(listed)) == value(golden, "pack_list")
+  assert digest.hex(transcript_codec.pack_list(listed))
+    == value(golden, "pack_list")
 }
 
 pub fn tool_images_elide_as_before_test() -> Nil {
@@ -59,7 +60,7 @@ pub fn tool_images_elide_as_before_test() -> Nil {
   let assert Ok(#(id, row, hashes)) =
     transcript_codec.elide_tool_images(transcript_codec.pack(tool))
   assert id == value(golden, "elide.id")
-  assert hex(row) == value(golden, "elide.row")
+  assert digest.hex(row) == value(golden, "elide.row")
   assert joined(hashes) == value(golden, "elide.hashes")
   let assert Ok(plain) = list.key_find(inputs, "tool_plain")
   assert transcript_codec.elide_tool_images(transcript_codec.pack(plain))
@@ -73,14 +74,17 @@ pub fn fingerprints_and_image_store_match_test() -> Nil {
     coerce(dict.from_list([#(atom.create("k"), stored())])),
     coerce(types.ToolOutput("i", "t", [inline(), stored()])),
   ]
-  assert hex(term_codec.encode_deterministic(image_codec.canonical(term)))
+  assert digest.hex(
+      term_codec.encode_deterministic(image_codec.canonical(term)),
+    )
     == value(golden, "canonical")
   let assert Ok(legacy) = bit_array.base16_decode(value(golden, "legacy"))
   assert image_codec.legacy_fingerprint(term)
     == Ok(digest.hex(digest.sha256(legacy)))
   let assert Ok(two) = list.key_find(inputs(), "user_images")
   let #(split, blobs) = image_codec.externalize(two, read)
-  assert hex(transcript_codec.pack(split)) == value(golden, "externalize.row")
+  assert digest.hex(transcript_codec.pack(split))
+    == value(golden, "externalize.row")
   assert joined(list.map(blobs, fn(blob) { blob.0 }))
     == value(golden, "externalize.blobs")
   assert joined(
@@ -96,15 +100,17 @@ pub fn stored_rows_decode_as_before_test() -> Nil {
       bit_array.base16_decode(value(golden, "row." <> name))
     let unpacked =
       transcript_codec.unpack(bytes, read)
-      |> result.map(fn(input) { hex(transcript_codec.pack(input)) })
+      |> result.map(fn(input) { digest.hex(transcript_codec.pack(input)) })
     let fit =
       transcript_codec.unpack_fit(bytes, read)
       |> result.map(fn(fit: transcript.ImageFit) {
-        hex(transcript_codec.pack_fit(fit.note, fit.source, fit.image))
+        digest.hex(transcript_codec.pack_fit(fit.note, fit.source, fit.image))
       })
     let listed =
       transcript_codec.unpack_list(bytes, read)
-      |> result.map(fn(inputs) { hex(transcript_codec.pack_list(inputs)) })
+      |> result.map(fn(inputs) {
+        digest.hex(transcript_codec.pack_list(inputs))
+      })
     let observed = [
       #("unpack", outcome(unpacked)),
       #("unpack_fit", outcome(fit)),
@@ -163,7 +169,7 @@ pub fn clips_with_options_take_their_own_layout_test() -> Nil {
         ),
       ]),
     ))
-  assert hex(packed) == value(golden, "pack.tool_clip_fps")
+  assert digest.hex(packed) == value(golden, "pack.tool_clip_fps")
   let assert Ok(types.ToolOutput(_, _, [loaded])) =
     transcript_codec.unpack(packed, read)
   assert types.clip_fps(loaded) == option.Some(5.0)
@@ -324,10 +330,6 @@ fn joined(hashes: List(String)) -> String {
     [] -> "-"
     _ -> string.join(hashes, ",")
   }
-}
-
-fn hex(bytes: BitArray) -> String {
-  digest.hex(bytes)
 }
 
 fn golden() -> Dict(String, String) {

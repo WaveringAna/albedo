@@ -165,12 +165,13 @@ pub fn upstream(
       use account <- result.try(
         pool.current() |> result.map_error(types.InvalidRequest),
       )
-      served(slot, #(account, None))
+      accounts.served(slot, #(account, None))
       let observed =
         Pool(..pool, mark: fn(account, limit) {
           let marked = pool.mark(account, limit)
           case marked {
-            Some(Recorded(summary)) -> served(slot, #(account, Some(summary)))
+            Some(Recorded(summary)) ->
+              accounts.served(slot, #(account, Some(summary)))
             _ -> Nil
           }
           marked
@@ -181,15 +182,15 @@ pub fn upstream(
         False -> Budget(..budget(), hops: 0, waits: list.length(waits))
       }
       stream(observed, account, request, on_event, budget, fn(account) {
-        served(slot, #(account, None))
+        accounts.served(slot, #(account, None))
       })
     },
     fn(error) {
-      let #(account, summary) = last_served(slot, #(first, None))
+      let #(account, summary) = accounts.last_served(slot, #(first, None))
       explain(account, error, summary)
     },
     fn() {
-      case string.trim(label(last_served(slot, #(first, None)).0)) {
+      case string.trim(label(accounts.last_served(slot, #(first, None)).0)) {
         "" -> None
         account -> Some(account)
       }
@@ -362,11 +363,3 @@ type Slot
 
 @external(erlang, "erlang", "make_ref")
 fn new_slot() -> Slot
-
-fn served(slot: Slot, account: account) -> Nil {
-  accounts.served(slot, account)
-}
-
-fn last_served(slot: Slot, first: account) -> account {
-  accounts.last_served(slot, first)
-}

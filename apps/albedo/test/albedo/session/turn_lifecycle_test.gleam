@@ -22,14 +22,6 @@ import gleam/list
 import gleam/option.{None}
 import gleam/string
 
-fn suspend(pid: Pid) -> Nil {
-  ownership_support.suspend(pid)
-}
-
-fn resume(pid: Pid) -> Nil {
-  ownership_support.resume(pid)
-}
-
 fn queue_length(pid: Pid) -> Int {
   process_info(pid, atom.create("message_queue_len")).1
 }
@@ -64,13 +56,13 @@ pub fn a_cancelled_preparation_does_not_cancel_the_next_input_test() -> Nil {
   let harness = h.start([h.text("next input completed")], [])
   let pid = runtime_pid(harness.host)
   let before = queue_length(pid)
-  suspend(pid)
+  ownership_support.suspend(pid)
   let cancelled = h.say(harness, "cancel before preparation")
   await_queue(pid, before + 1, 10_000)
   let assert Ok(session.Cancelled) =
     session.cancel_input(harness.session, cancelled, None)
   let _ = h.say(harness, "next input")
-  resume(pid)
+  ownership_support.resume(pid)
   h.idle(harness, 20_000)
   let kept = list.map(h.transcript(harness), h.describe)
   assert list.any(kept, string.contains(_, "next input completed"))

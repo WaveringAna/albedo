@@ -5,6 +5,7 @@
 import albedo_file
 import albedo_file/info as file_info
 import albedo_protect
+import gleam/bit_array
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -71,7 +72,7 @@ pub fn complete(path: String, size: Int) -> Result(Int, String) {
 /// The length of the longest prefix of `bytes` that does not end inside a
 /// UTF-8 sequence that `bytes` cuts off.
 pub fn complete_length(bytes: BitArray) -> Int {
-  let length = byte_size(bytes)
+  let length = bit_array.byte_size(bytes)
   complete_from(bytes, length, length - 1)
 }
 
@@ -250,9 +251,6 @@ fn erlang_truncate(device: Device) -> Dynamic
 
 @external(erlang, "file", "sync")
 fn sync_device(device: Device) -> Dynamic
-
-@external(erlang, "erlang", "byte_size")
-fn byte_size(bytes: BitArray) -> Int
 
 @external(erlang, "binary", "at")
 fn binary_at(bytes: BitArray, at: Int) -> Int

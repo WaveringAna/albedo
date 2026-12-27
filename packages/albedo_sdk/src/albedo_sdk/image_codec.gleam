@@ -327,7 +327,7 @@ fn canonical_parts(term: Dynamic, tags: Dynamic) -> Dynamic {
     | _, Ok(#("user_image", _)), _
     -> hashed(term)
     _, _, Ok(elements) ->
-      list_to_tuple(list.map(elements, canonical_parts(_, tags)))
+      dynamic.array(list.map(elements, canonical_parts(_, tags)))
     _, _, Error(Nil) -> hashed(term)
   }
 }
@@ -379,7 +379,7 @@ fn transform(
         Ok(_), Ok(image) ->
           transform(image, replace)
           |> result.map(fn(image) {
-            list_to_tuple([
+            dynamic.array([
               atom.to_dynamic(atom.create("user_image")),
               text,
               image,
@@ -399,7 +399,7 @@ fn transform(
             replace(#(mime, payload, width, height, bytes)),
           )
           use fields <- result.map(term_codec.tuple(image))
-          list_to_tuple([
+          dynamic.array([
             atom.to_dynamic(atom.create("clip")),
             ..list.append(list.drop(fields, 1), [options])
           ])
@@ -427,7 +427,7 @@ fn transform_elements(
     Result(Dynamic, Nil),
 ) -> Result(Dynamic, Nil) {
   use elements <- result.try(term_codec.tuple(tuple))
-  list.try_map(elements, transform(_, replace)) |> result.map(list_to_tuple)
+  list.try_map(elements, transform(_, replace)) |> result.map(dynamic.array)
 }
 
 fn single(value: Dynamic) -> Result(Dynamic, Nil) {
@@ -568,9 +568,6 @@ fn binary_text(value: Dynamic) -> Result(String, Nil) {
 fn integer(value: Dynamic) -> Result(Int, Nil) {
   decode.run(value, decode.int) |> result.replace_error(Nil)
 }
-
-@external(erlang, "erlang", "list_to_tuple")
-fn list_to_tuple(elements: List(Dynamic)) -> Dynamic
 
 @external(erlang, "erlang", "is_list")
 fn is_list(value: Dynamic) -> Bool

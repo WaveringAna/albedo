@@ -589,10 +589,6 @@ fn native_order(
 @external(erlang, "gleam_stdlib", "identity")
 fn raw(account: Dict(String, Dynamic)) -> Dynamic
 
-fn remember(scope: String, session: String, identity: String) -> Nil {
-  accounts.remember(scope, session, identity)
-}
-
 pub fn native_order_only_reads_identity_for_usable_sticky_accounts_test() -> Nil {
   let account = dict.from_list([#("access", dynamic.string("unread token"))])
   let no_identity = fn(_) {
@@ -600,7 +596,7 @@ pub fn native_order_only_reads_identity_for_usable_sticky_accounts_test() -> Nil
   }
   native_order("identity-contract", [account], "unpinned", no_identity)
   |> should.equal([account])
-  let _ = remember("identity-contract", "pinned", "chosen")
+  let _ = accounts.remember("identity-contract", "pinned", "chosen")
   let limited =
     dict.insert(
       account,
@@ -650,7 +646,7 @@ pub fn failover_starts_on_the_first_ready_account_and_keeps_the_session_test() -
     two,
   ])
   |> should.equal(["two", "one"])
-  remember(scope, "b", "two")
+  accounts.remember(scope, "b", "two")
   // One is ready again: a new session starts there, session b stays on two.
   listed(credential_store.Failover, scope, "b", [one, two])
   |> should.equal(["two", "one"])
@@ -666,7 +662,7 @@ pub fn spread_starts_each_new_session_on_the_next_account_test() -> Nil {
   let assign = fn(session) {
     let assert [first, ..] =
       listed(credential_store.Spread, scope, session, pool)
-    remember(scope, session, first)
+    accounts.remember(scope, session, first)
     first
   }
   list.map(["a", "b", "c", "d"], assign)
@@ -679,7 +675,7 @@ pub fn spread_starts_each_new_session_on_the_next_account_test() -> Nil {
   let limited = [member("one"), limited_member("two", later), member("three")]
   let assert ["three", "one", "two"] =
     listed(credential_store.Spread, scope, "b", limited)
-  remember(scope, "b", "three")
+  accounts.remember(scope, "b", "three")
   listed(credential_store.Spread, scope, "b", pool)
   |> list.first
   |> should.equal(Ok("three"))
@@ -691,7 +687,7 @@ pub fn forgetting_sessions_and_accounts_clears_their_entries_test() -> Nil {
   let scope = "forget-" <> int.to_string(unique())
   let session = "session-" <> int.to_string(unique())
   let pool = [member("one"), member("two")]
-  remember(scope, session, "two")
+  accounts.remember(scope, session, "two")
   listed(credential_store.Failover, scope, session, pool)
   |> should.equal(["two", "one"])
   accounts.forget_session(session)
@@ -699,7 +695,7 @@ pub fn forgetting_sessions_and_accounts_clears_their_entries_test() -> Nil {
   |> should.equal(["one", "two"])
   // Two was given out last, so spread starts the next session on one; once
   // one is signed out and back, it counts as never given.
-  remember(scope, "other-" <> session, "one")
+  accounts.remember(scope, "other-" <> session, "one")
   listed(credential_store.Spread, scope, "new-" <> session, pool)
   |> should.equal(["two", "one"])
   accounts.forget_account("one")

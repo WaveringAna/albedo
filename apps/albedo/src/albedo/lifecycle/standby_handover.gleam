@@ -60,9 +60,9 @@ fn serve(base: String) -> Nil {
   let key = binary_part(digest, 0, 16)
   let paths =
     Paths(
-      record: join(base, key <> ".json"),
-      socket: join(base, key <> "-" <> pid <> ".sock"),
-      log: join(base, key <> "-" <> pid <> ".log"),
+      record: albedo_file.join(base, key <> ".json"),
+      socket: albedo_file.join(base, key <> "-" <> pid <> ".sock"),
+      log: albedo_file.join(base, key <> "-" <> pid <> ".log"),
     )
   let log = case open_log(paths.log, [Append, Raw, Binary]) {
     Ok(log) -> log
@@ -707,10 +707,6 @@ fn set_cwd(path: String) -> Dynamic
 
 @external(erlang, "binary", "part")
 fn binary_part(text: String, start: Int, length: Int) -> String
-
-fn join(directory: String, name: String) -> String {
-  albedo_file.join(directory, name)
-}
 
 @external(erlang, "erlang", "processes")
 fn processes() -> List(Pid)

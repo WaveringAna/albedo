@@ -880,7 +880,10 @@ fn runner(workspace: location.Location) -> Result(#(Runner, String), Failure) {
   case workspace {
     location.Local(path) -> {
       let dir = folders.local_path(path)
-      use <- bool.guard(!is_directory(dir), Error(Unavailable(missing(dir))))
+      use <- bool.guard(
+        !albedo_file.is_directory(dir),
+        Error(Unavailable(missing(dir))),
+      )
       let shell = vcs.local()
       Ok(#(
         Runner(
@@ -1332,8 +1335,4 @@ fn count_lines(
     }
     Error(Nil) -> Error(Nil)
   }
-}
-
-fn is_directory(path: String) -> Bool {
-  albedo_file.is_directory(path)
 }

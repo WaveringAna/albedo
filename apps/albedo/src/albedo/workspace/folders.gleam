@@ -278,7 +278,7 @@ fn open(path: String, route: Route) -> Result(#(Machine, String), Failure) {
           fn(path) { path },
         )
       let dir = location.normalise_absolute_path(expand(path, machine.home))
-      case is_directory(dir) {
+      case albedo_file.is_directory(dir) {
         True -> Ok(#(machine, dir))
         False -> Error(missing(dir))
       }
@@ -811,10 +811,6 @@ fn child(dir: String, name: String) -> String {
 
 fn home() -> String {
   albedo_env.lookup("HOME") |> option.unwrap("/")
-}
-
-fn is_directory(path: String) -> Bool {
-  albedo_file.is_directory(path)
 }
 
 /// Every entry of `dir`, none when it cannot be read. A name that is not

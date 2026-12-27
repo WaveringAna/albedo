@@ -68,8 +68,8 @@ pub fn local_paths_in(
   override: Option(String),
 ) -> Result(#(String, String), Missing) {
   let script = absname(script)
-  let root = dirname(script)
-  let development = join(root, ".venv/bin/python")
+  let root = albedo_file.dirname(script)
+  let development = albedo_file.join(root, ".venv/bin/python")
   let path = case override {
     Some(path) ->
       case string.starts_with(path, "/") {
@@ -97,7 +97,7 @@ pub fn local_paths_in(
 fn checkout_python(root: String, python: String) -> Result(String, Missing) {
   let versions = {
     use requirement <- result.try(
-      setting(join(root, "pyproject.toml"), ["requires-python"]),
+      setting(albedo_file.join(root, "pyproject.toml"), ["requires-python"]),
     )
     use floor <- result.try(case string.split(requirement, "\"") {
       ["", ">=" <> floor, ""] -> Ok(floor)
@@ -105,7 +105,10 @@ fn checkout_python(root: String, python: String) -> Result(String, Missing) {
     })
     use #(minimum_major, minimum_minor) <- result.try(major_minor(floor))
     use version <- result.try(
-      setting(join(root, ".venv/pyvenv.cfg"), ["version_info", "version"]),
+      setting(albedo_file.join(root, ".venv/pyvenv.cfg"), [
+        "version_info",
+        "version",
+      ]),
     )
     use #(major, minor) <- result.map(major_minor(version))
     let stale =
@@ -157,7 +160,7 @@ fn major_minor(version: String) -> Result(#(Int, Int), Nil) {
 /// Python and the bridge beside the packaged kernel script.
 pub fn paths() -> Result(#(String, String), Missing) {
   use #(python, script) <- result.map(local_paths())
-  #(python, join(dirname(script), "albedo_bridge.py"))
+  #(python, albedo_file.join(albedo_file.dirname(script), "albedo_bridge.py"))
 }
 
 /// Python and the bridge of the newest saved tree, when there is one and it
@@ -166,12 +169,15 @@ pub fn fallback_paths() -> Result(#(String, String), Nil) {
   use #(python, script) <- result.try(
     local_paths() |> result.replace_error(Nil),
   )
-  use named <- result.try(albedo_file.read(join(good_root(), "good")))
+  use named <- result.try(
+    albedo_file.read(albedo_file.join(good_root(), "good")),
+  )
   use named <- result.try(bit_array.to_string(named))
   let saved = string.trim(named)
-  let bridge = join(join(good_root(), saved), "albedo_bridge.py")
+  let bridge = join_all(good_root(), [saved, "albedo_bridge.py"])
   case
-    albedo_file.is_regular(bridge) && digest(dirname(script)) != Some(saved)
+    albedo_file.is_regular(bridge)
+    && digest(albedo_file.dirname(script)) != Some(saved)
   {
     True -> Ok(#(python, bridge))
     False -> Error(Nil)
@@ -192,7 +198,7 @@ pub fn claim_in(
   bridge: String,
   run_dir: String,
 ) -> Result(Nil, String) {
-  let tree = dirname(bridge)
+  let tree = albedo_file.dirname(bridge)
   let claimed =
     albedo_file.with_lock(root, albedo_file.Forever, fn() {
       case albedo_file.is_regular(bridge) {
@@ -200,11 +206,14 @@ pub fn claim_in(
         True -> {
           let marker = claim_path(root, run_dir)
           use _ <- result.try(
-            written(ensure_dir(marker), "make " <> dirname(marker))
+            written(ensure_dir(marker), "make " <> albedo_file.dirname(marker))
             |> result.map_error(describe),
           )
           written(
-            file_write(marker, bit_array.from_string(basename(tree))),
+            file_write(
+              marker,
+              bit_array.from_string(albedo_file.basename(tree)),
+            ),
             "write " <> marker,
           )
           |> result.map_error(describe)
@@ -230,16 +239,18 @@ pub fn release_in(root: String, run_dir: String) -> Nil {
 }
 
 fn claim_path(root: String, run_dir: String) -> String {
-  join_all(root, [claims_dir, basename(run_dir)])
+  join_all(root, [claims_dir, albedo_file.basename(run_dir)])
 }
 
 /// The saved trees that kernels claim.
 fn claimed(root: String) -> List(String) {
-  let claims = join(root, claims_dir)
+  let claims = albedo_file.join(root, claims_dir)
   case file_info.list(claims) {
     Ok(names) ->
       list.filter_map(names, fn(name) {
-        use bytes <- result.try(albedo_file.read(join(claims, name)))
+        use bytes <- result.try(
+          albedo_file.read(albedo_file.join(claims, name)),
+        )
         use text <- result.map(bit_array.to_string(bytes))
         string.trim(text)
       })
@@ -257,7 +268,8 @@ fn describe(saved: Saved) -> String {
 /// Whether a bridge path is in the daemon's own tree, not a saved copy.
 pub fn primary(bridge: String) -> Bool {
   case local_paths() {
-    Ok(#(_, script)) -> dirname(script) == dirname(bridge)
+    Ok(#(_, script)) ->
+      albedo_file.dirname(script) == albedo_file.dirname(bridge)
     Error(_) -> True
   }
 }
@@ -268,7 +280,7 @@ pub fn primary(bridge: String) -> Bool {
 pub fn keep(bridge: String, bundle: String) -> Nil {
   use <- bool.guard(when: !primary(bridge), return: Nil)
   process.spawn_unlinked(fn() {
-    case save_in(good_root(), dirname(bridge), bundle) {
+    case save_in(good_root(), albedo_file.dirname(bridge), bundle) {
       Ok(Nil) -> Nil
       Error(reason) ->
         log.warning("albedo_python: kernel tree save failed: " <> reason)
@@ -286,7 +298,9 @@ pub fn digest(root: String) -> Option(String) {
     list.sort(files, compare_parts)
     |> list.try_fold(crypto.new_hasher(crypto.Sha256), fn(hasher, parts) {
       let relative = string.join(parts, "/")
-      use bytes <- result.map(albedo_file.read(join(root, relative)))
+      use bytes <- result.map(
+        albedo_file.read(albedo_file.join(root, relative)),
+      )
       hasher
       |> crypto.hash_chunk(<<relative:utf8>>)
       |> crypto.hash_chunk(bytes)
@@ -340,7 +354,7 @@ fn compare_parts(left: List(String), right: List(String)) -> Order {
 }
 
 fn good_root() -> String {
-  absname(join(settings.home(), "kernel-bundles"))
+  absname(albedo_file.join(settings.home(), "kernel-bundles"))
 }
 
 type Saved {
@@ -359,13 +373,13 @@ pub fn save_in(
 ) -> Result(Nil, String) {
   let saved = {
     use _ <- result.try(store(root, directory, bundle))
-    let next = join(root, ".good-" <> unique())
+    let next = albedo_file.join(root, ".good-" <> unique())
     use _ <- result.try(written(
       file_write(next, bit_array.from_string(bundle)),
       "write " <> next,
     ))
     use _ <- result.try(written(
-      rename(next, join(root, "good")),
+      rename(next, albedo_file.join(root, "good")),
       "rename " <> next,
     ))
     prune(root, bundle)
@@ -382,14 +396,14 @@ fn store(
   directory: String,
   bundle: String,
 ) -> Result(Nil, Saved) {
-  let target = join(root, bundle)
+  let target = albedo_file.join(root, bundle)
   use <- bool.lazy_guard(when: is_dir(target), return: fn() {
     let _touched = revision.set_modified(target, albedo_clock.system_seconds())
     Ok(Nil)
   })
-  let copy = join(root, ".copy-" <> unique())
+  let copy = albedo_file.join(root, ".copy-" <> unique())
   use _ <- result.try(written(
-    albedo_file.make_parent(join(copy, "x")),
+    albedo_file.make_parent(albedo_file.join(copy, "x")),
     "make " <> copy,
   ))
   use _ <- result.try(copy_tree(directory, copy))
@@ -419,8 +433,8 @@ fn copy_tree(from: String, to: String) -> Result(Nil, Saved) {
     }),
   )
   list.try_each(names, fn(name) {
-    let source = join(from, name)
-    let destination = join(to, name)
+    let source = albedo_file.join(from, name)
+    let destination = albedo_file.join(to, name)
     case name {
       "__pycache__" | ".ruff_cache" | ".venv" -> Ok(Nil)
       _ ->
@@ -473,9 +487,9 @@ fn prune_unclaimed(root: String, keep: String) -> Result(Nil, Saved) {
     scalars.length(name) == 64
     && name != keep
     && !list.contains(claimed, name)
-    && is_dir(join(root, name))
+    && is_dir(albedo_file.join(root, name))
   })
-  |> list.map(fn(name) { #(modified(join(root, name)), name) })
+  |> list.map(fn(name) { #(modified(albedo_file.join(root, name)), name) })
   |> list.sort(fn(a, b) {
     case int.compare(b.0, a.0) {
       order.Eq -> string.compare(b.1, a.1)
@@ -484,7 +498,7 @@ fn prune_unclaimed(root: String, keep: String) -> Result(Nil, Saved) {
   })
   |> list.drop(good_kept)
   |> list.each(fn(old) {
-    let _deleted = albedo_file.delete_tree(join(root, old.1))
+    let _deleted = albedo_file.delete_tree(albedo_file.join(root, old.1))
     Nil
   })
   Ok(Nil)
@@ -512,19 +526,7 @@ fn unique() -> String {
 }
 
 fn join_all(root: String, parts: List(String)) -> String {
-  list.fold(parts, root, join)
-}
-
-fn join(directory: String, name: String) -> String {
-  albedo_file.join(directory, name)
-}
-
-fn dirname(path: String) -> String {
-  albedo_file.dirname(path)
-}
-
-fn basename(path: String) -> String {
-  albedo_file.basename(path)
+  list.fold(parts, root, albedo_file.join)
 }
 
 fn absname(path: String) -> String {

@@ -207,8 +207,8 @@ pub fn ranged_images_equal_full_history_with_later_fits_test() -> Nil {
       [],
       fn(acc, row) { transcript.Continue([row.entry.input, ..acc]) },
     )
-  list.map(reused, fingerprint)
-  |> should.equal([fingerprint(types.UserImage("reuse", [third]))])
+  list.map(reused, compaction.fingerprint)
+  |> should.equal([compaction.fingerprint(types.UserImage("reuse", [third]))])
   // Each fold has returned and its page snapshots have ended, so the lazy
   // readers it handed out must open their own reads. `image_store.bytes` on a
   // host handle falls back to the store, so it is the oracle, not the check.
@@ -232,10 +232,11 @@ pub fn ranged_images_equal_full_history_with_later_fits_test() -> Nil {
       3,
       [],
       fn(acc, row) {
-        transcript.Continue([fingerprint(row.entry.input), ..acc])
+        transcript.Continue([compaction.fingerprint(row.entry.input), ..acc])
       },
     )
-  before |> should.equal([fingerprint(types.UserImage("reuse", [original]))])
+  before
+  |> should.equal([compaction.fingerprint(types.UserImage("reuse", [original]))])
   let assert Ok(_) = history.fork(ledger, [], "session", "branch", 2)
   let assert Ok(branch) =
     stored_history.snapshot(storage.host(ledger), "branch")
@@ -244,8 +245,8 @@ pub fn ranged_images_equal_full_history_with_later_fits_test() -> Nil {
   branch_stats.uncovered_users |> should.equal(2)
   let assert Ok(branch_rows) = conversation.load_sources(ledger, "branch")
   let assert [first, ..] = branch_rows
-  fingerprint(first.entry.input)
-  |> should.equal(fingerprint(types.UserImage("before", [second])))
+  compaction.fingerprint(first.entry.input)
+  |> should.equal(compaction.fingerprint(types.UserImage("before", [second])))
   runtime.stop(host)
   scratch.remove_database(path)
 }
@@ -266,10 +267,6 @@ fn lazy_bytes(input: types.Input) -> List(Result(BitArray, Nil)) {
       types.InlineData(_) | types.HeldData(_) -> Error(Nil)
     }
   })
-}
-
-fn fingerprint(value: a) -> String {
-  compaction.fingerprint(value)
 }
 
 fn commit_fits(

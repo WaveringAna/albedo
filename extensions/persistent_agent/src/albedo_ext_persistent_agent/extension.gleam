@@ -446,7 +446,8 @@ fn asking(node: graph.Node, span: Option(#(Int, Int))) -> String {
     _ -> "Consolidated memory #"
   }
   let when = case span {
-    Some(#(first, last)) -> ", " <> stamp(first) <> " to " <> stamp(last)
+    Some(#(first, last)) ->
+      ", " <> graph.stamp(first) <> " to " <> graph.stamp(last)
     None -> ""
   }
   note.wrap(
@@ -456,10 +457,6 @@ fn asking(node: graph.Node, span: Option(#(Int, Int))) -> String {
       <> when
       <> ". What do you remember from then?",
   )
-}
-
-fn stamp(ms: Int) -> String {
-  graph.stamp(ms)
 }
 
 // ---------------------------------------------------------------------------
@@ -733,7 +730,8 @@ fn span(rows: List(compaction.Row)) -> String {
   let times =
     list.filter_map(rows, fn(item) { option.to_result(row.time(item), Nil) })
   case times, list.last(times) {
-    [first, ..], Ok(last) -> "from " <> stamp(first) <> " to " <> stamp(last)
+    [first, ..], Ok(last) ->
+      "from " <> graph.stamp(first) <> " to " <> graph.stamp(last)
     _, _ -> "at a time the transcript does not record"
   }
 }

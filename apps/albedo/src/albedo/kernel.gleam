@@ -457,10 +457,6 @@ pub fn stop(kernel: Kernel) -> Result(Nil, String) {
   driver.stop(kernel)
 }
 
-fn stop_jobs(kernel: Kernel) -> Result(List(String), String) {
-  driver.stop_jobs(kernel)
-}
-
 fn stop_recorded_native(
   record: link.Record,
   remote: Option(Remote),
@@ -728,18 +724,6 @@ fn paths() -> Result(#(String, String), Error) {
   })
 }
 
-/// The last python tree a fresh local kernel started cleanly from, saved
-/// under the home, when it differs from the daemon's tree as it reads now.
-fn fallback_paths() -> Result(#(String, String), Nil) {
-  python_tree.fallback_paths()
-}
-
-/// Seconds a kernel outlives its last attach: ALBEDO_KERNEL_GRACE_SECONDS,
-/// else an hour.
-fn grace() -> Int {
-  environment.grace()
-}
-
 /// How `open` came by the session's kernel.
 pub type Opened {
   /// The recorded kernel answered: its namespace is the one the session left.
@@ -895,7 +879,7 @@ fn fallback_booter(
   case location.parse(cwd) {
     Ok(location.Remote(..)) -> Error(Nil)
     _ -> {
-      use found <- result.try(fallback_paths())
+      use found <- result.try(python_tree.fallback_paths())
       use #(modules, runs, boot) <- result.map(
         booter_with_spare(store, cwd, host, modules, None, Ok(found))
         |> result.replace_error(Nil),
@@ -1058,7 +1042,7 @@ fn recorded_boot(
     run_dir: record.run_dir,
     kernel: record.kernel,
     token: record.token,
-    grace: grace(),
+    grace: environment.grace(),
     out_seq: record.out_seq,
     owned: record.owned,
     session: record.session,
@@ -1249,7 +1233,7 @@ pub fn upgrade(
       validated |> result.map_error(fn(error) { UpgradeFailure(error, []) }),
     )
     use stopped <- result.try(
-      stop_jobs(old)
+      driver.stop_jobs(old)
       |> result.map_error(fn(reason) { UpgradeFailure(Unavailable(reason), []) }),
     )
     use _ <- result.try(

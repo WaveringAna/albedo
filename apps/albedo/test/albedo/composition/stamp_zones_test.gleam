@@ -9,17 +9,13 @@ import albedo_lcm/graph
 import albedo_property
 import gleam/option.{None, Some}
 
-fn zone(name: String, function: String) -> Nil {
-  sdk_c_support.zone(name, function)
-}
-
 /// Its store writes can outlast eunit's default limit on a loaded CI disk.
 pub fn stamps_match_native_timezone_vectors_test_() -> albedo_property.Timed {
   use <- albedo_property.within(30)
-  zone("America/New_York", "new_york")
-  zone("Asia/Kathmandu", "kathmandu")
-  zone("UTC", "utc")
-  zone("America/St_Johns", "newfoundland")
+  sdk_c_support.zone("America/New_York", "new_york")
+  sdk_c_support.zone("Asia/Kathmandu", "kathmandu")
+  sdk_c_support.zone("UTC", "utc")
+  sdk_c_support.zone("America/St_Johns", "newfoundland")
 }
 
 pub fn new_york() -> Nil {

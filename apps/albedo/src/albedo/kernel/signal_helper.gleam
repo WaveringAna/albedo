@@ -185,7 +185,7 @@ fn open() -> Result(Port, Nil) {
   use #(python, script) <- result.try(
     python_tree.local_paths() |> result.replace_error(Nil),
   )
-  let helper = join(dirname(script), "albedo_signal.py")
+  let helper = albedo_file.join(albedo_file.dirname(script), "albedo_signal.py")
   let executable = process_name(python, charlist.from_string("signal"))
   albedo_protect.attempt(fn() {
     open_port(SpawnExecutable(executable), [
@@ -402,14 +402,6 @@ fn register(name: Atom, pid: Pid) -> Bool
 
 @external(erlang, "erlang", "whereis")
 fn whereis(name: Atom) -> Dynamic
-
-fn join(directory: String, name: String) -> String {
-  albedo_file.join(directory, name)
-}
-
-fn dirname(path: String) -> String {
-  albedo_file.dirname(path)
-}
 
 fn process_name(python: String, role: Charlist) -> String {
   python_name.python(python, charlist.to_string(role))

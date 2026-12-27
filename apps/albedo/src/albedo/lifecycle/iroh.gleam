@@ -454,7 +454,7 @@ pub fn supervise(
 
 fn companion_effects(home: String, port: Int, ingress: Ingress) -> Effects {
   Effects(
-    find: executable,
+    find: iroh_relay.executable,
     spawn: fn(binary, relay) { iroh_companion.spawn(binary, home, port, relay) },
     load: fn() { iroh_grants.load(home) },
     save: fn(grants) { iroh_grants.save(home, grants) },
@@ -997,10 +997,6 @@ fn launch_companion(state: State, binary: Result(String, Nil)) -> State {
     }
     Error(_) -> reconnect(state)
   }
-}
-
-fn executable() -> Result(String, Nil) {
-  iroh_relay.executable()
 }
 
 fn grants(state: State) -> Result(Grants, Refusal) {

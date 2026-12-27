@@ -287,7 +287,7 @@ fn supervise_targets(
             signal_helper.Failed(reason) -> Error(reason)
             signal_helper.Answered(answer) -> termination.answer(answer)
           }
-        Error(missing) -> Error(native.term_text(to_dynamic(missing)))
+        Error(missing) -> Error(native.term_text(term.to_dynamic(missing)))
       }
   }
 }
@@ -341,7 +341,7 @@ fn discover_unknown(
         Some(request <> "\n"),
       )
     }
-    Error(missing) -> Error(native.term_text(to_dynamic(missing)))
+    Error(missing) -> Error(native.term_text(term.to_dynamic(missing)))
   }
 }
 
@@ -470,10 +470,12 @@ fn append_helper_output(
 
 fn helper_exit_error(status: Int, buffer: Result(BitArray, Nil)) -> String {
   let output = case buffer {
-    Ok(kept) -> to_dynamic(kept)
+    Ok(kept) -> term.to_dynamic(kept)
     Error(Nil) -> atom.to_dynamic(atom.create("overflow"))
   }
-  native.term_text(to_dynamic(#(atom.create("helper_exit"), status, output)))
+  native.term_text(
+    term.to_dynamic(#(atom.create("helper_exit"), status, output)),
+  )
 }
 
 fn continue_if_open(
@@ -494,7 +496,7 @@ fn decode_verdict(buffer: BitArray) -> Result(List(Dynamic), String) {
     Error(reason) ->
       Error(
         native.term_text(
-          to_dynamic(#(
+          term.to_dynamic(#(
             atom.create("bad_verdict"),
             string.inspect(reason),
             buffer,
@@ -516,8 +518,4 @@ fn list_dir(path: String) -> Result(List(String), ListFailure) {
     Error(file_info.Missing) -> Error(NoDirectory)
     Error(file_info.Unreadable(_)) -> Error(Unlistable)
   }
-}
-
-fn to_dynamic(value: a) -> Dynamic {
-  term.to_dynamic(value)
 }

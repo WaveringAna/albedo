@@ -20,6 +20,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 
 const console = "https://console.mistral.ai"
 
@@ -62,7 +63,7 @@ pub fn pkce_uses_unpadded_url_safe_base64_test() -> Nil {
     == "AAEC-vv8_f7_"
   assert sign_in.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")
     == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
-  assert sign_in.verifier(<<0:size(512)>>) |> string_length == 86
+  assert sign_in.verifier(<<0:size(512)>>) |> string.code_unit_size == 86
 }
 
 pub fn a_minted_key_is_stored_as_a_labelled_key_account_test() -> Nil {
@@ -74,9 +75,6 @@ pub fn a_minted_key_is_stored_as_a_labelled_key_account_test() -> Nil {
       #("label", dynamic.string("Mistral sign-in b520d414")),
     ])
 }
-
-@external(erlang, "erlang", "byte_size")
-fn string_length(text: String) -> Int
 
 /// A loopback stand-in for Mistral's console: answers the sign-in start
 /// with fixed urls, the status poll from a script, and the exchange with a

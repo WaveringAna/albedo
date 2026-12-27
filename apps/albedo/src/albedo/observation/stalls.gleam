@@ -179,7 +179,7 @@ fn loop(
             format(
               "stall: the monitor woke ~b ms late: neither the VM nor the host ran it",
               [
-                to_dynamic(late),
+                term.to_dynamic(late),
               ],
             ),
           )
@@ -254,7 +254,9 @@ fn roll(options: Options, now: Int, window: Window) -> Window {
   case window.dropped > 0 {
     True ->
       options.report(
-        format("stall: ~b more events left out", [to_dynamic(window.dropped)]),
+        format("stall: ~b more events left out", [
+          term.to_dynamic(window.dropped),
+        ]),
       )
     False -> Nil
   }
@@ -270,13 +272,13 @@ fn describe(event: Dynamic) -> String {
         True ->
           format("stall: ~s ~s in ~s", [
             atom.to_dynamic(kind),
-            to_dynamic(summary),
-            to_dynamic(name(source)),
+            term.to_dynamic(summary),
+            term.to_dynamic(name(source)),
           ])
         False ->
           format("stall: ~s ~s on ~p", [
             atom.to_dynamic(kind),
-            to_dynamic(summary),
+            term.to_dynamic(summary),
             source,
           ])
       }
@@ -305,7 +307,7 @@ fn summary(kind: Atom, info: Dynamic) -> String {
 }
 
 fn property(info: Dynamic, key: StallProperty) -> Dynamic {
-  get_value(key, info, to_dynamic(0))
+  get_value(key, info, term.to_dynamic(0))
 }
 
 /// The label a process gave itself, else its registered name or initial call.
@@ -327,7 +329,7 @@ fn name(pid: Dynamic) -> String {
       }
       case decode.run(info, identity) {
         Ok(#(registered, initial)) ->
-          case registered == to_dynamic([]) {
+          case registered == term.to_dynamic([]) {
             False -> format("~p", [registered])
             True -> format("~p", [initial])
           }
@@ -353,7 +355,7 @@ fn whereis(name: Atom) -> Result(Pid, Nil) {
 }
 
 fn self_info(item: ProcessInfoItem) -> Dynamic {
-  process_info(to_dynamic(process.self()), item)
+  process_info(term.to_dynamic(process.self()), item)
 }
 
 type StallProperty {
@@ -396,7 +398,3 @@ fn get_value(key: StallProperty, list: Dynamic, default: Dynamic) -> Dynamic
 
 @external(erlang, "io_lib", "format")
 fn io_lib_format(template: String, arguments: List(Dynamic)) -> Dynamic
-
-fn to_dynamic(value: a) -> Dynamic {
-  term.to_dynamic(value)
-}

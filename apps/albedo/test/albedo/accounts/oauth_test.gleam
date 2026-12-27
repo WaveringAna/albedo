@@ -26,6 +26,7 @@ import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/process
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -598,7 +599,7 @@ pub fn a_busy_port_moves_only_where_the_provider_allows_test() -> Nil {
   let taken = occupy(0)
   let other = occupy(0)
   let port = taken.1
-  let named = fn(ports) { string.join(list.map(ports, int_to_string), " and ") }
+  let named = fn(ports) { string.join(list.map(ports, int.to_string), " and ") }
   let #(root, _, home) = scratch.fixture()
   let flows = service()
   let #(_, alone) =
@@ -621,7 +622,7 @@ pub fn a_busy_port_moves_only_where_the_provider_allows_test() -> Nil {
   let pairs = query(field(moved, "url"))
   let assert Ok(redirect) = list.key_find(pairs, "redirect_uri")
   let assert Ok(state) = list.key_find(pairs, "state")
-  assert string.contains(redirect, ":" <> int_to_string(other.1) <> "/cb")
+  assert string.contains(redirect, ":" <> int.to_string(other.1) <> "/cb")
   assert fetch(redirect <> "?code=cb&state=" <> state)
     == #(200, oauth_page.completed())
   assert field(settle(flows, home, id, listed, soon()), "state") == "complete"
@@ -629,7 +630,7 @@ pub fn a_busy_port_moves_only_where_the_provider_allows_test() -> Nil {
     start(flows, home, fake(oauth.Callback("127.0.0.1", port, "/cb", [0])))
   let assert Ok(redirect) =
     list.key_find(query(field(any, "url")), "redirect_uri")
-  assert !string.contains(redirect, ":" <> int_to_string(port) <> "/")
+  assert !string.contains(redirect, ":" <> int.to_string(port) <> "/")
   let assert Ok(_) = oauth_flows.cancel_identified(flows, home, id, [listed])
   release(taken)
   scratch.cleanup(root)
@@ -968,9 +969,6 @@ fn service() -> oauth_flows.Service {
   let assert Ok(service) = oauth_flows.start()
   service
 }
-
-@external(erlang, "erlang", "integer_to_binary")
-fn int_to_string(value: Int) -> String
 
 /// A loopback listener on `port`, and the port it bound.
 fn occupy(port: Int) -> #(Socket, Int) {

@@ -72,10 +72,6 @@ fn term_to_binary(term: a) -> BitArray
 @external(erlang, "erlang", "term_to_binary")
 fn term_to_binary_with(term: a, options: List(TermOption)) -> BitArray
 
-fn fingerprint(value: a) -> String {
-  compaction.fingerprint(value)
-}
-
 fn test_image() -> types.Image {
   let assert Ok(value) = image.validate("image/png", png, 2, 3, 45)
   value
@@ -247,8 +243,8 @@ pub fn fingerprints_ignore_where_a_payload_lives_test() -> Nil {
   let stored = loaded(ledger, "s")
   let inline = [types.UserImage("look", [test_image()])]
 
-  fingerprint(#("source", stored))
-  |> should.equal(fingerprint(#("source", inline)))
+  compaction.fingerprint(#("source", stored))
+  |> should.equal(compaction.fingerprint(#("source", inline)))
   image_codec.legacy_fingerprint(#("source", stored))
   |> should.equal(Ok(old_fingerprint("source", "look", png)))
   scratch.remove_database(path)

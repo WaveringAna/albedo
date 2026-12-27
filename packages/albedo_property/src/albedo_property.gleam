@@ -230,7 +230,7 @@ pub fn run_shrinking_for(
   let failed_at = new_cell()
   run(gate_cases, generator, fn(value) {
     let spent = case read_cell(failed_at) {
-      Some(at) -> monotonic_ms() - at > shrink_ms
+      Some(at) -> albedo_clock.monotonic_ms() - at > shrink_ms
       None -> False
     }
     use <- bool.guard(when: spent, return: Nil)
@@ -246,7 +246,7 @@ pub fn run_shrinking_for(
 
 fn record_first_failure(failed_at: Key) -> Nil {
   case read_cell(failed_at) {
-    None -> write_cell(failed_at, monotonic_ms())
+    None -> write_cell(failed_at, albedo_clock.monotonic_ms())
     Some(_) -> Nil
   }
 }
@@ -266,10 +266,6 @@ fn read_cell(key: Key) -> Option(Int) {
 fn write_cell(key: Key, value: Int) -> Nil {
   let _previous = put(key, value)
   Nil
-}
-
-fn monotonic_ms() -> Int {
-  albedo_clock.monotonic_ms()
 }
 
 @external(erlang, "erlang", "make_ref")

@@ -185,12 +185,12 @@ pub fn observe_group(
           "group_resources",
           patch.dynamic_of(dict.from_list(resources)),
         )
-      Ok(GroupSnapshot(encode(patch.dynamic_of(value)), None))
+      Ok(GroupSnapshot(albedo_json.encode(patch.dynamic_of(value)), None))
     }
     _ -> {
       use value <- result.try(group_value(group, groups))
       use tag <- result.try(group_etag(group, value, revisions))
-      Ok(GroupSnapshot(encode(value), Some(tag)))
+      Ok(GroupSnapshot(albedo_json.encode(value), Some(tag)))
     }
   }
 }
@@ -455,7 +455,7 @@ fn publish(
   })
   use resource <- result.try(validator(group, value, revisions))
   Ok(
-    encode(
+    albedo_json.encode(
       patch.dynamic_of(
         dict.from_list([
           #("group", dynamic.string(group)),
@@ -1403,7 +1403,7 @@ fn capabilities_candidate(
   )
   use _ <- result.try(
     patch.ensure(
-      string.code_unit_size(encode(patch.dynamic_of(updated)))
+      string.code_unit_size(albedo_json.encode(patch.dynamic_of(updated)))
         <= settings_store.capability_bytes,
       #(
         409,
@@ -1596,7 +1596,7 @@ fn group_etag(
   use _ <- result.try(patch.ensure(revision >= 0, patch.invalid()))
   Ok(
     etag.strong(
-      encode(
+      albedo_json.encode(
         patch.dynamic_of(
           dict.from_list([
             #("value", value),
@@ -1728,12 +1728,6 @@ fn apply_mcp_change(
     dict.insert(definitions, name, patch.dynamic_of(definition)),
     dict.insert(secrets, name, patch.dynamic_of(secret)),
   ))
-}
-
-/// A native JSON value as compact JSON text, encoded as the saved documents
-/// and validators always have been.
-fn encode(value: Dynamic) -> String {
-  albedo_json.encode(value)
 }
 
 /// Distinct values by Erlang's term order, where `1` and `1.0` are equal.

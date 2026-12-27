@@ -558,7 +558,8 @@ fn open_pty_port(
       detail
     }),
   )
-  let script = join(dirname(kernel_script), "albedo_pty.py")
+  let script =
+    albedo_file.join(albedo_file.dirname(kernel_script), "albedo_pty.py")
   let executable = process_name(python, charlist.from_string("pty"))
   use port <- result.try(
     albedo_protect.attempt(fn() {
@@ -1029,12 +1030,4 @@ fn process_info(pid: Pid, item: ProcessInfoItem) -> Dynamic
 
 fn process_name(python: String, role: Charlist) -> String {
   python_name.python(python, charlist.to_string(role))
-}
-
-fn dirname(path: String) -> String {
-  albedo_file.dirname(path)
-}
-
-fn join(directory: String, name: String) -> String {
-  albedo_file.join(directory, name)
 }

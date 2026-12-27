@@ -18,10 +18,6 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleeunit/should
 
-fn null() -> Dynamic {
-  settings_store.null()
-}
-
 fn profile(api: List(#(String, Dynamic))) -> Dynamic {
   dynamic.properties([
     #(dynamic.string("extension"), dynamic.string("bedrock")),
@@ -88,9 +84,9 @@ pub fn http_profile_patch_roundtrip_and_cas_test() -> Nil {
   )
   let #(before, tag0) = observe(home)
   let assert Ok(plain_provider) = configuration.named(home, "aws")
-  aws(before, "api") |> should.equal(null())
-  aws(before, "account_id") |> should.equal(null())
-  aws(before, "account_ids") |> should.equal(null())
+  aws(before, "api") |> should.equal(settings_store.null())
+  aws(before, "account_id") |> should.equal(settings_store.null())
+  aws(before, "account_ids") |> should.equal(settings_store.null())
   let assert Ok(changed) =
     patch(home, tag0, [#("api", json.string("converse"))])
   let assert Ok(tag1) =
@@ -104,8 +100,8 @@ pub fn http_profile_patch_roundtrip_and_cas_test() -> Nil {
   let assert Ok(converse_provider) = configuration.named(home, "aws")
   converse_provider |> should.not_equal(plain_provider)
   aws(observed1, "api") |> should.equal(dynamic.string("converse"))
-  aws(observed1, "account_id") |> should.equal(null())
-  aws(observed1, "account_ids") |> should.equal(null())
+  aws(observed1, "account_id") |> should.equal(settings_store.null())
+  aws(observed1, "account_ids") |> should.equal(settings_store.null())
   let assert Ok(model_changed) =
     patch(home, tag1, [#("model", json.string("changed"))])
   let #(observed2, tag2) = observe(home)
@@ -147,8 +143,8 @@ pub fn http_profile_patch_roundtrip_and_cas_test() -> Nil {
   aws(observed3, "api") |> should.equal(dynamic.string("messages"))
   let assert Ok(messages_provider) = configuration.named(home, "aws")
   messages_provider |> should.not_equal(before_messages_provider)
-  aws(observed3, "account_id") |> should.equal(null())
-  aws(observed3, "account_ids") |> should.equal(null())
+  aws(observed3, "account_id") |> should.equal(settings_store.null())
+  aws(observed3, "account_ids") |> should.equal(settings_store.null())
   rotation_roundtrip(home)
 }
 
@@ -178,14 +174,14 @@ fn rotation_roundtrip(home: String) -> Nil {
     patch(home, tag0, [#("api_key", json.string("fixture-key-one"))])
   let #(first, tag1) = observe(home)
   let assert Ok(first_id) = decode.run(aws(first, "account_id"), decode.string)
-  aws(first, "account_ids") |> should.equal(null())
+  aws(first, "account_ids") |> should.equal(settings_store.null())
   let assert Ok(_) =
     patch(home, tag1, [#("api_key", json.string("fixture-key-two"))])
   let #(second, tag2) = observe(home)
   let assert Ok(second_id) =
     decode.run(aws(second, "account_id"), decode.string)
   second_id |> should.not_equal(first_id)
-  aws(second, "account_ids") |> should.equal(null())
+  aws(second, "account_ids") |> should.equal(settings_store.null())
   aws(second, "has_key") |> should.equal(dynamic.bool(True))
   let bytes = document_bytes(home)
   let ids = json.array([first_id, second_id], json.string)
@@ -195,7 +191,7 @@ fn rotation_roundtrip(home: String) -> Nil {
   let assert Ok(_) =
     patch(home, tag2, [#("account_id", json.null()), #("account_ids", ids)])
   let #(rotating, tag3) = observe(home)
-  aws(rotating, "account_id") |> should.equal(null())
+  aws(rotating, "account_id") |> should.equal(settings_store.null())
   decode.run(aws(rotating, "account_ids"), decode.list(decode.string))
   |> should.equal(Ok([first_id, second_id]))
   let assert Ok(_) = patch(home, tag3, [#("model", json.string("changed"))])
@@ -209,7 +205,7 @@ fn rotation_roundtrip(home: String) -> Nil {
     ])
   let #(pinned, _) = observe(home)
   aws(pinned, "account_id") |> should.equal(dynamic.string(first_id))
-  aws(pinned, "account_ids") |> should.equal(null())
+  aws(pinned, "account_ids") |> should.equal(settings_store.null())
   decode.run(
     stored(home, "config.json"),
     decode.at(["providers", "aws", "apiKey"], decode.dynamic),
@@ -254,7 +250,7 @@ pub fn invalid_bedrock_api_only_disables_its_profile_test() -> Nil {
 /// A profile field of the observed providers group, null when absent.
 fn aws(group: Dynamic, field: String) -> Dynamic {
   decode.run(group, decode.at(["profiles", "aws", field], decode.dynamic))
-  |> result.unwrap(null())
+  |> result.unwrap(settings_store.null())
 }
 
 fn observe(home: String) -> #(Dynamic, String) {
