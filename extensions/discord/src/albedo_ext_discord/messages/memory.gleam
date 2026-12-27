@@ -2,7 +2,7 @@
 //// existing access and channel rules. Native recall responses use the stored
 //// source route, checked again immediately before handing them to the helper.
 
-import albedo_ext_discord/generated/sql/memory_sql as sql
+import albedo_ext_discord/generated/sql/messages/memory_sql as sql
 import albedo_ext_discord/ledger
 import albedo_sdk/credentials
 import albedo_sdk/storage

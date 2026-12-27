@@ -15,11 +15,11 @@ import albedo_clock
 import albedo_ext_discord/generated/sql/bots_sql
 import albedo_ext_discord/generated/sql/channels_sql
 import albedo_ext_discord/generated/sql/ledger_sql
-import albedo_ext_discord/generated/sql/memory_sql
+import albedo_ext_discord/generated/sql/messages/memory_sql
 import albedo_sqlite
 
 import albedo_bytes/scalars
-import albedo_ext_discord/generated/sql/refs_sql
+import albedo_ext_discord/generated/sql/messages/refs_sql
 import albedo_sdk/credentials
 import albedo_sdk/input
 import albedo_sdk/mail

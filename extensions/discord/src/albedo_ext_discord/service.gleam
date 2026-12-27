@@ -2,8 +2,8 @@
 //// the channels each one sees, the people who may DM it or give it
 //// instructions, and its DM requests.
 
+import albedo_ext_discord/gateway/manager
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
 import albedo_sdk/extension
 import albedo_sdk/http_api as api
 import albedo_sdk/storage

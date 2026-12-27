@@ -1,4 +1,4 @@
-import albedo_ext_discord/refs
+import albedo_ext_discord/messages/refs
 import gleam/bit_array
 import gleam/bool
 import gleam/int

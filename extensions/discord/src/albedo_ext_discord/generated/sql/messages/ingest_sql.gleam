@@ -3,7 +3,7 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import sqlight
 
-/// Generated from src/albedo_ext_discord/ingest/sql/recipient.sql
+/// Generated from src/albedo_ext_discord/messages/ingest/sql/recipient.sql
 pub type RecipientRow {
   RecipientRow(
     session: String,
@@ -14,7 +14,7 @@ pub type RecipientRow {
   )
 }
 
-/// Generated from src/albedo_ext_discord/ingest/sql/recipient.sql
+/// Generated from src/albedo_ext_discord/messages/ingest/sql/recipient.sql
 pub fn recipient(
   db db: sqlight.Connection,
   bot bot: String,

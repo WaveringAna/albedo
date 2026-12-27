@@ -5,7 +5,7 @@
 //// per bot, so they mean the same after a restart.
 
 import albedo_ext_discord/generated/sql/channel_matches_sql
-import albedo_ext_discord/generated/sql/refs_sql
+import albedo_ext_discord/generated/sql/messages/refs_sql
 import albedo_sqlite
 import gleam/int
 import gleam/list

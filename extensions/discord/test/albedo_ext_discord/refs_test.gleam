@@ -6,8 +6,8 @@
 //// picks one of two channels that share a name. Operation histories run on
 //// the extension's own tables in an in-memory database.
 
-import albedo_ext_discord/generated/sql/refs_sql
-import albedo_ext_discord/refs
+import albedo_ext_discord/generated/sql/messages/refs_sql
+import albedo_ext_discord/messages/refs
 import albedo_property
 import gleam/dict.{type Dict}
 import gleam/int

@@ -1,9 +1,9 @@
 //// Sends a message through the bot process and records it in the refs and
 //// cursors, as the bot's own sends do.
 
-import albedo_ext_discord/ingest
 import albedo_ext_discord/ledger
-import albedo_ext_discord/refs
+import albedo_ext_discord/messages/ingest
+import albedo_ext_discord/messages/refs
 import albedo_sdk/storage
 import gleam/dynamic
 import gleam/dynamic/decode

@@ -4,10 +4,10 @@
 
 import albedo_bytes/scalars
 import albedo_ext_discord/extension as discord_extension
+import albedo_ext_discord/gateway/manager
+import albedo_ext_discord/gateway/port
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
-import albedo_ext_discord/port
-import albedo_ext_discord/refs
+import albedo_ext_discord/messages/refs
 import albedo_ext_discord/table_fixture
 import albedo_sdk/core_tables
 import albedo_sdk/extension

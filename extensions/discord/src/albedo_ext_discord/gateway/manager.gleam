@@ -12,15 +12,15 @@
 
 import albedo_bytes/scalars
 import albedo_clock
-import albedo_ext_discord/config
-import albedo_ext_discord/ingest
-import albedo_ext_discord/interactions
+import albedo_ext_discord/actions/interactions
+import albedo_ext_discord/gateway/config
+import albedo_ext_discord/gateway/port
+import albedo_ext_discord/gateway/typing
 import albedo_ext_discord/ledger
-import albedo_ext_discord/memory
-import albedo_ext_discord/outbound
-import albedo_ext_discord/port
-import albedo_ext_discord/refs
-import albedo_ext_discord/typing
+import albedo_ext_discord/messages/ingest
+import albedo_ext_discord/messages/memory
+import albedo_ext_discord/messages/outbound
+import albedo_ext_discord/messages/refs
 import albedo_http/route
 import albedo_process/actor_call
 import albedo_questions/ledger as questions

@@ -5,14 +5,14 @@
 
 import albedo_bytes/scalars
 import albedo_clock
-import albedo_ext_discord/generated/sql/ingest_sql
 import albedo_ext_discord/generated/sql/ledger_sql
-import albedo_ext_discord/generated/sql/memory_sql
+import albedo_ext_discord/generated/sql/messages/ingest_sql
+import albedo_ext_discord/generated/sql/messages/memory_sql
 import albedo_ext_discord/ledger
-import albedo_ext_discord/media_refs
-import albedo_ext_discord/memory
-import albedo_ext_discord/refs
-import albedo_ext_discord/spoilers
+import albedo_ext_discord/messages/media_refs
+import albedo_ext_discord/messages/memory
+import albedo_ext_discord/messages/refs
+import albedo_ext_discord/messages/spoilers
 import albedo_protect
 import albedo_sdk/credentials
 import albedo_sdk/input

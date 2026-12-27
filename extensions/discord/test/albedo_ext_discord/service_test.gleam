@@ -2,11 +2,11 @@
 //// parity, and If-Match enforcement across create, list, patch, and delete.
 
 import albedo_ext_discord/extension
+import albedo_ext_discord/gateway/manager
 import albedo_ext_discord/generated/sql/ledger_sql
-import albedo_ext_discord/generated/sql/memory_sql
-import albedo_ext_discord/generated/sql/refs_sql
+import albedo_ext_discord/generated/sql/messages/memory_sql
+import albedo_ext_discord/generated/sql/messages/refs_sql
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
 import albedo_ext_discord/service
 import albedo_ext_discord/table_fixture
 import albedo_sdk/command

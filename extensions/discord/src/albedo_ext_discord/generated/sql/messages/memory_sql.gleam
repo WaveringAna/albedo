@@ -4,12 +4,12 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import sqlight
 
-/// Generated from src/albedo_ext_discord/memory/sql/attachment.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/attachment.sql
 pub type AttachmentRow {
   AttachmentRow(bot: Option(String), epoch: Option(String))
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/attachment.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/attachment.sql
 pub fn attachment(
   db db: sqlight.Connection,
   session session: String,
@@ -26,18 +26,18 @@ pub fn attachment(
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/initialise.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/initialise.sql
 pub fn initialise(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
-      "src/albedo_ext_discord/memory/sql/initialise.sql",
+      "src/albedo_ext_discord/messages/memory/sql/initialise.sql",
       "CREATE TABLE IF NOT EXISTS discord_memory_epochs (\n  session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,\n  epoch TEXT NOT NULL\n);\nCREATE TRIGGER IF NOT EXISTS discord_memory_attached AFTER INSERT ON discord_bots\nBEGIN\n  INSERT OR IGNORE INTO discord_memory_epochs(session,epoch)\n  VALUES(NEW.session,lower(hex(randomblob(16))));\nEND;\nCREATE TRIGGER IF NOT EXISTS discord_memory_detached AFTER DELETE ON discord_bots\nBEGIN\n  UPDATE discord_memory_epochs SET epoch=lower(hex(randomblob(16))) WHERE session=OLD.session;\nEND;\nCREATE TRIGGER IF NOT EXISTS discord_memory_token_changed\nAFTER UPDATE OF token ON discord_bots WHEN OLD.token<>NEW.token\nBEGIN\n  UPDATE discord_memory_epochs SET epoch=lower(hex(randomblob(16))) WHERE session=NEW.session;\nEND;\nCREATE TABLE IF NOT EXISTS discord_memory_routes (\n  session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,\n  bot TEXT NOT NULL, bot_user TEXT NOT NULL, recall INTEGER NOT NULL,\n  channel TEXT NOT NULL, message TEXT NOT NULL, author TEXT NOT NULL,\n  parent TEXT, dm INTEGER NOT NULL, mentioned INTEGER NOT NULL, epoch TEXT NOT NULL,\n  PRIMARY KEY(bot,channel,message)\n);\nCREATE INDEX IF NOT EXISTS discord_memory_recalled ON discord_memory_routes(channel,message,bot_user) WHERE recall=1;\nCREATE INDEX IF NOT EXISTS discord_memory_routes_session ON discord_memory_routes(session);",
     ),
     on: db,
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/private_reply.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/private_reply.sql
 pub fn private_reply(
   db db: sqlight.Connection,
   channel channel: String,
@@ -52,7 +52,7 @@ pub fn private_reply(
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/remember_route.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/remember_route.sql
 pub fn remember_route(
   db db: sqlight.Connection,
   recall recall: Int,
@@ -81,7 +81,7 @@ pub fn remember_route(
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/reply_route.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/reply_route.sql
 pub type ReplyRouteRow {
   ReplyRouteRow(
     token: String,
@@ -95,7 +95,7 @@ pub type ReplyRouteRow {
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/reply_route.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/reply_route.sql
 pub fn reply_route(
   db db: sqlight.Connection,
   bot bot: String,
@@ -135,7 +135,7 @@ pub fn reply_route(
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/rotate_epoch.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/rotate_epoch.sql
 pub fn rotate_epoch(
   db db: sqlight.Connection,
   session session: String,
@@ -147,7 +147,7 @@ pub fn rotate_epoch(
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/seed_epoch.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/seed_epoch.sql
 pub fn seed_epoch(
   db db: sqlight.Connection,
   session session: Option(String),
@@ -159,7 +159,7 @@ pub fn seed_epoch(
   )
 }
 
-/// Generated from src/albedo_ext_discord/memory/sql/untracked_bots.sql
+/// Generated from src/albedo_ext_discord/messages/memory/sql/untracked_bots.sql
 pub fn untracked_bots(
   db db: sqlight.Connection,
 ) -> Result(List(Option(String)), String) {

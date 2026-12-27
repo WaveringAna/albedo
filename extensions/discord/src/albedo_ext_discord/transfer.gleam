@@ -1,9 +1,9 @@
 //// A moved session's bot with its channels, people, cursors and refs, and
 //// the source's bot a move turns off.
 
+import albedo_ext_discord/gateway/manager
 import albedo_ext_discord/generated/sql/transfer_sql
 import albedo_ext_discord/ledger as discord
-import albedo_ext_discord/manager
 import albedo_sdk/credentials
 import albedo_sdk/storage
 import albedo_sdk/transfer.{Table}

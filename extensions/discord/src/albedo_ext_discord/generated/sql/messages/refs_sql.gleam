@@ -6,7 +6,7 @@ import gleam/option.{type Option}
 import sqlight
 
 /// Shared return type for queries in this directory:
-///   src/albedo_ext_discord/refs/sql/recorded_message.sql
+///   src/albedo_ext_discord/messages/refs/sql/recorded_message.sql
 pub type RecordedRow {
   RecordedRow(author_id: Option(String), deleted: Int)
 }
@@ -17,11 +17,11 @@ fn recorded_row_decoder() -> decode.Decoder(RecordedRow) {
   decode.success(RecordedRow(author_id:, deleted:))
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/add_deleted.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/add_deleted.sql
 pub fn add_deleted(db db: sqlight.Connection) -> Result(List(String), String) {
   let #(table, additions) =
     marmot_script.additions(
-      "src/albedo_ext_discord/refs/sql/add_deleted.sql",
+      "src/albedo_ext_discord/messages/refs/sql/add_deleted.sql",
       #("discord_message_refs", [
         #(
           "deleted",
@@ -32,18 +32,18 @@ pub fn add_deleted(db db: sqlight.Connection) -> Result(List(String), String) {
   schema.add_columns(on: db, table:, additions:)
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/initialise_schema.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/initialise_schema.sql
 pub fn initialise_schema(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
-      "src/albedo_ext_discord/refs/sql/initialise_schema.sql",
+      "src/albedo_ext_discord/messages/refs/sql/initialise_schema.sql",
       "CREATE TABLE IF NOT EXISTS discord_channel_refs (\n bot TEXT NOT NULL REFERENCES discord_bots(id) ON DELETE CASCADE,\n channel_id TEXT NOT NULL,\n ref INTEGER NOT NULL,\n guild_name TEXT,\n channel_name TEXT,\n PRIMARY KEY(bot,channel_id),\n UNIQUE(bot,ref)\n);\nCREATE TABLE IF NOT EXISTS discord_message_refs (\n bot TEXT NOT NULL REFERENCES discord_bots(id) ON DELETE CASCADE,\n channel_id TEXT NOT NULL,\n number INTEGER NOT NULL,\n message_id TEXT NOT NULL,\n author_id TEXT,\n author_name TEXT,\n excerpt TEXT,\n deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)),\n PRIMARY KEY(bot,channel_id,number),\n UNIQUE(bot,channel_id,message_id)\n);",
     ),
     on: db,
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/last_person_message.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/last_person_message.sql
 pub type LastPersonMessageRow {
   LastPersonMessageRow(
     channel_id: String,
@@ -52,7 +52,7 @@ pub type LastPersonMessageRow {
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/last_person_message.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/last_person_message.sql
 pub fn last_person_message(
   db db: sqlight.Connection,
   bot bot: String,
@@ -70,7 +70,7 @@ pub fn last_person_message(
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/mark_deleted.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/mark_deleted.sql
 pub fn mark_deleted(
   db db: sqlight.Connection,
   bot bot: String,
@@ -84,7 +84,7 @@ pub fn mark_deleted(
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/recorded_message.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/recorded_message.sql
 pub fn recorded_message(
   db db: sqlight.Connection,
   bot bot: String,
@@ -99,7 +99,7 @@ pub fn recorded_message(
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/resolve_message.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/resolve_message.sql
 pub fn resolve_message(
   db db: sqlight.Connection,
   bot bot: String,
@@ -114,7 +114,7 @@ pub fn resolve_message(
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/upsert_channel.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/upsert_channel.sql
 pub type UpsertChannelRow {
   UpsertChannelRow(
     ref: Int,
@@ -123,7 +123,7 @@ pub type UpsertChannelRow {
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/upsert_channel.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/upsert_channel.sql
 pub fn upsert_channel(
   db db: sqlight.Connection,
   bot bot: String,
@@ -151,7 +151,7 @@ pub fn upsert_channel(
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/upsert_message.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/upsert_message.sql
 pub type UpsertMessageRow {
   UpsertMessageRow(
     number: Int,
@@ -161,7 +161,7 @@ pub type UpsertMessageRow {
   )
 }
 
-/// Generated from src/albedo_ext_discord/refs/sql/upsert_message.sql
+/// Generated from src/albedo_ext_discord/messages/refs/sql/upsert_message.sql
 pub fn upsert_message(
   db db: sqlight.Connection,
   bot bot: String,

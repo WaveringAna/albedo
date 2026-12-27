@@ -8,7 +8,7 @@
 //// else redraws as settled on the next click, and `sweep` finds such cards
 //// between clicks.
 
-import albedo_ext_discord/cards
+import albedo_ext_discord/actions/cards
 import albedo_ext_discord/generated/sql/card_store_sql as sql
 import albedo_questions/ledger as questions
 import albedo_questions/types.{type QuestionSet, Open}

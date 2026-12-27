@@ -5,7 +5,7 @@
 //// indicator lapses mid-turn), after the bot sent there, after the turn
 //// ended, or in a later turn for a letter an earlier turn read.
 
-import albedo_ext_discord/typing
+import albedo_ext_discord/gateway/typing
 import albedo_property
 import gleam/dict.{type Dict}
 import gleam/int

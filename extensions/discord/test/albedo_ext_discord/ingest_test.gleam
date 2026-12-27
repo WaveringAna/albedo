@@ -1,10 +1,10 @@
 //// a sticker-only message still needs text the model can read.
 
 import albedo_ext_discord/extension as discord_extension
-import albedo_ext_discord/ingest
 import albedo_ext_discord/ledger
-import albedo_ext_discord/media_refs
-import albedo_ext_discord/memory
+import albedo_ext_discord/messages/ingest
+import albedo_ext_discord/messages/media_refs
+import albedo_ext_discord/messages/memory
 import albedo_ext_discord/table_fixture
 import albedo_sdk/capability
 import albedo_sdk/core_tables
