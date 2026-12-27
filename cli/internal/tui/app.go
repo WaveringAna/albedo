@@ -90,7 +90,7 @@ type Workspace struct {
 	// attachedTo is a moved session's new daemon while its view is open; it
 	// takes every message until it quits.
 	attachedTo *attachedApp
-	// openAttachment reaches a daemon on another host; nil uses ssh.
+	// openAttachment reaches a daemon on another host; nil uses attach.Open.
 	openAttachment func(ctx context.Context, host, home string) (*attach.Attachment, error)
 	Profiles       config.Profiles
 	Workspace      string
@@ -1189,6 +1189,9 @@ func (m *Workspace) PaneActivity() PaneActivity {
 
 // LocalSessionID names the durable conversation that a local resume command opens.
 func (m *Workspace) LocalSessionID() string {
+	if m.Conn.MachineID() != "" {
+		return ""
+	}
 	if m.attachedTo != nil || m.ActiveSession == nil {
 		return ""
 	}

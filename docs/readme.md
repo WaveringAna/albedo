@@ -8,6 +8,8 @@ Start with these guides to install Albedo, connect clients and integrations, and
 configure workspaces:
 
 - [Install](install.md) walks through Nix and source builds, then the first run.
+- [Mesh](mesh.md) links trusted computers, visits kernels and keeps recovery
+  copies.
 - [Web client](web.md) explains how to open the canvas in a browser and reach it
   from your other devices.
 - [iMessage](../extensions/photon/guide.md) explains how to text a session

@@ -271,6 +271,70 @@ func (c *ChatClient) decodeSnapshotHistory(ctx context.Context, items []protocol
 	return events, nil
 }
 
+func Replicas(ctx context.Context, conn *Connection) (protocol.MeshReplicas, error) {
+	return requestJSON[protocol.MeshReplicas](ctx, conn, operation{Name: "list replicas", BuildRequest: protocol.NewGetMeshReplicasRequest(), Policy: readRecovery})
+}
+
+type ReplicaItem struct {
+	protocol.HistoryEntry
+
+	PageBlob string `json:"page_blob"`
+	Index    *int   `json:"index"`
+}
+
+// ReplicaPage decodes saved history directly, without round-tripping
+// dynamic items through a map.
+type ReplicaPage struct {
+	protocol.MeshReplicaPage
+
+	Items []ReplicaItem `json:"items"`
+}
+
+func ReadReplica(ctx context.Context, conn *Connection, saved protocol.MeshReplica, offset int64, blob *string) (ReplicaPage, error) {
+	var page ReplicaPage
+	params := protocol.GetMeshReplicaParams{Offset: &offset, Blob: blob}
+	err := execute(ctx, conn, operation{
+		Name: "read saved session", BuildRequest: protocol.NewGetMeshReplicaRequest(saved.Owner, saved.Session, &params), Policy: readRecovery,
+	}, func(data []byte) error {
+		return decodeRequired(data, &page, "next", "synced_at", "high_water")
+	})
+	if err != nil {
+		return page, err
+	}
+	if !page.ReadOnly || page.Owner != saved.Owner || page.Session != saved.Session {
+		return page, fieldError("replica identity")
+	}
+	if page.SyncedAt != saved.SyncedAt || page.HighWater != saved.HighWater {
+		return page, errors.New("saved session changed during read; read again")
+	}
+	return page, nil
+}
+
+// ReplicaEvents projects saved history with the same rules as live history.
+// The reader resolves content only through the saved copy's blob endpoint.
+func ReplicaEvents(ctx context.Context, items []protocol.HistoryEntry, blob func(context.Context, string) ([]byte, error)) ([]StreamEvent, error) {
+	entries, err := decodeHistoryEntries(items)
+	if err != nil {
+		return nil, err
+	}
+	for _, entry := range entries {
+		for i, part := range entry.parts {
+			if !isHydratableReference(part) {
+				continue
+			}
+			data, err := blob(ctx, part.Blob)
+			if err != nil {
+				return nil, err
+			}
+			entry.parts[i], err = expandReference(part, map[string][]byte{part.Reference.Field: data})
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return historyEvents(entries)
+}
+
 func decodeSnapshotProgress(items []ToolProgress) ([]wireChatEvent, error) {
 	if err := checkProgress(items); err != nil {
 		return nil, streamFailure(StreamProtocol, fieldError("current progress"))

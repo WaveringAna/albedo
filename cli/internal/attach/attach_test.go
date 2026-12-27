@@ -6,6 +6,7 @@ package attach
 import (
 	"context"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -14,7 +15,31 @@ import (
 	"time"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/testutil/testwire"
 )
+
+func TestMeshArrivalNeverUsesSSH(t *testing.T) {
+	server := testwire.NewDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/server" || r.Header.Get("Authorization") != "" {
+			t.Errorf("unexpected probe: %s %v", r.URL, r.Header)
+		}
+		_, _ = w.Write([]byte(testwire.Server))
+	}))
+	testwire.MeshPeer(t, server.Listener.Addr().String())
+	ssh := &fakeSSH{}
+	options := Options{Run: ssh.run, Config: ssh.run}
+	a, err := Open(t.Context(), Host("iroh://"+testwire.PeerID+"/work"), "/home", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Conn.MachineID() != testwire.PeerID || a.Conn.Local() {
+		t.Fatal("lost mesh identity")
+	}
+	a.Close()
+	if _, err = Open(t.Context(), Host("iroh://alias/work"), "", options); err == nil || len(ssh.calls) != 0 {
+		t.Fatalf("fallback: %v %+v", err, ssh.calls)
+	}
+}
 
 type fakeSSH struct {
 	file   string

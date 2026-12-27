@@ -841,12 +841,63 @@ func readMessageLimit(t *testing.T) messageGuardLimit {
 	return limit
 }
 
+func TestMeshAccessAndIndex(t *testing.T) {
+	server, _ := newServer(t, func(http.ResponseWriter, *http.Request) { t.Error("routed to local daemon") })
+	const index = "/api/mesh/machines"
+	const home = "/api/mesh/homes/" + testwire.PeerID
+	serve := func(path, cookie, origin string) *httptest.ResponseRecorder {
+		r := request(http.MethodGet, path, cookie)
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		response := httptest.NewRecorder()
+		server.ServeHTTP(response, r)
+		return response
+	}
+	if body := serve(index, server.key, "").Body.String(); !strings.Contains(body, `"peers":[]`) {
+		t.Fatal(body)
+	}
+	testwire.MeshPeer(t, "")
+	for _, path := range []string{index, home + "/sessions"} {
+		if code := serve(path, "", "").Code; code != 401 {
+			t.Fatalf("signed out: %d", code)
+		}
+		if code := serve(path, server.key, "http://other").Code; code != 403 {
+			t.Fatalf("wrong origin: %d", code)
+		}
+	}
+	for _, path := range []string{
+		"/api/mesh/homes/alias/sessions", home + "/mesh/machines",
+		home + "/server/iroh/browsers", home + "/sessions/../server",
+	} {
+		if code := serve(path, server.key, "").Code; code != 404 {
+			t.Fatalf("%s: %d", path, code)
+		}
+	}
+	body := serve(index, server.key, "").Body.String()
+	if strings.Contains(body, "private") || strings.Contains(body, "pending") {
+		t.Fatalf("leaked pending invite: %s", body)
+	}
+	if !strings.Contains(body, testwire.PeerID) {
+		t.Fatalf("unexpected machine index %s", body)
+	}
+}
+
 func TestWebSocketUpgradeKeepsTokenBehindProxy(t *testing.T) {
+	checkUpgrade(t, false)
+}
+
+func TestMeshUpgradeSendsNoLocalCredentials(t *testing.T) {
+	checkUpgrade(t, true)
+}
+
+func checkUpgrade(t *testing.T, peer bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	forwarded := make(chan *http.Request, 1)
-	server, _ := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+	server, upstream := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		forwarded <- r.Clone(r.Context())
 		connection, buffered, err := w.(http.Hijacker).Hijack()
 		if err != nil {
@@ -876,7 +927,12 @@ func TestWebSocketUpgradeKeepsTokenBehindProxy(t *testing.T) {
 	if err = connection.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	call, err := http.NewRequestWithContext(ctx, http.MethodGet, proxy.URL+"/api/events", http.NoBody)
+	path, auth := "/api/events", "Bearer secret"
+	if peer {
+		testwire.MeshPeer(t, Loopback(upstream.snapshot.Port).Host)
+		path, auth = "/api/mesh/homes/"+testwire.PeerID+"/events", ""
+	}
+	call, err := http.NewRequestWithContext(ctx, http.MethodGet, proxy.URL+path, http.NoBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -901,7 +957,7 @@ func TestWebSocketUpgradeKeepsTokenBehindProxy(t *testing.T) {
 		t.Fatalf("upgrade answered %s with %v", response.Status, response.Header)
 	}
 	got := <-forwarded
-	if got.URL.Path != "/events" || got.Header.Get("Authorization") != "Bearer secret" {
+	if got.URL.Path != "/events" || got.Header.Get("Authorization") != auth {
 		t.Fatalf("upgrade forwarded %s with authorization %q", got.URL, got.Header.Get("Authorization"))
 	}
 	for _, header := range []string{"Origin", "Cookie", "Referer"} {

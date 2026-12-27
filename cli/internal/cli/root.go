@@ -19,11 +19,14 @@ import (
 
 	"albedo/cli/internal/acp"
 	"albedo/cli/internal/app"
+	"albedo/cli/internal/attach/meshcmd"
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/localdaemon"
 	"albedo/cli/internal/platform/component"
 	"albedo/cli/internal/storage"
 	"albedo/cli/internal/terminal"
+	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalui/presentation"
 
 	"github.com/spf13/cobra"
@@ -38,6 +41,7 @@ type DaemonLifecycle interface {
 }
 
 type Dependencies struct {
+	route       *meshcmd.Route
 	Lifecycle   DaemonLifecycle
 	Application *app.Service
 	Storage     *storage.Service
@@ -178,7 +182,26 @@ func TUIRoot(deps Dependencies) *cobra.Command {
 	cmd := &cobra.Command{Use: "albedo-tui", Short: "open the terminal client", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		return open(cmd, deps, app.OpenOptions{Workspace: deps.Workspace})
 	}}
-	cmd.AddCommand(newOpen(deps), newResume(deps), newLogin(deps))
+	cmd.AddCommand(newOpen(deps), routable(deps, newResume), newLogin(deps))
+	return cmd
+}
+
+// A command and its subcommands share a lazy connector scoped to one invocation.
+func routable(deps Dependencies, build func(Dependencies) *cobra.Command) *cobra.Command {
+	var cmd *cobra.Command
+	var name string
+	route := new(meshcmd.Route)
+	connect := func(ctx context.Context) (*daemon.Connection, error) {
+		if !cmd.PersistentFlags().Changed("on") {
+			return deps.Application.Connect(ctx)
+		}
+		return route.Connect(ctx, deps.Application, name)
+	}
+	routed := deps
+	routed.route = route
+	routed.Application = &app.Service{Connect: connect, Existing: connect}
+	cmd = build(routed)
+	cmd.PersistentFlags().StringVar(&name, "on", "", "use a paired machine by name or ID")
 	return cmd
 }
 
@@ -197,6 +220,7 @@ func NewRoot(deps Dependencies) *cobra.Command {
 	root := &cobra.Command{Use: "albedo", Short: "open the terminal client or run a prompt from the command line", Args: cobra.NoArgs, SilenceErrors: true, SilenceUsage: true}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.AddCommand(newPair(deps))
+	meshcmd.Add(root, deps.Application)
 	root.AddCommand(dispatch("acp", "serve Agent Client Protocol over stdio"), dispatch("web", "serve the browser client"), dispatch("tui", "open the terminal client"))
 	root.Flags().StringVarP(&flags.prompt, "prompt", "p", "", "send a prompt and print the reply. Starts a session in the current folder unless you pass --session.")
 	root.Flags().StringVarP(&flags.session, "session", "s", "", "send the prompt to an existing session")
@@ -208,7 +232,13 @@ func NewRoot(deps Dependencies) *cobra.Command {
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
 		return runRootCommand(cmd, deps, flags)
 	}
-	root.AddCommand(newPhoton(deps), newSessionCommand(deps), dispatch("resume", "reopen a session"), newSessions(deps), newModels(deps), newSend(deps), newStop(deps), newDaemon(deps), newStorage(deps), newWorktrees(deps), dispatch("login", "sign in or add an API key"), newPersonas(deps), newProxy(deps))
+	root.AddCommand(
+		newPhoton(deps), newSessionCommand(deps), dispatch("resume", "reopen a session"),
+		routable(deps, newSessions), routable(deps, newModels),
+		routable(deps, newSend), routable(deps, newStop),
+		newDaemon(deps), newStorage(deps), newWorktrees(deps), dispatch("login", "sign in or add an API key"),
+		newPersonas(deps), newProxy(deps),
+	)
 	return root
 }
 
@@ -387,10 +417,13 @@ func newSessions(deps Dependencies) *cobra.Command {
 accepts the full ID or any prefix that matches only one session.
 
 To work with a session from a script or another agent, use "sessions send" to give
-it a message and "sessions read" to see what it said.`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+it a message and "sessions read" to see what it said.
+
+When --on cannot reach a paired machine, list and read show only read-only
+copies saved here by "albedo replicate". Sending still needs the live machine.`, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		result, err := deps.Application.RootSessions(cmd.Context())
 		if err != nil {
-			return err
+			return savedSessions(cmd, deps.route, err, asJSON)
 		}
 		if asJSON {
 			return writeJSON(cmd.OutOrStdout(), slices.DeleteFunc(result, func(s daemon.Session) bool { return s.Archived }), true)
@@ -422,7 +455,7 @@ with a [running] line; read again later for the rest.`, Example: `  albedo sessi
 		}
 		result, err := deps.Application.Read(cmd.Context(), args[0], turns)
 		if err != nil {
-			return err
+			return savedTurns(cmd, deps.route, err, args[0], turns, asJSON)
 		}
 		if asJSON {
 			return writeJSON(cmd.OutOrStdout(), result, true)
@@ -432,6 +465,41 @@ with a [running] line; read again later for the rest.`, Example: `  albedo sessi
 	}}
 	command.Flags().BoolVar(&asJSON, "json", false, "print the turns as JSON")
 	return command
+}
+
+func syncLabel(row protocol.MeshReplica) string {
+	when := time.Unix(row.SyncedAt, 0).Format(time.RFC3339)
+	return "synced " + when + " (" + presentation.AssistantAge(&row.SyncedAt, time.Now()) + ")"
+}
+
+func savedSessions(cmd *cobra.Command, route *meshcmd.Route, failure error, asJSON bool) error {
+	copies, err := route.SavedSessions(cmd.Context(), failure)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if asJSON {
+		return writeJSON(out, copies, true)
+	}
+	_, _ = fmt.Fprintln(out, route.Owner, "unreachable; read-only saved sessions:")
+	for _, row := range copies {
+		_, _ = fmt.Fprintln(out, chrome.SingleLine(row.Session), syncLabel(row), chrome.SingleLine(row.Name))
+	}
+	return nil
+}
+
+func savedTurns(cmd *cobra.Command, route *meshcmd.Route, failure error, prefix string, turns int, asJSON bool) error {
+	saved, err := route.SavedTurns(cmd.Context(), failure, prefix, turns)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if asJSON {
+		return writeJSON(out, saved, true)
+	}
+	_, _ = fmt.Fprintln(out, route.Owner, "unreachable; read-only copy of", chrome.SingleLine(saved.Session), syncLabel(saved.MeshReplica))
+	_, err = fmt.Fprint(out, chrome.PlainText(renderTurns(app.SessionTurns{Events: saved.Events})))
+	return err
 }
 
 // renderTurns prints what was said and done, one block per event, ending with

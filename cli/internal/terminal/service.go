@@ -104,7 +104,11 @@ func (t *Service) Open(ctx context.Context, prepared app.PreparedOpen) error {
 		return err
 	}
 	if final.ActiveSession != nil {
-		_, err = fmt.Fprintf(t.Out, "To reopen this session, run albedo resume %s\n", final.ActiveSession.ID)
+		command := "albedo resume"
+		if id := prepared.Connection.MachineID(); id != "" {
+			command += " --on " + id
+		}
+		_, err = fmt.Fprintf(t.Out, "To reopen this session, run %s %s\n", command, final.ActiveSession.ID)
 	}
 	return err
 }

@@ -1,6 +1,5 @@
-// Package attach reaches a daemon on another host for as long as one view of
-// it is open: a local port forwarded over the host's ssh ControlMaster, and
-// that daemon's token read over the same master into memory.
+// Package attach opens the destination daemon of a moved session through
+// the mesh or a local port forwarded over an ssh ControlMaster.
 package attach
 
 import (
@@ -18,6 +17,8 @@ import (
 	"time"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/platform/config"
+	"albedo/cli/internal/platform/mesh"
 )
 
 const (
@@ -55,9 +56,32 @@ type Attachment struct {
 	base []string
 }
 
-// Open forwards a local port to the daemon on host and attaches to it. home
-// is that daemon's albedo home there, "" for ~/.albedo.
+// Host preserves a transfer's pinned transport. Splitting an iroh URI at
+// the first colon would instead attempt ssh to a machine named "iroh".
+func Host(target string) string {
+	if uri, ok := strings.CutPrefix(target, "iroh://"); ok {
+		id, _, _ := strings.Cut(uri, "/")
+		return "iroh://" + id
+	}
+	host, _ := daemon.SplitLocation(target)
+	return host
+}
+
+// Open attaches to a mesh ID or forwards a local port over ssh. For ssh,
+// home is that daemon's Albedo home there, "" for ~/.albedo.
 func Open(ctx context.Context, host, home string, options Options) (*Attachment, error) {
+	if id, ok := strings.CutPrefix(host, "iroh://"); ok {
+		target := mesh.Target{Client: mesh.Client{Home: config.HomeDir()}, ID: id}
+		conn, err := daemon.AttachPeer(ctx, target)
+		if err != nil {
+			return nil, err
+		}
+		return &Attachment{Host: host, Conn: conn}, nil
+	}
+	return openSSH(ctx, host, home, options)
+}
+
+func openSSH(ctx context.Context, host, home string, options Options) (*Attachment, error) {
 	if options.Run == nil {
 		options.Run = runSSH
 	}

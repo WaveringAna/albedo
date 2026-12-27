@@ -16,6 +16,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -28,11 +29,13 @@ import (
 
 	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/daemon/websocket"
+	"albedo/cli/internal/platform/mesh"
 
 	"github.com/klauspost/compress/zstd"
 )
 
 type ConnectionSnapshot struct {
+	peer       mesh.Target
 	InstanceID string `json:"instance_id,omitempty"`
 	Token      string `json:"token"`
 	Build      string `json:"build,omitempty"`
@@ -103,6 +106,15 @@ func (b *endpointBinding) snapshot() ConnectionSnapshot {
 	return ConnectionSnapshot{}
 }
 
+func (s ConnectionSnapshot) requestBase() string {
+	if s.peer.ID != "" {
+		return "http://mesh.invalid/"
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d/", s.Port)
+}
+
+func (c *Connection) MachineID() string { return c.Snapshot().peer.ID }
+
 func (c *Connection) Port() int {
 	return c.Snapshot().Port
 }
@@ -125,7 +137,9 @@ func (c *Connection) Update(other *Connection) {
 	if c == nil || other == nil || c == other {
 		return
 	}
-	c.endpoint.adopt(other.binding())
+	if c.Snapshot().peer == other.Snapshot().peer {
+		c.endpoint.adopt(other.binding())
+	}
 }
 
 // Refresh serializes rediscovery and installs only a compatible live endpoint
@@ -163,6 +177,9 @@ func (b *endpointBinding) rediscoverEndpoint(ctx context.Context, checkAPI bool)
 	if err != nil {
 		return err
 	}
+	if snap.peer != b.snapshot().peer {
+		return errors.New("rediscovery changed mesh target")
+	}
 	candidate := &endpointBinding{}
 	if err := candidate.attach(ctx, snap); err != nil {
 		return err
@@ -185,7 +202,7 @@ func (c *Connection) HTTPClient() *http.Client {
 }
 
 func (b *endpointBinding) client() *http.Client {
-	b.httpOnce.Do(func() { b.httpClient = newHTTPClient() })
+	b.httpOnce.Do(func() { b.httpClient = newHTTPClient(b.snapshot().peer) })
 	return b.httpClient
 }
 
@@ -246,11 +263,28 @@ func (b *endpointBinding) capability(name string) int64 {
 	return 0
 }
 
-func newHTTPClient() *http.Client {
+func newHTTPClient(peer mesh.Target) *http.Client {
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment}
+	if peer.ID != "" {
+		transport = peer.Transport()
+	}
 	return &http.Client{
-		Transport:     codingTransport{base: &http.Transport{Proxy: http.ProxyFromEnvironment}},
+		Transport:     codingTransport{base: transport},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
 	}
+}
+
+// PeerUnavailable excludes HTTP refusals, even if reading the refusal body
+// or a subsequent rediscovery also hit a network failure.
+func PeerUnavailable(err error) bool {
+	if _, rejected := errors.AsType[*APIError](err); rejected {
+		return false
+	}
+	if _, invalid := errors.AsType[*ProtocolError](err); invalid {
+		return false
+	}
+	_, dial := errors.AsType[*url.Error](err)
+	return dial || isConnectionError(err) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func isConnectionError(err error) bool {
@@ -284,7 +318,7 @@ func operationRequest(ctx context.Context, snapshot ConnectionSnapshot, operatio
 	if payload != nil {
 		reader = bytes.NewReader(payload)
 	}
-	base := fmt.Sprintf("http://127.0.0.1:%d/", snapshot.Port)
+	base := snapshot.requestBase()
 	var req *http.Request
 	var err error
 	if operation.BuildRequest != nil {
@@ -893,6 +927,25 @@ func CheckCompatible(server ServerInfo) error {
 	return nil
 }
 
+// AttachPeer always reprobes the same peer on rediscovery, even if its
+// display name has since been assigned to another machine.
+func AttachPeer(ctx context.Context, peer mesh.Target) (*Connection, error) {
+	if !mesh.ValidID(peer.ID) {
+		return nil, errors.New("invalid mesh target")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	snapshot := ConnectionSnapshot{peer: peer}
+	conn, err := Attach(ctx, snapshot, func(context.Context) (ConnectionSnapshot, error) { return snapshot, nil })
+	if err != nil {
+		return nil, err
+	}
+	if err = CheckAPI(conn); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
 func Attach(ctx context.Context, snapshot ConnectionSnapshot, rediscover Rediscovery) (*Connection, error) {
 	conn := &Connection{endpoint: endpointBinding{rediscover: rediscover}}
 	if err := conn.binding().attach(ctx, snapshot); err != nil {
@@ -902,7 +955,11 @@ func Attach(ctx context.Context, snapshot ConnectionSnapshot, rediscover Redisco
 }
 
 func (b *endpointBinding) attach(ctx context.Context, snapshot ConnectionSnapshot) error {
-	if snapshot.Port < 1 || snapshot.Port > 65535 || snapshot.Token == "" {
+	if snapshot.peer.ID != "" {
+		if snapshot.Token != "" || snapshot.Port != 0 {
+			return errors.New("mesh endpoints cannot use local credentials")
+		}
+	} else if snapshot.Port < 1 || snapshot.Port > 65535 || snapshot.Token == "" {
 		return &ProtocolError{Code: "invalid_endpoint", Operation: "attach daemon", Cause: errors.New("daemon endpoint requires a valid port and token")}
 	}
 	b.initialize(snapshot)
@@ -1414,7 +1471,11 @@ func handshakeEventSocket(ctx context.Context, snapshot ConnectionSnapshot) (*we
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	address := net.JoinHostPort("127.0.0.1", strconv.Itoa(snapshot.Port))
-	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+	dial := (&net.Dialer{}).DialContext
+	if snapshot.peer.ID != "" {
+		dial = snapshot.peer.Dial
+	}
+	raw, err := dial(ctx, "tcp", address)
 	if err != nil {
 		return nil, err
 	}
@@ -1438,7 +1499,7 @@ func upgradeEventSocket(raw net.Conn, snapshot ConnectionSnapshot) (*websocket.C
 	if err != nil {
 		return nil, err
 	}
-	req, err := protocol.NewGetEventsRequest()(fmt.Sprintf("http://127.0.0.1:%d/", snapshot.Port), nil)
+	req, err := protocol.NewGetEventsRequest()(snapshot.requestBase(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1713,6 +1774,23 @@ const (
 
 // SessionMoved is the record a moved session keeps on the daemon it left.
 type SessionMoved = protocol.SessionMoved
+
+func Replicate(ctx context.Context, conn *Connection, id string, peers []string) (protocol.MeshReplication, error) {
+	return requestJSON[protocol.MeshReplication](ctx, conn, operation{Name: "set replication", BuildRequest: protocol.NewPutMeshReplicationRequest(id), Body: protocol.MeshReplicationRequest{Peers: peers}, Policy: noRecovery})
+}
+
+func GitStatus(ctx context.Context, conn *Connection, session, remote string) (protocol.MeshGitStatus, error) {
+	return handoff[protocol.MeshGitStatus](ctx, conn, protocol.MeshGitStatusRequest{Op: "git-status", Session: session, Remote: &remote})
+}
+
+func GitHandoff(ctx context.Context, conn *Connection, req protocol.MeshGitHandoffRequest) (protocol.MeshGitHandoff, error) {
+	req.Op = "git-handoff"
+	return handoff[protocol.MeshGitHandoff](ctx, conn, req)
+}
+
+func handoff[T any](ctx context.Context, conn *Connection, req any) (T, error) {
+	return requestJSON[T](ctx, conn, operation{Name: "git handoff", BuildRequest: protocol.NewPostMeshHandoffRequest(), Body: req, Policy: noRecovery, Timeout: 190 * time.Second})
+}
 
 // PreflightTransfer asks whether session id can move to target
 // ([user@]host:/abs). The daemon answers within about ten seconds.

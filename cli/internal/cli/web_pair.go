@@ -16,6 +16,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/platform/mesh"
 	"albedo/cli/internal/terminalui/qr"
 
 	"github.com/charmbracelet/x/term"
@@ -29,8 +30,8 @@ func newPair(deps Dependencies) *cobra.Command {
 		Short: "invite an app to connect to Albedo on this computer",
 		Long: `Create a one-time invitation link that lets one app use Albedo on this computer.
 The link expires after five minutes. Anyone using the paired app can read your
-sessions and files and run commands here as your user, so open it only on a device
-you trust. Creating an invitation also turns pairing back on after albedo pair disable.
+sessions and files and run commands as your user here and on linked computers.
+Open it only on a device you trust. Creating an invitation also turns pairing back on after albedo pair disable.
 
 The link opens Albedo's web client at https://app.albedo.sh. Run albedo pair config
 to use a copy of the web client at another address, or pass --url for one invitation.`,
@@ -109,7 +110,7 @@ func printPairInvitation(cmd *cobra.Command, invite protocol.IrohInvitation, lin
 	} else {
 		_, _ = fmt.Fprintln(stderr, "Open the link in the app you want to pair.")
 	}
-	_, _ = fmt.Fprintln(stderr, "Anyone with the link can pair, so keep it private.")
+	_, _ = fmt.Fprintln(stderr, "Anyone with the link can pair and use this computer and its mesh. Keep it private.")
 	_, _ = fmt.Fprintln(stderr, "Check that the app shows the same computer ID before you pair.")
 	return nil
 }
@@ -282,7 +283,7 @@ func (field invitationFieldError) Error() string {
 // none). An invitation longer than the reader's invitationChars is refused. The browser binding reads it (native/iroh/src/pairing.rs), and the
 // settings screen writes the same bytes (web/src/lib/pairing/invitation.ts).
 func encodeInvitation(invite protocol.IrohInvitation) (string, error) {
-	if !hexID(invite.EndpointID) {
+	if !mesh.ValidID(invite.EndpointID) {
 		return "", invitationFieldError("endpoint_id")
 	}
 	endpoint, _ := hex.DecodeString(invite.EndpointID)
@@ -430,16 +431,10 @@ func newPairRevoke(deps Dependencies) *cobra.Command {
 // checkPairingID accepts only a full pairing id from albedo pair list. The id
 // becomes a path segment, so anything else could name another operation.
 func checkPairingID(id string) error {
-	if !hexID(id) {
+	if !mesh.ValidID(id) {
 		return fmt.Errorf("%q is not a pairing id; copy the full id from albedo pair list", id)
 	}
 	return nil
-}
-
-// hexID reports whether id is 64 lowercase hex characters, the form of a
-// pairing id and of an iroh endpoint id.
-func hexID(id string) bool {
-	return len(id) == 64 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
 // errPairDisableNoDaemon is pair disable finding no running daemon to turn

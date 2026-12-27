@@ -767,7 +767,7 @@ func (m *Workspace) handleCD(msg tea.Msg) (tea.Cmd, bool) {
 }
 
 func (m *Workspace) movedAway(move transfer.Arrival) tea.Cmd {
-	host, _ := daemon.SplitLocation(move.Target)
+	host := attach.Host(move.Target)
 	m.markMove(move.Session, &daemon.SessionMoved{Host: move.Host, Workspace: move.Target, TransferID: move.Transfer, At: time.Now().UTC().Format(time.RFC3339Nano)}, nil)
 	draft := m.Chat.currentDraft().text
 	if draft == "" && move.Retry != nil {
@@ -782,7 +782,7 @@ func (m *Workspace) attachMoved(msg ChatAttachMsg) tea.Cmd {
 	if moved == nil || msg.SessionID != m.Chat.SessionID {
 		return nil
 	}
-	host, _ := daemon.SplitLocation(moved.Workspace)
+	host := attach.Host(moved.Workspace)
 	m.Chat.attaching("opening it on "+moved.Host+"…", false)
 	return transfer.Attach(m.Conn, m.openAttachment, transfer.AttachmentTarget{Host: cmp.Or(host, moved.Host), Session: msg.SessionID, Transfer: moved.TransferID, Draft: msg.Draft})
 }

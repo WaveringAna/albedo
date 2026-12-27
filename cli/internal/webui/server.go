@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"albedo/cli/internal/attach/meshgateway"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/platform/config"
 )
@@ -190,6 +191,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/") {
 		s.forward(w, r)
+		return
+	}
+	// The static bridge receives the artifact through a private message port.
+	// Serve this one directory index without accepting aliases of the app shell.
+	if r.URL.Path == "/artifact-frame/" {
+		w.Header().Set("Content-Security-Policy", frameHeaders["Content-Security-Policy"]+"; frame-ancestors 'self'")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		s.static.ServeHTTP(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/assets/") {
@@ -369,11 +380,18 @@ func (s *Server) observeFrame(response *http.Response) error {
 	return s.observe(response)
 }
 
-func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
-	daemonPath := strings.TrimPrefix(r.URL.Path, "/api")
+func browserAPIPath(daemonPath string) bool {
 	// The daemon drops dot segments and repeated slashes. Refuse aliases
 	// before selecting which credential to send upstream.
 	if daemonPath != "" && path.Clean(daemonPath) != daemonPath {
+		return false
+	}
+	return !strings.HasPrefix(daemonPath, "/server/mesh/checkpoints/")
+}
+
+func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
+	daemonPath := strings.TrimPrefix(r.URL.Path, "/api")
+	if !browserAPIPath(daemonPath) {
 		http.NotFound(w, r)
 		return
 	}
@@ -406,6 +424,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 	// port shares the cookie jar's host.
 	if origins := r.Header.Values("Origin"); len(origins) > 1 || len(origins) == 1 && !s.ownOrigin(origins[0], r.Host) {
 		writeError(w, http.StatusForbidden, "origin_forbidden", "origin is not allowed")
+		return
+	}
+	if strings.HasPrefix(daemonPath, "/mesh/") {
+		meshgateway.Forward(w, r, daemonPath, writeError)
 		return
 	}
 	s.proxy.ServeHTTP(w, r)

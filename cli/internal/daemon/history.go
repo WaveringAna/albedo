@@ -122,6 +122,7 @@ func readHistory(ctx context.Context, conn *Connection, session string, params p
 type historyPart struct {
 	Image     *protocol.ImageMetadata   `json:"image"`
 	Reference protocol.ContentReference `json:"reference"`
+	Blob      string                    `json:"blob"`
 	Kind      string                    `json:"kind"`
 	Text      string                    `json:"text"`
 	Field     string                    `json:"field"`

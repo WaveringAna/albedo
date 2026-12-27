@@ -179,6 +179,21 @@ func sessionLookupError(id string, err error) error {
 	return err
 }
 
+// SessionTarget expands a prefix on the same daemon that will handle the
+// request. The operation itself checks a full ID, including a deleted session
+// whose replication policy may still need to be removed.
+func (s *Service) SessionTarget(ctx context.Context, id string) (*daemon.Connection, string, error) {
+	if id == "" {
+		return nil, "", errors.New("supply a session ID or unique prefix")
+	}
+	conn, err := s.Connect(ctx)
+	if err != nil || IsFullSessionID(id) {
+		return conn, id, err
+	}
+	resolved, err := resolveSession(ctx, conn, id)
+	return conn, resolved, err
+}
+
 // resolveSession validates full IDs directly and lists roots only for prefixes.
 func resolveSession(ctx context.Context, conn *daemon.Connection, id string) (string, error) {
 	var sessions []daemon.Session
