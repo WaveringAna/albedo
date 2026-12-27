@@ -98,6 +98,9 @@ status and cannot veto a fold. See the extension's
 [compaction hook contract](../extensions/hooks/README.md#compaction-hooks) for
 payloads, output, and deadlines.
 
+Plain matchers such as `^Bash$` or `Edit|Write` cost the least, because an event
+they don't match starts no process.
+
 ## Session hooks
 
 A session can set its own hooks: plain Python functions, saved by source in the

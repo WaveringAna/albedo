@@ -13,6 +13,7 @@ import albedo_sdk/capability
 import albedo_sdk/extension
 import albedo_sdk/helper
 import albedo_sdk/hook
+import albedo_sdk/http_api
 import albedo_sdk/kernel
 import albedo_sdk/settings
 import gleam/bit_array
@@ -23,6 +24,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/regexp
 import gleam/result
 import gleam/string
 
@@ -99,11 +101,11 @@ fn fire(
   context: hook.Context,
   event: hook.Event,
 ) -> hook.Verdict {
-  let #(name, _, _) = described(context, event)
+  let #(name, subject, _) = described(context, event)
   let #(own, unread) = own_hooks(context, event, name)
   let hooks =
     list.flatten([
-      case config_state(config, name) {
+      case config_state(config, name, unmatched(_, subject)) {
         Absent | Unconfigured -> []
         Configured | Oversized -> [
           #("hooks.json", commands(config, context, _)),
@@ -162,9 +164,9 @@ fn commands(
   case event {
     hook.PreCompact(running:, ..) | hook.PostCompact(running:, ..) -> {
       running(hook.Started("hooks.json"))
-      evaluate_with(config, name, request, True)
+      evaluate_with(config, name, subject, request, True)
     }
-    _ -> evaluate(config, name, request)
+    _ -> evaluate(config, name, subject, request)
   }
 }
 
@@ -276,15 +278,16 @@ fn nullable_int(value: option.Option(Int)) -> String {
 }
 
 /// Runs the commands `config` sets for `event`, answering the helper's
-/// verdict, or proceeding without starting it when there are none. An
+/// verdict, or proceeding without starting it when none can match. An
 /// oversized file fails open in Gleam without spawning the helper.
 @internal
 pub fn evaluate(
   config: String,
   event: String,
+  subject: String,
   request: String,
 ) -> hook.Verdict {
-  evaluate_with(config, event, request, False)
+  evaluate_with(config, event, subject, request, False)
 }
 
 /// A compaction phase waits at most 12 s on its helper and fails open even
@@ -292,10 +295,11 @@ pub fn evaluate(
 fn evaluate_with(
   config: String,
   event: String,
+  subject: String,
   request: String,
   compacting: Bool,
 ) -> hook.Verdict {
-  case config_state(config, event) {
+  case config_state(config, event, unmatched(_, subject)) {
     Absent | Unconfigured -> hook.proceed
     Oversized ->
       failed(
@@ -407,39 +411,66 @@ type ConfigState {
 /// for the event. Anything else, including a file that does not parse or
 /// exceeds `max_config_bytes`, counts as configured so evaluation reports it.
 pub fn configured(config: String, event: String) -> Bool {
-  case config_state(config, event) {
+  case config_state(config, event, fn(_) { False }) {
     Configured | Oversized -> True
     Absent | Unconfigured -> False
   }
 }
 
-fn config_state(config: String, event: String) -> ConfigState {
+fn config_state(
+  config: String,
+  event: String,
+  skips: fn(decode.Dynamic) -> Bool,
+) -> ConfigState {
   case albedo_file.read_prefix(config, max_config_bytes + 1) {
     Error(_) -> Absent
-    Ok(bytes) -> parse_config_state(bytes, event)
+    Ok(bytes) -> parse_config_state(bytes, event, skips)
   }
 }
 
-fn parse_config_state(bytes: BitArray, event: String) -> ConfigState {
+fn parse_config_state(
+  bytes: BitArray,
+  event: String,
+  skips: fn(decode.Dynamic) -> Bool,
+) -> ConfigState {
   use <- bool.guard(
     when: bit_array.byte_size(bytes) > max_config_bytes,
     return: Oversized,
   )
   let hooks = decode.at(["hooks"], decode.dict(decode.string, decode.dynamic))
-  case json.parse_bits(bytes, hooks) {
-    Error(_) -> Configured
-    Ok(hooks) ->
-      case
+  // strict, because python uses the last of two same keys and gleam the first
+  case http_api.strict_json_bytes(bytes) |> result.map(decode.run(_, hooks)) {
+    Ok(Ok(hooks)) -> {
+      let groups =
         dict.get(hooks, event)
-        |> result.try(fn(commands) {
-          decode.run(commands, decode.list(decode.dynamic))
+        |> result.try(fn(groups) {
+          decode.run(groups, decode.list(decode.dynamic))
           |> result.replace_error(Nil)
         })
-      {
-        Ok([_, ..]) -> Configured
-        _ -> Unconfigured
+        |> result.unwrap([])
+      case list.all(groups, skips) {
+        True -> Unconfigured
+        False -> Configured
       }
+    }
+    _ -> Configured
   }
+}
+
+/// Only decides for characters that erlang's `re` and python read the same way.
+@internal
+pub fn unmatched(group: decode.Dynamic, subject: String) -> Bool {
+  case decode.run(group, decode.at(["matcher"], decode.string)) {
+    Ok(matcher) ->
+      found("\\A[A-Za-z0-9_ |^$-]+\\z", matcher) == Ok(True)
+      && found("\\A[ -~]*\\z", subject) == Ok(True)
+      && found(matcher, subject) == Ok(False)
+    Error(_) -> False
+  }
+}
+
+fn found(pattern: String, text: String) -> Result(Bool, regexp.CompileError) {
+  regexp.from_string(pattern) |> result.map(regexp.check(_, text))
 }
 
 const instructions =
