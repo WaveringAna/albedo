@@ -104,6 +104,20 @@ pub type ImageLimits {
   )
 }
 
+/// A route can narrow the picture budget but cannot relax a provider limit.
+/// An absent count leaves the other limit in force. Clips have their own budget.
+pub fn limit_pictures(limits: ImageLimits, count: Option(Int)) -> ImageLimits {
+  let max_images = case limits.max_images, count {
+    Some(wire), Some(requested) -> Some(int.min(wire, requested))
+    None, count | count, None -> count
+  }
+  ImageLimits(..limits, max_images:)
+}
+
+pub fn takes_pictures(limits: ImageLimits) -> Bool {
+  limits.max_images != Some(0)
+}
+
 /// clips are resent with each request. ones past these bounds go as copies.
 pub type Fidelity {
   Fidelity(
@@ -457,7 +471,7 @@ fn unreadable(
   let #(kept, dropped) =
     list.partition(images, fn(image) {
       case media_kind(image) {
-        Picture -> limits.max_images != Some(0)
+        Picture -> takes_pictures(limits)
         _ -> list.contains(limits.media, image.mime_type)
       }
     })

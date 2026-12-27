@@ -70,7 +70,10 @@ again.
 When a provider serves another catalog's entry,
 [`extension.served_model`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam)
 sets the request ID, serving provider, endpoint and credential names together.
-The catalog still supplies the limits and display name.
+`albedo_models_dev.with_fallback` fills in facts a provider leaves unstated. A
+lower picture limit from either the wire or the model facts wins. A limit of
+zero excludes pictures, not audio or video. An absent limit does not exclude
+pictures.
 
 When a model is missing, the
 [catalogue lookup](../packages/albedo_models_dev/src/albedo_models_dev.gleam)

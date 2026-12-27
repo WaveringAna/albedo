@@ -317,7 +317,7 @@ pub fn unprojected(
 /// Whether the request may carry images. It reads the limits the request is
 /// sent under, which are zero for a model its catalog says reads only text.
 pub fn reads_images(context: Context) -> Bool {
-  context.images.max_images != Some(0)
+  types.takes_pictures(context.images)
 }
 
 /// Chronological history split at the point stored folds cover. `folds` are

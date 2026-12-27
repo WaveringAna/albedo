@@ -631,10 +631,7 @@ fn handoff(
         False ->
           extension.Upstream(
             ..turn.upstream,
-            images: types.ImageLimits(
-              ..turn.upstream.images,
-              max_images: Some(0),
-            ),
+            images: types.limit_pictures(turn.upstream.images, Some(0)),
           )
       },
       instructions:,

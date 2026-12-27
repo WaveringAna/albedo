@@ -725,7 +725,7 @@ fn carried(
   list.filter(inputs, fn(input) {
     case input {
       "text" -> True
-      "image" -> limits.max_images != option.Some(0)
+      "image" -> types.takes_pictures(limits)
       "audio" ->
         audio && list.any(types.chat_audio, list.contains(limits.media, _))
       _ -> False

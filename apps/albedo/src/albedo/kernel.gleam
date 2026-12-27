@@ -238,7 +238,7 @@ fn run(
           code:,
           durable:,
           max_edge: types.max_image_edge,
-          text_only: images.max_images == Some(0),
+          text_only: !types.takes_pictures(images),
           media: images.media,
           max_fps: images.fidelity.max_fps,
           clip_room: int.max(clip_room, 0),

@@ -2148,14 +2148,6 @@ pub fn upstream(
   let upstream =
     extension.Upstream(..upstream, resolved_effort: effort, model_info: info)
   let upstream = with_output_ceiling(upstream, info)
-  let upstream = case reads_text_only(info) {
-    True ->
-      extension.Upstream(
-        ..upstream,
-        images: types.ImageLimits(..upstream.images, max_images: Some(0)),
-      )
-    False -> upstream
-  }
   let facts =
     media_facts.lookup(
       provider,
@@ -2163,12 +2155,15 @@ pub fn upstream(
       model,
       upstream.images.frame_rate,
     )
+  let picture_limit = case reads_text_only(info) {
+    True -> Some(0)
+    False -> facts.max_images
+  }
   let upstream =
     extension.Upstream(
       ..upstream,
       images: types.ImageLimits(
-        ..upstream.images,
-        max_images: stricter(upstream.images.max_images, facts.max_images),
+        ..types.limit_pictures(upstream.images, picture_limit),
         media: read_media(
           info,
           upstream.images.media,
@@ -2197,13 +2192,6 @@ pub fn upstream(
       )
   }
   readable_requests(upstream, ledger(runtime))
-}
-
-fn stricter(wire: Option(Int), facts: Option(Int)) -> Option(Int) {
-  case wire, facts {
-    Some(wire), Some(facts) -> Some(int.min(wire, facts))
-    None, count | count, None -> count
-  }
 }
 
 /// a model missing from the catalog keeps its last clip types, not none.
