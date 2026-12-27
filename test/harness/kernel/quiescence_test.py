@@ -237,7 +237,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 shift
-exec env -i HOME={home} PATH={old}:"$PATH" SHELL={old}/loginsh /bin/sh -c "$*"
+exec env -i HOME="{home}" PATH="{old}:$PATH" SHELL="{old}/loginsh" /bin/sh -c "$*"
 """
 
 OWNED = (
