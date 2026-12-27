@@ -1486,6 +1486,15 @@ when the stream reports a queue change. A send held by the inbox leaves the
 transcript's pending rows and appears only in the queue until committed. The
 queue also shows why a turn cannot start.
 
+### Mail from subagents
+
+[`Chat.svelte`](../web/src/lib/chat/Chat.svelte) folds a letter from any agent
+below this session to `received mail from <name>`, which opens to the letter.
+Mail from a parent, a peer or another session stays open as a bubble, and so
+does what a webhook or an outside channel sent. `agentBubbleRole` in
+[`mailRole.ts`](../web/src/lib/chat/mailRole.ts) decides which a sender is. The
+[terminal client](tui.md) folds the same way.
+
 ### Collapsed traces
 
 With the collapse traces setting on, `group` in

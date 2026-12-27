@@ -663,6 +663,9 @@ func (r Renderer) RenderAfter(before prior, entry Entry, flags DisplayFlags, wid
 }
 
 func (r Renderer) renderMessageEntry(before prior, entry Entry, flags DisplayFlags, width int) []string {
+	if r.fromSubagent(entry) {
+		return r.renderSubagentMail(before, entry, flags, width)
+	}
 	var rows []string
 	if plate := r.nameplate(entry, flags, before); plate != "" {
 		rows = append(rows, plate)
@@ -682,6 +685,34 @@ func (r Renderer) renderMessageEntry(before prior, entry Entry, flags DisplayFla
 	rows = append(rows, body)
 	if entry.Skill != nil {
 		rows = append(rows, MarkChrome+chrome.DefaultStyles.Faint.Render(skillRow(entry.Skill.Name, width)))
+	}
+	return rows
+}
+
+// fromSubagent reports whether entry is a letter from a child of this session.
+// A child says most things in plain messages, which only the list of started
+// sessions tells apart from another agent's; a peer on it has no parent.
+func (r Renderer) fromSubagent(entry Entry) bool {
+	if entry.MailAnswer {
+		return true
+	}
+	sender, ok := r.started.Find(entry.SenderSessionID)
+	return ok && sender.ParentID != nil
+}
+
+// renderSubagentMail is one row naming the sender, which opens to the letter.
+func (r Renderer) renderSubagentMail(before prior, entry Entry, flags DisplayFlags, width int) []string {
+	key := EntryKey(entry)
+	toggle := toggleClosed
+	if r.open[key] {
+		toggle = toggleOpen
+	}
+	entry.MailKind = "" // the row says it is mail
+	meta := nameplateMeta(entry, flags, before)
+	label := strings.Join(append([]string{toggle + "received mail from " + strings.ToLower(speaker(entry))}, meta...), " · ")
+	rows := []string{r.foldRow(key, ansi.Truncate(label, width, "…"))}
+	if r.open[key] {
+		rows = append(rows, renderCopyable(entry.Text, width))
 	}
 	return rows
 }

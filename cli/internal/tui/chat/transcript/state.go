@@ -296,7 +296,7 @@ func (t *State) applyUser(evt daemon.StreamEvent, agentName string) []Entry {
 		entries = append(entries, t.CloseTurn(false)...)
 	}
 	entries = append(entries, Entry{
-		Kind: EntryUser, ID: evt.EntryID, Seq: evt.Position, Source: evt.Source, MailKind: evt.MailKind, SenderSessionID: evt.SenderSessionID, Speaker: speaker, Text: evt.Text,
+		Kind: EntryUser, ID: evt.EntryID, Seq: evt.Position, Source: evt.Source, MailKind: evt.MailKind, SenderSessionID: evt.SenderSessionID, MailAnswer: evt.MailAnswer, Speaker: speaker, Text: evt.Text,
 		Skill: evt.Skill, Timestamp: ts,
 	})
 	if opens {

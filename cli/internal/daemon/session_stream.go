@@ -759,10 +759,12 @@ type StreamEvent struct {
 	Speaker         string
 	MailKind        string
 	SenderSessionID string
-	OperationID     string
-	TurnID          string
-	Type            EventType
-	Text            string
+	// MailAnswer marks a child's answer to its parent.
+	MailAnswer  bool
+	OperationID string
+	TurnID      string
+	Type        EventType
+	Text        string
 	// Source is who submitted a user entry; Origin names what wrote a note.
 	Source         InputSource
 	Origin         string
