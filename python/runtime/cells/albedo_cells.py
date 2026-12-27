@@ -1364,6 +1364,7 @@ def own_resources() -> tuple[set[threading.Thread], set[int]]:
     link = STATE.link
     if isinstance(link, albedo_link.SocketLink):
         threads, descriptors = link.resources()
+    threads |= albedo_quiescence.idle_pool_threads(LOOP)
     # A snapshot stays open while values in it are unread.
     return threads, descriptors | NAMESPACE.descriptors()
 

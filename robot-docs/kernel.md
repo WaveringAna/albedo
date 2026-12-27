@@ -346,7 +346,10 @@ Keep these limits when changing it:
 This code reads CPython internals: the `work_queue` and `executor_reference`
 locals of `concurrent.futures.thread._worker`, and `_sock` attributes. Run the
 [kernel memory tests](../test/harness/cells/kernel_memory_test.py) before
-changing the supported Python version.
+changing the supported Python version, and the
+[release tests](../test/harness/kernel/quiescence_test.py): the release check
+reads `_work_queue`, `_idle_semaphore` and `_threads` of the pool behind
+`asyncio.to_thread`.
 
 The kernel itself starts no thread per cell. Each cell's deadline and background
 timers run as alarms on the two threads that

@@ -5,7 +5,10 @@ import hashlib
 import os
 import threading
 from collections.abc import Callable
+from operator import attrgetter
 from pathlib import Path
+
+POOL_STATE = attrgetter("_work_queue", "_idle_semaphore._value", "_threads")
 
 
 def environment_hash() -> bytes:
@@ -49,6 +52,15 @@ def _external_descriptors(
     return {entry for entry in current if entry[0] not in internal_fds}
 
 
+def idle_pool_threads(loop: asyncio.AbstractEventLoop) -> set[threading.Thread]:
+    """The threads `asyncio.to_thread` left behind, unless one has work."""
+    pool = getattr(loop, "_default_executor", None)
+    if pool is None:
+        return set()
+    queue, waiting, threads = POOL_STATE(pool)
+    return set(threads) if queue.empty() and waiting == len(threads) else set()
+
+
 class Quiescence:
     def __init__(
         self,
@@ -82,9 +94,13 @@ class Quiescence:
     def _is_quiescent(self) -> bool:
         if environment_hash() != self.environment:
             return False
+        # on both sides of `internal`: one may hand the pool work and end, or work
+        # in the pool may start one and end
+        running = set(threading.enumerate())
         internal_threads, internal_fds = self.internal()
+        running.update(threading.enumerate())
         if (
-            set(threading.enumerate()) - self.threads - internal_threads
+            running - self.threads - internal_threads
             or asyncio.all_tasks(self.loop) - self.tasks
             or self._has_extra_timers()
         ):

@@ -19,6 +19,7 @@ import socket
 import tempfile
 import threading
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -31,6 +32,7 @@ import albedo_cells
 import albedo_quiescence
 import hypothesis_profiles
 from kernel_owner_support import Kernel
+from wait import wait_until
 
 KINDS = ("thread", "socket", "timer", "task", "environment", "owned")
 SLOTS = 2
@@ -149,6 +151,48 @@ def test_internal_threads_and_descriptors_never_pin_a_kernel() -> None:
         stack.callback(gate.set)
         assert not quiescence.ready()
         internal = ({worker}, {link.fileno()})
+        assert quiescence.ready()
+
+
+def test_work_in_the_to_thread_pool_keeps_a_kernel_until_it_is_done() -> None:
+    with contextlib.closing(asyncio.new_event_loop()) as loop:
+        quiescence = albedo_quiescence.Quiescence(
+            loop, [], lambda: (albedo_quiescence.idle_pool_threads(loop), set())
+        )
+        started, finish, finished = (threading.Event() for _ in range(3))
+
+        def work() -> None:
+            started.set()
+            finish.wait(30)
+            finished.set()
+
+        result = loop.run_in_executor(None, work)
+        started.wait()
+        assert not quiescence.ready()
+        finish.set()
+        wait_until(quiescence.ready, 10, interval=0)
+        assert finished.is_set()
+        loop.run_until_complete(asyncio.sleep(0))
+        assert result.done()
+
+
+def test_a_thread_left_by_work_that_ends_during_the_check_keeps_a_kernel() -> None:
+    with contextlib.closing(asyncio.new_event_loop()) as loop:
+        leave, end = threading.Event(), threading.Event()
+
+        def internal() -> tuple[set[threading.Thread], set[int]]:
+            leave.set()
+            idle = partial(albedo_quiescence.idle_pool_threads, loop)
+            return wait_until(idle, 10, interval=0), set()
+
+        quiescence = albedo_quiescence.Quiescence(loop, [], lambda: (set(), set()))
+        quiescence.internal = internal
+        left = threading.Thread(target=end.wait, args=(30,))
+        work = loop.run_in_executor(None, lambda: (leave.wait(30), left.start()))
+        assert not quiescence.ready()
+        end.set()
+        left.join()
+        loop.run_until_complete(work)
         assert quiescence.ready()
 
 
