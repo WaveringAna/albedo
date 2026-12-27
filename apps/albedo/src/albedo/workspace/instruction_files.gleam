@@ -1,6 +1,6 @@
 //// Instruction file discovery, selection, prompt precedence, and rendering.
 
-import albedo/settings/capability_preferences
+import albedo/platform/settings/capability_preferences
 import albedo_bytes/digest
 import albedo_bytes/term_codec
 import albedo_env

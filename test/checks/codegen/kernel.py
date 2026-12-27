@@ -110,7 +110,7 @@ def _variant(tag: str, shape: type) -> tuple[str, str]:
 
 
 def outputs(root: Path) -> dict[Path, str]:
-    path = root / "apps/albedo/src/albedo/kernel/wire.gleam"
+    path = root / "apps/albedo/src/albedo/kernel/protocol/wire.gleam"
     text = path.read_text()
     incoming = _incoming(root)
     for group, tags in [("requests", _REQUESTS), ("questions", _QUESTIONS)]:

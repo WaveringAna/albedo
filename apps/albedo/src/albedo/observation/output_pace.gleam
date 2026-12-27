@@ -11,7 +11,7 @@
 //// unpublished stays so until it ends, since a watcher that missed part of
 //// it cannot append to it.
 
-import albedo/settings/live_output.{type Mode}
+import albedo/platform/settings/live_output.{type Mode}
 import gleam/bool
 import gleam/int
 import gleam/list

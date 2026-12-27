@@ -8,7 +8,6 @@
 //// `ALBEDO_INSPECT_EVERY=N` also appends a report to
 //// `$ALBEDO_HOME/inspect.log` every N seconds.
 
-import albedo/lifecycle/lifecycle
 import albedo_bytes/digest
 import albedo_clock
 import albedo_env
@@ -48,7 +47,7 @@ fn start_distribution(home: String) -> Nil {
   let started = {
     use cookie <- result.try(cookie(albedo_file.join(home, "inspect.cookie")))
     use _ <- result.try(epmd())
-    let name = atom.create("albedo_" <> int.to_string(lifecycle.os_pid()))
+    let name = atom.create("albedo_" <> albedo_env.os_pid())
     let options =
       dict.from_list([
         #(atom.create("name_domain"), atom.create("shortnames")),

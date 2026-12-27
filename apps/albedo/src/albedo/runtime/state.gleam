@@ -2,8 +2,8 @@
 //// `Runtime` handle, a session's `Session`, a prepared `Cached` composition.
 //// The helpers here read or step that state without talking to a kernel.
 
-import albedo/composition/composition
-import albedo/composition/selection
+import albedo/assembly/composition/composition
+import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/runtime/admission
 import albedo/runtime/catalog as session_catalog

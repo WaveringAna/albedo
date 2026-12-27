@@ -84,18 +84,20 @@ def typed_frames() -> tuple[set[str], set[str]]:
 
 
 def daemon_frames() -> tuple[set[str], set[str]]:
-    driver = (NATIVE / "driver.gleam").read_text()
+    driver = "\n".join(
+        (NATIVE / path).read_text() for path in ("driver.gleam", "driver/owner.gleam")
+    )
     driver = re.sub(r"//[^\n]*", "", driver)
     consumed = set(re.findall(r'frame_type\(\w+\) == "([a-z_]+)"', driver))
     # The kind a frame-handling case arm matches: `"job", Some(id) ->`.
     consumed |= set(
         re.findall(r'^\s*\|?\s*"([a-z_]+)"(?:, (?:Some\(|_)| ->)', driver, re.M)
     )
-    frame = (NATIVE / "frame.gleam").read_text()
+    frame = (NATIVE / "protocol/frame.gleam").read_text()
     # frame.kind reads every kind the driver handles; ask_name names its asks.
     consumed |= set(re.findall(r'Some\("([a-z_]+)"\) ->', frame))
     # wire.encode writes every frame the daemon sends.
-    wire = (NATIVE / "wire.gleam").read_text()
+    wire = (NATIVE / "protocol/wire.gleam").read_text()
     produced = set(re.findall(r'#\("type", json.string\("([a-z_]+)"\)\)', wire))
     produced |= set(re.findall(r'\btyped\(\s*"([a-z_]+)"', wire))
     produced |= set(re.findall(r'^\s*\w+ -> "([a-z_]+)"$', frame, re.M))

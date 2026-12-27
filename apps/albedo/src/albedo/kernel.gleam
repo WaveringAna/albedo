@@ -1,15 +1,16 @@
 //// One trusted CPython process per session. POSIX, Python 3.15+.
 
-import albedo/kernel/cell_status.{type CellStatus}
 import albedo/kernel/driver
-import albedo/kernel/environment
+import albedo/kernel/driver/owner as driver_owner
+import albedo/kernel/execution/state_file
 import albedo/kernel/link
-import albedo/kernel/python_tree
-import albedo/kernel/restart_log
-import albedo/kernel/spare
-import albedo/kernel/state_file
-import albedo/kernel/supervision.{type Remote, Remote}
-import albedo/kernel/wire
+import albedo/kernel/process/restart_log
+import albedo/kernel/process/spare
+import albedo/kernel/process/supervision.{type Remote, Remote}
+import albedo/kernel/protocol/cell_status.{type CellStatus}
+import albedo/kernel/protocol/wire
+import albedo/platform/host/environment
+import albedo/platform/host/python_tree
 import albedo/workspace/ssh
 import albedo_bytes/ids
 import albedo_clock
@@ -152,7 +153,7 @@ pub type Outcome {
 }
 
 fn start_native(boot: driver.Boot) -> Result(Kernel, Error) {
-  driver.start(boot) |> result.map_error(from_driver)
+  driver_owner.start(boot) |> result.map_error(from_driver)
 }
 
 /// A soft interrupt preserves variables; a forced stop returns Lost.

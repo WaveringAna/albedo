@@ -10,7 +10,7 @@
 //// `observation/bus` edge that says which sessions are running.
 
 import albedo/generated/sql/workspace/worktree_sql
-import albedo/observation/bus
+import albedo/platform/bus/bus
 import albedo/workspace/local_run
 import albedo_bytes/digest
 import albedo_bytes/scalars

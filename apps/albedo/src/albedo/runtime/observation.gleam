@@ -2,17 +2,19 @@
 //// it: the discovery inventory, the desired selection and its revision, and
 //// the observation an HTTP caller or the session actor reads.
 
-import albedo/composition/capability_catalog
-import albedo/composition/composition
-import albedo/composition/selection
+import albedo/assembly/composition/capability_catalog
+import albedo/assembly/composition/composition
+import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/kernel/link
+import albedo/runtime/admission
 import albedo/runtime/catalog as session_catalog
 import albedo/runtime/shared
 import albedo/runtime/state as runtime_state
 import albedo_protect
 import albedo_sdk/extension
 import albedo_sdk/settings
+import albedo_sdk/store
 import gleam/dict
 import gleam/erlang/process
 import gleam/list
@@ -20,11 +22,12 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 
 pub fn composition_inventory(
-  state: runtime_state.State,
+  ledger: store.Store,
+  installed: shared.Shared(runtime_state.Installed),
 ) -> session_catalog.Inventory {
-  let installed = shared.read(state.installed)
+  let installed = shared.read(installed)
   session_catalog.Inventory(
-    state.ledger,
+    ledger,
     installed.base,
     installed.extensions,
     installed.quarantined,
@@ -469,4 +472,71 @@ fn loaded_kernel_phase(
     False, None, False, Some(_) -> runtime_state.KernelLost
     False, None, False, None -> runtime_state.NoKernel
   }
+}
+
+/// The ids in `loaded` whose composition is behind their desired one. They
+/// are observed a few at a time: observation runs on the owner's worker
+/// slots, so a wider window would only queue calls until their timeouts ran
+/// out.
+pub fn needing_reload(
+  pool: admission.Pool,
+  home: String,
+  loaded: List(String),
+) -> Result(List(String), String) {
+  loaded
+  |> list.sized_chunk(runtime_state.boot_slots - 1)
+  |> list.try_fold([], fn(ids, window) {
+    use observed <- result.try(observe_window(pool, home, window))
+    Ok(list.append(observed, ids))
+  })
+}
+
+/// The ids in `window` that need a reload, observed concurrently.
+fn observe_window(
+  pool: admission.Pool,
+  home: String,
+  window: List(String),
+) -> Result(List(String), String) {
+  let answers = process.new_subject()
+  let tickets =
+    list.map(window, fn(id) {
+      let answer = fn(outcome) { process.send(answers, #(id, outcome)) }
+      let reserved =
+        admission.submit_subject(
+          pool,
+          admission.Observation,
+          id,
+          runtime_state.ObserveComposition(home, id, _),
+          runtime_state.observe_call_ms,
+          answer,
+          fn(reason) { answer(Error(session_catalog.Failed(reason))) },
+        )
+      case reserved {
+        Ok(_) -> reserved
+        Error(refusal) -> {
+          answer(Error(session_catalog.Failed(admission.refusal_text(refusal))))
+          reserved
+        }
+      }
+    })
+  let outcome =
+    list.try_fold(window, [], fn(ids, _) {
+      case process.receive(answers, runtime_state.observe_timeout_ms) {
+        Error(Nil) -> Error("runtime composition observation is unavailable")
+        Ok(#(_, Error(session_catalog.SessionMissing))) -> Ok(ids)
+        Ok(#(_, Error(failure))) -> Error(session_catalog.failure_text(failure))
+        Ok(#(id, Ok(observed))) ->
+          Ok(case observed.needs_reload {
+            True -> [id, ..ids]
+            False -> ids
+          })
+      }
+    })
+  case outcome {
+    Error(_) ->
+      list.filter_map(tickets, fn(ticket) { ticket })
+      |> list.each(admission.cancel)
+    Ok(_) -> Nil
+  }
+  outcome
 }

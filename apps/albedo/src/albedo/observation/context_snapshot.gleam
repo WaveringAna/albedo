@@ -1,7 +1,7 @@
 //// Bounded, read-only observations of an already prepared provider request.
 //// This module never prepares history, invokes tools, or calls a provider.
 
-import albedo/usage/usage
+import albedo/records/usage/usage
 import albedo_bytes/scalars
 import albedo_model as types
 import albedo_model/size

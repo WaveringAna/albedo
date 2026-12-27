@@ -3,7 +3,7 @@
 import albedo/generated/sql/kernel/journal_sql
 import albedo/kernel as python
 import albedo/kernel/cell_codec
-import albedo/kernel/cell_status
+import albedo/kernel/protocol/cell_status
 import albedo_bytes/ids
 import albedo_clock
 import albedo_model as types

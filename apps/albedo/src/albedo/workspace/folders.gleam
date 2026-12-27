@@ -5,7 +5,7 @@
 //// (priv/python/albedo_gather.py) and read by the same code, through a
 //// `Machine` that answers from the snapshot.
 
-import albedo/workspace/disk
+import albedo/platform/host/disk
 import albedo/workspace/languages.{type Language}
 import albedo/workspace/ssh
 import albedo/workspace/vcs

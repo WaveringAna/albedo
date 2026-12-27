@@ -1,50 +1,38 @@
 //// An embeddable extension runtime with a shared ledger and session-owned Python kernels.
 
-import albedo/acp/acp_overlay
-import albedo/composition/composition
-import albedo/composition/extensions
-import albedo/composition/removed
-import albedo/composition/selection
-import albedo/generated/sql/runtime_sql
+import albedo/assembly/composition/composition
+import albedo/assembly/composition/extensions
+import albedo/assembly/composition/removed
+import albedo/assembly/composition/selection
 import albedo/generated/sql/workspace/worktree_sql
 import albedo/kernel as python
-import albedo/kernel/base
-import albedo/kernel/events as kernel_events
 import albedo/kernel/journal
 import albedo/kernel/link
-import albedo/observation/bus
+import albedo/records/usage/stats
 import albedo/runtime/admission
+import albedo/runtime/boot/kernels
 import albedo/runtime/catalog as session_catalog
-import albedo/runtime/clip_cost
-import albedo/runtime/handler
-import albedo/runtime/kernels
-import albedo/runtime/media_copies
+import albedo/runtime/observation
+import albedo/runtime/request/media_copies
+import albedo/runtime/request/route as request_route
+import albedo/runtime/request/saved_profile
+import albedo/runtime/request/tools as runtime_tools
+import albedo/runtime/request/view as request_view
 import albedo/runtime/shared
+import albedo/runtime/start as runtime_start
 import albedo/runtime/state as runtime_state
-import albedo/runtime/tools as runtime_tools
-import albedo/session/inbox
-import albedo/session/session_configuration
-import albedo/settings/core_settings
-import albedo/storage/core_store
-import albedo/usage/stats
 import albedo/workspace/worktree
 import albedo_clock
-import albedo_env
 import albedo_env/log
 import albedo_model as types
-import albedo_process
-import albedo_process/memo
 import albedo_protect
 import albedo_sdk/command
 import albedo_sdk/compaction
-import albedo_sdk/compaction/row
 import albedo_sdk/context_block
 import albedo_sdk/extension
 import albedo_sdk/follow
-import albedo_sdk/history as sdk_history
 import albedo_sdk/hook
 import albedo_sdk/key_environment.{type KeyEnvironment}
-import albedo_sdk/media_facts
 import albedo_sdk/oauth
 import albedo_sdk/peers
 import albedo_sdk/profiles as configuration
@@ -57,7 +45,6 @@ import albedo_sdk/worktree as sdk_worktree
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
-import gleam/erlang/atom
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/json
@@ -137,7 +124,7 @@ fn submit(
   case outcome {
     Ok(_) -> outcome
     Error(refusal) -> {
-      answer(failed(refusal_reason(refusal)))
+      answer(failed(admission.refusal_text(refusal)))
       outcome
     }
   }
@@ -167,16 +154,6 @@ pub fn observe_composition(
     runtime_state.observe_call_ms,
     fn(reason) { Error(session_catalog.Failed(reason)) },
   )
-}
-
-/// One bounded read of the runtime actor, or why it could not answer.
-fn ask(
-  runtime: Runtime,
-  timeout: Int,
-  message: fn(Subject(Result(a, String))) -> runtime_state.Message,
-  _what: String,
-) -> Result(a, String) {
-  call(runtime, admission.Observation, "", message, timeout, Error)
 }
 
 /// Sessions with an actual prepared composition; observing this set does not
@@ -226,11 +203,13 @@ pub fn observe_loaded(
   id: String,
   waiting timeout: Int,
 ) -> Result(LoadedObservation, String) {
-  ask(
+  call(
     runtime,
-    timeout,
+    admission.Observation,
+    "",
     runtime_state.ObserveLoaded(id, _),
-    "loaded observation",
+    timeout,
+    Error,
   )
 }
 
@@ -281,7 +260,7 @@ pub type Options {
 pub fn default_options() -> Options {
   Options(
     open_kernel: kernels.open_with_spare,
-    spares: spare_target(),
+    spares: runtime_start.spare_target(),
     now: albedo_clock.monotonic_ms,
     start_spare: python.start_spare,
   )
@@ -293,162 +272,14 @@ pub fn start_with_options(
   config: extensions.Config,
   options: Options,
 ) -> Result(Runtime, actor.StartError) {
-  let Options(open_kernel:, spares:, now:, start_spare:) = options
-  let installed = config.extensions
-  let default_enabled = config.default_enabled
-  // Extension setup includes schema creation and may wait on a busy disk.
-  // Keep startup finite, but allow slow machines enough time to finish.
-  actor.new_with_initialiser(60_000, fn(subject) {
-    albedo_process.label(atom.create("albedo_runtime"), database)
-    use ledger <- result.try(
-      startup.measure("open connections", fn() {
-        store.start(database, runtime_sql.configure_store, core_store.tables())
-      })
-      |> result.map_error(fn(error) {
-        "could not open storage: " <> albedo_process.describe_start_error(error)
-      }),
-    )
-    // A failed setup still owns the ledger: close it before the error escapes.
-    use _ <- result.try(
-      startup.measure("kernel storage", fn() { prepare_kernel_storage(ledger) })
-      |> result.map_error(fn(error) {
-        close_after_failed_start(ledger)
-        error
-      }),
-    )
-    use peer_registry <- result.try(start_runtime_peers(ledger, installed))
-    use installation <- result.try(
-      startup.measure("extensions", fn() {
-        extension.install(
-          installed,
-          default_enabled,
-          [base.name, ..core_settings.names()],
-          extension.Startup(
-            inbox.extension_inbox(),
-            bus.invalidate,
-            selection.capability(installed, default_enabled),
-            peer_registry,
-            extension.unscoped(ledger),
-            kernel_events.capability(),
-            acp_overlay.supplied,
-          ),
-        )
-      })
-      |> result.map_error(fn(error) {
-        close_after_failed_start(ledger)
-        error
-      }),
-    )
-    let #(installed, quarantined) = installation
-    list.each(quarantined, fn(failure) {
-      log.warning(
-        "extension " <> failure.name <> " is quarantined: " <> failure.reason,
-      )
-    })
-    let harness = base.contribution()
-    let installed =
-      shared.publish(runtime_state.Installed(
-        harness,
-        installed,
-        default_enabled,
-        quarantined,
-        extension.followers(config.extensions),
-        extension.schedules(config.extensions),
-        extension.cleaners(installed),
-        extension.key_environment(config.extensions),
-        selection.preload_modules(harness, installed, default_enabled),
-        peer_registry,
-      ))
-    let admission =
-      admission.start(
-        subject,
-        runtime_state.Submitted,
-        runtime_state.CancelSubmitted,
-      )
-    process.send(subject, runtime_state.FillSpares)
-    release_on_exit(installed)
-    Ok(
-      actor.initialised(runtime_state.State(
-        ledger: ledger,
-        sessions: dict.new(),
-        compositions: dict.new(),
-        desired: dict.new(),
-        installed: installed,
-        self: subject,
-        admission: admission,
-        current: None,
-        requests: dict.new(),
-        cancelled: [],
-        withdrawn: [],
-        discarded: [],
-        booting: dict.new(),
-        waiting: [],
-        spares: [],
-        spare_target: spares,
-        // Monotonic time may be negative: no demand is "until now".
-        spare_demand: now(),
-        warming: dict.new(),
-        retired_spares: [],
-        unconfirmed_spares: 0,
-        spare_retry: False,
-        spare_timer: None,
-        stopping: dict.new(),
-        failed_stops: dict.new(),
-        shutdown: None,
-        closing: False,
-        shutdown_waiters: [],
-        preparing: dict.new(),
-        commands: dict.new(),
-        detaching: False,
-        deferred: dict.new(),
-        working: dict.new(),
-        open_kernel: open_kernel,
-        now: now,
-        start_spare: start_spare,
-      ))
-      // Admitted workers are monitored; their exits arrive beside messages.
-      |> actor.selecting(
-        process.new_selector()
-        |> process.select(subject)
-        |> process.select_specific_monitor(
-          process.monitor(admission.owner(admission)),
-          fn(_) { runtime_state.AdmissionStopped },
-        )
-        |> process.select_monitors(runtime_state.WorkerExited),
-      )
-      |> actor.returning(runtime_state.Runtime(
-        subject,
-        ledger,
-        installed,
-        admission,
-      )),
-    )
-  })
-  |> actor.on_message(handler.handle)
-  |> actor.start
-  |> result.map(fn(started) { started.data })
-}
-
-fn start_runtime_peers(
-  ledger: store.Store,
-  installed: List(extension.Extension),
-) -> Result(peers.Peers, String) {
-  use #(peer_registry, stop_peers) <- result.try(
-    peers.start(list.map(installed, fn(item) { item.name }))
-    |> result.map_error(fn(error) {
-      close_after_failed_start(ledger)
-      error
-    }),
+  runtime_start.run(
+    database,
+    config,
+    options.open_kernel,
+    options.spares,
+    options.now,
+    options.start_spare,
   )
-  use _ <- result.try(
-    storage.stop_before_close(storage.host(ledger), stop_peers)
-    |> result.map_error(fn(error) {
-      stop_peers()
-      close_after_failed_start(ledger)
-      error
-    }),
-  )
-  Ok(peer_registry)
 }
 
 pub fn ledger(runtime: Runtime) -> store.Store {
@@ -457,25 +288,6 @@ pub fn ledger(runtime: Runtime) -> store.Store {
 
 pub fn peers(runtime: Runtime) -> peers.Peers {
   shared.read(runtime.installed).peers
-}
-
-/// The kernel's tables, whichever extensions are installed or enabled: every
-/// session runs a kernel. The cell journal comes first, then the links that
-/// reach detached kernels; then kernels a previous daemon left in this home's
-/// run directories are recorded again. A failed reconciliation is reported
-/// and leaves those kernels unrecorded; it does not stop the daemon.
-fn prepare_kernel_storage(ledger: store.Store) -> Result(Nil, String) {
-  use _ <- result.try(
-    store.initialise(ledger, fn() {
-      use _ <- result.try(journal.initialise(storage.host(ledger)))
-      store.query(ledger, link.apply)
-    }),
-  )
-  case albedo_protect.guarded(fn() { link.reconcile(ledger) }) {
-    Ok(Nil) -> Nil
-    Error(reason) -> log.warning("kernel identity reconciliation: " <> reason)
-  }
-  Ok(Nil)
 }
 
 /// Apply installed extensions' data upgrades after core storage is ready, before
@@ -528,21 +340,8 @@ pub fn open_session_async(
   cwd: String,
   answer: fn(Result(Session, python.Error)) -> Nil,
 ) -> Nil {
-  case kernels.checked_id(id) {
-    Ok(id) -> {
-      let _submitted =
-        submit(
-          runtime,
-          admission.Preparation,
-          id,
-          runtime_state.Open(id, cwd, _),
-          answer,
-          fn(reason) { Error(python.Unavailable(reason)) },
-        )
-      Nil
-    }
-    Error(invalid) -> answer(Error(invalid))
-  }
+  let _submitted = open_session_request(runtime, id, cwd, answer)
+  Nil
 }
 
 /// The session's composition for `cwd`, prepared without booting a kernel;
@@ -553,13 +352,8 @@ pub fn prepare_session_async(
   cwd: String,
   answer: fn(Result(Prepared, python.Error)) -> Nil,
 ) -> Nil {
-  case kernels.checked_id(id) {
-    Ok(id) -> {
-      let _submitted = prepare_session_request(runtime, id, cwd, answer)
-      Nil
-    }
-    Error(invalid) -> answer(Error(invalid))
-  }
+  let _submitted = prepare_session_request(runtime, id, cwd, answer)
+  Nil
 }
 
 /// Return the cancellation handle for the same preparation used by async callers.
@@ -651,29 +445,16 @@ pub fn reload_extension(
   name: String,
   enabled: Bool,
 ) -> Result(Session, String) {
-  use replaced <- result.try(change_extension(
-    runtime,
-    id,
-    cwd,
-    selection.SetSession(name, enabled),
-  ))
+  let change = selection.SetSession(name, enabled)
+  use replaced <- result.try(
+    application_result(apply_change(runtime, id, cwd, change)),
+  )
   case replaced {
     Some(session) -> Ok(session)
     None ->
       open_session(runtime, id, cwd)
       |> result.map_error(string.inspect)
   }
-}
-
-/// Save and apply a choice. Callers owning a live session use `apply_change`
-/// so failures also update their kernel handle.
-fn change_extension(
-  runtime: Runtime,
-  id: String,
-  cwd: String,
-  change: selection.Change,
-) -> Result(Option(Session), String) {
-  application_result(apply_change(runtime, id, cwd, change))
 }
 
 /// Prepare the saved composition before replacing the running one. A live
@@ -903,46 +684,8 @@ pub fn peek_commands_async(
     )
   {
     Ok(_) -> Nil
-    Error(refusal) -> answer(Error(refusal_reason(refusal)))
+    Error(refusal) -> answer(Error(admission.refusal_text(refusal)))
   }
-}
-
-fn refusal_reason(refusal: admission.Refusal) -> String {
-  case refusal {
-    admission.Overloaded -> "runtime admission is full"
-    admission.PayloadTooLarge ->
-      "runtime request exceeds the admission payload budget"
-    admission.OwnerStopped -> "runtime owner is unavailable"
-    admission.InvalidRequest -> "invalid runtime session request"
-  }
-}
-
-/// Closes the ledger of a runtime that failed to start. The start's own error
-/// is what its caller gets, so a close that did not finish is logged.
-fn close_after_failed_start(ledger: store.Store) -> Nil {
-  case store.close(ledger) {
-    Ok(Nil) -> Nil
-    Error(_) ->
-      log.warning(
-        "runtime start: storage did not finish closing after the failure",
-      )
-  }
-}
-
-/// Releases `installed` once the calling process, the runtime actor, exits
-/// however it ends. A shutdown releases it before answering; this covers a
-/// crash, which nobody answers.
-fn release_on_exit(installed: shared.Shared(runtime_state.Installed)) -> Nil {
-  let owner = process.self()
-  let _watcher =
-    process.spawn_unlinked(fn() {
-      let watched = process.monitor(owner)
-      process.new_selector()
-      |> process.select_specific_monitor(watched, fn(_) { Nil })
-      |> process.selector_receive_forever
-      shared.release(installed)
-    })
-  Nil
 }
 
 /// `stop_by` ten seconds from now, for callers with no deadline of their own.
@@ -1014,7 +757,7 @@ pub fn resume_kernels(runtime: Runtime, awaited: fn(String) -> Nil) -> Nil {
     })
   case recovered {
     Ok(_) -> Nil
-    Error(refusal) -> log.warning(refusal_reason(refusal))
+    Error(refusal) -> log.warning(admission.refusal_text(refusal))
   }
   Nil
 }
@@ -1269,68 +1012,16 @@ pub fn prepare_history_with(
     Result(compaction.Summary, compaction.SummaryError),
   history: List(types.Input),
 ) -> Result(List(types.Input), String) {
-  prepare_view_scoped(
+  prepared_inputs(
     runtime,
     prepared,
     model,
     model,
-    None,
     instructions,
     summarize,
-    synthetic_entries(prepared.id, history),
+    history,
     False,
-    fn(_) { Nil },
-    compaction.unprojected,
-    fn() { False },
-    None,
-    compaction.no_lifecycle,
   )
-  |> result.map(fn(prepared) { compaction.row_inputs(prepared.rows) })
-}
-
-/// Whether the provider's catalog, or models.dev behind it, says the model
-/// takes no images. A model no catalog describes is given the benefit of the
-/// doubt, as it was before any catalog knew of it.
-fn reads_text_only(info: Option(extension.ModelInfo)) -> Bool {
-  case info {
-    Some(info) ->
-      info.input_modalities != []
-      && !list.contains(info.input_modalities, "image")
-    None -> False
-  }
-}
-
-/// The model's catalogued output ceiling, or `extension.output_fallback`
-/// without one, filled into every request that names no limit, so no wire
-/// falls back to a default of its own; `extension.output_limit` clamps it to
-/// the room the window leaves.
-fn with_output_ceiling(
-  upstream: extension.Upstream,
-  info: Option(extension.ModelInfo),
-) -> extension.Upstream {
-  case upstream.output {
-    extension.NoCeiling -> {
-      let window = option.then(info, selection.raised_window)
-      let output = case info {
-        Some(extension.ModelInfo(max_output_tokens: Some(tokens), ..) as info) ->
-          extension.ModelCeiling(tokens, window, catalogued(info))
-        _ -> extension.FallbackCeiling(window)
-      }
-      let ceiled = extension.Upstream(..upstream, output:)
-      extension.Upstream(..ceiled, stream: fn(request, on_event) {
-        upstream.stream(extension.as_sent(ceiled, request), on_event)
-      })
-    }
-    _ -> upstream
-  }
-}
-
-/// Where a catalogued fact came from, as `/context` names it.
-fn catalogued(info: extension.ModelInfo) -> String {
-  case info.provider {
-    "" -> info.source
-    provider -> provider <> " " <> info.source
-  }
 }
 
 /// The extensions enabled with no session override: what services run with.
@@ -1448,15 +1139,7 @@ pub fn reload_catalogs(
     configuration.providers(home)
     |> result.unwrap([])
     |> list.map(fn(profile) {
-      let endpoint =
-        configuration.settings(
-          home,
-          profile.name,
-          decode.optional_field("baseUrl", "", decode.string, decode.success),
-        )
-        |> result.unwrap("")
-        |> extension.clean_endpoint
-      #(profile.extension, endpoint)
+      #(profile.extension, saved_profile.endpoint_of(home, profile.name))
     })
   extension.reload_catalogs(enabled, profiles, key_environment(runtime))
 }
@@ -1722,17 +1405,6 @@ pub fn cyber_access(
   )
 }
 
-/// The base url a saved profile names for its provider.
-fn profile_endpoint(home: String, profile: String) -> Option(String) {
-  configuration.settings(
-    home,
-    profile,
-    decode.optional_field("baseUrl", "", decode.string, decode.success),
-  )
-  |> result.unwrap("")
-  |> extension.clean_endpoint
-}
-
 /// How to start the agent of `profile`, when the session enables the
 /// extension it names and that extension runs its profiles through an agent
 /// (`extension.AgentPlugin`). None for an ordinary provider profile.
@@ -1765,10 +1437,16 @@ pub fn profile_efforts_reader(
   home: String,
   snapshot: Option(Dict(String, decode.Dynamic)),
 ) -> fn(String, String) -> List(types.Effort) {
-  let saved = saved_snapshot(home, snapshot)
+  let saved = saved_profile.every(home, snapshot)
   fn(profile, model) {
     let settings = dict.get(saved, profile) |> result.replace_error("")
-    efforts_for(runtime, profile, settings_extension(settings), settings, model)
+    efforts_for(
+      runtime,
+      profile,
+      saved_profile.extension_name(settings),
+      settings,
+      model,
+    )
   }
 }
 
@@ -1779,49 +1457,16 @@ pub fn profile_model_info_reader(
   home: String,
   snapshot: Option(Dict(String, decode.Dynamic)),
 ) -> fn(String, String) -> Option(extension.ModelInfo) {
-  let saved = saved_snapshot(home, snapshot)
+  let saved = saved_profile.every(home, snapshot)
   fn(profile, model) {
     let settings = dict.get(saved, profile) |> result.replace_error("")
     catalog_info(
       runtime,
-      settings_extension(settings),
+      saved_profile.extension_name(settings),
       model,
-      settings_endpoint(settings),
+      saved_profile.endpoint(settings),
     )
   }
-}
-
-/// `snapshot`, or every saved profile's settings read once without it.
-fn saved_snapshot(
-  home: String,
-  snapshot: Option(Dict(String, decode.Dynamic)),
-) -> Dict(String, decode.Dynamic) {
-  case snapshot {
-    Some(saved) -> saved
-    None ->
-      configuration.every_settings(home, decode.dynamic)
-      |> result.unwrap(dict.new())
-      |> dict.to_list
-      |> list.filter_map(fn(pair) {
-        pair.1 |> result.map(fn(settings) { #(pair.0, settings) })
-      })
-      |> dict.from_list
-  }
-}
-
-fn settings_extension(settings: Result(decode.Dynamic, String)) -> String {
-  settings
-  |> result.map(saved_extension)
-  |> result.unwrap(configuration.default_extension())
-}
-
-fn settings_endpoint(
-  settings: Result(decode.Dynamic, String),
-) -> Option(String) {
-  settings
-  |> result.map(saved_endpoint)
-  |> result.unwrap("")
-  |> extension.clean_endpoint
 }
 
 fn efforts_for(
@@ -1831,31 +1476,19 @@ fn efforts_for(
   settings: Result(decode.Dynamic, String),
   model: String,
 ) -> List(types.Effort) {
-  case effort_override(runtime, profile, provider, settings, model) {
+  case
+    saved_profile.efforts(
+      installed(runtime),
+      profile,
+      provider,
+      settings,
+      model,
+    )
+  {
     Some(efforts) -> efforts
-    None -> model_efforts(runtime, provider, model, settings_endpoint(settings))
+    None ->
+      model_efforts(runtime, provider, model, saved_profile.endpoint(settings))
   }
-}
-
-fn saved_endpoint(settings: decode.Dynamic) -> String {
-  decode.run(
-    settings,
-    decode.optional_field("baseUrl", "", decode.string, decode.success),
-  )
-  |> result.unwrap("")
-}
-
-fn saved_extension(settings: decode.Dynamic) -> String {
-  decode.run(
-    settings,
-    decode.optional_field(
-      "extension",
-      configuration.default_extension(),
-      decode.string,
-      decode.success,
-    ),
-  )
-  |> result.unwrap(configuration.default_extension())
 }
 
 /// The efforts the installed extension named by a saved profile allows.
@@ -1866,30 +1499,13 @@ pub fn profile_effort_override(
   model: String,
 ) -> option.Option(List(types.Effort)) {
   let saved = configuration.settings(home, profile, decode.dynamic)
-  effort_override(runtime, profile, settings_extension(saved), saved, model)
-}
-
-fn effort_override(
-  runtime: Runtime,
-  profile: String,
-  provider: String,
-  settings: Result(decode.Dynamic, String),
-  model: String,
-) -> option.Option(List(types.Effort)) {
-  installed(runtime)
-  |> extension.profile_model(provider)
-  |> option.then(fn(rules) {
-    case
-      settings
-      |> result.try(fn(settings) {
-        configuration.decode_saved(profile, settings)
-        |> result.map_error(configuration.explain)
-      })
-    {
-      Ok(saved) -> rules.efforts(saved, model)
-      Error(_) -> Some([])
-    }
-  })
+  saved_profile.efforts(
+    installed(runtime),
+    profile,
+    saved_profile.extension_name(saved),
+    saved,
+    model,
+  )
 }
 
 /// Why saved reasoning intent cannot be resolved.
@@ -1935,18 +1551,9 @@ pub fn resolve_effort(
     fn() {
       let endpoint = case profile {
         "" -> None
-        _ ->
-          configuration.settings(home, profile, {
-            use url <- decode.optional_field("baseUrl", "", decode.string)
-            decode.success(url)
-          })
-          |> result.unwrap("")
-          |> extension.clean_endpoint
+        _ -> saved_profile.endpoint_of(home, profile)
       }
-      let info =
-        global(runtime)
-        |> result.unwrap([])
-        |> extension.model_info(provider, model, endpoint)
+      let info = catalog_info(runtime, provider, model, endpoint)
       option.then(info, fn(info) {
         option.then(info.default_effort, fn(level) {
           case
@@ -2135,141 +1742,21 @@ pub fn upstream(
     Some(_) -> Error(Other("unsupported cyber_access"))
   })
   use upstream <- result.map(
-    extension.upstream(selected, context, profile_endpoint(home, profile))
+    extension.upstream(
+      selected,
+      context,
+      saved_profile.endpoint_of(home, profile),
+    )
     |> result.map_error(Other),
   )
-  let info =
-    extension.model_info(
-      selected,
-      provider,
-      model,
-      extension.clean_endpoint(upstream.endpoint),
-    )
-  let upstream =
-    extension.Upstream(..upstream, resolved_effort: effort, model_info: info)
-  let upstream = with_output_ceiling(upstream, info)
-  let facts =
-    media_facts.lookup(
-      provider,
-      upstream.endpoint,
-      model,
-      upstream.images.frame_rate,
-    )
-  let picture_limit = case reads_text_only(info) {
-    True -> Some(0)
-    False -> facts.max_images
-  }
-  let upstream =
-    extension.Upstream(
-      ..upstream,
-      images: types.ImageLimits(
-        ..types.limit_pictures(upstream.images, picture_limit),
-        media: read_media(
-          info,
-          upstream.images.media,
-          upstream.endpoint <> "\n" <> model,
-        ),
-        clip_budget: int.min(
-          upstream.images.clip_budget,
-          types.request_clip_budget,
-        ),
-        max_clip_bytes: int.min(
-          upstream.images.max_clip_bytes,
-          types.max_clip_bytes,
-        ),
-        fidelity: facts.fidelity,
-      ),
-    )
-  let upstream = case edge {
-    None -> upstream
-    Some(edge) ->
-      extension.Upstream(
-        ..upstream,
-        images: types.ImageLimits(
-          ..upstream.images,
-          max_edge: int.min(edge, upstream.images.max_edge),
-        ),
-      )
-  }
-  readable_requests(upstream, ledger(runtime))
-}
-
-/// a model missing from the catalog keeps its last clip types, not none.
-fn read_media(
-  info: Option(extension.ModelInfo),
-  media: List(String),
-  route: String,
-) -> List(String) {
-  case info {
-    None | Some(extension.ModelInfo(input_modalities: [], ..)) ->
-      memo.get(media_read(), route)
-      |> result.unwrap([])
-      |> list.filter(list.contains(media, _))
-    Some(info) -> {
-      let read =
-        list.filter(media, fn(mime) {
-          case mime {
-            "audio/" <> _ -> list.contains(info.input_modalities, "audio")
-            "video/" <> _ -> list.contains(info.input_modalities, "video")
-            _ -> False
-          }
-        })
-      memo.put_for(media_read(), route, read, media_read_ms)
-      read
-    }
-  }
-}
-
-fn media_read() -> memo.Memo(List(String)) {
-  memo.new("runtime/media_read", decode.list(decode.string))
-}
-
-/// longer than a model can stay out of the catalog.
-const media_read_ms = 604_800_000
-
-/// admission keeps history within the clip budget, so for clips this trim is
-/// only a backstop. it is what holds a request to the model's picture count.
-fn readable_requests(
-  upstream: extension.Upstream,
-  ledger: store.Store,
-) -> extension.Upstream {
-  let limits = upstream.images
-  let readable = fn(request: types.Request) {
-    let input =
-      request.input
-      |> list.map(types.readable_input(limits, _))
-      |> media_copies.apply(ledger, limits, _)
-      |> types.within_request_budget(limits)
-    types.Request(..request, input:)
-  }
-  extension.Upstream(
-    ..upstream,
-    stream: fn(request, on_event) {
-      upstream.stream(readable(request), on_event)
-    },
-    // counting would send each clip again, which is why requests with clips skip it.
-    count: option.map(upstream.count, fn(count) {
-      fn(request: types.Request) {
-        let carried =
-          list.map(request.input, types.readable_input(limits, _))
-          |> list.flat_map(fn(input) {
-            case input {
-              types.UserImage(_, images) | types.ToolOutput(_, _, images) ->
-                images
-              _ -> []
-            }
-          })
-        case
-          list.any(carried, fn(image) {
-            types.media_kind(image) != types.Picture
-          })
-        {
-          True ->
-            Error(types.Unsupported("a request with clips is not counted"))
-          False -> count(readable(request))
-        }
-      }
-    }),
+  request_route.bind(
+    upstream,
+    selected,
+    ledger(runtime),
+    provider,
+    model,
+    effort,
+    edge,
   )
 }
 
@@ -2280,34 +1767,6 @@ pub fn clips_held(
   inputs: List(types.Input),
 ) -> Int {
   media_copies.held(ledger(runtime), limits, inputs)
-}
-
-fn capacity(
-  model: String,
-  info: Option(extension.ModelInfo),
-) -> Option(compaction.Capacity) {
-  use tokens <- option.map(selection.window(model, info))
-  case info {
-    None -> compaction.Capacity(tokens, "compact-at")
-    Some(info) -> catalog_capacity(info, tokens)
-  }
-}
-
-fn catalog_capacity(
-  info: extension.ModelInfo,
-  tokens: Int,
-) -> compaction.Capacity {
-  let source = catalogued(info)
-  let raised = selection.raised_window(info)
-  let source = case raised == info.context_tokens {
-    True -> source
-    False -> source <> "; cap raised"
-  }
-  let source = case Some(tokens) == raised {
-    True -> source
-    False -> source <> "; compact-at"
-  }
-  compaction.Capacity(tokens, source)
 }
 
 /// Run the active strategy now, independent of its automatic threshold.
@@ -2321,6 +1780,30 @@ pub fn compact_history_scoped(
     Result(compaction.Summary, compaction.SummaryError),
   history: List(types.Input),
 ) -> Result(List(types.Input), String) {
+  prepared_inputs(
+    runtime,
+    prepared,
+    model,
+    source,
+    instructions,
+    summarize,
+    history,
+    True,
+  )
+}
+
+/// A view of bare inputs, for a caller with no route or saved entries.
+fn prepared_inputs(
+  runtime: Runtime,
+  prepared: Prepared,
+  model: String,
+  source: String,
+  instructions: String,
+  summarize: fn(compaction.SummaryRequest) ->
+    Result(compaction.Summary, compaction.SummaryError),
+  history: List(types.Input),
+  force: Bool,
+) -> Result(List(types.Input), String) {
   prepare_view_scoped(
     runtime,
     prepared,
@@ -2330,7 +1813,7 @@ pub fn compact_history_scoped(
     instructions,
     summarize,
     synthetic_entries(prepared.id, history),
-    True,
+    force,
     fn(_) { Nil },
     compaction.unprojected,
     fn() { False },
@@ -2362,8 +1845,9 @@ pub fn prepare_view_scoped(
   sizing: Option(compaction.Sizing),
   lifecycle: compaction.Lifecycle,
 ) -> Result(compaction.Prepared, String) {
-  view_scoped(
-    runtime,
+  use _ <- result.try(owned_by(runtime, prepared.owner))
+  request_view.scoped(
+    runtime.ledger,
     prepared,
     model,
     source,
@@ -2399,8 +1883,9 @@ pub fn project_view_scoped(
   sizing: Option(compaction.Sizing),
   history_upper: Option(Int),
 ) -> Result(compaction.Prepared, String) {
-  view_scoped(
-    runtime,
+  use _ <- result.try(owned_by(runtime, prepared.owner))
+  request_view.scoped(
+    runtime.ledger,
     prepared,
     model,
     source,
@@ -2438,201 +1923,16 @@ pub fn history_horizon(
   }
 }
 
-fn canonical_prefix(
-  ledger: store.Store,
-  session: String,
-  upper: Option(Int),
-  users: Int,
-) -> Result(List(compaction.Row), String) {
-  let storage = extension.unscoped(ledger)
-  use snapshot <- result.try(sdk_history.snapshot(storage, session))
-  use acc <- result.try(
-    sdk_history.fold_sources(
-      storage,
-      snapshot,
-      0,
-      option.unwrap(upper, snapshot.upper),
-      #(users, []),
-      fn(acc, row) {
-        let #(remaining, entries) = acc
-        let input = row.entry.input
-        let entry = transcript.Entry(..row.entry, source: Some(row.source))
-        case compaction.is_user(input), remaining {
-          True, 0 -> transcript.Stop(acc)
-          True, _ -> transcript.Continue(#(remaining - 1, [entry, ..entries]))
-          False, _ -> transcript.Continue(#(remaining, [entry, ..entries]))
-        }
-      },
-    ),
-  )
-  row.history(list.reverse(acc.1))
-}
-
-fn view_scoped(
-  runtime: Runtime,
-  prepared: Prepared,
-  model: String,
-  source: String,
-  route: Option(extension.Upstream),
-  instructions: String,
-  summarize: fn(compaction.SummaryRequest) ->
-    Result(compaction.Summary, compaction.SummaryError),
-  history: List(transcript.Entry),
-  force: Bool,
-  compacting: fn(compaction.ProgressUpdate) -> Nil,
-  project: compaction.Project,
-  replayable: fn() -> Bool,
-  sizing: Option(compaction.Sizing),
-  history_upper: Option(Int),
-  view: fn(
-    compaction.Strategy,
-    List(compaction.Notes),
-    compaction.Context,
-    List(compaction.Row),
-  ) -> Result(compaction.Prepared, String),
-) -> Result(compaction.Prepared, String) {
-  use _ <- result.try(owned_by(runtime, prepared.owner))
-  let enabled = composition.extensions(prepared.composition)
-  let #(endpoint, info, images) = case route {
-    Some(upstream) -> #(
-      extension.clean_endpoint(upstream.endpoint),
-      upstream.model_info,
-      upstream.images,
-    )
-    None -> #(None, None, types.any_images)
-  }
-  use window <- result.try(session_configuration.context_window(
-    runtime.ledger,
-    prepared.id,
-  ))
-  use history <- result.try(row.history(history))
-  case extension.compaction(enabled) {
-    None if force -> Error("no compaction strategy is enabled")
-    None -> Ok(compaction.Prepared(history, None, False, 0))
-    Some(strategy) -> {
-      let strategy =
-        compaction.with_prompt_policy(strategy, prepared.compaction_policy)
-      let context =
-        compaction.Context(
-          prepared.id,
-          model,
-          source,
-          capacity(model, info),
-          window,
-          force,
-          summarize,
-          compaction.compose_prior(
-            list.filter(extension.folds(enabled), fn(folds) {
-              !list.contains(folds.owners, strategy.name)
-            }),
-            runtime.ledger,
-            prepared.id,
-            project,
-          ),
-          images,
-          compacting,
-          project,
-          replayable,
-          None,
-          extension.unscoped(runtime.ledger),
-          option.lazy_unwrap(sizing, fn() {
-            compaction.estimated_sizing(
-              clip_cost.route(option.unwrap(endpoint, ""), model, images),
-              instructions,
-              tools(prepared),
-            )
-          }),
-          Some(canonical_prefix(runtime.ledger, prepared.id, history_upper, _)),
-        )
-      let layers = case strategy.notes {
-        True -> extension.notes(enabled)
-        False -> []
-      }
-      // A strategy that raises fails the turn the way one returning an error
-      // does, naming itself, rather than killing the turn's process.
-      albedo_protect.guarded(fn() { view(strategy, layers, context, history) })
-      |> result.map_error(fn(error) {
-        "compaction " <> strategy.name <> ": " <> error
-      })
-    }
-  }
-}
-
 pub fn inventory(host: Runtime) -> session_catalog.Inventory {
-  session_catalog.Inventory(
-    ledger(host),
-    base(host),
-    installed(host),
-    quarantined(host),
-    base_defaults(host),
-    followers(host),
-    peers(host),
-  )
+  observation.composition_inventory(host.ledger, host.installed)
 }
 
-/// Loaded sessions whose composition is behind their desired one. They are
-/// observed a few at a time: observation runs on the owner's worker slots, so
-/// a wider window would only queue calls until their timeouts ran out.
+/// Loaded sessions whose composition is behind their desired one.
 pub fn needs_reload(
   host: Runtime,
   home: String,
 ) -> Result(List(String), String) {
-  loaded_sessions(host)
-  |> list.sized_chunk(runtime_state.boot_slots - 1)
-  |> list.try_fold([], fn(ids, window) {
-    use observed <- result.try(observe_window(host, home, window))
-    Ok(list.append(observed, ids))
-  })
-}
-
-/// The ids in `window` that need a reload, observed concurrently.
-fn observe_window(
-  host: Runtime,
-  home: String,
-  window: List(String),
-) -> Result(List(String), String) {
-  let answers = process.new_subject()
-  let tickets =
-    list.map(window, fn(id) {
-      let answer = fn(outcome) { process.send(answers, #(id, outcome)) }
-      let reserved =
-        admission.submit_subject(
-          host.admission,
-          admission.Observation,
-          id,
-          runtime_state.ObserveComposition(home, id, _),
-          runtime_state.observe_call_ms,
-          answer,
-          fn(reason) { answer(Error(session_catalog.Failed(reason))) },
-        )
-      case reserved {
-        Ok(_) -> reserved
-        Error(refusal) -> {
-          answer(Error(session_catalog.Failed(refusal_reason(refusal))))
-          reserved
-        }
-      }
-    })
-  let outcome =
-    list.try_fold(window, [], fn(ids, _) {
-      case process.receive(answers, runtime_state.observe_timeout_ms) {
-        Error(Nil) -> Error("runtime composition observation is unavailable")
-        Ok(#(_, Error(session_catalog.SessionMissing))) -> Ok(ids)
-        Ok(#(_, Error(failure))) -> Error(session_catalog.failure_text(failure))
-        Ok(#(id, Ok(observed))) ->
-          Ok(case observed.needs_reload {
-            True -> [id, ..ids]
-            False -> ids
-          })
-      }
-    })
-  case outcome {
-    Error(_) ->
-      list.filter_map(tickets, fn(ticket) { ticket })
-      |> list.each(admission.cancel)
-    Ok(_) -> Nil
-  }
-  outcome
+  observation.needing_reload(host.admission, home, loaded_sessions(host))
 }
 
 /// A last-known spare check, not a reservation. A racing open may drain the pool.
@@ -2665,14 +1965,6 @@ pub fn when_pressed(runtime: Runtime, answer: fn(Bool) -> Nil) -> Nil {
 /// A released session is waking: keep spares warm for the wakes that follow.
 pub fn want_spares(runtime: Runtime) -> Nil {
   admission.notice(runtime.admission, fn() { runtime_state.WantSpares })
-}
-
-fn spare_target() -> Int {
-  albedo_env.lookup("ALBEDO_KERNEL_SPARES")
-  |> option.unwrap("")
-  |> int.parse
-  |> result.map(int.clamp(_, 0, 32))
-  |> result.unwrap(2)
 }
 
 /// Published live-cell and job count. Unknown observations retain the kernel.

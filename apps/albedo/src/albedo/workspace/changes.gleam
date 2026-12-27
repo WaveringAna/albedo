@@ -13,7 +13,7 @@
 //// ssh for a remote host): facts and the base first, then the diff and the
 //// untracked files.
 
-import albedo/workspace/disk
+import albedo/platform/host/disk
 import albedo/workspace/folders
 import albedo/workspace/ssh
 import albedo/workspace/vcs

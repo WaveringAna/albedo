@@ -1,18 +1,18 @@
 //// Actor message loop, request admission gating, and dispatch for `runtime`.
 
-import albedo/composition/selection
+import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/runtime/admission
 import albedo/runtime/boot
+import albedo/runtime/boot/kernels
+import albedo/runtime/boot/preparation
+import albedo/runtime/boot/reload
+import albedo/runtime/boot/requests
+import albedo/runtime/boot/upgrade
 import albedo/runtime/catalog as session_catalog
-import albedo/runtime/kernels
 import albedo/runtime/observation
-import albedo/runtime/preparation
-import albedo/runtime/reload
-import albedo/runtime/requests
 import albedo/runtime/shared
 import albedo/runtime/state as runtime_state
-import albedo/runtime/upgrade
 import albedo_env/log
 import albedo_sdk/extension
 import gleam/bool

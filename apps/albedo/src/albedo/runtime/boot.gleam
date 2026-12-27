@@ -2,20 +2,20 @@
 //// upgrades, and observations into a bounded set of workers, and reattaches
 //// recorded kernels after a daemon restart.
 
-import albedo/composition/composition
+import albedo/assembly/composition/composition
 import albedo/kernel as python
-import albedo/lifecycle/host_memory
+import albedo/platform/host/host_memory
 import albedo/runtime/admission
+import albedo/runtime/boot/kernels
+import albedo/runtime/boot/measurement
+import albedo/runtime/boot/preparation
+import albedo/runtime/boot/reload
+import albedo/runtime/boot/requests
+import albedo/runtime/boot/upgrade
 import albedo/runtime/catalog
-import albedo/runtime/kernels
-import albedo/runtime/measurement
 import albedo/runtime/observation
-import albedo/runtime/preparation
-import albedo/runtime/reload
-import albedo/runtime/requests
 import albedo/runtime/shared
 import albedo/runtime/state as runtime_state
-import albedo/runtime/upgrade
 import albedo_clock
 import albedo_env/log
 import albedo_protect
@@ -246,7 +246,8 @@ fn start(
   let runtime_owner =
     process.subject_owner(state.self) |> result.unwrap(process.self())
   let owner = state.ledger
-  let inventory = observation.composition_inventory(state)
+  let inventory =
+    observation.composition_inventory(state.ledger, state.installed)
   let lost = fn(kind) {
     runtime_state.Abandoned(request, kind <> " worker exited before reporting")
   }

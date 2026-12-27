@@ -1,6 +1,6 @@
 """The kernel link's frames: the Python side of the contract and its generators.
 
-The daemon writes frames with `albedo/kernel/wire.gleam` (`wire.encode` inside
+The daemon writes frames with `albedo/kernel/protocol/wire.gleam` (`wire.encode` inside
 `wire.envelope`, plus `ack_frame` and `ping`), and the kernel reads them as
 `albedo_link.SocketLink._session` does, then validates each frame with
 `albedo_protocol.parse_incoming`. The kernel writes frames with `albedo_link`

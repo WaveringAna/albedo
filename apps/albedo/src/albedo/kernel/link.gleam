@@ -16,8 +16,8 @@
 
 import albedo/generated/sql/kernel/journal_sql
 import albedo/generated/sql/kernel/link_sql
-import albedo/kernel/cell_media
-import albedo/kernel/supervision
+import albedo/kernel/process/supervision
+import albedo/kernel/protocol/cell_media
 import albedo_bytes/ids
 import albedo_bytes/scalars
 import albedo_clock

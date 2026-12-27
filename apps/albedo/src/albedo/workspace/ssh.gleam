@@ -8,9 +8,9 @@
 //// `Failure` and `Observation`, are the SDK's (`sdk/hosts`), so extensions
 //// read them through the `hosts` capability core's `locations` builds.
 
-import albedo/kernel/environment
-import albedo/kernel/process_name
-import albedo/kernel/python_tree
+import albedo/platform/host/environment
+import albedo/platform/host/process_name
+import albedo/platform/host/python_tree
 import albedo_bytes
 import albedo_bytes/term
 import albedo_clock
