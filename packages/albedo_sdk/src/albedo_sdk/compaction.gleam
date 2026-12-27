@@ -433,25 +433,29 @@ pub fn chunk_units(units: List(#(List(a), Int)), budget: Int) -> List(List(a)) {
 fn chunk_runs(
   units: List(#(List(a), Int)),
   budget: Int,
-  current: List(a),
+  reversed: List(a),
   tokens: Int,
   complete: List(List(a)),
 ) -> List(List(a)) {
   case units {
     [] ->
-      case current {
+      case reversed {
         [] -> list.reverse(complete)
-        _ -> list.reverse([current, ..complete])
+        _ -> list.reverse([list.reverse(reversed), ..complete])
       }
-    [unit, ..rest] ->
-      case current != [] && tokens + unit.1 > budget {
-        True -> chunk_runs(rest, budget, unit.0, unit.1, [current, ..complete])
+    [#(items, cost), ..rest] ->
+      case reversed != [] && tokens + cost > budget {
+        True ->
+          chunk_runs(rest, budget, list.reverse(items), cost, [
+            list.reverse(reversed),
+            ..complete
+          ])
         False ->
           chunk_runs(
             rest,
             budget,
-            list.append(current, unit.0),
-            tokens + unit.1,
+            list.fold(items, reversed, list.prepend),
+            tokens + cost,
             complete,
           )
       }
