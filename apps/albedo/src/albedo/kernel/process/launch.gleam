@@ -52,9 +52,9 @@ pub fn start(
 }
 
 /// Whether spares fork from the daemon's zygote (`albedo_zygote.py`): on
-/// Linux unless `ALBEDO_KERNEL_ZYGOTE=0`, elsewhere only with `=1`. Forking
-/// works on macOS but shares almost no memory there, and a thread or a
-/// framework used in the zygote can crash every fork.
+/// Linux unless `ALBEDO_KERNEL_ZYGOTE=0`, elsewhere only with `=1`. On
+/// macOS, 16 KB pages leave a fork only about 4 MB smaller than a cold kernel
+/// after a few cells, and a thread ever started in the zygote can crash it.
 pub fn zygote_enabled() -> Bool {
   case albedo_env.lookup("ALBEDO_KERNEL_ZYGOTE") {
     Some("0") -> False
