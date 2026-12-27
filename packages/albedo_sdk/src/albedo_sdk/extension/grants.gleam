@@ -10,6 +10,7 @@
 //// change sees it.
 
 import albedo_sdk/generated/sql/extension_sql
+import albedo_sdk/published_defaults
 import albedo_sdk/settings_store
 import albedo_sdk/store
 import albedo_sqlite
@@ -55,14 +56,21 @@ pub fn publish_in(
   reconcile(conn, list.contains(enabled, _))
 }
 
-/// Whether `name` is enabled by default, as last published.
+/// The last published value, read without taking the settings lock.
 pub fn default_in(
   conn: sqlight.Connection,
   name: String,
 ) -> Result(Bool, String) {
-  extension_sql.default_enabled(db: conn, name:)
-  |> albedo_sqlite.first("Missing extension default state")
-  |> result.map(fn(enabled) { enabled == 1 })
+  published_defaults.default_in(conn, name)
+}
+
+/// Reconcile inherited grants on the caller's connection.
+pub fn observe(
+  db: sqlight.Connection,
+  name: String,
+  enabled: Bool,
+) -> Result(Nil, String) {
+  published_defaults.observe(db, name, enabled)
 }
 
 fn reconcile(
@@ -90,7 +98,7 @@ pub fn needs_reconciliation(
   use names <- result.try(extension_sql.effective_grant_names(db))
   use changes <- result.map(
     list.try_map(names, fn(name) {
-      default_changed(db, name, list.contains(enabled, name))
+      published_defaults.default_changed(db, name, list.contains(enabled, name))
     }),
   )
   list.contains(changes, True)
@@ -102,47 +110,4 @@ fn bool_or(
 ) -> Result(Bool, String) {
   use <- bool.guard(when: known, return: Ok(True))
   otherwise()
-}
-
-fn default_changed(
-  db: sqlight.Connection,
-  name: String,
-  enabled: Bool,
-) -> Result(Bool, String) {
-  extension_sql.default_changed(
-    db: db,
-    name: name,
-    enabled: enabled_int(enabled),
-  )
-  |> albedo_sqlite.first("Missing extension default state")
-  |> result.map(fn(changed) { changed != 0 })
-}
-
-pub fn observe(
-  db: sqlight.Connection,
-  name: String,
-  enabled: Bool,
-) -> Result(Nil, String) {
-  use changed <- result.try(default_changed(db, name, enabled))
-  case changed {
-    False -> Ok(Nil)
-    True -> store.transaction(db, fn() { set_default(db, name, enabled) })
-  }
-}
-
-fn set_default(
-  db: sqlight.Connection,
-  name: String,
-  enabled: Bool,
-) -> Result(Nil, String) {
-  extension_sql.reconcile_default(
-    db: db,
-    name: name,
-    enabled: enabled_int(enabled),
-  )
-}
-
-fn enabled_int(enabled: Bool) -> Int {
-  use <- bool.guard(when: enabled, return: 1)
-  0
 }

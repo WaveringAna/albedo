@@ -33,7 +33,7 @@ when needed. Each entry is flat, placing its cache fields beside its provenance
 as before model facts were introduced. The lookup uses `extension`, `host`, and
 `model` parameters, defaulting absent values to empty strings. Provider
 parameters are rejected for this view. See the route in
-[`http_resources.gleam`](../apps/albedo/src/albedo/http/http_resources.gleam)
+[`http_resources.gleam`](../apps/albedo/src/albedo/http/configuration/http_resources.gleam)
 and its contract in [`openapi.yaml`](../docs/openapi.yaml).
 
 ## Related pages

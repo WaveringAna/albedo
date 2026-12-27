@@ -195,7 +195,7 @@ package's name, so the module `albedo_process/memo` compiles to the atom
   selects the one byte range a `Range` header asks for, or reports that the
   header is ignorable or unsatisfiable. It ignores a header with more than one
   range rather than answering `multipart/byteranges`. The history image route in
-  [http_transcript.gleam](../apps/albedo/src/albedo/http/http_transcript.gleam)
+  [http_transcript.gleam](../apps/albedo/src/albedo/http/sessions/http_transcript.gleam)
   serves clips through it.
 
 ### HTTP API wire
@@ -514,7 +514,7 @@ directory:
   `snapcompact`.
 
 Of the extension code, albedo's `src/` keeps only the
-[extension registry](../apps/albedo/src/albedo/composition/extensions.gleam).
+[extension registry](../apps/albedo/src/albedo/assembly/composition/extensions.gleam).
 Each extension package depends on `albedo_sdk` and on the general packages,
 provider wire packages, shared libraries, and Hex packages its modules import,
 and on no other extension (see
@@ -602,7 +602,7 @@ lowest first:
    library, never on another extension.
 4. Albedo itself, the application in `apps/albedo` that contains the daemon, the
    kernel, the runtime, and the
-   [extension registry](../apps/albedo/src/albedo/composition/extensions.gleam)
+   [extension registry](../apps/albedo/src/albedo/assembly/composition/extensions.gleam)
    installing every extension. Albedo may depend on every package. The registry
    imports each extension through its top module `albedo_ext_<dir>`, which is
    the module an extension package is named after and exports the directory's
@@ -638,7 +638,7 @@ direction:
   would ship even with all extensions omitted.
 - An extension package that albedo's `gleam.toml` does not name as a path
   dependency, or that the
-  [extension registry](../apps/albedo/src/albedo/composition/extensions.gleam)
+  [extension registry](../apps/albedo/src/albedo/assembly/composition/extensions.gleam)
   does not import.
 
 The remaining direction rules are lint rules.
@@ -1012,7 +1012,7 @@ libraries use `../../packages/<library>`, and the daemon depends on it through
 
 The shared Nix builder and gate need no edit for a new package. If the package
 participates in workspace imports, assign its tier in
-[`package_layers.gleam`](../tools/lint/src/albedo_lint/rules/package_layers.gleam).
+[`package_layers.gleam`](../tools/lint/src/albedo_lint/rules/architecture/package_layers.gleam).
 
 ## Naming and licence
 

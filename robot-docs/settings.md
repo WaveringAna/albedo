@@ -12,15 +12,15 @@ name displays as `albedo` in chat.
 The `ui` group's `live_output` is the home's default
 [live output pace](sessions.md#live-output-pace): `stream`, `capped`, or `off`,
 read as `capped` when absent. Other values are `400 invalid_request`.
-[`settings.patch_group`](../apps/albedo/src/albedo/settings/settings.gleam) pins
-a saved value in memory (`live_output.saved_default`), where sessions read it at
-each delta, so a save reaches running sessions at once. A session's
+[`settings.patch_group`](../apps/albedo/src/albedo/platform/settings/settings.gleam)
+pins a saved value in memory (`live_output.saved_default`), where sessions read
+it at each delta, so a save reaches running sessions at once. A session's
 configuration `live_output` overrides it, and null follows it. That override
 changes without an idle session, a change note, or a history boundary.
 
 ## HTTP resources
 
-[`settings/settings.gleam`](../apps/albedo/src/albedo/settings/settings.gleam)
+[`settings/settings.gleam`](../apps/albedo/src/albedo/platform/settings/settings.gleam)
 defines the groups `providers`, `mcp`, `extensions`, `extension_settings`,
 `capabilities`, `models`, and `ui`, and implements `observe_group` and
 `patch_group`. A patch holds the settings lock while it checks `If-Match`,
@@ -69,7 +69,7 @@ fall into these classes:
 
 ## Provider and extension settings
 
-[`settings.projection`](../apps/albedo/src/albedo/settings/projection.gleam)
+[`settings.projection`](../apps/albedo/src/albedo/platform/settings/projection.gleam)
 builds read projections, including secret-presence information.
 [`settings.declared`](../packages/albedo_sdk/src/albedo_sdk/settings/declared.gleam)
 handles declared extension settings across the seven `settings.Kind` variants in
@@ -152,9 +152,9 @@ web clients set an agent up without a hand edit of `config.json`:
 - `GET /settings/providers` shows a profile's `agent` with every member present,
   or null. It names the environment `environment`, and each variable is
   `{"source": "literal" | "env", "value": ...}`
-  ([`projection.agent_value`](../apps/albedo/src/albedo/settings/projection.gleam)).
+  ([`projection.agent_value`](../apps/albedo/src/albedo/platform/settings/projection.gleam)).
 - A patch's `agent` is merged into the saved one
-  ([`settings.merged_agent`](../apps/albedo/src/albedo/settings/settings.gleam)):
+  ([`settings.merged_agent`](../apps/albedo/src/albedo/platform/settings/settings.gleam)):
   a null member is removed, an array replaces the saved one, and `environment`
   merges by variable, where a null variable is removed and a null map clears
   them all. `"agent": null` removes the agent, and a patch without the field
@@ -172,7 +172,7 @@ The clients say to write a secret as a reference.
 
 A form asks the agent which models it has before it saves.
 `PUT /agent-enquiries/{profile}` takes the same `agent` patch, and
-[`settings.profile_with_agent`](../apps/albedo/src/albedo/settings/settings.gleam)
+[`settings.profile_with_agent`](../apps/albedo/src/albedo/platform/settings/settings.gleam)
 merges it as a save would, without saving. See
 [asking the agent](models.md#asking-the-agent).
 
@@ -180,9 +180,10 @@ merges it as a save would, without saving. See
 
 A `providers` patch's `renames` moves a profile, its key, and the default to a
 new name. A rename may not take a name a saved profile holds. Once the patch is
-published, [`http_auth`](../apps/albedo/src/albedo/http/http_auth.gleam) moves
+published,
+[`http_auth`](../apps/albedo/src/albedo/http/connections/http_auth.gleam) moves
 the sessions on the profile through
-[`conversation.rename_provider`](../apps/albedo/src/albedo/history/conversation.gleam)
+[`profile_names.rename_provider`](../apps/albedo/src/albedo/records/history/profile_names.gleam)
 and notifies loaded sessions.
 
 Transcript rows belong to the profile that wrote them, not to its name. Sealed
@@ -190,14 +191,14 @@ reasoning replays only to that profile. A row keeps the name it was written
 under, and each session with rows from a profile records a note in
 `session_profile_renames`. Each note states that rows up to a sequence number
 tagged `from` belong to the profile now named `to`. A row's owner is the
-earliest note that covers it (`conversation.renamed`), and a fork copies rows
+earliest note that covers it (`profile_names.renamed`), and a fork copies rows
 tagged with their owner.
 
 A profile that is gone leaves its rows to no profile. Their notes name
-`conversation.retired`, the empty name, which no profile has:
+`profile_names.retired`, the empty name, which no profile has:
 
 - A patch that deletes a profile (`profiles.<name>: null`) retires its rows
-  (`conversation.retire_provider`), so a profile created later with that name
+  (`profile_names.retire_provider`), so a profile created later with that name
   does not take them over.
 - A rename first retires rows already tagged with the new name. No saved profile
   holds that name, so those rows came from a profile deleted by hand or before
@@ -243,9 +244,9 @@ boundary and recovery limits.
 uses a pure update to save provider order and exclusions. It merges a caller's
 visible selection into the fresh saved values, retaining hidden provider slots
 and exclusions.
-[`selection.gleam`](../apps/albedo/src/albedo/composition/selection.gleam) also
-uses this API for global enablement, compaction strategy replacement, and raised
-context caps.
+[`selection.gleam`](../apps/albedo/src/albedo/assembly/composition/selection.gleam)
+also uses this API for global enablement, compaction strategy replacement, and
+raised context caps.
 
 ## Session configuration and catalog
 
@@ -253,18 +254,18 @@ context caps.
 extension inventory, under the ETag a `PATCH` of the defaults must match, so a
 client reads the rows and their validator together. The global inventory and the
 session catalog report the same display title.
-[Extension shelves](../apps/albedo/src/albedo/composition/shelves.gleam) use the
-declared settings label, then a matching sign-in or search service label, then
-the extension ID. Clients display the title and use the ID for selection and
-dependency checks.
+[Extension shelves](../apps/albedo/src/albedo/assembly/composition/shelves.gleam)
+use the declared settings label, then a matching sign-in or search service
+label, then the extension ID. Clients display the title and use the ID for
+selection and dependency checks.
 
-[`session_configuration`](../apps/albedo/src/albedo/session/session_configuration.gleam)
+[`session_configuration`](../apps/albedo/src/albedo/records/storage/sessions/session_configuration.gleam)
 owns persisted session preferences and selections.
-[`session_configure`](../apps/albedo/src/albedo/session/session_configure.gleam)
+[`session_configure`](../apps/albedo/src/albedo/session/routing/session_configure.gleam)
 handles model and effort changes and validates the request before applying it.
 The command and HTTP paths use these owners. Settings groups that change
 composition are `extensions`, `mcp`, and `capabilities`, as defined by
-[`settings.composes`](../apps/albedo/src/albedo/settings/settings.gleam).
+[`settings.composes`](../apps/albedo/src/albedo/platform/settings/settings.gleam).
 
 The saved session effort records intent as `inherit`, `default`, or an explicit
 level. A model change preserves that choice. An unsupported explicit level is
@@ -300,7 +301,7 @@ The configuration transaction saves the current prompt snapshot and metadata,
 appends a visible change note, and records a history boundary. Physical columns
 `persona_snapshot` and `persona_metadata`, and table `session_personas`, retain
 their existing names for stored-data compatibility. The generic
-[`storage/session_prompts`](../apps/albedo/src/albedo/storage/session_prompts.gleam)
+[`storage/session_prompts`](../apps/albedo/src/albedo/records/storage/sessions/session_prompts.gleam)
 owner handles reads, binding, historical copying, and legacy decoding. Old
 persona snapshots retain their effective identity instructions and compaction
 policy without a catalog lookup.

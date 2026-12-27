@@ -2,15 +2,15 @@
 //// without an actor: an idle session with nothing loaded, whose own subject
 //// receives its timers.
 
-import albedo/context/provider_request
+import albedo/agent/context/provider_request
+import albedo/kernel/commands/tool_progress
 import albedo/observation/active_output
 import albedo/observation/event_buffer
 import albedo/observation/output_pace
-import albedo/observation/tool_progress
+import albedo/observation/session_activity
+import albedo/records/turn
 import albedo/runtime
-import albedo/session/session_activity
 import albedo/session/session_state
-import albedo/session/turn
 import albedo_sdk/session_info
 import gleam/dict
 import gleam/erlang/process

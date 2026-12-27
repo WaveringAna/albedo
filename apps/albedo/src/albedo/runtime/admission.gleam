@@ -12,8 +12,8 @@
 //// teardown. Cell 1 records the one terminal outcome (1 delivered, 2 failed).
 //// Cell 2 counts the producer and the cleanup intents anchored to it.
 
-import albedo/runtime/admission_owner.{type Phase, type SlotInfo}
-import albedo/runtime/admission_relay
+import albedo/runtime/admission/owner.{type Phase, type SlotInfo} as admission_owner
+import albedo/runtime/admission/relay as admission_relay
 import albedo_clock
 import albedo_env/log
 import albedo_process
@@ -856,11 +856,13 @@ fn set_relay(ticket: Ticket, relay: Subject(Nil)) -> Nil {
   }
 }
 
-fn refusal_text(refusal: Refusal) -> String {
+/// Why a request was refused, for whoever asked.
+pub fn refusal_text(refusal: Refusal) -> String {
   case refusal {
     Overloaded -> "runtime admission is full"
     PayloadTooLarge -> "runtime request exceeds the admission payload budget"
-    OwnerStopped | InvalidRequest -> "runtime owner is unavailable"
+    OwnerStopped -> "runtime owner is unavailable"
+    InvalidRequest -> "invalid runtime session request"
   }
 }
 

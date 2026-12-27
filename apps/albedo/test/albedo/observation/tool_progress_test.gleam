@@ -12,10 +12,10 @@
 //// the last 512 decoded scalars, its offset counts the scalars before it, and
 //// excess generating calls disable previews for the attempt.
 
-import albedo/kernel/tool as cell_tool
-import albedo/observation/tool_progress.{
+import albedo/kernel/commands/tool_progress.{
   type Projection, type Snapshot, Generating, Running, Snapshot,
 }
+import albedo/kernel/execution/tool as cell_tool
 import albedo_property
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode

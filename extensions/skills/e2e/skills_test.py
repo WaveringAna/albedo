@@ -2,7 +2,7 @@
 through a real kernel, and every load stays recorded across a restart.
 
 The discovery, link, and reload rules are tested in
-packages/albedo_sdk/test/albedo_sdk/skill_files_test.gleam, and mention
+packages/albedo_sdk/test/albedo_sdk/protocol/skill_files_test.gleam, and mention
 parsing by the skill_mentions contract. This scenario keeps the journey that
 crosses the HTTP input route, the kernel's `skills` and `commands`
 bindings, and a daemon restart.

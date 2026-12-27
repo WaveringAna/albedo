@@ -1,6 +1,6 @@
 """The kernel link's frames: the Python side of the contract and its generators.
 
-The daemon writes frames with `albedo/kernel/wire.gleam` (`wire.encode` inside
+The daemon writes frames with `albedo/kernel/protocol/wire.gleam` (`wire.encode` inside
 `wire.envelope`, plus `ack_frame` and `ping`), and the kernel reads them as
 `albedo_link.SocketLink._session` does, then validates each frame with
 `albedo_protocol.parse_incoming`. The kernel writes frames with `albedo_link`
@@ -57,6 +57,13 @@ def read_daemon_packet(case: dict[str, object]) -> dict[str, object]:
         if not isinstance(seq, int) or isinstance(seq, bool):
             return {"outcome": "ack", "ack": ack if _is_int(ack) else None}
         frame = albedo_protocol.parse_incoming(message.get("frame"))
+        # Older senders can omit settings. The current daemon must send all
+        # of them, including explicit nulls, even when the reader has defaults.
+        if (
+            frame["type"] == "execute"
+            and frame.keys() != albedo_protocol.Execute.__annotations__.keys()
+        ):
+            raise ValueError("execute keys differ from the kernel contract")
     except (OSError, EOFError, TypeError, ValueError) as error:
         return {"outcome": "rejected", "error": f"{type(error).__name__}: {error}"}
     except Exception as error:  # noqa: BLE001  # the session thread would die on these

@@ -3,15 +3,15 @@
 //// bot sees. Channels and messages are named as `refs` numbers them (a
 //// snowflake is still accepted).
 
-import albedo_ext_discord/cards
-import albedo_ext_discord/generated/sql/memory_sql
-import albedo_ext_discord/ingest
-import albedo_ext_discord/interactions
+import albedo_ext_discord/actions/cards
+import albedo_ext_discord/actions/interactions
+import albedo_ext_discord/gateway/manager
+import albedo_ext_discord/generated/sql/messages/memory_sql
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
-import albedo_ext_discord/media_refs
-import albedo_ext_discord/outbound
-import albedo_ext_discord/refs
+import albedo_ext_discord/messages/ingest
+import albedo_ext_discord/messages/media_refs
+import albedo_ext_discord/messages/outbound
+import albedo_ext_discord/messages/refs
 import albedo_ext_discord/service
 import albedo_json
 import albedo_questions/asking

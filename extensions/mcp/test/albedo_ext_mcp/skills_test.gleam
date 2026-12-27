@@ -3,7 +3,7 @@
 //// whether the bytes a read returns are the ones the entry lists.
 
 import albedo_bytes/digest
-import albedo_ext_mcp/skills
+import albedo_ext_mcp/catalog/skills
 import gleam/bit_array
 import gleam/dynamic.{type Dynamic}
 import gleam/list

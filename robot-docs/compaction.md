@@ -26,18 +26,18 @@ request projects twice, keep work that only the compaction needs, such as
 rendering or a full measurement, out of `project`.
 
 The daemon calls `prepare` from
-[`context/preparation`](../apps/albedo/src/albedo/context/preparation.gleam),
+[`context/preparation`](../apps/albedo/src/albedo/agent/context/preparation.gleam),
 which takes a `Preparation` record from whoever drives the turn: the model loop
 fills it with its summarizer, sizing, and cache answer.
-[`context/provider_request`](../apps/albedo/src/albedo/context/provider_request.gleam)
+[`context/provider_request`](../apps/albedo/src/albedo/agent/context/provider_request.gleam)
 builds the provider request from the prepared history.
 
 A session whose turns an external agent runs has no request of Albedo's to
 prepare, and its history lives in the agent's conversation. Its turns and
 `/compact` call the same `prepare` through
-[`agent_handoff`](../apps/albedo/src/albedo/session/agent_handoff.gleam), with
-the agent as the summarizer and the agent's own report as the request's size. A
-saved fold ends in a new agent conversation that starts from it. See
+[`agent_handoff`](../apps/albedo/src/albedo/session/routing/agent_handoff.gleam),
+with the agent as the summarizer and the agent's own report as the request's
+size. A saved fold ends in a new agent conversation that starts from it. See
 [ACP client compaction](acp-client.md#compaction).
 
 A strategy's capacity comes from
@@ -66,13 +66,13 @@ newest input before them, and adds the inputs it left out to the observation's
 reads them in.
 
 The first turn under a horizon reads the whole transcript once and keeps only
-its [prefix](../apps/albedo/src/albedo/model_loop/history_prefix.gleam): how
-many inputs the rows before the cut project to, their newest entry, and the ids
-of their python calls. That turn already goes on without those rows, so its
+its [prefix](../apps/albedo/src/albedo/agent/model_loop/history_prefix.gleam):
+how many inputs the rows before the cut project to, their newest entry, and the
+ids of their python calls. That turn already goes on without those rows, so its
 steps cost nothing for them, and the session holds the prefix for the turns
 after it. Later turns under the same cut, profile, protocol and renames read
 only the rows from the cut on
-([`session_history.opening`](../apps/albedo/src/albedo/session/session_history.gleam))
+([`session_history.opening`](../apps/albedo/src/albedo/session/history/session_history.gleam))
 and only count the rest, as long as no stored row before the cut changed since
 and no image fit is stored after it. After a fold moves the horizon to a later
 user row, the next turn reads from the earlier cut on instead of the whole
@@ -84,33 +84,33 @@ rows before its cut (a rename, another profile or protocol, a changed row), when
 an image fit is stored from that cut on, or when a result among the rows read
 answers a call before them, it reads the whole transcript, as a session holding
 no prefix does. Triggers in
-[the transcript tracking script](../apps/albedo/src/albedo/history/conversation/sql/install_transcript_tracking.sql)
+[the transcript tracking script](../apps/albedo/src/albedo/records/history/conversation/sql/install_transcript_tracking.sql)
 log every change to a stored row other than an append in `transcript_rewrites`,
 so a write that rewrites, moves, deletes or reinserts a row needs no step of its
 own to retire a prefix. A
-[session move](../apps/albedo/src/albedo/transfer/transfer.gleam) leaves the
-rewrite log on the source daemon. The destination builds its own prefix from the
-transferred transcript.
+[session move](../apps/albedo/src/albedo/records/transfer/transfer.gleam) leaves
+the rewrite log on the source daemon. The destination builds its own prefix from
+the transferred transcript.
 
 The loop reads the whole history in when a tool result in the tail reads as a
 cell's only because of a python call before the cut, when the request's shared
 end with the history reaches the newest prefix input, or when a compaction is
 forced. Keep the cut at a user row: a projection merges nothing across one.
 
-The [model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) shares one
-whole read per window across usage restoration, token counts, summaries and
+The [model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) shares
+one whole read per window across usage restoration, token counts, summaries and
 requests. The turn process keeps only the rows before the cut or the read error.
 Each caller supplies its current tail, including any new tool results. The
 process drops the cached result when the turn ends. Counts that outlive a
 request, such as the replaced inputs in its prefix identity, include what the
 window left out
-([`provider_request.Extent`](../apps/albedo/src/albedo/context/provider_request.gleam)).
+([`provider_request.Extent`](../apps/albedo/src/albedo/agent/context/provider_request.gleam)).
 
 When a tool result refuses the prefix, the warning names the session, the cut,
 the result's row and its index from the newest end of the tail.
 
 Keep the lazy image readers in the
-[turn loader](../apps/albedo/src/albedo/history/conversation_transcript.gleam)
+[turn loader](../apps/albedo/src/albedo/records/history/conversation_transcript.gleam)
 and [`fold_sources`](../packages/albedo_sdk/src/albedo_sdk/history.gleam)
 identical for the same store. Input equality includes the reader closure, so a
 different reader breaks the shared suffix at the image.
@@ -129,15 +129,16 @@ available source:
    estimate of what came after
 3. an estimate of the whole request
 
-[`measured`](../apps/albedo/src/albedo/model_loop/measured.gleam) owns that
-continuation rule. It tracks what a reply's usage measured (how many inputs its
-request carried and their input chain, or nothing when the reply reported no
+[`measured`](../apps/albedo/src/albedo/agent/model_loop/measured.gleam) owns
+that continuation rule. It tracks what a reply's usage measured (how many inputs
+its request carried and their input chain, or nothing when the reply reported no
 usage). A new request continues that measurement only while it starts with the
-same inputs. [The loop](../apps/albedo/src/albedo/model_loop/loop.gleam) keeps
-the value between steps and rebuilds it from the request ledger after a restart.
-Restoration projects the saved state once. It uses that projection both to check
-what the provider saw and to identify the inputs its usage covered. Preparing
-the live request still runs separately, with sizing and compaction enabled.
+same inputs. [The loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam)
+keeps the value between steps and rebuilds it from the request ledger after a
+restart. Restoration projects the saved state once. It uses that projection both
+to check what the provider saw and to identify the inputs its usage covered.
+Preparing the live request still runs separately, with sizing and compaction
+enabled.
 
 A new build can word a stored fold or the system prompt differently, so the
 restored request no longer hashes to the one the provider measured. Restoration
@@ -166,7 +167,7 @@ Rows are priced by their source session and sequence from the reported usage of
 the calls that wrote and first sent them (`requests.row_costs`). Inputs without
 a known source use estimates, including synthesized inputs with the same content
 as a transcript row and one-to-many provider projections. The
-[link lookup](../apps/albedo/src/albedo/storage/requests/sql/linked_rows.sql)
+[link lookup](../apps/albedo/src/albedo/records/storage/requests/sql/linked_rows.sql)
 reads the requested rows once and then finds the other transcript rows that
 share their provider requests.
 
@@ -198,11 +199,11 @@ sized only by a provisional estimate, such as the first after an upgrade, never
 folds, and its observation states that fact.
 
 A request that still overflows comes back as a `ContextTooLong` refusal, and
-[`loop`](../apps/albedo/src/albedo/model_loop/loop.gleam) forces one compaction
-and resends it. That refusal covers a body past the provider's byte limit as
-well as a prompt past the context window. Because a session with screenshots can
-reach byte or token limits long before its context window, these provider errors
-all map to `ContextTooLong`:
+[`loop`](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) forces one
+compaction and resends it. That refusal covers a body past the provider's byte
+limit as well as a prompt past the context window. Because a session with
+screenshots can reach byte or token limits long before its context window, these
+provider errors all map to `ContextTooLong`:
 
 - Google's `The message size (N bytes) exceeds 30.000MB limit.`
 - Gemini's
@@ -309,7 +310,7 @@ and commits saved state. A custom prompt does not grant tool execution.
 
 [`SummaryRequest.purpose`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam)
 keeps these jobs separate.
-[`model_loop.summarize`](../apps/albedo/src/albedo/model_loop/loop.gleam)
+[`model_loop.summarize`](../apps/albedo/src/albedo/agent/model_loop/loop.gleam)
 applies the pinned policy. Strategies retain ownership of their task
 instructions.
 
@@ -369,11 +370,11 @@ after the strategy commits.
 
 ## Image retention
 
-[`images.elide_evicted`](../apps/albedo/src/albedo/storage/images.gleam) can
-replace evicted tool-output images with a marker while retaining their text. Any
-fit row scaled from an image that no remaining session row shows reverts to its
-text note (`fit.note`). Unreferenced payloads, including scaled copies, are then
-released. User uploads are excluded from that cleanup. The same module
+[`images.elide_evicted`](../apps/albedo/src/albedo/records/storage/images.gleam)
+can replace evicted tool-output images with a marker while retaining their text.
+Any fit row scaled from an image that no remaining session row shows reverts to
+its text note (`fit.note`). Unreferenced payloads, including scaled copies, are
+then released. User uploads are excluded from that cleanup. The same module
 implements age-based tool-image expiry and runs the payload reads and inserts
 that [`sdk/images`](../packages/albedo_sdk/src/albedo_sdk/images.gleam) exposes
 ([core table operations](extensions.md#core-table-operations)). A transcript row

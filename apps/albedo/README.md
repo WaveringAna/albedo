@@ -8,12 +8,13 @@ storage, and extension composition. These internal modules handle each area:
 - [`lifecycle/server`](src/albedo/lifecycle/server.gleam) exposes the daemon
   HTTP API, while [OpenAPI](../../docs/openapi.yaml) owns route and wire
   definitions.
-- [`session`](src/albedo/session.gleam) coordinates session work.
+- [`session`](src/albedo/session.gleam) defines the session protocol. Its
+  [coordinator](src/albedo/session/actor/coordinator.gleam) runs the actor.
 - [`runtime`](src/albedo/runtime) owns preparation and kernel lifetime.
-- [`model_loop`](src/albedo/model_loop) executes model and tool steps.
-- [`composition/extensions`](src/albedo/composition/extensions.gleam) installs
-  extension declarations and defaults using host contracts from the
+- [`model_loop`](src/albedo/agent/model_loop) executes model and tool steps.
+- [`composition/extensions`](src/albedo/assembly/composition/extensions.gleam)
+  installs extension declarations and defaults using host contracts from the
   [SDK](../../packages/albedo_sdk/README.md).
-- [`storage`](src/albedo/storage) owns core tables and migrations.
+- [`storage`](src/albedo/records/storage) owns core tables and migrations.
 
 See [the runtime reference](../../robot-docs/runtime.md).

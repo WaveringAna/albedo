@@ -7,7 +7,7 @@ the installed extensions of two assembled daemons, which only this scenario
 has; the source reaches the target over the loopback ssh move_test.py
 describes. What finish tells the target, and a finish retried after the target
 was out of reach, are checked in process by
-apps/albedo/test/albedo/transfer/move_finish_test.gleam.
+apps/albedo/test/albedo/records/transfer/move_finish_test.gleam.
 """
 
 import json

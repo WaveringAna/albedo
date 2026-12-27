@@ -29,7 +29,7 @@ capabilities or tables.
 - `await files.image(index=0, entry=None)` retrieves raw bytes for an uploaded
   image or audio or video clip. It checks the latest user message with uploads
   or the specified `entry` transcript sequence through
-  [`conversation.uploaded_image`](../../apps/albedo/src/albedo/history/conversation.gleam).
+  [`conversation.uploaded_image`](../../apps/albedo/src/albedo/records/history/conversation.gleam).
   Unavailable or invalid lookups raise `FilesError` (`image_unavailable`) or
   `ValueError`.
 

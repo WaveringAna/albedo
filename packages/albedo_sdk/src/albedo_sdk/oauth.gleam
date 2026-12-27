@@ -386,18 +386,12 @@ pub fn selected(credential: Dynamic) -> Bool {
 /// only per meter has no single time to show, so it shows nothing.
 pub fn limit_detail(credential: Dynamic, now_ms: Int) -> String {
   case
-    limited(credential, now_ms),
+    accounts.limited(credential, now_ms),
     decode.run(credential, decode.at(["limitedUntil"], decode.int))
   {
     True, Ok(until) -> "limited until " <> local_time(until)
     _, _ -> ""
   }
-}
-
-/// Whether a stored credential map is inside a recorded rate limit at
-/// `now_ms`, by its legacy `limitedUntil` or any per-meter mark.
-fn limited(credential: Dynamic, now_ms: Int) -> Bool {
-  accounts.limited(credential, now_ms)
 }
 
 /// A limit's end as /login shows it: `HH:MM` today, else with the date.

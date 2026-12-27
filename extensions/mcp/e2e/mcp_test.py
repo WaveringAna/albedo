@@ -5,7 +5,7 @@ call from the session's kernel to the server and back, and stops the server
 process when the session disables MCP.
 
 The client's handshake, framing, and ownership are tested in process
-(extensions/mcp/test, apps/albedo/test/albedo/composition/mcp_*_test.gleam),
+(extensions/mcp/test, apps/albedo/test/albedo/assembly/composition/mcp_*_test.gleam),
 and the launcher's process-group cleanup in test/harness/mcp/mcp_stdio_test.py.
 Only the assembled daemon resolves the settings and secrets files into a real
 child environment and connects the kernel's `mcp.call` to that child.

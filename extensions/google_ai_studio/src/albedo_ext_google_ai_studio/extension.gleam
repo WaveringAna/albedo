@@ -52,17 +52,21 @@ fn resolve(
     let pool =
       pool(context.home, context.profile, context.session, context.keys)
     use connection <- result.map(pool.current())
-    let upstream = key_accounts.upstream(pool, connection, explain)
-    extension.Upstream(
-      ..upstream,
-      images: types.ImageLimits(..types.any_images, vision: types.gemini_vision),
-      count: Some(fn(request) {
-        use connection <- result.try(
-          pool.current() |> result.map_error(types.InvalidRequest),
-        )
-        wire.count(connection.client, request)
-      }),
-    )
+    let features =
+      rotation.Features(
+        ..rotation.defaults(),
+        images: types.ImageLimits(
+          ..types.any_images,
+          vision: types.gemini_vision,
+        ),
+        count: Some(fn(request) {
+          use connection <- result.try(
+            pool.current() |> result.map_error(types.InvalidRequest),
+          )
+          wire.count(connection.client, request)
+        }),
+      )
+    key_accounts.configured(pool, connection, explain, features)
   })
 }
 

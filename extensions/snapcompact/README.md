@@ -39,7 +39,7 @@ the item through `message_content.assistant_parts`, which is stricter than the
 shared `replay_parts`. A shape it refuses, such as `"tool_calls": null`, is kept
 as a raw `¶turn:` line, so rows archived before the formats were shared keep
 their bytes.
-[`archive_bytes_test`](../../packages/albedo_sdk/test/albedo_sdk/archive_bytes_test.gleam)
+[`archive_bytes_test`](../../packages/albedo_sdk/test/albedo_sdk/protocol/archive_bytes_test.gleam)
 holds the old serializer as its oracle. It expands tabs to 4 spaces, collapses
 carriage-return and line-feed runs, and strips ANSI CSI and OSC sequences over
 Unicode scalars (replacing invalid bytes with replacement characters). It then

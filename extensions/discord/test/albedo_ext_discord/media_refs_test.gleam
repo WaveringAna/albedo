@@ -1,4 +1,4 @@
-import albedo_ext_discord/media_refs
+import albedo_ext_discord/messages/media_refs
 import albedo_property
 import gleam/bit_array
 import gleam/int

@@ -14,6 +14,7 @@ scan() {
 
 # The repository pass sees tests and tooling. The kernel pass resolves imports
 # relative to python/. Go similarly stops at nested module boundaries.
+scan . --lang gleam --allow test/checks/deslop-gleam.allow
 scan . --lang py
 scan python --lang py
 scan cli --lang go

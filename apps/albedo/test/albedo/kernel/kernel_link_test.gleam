@@ -6,13 +6,14 @@
 import albedo/generated/sql/kernel/link_sql
 import albedo/kernel as python
 import albedo/kernel/driver
-import albedo/kernel/frame as kernel_frame
+import albedo/kernel/driver/owner as driver_owner
 import albedo/kernel/journal
 import albedo/kernel/kernel_link_fixture
-import albedo/kernel/launch
 import albedo/kernel/link
-import albedo/kernel/native
-import albedo/storage/core_store
+import albedo/kernel/process/launch
+import albedo/kernel/process/native
+import albedo/kernel/protocol/frame as kernel_frame
+import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo_sdk/storage
 import albedo_sdk/store
@@ -350,7 +351,7 @@ pub fn failed_execute_persistence_returns_error_without_advancing_out_test() -> 
       fn(_, _) { "{\"ok\":true}" },
       "k1",
     )
-  let kernel = process.spawn_unlinked(fn() { driver.serve(state) })
+  let kernel = process.spawn_unlinked(fn() { driver_owner.serve(state) })
   let result = driver.execute(kernel, "cell-1", "{\"code\":\"1\"}", 5000, None)
   process.kill(kernel)
   assert result
@@ -464,7 +465,7 @@ fn written_from(
 }
 
 fn stepped(state: driver.State, message: driver.Message) -> driver.State {
-  let assert driver.Continue(next) = driver.step(state, message)
+  let assert driver.Continue(next) = driver_owner.step(state, message)
   next
 }
 

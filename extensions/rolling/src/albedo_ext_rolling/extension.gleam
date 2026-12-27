@@ -8,13 +8,17 @@ import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/migration
 import albedo_sdk/settings
+import gleam/list
 
-fn bundle(strategy: compaction.Strategy) -> extension.Extension {
+fn bundle(
+  strategy: compaction.Strategy,
+  declarations: List(extension.Plugin),
+) -> extension.Extension {
   extension.Extension(
     "rolling",
     "Incremental summary, recent-user recap, and verbatim conversation tail",
     [],
-    [
+    list.append(declarations, [
       extension.TransferPlugin(transfer.adapter()),
       extension.CompactionPlugin(strategy),
       // Drops a table that only cached each request's observation; a build
@@ -26,7 +30,7 @@ fn bundle(strategy: compaction.Strategy) -> extension.Extension {
       )),
       extension.CleanPlugin(rolling.forget_session),
       extension.FollowPlugin(follow_history),
-    ],
+    ]),
     extension.storage_initialise(rolling.initialise),
     tables: rolling.tables,
     uses: [],
@@ -34,14 +38,12 @@ fn bundle(strategy: compaction.Strategy) -> extension.Extension {
 }
 
 pub fn configured_extension(config: rolling.Config) -> extension.Extension {
-  bundle(rolling.strategy(fn() { rolling.validate_config(config) }))
+  bundle(rolling.strategy(fn() { rolling.validate_config(config) }), [])
 }
 
 pub fn extension() -> extension.Extension {
-  let bundled = bundle(rolling.with_settings())
-  extension.Extension(..bundled, plugins: [
+  bundle(rolling.with_settings(), [
     extension.SettingsPlugin(settings.declaration(rolling.config_section())),
-    ..bundled.plugins
   ])
 }
 

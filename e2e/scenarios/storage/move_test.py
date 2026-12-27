@@ -10,7 +10,7 @@ first segment it forwards, so the source daemon can be stopped mid-copy.
 
 Only the assembled daemons show the move's ssh transport and the driver going on
 after a restart. Preflight's answers (protocol, schema, profiles) are checked
-in process by apps/albedo/test/albedo/transfer/move_preflight_test.gleam, and
+in process by apps/albedo/test/albedo/records/transfer/move_preflight_test.gleam, and
 staging, activation and finish by the other tests beside it.
 """
 

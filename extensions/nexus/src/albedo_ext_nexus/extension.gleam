@@ -16,6 +16,7 @@ import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/model_lists
 import albedo_sdk/network_context
+import albedo_sdk/rotation
 import albedo_sdk/settings
 import albedo_sdk/token_count
 import gleam/bool
@@ -198,20 +199,25 @@ fn resolve(
         },
       )
     use connection <- result.map(pool.current())
-    let upstream =
-      key_accounts.upstream(pool, connection, explain(
-        connection.client.api_key == "",
-        _,
-      ))
-    extension.Upstream(..upstream, count: case connection.client.protocol {
-      types.Responses ->
-        Some(key_accounts.count(
-          pool,
-          token_count.responses_endpoint(_, refusal.openai),
-          count.responses_body,
-        ))
-      types.ChatCompletions -> None
-    })
+    let features =
+      rotation.Features(
+        ..rotation.defaults(),
+        count: case connection.client.protocol {
+          types.Responses ->
+            Some(key_accounts.count(
+              pool,
+              token_count.responses_endpoint(_, refusal.openai),
+              count.responses_body,
+            ))
+          types.ChatCompletions -> None
+        },
+      )
+    key_accounts.configured(
+      pool,
+      connection,
+      explain(connection.client.api_key == "", _),
+      features,
+    )
   })
 }
 

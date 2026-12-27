@@ -3,7 +3,7 @@
 //// order, the step still running at the deadline, or the step that failed.
 //// E2E reached this only through a daemon whose store was held locked.
 
-import albedo/lifecycle/drain
+import albedo/session/registry/drain
 import albedo_clock
 import albedo_property
 import gleam/erlang/atom

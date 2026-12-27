@@ -8,8 +8,8 @@ response contract is in [`openapi.yaml`](../docs/openapi.yaml) and
 
 ## Ownership and atomicity
 
-[`operations.gleam`](../apps/albedo/src/albedo/storage/operations.gleam) owns
-receipt lookup, duplicate checks, pending input, and operation outcomes.
+[`operations.gleam`](../apps/albedo/src/albedo/records/storage/operations.gleam)
+owns receipt lookup, duplicate checks, pending input, and operation outcomes.
 `check_in` returns an existing matching receipt before checking a new ID. A
 different fingerprint, kind, or target returns `id_conflict`.
 `admit_pending_then` submits a transaction to the store writer.
@@ -18,7 +18,7 @@ different fingerprint, kind, or target returns `id_conflict`.
 submission and shares the receipt's ID. A pending input is a waiting inbox row
 with a pending receipt.
 
-[`conversation.gleam`](../apps/albedo/src/albedo/history/conversation.gleam)
+[`conversation.gleam`](../apps/albedo/src/albedo/records/history/conversation.gleam)
 commits identified session creation and its receipt together.
 `create_child_identified` also commits family membership and the initial task in
 the same transaction. The task is a single inbox row, which is a letter from the
@@ -31,15 +31,15 @@ Clients retain the operation ID and request while resolving an uncertain result.
 The HTTP contract describes lookup, duplicate behavior, retention, and
 cancellation in
 [the input recovery contract](../docs/http-sessions.md#input-admission-and-outcomes).
-[`operations.gleam`](../apps/albedo/src/albedo/storage/operations.gleam) stores
-delivery state and provides pending input recovery and cancellation. A client
-stopping its wait does not itself undo an accepted operation. Session state and
-transcript ownership are described in [sessions](sessions.md).
+[`operations.gleam`](../apps/albedo/src/albedo/records/storage/operations.gleam)
+stores delivery state and provides pending input recovery and cancellation. A
+client stopping its wait does not itself undo an accepted operation. Session
+state and transcript ownership are described in [sessions](sessions.md).
 
 ## Human shell identity
 
 Human shell commands have their own durable identity.
-[`shell_commands.gleam`](../apps/albedo/src/albedo/commands/shell_commands.gleam)
+[`shell_commands.gleam`](../apps/albedo/src/albedo/records/commands/shell_commands.gleam)
 admits commands, records output and completion, and tracks transcript attachment
 and delivery. A finished command's receipt waits in the [inbox](inbox.md) under
 the command's ID. Its `interrupt_orphans_in` marks orphaned running commands
@@ -54,7 +54,7 @@ receipt or guessing the session ID's size. See also [sessions](sessions.md).
 ## Compaction receipts
 
 The session actor admits compaction through
-[`compaction_action.gleam`](../apps/albedo/src/albedo/session/compaction_action.gleam)
+[`compaction_action.gleam`](../apps/albedo/src/albedo/session/turns/compaction_action.gleam)
 and the existing operations store. Admission records immutable intent before
 starting its worker, and completion records the result before replying.
 Preparation failures preserve a successfully applied strategy. Session

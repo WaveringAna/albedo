@@ -132,8 +132,8 @@ def test_deleted_test_file_is_not_requested_from_runner() -> None:
     "path",
     [
         "docs/openapi.yaml",
-        "apps/albedo/src/albedo/http/http_resources.gleam",
-        "apps/albedo/src/albedo/http/http_terminals.gleam",
+        "apps/albedo/src/albedo/http/configuration/http_resources.gleam",
+        "apps/albedo/src/albedo/http/connections/http_terminals.gleam",
     ],
 )
 def test_openapi_and_http_routes_select_contract_fuzz(path: str) -> None:

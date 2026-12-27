@@ -5,22 +5,23 @@
 //// no longer armed must change nothing: a stale deadline would interrupt
 //// the next cell, a stale backstop a cell backgrounded again. Frames go out
 //// in one unbroken sequence, or the kernel drops or replays them. E2E cannot
-//// order these events, so this steps the real driver (`driver.step`) on a
+//// order these events, so this test calls `driver_owner.step` on a
 //// test clock, with this process standing in for the kernel's relay, and
 //// compares each step with a model of who is waiting, what runs in the
 //// background, and which host calls were answered.
 
 import albedo/kernel/driver
+import albedo/kernel/driver/owner as driver_owner
 import albedo/kernel/kernel_link_fixture
-import albedo/kernel/launch
 import albedo/kernel/link
-import albedo/kernel/native
-import albedo/kernel/process_probe
-import albedo/kernel/supervision
-import albedo/kernel/wedge
-import albedo/kernel/wire
-import albedo/support/poll
+import albedo/kernel/process/launch
+import albedo/kernel/process/native
+import albedo/kernel/process/process_probe
+import albedo/kernel/process/supervision
+import albedo/kernel/process/wedge
+import albedo/kernel/protocol/wire
 import albedo_property
+import albedo_property/poll
 import gleam/bit_array
 import gleam/bytes_tree
 import gleam/dict.{type Dict}
@@ -221,7 +222,7 @@ fn step(harness: Harness, message: driver.Message) -> Harness {
         fn() { now }
       }),
     )
-  case driver.step(state, message) {
+  case driver_owner.step(state, message) {
     driver.Continue(next) -> Harness(..harness, state: next)
     driver.Halt -> panic as "the driver ended"
   }
@@ -553,7 +554,7 @@ fn silent_until(
             fn() { now }
           }),
         )
-      case driver.step(state, driver.FromTimer(driver.ProbeTick)) {
+      case driver_owner.step(state, driver.FromTimer(driver.ProbeTick)) {
         driver.Continue(next) ->
           silent_until(Harness(..harness, state: next), until, pid, cpu)
         driver.Halt -> Error(harness.now)
@@ -619,7 +620,7 @@ pub fn a_kernel_spinning_in_native_code_is_backgrounded_then_held_to_its_deadlin
   assert sent == ["interrupt"]
   assert alive(pid)
   let ended =
-    driver.step(
+    driver_owner.step(
       harness.state,
       driver.FromTimer(driver.BackstopKill("s/spin", running.timer)),
     )

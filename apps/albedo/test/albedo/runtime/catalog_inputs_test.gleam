@@ -2,11 +2,11 @@
 //// the catalog input key: no main prompt means file edits invalidate it;
 //// an explicit main prompt means those edits are irrelevant.
 
-import albedo/history/conversation
+import albedo/records/history/conversation
+import albedo/records/storage/sessions/session_configuration as config
 import albedo/runtime
 import albedo/runtime/catalog
 import albedo/session
-import albedo/session/session_configuration as config
 import albedo/support/turn_harness as h
 import albedo_file
 import albedo_property

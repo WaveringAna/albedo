@@ -17,17 +17,17 @@
 //// a removed tool still called; or a huge query split into words whole,
 //// past the lookup deadline.
 
-import albedo_ext_mcp/bundle
-import albedo_ext_mcp/catalogue
+import albedo_ext_mcp/catalog/catalogue
 import albedo_ext_mcp/client
-import albedo_ext_mcp/connection
-import albedo_ext_mcp/endpoint
-import albedo_ext_mcp/poll
-import albedo_ext_mcp/preparation
-import albedo_ext_mcp/watcher
+import albedo_ext_mcp/host/bundle
+import albedo_ext_mcp/servers/connection
+import albedo_ext_mcp/servers/endpoint
+import albedo_ext_mcp/servers/preparation
+import albedo_ext_mcp/servers/watcher
 import albedo_ports
 import albedo_ports/subprocess
 import albedo_property
+import albedo_property/poll
 import albedo_sdk/extension
 import albedo_sdk/worker
 import gleam/bit_array

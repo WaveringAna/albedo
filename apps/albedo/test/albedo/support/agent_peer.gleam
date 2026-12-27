@@ -24,7 +24,7 @@
 //// It writes its process id to `pid`, so a test can see that it ended.
 //// With `PEER_PLAIN` it reports no settings at all for a conversation.
 
-import albedo/acp_client/connection
+import albedo/agent/acp_client/connection
 import albedo_file
 import albedo_ports/subprocess
 import gleam/bit_array

@@ -1,18 +1,17 @@
 {
   lib,
-  fetchFromGitHub,
+  fetchgit,
   rustPlatform,
 }:
 rustPlatform.buildRustPackage {
   pname = "deslop-please";
-  version = "0.2.0";
-  src = fetchFromGitHub {
-    owner = "deterministic-machines";
-    repo = "deslop-please";
-    rev = "18337978d886e819c96e540740fe81cf1ec11c1f";
-    hash = "sha256-6473r/tSthtnpYL3xcJYvvPmdIoaHWGjaFvg7CZfQAQ=";
+  version = "0.3.0-gleam";
+  src = fetchgit {
+    url = "https://tangled.org/albedo.sh/deslop-please-gleam";
+    rev = "ee7defb288ddf7942dc9766bd4fed8885ed5f745";
+    hash = "sha256-HS1rMxw+XbiHjAXSo8i1htIva5Z3d1NCdZhHHBexTA4=";
   };
-  cargoHash = "sha256-Xi/C7uVhLtL7qE+1VjZriMG9ApJZudg8f6s/rpODVDU=";
+  cargoHash = "sha256-YHmupbo+SJ6jzTqRUsAgZfzCzWiB7RIu+/i6E4Edc00=";
   meta = {
     description = "Check module boundaries and test determinism";
     license = lib.licenses.mit;

@@ -73,10 +73,11 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
     },
   )
   Some(
-    extension.ModelInfo(
-      ..info,
+    extension.served_model(
+      info,
+      model: info.model,
       provider: provider_name,
-      endpoint: Some(url),
+      endpoint: url,
       environment: ["GITHUB_TOKEN"],
     ),
   )
@@ -100,28 +101,11 @@ fn with_listed_facts(
   info: extension.ModelInfo,
   facts: Facts,
 ) -> extension.ModelInfo {
-  let #(context_tokens, max_context_tokens) = windows(facts)
-  let merged =
-    extension.ModelInfo(
-      ..info,
-      context_tokens: option.or(context_tokens, info.context_tokens),
-      max_context_tokens: option.or(max_context_tokens, info.max_context_tokens),
-      max_output_tokens: option.or(
-        facts.max_output_tokens,
-        info.max_output_tokens,
-      ),
-      efforts: case types.parse_efforts(facts.efforts) {
-        [] -> info.efforts
-        efforts -> efforts
-      },
-    )
-  case merged == info {
+  let listed = listed_model(info.model, facts)
+  let merged = models.with_fallback(listed, info, source: _)
+  case merged(info.source) == info {
     True -> info
-    False ->
-      extension.ModelInfo(
-        ..merged,
-        source: info.source <> "; the account's model list",
-      )
+    False -> merged(info.source <> "; " <> listed.source)
   }
 }
 

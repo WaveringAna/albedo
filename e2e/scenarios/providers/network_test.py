@@ -2,7 +2,7 @@
 through the proxy its service resolves to, and fails rather than go direct.
 
 Which route a service resolves to is checked in
-apps/albedo/test/albedo/network/route_test.gleam."""
+apps/albedo/test/albedo/platform/network/route_test.gleam."""
 
 import urllib.parse
 from contextlib import closing

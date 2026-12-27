@@ -78,106 +78,152 @@ pub fn member_references(
 
 /// Every expression in a list of statements.
 pub fn in_body(body: List(glance.Statement)) -> List(glance.Expression) {
-  list.flat_map(body, fn(statement) {
-    case statement {
-      glance.Expression(expression) -> within(expression)
-      glance.Assert(_, expression, message) ->
-        list.append(within(expression), optional(message))
-      glance.Assignment(kind:, value:, ..) ->
-        list.append(within(value), case kind {
-          glance.LetAssert(message) -> optional(message)
-          glance.Let -> []
-        })
-      glance.Use(function:, ..) -> within(function)
-    }
-  })
-}
-
-fn optional(expression: Option(glance.Expression)) -> List(glance.Expression) {
-  case expression {
-    Some(expression) -> within(expression)
-    None -> []
-  }
-}
-
-fn field_expressions(
-  fields: List(glance.Field(glance.Expression)),
-) -> List(glance.Expression) {
-  list.flat_map(fields, fn(field) {
-    case field {
-      glance.LabelledField(item:, ..) -> within(item)
-      glance.UnlabelledField(item) -> within(item)
-      glance.ShorthandField(..) -> []
-    }
-  })
+  fold_body(body, [], collect) |> list.reverse
 }
 
 /// `expression` and every expression inside it.
 pub fn within(expression: glance.Expression) -> List(glance.Expression) {
-  let inner = case expression {
-    glance.Int(..)
-    | glance.Float(..)
-    | glance.String(..)
-    | glance.Variable(..) -> []
-    glance.NegateInt(_, value) -> within(value)
-    glance.NegateBool(_, value) -> within(value)
-    glance.Block(_, body) -> in_body(body)
-    glance.Panic(_, message) -> optional(message)
-    glance.Todo(_, message) -> optional(message)
-    glance.Tuple(_, elements) -> list.flat_map(elements, within)
-    glance.List(_, elements, rest) ->
-      list.append(list.flat_map(elements, within), optional(rest))
-    glance.Fn(body:, ..) -> in_body(body)
-    glance.RecordUpdate(record:, fields:, ..) ->
-      list.append(
-        within(record),
-        list.flat_map(fields, fn(field) { optional(field.item) }),
-      )
-    glance.FieldAccess(_, container, _) -> within(container)
-    glance.Call(_, function, arguments) ->
-      list.append(within(function), field_expressions(arguments))
-    glance.TupleIndex(_, tuple, _) -> within(tuple)
-    glance.FnCapture(_, _, function, before, after) ->
-      list.append(
-        within(function),
-        field_expressions(list.append(before, after)),
-      )
-    glance.BitString(_, segments) -> bit_string_expressions(segments)
-    glance.Case(_, subjects, clauses) ->
-      list.append(
-        list.flat_map(subjects, within),
-        list.flat_map(clauses, fn(clause) {
-          list.append(optional(clause.guard), within(clause.body))
-        }),
-      )
-    glance.BinaryOperator(_, _, left, right) ->
-      list.append(within(left), within(right))
-    glance.Echo(_, value, message) ->
-      list.append(optional(value), optional(message))
-  }
-  [expression, ..inner]
+  collect(expression, []) |> list.reverse
 }
 
-fn bit_string_expressions(
-  segments: List(
-    #(glance.Expression, List(glance.BitStringSegmentOption(glance.Expression))),
-  ),
+fn collect(
+  expression: glance.Expression,
+  acc: List(glance.Expression),
 ) -> List(glance.Expression) {
-  list.flat_map(segments, fn(segment) {
-    list.append(
-      within(segment.0),
-      list.flat_map(segment.1, fn(option) {
-        case option {
-          glance.SizeValueOption(size) -> within(size)
-          _ -> []
-        }
-      }),
-    )
+  fold_children(expression, [expression, ..acc], collect)
+}
+
+pub fn fold_body(
+  body: List(glance.Statement),
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  list.fold(body, acc, fn(acc, statement) {
+    fold_statement(statement, acc, visit)
   })
 }
 
+/// Visit the value and any failure message before binding the statement's names.
+pub fn fold_statement(
+  statement: glance.Statement,
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  case statement {
+    glance.Expression(expression) -> visit(expression, acc)
+    glance.Assert(_, value, message)
+    | glance.Assignment(kind: glance.LetAssert(message), value:, ..) ->
+      fold_optional(message, visit(value, acc), visit)
+    glance.Assignment(kind: glance.Let, value:, ..) -> visit(value, acc)
+    glance.Use(function:, ..) -> visit(function, acc)
+  }
+}
+
+fn fold_optional(
+  expression: Option(glance.Expression),
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  case expression {
+    Some(expression) -> visit(expression, acc)
+    None -> acc
+  }
+}
+
+pub fn fold_elements(
+  elements: List(glance.Expression),
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  list.fold(elements, acc, fn(acc, item) { visit(item, acc) })
+}
+
+pub fn fold_fields(
+  fields: List(glance.Field(glance.Expression)),
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  list.fold(fields, acc, fn(acc, field) {
+    case field {
+      glance.LabelledField(item:, ..) | glance.UnlabelledField(item) ->
+        visit(item, acc)
+      glance.ShorthandField(..) -> acc
+    }
+  })
+}
+
+pub fn fold_clause(
+  clause: glance.Clause,
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  visit(clause.body, fold_optional(clause.guard, acc, visit))
+}
+
+/// Clause bindings apply to both the guard and the body, never to a sibling.
+pub fn fold_scoped_case(
+  subjects: List(glance.Expression),
+  clauses: List(glance.Clause),
+  scope: scope,
+  acc: a,
+  bind: fn(scope, List(List(glance.Pattern))) -> scope,
+  visit: fn(glance.Expression, scope, a) -> a,
+) -> a {
+  let acc =
+    fold_elements(subjects, acc, fn(item, acc) { visit(item, scope, acc) })
+  list.fold(clauses, acc, fn(acc, clause) {
+    let inner = bind(scope, clause.patterns)
+    fold_clause(clause, acc, fn(item, acc) { visit(item, inner, acc) })
+  })
+}
+
+/// Visit immediate children in source order. Rules that track bindings handle
+/// blocks, functions and case clauses in their own scope before falling back here.
+pub fn fold_children(
+  expression: glance.Expression,
+  acc: a,
+  visit: fn(glance.Expression, a) -> a,
+) -> a {
+  case expression {
+    glance.Int(..)
+    | glance.Float(..)
+    | glance.String(..)
+    | glance.Variable(..) -> acc
+    glance.NegateInt(_, value)
+    | glance.NegateBool(_, value)
+    | glance.FieldAccess(_, value, _)
+    | glance.TupleIndex(_, value, _) -> visit(value, acc)
+    glance.Block(_, body) | glance.Fn(body:, ..) -> fold_body(body, acc, visit)
+    glance.Panic(_, message) | glance.Todo(_, message) ->
+      fold_optional(message, acc, visit)
+    glance.Tuple(_, elements) -> fold_elements(elements, acc, visit)
+    glance.List(_, elements, rest) ->
+      fold_optional(rest, fold_elements(elements, acc, visit), visit)
+    glance.RecordUpdate(record:, fields:, ..) ->
+      list.fold(fields, visit(record, acc), fn(acc, field) {
+        fold_optional(field.item, acc, visit)
+      })
+    glance.Call(_, function, arguments) ->
+      fold_fields(arguments, visit(function, acc), visit)
+    glance.FnCapture(_, _, function, before, after) -> {
+      let acc = fold_fields(before, visit(function, acc), visit)
+      fold_fields(after, acc, visit)
+    }
+    glance.BitString(_, segments) -> fold_bit_string(segments, acc, visit)
+    glance.Case(_, subjects, clauses) -> {
+      let acc = fold_elements(subjects, acc, visit)
+      list.fold(clauses, acc, fn(acc, clause) {
+        fold_clause(clause, acc, visit)
+      })
+    }
+    glance.BinaryOperator(_, _, left, right) -> visit(right, visit(left, acc))
+    glance.Echo(_, value, message) ->
+      fold_optional(message, fold_optional(value, acc, visit), visit)
+  }
+}
+
 /// Visit each bit-string value before its size expressions, in source order.
-pub fn fold_bit_string(
+fn fold_bit_string(
   segments: List(
     #(glance.Expression, List(glance.BitStringSegmentOption(glance.Expression))),
   ),

@@ -9,7 +9,7 @@ and pagination.
 
 `SessionSummary` and `Session` in [OpenAPI](openapi.yaml) define the
 representations.
-[`http_session_resource.gleam`](../apps/albedo/src/albedo/http/http_session_resource.gleam)
+[`http_session_resource.gleam`](../apps/albedo/src/albedo/http/sessions/http_session_resource.gleam)
 projects session reads. [Session ownership](../robot-docs/sessions.md) describes
 the actor behind them.
 
@@ -300,8 +300,8 @@ field is part of the input's immutable intent. Repeating an identical request
 returns its retained decision, and the input edit endpoint does not accept the
 field.
 
-[`operations.gleam`](../apps/albedo/src/albedo/storage/operations.gleam) owns
-durable admission, delivery, retention, and cancellation.
+[`operations.gleam`](../apps/albedo/src/albedo/records/storage/operations.gleam)
+owns durable admission, delivery, retention, and cancellation.
 
 `PUT /sessions/{session_id}/inputs/{input_id}` uses a client UUIDv7. The body
 follows the `InputRequest` union in [OpenAPI](openapi.yaml). Ordinary inputs can
@@ -338,19 +338,19 @@ A message can also carry generic `files`, each with a name and base64 data. A
 message with only files needs no text. Files require a local workspace because
 the daemon saves them on its own host, so a remote workspace rejects them with
 `attachment_workspace_unsupported` while keeping images working.
-[`uploads.check`](../apps/albedo/src/albedo/attachments/uploads.gleam) checks
-the workspace, each name, decoding, and the decoded total before preparation
-saves any paste or file.
+[`uploads.check`](../apps/albedo/src/albedo/records/attachments/uploads.gleam)
+checks the workspace, each name, decoding, and the decoded total before
+preparation saves any paste or file.
 
-[`uploads.expand`](../apps/albedo/src/albedo/attachments/uploads.gleam) saves
-each file under `$ALBEDO_HOME/pastes/<session>/`. The saved name combines the
-input ID and a content hash, with a short alphanumeric extension retained when
-present, and never uses the uploaded filename as a path component. The model's
-text gains a system note with each quoted filename and saved path, while history
-keeps the text as sent. The user entry's `files` lists each file's name and
-decoded size in upload order, without the path or bytes, and entries recorded
-without files omit the field. Do not infer attachments from text that looks like
-a file label.
+[`uploads.expand`](../apps/albedo/src/albedo/records/attachments/uploads.gleam)
+saves each file under `$ALBEDO_HOME/pastes/<session>/`. The saved name combines
+the input ID and a content hash, with a short alphanumeric extension retained
+when present, and never uses the uploaded filename as a path component. The
+model's text gains a system note with each quoted filename and saved path, while
+history keeps the text as sent. The user entry's `files` lists each file's name
+and decoded size in upload order, without the path or bytes, and entries
+recorded without files omit the field. Do not infer attachments from text that
+looks like a file label.
 
 Checking before writing is not a transaction, because saves happen during
 preparation before admission. The session actor checks the workspace again when
@@ -486,9 +486,9 @@ the wait.
 
 ## Human shell commands
 
-[`http_shell_commands.gleam`](../apps/albedo/src/albedo/http/http_shell_commands.gleam)
+[`http_shell_commands.gleam`](../apps/albedo/src/albedo/http/sessions/http_shell_commands.gleam)
 adapts the
-[shell-command owner](../apps/albedo/src/albedo/commands/shell_commands.gleam).
+[shell-command owner](../apps/albedo/src/albedo/records/commands/shell_commands.gleam).
 
 The shell resource is separate from inputs and never starts a model turn.
 `PUT /sessions/{session_id}/shell-commands/{command_id}` accepts
@@ -530,9 +530,9 @@ binding pages retained output for that session.
 
 ## Side questions
 
-[`http_side_questions.gleam`](../apps/albedo/src/albedo/http/http_side_questions.gleam)
+[`http_side_questions.gleam`](../apps/albedo/src/albedo/http/sessions/http_side_questions.gleam)
 adapts the
-[side-question owner](../apps/albedo/src/albedo/session/side_question.gleam).
+[side-question owner](../apps/albedo/src/albedo/records/side_question.gleam).
 
 Capability `side_questions: 2` provides three operations, each using a client
 UUIDv7 identity and returning `{side_question}`:

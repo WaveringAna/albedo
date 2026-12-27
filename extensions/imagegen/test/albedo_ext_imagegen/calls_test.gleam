@@ -14,6 +14,7 @@
 //// coordinator. `element` reads the opaque handles' fields for that.
 
 import albedo_ext_imagegen/calls
+import albedo_property/poll
 import albedo_protect
 import albedo_sdk/extension
 import gleam/dynamic.{type Dynamic}
@@ -460,37 +461,19 @@ pub fn admissions_do_not_share_calls_test() -> Nil {
   )
 }
 
-@external(erlang, "erlang", "monotonic_time")
-fn monotonic_ms_native(unit: Atom) -> Int
-
-fn now_ms() -> Int {
-  monotonic_ms_native(atom.create("millisecond"))
-}
-
-fn await_condition(deadline_ms: Int, check: fn() -> Bool) -> Nil {
-  case check() {
-    True -> Nil
-    False -> {
-      assert now_ms() < deadline_ms
-      let _ = process.receive(process.new_subject(), 5)
-      await_condition(deadline_ms, check)
-    }
-  }
-}
-
 fn await_restarted_gate(
   admission: calls.Admission(String),
   previous: Pid,
   deadline_ms: Int,
 ) -> Pid {
-  case calls.gate_pid(admission) {
-    Ok(pid) if pid != previous -> track(pid)
-    _ -> {
-      assert now_ms() < deadline_ms
-      let _ = process.receive(process.new_subject(), 5)
-      await_restarted_gate(admission, previous, deadline_ms)
-    }
-  }
+  let assert Ok(pid) =
+    poll.until_deadline(deadline_ms, 5, fn() {
+      case calls.gate_pid(admission) {
+        Ok(pid) if pid != previous -> Ok(pid)
+        _ -> Error(Nil)
+      }
+    })
+  track(pid)
 }
 
 pub fn gate_restart_recovers_active_session_lease_test() -> Nil {
@@ -498,7 +481,7 @@ pub fn gate_restart_recovers_active_session_lease_test() -> Nil {
   let running = start(open)
   let old_gate = running.gate
   let worker_ended = ends(running.worker)
-  let deadline = now_ms() + 10_000
+  let deadline = poll.deadline(10_000)
   stop(old_gate)
   worker_ended()
   assert reply(running) == uncertain("admission owner ended")
@@ -506,7 +489,7 @@ pub fn gate_restart_recovers_active_session_lease_test() -> Nil {
 
   let new_gate = await_restarted_gate(open.admission, old_gate, deadline)
   assert process.is_alive(open.lease)
-  await_condition(deadline, fn() {
+  assert poll.eventually_by(deadline, 5, fn() {
     list.contains(monitors(new_gate), open.lease)
   })
   assert calls.begin(open.admission, open.session, "after-restart") == Ok(Nil)
@@ -526,13 +509,14 @@ pub fn a_lease_stops_looking_for_a_gate_once_supervision_gives_up_test() -> Nil 
   use open <- isolated
   let owner: Pid = coerce(element(3, open.admission))
   let owner_ended = process.monitor(owner)
-  exhaust_restarts(open.admission, owner_ended, now_ms() + 4000)
+  exhaust_restarts(open.admission, owner_ended)
   let impostor = track(process.spawn_unlinked(process.sleep_forever))
   let assert Ok(Nil) =
     process.register(impostor, coerce(element(2, open.admission)))
-  let _ = process.receive(process.new_subject(), 100)
-  assert process.is_alive(open.lease)
-  assert !list.contains(monitors(open.lease), impostor)
+  assert !poll.eventually(100, 5, fn() {
+    assert process.is_alive(open.lease)
+    list.contains(monitors(open.lease), impostor)
+  })
 }
 
 /// Kill each gate the supervisor restarts until it gives up and its owner
@@ -540,23 +524,22 @@ pub fn a_lease_stops_looking_for_a_gate_once_supervision_gives_up_test() -> Nil 
 fn exhaust_restarts(
   admission: calls.Admission(String),
   owner_ended: process.Monitor,
-  deadline_ms: Int,
 ) -> Nil {
-  let ended =
+  let owner =
     process.new_selector()
     |> process.select_specific_monitor(owner_ended, fn(_) { Nil })
-    |> process.selector_receive(2)
-  case ended {
-    Ok(Nil) -> Nil
-    Error(Nil) -> {
-      assert now_ms() < deadline_ms
-      case calls.gate_pid(admission) {
-        Ok(pid) -> process.kill(pid)
-        Error(Nil) -> Nil
+  assert poll.eventually(4000, 2, fn() {
+    case process.selector_receive(owner, 0) {
+      Ok(Nil) -> True
+      Error(Nil) -> {
+        case calls.gate_pid(admission) {
+          Ok(pid) -> process.kill(pid)
+          Error(Nil) -> Nil
+        }
+        False
       }
-      exhaust_restarts(admission, owner_ended, deadline_ms)
     }
-  }
+  })
 }
 
 pub fn the_session_cap_releases_cancelled_slots_test() -> Nil {
@@ -586,12 +569,17 @@ pub fn queued_run_cancellation_retains_capacity_until_termination_test() -> Nil 
   albedo_protect.finally(
     fn() {
       // Queue a run first, while the coordinator cannot consume it.
+      let test_owner = process.self()
       let workers = process.new_subject()
       process.send(
         runs,
         #(atom.create("run"), process.self(), process.new_subject(), fn() {
           process.send(workers, process.self())
-          let _ = process.receive(process.new_subject(), 60_000)
+          let monitor = process.monitor(test_owner)
+          let assert Ok(Nil) =
+            process.new_selector()
+            |> process.select_specific_monitor(monitor, fn(_) { Nil })
+            |> process.selector_receive(60_000)
           Ok("completed")
         }),
       )

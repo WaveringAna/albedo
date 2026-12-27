@@ -317,7 +317,7 @@ pub fn unprojected(
 /// Whether the request may carry images. It reads the limits the request is
 /// sent under, which are zero for a model its catalog says reads only text.
 pub fn reads_images(context: Context) -> Bool {
-  context.images.max_images != Some(0)
+  types.takes_pictures(context.images)
 }
 
 /// Chronological history split at the point stored folds cover. `folds` are
@@ -433,25 +433,29 @@ pub fn chunk_units(units: List(#(List(a), Int)), budget: Int) -> List(List(a)) {
 fn chunk_runs(
   units: List(#(List(a), Int)),
   budget: Int,
-  current: List(a),
+  reversed: List(a),
   tokens: Int,
   complete: List(List(a)),
 ) -> List(List(a)) {
   case units {
     [] ->
-      case current {
+      case reversed {
         [] -> list.reverse(complete)
-        _ -> list.reverse([current, ..complete])
+        _ -> list.reverse([list.reverse(reversed), ..complete])
       }
-    [unit, ..rest] ->
-      case current != [] && tokens + unit.1 > budget {
-        True -> chunk_runs(rest, budget, unit.0, unit.1, [current, ..complete])
+    [#(items, cost), ..rest] ->
+      case reversed != [] && tokens + cost > budget {
+        True ->
+          chunk_runs(rest, budget, list.reverse(items), cost, [
+            list.reverse(reversed),
+            ..complete
+          ])
         False ->
           chunk_runs(
             rest,
             budget,
-            list.append(current, unit.0),
-            tokens + unit.1,
+            list.fold(items, reversed, list.prepend),
+            tokens + cost,
             complete,
           )
       }
@@ -657,6 +661,25 @@ pub type Notes {
     /// The same, right after the strategy compacted: the layer may rewrite
     /// what it keeps from the history that just left the request.
     compact: fn(Context, List(Row), Prepared) -> Result(Prepared, String),
+  )
+}
+
+/// `prepared` with what a layer adds: `rows` right after the strategy's
+/// stored folds, so they leave the provider's cache of the folds before them,
+/// and `detail` at the end of the observation's source. `detail` is asked
+/// only when there is an observation to describe.
+pub fn add_after_folds(
+  prepared: Prepared,
+  rows: List(Row),
+  detail: fn() -> String,
+) -> Prepared {
+  let #(folds, rest) = list.split(prepared.rows, prepared.folds)
+  Prepared(
+    ..prepared,
+    rows: list.flatten([folds, rows, rest]),
+    observation: option.map(prepared.observation, fn(observation) {
+      Observation(..observation, source: observation.source <> detail())
+    }),
   )
 }
 

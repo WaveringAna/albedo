@@ -5,7 +5,7 @@
 //// refuse a model that names a session it does not own. Every combination
 //// of action, target and caller is checked against a hand-worked table.
 
-import albedo/kernel/kernel_command
+import albedo/kernel/execution/kernel_command
 import albedo_sdk/command
 import gleam/dict
 import gleam/erlang/process

@@ -1,10 +1,10 @@
-import albedo_ext_discord/config
+import albedo_ext_discord/gateway/config
+import albedo_ext_discord/gateway/manager
+import albedo_ext_discord/gateway/port
 import albedo_ext_discord/generated/sql/ledger_sql
-import albedo_ext_discord/generated/sql/refs_sql
+import albedo_ext_discord/generated/sql/messages/refs_sql
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
-import albedo_ext_discord/memory
-import albedo_ext_discord/port
+import albedo_ext_discord/messages/memory
 import albedo_ext_discord/rpc
 import albedo_ext_discord/service
 import albedo_ext_discord/transfer

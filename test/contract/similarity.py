@@ -1,6 +1,6 @@
 """Code similarity: the Python side of the contract.
 
-`albedo/model_loop/similarity.gleam` claims to answer whether
+`albedo/agent/model_loop/similarity.gleam` claims to answer whether
 `difflib.SequenceMatcher(None, a, b).ratio() >= threshold`, over Unicode
 scalars with autojunk on. ``PYTHON_OPS`` computes that ratio for the Gleam
 runner's batches of string pairs.

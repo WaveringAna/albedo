@@ -2,9 +2,9 @@
 
 Every session has the `python` tool. Call extension bindings inside a Python
 cell. The remaining sections cover the
-[shipped extensions](../apps/albedo/src/albedo/composition/extensions.gleam) in
-alphabetical order. A session sees the contributions of its active extensions.
-The tool schema uses the OpenAI Responses wire format.
+[shipped extensions](../apps/albedo/src/albedo/assembly/composition/extensions.gleam)
+in alphabetical order. A session sees the contributions of its active
+extensions. The tool schema uses the OpenAI Responses wire format.
 
 The text blocks reproduce binding instructions and the callable rows of the
 session command catalog, grouped here by owner. Call these commands through

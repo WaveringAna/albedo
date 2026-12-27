@@ -35,14 +35,14 @@ READ = "fun(_) -> {error, nil} end"
 # Each family's production decoder, applied to `Bytes`. A rename changes the
 # module named here; the fixtures and expected values stay.
 DECODERS = {
-    "submission": "'albedo@session@turn':decode(Bytes)",
-    "display": "'albedo@storage@operations':decode_display(Bytes)",
+    "submission": "'albedo@records@storage@submission':decode(Bytes)",
+    "display": "'albedo@records@storage@operations':decode_display(Bytes)",
     "transcript": f"'albedo_sdk@transcript_codec':unpack(Bytes, {READ})",
     "transcript-fit": (f"'albedo_sdk@transcript_codec':unpack_fit(Bytes, {READ})"),
     "transcript-list": (f"'albedo_sdk@transcript_codec':unpack_list(Bytes, {READ})"),
     "cell": f"'albedo@kernel@cell_codec':unpack(Bytes, {READ})",
     "cell-trace": "'albedo@kernel@cell_codec':unpack_trace(Bytes)",
-    "mcp": "'albedo_ext_mcp@catalogue':saved({some, Bytes})",
+    "mcp": "'albedo_ext_mcp@catalog@catalogue':saved({some, Bytes})",
     "memory": "'albedo_ext_memory@files':decode_receipt(Bytes)",
     # The index is read beside a catalog of the revision it names. The
     # catalog is not JSON, so only the index can answer.

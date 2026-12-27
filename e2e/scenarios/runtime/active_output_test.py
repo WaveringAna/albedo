@@ -4,7 +4,7 @@ The provider pauses only after a responsive subscriber has observed its prefix,
 so the crash lands while the actor holds a spilled prefix. Capture, leases,
 eviction and spill bookkeeping are checked in process by
 apps/albedo/test/albedo/observation/active_output_test.gleam and
-apps/albedo/test/albedo/storage/active_output_store_test.gleam, and the
+apps/albedo/test/albedo/records/storage/media/active_output_store_test.gleam, and the
 client's reader by test/harness/e2e_support/active_output_reader_test.py.
 """
 

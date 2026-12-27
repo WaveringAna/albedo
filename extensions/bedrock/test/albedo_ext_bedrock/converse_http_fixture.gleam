@@ -1,8 +1,7 @@
 //// A random-port, loopback-only disposable HTTP peer for the ConverseStream
 //// pump. It accepts one connection, reads one request, then plays a script
-//// of `Action`s and tells its owner when the connection has closed. All
-//// delays run in the peer, not the test caller. No credential, endpoint, or
-//// live state is involved.
+//// of `Action`s and tells its owner when the connection has closed. No
+//// credential, endpoint, or live state is involved.
 ////
 //// It also builds AWS event-stream frames, records callback events in the
 //// calling process, and raises and catches the one exception a callback
@@ -26,8 +25,8 @@ pub type Action {
   Send(BitArray)
   /// These bytes, unframed.
   Raw(BitArray)
-  /// Waits this many ms.
-  Delay(Int)
+  /// Stops the script if the client closes before the next fragment is due.
+  WatchForClose(Int)
   /// The chunk that ends the body.
   Finish
   /// Reads one more request on the same connection.
@@ -189,11 +188,7 @@ fn play(
         rest,
       )
     [Raw(bytes), ..rest] -> next(send(socket, bytes), rest)
-    [Delay(ms), ..rest] -> {
-      // nolint: albedo_test_sleep -- Scripted HTTP fixture delay step for timeout and streaming tests.
-      process.sleep(ms)
-      play(socket, status, content_type, rest, closed)
-    }
+    [WatchForClose(ms), ..rest] -> next(watch_for_close(socket, ms), rest)
     [Finish, ..rest] -> next(send(socket, <<"0\r\n\r\n">>), rest)
     [ReceiveRequest, ..rest] -> next(request(socket, <<>>), rest)
     [Disconnect, ..] -> {
@@ -201,6 +196,15 @@ fn play(
       process.send(closed, Nil)
     }
     [] -> await_client_close(socket, closed)
+  }
+}
+
+fn watch_for_close(socket: Socket, ms: Int) -> Result(Nil, Dynamic) {
+  let assert Error(reason) = tcp_recv(socket, 0, ms)
+    as "the client sent another request before the response ended"
+  case reason == atom.to_dynamic(atom.create("timeout")) {
+    True -> Ok(Nil)
+    False -> Error(reason)
   }
 }
 

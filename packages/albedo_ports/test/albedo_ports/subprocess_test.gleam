@@ -5,11 +5,11 @@
 import albedo_clock
 import albedo_ports
 import albedo_ports/subprocess
+import albedo_property/poll
 import albedo_protect
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/charlist.{type Charlist}
-import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
@@ -111,11 +111,11 @@ pub fn kill_succeeds_under_restricted_path_test() -> Nil {
     })
   restore_env("PATH", saved_path)
   let assert Ok(Nil) = outcome
-  assert await_pid_gone(pid, albedo_clock.monotonic_ms() + 2000)
+  assert poll.eventually(2000, 10, fn() { pid_gone(pid) })
 }
 
-fn await_pid_gone(pid: Int, deadline: Int) -> Bool {
-  case
+fn pid_gone(pid: Int) -> Bool {
+  let assert subprocess.Exited(status, _) =
     subprocess.run(
       "/bin/sh",
       ["-c", "kill -0 \"$1\" 2>/dev/null", "sh", int.to_string(pid)],
@@ -124,18 +124,8 @@ fn await_pid_gone(pid: Int, deadline: Int) -> Bool {
       1000,
       None,
     )
-  {
-    subprocess.Exited(0, _) ->
-      case albedo_clock.monotonic_ms() < deadline {
-        True -> {
-          // nolint: albedo_test_sleep -- Polling interval waiting for subprocess OS pid to exit.
-          process.sleep(10)
-          await_pid_gone(pid, deadline)
-        }
-        False -> False
-      }
-    _ -> True
-  }
+  assert status == 0 || status == 1
+  status == 1
 }
 
 fn read_env(name: String) -> Result(String, Nil) {

@@ -5,16 +5,16 @@ import albedo/runtime/state as runtime_state
 import albedo_bytes/scalars
 import albedo_model/size
 
-import albedo/commands/shell_commands
-import albedo/composition/selection
-import albedo/history/projection as history_projection
+import albedo/assembly/composition/selection
 import albedo/kernel as python
-import albedo/observation/tool_progress as progress
-import albedo/refusal
-import albedo/session/session_activity
-import albedo/session/side_question
-import albedo/storage/operations
-import albedo/usage/usage
+import albedo/kernel/commands/tool_progress as progress
+import albedo/observation/session_activity
+import albedo/platform/refusal
+import albedo/records/commands/shell_commands
+import albedo/records/history/projection as history_projection
+import albedo/records/side_question
+import albedo/records/storage/operations
+import albedo/records/usage/usage
 import albedo_clock
 import albedo_model as types
 import albedo_model/cost

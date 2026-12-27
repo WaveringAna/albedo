@@ -4,7 +4,7 @@
 //// value that should be shared (installed extensions) shows as nothing and
 //// a per-session one (the composition) shows what it actually costs.
 
-import albedo/composition/composition
+import albedo/assembly/composition/composition
 import albedo/lifecycle/host_install
 import albedo/runtime
 import albedo/runtime/copy_support

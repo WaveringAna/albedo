@@ -22,5 +22,5 @@ expire(Home, Id) ->
     <<"true">>.
 
 sweep(Home) ->
-    'albedo@storage@active_output_store':maintenance(Home),
+    'albedo@records@storage@active_output_store':maintenance(Home),
     <<"true">>.

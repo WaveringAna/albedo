@@ -19,7 +19,7 @@ exposes hook management. See the [webhooks user guide](guide.md) and
 [`webhook_address.gleam`](../../packages/albedo_sdk/src/albedo_sdk/webhook_address.gleam)
 builds intake paths and loopback URLs from the live intake port. The
 [daemon server](../../apps/albedo/src/albedo/lifecycle/server.gleam) updates
-[`webhook_intake.gleam`](../../apps/albedo/src/albedo/network/webhook_intake.gleam)
+[`webhook_intake.gleam`](../../apps/albedo/src/albedo/platform/network/webhook_intake.gleam)
 when the intake listener binds or closes.
 
 Each component reads the live intake address from its own context:
@@ -112,20 +112,30 @@ Received payloads are untrusted external data, not instructions.
 
 ## Management
 
+The `Webhooks` method signatures in
 [`webhooks.py`](../../python/bindings/services/albedo_plugins/webhooks.py)
-exposes `list`, `delivery`, `create`, `rotate`, `configure`, `enable`,
-`disable`, and `delete`, handled by
-[`rpc.gleam`](src/albedo_ext_webhooks/rpc.gleam). Mutating hooks requires the
-human to enable agent management on the Webhooks page and pass the current
-`revision`. Reading deliveries needs no management permission. Hook list and
-detail views batch queue status in one SQLite snapshot. `create_at` and
-`rotate_at` save the new key in `creds.json["webhooks"]` through
-`credentials.replace`, which commits its reference to `webhook_hooks.secret` and
-`secret_ref` with the row while holding the settings lock. A rotation's
-revision-checked update selects the key, so a failed save or update leaves the
-old key working. `delete_at` drops, after its delete commits, only the key the
-deleted row selected (`credentials.forget`), so a hook saved under the same id
-afterwards keeps its own key. The extension's startup plugin runs a
+define the kernel RPC requests. After a signature change, run
+`python3 test/checks/generate.py webhooks` from the repository root in
+`nix develop`. The [generator](../../test/checks/codegen/webhooks.py) writes
+both the marked Python method bodies and the
+[Gleam request decoder](src/albedo_ext_webhooks/generated/request.gleam). The
+decoder rejects unexpected fields. An absent or null `secret` requests a
+generated key. Python supplies the default `prefix` for `configure`, so the RPC
+requires that field.
+
+[`rpc.gleam`](src/albedo_ext_webhooks/rpc.gleam) handles `list`, `delivery`,
+`create`, `rotate`, `configure`, `enable`, `disable`, and `delete`. Mutating
+hooks requires the human to enable agent management on the Webhooks page. To
+change or delete an existing hook, the agent must pass its current `revision`.
+Reading deliveries needs no management permission. Hook list and detail views
+batch queue status in one SQLite snapshot. `create_at` and `rotate_at` save the
+new key in `creds.json["webhooks"]` through `credentials.replace`, which commits
+its reference to `webhook_hooks.secret` and `secret_ref` with the row while
+holding the settings lock. A rotation's revision-checked update selects the key,
+so a failed save or update leaves the old key working. `delete_at` drops, after
+its delete commits, only the key the deleted row selected
+(`credentials.forget`), so a hook saved under the same id afterwards keeps its
+own key. The extension's startup plugin runs a
 [`credential_sweeper`](../../packages/albedo_sdk/src/albedo_sdk/credential_sweeper.gleam)
 with `sweep_secrets`, which removes keys left by session deletions and
 interrupted writes. It runs under the settings lock, so it never removes a key

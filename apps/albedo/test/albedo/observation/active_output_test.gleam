@@ -14,7 +14,9 @@
 //// provider; the projection runs in process on a temporary home.
 
 import albedo/observation/active_output
-import albedo/storage/active_output_store.{type OutputKind, Text, Thinking}
+import albedo/records/storage/active_output_store.{
+  type OutputKind, Text, Thinking,
+}
 import albedo/support/scratch
 import albedo_property
 import gleam/int

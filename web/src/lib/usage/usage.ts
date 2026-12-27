@@ -266,7 +266,7 @@ function providerNames(providers: string[]): Map<string, string> {
 
 /**
  * What a limit's provider is called. A limit's provider is the daemon's own id for
- * the account it polls (`apps/albedo/src/albedo/accounts/quota.gleam`), never an endpoint, so
+ * the account it polls (`apps/albedo/src/albedo/platform/accounts/quota.gleam`), never an endpoint, so
  * this table is separate from `PROVIDERS` above: "openai-codex" is the same
  * service as "ChatGPT" but arrives by another road. One entry for each provider
  * the daemon can read a limit for, and an id in neither list is shown exactly as

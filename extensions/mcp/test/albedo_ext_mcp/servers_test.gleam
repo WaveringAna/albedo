@@ -5,9 +5,9 @@
 // sent is known so its errors can leave it out.
 import albedo_bytes/term
 import albedo_ext_mcp/client
+import albedo_ext_mcp/configuration/settings_patch
 import albedo_ext_mcp/oauth as mcp_oauth
-import albedo_ext_mcp/servers
-import albedo_ext_mcp/settings_patch
+import albedo_ext_mcp/servers/servers
 import albedo_file
 import albedo_property
 import albedo_sdk/settings/patch

@@ -12,6 +12,18 @@ import gleam/option.{None, Some}
 import gleam/string
 import qcheck
 
+pub fn a_second_picture_limit_never_reopens_a_text_only_route_test() -> Nil {
+  let route = types.ImageLimits(..types.any_images, media: types.chat_audio)
+  assert types.takes_pictures(route)
+  let two = types.limit_pictures(route, Some(2))
+  assert types.limit_pictures(two, None) == two
+  assert types.limit_pictures(two, Some(5)) == two
+  let none = types.limit_pictures(two, Some(0))
+  assert !types.takes_pictures(none)
+  assert types.limit_pictures(none, Some(1)) == none
+  assert none.media == route.media
+}
+
 fn clip(hash: String) -> types.Image {
   let assert Ok(image) =
     types.stored_image(

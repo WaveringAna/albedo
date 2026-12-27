@@ -5,8 +5,8 @@
 //// cannot: that the agent starts and signs in under the environment the
 //// connection gives it, and that its live messages decode.
 
-import albedo/acp_client/connection.{type Connection, type Event}
-import albedo/acp_client/wire
+import albedo/agent/acp_client/connection.{type Connection, type Event}
+import albedo/agent/acp_client/wire
 import albedo_ports
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}

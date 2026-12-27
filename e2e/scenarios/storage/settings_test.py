@@ -1,7 +1,7 @@
 """A settings save reaches loaded sessions only by the paths settings.md names.
 
 Saving, refusing and recovering the settings documents is checked without a
-daemon in apps/albedo/test/albedo/settings (settings_model_test,
+daemon in apps/albedo/test/albedo/platform/settings (settings_model_test,
 settings_refusal_test, settings_update_test). This scenario keeps the wiring
 from a save to the runtime's sessions, their catalogs and their next request.
 """

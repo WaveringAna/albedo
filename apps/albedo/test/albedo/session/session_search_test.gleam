@@ -2,10 +2,10 @@
 //// directory's last segment rather than any ancestor, and `children` splits
 //// roots from sessions with a parent. Transcript matches share the same page.
 
+import albedo/records/storage/transcript/transcript_text
+import albedo/runtime/services/core_store
 import albedo/session/registry
-import albedo/session/session_collection
-import albedo/storage/core_store
-import albedo/storage/transcript_text
+import albedo/session/registry/session_collection
 import albedo/support/store_fixture
 import albedo_model as types
 import albedo_sdk/store

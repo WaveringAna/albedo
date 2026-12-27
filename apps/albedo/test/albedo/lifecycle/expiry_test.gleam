@@ -13,9 +13,10 @@
 //// originals go with their state file, and an archive with no state file
 //// goes on the same rule.
 
-import albedo/attachments/pastes
-import albedo/lifecycle/maintenance
+import albedo/records/attachments/pastes
+import albedo/session/registry/maintenance
 import albedo/support/scratch
+import albedo_file/info
 import albedo_property
 import gleam/dynamic.{type Dynamic}
 import gleam/list
@@ -32,13 +33,6 @@ fn is_regular(path: String) -> Bool
 
 @external(erlang, "filelib", "is_dir")
 fn is_dir(path: String) -> Bool
-
-@external(erlang, "os", "system_time")
-fn system_time(unit: Second) -> Int
-
-type Second {
-  Second
-}
 
 /// What one session id has on disk and how the sweep sees it.
 type Entry {
@@ -90,11 +84,10 @@ pub fn reclaim_deletes_exactly_the_documented_files_test() -> Nil {
   let _ = make_dir(kernels)
   let pairs = list.zip(ids, entries)
   list.each(pairs, write_entry(kernels, _))
-  // The files were written just now; `now` places them a minute or two days
-  // in the past.
+  let assert Ok(directory) = info.read(kernels)
   let now = case old {
-    True -> system_time(Second) + 2 * 86_400
-    False -> system_time(Second) + 60
+    True -> directory.mtime + 2 * 86_400
+    False -> directory.mtime + 60
   }
   maintenance.reclaim(
     home,
@@ -133,7 +126,8 @@ pub fn pastes_older_than_the_cutoff_are_pruned_test() -> Nil {
     let _ = write_file(root <> "/" <> session <> "/2.md", <<"pasted">>)
     Nil
   })
-  let now = system_time(Second)
+  let assert Ok(last) = info.read(root <> "/b/2.md")
+  let now = last.mtime
   assert pastes.prune_tree(root, now - 60) == 0
   assert is_regular(root <> "/a/1.md")
   assert pastes.prune_tree(root, now + 60) == 4

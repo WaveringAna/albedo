@@ -1,34 +1,34 @@
 //// Entry point for the parser-rule suites. Each suite owns a temporary fixture.
 
-import albedo_lint/actor_call_test
-import albedo_lint/api_lockins_test
-import albedo_lint/architecture_lockins_test
-import albedo_lint/capability_rules_test
-import albedo_lint/complexity_test
-import albedo_lint/core_layers_test
-import albedo_lint/dynamic_atom_test
-import albedo_lint/extension_boundary_test
-import albedo_lint/extension_spawn_test
-import albedo_lint/file_owner_test
-import albedo_lint/http_json_object_test
-import albedo_lint/logging_owner_test
-import albedo_lint/nolint_reason_test
-import albedo_lint/os_base64_owner_test
-import albedo_lint/package_rules_test
-import albedo_lint/process_kill_test
-import albedo_lint/process_local_owner_test
-import albedo_lint/process_registration_test
-import albedo_lint/profile_parity_test
-import albedo_lint/refusal_owner_test
-import albedo_lint/runtime_ffi_owners_test
-import albedo_lint/runtime_primitives_owner_test
-import albedo_lint/storage_rules_test
-import albedo_lint/store_discipline_test
-import albedo_lint/test_sleep_test
-import albedo_lint/text_decisions_test
-import albedo_lint/token_estimates_test
-import albedo_lint/unchecked_cast_test
-import albedo_lint/unused_exports_test
+import albedo_lint/architecture/api_lockins_test
+import albedo_lint/architecture/architecture_lockins_test
+import albedo_lint/architecture/core_layers_test
+import albedo_lint/architecture/extension_boundary_test
+import albedo_lint/architecture/package_rules_test
+import albedo_lint/architecture/unused_exports_test
+import albedo_lint/ownership/file_owner_test
+import albedo_lint/ownership/logging_owner_test
+import albedo_lint/ownership/os_base64_owner_test
+import albedo_lint/ownership/process_kill_test
+import albedo_lint/ownership/process_local_owner_test
+import albedo_lint/ownership/process_registration_test
+import albedo_lint/ownership/runtime_ffi_owners_test
+import albedo_lint/ownership/runtime_primitives_owner_test
+import albedo_lint/quality/complexity_test
+import albedo_lint/quality/http_json_object_test
+import albedo_lint/quality/nolint_reason_test
+import albedo_lint/quality/profile_parity_test
+import albedo_lint/quality/refusal_owner_test
+import albedo_lint/quality/test_sleep_test
+import albedo_lint/quality/text_decisions_test
+import albedo_lint/quality/token_estimates_test
+import albedo_lint/safety/actor_call_test
+import albedo_lint/safety/capability_rules_test
+import albedo_lint/safety/dynamic_atom_test
+import albedo_lint/safety/extension_spawn_test
+import albedo_lint/safety/unchecked_cast_test
+import albedo_lint/storage/storage_rules_test
+import albedo_lint/storage/store_discipline_test
 
 import argv
 import gleam/int
@@ -36,11 +36,13 @@ import simplifile
 
 /// Run every rule suite with an isolated temporary fixture.
 pub fn main() -> Nil {
-  let root = case argv.load().arguments {
+  let parent = case argv.load().arguments {
     [directory] -> directory
-    _ -> "/tmp/albedo-lint-" <> int.to_string(system_time())
+    _ -> "/tmp"
   }
-  let assert Ok(_) = simplifile.create_directory_all(root)
+  let root =
+    parent <> "/albedo-lint-" <> int.to_string(int.random(1_000_000_000_000))
+  let assert Ok(_) = simplifile.create_directory(root)
   extension_boundary_test.run(root <> "/extension_boundary_test")
   package_rules_test.run(root <> "/package_rules_test")
   process_registration_test.run(root <> "/process_registration_test")
@@ -73,6 +75,3 @@ pub fn main() -> Nil {
   let assert Ok(_) = simplifile.delete(root)
   Nil
 }
-
-@external(erlang, "erlang", "system_time")
-fn system_time() -> Int

@@ -9,7 +9,7 @@ across the kernel link, so only the assembled system shows the whole path.
 The admission's lifecycle (cancellation, reloads, leases) is tested in
 extensions/imagegen/test, argument checks and publication in
 test/harness/plugins/imagegen_plugin_test.py, and driver choice in
-apps/albedo/test/albedo/composition/imagegen_plugin_test.gleam.
+apps/albedo/test/albedo/assembly/composition/resources/imagegen_plugin_test.gleam.
 """
 
 import base64

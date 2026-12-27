@@ -149,30 +149,30 @@ fn resolve(
       codings,
     )
   use connection <- result.map(pool.current())
-  let upstream = key_accounts.upstream(pool, connection, explain)
-  extension.Upstream(
-    ..upstream,
-    images: types.ImageLimits(
-      int.min(config.images.edge, types.anthropic_images.max_edge),
-      types.anthropic_images.max_images,
-      types.VisionProfile(
-        ..types.anthropic_vision,
-        uploaded: config.images.upload,
+  let features =
+    rotation.Features(
+      ..rotation.defaults(),
+      images: types.ImageLimits(
+        int.min(config.images.edge, types.anthropic_images.max_edge),
+        types.anthropic_images.max_images,
+        types.VisionProfile(
+          ..types.anthropic_vision,
+          uploaded: config.images.upload,
+        ),
+        [],
+        False,
+        types.request_clip_budget,
+        types.max_clip_bytes,
+        types.full_fidelity,
       ),
-      [],
-      False,
-      types.request_clip_budget,
-      types.max_clip_bytes,
-      types.full_fidelity,
-    ),
-    output: extension.NoCeiling,
-    cache_marks: messages.cache_marks(_, wire.cache_ttl_seconds),
-    count: Some(key_accounts.count(
-      pool,
-      fn(client) { wire.count_endpoint(client, profile_headers()) },
-      wire.count_body,
-    )),
-  )
+      cache_marks: messages.cache_marks(_, wire.cache_ttl_seconds),
+      count: Some(key_accounts.count(
+        pool,
+        fn(client) { wire.count_endpoint(client, profile_headers()) },
+        wire.count_body,
+      )),
+    )
+  key_accounts.configured(pool, connection, explain, features)
 }
 
 fn pool(

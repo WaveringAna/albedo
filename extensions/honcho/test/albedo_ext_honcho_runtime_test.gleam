@@ -1,4 +1,5 @@
 import albedo_bytes/ids
+import albedo_clock
 import albedo_ext_honcho/config
 import albedo_ext_honcho/delivery
 import albedo_ext_honcho/discord
@@ -92,13 +93,6 @@ fn os_unsetenv(name: Charlist) -> Bool
 
 @external(erlang, "file", "del_dir_r")
 fn del_dir_r(path: String) -> Dynamic
-
-@external(erlang, "erlang", "monotonic_time")
-fn monotonic_native(unit: Atom) -> Int
-
-fn now_ms() -> Int {
-  monotonic_native(atom.create("millisecond"))
-}
 
 fn finally(run: fn() -> a, cleanup: fn() -> Nil) -> a {
   let reply = process.new_subject()
@@ -536,7 +530,7 @@ fn await_until(deadline_ms: Int, predicate: fn() -> Bool) -> Nil {
   case predicate() {
     True -> Nil
     False -> {
-      assert now_ms() < deadline_ms
+      assert albedo_clock.monotonic_ms() < deadline_ms
       let _ = process.receive(process.new_subject(), 10)
       await_until(deadline_ms, predicate)
     }
@@ -924,7 +918,7 @@ pub fn slow_http_on_session_a_does_not_block_session_b_test() -> Nil {
 
   worker.send(manager, worker.Wake("s-fast"))
   assert process.receive(fast_replied, 1500) == Ok(Nil)
-  let deadline = now_ms() + 10_000
+  let deadline = albedo_clock.monotonic_ms() + 10_000
   await_until(deadline, fn() {
     count_rows(
       ledger,
@@ -941,7 +935,7 @@ pub fn slow_http_on_session_a_does_not_block_session_b_test() -> Nil {
 
   // Release session A and confirm its delivery completes too.
   process.send(release_slow, Nil)
-  await_until(now_ms() + 10_000, fn() {
+  await_until(albedo_clock.monotonic_ms() + 10_000, fn() {
     count_rows(
       ledger,
       "SELECT COUNT(*) FROM honcho_receipts WHERE session='s-slow' AND receipt='rcpt-slow'",

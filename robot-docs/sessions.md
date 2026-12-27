@@ -8,15 +8,15 @@ prepared composition and kernel.
 
 ## Session search
 
-[`session_collection`](../apps/albedo/src/albedo/session/session_collection.gleam)
+[`session_collection`](../apps/albedo/src/albedo/session/registry/session_collection.gleam)
 selects a [collection page](../docs/http-sessions.md#collection-reads) in one
 snapshot. For a search of at least three Unicode scalars,
-[`session_search`](../apps/albedo/src/albedo/session/session_search.gleam)
+[`session_search`](../apps/albedo/src/albedo/session/registry/session_search.gleam)
 merges metadata matches with transcript matches. It reads
-[indexed candidates and pending rows](../apps/albedo/src/albedo/storage/transcript_rows/sql/search_rows.sql)
+[indexed candidates and pending rows](../apps/albedo/src/albedo/records/storage/transcript/transcript_rows/sql/search_rows.sql)
 in descending sequence order. It applies the collection filters and cursor
 before reading
-[bounded batches of payloads](../apps/albedo/src/albedo/storage/transcript_rows/sql/search_payloads.sql).
+[bounded batches of payloads](../apps/albedo/src/albedo/records/storage/transcript/transcript_rows/sql/search_payloads.sql).
 
 The [trigram index](agent-sessions.md#messages-and-resources) has no positions.
 Confirm the literal text against the same
@@ -26,9 +26,10 @@ across batches. An old transcript row can belong to a recently active session.
 
 ## Activity lifecycle
 
-[`turn.Activity`](../apps/albedo/src/albedo/session/turn.gleam) has three
+[`turn.Activity`](../apps/albedo/src/albedo/records/turn.gleam) has three
 constructors: `Resting`, `Interrupted`, and `Running(Run)`. When an actor loads
-a session in [`session.gleam`](../apps/albedo/src/albedo/session.gleam), an
+a session in the
+[coordinator](../apps/albedo/src/albedo/session/actor/coordinator.gleam), an
 `Idle` durable stage enters `Resting`, while any non-`Idle` stage enters
 `Interrupted`.
 
@@ -45,15 +46,16 @@ stateDiagram-v2
 
 `Turn`, `Compaction`, `Background`, and `Summary` are variants of `turn.Work`
 carried inside `Running(Run)` in
-[`turn.gleam`](../apps/albedo/src/albedo/session/turn.gleam), not separate
+[`turn.gleam`](../apps/albedo/src/albedo/records/turn.gleam), not separate
 `Activity` states. Quietness is an atomic latch on the active run (`turn.quiet`,
 `turn.unquiet`, `turn.quieted`) rather than an `Activity` constructor. Actor
 `turn.Interrupted` marks a loaded session whose prior run did not finish cleanly
 and is distinct from durable
-[`operations.Interrupted`](../apps/albedo/src/albedo/storage/operations.gleam),
+[`operations.Interrupted`](../apps/albedo/src/albedo/records/storage/operations.gleam),
 which records a cancelled turn's terminal `TurnState`. See
-[`session_turn.gleam`](../apps/albedo/src/albedo/session/session_turn.gleam) and
-[`session_run.gleam`](../apps/albedo/src/albedo/session/session_run.gleam).
+[`session_turn.gleam`](../apps/albedo/src/albedo/session/turns/session_turn.gleam)
+and
+[`session_run.gleam`](../apps/albedo/src/albedo/session/work/session_run.gleam).
 
 ## Submissions and cancellation
 
@@ -73,8 +75,9 @@ that let a person fix a waiting message
 ([inbox](inbox.md#editing-a-waiting-message)). The actor also handles shell
 commands and side questions through separate messages. See
 [`session.gleam`](../apps/albedo/src/albedo/session.gleam),
-[`session_submission.gleam`](../apps/albedo/src/albedo/session/session_submission.gleam),
-and [`session_run.gleam`](../apps/albedo/src/albedo/session/session_run.gleam).
+[`session_submission.gleam`](../apps/albedo/src/albedo/session/work/session_submission.gleam),
+and
+[`session_run.gleam`](../apps/albedo/src/albedo/session/work/session_run.gleam).
 
 A session retains the runtime reservation for preparation or kernel acquisition.
 When cancellation removes the last parked turn needing that work, it withdraws
@@ -85,19 +88,19 @@ are described in [runtime admission](runtime.md#admission-and-worker-lifetime).
 
 ACP cancellation has an additional attachment authorization check at the actor
 transition. See [ACP](acp.md) and
-[`acp_session.authorize_cancellation`](../apps/albedo/src/albedo/acp/acp_session.gleam).
+[`acp_session.authorize_cancellation`](../apps/albedo/src/albedo/assembly/acp/acp_session.gleam).
 
 ## Attached files
 
-[`http_sessions.input`](../apps/albedo/src/albedo/http/http_sessions.gleam)
+[`http_sessions.input`](../apps/albedo/src/albedo/http/sessions/http_sessions.gleam)
 checks the input's durable intent before preparation and admits it with
 `session.admit_durable` afterward. Preparation expands pastes and attached files
 before admission.
-[`uploads.gleam`](../apps/albedo/src/albedo/attachments/uploads.gleam) validates
-the files, saves them for a local workspace, and adds their paths to the model's
-text only. The session actor checks the workspace again when it admits the
-input. The display text stays as submitted. The submission keeps each file's
-name and decoded size as history metadata, without the path or bytes. See
+[`uploads.gleam`](../apps/albedo/src/albedo/records/attachments/uploads.gleam)
+validates the files, saves them for a local workspace, and adds their paths to
+the model's text only. The session actor checks the workspace again when it
+admits the input. The display text stays as submitted. The submission keeps each
+file's name and decoded size as history metadata, without the path or bytes. See
 [input admission](../docs/http-sessions.md#input-admission-and-outcomes) for
 retries and errors, and
 [saved pastes and uploads](kernel-state.md#saved-pastes-and-uploads) for
@@ -110,7 +113,7 @@ events and may include a capture. Watchers register with `watch`, acknowledge
 delivery with `consumed`, and unregister with `unwatch`. These interfaces are
 defined in [`session.gleam`](../apps/albedo/src/albedo/session.gleam).
 
-[`http_session_stream.gleam`](../apps/albedo/src/albedo/http/http_session_stream.gleam)
+[`http_session_stream.gleam`](../apps/albedo/src/albedo/http/sessions/http_session_stream.gleam)
 sends a snapshot and a `reset` event when a client first attaches, the
 generation changes, or replay is unavailable. A snapshot that exceeds the
 response budget produces `snapshot_too_large`. A stopped session has no next
@@ -123,7 +126,7 @@ event remains replayable.
 holds text and thinking deltas and publishes them merged, as
 [HTTP streams](../docs/http-streams.md#live-text-and-thinking) describe. How
 long it holds them follows the session's live output mode,
-[`live_output.effective`](../apps/albedo/src/albedo/settings/live_output.gleam):
+[`live_output.effective`](../apps/albedo/src/albedo/platform/settings/live_output.gleam):
 the session's own choice (`session_state.live_output`, saved in the `sessions`
 row's `live_output` column) or the home's default from the `ui` settings group.
 [`output_pace`](../apps/albedo/src/albedo/observation/output_pace.gleam)
@@ -157,7 +160,7 @@ live actor state are separate, so unloading a session does not delete the
 conversation.
 
 Before releasing a kernel, the session
-[saves its namespace](../apps/albedo/src/albedo/session/session_namespace.gleam).
+[saves its namespace](../apps/albedo/src/albedo/session/history/session_namespace.gleam).
 If the save fails, the kernel stays. Automatic release also waits if the save
 would lose retained output or the job book.
 
@@ -168,16 +171,16 @@ usual idle timer applies. On restore, the model sees which names were skipped.
 ## History and recovery
 
 The actor exposes `rewind` and history capture operations.
-[`history.gleam`](../apps/albedo/src/albedo/history/history.gleam) owns durable
-forks and rewinds, running each in a single store transaction. Read-only history
-folds, boundary snapshots, and session metadata reads live in
+[`history.gleam`](../apps/albedo/src/albedo/records/history/history.gleam) owns
+durable forks and rewinds, running each in a single store transaction. Read-only
+history folds, boundary snapshots, and session metadata reads live in
 [`sdk/history`](../packages/albedo_sdk/src/albedo_sdk/history.gleam), which
 daemon and extension readers share. Their statements run in core through typed
 operations carried by the store
 ([core table operations](extensions.md#core-table-operations)).
-[`session_rows`](../apps/albedo/src/albedo/storage/session_rows.gleam) reads the
-`sessions` table, and
-[`transcript_rows`](../apps/albedo/src/albedo/storage/transcript_rows.gleam)
+[`session_rows`](../apps/albedo/src/albedo/records/storage/sessions/session_rows.gleam)
+reads the `sessions` table, and
+[`transcript_rows`](../apps/albedo/src/albedo/records/storage/transcript/transcript_rows.gleam)
 reads the transcript. Core code that already holds a connection calls them
 directly, such as `session_rows.read_info` and `transcript_rows.snapshot`. The
 SDK history fold and the daemon's transcript loader both read bounded pages
@@ -194,11 +197,12 @@ continue the turn.
 ### Transcript writes and followers
 
 Transcript writes stay in
-[`conversation.gleam`](../apps/albedo/src/albedo/history/conversation.gleam).
-When tool results settle into order, `conversation` stages the position map in a
-temporary table on the writer's connection. The move updates transcript
-positions and their metadata in one transaction and drops the map before
-returning. Rollback also removes the map.
+[`conversation.gleam`](../apps/albedo/src/albedo/records/history/conversation.gleam).
+When tool results settle into order,
+[`settlement`](../apps/albedo/src/albedo/records/history/settlement.gleam)
+stages the position map in a temporary table on the writer's connection. The
+move updates transcript positions and their metadata in one transaction and
+drops the map before returning. Rollback also removes the map.
 
 A turn's commit inserts each row with `calls_indexed` and `summary_indexed`
 already set, and writes the row's call and preview metadata in the same
@@ -217,10 +221,10 @@ of whether the extension is enabled for the session or quarantined.
 
 Turn completion and salvage have separate paths in
 [`session.gleam`](../apps/albedo/src/albedo/session.gleam) and
-[`session_salvage.gleam`](../apps/albedo/src/albedo/session/session_salvage.gleam).
+[`session_salvage.gleam`](../apps/albedo/src/albedo/session/work/session_salvage.gleam).
 [`active_output.gleam`](../apps/albedo/src/albedo/observation/active_output.gleam)
 and
-[`active_output_store.gleam`](../apps/albedo/src/albedo/storage/active_output_store.gleam)
+[`active_output_store.gleam`](../apps/albedo/src/albedo/records/storage/active_output_store.gleam)
 keep a block of provisional text or thinking in memory while it streams and
 write it once it ends: when the next block starts or a call's arguments begin.
 Nothing reaches the disk per delta, to spare the drive. Inline blocks go to
@@ -231,7 +235,7 @@ the end of each response is the durable record, so a daemon crash loses only the
 block that was still streaming.
 
 When loading a non-idle session,
-[`session_salvage.recover_crashed`](../apps/albedo/src/albedo/session/session_salvage.gleam)
+[`session_salvage.recover_crashed`](../apps/albedo/src/albedo/session/work/session_salvage.gleam)
 commits any recovered text and thinking matching the transcript's current
 `high_water` as an unfinished assistant row within the 15-minute `lease_ms`
 retention window. Persistence and recovery can fail, so callers must handle the
@@ -241,11 +245,11 @@ returned results rather than infer success from a requested transition.
 
 A model can get stuck writing the same few characters until it reaches its
 output limit.
-[`runaway.gleam`](../apps/albedo/src/albedo/model_loop/runaway.gleam) watches
-the text and thinking of each stream and stops it once its last `text` bytes are
-one unit of at most 64 bytes repeated. `text` is a setting in the `repetition`
-section, 2048 by default, and `-1` turns the watch off. Call arguments are not
-watched, because code and data may repeat on purpose.
+[`runaway.gleam`](../apps/albedo/src/albedo/agent/model_loop/runaway.gleam)
+watches the text and thinking of each stream and stops it once its last `text`
+bytes are one unit of at most 64 bytes repeated. `text` is a setting in the
+`repetition` section, 2048 by default, and `-1` turns the watch off. Call
+arguments are not watched, because code and data may repeat on purpose.
 
 The stopped call fails with `types.Looped`. The first one of a step is dropped
 whole and `retry_stream` sends the same request again: none of its calls had
@@ -259,15 +263,15 @@ Salvage trims the same way when a stop or a failure ends the turn on repeats.
 ### Status phase and safety halts
 
 A session's status phase
-([`session_activity.status`](../apps/albedo/src/albedo/session/session_activity.gleam))
+([`session_activity.status`](../apps/albedo/src/albedo/observation/session_activity.gleam))
 is `idle` only when nothing it already accepted is about to run. While the actor
 boots a kernel, resets a moved workspace, holds a failure, or has sent itself
 the start of a queued turn that it has not handled yet
 (`session_state.start_pending`), the phase is `preparing`. Clients and tests may
 wait for `idle` to mean that every admitted input has run. Start a queued turn
-through `queue_start` in
-[`session.gleam`](../apps/albedo/src/albedo/session.gleam), not with a bare
-`StartQueued` send.
+through
+[`session_state.queue_start`](../apps/albedo/src/albedo/session/session_state.gleam),
+not with a bare `StartQueued` send.
 
 When a turn ends with a provider `ContentRefused` refusal, such as OpenAI's
 cybersecurity-risk refusal decoded in
@@ -285,17 +289,20 @@ these changes clears the halt:
 - a rewind reloads the session
 - a person sends a prompt
 
+Changing only the effort or service tier does not clear the halt, even when the
+choice was queued during the refused turn.
+
 Because `safety_halted` lives in actor state rather than the database, a daemon
 restart clears it.
 
 Session deletion coordinates closure with the runtime and durable state.
-[`session_deletion.gleam`](../apps/albedo/src/albedo/session/session_deletion.gleam)
+[`session_deletion.gleam`](../apps/albedo/src/albedo/session/registry/session_deletion.gleam)
 owns the daemon deletion path. Agent code cannot invoke deletion through
 `agents.delete`. See [agents](agent-sessions.md).
 
 ## Generated titles
 
-[`session_naming.gleam`](../apps/albedo/src/albedo/session/session_naming.gleam)
+[`session_naming.gleam`](../apps/albedo/src/albedo/session/turns/session_naming.gleam)
 owns title inference and naming intent inside the session actor. The first
 accepted human message of an unnamed root session starts one tool-free request
 alongside the answer. It uses the session's profile and model, or the fallback
@@ -313,7 +320,7 @@ text and visible assistant replies, not expanded skills, pastes, attachments,
 ACP resource links, system context, or tool output.
 
 One title worker runs per session through
-[`session_run.supervised`](../apps/albedo/src/albedo/session/session_run.gleam).
+[`session_run.supervised`](../apps/albedo/src/albedo/session/work/session_run.gleam).
 Newer naming intent, including no-op names and model or profile switches,
 supersedes pending results.
 

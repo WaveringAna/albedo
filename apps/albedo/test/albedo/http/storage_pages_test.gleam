@@ -4,7 +4,7 @@
 //// walk, and must show them in order. A defect, such as an offset cursor,
 //// repeats or skips sessions when one changes mid-walk.
 
-import albedo/http/http_resources
+import albedo/http/configuration/http_resources
 import albedo_property
 import gleam/int
 import gleam/list

@@ -149,61 +149,58 @@ fn resolve(
     "Claude",
     types.ChatCompletions,
   )
-  use auth <- result.try(authenticate(context, None))
-  let upstream =
-    rotation.upstream(
-      endpoint,
-      types.ChatCompletions,
-      rotation.Pool(
-        current: fn() { authenticate(context, Some(auth.auth)) },
-        // `stream` records a sign-in's limit from the 429's headers. The
-        // request then moves to another ready account of the profile: the
-        // session would move there on its next turn anyway, its prompt cache
-        // is lost either way, and moving now saves sending the message again.
-        // A Claude 429 is never waited out.
-        mark: fn(connection, _) {
-          let room = case connection.stored {
-            Some(stored) -> accounts.room(context.home, context.profile, stored)
-            None -> False
-          }
-          Some(rotation.Marked(types.Lasting, room))
-        },
-        same: fn(a, b) { a.auth == b.auth },
-        stream: fn(connection, request, on_event) {
-          stream_connection(context, connection, request, on_event)
-        },
-        reject: fn(connection) { expire(connection) },
-        succeeded: fn(connection) {
-          case connection.stored {
-            Some(stored) -> credentials.lift(stored, None)
-            None -> Nil
-          }
-        },
-      ),
-      auth,
-      fn(connection, error, _) {
-        case error, connection.auth {
-          types.Refused(types.CredentialRejected, ..), wire.Subscription(..) -> {
-            Some(
-              "Claude rejected this access token; send your message again to refresh it, or run /login",
-            )
-          }
-          types.Refused(types.CredentialRejected, ..), wire.ApiKey(_) ->
-            Some(
-              "Anthropic rejected this API key; check the profile's key in /login",
-            )
-          _, _ -> None
+  use auth <- result.map(authenticate(context, None))
+  rotation.configured(
+    endpoint,
+    types.ChatCompletions,
+    rotation.Pool(
+      current: fn() { authenticate(context, Some(auth.auth)) },
+      // `stream` records a sign-in's limit from the 429's headers. The
+      // request then moves to another ready account of the profile: the
+      // session would move there on its next turn anyway, its prompt cache
+      // is lost either way, and moving now saves sending the message again.
+      // A Claude 429 is never waited out.
+      mark: fn(connection, _) {
+        let room = case connection.stored {
+          Some(stored) -> accounts.room(context.home, context.profile, stored)
+          None -> False
+        }
+        Some(rotation.Marked(types.Lasting, room))
+      },
+      same: fn(a, b) { a.auth == b.auth },
+      stream: fn(connection, request, on_event) {
+        stream_connection(context, connection, request, on_event)
+      },
+      reject: fn(connection) { expire(connection) },
+      succeeded: fn(connection) {
+        case connection.stored {
+          Some(stored) -> credentials.lift(stored, None)
+          None -> Nil
         }
       },
-      fn(connection) { wire.owner(connection.auth) },
-      types.ImageLimits(
+    ),
+    auth,
+    fn(connection, error, _) {
+      case error, connection.auth {
+        types.Refused(types.CredentialRejected, ..), wire.Subscription(..) -> {
+          Some(
+            "Claude rejected this access token; send your message again to refresh it, or run /login",
+          )
+        }
+        types.Refused(types.CredentialRejected, ..), wire.ApiKey(_) ->
+          Some(
+            "Anthropic rejected this API key; check the profile's key in /login",
+          )
+        _, _ -> None
+      }
+    },
+    fn(connection) { wire.owner(connection.auth) },
+    rotation.Features(
+      ..rotation.defaults(),
+      images: types.ImageLimits(
         ..types.anthropic_images,
         vision: types.VisionProfile(..types.anthropic_vision, uploaded: True),
       ),
-    )
-  Ok(
-    extension.Upstream(
-      ..upstream,
       cache_marks: wire.cache_marks(auth.auth, _),
       count: Some(count(context, auth.auth, _)),
       files: Some(held_files(context, auth.auth)),
@@ -468,13 +465,16 @@ fn listed_info(home: String, model: catalog.Model) -> extension.ModelInfo {
 fn unlisted_info(id: String) -> Option(extension.ModelInfo) {
   use found <- option.map(models.lookup_provider("anthropic", id))
   extension.ModelInfo(
-    ..found,
-    provider: "claude",
+    ..extension.served_model(
+      found,
+      model: found.model,
+      provider: "claude",
+      endpoint: endpoint,
+      environment: [],
+    ),
     input_modalities: list.filter(found.input_modalities, fn(mode) {
       mode == "text" || mode == "image"
     }),
-    endpoint: Some(endpoint),
-    environment: [],
   )
   |> extension.with_albedo_default
 }

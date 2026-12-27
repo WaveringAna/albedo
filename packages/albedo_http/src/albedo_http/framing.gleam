@@ -77,7 +77,7 @@ pub fn closing(headers: List(#(String, String))) -> Bool {
 fn has(headers: List(#(String, String)), name: String, token: String) -> Bool {
   let nomatch = atom.to_dynamic(atom.create("nomatch"))
   list.any(headers, fn(header) {
-    header.0 == name && find(lowercase(header.1), token) != nomatch
+    header.0 == name && find(string.lowercase(header.1), token) != nomatch
   })
 }
 
@@ -244,11 +244,7 @@ fn binary_part(subject: BitArray, start: Int, length: Int) -> BitArray
 @external(erlang, "erlang", "element")
 fn element(index: Int, tuple: Dynamic) -> Int
 
-// OTP's `string` functions, which the content-length and token checks have
-// always used: Unicode case folding, whitespace trimming, and a leading
-// decimal integer with its unparsed rest.
-@external(erlang, "string", "lowercase")
-fn lowercase(text: String) -> String
+// OTP string operations for transfer tokens and content lengths.
 
 @external(erlang, "string", "find")
 fn find(text: String, pattern: String) -> Dynamic

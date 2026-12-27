@@ -17,14 +17,16 @@
 import albedo_bytes/term
 import albedo_clock
 import albedo_ext_mcp/client
-import albedo_ext_mcp/oauth_discovery as discovery
-import albedo_ext_mcp/oauth_protocol.{
+import albedo_ext_mcp/client/open_failure
+import albedo_ext_mcp/oauth/oauth_discovery as discovery
+import albedo_ext_mcp/oauth/oauth_protocol.{
   type Failure, type Object, Broken, Failed, MetadataInvalid, Refused, Tokens,
   Unasked, Unregistered,
 } as protocol
-import albedo_ext_mcp/oauth_store.{type Store, Candidate, RequireConfigured}
-import albedo_ext_mcp/oauth_targets as targets
-import albedo_ext_mcp/open_failure
+import albedo_ext_mcp/oauth/oauth_store.{
+  type Store, Candidate, RequireConfigured,
+}
+import albedo_ext_mcp/oauth/oauth_targets as targets
 import albedo_file
 import albedo_http/buffered
 import albedo_protect

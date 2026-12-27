@@ -5,7 +5,7 @@ The daemon keeps what only the assembled system shows: the login shell's
 environment and crash durability. A command's group ending with the daemon's
 SIGTERM is in `kernel_detach_test.py`. Receipt delivery, retries, paging,
 capture bounds, and capture failure are in-process tests in
-apps/albedo/test/albedo/session/shell_delivery_test.gleam.
+apps/albedo/test/albedo/session/turns/shell_delivery_test.gleam.
 """
 
 import json

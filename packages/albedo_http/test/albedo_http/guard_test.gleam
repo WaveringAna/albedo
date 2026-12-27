@@ -9,11 +9,14 @@ import albedo_http/guard_fixture.{type Fixture, DropSecond, KeepAlive}
 import albedo_http/loopback
 import albedo_http/route
 import albedo_http/scripted
+import gleam/bit_array
+import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/string_tree
+import gleam/uri
 import gleeunit/should
 
 type Guard =
@@ -60,6 +63,32 @@ fn expect_refused(
   error |> should.equal(albedo_http.RequestRefused(reason))
   guard_fixture.closed(fixture, count) |> should.be_true
 }
+
+/// Makes one request on a connection of its own, outside the pool, and returns
+/// its size in bytes. The peer accepts in order, so once this is answered its
+/// counts include every connection made before.
+fn fence(fixture: Fixture) -> Int {
+  let assert Ok(uri.Uri(port: Some(port), ..)) =
+    uri.parse(guard_fixture.url(fixture))
+  let assert Ok(socket) =
+    tcp_connect(loopback.v4(), port, [
+      loopback.Binary,
+      loopback.Active(False),
+    ])
+  let request = <<"GET /fence HTTP/1.1\r\ncontent-length: 0\r\n\r\n">>
+  let assert Ok(Nil) = loopback.send(socket, request)
+  let assert Ok(<<"HTTP/1.1 200 OK", _:bytes>>) =
+    loopback.recv(socket, 0, 10_000)
+  let _ = loopback.close(socket)
+  bit_array.byte_size(request)
+}
+
+@external(erlang, "gen_tcp", "connect")
+fn tcp_connect(
+  address: Dynamic,
+  port: Int,
+  options: List(loopback.Option),
+) -> Result(loopback.Socket, Dynamic)
 
 pub fn rejection_sees_connected_peer_and_writes_zero_bytes_test() -> Nil {
   let fixture = guard_fixture.start(KeepAlive)
@@ -274,9 +303,8 @@ pub fn a_refused_request_makes_no_connection_test() -> Nil {
   let direct = albedo_http.Options(..albedo_http.options(), admit: refuse)
   assert open_with(direct, guard_fixture.url(fixture)) == Error(refused)
   assert open_with(direct, "http://localhost:9/x") == Error(refused)
-  // nolint: albedo_test_sleep -- Settle window verifying refused connections never dial the fixture server.
-  process.sleep(100)
-  assert guard_fixture.stats(fixture) == #(0, 0, 0)
+  let fenced = fence(fixture)
+  assert guard_fixture.stats(fixture) == #(1, 1, fenced)
   guard_fixture.stop(fixture)
   let asked = process.new_subject()
   let socks = scripted.socks5(asked, answer_ok)
@@ -342,9 +370,9 @@ pub fn a_direct_request_dials_only_what_its_check_admits_test() -> Nil {
       }),
     )
   let assert Error(_) = open_with(v6_only, url)
-  // nolint: albedo_test_sleep -- Settle window allowing accepted connection counter to register before stop.
-  process.sleep(100)
+  fence(fixture)
+  // The first request's and the fence's, none from the refused address.
   let #(connections, _, _) = guard_fixture.stats(fixture)
   guard_fixture.stop(fixture)
-  assert connections == 1
+  assert connections == 2
 }

@@ -4,7 +4,7 @@
 //// not published, and stays so until it ends.
 
 import albedo/observation/output_pace.{type Pace}
-import albedo/settings/live_output.{type Mode, Capped, Off, Stream}
+import albedo/platform/settings/live_output.{type Mode, Capped, Off, Stream}
 import albedo_property
 import gleam/int
 import qcheck

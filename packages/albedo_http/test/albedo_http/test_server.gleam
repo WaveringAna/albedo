@@ -32,10 +32,8 @@ pub type Mode {
   /// Closes the first connection when its second request arrives, then
   /// serves the next connection as `KeepAlive`.
   DropSecond
-  SlowEnd
-  /// Ends each body 300 ms after its data, past the pool's wait for a
-  /// connection still ending.
-  LateEnd
+  /// Waits for the test to release each response's chunked terminator.
+  HoldEnd
   SilentHead
   SilentBody
   CloseAfterHeaders
@@ -46,8 +44,7 @@ pub opaque type Fixture {
     server: Pid,
     url: String,
     roots: List(Dynamic),
-    bodies: Subject(BitArray),
-    endings: Subject(Result(Nil, Dynamic)),
+    reports: Reports,
     commands: Subject(Command),
   )
 }
@@ -66,7 +63,11 @@ type Connection {
 }
 
 type Reports {
-  Reports(bodies: Subject(BitArray), endings: Subject(Result(Nil, Dynamic)))
+  Reports(
+    bodies: Subject(BitArray),
+    endings: Subject(Result(Nil, Dynamic)),
+    paused: Subject(Subject(Nil)),
+  )
 }
 
 /// A plain server on an ephemeral loopback port.
@@ -158,7 +159,8 @@ pub fn start_tls(mode: Mode) -> Fixture {
 }
 
 fn launch(listener: Connection, mode: Mode, roots: List(Dynamic)) -> Fixture {
-  let reports = Reports(process.new_subject(), process.new_subject())
+  let reports =
+    Reports(process.new_subject(), process.new_subject(), process.new_subject())
   let ready = process.new_subject()
   let server =
     process.spawn_unlinked(fn() {
@@ -167,7 +169,7 @@ fn launch(listener: Connection, mode: Mode, roots: List(Dynamic)) -> Fixture {
       serve(listener, reports, commands, mode)
     })
   let assert Ok(commands) = process.receive(ready, event_ms)
-  Fixture(server, "", roots, reports.bodies, reports.endings, commands)
+  Fixture(server, "", roots, reports, commands)
 }
 
 pub fn url(fixture: Fixture) -> String {
@@ -181,13 +183,26 @@ pub fn roots(fixture: Fixture) -> List(Dynamic) {
 
 /// The next request body the server read, or `<<>>` after 10 seconds.
 pub fn await_body(fixture: Fixture) -> BitArray {
-  process.receive(fixture.bodies, event_ms) |> result.unwrap(<<>>)
+  process.receive(fixture.reports.bodies, event_ms) |> result.unwrap(<<>>)
 }
 
 /// Whether the next connection the server served was closed by the
 /// client, rather than failing, within 10 seconds.
 pub fn await_closed(fixture: Fixture) -> Bool {
-  process.receive(fixture.endings, event_ms) == Ok(Ok(Nil))
+  process.receive(fixture.reports.endings, event_ms) == Ok(Ok(Nil))
+}
+
+/// The server cannot send the next fragment until the client releases it.
+pub fn paused(fixture: Fixture) -> Subject(Nil) {
+  let assert Ok(resume) = process.receive(fixture.reports.paused, event_ms)
+  resume
+}
+
+fn pause(reports: Reports) -> Nil {
+  let resume = process.new_subject()
+  process.send(reports.paused, resume)
+  let assert Ok(Nil) = process.receive(resume, event_ms)
+  Nil
 }
 
 pub fn stop(fixture: Fixture) -> Nil {
@@ -463,9 +478,10 @@ fn respond(socket: Connection, mode: Mode, reports: Reports) -> Nil {
         "0\r\nx-trailer: yes\r\n\r\n",
       >>
       list.each(bytes(response), fn(byte) {
+        // Neither a new request nor a close may interrupt the trickle.
+        assert loopback.recv(port, 0, 1) == Error(loopback.timeout())
         let assert Ok(Nil) = send(socket, <<byte>>)
-        // nolint: albedo_test_sleep -- Simulated slow byte-by-byte trickle response in test HTTP server.
-        process.sleep(1)
+        Nil
       })
       wait_for_close(socket, reports)
     }
@@ -473,14 +489,12 @@ fn respond(socket: Connection, mode: Mode, reports: Reports) -> Nil {
       let assert Ok(Nil) = send(socket, length_response)
       next_request(socket, KeepAlive, reports)
     }
-    SlowEnd, _ -> respond_slow(socket, reports, SlowEnd, 10)
-    LateEnd, _ -> respond_slow(socket, reports, LateEnd, 300)
+    HoldEnd, _ -> respond_until_released(socket, reports)
     SilentHead, _ -> wait_for_close(socket, reports)
     SilentBody, _ -> {
       let assert Ok(Nil) =
         send(socket, <<"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n">>)
-      // nolint: albedo_test_sleep -- Simulated stalled body response for read-timeout testing.
-      process.sleep(800)
+      pause(reports)
       let assert Ok(Nil) =
         send(socket, <<"10\r\nhello world, all\r\n0\r\n\r\n">>)
       wait_for_close(socket, reports)
@@ -494,8 +508,7 @@ fn respond(socket: Connection, mode: Mode, reports: Reports) -> Nil {
     }
     CloseEnds, _ -> {
       let assert Ok(Nil) = send(socket, <<"HTTP/1.0 200 OK\r\n\r\n">>)
-      // nolint: albedo_test_sleep -- The body follows the head in a later read.
-      process.sleep(20)
+      pause(reports)
       let assert Ok(Nil) = send(socket, <<"hello world, all">>)
       close(socket)
     }
@@ -513,21 +526,14 @@ fn bytes(data: BitArray) -> List(Int) {
   }
 }
 
-/// The last body chunk lands `delay` ms after the response's data.
-fn respond_slow(
-  socket: Connection,
-  reports: Reports,
-  mode: Mode,
-  delay: Int,
-) -> Nil {
+fn respond_until_released(socket: Connection, reports: Reports) -> Nil {
   let assert Ok(Nil) =
     send(socket, <<
       "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n10\r\nhello world, all\r\n",
     >>)
-  // nolint: albedo_test_sleep -- Scripted delay before final chunk in test HTTP server.
-  process.sleep(delay)
+  pause(reports)
   case send(socket, <<"0\r\n\r\n">>) {
-    Ok(Nil) -> next_request(socket, mode, reports)
+    Ok(Nil) -> next_request(socket, HoldEnd, reports)
     Error(reason) -> {
       assert reason == loopback.closed()
       process.send(reports.endings, Ok(Nil))

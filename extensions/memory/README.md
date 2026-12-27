@@ -173,7 +173,7 @@ zero Erlang FFI, encoding receipts and digests through
 [`term_codec.gleam`](../../packages/albedo_bytes/src/albedo_bytes/term_codec.gleam).
 
 See
-[`memory_snapshot_test.gleam`](../../apps/albedo/test/albedo/composition/memory_snapshot_test.gleam),
+[`memory_snapshot_test.gleam`](../../apps/albedo/test/albedo/assembly/composition/history/memory_snapshot_test.gleam),
 [`files_test.gleam`](test/albedo_ext_memory/files_test.gleam),
-[`transfer_owners_test.gleam`](../../apps/albedo/test/albedo/transfer/transfer_owners_test.gleam),
+[`transfer_owners_test.gleam`](../../apps/albedo/test/albedo/records/transfer/transfer_owners_test.gleam),
 and [workspaces](../../robot-docs/workspaces.md).

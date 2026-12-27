@@ -446,7 +446,8 @@ fn asking(node: graph.Node, span: Option(#(Int, Int))) -> String {
     _ -> "Consolidated memory #"
   }
   let when = case span {
-    Some(#(first, last)) -> ", " <> stamp(first) <> " to " <> stamp(last)
+    Some(#(first, last)) ->
+      ", " <> graph.stamp(first) <> " to " <> graph.stamp(last)
     None -> ""
   }
   note.wrap(
@@ -456,10 +457,6 @@ fn asking(node: graph.Node, span: Option(#(Int, Int))) -> String {
       <> when
       <> ". What do you remember from then?",
   )
-}
-
-fn stamp(ms: Int) -> String {
-  graph.stamp(ms)
 }
 
 // ---------------------------------------------------------------------------
@@ -733,7 +730,8 @@ fn span(rows: List(compaction.Row)) -> String {
   let times =
     list.filter_map(rows, fn(item) { option.to_result(row.time(item), Nil) })
   case times, list.last(times) {
-    [first, ..], Ok(last) -> "from " <> stamp(first) <> " to " <> stamp(last)
+    [first, ..], Ok(last) ->
+      "from " <> graph.stamp(first) <> " to " <> graph.stamp(last)
     _, _ -> "at a time the transcript does not record"
   }
 }
@@ -1515,18 +1513,10 @@ fn forming(
     forming_text(opening <> " until this note", recent, read),
     policy,
   ))
-  types.Request(
-    ..request,
-    input: list.append(request.input, [
-      types.User(note.wrap(memory_origin, text)),
-    ]),
-    max_output_tokens: Some(forming.output_cap(
-      request.max_output_tokens,
-      max_memory_tokens,
-    )),
-    // A longer prompt than the call it derives from leaves less room, which
-    // the route resolves for this request.
-    options: types.Options(..request.options, patient: False, output_room: None),
+  types.background_request(
+    request,
+    forming.output_cap(request.max_output_tokens, max_memory_tokens),
+    Some(types.User(note.wrap(memory_origin, text))),
   )
 }
 

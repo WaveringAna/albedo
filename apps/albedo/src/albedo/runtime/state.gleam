@@ -2,8 +2,8 @@
 //// `Runtime` handle, a session's `Session`, a prepared `Cached` composition.
 //// The helpers here read or step that state without talking to a kernel.
 
-import albedo/composition/composition
-import albedo/composition/selection
+import albedo/assembly/composition/composition
+import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/runtime/admission
 import albedo/runtime/catalog as session_catalog
@@ -411,8 +411,6 @@ pub type State {
     booting: Dict(String, Booting),
     /// Kernels waiting for a boot slot, oldest first.
     waiting: List(BootRequest),
-    /// Observation workers share the same admission budget as preparation.
-    observing: Int,
     spares: List(python.Spare),
     /// How many spares to keep while released sessions wake.
     spare_target: Int,
@@ -594,6 +592,54 @@ pub fn without_session(state: State, id: String) -> State {
   State(..state, sessions: dict.delete(state.sessions, id))
 }
 
+/// `cached` is the session's composition now, and whoever waited for one
+/// without a kernel gets it. The caller has closed or kept the one before it.
+pub fn loaded(state: State, id: String, cached: Cached) -> State {
+  State(..state, compositions: dict.insert(state.compositions, id, cached))
+  |> finish_commands(id, Ok(cached))
+}
+
+/// A reload's composition is loaded. Its own discovery supersedes any
+/// retained observation.
+pub fn reloaded(state: State, id: String, cached: Cached) -> State {
+  State(..state, desired: dict.delete(state.desired, id))
+  |> loaded(id, cached)
+}
+
+/// The session keeps neither a composition nor what was discovered for it.
+pub fn unloaded(state: State, id: String) -> State {
+  State(
+    ..state,
+    compositions: dict.delete(state.compositions, id),
+    desired: dict.delete(state.desired, id),
+  )
+}
+
+/// Answers everyone waiting for the session's composition without its kernel.
+pub fn finish_commands(
+  state: State,
+  id: String,
+  outcome: Result(Cached, String),
+) -> State {
+  dict.get(state.commands, id)
+  |> result.unwrap([])
+  |> list.reverse
+  |> list.each(fn(waiter) { waiter.answer(outcome) })
+  State(..state, commands: dict.delete(state.commands, id))
+}
+
+/// Queues `request` behind everything waiting for a worker. The caller runs
+/// the scheduler.
+pub fn enqueue(state: State, request: BootRequest) -> State {
+  State(..state, waiting: list.append(state.waiting, [request]))
+}
+
+/// Queues `request` ahead of everything waiting: its session has already
+/// waited its turn for the preparation this work follows.
+pub fn enqueue_next(state: State, request: BootRequest) -> State {
+  State(..state, waiting: [request, ..state.waiting])
+}
+
 /// Whether the next open swaps this kernel: it is stale and nothing keeps it.
 /// Live jobs keep an older bundle or module set; a
 /// kernel on another protocol goes regardless, since it cannot be supervised.
@@ -611,16 +657,23 @@ pub fn swaps(stale: Option(python.Stale), live_jobs: fn() -> Int) -> Bool {
   }
 }
 
-/// Count monitored workers, including stale generations still settling.
-/// Session maps track publication and cleanup ownership, not worker capacity.
-pub fn active(state: State) -> Int {
-  dict.values(state.working)
-  |> list.count(fn(work) { work.class != StopWork })
+/// Include stale generations while their workers are still settling.
+pub fn worker_counts(state: State) -> #(Int, Int, Int) {
+  use counts, _, work <- dict.fold(state.working, #(0, 0, 0))
+  let #(preparing, observing, stopping) = counts
+  case work.class {
+    PreparationWork -> #(preparing + 1, observing, stopping)
+    ObservationWork -> #(preparing, observing + 1, stopping)
+    StopWork -> #(preparing, observing, stopping + 1)
+  }
 }
 
-pub fn active_stops(state: State) -> Int {
-  dict.values(state.working)
-  |> list.count(fn(work) { work.class == StopWork })
+pub fn drained(state: State) -> Bool {
+  let #(_, observing, _) = worker_counts(state)
+  dict.size(state.booting) == 0
+  && dict.size(state.stopping) == 0
+  && observing == 0
+  && dict.size(state.warming) == 0
 }
 
 /// Opens a generation for the session: its kernel work is on the way, and
@@ -636,6 +689,22 @@ pub fn admit(
   State(
     ..state,
     booting: dict.insert(state.booting, id, Booting(generation, waiters)),
+  )
+}
+
+/// Waits for the kernel already on its way to the session: `answer` hears how
+/// that generation ends.
+pub fn join(
+  state: State,
+  id: String,
+  booting: Booting,
+  answer: fn(Result(Session, python.Error)) -> Nil,
+) -> State {
+  bind_current(state, id, booting.generation)
+  let waiters = [waiter(state, answer), ..booting.waiters]
+  State(
+    ..state,
+    booting: dict.insert(state.booting, id, Booting(..booting, waiters:)),
   )
 }
 
@@ -660,6 +729,80 @@ pub fn generation_over(state: State, id: String) -> State {
   }
   State(..state, booting: dict.delete(state.booting, id))
   |> replay(id)
+}
+
+/// The generation's work was lost, so nobody hears a kernel from it: closes
+/// it and tells everyone who waited. Its admission and deferred messages stay
+/// with the caller, which still has the lost kernel to reconcile.
+pub fn generation_lost(state: State, id: String, reason: String) -> State {
+  dict.get(state.booting, id)
+  |> result.map(fn(booting) { booting.waiters })
+  |> result.unwrap([])
+  |> list.reverse
+  |> list.each(fn(waiter) { waiter.answer(Error(python.Unavailable(reason))) })
+  State(..state, booting: dict.delete(state.booting, id))
+}
+
+/// Nobody wants the generation any more: drops its queued work and its
+/// preparation, and what waited for the session's kernel runs now.
+pub fn abandon_generation(
+  state: State,
+  id: String,
+  generation: Reference,
+) -> State {
+  State(
+    ..state,
+    waiting: list.filter(state.waiting, fn(request) {
+      work_generation(request) != Some(#(id, generation))
+    }),
+    booting: dict.delete(state.booting, id),
+    preparing: dict.delete(state.preparing, id),
+  )
+  |> replay(id)
+}
+
+/// `ticket`'s requester stops waiting for the session's kernel and its
+/// composition. The generation stays open, even with no waiter left.
+pub fn without_waiter(
+  state: State,
+  id: String,
+  ticket: admission.Ticket,
+) -> State {
+  let booting = case dict.get(state.booting, id) {
+    Ok(booting) -> {
+      let waiters =
+        list.filter(booting.waiters, fn(waiter) {
+          waiter.ticket != Some(ticket)
+        })
+      dict.insert(state.booting, id, Booting(..booting, waiters:))
+    }
+    Error(_) -> state.booting
+  }
+  let commands =
+    dict.map_values(state.commands, fn(session, waiters) {
+      case session == id {
+        True ->
+          list.filter(waiters, fn(waiter) { waiter.ticket != Some(ticket) })
+        False -> waiters
+      }
+    })
+    |> dict.filter(fn(_, waiters) { waiters != [] })
+  State(..state, booting:, commands:)
+}
+
+/// `ticket`'s observation no longer waits for a worker.
+pub fn without_queued_observation(
+  state: State,
+  ticket: admission.Ticket,
+) -> State {
+  let waiting =
+    list.filter(state.waiting, fn(request) {
+      case request {
+        Observe(ticket: Some(found), ..) -> found != ticket
+        _ -> True
+      }
+    })
+  State(..state, waiting:)
 }
 
 pub fn defer(state: State, id: String, message: Message) -> State {

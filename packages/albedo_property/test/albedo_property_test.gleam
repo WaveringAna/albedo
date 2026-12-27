@@ -2,6 +2,7 @@
 //// hide which seed failed.
 
 import albedo_property.{Budget}
+import albedo_property/poll
 import albedo_protect
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -11,6 +12,9 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleeunit
 import qcheck
+import qcheck/random
+import qcheck/shrink
+import qcheck/tree
 
 pub fn main() -> Nil {
   gleeunit.main()
@@ -119,19 +123,27 @@ pub fn sequences_shrink_by_length_test() -> Nil {
 /// A failure whose cases are slow still fails promptly: shrinking stops
 /// once its budget is spent, at a value that failed.
 pub fn a_slow_failure_stops_shrinking_at_its_budget_test() -> Nil {
+  use clock <- poll.with_manual_clock(0)
+  // Every seed starts far enough above the failure threshold to keep
+  // shrinking after the budget runs out.
+  let large =
+    qcheck.generator(random.int(1000, 1_000_000), fn(n) {
+      tree.new(n, shrink.int_towards(0))
+    })
   let assert Error(crash) =
     albedo_protect.rescue(fn() {
-      albedo_property.run_shrinking_for(
+      use n <- albedo_property.run_shrinking_with_clock(
         50,
         200,
-        qcheck.bounded_int(0, 1_000_000),
-        fn(n) {
-          // nolint: albedo_test_sleep -- Simulated slow property case to trigger shrink time budget limit.
-          process.sleep(50)
-          assert n < 10
-        },
+        clock.now_ms,
+        large,
       )
+      clock.advance_ms(50)
+      assert n < 10
     })
+  // The first failure starts the budget. Five candidates start at offsets
+  // 0, 50, 100, 150 and 200. The one at 250 must not run.
+  assert clock.now_ms() == 300
   let assert Ok(report) =
     decode.run(crash.reason, decode.at([atom.create("message")], decode.string))
   assert string.starts_with(

@@ -1,7 +1,7 @@
 //// Session-owned provisional output, with bounded memory and leased spill files.
 
-import albedo/refusal.{type Refusal}
-import albedo/storage/active_output_store.{
+import albedo/platform/refusal.{type Refusal}
+import albedo/records/storage/active_output_store.{
   type DraftSegment, type OutputKind, Draft, DraftSegment, SegmentOrigin,
 }
 import gleam/bool

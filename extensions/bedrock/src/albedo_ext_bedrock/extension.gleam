@@ -103,11 +103,12 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
   use _ <- option.then(wire.target(url) |> option.from_result)
   use model <- option.then(profiles.catalogued_id(settings.home(), id))
   use found <- option.map(models.lookup_provider("amazon-bedrock", model))
-  extension.ModelInfo(
-    ..found,
+  extension.served_model(
+    found,
     model: id,
     provider: "bedrock",
-    endpoint: Some(url),
+    endpoint: url,
+    environment: found.environment,
   )
 }
 

@@ -153,12 +153,22 @@ pub fn resolve_with(
   timeout_ms: Int,
   ask: fn(Family, Int) -> Result(List(Address), Nil),
 ) -> List(Address) {
+  resolve_with_clock(host, timeout_ms, albedo_clock.monotonic_ms, ask)
+}
+
+@internal
+pub fn resolve_with_clock(
+  host: String,
+  timeout_ms: Int,
+  now_ms: fn() -> Int,
+  ask: fn(Family, Int) -> Result(List(Address), Nil),
+) -> List(Address) {
   case parse(host) {
     Ok(address) -> [address]
     Error(Nil) -> {
-      let deadline = albedo_clock.monotonic_ms() + timeout_ms
+      let deadline = now_ms() + timeout_ms
       use family <- list.flat_map([Inet, Inet6])
-      let left = deadline - albedo_clock.monotonic_ms()
+      let left = deadline - now_ms()
       use <- bool.guard(when: left <= 0, return: [])
       ask(family, left) |> result.unwrap([])
     }

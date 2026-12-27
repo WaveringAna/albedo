@@ -5,9 +5,9 @@
 //// of those steps, the socket, the descriptor ports, the relay process and
 //// the halts.
 
-import albedo/kernel/environment
 import albedo/lifecycle/boot_manifest
 import albedo/lifecycle/build_identity
+import albedo/platform/host/environment
 import albedo_bytes/term
 import albedo_clock
 import albedo_env

@@ -17,10 +17,10 @@
 //// the environment when it runs, so a standby that installs before its
 //// handover launches with the daemon's environment after it.
 
-import albedo/kernel/environment
-import albedo/kernel/process_name
-import albedo/kernel/python_tree
-import albedo/network/trust
+import albedo/platform/host/environment
+import albedo/platform/host/process_name
+import albedo/platform/host/python_tree
+import albedo/platform/network/trust
 import albedo_bytes/term
 import albedo_bytes/text
 import albedo_file

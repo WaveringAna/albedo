@@ -5,7 +5,7 @@ Each child boots a Python kernel process and answers its parent with
 `agents` binding, which must stop that child's kernel and the background job
 it started. Only the assembled daemon has the kernel processes, so the
 family rules themselves are checked in process
-(apps/albedo/test/albedo/session/family_model_test.gleam,
+(apps/albedo/test/albedo/session/agents/family_model_test.gleam,
 agents_control_test.gleam, agents_verifier_test.gleam, mail_wake_test.gleam).
 """
 

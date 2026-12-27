@@ -6,7 +6,8 @@ on a port it does not hold, serves its other routes on the intake, or files a
 signed delivery that never wakes its session, or wakes it twice. The intake is
 a second listener the daemon opens at boot, so only a real daemon on a real
 port shows it. Signature, idempotency and receipt rules are modelled in
-apps/albedo/test/albedo/composition/webhook_ledger_model_test.gleam, intake
+apps/albedo/test/albedo/assembly/composition/messaging/webhook_ledger_model_test.gleam,
+intake
 gating in webhooks_test.gleam beside it, and secret storage in
 extensions/webhooks/test.
 """

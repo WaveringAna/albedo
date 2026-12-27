@@ -6,7 +6,7 @@ by a second adapter while the first one's turn still runs; and an editor's MCP
 server, which the daemon starts as a process, living as long as its session.
 The adapter's protocol rules are cli/internal/acp's tests against a fake
 daemon; the daemon's ownership, block, and overlay rules are
-apps/albedo/test/albedo/acp. Session tests use private daemons because ACP
+apps/albedo/test/albedo/assembly/acp. Session tests use private daemons because ACP
 selects the global default provider.
 """
 

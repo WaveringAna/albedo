@@ -3,7 +3,7 @@
 An upload crosses the HTTP input route, the daemon's store, the files
 binding's host call, and a Python process the daemon spawned. The rules for
 checking and saving attachments are tested in
-apps/albedo/test/albedo/attachments/input_expansion_test.gleam; this scenario
+apps/albedo/test/albedo/records/attachments/input_expansion_test.gleam; this scenario
 keeps the one path only the assembled daemon has.
 """
 

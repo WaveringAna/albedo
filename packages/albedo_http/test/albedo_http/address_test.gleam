@@ -6,6 +6,7 @@
 //// machine or a link-local address, or refuses a public one.
 
 import albedo_http/address.{Loopback, Private, Public, Special}
+import albedo_property/poll
 import gleam/erlang/process
 import gleam/list
 import gleam/result
@@ -92,21 +93,28 @@ pub fn a_name_keeps_the_addresses_of_the_family_that_answered_test() -> Nil {
   assert resolve(answering(Error(Nil), Ok([v6]))) == [v6]
   assert resolve(answering(Ok([v4]), Ok([v6]))) == [v4, v6]
   assert resolve(answering(Error(Nil), Error(Nil))) == []
+
+  use clock <- poll.with_manual_clock(1000)
   let asked = process.new_subject()
   let slow = fn(family, left) {
     process.send(asked, #(family, left))
-    // nolint: albedo_test_sleep -- Simulated slow DNS family lookup to test remaining deadline budget.
-    process.sleep(60)
-    Ok([v4])
+    case family {
+      address.Inet -> {
+        clock.advance_ms(60)
+        Ok([v4])
+      }
+      address.Inet6 -> Ok([v6])
+    }
   }
-  // IPv6 gets only what IPv4 left of the deadline, which is long enough that a
-  // busy machine does not use it up.
-  assert address.resolve_with("mcp.lan", 5000, slow) == [v4, v4]
-  let assert Ok(#(address.Inet, first)) = process.receive(asked, 0)
-  let assert Ok(#(address.Inet6, second)) = process.receive(asked, 0)
-  assert first <= 5000 && second <= 4940
-  // A deadline IPv4 used up leaves IPv6 unasked.
-  assert address.resolve_with("mcp.lan", 30, slow) == [v4]
-  let assert Ok(#(address.Inet, _)) = process.receive(asked, 0)
+  let lookup = fn(budget) {
+    address.resolve_with_clock("mcp.lan", budget, clock.now_ms, slow)
+  }
+  assert lookup(5000) == [v4, v6]
+  assert process.receive(asked, 0) == Ok(#(address.Inet, 5000))
+  assert process.receive(asked, 0) == Ok(#(address.Inet6, 4940))
+  // IPv6 must not start at or beyond the deadline.
+  use budget <- list.each([60, 30])
+  assert lookup(budget) == [v4]
+  assert process.receive(asked, 0) == Ok(#(address.Inet, budget))
   assert process.receive(asked, 0) == Error(Nil)
 }

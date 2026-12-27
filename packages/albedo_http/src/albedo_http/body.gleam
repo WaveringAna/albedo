@@ -184,7 +184,7 @@ pub type WriteFailure {
 pub fn prepare(body: StringTree) -> Result(#(Int, Prepared), Invalid) {
   case segments(body) {
     Ok(Plain) ->
-      case iolist_size(body) {
+      case string_tree.byte_size(body) {
         0 -> Ok(#(0, EmptyBody))
         length -> Ok(#(length, PlainBody(body)))
       }
@@ -462,9 +462,6 @@ fn flush(current: List(Dynamic), done: List(Segment)) -> List(Segment) {
 
 @external(erlang, "albedo_http_ffi", "piece")
 fn piece(term: Dynamic) -> Piece
-
-@external(erlang, "erlang", "iolist_size")
-fn iolist_size(body: StringTree) -> Int
 
 @external(erlang, "erlang", "iolist_to_binary")
 fn iolist_to_binary(data: Dynamic) -> BitArray

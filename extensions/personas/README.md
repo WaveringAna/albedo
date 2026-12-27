@@ -109,7 +109,7 @@ listings fail explicitly above 200 visible items or the response budget rather
 than truncating.
 
 Pinned session snapshots live in core
-[`storage/session_prompts.gleam`](../../apps/albedo/src/albedo/storage/session_prompts.gleam)
+[`storage/session_prompts.gleam`](../../apps/albedo/src/albedo/records/storage/sessions/session_prompts.gleam)
 and the SDK reader
 [`sdk/session_prompts.gleam`](../../packages/albedo_sdk/src/albedo_sdk/session_prompts.gleam).
 Low-level kernels before a conversation row use legacy instructions, while

@@ -12,7 +12,7 @@ daemon process must get a reset onto a new generation, never a replay.
 
 Replay within one actor, a replaced actor's cursor, an evicted cursor and a
 reset that cannot read history are checked in process by
-apps/albedo/test/albedo/session/stream_replay_test.gleam. Only a real daemon
+apps/albedo/test/albedo/session/history/stream_replay_test.gleam. Only a real daemon
 restart shows the generation changing across processes, and only the real
 listener shows what a reconnecting client receives on the socket.
 """

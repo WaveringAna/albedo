@@ -165,36 +165,38 @@ fn resolve(
         fn() { lookup_session_name(context.storage, context.session) },
       )
     use connection <- result.map(pool.current())
-    let upstream =
-      key_accounts.upstream(pool, connection, explain(
-        connection.client.api_key == "",
-        _,
-      ))
-    extension.Upstream(
-      ..upstream,
-      images: types.ImageLimits(
-        int.min(config.image_edge, types.max_image_edge),
-        None,
-        vision_profile(connection.client.base_url),
-        case connection.client.protocol {
-          types.ChatCompletions -> types.chat_audio
-          types.Responses -> []
+    let features =
+      rotation.Features(
+        ..rotation.defaults(),
+        images: types.ImageLimits(
+          int.min(config.image_edge, types.max_image_edge),
+          None,
+          vision_profile(connection.client.base_url),
+          case connection.client.protocol {
+            types.ChatCompletions -> types.chat_audio
+            types.Responses -> []
+          },
+          False,
+          types.request_clip_budget,
+          max_clip_bytes(connection.client.base_url),
+          types.full_fidelity,
+        ),
+        output: output_ceiling(connection.client.base_url),
+        count: case connection.client.protocol {
+          types.Responses ->
+            Some(key_accounts.count(
+              pool,
+              token_count.responses_endpoint(_, refusal.openai),
+              count.responses_body,
+            ))
+          types.ChatCompletions -> None
         },
-        False,
-        types.request_clip_budget,
-        max_clip_bytes(connection.client.base_url),
-        types.full_fidelity,
-      ),
-      output: output_ceiling(connection.client.base_url),
-      count: case connection.client.protocol {
-        types.Responses ->
-          Some(key_accounts.count(
-            pool,
-            token_count.responses_endpoint(_, refusal.openai),
-            count.responses_body,
-          ))
-        types.ChatCompletions -> None
-      },
+      )
+    key_accounts.configured(
+      pool,
+      connection,
+      explain(connection.client.api_key == "", _),
+      features,
     )
   })
 }

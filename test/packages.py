@@ -67,7 +67,7 @@ WORKSPACES = (ROOT / "packages", ROOT / "extensions")
 APP = ROOT / "apps" / "albedo"
 VENDOR = ROOT / "vendor"
 CACHE = ROOT / "build" / "package-artefacts"
-REGISTRY = APP / "src" / "albedo" / "composition" / "extensions.gleam"
+REGISTRY = APP / "src" / "albedo" / "assembly" / "composition" / "extensions.gleam"
 EXTENSION_PREFIX = "albedo_ext_"
 # Dependency artefacts are only ever reused by `gleam build` and `gleam test`,
 # which compile dependencies for the dev mode of the Erlang target.

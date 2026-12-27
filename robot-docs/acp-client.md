@@ -5,47 +5,47 @@ an external coding agent that speaks the Agent Client Protocol over its stdio,
 such as `agy acp`. The daemon stays the owner of the session: its transcript,
 python kernel, inbox and settings. The agent owns its own loop, its model calls
 and its conversation. This page covers the daemon side, which lives in
-[`albedo/acp_client`](../apps/albedo/src/albedo/acp_client) and
-[`session_agent`](../apps/albedo/src/albedo/session/session_agent.gleam). The
-[ACP adapter](acp.md) is the opposite direction, an editor driving Albedo.
+[`albedo/agent/acp_client`](../apps/albedo/src/albedo/agent/acp_client) and
+[`session_agent`](../apps/albedo/src/albedo/session/routing/session_agent.gleam).
+The [ACP adapter](acp.md) is the opposite direction, an editor driving Albedo.
 
 In this code an "agent" is the external program. An "ACP session" elsewhere in
 the daemon means an editor-attached session.
 
 ## Modules
 
-| Module                                                                               | Owns                                                                                    |
-| ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------- |
-| [`jsonrpc`](../apps/albedo/src/albedo/acp_client/jsonrpc.gleam)                      | JSON-RPC 2.0 frames                                                                     |
-| [`wire`](../apps/albedo/src/albedo/acp_client/wire.gleam)                            | ACP params and typed readings of what an agent answers and reports                      |
-| [`connection`](../apps/albedo/src/albedo/acp_client/connection.gleam)                | One agent process and the JSON-RPC conversation over its stdio                          |
-| [`keeper`](../apps/albedo/src/albedo/acp_client/keeper.gleam)                        | One session's agent across turns: its process, its conversation and its settings        |
-| [`options`](../apps/albedo/src/albedo/acp_client/options.gleam)                      | Which `session/set_config_option` requests a conversation needs                         |
-| [`offers`](../apps/albedo/src/albedo/acp_client/offers.gleam)                        | The models and thought levels an agent reported, kept by profile                        |
-| [`enquiry`](../apps/albedo/src/albedo/acp_client/enquiry.gleam)                      | Asking an agent what it offers without a turn, and the enquiries a setup form follows   |
-| [`sign_in`](../apps/albedo/src/albedo/acp_client/sign_in.gleam)                      | Whether an agent is asked to sign a person in, and what to run by hand                  |
-| [`agent_file`](../apps/albedo/src/albedo/acp_client/agent_file.gleam)                | The agent definition Antigravity is launched with, and its manifest entry               |
-| [`prompt`](../apps/albedo/src/albedo/acp_client/prompt.gleam)                        | A turn's prompt blocks, and the earlier conversation as text                            |
-| [`driver`](../apps/albedo/src/albedo/acp_client/driver.gleam)                        | One turn: stored rows, live output, python calls, steering, permission answers, stop    |
-| [`ask`](../apps/albedo/src/albedo/acp_client/ask.gleam)                              | One prompt whose answer is only its text, for a summary                                 |
-| [`backoff`](../apps/albedo/src/albedo/acp_client/backoff.gleam)                      | When a fold that failed is tried again                                                  |
-| [`bridge`](../apps/albedo/src/albedo/acp_client/bridge.gleam)                        | Conversation token to the turn that serves its python calls, and the listener's address |
-| [`mcp_server`](../apps/albedo/src/albedo/acp_client/mcp_server.gleam)                | The MCP server with one tool, `python`                                                  |
-| [`http_agent_mcp`](../apps/albedo/src/albedo/http/http_agent_mcp.gleam)              | The loopback route `POST /mcp/<token>`                                                  |
-| [`session_agent`](../apps/albedo/src/albedo/session/session_agent.gleam)             | The session's keeper, and the turn or compaction as its worker runs it                  |
-| [`agent_handoff`](../apps/albedo/src/albedo/session/agent_handoff.gleam)             | The session's history as its compaction strategy prepares it for the agent              |
-| [`agent_conversations`](../apps/albedo/src/albedo/storage/agent_conversations.gleam) | The table that keeps a session's conversation, how far it read and how full it is       |
+| Module                                                                                                | Owns                                                                                    |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [`jsonrpc`](../apps/albedo/src/albedo/agent/acp_client/jsonrpc.gleam)                                 | JSON-RPC 2.0 frames                                                                     |
+| [`wire`](../apps/albedo/src/albedo/agent/acp_client/wire.gleam)                                       | ACP params and typed readings of what an agent answers and reports                      |
+| [`connection`](../apps/albedo/src/albedo/agent/acp_client/connection.gleam)                           | One agent process and the JSON-RPC conversation over its stdio                          |
+| [`keeper`](../apps/albedo/src/albedo/agent/acp_client/keeper.gleam)                                   | One session's agent across turns: its process, its conversation and its settings        |
+| [`options`](../apps/albedo/src/albedo/agent/acp_client/options.gleam)                                 | Which `session/set_config_option` requests a conversation needs                         |
+| [`offers`](../apps/albedo/src/albedo/agent/acp_client/offers.gleam)                                   | The models and thought levels an agent reported, kept by profile                        |
+| [`enquiry`](../apps/albedo/src/albedo/agent/acp_client/enquiry.gleam)                                 | Asking an agent what it offers without a turn, and the enquiries a setup form follows   |
+| [`sign_in`](../apps/albedo/src/albedo/agent/acp_client/sign_in.gleam)                                 | Whether an agent is asked to sign a person in, and what to run by hand                  |
+| [`agent_file`](../apps/albedo/src/albedo/agent/acp_client/agent_file.gleam)                           | The agent definition Antigravity is launched with, and its manifest entry               |
+| [`prompt`](../apps/albedo/src/albedo/agent/acp_client/prompt.gleam)                                   | A turn's prompt blocks, and the earlier conversation as text                            |
+| [`driver`](../apps/albedo/src/albedo/agent/acp_client/driver.gleam)                                   | One turn: stored rows, live output, python calls, steering, permission answers, stop    |
+| [`ask`](../apps/albedo/src/albedo/agent/acp_client/ask.gleam)                                         | One prompt whose answer is only its text, for a summary                                 |
+| [`backoff`](../apps/albedo/src/albedo/agent/acp_client/backoff.gleam)                                 | When a fold that failed is tried again                                                  |
+| [`bridge`](../apps/albedo/src/albedo/agent/acp_client/bridge.gleam)                                   | Conversation token to the turn that serves its python calls, and the listener's address |
+| [`mcp_server`](../apps/albedo/src/albedo/agent/acp_client/mcp_server.gleam)                           | The MCP server with one tool, `python`                                                  |
+| [`http_agent_mcp`](../apps/albedo/src/albedo/http/connections/http_agent_mcp.gleam)                   | The loopback route `POST /mcp/<token>`                                                  |
+| [`session_agent`](../apps/albedo/src/albedo/session/routing/session_agent.gleam)                      | The session's keeper, and the turn or compaction as its worker runs it                  |
+| [`agent_handoff`](../apps/albedo/src/albedo/session/routing/agent_handoff.gleam)                      | The session's history as its compaction strategy prepares it for the agent              |
+| [`agent_conversations`](../apps/albedo/src/albedo/records/storage/sessions/agent_conversations.gleam) | The table that keeps a session's conversation, how far it read and how full it is       |
 
 ## Where a turn forks
 
 `session_turn.prepare_turn_pipeline` asks
-[`session_provider.configured_agent`](../apps/albedo/src/albedo/session/session_provider.gleam)
+[`session_provider.configured_agent`](../apps/albedo/src/albedo/session/history/session_provider.gleam)
 before it commits a turn's inputs. An error, such as a program that is not
 found, refuses the turn with its inputs still waiting, as a missing provider
 does. `Ok(Some(choice))` becomes `session_run.Agent(choice)`, and `Ok(None)`
 becomes `session_run.ModelLoop`.
 
-[`session_run.start`](../apps/albedo/src/albedo/session/session_run.gleam)
+[`session_run.start`](../apps/albedo/src/albedo/session/work/session_run.gleam)
 builds the worker's closures as for any turn. For `Agent` and `turn.Turn` work
 its worker runs `session_agent.run` instead of `loop.run`, with a
 `tool_step.ToolStep` made from the same closures (commit, publish, tool
@@ -65,7 +65,7 @@ hook and quiet callbacks. For `Agent` and `turn.Compaction` work it runs
 ## The agent's process
 
 The session actor holds one
-[`keeper.Keeper`](../apps/albedo/src/albedo/acp_client/keeper.gleam) in
+[`keeper.Keeper`](../apps/albedo/src/albedo/agent/acp_client/keeper.gleam) in
 `State.agent`. `session_agent.keeper` starts it at the session's first agent
 turn, with the actor as its owner. The keeper is a process of its own, so the
 actor never waits on the agent, and a turn's worker can be killed by Stop
@@ -123,7 +123,7 @@ An agent signs in by itself and keeps its own credential. One that is not signed
 in refuses `session/new` and `session/resume` with the protocol's
 `auth_required` error (`-32000`, `wire.auth_required`). `keeper.admitted` then
 follows `Spec.sign_in`
-([`sign_in.SignIn`](../apps/albedo/src/albedo/acp_client/sign_in.gleam)):
+([`sign_in.SignIn`](../apps/albedo/src/albedo/agent/acp_client/sign_in.gleam)):
 
 - `ThroughAgent` sends `authenticate` with the first id of the `authMethods` the
   agent advertised in its greeting, and tells `waiting` that it did. `agy` then
@@ -173,11 +173,12 @@ on the old one's prompt.
 ## Conversation storage
 
 Table `agent_conversations` maps a session to `(profile, conversation, token)`:
-[`agent_conversations.gleam`](../apps/albedo/src/albedo/storage/agent_conversations.gleam).
+[`agent_conversations.gleam`](../apps/albedo/src/albedo/records/storage/sessions/agent_conversations.gleam).
 `conversation.initialise` creates it, which is an
 [additive](migrations.md#downgrades) change. Deleting a session deletes its row,
-and [transfers](../apps/albedo/src/albedo/transfer/transfer.gleam) exclude the
-table, because the agent keeps the conversation on the machine it ran on.
+and [transfers](../apps/albedo/src/albedo/records/transfer/transfer.gleam)
+exclude the table, because the agent keeps the conversation on the machine it
+ran on.
 
 A new conversation is saved only once the agent has taken a turn's first prompt:
 the driver calls `keeper.told` at the agent's first report on the conversation
@@ -208,8 +209,8 @@ branch opens its own.
 
 ## Settings
 
-[`options.wanted`](../apps/albedo/src/albedo/acp_client/options.gleam) holds a
-conversation to three options:
+[`options.wanted`](../apps/albedo/src/albedo/agent/acp_client/options.gleam)
+holds a conversation to three options:
 
 | Option          | Value                                      | When it differs                                                     |
 | --------------- | ------------------------------------------ | ------------------------------------------------------------------- |
@@ -246,7 +247,7 @@ session's context blocks (`runtime.context`).
 
 For `flavor: "antigravity"`:
 
-1. [`agent_file.definition`](../apps/albedo/src/albedo/acp_client/agent_file.gleam)
+1. [`agent_file.definition`](../apps/albedo/src/albedo/agent/acp_client/agent_file.gleam)
    builds an agent definition whose body is the instructions and a paragraph
    that says how to call the python tool. Its frontmatter sets
    `excludeDefaultComponents: true`, `mainAgent: true` and `subagent: false`,
@@ -299,8 +300,8 @@ that change later reach the agent only in a new conversation.
 ## Prompt
 
 A turn's prompt is the input that opened it
-([`prompt.blocks`](../apps/albedo/src/albedo/acp_client/prompt.gleam)): text
-blocks, image blocks for pictures when the agent advertises
+([`prompt.blocks`](../apps/albedo/src/albedo/agent/acp_client/prompt.gleam)):
+text blocks, image blocks for pictures when the agent advertises
 `promptCapabilities.image`, audio blocks for audio when it advertises
 `promptCapabilities.audio`, and an embedded resource for video when it
 advertises `promptCapabilities.embeddedContext`, since the protocol has no video
@@ -383,7 +384,7 @@ When the conversation is new and the session already has turns,
 1. It reads the transcript through the turn's opening commit and drops the
    turn's own opening rows.
 2. It renders the rows as a request carries them
-   ([`result_view.request_entries`](../apps/albedo/src/albedo/kernel/result_view.gleam)),
+   ([`result_view.request_entries`](../apps/albedo/src/albedo/kernel/execution/result_view.gleam)),
    with timestamps and python results in their request form.
 3. It projects them through the session's compaction strategy without compacting
    (`runtime.project_view_scoped`), so folds stand in for the rows they
@@ -453,8 +454,10 @@ stored and before the agent reads it.
   that fast. `omp` starts a step's calls together and announces each. The ending
   cell's result is held for 50 ms while other calls may arrive. A call that was
   announced and is still missing may be waiting for that result, so the driver
-  then gives it and waits one more second. A call that an agent makes in turn
-  after the ending cell, and did not announce, is not waited for.
+  then gives it and waits one more second. If the announced cell finishes
+  silently, the driver holds its result instead so the agent cannot continue the
+  prompt before cancellation. The driver does not wait for an unannounced call
+  the agent makes in turn after the ending cell.
 - **Hooks.** `Prompted` hooks are asked before the agent is contacted
   (`loop.prompt_hooks`). A block ends the turn with the message kept. `Stopping`
   hooks are asked when a prompt ends with nothing more to send, and before a
@@ -516,7 +519,7 @@ The session's own compaction strategy folds the history of a session an agent
 runs. Do not use an agent's own compaction command. The Albedo session stays the
 same and the agent's conversation rotates.
 
-[`agent_handoff.prepare`](../apps/albedo/src/albedo/session/agent_handoff.gleam)
+[`agent_handoff.prepare`](../apps/albedo/src/albedo/session/routing/agent_handoff.gleam)
 calls [`preparation.prepare`](compaction.md#request-preparation) with the agent
 in the model's place:
 
@@ -549,12 +552,12 @@ opening rows, so a fold happens at a turn's start and never inside one:
 A strategy can refuse a fold after it spent the agent's summary prompts, as
 `rolling` does under a window barely larger than the instructions. A failed fold
 is therefore not tried again until the conversation has grown
-([`backoff`](../apps/albedo/src/albedo/acp_client/backoff.gleam)): by an eighth
-of the tokens it held when the fold failed, at least 1,024, and by twice as much
-after each further failure, up to as much again as it held. The measure is the
-one the strategy's trigger reads (`agent_handoff.weight`). The keeper holds the
-record, so it lasts until the conversation is retired or the session unloads.
-`/compact` always tries.
+([`backoff`](../apps/albedo/src/albedo/agent/acp_client/backoff.gleam)): by an
+eighth of the tokens it held when the fold failed, at least 1,024, and by twice
+as much after each further failure, up to as much again as it held. The measure
+is the one the strategy's trigger reads (`agent_handoff.weight`). The keeper
+holds the record, so it lasts until the conversation is retired or the session
+unloads. `/compact` always tries.
 
 A summary prompt the agent refuses, or answers only with its own executor error,
 is asked once more (`agent_handoff.summarize`). A stop, a dead agent or a silent
@@ -588,7 +591,7 @@ fold's summary is.
 
 ## Requests outside a turn
 
-[`session_provider.route`](../apps/albedo/src/albedo/session/session_provider.gleam)
+[`session_provider.route`](../apps/albedo/src/albedo/session/history/session_provider.gleam)
 answers where a session's own model requests go. For an agent profile that is
 the profile `agent.fallback` names, with the fallback's own model, protocol and
 saved effort. Titles and side questions use the route, record their requests

@@ -3,6 +3,7 @@
 
 import albedo_clock
 import albedo_process/memo
+import albedo_property/poll
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -65,7 +66,7 @@ pub fn same_namespace_with_another_type_returns_a_miss_test() -> Nil {
 pub fn sweep_reclaims_keys_never_read_test() -> Nil {
   let values = memo.new("memo_test/sweep", decode.int)
   memo.put_for(values, "unused", 1, for: 0)
-  assert reclaimed("memo_test/sweep")
+  assert poll.eventually(10_000, 10, fn() { !memo.holds("memo_test/sweep") })
   memo.put_for(values, "replaced", 1, for: 0)
   memo.put_for(values, "replaced", 2, for: 60_000)
   assert !swept("memo_test/sweep")
@@ -88,21 +89,4 @@ pub fn capacity_evicts_the_oldest_write_test() -> Nil {
   assert memo.get(values, "0") == Error(Nil)
   assert memo.get(values, "1") == Ok(1)
   assert memo.get(values, "1024") == Ok(1024)
-}
-
-/// Whether the owner's own sweeps drop `namespace` within 10 seconds.
-fn reclaimed(namespace: String) -> Bool {
-  reclaimed_by(namespace, 1000)
-}
-
-fn reclaimed_by(namespace: String, polls: Int) -> Bool {
-  case memo.holds(namespace), polls {
-    False, _ -> True
-    True, 0 -> False
-    True, _ -> {
-      // nolint: albedo_test_sleep -- Polling interval waiting for memo namespace reclamation.
-      process.sleep(10)
-      reclaimed_by(namespace, polls - 1)
-    }
-  }
 }

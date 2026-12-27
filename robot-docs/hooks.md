@@ -36,7 +36,7 @@ of the conversation it holds.
 
 See
 [`hook.Event` and `hook.Call`](../packages/albedo_sdk/src/albedo_sdk/hook.gleam),
-[the model loop](../apps/albedo/src/albedo/model_loop/loop.gleam), and
+[the model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam), and
 [Python reporting](../python/runtime/wire/albedo_hook.py).
 
 ## Hook context
@@ -45,7 +45,7 @@ A hook is a `fn(hook.Context, hook.Event) -> hook.Verdict`, declared statically
 via `HookPlugin` or dynamically on a managed contribution when preparation state
 is needed. `hook.Context` carries the calling session, loaded workspace, and the
 extension's capability-limited storage handle.
-[`composition.hooks`](../apps/albedo/src/albedo/composition/composition.gleam)
+[`composition.hooks`](../apps/albedo/src/albedo/assembly/composition/composition.gleam)
 builds contexts via `extension.hook_context` on every lookup. Read handles,
 sessions, and workspaces from the context instead of capturing handles during
 preparation because compositions copy across processes
@@ -68,7 +68,7 @@ replays.
 ## Combining verdicts
 
 [`hook.ask`](../packages/albedo_sdk/src/albedo_sdk/hook.gleam) calls hooks in
-[`composition.hooks`](../apps/albedo/src/albedo/composition/composition.gleam)
+[`composition.hooks`](../apps/albedo/src/albedo/assembly/composition/composition.gleam)
 order. It runs the harness base first, followed by selected extensions in
 registry order (static hooks in plugin order before managed hooks). Do not
 reorder hooks elsewhere. Argument replacements chain sequentially so later

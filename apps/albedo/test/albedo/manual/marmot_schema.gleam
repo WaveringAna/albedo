@@ -1,11 +1,11 @@
 //// Build a scratch database and wait for the driver to request transfer checks.
 
-import albedo/composition/extensions
-import albedo/history/conversation
+import albedo/assembly/composition/extensions
+import albedo/records/history/conversation
+import albedo/records/transfer/codec
+import albedo/records/transfer/transfer
 import albedo/runtime
 import albedo/session/registry
-import albedo/transfer/codec
-import albedo/transfer/transfer
 import albedo_env
 import albedo_file
 import albedo_model
@@ -68,6 +68,7 @@ pub fn main() -> Nil {
       image_retention_seconds: 0,
       tick_ms: 0,
       oauth:,
+      halt: fn() { Nil },
     )
   let assert Ok(host) =
     runtime.start_with_config(home <> "/albedo.sqlite", extensions.declared())
@@ -144,7 +145,7 @@ fn verify_transfer_filters(
 ) -> Result(Nil, String) {
   let path = home <> "/marmot-filter.seg"
   store.snapshot(runtime.ledger(host), fn(db) {
-    list.try_each(transfer.adapters(host), fn(adapter) {
+    list.try_each(transfer.adapters(runtime.installed(host)), fn(adapter) {
       list.try_each(adapter.tables, fn(table) {
         let exported =
           codec.export(

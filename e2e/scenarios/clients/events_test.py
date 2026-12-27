@@ -6,9 +6,9 @@ property over the upgrade handshake checks that the daemon upgrades exactly
 the requests its documented contract admits, and refuses every other one
 with the status the contract names. The command parser is checked in process
 by apps/albedo/test/albedo/http/event_command_test.gleam, replay from a cursor
-by apps/albedo/test/albedo/session/stream_replay_test.gleam, and which routes
+by apps/albedo/test/albedo/session/history/stream_replay_test.gleam, and which routes
 a paired app reaches by apps/albedo/test/albedo/http/iroh_routes_test.gleam
-and apps/albedo/test/albedo/lifecycle/iroh_actor_test.gleam.
+and apps/albedo/test/albedo/lifecycle/pairing/iroh_actor_test.gleam.
 """
 
 import base64

@@ -2,6 +2,7 @@
 //// HTTP. These tests synchronize notifier processes rather than relying on
 //// sleeps.
 
+import albedo_clock
 import albedo_process/subscriptions
 import albedo_protect
 import gleam/dynamic.{type Dynamic}
@@ -87,7 +88,10 @@ fn timeout_race(order: Order) -> Nil {
       suspend_process(notifier)
       process.send(suspended, Nil)
       let close_seen =
-        await_trace(trace_send(owner, Close, notifier), now_ms() + 10_000)
+        await_trace(
+          trace_send(owner, Close, notifier),
+          albedo_clock.monotonic_ms() + 10_000,
+        )
       case close_seen {
         True -> {
           case order {
@@ -138,20 +142,16 @@ fn await_trace(expected: Dynamic, deadline: Int) -> Bool {
     |> process.select_record(atom.create("trace"), 4, fn(message) {
       message == expected
     })
-    |> process.selector_receive(int.max(0, deadline - now_ms()))
+    |> process.selector_receive(int.max(
+      0,
+      deadline - albedo_clock.monotonic_ms(),
+    ))
   case next {
     Ok(True) -> True
     Ok(False) -> await_trace(expected, deadline)
     Error(Nil) -> False
   }
 }
-
-fn now_ms() -> Int {
-  monotonic_time(atom.create("millisecond"))
-}
-
-@external(erlang, "erlang", "monotonic_time")
-fn monotonic_time(unit: atom.Atom) -> Int
 
 /// How the monitored process ended, waiting up to 10 seconds.
 fn down(monitor: process.Monitor) -> Result(process.ExitReason, Nil) {

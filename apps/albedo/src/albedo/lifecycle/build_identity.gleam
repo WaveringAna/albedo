@@ -5,8 +5,8 @@
 //// (cli/internal/entrypoint/build_identity.go). The shared fixture in
 //// apps/albedo/test/fixtures/build-digest pins the two implementations together.
 
-import albedo/composition/extension_cache
-import albedo/composition/extensions
+import albedo/assembly/composition/extension_cache
+import albedo/assembly/composition/extensions
 import albedo_bytes/digest
 import albedo_bytes/text
 import albedo_env/log

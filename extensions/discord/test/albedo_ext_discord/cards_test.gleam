@@ -3,7 +3,7 @@
 //// limit is refused by Discord whole, so the person sees nothing: the daemon
 //// suite's fake cannot tell, and only the widest sets reach the limits.
 
-import albedo_ext_discord/cards.{
+import albedo_ext_discord/actions/cards.{
   type Action, type Draft, Choose, Decline, Dismiss, Go, Prompt, Redraw, Select,
   Send, Submit, Write, Wrote,
 }

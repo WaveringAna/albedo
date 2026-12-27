@@ -12,8 +12,8 @@ from dataclasses import dataclass
 
 from albedo_api import Host, HostError
 
-# `albedo_sdk/passages.gleam` counts the same words in the daemon, so a change here
-# needs one there. Chinese beside Latin letters is two words, or `我用python寫` would
+# Keep the word count in sync with `albedo_sdk/passages.gleam`.
+# Chinese beside Latin letters is two words, or `我用python寫` would
 # not be found by `python`.
 WORD = re.compile(r"[A-Za-z\u00c0-\u1fff]+|[\u3040-\ud7ff]+|[0-9]+")
 CAMEL = re.compile(r"([a-z])([A-Z])")

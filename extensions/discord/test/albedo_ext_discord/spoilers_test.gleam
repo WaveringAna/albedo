@@ -1,7 +1,7 @@
 //// Spoiler masking: the paired delimiters Discord hides, the escapes that make
 //// a pipe literal, and the shapes a message can put them in.
 
-import albedo_ext_discord/spoilers
+import albedo_ext_discord/messages/spoilers
 import albedo_property
 import gleam/int
 import gleam/list

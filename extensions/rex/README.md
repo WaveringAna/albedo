@@ -2,7 +2,7 @@
 
 The [rex extension](src/albedo_ext_rex.gleam) requires [run](../run/README.md)
 and is
-[enabled by default](../../apps/albedo/src/albedo/composition/extensions.gleam).
+[enabled by default](../../apps/albedo/src/albedo/assembly/composition/extensions.gleam).
 It adds no instructions, binding, or command. Reload the session after changing
 the selection.
 

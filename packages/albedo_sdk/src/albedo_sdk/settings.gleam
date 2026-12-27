@@ -315,9 +315,10 @@ pub fn sound(declaration: Declaration) -> Result(Nil, String) {
         _ -> Error(Nil)
       }
     })
+    |> dict.from_list
   use _ <- result.try(
     list.try_each(declaration.fields, fn(field) {
-      check_field(declaration.section, field, dict.from_list(defaults))
+      check_field(declaration.section, field, defaults)
     }),
   )
   declaration.accept(dynamic.properties([]))

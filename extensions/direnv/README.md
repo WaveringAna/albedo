@@ -2,7 +2,7 @@
 
 The [direnv extension](src/albedo_ext_direnv.gleam) requires
 [run](../run/README.md) and is
-[enabled by default](../../apps/albedo/src/albedo/composition/extensions.gleam).
+[enabled by default](../../apps/albedo/src/albedo/assembly/composition/extensions.gleam).
 It uses direnv's own allow state. It adds no model binding or command. After
 changing the selection, reload the session to apply it to a running kernel.
 

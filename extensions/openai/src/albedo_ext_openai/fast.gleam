@@ -2,9 +2,7 @@
 //// This reports documented request compatibility, not account entitlement or live serving.
 
 import albedo_model as types
-import gleam/bool
 import gleam/list
-import gleam/option.{None, Some}
 
 pub const source =
   "OpenAI Fast mode docs (https://developers.openai.com/api/docs/guides/fast-mode; https://developers.openai.com/api/docs/pricing?latest-pricing=fast); documented model/endpoint compatibility only, account entitlement and actual serving remain upstream-controlled"
@@ -29,21 +27,14 @@ pub fn request_for_mode(
   request: types.Request,
   enabled: Bool,
 ) -> Result(types.Request, types.Error) {
-  use <- bool.guard(
-    enabled && !supports(request.model, endpoint),
-    Error(types.InvalidRequest(
-      "OpenAI Fast mode is not documented for this endpoint and model",
-    )),
-  )
-  Ok(
-    types.Request(
-      ..request,
-      options: types.Options(..request.options, service_tier: case enabled {
-        True -> Some(mode)
-        False -> None
-      }),
-    ),
-  )
+  use model <- types.for_fast_mode(request, enabled)
+  case supports(model, endpoint) {
+    True -> Ok(mode)
+    False ->
+      Error(types.InvalidRequest(
+        "OpenAI Fast mode is not documented for this endpoint and model",
+      ))
+  }
 }
 
 /// Whether `endpoint` is OpenAI's own API root.

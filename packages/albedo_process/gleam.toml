@@ -16,3 +16,4 @@ albedo_protect = { path = "../albedo_protect" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"
+albedo_property = { path = "../albedo_property" }

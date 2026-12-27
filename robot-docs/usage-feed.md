@@ -9,7 +9,7 @@ owns the command policy, the port I/O, and the stdout cap it is given, over the
 shared port binding in
 [`albedo_ports.gleam`](../packages/albedo_ports/src/albedo_ports.gleam), which
 owns the timeout kill. The daemon quota component consumes the report in
-[`quota.gleam`](../apps/albedo/src/albedo/accounts/quota.gleam).
+[`quota.gleam`](../apps/albedo/src/albedo/platform/accounts/quota.gleam).
 
 ## Rounds and errors
 

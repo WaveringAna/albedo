@@ -1,6 +1,6 @@
 //// Instruction file discovery, selection, prompt precedence, and rendering.
 
-import albedo/settings/capability_preferences
+import albedo/platform/settings/capability_preferences
 import albedo_bytes/digest
 import albedo_bytes/term_codec
 import albedo_env
@@ -469,7 +469,7 @@ fn instruction_name(name: String) -> Bool {
 
 fn markdown(name: String) -> Bool {
   let lower = string.lowercase(name)
-  string.lowercase(extension(name)) == ".md"
+  string.lowercase(albedo_file.extension(name)) == ".md"
   && lower != "system.md"
   && lower != "append_system.md"
 }
@@ -586,8 +586,4 @@ fn join(parts: List(String)) -> String {
 
 fn absname(path: String) -> String {
   albedo_file.absolute(path)
-}
-
-fn extension(name: String) -> String {
-  albedo_file.extension(name)
 }

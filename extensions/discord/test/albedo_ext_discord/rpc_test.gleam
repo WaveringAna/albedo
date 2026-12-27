@@ -9,13 +9,13 @@
 //// asking Discord to change a message already known to be someone else's,
 //// trusting an unknown author, or keeping a changed message's old text.
 
+import albedo_ext_discord/actions/interactions
 import albedo_ext_discord/extension
-import albedo_ext_discord/interactions
+import albedo_ext_discord/gateway/manager
+import albedo_ext_discord/gateway/port
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
-import albedo_ext_discord/media_refs
-import albedo_ext_discord/port
-import albedo_ext_discord/refs
+import albedo_ext_discord/messages/media_refs
+import albedo_ext_discord/messages/refs
 import albedo_ext_discord/rpc
 import albedo_ext_discord/table_fixture
 import albedo_property

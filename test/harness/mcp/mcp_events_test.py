@@ -9,10 +9,10 @@ object, lets the host's failure escape as something other than McpError, or
 lets a configured server named `events` (or `search`) shadow the binding when
 the boot catalogue is minted. A stub host reaches all of it; the daemon's own
 validation of `max_age_ms`, the event contract, and the poll loops belong to
-the in-process conformance test
-(apps/albedo/test/albedo/composition/mcp_conformance_test.gleam) and the
+the in-process events_wire_test and events_manager_test under
+apps/albedo/test/albedo/assembly/composition/mcp/ and the
 ledger's model tests
-(apps/albedo/test/albedo/composition/mcp_events_ledger_test.gleam).
+(apps/albedo/test/albedo/assembly/composition/mcp/ledger/mcp_events_ledger_test.gleam).
 
 Filters reach the daemon the same way: `set_filter` and `clear_filter` map to
 their routes and install or drop the callable only once the daemon has

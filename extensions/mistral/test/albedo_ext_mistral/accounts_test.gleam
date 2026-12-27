@@ -3,12 +3,12 @@
 //// instead sends one host's key, and the conversation, to another host.
 //// Selection reads the settings files, so each test writes a scratch home.
 
+import albedo_bytes/ids
 import albedo_env
 import albedo_ext_mistral/accounts
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment
 import gleam/dynamic.{type Dynamic}
-import gleam/int
 import gleam/option
 
 const host_a = "http://127.0.0.1:9/a"
@@ -48,11 +48,7 @@ fn is_error(result: Result(a, b)) -> Bool {
 /// A home with plain Mistral profiles `a` and `b` at two hosts and one key
 /// saved for `b`'s.
 fn scratch(run: fn(String) -> Nil) -> Nil {
-  let home =
-    "/tmp/albedo-mistral-accounts-test-"
-    <> int.to_string(system_time())
-    <> "-"
-    <> int.to_string(int.absolute_value(unique_integer()))
+  let home = "/tmp/albedo-mistral-accounts-test-" <> ids.random_hex(8)
   let _ = make_dir(home)
   let saved = albedo_env.lookup("MISTRAL_API_KEY")
   albedo_env.unset("MISTRAL_API_KEY")
@@ -86,12 +82,6 @@ fn write(home: String, file: String, text: String) -> Nil {
   let _ = write_file(home <> "/" <> file, text)
   Nil
 }
-
-@external(erlang, "erlang", "system_time")
-fn system_time() -> Int
-
-@external(erlang, "erlang", "unique_integer")
-fn unique_integer() -> Int
 
 @external(erlang, "file", "make_dir")
 fn make_dir(path: String) -> Dynamic

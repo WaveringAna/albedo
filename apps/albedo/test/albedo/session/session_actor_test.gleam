@@ -12,12 +12,12 @@
 //// messages, on the in-process harness. Only an in-process test can hold
 //// these owners at a chosen point.
 
-import albedo/history/conversation
+import albedo/observation/session_activity
+import albedo/records/history/conversation
+import albedo/records/storage/sessions/session_configuration
+import albedo/records/storage/sessions/session_workspace
 import albedo/runtime
 import albedo/session
-import albedo/session/session_activity
-import albedo/session/session_configuration
-import albedo/session/session_workspace
 import albedo/session/stall_support as stall
 import albedo/support/turn_harness as h
 import albedo_model as types
@@ -61,14 +61,16 @@ pub fn a_capture_waiting_for_a_reader_keeps_the_actor_responsive_test() -> Nil {
   let outcome = process.new_subject()
   // A first read loads what the actor keeps, as a client's first look does.
   let _ = h.session_summary(harness)
-  let gate = stall.hold_readers(runtime.ledger(harness.host))
-  stall.start(harness.session, stall.Capture, outcome)
-  stall.wait_capture()
-  let answered = stall.responsive(harness.session)
-  stall.release_readers(gate)
+  let actor = harness.session
+  let answered = {
+    use <- stall.with_capture_held(runtime.ledger(harness.host))
+    let caller =
+      process.spawn(fn() { process.send(outcome, session.capture(actor)) })
+    stall.wait_reader(caller)
+    stall.responsive(actor)
+  }
   assert answered
-  let assert Ok(captured) = process.receive(outcome, 20_000)
-  assert string.starts_with(captured, "Ok(")
+  let assert Ok(Ok(_)) = process.receive(outcome, 20_000)
   h.stop(harness)
 }
 
@@ -159,9 +161,9 @@ pub fn status_reads_wait_out_a_busy_runtime_test_() -> albedo_property.Timed {
       result_ok(session.status_read(harness.session)),
     ))
   })
-  // nolint: albedo_test_sleep -- Hold stalled actor past session.read_timeout_ms to verify read timeout.
-  process.sleep(session.read_timeout_ms + 1000)
+  let early = process.receive(reads, session.read_timeout_ms + 1000)
   stall.resume(pid)
+  assert early == Error(Nil)
   let assert Ok(first) = process.receive(reads, 30_000)
   let assert Ok(second) = process.receive(reads, 30_000)
   assert first.1 && second.1

@@ -15,7 +15,7 @@ pub const workspaces = ["apps", "packages", "extensions"]
 
 /// The module that installs every extension. It is the only core module that
 /// may import an extension's top module, and it calls their constructors.
-const registry = "albedo/composition/extensions"
+const registry = "albedo/assembly/composition/extensions"
 
 /// The SDK package's top module. Its other modules sit under it, as
 /// `albedo_sdk/<name>`.

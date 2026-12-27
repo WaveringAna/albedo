@@ -104,6 +104,20 @@ pub type ImageLimits {
   )
 }
 
+/// A route can narrow the picture budget but cannot relax a provider limit.
+/// An absent count leaves the other limit in force. Clips have their own budget.
+pub fn limit_pictures(limits: ImageLimits, count: Option(Int)) -> ImageLimits {
+  let max_images = case limits.max_images, count {
+    Some(wire), Some(requested) -> Some(int.min(wire, requested))
+    None, count | count, None -> count
+  }
+  ImageLimits(..limits, max_images:)
+}
+
+pub fn takes_pictures(limits: ImageLimits) -> Bool {
+  limits.max_images != Some(0)
+}
+
 /// clips are resent with each request. ones past these bounds go as copies.
 pub type Fidelity {
   Fidelity(
@@ -345,12 +359,21 @@ pub fn within_request_budget(
   |> list.reverse
 }
 
-fn pictures_in(input: Input) -> Int {
+fn input_media(input: Input) -> List(Image) {
   case input {
-    UserImage(_, images) | ToolOutput(_, _, images) ->
-      list.count(images, fn(image) { media_kind(image) == Picture })
-    _ -> 0
+    UserImage(_, images) | ToolOutput(_, _, images) -> images
+    _ -> []
   }
+}
+
+fn pictures_in(input: Input) -> Int {
+  list.count(input_media(input), fn(image) { media_kind(image) == Picture })
+}
+
+/// Clips are audio and video inputs. Counting them separately would upload
+/// their bytes twice.
+pub fn carries_clip(input: Input) -> Bool {
+  list.any(input_media(input), fn(image) { media_kind(image) != Picture })
 }
 
 /// dropping one picture for each new one would break the cached prefix on every
@@ -457,7 +480,7 @@ fn unreadable(
   let #(kept, dropped) =
     list.partition(images, fn(image) {
       case media_kind(image) {
-        Picture -> limits.max_images != Some(0)
+        Picture -> takes_pictures(limits)
         _ -> list.contains(limits.media, image.mime_type)
       }
     })
@@ -929,6 +952,89 @@ pub const defaults =
     GeneralRequest,
     None,
   )
+
+/// A title is a one-off call. It uses the lowest effort the model supports
+/// and gives up on the first rate limit.
+pub fn title_options(options: Options) -> Options {
+  Options(
+    ..options,
+    effort: Some(NoReasoning),
+    cache: False,
+    patient: False,
+    purpose: SessionTitle,
+  )
+}
+
+/// Keep tool definitions for replay, but ask for text without a cache write.
+pub fn one_off_text(options: Options) -> Options {
+  Options(..options, tool_choice: Some(NoTool), cache: False)
+}
+
+/// Reuse the output budget recorded for this prompt. A missing limit leaves
+/// the request's own limit in force.
+pub fn restore_output(
+  request: Request,
+  limit: Option(Int),
+  room: Option(Int),
+) -> Request {
+  Request(
+    ..request,
+    max_output_tokens: option.or(limit, request.max_output_tokens),
+    options: Options(..request.options, output_room: room),
+  )
+}
+
+/// A background call races the prefix's cache expiry, so it never waits for
+/// a rate limit. A longer prompt needs a new estimate of the room left.
+pub fn background_request(
+  request: Request,
+  max_output_tokens: Int,
+  extra: Option(Input),
+) -> Request {
+  let #(input, room) = case extra {
+    None -> #(request.input, request.options.output_room)
+    Some(item) -> #(list.append(request.input, [item]), None)
+  }
+  Request(
+    ..request,
+    input:,
+    max_output_tokens: Some(max_output_tokens),
+    options: Options(..request.options, patient: False, output_room: room),
+  )
+}
+
+/// Resolve the tier for the model on each enabled attempt. Disabled attempts
+/// clear any tier from an earlier request without consulting the provider.
+pub fn for_fast_mode(
+  request: Request,
+  enabled: Bool,
+  resolve: fn(String) -> Result(String, Error),
+) -> Result(Request, Error) {
+  let tier = case enabled {
+    True -> result.map(resolve(request.model), Some)
+    False -> Ok(None)
+  }
+  use service_tier <- result.map(tier)
+  Request(..request, options: Options(..request.options, service_tier:))
+}
+
+/// A stored conversation starts a new thread unless the caller finds a
+/// matching reply to continue. Without storage, send no thread at all.
+pub fn for_conversation(
+  request: Request,
+  store: Bool,
+  previous: fn() -> Option(String),
+) -> Request {
+  let thread = case store {
+    False -> None
+    True ->
+      case previous() {
+        None -> Some(StartThread)
+        Some(reply) -> Some(ContinueThread(reply))
+      }
+  }
+  Request(..request, options: Options(..request.options, thread:))
+}
 
 /// `request`'s instructions cut after the start every session shares
 /// (`shared_instructions`), when there is something on both sides.

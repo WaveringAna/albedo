@@ -1,31 +1,35 @@
 //// Actor-owned session data and its bounded event stream.
 
-import albedo/acp_client/keeper
-import albedo/commands/shell_commands
-import albedo/composition/selection
-import albedo/context/provider_request
-import albedo/history/conversation
-import albedo/model_loop/history_prefix
+import albedo/agent/acp_client/keeper
+import albedo/agent/context/provider_request
+import albedo/agent/model_loop/history_prefix
+import albedo/assembly/composition/selection
+import albedo/kernel/commands/tool_progress
 import albedo/observation/active_output
-import albedo/observation/bus
 import albedo/observation/context_snapshot
 import albedo/observation/event_buffer
 import albedo/observation/events as view
 import albedo/observation/output_pace
-import albedo/observation/tool_progress
+import albedo/observation/session_activity
+import albedo/platform/bus/bus
+import albedo/platform/settings/live_output
+import albedo/records/commands/shell_commands
+import albedo/records/history/conversation
+import albedo/records/history/queued_switch
+import albedo/records/side_question
+import albedo/records/storage/active_output_store
+import albedo/records/storage/inbox
+import albedo/records/storage/mail
+import albedo/records/storage/operations
+import albedo/records/storage/submission.{type Submission}
+import albedo/records/turn
+import albedo/records/usage/usage
 import albedo/runtime
 import albedo/runtime/admission
-import albedo/session/session_activity
-import albedo/session/side_question
-import albedo/session/turn.{type Submission}
-import albedo/settings/live_output
-import albedo/storage/active_output_store
-import albedo/storage/mail
-import albedo/storage/operations
-import albedo/usage/usage
 import albedo_clock
 import albedo_model as types
 import albedo_sdk/queue
+import albedo_sdk/session_info
 import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/bool
@@ -105,7 +109,7 @@ pub type State(message) {
     /// committed still adds to it. Read it when a run ends.
     spent: Option(types.Cost),
     activity: turn.Activity,
-    pending_switch: Option(conversation.PendingSwitch),
+    pending_switch: Option(queued_switch.PendingSwitch),
     history_rewritten: Bool,
     /// a retry resends the request already built, which can still read these.
     shaken: List(String),
@@ -218,6 +222,25 @@ pub fn write_then(
     process.send(self, wrap(landed(_, value)))
   })
   State(..state, writing: state.writing + 1)
+}
+
+/// A capture waits for both the actor's writes and its admitted inputs.
+pub fn capture_when_ready(
+  state: State(message),
+  capture: fn(State(message)) -> Nil,
+) -> State(message) {
+  State(..state, captures: [capture, ..state.captures]) |> answer_captures
+}
+
+pub fn answer_captures(state: State(message)) -> State(message) {
+  case state.writing, state.admitting, state.captures {
+    0, 0, [_, ..] as waiting -> {
+      let state = flush_output(State(..state, captures: []))
+      list.each(list.reverse(waiting), fn(capture) { capture(state) })
+      state
+    }
+    _, _, _ -> state
+  }
 }
 
 /// Streaming clients are woken as each event is published. A text or thinking
@@ -457,6 +480,195 @@ fn scalar_chunks(
   }
 }
 
+/// Flush the old message identities before starting a retry with fresh pacing.
+pub fn retry_output(state: State(message)) -> State(message) {
+  let state = flush_output(state)
+  State(
+    ..state,
+    active_output: active_output.retry(state.active_output),
+    output_pace: output_pace.new(),
+  )
+}
+
+/// The receipt is in history even if reading its new position failed.
+/// It no longer belongs in captures or keeps the session loaded.
+pub fn shell_attached(
+  state: State(message),
+  id: String,
+  receipt: Result(shell_commands.Command, String),
+) -> State(message) {
+  let pending =
+    list.filter(state.shell_commands, fn(command) { command.id != id })
+  let event = case receipt {
+    Ok(command) -> view.ShellCommand(command)
+    Error(error) -> view.error(error)
+  }
+  emit(State(..state, shell_commands: pending), event)
+}
+
+pub fn response_usage(
+  state: State(message),
+  metadata: usage.Metadata,
+  spent: Option(types.Cost),
+) -> State(message) {
+  State(
+    ..state,
+    context: context_snapshot.with_usage(state.context, metadata),
+    spent:,
+  )
+  |> publish_usage(metadata)
+}
+
+pub fn publish_usage(
+  state: State(message),
+  metadata: usage.Metadata,
+) -> State(message) {
+  emit(
+    State(..state, latest_usage: Some(metadata)),
+    view.Usage(Some(metadata), state.spent),
+  )
+}
+
+/// The turn holds its rows until the opening commit delivers them. A failed
+/// write leaves them in the inbox.
+pub fn take_opening(
+  state: State(message),
+  submissions: List(Submission),
+) -> State(message) {
+  State(
+    ..state,
+    active_submissions: submissions,
+    blocked_until: 0,
+    safety_halted: None,
+  )
+}
+
+pub fn take_steering(
+  state: State(message),
+  submissions: List(Submission),
+) -> State(message) {
+  State(
+    ..state,
+    active_submissions: list.append(state.active_submissions, submissions),
+  )
+}
+
+pub fn release_steering(
+  state: State(message),
+  letters: List(String),
+) -> State(message) {
+  State(
+    ..state,
+    active_submissions: turn.without_letters(state.active_submissions, letters),
+  )
+}
+
+/// Cancellation may clear the progress shown to watchers first. Salvage
+/// still needs the calls the model was writing before that clear.
+pub fn cancel_turn(
+  state: State(message),
+  before_clear progress: tool_progress.Projection,
+) -> State(message) {
+  let activity = turn.cancel(state.activity, tool_progress.generating(progress))
+  State(..state, activity:)
+}
+
+pub fn tool_started(
+  state: State(message),
+  run_id: String,
+  tool_call_id: String,
+  progress: tool_progress.Projection,
+) -> State(message) {
+  State(
+    ..state,
+    activity: turn.started(state.activity, run_id, tool_call_id),
+    tool_progress: progress,
+  )
+}
+
+/// An interrupt while preparing invalidates a probe already in flight. A
+/// finishing run still reports its inputs when its end lands.
+pub fn cancel_preparation(state: State(message)) -> State(message) {
+  State(
+    ..state,
+    active_submissions: case state.finishing {
+      True -> state.active_submissions
+      False -> []
+    },
+    blocked_until: 0,
+    workspace_probe: None,
+  )
+}
+
+/// Once a restart is no longer pending, the inbox can open a new turn even
+/// if posting the notice failed.
+pub fn post_restart(
+  state: State(message),
+  notice: Submission,
+) -> #(State(message), Result(Submission, String)) {
+  let posted =
+    inbox.post_first(
+      runtime.ledger(state.host),
+      state.info.id,
+      "daemon",
+      notice,
+    )
+  #(State(..state, activity: turn.Resting), posted)
+}
+
+pub fn resume_failed(state: State(message), reason: String) -> State(message) {
+  emit(State(..state, activity: turn.Resting), view.error(reason))
+}
+
+/// A new worker starts watching for changes to the inbox from here on.
+pub fn begin_work(state: State(message)) -> State(message) {
+  bus.running(state.info.id, True)
+  State(..state, inbox_changed_during_run: False)
+}
+
+/// Only a background worker runs without taking over the loaded transcript.
+/// Only a turn can leave unanswered calls and needs a fresh request snapshot.
+pub fn start_run(state: State(message), run: turn.Run) -> State(message) {
+  case run.work {
+    turn.Turn(..) ->
+      State(
+        ..state,
+        history: None,
+        activity: turn.Running(run),
+        results_settled: False,
+        context: unprepared(),
+      )
+    turn.Compaction(..) | turn.Summary(..) ->
+      State(..state, history: None, activity: turn.Running(run))
+    turn.Background(_) -> State(..state, activity: turn.Running(run))
+  }
+}
+
+/// Wake the worker with the committed boundary; a failed opening never
+/// released the worker and has no live output to retire.
+pub fn open_worker(
+  state: State(message),
+  run: turn.Run,
+  boundary: conversation.Snapshot,
+) -> State(message) {
+  let opened = turn.open(run, boundary.upper)
+  State(..state, activity: turn.Running(opened))
+}
+
+pub fn opening_failed(state: State(message)) -> State(message) {
+  bus.running(state.info.id, False)
+  State(..state, activity: turn.Resting)
+}
+
+pub fn retire_run(state: State(message), work: turn.Work) -> State(message) {
+  let output = case work {
+    turn.Background(_) | turn.Summary(..) -> state.active_output
+    turn.Turn(..) | turn.Compaction(..) ->
+      active_output.retire(state.active_output)
+  }
+  State(..state, activity: turn.Resting, active_output: output)
+}
+
 /// The block streaming in ended while the response goes on, as when a call's
 /// arguments start: what it streamed goes to the crash-recovery draft.
 pub fn end_block(state: State(message)) -> State(message) {
@@ -522,6 +734,13 @@ pub fn announce_glances(
 /// pace. Nobody watching means nobody asks.
 const glance_ms = 10_000
 
+pub fn update_watchers(
+  state: State(message),
+  watchers: List(Watcher),
+) -> State(message) {
+  watch_glances(State(..state, watchers:))
+}
+
 /// Keep asking for sidebar reads while a client watches the stream. A timer
 /// already pending is left alone: a follow acknowledges every batch it
 /// delivers, and rearming here would push the read past every batch.
@@ -557,6 +776,49 @@ fn unwatch_glances(state: State(message)) -> State(message) {
   }
 }
 
+/// A changed model or access level can accept history the old one refused.
+pub fn reconfigure(
+  state: State(message),
+  info: conversation.Info,
+  history: Option(List(transcript.Entry)),
+  live_output: Option(live_output.Mode),
+  model_changed: Bool,
+  context_changed: Bool,
+) -> State(message) {
+  State(
+    ..state,
+    info:,
+    history:,
+    live_output:,
+    safety_halted: case
+      model_changed || info.cyber_access != state.info.cyber_access
+    {
+      True -> None
+      False -> state.safety_halted
+    },
+    context: case model_changed || context_changed {
+      True -> unprepared()
+      False -> state.context
+    },
+  )
+}
+
+/// The next request reads the rewritten rows. A retry of the current request
+/// can still read the removed media until the worker reaches that boundary.
+pub fn media_removed(
+  state: State(message),
+  running: Bool,
+  held_back: List(String),
+) -> State(message) {
+  State(
+    ..state,
+    history: None,
+    history_rewritten: running,
+    safety_halted: None,
+    shaken: list.append(state.shaken, held_back),
+  )
+}
+
 /// Whether automatic mail/job wakes are paused after a content/safety refusal
 /// on the current provider, model, and cyber-access tier.
 pub fn halted_for_safety(state: State(message)) -> Bool {
@@ -567,6 +829,62 @@ pub fn halted_for_safety(state: State(message)) -> Bool {
       && halt.cyber_access == state.info.cyber_access
     None -> False
   }
+}
+
+/// Ask the actor to start what waits in the inbox once it has handled the
+/// messages already queued; until then the session reads as preparing.
+pub fn queue_start(state: State(message), start: message) -> State(message) {
+  process.send(state.self, start)
+  State(..state, start_pending: True)
+}
+
+pub fn finish_probe(
+  state: State(message),
+  resume_failed failed: Bool,
+) -> State(message) {
+  case failed {
+    True -> State(..state, workspace_probe: None, activity: turn.Resting)
+    False -> State(..state, workspace_probe: None)
+  }
+}
+
+/// A workspace or editor change can unblock a start before its timer fires.
+pub fn retry_after_change(
+  state: State(message),
+  waiting: Bool,
+  start: message,
+) -> State(message) {
+  let state = case waiting {
+    False -> state
+    True -> queue_start(state, start)
+  }
+  State(..state, blocked_until: 0)
+}
+
+pub fn workspace_applied(
+  state: State(message),
+  cwd: String,
+  waiting: Bool,
+  start: message,
+) -> State(message) {
+  let state = retry_after_change(state, waiting, start)
+  State(..state, info: session_info.Info(..state.info, cwd:))
+}
+
+const retry_ms = 15_000
+
+pub fn block_queue(
+  state: State(message),
+  error: String,
+  start: message,
+) -> State(message) {
+  let _timer = albedo_clock.send_after(state.self, retry_ms, start)
+  State(
+    ..state,
+    blocked_until: albedo_clock.monotonic_ms() + retry_ms,
+    blocking: Some(error),
+  )
+  |> emit(view.error("waiting inputs are blocked: " <> error))
 }
 
 /// A zero deadline means no retry wait, even when monotonic time is negative.
@@ -606,7 +924,8 @@ fn publish(state: State(message), event: view.Event) -> State(message) {
         }
       }
     })
-  let observed = view.observe(state.live_activity, event, usage.now())
+  let observed =
+    view.observe(state.live_activity, event, albedo_clock.system_ms())
   let committed_mail = case event {
     view.Input(outcome, _) ->
       outcome.receipt.delivery == Some(operations.Committed)
@@ -671,10 +990,148 @@ pub fn invalidate(
   emit(state, view.Invalidate(kind, url))
 }
 
+pub fn record_context(
+  state: State(message),
+  id: String,
+  snapshot: context_snapshot.Snapshot,
+) -> State(message) {
+  let was = turn.running(state.activity)
+  let activity = turn.clear_compaction(state.activity, id)
+  let state = State(..state, context: snapshot, activity:)
+  case was == turn.running(activity) {
+    True -> state
+    False -> announce(state)
+  }
+}
+
 pub fn unprepared() -> context_snapshot.Snapshot {
   context_snapshot.pending(
     "runtime session has not prepared a provider request",
   )
+}
+
+/// A resting session without a kernel may have rebuilt its request for a
+/// reader. It drops that copy on release and when evicting its history.
+pub fn forget_recomputed_context(state: State(message)) -> State(message) {
+  case state.kernel {
+    None -> State(..state, context: unprepared())
+    Some(_) -> state
+  }
+}
+
+pub fn evict_history(state: State(message)) -> State(message) {
+  State(..state, history: None) |> forget_recomputed_context
+}
+
+/// The old composition is stale after a workspace reset or reload. Even a
+/// failed reload can leave a different kernel, or none at all.
+pub fn replace_composition(
+  state: State(message),
+  kernel: Option(runtime.Session),
+) -> State(message) {
+  State(..state, kernel:, released: None, prepared: None, context: unprepared())
+}
+
+/// A restart drops the kernel. An idle release keeps its composition.
+/// Neither invalidates a composition prepared without a kernel.
+pub fn kernel_stopped(
+  state: State(message),
+  released: Option(runtime.Session),
+) -> State(message) {
+  State(..state, kernel: None, released:, context: unprepared())
+}
+
+pub fn composition_ready(
+  state: State(message),
+  prepared: runtime.Prepared,
+) -> State(message) {
+  State(..state, prepared: Some(prepared), booting: None)
+}
+
+/// The prompt change released the durable pin. Drop the old identity's
+/// in-memory history and provider cache before reloading its composition.
+pub fn prompts_changed(state: State(message)) -> State(message) {
+  State(..state, history: None, context: unprepared())
+  |> invalidate_prompt_cache(provider_request.Unpinned)
+}
+
+pub fn invalidate_prompt_cache(
+  state: State(message),
+  pin: provider_request.Pin,
+) -> State(message) {
+  State(..state, pin:, prepared_head: None, latest_usage: None)
+}
+
+fn park_once(parked: List(message), work: message) -> List(message) {
+  use <- bool.guard(list.contains(parked, work), parked)
+  list.append(parked, [work])
+}
+
+/// Work waits for a transition already in progress before it requests a boot.
+pub fn park_during_transition(
+  state: State(message),
+  work: message,
+) -> Option(State(message)) {
+  case state.checkpointing, state.releasing, state.workspace_reset {
+    Some(parked), _, _ ->
+      Some(State(..state, checkpointing: Some(park_once(parked, work))))
+    _, Some(parked), _ ->
+      Some(State(..state, releasing: Some(park_once(parked, work))))
+    _, _, Some(parked) ->
+      Some(State(..state, workspace_reset: Some(park_once(parked, work))))
+    None, None, None -> None
+  }
+}
+
+pub fn retain_kernel_requests(
+  state: State(message),
+  keep: fn(message) -> Bool,
+) -> State(message) {
+  let retain = fn(parked) { list.filter(parked, keep) }
+  State(
+    ..state,
+    booting: option.map(state.booting, fn(boot) { #(boot.0, retain(boot.1)) }),
+    releasing: option.map(state.releasing, retain),
+    checkpointing: option.map(state.checkpointing, retain),
+  )
+}
+
+/// A kernel upgrade starts with no waiters. A new boot starts with the work
+/// that requested it. Later arrivals share the attempt.
+pub fn await_boot(
+  state: State(message),
+  work: Option(message),
+) -> State(message) {
+  let #(attempt, parked) = option.unwrap(state.booting, #(1, []))
+  let parked = case work {
+    Some(work) -> park_once(parked, work)
+    None -> parked
+  }
+  State(..state, booting: Some(#(attempt, parked))) |> announce
+}
+
+pub fn take_boot_work(
+  state: State(message),
+) -> #(State(message), List(message)) {
+  let #(_, parked) = option.unwrap(state.booting, #(0, []))
+  #(State(..state, booting: None), parked)
+}
+
+pub fn publish_title(state: State(message), title: String) -> State(message) {
+  let state = State(..state, info: session_info.Info(..state.info, title:))
+  let base = "/sessions/" <> state.info.id
+  bus.invalidate(["/sessions", base], [state.info.id], False)
+  invalidate(state, view.StaleSession, base)
+}
+
+/// Invalidate a title result still on its way from a worker.
+pub fn advance_title_revision(state: State(message)) -> State(message) {
+  State(..state, title_revision: state.title_revision + 1)
+}
+
+/// Invalidate every timer armed before this acquisition or model wait.
+pub fn advance_rest_token(state: State(message)) -> State(message) {
+  State(..state, rest_token: state.rest_token + 1)
 }
 
 /// What a turn composes from: the held kernel's, else the released one's,

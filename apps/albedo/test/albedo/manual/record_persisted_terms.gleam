@@ -12,12 +12,12 @@
 
 import albedo/kernel as python
 import albedo/kernel/cell_codec
-import albedo/kernel/cell_status
-import albedo/session/turn
-import albedo/storage/operations
+import albedo/kernel/protocol/cell_status
+import albedo/records/storage/operations
+import albedo/records/storage/submission
 import albedo_bytes/term_codec
-import albedo_ext_mcp/catalogue
-import albedo_ext_mcp/skills
+import albedo_ext_mcp/catalog/catalogue
+import albedo_ext_mcp/catalog/skills
 import albedo_ext_memory/files as memory_files
 import albedo_file
 import albedo_model as types
@@ -63,11 +63,11 @@ fn submissions() -> Nil {
   let inline = inline_image()
   let file = operations.FileMetadata("notes.txt", 12)
   let current =
-    turn.Submission(
+    submission.Submission(
       display: "look",
       text: "look at this",
       client_id: "client-1",
-      source: turn.Chat,
+      source: submission.Chat,
       images: [inline, inline],
       submission_id: Some("submission-1"),
       operation_id: Some("operation-1"),
@@ -75,14 +75,14 @@ fn submissions() -> Nil {
       files: [file],
       skill: None,
     )
-  write("submission", "chat-images", turn.encode(current))
+  write("submission", "chat-images", submission.encode(current))
   write(
     "submission",
     "mail-answer-skill",
-    turn.encode(
-      turn.Submission(
+    submission.encode(
+      submission.Submission(
         ..current,
-        source: turn.Mail("mail-1", letter.Answer(True)),
+        source: submission.Mail("mail-1", letter.Answer(True)),
         images: [],
         skill: Some(skills_catalog.Load(
           "review",
@@ -95,10 +95,10 @@ fn submissions() -> Nil {
   write(
     "submission",
     "mail-stopped",
-    turn.encode(
-      turn.Submission(
+    submission.encode(
+      submission.Submission(
         ..current,
-        source: turn.Mail(
+        source: submission.Mail(
           "mail-2",
           letter.Stopped("child", letter.CredentialRefused),
         ),
@@ -110,27 +110,29 @@ fn submissions() -> Nil {
   write(
     "submission",
     "mail-input",
-    turn.encode(
-      turn.Submission(
+    submission.encode(
+      submission.Submission(
         ..current,
-        source: turn.Mail("mail-3", letter.Input(letter.Editor)),
+        source: submission.Mail("mail-3", letter.Input(letter.Editor)),
         skill: Some(skills_catalog.Load("mine", skills_catalog.User, "/u")),
       ),
     ),
   )
   list.each(
     [
-      #("note", turn.Note("work")),
-      #("shell", turn.Shell("shell-1")),
-      #("job-wake", turn.JobWake),
-      #("continue", turn.Continue),
-      #("acp", turn.Acp),
+      #("note", submission.Note("work")),
+      #("shell", submission.Shell("shell-1")),
+      #("job-wake", submission.JobWake),
+      #("continue", submission.Continue),
+      #("acp", submission.Acp),
     ],
     fn(source) {
       write(
         "submission",
         source.0,
-        turn.encode(turn.Submission(..current, source: source.1, images: [])),
+        submission.encode(
+          submission.Submission(..current, source: source.1, images: []),
+        ),
       )
     },
   )
@@ -141,7 +143,7 @@ fn submissions() -> Nil {
     to_dynamic("legacy"),
     to_dynamic("legacy text"),
     to_dynamic("client-2"),
-    to_dynamic(turn.Chat),
+    to_dynamic(submission.Chat),
     to_dynamic([inline]),
     to_dynamic(Some("submission-2")),
     to_dynamic(None),
@@ -262,7 +264,7 @@ fn transcripts() -> Nil {
     "legacy-user-image-single",
     term_codec.encode(#(
       1,
-      tuple([
+      dynamic.array([
         to_dynamic(atom.create("user_image")),
         to_dynamic("one"),
         packed_image,
@@ -274,7 +276,7 @@ fn transcripts() -> Nil {
     "legacy-tool-output",
     term_codec.encode(#(
       1,
-      tuple([
+      dynamic.array([
         to_dynamic(atom.create("tool_output")),
         to_dynamic("call-3"),
         to_dynamic("old"),
@@ -349,7 +351,7 @@ fn cells() -> Nil {
     to_dynamic("2"),
     to_dynamic(True),
   ]
-  let ok = fn(fields) { term_codec.encode(#(1, Ok(tuple(fields)))) }
+  let ok = fn(fields) { term_codec.encode(#(1, Ok(dynamic.array(fields)))) }
   write(
     "cell",
     "legacy-8",
@@ -598,11 +600,8 @@ fn write(family: String, name: String, bytes: BitArray) -> Nil {
 }
 
 fn encode_tuple(fields: List(Dynamic)) -> BitArray {
-  term_codec.encode(tuple(fields))
+  term_codec.encode(dynamic.array(fields))
 }
-
-@external(erlang, "erlang", "list_to_tuple")
-fn tuple(fields: List(Dynamic)) -> Dynamic
 
 @external(erlang, "gleam_stdlib", "identity")
 fn to_dynamic(value: a) -> Dynamic

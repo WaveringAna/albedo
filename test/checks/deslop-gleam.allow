@@ -1,0 +1,13 @@
+# Existing architectural debt suppressed by `deslop-please --allow`.
+# Fixing an entry here never fails CI; new issues not listed here fail.
+shallow-module albedo_clock
+shallow-module albedo_env/albedo_env
+shallow-module albedo_json/albedo_json
+shallow-module albedo_model/albedo_model
+shallow-module albedo_ports/albedo_ports
+shallow-module albedo_sdk/albedo_sdk/compaction
+shallow-module albedo_sdk/albedo_sdk/settings
+wide-directory extensions/
+wide-directory packages/
+wide-directory packages/albedo_sdk/src/albedo_sdk/
+long-file packages/albedo_sdk/src/albedo_sdk/extension.gleam

@@ -4,7 +4,8 @@ An additive difference never blocks a rollback, so an older build still opens
 a home this checkout upgraded (see robot-docs/migrations.md, "Downgrades").
 Only a real older build shows that. The refusal of a home that records an
 unknown breaking migration is checked without a daemon: the daemon's check in
-apps/albedo/test/albedo/storage/migration_test.gleam and the CLI's message in
+apps/albedo/test/albedo/records/storage/migration/migration_test.gleam
+and the CLI's message in
 cli/internal/localdaemon/startup_test.go.
 """
 

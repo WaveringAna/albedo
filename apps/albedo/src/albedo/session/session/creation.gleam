@@ -2,10 +2,10 @@
 //// HTTP syntax validation belongs to http_api; resolution and effects belong
 //// to the registry. This module owns canonical intent and rejection policy.
 
-import albedo/acp/acp
-import albedo/refusal.{type Refusal}
-import albedo/session/side_question
-import albedo/storage/operations
+import albedo/assembly/acp/acp
+import albedo/platform/refusal.{type Refusal}
+import albedo/records/side_question
+import albedo/records/storage/operations
 import albedo_sdk/editor_mcp
 import albedo_sdk/prompts
 import albedo_sdk/store

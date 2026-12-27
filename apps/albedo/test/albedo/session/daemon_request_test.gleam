@@ -2,7 +2,7 @@
 //// application panics and disappearing actor handles must have different
 //// failure behavior.
 
-import albedo/http/request_guard
+import albedo/http/transport/request_guard
 import albedo_protect
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom.{type Atom}
@@ -72,7 +72,7 @@ pub fn closed_calls_name_albedos_frames_test() -> Nil {
     frame("albedo_protect", "rescue", 1),
     frame("albedo@session", "run", 1),
     frame("albedo_ext_demo@feature", "go", 1),
-    frame("albedo@http@request_guard", "http_request", 1),
+    frame("albedo@http@transport@request_guard", "http_request", 1),
     frame("test_caller", "caller", 0),
   ]
   assert request_guard.http_request(fn() {

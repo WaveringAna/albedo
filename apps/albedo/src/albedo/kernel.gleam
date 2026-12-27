@@ -1,15 +1,16 @@
 //// One trusted CPython process per session. POSIX, Python 3.15+.
 
-import albedo/kernel/cell_status.{type CellStatus}
 import albedo/kernel/driver
-import albedo/kernel/environment
+import albedo/kernel/driver/owner as driver_owner
+import albedo/kernel/execution/state_file
 import albedo/kernel/link
-import albedo/kernel/python_tree
-import albedo/kernel/restart_log
-import albedo/kernel/spare
-import albedo/kernel/state_file
-import albedo/kernel/supervision.{type Remote, Remote}
-import albedo/kernel/wire
+import albedo/kernel/process/restart_log
+import albedo/kernel/process/spare
+import albedo/kernel/process/supervision.{type Remote, Remote}
+import albedo/kernel/protocol/cell_status.{type CellStatus}
+import albedo/kernel/protocol/wire
+import albedo/platform/host/environment
+import albedo/platform/host/python_tree
 import albedo/workspace/ssh
 import albedo_bytes/ids
 import albedo_clock
@@ -152,7 +153,7 @@ pub type Outcome {
 }
 
 fn start_native(boot: driver.Boot) -> Result(Kernel, Error) {
-  driver.start(boot) |> result.map_error(from_driver)
+  driver_owner.start(boot) |> result.map_error(from_driver)
 }
 
 /// A soft interrupt preserves variables; a forced stop returns Lost.
@@ -238,7 +239,7 @@ fn run(
           code:,
           durable:,
           max_edge: types.max_image_edge,
-          text_only: images.max_images == Some(0),
+          text_only: !types.takes_pictures(images),
           media: images.media,
           max_fps: images.fidelity.max_fps,
           clip_room: int.max(clip_room, 0),
@@ -455,10 +456,6 @@ pub fn interrupt(kernel: Kernel) -> Nil {
 /// End the kernel and every process group it owns. An error names what survived.
 pub fn stop(kernel: Kernel) -> Result(Nil, String) {
   driver.stop(kernel)
-}
-
-fn stop_jobs(kernel: Kernel) -> Result(List(String), String) {
-  driver.stop_jobs(kernel)
 }
 
 fn stop_recorded_native(
@@ -728,18 +725,6 @@ fn paths() -> Result(#(String, String), Error) {
   })
 }
 
-/// The last python tree a fresh local kernel started cleanly from, saved
-/// under the home, when it differs from the daemon's tree as it reads now.
-fn fallback_paths() -> Result(#(String, String), Nil) {
-  python_tree.fallback_paths()
-}
-
-/// Seconds a kernel outlives its last attach: ALBEDO_KERNEL_GRACE_SECONDS,
-/// else an hour.
-fn grace() -> Int {
-  environment.grace()
-}
-
 /// How `open` came by the session's kernel.
 pub type Opened {
   /// The recorded kernel answered: its namespace is the one the session left.
@@ -895,7 +880,7 @@ fn fallback_booter(
   case location.parse(cwd) {
     Ok(location.Remote(..)) -> Error(Nil)
     _ -> {
-      use found <- result.try(fallback_paths())
+      use found <- result.try(python_tree.fallback_paths())
       use #(modules, runs, boot) <- result.map(
         booter_with_spare(store, cwd, host, modules, None, Ok(found))
         |> result.replace_error(Nil),
@@ -1058,7 +1043,7 @@ fn recorded_boot(
     run_dir: record.run_dir,
     kernel: record.kernel,
     token: record.token,
-    grace: grace(),
+    grace: environment.grace(),
     out_seq: record.out_seq,
     owned: record.owned,
     session: record.session,
@@ -1249,7 +1234,7 @@ pub fn upgrade(
       validated |> result.map_error(fn(error) { UpgradeFailure(error, []) }),
     )
     use stopped <- result.try(
-      stop_jobs(old)
+      driver.stop_jobs(old)
       |> result.map_error(fn(reason) { UpgradeFailure(Unavailable(reason), []) }),
     )
     use _ <- result.try(

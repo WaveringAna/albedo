@@ -324,6 +324,10 @@ fn unused_five(_: a, _: b, _: c, _: d, _: e) -> Result(value, String) {
   Error("unused")
 }
 
+fn empty_rows(_: a, _: b) -> Result(List(row), String) {
+  Ok([])
+}
+
 fn fixture_tables() -> core_tables.Tables {
   core_tables.Tables(
     sessions: core_tables.Sessions(
@@ -378,12 +382,12 @@ fn fixture_tables() -> core_tables.Tables {
       payloads: unused_four,
     ),
     mail: core_tables.Mail(
-      statuses: fn(_, _) { Ok([]) },
-      queued: fn(_, _) { Ok([]) },
+      statuses: empty_rows,
+      queued: empty_rows,
       filed: fn(_, _, _, _, _) { Ok([]) },
-      unfiled_recipients: fn(_, _) { Ok([]) },
+      unfiled_recipients: empty_rows,
       file: fn(_, _, _) { Ok(Nil) },
-      requested: fn(_, _) { Ok([]) },
+      requested: empty_rows,
       open_counts: unused_two,
     ),
     images: core_tables.Images(payload: unused_two, insert: fn(_, _) { Ok(Nil) }),

@@ -41,6 +41,7 @@ import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import gleam/string_tree.{type StringTree}
 
 /// A streaming HTTP connection owned by the process that opened it.
@@ -1317,7 +1318,7 @@ fn header_decoder() -> decode.Decoder(#(String, String)) {
 /// an atom and the rest with a binary.
 fn header_name() -> decode.Decoder(String) {
   decode.one_of(decode.map(atom.decoder(), atom.to_string), [raw_text()])
-  |> decode.map(lowercase)
+  |> decode.map(string.lowercase)
 }
 
 /// Header bytes as text. A header that is not UTF-8 makes the response
@@ -1380,9 +1381,6 @@ fn binary_to_list(text: String) -> Charlist
 
 @external(erlang, "io_lib", "format")
 fn io_lib_format(format: String, arguments: List(Dynamic)) -> Dynamic
-
-@external(erlang, "string", "lowercase")
-fn lowercase(text: String) -> String
 
 @external(erlang, "inet", "parse_address")
 fn parse_address(host: Charlist) -> Result(Dynamic, Dynamic)

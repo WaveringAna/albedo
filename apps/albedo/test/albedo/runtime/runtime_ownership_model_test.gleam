@@ -12,8 +12,8 @@
 //// owned extension starts, so "alive" is the process itself.
 //// `runtime_ownership_test` keeps the kill points a sequence cannot reach.
 
-import albedo/composition/extensions
-import albedo/composition/selection
+import albedo/assembly/composition/extensions
+import albedo/assembly/composition/selection
 import albedo/runtime
 import albedo/runtime/admission
 import albedo/runtime/ownership_support

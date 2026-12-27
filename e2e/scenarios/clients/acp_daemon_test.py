@@ -4,7 +4,7 @@ without the editor's attachment with acp_owned or attachment_lost.
 
 The declaration is read from the OpenAPI document and checked against every
 route the assembled daemon serves, so a new route that skips the guard fails
-here. The guard's own table is apps/albedo/test/albedo/acp; the adapter's
+here. The guard's own table is apps/albedo/test/albedo/assembly/acp; the adapter's
 journeys are acp_test.py.
 """
 

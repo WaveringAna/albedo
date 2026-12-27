@@ -137,7 +137,7 @@ the child's workspace inside the checkout. See
 ## Filter sessions by worktree
 
 The
-[`worktree` predicate](../apps/albedo/src/albedo/session/session_collection/sql/worktree_predicate.sql)
+[`worktree` predicate](../apps/albedo/src/albedo/session/registry/session_collection/sql/worktree_predicate.sql)
 matches sessions at a recorded checkout's `workspace`, `path`, subdirectories,
 or under `$ALBEDO_HOME/wt/<repo>/<checkout>` even after removal.
 `GET /sessions?worktree=true` lists matching sessions and `false` lists others.

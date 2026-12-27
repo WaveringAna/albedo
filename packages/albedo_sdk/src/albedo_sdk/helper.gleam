@@ -111,7 +111,7 @@ pub fn run_capped(
     process.new_selector()
     |> process.select(reply)
     |> process.select_specific_monitor(owned, fn(down) {
-      StartFailed(describe(exit_term(down.reason)))
+      StartFailed(albedo_protect.describe(exit_term(down.reason)))
     })
     |> process.selector_receive_forever
   process.demonitor_process(owned)
@@ -275,7 +275,7 @@ fn collect(
       unless_overflowed(
         collected,
         cleanup_failed,
-        StartFailed(describe(reason)),
+        StartFailed(albedo_protect.describe(reason)),
       )
     Ok(Other) -> collect(port, caller, collected, cap, deadline)
   }
@@ -320,11 +320,11 @@ fn settle(
           unless_overflowed(
             collected,
             cleanup_failed,
-            StartFailed(describe(reason)),
+            StartFailed(albedo_protect.describe(reason)),
           )
       }
     Error(Nil) -> {
-      close(port)
+      albedo_ports.close(port)
       unless_overflowed(
         collected,
         cleanup_failed,
@@ -343,15 +343,7 @@ fn exit_term(reason: process.ExitReason) -> Dynamic {
   }
 }
 
-fn describe(reason: Dynamic) -> String {
-  albedo_protect.describe(reason)
-}
-
 /// Writes `data` to the port. A closed port is an error naming why.
 fn command(port: Port, data: BitArray) -> Result(Nil, String) {
   albedo_ports.send(port, bytes_tree.from_bit_array(data))
-}
-
-fn close(port: Port) -> Nil {
-  albedo_ports.close(port)
 }

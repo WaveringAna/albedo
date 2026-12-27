@@ -7,7 +7,7 @@
 //// the stored rows before and after, over small generated homes where
 //// origins, their worktrees, and groups overlap often.
 
-import albedo/history/conversation
+import albedo/records/history/conversation
 import albedo/runtime
 import albedo_ext_links/ledger
 import albedo_ext_links/legacy

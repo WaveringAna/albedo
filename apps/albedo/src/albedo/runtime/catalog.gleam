@@ -1,15 +1,15 @@
 //// Fresh native discovery. Reading it does not prepare a kernel or invoke a command.
 
-import albedo/composition/capability_catalog
-import albedo/composition/selection
-import albedo/composition/shelves
+import albedo/assembly/composition/capability_catalog
+import albedo/assembly/composition/selection
+import albedo/assembly/composition/shelves
 import albedo/generated/sql/runtime/catalog_sql
-import albedo/history/conversation
-import albedo/refusal
-import albedo/session/session_configuration
-import albedo/settings/capability_preferences
-import albedo/settings/composition
-import albedo/storage/session_prompts
+import albedo/platform/refusal
+import albedo/platform/settings/capability_preferences
+import albedo/platform/settings/composition
+import albedo/records/history/conversation
+import albedo/records/storage/sessions/session_configuration
+import albedo/records/storage/sessions/session_prompts
 import albedo/workspace/instruction_files
 import albedo/workspace/project_files
 import albedo/workspace/worktree

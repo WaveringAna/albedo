@@ -4,9 +4,9 @@
 //// in-process test can send, and read the held actors' mailboxes.
 
 import albedo/session
-import albedo/support/poll as test_poll
 import albedo_clock
 import albedo_process/actor_call
+import albedo_property/poll as test_poll
 import albedo_protect
 import albedo_sdk/store.{type Store}
 import gleam/dynamic.{type Dynamic}
@@ -21,7 +21,6 @@ import gleam/string
 /// An actor operation `start` runs off the test process.
 pub type Kind {
   Awaited
-  Capture
   Release
   Unload
 }
@@ -33,11 +32,6 @@ pub type Tag {
   Reset
   Delete
   WorkspaceReset
-}
-
-/// Readers held open until `release_readers`.
-pub opaque type Gate {
-  Gate(release: Subject(Nil))
 }
 
 pub fn suspend(pid: Pid) -> Nil {
@@ -57,7 +51,6 @@ pub fn start(
 ) -> Nil {
   process.spawn(fn() {
     let outcome = case kind {
-      Capture -> string.inspect(session.capture(session))
       Unload -> string.inspect(actor.call(session, 30_000, session.Unload))
       Release ->
         string.inspect(
@@ -109,50 +102,25 @@ pub fn announce(session: session.Session) -> Nil {
   process.send(session, session.KernelJobs)
 }
 
-/// Occupies every reader in `ledger`'s pool with an open snapshot until
-/// `release_readers` is called on the returned gate.
-pub fn hold_readers(ledger: Store) -> Gate {
+/// Hold the single capture loan, not the ordinary readers a mutation uses.
+pub fn with_capture_held(ledger: Store, run: fn() -> a) -> a {
   let held = process.new_subject()
   process.spawn(fn() {
-    let entered = process.new_subject()
-    list.each(list.repeat(Nil, 4), fn(_) {
-      process.spawn(fn() {
-        store.snapshot(ledger, fn(_) {
-          // The callback may run in a pool process; release where it runs.
-          let release = process.new_subject()
-          process.send(entered, release)
-          let _ = process.receive(release, 60_000)
-          Nil
-        })
-      })
-    })
-    let readers =
-      list.map(list.repeat(Nil, 4), fn(_) { process.receive_forever(entered) })
+    use _ <- store.capture_snapshot(ledger)
     let release = process.new_subject()
     process.send(held, release)
-    process.receive_forever(release)
-    list.each(readers, process.send(_, Nil))
+    let _ = process.receive(release, 60_000)
+    Nil
   })
   let assert Ok(release) = process.receive(held, 10_000)
-    as "the readers were not held"
-  Gate(release)
+    as "the capture reader was not held"
+  use <- albedo_protect.finally(after: fn() { process.send(release, Nil) })
+  run()
 }
 
-pub fn release_readers(gate: Gate) -> Nil {
-  process.send(gate.release, Nil)
-}
-
-/// Waits until a session or runtime call waits for a reader.
-pub fn wait_capture() -> Nil {
-  use <- wait("no session or runtime call waited for a reader")
-  list.any(processes(), fn(pid) {
-    let modules = stack_modules(pid)
-    list.contains(modules, "albedo_sqlite@readers")
-    && {
-      list.contains(modules, "albedo@session")
-      || list.contains(modules, "albedo@runtime")
-    }
-  })
+pub fn wait_reader(caller: Pid) -> Nil {
+  use <- wait("the capture caller did not wait for a reader")
+  list.contains(stack_modules(caller), "albedo_sqlite@readers")
 }
 
 /// Four capture loans queued behind a mutation that snapshots ordinary

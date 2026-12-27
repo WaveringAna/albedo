@@ -12,20 +12,18 @@
 //// `binary` and `string` modules do, so the verdict matches across releases.
 
 import albedo_bytes/scalars
-import albedo_bytes/term
 import albedo_json/fields
 import albedo_model.{type ReplayItem}
 import albedo_model/replay
 import gleam/bit_array
 import gleam/bool
-import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom
 import gleam/list
 import gleam/result
 import gleam/string
 
-/// The kernel's cell tool, `albedo/kernel/tool.name`, whose calls
+/// The kernel's cell tool, `albedo/kernel/execution/tool.name`, whose calls
 /// the repair reads.
 const tool = "python"
 
@@ -42,7 +40,7 @@ pub fn replay_item(item: ReplayItem) -> ReplayItem {
 pub fn repair(input: Dynamic) -> Result(Dynamic, Nil) {
   use code <- result.try(fields.string(input, "code"))
   use <- fields.require(python_source(code))
-  put(input, "code", dynamic.string(elided_code(code)))
+  fields.put(input, "code", dynamic.string(elided_code(code)))
 }
 
 /// Whether a python cell's source shows token-stream corruption: null bytes,
@@ -241,13 +239,6 @@ fn binary_part(text: String, start: Int, length: Int) -> String
 
 @external(erlang, "binary", "match")
 fn binary_match(subject: String, pattern: String) -> Dynamic
-
-fn put(object: Dynamic, key: String, value: Dynamic) -> Result(Dynamic, Nil) {
-  use map <- result.map(
-    fields.object_fields(object) |> result.replace_error(Nil),
-  )
-  term.to_dynamic(dict.insert(map, key, value))
-}
 
 fn trim(text: String, direction: Direction, characters: String) -> String {
   string_trim(text, direction, string.to_utf_codepoints(characters))

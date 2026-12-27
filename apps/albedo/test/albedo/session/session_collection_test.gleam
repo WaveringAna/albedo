@@ -4,9 +4,9 @@
 //// `wt/<repo>/<checkout>` layout after the record is gone. The pinned filter
 //// combines with it.
 
+import albedo/runtime/services/core_store
 import albedo/session/registry
-import albedo/session/session_collection.{type Filter}
-import albedo/storage/core_store
+import albedo/session/registry/session_collection.{type Filter}
 import albedo/support/store_fixture
 import albedo/workspace/worktree
 import albedo_property

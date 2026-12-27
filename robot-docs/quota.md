@@ -3,9 +3,9 @@
 The daemon polls supported accounts for provider-reported quota readings. These
 readings are separate from the token usage recorded for
 [provider requests](provider-requests.md).
-[`quota.gleam`](../apps/albedo/src/albedo/accounts/quota.gleam) owns discovery,
-storage, and queries, and runs the schedule decided by
-[`quota_schedule.gleam`](../apps/albedo/src/albedo/accounts/quota_schedule.gleam).
+[`quota.gleam`](../apps/albedo/src/albedo/platform/accounts/quota.gleam) owns
+discovery, storage, and queries, and runs the schedule decided by
+[`quota_schedule.gleam`](../apps/albedo/src/albedo/platform/accounts/quota_schedule.gleam).
 The schedule is pure. The poller passes each tick, discovery event, and finished
 poll with the current time to the schedule, then starts the discovery and polls
 that the schedule returns. Keep scheduling rules in `quota_schedule.gleam`, not
@@ -22,7 +22,7 @@ then asks the source of the extension each saved profile names for that
 profile's target. A target includes a provider, a non-secret account label, and
 credentials for the fetch. Discovery and individual polls run outside the poller
 actor. See
-[`enumerate` and `run_effect`](../apps/albedo/src/albedo/accounts/quota.gleam),
+[`enumerate` and `run_effect`](../apps/albedo/src/albedo/platform/accounts/quota.gleam),
 [provider contributions](plugins.md#provider-account-and-profile-contributions),
 and [authentication](auth.md).
 
@@ -48,9 +48,9 @@ based on the ordinary interval, with the exponent capped at six and the wait
 capped at one hour. When discovery removes an account, its in-flight poll can
 finish and record its reading. Only accounts still listed by discovery are
 scheduled again. See
-[`load_settings` and `is_busy`](../apps/albedo/src/albedo/accounts/quota.gleam),
+[`load_settings` and `is_busy`](../apps/albedo/src/albedo/platform/accounts/quota.gleam),
 and
-[`tick`, `polled`, and `wait_seconds`](../apps/albedo/src/albedo/accounts/quota_schedule.gleam).
+[`tick`, `polled`, and `wait_seconds`](../apps/albedo/src/albedo/platform/accounts/quota_schedule.gleam).
 
 ## Readings
 
@@ -63,18 +63,18 @@ reset of a window at 100 percent and never clears a mark (see
 
 The recorded reading is the provider report, not an independently measured
 balance. See
-[`run` and `record`](../apps/albedo/src/albedo/accounts/quota.gleam).
+[`run` and `record`](../apps/albedo/src/albedo/platform/accounts/quota.gleam).
 
 ## Reading them back
 
-[`latest`](../apps/albedo/src/albedo/accounts/quota.gleam) returns the latest
-row for each account, provider, and limit. It suppresses an empty-limit error
-row after a newer real limit reading for that account and provider. `history`
-returns newest-first rows with an ID cursor and can filter a provider, account,
-and limit trail.
-[`http_resources`](../apps/albedo/src/albedo/http/http_resources.gleam) serves
-them as `GET /usage/quota` and `GET /usage/quota/history`; the `GET /server`
-handshake carries neither.
+[`latest`](../apps/albedo/src/albedo/platform/accounts/quota.gleam) returns the
+latest row for each account, provider, and limit. It suppresses an empty-limit
+error row after a newer real limit reading for that account and provider.
+`history` returns newest-first rows with an ID cursor and can filter a provider,
+account, and limit trail.
+[`http_resources`](../apps/albedo/src/albedo/http/configuration/http_resources.gleam)
+serves them as `GET /usage/quota` and `GET /usage/quota/history`; the
+`GET /server` handshake carries neither.
 
 ## Related pages
 

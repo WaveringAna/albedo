@@ -431,13 +431,10 @@ fn client_command(text: String) -> Result(String, String) {
     Ok(kind) ->
       case list.contains(client_commands, kind) {
         True -> Ok(kind)
-        False -> Error("unsupported browser command: " <> take(kind, 32))
+        // Enough of an unknown name to tell a client what it sent.
+        False ->
+          Error("unsupported browser command: " <> scalars.take(kind, 32))
       }
     Error(_) -> Error("a browser command is a JSON object with a type")
   }
-}
-
-/// Enough of an unknown name to tell a client what it sent.
-fn take(text: String, limit: Int) -> String {
-  scalars.take(text, limit)
 }

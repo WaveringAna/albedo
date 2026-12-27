@@ -175,13 +175,13 @@ on each save and load, preserving the pickle fallback when dill is unavailable.
 
 ## State expiry
 
-[`state_expiry.expired`](../apps/albedo/src/albedo/storage/state_expiry.gleam)
+[`state_expiry.expired`](../apps/albedo/src/albedo/records/storage/state_expiry.gleam)
 selects sessions whose last assistant activity has passed retention, with no
 observed live kernel or running session. A missing activity timestamp does not
 qualify. [`server.main`](../apps/albedo/src/albedo/lifecycle/server.gleam)
 configures retention through `ALBEDO_STATE_EXPIRY_SECONDS`.
 
-[`maintenance.expire`](../apps/albedo/src/albedo/lifecycle/maintenance.gleam)
+[`maintenance.expire`](../apps/albedo/src/albedo/session/registry/maintenance.gleam)
 protects captured owners whose status observation failed. An uncertain
 observation must not authorize deletion. Loaded sessions delete their own
 expired state through
@@ -191,7 +191,7 @@ for a kernel or work that uses one because the sweep's earlier report can become
 stale.
 
 The
-[state file reclaimer](../apps/albedo/src/albedo/lifecycle/maintenance.gleam)
+[state file reclaimer](../apps/albedo/src/albedo/session/registry/maintenance.gleam)
 handles expired unloaded sessions and a separate orphan policy. Orphans are
 state files for IDs absent from the known-session list, with a file modification
 time at least one day old. This policy is distinct from session activity
@@ -203,12 +203,12 @@ directory using its own modification time when the state file is absent.
 ## Saved pastes and uploads
 
 Long pastes and uploaded chat files live under `$ALBEDO_HOME/pastes/<session>/`.
-[`maintenance.prune_pastes`](../apps/albedo/src/albedo/lifecycle/maintenance.gleam)
+[`maintenance.prune_pastes`](../apps/albedo/src/albedo/session/registry/maintenance.gleam)
 runs during the same expiry sweep and uses the same
 `ALBEDO_STATE_EXPIRY_SECONDS` retention.
-[`pastes.prune`](../apps/albedo/src/albedo/attachments/pastes.gleam) deletes
-each regular file whose modification time is older than the retention, then
-removes empty session folders.
+[`pastes.prune`](../apps/albedo/src/albedo/records/attachments/pastes.gleam)
+deletes each regular file whose modification time is older than the retention,
+then removes empty session folders.
 
 This policy uses file age, not session activity. An active conversation does not
 keep an old upload. A transcript can still name a file that has been deleted, so

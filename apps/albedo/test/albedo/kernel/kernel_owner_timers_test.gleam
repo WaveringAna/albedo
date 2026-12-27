@@ -5,9 +5,10 @@
 //// so these drive the real loop with a hand-built state.
 
 import albedo/kernel/driver
+import albedo/kernel/driver/owner as driver_owner
 import albedo/kernel/kernel_link_fixture
 import albedo/kernel/link
-import albedo/kernel/supervision
+import albedo/kernel/process/supervision
 import albedo/workspace/ssh
 import albedo_clock
 import gleam/dict
@@ -50,7 +51,7 @@ fn waiting(listener: Subject(Heard)) -> driver.State {
 }
 
 fn serving(state: fn() -> driver.State) -> process.Pid {
-  process.spawn_unlinked(fn() { driver.serve(state()) })
+  process.spawn_unlinked(fn() { driver_owner.serve(state()) })
 }
 
 /// Every message before this answer has been handled, or the driver is

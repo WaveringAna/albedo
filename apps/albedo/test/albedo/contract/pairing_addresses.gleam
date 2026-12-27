@@ -14,8 +14,8 @@
 //// checks the values the daemon ships instead of copies of them.
 
 import albedo/contract/peer
-import albedo/lifecycle/iroh_relay
-import albedo/lifecycle/pairing
+import albedo/http/iroh/iroh_relay
+import albedo/http/iroh/pairing
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json.{type Json}

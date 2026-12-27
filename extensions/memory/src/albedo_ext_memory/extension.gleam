@@ -16,7 +16,7 @@ import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, None}
+import gleam/option.{None}
 import gleam/result
 
 pub fn extension() -> extension.Extension {
@@ -40,7 +40,7 @@ pub fn extension() -> extension.Extension {
         let extension.Preparation(storage: scope, origins:, workspace:, ..) =
           preparation
         let own = links.origin(scope, origins, workspace)
-        use context <- result.try(load(links.group(scope, origins, own)))
+        use context <- result.try(files.load(links.group(scope, origins, own)))
         Ok(
           extension.Managed(..extension.empty(), context: context, routes: [
             #("memory", fn(context: host.Context, method, args) {
@@ -81,7 +81,7 @@ fn handle(
   case method {
     "memory.read" -> {
       use _ <- result.try(rpc.fields(args, [], "memory.read takes no arguments"))
-      read(own) |> result.map(json.string)
+      files.read(own) |> result.map(json.string)
     }
     "memory.read_versioned" -> {
       use _ <- result.try(rpc.fields(
@@ -89,7 +89,7 @@ fn handle(
         [],
         "memory.read_versioned takes no arguments",
       ))
-      use #(content, revision) <- result.try(read_versioned(own))
+      use #(content, revision) <- result.try(files.read_versioned(own))
       Ok(
         json.object([
           #("text", json.string(content)),
@@ -97,7 +97,7 @@ fn handle(
         ]),
       )
     }
-    "memory.save" -> text("text") |> result.try(save(own, _)) |> path
+    "memory.save" -> text("text") |> result.try(files.save(own, _)) |> path
     "memory.save_checked" -> {
       let decoder = {
         use text <- decode.field("text", decode.string)
@@ -114,7 +114,7 @@ fn handle(
         decoder,
         "expected text and revision",
       ))
-      save_checked(own, content, revision) |> written
+      files.save_checked(own, content, revision) |> written
     }
     "memory.edit" -> {
       let decoder = {
@@ -133,7 +133,7 @@ fn handle(
         decoder,
         "expected old, new and revision",
       ))
-      edit(own, old, new, revision) |> written
+      files.edit(own, old, new, revision) |> written
     }
     "memory.restore" -> {
       use revision <- result.try(rpc.args(
@@ -142,9 +142,9 @@ fn handle(
         decode.field("revision", decode.string, decode.success),
         "expected revision",
       ))
-      restore(own, revision) |> written
+      files.restore(own, revision) |> written
     }
-    "memory.append" -> text("text") |> result.try(append(own, _)) |> path
+    "memory.append" -> text("text") |> result.try(files.append(own, _)) |> path
     "memory.journal" -> {
       let decoder = {
         use date <- decode.field("date", decode.string)
@@ -157,7 +157,7 @@ fn handle(
         decoder,
         "expected date and text",
       ))
-      journal(own, date, entry) |> path
+      files.journal(own, date, entry) |> path
     }
     "memory.documents" -> {
       use _ <- result.try(rpc.fields(
@@ -165,7 +165,7 @@ fn handle(
         [],
         "memory.documents takes no arguments",
       ))
-      use #(found, truncated) <- result.map(documents(group))
+      use #(found, truncated) <- result.map(files.documents(group))
       json.object([
         #(
           "documents",
@@ -200,64 +200,6 @@ fn written(result: Result(files.Written, String)) -> Result(json.Json, String) {
       #("previous", json.string(previous)),
     ]),
   )
-}
-
-fn load(group: List(String)) -> Result(String, String) {
-  files.load(group)
-}
-
-fn read(workspace: String) -> Result(String, String) {
-  files.read(workspace)
-}
-
-fn read_versioned(workspace: String) -> Result(#(String, String), String) {
-  files.read_versioned(workspace)
-}
-
-fn save(workspace: String, text: String) -> Result(String, String) {
-  files.save(workspace, text)
-}
-
-fn save_checked(
-  workspace: String,
-  text: String,
-  revision: Option(String),
-) -> Result(files.Written, String) {
-  files.save_checked(workspace, text, revision)
-}
-
-fn edit(
-  workspace: String,
-  old: String,
-  new: String,
-  revision: Option(String),
-) -> Result(files.Written, String) {
-  files.edit(workspace, old, new, revision)
-}
-
-fn restore(
-  workspace: String,
-  revision: String,
-) -> Result(files.Written, String) {
-  files.restore(workspace, revision)
-}
-
-fn append(workspace: String, text: String) -> Result(String, String) {
-  files.append(workspace, text)
-}
-
-fn journal(
-  workspace: String,
-  date: String,
-  text: String,
-) -> Result(String, String) {
-  files.journal(workspace, date, text)
-}
-
-fn documents(
-  group: List(String),
-) -> Result(#(List(#(String, String, String)), Bool), String) {
-  files.documents(group)
 }
 
 /// Reads this workspace's memory only, without checking its working directory.

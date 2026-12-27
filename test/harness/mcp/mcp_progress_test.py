@@ -8,7 +8,8 @@ or leaves a cancelled cell's call running on the server because the daemon was
 never asked to cancel it. A stub host reaches the binding's logic, and a real
 kernel over stdio the frames it trades with the daemon; the daemon's
 forwarding, rate limit, and cancellation of the request belong to
-apps/albedo/test/albedo/composition/mcp_call_test.gleam, mcp_conformance_test
+apps/albedo/test/albedo/assembly/composition/mcp/mcp_call_test.gleam,
+mcp_conformance_test
 and extensions/mcp/test.
 """
 

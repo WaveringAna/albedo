@@ -216,26 +216,13 @@ fn read(
     _ -> refresh(config, context, history, evicted, canonical, cut, saved)
   })
   let sizing = context.sizing
-  let note = option.map(saved, fn(saved) { handoff(saved.text) })
-  Ok(fn(prepared: compaction.Prepared) {
-    let rows = case note {
-      Some(input) -> {
-        let #(folds, rest) = list.split(prepared.rows, prepared.folds)
-        list.append(folds, [row.wrote(input), ..rest])
-      }
-      None -> prepared.rows
-    }
-    compaction.Prepared(
-      ..prepared,
-      rows:,
-      observation: option.map(prepared.observation, describe(
-        _,
-        sizing,
-        saved,
-        failure,
-      )),
-    )
-  })
+  let rows = case saved {
+    Some(saved) -> [row.wrote(handoff(saved.text))]
+    None -> []
+  }
+  Ok(
+    compaction.add_after_folds(_, rows, fn() { detail(sizing, saved, failure) }),
+  )
 }
 
 fn refresh(
@@ -440,13 +427,13 @@ fn handoff(text: String) -> types.Input {
   ))
 }
 
-fn describe(
-  observation: compaction.Observation,
+/// What the observation says about the notes in the request.
+fn detail(
   sizing: compaction.Sizing,
   saved: Option(Saved),
   failure: Option(String),
-) -> compaction.Observation {
-  let detail = case failure, saved {
+) -> String {
+  case failure, saved {
     Some(reason), _ -> "; notes refresh failed: " <> reason
     None, Some(Saved(text:, ..)) -> {
       let notes = size.total(compaction.size_inputs(sizing, [handoff(text)]))
@@ -457,7 +444,6 @@ fn describe(
     }
     None, None -> ""
   }
-  compaction.Observation(..observation, source: observation.source <> detail)
 }
 
 fn load(

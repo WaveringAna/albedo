@@ -7,12 +7,12 @@
 //// teardown that ends after the deadline still closes the store. All need a
 //// runtime or its store writer, which no package test has.
 
-import albedo/lifecycle/drain
 import albedo/runtime
 import albedo/runtime/boot
+import albedo/runtime/services/core_store
 import albedo/runtime/state as runtime_state
 import albedo/session/registry
-import albedo/storage/core_store
+import albedo/session/registry/drain
 import albedo/support/store_fixture
 import albedo/support/writer_step
 import albedo_clock

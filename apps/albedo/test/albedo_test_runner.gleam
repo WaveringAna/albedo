@@ -20,23 +20,23 @@ const timed = [
   "albedo@runtime@runtime_test",
   // Stops runtimes against deadlines of about a second with storage held.
   "albedo@runtime@runtime_stop_test",
-  "albedo@composition@stream_http_test",
+  "albedo@assembly@composition@request@stream_http_test",
   // Writes a sealed extension cache, which swaps HOME, PATH and TMPDIR.
-  "albedo@composition@extension_cache_test",
-  "albedo@composition@github_copilot_sign_in_test",
-  "albedo@composition@opencode_go_sign_in_test",
+  "albedo@assembly@composition@extensions@extension_cache_test",
+  "albedo@assembly@composition@providers@github_copilot_sign_in_test",
+  "albedo@assembly@composition@providers@opencode_go_sign_in_test",
   // Installs a VM-wide sqlight:query/4 trace also used by retrieval benchmarks.
-  "albedo@composition@webhooks_test",
+  "albedo@assembly@composition@messaging@webhooks_test",
   // Both count transcript_codec:unpack calls through a VM-wide trace pattern;
   // either one's cleanup clears the other's pattern mid-count.
-  "albedo@composition@lcm_preparation_test",
-  "albedo@composition@retrieval_performance_test",
+  "albedo@assembly@composition@history@lcm_preparation_test",
+  "albedo@assembly@composition@history@retrieval_performance_test",
   // Counts the VM's atoms, which other suites may create meanwhile.
-  "albedo@accounts@oauth_test",
+  "albedo@platform@accounts@oauth_test",
   // Puts a fake ffmpeg first on PATH.
   "albedo@runtime@media_copies_test",
   // swaps HOME and NEXUS_CLI for the whole VM, which parallel suites would see.
-  "albedo@composition@nexus_sign_in_test",
+  "albedo@assembly@composition@providers@nexus_sign_in_test",
 ]
 
 /// An eunit test set, encoding as `{inorder, Modules}` and

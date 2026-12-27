@@ -144,6 +144,32 @@ fn budget() -> Budget {
 /// Backoff when every account is briefly limited: about a minute in all.
 const waits = [4000, 8000, 15_000, 30_000]
 
+/// Features the provider declares when resolving a route. Runtime policy, such
+/// as the selected effort and catalog limits, applies after resolution.
+pub type Features {
+  Features(
+    images: types.ImageLimits,
+    output: extension.OutputCeiling,
+    cache_marks: fn(types.Request) -> List(types.CacheMark),
+    count: Option(fn(types.Request) -> Result(Int, types.Error)),
+    files: Option(extension.Files),
+    keeps_threads: Bool,
+  )
+}
+
+/// By default the runtime sets the output ceiling and the provider manages
+/// its own cache. The route has no count endpoint, file store or threads.
+pub fn defaults() -> Features {
+  Features(
+    images: types.any_images,
+    output: extension.NoCeiling,
+    cache_marks: fn(_) { [] },
+    count: None,
+    files: None,
+    keeps_threads: False,
+  )
+}
+
 /// An upstream that rotates through `pool` starting from `first`. `explain`
 /// is given the account the failing attempt went to, not necessarily `first`;
 /// `label` names the account that served, without naming its credential;
@@ -157,6 +183,27 @@ pub fn upstream(
   label: fn(account) -> String,
   images: types.ImageLimits,
 ) -> extension.Upstream {
+  configured(
+    endpoint,
+    protocol,
+    pool,
+    first,
+    explain,
+    label,
+    Features(..defaults(), images:),
+  )
+}
+
+/// Like `upstream`, with the features of the selected provider route.
+pub fn configured(
+  endpoint: String,
+  protocol: types.Protocol,
+  pool: Pool(account),
+  first: account,
+  explain: fn(account, types.Error, Option(Limited)) -> Option(String),
+  label: fn(account) -> String,
+  features: Features,
+) -> extension.Upstream {
   let slot = new_slot()
   extension.Upstream(
     endpoint,
@@ -165,12 +212,13 @@ pub fn upstream(
       use account <- result.try(
         pool.current() |> result.map_error(types.InvalidRequest),
       )
-      served(slot, #(account, None))
+      accounts.served(slot, #(account, None))
       let observed =
         Pool(..pool, mark: fn(account, limit) {
           let marked = pool.mark(account, limit)
           case marked {
-            Some(Recorded(summary)) -> served(slot, #(account, Some(summary)))
+            Some(Recorded(summary)) ->
+              accounts.served(slot, #(account, Some(summary)))
             _ -> Nil
           }
           marked
@@ -181,27 +229,27 @@ pub fn upstream(
         False -> Budget(..budget(), hops: 0, waits: list.length(waits))
       }
       stream(observed, account, request, on_event, budget, fn(account) {
-        served(slot, #(account, None))
+        accounts.served(slot, #(account, None))
       })
     },
     fn(error) {
-      let #(account, summary) = last_served(slot, #(first, None))
+      let #(account, summary) = accounts.last_served(slot, #(first, None))
       explain(account, error, summary)
     },
     fn() {
-      case string.trim(label(last_served(slot, #(first, None)).0)) {
+      case string.trim(label(accounts.last_served(slot, #(first, None)).0)) {
         "" -> None
         account -> Some(account)
       }
     },
-    fn(_) { [] },
-    images,
-    extension.NoCeiling,
-    None,
-    None,
-    None,
-    files: None,
-    keeps_threads: False,
+    cache_marks: features.cache_marks,
+    images: features.images,
+    output: features.output,
+    resolved_effort: None,
+    model_info: None,
+    count: features.count,
+    files: features.files,
+    keeps_threads: features.keeps_threads,
   )
 }
 
@@ -362,11 +410,3 @@ type Slot
 
 @external(erlang, "erlang", "make_ref")
 fn new_slot() -> Slot
-
-fn served(slot: Slot, account: account) -> Nil {
-  accounts.served(slot, account)
-}
-
-fn last_served(slot: Slot, first: account) -> account {
-  accounts.last_served(slot, first)
-}

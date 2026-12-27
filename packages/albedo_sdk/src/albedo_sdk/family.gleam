@@ -6,7 +6,7 @@
 ////
 //// The daemon keeps the family tables, their schema, admission, limits,
 //// closing, revisions, remote stubs and deletion claims in
-//// `albedo/session/family`, which runs every statement on them
+//// `albedo/records/storage/sessions/family`, which runs every statement on them
 //// (`core_tables.Family`). This module checks the caller's capabilities and
 //// resolves addresses over those reads.
 

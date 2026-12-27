@@ -35,6 +35,7 @@
 //// host gate share one table.
 
 import albedo_lint/capability_table.{type Table}
+import albedo_lint/expressions
 import glance
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -263,89 +264,66 @@ fn statements(
   env: Env,
   body: List(glance.Statement),
 ) -> List(Read) {
-  list.fold(body, #(env, []), fn(state, statement) {
-    let #(env, found) = state
-    let #(env, more) = statement_reads(scope, env, statement)
-    #(env, list.append(found, more))
-  }).1
+  let #(_, reversed) =
+    list.fold(body, #(env, []), fn(state, statement) {
+      let #(env, reads) = state
+      let visit = fn(child, reads) {
+        [expression_reads(scope, env, child), ..reads]
+      }
+      case statement {
+        glance.Assignment(kind:, pattern:, annotation:, value:, ..) -> {
+          let reads = [pattern_reads(scope, pattern), ..visit(value, reads)]
+          let reads = case kind {
+            glance.LetAssert(Some(message)) -> visit(message, reads)
+            _ -> reads
+          }
+          #(bind_assignment(scope, env, pattern, annotation, value), reads)
+        }
+        glance.Use(patterns:, function:, ..) -> {
+          let reads = visit(function, reads)
+          list.fold(patterns, #(env, reads), fn(state, item) {
+            let #(env, reads) = state
+            let context = annotated(scope, item.annotation)
+            let next = bind_pattern(env, item.pattern, context)
+            #(next, [pattern_reads(scope, item.pattern), ..reads])
+          })
+        }
+        _ -> #(env, expressions.fold_statement(statement, reads, visit))
+      }
+    })
+  list.reverse(reversed) |> list.flatten
 }
 
-fn statement_reads(
+fn bind_assignment(
   scope: Scope,
   env: Env,
-  statement: glance.Statement,
-) -> #(Env, List(Read)) {
-  case statement {
-    glance.Expression(expression) -> #(
-      env,
-      expression_reads(scope, env, expression),
-    )
-    glance.Assert(_, expression, message) -> #(
-      env,
-      list.append(
-        expression_reads(scope, env, expression),
-        optional_reads(scope, env, message),
-      ),
-    )
-    glance.Assignment(pattern:, annotation:, value:, ..) -> {
-      let found =
-        list.append(
-          expression_reads(scope, env, value),
-          pattern_reads(scope, pattern),
-        )
-      let context = case annotated(scope, annotation) {
-        Some(context) -> Some(context)
-        None ->
-          case value {
-            glance.Variable(_, name) ->
-              dict.get(env, name) |> option.from_result
-            glance.FieldAccess(_, glance.Variable(_, name), field) ->
-              dict.get(env, name)
-              |> option.from_result
-              |> option.then(held_by(scope, _, field))
-            _ -> None
-          }
+  pattern: glance.Pattern,
+  annotation: Option(glance.Type),
+  value: glance.Expression,
+) -> Env {
+  let context =
+    option.lazy_or(annotated(scope, annotation), fn() {
+      case value {
+        glance.Variable(_, name) -> dict.get(env, name) |> option.from_result
+        glance.FieldAccess(_, glance.Variable(_, name), field) ->
+          dict.get(env, name)
+          |> option.from_result
+          |> option.then(held_by(scope, _, field))
+        _ -> None
       }
-      let env = case pattern {
-        glance.PatternVariable(_, name) ->
-          bind_name(env, glance.Named(name), context)
-        _ -> shadow(env, pattern)
-      }
-      #(env, found)
-    }
-    glance.Use(patterns:, function:, ..) -> {
-      let found =
-        list.append(
-          expression_reads(scope, env, function),
-          list.flat_map(patterns, fn(item) {
-            pattern_reads(scope, item.pattern)
-          }),
-        )
-      let env =
-        list.fold(patterns, env, fn(env, item) {
-          case item.pattern {
-            glance.PatternVariable(_, name) ->
-              bind_name(
-                env,
-                glance.Named(name),
-                annotated(scope, item.annotation),
-              )
-            pattern -> shadow(env, pattern)
-          }
-        })
-      #(env, found)
-    }
-  }
+    })
+  bind_pattern(env, pattern, context)
 }
 
-fn optional_reads(
-  scope: Scope,
+fn bind_pattern(
   env: Env,
-  expression: Option(glance.Expression),
-) -> List(Read) {
-  case expression {
-    Some(expression) -> expression_reads(scope, env, expression)
-    None -> []
+  pattern: glance.Pattern,
+  context: Option(String),
+) -> Env {
+  case pattern {
+    glance.PatternVariable(_, name) ->
+      bind_name(env, glance.Named(name), context)
+    _ -> shadow(env, pattern)
   }
 }
 
@@ -455,20 +433,14 @@ fn expression_reads(
       location,
       glance.FieldAccess(_, glance.Variable(_, name), field) as container,
       label,
-    ) -> nested_field_reads(scope, env, container, name, field, label, location)
+    ) ->
+      list.append(
+        walk(container),
+        nested_field_reads(scope, env, name, field, label, location),
+      )
     glance.Variable(location, name) ->
       variable_reads(scope, env, name, location)
-    glance.FieldAccess(_, container, _) -> walk(container)
-    glance.NegateInt(_, value) -> walk(value)
-    glance.NegateBool(_, value) -> walk(value)
     glance.Block(_, body) -> statements(scope, env, body)
-    glance.Panic(_, message) -> optional_reads(scope, env, message)
-    glance.Todo(_, message) -> optional_reads(scope, env, message)
-    glance.Echo(_, value, message) ->
-      list.append(
-        optional_reads(scope, env, value),
-        optional_reads(scope, env, message),
-      )
     glance.Tuple(_, [glance.String(..), glance.Fn(..) as handler]) ->
       // A host route, `#(namespace, fn(context, method, arguments))`, where
       // a route list belongs.
@@ -478,40 +450,31 @@ fn expression_reads(
         handler,
         dict.get(env, route_marker) |> option.from_result,
       )
-    glance.Tuple(_, elements) -> list.flat_map(elements, walk)
-    glance.List(_, elements, rest) ->
-      list.append(
-        list.flat_map(elements, walk),
-        optional_reads(scope, env, rest),
-      )
     glance.Fn(..) -> function_reads(scope, env, expression, None)
     glance.RecordUpdate(module:, constructor:, record:, fields: updates, ..) ->
       record_update_reads(scope, env, module, constructor, record, updates)
     glance.Call(_, function, arguments) ->
       call_reads(scope, env, function, arguments)
-    glance.TupleIndex(_, tuple, _) -> walk(tuple)
-    glance.FnCapture(_, _, function, before, after) ->
-      capture_reads(scope, env, function, before, after)
-    glance.BitString(_, segments) ->
-      list.flat_map(segments, fn(segment) { walk(segment.0) })
     glance.Case(_, subjects, clauses) ->
       case_reads(scope, env, subjects, clauses)
-    glance.BinaryOperator(_, _, left, right) ->
-      list.append(walk(left), walk(right))
-    _ -> []
+    _ ->
+      expressions.fold_children(expression, [], fn(child, reads) {
+        [walk(child), ..reads]
+      })
+      |> list.reverse
+      |> list.flatten
   }
 }
 
 fn nested_field_reads(
   scope: Scope,
   env: Env,
-  container: glance.Expression,
   name: String,
   field: String,
   label: String,
   location: glance.Span,
 ) -> List(Read) {
-  let held = case dict.get(env, name) {
+  case dict.get(env, name) {
     Ok(context) ->
       case held_by(scope, context, field) {
         Some(holder) -> holder_reads(scope, holder, label, location)
@@ -519,7 +482,6 @@ fn nested_field_reads(
       }
     Error(Nil) -> []
   }
-  list.append(expression_reads(scope, env, container), held)
 }
 
 fn variable_reads(
@@ -532,26 +494,6 @@ fn variable_reads(
     True -> []
     False -> granting(scope, None, name, location)
   }
-}
-
-fn capture_reads(
-  scope: Scope,
-  env: Env,
-  function: glance.Expression,
-  before: List(glance.Field(glance.Expression)),
-  after: List(glance.Field(glance.Expression)),
-) -> List(Read) {
-  let walk = expression_reads(scope, env, _)
-  list.flatten([
-    walk(function),
-    list.flat_map(list.append(before, after), fn(argument) {
-      case argument {
-        glance.LabelledField(item:, ..) -> walk(item)
-        glance.UnlabelledField(item) -> walk(item)
-        glance.ShorthandField(..) -> []
-      }
-    }),
-  ])
 }
 
 fn case_reads(
@@ -567,8 +509,9 @@ fn case_reads(
       let env = list.fold(patterns, env, shadow)
       list.flatten([
         list.flat_map(patterns, pattern_reads(scope, _)),
-        optional_reads(scope, env, clause.guard),
-        expression_reads(scope, env, clause.body),
+        expressions.fold_clause(clause, [], fn(child, reads) {
+          list.append(reads, expression_reads(scope, env, child))
+        }),
       ])
     }),
   )

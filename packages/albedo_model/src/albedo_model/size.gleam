@@ -19,6 +19,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option}
 import gleam/string
+import gleam/string_tree
 
 /// Where a measured number came from.
 pub type Source {
@@ -309,7 +310,7 @@ fn crude_request(
     sum
     + crude_text(tool.name)
     + crude_text(tool.description)
-    + crude_text(json.to_string(tool.parameters))
+    + crude_bytes(string_tree.byte_size(json.to_string_tree(tool.parameters)))
   })
   + list.fold(request.input, 0, fn(sum, input) {
     sum + crude_input(input, clips)
@@ -317,7 +318,11 @@ fn crude_request(
 }
 
 fn crude_text(text: String) -> Int {
-  { string.code_unit_size(text) + 3 } / 4
+  crude_bytes(string.code_unit_size(text))
+}
+
+fn crude_bytes(bytes: Int) -> Int {
+  { bytes + 3 } / 4
 }
 
 fn crude_input(
@@ -329,8 +334,10 @@ fn crude_input(
     types.UserImage(text, images) ->
       crude_text(text) + crude_images(images, clips) + 12
     types.ToolOutput(id, output, images) ->
-      crude_text(id <> output) + crude_images(images, clips) + 12
-    types.Replay(item) -> { types.replay_bytes(item) + 3 } / 4 + 12
+      crude_bytes(string.code_unit_size(id) + string.code_unit_size(output))
+      + crude_images(images, clips)
+      + 12
+    types.Replay(item) -> crude_bytes(types.replay_bytes(item)) + 12
   }
 }
 

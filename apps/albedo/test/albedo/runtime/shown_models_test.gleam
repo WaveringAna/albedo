@@ -1,5 +1,5 @@
 import albedo/runtime
-import albedo/session/child_models
+import albedo/session/registry/child_models
 import albedo/support/scratch
 import albedo_bytes/ids
 import albedo_ext_nexus/tiers
@@ -69,6 +69,48 @@ pub fn only_the_shown_paths_coalesce_a_listing_test() -> Nil {
   assert process.receive(fetched, 0) == Error(Nil)
   runtime.stop(host)
   scratch.cleanup(home)
+}
+
+/// Only the outermost picker choice applies to a wrapped listing, and only
+/// where a picker asks. Routing still accepts every id the catalog holds.
+pub fn a_nested_shown_listing_applies_its_outermost_choice_test() -> Nil {
+  let inner =
+    extension.Shown(extension.Local(["keep", "outer", "inner"]), fn(ids, _) {
+      list.filter(ids, fn(id) { id != "inner" })
+    })
+  let nested =
+    extension.Shown(inner, fn(ids, kept) {
+      list.filter(ids, fn(id) { id != "outer" || list.contains(kept, id) })
+    })
+  assert extension.listed("nested", nested) == ["keep", "outer", "inner"]
+
+  let wire = "nested-" <> ids.random_hex(8)
+  let installed = [
+    extension.Extension(
+      wire,
+      "a listing wrapped twice",
+      [],
+      [
+        extension.ModelsPlugin(extension.ModelCatalog(
+          fn(_, _) { None },
+          fn(_, _, _) { nested },
+          None,
+        )),
+        extension.ModelProviderPlugin(
+          extension.chat_provider(wire, fn(_) { None }),
+        ),
+      ],
+      extension.no_initialise,
+      tables: [],
+      uses: [],
+    ),
+  ]
+  let keys = key_environment.empty()
+  let choices = extension.provider_model_choices(installed, wire, None, keys, _)
+  assert extension.provider_model_names(installed, wire, None, keys)
+    == ["keep", "outer", "inner"]
+  assert choices([]) == ["keep", "inner"]
+  assert choices(["outer"]) == ["keep", "outer", "inner"]
 }
 
 fn fixture(wire: String, fetched: process.Subject(Nil)) -> extension.Extension {

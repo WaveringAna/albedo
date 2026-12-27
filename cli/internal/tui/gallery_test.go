@@ -641,7 +641,7 @@ func shotStarted(m *ChatModel) {
 	m.showStarted([]daemon.StartedSession{
 		session(2_000, "Fix the macOS build", "claude-opus-5-5", "running nix flake check", daemon.AgentStatus{Running: true}),
 		session(2_001, "Review the shared canvas", "gpt-6-luna", "", daemon.AgentStatus{Idle: true}),
-		session(2_002, "Rebuild the trace export on the current main branch", "openai/gpt-6-luna", "reading apps/albedo/src/albedo/history", daemon.AgentStatus{Running: true}),
+		session(2_002, "Rebuild the trace export on the current main branch", "openai/gpt-6-luna", "reading apps/albedo/src/albedo/records/history", daemon.AgentStatus{Running: true}),
 		session(2_003, "Update the pairing helper", "claude-haiku-5-5", "", daemon.AgentStatus{BlockingReason: "waiting for a sign-in"}),
 	})
 	m.appendSettledEntry(transcript.Entry{Kind: transcript.EntryAssistant, ID: "started-reply", Text: "All four are going. I'll read their results as they land.", Timestamp: 3_000})

@@ -10,6 +10,7 @@ import albedo_ext_photon/manager
 import albedo_file
 import albedo_ports/subprocess
 import albedo_property
+import albedo_property/poll
 import albedo_protect
 import albedo_sdk/capability
 import albedo_sdk/core_tables
@@ -789,14 +790,18 @@ fn unused_five(_: a, _: b, _: c, _: d, _: e) -> Result(value, String) {
   Error("unused")
 }
 
+fn empty_rows(_: a, _: b) -> Result(List(row), String) {
+  Ok([])
+}
+
 fn mail_tables() -> core_tables.Mail {
   core_tables.Mail(
-    statuses: fn(_, _) { Ok([]) },
-    queued: fn(_, _) { Ok([]) },
+    statuses: empty_rows,
+    queued: empty_rows,
     filed: fn(_, _, _, _, _) { Ok([]) },
-    unfiled_recipients: fn(_, _) { Ok([]) },
+    unfiled_recipients: empty_rows,
     file: fn(_, _, _) { Ok(Nil) },
-    requested: fn(_, _) { Ok([]) },
+    requested: empty_rows,
     open_counts: unused_two,
   )
 }
@@ -986,19 +991,7 @@ fn await_ready(gw: manager.Manager, pair: Pair) -> helper_port.Helper {
 }
 
 fn await_condition(check: fn() -> Bool) -> Nil {
-  await_condition_loop(check, albedo_clock.monotonic_ms() + 10_000)
-}
-
-fn await_condition_loop(check: fn() -> Bool, deadline: Int) -> Nil {
-  case check() {
-    True -> Nil
-    False -> {
-      assert albedo_clock.monotonic_ms() < deadline
-      // nolint: albedo_test_sleep -- Polling interval in await_condition_loop.
-      process.sleep(5)
-      await_condition_loop(check, deadline)
-    }
-  }
+  assert poll.eventually(10_000, 5, check)
 }
 
 type CellMsg(s) {

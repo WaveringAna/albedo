@@ -4,7 +4,7 @@
 //// (`image_codec.pack`).
 
 import albedo/kernel as python
-import albedo/kernel/cell_status
+import albedo/kernel/protocol/cell_status
 import albedo_bytes/term_codec
 import albedo_model as types
 import albedo_sdk/image_codec

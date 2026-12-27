@@ -55,7 +55,8 @@ def test_a_vm_without_an_install_gets_typed_errors() -> None:
         " {error, not_installed} ="
         "   'albedo_sdk@host_resources':open_kernel_script(Script),"
         ' {start_failed, <<"albedo\'s host resources are not installed">>} ='
-        "   'albedo_sdk@helper':run(<<\"runtime/process/albedo_hook_command.py\">>,"
+        "   'albedo_sdk@helper':run("
+        '<<"runtime/process/albedo_hook_command.py">>,'
         '     <<"probe">>, <<"{}">>, 1000),'
     )
 
@@ -65,9 +66,9 @@ def test_sealed_declarations_do_not_depend_on_an_install() -> None:
     # install in one VM, as the sealing VM and the daemon would.
     run_vm(
         "{ok, _} = application:ensure_all_started(crypto),"
-        " Before = 'albedo@composition@extensions':declared(),"
+        " Before = 'albedo@assembly@composition@extensions':declared(),"
         " nil = 'albedo@lifecycle@host_install':install(),"
-        " After = 'albedo@composition@extensions':declared(),"
+        " After = 'albedo@assembly@composition@extensions':declared(),"
         " true = Before =:= After,"
         " {some, Assets} = 'albedo_sdk@host_resources':assets(),"
         " {ok, Assets} = 'albedo_sdk@priv':directory(),"

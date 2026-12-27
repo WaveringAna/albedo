@@ -4,9 +4,9 @@
 ////
 //// Code paths stay character lists, as the code server keeps them.
 
-import albedo/composition/extension_cache
-import albedo/kernel/python_tree
+import albedo/assembly/composition/extension_cache
 import albedo/lifecycle/boot_manifest
+import albedo/platform/host/python_tree
 import albedo_bytes/term
 import albedo_env
 import albedo_file
@@ -47,7 +47,11 @@ fn key(name: CodeKey) -> Key {
 /// one, not the snapshot's.
 pub fn prepare(home: String) -> Nil {
   let original = get_path()
-  let cache = join(characters_to_list(home), charlist.from_string("code-cache"))
+  let cache =
+    native_path.join(
+      charlist.from_string(home),
+      charlist.from_string("code-cache"),
+    )
   let _deleted = del_dir_r(cache)
   case albedo_env.lookup("ALBEDO_PRELOAD") {
     Some("0") | Some("1") -> Nil
@@ -174,7 +178,10 @@ fn preload() -> Result(Int, String) {
   let index = index()
   let apps = close([], [atom.create("albedo")], index)
   let albedo_ebin =
-    join(lib_dir(charlist.from_string("albedo")), charlist.from_string("ebin"))
+    native_path.join(
+      lib_dir(charlist.from_string("albedo")),
+      charlist.from_string("ebin"),
+    )
   let directories = case albedo_env.lookup("ALBEDO_PRELOAD") {
     Some("1") -> [albedo_ebin]
     _ -> [albedo_ebin, ..list.map(application_paths(), fn(path) { path.1 })]
@@ -214,7 +221,7 @@ pub fn load_applications(names: List(Atom)) -> Nil {
 
 /// Whether the Erlang install this node was started from is gone.
 pub fn runtime_removed() -> Bool {
-  !is_dir(join(root_dir(), charlist.from_string("lib")))
+  !is_dir(native_path.join(root_dir(), charlist.from_string("lib")))
 }
 
 // ---- snapshot -------------------------------------------------------------------
@@ -222,15 +229,18 @@ pub fn runtime_removed() -> Bool {
 /// Every application directory on the code path, as `#(AppFile, Ebin)`.
 fn application_paths() -> List(#(Charlist, Charlist)) {
   list.flat_map(get_path(), fn(ebin) {
-    wildcard(join(ebin, charlist.from_string("*.app")))
+    wildcard(native_path.join(ebin, charlist.from_string("*.app")))
     |> list.map(fn(file) { #(file, ebin) })
   })
 }
 
 fn store_root(path: Charlist) -> Result(Charlist, Nil) {
-  case list.map(split(path), charlist.to_string) {
+  case list.map(native_path.split(path), charlist.to_string) {
     ["/", "nix", "store", root, ..] ->
-      Ok(join(charlist.from_string("/nix/store"), charlist.from_string(root)))
+      Ok(native_path.join(
+        charlist.from_string("/nix/store"),
+        charlist.from_string(root),
+      ))
     _ -> Error(Nil)
   }
 }
@@ -312,7 +322,7 @@ fn clone_paths(
         |> list.index_map(fn(root, index) {
           #(
             root,
-            join_all([
+            native_path.join_all([
               cache,
               charlist.from_string(int.to_string(index + 1)),
               basename_only(root),
@@ -369,16 +379,18 @@ fn cloned_path(
 ) -> Result(Charlist, Nil) {
   let root = clone_root(ebin, cache)
   use target <- result.map(dict.get(targets, root))
-  let relative = list.drop(split(ebin), list.length(split(root)))
-  join_all([target, ..relative])
+  let relative =
+    list.drop(native_path.split(ebin), list.length(native_path.split(root)))
+  native_path.join_all([target, ..relative])
 }
 
 /// The directory a clone copies for `ebin`: its application's parent, unless
 /// that parent holds the cache itself.
 fn clone_root(ebin: Charlist, cache: Charlist) -> Charlist {
-  let root = dirname(dirname(ebin))
-  case is_prefix(split(root), split(cache)) {
-    True -> dirname(ebin)
+  let app_dir = native_path.dirname(ebin)
+  let root = native_path.dirname(app_dir)
+  case is_prefix(native_path.split(root), native_path.split(cache)) {
+    True -> app_dir
     False -> root
   }
 }
@@ -388,7 +400,7 @@ fn publish_paths(paths: List(#(Charlist, Charlist))) -> Result(Nil, String) {
     paths
     |> list.map(fn(path) {
       #(
-        join(
+        native_path.join(
           lib_dir(basename(path.0, charlist.from_string(".app"))),
           charlist.from_string("ebin"),
         ),
@@ -447,8 +459,8 @@ fn copy_paths(
         case file_stem(path.0, ".app") {
           "albedo" ->
             extension_cache.carry(
-              charlist.to_string(dirname(path.1)),
-              charlist.to_string(dirname(app_ebin(cache, path.0))),
+              charlist.to_string(native_path.dirname(path.1)),
+              charlist.to_string(native_path.dirname(app_ebin(cache, path.0))),
             )
           _ -> Nil
         }
@@ -462,7 +474,7 @@ fn copy_paths(
 }
 
 fn app_ebin(cache: Charlist, resource: Charlist) -> Charlist {
-  join_all([
+  native_path.join_all([
     cache,
     basename(resource, charlist.from_string(".app")),
     charlist.from_string("ebin"),
@@ -476,18 +488,18 @@ fn snapshot_app(
 ) -> Result(Nil, String) {
   let destination = app_ebin(cache, app)
   use _ <- result.try(
-    ensure_parent(join(destination, charlist.from_string(".keep")))
+    ensure_parent(native_path.join(destination, charlist.from_string(".keep")))
     |> result.replace_error("snapshot directory not made"),
   )
   let installed = lists_prefix(root_dir(), ebin)
   use _ <- result.try(
     list.append(
-      wildcard(join(ebin, charlist.from_string("*.beam"))),
-      wildcard(join(ebin, charlist.from_string("*.app"))),
+      wildcard(native_path.join(ebin, charlist.from_string("*.beam"))),
+      wildcard(native_path.join(ebin, charlist.from_string("*.app"))),
     )
     |> list.try_each(fn(source) {
-      let target = join(destination, basename_only(source))
-      case installed && result.is_ok(make_link(source, target)) {
+      let target = native_path.join(destination, basename_only(source))
+      case installed && result.is_ok(native_path.make_link(source, target)) {
         True -> Ok(Nil)
         False ->
           copy_raw(#(source, [Raw]), #(target, [Raw]))
@@ -496,12 +508,16 @@ fn snapshot_app(
       }
     }),
   )
-  let priv = join(dirname(ebin), charlist.from_string("priv"))
+  let priv =
+    native_path.join(native_path.dirname(ebin), charlist.from_string("priv"))
   case is_dir(priv) {
     True ->
-      make_symlink(
+      native_path.make_symlink(
         priv,
-        join(dirname(destination), charlist.from_string("priv")),
+        native_path.join(
+          native_path.dirname(destination),
+          charlist.from_string("priv"),
+        ),
       )
       |> result.replace_error("priv not linked")
     False -> Ok(Nil)
@@ -578,7 +594,7 @@ fn index() -> dict.Dict(String, Charlist) {
   application_paths()
   |> list.flat_map(fn(path) {
     let #(resource, directory) = path
-    wildcard(join(directory, charlist.from_string("*.beam")))
+    wildcard(native_path.join(directory, charlist.from_string("*.beam")))
     |> list.map(fn(beam) { #(file_stem(beam, ".beam"), resource) })
   })
   |> dict.from_list
@@ -624,7 +640,7 @@ fn app_key(app: Atom, name: ApplicationKey) -> List(Atom) {
 
 /// Read the identity from the BEAM header when this VM has never seen the name.
 fn beams(directory: Charlist) -> List(Result(Atom, String)) {
-  wildcard(join(directory, charlist.from_string("*.beam")))
+  wildcard(native_path.join(directory, charlist.from_string("*.beam")))
   |> list.map(fn(file) {
     let name = file_stem(file, ".beam")
     case atom.get(name) {
@@ -688,22 +704,6 @@ fn reason_text(reason: Dynamic) -> String {
   }
 }
 
-fn join_all(parts: List(Charlist)) -> Charlist {
-  native_path.join_all(parts)
-}
-
-fn join(directory: Charlist, name: Charlist) -> Charlist {
-  native_path.join(directory, name)
-}
-
-fn split(path: Charlist) -> List(Charlist) {
-  native_path.split(path)
-}
-
-fn dirname(path: Charlist) -> Charlist {
-  native_path.dirname(path)
-}
-
 fn basename(path: Charlist, extension: Charlist) -> Charlist {
   native_path.basename_without(path, extension)
 }
@@ -722,20 +722,6 @@ fn ensure_parent(path: Charlist) -> Result(Nil, albedo_file.WriteError) {
 
 fn del_dir_r(path: Charlist) -> Result(Nil, albedo_file.WriteError) {
   native_path.delete_tree(path)
-}
-
-fn make_link(
-  existing: Charlist,
-  new: Charlist,
-) -> Result(Nil, albedo_file.WriteError) {
-  native_path.make_link(existing, new)
-}
-
-fn make_symlink(
-  existing: Charlist,
-  new: Charlist,
-) -> Result(Nil, albedo_file.WriteError) {
-  native_path.make_symlink(existing, new)
 }
 
 type File
@@ -800,9 +786,6 @@ fn load_application(app: Atom) -> Dynamic
 
 @external(erlang, "application", "get_key")
 fn get_key(app: Atom, key: ApplicationKey) -> Dynamic
-
-@external(erlang, "unicode", "characters_to_list")
-fn characters_to_list(text: String) -> Charlist
 
 @external(erlang, "filelib", "wildcard")
 fn wildcard(pattern: Charlist) -> List(Charlist)

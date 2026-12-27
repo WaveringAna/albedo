@@ -227,26 +227,43 @@ pub fn run_shrinking_for(
   generator: qcheck.Generator(a),
   property: fn(a) -> Nil,
 ) -> Nil {
+  run_shrinking_with_clock(
+    gate_cases,
+    shrink_ms,
+    albedo_clock.monotonic_ms,
+    generator,
+    property,
+  )
+}
+
+@internal
+pub fn run_shrinking_with_clock(
+  gate_cases: Int,
+  shrink_ms: Int,
+  now_ms: fn() -> Int,
+  generator: qcheck.Generator(a),
+  property: fn(a) -> Nil,
+) -> Nil {
   let failed_at = new_cell()
   run(gate_cases, generator, fn(value) {
     let spent = case read_cell(failed_at) {
-      Some(at) -> monotonic_ms() - at > shrink_ms
+      Some(at) -> now_ms() - at > shrink_ms
       None -> False
     }
     use <- bool.guard(when: spent, return: Nil)
     case albedo_protect.rescue(fn() { property(value) }) {
       Ok(Nil) -> Nil
       Error(crash) -> {
-        record_first_failure(failed_at)
+        record_first_failure(failed_at, now_ms)
         albedo_protect.raise(crash)
       }
     }
   })
 }
 
-fn record_first_failure(failed_at: Key) -> Nil {
+fn record_first_failure(failed_at: Key, now_ms: fn() -> Int) -> Nil {
   case read_cell(failed_at) {
-    None -> write_cell(failed_at, monotonic_ms())
+    None -> write_cell(failed_at, now_ms())
     Some(_) -> Nil
   }
 }
@@ -266,10 +283,6 @@ fn read_cell(key: Key) -> Option(Int) {
 fn write_cell(key: Key, value: Int) -> Nil {
   let _previous = put(key, value)
   Nil
-}
-
-fn monotonic_ms() -> Int {
-  albedo_clock.monotonic_ms()
 }
 
 @external(erlang, "erlang", "make_ref")

@@ -10,9 +10,9 @@
 //// other direction through `ops`.
 
 import albedo/contract/peer.{type Peer}
-import albedo/kernel/cell_status
-import albedo/kernel/frame as kernel_frame
-import albedo/kernel/wire
+import albedo/kernel/protocol/cell_status
+import albedo/kernel/protocol/frame as kernel_frame
+import albedo/kernel/protocol/wire
 import albedo_json
 import albedo_property
 import albedo_protect

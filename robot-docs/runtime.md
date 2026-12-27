@@ -14,7 +14,7 @@ that fail installation, and it records and reports them.
 
 A managed contribution may supply `published` to record small local changes when
 its composition enters service. The
-[runtime publication callback](../apps/albedo/src/albedo/composition/composition.gleam)
+[runtime publication callback](../apps/albedo/src/albedo/assembly/composition/composition.gleam)
 receives the extension's storage handle bound to this session. The runtime calls
 it after choosing the surviving composition and before it releases waiting
 commands and kernel work. Rejected candidates receive no publication callback.
@@ -39,7 +39,7 @@ function, which is `kernels.open_with_spare` in the daemon.
 custom `open_kernel` function, a spare count, a spare starter, and a monotonic
 clock instead of `runtime.default_options()`. A test can hold a boot, fail it,
 or hand back a kernel of its own, as
-[kernel_open_test](../apps/albedo/test/albedo/runtime/kernel_open_test.gleam)
+[kernel_open_test](../apps/albedo/test/albedo/runtime/admission/kernel_open_test.gleam)
 does. If a kernel finishes booting after every waiter gave up, the runtime stops
 it immediately instead of keeping it.
 
@@ -52,7 +52,7 @@ reattachment, so callers can save the surviving namespace before cleanup.
 
 Composing a session prepares each selected extension's managed contributions
 with an `extension.Preparation` that
-[`composition.prepare`](../apps/albedo/src/albedo/composition/composition.gleam)
+[`composition.prepare`](../apps/albedo/src/albedo/assembly/composition/composition.gleam)
 builds and gates per extension. Along with the session and its storage handle,
 `extension.Preparation` carries the host services injected by the runtime:
 
@@ -66,7 +66,7 @@ selection's providers and every declared extension's followers, while the
 kernel's routes receive a `worktrees` capability built over the composed
 extensions' providers.
 
-[`preparation.build_cached`](../apps/albedo/src/albedo/runtime/preparation.gleam)
+[`preparation.build_cached`](../apps/albedo/src/albedo/runtime/boot/preparation.gleam)
 refreshes the project mirror once and shares that result with extensions and
 prompt readers. For a recorded remote kernel, the refresh uses the helpers from
 its run directory and can report failure without requesting a new environment.
@@ -80,7 +80,7 @@ composition in its worker and fails with
 `"composition inputs changed during preparation"`. Waiters receive that error,
 and the session's next preparation reads the current inputs. If storage closes
 while a worker is composing, the
-[pinned prompt read](../apps/albedo/src/albedo/storage/session_prompts.gleam)
+[pinned prompt read](../apps/albedo/src/albedo/records/storage/sessions/session_prompts.gleam)
 can return a store error. Preparation closes the unpublished composition before
 settling that error.
 
@@ -160,7 +160,7 @@ local generation, so a late reply cannot settle a newer turn's request. See
 [session cancellation](sessions.md#submissions-and-cancellation).
 
 An ordinary public request moves through the `Phase` states in
-[`admission_owner.gleam`](../apps/albedo/src/albedo/runtime/admission_owner.gleam)
+[`admission/owner.gleam`](../apps/albedo/src/albedo/runtime/admission/owner.gleam)
 using the row transitions and two-cell `atomics` gate in
 [`admission.gleam`](../apps/albedo/src/albedo/runtime/admission.gleam) and
 [`boot.gleam`](../apps/albedo/src/albedo/runtime/boot.gleam). Gate cell 1 allows
@@ -254,9 +254,9 @@ queue.
 Spare demand notifications coalesce, and quiet timers replace their predecessor.
 A spare reserved by a boot worker is retired if that worker dies.
 
-[`runtime/kernels`](../apps/albedo/src/albedo/runtime/kernels.gleam) retains
-every pending stop generation for a session. A successful stop clears only
-failures it undertook to reconcile. An unrelated late success cannot clear
+[`runtime/kernels`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam)
+retains every pending stop generation for a session. A successful stop clears
+only failures it undertook to reconcile. An unrelated late success cannot clear
 another generation's failure fence. Cleanup failures keep concrete retry
 callbacks when no published owner retains the resource. These are
 runtime-lifetime records, not durable job survival. Extension preparation still
@@ -287,9 +287,9 @@ durable session record. See [sessions](sessions.md).
 
 ## Extension reload ownership
 
-[`reload.gleam`](../apps/albedo/src/albedo/runtime/reload.gleam) prepares and
-adopts a candidate composition before applying it to the kernel. The runtime
-retains the candidate, previous session, and reply recipient in a
+[`boot/reload.gleam`](../apps/albedo/src/albedo/runtime/boot/reload.gleam)
+prepares and adopts a candidate composition before applying it to the kernel.
+The runtime retains the candidate, previous session, and reply recipient in a
 [`ReloadApplication`](../apps/albedo/src/albedo/runtime/state.gleam) through its
 queued or monitored work. The worker borrows these handles and closes neither
 composition.
@@ -309,13 +309,13 @@ cleanup credit. `ReloadRejected` closes the candidate and retains the previous
 session only if `surviving` confirms its kernel is alive and not stopped.
 `ReloadUncertain` publishes the adopted candidate as the loaded composition and
 queues
-[`kernels.reconcile_generation`](../apps/albedo/src/albedo/runtime/kernels.gleam)
+[`kernels.reconcile_generation`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam)
 while keeping the generation credit. Do not restore the previous routes when the
 worker may already have changed them. If reconciliation or retirement cannot
 confirm termination,
-[`kernels.stopped`](../apps/albedo/src/albedo/runtime/kernels.gleam) records a
-[`FailedStop`](../apps/albedo/src/albedo/runtime/state.gleam) with its retry
-callback and retained credit, fencing later opens and reloads in
+[`kernels.stopped`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam)
+records a [`FailedStop`](../apps/albedo/src/albedo/runtime/state.gleam) with its
+retry callback and retained credit, fencing later opens and reloads in
 [`handler.gleam`](../apps/albedo/src/albedo/runtime/handler.gleam). An unrelated
 older stop succeeding clears only the failures in its own `reconciles` list, so
 a newer `FailedStop` stays fenced until an explicit stop reconciles it.
@@ -342,7 +342,7 @@ stateDiagram-v2
 A result for an obsolete generation queues its resources for retirement rather
 than publishing them. If the runtime dies before acknowledging a result, the
 reporting worker cleans up the orphaned application. Keep slow kernel cleanup in
-[`kernels.reconcile` and `retire`](../apps/albedo/src/albedo/runtime/kernels.gleam)
+[`kernels.reconcile` and `retire`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam)
 so the actor stays responsive.
 
 The existing `Origin` and `handed_out` contract in
@@ -350,7 +350,7 @@ The existing `Origin` and `handed_out` contract in
 first-handoff namespace notices. Settlement preserves that origin for the caller
 and retains the handed-out session for later opens. Notice publication remains
 in
-[`session_namespace.adopt`](../apps/albedo/src/albedo/session/session_namespace.gleam).
+[`session_namespace.adopt`](../apps/albedo/src/albedo/session/history/session_namespace.gleam).
 
 ## Clocks
 
@@ -358,7 +358,7 @@ Use [`albedo_clock`](../packages/albedo_clock/src/albedo_clock.gleam), a
 [workspace package](workspace-packages.md), for Gleam clock access. Use
 `system_ms` or `system_seconds` for stored timestamps and `monotonic_ms` for
 elapsed time and deadlines. The
-[`albedo_clock` lint rule](../tools/lint/src/albedo_lint/rules/clock.gleam)
+[`albedo_clock` lint rule](../tools/lint/src/albedo_lint/rules/ownership/clock.gleam)
 checks this boundary. See
 [runtime-helper guidance](contributing.md#reuse-runtime-helpers) for timer and
 deadline rules.
@@ -394,10 +394,10 @@ the host resources record, resolving a checkout's `priv` link to its target
 once, and installs it with `albedo_process/pinned`. The record captures only
 that directory, and each launch reads the environment when it runs.
 `trusted_roots` comes from core's
-[`trust.cacerts`](../apps/albedo/src/albedo/network/trust.gleam), which filters
-the CA roots albedo blocks out of OTP's store. The trust policy stays in core,
-along with the blocked roots, the bundle named by albedo's environment, and the
-filtered PEM written under albedo's home for the programs it starts.
+[`trust.cacerts`](../apps/albedo/src/albedo/platform/network/trust.gleam), which
+filters the CA roots albedo blocks out of OTP's store. The trust policy stays in
+core, along with the blocked roots, the bundle named by albedo's environment,
+and the filtered PEM written under albedo's home for the programs it starts.
 
 [`sdk/priv`](../packages/albedo_sdk/src/albedo_sdk/priv.gleam), whose `shipped`
 function names a shipped file only once a `priv` directory exists, and
@@ -436,7 +436,7 @@ Use
 for scalar-bounded names and previews. These functions scan UTF-8 and copy
 retained slices. Do not build a list for the entire input merely to truncate it.
 The
-[`albedo_text_scalars` rule](../tools/lint/src/albedo_lint/rules/text_scalars.gleam)
+[`albedo_text_scalars` rule](../tools/lint/src/albedo_lint/rules/quality/text_scalars.gleam)
 checks uses of the prohibited alternatives.
 
 ## Related pages

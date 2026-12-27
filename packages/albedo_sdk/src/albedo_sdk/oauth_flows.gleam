@@ -1041,7 +1041,15 @@ fn store_credential(
           |> result.map_error(fn(detail) {
             #(400, "invalid_credentials", detail)
           })
-        None -> signed_in(creds, store, value, account, raw_id, flow.provider)
+        None ->
+          auth_accounts.signed_in(
+            creds,
+            store,
+            value,
+            account,
+            raw_id,
+            flow.provider,
+          )
       })
       // A new account joins its service's profiles in the same commit; a
       // sign-in again keeps the account's id and place.
@@ -1881,17 +1889,6 @@ fn private_file(path: String) -> Result(Option(Int), Nil) {
 }
 
 // ---- natives ---------------------------------------------------------------
-
-fn signed_in(
-  creds: Dynamic,
-  store: String,
-  credential: Dynamic,
-  account: fn(Dynamic) -> Account,
-  raw_id: String,
-  provider: String,
-) -> Result(#(String, Dynamic), Failure) {
-  auth_accounts.signed_in(creds, store, credential, account, raw_id, provider)
-}
 
 /// Whether `creds` already holds the account with public ID `id` under
 /// `store`.

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DOCS = ROOT / "docs"
 WIKI = ROOT / "robot-docs"
 WIKI_INDEX = WIKI / "README.md"
-REGISTRY = ROOT / "apps/albedo/src/albedo/composition/extensions.gleam"
+REGISTRY = ROOT / "apps/albedo/src/albedo/assembly/composition/extensions.gleam"
 # Where a slash command or a CLI flag is declared:
 # the daemon, its extensions, and the clients.
 COMMAND_SOURCES = [

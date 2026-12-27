@@ -7,15 +7,15 @@
 //// event it would show. No session actor is involved.
 //// `ALBEDO_PROBE_PROMPT` replaces the prompt, to try a cell that shows a clip.
 
-import albedo/acp_client/bridge
-import albedo/acp_client/connection
-import albedo/acp_client/driver
-import albedo/acp_client/prompt
-import albedo/acp_client/wire
-import albedo/http/http_agent_mcp
+import albedo/agent/acp_client/bridge
+import albedo/agent/acp_client/connection
+import albedo/agent/acp_client/driver
+import albedo/agent/acp_client/prompt
+import albedo/agent/acp_client/wire
+import albedo/agent/model_loop/tool_step.{ToolStep}
+import albedo/http/connections/http_agent_mcp
 import albedo/lifecycle/host_install
 import albedo/lifecycle/lifecycle
-import albedo/model_loop/tool_step.{ToolStep}
 import albedo/observation/events as view
 import albedo/runtime
 import albedo/session/session_fixture

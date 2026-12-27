@@ -4,7 +4,7 @@ result, not a stand-in.
 
 A turn stopped before its first token, and a turn of more than a hundred tool
 steps, are checked in process by
-apps/albedo/test/albedo/session/turn_lifecycle_test.gleam."""
+apps/albedo/test/albedo/session/turns/turn_lifecycle_test.gleam."""
 
 import re
 from collections.abc import Callable, Sequence

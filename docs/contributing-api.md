@@ -81,7 +81,7 @@ Include generated files when their output changes.
 
 Build a daemon response from the generated `albedo_wire` record and encode it
 with the generated encoder, as the `GET /models` and `GET /usage` handlers in
-[`http_resources.gleam`](../apps/albedo/src/albedo/http/http_resources.gleam)
+[`http_resources.gleam`](../apps/albedo/src/albedo/http/configuration/http_resources.gleam)
 do. Do not write a new `json.object` for a schema that `albedo_wire` already
 encodes. Encoders do not truncate, so shorten bounded text before building the
 record.

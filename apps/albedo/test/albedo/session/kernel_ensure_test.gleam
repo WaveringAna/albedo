@@ -9,8 +9,8 @@
 //// here; only the provider is scripted (`support/turn_harness`).
 
 import albedo/kernel as python
-import albedo/kernel/events as kernel_events
 import albedo/runtime
+import albedo/runtime/services/events as kernel_events
 import albedo/session
 import albedo/support/turn_harness as h
 import gleam/json

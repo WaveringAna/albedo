@@ -10,11 +10,11 @@
 //// `deliverable_in` gates in `ingest` or `manager`.
 
 import albedo_ext_discord/extension
-import albedo_ext_discord/ingest
+import albedo_ext_discord/gateway/manager
+import albedo_ext_discord/gateway/port
 import albedo_ext_discord/ledger
-import albedo_ext_discord/manager
-import albedo_ext_discord/memory
-import albedo_ext_discord/port
+import albedo_ext_discord/messages/ingest
+import albedo_ext_discord/messages/memory
 import albedo_ext_discord/table_fixture
 import albedo_ext_discord/transfer
 import albedo_property

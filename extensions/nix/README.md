@@ -2,7 +2,7 @@
 
 The [Nix extension](src/albedo_ext_nix.gleam) requires [run](../run/README.md)
 and is
-[enabled by default](../../apps/albedo/src/albedo/composition/extensions.gleam).
+[enabled by default](../../apps/albedo/src/albedo/assembly/composition/extensions.gleam).
 It adds instructions for the model and no new binding or command. Reload the
 session after changing the selection.
 

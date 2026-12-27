@@ -35,7 +35,7 @@ space-separated string. All must be selected. For example,
 [imagegen](../../apps/albedo/priv/skills/imagegen/SKILL.md) needs both the
 imagegen binding and a provider with the imagegen plugin. A user's own
 same-named skill has its own requirements. The
-[management catalogue](../../apps/albedo/src/albedo/composition/capability_catalog.gleam)
+[management catalogue](../../apps/albedo/src/albedo/assembly/composition/capability_catalog.gleam)
 applies the same requirements when reporting eligibility.
 
 [`files.gleam`](../../packages/albedo_sdk/src/albedo_sdk/skills/files.gleam)

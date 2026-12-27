@@ -2,7 +2,7 @@
 a daemon restart still wakes its idle, unloaded session.
 
 Where a job notice is delivered (steered into a running turn, or a turn of its
-own) is checked in process by apps/albedo/test/albedo/session/queue_test.gleam
+own) is checked in process by apps/albedo/test/albedo/session/admission/queue_test.gleam
 and input_cancellation_test.gleam; the kernel's side of a wake by
 test/harness/jobs/job_wake_test.py."""
 
