@@ -163,6 +163,7 @@ pub type Refusal {
   ProfileUnavailable(detail: String)
   StorageFailed(detail: String)
   StorageError(detail: String)
+  MeshBoardConflict
   IrohAuthenticationRequired
   IrohBrowserForbidden
   IrohBrowserNotFound
@@ -798,6 +799,12 @@ pub fn failure(refusal: Refusal) -> sdk_http_api.Failure {
       sdk_http_api.Failure(422, "profile_unavailable", detail)
     StorageFailed(detail) -> sdk_http_api.Failure(503, "storage_failed", detail)
     StorageError(detail) -> sdk_http_api.Failure(500, "storage", detail)
+    MeshBoardConflict ->
+      sdk_http_api.Failure(
+        409,
+        "mesh_board_conflict",
+        "The mesh, machine or board revision changed. Reload the board before saving.",
+      )
     IrohAuthenticationRequired ->
       sdk_http_api.Failure(
         401,

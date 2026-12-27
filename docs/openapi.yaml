@@ -1399,6 +1399,428 @@ paths:
         description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
       x-albedo-audience: client
       x-albedo-recovery: no-automatic-replay
+  /server/mesh/machines:
+    get:
+      operationId: getMeshMachines
+      summary: Read the local machine and its mesh peers
+      description: >-
+        Public machine identities and available browser pairing routes. No
+        invitation codes or pending peers. Disabled mesh returns 404.
+      tags:
+        - server
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshMachines'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-go-client: false
+      x-albedo-recovery: safe-read
+  /server/mesh/replicas:
+    get:
+      operationId: getMeshReplicas
+      summary: List local read-only copies and replication offers
+      description: >-
+        The index lists copies saved here, sessions offered to peers, and peers
+        with a recent sync failure. A failed peer can have an older saved copy.
+      tags:
+        - server
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshReplicas'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /server/mesh/replicas/{owner}/{session}:
+    get:
+      operationId: getMeshReplica
+      summary: Read a page or blob of a saved copy
+      description: >-
+        Use the full owner ID and session ID. The default view returns history
+        items. Set view to artifacts for saved versions or specify a blob for
+        base64 data. Offsets count items or decoded blob bytes.
+      tags:
+        - server
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/IrohEndpointId'
+        - name: session
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 268435456, default: 0 }
+        - name: view
+          in: query
+          schema: { type: string, enum: [artifacts] }
+        - name: blob
+          in: query
+          schema: { type: string, pattern: '^[0-9a-f]{64}$' }
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshReplicaPage'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /server/mesh/replication/{session}:
+    put:
+      operationId: putMeshReplication
+      summary: Replace replication targets for one local session
+      description: >-
+        Success confirms the local policy write, not delivery. Inspect the
+        offers again after a lost response. Never redirect the write to a new
+        owner.
+      tags:
+        - server
+      parameters:
+        - name: session
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 64 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshReplicationRequest'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshReplication'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/mesh/handoff:
+    post:
+      operationId: postMeshHandoff
+      summary: Inspect Git status or prepare a remote worktree
+      description: >-
+        The source is the session workspace. Handoff requires the reviewed HEAD,
+        status ID, explicit paths and push consent. It does not move the
+        session. Inspect the branch and destination before retrying after an
+        uncertain outcome.
+      tags:
+        - server
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 60 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshHandoffRequest'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshHandoff'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/mesh/checkpoints/{transfer_id}:
+    post:
+      operationId: postMeshCheckpoint
+      summary: Export an idle session for mesh recovery
+      description: >-
+        Local daemon bearer only. The response describes a local transfer
+        export. It does not activate a session or change ownership.
+      tags:
+        - server
+      parameters:
+        - name: transfer_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/MeshCheckpointId'
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 64 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshCheckpointRequest'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshCheckpoint'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '500':
+          description: Storage failure.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-transfer
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+  /server/mesh/boards:
+    get:
+      operationId: getMeshBoards
+      summary: Read the board revisions known to this machine
+      description: >-
+        Includes deleted boards. The daemon returns 404 until this machine joins
+        a mesh.
+      tags:
+        - server
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshBoards'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-go-client: false
+      x-albedo-recovery: safe-read
+  /server/mesh/boards/{board_id}:
+    get:
+      operationId: getMeshBoard
+      summary: Read one board or its deletion record
+      description: >-
+        Returns 404 for an unknown board or when this machine has not joined a
+        mesh.
+      tags:
+        - server
+      parameters:
+        - name: board_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/MeshBoardId'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshBoard'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-go-client: false
+      x-albedo-recovery: safe-read
+    put:
+      operationId: putMeshBoard
+      summary: Save a board against its observed revision
+      description: >-
+        The mesh, machine and revision must still match. Use null base only to
+        create a new board and null value only to delete an existing board.
+        After a conflict or a lost response, read the index and board again
+        before deciding whether to merge.
+      tags:
+        - server
+      parameters:
+        - name: board_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/MeshBoardId'
+      requestBody:
+        required: true
+        description: UTF-8 JSON, up to 1 MiB including the update envelope.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshBoardSave'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshBoard'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '409':
+          $ref: '#/components/responses/Problem409'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-go-client: false
+      x-albedo-recovery: no-automatic-replay
+      x-albedo-problem-codes:
+        - mesh_board_conflict
   /server/iroh/invitations:
     post:
       operationId: createPairingInvitation
@@ -4568,6 +4990,67 @@ paths:
             maxLength: 52000
         - $ref: '#/components/parameters/Next'
       x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /sessions/{session_id}/history/{entry_id}/attachments/{index}:
+    get:
+      operationId: getHistoryAttachment
+      summary: Read one retained file upload from a user entry
+      tags:
+        - sessions
+      responses:
+        '200':
+          description:
+            Original bytes as an attachment, at most 20 MiB. The daemon checks
+            the size and content hash before returning the file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+                maxLength: 20971520
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      description:
+        Select by position in the user entry's `files` list. An input ID that no
+        longer matches the entry, a missing file, or bytes that no longer match
+        the upload return 404.
+      parameters:
+        - name: session_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/ID'
+        - name: index
+          in: path
+          required: true
+          description: Zero-based file index.
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 9
+        - name: input_id
+          in: query
+          required: true
+          description: The input ID from the same history entry.
+          schema:
+            $ref: '#/components/schemas/ID'
+      x-albedo-audience: internal-companion
+      x-albedo-go-client: false
       x-albedo-recovery: safe-read
   /sessions/{session_id}/history/{entry_id}/{field}:
     get:
@@ -12425,6 +12908,392 @@ components:
             $ref: '#/components/schemas/ExportFinding'
         next:
           type: [string, 'null']
+    MeshMachine:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        name:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
+    MeshPeer:
+      type: object
+      additionalProperties: false
+      required: [id, name, online]
+      properties:
+        id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        name:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
+        online:
+          type: boolean
+        endpoint:
+          $ref: '#/components/schemas/IrohEndpointId'
+        relay:
+          $ref: '#/components/schemas/IrohRelay'
+    MeshMachines:
+      type: object
+      additionalProperties: false
+      required: [mesh, self, peers]
+      properties:
+        mesh:
+          type: string
+          pattern: '^([0-9a-f]{64})?$'
+          description: Empty until this machine joins a mesh.
+        self:
+          $ref: '#/components/schemas/MeshMachine'
+        peers:
+          type: array
+          maxItems: 31
+          items:
+            $ref: '#/components/schemas/MeshPeer'
+    MeshReplica:
+      type: object
+      additionalProperties: false
+      required: [owner, session, name, synced_at, high_water, read_only]
+      properties:
+        owner:
+          $ref: '#/components/schemas/IrohEndpointId'
+        session:
+          $ref: '#/components/schemas/ID'
+        name: { type: string, maxLength: 64 }
+        synced_at:
+          type: integer
+          minimum: 0
+          description: Unix seconds of the last successful snapshot.
+        high_water: { type: integer, minimum: 0 }
+        count:
+          type: integer
+          minimum: 0
+          description: Number of history items in the saved copy.
+        read_only:
+          type: boolean
+          description: Always true. A saved copy is not a live session.
+    MeshReplicaOffer:
+      type: object
+      additionalProperties: false
+      required: [session, peers]
+      properties:
+        session:
+          $ref: '#/components/schemas/ID'
+        peers:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/IrohEndpointId'
+    MeshReplicas:
+      type: object
+      additionalProperties: false
+      required: [replicas, offers, failed]
+      properties:
+        replicas:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/MeshReplica'
+        offers:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/MeshReplicaOffer'
+        failed:
+          type: array
+          items:
+            $ref: '#/components/schemas/IrohEndpointId'
+    MeshReplicaPage:
+      type: object
+      additionalProperties: false
+      required: [owner, session, name, synced_at, high_water, read_only, next]
+      properties:
+        owner:
+          $ref: '#/components/schemas/IrohEndpointId'
+        session:
+          $ref: '#/components/schemas/ID'
+        name: { type: string, maxLength: 64 }
+        synced_at: { type: integer, minimum: 0 }
+        high_water: { type: integer, minimum: 0 }
+        count: { type: integer, minimum: 0 }
+        read_only: { type: boolean }
+        next:
+          type: [integer, 'null']
+          minimum: 0
+          description:
+            Next item offset or, for a blob, byte offset. Null at end.
+        items:
+          type: array
+          maxItems: 100
+          description: >-
+            Saved history or artifact version objects. Content references and
+            files can carry a blob digest. Large items carry page_blob and index
+            instead. The index selects one item in the decoded JSON page array.
+          items:
+            type: object
+            additionalProperties:
+              $ref: '#/components/schemas/DynamicJSON'
+        data:
+          type: string
+          maxLength: 43692
+          description: One base64 chunk of at most 32768 decoded bytes.
+    MeshReplicationRequest:
+      type: object
+      additionalProperties: false
+      required: [peers]
+      properties:
+        peers:
+          type: array
+          maxItems: 32
+          items: { type: string, minLength: 1, maxLength: 64 }
+          description:
+            Peer names or full machine IDs. An empty list stops replication.
+    MeshReplication:
+      type: object
+      additionalProperties: false
+      required: [owner, session, peers]
+      properties:
+        owner:
+          $ref: '#/components/schemas/IrohEndpointId'
+        session:
+          $ref: '#/components/schemas/ID'
+        peers:
+          type: array
+          maxItems: 32
+          items:
+            $ref: '#/components/schemas/IrohEndpointId'
+    MeshGitStatusRequest:
+      type: object
+      additionalProperties: false
+      required: [op, session]
+      properties:
+        op: { const: git-status }
+        session:
+          $ref: '#/components/schemas/ID'
+        remote:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description:
+            Configured remote name, default origin. URLs are not accepted.
+    MeshGitHandoffRequest:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          op,
+          session,
+          target,
+          repo,
+          cwd,
+          branch,
+          paths,
+          consent,
+          head,
+          status_id,
+        ]
+      properties:
+        op: { const: git-handoff }
+        session:
+          $ref: '#/components/schemas/ID'
+        remote: { type: string, minLength: 1, maxLength: 128 }
+        target: { type: string, minLength: 1, maxLength: 64 }
+        repo:
+          type: string
+          minLength: 1
+          description:
+            Absolute path of an existing Git repository on the target.
+        cwd:
+          type: string
+          minLength: 1
+          description: Absolute path of the new worktree on the target.
+        branch:
+          type: string
+          minLength: 8
+          maxLength: 200
+          description: New remote branch under albedo/.
+        paths:
+          type: array
+          items: { type: string, minLength: 1 }
+          description:
+            Selected repository-relative files. Use an empty list for HEAD only.
+        consent:
+          type: boolean
+          description: Must be true to authorize the push and checkout.
+        head: { type: string, minLength: 40, maxLength: 64 }
+        status_id: { type: string, minLength: 1, maxLength: 128 }
+    MeshHandoffRequest:
+      oneOf:
+        - $ref: '#/components/schemas/MeshGitStatusRequest'
+        - $ref: '#/components/schemas/MeshGitHandoffRequest'
+    MeshGitStatus:
+      type: object
+      additionalProperties: false
+      required: [head, dirty, untracked, unpushed, status_id, cwd, remote]
+      properties:
+        head: { type: string }
+        dirty:
+          type: array
+          items: { type: string }
+        untracked:
+          type: array
+          items: { type: string }
+        unpushed: { type: integer, minimum: 0 }
+        status_id: { type: string }
+        cwd: { type: string }
+        remote: { type: string }
+    MeshGitHandoff:
+      type: object
+      additionalProperties: false
+      required: [commit, branch, target, cwd, remote]
+      properties:
+        commit: { type: string }
+        branch: { type: string }
+        target:
+          $ref: '#/components/schemas/IrohEndpointId'
+        cwd: { type: string }
+        remote: { type: string }
+    MeshHandoff:
+      oneOf:
+        - $ref: '#/components/schemas/MeshGitStatus'
+        - $ref: '#/components/schemas/MeshGitHandoff'
+    MeshCheckpointId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      description:
+        Checkpoint export requires lowercase dashed session and transfer UUIDs.
+    MeshCheckpointRequest:
+      type: object
+      additionalProperties: false
+      required: [session]
+      properties:
+        session:
+          $ref: '#/components/schemas/MeshCheckpointId'
+        generation:
+          $ref: '#/components/schemas/Generation'
+        acknowledged:
+          type: boolean
+          description: >-
+            True only after an operator reviews uncertain effects on the busy
+            owner. Omit generation for this request. No work is replayed.
+    MeshCheckpoint:
+      type: object
+      additionalProperties: false
+      required: [manifest, activation]
+      properties:
+        manifest: { type: string, description: JSON transfer manifest. }
+        activation: { type: string, description: JSON activation request. }
+    MeshBoardId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    MeshBoardRevision:
+      type: string
+      pattern: '^[1-9][0-9]{0,17}:[0-9a-f]{64}$'
+      description: Opaque revision of one board, including a deleted board.
+    MeshBoardHead:
+      type: object
+      additionalProperties: false
+      required: [id, revision, deleted]
+      properties:
+        id:
+          $ref: '#/components/schemas/MeshBoardId'
+        revision:
+          $ref: '#/components/schemas/MeshBoardRevision'
+        deleted:
+          type: boolean
+    MeshBoards:
+      type: object
+      additionalProperties: false
+      required: [mesh, self, boards]
+      properties:
+        mesh:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        self:
+          $ref: '#/components/schemas/IrohEndpointId'
+        boards:
+          type: array
+          maxItems: 256
+          items:
+            $ref: '#/components/schemas/MeshBoardHead'
+    MeshBoardValue:
+      type: object
+      additionalProperties: false
+      x-max-encoded-bytes: 524288
+      required: [name, layout]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          x-max-utf8-bytes: 1024
+        layout:
+          $ref: '#/components/schemas/MeshBoardLayout'
+    MeshBoardLayout:
+      type: object
+      description: Web board layout version 3, excluding device-local state.
+      additionalProperties: false
+      required: [windows, root, floats]
+      properties:
+        windows:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/DynamicJSON'
+        root:
+          type: object
+          minProperties: 1
+          additionalProperties:
+            $ref: '#/components/schemas/DynamicJSON'
+        floats:
+          type: array
+          items:
+            $ref: '#/components/schemas/DynamicJSON'
+        left:
+          $ref: '#/components/schemas/DynamicJSON'
+        away:
+          type: object
+          maxProperties: 0
+          description: Popouts stay on the device that opened them.
+          additionalProperties:
+            $ref: '#/components/schemas/DynamicJSON'
+        changed:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/DynamicJSON'
+    MeshBoard:
+      type: object
+      additionalProperties: false
+      required: [id, revision, deleted, value]
+      properties:
+        id:
+          $ref: '#/components/schemas/MeshBoardId'
+        revision:
+          $ref: '#/components/schemas/MeshBoardRevision'
+        deleted:
+          type: boolean
+        value:
+          oneOf:
+            - $ref: '#/components/schemas/MeshBoardValue'
+            - type: 'null'
+    MeshBoardSave:
+      type: object
+      additionalProperties: false
+      required: [mesh, self, base, value]
+      properties:
+        mesh:
+          type: string
+          pattern: '^[0-9a-f]{64}$'
+        self:
+          $ref: '#/components/schemas/IrohEndpointId'
+        base:
+          oneOf:
+            - $ref: '#/components/schemas/MeshBoardRevision'
+            - type: 'null'
+        value:
+          oneOf:
+            - $ref: '#/components/schemas/MeshBoardValue'
+            - type: 'null'
     IrohEndpointId:
       type: string
       pattern: '^[0-9a-f]{64}$'

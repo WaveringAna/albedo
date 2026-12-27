@@ -12,6 +12,7 @@ import albedo/http/connections/http_terminals
 import albedo/http/events/http_events
 import albedo/http/http_api
 import albedo/http/http_iroh
+import albedo/http/http_mesh
 import albedo/http/http_metrics
 import albedo/http/iroh/iroh
 import albedo/http/request_metrics
@@ -34,11 +35,13 @@ import albedo/kernel/commands/jobs
 import albedo/lifecycle/boot_code
 import albedo/lifecycle/build_identity
 import albedo/lifecycle/lifecycle
+import albedo/lifecycle/mesh
 import albedo/observation/inspection
 import albedo/observation/stalls
 import albedo/platform/accounts/quota
 import albedo/platform/bus/bus
 import albedo/platform/host/host_memory
+import albedo/platform/mesh/control as mesh_control
 import albedo/platform/network/webhook_intake
 import albedo/platform/refusal
 import albedo/platform/settings/metrics_settings
@@ -51,6 +54,7 @@ import albedo/runtime
 import albedo/runtime/services/command_state
 import albedo/runtime/services/linked_summaries
 import albedo/runtime/services/session_control
+import albedo/session/checkpoints
 import albedo/session/registry.{type Config, type Message, Config, Shutdown}
 import albedo/telemetry/metrics
 import albedo/workspace/locations
@@ -466,6 +470,10 @@ fn handle_request(
   let path = request.path_segments(req)
   let peer = request.get_header(req, http_iroh.signer_header)
   let daemon_bearer = sdk_http_api.bearer(req) == Ok(config.token)
+  use <- bool.lazy_guard(
+    http_mesh.forbidden_checkpoint(req, path),
+    http_iroh.forbidden,
+  )
   case path, peer, origin_headers {
     ["server", "iroh", ..], _, [_, ..] | _, Ok(_), [_, ..] ->
       http_iroh.forbidden()
@@ -675,6 +683,8 @@ pub fn route_body_limit(matched: Result(router.Route, router.Failure)) -> Int {
       http_transfers.manifest_limit
     Ok(router.PutTransferSegment(..)) -> http_transfers.chunk_limit
     Ok(router.PutUpload(..)) -> http_uploads.body_limit
+    Ok(router.PutMeshBoard(..)) -> http_mesh.body_limit
+    Ok(router.PostMeshHandoff) -> 61_440
     _ -> http_api.ordinary_body_limit
   }
 }
@@ -1107,6 +1117,15 @@ fn daemon_route(
     Ok(router.GetEvents) -> http_events.attach(config, registry, live)
     Ok(router.AttachTerminal(id)) ->
       http_terminals.attach(registry, id, req, live)
+    Ok(router.GetHistoryAttachment(id, entry_id, index)) ->
+      http_transcript.attachment(
+        config.home,
+        registry.host(registry) |> result.map(runtime.ledger),
+        id,
+        entry_id,
+        index,
+        req,
+      )
     Ok(router.GetHistoryImage(id, entry_id, field)) ->
       http_transcript.image(
         registry.host(registry) |> result.map(runtime.ledger),
@@ -1163,6 +1182,39 @@ fn dispatch_json_route(
 ) -> response.Response(mist.ResponseData) {
   case route {
     router.GetServer -> protocol_server(config, registry, instance_id)
+    router.GetMeshMachines ->
+      http_mesh.machines(req, mesh_control.exchange(config.home, _))
+    router.GetMeshReplicas ->
+      http_mesh.replicas(req, mesh_control.exchange(config.home, _))
+    router.GetMeshReplica(owner, session) ->
+      http_mesh.replica(req, owner, session, mesh_control.exchange(
+        config.home,
+        _,
+      ))
+    router.PutMeshReplication(session) ->
+      http_mesh.replicate(req, session, mesh_control.exchange(config.home, _))
+    router.PostMeshHandoff ->
+      http_mesh.handoff(
+        req,
+        http_mesh.source_workspace(registry, _),
+        mesh_control.exchange(config.home, _),
+      )
+    router.PostMeshCheckpoint(id) -> {
+      use session, generation, acknowledged <- http_mesh.checkpoint(req, id)
+      use host <- result.try(registry.host(registry))
+      checkpoints.export(
+        session,
+        id,
+        config.home,
+        host,
+        generation,
+        acknowledged,
+      )
+    }
+    router.GetMeshBoards ->
+      http_mesh.boards(req, mesh_control.exchange(config.home, _))
+    router.GetMeshBoard(id) | router.PutMeshBoard(id) ->
+      http_mesh.board(req, id, mesh_control.exchange(config.home, _))
     router.ShutdownServer -> protocol_shutdown(registry, instance_id, req)
     router.GetSettings -> http_auth.get_settings(config, None, registry)
     router.GetProviderSettings ->
@@ -1427,6 +1479,8 @@ pub fn main() -> Nil {
     startup.measure("publish readiness", fn() {
       lifecycle.ready(home, port, webhook_port, token)
     })
+  // The mesh reads this daemon's loopback port and bearer from daemon.json.
+  mesh.supervise(home)
   // A failed disk snapshot falls back to background preloading.
   boot_code.start()
   lifecycle.watch_parent(albedo_env.get("ALBEDO_PARENT_PID"))

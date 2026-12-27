@@ -100,7 +100,7 @@ fn tier_of(subsystem: Subsystem) -> Result(Int, Nil) {
     | Child("platform/network")
     | Child("platform/refusal")
     | Child("platform/settings") -> Ok(1)
-    Child("platform/host") -> Ok(2)
+    Child("platform/host") | Child("platform/mesh") -> Ok(2)
     Child("workspace") -> Ok(3)
     Child("kernel") -> Ok(4)
     Child("records/storage") -> Ok(5)

@@ -209,6 +209,58 @@ Documented HTTP problem codes:
 - `iroh_move_not_found`
 - `iroh_move_unproven`
 
+## getMeshBoards
+
+`GET /server/mesh/boards`
+
+Recovery: `safe-read`.
+
+## getMeshBoard
+
+`GET /server/mesh/boards/{board_id}`
+
+Recovery: `safe-read`.
+
+## putMeshBoard
+
+`PUT /server/mesh/boards/{board_id}`
+
+Recovery: `no-automatic-replay`.
+
+Documented HTTP problem codes:
+
+- `mesh_board_conflict`
+
+## postMeshHandoff
+
+`POST /server/mesh/handoff`
+
+Recovery: `no-automatic-replay`.
+
+## getMeshMachines
+
+`GET /server/mesh/machines`
+
+Recovery: `safe-read`.
+
+## getMeshReplicas
+
+`GET /server/mesh/replicas`
+
+Recovery: `safe-read`.
+
+## getMeshReplica
+
+`GET /server/mesh/replicas/{owner}/{session}`
+
+Recovery: `safe-read`.
+
+## putMeshReplication
+
+`PUT /server/mesh/replication/{session}`
+
+Recovery: `no-automatic-replay`.
+
 ## shutdownServer
 
 `POST /server/shutdown`

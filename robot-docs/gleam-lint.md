@@ -935,7 +935,7 @@ Gleam compiler could accept a pair of imports between directories.
 | ---- | ------------------------------------------------------------------------------------------------ |
 | 0    | `generated`, `telemetry`                                                                         |
 | 1    | `platform/accounts`, `platform/bus`, `platform/network`, `platform/refusal`, `platform/settings` |
-| 2    | `platform/host`                                                                                  |
+| 2    | `platform/host`, `platform/mesh`                                                                 |
 | 3    | `workspace`                                                                                      |
 | 4    | `kernel`                                                                                         |
 | 5    | `records/storage`                                                                                |

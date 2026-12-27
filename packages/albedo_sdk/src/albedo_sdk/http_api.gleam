@@ -118,6 +118,20 @@ pub fn raw(
   )
 }
 
+/// Serve untrusted bytes without letting a browser render them on the API origin.
+pub fn download(bytes: BitArray) -> response.Response(mist.ResponseData) {
+  response.new(200)
+  |> response.set_header("content-type", "application/octet-stream")
+  |> response.set_header("content-disposition", "attachment")
+  |> response.set_header("x-content-type-options", "nosniff")
+  |> response.set_header(
+    "content-security-policy",
+    "sandbox; default-src 'none'",
+  )
+  |> response.set_header("cache-control", "no-store")
+  |> response.set_body(mist.Bytes(bytes_tree.from_bit_array(bytes)))
+}
+
 /// A 204 reply with an empty body that no cache keeps.
 pub fn no_content() -> response.Response(mist.ResponseData) {
   response.new(204)

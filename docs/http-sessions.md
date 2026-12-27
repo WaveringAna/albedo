@@ -360,6 +360,14 @@ the [age-based sweep](../robot-docs/kernel-state.md#saved-pastes-and-uploads)
 removes them. A `files` entry in history does not guarantee that the saved bytes
 still exist.
 
+For replication, `getHistoryAttachment` takes the entry's ID, `input_id` and
+zero-based index in `files`. The input ID guards against a rewind replacing the
+row.
+[`uploads.read`](../apps/albedo/src/albedo/records/attachments/uploads.gleam)
+checks the committed upload name, edit key, size and content hash. A missing,
+expired or replaced upload returns 404. Do not substitute a file with the same
+name or read a workspace path instead.
+
 ### Command inputs and admission decisions
 
 Command inputs prepare a user turn and do not invoke arbitrary management

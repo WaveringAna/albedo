@@ -18,6 +18,12 @@ Recovery: `no-automatic-replay`.
 
 Recovery: `no-automatic-replay`.
 
+## postMeshCheckpoint
+
+`POST /server/mesh/checkpoints/{transfer_id}`
+
+Recovery: `no-automatic-replay`.
+
 ## checkTransferShape
 
 `POST /transfers/check`

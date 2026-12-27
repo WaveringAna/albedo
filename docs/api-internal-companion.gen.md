@@ -35,3 +35,9 @@ Recovery: `no-automatic-replay`.
 `POST /server/iroh/redeem`
 
 Recovery: `no-automatic-replay`.
+
+## getHistoryAttachment
+
+`GET /sessions/{session_id}/history/{entry_id}/attachments/{index}`
+
+Recovery: `safe-read`.

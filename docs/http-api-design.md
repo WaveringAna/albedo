@@ -170,6 +170,7 @@ Request and response bodies obey these byte limits, along with any stricter
 limit declared on an OpenAPI operation:
 
 - Ordinary JSON request bodies allow up to 64 KiB.
+- A mesh board update allows up to 1 MiB, including the update envelope.
 - Input admission allows up to 100,200,000 bytes, leaving room for ten encoded
   images and 20 MiB of decoded generic files.
 - Raw media uploads allow up to 20 MiB.
@@ -339,6 +340,23 @@ The interactive CLI still offers to keep or restart a discovered daemon, with
 keeping it as the default. Its approved instance identifies the shutdown target.
 [Daemon attachment and local startup](daemon-lifecycle.md) owns this user flow
 and deliberate operator overrides.
+
+### Mesh machines and boards
+
+The [mesh routes](../apps/albedo/src/albedo/http/http_mesh.gleam) use the same
+authentication as other daemon requests. A paired browser can read the machine
+list and available pairing routes, but not pending invitations. The daemon
+returns `404` when the mesh is disabled. Boards require a joined mesh.
+
+The board index describes this machine's current revisions, including deletions.
+A client saves one board against the mesh and machine identities from that index
+and the revision it read. A new board has no base revision. Deleting a board
+retains its ID and revision so an older client cannot recreate it.
+
+A successful save confirms the local controller's write, not delivery to every
+peer. On `409` or a lost response, read the index and board again. Keep pending
+edits with their original mesh. Merge them with the new revision before saving
+again, and never replay a write on another machine automatically.
 
 ### Shared settings
 
