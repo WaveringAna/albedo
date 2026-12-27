@@ -1,4 +1,5 @@
-//// Boolean declarations accept JSON booleans only; omission and null inherit.
+//// Check declared defaults before loading a section. Boolean settings accept
+//// JSON booleans only; omission and null inherit.
 
 import albedo_property
 import albedo_sdk/settings
@@ -10,6 +11,25 @@ import gleam/dynamic/decode
 import gleam/list
 import gleam/result
 import qcheck
+
+pub fn all_declared_defaults_must_be_valid_test() -> Nil {
+  use #(low, high) <- albedo_property.run(
+    50,
+    qcheck.tuple2(qcheck.bounded_int(-1, 3), qcheck.bounded_int(3, 7)),
+  )
+  let fields = [
+    settings.field(settings.whole("low", "Low", "", low, 0, 2)),
+    settings.field(settings.whole("high", "High", "", high, 4, 6)),
+  ]
+  let declaration =
+    settings.Declaration("example", "Example", settings.Tools, fields, fn(_) {
+      Ok(Nil)
+    })
+  let valid_low = low >= 0 && low <= 2
+  let valid_high = high >= 4 && high <= 6
+  assert result.is_ok(settings.sound(declaration))
+    == { valid_low && valid_high }
+}
 
 pub fn boolean_settings_validate_and_project_test_() -> albedo_property.Timed {
   albedo_property.within(3600, fn() {
