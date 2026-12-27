@@ -3,6 +3,7 @@
 //// may run it, a declared capability must be read, and only `[]` or a
 //// capability constant may name them.
 
+import albedo_lint/capabilities
 import albedo_lint/capability_table
 import albedo_lint/index
 import albedo_lint/layout
@@ -63,6 +64,7 @@ pub fn run(root: String) -> Nil {
   let real = project_sources()
   let assert Ok(table) = capability_table.load(real)
   check_table_fields(table)
+  check_nested_reads(table)
   check_table_callbacks(real, table)
   install_sdk_fixtures(root, real, table)
   check_sdk_reads(root)
@@ -70,6 +72,29 @@ pub fn run(root: String) -> Nil {
   check_shared_plugins(root)
   check_declaration_bindings(root)
   check_callback_contexts(root)
+}
+
+fn check_nested_reads(table: capability_table.Table) -> Nil {
+  let reads = fn(source) {
+    let assert Ok(module) = glance.module(host <> source)
+    capabilities.reads(module, table) |> list.map(fn(read) { read.field })
+  }
+  let assertion =
+    "
+    pub fn go(context: host.Context, result, explain) {
+      let assert Ok(context) = result as explain(context.control)
+      context
+    }
+  "
+  let bits =
+    "
+    pub fn go(context: host.Context, value, width) {
+      <<value(context.inbox):size(width(context.control))>>
+    }
+  "
+  let assert ["control"] = reads(assertion)
+  let assert ["inbox", "control"] = reads(bits)
+  Nil
 }
 
 fn check_table_fields(table: capability_table.Table) -> Nil {

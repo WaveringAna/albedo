@@ -1321,7 +1321,9 @@ generic parameter).
 A read is a field access on a variable known to hold a context, a record pattern
 on a context naming a capability field, or a reference to a `functions` or
 `session_functions` entry (called, captured, or passed as a value, under any
-module alias or imported unqualified).
+module alias or imported unqualified). The lint checks bit array segment sizes
+as well as their values. It checks a `let assert` failure message before the
+pattern introduces any new bindings.
 
 Calling a `session_functions` entry can read the session its handle is bound to,
 so its declaration is optional. Its absence is a finding only when the call's

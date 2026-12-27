@@ -35,6 +35,7 @@
 //// host gate share one table.
 
 import albedo_lint/capability_table.{type Table}
+import albedo_lint/expressions
 import glance
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -287,12 +288,16 @@ fn statement_reads(
         optional_reads(scope, env, message),
       ),
     )
-    glance.Assignment(pattern:, annotation:, value:, ..) -> {
+    glance.Assignment(kind:, pattern:, annotation:, value:, ..) -> {
       let found =
-        list.append(
+        list.flatten([
           expression_reads(scope, env, value),
           pattern_reads(scope, pattern),
-        )
+          case kind {
+            glance.Let -> []
+            glance.LetAssert(message) -> optional_reads(scope, env, message)
+          },
+        ])
       let context = case annotated(scope, annotation) {
         Some(context) -> Some(context)
         None ->
@@ -493,7 +498,11 @@ fn expression_reads(
     glance.FnCapture(_, _, function, before, after) ->
       capture_reads(scope, env, function, before, after)
     glance.BitString(_, segments) ->
-      list.flat_map(segments, fn(segment) { walk(segment.0) })
+      expressions.fold_bit_string(segments, [], fn(expr, reads) {
+        [walk(expr), ..reads]
+      })
+      |> list.reverse
+      |> list.flatten
     glance.Case(_, subjects, clauses) ->
       case_reads(scope, env, subjects, clauses)
     glance.BinaryOperator(_, _, left, right) ->
