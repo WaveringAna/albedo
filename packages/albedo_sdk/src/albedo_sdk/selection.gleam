@@ -1,16 +1,15 @@
 //// The `selection` capability: the daemon's saved extension selection as
 //// an extension may read and change it. The host builds it from the core
-//// selection (`albedo/composition/selection`), which owns
+//// selection (`albedo/assembly/composition/selection`), which owns
 //// `extensions.json` and each session's choices; an extension never reads
 //// those itself.
 
-import albedo_sdk/extension/grants
 import albedo_sdk/generated/sql/extension_sql
+import albedo_sdk/published_defaults
 import albedo_sdk/session_info
 import albedo_sdk/sessions
 import albedo_sdk/storage
 import albedo_sqlite
-import gleam/bool
 import gleam/option.{type Option, Some}
 import gleam/result
 import sqlight
@@ -61,10 +60,10 @@ pub fn acquire_grant_in(
 }
 
 /// Run on the writer with this extension's global default, read there from
-/// SQLite (`grants.default_in`). If a default change turned the extension
-/// off, retire inherited grants before running the caller's operation. A
-/// refused network send or a transaction the caller rolls back cannot revive
-/// them.
+/// SQLite (`published_defaults.default_in`). If a default change turned the
+/// extension off, retire inherited grants before running the caller's
+/// operation. A refused network send or a transaction the caller rolls back
+/// cannot revive them.
 pub fn with_effective_default(
   db: storage.Storage,
   run: fn(sqlight.Connection, Bool) -> Result(a, String),
@@ -76,8 +75,13 @@ pub fn with_effective_default(
   ))
   use conn <- storage.writing(db)
   let enabled =
-    grants.default_in(conn, storage.extension(db)) |> result.unwrap(False)
-  use _ <- result.try(grants.observe(conn, storage.extension(db), enabled))
+    published_defaults.default_in(conn, storage.extension(db))
+    |> result.unwrap(False)
+  use _ <- result.try(published_defaults.observe(
+    conn,
+    storage.extension(db),
+    enabled,
+  ))
   run(conn, enabled)
 }
 
@@ -90,7 +94,7 @@ pub fn effective_grant_in(
   enabled_by_default: Bool,
 ) -> Result(Option(String), String) {
   use _ <- result.try(permit_grant(db, "effective_grant_in", session))
-  use _ <- result.try(grants.observe(
+  use _ <- result.try(published_defaults.observe(
     conn,
     storage.extension(db),
     enabled_by_default,
@@ -108,7 +112,7 @@ fn current_token(
     db: conn,
     name: storage.extension(db),
     session:,
-    enabled: enabled_int(enabled_by_default),
+    enabled: published_defaults.enabled_int(enabled_by_default),
   )
   |> albedo_sqlite.optional_first
 }
@@ -122,7 +126,7 @@ pub fn acquire_effective_grant_in(
   enabled_by_default: Bool,
 ) -> Result(Option(String), String) {
   use _ <- result.try(permit_grant(db, "acquire_effective_grant_in", session))
-  use _ <- result.try(grants.observe(
+  use _ <- result.try(published_defaults.observe(
     conn,
     storage.extension(db),
     enabled_by_default,
@@ -131,7 +135,7 @@ pub fn acquire_effective_grant_in(
     db: conn,
     name: storage.extension(db),
     session:,
-    enabled: enabled_int(enabled_by_default),
+    enabled: published_defaults.enabled_int(enabled_by_default),
   ))
   current_token(db, conn, session, enabled_by_default)
 }
@@ -229,7 +233,7 @@ pub fn deliverable_in(
 }
 
 fn published_default(conn: sqlight.Connection, name: String) -> Bool {
-  grants.default_in(conn, name) |> result.unwrap(False)
+  published_defaults.default_in(conn, name) |> result.unwrap(False)
 }
 
 fn resolve_session_enabled(
@@ -265,9 +269,4 @@ fn permit_grant(
 ) -> Result(Nil, String) {
   use _ <- result.try(storage.permit(db, "albedo_sdk/selection", function))
   storage.permit_session(db, "albedo_sdk/selection", function, session)
-}
-
-fn enabled_int(enabled: Bool) -> Int {
-  use <- bool.guard(when: enabled, return: 1)
-  0
 }
