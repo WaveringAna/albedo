@@ -18,12 +18,17 @@ import albedo/commands/shell_commands
 import albedo/history/history
 import albedo/runtime
 import albedo/session
+import albedo/session/turn
+import albedo/storage/mail
 import albedo/support/poll
 import albedo/support/turn_harness as h
 import albedo_file
 import albedo_model as types
+import albedo_process/actor_call
 import albedo_property
 import albedo_sdk/history as sdk_history
+import albedo_sdk/input
+import albedo_sdk/letter
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sqlite
@@ -321,6 +326,36 @@ fn check_delivered_receipts(
       _ -> Nil
     }
   })
+}
+
+/// An exclusive turn leaves the inbox for the next turn. The first 64
+/// notes fill the idle attachment batch, so the opening commit attaches the
+/// shell receipt. A stale pending receipt prevents the session from unloading.
+pub fn a_receipt_in_the_opening_commit_leaves_the_pending_list_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(120)
+  let reached = process.new_subject()
+  let harness =
+    h.start([held(h.text("first"), reached), opened(h.text("second"))], [])
+  let _ = h.say_from(harness, "exclusive turn", turn.Acp)
+  let assert Ok(release) = process.receive(reached, 20_000)
+  let ledger = runtime.ledger(harness.host)
+  let note = input.note(harness.id, "test", "attached", "attached")
+  list.each(upto(64), fn(_) {
+    assert mail.post_input(ledger, input.Input(..note, delivery: letter.Attach))
+      == Ok(True)
+  })
+  let id = shell(harness, 1)
+  let _ = h.say(harness, steering(2))
+  process.send(release, Nil)
+  h.idle(harness, 20_000)
+  let done = [#(1, 1, Some(id)), #(2, 1, None)]
+  check_request_order(turn_requests(harness), done)
+  check_delivered_receipts(harness, done)
+  let assert Ok(capture) = session.capture(harness.session)
+  assert capture.shell_commands == []
+  assert actor_call.try_call(harness.session, 30_000, session.Unload)
+    == Ok(True)
+  h.stop(harness)
 }
 
 pub fn a_rejected_request_leaves_its_receipt_for_the_next_test() -> Nil {

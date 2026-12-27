@@ -630,17 +630,11 @@ fn flush_receipt(state: State(message), receipt: Submission) -> State(message) {
       {
         Error(error) -> session_state.emit(state, view.error(error))
         Ok(committed) ->
-          session_state.State(
-            ..state,
-            history: None,
-            shell_commands: list.filter(state.shell_commands, fn(c) {
-              c.id != committed.id
-            }),
-          )
+          session_state.State(..state, history: None)
           |> session_state.emit(
             view.Message(history_projection.shell_entry(committed, None), []),
           )
-          |> session_state.emit(view.ShellCommand(committed))
+          |> session_state.shell_attached(id, Ok(committed))
       }
     _ -> state
   }

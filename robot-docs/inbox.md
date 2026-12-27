@@ -374,7 +374,9 @@ read yet.
 
 A finished shell command's receipt is the person's own input, posted `Once`
 under the command's ID (`shell_commands.receipt`), and posted again for any
-receipt a session finds unattached when it loads.
+receipt a session finds unattached when it loads. A successful attachment
+removes the command from the session's pending list, whether it happens while
+idle, at turn opening or during steering. Delivery to the provider is separate.
 [`shell_commands.gleam`](../apps/albedo/src/albedo/commands/shell_commands.gleam)
 keeps the command's output and its attachment and delivery state.
 

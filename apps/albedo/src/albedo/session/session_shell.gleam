@@ -3,7 +3,6 @@
 
 import albedo/commands/shell_commands
 import albedo/history/conversation
-import albedo/history/projection as history_projection
 import albedo/observation/events as view
 import albedo/refusal.{type Refusal}
 import albedo/runtime
@@ -321,37 +320,22 @@ fn queue_shell(
   }
 }
 
+/// `remember_committed` already published the transcript rows in order.
+/// Update the pending commands for both opening and steering commits.
 @internal
-pub fn publish_steered_shells(
+pub fn publish_turn_shells(
   state: State(message),
-  shells: List(#(Int, String)),
-  run_id: String,
-  timestamp: Int,
+  submissions: List(turn.Submission),
 ) -> State(message) {
-  let ids = list.map(shells, fn(shell) { shell.1 })
-  let state =
-    session_state.State(
-      ..state,
-      shell_commands: list.filter(state.shell_commands, fn(command) {
-        !list.contains(ids, command.id)
-      }),
-    )
-  list.fold(ids, state, fn(state, id) {
-    case shell_commands.read(runtime.ledger(state.host), state.info.id, id) {
-      Error(error) ->
-        session_state.emit(state, view.error(refusal.explain(error)))
-      Ok(command) ->
-        state
-        |> session_state.emit(
-          view.Message(
-            history_projection.Entry(
-              ..history_projection.shell_entry(command, Some(timestamp)),
-              turn_id: Some(run_id),
-            ),
-            [],
-          ),
-        )
-        |> session_state.emit(view.ShellCommand(command))
+  list.fold(submissions, state, fn(state, submission) {
+    case submission.source {
+      turn.Shell(id) -> {
+        let receipt =
+          shell_commands.read(runtime.ledger(state.host), state.info.id, id)
+          |> result.map_error(refusal.explain)
+        session_state.shell_attached(state, id, receipt)
+      }
+      _ -> state
     }
   })
 }

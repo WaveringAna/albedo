@@ -467,6 +467,22 @@ pub fn retry_output(state: State(message)) -> State(message) {
   )
 }
 
+/// The receipt is in history even if reading its new position failed.
+/// It no longer belongs in captures or keeps the session loaded.
+pub fn shell_attached(
+  state: State(message),
+  id: String,
+  receipt: Result(shell_commands.Command, String),
+) -> State(message) {
+  let pending =
+    list.filter(state.shell_commands, fn(command) { command.id != id })
+  let event = case receipt {
+    Ok(command) -> view.ShellCommand(command)
+    Error(error) -> view.error(error)
+  }
+  emit(State(..state, shell_commands: pending), event)
+}
+
 pub fn publish_usage(
   state: State(message),
   metadata: usage.Metadata,

@@ -291,7 +291,6 @@ type Steering {
     timestamp: Int,
     settled: List(String),
     inputs: List(types.Input),
-    shells: List(#(Int, String)),
     entries: List(transcript.Entry),
   )
 }
@@ -322,7 +321,7 @@ fn commit_drained_steering(
       // the actor's inbox read.
       use settled <- result.try(mail.settled(ledger, session, letters))
       let kept = turn.without_letters(queued, settled)
-      use <- bool.guard(kept == [], Ok(Steering(0, settled, [], [], [])))
+      use <- bool.guard(kept == [], Ok(Steering(0, settled, [], [])))
       let inputs = session_submission.inputs(kept)
       let shells = session_submission.shells(kept, 0)
       use #(timestamp, entries) <- result.map(
@@ -341,7 +340,7 @@ fn commit_drained_steering(
           [],
         ),
       )
-      Steering(timestamp, settled, inputs, shells, entries)
+      Steering(timestamp, settled, inputs, entries)
     }),
     fn(state, written) {
       let release = case written {
@@ -361,7 +360,7 @@ fn commit_drained_steering(
           process.send(answer, Error(error))
           state
         }
-        Ok(#(Steering(timestamp, settled, inputs, shells, entries), boundary)) -> {
+        Ok(#(Steering(timestamp, settled, inputs, entries), boundary)) -> {
           let kept = turn.without_letters(queued, settled)
           process.send(
             answer,
@@ -373,7 +372,7 @@ fn commit_drained_steering(
           session_history.remember_committed(state, inputs, timestamp, boundary)
           |> session_submission.emit(kept, timestamp)
           |> session_submission.membership(id)
-          |> session_shell.publish_steered_shells(shells, id, timestamp)
+          |> session_shell.publish_turn_shells(kept)
           |> session_namespace.notice_read(kept)
           |> session_state.queue_changed
         }

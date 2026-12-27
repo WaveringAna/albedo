@@ -21,6 +21,7 @@ import albedo/session/session_run
 import albedo/session/session_salvage
 import albedo/session/session_shake
 import albedo/session/session_shared.{type Signals}
+import albedo/session/session_shell
 import albedo/session/session_state.{type State}
 import albedo/session/session_submission
 import albedo/session/session_switch
@@ -426,6 +427,7 @@ fn opened(
       |> session_namespace.notice_read(submissions)
       |> session_history.remember_committed(accepted, timestamp, boundary)
       |> session_submission.emit(submissions, timestamp)
+      |> session_shell.publish_turn_shells(submissions)
       |> session_state.queue_changed
       |> session_state.announce
     }
