@@ -457,6 +457,51 @@ fn scalar_chunks(
   }
 }
 
+/// Flush the old message identities before starting a retry with fresh pacing.
+pub fn retry_output(state: State(message)) -> State(message) {
+  let state = flush_output(state)
+  State(
+    ..state,
+    active_output: active_output.retry(state.active_output),
+    output_pace: output_pace.new(),
+  )
+}
+
+pub fn publish_usage(
+  state: State(message),
+  metadata: usage.Metadata,
+) -> State(message) {
+  emit(
+    State(..state, latest_usage: Some(metadata)),
+    view.Usage(Some(metadata), state.spent),
+  )
+}
+
+/// The worker owns the loaded transcript. Only a turn can leave unanswered
+/// calls and needs a fresh request snapshot.
+pub fn start_run(state: State(message), run: turn.Run) -> State(message) {
+  case run.work {
+    turn.Turn(..) ->
+      State(
+        ..state,
+        history: None,
+        activity: turn.Running(run),
+        results_settled: False,
+        context: unprepared(),
+      )
+    turn.Compaction(..) | turn.Background(_) | turn.Summary(..) ->
+      State(..state, history: None, activity: turn.Running(run))
+  }
+}
+
+pub fn retire_run(state: State(message)) -> State(message) {
+  State(
+    ..state,
+    activity: turn.Resting,
+    active_output: active_output.retire(state.active_output),
+  )
+}
+
 /// The block streaming in ended while the response goes on, as when a call's
 /// arguments start: what it streamed goes to the crash-recovery draft.
 pub fn end_block(state: State(message)) -> State(message) {
@@ -521,6 +566,13 @@ pub fn announce_glances(
 /// with no event here to hang off, so a watching session re-reads them at this
 /// pace. Nobody watching means nobody asks.
 const glance_ms = 10_000
+
+pub fn update_watchers(
+  state: State(message),
+  watchers: List(Watcher),
+) -> State(message) {
+  watch_glances(State(..state, watchers:))
+}
 
 /// Keep asking for sidebar reads while a client watches the stream. A timer
 /// already pending is left alone: a follow acknowledges every batch it
@@ -675,6 +727,98 @@ pub fn unprepared() -> context_snapshot.Snapshot {
   context_snapshot.pending(
     "runtime session has not prepared a provider request",
   )
+}
+
+/// The old composition is stale after a workspace reset or reload. Even a
+/// failed reload can leave a different kernel, or none at all.
+pub fn replace_composition(
+  state: State(message),
+  kernel: Option(runtime.Session),
+) -> State(message) {
+  State(..state, kernel:, released: None, prepared: None, context: unprepared())
+}
+
+/// A restart drops the kernel. An idle release keeps its composition.
+/// Neither invalidates a composition prepared without a kernel.
+pub fn kernel_stopped(
+  state: State(message),
+  released: Option(runtime.Session),
+) -> State(message) {
+  State(..state, kernel: None, released:, context: unprepared())
+}
+
+pub fn composition_ready(
+  state: State(message),
+  prepared: runtime.Prepared,
+) -> State(message) {
+  State(..state, prepared: Some(prepared), booting: None)
+}
+
+pub fn invalidate_prompt_cache(
+  state: State(message),
+  pin: provider_request.Pin,
+) -> State(message) {
+  State(..state, pin:, prepared_head: None, latest_usage: None)
+}
+
+fn park_once(parked: List(message), work: message) -> List(message) {
+  use <- bool.guard(list.contains(parked, work), parked)
+  list.append(parked, [work])
+}
+
+/// Work waits for a transition already in progress before it requests a boot.
+pub fn park_during_transition(
+  state: State(message),
+  work: message,
+) -> Option(State(message)) {
+  case state.checkpointing, state.releasing, state.workspace_reset {
+    Some(parked), _, _ ->
+      Some(State(..state, checkpointing: Some(park_once(parked, work))))
+    _, Some(parked), _ ->
+      Some(State(..state, releasing: Some(park_once(parked, work))))
+    _, _, Some(parked) ->
+      Some(State(..state, workspace_reset: Some(park_once(parked, work))))
+    None, None, None -> None
+  }
+}
+
+pub fn retain_kernel_requests(
+  state: State(message),
+  keep: fn(message) -> Bool,
+) -> State(message) {
+  let retain = fn(parked) { list.filter(parked, keep) }
+  State(
+    ..state,
+    booting: option.map(state.booting, fn(boot) { #(boot.0, retain(boot.1)) }),
+    releasing: option.map(state.releasing, retain),
+    checkpointing: option.map(state.checkpointing, retain),
+  )
+}
+
+/// A kernel upgrade starts with no waiters. A new boot starts with the work
+/// that requested it. Later arrivals share the attempt.
+pub fn await_boot(
+  state: State(message),
+  work: Option(message),
+) -> State(message) {
+  let #(attempt, parked) = option.unwrap(state.booting, #(1, []))
+  let parked = case work {
+    Some(work) -> park_once(parked, work)
+    None -> parked
+  }
+  State(..state, booting: Some(#(attempt, parked))) |> announce
+}
+
+pub fn take_boot_work(
+  state: State(message),
+) -> #(State(message), List(message)) {
+  let #(_, parked) = option.unwrap(state.booting, #(0, []))
+  #(State(..state, booting: None), parked)
+}
+
+/// Invalidate every timer armed before this acquisition or model wait.
+pub fn advance_rest_token(state: State(message)) -> State(message) {
+  State(..state, rest_token: state.rest_token + 1)
 }
 
 /// What a turn composes from: the held kernel's, else the released one's,

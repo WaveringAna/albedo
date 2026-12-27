@@ -136,7 +136,8 @@ pub fn request_resting_release(
     && option.map(state.kernel, runtime.live_work) == Some(Ok(0))
   {
     Some(_), None, True -> {
-      let token = state.rest_token + 1
+      let state = session_state.advance_rest_token(state)
+      let token = state.rest_token
       let self = state.self
       let _checkpoint_timer =
         albedo_clock.send_after(
@@ -157,7 +158,7 @@ pub fn request_resting_release(
           False -> Nil
         }
       })
-      session_state.State(..state, rest_token: token)
+      state
     }
     _, _, _ -> state
   }
@@ -249,6 +250,7 @@ pub fn handle_released(
   collect: message,
 ) -> actor.Next(State(message), message) {
   let parked = option.unwrap(state.releasing, [])
+  let state = session_state.State(..state, releasing: None)
   use <- bool.lazy_guard(
     when: !session_namespace.may_release(
       saved,
@@ -257,11 +259,7 @@ pub fn handle_released(
     ),
     return: fn() {
       list.each(parked, process.send(state.self, _))
-      release_answer(
-        session_state.State(..state, releasing: None),
-        reply,
-        False,
-      )
+      release_answer(state, reply, False)
     },
   )
   session_namespace.log_release(state.info.id, kernel, automatic)
@@ -272,13 +270,7 @@ pub fn handle_released(
   process.send(state.self, collect)
   list.each(parked, process.send(state.self, _))
   release_answer(
-    session_state.State(
-      ..state,
-      kernel: None,
-      released: Some(kernel),
-      releasing: None,
-      context: session_state.unprepared(),
-    )
+    session_state.kernel_stopped(state, Some(kernel))
       |> session_namespace.noted(session_namespace.released_text(
         saved,
         "nothing was attached",
@@ -388,10 +380,7 @@ pub fn begin_upgrade(
       runtime.upgrade_async(state.host, state.info.id, fn(outcome) {
         process.send(self, on_complete(outcome, reply))
       })
-      actor.continue(
-        session_state.State(..state, booting: Some(#(1, [])))
-        |> session_state.announce,
-      )
+      actor.continue(session_state.await_boot(state, None))
     }
   }
 }
@@ -403,9 +392,7 @@ pub fn upgraded_kernel(
   reply: Subject(Result(runtime.KernelUpgrade, Refusal)),
   signals: Signals(message),
 ) -> actor.Next(State(message), message) {
-  let parked =
-    option.map(state.booting, fn(value) { value.1 }) |> option.unwrap([])
-  let state = session_state.State(..state, booting: None)
+  let #(state, parked) = session_state.take_boot_work(state)
   let state = case outcome {
     Ok(report) -> session_namespace.upgrade(state, report)
     Error(_) -> state
@@ -502,12 +489,7 @@ fn restart_now(
     process.send(self, on_restarted(stopped, report, reply))
   })
   actor.continue(
-    session_state.State(
-      ..state,
-      kernel: None,
-      released: None,
-      context: session_state.unprepared(),
-    )
+    session_state.kernel_stopped(state, None)
     |> session_state.announce
     |> session_state.invalidate(
       view.StaleSession,
@@ -754,11 +736,7 @@ pub fn handle_close_for_deletion(
   session_side.cancel_side_worker(state)
   session_shell.stop_shell_worker(state)
   let state =
-    session_state.State(
-      ..state,
-      booting: None,
-      activity: session_shared.cancel_turn(state),
-    )
+    session_state.State(..state, activity: session_shared.cancel_turn(state))
   case turn.running(state.activity) {
     Some(run) -> {
       session_shared.interrupt_kernel(state)

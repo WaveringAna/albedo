@@ -212,13 +212,7 @@ pub fn workspace_reset(
       let _forgotten = option.map(state.kernel, session_namespace.forget)
       session_shared.discard_state(state.home, state.info.id)
       finish_workspace(
-        session_state.State(
-          ..state,
-          kernel: None,
-          released: None,
-          prepared: None,
-          context: session_state.unprepared(),
-        )
+        session_state.replace_composition(state, None)
           |> session_namespace.set_notice(
             Some(session_state.KernelNotice(session_namespace.lost_notice, True)),
           ),

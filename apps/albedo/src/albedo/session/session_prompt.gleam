@@ -38,13 +38,7 @@ pub fn reset_prompt_cache(
     Ok(_) -> provider_request.Unpinned
     Error(_) -> state.pin
   }
-  let state =
-    session_state.State(
-      ..state,
-      pin: pin,
-      prepared_head: None,
-      latest_usage: None,
-    )
+  let state = session_state.invalidate_prompt_cache(state, pin)
   let state =
     session_state.emit(
       state,
@@ -152,7 +146,7 @@ pub fn told_prompt(
 }
 
 /// The loaded composition's prompt and its tools' hash.
-pub fn loaded_prompt(
+fn loaded_prompt(
   state: session_state.State(message),
 ) -> Option(#(conversation.PinnedPrompt, String)) {
   use prompt <- option.then(current_prompt(state))
@@ -403,6 +397,73 @@ fn replace_cold_prompt(
       }
     }
   }
+}
+
+/// Compaction releases the old prompt pin. A later report can supply the
+/// compacted head before the release commits, so keep that head on success.
+@internal
+pub fn report_pin(
+  state: session_state.State(message),
+  head: Option(Int),
+) -> session_state.State(message) {
+  case head, state.pin {
+    Some(head), _ -> prepared(state, head)
+    None, provider_request.Unpinned -> state
+    None, provider_request.Pinned(..) -> {
+      let #(ledger, session) = #(runtime.ledger(state.host), state.info.id)
+      let adopted = loaded_prompt(state)
+      session_state.write_then(
+        state,
+        fn() { conversation.release_prompt_pin(ledger, session, adopted) },
+        fn(state, cleared) {
+          case cleared {
+            Ok(_) -> unpinned(state)
+            Error(error) ->
+              session_state.emit(
+                state,
+                view.error(
+                  "compaction finished but the pinned system prompt could not be released: "
+                  <> error,
+                ),
+              )
+          }
+        },
+      )
+    }
+  }
+}
+
+/// Records the head a prepared request reported. It moves when compaction
+/// does, and is saved then, so a pin made after a restart starts at it.
+fn prepared(
+  state: session_state.State(message),
+  head: Int,
+) -> session_state.State(message) {
+  let moved = state.prepared_head != Some(head)
+  let pin = case state.pin {
+    provider_request.Pinned(prompt, _) ->
+      provider_request.Pinned(prompt, Some(head))
+    provider_request.Unpinned -> provider_request.Unpinned
+  }
+  let state = session_state.State(..state, prepared_head: Some(head), pin:)
+  let #(ledger, session) = #(runtime.ledger(state.host), state.info.id)
+  use <- bool.guard(when: !moved, return: state)
+  session_state.write_then(
+    state,
+    fn() { conversation.save_prepared_head(ledger, session, head) },
+    fn(state, saved) {
+      case saved {
+        Ok(_) -> state
+        Error(error) ->
+          session_state.emit(
+            state,
+            view.error(
+              "the prepared request head could not be saved: " <> error,
+            ),
+          )
+      }
+    },
+  )
 }
 
 fn unpinned(

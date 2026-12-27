@@ -110,11 +110,10 @@ pub fn request_composition(
     )
   session_state.State(
     ..state,
-    booting: Some(#(1, [work])),
     boot_ticket: option.from_result(ticket),
     boot_token: token,
   )
-  |> session_state.announce
+  |> session_state.await_boot(Some(work))
 }
 
 @internal
@@ -142,12 +141,12 @@ fn prepared_opened(
 ) -> State(message) {
   case state.booting, outcome {
     None, Ok(prepared) ->
-      session_state.State(..state, prepared: Some(prepared))
+      session_state.composition_ready(state, prepared)
       |> session_prompt.reconcile_prompt
     None, Error(_) -> state
     Some(_), Error(error) -> kernel_opened(state, Error(error), hooks)
     Some(#(_, parked)), Ok(prepared) ->
-      session_state.State(..state, prepared: Some(prepared), booting: None)
+      session_state.composition_ready(state, prepared)
       |> session_prompt.reconcile_prompt
       |> warn(runtime.prepared_warnings(prepared))
       |> run_parked(parked, hooks)
@@ -182,7 +181,7 @@ pub fn acquire_kernel(
   work: message,
   boot: BootMessages(message),
 ) -> actor.Next(State(message), message) {
-  let state = session_state.State(..state, rest_token: state.rest_token + 1)
+  let state = session_state.advance_rest_token(state)
   use <- bool.lazy_guard(
     when: !turn.live(state.activity, id) || state.closing,
     return: fn() { session_shared.answer(state, reply, Error(acquire_refused)) },
@@ -267,10 +266,14 @@ pub fn arm_rest(
 ) -> State(message) {
   case state.kernel {
     Some(_) -> {
-      let token = state.rest_token + 1
+      let state = session_state.advance_rest_token(state)
       let _timer =
-        albedo_clock.send_after(state.self, rest_ms, on_rest(id, token))
-      session_state.State(..state, rest_token: token)
+        albedo_clock.send_after(
+          state.self,
+          rest_ms,
+          on_rest(id, state.rest_token),
+        )
+      state
     }
     None -> state
   }
@@ -306,13 +309,7 @@ pub fn refuse_acquires(
   state: State(message),
   keep_parked: fn(message) -> Bool,
 ) -> State(message) {
-  let refuse = fn(parked: List(message)) { list.filter(parked, keep_parked) }
-  session_state.State(
-    ..state,
-    booting: option.map(state.booting, fn(boot) { #(boot.0, refuse(boot.1)) }),
-    releasing: option.map(state.releasing, refuse),
-    checkpointing: option.map(state.checkpointing, refuse),
-  )
+  session_state.retain_kernel_requests(state, keep_parked)
   |> withdraw_unused_boot
 }
 
@@ -341,44 +338,8 @@ pub fn park(
   work: message,
   boot: BootMessages(message),
 ) -> State(message) {
-  case state.checkpointing {
-    Some(parked) ->
-      session_state.State(
-        ..state,
-        checkpointing: Some(case list.contains(parked, work) {
-          True -> parked
-          False -> list.append(parked, [work])
-        }),
-      )
-    None ->
-      case state.releasing {
-        Some(parked) ->
-          session_state.State(
-            ..state,
-            releasing: Some(case list.contains(parked, work) {
-              True -> parked
-              False -> list.append(parked, [work])
-            }),
-          )
-        None -> park_workspace(state, work, boot)
-      }
-  }
-}
-
-fn park_workspace(
-  state: State(message),
-  work: message,
-  boot: BootMessages(message),
-) -> State(message) {
-  case state.workspace_reset {
-    Some(parked) ->
-      session_state.State(
-        ..state,
-        workspace_reset: Some(case list.contains(parked, work) {
-          True -> parked
-          False -> list.append(parked, [work])
-        }),
-      )
+  case session_state.park_during_transition(state, work) {
+    Some(state) -> state
     None -> park_kernel(state, work, boot)
   }
 }
@@ -389,22 +350,11 @@ pub fn park_kernel(
   work: message,
   boot: BootMessages(message),
 ) -> State(message) {
-  case state.booting {
-    Some(#(attempts, parked)) ->
-      case list.contains(parked, work) {
-        True -> state
-        False ->
-          session_state.State(
-            ..state,
-            booting: Some(#(attempts, list.append(parked, [work]))),
-          )
-      }
-    None -> {
-      let state = request_kernel(state, boot)
-      session_state.State(..state, booting: Some(#(1, [work])))
-    }
+  let state = case state.booting {
+    Some(_) -> state
+    None -> request_kernel(state, boot)
   }
-  |> session_state.announce
+  session_state.await_boot(state, Some(work))
 }
 
 fn request_kernel(
@@ -479,11 +429,14 @@ fn kernel_opened(
       let state = request_kernel(state, hooks.boot)
       session_state.State(..state, booting: Some(#(attempts + 1, parked)))
     }
-    Some(#(_, parked)), Ok(kernel) ->
-      adopt(session_state.State(..state, booting: None), kernel)
+    Some(_), Ok(kernel) -> {
+      let #(state, parked) = session_state.take_boot_work(state)
+      adopt(state, kernel)
       |> warn(runtime.warnings(kernel))
       |> run_parked(parked, hooks)
-    Some(#(_, parked)), Error(error) -> {
+    }
+    Some(_), Error(error) -> {
+      let #(state, parked) = session_state.take_boot_work(state)
       let why =
         "could not start the session python kernel: "
         <> case error {
@@ -491,11 +444,9 @@ fn kernel_opened(
           python.Lost -> "the kernel exited while starting"
           python.Busy | python.Detached -> "the kernel is busy"
         }
-      list.fold(
-        parked,
-        session_state.State(..state, booting: None),
-        fn(state, work) { hooks.fail_parked(state, work, why) },
-      )
+      list.fold(parked, state, fn(state, work) {
+        hooks.fail_parked(state, work, why)
+      })
     }
   }
 }
@@ -521,8 +472,7 @@ fn run_parked(
 }
 
 /// A cancelled turn may share preparation with commands still parked here.
-@internal
-pub fn withdraw_unused_boot(state: State(message)) -> State(message) {
+fn withdraw_unused_boot(state: State(message)) -> State(message) {
   case state.booting, state.boot_ticket {
     Some(#(_, [])), Some(_) -> withdraw_boot(state)
     _, _ -> state
@@ -535,21 +485,27 @@ pub fn withdraw_empty_queue_boot(
   signals: Signals(message),
 ) -> State(message) {
   case session_shared.queue_starts(state), turn.running(state.activity) {
-    False, None ->
-      session_state.State(
-        ..state,
-        booting: option.map(state.booting, fn(boot) {
-          #(
-            boot.0,
-            list.filter(boot.1, fn(work) {
-              work != signals.start_queued && work != signals.resume
-            }),
-          )
-        }),
-      )
-      |> withdraw_unused_boot
+    False, None -> withdraw_turn_boot(state, signals)
     _, _ -> state
   }
+}
+
+@internal
+pub fn withdraw_turn_boot(
+  state: State(message),
+  signals: Signals(message),
+) -> State(message) {
+  session_state.State(
+    ..state,
+    booting: option.map(state.booting, fn(boot) {
+      let parked =
+        list.filter(boot.1, fn(work) {
+          work != signals.start_queued && work != signals.resume
+        })
+      #(boot.0, parked)
+    }),
+  )
+  |> withdraw_unused_boot
 }
 
 @internal

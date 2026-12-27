@@ -4,7 +4,6 @@
 import albedo/history/conversation
 import albedo/kernel as python
 import albedo/model_loop/loop
-import albedo/observation/active_output
 import albedo/observation/bus
 import albedo/observation/context_snapshot
 import albedo/observation/events as view
@@ -835,11 +834,7 @@ fn finished_turn(
   let state =
     session_progress.clear_tool_progress(session_state.flush_output(state))
   let state =
-    session_state.State(
-      ..state,
-      activity: turn.Resting,
-      active_output: active_output.retire(state.active_output),
-    )
+    session_state.retire_run(state)
     |> session_workspace_ops.follow_up(hooks.workspace)
   let #(state, _) = session_switch.apply_pending(state)
   bus.running(state.info.id, False)
@@ -887,10 +882,7 @@ fn finished_turn(
               None,
               Some(total),
             )
-          session_state.emit(
-            session_state.State(..state, latest_usage: Some(metadata)),
-            view.Usage(Some(metadata), state.spent),
-          )
+          session_state.publish_usage(state, metadata)
         }
         None -> state
       }
@@ -1080,11 +1072,7 @@ fn rewarmed(state: State(message), started: Int) -> State(message) {
           metadata,
         )
       {
-        Ok(_) ->
-          session_state.emit(
-            session_state.State(..state, latest_usage: Some(metadata)),
-            view.Usage(Some(metadata), state.spent),
-          )
+        Ok(_) -> session_state.publish_usage(state, metadata)
         Error(_) -> state
       }
     }

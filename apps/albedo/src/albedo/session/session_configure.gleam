@@ -531,11 +531,9 @@ fn maybe_refresh_prompts(
         session_state.State(
           ..state,
           history: None,
-          pin: provider_request.Unpinned,
-          prepared_head: None,
-          latest_usage: None,
           context: session_state.unprepared(),
         )
+        |> session_state.invalidate_prompt_cache(provider_request.Unpinned)
       session_extensions.refresh_prompts(state)
     }
     _ -> state

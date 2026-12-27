@@ -2,11 +2,9 @@
 //// snapshot management for the session coordinator.
 
 import albedo/history/conversation
-import albedo/observation/active_output
 import albedo/observation/bus
 import albedo/observation/context_snapshot
 import albedo/observation/events as view
-import albedo/observation/output_pace
 import albedo/observation/tool_progress as tool_progress_state
 import albedo/runtime
 import albedo/runtime/catalog as session_catalog
@@ -311,9 +309,7 @@ pub fn handle_watch(
       ]
     }
   }
-  actor.continue(session_state.watch_glances(
-    session_state.State(..state, watchers: watchers),
-  ))
+  actor.continue(session_state.update_watchers(state, watchers))
 }
 
 @internal
@@ -332,9 +328,7 @@ pub fn handle_unwatch(
         False -> True
       }
     })
-  actor.continue(session_state.watch_glances(
-    session_state.State(..state, watchers: watchers),
-  ))
+  actor.continue(session_state.update_watchers(state, watchers))
 }
 
 @internal
@@ -364,9 +358,7 @@ pub fn handle_consumed(
         )
       })
   }
-  actor.continue(session_state.watch_glances(
-    session_state.State(..state, watchers: watchers),
-  ))
+  actor.continue(session_state.update_watchers(state, watchers))
 }
 
 fn update_consumed_watcher(
@@ -436,8 +428,6 @@ pub fn publish_active(
   event: view.Event,
 ) -> State(message) {
   case event {
-    // A retry starts new message identities, paced afresh; deltas of the
-    // failed attempt are published under the old ones first.
     view.Retry(attempt:, reason:, delay_ms:, ..) -> {
       // The empty-reply nudge is also a Retry, but has no provider backoff.
       case delay_ms > 0 {
@@ -452,15 +442,7 @@ pub fn publish_active(
           )
         }
       }
-      let state = session_state.flush_output(state)
-      session_state.emit(
-        session_state.State(
-          ..state,
-          active_output: active_output.retry(state.active_output),
-          output_pace: output_pace.new(),
-        ),
-        event,
-      )
+      session_state.emit(session_state.retry_output(state), event)
     }
     _ -> session_state.emit(state, event)
   }

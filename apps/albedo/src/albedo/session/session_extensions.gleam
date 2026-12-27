@@ -89,14 +89,7 @@ fn apply(
   }
   case run() {
     runtime_state.ApplyFailed(kernel, error) -> {
-      let state =
-        session_state.State(
-          ..state,
-          kernel: kernel,
-          released: None,
-          prepared: None,
-          context: session_state.unprepared(),
-        )
+      let state = session_state.replace_composition(state, kernel)
       #(reloaded(state), Error(error))
     }
     runtime_state.Applied(kernel, tools, loaded_revision, runtime_warnings) ->
@@ -145,15 +138,7 @@ fn finish_applied(
       )
     None -> state
   }
-  let state =
-    // A composition kept without a kernel predates this reload.
-    session_state.State(
-      ..state,
-      kernel: kernel,
-      released: None,
-      prepared: None,
-      context: session_state.unprepared(),
-    )
+  let state = session_state.replace_composition(state, kernel)
   let tools_hash = requests.tools_hash(tools)
   let #(state, warnings) = case previous_tools, kernel {
     None, Some(_) -> #(

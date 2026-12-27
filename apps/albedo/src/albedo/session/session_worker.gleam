@@ -2,7 +2,6 @@
 //// request boundary, process down) plus compaction and tail summary execution.
 
 import albedo/composition/selection
-import albedo/context/provider_request
 import albedo/history/conversation
 import albedo/model_loop/history_prefix
 import albedo/model_loop/loop
@@ -407,68 +406,10 @@ pub fn handle_report_pin(
   reply: Subject(Nil),
 ) -> actor.Next(State(message), message) {
   process.send(reply, Nil)
-  case turn.live(state.activity, id), head, state.pin {
-    True, Some(head), provider_request.Pinned(prompt, _) ->
-      actor.continue(
-        session_state.State(
-          ..prepared(state, head),
-          pin: provider_request.Pinned(prompt, Some(head)),
-        ),
-      )
-    True, Some(head), provider_request.Unpinned ->
-      actor.continue(prepared(state, head))
-    True, None, provider_request.Pinned(..) -> {
-      let #(ledger, session) = #(runtime.ledger(state.host), state.info.id)
-      // Known from here on, even when the note about it was never saved.
-      let adopted = session_prompt.loaded_prompt(state)
-      session_state.write_then(
-        state,
-        fn() { conversation.release_prompt_pin(ledger, session, adopted) },
-        fn(state, cleared) {
-          case cleared {
-            Ok(_) ->
-              // The head the compacted request reported can land before this.
-              session_state.State(..state, pin: provider_request.Unpinned)
-            Error(error) ->
-              session_state.emit(
-                state,
-                view.error(
-                  "compaction finished but the pinned system prompt could not be released: "
-                  <> error,
-                ),
-              )
-          }
-        },
-      )
-      |> actor.continue
-    }
-    _, _, _ -> actor.continue(state)
+  case turn.live(state.activity, id) {
+    True -> actor.continue(session_prompt.report_pin(state, head))
+    False -> actor.continue(state)
   }
-}
-
-/// Records the head a prepared request reported. It moves when compaction
-/// does, and is saved then, so a pin made after a restart starts at it.
-fn prepared(state: State(message), head: Int) -> State(message) {
-  let moved = state.prepared_head != Some(head)
-  let state = session_state.State(..state, prepared_head: Some(head))
-  let #(ledger, session) = #(runtime.ledger(state.host), state.info.id)
-  use <- bool.guard(when: !moved, return: state)
-  session_state.write_then(
-    state,
-    fn() { conversation.save_prepared_head(ledger, session, head) },
-    fn(state, saved) {
-      case saved {
-        Ok(_) -> state
-        Error(error) ->
-          session_state.emit(
-            state,
-            view.error(
-              "the prepared request head could not be saved: " <> error,
-            ),
-          )
-      }
-    },
-  )
 }
 
 @internal

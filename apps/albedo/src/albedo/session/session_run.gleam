@@ -642,21 +642,7 @@ pub fn start(
   // The worker holds or reads the history it runs on; the session's copy is
   // released until the next load, since every commit is durable first.
   process.send(owner, messages.collect)
-  session_state.State(
-    ..state,
-    history: None,
-    // A turn may leave calls unanswered until it ends cleanly.
-    results_settled: case work {
-      turn.Turn(..) -> False
-      _ -> state.results_settled
-    },
-    activity: turn.Running(run),
-    context: case work {
-      turn.Compaction(..) | turn.Background(_) | turn.Summary(..) ->
-        state.context
-      turn.Turn(..) -> session_state.unprepared()
-    },
-  )
+  session_state.start_run(state, run)
 }
 
 fn turn_loop(

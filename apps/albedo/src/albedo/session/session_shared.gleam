@@ -329,11 +329,10 @@ pub fn remember_usage(
       let state =
         session_state.State(
           ..state,
-          latest_usage: Some(metadata),
           context: context_snapshot.with_usage(state.context, metadata),
           spent: spend_of(state),
         )
-      session_state.emit(state, view.Usage(Some(metadata), state.spent))
+      session_state.publish_usage(state, metadata)
     }
   }
 }

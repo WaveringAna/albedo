@@ -503,17 +503,8 @@ pub fn stop_waiting(
           },
           blocked_until: 0,
           workspace_probe: None,
-          booting: option.map(state.booting, fn(boot) {
-            #(
-              boot.0,
-              list.filter(boot.1, fn(work) {
-                work != hooks.signals.start_queued
-                && work != hooks.signals.resume
-              }),
-            )
-          }),
         )
-          |> session_kernel_boot.withdraw_unused_boot
+          |> session_kernel_boot.withdraw_turn_boot(hooks.signals)
           |> session_state.queue_changed
           |> session_state.announce,
         True,
