@@ -164,22 +164,16 @@ pub fn start_desired_reload(
       extension.compaction(composition.extensions(cached.composition))
     })
     |> option.map(fn(strategy) { strategy.name })
-  let state =
-    runtime_state.without_session(state, id)
-    |> runtime_state.admit(id, generation, [])
-  runtime_state.State(
-    ..state,
-    waiting: list.append(state.waiting, [
-      runtime_state.RecomposeDesired(
-        id,
-        generation,
-        cwd,
-        previous,
-        active_strategy,
-        reply,
-      ),
-    ]),
-  )
+  runtime_state.without_session(state, id)
+  |> runtime_state.admit(id, generation, [])
+  |> runtime_state.enqueue(runtime_state.RecomposeDesired(
+    id,
+    generation,
+    cwd,
+    previous,
+    active_strategy,
+    reply,
+  ))
 }
 
 /// Builds the candidate composition the saved selection asks for, without
@@ -337,15 +331,13 @@ pub fn recomposed(
       case result.try(outcome, preparation.adopted) {
         Error(reason) -> failed(state, id, previous, waiters, reason, reply)
         Ok(candidate) ->
-          runtime_state.State(
-            ..state,
-            waiting: list.append(state.waiting, [
-              runtime_state.ApplyReload(
-                id,
-                generation,
-                runtime_state.ReloadApplication(candidate, previous, reply),
-              ),
-            ]),
+          runtime_state.enqueue(
+            state,
+            runtime_state.ApplyReload(
+              id,
+              generation,
+              runtime_state.ReloadApplication(candidate, previous, reply),
+            ),
           )
       }
   }
@@ -403,14 +395,7 @@ pub fn settle(
             application.reply,
           )
         runtime_state.ReloadUncertain(reason) ->
-          reconcile_application(
-            state,
-            id,
-            generation,
-            application,
-            waiters,
-            reason,
-          )
+          reconcile_application(state, id, generation, application, reason)
       }
   }
 }
@@ -425,25 +410,14 @@ fn reconcile_application(
   id: String,
   generation: Reference,
   application: runtime_state.ReloadApplication,
-  waiters: List(
-    runtime_state.Waiter(Result(runtime_state.Session, python.Error)),
-  ),
   reason: String,
 ) -> runtime_state.State {
   let loaded = dict.get(state.compositions, id) |> option.from_result
   let candidate = observation.sharing_basis(state, application.candidate)
   composition.published(candidate.composition, id)
   let state =
-    runtime_state.State(
-      ..state,
-      booting: dict.delete(state.booting, id),
-      compositions: dict.insert(state.compositions, id, candidate),
-      desired: dict.delete(state.desired, id),
-    )
-    |> preparation.finish_commands(id, Ok(candidate))
-  list.each(list.reverse(waiters), fn(answer) {
-    answer.answer(Error(python.Unavailable(reason)))
-  })
+    runtime_state.reloaded(state, id, candidate)
+    |> runtime_state.generation_lost(id, reason)
   process.send(application.reply, runtime_state.ApplyFailed(None, reason))
   kernels.reconcile_generation(
     state,
@@ -500,11 +474,7 @@ fn failed(
     Some(session), _ -> runtime_state.holding(state, id, session)
     None, Some(_) -> {
       kernels.close_cached_at(state, id)
-      runtime_state.State(
-        ..state,
-        compositions: dict.delete(state.compositions, id),
-        desired: dict.delete(state.desired, id),
-      )
+      runtime_state.unloaded(state, id)
     }
     None, None -> state
   }
@@ -512,7 +482,7 @@ fn failed(
     answer.answer(Error(python.Invalid(reason)))
   })
   let state =
-    preparation.finish_commands(
+    runtime_state.finish_commands(
       state,
       id,
       dict.get(state.compositions, id) |> result.replace_error(reason),
@@ -536,14 +506,7 @@ fn published(
   kernels.close_cached_at(state, id)
   composition.published(fresh.composition, id)
   let fresh = observation.sharing_basis(state, fresh)
-  // The reload's own discovery supersedes any retained observation.
-  let state =
-    runtime_state.State(
-      ..state,
-      compositions: dict.insert(state.compositions, id, fresh),
-      desired: dict.delete(state.desired, id),
-    )
-    |> preparation.finish_commands(id, Ok(fresh))
+  let state = runtime_state.reloaded(state, id, fresh)
   let carried_warnings = case replacement {
     Some(runtime_state.Session(origin: runtime_state.Upgraded(carried), ..)) ->
       list.map(carried.saved.missed, fn(item) { item.0 <> ": " <> item.1 })

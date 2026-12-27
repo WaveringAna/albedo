@@ -10,6 +10,39 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 
+/// Before each message: no request is being served, those whose reservation
+/// ended are forgotten, and those whose requester is gone are withdrawn.
+pub fn refresh(state: runtime_state.State) -> runtime_state.State {
+  let state =
+    runtime_state.State(
+      ..state,
+      current: None,
+      requests: dict.filter(state.requests, fn(ticket, _) {
+        admission.retained(ticket)
+      }),
+      withdrawn: list.filter(state.withdrawn, admission.retained),
+    )
+  use state, ticket <- list.fold(dict.keys(state.requests), state)
+  case admission.live(ticket) || list.contains(state.withdrawn, ticket) {
+    True -> state
+    False -> cancel(state, ticket)
+  }
+}
+
+/// `request` is the one being served. It is remembered under its ticket, so
+/// its requester can still withdraw it once the message is handled.
+pub fn accept(
+  state: runtime_state.State,
+  ticket: admission.Ticket,
+  request: runtime_state.Message,
+) -> runtime_state.State {
+  runtime_state.State(
+    ..state,
+    current: Some(ticket),
+    requests: dict.insert(state.requests, ticket, request),
+  )
+}
+
 pub fn cancel(
   state: runtime_state.State,
   ticket: admission.Ticket,
@@ -110,16 +143,7 @@ fn withdraw_observation(
         _ -> False
       }
     })
-  let state =
-    runtime_state.State(
-      ..state,
-      waiting: list.filter(state.waiting, fn(request) {
-        case request {
-          runtime_state.Observe(ticket: Some(found), ..) -> found != ticket
-          _ -> True
-        }
-      }),
-    )
+  let state = runtime_state.without_queued_observation(state, ticket)
   case active {
     Ok(#(worker_ticket, work)) -> {
       albedo_process.unlink_and_kill(work.pid)
@@ -143,30 +167,7 @@ fn withdraw_waiter(
   let generation =
     dict.get(state.booting, id)
     |> result.map(fn(booting) { booting.generation })
-  let booting = case dict.get(state.booting, id) {
-    Ok(booting) ->
-      dict.insert(
-        state.booting,
-        id,
-        runtime_state.Booting(
-          ..booting,
-          waiters: list.filter(booting.waiters, fn(waiter) {
-            waiter.ticket != Some(ticket)
-          }),
-        ),
-      )
-    Error(_) -> state.booting
-  }
-  let commands =
-    dict.map_values(state.commands, fn(session, waiters) {
-      case session == id {
-        True ->
-          list.filter(waiters, fn(waiter) { waiter.ticket != Some(ticket) })
-        False -> waiters
-      }
-    })
-    |> dict.filter(fn(_, waiters) { waiters != [] })
-  let state = runtime_state.State(..state, booting: booting, commands: commands)
+  let state = runtime_state.without_waiter(state, id, ticket)
   case generation {
     Error(_) -> {
       admission.release(ticket)
@@ -208,15 +209,7 @@ fn withdraw_generation(
     Error(_) -> {
       admission.release(ticket)
       use <- bool.guard(when: !empty || !disposable, return: state)
-      runtime_state.State(
-        ..state,
-        waiting: list.filter(state.waiting, fn(request) {
-          !targets(request, id, generation)
-        }),
-        booting: dict.delete(state.booting, id),
-        preparing: dict.delete(state.preparing, id),
-      )
-      |> runtime_state.replay(id)
+      runtime_state.abandon_generation(state, id, generation)
     }
   }
 }
@@ -294,17 +287,7 @@ fn targets(
   id: String,
   generation: Reference,
 ) -> Bool {
-  case request {
-    runtime_state.Compose(id: found, generation: current, ..)
-    | runtime_state.BootKernel(found, current, ..)
-    | runtime_state.AttachKernel(found, current, ..)
-    | runtime_state.UpgradeKernel(found, current, ..)
-    | runtime_state.RecomposeDesired(found, current, ..)
-    | runtime_state.SwapStale(found, current, ..)
-    | runtime_state.ApplyReload(found, current, ..) ->
-      found == id && current == generation
-    _ -> False
-  }
+  runtime_state.work_generation(request) == Some(#(id, generation))
 }
 
 /// Worker death and result delivery both reach this after winning its ticket.
@@ -330,13 +313,11 @@ pub fn settled(
         True ->
           runtime_state.State(
             ..state,
-            booting: dict.delete(state.booting, id),
-            preparing: dict.delete(state.preparing, id),
             discarded: list.filter(state.discarded, fn(found) {
               found != generation
             }),
           )
-          |> runtime_state.replay(id)
+          |> runtime_state.abandon_generation(id, generation)
       }
     None -> state
   }

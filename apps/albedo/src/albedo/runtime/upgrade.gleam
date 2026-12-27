@@ -29,22 +29,21 @@ pub fn start_upgrade(
 ) -> runtime_state.State {
   case dict.get(state.compositions, id) {
     Error(_) -> {
-      answer(Ok(runtime_state.Session(..session, origin: runtime_state.Kept)))
+      answer(Ok(runtime_state.handed_out(session)))
       state
     }
     Ok(cached) -> {
       let generation = reference.new()
-      let state =
-        runtime_state.without_session(state, id)
-        |> runtime_state.admit(id, generation, [
-          runtime_state.waiter(state, answer),
-        ])
-      runtime_state.State(
-        ..state,
-        waiting: list.append(state.waiting, [
-          runtime_state.SwapStale(id, generation, cached, session),
-        ]),
-      )
+      runtime_state.without_session(state, id)
+      |> runtime_state.admit(id, generation, [
+        runtime_state.waiter(state, answer),
+      ])
+      |> runtime_state.enqueue(runtime_state.SwapStale(
+        id,
+        generation,
+        cached,
+        session,
+      ))
     }
   }
 }
@@ -83,7 +82,7 @@ fn kept_unless_gone(
 ) -> Result(runtime_state.Session, python.Error) {
   use <- bool.guard(
     when: kernels.survives("kernel upgrade", session.kernel),
-    return: Ok(runtime_state.Session(..session, origin: runtime_state.Kept)),
+    return: Ok(runtime_state.handed_out(session)),
   )
   Error(error)
 }
@@ -156,11 +155,9 @@ fn queue_kernel_upgrade(
     |> runtime_state.admit(id, generation, [])
   case cached {
     Some(cached) if cached.cwd == cwd ->
-      runtime_state.State(
-        ..state,
-        waiting: list.append(state.waiting, [
-          runtime_state.UpgradeKernel(id, generation, cached, previous, answer),
-        ]),
+      runtime_state.enqueue(
+        state,
+        runtime_state.UpgradeKernel(id, generation, cached, previous, answer),
       )
     _ ->
       preparation.prepare(
@@ -298,7 +295,7 @@ pub fn kernel_upgraded(
         None -> runtime_state.without_session(state, id)
       }
       let state =
-        preparation.finish_commands(
+        runtime_state.finish_commands(
           state,
           id,
           dict.get(state.compositions, id)

@@ -383,7 +383,6 @@ pub fn start_with_options(
         discarded: [],
         booting: dict.new(),
         waiting: [],
-        observing: 0,
         spares: [],
         spare_target: spares,
         // Monotonic time may be negative: no demand is "until now".

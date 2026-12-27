@@ -505,10 +505,8 @@ fn enqueue_stop(
           ),
         ),
     ),
-    waiting: list.append(state.waiting, [
-      runtime_state.StopKernel(id, generation, run),
-    ]),
   )
+  |> runtime_state.enqueue(runtime_state.StopKernel(id, generation, run))
 }
 
 pub fn stopped(
@@ -649,12 +647,7 @@ fn clear_stopped_session(
     | runtime_state.ResetOwned(_)
     | runtime_state.RestartKernel(_)
     | runtime_state.RetireKernel -> state
-    _ ->
-      runtime_state.State(
-        ..state,
-        compositions: dict.delete(state.compositions, id),
-        desired: dict.delete(state.desired, id),
-      )
+    _ -> runtime_state.unloaded(state, id)
   }
 }
 

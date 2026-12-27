@@ -43,12 +43,7 @@ fn continue(state: runtime_state.State) -> actor.Next(runtime_state.State, a) {
   )
   case state.shutdown {
     Some(runtime_state.ShutdownRequest(reply, deadline)) if !state.closing ->
-      case
-        dict.size(state.booting) == 0
-        && dict.size(state.stopping) == 0
-        && state.observing == 0
-        && dict.size(state.warming) == 0
-      {
+      case runtime_state.drained(state) {
         True ->
           actor.continue(
             runtime_state.State(
@@ -66,22 +61,7 @@ pub fn handle(
   state: runtime_state.State,
   message: runtime_state.Message,
 ) -> actor.Next(runtime_state.State, a) {
-  let state =
-    runtime_state.State(
-      ..state,
-      current: None,
-      requests: dict.filter(state.requests, fn(ticket, _) {
-        admission.retained(ticket)
-      }),
-      withdrawn: list.filter(state.withdrawn, admission.retained),
-    )
-  let state =
-    list.fold(dict.keys(state.requests), state, fn(state, ticket) {
-      case admission.live(ticket) || list.contains(state.withdrawn, ticket) {
-        True -> state
-        False -> requests.cancel(state, ticket)
-      }
-    })
+  let state = requests.refresh(state)
   case message {
     runtime_state.Submitted(ticket, request) ->
       case
@@ -89,15 +69,7 @@ pub fn handle(
         || dict.has_key(state.requests, ticket)
         && requests.preserves_intent(request)
       {
-        True ->
-          handle_request(
-            runtime_state.State(
-              ..state,
-              current: Some(ticket),
-              requests: dict.insert(state.requests, ticket, request),
-            ),
-            request,
-          )
+        True -> handle_request(requests.accept(state, ticket, request), request)
         False -> {
           admission.release(ticket)
           continue(state)
@@ -371,14 +343,15 @@ fn serve(
   message: runtime_state.Message,
 ) -> actor.Next(runtime_state.State, a) {
   case message {
-    runtime_state.FillSpares ->
-      continue(boot.boot_next(runtime_state.State(..state, spare_retry: False)))
+    runtime_state.FillSpares -> continue(boot.fill_spares(state))
     runtime_state.SpareReady(ticket, result) ->
       continue(boot.spare_ready(state, ticket, result) |> boot.boot_next)
     runtime_state.SpareAbandoned(ticket) ->
       continue(boot.spare_abandoned(state, ticket) |> boot.boot_next)
     runtime_state.SpareStopped(ticket, spare, outcome) ->
-      spare_stopped(state, ticket, spare, outcome)
+      continue(
+        boot.spare_stopped(state, ticket, spare, outcome) |> boot.boot_next,
+      )
     runtime_state.SpareAvailable(reply) -> {
       process.send(reply, list.any(state.spares, python.spare_current))
       continue(boot.boot_next(state))
@@ -443,33 +416,29 @@ fn serve(
       )
     runtime_state.ObserveComposition(home, id, reply) ->
       continue(
-        runtime_state.State(
-          ..state,
-          waiting: list.append(state.waiting, [
-            runtime_state.Observe(
-              id,
-              home,
-              runtime_state.CompositionReply(reply),
-              2,
-              state.current,
-            ),
-          ]),
+        runtime_state.enqueue(
+          state,
+          runtime_state.Observe(
+            id,
+            home,
+            runtime_state.CompositionReply(reply),
+            2,
+            state.current,
+          ),
         )
         |> boot.boot_next,
       )
     runtime_state.ObserveCatalog(home, id, reply) ->
       continue(
-        runtime_state.State(
-          ..state,
-          waiting: list.append(state.waiting, [
-            runtime_state.Observe(
-              id,
-              home,
-              runtime_state.CatalogReply(reply),
-              2,
-              state.current,
-            ),
-          ]),
+        runtime_state.enqueue(
+          state,
+          runtime_state.Observe(
+            id,
+            home,
+            runtime_state.CatalogReply(reply),
+            2,
+            state.current,
+          ),
         )
         |> boot.boot_next,
       )
@@ -588,29 +557,6 @@ fn serve(
     runtime_state.Abandoned(request, reason) ->
       continue(boot.abandoned(state, request, reason) |> boot.boot_next)
   }
-}
-
-fn spare_stopped(
-  state: runtime_state.State,
-  ticket: reference.Reference,
-  spare: python.Spare,
-  outcome: Result(Nil, String),
-) -> actor.Next(runtime_state.State, a) {
-  case outcome {
-    Error(reason) -> log.warning("spare stop: " <> reason)
-    Ok(_) -> Nil
-  }
-  continue(
-    runtime_state.State(
-      ..state,
-      warming: dict.delete(state.warming, ticket),
-      retired_spares: case outcome {
-        Error(_) -> [spare, ..state.retired_spares]
-        Ok(_) -> state.retired_spares
-      },
-    )
-    |> boot.boot_next,
-  )
 }
 
 fn request_spares(
@@ -815,22 +761,8 @@ fn handle_open(
           }
       }
     // Already on its way: wait with everyone else.
-    Error(_), Ok(runtime_state.Booting(generation, waiters)) -> {
-      runtime_state.bind_current(state, id, generation)
-      continue(
-        runtime_state.State(
-          ..state,
-          booting: dict.insert(
-            state.booting,
-            id,
-            runtime_state.Booting(generation, [
-              runtime_state.waiter(state, answer),
-              ..waiters
-            ]),
-          ),
-        ),
-      )
-    }
+    Error(_), Ok(booting) ->
+      continue(runtime_state.join(state, id, booting, answer))
     Error(_), Error(_) -> {
       let generation = reference.new()
       let state =
@@ -839,11 +771,9 @@ fn handle_open(
         ])
       let state = case dict.get(state.compositions, id) {
         Ok(cached) if cached.cwd == cwd ->
-          runtime_state.State(
-            ..state,
-            waiting: list.append(state.waiting, [
-              runtime_state.BootKernel(id, generation, cached),
-            ]),
+          runtime_state.enqueue(
+            state,
+            runtime_state.BootKernel(id, generation, cached),
           )
         _ ->
           preparation.prepare(
@@ -869,7 +799,6 @@ fn handle_observed(
   reply: runtime_state.ObservationReply,
   observed: runtime_state.ObservationResult,
 ) -> actor.Next(runtime_state.State, a) {
-  let state = runtime_state.State(..state, observing: state.observing - 1)
   let wanted = case requests.observation_ticket(state, reply) {
     Some(ticket) -> admission.live(ticket)
     None -> True
@@ -886,17 +815,15 @@ fn handle_observed(
   }
   use <- bool.lazy_guard(when: stale && retries > 0, return: fn() {
     continue(
-      runtime_state.State(
-        ..state,
-        waiting: list.append(state.waiting, [
-          runtime_state.Observe(
-            id,
-            home,
-            reply,
-            retries - 1,
-            requests.observation_ticket(state, reply),
-          ),
-        ]),
+      runtime_state.enqueue(
+        state,
+        runtime_state.Observe(
+          id,
+          home,
+          reply,
+          retries - 1,
+          requests.observation_ticket(state, reply),
+        ),
       )
       |> boot.boot_next,
     )

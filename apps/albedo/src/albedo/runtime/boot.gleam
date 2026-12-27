@@ -38,9 +38,8 @@ pub fn boot_next(state: runtime_state.State) -> runtime_state.State {
 }
 
 fn schedule(state: runtime_state.State) -> runtime_state.State {
-  let running = runtime_state.active(state)
-  let preparations = running - state.observing
-  let stops = runtime_state.active_stops(state)
+  let #(preparations, observations, stops) = runtime_state.worker_counts(state)
+  let running = preparations + observations
   let #(skipped, eligible) = {
     list.split_while(state.waiting, fn(request) {
       case request {
@@ -51,7 +50,7 @@ fn schedule(state: runtime_state.State) -> runtime_state.State {
         // superseded and retried, so it still answers what was loaded.
         runtime_state.Observe(..) ->
           running >= runtime_state.boot_slots
-          || state.observing >= runtime_state.boot_slots - 1
+          || observations >= runtime_state.boot_slots - 1
         _ ->
           running >= runtime_state.boot_slots
           || preparations >= runtime_state.boot_slots - 1
@@ -61,15 +60,7 @@ fn schedule(state: runtime_state.State) -> runtime_state.State {
   case eligible {
     [request, ..rest] -> {
       let state =
-        runtime_state.State(
-          ..state,
-          waiting: list.append(skipped, rest),
-          observing: state.observing
-            + case request {
-              runtime_state.Observe(..) -> 1
-              _ -> 0
-            },
-        )
+        runtime_state.State(..state, waiting: list.append(skipped, rest))
       let allowed = case runtime_state.work_generation(request) {
         Some(#(id, generation)) ->
           admission.reserve_generation(state.admission, id, generation)
@@ -101,7 +92,7 @@ fn refused_budget(request: runtime_state.BootRequest) -> runtime_state.Message {
       runtime_state.Booted(
         id,
         generation,
-        Ok(runtime_state.Session(..session, origin: runtime_state.Kept)),
+        Ok(runtime_state.handed_out(session)),
       )
     runtime_state.AttachKernel(id, generation, cached, reply) ->
       runtime_state.Reattached(
@@ -730,16 +721,14 @@ fn kernel_lost(
   case runtime_state.current_waiters(state, id, generation) {
     Error(_) ->
       kernels.reconcile_generation(state, id, generation, known, fn() { Nil })
-    Ok(waiters) -> {
+    Ok(_) -> {
       let state =
-        runtime_state.State(..state, booting: dict.delete(state.booting, id))
-        |> preparation.finish_commands(
+        runtime_state.finish_commands(
+          state,
           id,
           dict.get(state.compositions, id) |> result.replace_error(reason),
         )
-      list.each(list.reverse(waiters), fn(waiter) {
-        waiter.answer(Error(python.Unavailable(reason)))
-      })
+        |> runtime_state.generation_lost(id, reason)
       kernels.reconcile_generation(state, id, generation, known, fn() { Nil })
       |> runtime_state.replay(id)
     }
@@ -803,11 +792,9 @@ fn reattach_prepared(
       let state = runtime_state.admit(state, id, generation, [])
       case dict.get(state.compositions, id) {
         Ok(cached) if cached.cwd == cwd ->
-          runtime_state.State(
-            ..state,
-            waiting: list.append(state.waiting, [
-              runtime_state.AttachKernel(id, generation, cached, reply),
-            ]),
+          runtime_state.enqueue(
+            state,
+            runtime_state.AttachKernel(id, generation, cached, reply),
           )
         _ ->
           preparation.prepare(
@@ -834,7 +821,7 @@ pub fn reattached(
 ) -> runtime_state.State {
   let state = case runtime_state.current_waiters(state, id, generation) {
     Ok(waiters) ->
-      preparation.finish_commands(state, id, Ok(cached))
+      runtime_state.finish_commands(state, id, Ok(cached))
       |> preparation.settled(
         id,
         generation,
@@ -1034,8 +1021,8 @@ fn refill(state: runtime_state.State) -> runtime_state.State {
       runtime_state.State(
         ..state,
         warming: dict.insert(state.warming, ticket, False),
-        waiting: list.append(state.waiting, [runtime_state.WarmSpare(ticket)]),
       )
+      |> runtime_state.enqueue(runtime_state.WarmSpare(ticket))
       |> refill
     }
   }
@@ -1058,6 +1045,32 @@ pub fn spare_ready(
         albedo_clock.send_after(state.self, 1000, runtime_state.FillSpares)
       runtime_state.State(..state, spare_retry: True)
     }
+  }
+}
+
+/// The pause after a failed warmup is over: warm spares again.
+pub fn fill_spares(state: runtime_state.State) -> runtime_state.State {
+  boot_next(runtime_state.State(..state, spare_retry: False))
+}
+
+/// A spare's stop finished. One that failed keeps its place in the pool.
+pub fn spare_stopped(
+  state: runtime_state.State,
+  ticket: Reference,
+  spare: python.Spare,
+  outcome: Result(Nil, String),
+) -> runtime_state.State {
+  let state =
+    runtime_state.State(..state, warming: dict.delete(state.warming, ticket))
+  case outcome {
+    Error(reason) -> {
+      log.warning("spare stop: " <> reason)
+      runtime_state.State(..state, retired_spares: [
+        spare,
+        ..state.retired_spares
+      ])
+    }
+    Ok(_) -> state
   }
 }
 
@@ -1105,10 +1118,8 @@ fn retire_spares(
       runtime_state.State(
         ..state,
         warming: dict.insert(state.warming, ticket, True),
-        waiting: list.append(state.waiting, [
-          runtime_state.StopSpare(ticket, spare),
-        ]),
       )
+      |> runtime_state.enqueue(runtime_state.StopSpare(ticket, spare))
     },
   )
 }

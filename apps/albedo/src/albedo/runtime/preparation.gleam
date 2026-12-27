@@ -285,41 +285,25 @@ fn enqueue_prepared_work(
 ) -> runtime_state.State {
   case work {
     runtime_state.AttachRecorded(reply) ->
-      runtime_state.State(
-        ..state,
-        waiting: list.append(state.waiting, [
-          runtime_state.AttachKernel(id, generation, cached, reply),
-        ]),
+      runtime_state.enqueue(
+        state,
+        runtime_state.AttachKernel(id, generation, cached, reply),
       )
     runtime_state.UpgradeRecorded(answer) ->
-      runtime_state.State(
-        ..state,
-        waiting: list.append(state.waiting, [
-          runtime_state.UpgradeKernel(id, generation, cached, None, answer),
-        ]),
+      runtime_state.enqueue(
+        state,
+        runtime_state.UpgradeKernel(id, generation, cached, None, answer),
       )
     runtime_state.CommandsOrOpen ->
       case dict.get(state.booting, id) {
         Ok(runtime_state.Booting(_, [_, ..])) ->
-          runtime_state.State(..state, waiting: [
+          runtime_state.enqueue_next(
+            state,
             runtime_state.BootKernel(id, generation, cached),
-            ..state.waiting
-          ])
+          )
         _ -> runtime_state.generation_over(state, id)
       }
   }
-}
-
-pub fn finish_commands(
-  state: runtime_state.State,
-  id: String,
-  outcome: Result(runtime_state.Cached, String),
-) -> runtime_state.State {
-  dict.get(state.commands, id)
-  |> result.unwrap([])
-  |> list.reverse
-  |> list.each(fn(waiter) { waiter.answer(outcome) })
-  runtime_state.State(..state, commands: dict.delete(state.commands, id))
 }
 
 /// Queues the session's composition for a worker; the caller runs the
@@ -338,10 +322,8 @@ pub fn prepare(
       id,
       runtime_state.Preparation(generation, work),
     ),
-    waiting: list.append(state.waiting, [
-      runtime_state.Compose(id, cwd, generation),
-    ]),
   )
+  |> runtime_state.enqueue(runtime_state.Compose(id, cwd, generation))
 }
 
 pub fn peek(
@@ -441,7 +423,7 @@ pub fn composed(
           admission.release_generation(state.admission, generation)
           preparation_failed(work, reason)
           state
-          |> finish_commands(id, Error(reason))
+          |> runtime_state.finish_commands(id, Error(reason))
           |> booted(id, generation, Error(python.Invalid(reason)))
         }
         Ok(cached) -> {
@@ -449,12 +431,7 @@ pub fn composed(
           kernels.close_cached_at(state, id)
           composition.published(cached.composition, id)
           let cached = observation.sharing_basis(state, cached)
-          let state =
-            runtime_state.State(
-              ..state,
-              compositions: dict.insert(state.compositions, id, cached),
-            )
-            |> finish_commands(id, Ok(cached))
+          let state = runtime_state.loaded(state, id, cached)
           bus.catalog_loaded(id)
           enqueue_prepared_work(state, id, generation, work, cached)
         }
@@ -514,9 +491,6 @@ pub fn booted(
       state
     }
     Ok(waiters), _ -> {
-      admission.release_generation(state.admission, generation)
-      let state =
-        runtime_state.State(..state, booting: dict.delete(state.booting, id))
       let state = case result, waiters {
         Ok(session), [] -> runtime_state.holding(state, id, session)
         Ok(session), _ ->
@@ -526,8 +500,8 @@ pub fn booted(
       // A waiter can immediately submit another open. Queue the lifecycle
       // work that waited for this boot before waking any of its callers.
       let state =
-        finish_commands(
-          runtime_state.replay(state, id),
+        runtime_state.finish_commands(
+          runtime_state.generation_over(state, id),
           id,
           dict.get(state.compositions, id)
             |> result.replace_error(case result {
@@ -560,22 +534,18 @@ pub fn settled(
     Some(session), [_, ..] ->
       case runtime_state.upgradable(session) {
         True ->
-          runtime_state.State(
-            ..state,
-            waiting: list.append(state.waiting, [
-              runtime_state.SwapStale(id, generation, cached, session),
-            ]),
+          runtime_state.enqueue(
+            state,
+            runtime_state.SwapStale(id, generation, cached, session),
           )
         False -> booted(state, id, generation, Ok(session))
       }
     Some(session), [] -> booted(state, id, generation, Ok(session))
     None, [] -> runtime_state.generation_over(state, id)
     None, _ ->
-      runtime_state.State(
-        ..state,
-        waiting: list.append(state.waiting, [
-          runtime_state.BootKernel(id, generation, cached),
-        ]),
+      runtime_state.enqueue(
+        state,
+        runtime_state.BootKernel(id, generation, cached),
       )
   }
 }
