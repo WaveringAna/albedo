@@ -6,32 +6,32 @@ import albedo_sdk/compaction
 import albedo_sdk/extension as harness_extension
 import albedo_sdk/migration
 import albedo_sdk/settings
+import gleam/list
 import gleam/result
 
 pub fn configured_extension(
   config: core.Config,
 ) -> harness_extension.Extension {
-  bundle(fn() { core.validate(config) })
+  bundle(fn() { core.validate(config) }, [])
 }
 
 pub fn extension() -> harness_extension.Extension {
-  let bundled = bundle(fn() { settings.load_section(core.config_section()) })
-  harness_extension.Extension(..bundled, plugins: [
+  bundle(fn() { settings.load_section(core.config_section()) }, [
     harness_extension.SettingsPlugin(
       settings.declaration(core.config_section()),
     ),
-    ..bundled.plugins
   ])
 }
 
 fn bundle(
   resolve: fn() -> Result(core.Config, String),
+  declarations: List(harness_extension.Plugin),
 ) -> harness_extension.Extension {
   harness_extension.Extension(
     core.name,
     "Source-backed hierarchical summaries for coding work, with bounded history retrieval",
     ["lcm-memory"],
-    [
+    list.append(declarations, [
       harness_extension.CompactionPlugin(compaction.Strategy(
         core.name,
         fn(context, history) {
@@ -54,7 +54,7 @@ fn bundle(
         migration.Breaking,
         rename_former,
       )),
-    ],
+    ]),
     harness_extension.no_initialise,
     tables: [],
     uses: [],

@@ -660,6 +660,25 @@ pub type Notes {
   )
 }
 
+/// `prepared` with what a layer adds: `rows` right after the strategy's
+/// stored folds, so they leave the provider's cache of the folds before them,
+/// and `detail` at the end of the observation's source. `detail` is asked
+/// only when there is an observation to describe.
+pub fn add_after_folds(
+  prepared: Prepared,
+  rows: List(Row),
+  detail: fn() -> String,
+) -> Prepared {
+  let #(folds, rest) = list.split(prepared.rows, prepared.folds)
+  Prepared(
+    ..prepared,
+    rows: list.flatten([folds, rows, rest]),
+    observation: option.map(prepared.observation, fn(observation) {
+      Observation(..observation, source: observation.source <> detail())
+    }),
+  )
+}
+
 /// What a strategy would send for one request from its saved state, and
 /// whether that request reached its trigger.
 pub type View {
