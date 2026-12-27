@@ -1,5 +1,5 @@
 """Streamable HTTP MCP server for the daemon scenarios and
-apps/albedo/test/albedo/composition/mcp_conformance_test.gleam.
+the MCP conformance and event tests under apps/albedo/test/albedo/assembly/composition/.
 
 By default it speaks 2025-06-18 with a session: it answers initialize with
 JSON and a session id, pages tools/list over two SSE responses, answers

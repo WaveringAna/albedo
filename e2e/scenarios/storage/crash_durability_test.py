@@ -60,10 +60,10 @@ from harness import (
 from scenario_support.inspect_support import Inspection
 from wait import Deadline, Stopwatch
 
-CONVERSATION = "'albedo@history@conversation'"
+CONVERSATION = "'albedo@records@history@conversation'"
 JOURNAL = "'albedo@kernel@journal'"
-MAIL = "'albedo@storage@mail'"
-OPERATIONS = "'albedo@storage@operations'"
+MAIL = "'albedo@records@storage@mail'"
+OPERATIONS = "'albedo@records@storage@operations'"
 
 # Where the daemon can die: a module, a function, and whether the VM halts as
 # the call starts or once it returns {ok, _}.

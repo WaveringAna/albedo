@@ -36,7 +36,7 @@ def erlang_windows(cases: list[dict[str, Any]]) -> list[object]:
     script = (
         f'{{ok, B}} = file:read_file("{file.name}"), '
         "Opt = fun(null) -> none; (V) -> {some, V} end, "
-        "Out = [case 'albedo@kernel@job_window':read("
+        "Out = [case 'albedo@kernel@execution@job_window':read("
         'Opt(maps:get(<<"spill">>, C)), maps:get(<<"spilled">>, C), '
         'maps:get(<<"seen">>, C), '
         'Opt(case maps:get(<<"tail">>, C) of null -> null; T -> base64:decode(T) end), '

@@ -6,7 +6,7 @@ of them behind would strand a session or silently drop its reasoning.
 
 Which profile owns each row through renames, deletions, reused names and forks
 is checked without a daemon by the identity model in
-apps/albedo/test/albedo/history/profile_attribution_test.gleam, and the refused
+apps/albedo/test/albedo/records/history/profile_attribution_test.gleam, and the refused
 renames by settings_refusal_test. This scenario keeps what only the daemon
 wires: the settings patch reaching loaded sessions, the credential and the
 default, and a restart.

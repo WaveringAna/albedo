@@ -10,6 +10,85 @@ persistent_agent = ["persistent_agent_test.py"]
 worktrees = ["worktrees_test.py"]
 
 [areas]
+"apps/albedo/src/albedo/kernel/commands/tool_progress.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+  "kernel_detach_test.py",
+  "execution_recovery_test.py",
+  "python_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/kernel/process/reaper.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+  "kernel_detach_test.py",
+  "execution_recovery_test.py",
+  "python_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/platform/bus/*.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/platform/host/disk.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/platform/host/environment.gleam" = [
+  "kernel_detach_test.py",
+  "execution_recovery_test.py",
+  "python_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/platform/host/host_memory.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/platform/host/python_tree.gleam" = [
+  "kernel_detach_test.py",
+  "execution_recovery_test.py",
+  "python_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/platform/settings/repetition.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/observation/session_activity.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/records/side_question.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/records/storage/submission.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/runtime/services/command_state.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/runtime/services/events.gleam" = [
+  "kernel_detach_test.py",
+  "execution_recovery_test.py",
+  "python_test.py",
+  "prompt_test.py",
+  "integration_test.py",
+]
 "python/bindings/services/albedo_plugins/honcho.py" = ["honcho_test.py"]
 "python/runtime/services/photon/*" = ["photon_test.py"]
 "extensions/export/**" = ["export_test.py"]
@@ -32,21 +111,34 @@ worktrees = ["worktrees_test.py"]
 # The functions e2e/fixtures/probes/albedo_crash_probe.erl kills the daemon at, and recovery.
 "e2e/fixtures/probes/albedo_crash_probe.erl" = ["crash_durability_test.py"]
 "apps/albedo/src/albedo/kernel/journal.gleam" = ["crash_durability_test.py"]
-"apps/albedo/src/albedo/kernel/recovery.gleam" = ["crash_durability_test.py"]
-"apps/albedo/src/albedo/storage/operations.gleam" = ["crash_durability_test.py"]
+"apps/albedo/src/albedo/kernel/process/recovery.gleam" = [
+  "crash_durability_test.py",
+]
+"apps/albedo/src/albedo/records/storage/operations.gleam" = [
+  "crash_durability_test.py",
+]
 # The vendored HTTP server under every route and socket.
 "vendor/mist/**" = ["daemon_test.py", "events_test.py", "openapi_fuzz_test.py"]
 "apps/albedo/src/albedo/observation/active_output.gleam" = [
   "active_output_test.py",
 ]
-"apps/albedo/src/albedo/model_loop/loop.gleam" = [
+"apps/albedo/src/albedo/agent/model_loop/loop.gleam" = [
   "integration_test.py",
   "media_input_test.py",
   "photon_test.py",
 ]
-"apps/albedo/src/albedo/session/session_shake.gleam" = ["media_input_test.py"]
-"apps/albedo/src/albedo/runtime/media_copies.gleam" = ["media_input_test.py"]
-"apps/albedo/src/albedo/storage/images.gleam" = ["media_input_test.py"]
+"apps/albedo/src/albedo/agent/model_loop/loop/*.gleam" = [
+  "integration_test.py",
+  "media_input_test.py",
+  "photon_test.py",
+]
+"apps/albedo/src/albedo/session/routing/session_shake.gleam" = [
+  "media_input_test.py",
+]
+"apps/albedo/src/albedo/runtime/request/media_copies.gleam" = [
+  "media_input_test.py",
+]
+"apps/albedo/src/albedo/records/storage/images.gleam" = ["media_input_test.py"]
 "apps/albedo/src/albedo/lifecycle/host_install.gleam" = [
   "standby_test.py",
   "discord_test.py",
@@ -56,7 +148,7 @@ worktrees = ["worktrees_test.py"]
   "trust_test.py",
   "network_test.py",
 ]
-"apps/albedo/src/albedo/kernel/process_name.gleam" = [
+"apps/albedo/src/albedo/platform/host/process_name.gleam" = [
   "integration_test.py",
   "prompt_test.py",
 ]
@@ -68,7 +160,9 @@ worktrees = ["worktrees_test.py"]
   "integration_test.py",
   "prompt_test.py",
 ]
-"apps/albedo/src/albedo/workspace/linked_summaries.gleam" = ["links_test.py"]
+"apps/albedo/src/albedo/runtime/services/linked_summaries.gleam" = [
+  "links_test.py",
+]
 "apps/albedo/src/albedo/workspace/local_run.gleam" = ["worktrees_test.py"]
 "apps/albedo/src/albedo/workspace/locations.gleam" = [
   "links_test.py",
@@ -92,37 +186,83 @@ worktrees = ["worktrees_test.py"]
   "agents_test.py",
   "links_test.py",
 ]
-"apps/albedo/src/albedo/commands/terminals.gleam" = ["terminals_test.py"]
-"apps/albedo/src/albedo/settings/capability_preferences.gleam" = [
+"apps/albedo/src/albedo/records/commands/terminals.gleam" = [
+  "terminals_test.py",
+]
+"apps/albedo/src/albedo/platform/settings/capability_preferences.gleam" = [
   "skills_test.py",
   "mcp_test.py",
   "extensions_test.py",
 ]
-"apps/albedo/src/albedo/settings/composition.gleam" = [
+"apps/albedo/src/albedo/platform/settings/composition.gleam" = [
   "integration_test.py",
   "prompt_test.py",
 ]
-"apps/albedo/src/albedo/settings/projection.gleam" = [
-  "integration_test.py",
-  "prompt_test.py",
-]
-"apps/albedo/src/albedo/transfer/codec.gleam" = ["move_versions_test.py"]
-"apps/albedo/src/albedo/transfer/forwarding.gleam" = [
+"apps/albedo/src/albedo/platform/settings/family_limits.gleam" = [
+  "agents_test.py",
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/history/conversation.gleam" = [
+"apps/albedo/src/albedo/platform/settings/projection.gleam" = [
+  "integration_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/records/transfer/codec.gleam" = [
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/records/transfer/forwarding.gleam" = [
+  "daemon_test.py",
+  "integration_test.py",
+  "lifecycle_test.py",
+]
+"apps/albedo/src/albedo/records/history/conversation.gleam" = [
   "crash_durability_test.py",
   "daemon_test.py",
   "integration_test.py",
   "move_versions_test.py",
 ]
-"apps/albedo/src/albedo/runtime/reload.gleam" = [
+"apps/albedo/src/albedo/records/history/profile_names.gleam" = [
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/records/history/source_pages.gleam" = [
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/records/history/settlement.gleam" = [
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/records/history/prompt_pins.gleam" = [
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/records/history/queued_switch.gleam" = [
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/records/history/saved_usage.gleam" = [
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
+]
+"apps/albedo/src/albedo/runtime/boot/reload.gleam" = [
   "extensions_test.py",
   "kernel_swap_wakes_test.py",
 ]
-"apps/albedo/src/albedo/session/family.gleam" = [
+"apps/albedo/src/albedo/records/storage/sessions/family.gleam" = [
   "agents_test.py",
   "webhooks_test.py",
   "discord_test.py",
@@ -134,13 +274,17 @@ worktrees = ["worktrees_test.py"]
   "persistent_agent_test.py",
   "shell_commands_test.py",
 ]
-"apps/albedo/src/albedo/session/session_control.gleam" = ["agents_test.py"]
-"apps/albedo/src/albedo/session/session_switch.gleam" = ["agents_test.py"]
-"apps/albedo/src/albedo/session/turn.gleam" = ["lifecycle_test.py"]
-"apps/albedo/src/albedo/storage/active_output_store.gleam" = [
+"apps/albedo/src/albedo/runtime/services/session_control.gleam" = [
+  "agents_test.py",
+]
+"apps/albedo/src/albedo/session/routing/session_switch.gleam" = [
+  "agents_test.py",
+]
+"apps/albedo/src/albedo/records/turn.gleam" = ["lifecycle_test.py"]
+"apps/albedo/src/albedo/records/storage/active_output_store.gleam" = [
   "active_output_test.py",
 ]
-"apps/albedo/src/albedo/storage/core_store.gleam" = [
+"apps/albedo/src/albedo/runtime/services/core_store.gleam" = [
   "persistent_agent_test.py",
   "agents_test.py",
   "imagegen_test.py",
@@ -148,16 +292,16 @@ worktrees = ["worktrees_test.py"]
   "discord_test.py",
   "move_test.py",
 ]
-"apps/albedo/src/albedo/storage/mail.gleam" = [
+"apps/albedo/src/albedo/records/storage/mail.gleam" = [
   "crash_durability_test.py",
   "agents_test.py",
   "move_versions_test.py",
 ]
-"apps/albedo/src/albedo/storage/migrations.gleam" = [
+"apps/albedo/src/albedo/records/storage/migrations.gleam" = [
   "move_versions_test.py",
   "downgrade_test.py",
 ]
-"apps/albedo/src/albedo/storage/session_rows.gleam" = [
+"apps/albedo/src/albedo/records/storage/sessions/session_rows.gleam" = [
   "persistent_agent_test.py",
   "agents_test.py",
   "imagegen_test.py",
@@ -166,12 +310,16 @@ worktrees = ["worktrees_test.py"]
   "links_test.py",
   "move_test.py",
 ]
-"apps/albedo/src/albedo/storage/transcript_rows.gleam" = [
+"apps/albedo/src/albedo/records/storage/transcript/transcript_rows.gleam" = [
   "persistent_agent_test.py",
   "agents_test.py",
   "imagegen_test.py",
+  "crash_durability_test.py",
+  "daemon_test.py",
+  "integration_test.py",
+  "move_versions_test.py",
 ]
-"apps/albedo/src/albedo/kernel/base.gleam" = [
+"apps/albedo/src/albedo/kernel/commands/base.gleam" = [
   "extensions_test.py",
   "prompt_test.py",
   "python_test.py",
@@ -185,7 +333,13 @@ worktrees = ["worktrees_test.py"]
   "python_test.py",
   "kernel_detach_test.py",
 ]
-"apps/albedo/src/albedo/kernel/process_probe.gleam" = [
+"apps/albedo/src/albedo/kernel/driver/*.gleam" = [
+  "kernel_detach_test.py",
+  "execution_recovery_test.py",
+  "python_test.py",
+  "prompt_test.py",
+]
+"apps/albedo/src/albedo/kernel/process/process_probe.gleam" = [
   "kernel_detach_test.py",
   "python_test.py",
 ]
@@ -195,46 +349,48 @@ worktrees = ["worktrees_test.py"]
   "move_checklist_test.py",
   "move_versions_test.py",
 ]
-"apps/albedo/src/albedo/kernel/wedge.gleam" = ["python_test.py"]
-"apps/albedo/src/albedo/kernel/wire.gleam" = [
+"apps/albedo/src/albedo/kernel/process/wedge.gleam" = ["python_test.py"]
+"apps/albedo/src/albedo/kernel/protocol/wire.gleam" = [
   "python_test.py",
   "kernel_detach_test.py",
   "crash_durability_test.py",
 ]
-"apps/albedo/src/albedo/usage/cache_fade.gleam" = [
+"apps/albedo/src/albedo/records/usage/cache_fade.gleam" = [
   "integration_test.py",
   "prompt_test.py",
 ]
-"apps/albedo/src/albedo/http/http_acp.gleam" = [
+"apps/albedo/src/albedo/http/connections/http_acp.gleam" = [
   "acp_test.py",
   "acp_daemon_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/http_moves.gleam" = [
+"apps/albedo/src/albedo/http/transfer/http_moves.gleam" = [
   "move_test.py",
   "move_forward_test.py",
   "move_checklist_test.py",
   "move_versions_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/http_shell_commands.gleam" = [
+"apps/albedo/src/albedo/http/sessions/http_shell_commands.gleam" = [
   "shell_commands_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/http_side_questions.gleam" = [
+"apps/albedo/src/albedo/http/sessions/http_side_questions.gleam" = [
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/http_terminals.gleam" = [
+"apps/albedo/src/albedo/http/connections/http_terminals.gleam" = [
   "terminals_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/http_transcript.gleam" = ["openapi_fuzz_test.py"]
-"apps/albedo/src/albedo/network/webhook_intake.gleam" = [
+"apps/albedo/src/albedo/http/sessions/http_transcript.gleam" = [
+  "openapi_fuzz_test.py",
+]
+"apps/albedo/src/albedo/platform/network/webhook_intake.gleam" = [
   "webhooks_test.py",
   "move_checklist_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/refusal.gleam" = [
+"apps/albedo/src/albedo/platform/refusal.gleam" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
@@ -256,7 +412,7 @@ worktrees = ["worktrees_test.py"]
 ]
 
 # Subsystems retain the suites of their existing owners.
-"apps/albedo/src/albedo/storage/migrations/*" = [
+"apps/albedo/src/albedo/records/storage/migrations/*" = [
   "move_versions_test.py",
   "downgrade_test.py",
 ]
@@ -269,12 +425,12 @@ worktrees = ["worktrees_test.py"]
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/attachments/*" = [
+"apps/albedo/src/albedo/records/attachments/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/composition/*" = [
+"apps/albedo/src/albedo/assembly/composition/*" = [
   "integration_test.py",
   "prompt_test.py",
 ]
@@ -283,7 +439,7 @@ worktrees = ["worktrees_test.py"]
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/model_loop/*" = [
+"apps/albedo/src/albedo/agent/model_loop/*" = [
   "integration_test.py",
   "prompt_test.py",
 ]
@@ -297,42 +453,45 @@ worktrees = ["worktrees_test.py"]
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/accounts/*" = [
+"apps/albedo/src/albedo/platform/accounts/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/commands/*" = ["shell_commands_test.py"]
-"apps/albedo/src/albedo/settings/*" = [
+"apps/albedo/src/albedo/records/commands/*" = ["shell_commands_test.py"]
+"apps/albedo/src/albedo/platform/settings/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/transfer/*" = [
+"apps/albedo/src/albedo/records/transfer/*" = [
   "move_test.py",
   "move_forward_test.py",
   "move_checklist_test.py",
   "move_versions_test.py",
 ]
-"apps/albedo/src/albedo/history/projection.gleam" = [
+"apps/albedo/src/albedo/records/history/projection.gleam" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/history/*" = [
+"apps/albedo/src/albedo/records/history/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/network/*" = ["trust_test.py", "network_test.py"]
+"apps/albedo/src/albedo/platform/network/*" = [
+  "trust_test.py",
+  "network_test.py",
+]
 "apps/albedo/src/albedo/runtime/*" = ["integration_test.py", "prompt_test.py"]
 "apps/albedo/src/albedo/session/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/storage/*" = [
+"apps/albedo/src/albedo/records/storage/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
@@ -343,12 +502,12 @@ worktrees = ["worktrees_test.py"]
   "python_test.py",
   "prompt_test.py",
 ]
-"apps/albedo/src/albedo/usage/*" = [
+"apps/albedo/src/albedo/records/usage/*" = [
   "daemon_test.py",
   "integration_test.py",
   "lifecycle_test.py",
 ]
-"apps/albedo/src/albedo/http/http_events.gleam" = [
+"apps/albedo/src/albedo/http/events/http_events.gleam" = [
   "events_test.py",
   "stream_pressure_test.py",
   "stream_replay_test.py",
@@ -356,7 +515,7 @@ worktrees = ["worktrees_test.py"]
   "active_output_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/event_command.gleam" = [
+"apps/albedo/src/albedo/http/events/event_command.gleam" = [
   "events_test.py",
   "stream_pressure_test.py",
   "stream_replay_test.py",
@@ -364,7 +523,7 @@ worktrees = ["worktrees_test.py"]
   "active_output_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/http/http_session_stream.gleam" = [
+"apps/albedo/src/albedo/http/sessions/http_session_stream.gleam" = [
   "events_test.py",
   "stream_pressure_test.py",
   "stream_replay_test.py",
@@ -378,7 +537,7 @@ worktrees = ["worktrees_test.py"]
   "lifecycle_test.py",
   "openapi_fuzz_test.py",
 ]
-"apps/albedo/src/albedo/acp/*" = ["acp_test.py", "acp_daemon_test.py"]
+"apps/albedo/src/albedo/assembly/acp/*" = ["acp_test.py", "acp_daemon_test.py"]
 "packages/albedo_wire/**" = ["openapi_fuzz_test.py"]
 "cli/tools/apigen/**" = ["openapi_fuzz_test.py"]
 "e2e/scenario_support/_ws_support.py" = [

@@ -2,8 +2,8 @@
 
 A boot moves secrets still kept in auth.json, mcp-credentials.json or a
 config.json profile into creds.json. The transform itself is checked in
-packages/albedo_sdk/test/albedo_sdk/account_migration_test.gleam; only a real
-daemon boot shows it wired into startup, with its backups and notices, and the
+packages/albedo_sdk/test/albedo_sdk/configuration/account_migration_test.gleam.
+Only a real daemon boot shows it wired into startup, with backups and notices and the
 moved key proving itself in the request the provider receives.
 """
 

@@ -5,7 +5,8 @@ the agent's turn just sent. A fold shows those memories as the agent's own turns
 
 The planner's rules (which memories merge, when, and within what budget) are
 checked in extensions/persistent_agent/test; the fold's mechanics are
-coding-lcm's, in apps/albedo/test/albedo/composition/lcm_test.gleam. This
+coding-lcm's, in
+apps/albedo/test/albedo/assembly/composition/history/lcm_test.gleam. This
 scenario keeps the wiring only the assembled daemon has: the extension's
 settings file, the session selection over HTTP, the background former, and
 the stored memory nodes."""

@@ -12,7 +12,7 @@ A move from an older daemon to a newer one is supported, and must carry the
 session whole (see robot-docs/workspaces.md, "Moves between versions"). A
 move to an older daemon across a schema change is refused; the target's
 column check is tested in process by
-apps/albedo/test/albedo/transfer/move_preflight_test.gleam and
+apps/albedo/test/albedo/records/transfer/move_preflight_test.gleam and
 transfer_check_test.gleam.
 """
 

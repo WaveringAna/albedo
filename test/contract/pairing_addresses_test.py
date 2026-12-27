@@ -1,9 +1,9 @@
 """Every pairing address the daemon accepts works where it is used.
 
 The daemon decides which web addresses and relays may be saved or used for
-one invitation (apps/albedo/src/albedo/lifecycle/pairing.gleam), and asks the
+one invitation (apps/albedo/src/albedo/http/iroh/pairing.gleam), and asks the
 pairing helper's parser about each one it accepts
-(apps/albedo/src/albedo/lifecycle/iroh_relay.gleam). The CLI builds the
+(apps/albedo/src/albedo/http/iroh/iroh_relay.gleam). The CLI builds the
 invitation link from the web address with Go's URL parser
 (cli/internal/cli/web_pair.go), a browser opens that link with its own parser,
 and the pairing helper registers with the relay through its parser

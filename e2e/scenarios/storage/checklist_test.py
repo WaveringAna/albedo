@@ -6,7 +6,8 @@ own, and activation posts the moved session a note naming its open items.
 The core move service carries the extension's state to a second daemon over
 loopback SSH. The destination kernel exposes the moved rows and activation note
 after the same transfer used by /cd. The ledger's rules are checked against a model
-in apps/albedo/test/albedo/composition/checklist_ledger_test.gleam, the stop
+in
+apps/albedo/test/albedo/assembly/composition/tools/checklist_ledger_test.gleam, the stop
 hook in extensions/checklist/test/albedo_ext_checklist_test.gleam, and the
 cleaner by the schema-wide deletion check in
 apps/albedo/test/albedo/session/session_delete_tables_test.gleam."""

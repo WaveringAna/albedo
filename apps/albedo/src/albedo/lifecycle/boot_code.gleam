@@ -4,9 +4,9 @@
 ////
 //// Code paths stay character lists, as the code server keeps them.
 
-import albedo/composition/extension_cache
-import albedo/kernel/python_tree
+import albedo/assembly/composition/extension_cache
 import albedo/lifecycle/boot_manifest
+import albedo/platform/host/python_tree
 import albedo_bytes/term
 import albedo_env
 import albedo_file

@@ -92,11 +92,12 @@ def test_a_sealed_build_boots_from_its_cache_and_its_functions_run(
     seal(out)
     vm(
         out,
-        FUNCTIONS + " {ok, Cached} = 'albedo@composition@extension_cache':load(),"
-        " Cached = 'albedo@composition@extensions':defaults(),"
+        FUNCTIONS
+        + " {ok, Cached} = 'albedo@assembly@composition@extension_cache':load(),"
+        " Cached = 'albedo@assembly@composition@extensions':defaults(),"
         # The same declarations the constructors make now, functions and
         # all, so each names code this build has.
-        " Cached = 'albedo@composition@extensions':declared(),"
+        " Cached = 'albedo@assembly@composition@extensions':declared(),"
         " Local = [F || F <- Walk(Cached),"
         "   erlang:fun_info(F, type) =:= {type, local}],"
         " true = lists:all(fun(F) ->"
@@ -107,7 +108,8 @@ def test_a_sealed_build_boots_from_its_cache_and_its_functions_run(
         " end, Local),"
         # Each settings check the SDK's settings.declaration made runs.
         " Checks = [F || F <- Local,"
-        "   erlang:fun_info(F, module) =:= {module, 'albedo_sdk@settings'},"
+        "   erlang:fun_info(F, module) =:= "
+        "{module, 'albedo_sdk@settings'},"
         "   erlang:fun_info(F, name) =:= {name, '-declaration/1-anonymous-0-'}],"
         " true = Checks =/= [],"
         " true = lists:all(fun(F) -> case F(#{}) of"
@@ -127,7 +129,7 @@ def test_a_sealed_build_installs_every_cached_extension(tmp_path: Path) -> None:
     vm(
         out,
         f'true = os:putenv("ALBEDO_HOME", {json.dumps(str(home))}),'
-        " {ok, Config} = 'albedo@composition@extension_cache':load(),"
+        " {ok, Config} = 'albedo@assembly@composition@extension_cache':load(),"
         " {ok, Runtime} = 'albedo@runtime':start_with_config(<<\":memory:\">>, Config),"
         " [] = 'albedo@runtime':quarantined(Runtime),"
         " nil = 'albedo@runtime':stop(Runtime),",
@@ -167,7 +169,7 @@ def test_a_sealed_build_boots_from_its_cache_through_the_code_snapshot(
         f"<<{json.dumps(str(home))}/utf8>>),"
         f" {{ok, _}} = file:read_file({key_file}),"
         " {ok, {config, Loaded, _}} ="
-        " 'albedo@composition@extension_cache':load(),"
+        " 'albedo@assembly@composition@extension_cache':load(),"
         f" [<<{json.dumps(mark)}>>] ="
         ' [element(3, E) || E <- Loaded, element(2, E) =:= <<"view">>],'
         " Albedo = code:lib_dir(albedo),"
@@ -190,9 +192,9 @@ def test_a_changed_dependency_leaves_the_old_cache_unread(tmp_path: Path) -> Non
     (albedo / ".extensions.etf").write_bytes(stale)
     vm(
         out,
-        "{error, nil} = 'albedo@composition@extension_cache':load(),"
-        " Declared = 'albedo@composition@extensions':declared(),"
-        " Declared = 'albedo@composition@extensions':defaults(),",
+        "{error, nil} = 'albedo@assembly@composition@extension_cache':load(),"
+        " Declared = 'albedo@assembly@composition@extensions':declared(),"
+        " Declared = 'albedo@assembly@composition@extensions':defaults(),",
     )
 
 

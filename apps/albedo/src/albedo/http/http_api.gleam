@@ -3,11 +3,11 @@
 //// attachment, and paging. The shared failure, reply, and request decoding
 //// contract lives in `albedo_sdk/http_api`.
 
-import albedo/acp/acp
-import albedo/attachments/uploads
-import albedo/refusal
+import albedo/assembly/acp/acp
+import albedo/platform/refusal
+import albedo/records/attachments/uploads
+import albedo/records/storage/operations
 import albedo/session/session/creation
-import albedo/storage/operations
 import albedo_bytes/scalars
 import albedo_clock
 import albedo_http

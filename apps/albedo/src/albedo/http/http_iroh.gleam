@@ -1,11 +1,11 @@
 //// Pairing management for local callers, and the authenticated callbacks of
 //// the `albedo-iroh` companion.
 
-import albedo/lifecycle/iroh.{type Caller, type Ingress, type Message}
-import albedo/lifecycle/iroh_relay
-import albedo/lifecycle/pairing
-import albedo/refusal
-import albedo/storage/iroh_grants
+import albedo/http/iroh/iroh.{type Caller, type Ingress, type Message}
+import albedo/http/iroh/iroh_relay
+import albedo/http/iroh/pairing
+import albedo/platform/refusal
+import albedo/records/storage/iroh_grants
 import albedo_clock
 import albedo_sdk/http_api
 import albedo_wire/server as wire_server

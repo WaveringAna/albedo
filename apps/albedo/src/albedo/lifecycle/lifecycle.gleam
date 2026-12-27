@@ -143,11 +143,6 @@ pub fn bind_failure(port: Int) -> Result(Nil, BindFailure) {
   }
 }
 
-/// Whether `path` is an absolute path to a directory.
-pub fn directory(path: String) -> Bool {
-  albedo_file.is_absolute(path) && albedo_file.is_directory(path)
-}
-
 /// This VM's OS process id.
 pub fn os_pid() -> Int {
   int.parse(albedo_env.os_pid()) |> result.unwrap(0)

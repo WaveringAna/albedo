@@ -945,7 +945,7 @@ def test_boot_code_survives_install_changes() -> None:
             PATH=f"{install / 'bin'}{os.pathsep}{app.daemon.env['PATH']}",
         )
 
-    modules = "['albedo@acp@acp_session', 'albedo@http@http_acp']"
+    modules = "['albedo@assembly@acp@acp_session', 'albedo@http@connections@http_acp']"
     with Albedo(prepare=prepare) as app:
         inspection = Inspection(app)
 
