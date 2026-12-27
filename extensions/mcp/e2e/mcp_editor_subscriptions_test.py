@@ -5,15 +5,15 @@ session's kernel subscribes by name, and what each server sends wakes the
 idle session.
 
 The ledgers, the managers and the routes are tested in process
-(apps/albedo/test/albedo/composition/mcp_{events,channels,resources}_ledger_test.gleam,
-extensions/mcp/test/albedo_ext_mcp/{channels,resources}_manager_test.gleam and
-the editor tests in mcp_conformance_test.gleam). Only the assembled daemon
+(apps/albedo/test/albedo/assembly/composition/mcp/ledger, the channel and resource
+managers in extensions/mcp/test/albedo_ext_mcp, and the editor tests in
+event_server_changes_test and subscription_routes_test). Only the assembled daemon
 reads the overlay the adapter installed for the session, opens its own
 processes of the editor's servers, and posts what they send into that
 session. Only a real older build shows that it opens a home holding an editor's
 subscriptions, and that this build finds them again afterwards (the configured
 tables' schema is pinned in
-apps/albedo/test/albedo/composition/mcp_subscription_tables_test.gleam)."""
+apps/albedo/test/albedo/assembly/composition/mcp/ledger/mcp_subscription_tables_test.gleam)."""
 
 import contextlib
 import json

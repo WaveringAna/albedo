@@ -1,35 +1,35 @@
 //// Session-owned MCP clients and dynamically discovered capabilities.
 
-import albedo_ext_mcp/bundle.{type Bundle}
-import albedo_ext_mcp/catalogue
-import albedo_ext_mcp/channels_config
-import albedo_ext_mcp/channels_ledger
-import albedo_ext_mcp/channels_manager
-import albedo_ext_mcp/channels_rpc
+import albedo_ext_mcp/catalog/catalogue
+import albedo_ext_mcp/channels/channels_config
+import albedo_ext_mcp/channels/channels_ledger
+import albedo_ext_mcp/channels/channels_manager
+import albedo_ext_mcp/channels/channels_rpc
 import albedo_ext_mcp/client
-import albedo_ext_mcp/editor_oauth
-import albedo_ext_mcp/events_config
-import albedo_ext_mcp/events_manager
-import albedo_ext_mcp/events_rpc
+import albedo_ext_mcp/configuration/settings_patch
+import albedo_ext_mcp/configuration/settings_view
+import albedo_ext_mcp/events/events_config
+import albedo_ext_mcp/events/events_manager
+import albedo_ext_mcp/events/events_rpc
+import albedo_ext_mcp/events/transfer
 import albedo_ext_mcp/generated/sql/channels_sql
 import albedo_ext_mcp/generated/sql/events_sql
 import albedo_ext_mcp/generated/sql/extension_sql
 import albedo_ext_mcp/generated/sql/resources_sql
-import albedo_ext_mcp/identity
-import albedo_ext_mcp/origin
-import albedo_ext_mcp/preparation
-import albedo_ext_mcp/progress
-import albedo_ext_mcp/resources_listing
-import albedo_ext_mcp/resources_manager
-import albedo_ext_mcp/resources_rpc
-import albedo_ext_mcp/servers
-import albedo_ext_mcp/settings_patch
-import albedo_ext_mcp/settings_view
-import albedo_ext_mcp/sign_in
-import albedo_ext_mcp/skills_rpc
-import albedo_ext_mcp/stats
-import albedo_ext_mcp/transfer
-import albedo_ext_mcp/watcher
+import albedo_ext_mcp/host/bundle.{type Bundle}
+import albedo_ext_mcp/host/stats
+import albedo_ext_mcp/oauth/editor_oauth
+import albedo_ext_mcp/oauth/sign_in
+import albedo_ext_mcp/protocol/progress
+import albedo_ext_mcp/resources/resources_listing
+import albedo_ext_mcp/resources/resources_manager
+import albedo_ext_mcp/resources/resources_rpc
+import albedo_ext_mcp/resources/skills_rpc
+import albedo_ext_mcp/servers/identity
+import albedo_ext_mcp/servers/origin
+import albedo_ext_mcp/servers/preparation
+import albedo_ext_mcp/servers/servers
+import albedo_ext_mcp/servers/watcher
 import albedo_model as types
 import albedo_process
 import albedo_sdk/capability

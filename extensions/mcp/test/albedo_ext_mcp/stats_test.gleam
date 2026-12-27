@@ -3,8 +3,8 @@
 //// name given to the wrong server's tool when two share a spelling, and a
 //// name that is no saved tool renamed anyway.
 
-import albedo_ext_mcp/catalogue
-import albedo_ext_mcp/stats
+import albedo_ext_mcp/catalog/catalogue
+import albedo_ext_mcp/host/stats
 import gleam/dynamic
 import gleam/list
 import gleam/option.{None}

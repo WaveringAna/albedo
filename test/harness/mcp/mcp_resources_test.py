@@ -9,8 +9,8 @@ the cursor, answers something other than a bool from `unsubscribe`, lets the
 host's failure escape as something other than the host's error, or lets a
 configured server named `resources` shadow the binding. A stub host reaches
 all of it; the routes, the store, the listeners, and the wake belong to the
-in-process tests (apps/albedo/test/albedo/composition/mcp_conformance_test.gleam,
-mcp_resources_ledger_test.gleam, and extensions/mcp/test).
+in-process tests (subscription_routes_test and mcp_resources_ledger_test
+under apps/albedo/test/albedo/assembly/composition/mcp, and extensions/mcp/test).
 """
 
 import asyncio

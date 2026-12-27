@@ -6,7 +6,7 @@ the editor's. A defect sends the wrong route or argument, drops the default
 file or paging, stops at a configured route that does not know the server,
 or lets a configured server named `skills` shadow the binding. The daemon's
 side, discovery and the checks a read passes, belongs to
-apps/albedo/test/albedo/composition/mcp_skills_test.gleam and
+apps/albedo/test/albedo/assembly/composition/mcp/mcp_skills_test.gleam and
 extensions/mcp/test/albedo_ext_mcp/skills_test.gleam.
 """
 

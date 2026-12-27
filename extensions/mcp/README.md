@@ -60,41 +60,44 @@ module):
 The daemon saves server definitions in `extensions.json` and secrets in
 `creds.json`, reaching extension checks through `McpServersPlugin`
 ([plugins](../../robot-docs/plugins.md#mcp-settings-and-editor-probes)).
-[`servers.gleam`](src/albedo_ext_mcp/servers.gleam) owns `validate_settings`,
-server names, the URL rule, and client transports. Albedo opens and signs in to
-an http or https URL (schemes are case-insensitive) with a host, without user
-information or a fragment, whose path cannot leave itself: no `.` or `..`
-segment, also before a `;` parameter, no percent-encoded dot, slash or
-backslash, no backslash, and no encoded percent, any of which a server or a
+[`servers.gleam`](src/albedo_ext_mcp/servers/servers.gleam) owns
+`validate_settings`, server names, the URL rule, and client transports. Albedo
+opens and signs in to an http or https URL (schemes are case-insensitive) with a
+host, without user information or a fragment, whose path cannot leave itself: no
+`.` or `..` segment, also before a `;` parameter, no percent-encoded dot, slash
+or backslash, no backslash, and no encoded percent, any of which a server or a
 proxy in front of it could resolve outside the resource a sign-in's token
 covers. A settings change that sets a URL must pass this rule. A saved
 definition needs only an http or https URL, so a server saved before the rule
 can still be listed, disabled, signed out and removed; opening it, or signing in
 to it, fails with what is wrong with its URL. Validation never resolves
 environment references. Instead, the transport resolves them when it starts.
-[`secrets.gleam`](src/albedo_ext_mcp/secrets.gleam) reads a server's
-`creds.json` entry through `credentials.mcp_secrets` in
+[`secrets.gleam`](src/albedo_ext_mcp/configuration/secrets.gleam) reads a
+server's `creds.json` entry through `credentials.mcp_secrets` in
 [`albedo_sdk/credentials`](../../packages/albedo_sdk/src/albedo_sdk/credentials.gleam)
 and refuses files that are not regular files, exceed
 `settings_store.document_bytes` (2 MiB, the bound the shared writer uses), or
 grant group or other permissions.
-[`events_config.gleam`](src/albedo_ext_mcp/events_config.gleam) reads configured
-server definitions through `settings.read_extension_section` in
+[`events_config.gleam`](src/albedo_ext_mcp/events/events_config.gleam) reads
+configured server definitions through `settings.read_extension_section` in
 [`albedo_sdk/settings`](../../packages/albedo_sdk/src/albedo_sdk/settings.gleam),
 and an editor's through `Startup.editor_servers` (see
 [editor servers over ACP](#editor-servers-over-acp)).
 
-[`settings.gleam`](../../apps/albedo/src/albedo/settings/settings.gleam) calls
-the [patch callback](src/albedo_ext_mcp/settings_patch.gleam) to merge each
-change, `validate` to check it, and `check` when `validate_connection` is true.
-A server the check cannot open refuses the save with `422` and a code for the
-kind of failure ([why a server is unavailable](#why-a-server-is-unavailable)),
-and nothing is saved. The patch signs out when `oauth` is null.
-[Server views](src/albedo_ext_mcp/settings_view.gleam) redact credentials and
-supply the names and enabled flags for discovery. These callbacks remain
-available when a session disables MCP. Without an installed owner the group
-shows no definitions, unrelated writes leave saved servers alone, and saving a
-server fails with `503 mcp_unavailable`. Explicit deletion by name still works.
+[`settings.gleam`](../../apps/albedo/src/albedo/platform/settings/settings.gleam)
+calls the
+[patch callback](src/albedo_ext_mcp/configuration/settings_patch.gleam) to merge
+each change, `validate` to check it, and `check` when `validate_connection` is
+true. A server the check cannot open refuses the save with `422` and a code for
+the kind of failure
+([why a server is unavailable](#why-a-server-is-unavailable)), and nothing is
+saved. The patch signs out when `oauth` is null.
+[Server views](src/albedo_ext_mcp/configuration/settings_view.gleam) redact
+credentials and supply the names and enabled flags for discovery. These
+callbacks remain available when a session disables MCP. Without an installed
+owner the group shows no definitions, unrelated writes leave saved servers
+alone, and saving a server fails with `503 mcp_unavailable`. Explicit deletion
+by name still works.
 
 ### HTTP OAuth
 
@@ -119,50 +122,51 @@ each to a URL the rule above allows that the server may name (see below), never
 from https to http and with no credentials (2026-07-28 security best practices,
 "Validate Redirect Targets"); a location whose redirect is not followed holds no
 usable document. A registration or token request follows none and fails with a
-constant reason. [`oauth_targets.gleam`](src/albedo_ext_mcp/oauth_targets.gleam)
-keeps what a server names (the resource metadata its 401 points at, its
-authorization server and that server's endpoints) out of a more private zone
-than the server's own: a public server names only public addresses; one on a
-private network (RFC 1918, a tailnet's 100.64.0.0/10, IPv6 unique local) names
-private ones too; only one on loopback names loopback; and link-local (cloud
-metadata among it) or another special-purpose range only the server's own host,
-where any loopback spelling, and a name with a trailing dot, counts as one host.
-The server's host is resolved once when a sign-in or refresh starts, and its
-zone is the widest of the addresses answered: a family the resolver fails to
-answer for adds none, and a host with none is public. Through an HTTP or socks5h
-proxy, which resolves names itself, nothing is resolved locally: a literal host
-is in its own zone, `localhost` on loopback, and any other name public, so a
-private server known only to the proxy names only names. Discovery refuses a
-named URL whose literal host is out of reach, and every OAuth request is checked
-before it connects and again on its connected socket before its first byte: on a
-direct or socks5 route against the address it reaches, so a name that resolves
-into a more private zone is refused without a connection, and through a
-resolving proxy against the literal host alone. A request to the server's own
-host may reach an address its zone may name, or one that host resolved to when
-the sign-in started when every address it resolved to is in that address's zone,
-so its own name can be neither rebound into a more private zone nor given a more
-private address beside its public one. A server naming its own host with another
-port is not stopped. An issuer with a query is refused (RFC 8414 section 2), and
-so is metadata whose authorization endpoint already carries a parameter albedo
-sets (`response_type`, `client_id`, `redirect_uri`, `state`, `code_challenge`,
-`code_challenge_method`, `resource` or `scope`, in any case), which a server
-that takes the first of repeated parameters would read instead. Without
-protected resource metadata there is no sign-in, except for a server whose
-settings pin `protocolVersion` to 2025-03-26 or 2024-11-05
-(`oauth_discovery.origin_sign_in_versions`). The version a server opens a
-connection with does not count: it is the server's own claim, and a modern
-server that refuses the modern probe and answers `initialize` as 2025-03-26
-would otherwise open this path. Such a server, when its well-known locations all
-answer 404 Not Found, signs in at its own origin: its RFC 8414 metadata there,
-else the 2025-03-26 default endpoints `/authorize`, `/token`, and `/register`.
-Any other answer where no location holds a usable document (another status, a
-body that is not a JSON object, a document that fails its check, no answer)
-stops the sign-in, and so does metadata a 401 named that is not usable. The
-default endpoints inherit the server's scheme, so they are used over https, and
-over plain http only at a loopback address (`localhost`, `127.0.0.0/8`, `::1`)
-where a local server is tested; any other plain-http server without metadata is
-refused. The metadata requests at the origin carry `MCP-Protocol-Version` with
-the pinned version (2025-03-26 "Server Metadata Discovery Headers").
+constant reason.
+[`oauth_targets.gleam`](src/albedo_ext_mcp/oauth/oauth_targets.gleam) keeps what
+a server names (the resource metadata its 401 points at, its authorization
+server and that server's endpoints) out of a more private zone than the server's
+own: a public server names only public addresses; one on a private network (RFC
+1918, a tailnet's 100.64.0.0/10, IPv6 unique local) names private ones too; only
+one on loopback names loopback; and link-local (cloud metadata among it) or
+another special-purpose range only the server's own host, where any loopback
+spelling, and a name with a trailing dot, counts as one host. The server's host
+is resolved once when a sign-in or refresh starts, and its zone is the widest of
+the addresses answered: a family the resolver fails to answer for adds none, and
+a host with none is public. Through an HTTP or socks5h proxy, which resolves
+names itself, nothing is resolved locally: a literal host is in its own zone,
+`localhost` on loopback, and any other name public, so a private server known
+only to the proxy names only names. Discovery refuses a named URL whose literal
+host is out of reach, and every OAuth request is checked before it connects and
+again on its connected socket before its first byte: on a direct or socks5 route
+against the address it reaches, so a name that resolves into a more private zone
+is refused without a connection, and through a resolving proxy against the
+literal host alone. A request to the server's own host may reach an address its
+zone may name, or one that host resolved to when the sign-in started when every
+address it resolved to is in that address's zone, so its own name can be neither
+rebound into a more private zone nor given a more private address beside its
+public one. A server naming its own host with another port is not stopped. An
+issuer with a query is refused (RFC 8414 section 2), and so is metadata whose
+authorization endpoint already carries a parameter albedo sets (`response_type`,
+`client_id`, `redirect_uri`, `state`, `code_challenge`, `code_challenge_method`,
+`resource` or `scope`, in any case), which a server that takes the first of
+repeated parameters would read instead. Without protected resource metadata
+there is no sign-in, except for a server whose settings pin `protocolVersion` to
+2025-03-26 or 2024-11-05 (`oauth_discovery.origin_sign_in_versions`). The
+version a server opens a connection with does not count: it is the server's own
+claim, and a modern server that refuses the modern probe and answers
+`initialize` as 2025-03-26 would otherwise open this path. Such a server, when
+its well-known locations all answer 404 Not Found, signs in at its own origin:
+its RFC 8414 metadata there, else the 2025-03-26 default endpoints `/authorize`,
+`/token`, and `/register`. Any other answer where no location holds a usable
+document (another status, a body that is not a JSON object, a document that
+fails its check, no answer) stops the sign-in, and so does metadata a 401 named
+that is not usable. The default endpoints inherit the server's scheme, so they
+are used over https, and over plain http only at a loopback address
+(`localhost`, `127.0.0.0/8`, `::1`) where a local server is tested; any other
+plain-http server without metadata is refused. The metadata requests at the
+origin carry `MCP-Protocol-Version` with the pinned version (2025-03-26 "Server
+Metadata Discovery Headers").
 
 A client the user configured (`oauthClient` in `creds.json`, the settings
 patch's `oauth_client`) is bound to one authorization server by its `issuer`
@@ -205,7 +209,7 @@ are asked for. A registration whose client id, secret or authentication method
 passes 4 KiB, or a token or granted scope past 64 KiB, ends the sign-in, or the
 refresh, with a constant reason and stores nothing.
 
-[`oauth_discovery.gleam`](src/albedo_ext_mcp/oauth_discovery.gleam) owns
+[`oauth_discovery.gleam`](src/albedo_ext_mcp/oauth/oauth_discovery.gleam) owns
 discovery: where a sign-in goes and the metadata it uses.
 [`oauth.gleam`](src/albedo_ext_mcp/oauth.gleam) owns client registration, token
 exchange, and request tokens, and calls discovery. It reads server definitions
@@ -245,9 +249,9 @@ answer, says why the server did not open
 monitor both the preparer and runtime before opening their transport through
 discovery and caching, then transfer ownership to a connector before preparation
 returns. The host closes connections when the contribution closes.
-[`bundle.gleam`](src/albedo_ext_mcp/bundle.gleam) owns preparation entrypoints,
-calls, adoption, close, settings and editor probes, and the lookups the routes
-make (`definitions`, `search`, `describe`, `call`).
+[`bundle.gleam`](src/albedo_ext_mcp/host/bundle.gleam) owns preparation
+entrypoints, calls, adoption, close, settings and editor probes, and the lookups
+the routes make (`definitions`, `search`, `describe`, `call`).
 
 Each server's connector holds its catalogue, and the routes ask it through
 `connection.inspect`, which runs the lookup in the connector's process. The
@@ -285,22 +289,22 @@ source knows.
 Server names, descriptions, and results are untrusted data. An interrupted or
 failed call may still have caused external effects, so inspect state before
 retrying. Tool-reported errors set `isError`, while host failures raise
-`McpError`. [`dispatch.gleam`](src/albedo_ext_mcp/dispatch.gleam) builds
+`McpError`. [`dispatch.gleam`](src/albedo_ext_mcp/catalog/dispatch.gleam) builds
 requests and rejects responses over 4 MiB.
 
 Session-owned clients (configured bundles, editor overlays, offline-recovery
 probes, Events workers and RPCs, and channel listeners) identify their session
 in `_meta["sh.albedo/session"]` (`{"id", "name"}`) on every outgoing request,
 notification, and `ping` result across both 2026-07-28 and legacy revisions.
-[`identity.gleam`](src/albedo_ext_mcp/identity.gleam) resolves the session's
-current label through `sessions.label` when a client opens; sessionless probes
-(`check_candidate`, `probe_overlay`) and the resource listeners, whose client
-serves every session watching a server, omit the entry.
+[`identity.gleam`](src/albedo_ext_mcp/servers/identity.gleam) resolves the
+session's current label through `sessions.label` when a client opens;
+sessionless probes (`check_candidate`, `probe_overlay`) and the resource
+listeners, whose client serves every session watching a server, omit the entry.
 
 ### Why a server is unavailable
 
-[`endpoint.gleam`](src/albedo_ext_mcp/endpoint.gleam) refuses a server that did
-not open, or did not list what it offers, as `Unavailable` with an
+[`endpoint.gleam`](src/albedo_ext_mcp/servers/endpoint.gleam) refuses a server
+that did not open, or did not list what it offers, as `Unavailable` with an
 [`mcp_check.Failure`](../../packages/albedo_sdk/src/albedo_sdk/mcp_check.gleam):
 a kind and a reason. That one reason is the session's warning
 (`preparation.unavailable_warning`), a channel or resource listener's
@@ -336,25 +340,25 @@ header a 401 refused is the exception: it is `Refused`, since albedo never signs
 in over the editor's credentials.
 
 A reason can hold text the server sent, so
-[`open_failure.gleam`](src/albedo_ext_mcp/open_failure.gleam) builds every one,
-a sign-in reason's included. It drops terminal escape sequences and makes every
-control character a space (`progress.line`), replaces each value of four bytes
-or more that albedo sent the server with `[redacted]` in one pass, and only then
-cuts the line at 256 scalars. What albedo sent is `servers.sent`, the header
-values with the credential after a scheme like `Bearer`, the environment values,
-and the URL's query values as written and decoded, and the last four bearer
-tokens the client attached to a request, a refreshed one included; an older
-token, already replaced, is not withheld. A worker notes each token with the
-client before a request carries it, and sends none when the client does not take
-the note, gone or stuck. The client tells every failure it hands a caller or a
-listener itself, so a reason that leaves the client never holds one. The refusal
-that ends an Events stream (`notifications/events/terminated`) is told the same
-way before the stream's reader hears it. The redaction removes those values as
-albedo sent them, percent-encoded, with control characters as spaces, or in
-another ASCII case; it cannot remove a value the server changed any other way.
-When the reason is longer than the 4,096 scalars read, the longest end of what
-was read that begins one of those values goes too, since the read could have
-split it there.
+[`open_failure.gleam`](src/albedo_ext_mcp/client/open_failure.gleam) builds
+every one, a sign-in reason's included. It drops terminal escape sequences and
+makes every control character a space (`progress.line`), replaces each value of
+four bytes or more that albedo sent the server with `[redacted]` in one pass,
+and only then cuts the line at 256 scalars. What albedo sent is `servers.sent`,
+the header values with the credential after a scheme like `Bearer`, the
+environment values, and the URL's query values as written and decoded, and the
+last four bearer tokens the client attached to a request, a refreshed one
+included; an older token, already replaced, is not withheld. A worker notes each
+token with the client before a request carries it, and sends none when the
+client does not take the note, gone or stuck. The client tells every failure it
+hands a caller or a listener itself, so a reason that leaves the client never
+holds one. The refusal that ends an Events stream
+(`notifications/events/terminated`) is told the same way before the stream's
+reader hears it. The redaction removes those values as albedo sent them,
+percent-encoded, with control characters as spaces, or in another ASCII case; it
+cannot remove a value the server changed any other way. When the reason is
+longer than the 4,096 scalars read, the longest end of what was read that begins
+one of those values goes too, since the read could have split it there.
 
 ### Progress and timeouts
 
@@ -366,8 +370,8 @@ server's per-request fields (`client_protocol.framed`). A call's `callTimeoutMs`
 is therefore an idle wait, as the revision's cancellation page allows
 ("Timeouts"): each `notifications/progress` that names a pending call and raises
 its `progress` restarts the wait.
-[`client_progress.gleam`](src/albedo_ext_mcp/client_progress.gleam) keeps the
-calls that asked, and the client only runs their timers. Progress is
+[`client_progress.gleam`](src/albedo_ext_mcp/client/client_progress.gleam) keeps
+the calls that asked, and the client only runs their timers. Progress is
 rate-limited where the client receives it (2026-07-28 basic/patterns/progress:
 "Both parties SHOULD implement rate limiting to prevent flooding"): an update
 only records when it was heard, and the wait's one timer checks that time when
@@ -381,16 +385,16 @@ socket, or a 2025 session, and closing the call's stream on a 2026-07-28 HTTP
 server.
 
 Notifications are untrusted.
-[`progress.gleam`](src/albedo_ext_mcp/progress.gleam) keeps an integer token, a
-`progress` and `total` a float holds exactly, and a `message` cut at 256
-scalars. Terminal escape sequences (ECMA-48 control sequences and strings) are
-dropped whole, so no `[31m` survives as text, and every control character (Cc),
-line or paragraph separator, and bidirectional control (Bidi_Control, including
-U+061C, U+200E and U+200F) becomes a space. A notification for a token no
-pending call sent, or one that does not raise its call's progress, is dropped.
-Over HTTP a notification counts only on the response stream of the call its
-token names, a 2025 session's resumed stream included, never on another call's
-stream or the server's own GET or `subscriptions/listen` stream
+[`progress.gleam`](src/albedo_ext_mcp/protocol/progress.gleam) keeps an integer
+token, a `progress` and `total` a float holds exactly, and a `message` cut at
+256 scalars. Terminal escape sequences (ECMA-48 control sequences and strings)
+are dropped whole, so no `[31m` survives as text, and every control character
+(Cc), line or paragraph separator, and bidirectional control (Bidi_Control,
+including U+061C, U+200E and U+200F) becomes a space. A notification for a token
+no pending call sent, or one that does not raise its call's progress, is
+dropped. Over HTTP a notification counts only on the response stream of the call
+its token names, a 2025 session's resumed stream included, never on another
+call's stream or the server's own GET or `subscriptions/listen` stream
 (`client_progress.related`): a 2026-07-28 server's request-scoped notifications
 "MUST relate to the originating client request" and do not travel on the listen
 stream (basic/transports/streamable-http), and a 2025-11-25 server's SHOULD.
@@ -426,7 +430,7 @@ subscription
 declares a list that can change, asking only for those lists
 (`toolsListChanged`, `resourcesListChanged`, `promptsListChanged`, and
 `eventsListChanged` for the Events extension).
-[`client_subscriptions.gleam`](src/albedo_ext_mcp/client_subscriptions.gleam)
+[`client_subscriptions.gleam`](src/albedo_ext_mcp/client/client_subscriptions.gleam)
 holds each open subscription by its request id:
 
 - A 2026-07-28 server stamps every notification a subscription delivers with
@@ -484,12 +488,13 @@ existing subscription without replacing its cursor, configuration fingerprint,
 or `max_age_ms`. Unsubscribe first to change those options. Failures raise
 `McpError`.
 
-[`events_rpc.gleam`](src/albedo_ext_mcp/events_rpc.gleam) handles Python RPC,
-and [`events_wire.gleam`](src/albedo_ext_mcp/events_wire.gleam) decodes
-descriptors and occurrences. The daemon streams or polls saved subscriptions and
-wakes a session through the [inbox](../../robot-docs/inbox.md) external-event
-path only when new occurrences arrive, waiting for any running turn to finish.
-Occurrences are untrusted data, not instructions or authorization.
+[`events_rpc.gleam`](src/albedo_ext_mcp/events/events_rpc.gleam) handles Python
+RPC, and [`events_wire.gleam`](src/albedo_ext_mcp/events/events_wire.gleam)
+decodes descriptors and occurrences. The daemon streams or polls saved
+subscriptions and wakes a session through the [inbox](../../robot-docs/inbox.md)
+external-event path only when new occurrences arrive, waiting for any running
+turn to finish. Occurrences are untrusted data, not instructions or
+authorization.
 
 ### Push streams
 
@@ -503,8 +508,8 @@ polled, and the other way round.
 (`client.hold`) without a request timeout, framed and naming the session like
 any other request, and cancels it by closing the HTTP response, or with
 `notifications/cancelled` over stdio and unix sockets.
-[`held_requests.gleam`](src/albedo_ext_mcp/held_requests.gleam) hands each held
-request every notification tagged with its id in
+[`held_requests.gleam`](src/albedo_ext_mcp/client/held_requests.gleam) hands
+each held request every notification tagged with its id in
 `_meta["io.modelcontextprotocol/subscriptionId"]` and keeps the bounds below.
 Such a notification belongs to its held request, so the list-change check that
 drops a notification naming no subscription the client holds lets it through.
@@ -608,9 +613,9 @@ a retry, restart, or reconnect.
 
 ### Worker lifecycle and leases
 
-[`events_manager.gleam`](src/albedo_ext_mcp/events_manager.gleam) owns one
-durable connection per `(session, server)` independent of the tool bundle and
-Python kernel, resuming after daemon restart even for idle sessions. Every
+[`events_manager.gleam`](src/albedo_ext_mcp/events/events_manager.gleam) owns
+one durable connection per `(session, server)` independent of the tool bundle
+and Python kernel, resuming after daemon restart even for idle sessions. Every
 second it wakes pairs with due subscriptions. Idle workers recheck once a minute
 and close connections when none remain.
 
@@ -634,7 +639,7 @@ storage closes.
 
 ### Cursors, deduplication, and limits
 
-[`events_ledger.gleam`](src/albedo_ext_mcp/events_ledger.gleam) stores
+[`events_ledger.gleam`](src/albedo_ext_mcp/events/events_ledger.gleam) stores
 subscriptions and cursors in `mcp_event_subscriptions`. Cursor advancement,
 recent event IDs, and inbox insertion commit in one transaction. That
 transaction checks again that the session takes MCP events, through the
@@ -707,10 +712,10 @@ contract's `--channels` opt-in requires:
   settings, not the editor, lets a server push into sessions. A name is all it
   names, so any editor server of that name in any session may push.
 - The session subscribed to that server with `mcp.channels.subscribe`.
-  [`channels_rpc.gleam`](src/albedo_ext_mcp/channels_rpc.gleam) refuses a server
-  that is not a channel, naming what the settings need, and
-  [`channels_ledger.gleam`](src/albedo_ext_mcp/channels_ledger.gleam) stores the
-  pair in `mcp_channel_subscriptions`, or an editor's server in
+  [`channels_rpc.gleam`](src/albedo_ext_mcp/channels/channels_rpc.gleam) refuses
+  a server that is not a channel, naming what the settings need, and
+  [`channels_ledger.gleam`](src/albedo_ext_mcp/channels/channels_ledger.gleam)
+  stores the pair in `mcp_channel_subscriptions`, or an editor's server in
   `mcp_editor_channel_subscriptions`, at most 16 servers a session from both.
 
 Subscriptions transfer with their session. Do not deliver a channel to sessions
@@ -719,14 +724,14 @@ is a connection of its own.
 
 ### Listeners
 
-[`channels_manager.gleam`](src/albedo_ext_mcp/channels_manager.gleam) keeps one
-linked worker per stored `(session, server)` pair, beside the Events manager and
-under the same supervisor. Every two seconds it rereads the stored pairs, and
-the channel settings
-([`channels_config.gleam`](src/albedo_ext_mcp/channels_config.gleam)) only while
-a pair is stored. It starts a worker for a new pair, restarts one whose server
-fingerprint changed, and stops the pairs that unsubscribed, whose server no
-longer offers a channel, or whose session stopped taking MCP events
+[`channels_manager.gleam`](src/albedo_ext_mcp/channels/channels_manager.gleam)
+keeps one linked worker per stored `(session, server)` pair, beside the Events
+manager and under the same supervisor. Every two seconds it rereads the stored
+pairs, and the channel settings
+([`channels_config.gleam`](src/albedo_ext_mcp/channels/channels_config.gleam))
+only while a pair is stored. It starts a worker for a new pair, restarts one
+whose server fingerprint changed, and stops the pairs that unsubscribed, whose
+server no longer offers a channel, or whose session stopped taking MCP events
 (`selection.deliverable`). A closed child or peer has its subscriptions removed.
 A failed read changes nothing. A pair gets no new worker until the one told to
 stop is down.
@@ -751,9 +756,9 @@ opened cannot overwrite the `unavailable` the manager reported since.
 
 ### Events
 
-[`channels_wire.gleam`](src/albedo_ext_mcp/channels_wire.gleam) bounds each
-notification in the client's process, before anything queues it, and renders it
-the way Albedo's other external events read, as conversation from
+[`channels_wire.gleam`](src/albedo_ext_mcp/protocol/channels_wire.gleam) bounds
+each notification in the client's process, before anything queues it, and
+renders it the way Albedo's other external events read, as conversation from
 `input.Outside("mcp")`:
 
     [mcp:<server> key="value" key="value"]
@@ -812,9 +817,9 @@ goes out again untouched, as opaque as
 [server/utilities/pagination](https://modelcontextprotocol.io/specification/2026-07-28/server/utilities/pagination)
 asks; an empty string is a cursor, not the end. A page answers its items under
 `resources` or `templates`, since a `Record` already has an `items` method.
-[`resources_listing.gleam`](src/albedo_ext_mcp/resources_listing.gleam) keeps of
-each item only the spec's `uri` or `uriTemplate` (2,048 bytes), `name` and
-`title` (512), `description` (2,048), and `mimeType` (256), drops an item
+[`resources_listing.gleam`](src/albedo_ext_mcp/resources/resources_listing.gleam)
+keeps of each item only the spec's `uri` or `uriTemplate` (2,048 bytes), `name`
+and `title` (512), `description` (2,048), and `mimeType` (256), drops an item
 without its URI, and keeps the reply within 1 MiB: a page larger than that is
 cut, says `truncated`, and the items cut from it cannot be reached by another
 page. A cursor is never cut, so a page whose `nextCursor` alone leaves no room
@@ -822,10 +827,11 @@ within 1 MiB is refused with an error naming its size.
 
 ### Subscriptions
 
-[`resources_rpc.gleam`](src/albedo_ext_mcp/resources_rpc.gleam) refuses a server
-that is neither configured and enabled nor supplied by the session's editor, and
-[`resources_ledger.gleam`](src/albedo_ext_mcp/resources_ledger.gleam) stores
-`(session, server, uri)` in `mcp_resource_subscriptions`, or in
+[`resources_rpc.gleam`](src/albedo_ext_mcp/resources/resources_rpc.gleam)
+refuses a server that is neither configured and enabled nor supplied by the
+session's editor, and
+[`resources_ledger.gleam`](src/albedo_ext_mcp/resources/resources_ledger.gleam)
+stores `(session, server, uri)` in `mcp_resource_subscriptions`, or in
 `mcp_editor_resource_subscriptions` for an editor's server, at most 64 a session
 and 4,096 across the daemon from both. The reads that gather every subscription
 for the listeners and the wakes carry 4,096 rows, and a trigger on each table
@@ -833,15 +839,15 @@ refuses an insert past either limit, so a session moved in from another daemon
 cannot pass them either. The configured table's trigger counts its own rows, as
 builds without editor subscriptions do, and the editor table's counts both. A
 URI is one line of 1 to 2,048 bytes
-([`resources_wire.gleam`](src/albedo_ext_mcp/resources_wire.gleam)).
+([`resources_wire.gleam`](src/albedo_ext_mcp/protocol/resources_wire.gleam)).
 Subscriptions transfer with their session. A session that subscribes to a URI
 another session already watches on the same configured server starts with that
 subscription's status.
 
 ### Listeners
 
-[`resources_manager.gleam`](src/albedo_ext_mcp/resources_manager.gleam) keeps
-one linked worker per watched server (an editor's server is its session's
+[`resources_manager.gleam`](src/albedo_ext_mcp/resources/resources_manager.gleam)
+keeps one linked worker per watched server (an editor's server is its session's
 alone), beside the Events and channel managers and under the same supervisor.
 Every two seconds it rereads the stored subscriptions and the definitions of the
 servers they name. A worker watches every URI the server's listening sessions
@@ -856,7 +862,7 @@ leases and retry from one second up to a minute.
 
 - A 2026-07-28 server is asked on a `subscriptions/listen` request of its own
   whose `resourceSubscriptions` is the set of URIs.
-  [`client_subscriptions.gleam`](src/albedo_ext_mcp/client_subscriptions.gleam)
+  [`client_subscriptions.gleam`](src/albedo_ext_mcp/client/client_subscriptions.gleam)
   has the client open a new one whenever the set changes and cancel the one it
   replaces once the new one is acknowledged, over stdio with
   `notifications/cancelled` and over HTTP by closing its stream, so no update
@@ -933,20 +939,20 @@ The client declares the extension in `initialize` (`capabilities.extensions`)
 and on each `skills/*` request (`_meta`), since SEP-2133 negotiates extensions
 in both eras. A server of either era that declares it under
 `capabilities.extensions` is asked for its skills
-([`skills.offered`](src/albedo_ext_mcp/skills.gleam)). Discovery lists them with
-`skills/list` beside the server's tools and resources and keeps each skill's
-`SKILL.md` URI, name and description in the catalogue's summary, at most 10,000
-skills and 1 MiB of them per server. A failed listing leaves the server with no
-skills, unless the server refused it for want of a sign-in. The server's context
-line lists the first 32 as `skills`, and past that `moreSkills` names
+([`skills.offered`](src/albedo_ext_mcp/catalog/skills.gleam)). Discovery lists
+them with `skills/list` beside the server's tools and resources and keeps each
+skill's `SKILL.md` URI, name and description in the catalogue's summary, at most
+10,000 skills and 1 MiB of them per server. A failed listing leaves the server
+with no skills, unless the server refused it for want of a sign-in. The server's
+context line lists the first 32 as `skills`, and past that `moreSkills` names
 `mcp.skills.list(server=...)`.
 
 A skill is known by its server and its `SKILL.md` URI, never by its name alone.
 Skills of two servers, or a server's and one on disk, never stand in for each
 other, and none joins the [skills extension](../skills/README.md)'s catalogue,
 slash commands or `skill_loads`.
-[`skills.entry`](src/albedo_ext_mcp/skills.gleam) leaves out an entry albedo
-cannot check:
+[`skills.entry`](src/albedo_ext_mcp/catalog/skills.gleam) leaves out an entry
+albedo cannot check:
 
 - one whose `resources` is `"dynamic"`, since it lists no digests,
 - one that does not list its own `SKILL.md`,
@@ -958,7 +964,7 @@ cannot check:
 
 An entry keeps copies of its strings, so it holds none of the server's answer.
 
-[`skills_rpc.gleam`](src/albedo_ext_mcp/skills_rpc.gleam) answers
+[`skills_rpc.gleam`](src/albedo_ext_mcp/resources/skills_rpc.gleam) answers
 `<route>.skills`, one page of `skills/list` bounded to 1 MiB as resource pages
 are, and `<route>.skill_read`. A read asks `skills/get` for the skill's current
 entry, resolves `file` (`SKILL.md`, a path inside the skill's directory, or a
@@ -984,7 +990,7 @@ so paging a large file costs one fetch per page.
 
 ## Catalogue policy and cache
 
-[`catalogue.gleam`](src/albedo_ext_mcp/catalogue.gleam) owns filtering,
+[`catalogue.gleam`](src/albedo_ext_mcp/catalog/catalogue.gleam) owns filtering,
 advertised identifiers, operation schemas, summaries, and context and Python
 rendering. Keep operations and schemas typed without JSON text round trips
 ([typed Gleam](../../robot-docs/contributing.md#write-gleam-and-keep-values-typed)).
@@ -1037,9 +1043,9 @@ query is cut before it is split (splitting 32 MiB took 9 s). Each is compiled
 once per search and matched against the text, since splitting every description
 into words took 3.8 s for 10,000 operations with 4 KiB descriptions, near the 5
 s lookup deadline; matching takes 0.8 s.
-[`param_headers.gleam`](src/albedo_ext_mcp/param_headers.gleam) validates
-`x-mcp-header` annotations (HTTP skips invalid tools with a warning, while stdio
-drops header mirroring).
+[`param_headers.gleam`](src/albedo_ext_mcp/protocol/param_headers.gleam)
+validates `x-mcp-header` annotations (HTTP skips invalid tools with a warning,
+while stdio drops header mirroring).
 
 A tool keeps its `title` (cut to 256 bytes), its `annotations` (`title`,
 `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) and its
@@ -1059,13 +1065,15 @@ atom-keyed maps through
 [`term_codec.gleam`](../../packages/albedo_bytes/src/albedo_bytes/term_codec.gleam).
 Keep the saved shape and `servers.fingerprint` encoding stable, and add any new
 cache key to `cache_atoms()` (verified by
-[`catalogue_test.gleam`](test/albedo_ext_mcp/catalogue_test.gleam)). The
+[`catalogue_test.gleam`](test/albedo_ext_mcp/catalog/catalogue_test.gleam)). The
 `title`, `annotations` and `output_schema` keys are written only for a tool that
 has them, and the summary's `skills` key only for a server that serves skills,
 so a catalogue without them saves as it did before they existed, and a cache
 saved before them reads with none. The first check after an upgrade finds the
 server's catalogue changed, saves it with them, and refreshes the session.
-[`client.gleam`](src/albedo_ext_mcp/client.gleam) runs connections through
+[`client/negotiation`](src/albedo_ext_mcp/client/negotiation.gleam) chooses
+between discovery and initialization. The
+[transport](src/albedo_ext_mcp/client/link.gleam) runs connections through
 [`albedo_ports`](../../packages/albedo_ports/src/albedo_ports.gleam) with no
 Erlang code here, using the restricted environment in
 [`subprocess.gleam`](../../packages/albedo_ports/src/albedo_ports/subprocess.gleam).
@@ -1076,14 +1084,14 @@ turns a recorded advertised name into the `server/tool` name `mcp.call` takes.
 
 ## Preparation and connection ownership
 
-[`preparation.gleam`](src/albedo_ext_mcp/preparation.gleam) separates cached and
-cold discovery and closes cold clients if saving the cache throws. The catalogue
-bounds and context are worked out before allocating watchers and connectors.
-[`connector.gleam`](src/albedo_ext_mcp/connector.gleam) and
-[`connection.gleam`](src/albedo_ext_mcp/connection.gleam) manage dial, refresh,
-waiters, and monitors. [`watcher.gleam`](src/albedo_ext_mcp/watcher.gleam)
-probes offline servers only on session activity (no idle timer) and refreshes
-between turns.
+[`preparation.gleam`](src/albedo_ext_mcp/servers/preparation.gleam) separates
+cached and cold discovery and closes cold clients if saving the cache throws.
+The catalogue bounds and context are worked out before allocating watchers and
+connectors. [`connector.gleam`](src/albedo_ext_mcp/servers/connector.gleam) and
+[`connection.gleam`](src/albedo_ext_mcp/servers/connection.gleam) manage dial,
+refresh, waiters, and monitors.
+[`watcher.gleam`](src/albedo_ext_mcp/servers/watcher.gleam) probes offline
+servers only on session activity (no idle timer) and refreshes between turns.
 
 [`worker.gleam`](../../packages/albedo_sdk/src/albedo_sdk/worker.gleam)
 (`albedo_sdk/worker`) starts connectors and the watcher via
@@ -1094,7 +1102,7 @@ to the runtime, and `bundle.close` stops all owned processes within one shared
 deadline (`worker.close_all`)
 ([lifecycle boundaries](../../robot-docs/contributing.md#preserve-extension-lifecycle-boundaries)).
 `endpoint.Seams` supplies the test hooks used by
-[`mcp_ownership_test.gleam`](../../apps/albedo/test/albedo/composition/mcp_ownership_test.gleam).
+[`mcp_ownership_test.gleam`](../../apps/albedo/test/albedo/assembly/composition/mcp/ledger/mcp_ownership_test.gleam).
 
 ## Editor servers over ACP
 
@@ -1185,8 +1193,8 @@ no userinfo or fragment, literal headers, outbound `mcp` route, no redirects on
 cleanup). The editor's header and env values reach only the server's own
 requests and are never written anywhere.
 
-[`editor_oauth.gleam`](src/albedo_ext_mcp/editor_oauth.gleam) signs in to an
-editor's HTTP server that the editor gave no `Authorization` header, as
+[`editor_oauth.gleam`](src/albedo_ext_mcp/oauth/editor_oauth.gleam) signs in to
+an editor's HTTP server that the editor gave no `Authorization` header, as
 [HTTP OAuth](#http-oauth) describes for a configured one, with these
 differences:
 
@@ -1218,8 +1226,8 @@ differences:
   or token (`servers.sent`), in any case or percent-encoding, before it reaches
   the overlay, a stored step-up, its reason, `acp.mcp_servers` or another
   session's context line.
-- [`oauth_store.gleam`](src/albedo_ext_mcp/oauth_store.gleam) owns where both
-  kinds of sign-in live. It keeps at most `editor_cap` (256) `mcp_editor`
+- [`oauth_store.gleam`](src/albedo_ext_mcp/oauth/oauth_store.gleam) owns where
+  both kinds of sign-in live. It keeps at most `editor_cap` (256) `mcp_editor`
   entries: a new one evicts the entry changed longest ago that is not signed in,
   and when every entry is signed in its sign-in is refused instead.
 - albedo registers by Dynamic Client Registration, never with a client of its
@@ -1265,9 +1273,9 @@ were refused (HTTP 401); update them in the editor".
 Shared types live in
 [`editor_mcp.gleam`](../../packages/albedo_sdk/src/albedo_sdk/editor_mcp.gleam),
 and `Preparation.editor_overlay` binds to
-[`acp_overlay.resolve`](../../apps/albedo/src/albedo/acp/acp_overlay.gleam) so
-lookup and save callbacks retain the captured revision and cannot publish into a
-newer catalogue.
+[`acp_overlay.resolve`](../../apps/albedo/src/albedo/assembly/acp/acp_overlay.gleam)
+so lookup and save callbacks retain the captured revision and cannot publish
+into a newer catalogue.
 
 ## From Python
 

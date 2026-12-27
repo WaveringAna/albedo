@@ -8,9 +8,10 @@ is the test: it follows the
 authorization server's redirect to the daemon's loopback callback.
 
 This is the one daemon scenario for a streamable HTTP MCP server: the
-client's wire is apps/albedo/test/albedo/composition/mcp_conformance_test.gleam,
+client's wire is
+apps/albedo/test/albedo/assembly/composition/mcp_conformance_test.gleam,
 and token storage and refresh validation are
-extensions/mcp/test/albedo_ext_mcp/oauth_test.gleam. Only the assembled daemon
+extensions/mcp/test/albedo_ext_mcp/oauth/oauth_test.gleam. Only the assembled daemon
 runs the login route, the loopback callback listener, and the session's calls
 against one stored token. The second journey is an ACP editor's HTTP server:
 the editor hears it needs a sign-in, the session route the web and the
