@@ -123,6 +123,31 @@ export function models(
   return load;
 }
 
+/**
+ * Reads the catalogue of every listed profile, handing over each as its own
+ * provider answers. A dead endpoint takes seconds to give up, so there is
+ * nothing to await here: one provider must never hold back the others. The
+ * lint refuses any other loop over `models`.
+ */
+export function eachCatalogue(
+  listed: readonly Pick<Profile, 'id'>[],
+  request: { sessionId?: string; initial?: boolean },
+  settled: (
+    profile: string,
+    answer: { items: Model[]; error: Error | null },
+  ) => void,
+): void {
+  for (const { id } of listed)
+    models(id, request.sessionId, request.initial).then(
+      (items) => settled(id, { items, error: null }),
+      (error) =>
+        settled(id, {
+          items: [],
+          error: error instanceof Error ? error : new Error(String(error)),
+        }),
+    );
+}
+
 /** The models an extension offers before any profile uses it, as the TUI's new-profile flow lists them. */
 export async function providerModels(
   extension: string,

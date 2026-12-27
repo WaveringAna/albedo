@@ -4,8 +4,8 @@
     ApiError,
     browse,
     createSession,
+    eachCatalogue,
     knownHosts,
-    models,
     personaWithEtag,
     personas,
     promptsForPersona,
@@ -28,6 +28,7 @@
   import { effortTone } from './transcript/context';
   import EffortBar from './EffortBar.svelte';
   import Icon from './ui/foundation/Icon.svelte';
+  import Loading from './ui/parts/Loading.svelte';
   import InputGroup from './ui/parts/InputGroup.svelte';
   import Select from './ui/parts/Select.svelte';
   import Textarea from './ui/parts/Textarea.svelte';
@@ -117,6 +118,9 @@
   let all = $state.raw<Profile[]>([]);
   let fallback = $state<string | null>(null);
   let catalog = $state.raw<Record<string, Model[]>>({});
+  /** Profiles whose models are still on their way. */
+  let awaited = $state.raw<string[]>([]);
+  let catalogProblem = $state('');
   let filter = $state('');
   let highlighted = $state<string | null>(null);
   let picked = $state<ModelRow | null>(null);
@@ -151,21 +155,20 @@
       () => {},
     );
     profiles()
-      .then(async (found) => {
-        const entries = await Promise.all(
-          found.profiles.map((p) =>
-            models(p.id, futureSessionId, true).then(
-              (items) => [p.id, items] as const,
-              (error) => {
-                problem = `couldn't verify model access for ${p.id}: ${String((error as Error).message ?? error)}`;
-                return [p.id, [] as Model[]] as const;
-              },
-            ),
-          ),
-        );
-        catalog = Object.fromEntries(entries);
+      .then((found) => {
         all = found.profiles;
         fallback = found.fallback ?? found.profiles[0]?.id ?? null;
+        awaited = found.profiles.map((p) => p.id);
+        eachCatalogue(
+          found.profiles,
+          { sessionId: futureSessionId, initial: true },
+          (profile, { items, error }) => {
+            awaited = awaited.filter((id) => id !== profile);
+            catalog = { ...catalog, [profile]: items };
+            if (error)
+              catalogProblem = `couldn't verify model access for ${profile}: ${error.message}`;
+          },
+        );
       })
       .catch(
         (error) =>
@@ -605,8 +608,12 @@
     ),
   );
   const current = $derived(modelRows[mhi]);
+  // A model can be picked before its catalogue lands with its reasoning levels.
+  const chosen = $derived(
+    everyModel.find((row) => row.key === picked?.key) ?? picked,
+  );
   const lockedModel = $derived(
-    picked ?? everyModel.find((row) => row.key === defaultKey) ?? modelRows[0],
+    chosen ?? everyModel.find((row) => row.key === defaultKey) ?? modelRows[0],
   );
 
   const shownEffort = $derived(lockedModel ? effort : null);
@@ -848,9 +855,9 @@
         </span>
         {#if step >= 1 || picked}
           <span class="bit using">
-            {#if picked}
+            {#if chosen}
               <span class="fixed">using</span>
-              {@const pickedName = `${picked.label}${picked.cyberAccess ? ' · Daybreak Blue' : ''}`}
+              {@const pickedName = `${chosen.label}${chosen.cyberAccess ? ' · Daybreak Blue' : ''}`}
               <button
                 type="button"
                 class="pick"
@@ -862,12 +869,12 @@
               </button>
               <span class="level" inert={choiceLocked}>
                 <EffortBar
-                  efforts={picked.efforts ?? []}
+                  efforts={chosen.efforts ?? []}
                   value={pickedEffort}
-                  defaultEffort={picked.defaultEffort}
-                  defaultEffortSource={picked.defaultEffortSource}
-                  profileEffort={profileOf(picked.profile)?.effort}
-                  profileName={picked.profile}
+                  defaultEffort={chosen.defaultEffort}
+                  defaultEffortSource={chosen.defaultEffortSource}
+                  profileEffort={profileOf(chosen.profile)?.effort}
+                  profileName={chosen.profile}
                   onpick={pickEffort}
                 />
               </span>
@@ -1108,10 +1115,7 @@
       </label>
       <div class="rows" class:more bind:this={list} onscroll={fade}>
         {#if !all.length}
-          <div class="loading" role="status">
-            <span class="spinner" aria-hidden="true"></span>
-            <span>loading models…</span>
-          </div>
+          <Loading fill>loading models…</Loading>
         {:else}
           {#each modelRows as row, i (row.key)}
             <button
@@ -1142,8 +1146,11 @@
                 </span>{/if}
             </button>
           {:else}
-            <p class="empty">no models match</p>
+            {#if !awaited.length}<p class="empty">no models match</p>{/if}
           {/each}
+          {#if awaited.length}
+            <Loading>loading models from {awaited.join(', ')}…</Loading>
+          {/if}
         {/if}
       </div>
       <div
@@ -1176,6 +1183,9 @@
         />
       </label>
     {/if}
+    {#if step === 1 && catalogProblem}<p class="problem" role="alert">
+        {catalogProblem}
+      </p>{/if}
     {#if problem}<p class="problem" role="alert">
         {problem}{#if startDetail}<br />{startDetail}{/if}
       </p>{/if}
@@ -1719,34 +1729,6 @@
     font-weight: var(--weight-medium);
     background: var(--field);
     border-radius: var(--r-full);
-  }
-  .loading {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    margin: auto 0;
-    color: var(--muted);
-    font-size: calc(var(--type-md) * var(--ui-scale));
-  }
-  .spinner {
-    width: 16px;
-    height: 16px;
-    border: 1.75px solid color-mix(in oklab, currentColor 22%, transparent);
-    border-top-color: currentColor;
-    border-radius: 50%;
-    animation: spin 680ms linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
   }
   .empty {
     margin: 0;

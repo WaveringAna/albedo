@@ -92,6 +92,67 @@ export function findExplicitAny(filename, text) {
   return [];
 }
 
+const CATALOGUE_WHY =
+  'one dead provider endpoint holds back a loop over models(); read every profile through eachCatalogue()';
+const LOOPS = new Set([
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+  'EachBlock',
+]);
+const ITERATORS = new Set(['map', 'flatMap', 'forEach', 'reduce', 'from']);
+const CATALOGUE_OWNER = 'lib/api/models.ts';
+
+/**
+ * Lines that read a model catalogue once per item, in a loop or an array
+ * callback. Every reader sharing one wait is how a single unreachable provider
+ * emptied the model pickers, so `eachCatalogue` owns the only such loop.
+ */
+export function findCatalogueFanOut(rel, text) {
+  if (rel === CATALOGUE_OWNER || !/\b(models|providerModels)\b/.test(text))
+    return [];
+  if (!/\.(svelte|ts)$/.test(rel)) return [];
+  const prefix = '<script lang="ts">';
+  const wrapped = rel.endsWith('.ts') ? `${prefix}${text}</script>` : text;
+  const readers = new Set(['models', 'providerModels']);
+  const offsets = [];
+  const walk = (node, repeated) => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item, repeated);
+      return;
+    }
+    if (node.type === 'ImportSpecifier' && readers.has(node.imported.name))
+      readers.add(node.local.name);
+    if (node.type === 'CallExpression') {
+      const { callee } = node;
+      if (repeated && callee.type === 'Identifier' && readers.has(callee.name))
+        offsets.push(node.start);
+      const iterates =
+        callee.type === 'MemberExpression' &&
+        ITERATORS.has(callee.property.name);
+      walk(callee, repeated);
+      for (const argument of node.arguments) {
+        // `profiles.map(models)` hands the reader over without calling it.
+        if (
+          iterates &&
+          argument.type === 'Identifier' &&
+          readers.has(argument.name)
+        )
+          offsets.push(argument.start);
+        walk(argument, repeated || iterates);
+      }
+      return;
+    }
+    const loops = LOOPS.has(node.type);
+    for (const value of Object.values(node)) walk(value, repeated || loops);
+  };
+  walk(parseSvelte(wrapped, { modern: true }), false);
+  return offsets.sort((a, b) => a - b).map((offset) => lineAt(wrapped, offset));
+}
+
 /** Lint a single source file (relative to `web/<dir>`) and return diagnostic lines. */
 export function lintSource(rel, text, dir = 'src') {
   const errors = [];
@@ -109,6 +170,9 @@ export function lintSource(rel, text, dir = 'src') {
   }
   for (const line of findExplicitAny(rel, text)) {
     errors.push(`${dir}/${rel}:${line}: ${EXPLICIT_ANY_WHY}`);
+  }
+  for (const line of findCatalogueFanOut(rel, text)) {
+    errors.push(`${dir}/${rel}:${line}: ${CATALOGUE_WHY}`);
   }
   return errors;
 }

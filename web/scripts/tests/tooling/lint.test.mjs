@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { findExplicitAny, lintSource } from '../../lint.mjs';
+import {
+  findCatalogueFanOut,
+  findExplicitAny,
+  lintSource,
+} from '../../lint.mjs';
 
 test('rejects explicit any in TypeScript sources, including generics and assertions', () => {
   const source = [
@@ -56,6 +60,38 @@ test('allows unknown, double assertions, non-null assertions, comments, strings,
 
   assert.deepEqual(
     lintSource('lib/api.gen.d.ts', 'export type Generated = any;\n'),
+    [],
+  );
+});
+
+test('rejects reading a model catalogue per profile outside eachCatalogue', () => {
+  const component = (body) =>
+    `<script lang="ts">\n  import { models as read, providerModels } from './api';\n  ${body}\n</script>`;
+  for (const body of [
+    'await Promise.all(found.map((p) => read(p.id)));',
+    'const waits = found.map((p) => read(p.id).catch(() => []));',
+    'await Promise.allSettled(found.map(read));',
+    'for (const p of found) all.push(await read(p.id));',
+    'found.forEach((p) => void providerModels(p.id));',
+  ]) {
+    assert.deepEqual(
+      findCatalogueFanOut('lib/Example.svelte', component(body)),
+      [3],
+      body,
+    );
+  }
+  const module =
+    "import { models } from './api';\nexport const all = (ids: string[]) =>\n  Promise.all(ids.map((id) => models(id)));\n";
+  assert.deepEqual(findCatalogueFanOut('lib/example.ts', module), [3]);
+  assert.match(lintSource('lib/example.ts', module)[0], /eachCatalogue/);
+
+  assert.deepEqual(
+    findCatalogueFanOut(
+      'lib/One.svelte',
+      component(
+        'Promise.all([read(profile), profiles()]).then(([models]) => models.map((m) => m.id));',
+      ),
+    ),
     [],
   );
 });

@@ -1167,6 +1167,14 @@ from the summary, because the list holds only the newest sessions.
 token when requesting [recent workspaces](workspaces.md#browsing), and does not
 filter directories you browse or paths you enter.
 
+New session and [`ModelChoice`](../web/src/lib/ModelChoice.svelte) list the
+profiles and their default models at once, then add each profile's models as its
+provider answers, naming those still on their way. An unreachable endpoint takes
+[seconds to fail](models.md#model-lists), so never wait for every profile
+together. `eachCatalogue` in [`models.ts`](../web/src/lib/api/models.ts) owns
+the only loop over `models`, and the [web lint](../web/scripts/lint.mjs) refuses
+another.
+
 ## Phones, tablets and foldables
 
 [`layout.svelte.ts`](../web/src/lib/ui/layout.svelte.ts) picks the phone layout

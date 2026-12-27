@@ -88,6 +88,8 @@ Compose screens from the parts in [`ui/parts`](../web/src/lib/ui/parts):
   icons.
 - [`Separator`](../web/src/lib/ui/parts/Separator.svelte): a wavy line with a
   word in it, for the one place in a list the reader looks for.
+- [`Loading`](../web/src/lib/ui/parts/Loading.svelte): a named wait, under the
+  rows that have arrived or filling an area that has none.
 - [`Toast`](../web/src/lib/ui/parts/Toast.svelte) for news that does not need
   you, with one action and a close button.
 - For numbers: [`StatTile`](../web/src/lib/ui/parts/StatTile.svelte),
