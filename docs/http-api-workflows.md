@@ -59,7 +59,7 @@ has uncertain effects, so never replay it automatically. Inspect configuration
 and context before explicitly requesting new work.
 
 The
-[compaction receipt model](../apps/albedo/test/albedo/storage/compaction_receipts_test.gleam)
+[compaction receipt model](../apps/albedo/test/albedo/records/storage/compaction_receipts_test.gleam)
 covers identity conflicts, busy sessions, refused terminal writes, and
 interruption.
 [HTTP API behavior](http-api-design.md#reload-kernel-upgrade-and-compaction)

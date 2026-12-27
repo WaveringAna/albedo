@@ -11,12 +11,12 @@ order, and nowhere else:
 - Job and cell completion notices, shell command receipts, and the notice a turn
   resumed after a restart reads first.
 
-[`mail.gleam`](../apps/albedo/src/albedo/storage/mail.gleam) owns the `mail`
-table in storage, and
-[`inbox.gleam`](../apps/albedo/src/albedo/session/inbox.gleam) turns rows into
-submissions and queue items. The session keeps no queue of its own. It holds
-only the rows its running turn took, until the commit that writes them marks
-them delivered.
+[`mail.gleam`](../apps/albedo/src/albedo/records/storage/mail.gleam) owns the
+`mail` table in storage, and
+[`inbox.gleam`](../apps/albedo/src/albedo/records/storage/inbox.gleam) turns
+rows into submissions and queue items. The session keeps no queue of its own. It
+holds only the rows its running turn took, until the commit that writes them
+marks them delivered.
 
 Some inputs are written directly during a turn or state change rather than
 queued in the inbox. A running turn writes the model's own output, tool results,
@@ -74,8 +74,8 @@ full returns `Full`, which each producer reports in its own terms. Producers
 never name rows, positions, or session actors.
 
 The SDK does not import the inbox's daemon module. Instead,
-[`inbox.extension_inbox`](../apps/albedo/src/albedo/session/inbox.gleam) and
-[`mail.letters`](../apps/albedo/src/albedo/storage/mail.gleam) build
+[`inbox.extension_inbox`](../apps/albedo/src/albedo/records/storage/inbox.gleam)
+and [`mail.letters`](../apps/albedo/src/albedo/records/storage/mail.gleam) build
 `input.Inbox` and `mail.Letters` records of daemon functions. The host passes
 them as capabilities in each context that may post or read letters:
 
@@ -114,22 +114,22 @@ index delivered and undelivered rows separately. Choose a grouping that no
 
 All four `sdk/mail` functions run on the caller's connection, require the
 `Inbox` capability, and execute statements in core's
-[`mail`](../apps/albedo/src/albedo/storage/mail.gleam) beside the inbox schema
-([core table operations](extensions.md#core-table-operations)). `sdk/mail`
-enforces capabilities and the session rule, and `file_in` checks the recipients
-of the letters it found before filing them inside the caller's transaction.
-These queries keep the session rule used by history reads, so a handle reaches
-letters for the session it is bound to and can reach another session's letters
-only when its extension declares `Correspondence`
+[`mail`](../apps/albedo/src/albedo/records/storage/mail.gleam) beside the inbox
+schema ([core table operations](extensions.md#core-table-operations)).
+`sdk/mail` enforces capabilities and the session rule, and `file_in` checks the
+recipients of the letters it found before filing them inside the caller's
+transaction. These queries keep the session rule used by history reads, so a
+handle reaches letters for the session it is bound to and can reach another
+session's letters only when its extension declares `Correspondence`
 ([extension capabilities](extensions.md#extension-capabilities)). Webhooks reads
 the letters for its deliveries this way
 ([extension storage](extensions.md#extension-storage)).
 
 Letters between agents go through `host.Context.send_mail`, which
-[`kernels.gleam`](../apps/albedo/src/albedo/runtime/kernels.gleam) binds to the
-calling session and
-[`forwarding.send`](../apps/albedo/src/albedo/transfer/forwarding.gleam). It
-resolves the address, forwards to another daemon when needed, and posts the
+[`kernels.gleam`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam) binds to
+the calling session and
+[`forwarding.send`](../apps/albedo/src/albedo/records/transfer/forwarding.gleam).
+It resolves the address, forwards to another daemon when needed, and posts the
 letter. The [`mail.Letters`](../packages/albedo_sdk/src/albedo_sdk/mail.gleam)
 capability in a context reads which requests a session owes and has open under
 the same session rule.
@@ -140,11 +140,12 @@ transaction that records its operation receipt (`inbox.insert`, see
 the queue (`inbox.post_first`).
 
 The model reads each letter as
-[`mail.text`](../apps/albedo/src/albedo/storage/mail.gleam) frames it: an event
-in `<event>`, an agent's letter in `<mail>`, and question answers in the
-`<answers>` block the questions ledger writes. Each frame passes the text inside
-through [`letter.enclosed`](../packages/albedo_sdk/src/albedo_sdk/letter.gleam),
-which turns every closing tag of those envelopes, in any case or spacing, into
+[`mail.text`](../apps/albedo/src/albedo/records/storage/mail.gleam) frames it:
+an event in `<event>`, an agent's letter in `<mail>`, and question answers in
+the `<answers>` block the questions ledger writes. Each frame passes the text
+inside through
+[`letter.enclosed`](../packages/albedo_sdk/src/albedo_sdk/letter.gleam), which
+turns every closing tag of those envelopes, in any case or spacing, into
 `<\/event>` and every opening one into `&lt;event`, and leaves other tags such
 as `<events>` alone. A sender's text therefore cannot end its block and open one
 that looks like another sender's, such as a Discord instructor's message. A
@@ -181,9 +182,10 @@ A producer may choose another delivery. For example, a Discord channel
 configured to wait for the turn posts `event` rows with delivery set to `wait`.
 A resting session starts a turn for `steer`, `wait`, and `alone` rows.
 
-A row in `mail` ([`mail.gleam`](../apps/albedo/src/albedo/storage/mail.gleam))
-starts in `Waiting` and reaches one of two terminal storage states, `Delivered`
-or `Dropped`. `Held` and `Taken` are logical views over waiting rows whose
+A row in `mail`
+([`mail.gleam`](../apps/albedo/src/albedo/records/storage/mail.gleam)) starts in
+`Waiting` and reaches one of two terminal storage states, `Delivered` or
+`Dropped`. `Held` and `Taken` are logical views over waiting rows whose
 `delivered_at` and `dropped_at` columns are still null.
 
 ```mermaid
@@ -204,20 +206,20 @@ stateDiagram-v2
 ```
 
 `Held` combines the actor's `state.held` deadline map in
-[`session_queue.gleam`](../apps/albedo/src/albedo/session/session_queue.gleam)
+[`session_queue.gleam`](../apps/albedo/src/albedo/session/turns/session_queue.gleam)
 with `mail.held_until`, stopping `session_shared.queued` at the first held row.
 `Taken` records rows held in memory in `state.active_submissions` during an
 opening commit
-([`session_turn.gleam`](../apps/albedo/src/albedo/session/session_turn.gleam))
+([`session_turn.gleam`](../apps/albedo/src/albedo/session/turns/session_turn.gleam))
 or steering commit
-([`session_worker.gleam`](../apps/albedo/src/albedo/session/session_worker.gleam)),
+([`session_worker.gleam`](../apps/albedo/src/albedo/session/turns/session_worker.gleam)),
 keeping them out of `inbox.waiting` and `QueueDrop` while still allowing keyed
 producer withdrawal (`mail.withdraw` on rows with null `payload`) before the
 commit lands.
 
 These inbox row states are separate from durable operation states in
-[`operations.gleam`](../apps/albedo/src/albedo/storage/operations.gleam), which
-tracks admission `Status` (`Accepted`, `Rejected`), receipt `Delivery`
+[`operations.gleam`](../apps/albedo/src/albedo/records/storage/operations.gleam),
+which tracks admission `Status` (`Accepted`, `Rejected`), receipt `Delivery`
 (`Awaiting`, `Committed`, `Cancelled`), and `TurnState` (`Running`, `Completed`,
 `Interrupted`, `Failed`, `Abandoned`).
 
@@ -237,8 +239,8 @@ reads due schedules from its own table. For each occurrence the dispatcher
 checks the session's move state and calls the occurrence's `advance` in the same
 transaction that posts the prompt. A failed `due` read is logged and the next
 tick reads again. See
-[`dispatch_schedules`](../apps/albedo/src/albedo/session/registry.gleam) and the
-[plugin contract](plugins.md#daemon-contributions).
+[`dispatch_schedules`](../apps/albedo/src/albedo/session/registry/dispatcher.gleam)
+and the [plugin contract](plugins.md#daemon-contributions).
 
 ## Reading the queue
 
@@ -279,7 +281,8 @@ or turn, so a session's memory does not grow with its queue.
 
 Sending an agent letter (`mail.post` or `mail.insert`, including `mail.submit`
 and `mail.request`) to a closed child or peer is rejected and names the closed
-session. When [`family.close`](../apps/albedo/src/albedo/session/family.gleam)
+session. When
+[`family.close`](../apps/albedo/src/albedo/records/storage/sessions/family.gleam)
 closes a session, queued `task`, `request`, and `message` letters waiting in its
 inbox are dropped and a bounce notice letter (`message`) is sent back to each
 local open sender (`mail.bounce_closed_in`).
@@ -314,7 +317,7 @@ notes.
    (`mail.receive`). A row withdrawn after a new turn took it fails that commit;
    the session then starts the turn again with the rows that still wait, without
    reporting a blocked inbox (`withdrawn_since_taken`). For a running turn, the
-   [steering commit](../apps/albedo/src/albedo/session/session_worker.gleam)
+   [steering commit](../apps/albedo/src/albedo/session/turns/session_worker.gleam)
    checks the selected rows on the writer just before delivery (`mail.settled`).
    It skips rows that stopped waiting, dropped or delivered by another commit,
    and commits the rest in order, so each row reaches the transcript once and
@@ -377,7 +380,7 @@ under the command's ID (`shell_commands.receipt`), and posted again for any
 receipt a session finds unattached when it loads. A successful attachment
 removes the command from the session's pending list, whether it happens while
 idle, at turn opening or during steering. Delivery to the provider is separate.
-[`shell_commands.gleam`](../apps/albedo/src/albedo/commands/shell_commands.gleam)
+[`shell_commands.gleam`](../apps/albedo/src/albedo/records/commands/shell_commands.gleam)
 keeps the command's output and its attachment and delivery state.
 
 ## Ending a turn without user-facing output
@@ -392,11 +395,11 @@ attached media, and returns that output and media with the error. Call
 `force=True` to end the turn without seeing it.
 
 On success, `end_turn` calls `cells.end_turn`
-([`kernel/cells`](../apps/albedo/src/albedo/kernel/cells.gleam)), which raises
-the running turn's quiet slot (`turn.quiet`, through `command.QuietTurn`).
-`cells.no_reply` stays accepted on the host route for kernels started before the
-rename, and `end_turn` falls back to it if an older daemon refuses
-`cells.end_turn` as unknown.
+([`kernel/cells`](../apps/albedo/src/albedo/kernel/commands/cells.gleam)), which
+raises the running turn's quiet slot (`turn.quiet`, through
+`command.QuietTurn`). `cells.no_reply` stays accepted on the host route for
+kernels started before the rename, and `end_turn` falls back to it if an older
+daemon refuses `cells.end_turn` as unknown.
 
 When the step's tool calls finish, the turn ends without another model request
 unless steering inputs or a `Stopping` hook hold it open. It also continues when
@@ -454,7 +457,7 @@ can start the next turn. Clear the queue to drop them all.
 A person fixes a message they sent while the agent works by editing it where it
 waits. The input resource exposes `inputs/{input_id}/hold` and
 `inputs/{input_id}/edit` in
-[`http_sessions.gleam`](../apps/albedo/src/albedo/http/http_sessions.gleam):
+[`http_sessions.gleam`](../apps/albedo/src/albedo/http/sessions/http_sessions.gleam):
 
 - A hold (`session.hold_input`) keeps a person's typed message from being read
   while they edit it. The session's queue stops at the first held row
@@ -515,13 +518,13 @@ and counts the rest.
 
 ## Storage upgrades
 
-[`mail_kinds`](../apps/albedo/src/albedo/storage/migrations/mail_kinds.gleam)
+[`mail_kinds`](../apps/albedo/src/albedo/records/storage/migrations/mail_kinds.gleam)
 copies an older table into the current kind check. Older event kinds encoded
 delivery timing inside the kind value, and the copy splits each row into `event`
 or `note` plus its delivery timing. It keeps the `mail_remote` rows that cascade
 from the old table.
 
-[`pending_inputs_inbox`](../apps/albedo/src/albedo/storage/migrations/pending_inputs_inbox.gleam)
+[`pending_inputs_inbox`](../apps/albedo/src/albedo/records/storage/migrations/pending_inputs_inbox.gleam)
 moves inputs from the retired `pending_inputs` table into the inbox at startup,
 and again for imported sessions when a transfer activates. Mail imported from a
 daemon that already assigned queue positions keeps those positions unless the

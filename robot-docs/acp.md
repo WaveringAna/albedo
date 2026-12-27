@@ -197,12 +197,13 @@ these local commands, since none has a durable user-message receipt.
 [`validation.go`](../cli/internal/acp/validation.go) translates editor block
 fields to the daemon request.
 [`http_api.gleam`](../apps/albedo/src/albedo/http/http_api.gleam) checks the
-request shape, and [`acp.gleam`](../apps/albedo/src/albedo/acp/acp.gleam)
-renders the model and display text separately. Resource links remain references.
-The daemon uses an embedded resource's supplied `text` or base64 `blob` as model
-context, labeled with its URI, optional MIME type, and payload encoding. It does
-not fetch an embedded resource URI. History displays a resource label without
-its payload. Only editor text blocks contribute skill mentions.
+request shape, and
+[`acp.gleam`](../apps/albedo/src/albedo/assembly/acp/acp.gleam) renders the
+model and display text separately. Resource links remain references. The daemon
+uses an embedded resource's supplied `text` or base64 `blob` as model context,
+labeled with its URI, optional MIME type, and payload encoding. It does not
+fetch an embedded resource URI. History displays a resource label without its
+payload. Only editor text blocks contribute skill mentions.
 
 Image blocks use the existing user image input. The daemon checks the declared
 MIME type against the supplied PNG, JPEG, or WebP and accepts up to ten images
@@ -246,7 +247,7 @@ fails. See [`resources.go`](../cli/internal/acp/resources.go).
 
 ## Ownership and recovery
 
-[`acp_attachments.gleam`](../apps/albedo/src/albedo/acp/acp_attachments.gleam)
+[`acp_attachments.gleam`](../apps/albedo/src/albedo/assembly/acp/acp_attachments.gleam)
 owns writer attachments and overlays in a daemon-lifetime actor. Before test
 time scaling, the normal lease is 20 seconds and the heartbeat interval is 5
 seconds. Attachments and overlays are not durable across a daemon or attachment
@@ -262,7 +263,7 @@ its own session through the compaction route or set fast mode to change turn
 cost, and it can move the session to another daemon and detach it from the
 editor. A client without a token still gets `acp_owned`, whereas a wrong token
 gets `attachment_lost`. See
-[`acp_session.gleam`](../apps/albedo/src/albedo/acp/acp_session.gleam).
+[`acp_session.gleam`](../apps/albedo/src/albedo/assembly/acp/acp_session.gleam).
 
 Each change under `/sessions/{session_id}` in
 [`docs/openapi.yaml`](../docs/openapi.yaml) declares
@@ -277,7 +278,7 @@ another connection's token. Declare a new route before adding its guard, and
 give an `allowed` route the reason a reviewer needs.
 
 The daemon's
-[`session_history`](../apps/albedo/src/albedo/session/session_history.gleam)
+[`session_history`](../apps/albedo/src/albedo/session/history/session_history.gleam)
 assigns live text only to assistant entries with text parts, so speaker metadata
 must not make hidden provider records claim a streamed reply.
 
@@ -328,10 +329,10 @@ Session listings leave the member out, since each entry would read `creds.json`.
 `PUT /sessions/{id}/acp-mcp-sign-ins/{login_id}` with `{"server": name}` starts
 the sign-in of one of them by name, for the session's workspace, without the
 client seeing its URL
-([`http_acp.sign_in`](../apps/albedo/src/albedo/http/http_acp.gleam)). It is the
-only way an editor server's sign-in starts: `PUT /auth/logins` refuses an
-`mcp-editor:` provider before fetching anything. It takes the URL and the last
-challenge from the session's overlay, has the `EditorMcpPlugin` start the
+([`http_acp.sign_in`](../apps/albedo/src/albedo/http/connections/http_acp.gleam)).
+It is the only way an editor server's sign-in starts: `PUT /auth/logins` refuses
+an `mcp-editor:` provider before fetching anything. It takes the URL and the
+last challenge from the session's overlay, has the `EditorMcpPlugin` start the
 sign-in, starts that login through `http_auth.start_resolved`, and answers it;
 its provider shows only the server's origin, and the client follows it at
 `/auth/logins/{login_id}`.
@@ -348,10 +349,10 @@ controls every session. The web's session view
 ([web](web.md#editor-mcp-servers)) and the terminal's `/mcp` page
 ([terminal](tui.md#mcp-servers)) offer both.
 
-[`http_acp`](../apps/albedo/src/albedo/http/http_acp.gleam) starts candidates
-with the installed `EditorMcpPlugin`. Both plugins respond while their
-extensions are disabled. Without an `McpServersPlugin`, no names are reserved.
-Without an `EditorMcpPlugin`, a non-empty overlay fails with
+[`http_acp`](../apps/albedo/src/albedo/http/connections/http_acp.gleam) starts
+candidates with the installed `EditorMcpPlugin`. Both plugins respond while
+their extensions are disabled. Without an `McpServersPlugin`, no names are
+reserved. Without an `EditorMcpPlugin`, a non-empty overlay fails with
 `409 mcp_overlay_failed`. See
 [plugins](plugins.md#mcp-settings-and-editor-probes). The daemon stores keyed
 fingerprints of server configuration while the attachment actor holds the live
@@ -362,7 +363,7 @@ over the url, or the command and arguments, and the names of headers or
 variables without their values, which an editor server's MCP subscriptions keep
 so a rotated token does not count as a different server.
 
-[`acp_session.publish`](../apps/albedo/src/albedo/acp/acp_session.gleam)
+[`acp_session.publish`](../apps/albedo/src/albedo/assembly/acp/acp_session.gleam)
 publishes at an idle session boundary and restores the previous durable
 requirement if publication fails. A session that requires an absent overlay must
 reattach before using it. Overlay contents and credentials are runtime
@@ -374,11 +375,11 @@ kernel. Comparing against that composition lets the next model request see the
 restored MCP catalogue.
 
 Session preparation reaches the overlay through
-[`acp_overlay.resolve`](../apps/albedo/src/albedo/acp/acp_overlay.gleam), which
-the composition binds to `extension.Preparation.editor_overlay`. It reads the
-ACP marker first and returns `None` for a session without one, so ordinary turns
-do not load `acp_session`. Its catalogue lookup and save callbacks keep the
-revision it captured. See
+[`acp_overlay.resolve`](../apps/albedo/src/albedo/assembly/acp/acp_overlay.gleam),
+which the composition binds to `extension.Preparation.editor_overlay`. It reads
+the ACP marker first and returns `None` for a session without one, so ordinary
+turns do not load `acp_session`. Its catalogue lookup and save callbacks keep
+the revision it captured. See
 [MCP](../extensions/mcp/README.md#editor-servers-over-acp).
 
 ## Protocol compatibility
@@ -402,9 +403,9 @@ nix develop -c e2e/run.sh e2e/scenarios/clients/acp_tck_test.py
 Test the adapter's own protocol and recovery rules against the fake daemon in
 [`cli/internal/acp`](../cli/internal/acp/daemon_scenarios_test.go), and the
 daemon's attachment, block, and overlay rules in
-[`apps/albedo/test/albedo/acp`](../apps/albedo/test/albedo/acp). The
-[adapter integration tests](../e2e/scenarios/clients/acp_test.py) keep only the
-journeys that need both processes: mixed turns streamed and replayed by
+[`apps/albedo/test/albedo/assembly/acp`](../apps/albedo/test/albedo/assembly/acp).
+The [adapter integration tests](../e2e/scenarios/clients/acp_test.py) keep only
+the journeys that need both processes: mixed turns streamed and replayed by
 `session/load`, and an editor MCP server whose process lives as long as its
 session.
 

@@ -269,7 +269,7 @@ func (b *renewBackend) Renew(ctx context.Context, _ string) error {
 // The daemon's lease lives only as long as the adapter renews it, and the
 // daemon tells the adapter how often to renew in the attach response. The
 // lease itself is checked against an injected clock in
-// apps/albedo/test/albedo/acp/acp_attachments_test.gleam; this checks the
+// apps/albedo/test/albedo/assembly/acp/acp_attachments_test.gleam; this checks the
 // other half: the adapter renews at the advertised heartbeat, not at a
 // constant of its own. With a 40 ms heartbeat and a lease far longer than the
 // test, an adapter that ignored the advertisement (its fallback is 5 s) would

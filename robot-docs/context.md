@@ -20,7 +20,7 @@ expose those payloads. See
 A snapshot can be pending before a request has been prepared. A ready snapshot
 has an identity, section previews, and compaction information. Usage metadata
 can update the snapshot.
-[`session_run.gleam`](../apps/albedo/src/albedo/session/session_run.gleam)
+[`session_run.gleam`](../apps/albedo/src/albedo/session/work/session_run.gleam)
 captures the prepared request, and
 [`session.gleam`](../apps/albedo/src/albedo/session.gleam) reads and can rebuild
 the snapshot.
@@ -82,7 +82,7 @@ A reload, or a composition prepared afresh after an unload or a daemon restart,
 can change the instructions or context blocks of a session that already sent
 them. While the provider may still hold the sent prompt in its cache, the
 session pins that prompt and appends a `capabilities changed` note.
-[`prompt_changes`](../apps/albedo/src/albedo/context/prompt_changes.gleam)
+[`prompt_changes`](../apps/albedo/src/albedo/agent/context/prompt_changes.gleam)
 writes it: every line that the current prompt adds or removes compared with the
 sent one, or the whole text when that is shorter. Each note covers every
 difference, so the newest is enough after a rewind. The pin is released when one
@@ -102,7 +102,8 @@ requests do, has such an end. A provider that caches by itself, such as OpenAI,
 promises none, so a call to one saves a time that never comes and the pin holds
 until compaction. A session with no saved time counts as cached too.
 
-The model loop's [`keep_warm`](../apps/albedo/src/albedo/model_loop/loop.gleam)
+The model loop's
+[`keep_warm`](../apps/albedo/src/albedo/agent/model_loop/loop/provider_attempt.gleam)
 saves the time before each call that carries the prompt goes out, side questions
 and warming pings included, and again when the call ends. A provider may report
 usage only when a response ends, so a stopped or crashed call could otherwise
@@ -116,7 +117,7 @@ differences between hosts that a session moves between. A build from before the
 column does not move the time, so running one in between can replace a cached
 prompt once.
 
-[`session_prompt.gleam`](../apps/albedo/src/albedo/session/session_prompt.gleam)
+[`session_prompt.gleam`](../apps/albedo/src/albedo/session/history/session_prompt.gleam)
 owns the pin and the notes. It saves the pin, the note and the prompt the model
 was told about in one transaction, which looks at the time again before it
 releases a pin. If that fails, the sent prompt stays pinned and the change is
@@ -125,7 +126,7 @@ announced the next time the session reloads or its composition is prepared.
 ## Local API
 
 The session request handler in
-[`http_sessions.gleam`](../apps/albedo/src/albedo/http/http_sessions.gleam)
+[`http_sessions.gleam`](../apps/albedo/src/albedo/http/sessions/http_sessions.gleam)
 serves the summary at `/sessions/{id}/context` and sections at
 `/sessions/{id}/context/{snapshot_id}/sections/{section_id}?page=0`. A section
 request requires its captured snapshot identity and a page. A changed snapshot

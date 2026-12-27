@@ -1,7 +1,7 @@
 """One daemon uses another's models through its proxy.
 
 The wire, the chain rule and the proxy's own replay are checked in process
-(extensions/albedo_proxy/test, apps/albedo/test/albedo/composition/
+(extensions/albedo_proxy/test, apps/albedo/test/albedo/assembly/composition/
 albedo_proxy_test.gleam, model_loop/kept_thread_test.gleam and
 session/kept_conversation_test.gleam). Only two real daemons show what they
 save together: that a long session sends a little per turn, across restarts of

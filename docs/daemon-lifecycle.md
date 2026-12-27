@@ -170,7 +170,7 @@ build fails to connect, reloads once, and connects with the new build. If the
 website serves a newer build than the one running on your computer, the page
 keeps retrying until you upgrade Albedo there.
 
-The [iroh lifecycle actor](../apps/albedo/src/albedo/lifecycle/iroh.gleam) runs
+The [iroh lifecycle actor](../apps/albedo/src/albedo/http/iroh/iroh.gleam) runs
 `albedo-iroh`, restarts it after a failure, and gives each start a fresh bearer
 token. The wait between starts grows and caps at 60 seconds. The daemon's local
 listener stays up while the actor retries.
@@ -472,9 +472,9 @@ packaged startup use that bootstrap. Deliberate `ALBEDO_HOME`, `ALBEDO_TOKEN`,
 flags follow the defaults and take precedence. Those flags and the variables
 `erl` exports (`BINDIR`, `ROOTDIR`, `EMU`, `PROGNAME`) are for the daemon's VM
 alone. The bootstrap saves the launcher's values as `ALBEDO_CALLER_<name>`, and
-[`kernel/environment`](../apps/albedo/src/albedo/kernel/environment.gleam) gives
-kernels and model tools those values back, so an Erlang program or a Makefile a
-job runs sees the user's environment, not two schedulers.
+[`kernel/environment`](../apps/albedo/src/albedo/platform/host/environment.gleam)
+gives kernels and model tools those values back, so an Erlang program or a
+Makefile a job runs sees the user's environment, not two schedulers.
 
 The local launcher filters provider overrides so saved daemon configuration
 remains the source of provider settings. From a source checkout, the bootstrap

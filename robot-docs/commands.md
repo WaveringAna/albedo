@@ -38,14 +38,14 @@ operation returns and treat any other variant as an error. Encode JSON only at
 the wire with `command.result_json`, or run and encode in one step with
 `command.state_json`.
 
-[`command_state`](../apps/albedo/src/albedo/session/command_state.gleam) stores
-each session actor's state closure (`command_state.context`), running calls in
-the caller process rather than deadlocking the actor. The four `StateError`
-variants are `SessionUnavailable`, `JobNotFound`, `OutputLost(detail)`, and
-`Other(detail)`. Timeout errors use `Other` with the message
-`"session state call failed; outcome unknown"`. Match on variants when deciding
-behavior, and use `command.state_error_text` for display. Model calls cannot
-invoke user-only commands or submit user turns
+[`command_state`](../apps/albedo/src/albedo/runtime/services/command_state.gleam)
+stores each session actor's state closure (`command_state.context`), running
+calls in the caller process rather than deadlocking the actor. The four
+`StateError` variants are `SessionUnavailable`, `JobNotFound`,
+`OutputLost(detail)`, and `Other(detail)`. Timeout errors use `Other` with the
+message `"session state call failed; outcome unknown"`. Match on variants when
+deciding behavior, and use `command.state_error_text` for display. Model calls
+cannot invoke user-only commands or submit user turns
 ([`command.call`](../packages/albedo_sdk/src/albedo_sdk/command.gleam)).
 
 ## Python bindings

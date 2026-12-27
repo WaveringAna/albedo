@@ -19,7 +19,7 @@ exposes hook management. See the [webhooks user guide](guide.md) and
 [`webhook_address.gleam`](../../packages/albedo_sdk/src/albedo_sdk/webhook_address.gleam)
 builds intake paths and loopback URLs from the live intake port. The
 [daemon server](../../apps/albedo/src/albedo/lifecycle/server.gleam) updates
-[`webhook_intake.gleam`](../../apps/albedo/src/albedo/network/webhook_intake.gleam)
+[`webhook_intake.gleam`](../../apps/albedo/src/albedo/platform/network/webhook_intake.gleam)
 when the intake listener binds or closes.
 
 Each component reads the live intake address from its own context:

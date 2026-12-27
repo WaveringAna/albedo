@@ -52,8 +52,8 @@ package passes every lint rule without an exception and consists of these files:
 | [`albedo_ext_checklist.gleam`](../extensions/checklist/src/albedo_ext_checklist.gleam) | The top module, which exports the constructor            |
 | [`checklist.py`](../python/bindings/session/albedo_plugins/checklist.py)               | The model's Python binding                               |
 | [`checklist_test.py`](../e2e/scenarios/storage/checklist_test.py)                      | The move to another daemon, through the real daemons     |
-| [`extensions.gleam`](../apps/albedo/src/albedo/composition/extensions.gleam)           | The registration, outside the extension's directory      |
-| [`shelves.gleam`](../apps/albedo/src/albedo/composition/shelves.gleam)                 | The shelf and line clients show, outside the directory   |
+| [`extensions.gleam`](../apps/albedo/src/albedo/assembly/composition/extensions.gleam)  | The registration, outside the extension's directory      |
+| [`shelves.gleam`](../apps/albedo/src/albedo/assembly/composition/shelves.gleam)        | The shelf and line clients show, outside the directory   |
 | [`api_docs_test.py`](../e2e/scenarios/extensions/api_docs_test.py)                     | The check that the model is told about every Python call |
 
 Read those files beside the sections below. The sections follow the order you
@@ -412,7 +412,7 @@ its generated delete function. An error rolls back the session deletion. See the
 Export the constructor from the package's top module,
 `src/albedo_ext_<name>.gleam`. Name the package as a path dependency in albedo's
 `gleam.toml`, import the top module in
-[`apps/albedo/src/albedo/composition/extensions.gleam`](../apps/albedo/src/albedo/composition/extensions.gleam),
+[`apps/albedo/src/albedo/assembly/composition/extensions.gleam`](../apps/albedo/src/albedo/assembly/composition/extensions.gleam),
 and add its constructor to the first list in `declared()`. Add its name to the
 second list, `default_enabled`, only if every session should have it.
 
@@ -421,9 +421,9 @@ how every turn ends. A person enables it per session through `/extensions`, or
 for every session in the global defaults.
 
 Clients show each built-in extension on a shelf with a one-line summary from
-[`shelves.gleam`](../apps/albedo/src/albedo/composition/shelves.gleam). An
-extension without an entry lands on a shelf guessed from its plugins, which for
-most features is `reach`. Add an entry for a built-in feature.
+[`shelves.gleam`](../apps/albedo/src/albedo/assembly/composition/shelves.gleam).
+An extension without an entry lands on a shelf guessed from its plugins, which
+for most features is `reach`. Add an entry for a built-in feature.
 
 Compile, lint, and check the package:
 
@@ -437,7 +437,7 @@ nix develop -c test/packages.sh check albedo_ext_<name>
 
 Test each contribution in the cheapest place that can see it. The checklist's
 ledger and its stop hook's single hold are checked against a model in
-[`checklist_ledger_test.gleam`](../apps/albedo/test/albedo/composition/checklist_ledger_test.gleam),
+[`checklist_ledger_test.gleam`](../apps/albedo/test/albedo/assembly/composition/tools/checklist_ledger_test.gleam),
 and its cleaner by the schema-wide deletion check in
 [`session_delete_tables_test.gleam`](../apps/albedo/test/albedo/session/session_delete_tables_test.gleam).
 [`checklist_test.py`](../e2e/scenarios/storage/checklist_test.py) keeps what

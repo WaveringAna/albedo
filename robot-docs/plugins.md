@@ -56,7 +56,7 @@ by the owner, while `ManagedPlugin` adopts nothing through the owner. The
 that reads `letters`. The browser extension returns its registry-backed route as
 a `StartedTool` from daemon startup.
 
-[`composition.gleam`](../apps/albedo/src/albedo/composition/composition.gleam)
+[`composition.gleam`](../apps/albedo/src/albedo/assembly/composition/composition.gleam)
 collects these contributions in registry order. Managed contributions can
 observe session events, provide a hook that needs what preparation supplies, and
 define adoption and close callbacks. Observers run inside the session actor and
@@ -85,9 +85,10 @@ that read one outside `Event` with `Alone` delivery. The callback receives the
 session ID, the inbox row ID, and the final text. Use the row ID to look up the
 original delivery in your extension's tables.
 
-The [session's turn completion](../apps/albedo/src/albedo/session.gleam) calls
-each active recorder inside the
-[completion transaction](../apps/albedo/src/albedo/history/conversation.gleam).
+The
+[session's turn completion](../apps/albedo/src/albedo/session/actor/coordinator.gleam)
+calls each active recorder inside the
+[completion transaction](../apps/albedo/src/albedo/records/history/conversation.gleam).
 Write only your extension's tables on the supplied connection. Leave network
 delivery to a separate worker after the commit. A recorder failure rolls back
 turn completion.
@@ -117,9 +118,9 @@ Key fields and callbacks on `host.Context` connect routes to daemon services:
   context, and the harness base's `cells.end_turn` (or `cells.no_reply` for
   older kernels) ends the turn quietly through it.
 - `send_mail` sends an agent letter from the session through
-  [`forwarding.send`](../apps/albedo/src/albedo/transfer/forwarding.gleam).
+  [`forwarding.send`](../apps/albedo/src/albedo/records/transfer/forwarding.gleam).
 - `ask_moved` relays a call to the daemon a session moved to through
-  [`moves.ask_moved`](../apps/albedo/src/albedo/transfer/moves.gleam).
+  [`moves.ask_moved`](../apps/albedo/src/albedo/records/transfer/moves.gleam).
 - `correspondents` searches the daemon's mail tables to find a session on
   another daemon that wrote to a caller. Pass it to `family.locate` and
   `family.remote`.
@@ -127,7 +128,7 @@ Key fields and callbacks on `host.Context` connect routes to daemon services:
   [`sdk/session_control`](../packages/albedo_sdk/src/albedo_sdk/session_control.gleam)
   functions. See [agents](agent-sessions.md).
 
-[`kernels.kernel_routes`](../apps/albedo/src/albedo/runtime/kernels.gleam)
+[`kernels.kernel_routes`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam)
 builds `host.Context` from the same loaded `Cached` snapshot as the route
 composition. Reloads replace the callback for later calls, while calls already
 running keep their captured context, including the old workspace while a family
@@ -215,7 +216,7 @@ following, and scheduled prompts. See
 
 `extension.install` quarantines any extension named after a reserved daemon
 settings section listed by
-[`core_settings.names`](../apps/albedo/src/albedo/settings/core_settings.gleam).
+[`core_settings.names`](../apps/albedo/src/albedo/platform/settings/core_settings.gleam).
 The kernel's own tables, startup reconciliation, and session cleanup are not
 plugins. The [runtime owns them](kernel.md#ownership).
 
@@ -236,9 +237,10 @@ skip work only when your tables do not exist and ignore changes your extension
 does not track. Core reads the follower list with `runtime.followers`.
 
 - `Forked` follows a fork or a rewind's archive copy after the prefix is copied.
-  See [`history.fork_in`](../apps/albedo/src/albedo/history/history.gleam).
+  See
+  [`history.fork_in`](../apps/albedo/src/albedo/records/history/history.gleam).
 - `Truncated` follows a rewind after the transcript tail is deleted. See
-  [`history.remove_tail`](../apps/albedo/src/albedo/history/history.gleam).
+  [`history.remove_tail`](../apps/albedo/src/albedo/records/history/history.gleam).
 - `WorktreeCreated` follows a newly recorded worktree.
 - `WorktreeRemoved` follows worktree removal after the checkout and its record
   are deleted. See
@@ -263,7 +265,7 @@ under the `Sessions` [capability](extensions.md#extension-capabilities), then
 posts each note.
 
 The host's
-[`linked_summaries`](../apps/albedo/src/albedo/workspace/linked_summaries.gleam)
+[`linked_summaries`](../apps/albedo/src/albedo/runtime/services/linked_summaries.gleam)
 reads every recipient's plugins in one runtime observation from the active
 extensions in each loaded composition, in registry order. It then runs every
 plugin of every recipient side by side outside the runtime actor under one
@@ -532,11 +534,11 @@ and field in the error. Installation behavior is owned by
 [`extension.install`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam).
 
 After preparation,
-[composition](../apps/albedo/src/albedo/composition/composition.gleam) requires
-each client binding to name a command contributed by the same extension,
-including commands prepared by managed plugins. A missing command makes that
-extension inactive for the session, closes its prepared contributions, and
-reports the extension and command names.
+[composition](../apps/albedo/src/albedo/assembly/composition/composition.gleam)
+requires each client binding to name a command contributed by the same
+extension, including commands prepared by managed plugins. A missing command
+makes that extension inactive for the session, closes its prepared
+contributions, and reports the extension and command names.
 
 Build page actions with `client_api.actions`, which returns validated `Actions`
 or an error naming the action. `Page` requires this validated value. JSON

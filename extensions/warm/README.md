@@ -53,7 +53,7 @@ tokens so the request can carry the minimum 1024 thinking tokens and 4000 tokens
 reserved for output.
 
 After a daemon restart,
-[`session_last_call.gleam`](../../apps/albedo/src/albedo/session/session_last_call.gleam)
+[`session_last_call.gleam`](../../apps/albedo/src/albedo/session/history/session_last_call.gleam)
 rebuilds a candidate request and checks its prefix identity before restoration
 so a changed request does not warm a stale prefix.
 

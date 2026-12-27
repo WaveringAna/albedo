@@ -8,7 +8,7 @@ file loading, and HTTP service routes.
 provides typed operations (`Control`) on `host.Context.control` and
 `extension.Daemon.control`. Pass that handle directly instead of constructing
 `Op` values or storing it globally. The session registry installs the handler in
-[`session/session_control`](../apps/albedo/src/albedo/session/session_control.gleam)
+[`session/session_control`](../apps/albedo/src/albedo/runtime/services/session_control.gleam)
 at startup, running calls in the caller's process outside actors. It returns
 `"agents are unavailable"` before startup or
 `"agents are unavailable; outcome unknown"` on a handler crash.
@@ -20,7 +20,7 @@ at startup, running calls in the caller's process outside actors. It returns
 `agents.start` starts a root peer and `agents.self.spawn` spawns a child. Both
 clients list the two kinds together in the chat of the session that started
 them, from `GET /sessions?started_by=`.
-[Conversation storage](../apps/albedo/src/albedo/history/conversation.gleam)
+[Conversation storage](../apps/albedo/src/albedo/records/history/conversation.gleam)
 commits session and origin before posting the task, leaving the peer started and
 idle if posting fails. Worktree selection runs before start, and workspaces are
 shared unless a worktree isolates the child.
@@ -52,8 +52,8 @@ verification and parent answers unless a background wake is pending
 
 Live agent snapshots include the next attempt, a short reason and a Unix
 millisecond timestamp during [provider backoff](provider-requests.md).
-[`bus_queues`](../apps/albedo/src/albedo/observation/bus_queues.gleam) reads the
-running owner and retry together. A monotonic deadline ends the backoff even
+[`bus_queues`](../apps/albedo/src/albedo/platform/bus/bus_queues.gleam) reads
+the running owner and retry together. A monotonic deadline ends the backoff even
 when the next attempt produces no output. An immediate empty-reply retry has no
 backoff. The [agents binding](../extensions/agents/README.md) names the snapshot
 fields.
@@ -63,24 +63,25 @@ fields.
 Handle `messages` and `search_messages` read session transcripts, and
 `agents.sessions` filters open or closed and top-level sessions before
 pagination.
-[The text index](../apps/albedo/src/albedo/storage/transcript_text.gleam) keeps
-lowercased trigrams in FTS5 without storing text or positions. SQLite triggers
-put each new or rewritten row in `transcript_text_pending`. To avoid rewriting
-index pages for a few rows at a time, the maintenance sweep waits for 64 rows or
-256 KiB of payload before indexing a batch. Startup indexes any remaining rows.
-Searches include pending rows as candidates without waiting for indexing.
-Queries shorter than three code points scan all sessions. `resources.query`
-reports live kernel and job processes without guaranteeing continued process
-life.
+[The text index](../apps/albedo/src/albedo/records/storage/transcript/transcript_text.gleam)
+keeps lowercased trigrams in FTS5 without storing text or positions. SQLite
+triggers put each new or rewritten row in `transcript_text_pending`. To avoid
+rewriting index pages for a few rows at a time, the maintenance sweep waits for
+64 rows or 256 KiB of payload before indexing a batch. Startup indexes any
+remaining rows. Searches include pending rows as candidates without waiting for
+indexing. Queries shorter than three code points scan all sessions.
+`resources.query` reports live kernel and job processes without guaranteeing
+continued process life.
 
 ## Limits
 
 The `subagents` settings section in
-[`session/family`](../apps/albedo/src/albedo/session/family.gleam) defaults to
-12 open children per parent and depth 3 (`-1` disables either limit), enforced
-by `family.link_in`. Family tables and schema setup live in `session/family`,
-with capability-checked helpers in
-[`sdk/family`](../packages/albedo_sdk/src/albedo_sdk/family.gleam)
+[`family_limits`](../apps/albedo/src/albedo/platform/settings/family_limits.gleam)
+defaults to 12 open children per parent and depth 3 (`-1` disables either
+limit), enforced by
+[`family.link_in`](../apps/albedo/src/albedo/records/storage/sessions/family.gleam).
+The same module owns family tables and schema setup, with capability-checked
+helpers in [`sdk/family`](../packages/albedo_sdk/src/albedo_sdk/family.gleam)
 ([core table operations](extensions.md#core-table-operations)). Remote lookups
 check `family_remote` stubs first, and correspondents use
 `family.Correspondents`. Use direct mail by session ID instead of extra nesting

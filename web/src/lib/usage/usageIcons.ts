@@ -97,7 +97,7 @@ export function modelMark(model: string): string | null {
 
 /**
  * The mark for the provider a limit belongs to. A limit's provider is the
- * daemon's own name for the account it polls (`apps/albedo/src/albedo/accounts/quota.gleam`),
+ * daemon's own name for the account it polls (`apps/albedo/src/albedo/platform/accounts/quota.gleam`),
  * not a usage provider string, so it has a table of its own: an account polled
  * under a name not in here draws no mark.
  */

@@ -108,7 +108,7 @@ on every pull request:
 [`kernel_lazy_imports_test.py`](../test/harness/kernel/kernel_lazy_imports_test.py)
 verifies that default spare preloading keeps lazy and synchronous HTTP modules
 unloaded, and
-[`result_view_test.gleam`](../apps/albedo/test/albedo/kernel/result_view_test.gleam)
+[`result_view_test.gleam`](../apps/albedo/test/albedo/kernel/cells/result_view_test.gleam)
 verifies that reusing rendered tool outputs avoids re-parsing earlier cell JSON.
 
 ## Runtime admission measurements
@@ -125,7 +125,7 @@ ALBEDO_ADMISSION_REPORT=/tmp/admission.jsonl nix develop -c python3 -m pytest te
 ALBEDO_ADMISSION_REPORT=/tmp/admission-stress.jsonl nix develop -c python3 test/manual/stress.py python3 -m pytest test/manual/bench/admission_measure_test.py
 ```
 
-[`runtime/measurement`](../apps/albedo/src/albedo/runtime/measurement.gleam)
+[`runtime/boot/measurement`](../apps/albedo/src/albedo/runtime/boot/measurement.gleam)
 enables JSONL samples only when `ALBEDO_ADMISSION_MEASURE` names an output file.
 The fixture sets that variable on its private harness daemon. The telemetry
 records these measurements:

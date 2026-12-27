@@ -59,7 +59,7 @@ clip may hold 20 MiB and a cell's clips 40 MiB combined, because clips cross the
 link in raw parts beside the result (see [Kernel](kernel.md#session-layer)). The
 kernel's [`clip_type`](../python/runtime/cells/albedo_capture.py) ports the
 Gleam reader so the cell fails at the call.
-[`clip_header_parity_test`](../apps/albedo/test/albedo/composition/clip_header_parity_test.gleam)
+[`clip_header_parity_test`](../apps/albedo/test/albedo/assembly/composition/resources/clip_header_parity_test.gleam)
 checks that both return the same answer over fixtures cut from real encoder
 output, so change both readers together.
 
@@ -74,11 +74,11 @@ FLAC's STREAMINFO, an MP4's `mvhd`, an MP3's Xing or Info frame count or its
 first frame's bitrate, and an AAC stream's ADTS frames. Ogg and WebM keep their
 duration where only a full parse finds it.
 
-[`runtime/clip_cost`](../apps/albedo/src/albedo/runtime/clip_cost.gleam) reads a
-clip's payload once per daemon to learn its duration and passes the pricer to
-the loop's `size.Route`, so an estimate does not change when a copy is made. A
-clip with no duration, or for a model with no token rates, counts one token per
-400 decoded bytes in
+[`runtime/clip_cost`](../apps/albedo/src/albedo/runtime/request/clip_cost.gleam)
+reads a clip's payload once per daemon to learn its duration and passes the
+pricer to the loop's `size.Route`, so an estimate does not change when a copy is
+made. A clip with no duration, or for a model with no token rates, counts one
+token per 400 decoded bytes in
 [`size.gleam`](../packages/albedo_model/src/albedo_model/size.gleam). Provider
 usage corrects the estimate ([compaction](compaction.md#request-preparation)),
 and the context summary reports the same prices by kind as `media_tokens`
@@ -121,11 +121,11 @@ the daemon.
 `types.readable_input` turns every clip a provider does not read into a note in
 its message, such as `[1 clip(s) omitted: this model does not read audio/wav]`.
 It also substitutes a note for a text-only model's pictures. The
-[model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) applies it when
-building a request, and `runtime.upstream` wraps every upstream's `stream` and
-`count` with it. That wrapper prevents any request from reaching a wire with a
-clip it would refuse, regardless of caller. The transcript keeps the clip, so a
-session that switches back to a model that reads it sends it again.
+[model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) applies it
+when building a request, and `runtime.upstream` wraps every upstream's `stream`
+and `count` with it. That wrapper prevents any request from reaching a wire with
+a clip it would refuse, regardless of caller. The transcript keeps the clip, so
+a session that switches back to a model that reads it sends it again.
 
 A new clip is refused where it arrives:
 
@@ -146,7 +146,7 @@ sends a tool result's clips in the following user turn, labelled
 Pictures may be up to 16,384 px on either edge, 40 million pixels in area, and 5
 MiB before base64 encoding. Admission and the kernel enforce those bounds
 regardless of the model.
-[`runtime/media_copies`](../apps/albedo/src/albedo/runtime/media_copies.gleam)
+[`runtime/request/media_copies`](../apps/albedo/src/albedo/runtime/request/media_copies.gleam)
 fits a picture wider or taller than the model's `max_edge` before the request
 reaches the provider. A fitted picture may use more bytes than the original, but
 never more than 5 MiB. If it cannot be fitted, the message carries an omission
@@ -322,7 +322,7 @@ new ID goes first, so
 Gemini 3 models get from the next request. A changed copy has a new profile, so
 its clips are encoded again once.
 
-[`runtime/media_copies`](../apps/albedo/src/albedo/runtime/media_copies.gleam)
+[`runtime/request/media_copies`](../apps/albedo/src/albedo/runtime/request/media_copies.gleam)
 swaps each clip for its copy in `runtime`'s request wrapper after the type gate
 and before the budget, so every request to the upstream carries the same clips
 and the budget counts what is sent. A route's `count` endpoint is not called for
@@ -380,7 +380,7 @@ candidates. Clients reach `/shake` through `GET /sessions/{session_id}/media`
 and `POST /sessions/{session_id}/media/shake`, where a refusal returns 409
 `shake_refused`.
 
-[`storage/images.shake`](../apps/albedo/src/albedo/storage/images.gleam)
+[`storage/images.shake`](../apps/albedo/src/albedo/records/storage/images.gleam)
 rewrites what shows the media in one transaction, the same way compaction elides
 evicted tool images:
 
@@ -394,11 +394,11 @@ evicted tool images:
   copies, unless another row, pinned prompt, or cell still names them. A fork
   keeps what it shows until it is shaken too.
 
-[`session_shake`](../apps/albedo/src/albedo/session/session_shake.gleam) runs in
-the session actor. It drops the loaded history so the next read loads the
-rewritten rows, and notifies clients to read the session and its context again.
-While a turn runs, the turn continues with the rewritten history from its next
-request, where `RequestBoundary` returns `loop.Reloaded` with the reloaded
+[`session_shake`](../apps/albedo/src/albedo/session/routing/session_shake.gleam)
+runs in the session actor. It drops the loaded history so the next read loads
+the rewritten rows, and notifies clients to read the session and its context
+again. While a turn runs, the turn continues with the rewritten history from its
+next request, where `RequestBoundary` returns `loop.Reloaded` with the reloaded
 entries. Until that boundary, a retry resends the request the step already
 built, reading the shaken payloads, so the shake holds back their release
 (`State.shaken`) until that boundary or the turn's end. A daemon that stops
@@ -442,11 +442,11 @@ exceeds the bound, or when any item of the call is a picture or audio.
 The frame rate travels with the clip. A base64 result entry is
 `{"data": base64, "fps": N}` and a raw part's entry is
 `{"clip": digest, "fps": N}`, which
-[`blobs`](../apps/albedo/src/albedo/kernel/blobs.gleam) preserves when storing
-the bytes. The daemon reads it with `types.with_fps`, which accepts a rate above
-0 for a video only, and `types.media_refusal` turns an unsupported rate into an
-`image_errors` entry. The clip is stored with its rate, so every later request
-repeats it.
+[`blobs`](../apps/albedo/src/albedo/kernel/protocol/blobs.gleam) preserves when
+storing the bytes. The daemon reads it with `types.with_fps`, which accepts a
+rate above 0 for a video only, and `types.media_refusal` turns an unsupported
+rate into an `image_errors` entry. The clip is stored with its rate, so every
+later request repeats it.
 
 `types.readable_input` sends a stored rate as is when it falls within the
 model's bound. Above the bound, the clip is sent at the bound with
@@ -502,9 +502,9 @@ enum lists the clip types.
 `PUT /sessions/{session_id}/uploads/{upload_id}` takes a picture or clip as raw
 bytes with `Content-Type` naming the MIME type, avoiding base64 inflation for a
 20 MiB clip inside a message.
-[`http_uploads`](../apps/albedo/src/albedo/http/http_uploads.gleam) admits the
-route with a body limit of `types.max_clip_bytes`, and
-[`media_uploads`](../apps/albedo/src/albedo/attachments/media_uploads.gleam)
+[`http_uploads`](../apps/albedo/src/albedo/http/sessions/http_uploads.gleam)
+admits the route with a body limit of `types.max_clip_bytes`, and
+[`media_uploads`](../apps/albedo/src/albedo/records/attachments/media_uploads.gleam)
 checks the bytes with `image.media_from_base64` against the declared type before
 storing them in `$ALBEDO_HOME/uploads/<session>/<upload_id>`.
 

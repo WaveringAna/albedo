@@ -11,7 +11,7 @@ session deletion needs no `CleanPlugin`.
 
 - [`albedo_ext_honcho.gleam`](src/albedo_ext_honcho.gleam) exports `extension()`
   with zero arguments. In built-in extension order
-  ([`extensions.gleam`](../../apps/albedo/src/albedo/composition/extensions.gleam)),
+  ([`extensions.gleam`](../../apps/albedo/src/albedo/assembly/composition/extensions.gleam)),
   `honcho` starts before `discord`. At startup, `start` registers
   `peers.discord_memory()` and looks up `peers.discord_gateway()` through
   [`albedo_sdk/peers`](../../packages/albedo_sdk/src/albedo_sdk/peers.gleam).
@@ -87,7 +87,7 @@ core configuration holds while it waits for the writer.
 runtime through
 [`albedo_sdk/peers`](../../packages/albedo_sdk/src/albedo_sdk/peers.gleam)
 instead of wiring in
-[`extensions.gleam`](../../apps/albedo/src/albedo/composition/extensions.gleam).
+[`extensions.gleam`](../../apps/albedo/src/albedo/assembly/composition/extensions.gleam).
 Because `honcho` starts before `discord` in built-in extension order, startup
 registers `peers.discord_memory()` (`DiscordMemory` with `capture` and `wake`)
 before `discord` starts reconciling.

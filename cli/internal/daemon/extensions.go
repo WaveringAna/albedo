@@ -1610,7 +1610,7 @@ func SetWebhookPermission(ctx context.Context, conn *Connection, id, etag string
 
 // invitationTimeout is how long InviteBrowser waits for the answer. The
 // daemon answers within 33 seconds of the request's arrival: its invitation
-// deadline, iroh.invitation_ms in apps/albedo/src/albedo/lifecycle/iroh.gleam,
+// deadline, iroh.invitation_ms in apps/albedo/src/albedo/http/iroh/iroh.gleam,
 // covers the web address check (5 s), measuring the relays (8 s), saving, and
 // the helper's start (18 s), and the answer follows within a second.
 const invitationTimeout = 35 * time.Second

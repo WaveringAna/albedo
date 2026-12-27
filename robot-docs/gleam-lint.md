@@ -83,7 +83,7 @@ and
 [text scalar operations](#text-and-token-rules) outside
 [`albedo_bytes/scalars`](../packages/albedo_bytes/src/albedo_bytes/scalars.gleam),
 [text decisions and token estimates](#text-and-token-rules),
-[core imports of extension modules](../tools/lint/src/albedo_lint/rules/core_extension_import.gleam),
+[core imports of extension modules](../tools/lint/src/albedo_lint/rules/architecture/core_extension_import.gleam),
 [extension isolation](#extension-isolation-rule),
 [core subsystem layering](#core-subsystem-layering-rule),
 [workspace package DAG layering](#package-layering-rule),
@@ -122,7 +122,7 @@ so `packages/albedo_sdk/src/albedo_sdk/capability.gleam` defines
   `albedo_lcm`, with the modules under it. A library belongs to no extension,
   and `layout.library_tables` names the extension directory that owns its
   tables.
-- **Extension registry.** The module `albedo/composition/extensions`.
+- **Extension registry.** The module `albedo/assembly/composition/extensions`.
 
 Rules, the [lint index](../tools/lint/src/albedo_lint/index.gleam), and the
 [capability table](#extension-capability-rule) decide through `layout`'s
@@ -132,7 +132,7 @@ exemptions. Renaming a module changes its module path, so the commit that
 renames a module must update the lint's module paths with it.
 
 The rule tests in
-[package_rules_test.gleam](../tools/lint/test/albedo_lint/package_rules_test.gleam)
+[package_rules_test.gleam](../tools/lint/test/albedo_lint/architecture/package_rules_test.gleam)
 write fixtures where the SDK and extensions live, placing the SDK in its package
 and each extension package under its package module name. Those tests verify
 that forbidden core imports, bindings, registrations, raw store uses, tables,
@@ -140,7 +140,7 @@ clock reads, text cuts, text decisions, and token estimates are still refused
 there, that the real SDK's capability table loads from the package, and that the
 index finds the checkout's existing extensions with their tables, constructors,
 and declared capabilities.
-[capability_rules_test.gleam](../tools/lint/test/albedo_lint/capability_rules_test.gleam)
+[capability_rules_test.gleam](../tools/lint/test/albedo_lint/safety/capability_rules_test.gleam)
 checks an undeclared capability read in an extension package the same way.
 
 The capability table is found by the module path `albedo_sdk/capability`. When
@@ -168,7 +168,7 @@ the source tree. Measure a change with
 
 ## Actor call rule
 
-[`albedo_actor_call`](../tools/lint/src/albedo_lint/rules/actor_call.gleam)
+[`albedo_actor_call`](../tools/lint/src/albedo_lint/rules/safety/actor_call.gleam)
 enforces monitored actor calls outside
 [`albedo_process/actor_call`](../packages/albedo_process/src/albedo_process/actor_call.gleam).
 It is an error in the default profile and checks every first-party source module
@@ -183,12 +183,12 @@ in `albedo_process/actor_call` never hides a source finding.
 - Use `albedo_process/actor_call.try_call` or `await_reply` so timeouts and dead
   callees return `Result(_, CallError)` instead of panicking.
 - See
-  [actor_call_test.gleam](../tools/lint/test/albedo_lint/actor_call_test.gleam)
+  [actor_call_test.gleam](../tools/lint/test/albedo_lint/safety/actor_call_test.gleam)
   for the rule tests.
 
 ## Extension spawn rule
 
-[`albedo_extension_spawn`](../tools/lint/src/albedo_lint/rules/extension_spawn.gleam)
+[`albedo_extension_spawn`](../tools/lint/src/albedo_lint/rules/safety/extension_spawn.gleam)
 enforces outbound network route propagation on processes spawned by extensions
 and shared libraries (`layout.extension_of` and `layout.library_of` over
 `layout.is_source` paths). It is an error in the default and review profiles.
@@ -204,13 +204,13 @@ and shared libraries (`layout.extension_of` and `layout.library_of` over
 - Use `albedo_sdk/network_context.spawn` or `network_context.spawn_unlinked` so
   spawned workers carry the caller's outbound route.
 - See
-  [extension_spawn_test.gleam](../tools/lint/test/albedo_lint/extension_spawn_test.gleam)
+  [extension_spawn_test.gleam](../tools/lint/test/albedo_lint/safety/extension_spawn_test.gleam)
   for the rule tests.
 
 ## Clock rules
 
-[`albedo_clock`](../tools/lint/src/albedo_lint/rules/clock.gleam) enforces clock
-and timer ownership outside
+[`albedo_clock`](../tools/lint/src/albedo_lint/rules/ownership/clock.gleam)
+enforces clock and timer ownership outside
 [`albedo_clock`](../packages/albedo_clock/src/albedo_clock.gleam). In
 `albedo_clock`, clock readings such as `system_ms`, `system_seconds`,
 `monotonic_ms`, `monotonic_us`, and `os_system_ms` are never scaled, while
@@ -240,20 +240,20 @@ profile and filter `index.paths_of(index, source)` through `layout.is_source`
 and `layout.module_of` so a test file or an exempt edge never hides a finding in
 another source module.
 
-- [`albedo_env_owner`](../tools/lint/src/albedo_lint/rules/env_owner.gleam)
+- [`albedo_env_owner`](../tools/lint/src/albedo_lint/rules/ownership/env_owner.gleam)
   flags `@external(erlang, "os", ...)` bindings to `getenv`, `putenv`,
   `unsetenv`, and `env` outside
   [`albedo_env`](../packages/albedo_env/src/albedo_env.gleam), with zero
   exceptions. Use `albedo_env` (`lookup`, `get`, `set`, `unset`, `all`, or
   `raw_env`).
-- [`albedo_term_codec`](../tools/lint/src/albedo_lint/rules/term_codec.gleam)
+- [`albedo_term_codec`](../tools/lint/src/albedo_lint/rules/storage/term_codec.gleam)
   flags `@external(erlang, "erlang", ...)` bindings to `term_to_binary` and
   `binary_to_term` outside
   [`albedo_bytes/term_codec`](../packages/albedo_bytes/src/albedo_bytes/term_codec.gleam).
-  The sole explicit edge covers `albedo/composition/extension_cache` for
-  `binary_to_term` only (its sealed-build cache contains closures for unloaded
-  beams, which `binary_to_term([safe])` refuses).
-- [`albedo_unicode_owner`](../tools/lint/src/albedo_lint/rules/unicode_owner.gleam)
+  The sole explicit edge covers `albedo/assembly/composition/extension_cache`
+  for `binary_to_term` only (its sealed-build cache contains closures for
+  unloaded beams, which `binary_to_term([safe])` refuses).
+- [`albedo_unicode_owner`](../tools/lint/src/albedo_lint/rules/ownership/unicode_owner.gleam)
   flags `@external(erlang, "unicode", "characters_to_binary")` outside
   [`albedo_bytes`](../packages/albedo_bytes/src/albedo_bytes.gleam) and
   [`albedo_bytes/text`](../packages/albedo_bytes/src/albedo_bytes/text.gleam).
@@ -263,13 +263,13 @@ another source module.
   `gleam/erlang/charlist.to_string`.
 
 The rule tests in
-[runtime_ffi_owners_test.gleam](../tools/lint/test/albedo_lint/runtime_ffi_owners_test.gleam)
+[runtime_ffi_owners_test.gleam](../tools/lint/test/albedo_lint/ownership/runtime_ffi_owners_test.gleam)
 verify violations, owner exemptions, per-function and leaf-package edges, and
 twin-file behavior.
 
 ## File ownership rule
 
-[`albedo_file_owner`](../tools/lint/src/albedo_lint/rules/file_owner.gleam)
+[`albedo_file_owner`](../tools/lint/src/albedo_lint/rules/ownership/file_owner.gleam)
 enforces [`albedo_file`](../packages/albedo_file/src/albedo_file.gleam) as the
 single owner of Erlang file and path bindings (`file:*`, `filename:*`, and
 `filelib:*`). It is an error in the default profile and checks every source
@@ -288,14 +288,14 @@ module outside `albedo_file` and `albedo_file/*`.
   module cannot bind high-level path or whole-file operations outside its listed
   functions, and `albedo-lint --check-allowlists` fails if any listed edge no
   longer matches a declaration. See
-  [`file_owner.gleam`](../tools/lint/src/albedo_lint/rules/file_owner.gleam) for
-  the current allow-list and
-  [file_owner_test.gleam](../tools/lint/test/albedo_lint/file_owner_test.gleam)
+  [`file_owner.gleam`](../tools/lint/src/albedo_lint/rules/ownership/file_owner.gleam)
+  for the current allow-list and
+  [file_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/file_owner_test.gleam)
   for the rule tests.
 
 ## Logging ownership rule
 
-[`albedo_logging_owner`](../tools/lint/src/albedo_lint/rules/logging_owner.gleam)
+[`albedo_logging_owner`](../tools/lint/src/albedo_lint/rules/ownership/logging_owner.gleam)
 enforces [`albedo_env/log`](../packages/albedo_env/src/albedo_env/log.gleam) (in
 core daemon modules) and
 [`albedo_sdk/log`](../packages/albedo_sdk/src/albedo_sdk/log.gleam) (in SDK and
@@ -322,19 +322,19 @@ profile and checks every first-party source module (`layout.is_source` over
   treat typed or locally constructed record fields (such as a local record
   `io.println`) consistently as record accesses rather than `gleam/io` calls.
   See
-  [`logging_owner.gleam`](../tools/lint/src/albedo_lint/rules/logging_owner.gleam)
+  [`logging_owner.gleam`](../tools/lint/src/albedo_lint/rules/ownership/logging_owner.gleam)
   for the current allow-list and
-  [logging_owner_test.gleam](../tools/lint/test/albedo_lint/logging_owner_test.gleam)
+  [logging_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/logging_owner_test.gleam)
   for the rule tests.
 
 ## OS ownership rule
 
-[`albedo_os_owner`](../tools/lint/src/albedo_lint/rules/os_owner.gleam) locks
-down every non-environment Gleam `@external(erlang, "os", ...)` binding across
-albedo and its workspace packages (`albedo_env_owner` covers `getenv`, `putenv`,
-`unsetenv`, and `env`). It is an error in the default and review profiles and
-checks every first-party Gleam source module (`layout.is_source` over
-`index.paths_of`); direct Erlang modules such as `albedo_inspect.erl` and
+[`albedo_os_owner`](../tools/lint/src/albedo_lint/rules/ownership/os_owner.gleam)
+locks down every non-environment Gleam `@external(erlang, "os", ...)` binding
+across albedo and its workspace packages (`albedo_env_owner` covers `getenv`,
+`putenv`, `unsetenv`, and `env`). It is an error in the default and review
+profiles and checks every first-party Gleam source module (`layout.is_source`
+over `index.paths_of`); direct Erlang modules such as `albedo_inspect.erl` and
 `albedo_file_contained_ffi.erl` are outside this Gleam AST check.
 
 - It bans `@external(erlang, "os", "cmd")` unconditionally across all `src/`
@@ -352,12 +352,12 @@ checks every first-party Gleam source module (`layout.is_source` over
   listed edge module is unreadable, cannot be parsed, is missing, or no longer
   declares that external.
 - See
-  [os_base64_owner_test.gleam](../tools/lint/test/albedo_lint/os_base64_owner_test.gleam)
+  [os_base64_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/os_base64_owner_test.gleam)
   for the rule tests.
 
 ## Process kill rule
 
-[`albedo_process_kill`](../tools/lint/src/albedo_lint/rules/process_kill.gleam)
+[`albedo_process_kill`](../tools/lint/src/albedo_lint/rules/ownership/process_kill.gleam)
 enforces [`albedo_process`](../packages/albedo_process/src/albedo_process.gleam)
 as the owner of `gleam/erlang/process.kill` across first-party source modules
 (`layout.is_source` over `index.paths_of`, covering `apps/*/src/`,
@@ -379,12 +379,12 @@ review profiles.
   any listed edge module is unreadable, cannot be parsed, is missing, or no
   longer references `process.kill`.
 - See
-  [process_kill_test.gleam](../tools/lint/test/albedo_lint/process_kill_test.gleam)
+  [process_kill_test.gleam](../tools/lint/test/albedo_lint/ownership/process_kill_test.gleam)
   for the rule tests.
 
 ## Process-local ownership rule
 
-[`albedo_process_local_owner`](../tools/lint/src/albedo_lint/rules/process_local_owner.gleam)
+[`albedo_process_local_owner`](../tools/lint/src/albedo_lint/rules/ownership/process_local_owner.gleam)
 enforces
 [`albedo_process/local`](../packages/albedo_process/src/albedo_process/local.gleam)
 and
@@ -404,14 +404,14 @@ first-party source module (`layout.is_source` over `index.paths_of`).
   `process_local_owner.stale_edges` and fails if any listed edge module is
   unreadable, cannot be parsed, is missing, or no longer declares that external.
   See
-  [`process_local_owner.gleam`](../tools/lint/src/albedo_lint/rules/process_local_owner.gleam)
+  [`process_local_owner.gleam`](../tools/lint/src/albedo_lint/rules/ownership/process_local_owner.gleam)
   for the current allow-list and
-  [process_local_owner_test.gleam](../tools/lint/test/albedo_lint/process_local_owner_test.gleam)
+  [process_local_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/process_local_owner_test.gleam)
   for the rule tests.
 
 ## Atomics ownership rule
 
-[`albedo_atomics_owner`](../tools/lint/src/albedo_lint/rules/atomics_owner.gleam)
+[`albedo_atomics_owner`](../tools/lint/src/albedo_lint/rules/ownership/atomics_owner.gleam)
 enforces
 [`albedo_process/atomic`](../packages/albedo_process/src/albedo_process/atomic.gleam)
 as the single owner of BEAM `atomics:*` bindings across albedo and its workspace
@@ -425,12 +425,12 @@ zero exceptions.
   `sub_get`, `compare_exchange`) instead of declaring direct `atomics`
   externals.
 - See
-  [runtime_primitives_owner_test.gleam](../tools/lint/test/albedo_lint/runtime_primitives_owner_test.gleam)
+  [runtime_primitives_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/runtime_primitives_owner_test.gleam)
   for the rule tests.
 
 ## Base64 ownership rule
 
-[`albedo_base64_owner`](../tools/lint/src/albedo_lint/rules/base64_owner.gleam)
+[`albedo_base64_owner`](../tools/lint/src/albedo_lint/rules/ownership/base64_owner.gleam)
 enforces [`albedo_bytes`](../packages/albedo_bytes/src/albedo_bytes.gleam) as
 the single owner of Erlang `base64:*` bindings across albedo and its workspace
 packages. It is an error in the default and review profiles, checks every
@@ -443,12 +443,12 @@ zero exceptions.
   base64), or `gleam/bit_array` (`base64_encode`, `base64_decode`,
   `base64_url_encode`) instead of declaring direct `base64` externals.
 - See
-  [os_base64_owner_test.gleam](../tools/lint/test/albedo_lint/os_base64_owner_test.gleam)
+  [os_base64_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/os_base64_owner_test.gleam)
   for the rule tests.
 
 ## Unique integer ownership rule
 
-[`albedo_unique_integer_owner`](../tools/lint/src/albedo_lint/rules/unique_integer_owner.gleam)
+[`albedo_unique_integer_owner`](../tools/lint/src/albedo_lint/rules/ownership/unique_integer_owner.gleam)
 enforces [`albedo_process`](../packages/albedo_process/src/albedo_process.gleam)
 as the owner of `erlang:unique_integer` across albedo and its workspace
 packages. It is an error in the default and review profiles and checks every
@@ -465,12 +465,12 @@ first-party source module (`layout.is_source` over `index.paths_of`).
   unreadable, cannot be parsed, is missing, or no longer declares
   `erlang:unique_integer`.
 - See
-  [runtime_primitives_owner_test.gleam](../tools/lint/test/albedo_lint/runtime_primitives_owner_test.gleam)
+  [runtime_primitives_owner_test.gleam](../tools/lint/test/albedo_lint/ownership/runtime_primitives_owner_test.gleam)
   for the rule tests.
 
 ## Store discipline rule
 
-[`albedo_store_discipline`](../tools/lint/src/albedo_lint/rules/store_discipline.gleam)
+[`albedo_store_discipline`](../tools/lint/src/albedo_lint/rules/storage/store_discipline.gleam)
 enforces two storage invariants from [Change Albedo](contributing.md) across all
 first-party source modules (`layout.is_source` over `index.paths_of`). It is an
 error in the default profile.
@@ -482,12 +482,13 @@ error in the default profile.
   binding, a pipe or piped capture, or a direct function argument), the rule
   flags calls or references to lock-taking or settings-reading functions in
   `albedo_sdk/settings_store`, `albedo_sdk/settings_documents`,
-  `albedo_sdk/settings`, `albedo/settings/settings`,
-  `albedo/settings/capability_preferences`, and `albedo/settings/composition`.
-  Eagerly evaluated capture arguments run before the writer callback and are not
-  flagged as running inside it; local bindings shadow unqualified imports before
-  resolution. Always take the settings lock before entering a store writer
-  callback, or read published defaults from SQLite.
+  `albedo_sdk/settings`, `albedo/platform/settings/settings`,
+  `albedo/platform/settings/capability_preferences`, and
+  `albedo/platform/settings/composition`. Eagerly evaluated capture arguments
+  run before the writer callback and are not flagged as running inside it; local
+  bindings shadow unqualified imports before resolution. Always take the
+  settings lock before entering a store writer callback, or read published
+  defaults from SQLite.
 - **SQL read/write separation.** The
   [lint index](../tools/lint/src/albedo_lint/index.gleam) classifies every
   Marmot `.sql` source in `persistent_term` (`index.sql_kind`) by tokenizing
@@ -510,12 +511,12 @@ error in the default profile.
   calls that could write, the rule flags it as a pure read queued behind the
   shared writer. Run pure reads through `reading` or `snapshot` instead.
 - See
-  [store_discipline_test.gleam](../tools/lint/test/albedo_lint/store_discipline_test.gleam)
+  [store_discipline_test.gleam](../tools/lint/test/albedo_lint/storage/store_discipline_test.gleam)
   for the rule tests.
 
 ## Unchecked cast rule
 
-[`albedo_unchecked_cast`](../tools/lint/src/albedo_lint/rules/unchecked_cast.gleam)
+[`albedo_unchecked_cast`](../tools/lint/src/albedo_lint/rules/safety/unchecked_cast.gleam)
 flags `@external(erlang, "gleam_stdlib", "identity")` bindings in first-party
 source modules (`layout.is_source` over `index.paths_of`, covering `apps/*/src`,
 `packages/*/src`, and `extensions/*/src`). It is an error in the default
@@ -538,14 +539,14 @@ profile.
   `gleam_stdlib:identity` binding with its reviewed signature. Delete or update
   the entry when changing a cast.
 - See
-  [`unchecked_cast.gleam`](../tools/lint/src/albedo_lint/rules/unchecked_cast.gleam)
+  [`unchecked_cast.gleam`](../tools/lint/src/albedo_lint/rules/safety/unchecked_cast.gleam)
   for the current allow-list and
-  [unchecked_cast_test.gleam](../tools/lint/test/albedo_lint/unchecked_cast_test.gleam)
+  [unchecked_cast_test.gleam](../tools/lint/test/albedo_lint/safety/unchecked_cast_test.gleam)
   for the rule tests.
 
 ## Dynamic atom creation rule
 
-[`albedo_dynamic_atom`](../tools/lint/src/albedo_lint/rules/dynamic_atom.gleam)
+[`albedo_dynamic_atom`](../tools/lint/src/albedo_lint/rules/safety/dynamic_atom.gleam)
 guards against unbounded BEAM atom table growth across first-party source
 modules (`layout.is_source` over `index.paths_of`, covering `apps/*/src`,
 `packages/*/src`, and `extensions/*/src`). It is an error in the default and
@@ -580,14 +581,14 @@ review profiles.
   `atom.create`; alias `gleam/erlang/atom` or rename the local to avoid the
   ambiguity.
 - See
-  [`dynamic_atom.gleam`](../tools/lint/src/albedo_lint/rules/dynamic_atom.gleam)
+  [`dynamic_atom.gleam`](../tools/lint/src/albedo_lint/rules/safety/dynamic_atom.gleam)
   for the current allow-list and
-  [dynamic_atom_test.gleam](../tools/lint/test/albedo_lint/dynamic_atom_test.gleam)
+  [dynamic_atom_test.gleam](../tools/lint/test/albedo_lint/safety/dynamic_atom_test.gleam)
   for the rule tests.
 
 ## Nolint reason rule
 
-[`albedo_nolint_reason`](../tools/lint/src/albedo_lint/rules/nolint_reason.gleam)
+[`albedo_nolint_reason`](../tools/lint/src/albedo_lint/rules/quality/nolint_reason.gleam)
 scans every linted `.gleam` file, including tests and `tools/`, and flags any
 `// nolint:` or `/// nolint:` directive that omits a non-empty explanation after
 `--` (such as
@@ -598,11 +599,11 @@ The scanner tracks string literals across lines so `// nolint:` text inside
 single-line or multi-line strings does not trigger a finding, and it ignores
 module doc comments (`//// ...`) as well as ordinary comments that mention
 `nolint` in prose without a `nolint:` prefix. Rule tests live in
-[nolint_reason_test.gleam](../tools/lint/test/albedo_lint/nolint_reason_test.gleam).
+[nolint_reason_test.gleam](../tools/lint/test/albedo_lint/quality/nolint_reason_test.gleam).
 
 ## Test sleep rule
 
-[`albedo_test_sleep`](../tools/lint/src/albedo_lint/rules/test_sleep.gleam)
+[`albedo_test_sleep`](../tools/lint/src/albedo_lint/rules/quality/test_sleep.gleam)
 flags `gleam/erlang/process.sleep` across Gleam test directories
 (`apps/*/test/`, `packages/*/test/`, `extensions/*/test/`, and top-level
 `test/`). It is an error in the default profile and is not ignored in test
@@ -619,14 +620,14 @@ directories. Production source modules remain checked by `albedo_clock`.
   `// nolint: albedo_test_sleep -- <reason>` directive (verified by
   `albedo_nolint_reason`).
 - See
-  [test_sleep_test.gleam](../tools/lint/test/albedo_lint/test_sleep_test.gleam)
+  [test_sleep_test.gleam](../tools/lint/test/albedo_lint/quality/test_sleep_test.gleam)
   for the rule tests.
 
 ## Complexity rules
 
-[`albedo_function_complexity`](../tools/lint/src/albedo_lint/rules/complexity.gleam)
+[`albedo_function_complexity`](../tools/lint/src/albedo_lint/rules/quality/complexity.gleam)
 and
-[`albedo_module_complexity`](../tools/lint/src/albedo_lint/rules/complexity.gleam)
+[`albedo_module_complexity`](../tools/lint/src/albedo_lint/rules/quality/complexity.gleam)
 enforce cyclomatic complexity bounds in place of glinter's built-in
 `function_complexity` and `module_complexity` rules (which stay `"off"` across
 all three profiles). [albedo-lint](../tools/lint/src/albedo_lint.gleam)
@@ -658,7 +659,7 @@ Decision points are counted from the parsed module as follows:
   `echo` messages, bit-string sizes, and record updates are all included.
 
 See
-[complexity_test.gleam](../tools/lint/test/albedo_lint/complexity_test.gleam)
+[complexity_test.gleam](../tools/lint/test/albedo_lint/quality/complexity_test.gleam)
 for the rule tests.
 
 ## API lock-in rules
@@ -671,16 +672,16 @@ and read qualified calls, value references, import aliases, and unqualified
 imports through `expressions.member_references` in
 [`expressions.gleam`](../tools/lint/src/albedo_lint/expressions.gleam):
 
-- [`albedo_sqlite_close`](../tools/lint/src/albedo_lint/rules/sqlite_close.gleam)
+- [`albedo_sqlite_close`](../tools/lint/src/albedo_lint/rules/storage/sqlite_close.gleam)
   flags `sqlight.close` outside
   [`albedo_sqlite`](../packages/albedo_sqlite/src/albedo_sqlite.gleam). Use
   `albedo_sqlite.close` so unreferenced statements finalize before the
   connection closes.
-- [`albedo_resolve_within`](../tools/lint/src/albedo_lint/rules/resolve_within.gleam)
+- [`albedo_resolve_within`](../tools/lint/src/albedo_lint/rules/safety/resolve_within.gleam)
   flags `albedo_file.resolve_within` outside
   [`albedo_file`](../packages/albedo_file/src/albedo_file.gleam). Use
   `albedo_file.read_within` so containment is enforced when opening the file.
-- [`albedo_http_options`](../tools/lint/src/albedo_lint/rules/http_options.gleam)
+- [`albedo_http_options`](../tools/lint/src/albedo_lint/rules/quality/http_options.gleam)
   flags `albedo_http.options` outside
   [`albedo_sdk/network_context`](../packages/albedo_sdk/src/albedo_sdk/network_context.gleam),
   [`albedo_http`](../packages/albedo_http/src/albedo_http.gleam), and modules
@@ -688,13 +689,13 @@ imports through `expressions.member_references` in
   requests inherit the process route and trusted roots.
 
 The rule tests in
-[api_lockins_test.gleam](../tools/lint/test/albedo_lint/api_lockins_test.gleam)
+[api_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture/api_lockins_test.gleam)
 verify direct calls, pipes, value references, aliases, unqualified imports,
 owner exemptions, and twin-file behavior.
 
 ## Unused exports rule
 
-[`albedo_unused_exports`](../tools/lint/src/albedo_lint/rules/unused_exports.gleam)
+[`albedo_unused_exports`](../tools/lint/src/albedo_lint/rules/architecture/unused_exports.gleam)
 is an index-backed dead-export check that replaces glinter's slower built-in
 `unused_exports` across the monorepo (built-in `unused_exports` is `"off"` in
 both `gleam.toml` and the manual review/all profiles). It runs as a glinter
@@ -739,12 +740,12 @@ naming an exported opaque or return type in syntax.
   by `layout.any_source_module_of` and by the `[tools.glinter.ignore]` test
   blocks.
 - See
-  [unused_exports_test.gleam](../tools/lint/test/albedo_lint/unused_exports_test.gleam)
+  [unused_exports_test.gleam](../tools/lint/test/albedo_lint/architecture/unused_exports_test.gleam)
   for the rule tests.
 
 ## HTTP JSON object rule
 
-[`albedo_http_json_object`](../tools/lint/src/albedo_lint/rules/http_json_object.gleam)
+[`albedo_http_json_object`](../tools/lint/src/albedo_lint/rules/quality/http_json_object.gleam)
 forbids new hand-rolled `gleam/json.object` calls in daemon HTTP handlers under
 `apps/albedo/src/albedo/http/` (`albedo/http/*`). It is an error in the default
 and review profiles and checks first-party source modules (`layout.is_source`
@@ -762,15 +763,15 @@ over `index.paths_of`).
   `http_json_object.stale_edges` and fails if any listed module is unreadable,
   cannot be parsed, is missing, or no longer references `json.object`.
 - See
-  [http_json_object_test.gleam](../tools/lint/test/albedo_lint/http_json_object_test.gleam)
+  [http_json_object_test.gleam](../tools/lint/test/albedo_lint/quality/http_json_object_test.gleam)
   for the rule tests.
 
 ## Refusal ownership rule
 
-[`albedo_refusal_owner`](../tools/lint/src/albedo_lint/rules/refusal_owner.gleam)
+[`albedo_refusal_owner`](../tools/lint/src/albedo_lint/rules/quality/refusal_owner.gleam)
 keeps direct `albedo_sdk/http_api.Failure` construction inside
-[`albedo/refusal`](../apps/albedo/src/albedo/refusal.gleam) (typed daemon
-refusals) and
+[`albedo/platform/refusal`](../apps/albedo/src/albedo/platform/refusal.gleam)
+(typed daemon refusals) and
 [`albedo/http/http_api`](../apps/albedo/src/albedo/http/http_api.gleam)
 (wire-level HTTP syntax helpers). It is an error in the default profile and
 checks core daemon source modules under `apps/albedo/src/` (`layout.is_source`
@@ -781,15 +782,15 @@ construct `Failure` across the SDK boundary).
   [`expressions.gleam`](../tools/lint/src/albedo_lint/expressions.gleam) and
   flags any qualified, aliased, unqualified, value-reference, capture, or
   record-update construction of `albedo_sdk/http_api.Failure` outside
-  `albedo/refusal` and `albedo/http/http_api`.
+  `albedo/platform/refusal` and `albedo/http/http_api`.
 - Pattern matches on `Failure`, type annotations referencing `Failure`,
   `sdk_http_api.invalid`, and `Failure` constructors from unrelated modules
   (such as `view.Failure`) are allowed.
-- Return a typed `albedo/refusal.Refusal` variant mapped through
+- Return a typed `albedo/platform/refusal.Refusal` variant mapped through
   `refusal.failure`, or use `albedo/http/http_api` (or `sdk_http_api.invalid`)
   for wire-level syntax validation.
 - See
-  [refusal_owner_test.gleam](../tools/lint/test/albedo_lint/refusal_owner_test.gleam)
+  [refusal_owner_test.gleam](../tools/lint/test/albedo_lint/quality/refusal_owner_test.gleam)
   for the rule tests.
 
 ## Text and token rules
@@ -797,12 +798,12 @@ construct `Failure` across the SDK boundary).
 Three rules keep text slicing, text decisions, and token estimates in their
 owning modules:
 
-[`albedo_text_scalars`](../tools/lint/src/albedo_lint/rules/text_scalars.gleam)
+[`albedo_text_scalars`](../tools/lint/src/albedo_lint/rules/quality/text_scalars.gleam)
 flags `gleam/string`'s grapheme functions (`length`, `slice`, `drop_start`, and
 `drop_end`) outside
 [`albedo_bytes/scalars`](../packages/albedo_bytes/src/albedo_bytes/scalars.gleam).
 
-[`albedo_text_decisions`](../tools/lint/src/albedo_lint/rules/text_decisions.gleam)
+[`albedo_text_decisions`](../tools/lint/src/albedo_lint/rules/quality/text_decisions.gleam)
 flags `string.contains`, `starts_with`, and `ends_with` on any value named
 `reason`, `error`, `message`, `body`, `detail`, `summary`, `notice`,
 `explanation`, `failure`, or `why`. It also flags a `case` on such a value whose
@@ -812,7 +813,7 @@ that variant as text. A module that parses outside text once into types, such as
 a provider finish reason, belongs in the rule's `edges` list by exact module
 path with a one-line reason.
 
-[`albedo_token_estimates`](../tools/lint/src/albedo_lint/rules/token_estimates.gleam)
+[`albedo_token_estimates`](../tools/lint/src/albedo_lint/rules/quality/token_estimates.gleam)
 flags any length (`byte_size` or `length`) divided by 3 or 4, and any function
 named `estimate_*`, outside
 [`albedo_model/size`](../packages/albedo_model/src/albedo_model/size.gleam),
@@ -887,7 +888,8 @@ native module belongs to that extension. It refuses OTP and another package's
 Erlang modules too. Import the package's Gleam API instead.
 
 `albedo_core_extension_import` checks every module under albedo's own `src/`.
-Only the [registry](../apps/albedo/src/albedo/composition/extensions.gleam) may
+Only the
+[registry](../apps/albedo/src/albedo/assembly/composition/extensions.gleam) may
 import extension modules. Use a plain `import albedo_ext_<dir>` and call each
 zero-argument constructor directly in the `List(extension.Extension)` literal in
 `declared()`. The [package builder](../apps/albedo/registry.awk) removes imports
@@ -914,25 +916,40 @@ same source, the rules check each owner and deduplicate equivalent diagnostics.
 
 ## Core subsystem layering rule
 
-[`albedo_core_layers`](../tools/lint/src/albedo_lint/rules/core_layers.gleam)
+[`albedo_core_layers`](../tools/lint/src/albedo_lint/rules/architecture/core_layers.gleam)
 enforces internal subsystem layering inside `apps/albedo/src/albedo`. It is an
 error in the default and review profiles and checks every core source file
 (`apps/albedo/src/albedo/**`), filtering `index.paths_of(index, source)` so a
 test file or an allow-listed twin never hides a violation in another core
 module.
 
-Subsystems are ordered into eight tiers (0 through 7):
+A module may import its own subsystem or a lower tier. Subsystems on the same
+row cannot import one another. A container (`platform`, `records`, `assembly`,
+or `agent`) groups related subsystems but never grants access to its peers.
+`core_layers.edges` is empty. The dependency direction is checked even where the
+Gleam compiler could accept a pair of imports between directories.
 
-| Tier | Subsystems                                                                             | Allowed core imports                              |
-| ---- | -------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| 0    | `generated`                                                                            | Same subsystem only (no other `albedo/*` imports) |
-| 1    | `refusal`, `network`, `accounts`                                                       | Same subsystem and tier 0 (no peer cross-imports) |
-| 2    | `settings`, `usage`, `storage`, `attachments`, `workspace`                             | Tiers 0–2                                         |
-| 3    | `kernel`, `commands`, `history`, `observation`, `acp`                                  | Tiers 0–3                                         |
-| 4    | `acp_client`, `composition`, `context`, `model_loop`, `runtime`, `session`, `transfer` | Tiers 0–4                                         |
-| 5    | `http`                                                                                 | Tiers 0–5                                         |
-| 6    | `lifecycle`                                                                            | Tiers 0–6                                         |
-| 7    | `albedo` (exact root CLI entrypoint only, not `albedo/albedo/*`)                       | Tiers 0–7                                         |
+| Tier | Subsystems under `albedo/`                                                                       |
+| ---- | ------------------------------------------------------------------------------------------------ |
+| 0    | `generated`                                                                                      |
+| 1    | `platform/accounts`, `platform/bus`, `platform/network`, `platform/refusal`, `platform/settings` |
+| 2    | `platform/host`                                                                                  |
+| 3    | `workspace`                                                                                      |
+| 4    | `kernel`                                                                                         |
+| 5    | `records/storage`                                                                                |
+| 6    | `records/attachments`, `records/commands`, `records/turn`, `records/transfer`, `records/usage`   |
+| 7    | `records/history`, `records/side_question`                                                       |
+| 8    | `assembly/acp`                                                                                   |
+| 9    | `assembly/composition`                                                                           |
+| 10   | `runtime`                                                                                        |
+| 11   | `observation`                                                                                    |
+| 12   | `agent/context`                                                                                  |
+| 13   | `agent/model_loop`                                                                               |
+| 14   | `agent/acp_client`                                                                               |
+| 15   | `session`                                                                                        |
+| 16   | `http`                                                                                           |
+| 17   | `lifecycle`                                                                                      |
+| 18   | `albedo` (the root entry point)                                                                  |
 
 Three hard boundaries have zero exceptions (not even via `edges`):
 
@@ -949,12 +966,12 @@ remaining audited upward edge is listed explicitly as
 entry whose source file is unreadable, cannot be parsed, is missing, no longer
 imports that target, is already permitted by tier rules, names an unclassified
 subsystem, or crosses a zero-exception boundary. See
-[core_layers_test.gleam](../tools/lint/test/albedo_lint/core_layers_test.gleam)
+[core_layers_test.gleam](../tools/lint/test/albedo_lint/architecture/core_layers_test.gleam)
 for the rule tests.
 
 ## Extension isolation rule
 
-[`albedo_extension_isolation`](../tools/lint/src/albedo_lint/rules/extension_isolation.gleam)
+[`albedo_extension_isolation`](../tools/lint/src/albedo_lint/rules/architecture/extension_isolation.gleam)
 keeps every extension package isolated from other extensions and from core
 daemon modules. It is an error in the default and review profiles and checks
 every extension source file (`layout.is_source` and `layout.extension_of` over
@@ -970,12 +987,12 @@ never hides a violation in another extension.
   library under `packages/`, or coordinate through an `albedo_sdk` plugin
   contract.
 - See
-  [architecture_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture_lockins_test.gleam)
+  [architecture_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture/architecture_lockins_test.gleam)
   for the rule tests.
 
 ## Package layering rule
 
-[`albedo_package_layers`](../tools/lint/src/albedo_lint/rules/package_layers.gleam)
+[`albedo_package_layers`](../tools/lint/src/albedo_lint/rules/architecture/package_layers.gleam)
 enforces a strict downward DAG across workspace packages under `packages/*/src/`
 (`layout.is_source` and `layout.package_of` filtered to `packages/` over
 `index.paths_of`, excluding `apps/` and `extensions/`). It is an error in the
@@ -1009,12 +1026,12 @@ Three additional boundaries apply with zero exceptions:
   `package_layers.tier_of`.
 
 See
-[architecture_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture_lockins_test.gleam)
+[architecture_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture/architecture_lockins_test.gleam)
 for the rule tests.
 
 ## Banned stdlib rule
 
-[`albedo_banned_stdlib`](../tools/lint/src/albedo_lint/rules/banned_stdlib.gleam)
+[`albedo_banned_stdlib`](../tools/lint/src/albedo_lint/rules/safety/banned_stdlib.gleam)
 prevents first-party runtime sources from bypassing Albedo's owning wrapper
 packages. It is an error in the default and review profiles and checks every
 first-party source module (`layout.is_source` over `index.paths_of`, covering
@@ -1031,7 +1048,7 @@ first-party source module (`layout.is_source` over `index.paths_of`, covering
 - Tooling under `tools/` (such as `tools/lint` itself) is outside
   `layout.is_source` and may continue importing `simplifile`.
 - See
-  [architecture_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture_lockins_test.gleam)
+  [architecture_lockins_test.gleam](../tools/lint/test/albedo_lint/architecture/architecture_lockins_test.gleam)
   for the rule tests.
 
 ## Package bindings
@@ -1043,7 +1060,7 @@ the package-native binding rule, while its core extension-import checks and
 apply. Moving the app does not grant those host bindings to libraries or
 extensions.
 
-[`albedo_package_external`](../tools/lint/src/albedo_lint/rules/package_external.gleam)
+[`albedo_package_external`](../tools/lint/src/albedo_lint/rules/architecture/package_external.gleam)
 enforces the [package binding rule](workspace-packages.md#dependency-direction)
 and is an error in the default profile. It checks every Gleam module in a
 workspace package, including tests, and allows `@external(erlang, ...)` bindings
@@ -1076,15 +1093,15 @@ profile.
 
 ### Raw store access
 
-[`albedo_extension_raw_store`](../tools/lint/src/albedo_lint/rules/extension_raw_store.gleam)
+[`albedo_extension_raw_store`](../tools/lint/src/albedo_lint/rules/storage/extension_raw_store.gleam)
 checks source paths (`layout.is_source` over `index.paths_of`) belonging to
 extension modules (`layout.extension_of`) and shared library modules
 (`layout.library_of`). It flags:
 
 - imports of internal and generated SDK modules (`albedo_sdk/store`,
-  `albedo_sdk/core_tables`, `albedo_sdk/extension/grants`,
-  `albedo_sdk/oauth_flows`, `albedo_sdk/settings_documents`, and any module
-  under `albedo_sdk/generated/sql/`)
+  `albedo_sdk/core_tables`, `albedo_sdk/extension/*`, `albedo_sdk/oauth_flows`,
+  `albedo_sdk/published_defaults`, `albedo_sdk/settings_documents`, and any
+  module under `albedo_sdk/generated/sql/`)
 - calls or references to host-only functions in `albedo_sdk/storage` (`new`,
   `host`, `grant`, `declare`, `bind`, `ledger` which returns the shared store,
   `core` which returns the operations over core's tables, `is_host`,
@@ -1097,13 +1114,9 @@ extension modules (`layout.extension_of`) and shared library modules
   (`recover`, `read_capabilities`, `guarded`, `read`, `read_dynamic`, `object`,
   `commit_group`, `check`, `load`, `commit`, and `with_lock`),
   `albedo_sdk/migration`, `albedo_sdk/host_resources`, and
-  `albedo_sdk/extension` (host lifecycle, scoping, gating, and dispatch
-  functions such as `install`, `migrate`, `transfers`, `compaction`, `notes`,
-  `service`, `fast_mode`, `cyber_catalog`, `cyber_access`, `upstream`,
-  `agent_launch`, `storage_of`, `session_storage_of`, `scoped`, `hook_context`,
-  `rename_session_choices`, `session_searches`, `finders`, and the `gate_*`
-  helpers. See
-  [`extension_raw_store.gleam`](../tools/lint/src/albedo_lint/rules/extension_raw_store.gleam)
+  `albedo_sdk/extension` (including `install`, `scoped`, `scoped_tool`,
+  `bind_model`, `invoke`, `recover`, and `preparation_owner`). See
+  [`extension_raw_store.gleam`](../tools/lint/src/albedo_lint/rules/storage/extension_raw_store.gleam)
   for the full `host_only_modules` list)
 - raw-connection functions in `host_readers`, namely
   `albedo_sdk/images.read_in`, `albedo_sdk/images.store_images`,
@@ -1118,7 +1131,7 @@ unqualified imports. Only a shared library declares the owner of its tables with
 
 ### Table ownership
 
-[`albedo_table_ownership`](../tools/lint/src/albedo_lint/rules/table_ownership.gleam)
+[`albedo_table_ownership`](../tools/lint/src/albedo_lint/rules/storage/table_ownership.gleam)
 reads string literals in `src/`. For any module outside an extension, it flags
 SQL that names a table another extension creates. In an extension module, it
 also flags each named table that the extension does not declare. It reads the
@@ -1203,12 +1216,12 @@ scope.
 The lint checks owner-local SQL source files directly, even before generation.
 Neither rule has a baseline, so every extension module is checked. Fix any
 finding in the code rather than exempting it. The rule tests in
-[storage_rules_test.gleam](../tools/lint/test/albedo_lint/storage_rules_test.gleam)
+[storage_rules_test.gleam](../tools/lint/test/albedo_lint/storage/storage_rules_test.gleam)
 parse fixtures for both rules.
 
 ## Extension capability rule
 
-[`albedo_extension_capability`](../tools/lint/src/albedo_lint/rules/extension_capability.gleam)
+[`albedo_extension_capability`](../tools/lint/src/albedo_lint/rules/safety/extension_capability.gleam)
 enforces the [capability declaration](extensions.md#extension-capabilities). It
 is an error in the default and review profiles and checks every extension module
 by module path wherever its source lives.
@@ -1258,7 +1271,7 @@ record update of an `Extension`, an `Extension` pattern, or a `.plugins` or
 `.initialise` field access therefore shares every read. That rule lets a wrapper
 such as `extension.Extension(..bundled, plugins: [..., ..bundled.plugins])` pass
 when the directory's extensions declare the same capabilities. The
-[extension registry](../apps/albedo/src/albedo/composition/extensions.gleam)
+[extension registry](../apps/albedo/src/albedo/assembly/composition/extensions.gleam)
 must not move plugins at all, and the rule flags each move there.
 
 Code reached by another extension directory, such as a callback another
@@ -1400,7 +1413,7 @@ The rule has no baseline and reports findings for any of these violations:
 
 The rule tests also verify that the real SDK table parses, names every
 capability, resolves every context, and covers every context callback.
-[capability_rules_test.gleam](../tools/lint/test/albedo_lint/capability_rules_test.gleam)
+[capability_rules_test.gleam](../tools/lint/test/albedo_lint/safety/capability_rules_test.gleam)
 parses fixtures for each case.
 
 ## Process-wide registration checks
@@ -1417,7 +1430,7 @@ checks read one [allow-list](../tools/lint/src/albedo_lint/registrations.gleam),
 which also defines the facilities they match and rejects stale allow-list
 entries for both Gleam and Erlang files.
 
-[`albedo_process_registration`](../tools/lint/src/albedo_lint/rules/process_registration.gleam)
+[`albedo_process_registration`](../tools/lint/src/albedo_lint/rules/ownership/process_registration.gleam)
 checks Gleam modules and is an error in the default and review profiles. It
 flags `@external(erlang, M, F)` bindings to `erlang` `register`, `unregister`,
 `whereis`, and `registered`, any function in `global`, `persistent_term`,
@@ -1530,7 +1543,7 @@ Pass a capability or opaque handle in a context instead. Daemon-owned singletons
 and dispatchers under `apps/albedo/src` require explicit `DaemonService` entries
 in `registrations.gleam`. Test probes under `test/` are outside these checks and
 may enumerate names to inspect a running daemon. The rule tests in
-[process_registration_test.gleam](../tools/lint/test/albedo_lint/process_registration_test.gleam)
+[process_registration_test.gleam](../tools/lint/test/albedo_lint/ownership/process_registration_test.gleam)
 run both checks on fixtures.
 
 ## Related pages

@@ -8,9 +8,9 @@ This reference describes session replay and collection invalidations.
 
 Clients follow live state over one transport, the multiplexed `GET /events`
 WebSocket.
-[`http_events.gleam`](../apps/albedo/src/albedo/http/http_events.gleam) owns the
-socket and its follows, and
-[`event_command.gleam`](../apps/albedo/src/albedo/http/event_command.gleam)
+[`http_events.gleam`](../apps/albedo/src/albedo/http/events/http_events.gleam)
+owns the socket and its follows, and
+[`event_command.gleam`](../apps/albedo/src/albedo/http/events/event_command.gleam)
 parses the commands a client sends. [OpenAPI](openapi.yaml) `getEvents` defines
 the frames. The daemon has no other live stream route.
 
@@ -21,7 +21,7 @@ refuses a command with `{key,failure}`. One socket holds at most 64 follows.
 
 ## Session watch
 
-[`http_session_stream.gleam`](../apps/albedo/src/albedo/http/http_session_stream.gleam)
+[`http_session_stream.gleam`](../apps/albedo/src/albedo/http/sessions/http_session_stream.gleam)
 reads a session follow's batches and acknowledges delivery. The
 [session actor](../apps/albedo/src/albedo/session.gleam) captures live state and
 replay position.
@@ -243,9 +243,9 @@ or `replaces_live_ids` and read authoritative durable entries from
 
 ## Collection watch and overload
 
-[`http_events.gleam`](../apps/albedo/src/albedo/http/http_events.gleam)
+[`http_events.gleam`](../apps/albedo/src/albedo/http/events/http_events.gleam)
 subscribes through the bounded
-[bus](../apps/albedo/src/albedo/observation/bus.gleam).
+[bus](../apps/albedo/src/albedo/platform/bus/bus.gleam).
 
 A `sessions` follow watches the session list, including child sessions. It sends
 invalidations, not transcripts or duplicate full argument payloads. Its first

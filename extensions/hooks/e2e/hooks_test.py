@@ -6,9 +6,9 @@ lost on the way back across the kernel for calls made inside a cell. The
 helper is a Python process the daemon starts per hook event and the gated
 calls run in the real kernel, so only the assembled system shows them. The
 loop's handling of verdicts is tested in
-apps/albedo/test/albedo/model_loop/hook_verdicts_test.gleam, the command
+apps/albedo/test/albedo/agent/model_loop/hook_verdicts_test.gleam, the command
 runner in test/harness/plugins/hook_command_test.py, and verdict merging in
-packages/albedo_sdk/test/albedo_sdk/hook_test.gleam. Compaction hooks are
+packages/albedo_sdk/test/albedo_sdk/api/hook_test.gleam. Compaction hooks are
 here for the same reason: the helper is asked mid-fold, a session's own
 Python hook crosses the kernel, the extension's table and a kernel restart,
 its question goes to the model over the session's request, and the answers

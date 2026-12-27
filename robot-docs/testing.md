@@ -213,8 +213,8 @@ beams older than the source.
 
 The `kernel_frames` contract checks the kernel link. The daemon's frames come
 from `wire.encode` inside `wire.envelope`
-([wire.gleam](../apps/albedo/src/albedo/kernel/wire.gleam)), and the kernel
-reads them as its link session does with `albedo_link.read_frame` and
+([wire.gleam](../apps/albedo/src/albedo/kernel/protocol/wire.gleam)), and the
+kernel reads them as its link session does with `albedo_link.read_frame` and
 `albedo_protocol.parse_incoming`. The kernel's packets come from `albedo_link`
 and are read by `wire.decode` and `frame.read`. The contract checks four rules:
 
@@ -230,7 +230,7 @@ and are read by `wire.decode` and `frame.read`. The contract checks four rules:
 ### `similarity`
 
 The `similarity` contract checks that
-[`similarity.at_least`](../apps/albedo/src/albedo/model_loop/similarity.gleam)
+[`similarity.at_least`](../apps/albedo/src/albedo/agent/model_loop/similarity.gleam)
 matches `difflib.SequenceMatcher(None, a, b).ratio() >= threshold`, autojunk
 included, at and on either side of each pair's ratio. Repetition detection
 depends on that ratio.
@@ -267,7 +267,7 @@ units.
 ### `pairing_addresses`
 
 The `pairing_addresses` contract checks the pairing addresses the daemon accepts
-([pairing.gleam](../apps/albedo/src/albedo/lifecycle/pairing.gleam)) across
+([pairing.gleam](../apps/albedo/src/albedo/http/iroh/pairing.gleam)) across
 every component that parses them. Its Python side,
 [pairing_addresses_test.py](../test/contract/pairing_addresses_test.py),
 generates web addresses and relays. The daemon peer returns both its policy
@@ -574,10 +574,10 @@ settings in the shared home would fail other modules' preparations at random.
 No module may write settings in the shared home. Instead, a module that saves
 settings must give itself a private home. Pass a temporary directory as the
 `home` argument, as
-[configuration_test](../apps/albedo/test/albedo/session/configuration_test.gleam)
+[configuration_test](../apps/albedo/test/albedo/session/settings/configuration_test.gleam)
 and [turn_harness](../apps/albedo/test/albedo/support/turn_harness.gleam) do, or
 run in a disposable VM with its own `ALBEDO_HOME`, as
-[settings_update_test](../apps/albedo/test/albedo/settings/settings_update_test.gleam)
+[settings_update_test](../apps/albedo/test/albedo/platform/settings/settings_update_test.gleam)
 does for code that reads only the environment. Do not change `ALBEDO_HOME` or
 `HOME` in the shared VM.
 
@@ -610,7 +610,7 @@ those failures. A passing run prints these lines, each from the named test:
   expire.
 - `owner_lost` with `kernel ownership cleanup was not confirmed` comes from
   tests that end a kernel's owner, including `owner_loss_*` in
-  [owner_supervision_test](../apps/albedo/test/albedo/kernel/owner_supervision_test.gleam)
+  [owner_supervision_test](../apps/albedo/test/albedo/kernel/process/owner_supervision_test.gleam)
   and `runtime_killed_with_a_queued_reload_result_retires_the_kernel_test` in
   [runtime_ownership_test](../apps/albedo/test/albedo/runtime/runtime_ownership_test.gleam).
   Only the owner can forget the kernel's record. The last test also prints
@@ -628,8 +628,8 @@ those failures. A passing run prints these lines, each from the named test:
   which end a stand-in `sleep` process on purpose.
 - `notes: scripted failure` comes from
   `notes_follow_what_each_compaction_evicted_test` in
-  [notes_test](../apps/albedo/test/albedo/composition/notes_test.gleam), whose
-  summarizer fails some rewrites on purpose.
+  [notes_test](../apps/albedo/test/albedo/assembly/composition/history/notes_test.gleam),
+  whose summarizer fails some rewrites on purpose.
 
 The list above covers the expected listener, kernel lifecycle, and notes
 reports. When one of them comes from a different test, or a new report appears,
@@ -666,7 +666,7 @@ A move from the reference to this daemon is the supported path. The scenario
 finishes the checklist, then verifies the carried data and runs a cell and a
 turn on the target. A move to an older target across a schema change must be
 refused; the target's column check is tested in process by
-[move_preflight_test](../apps/albedo/test/albedo/transfer/move_preflight_test.gleam)
+[move_preflight_test](../apps/albedo/test/albedo/records/transfer/move_preflight_test.gleam)
 and `transfer_check_test`.
 
 The rules these scenarios check are in

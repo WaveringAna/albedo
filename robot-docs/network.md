@@ -4,7 +4,7 @@ The `network` settings section sends outbound connections directly or through a
 named proxy, for everything or per service.
 [`sdk/network`](../packages/albedo_sdk/src/albedo_sdk/network.gleam) declares
 the section, parses its values, and resolves a service's route.
-[`core_settings`](../apps/albedo/src/albedo/settings/core_settings.gleam)
+[`core_settings`](../apps/albedo/src/albedo/platform/settings/core_settings.gleam)
 registers the section beside the daemon's other sections, so `/config` lists it
 under Tools. Outbound routing is separate from the inbound
 [OpenAI-compatible proxy](../extensions/proxy/README.md).
@@ -93,8 +93,8 @@ caller's route through `carried`, which is also the `carry` callback in
 
 `connection_options()` combines the active route with Albedo's trusted roots
 into connection options. Core's
-[trust policy](../apps/albedo/src/albedo/network/trust.gleam) starts with the OS
-store, drops blocked roots, and lends the remaining roots through
+[trust policy](../apps/albedo/src/albedo/platform/network/trust.gleam) starts
+with the OS store, drops blocked roots, and lends the remaining roots through
 [host resources](runtime.md#host-resources), which `connection_options()` reads
 each time a connection opens. `transport()` adds the provider budget cap to
 those options for the stream pump

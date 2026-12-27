@@ -1,7 +1,8 @@
 # Provider requests
 
 The daemon records provider attempts separately from the conversation
-transcript. [`requests.gleam`](../apps/albedo/src/albedo/storage/requests.gleam)
+transcript.
+[`requests.gleam`](../apps/albedo/src/albedo/records/storage/requests.gleam)
 owns the row schema, prefix hashing, recording, and queries.
 [`sdk/request_history`](../packages/albedo_sdk/src/albedo_sdk/request_history.gleam)
 owns the `Prefix` value type and the selection of a session's latest completed
@@ -11,12 +12,12 @@ bodies.
 ## Turn stream metrics
 
 When [metrics are enabled](../docs/daemon-lifecycle.md#prometheus-metrics), the
-[model loop](../apps/albedo/src/albedo/model_loop/loop.gleam) counts each Turn
-call to `upstream.stream`, including each retry. Account rotation and socket
-resends inside a call share its attempt. Auxiliary requests, proxy traffic and
-external agents are outside this population. The only protocol labels are
-`api_protocol="responses"` and `api_protocol="chat_completions"`. They identify
-API compatibility.
+[model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) counts each
+Turn call to `upstream.stream`, including each retry. Account rotation and
+socket resends inside a call share its attempt. Auxiliary requests, proxy
+traffic and external agents are outside this population. The only protocol
+labels are `api_protocol="responses"` and `api_protocol="chat_completions"`.
+They identify API compatibility.
 
 - `albedo_session_model_attempt_starts_total` counts calls that reached the
   stream after the restart and publication checks.
@@ -60,7 +61,7 @@ contain reported usage, cost, stream observations, and response identifiers.
 Kinds include turn, summarizer, background, title, and side calls. `outcome`
 bounds HTTP and provider error details to 2,000 text scalars before adding a
 truncation marker. See
-[`Call`, `outcome`, and `record`](../apps/albedo/src/albedo/storage/requests.gleam).
+[`Call`, `outcome`, and `record`](../apps/albedo/src/albedo/records/storage/requests.gleam).
 
 A turn an [external agent](acp-client.md#usage-and-context) runs sends no
 request of Albedo's. Each prompt the agent answers is still one `turn` row, and
@@ -76,7 +77,7 @@ kept. Missing cost adds nothing.
 
 ## Prefix identity
 
-[`prefix`](../apps/albedo/src/albedo/storage/requests.gleam) hashes the
+[`prefix`](../apps/albedo/src/albedo/records/storage/requests.gleam) hashes the
 instructions and tool definitions as the request head. It records the projected
 input count and, when projection replaces history, the count replaced and a hash
 of the replacement. `direct_prefix` describes calls outside session projection
@@ -122,28 +123,28 @@ carries none, so a request derived from it cannot join the conversation.
 
 ## Reading requests and usage
 
-[`page`](../apps/albedo/src/albedo/storage/requests.gleam) reads session rows
-with an ID cursor and time filter. `requests.last_turn` reads the latest
+[`page`](../apps/albedo/src/albedo/records/storage/requests.gleam) reads session
+rows with an ID cursor and time filter. `requests.last_turn` reads the latest
 completed turn row whose transcript sequence is attached, with the background
 calls that repeated its prefix. It selects that turn through the same statement
 as the narrower `request_history.last_turn` that extensions use, which reads it
 through core's `Requests` operations
 ([core table operations](extensions.md#core-table-operations)). The
-[session HTTP handler](../apps/albedo/src/albedo/http/http_sessions.gleam)
+[session HTTP handler](../apps/albedo/src/albedo/http/sessions/http_sessions.gleam)
 exposes the request listing. The
-[usage-hours migration](../apps/albedo/src/albedo/storage/migrations/usage_hours.gleam)
+[usage-hours migration](../apps/albedo/src/albedo/records/storage/migrations/usage_hours.gleam)
 defines an insert trigger that aggregates calls, errors, and token counts by
 hour, profile, provider, account, model, and kind. See [quota](quota.md) for
 separately polled provider readings.
 
 ## Usage totals
 
-[`usage_hours.summary`](../apps/albedo/src/albedo/usage/usage_hours.gleam) reads
-hourly aggregates into day totals and per-profile, provider, account, and model
-summaries. It reports when its model or account lists are truncated. Day totals
-include all matching aggregate rows, including rows omitted from those lists.
-These are totals of recorded usage, not an independent measurement of provider
-billing.
+[`usage_hours.summary`](../apps/albedo/src/albedo/records/usage/usage_hours.gleam)
+reads hourly aggregates into day totals and per-profile, provider, account, and
+model summaries. It reports when its model or account lists are truncated. Day
+totals include all matching aggregate rows, including rows omitted from those
+lists. These are totals of recorded usage, not an independent measurement of
+provider billing.
 
 ## Token counts
 
@@ -272,7 +273,7 @@ accepted timeout ends the call. When an intervening attempt breaks after
 streaming output, the resumed call carries forward both the attempt number and
 the accepted-timeout count. A successful response starts a fresh budget for the
 next model step. See
-[`retry_stream` and `go_on`](../apps/albedo/src/albedo/model_loop/loop.gleam).
+[`retry_stream` and `go_on`](../apps/albedo/src/albedo/agent/model_loop/loop.gleam).
 
 ## Transport
 
@@ -330,10 +331,10 @@ traffic take
 [`network_context.connection_options`](../packages/albedo_sdk/src/albedo_sdk/network_context.gleam),
 directly or inside its `transport`, combining the calling process's
 [outbound route](network.md) with the roots kept by Albedo's
-[trust policy](../apps/albedo/src/albedo/network/trust.gleam) (lent by the host
-through [host resources](runtime.md#host-resources)). Do not open Albedo's
-outbound connections with `albedo_http.options()`, which connects directly and
-trusts OTP's store unfiltered.
+[trust policy](../apps/albedo/src/albedo/platform/network/trust.gleam) (lent by
+the host through [host resources](runtime.md#host-resources)). Do not open
+Albedo's outbound connections with `albedo_http.options()`, which connects
+directly and trusts OTP's store unfiltered.
 
 The
 [connection coordinator](../packages/albedo_http/src/albedo_http/connect.gleam)
@@ -438,7 +439,7 @@ and token-count callbacks.
 
 ## Request purpose
 
-[`session_naming.gleam`](../apps/albedo/src/albedo/session/session_naming.gleam)
+[`session_naming.gleam`](../apps/albedo/src/albedo/session/turns/session_naming.gleam)
 sets [`Options.purpose`](../packages/albedo_model/src/albedo_model.gleam) to
 `SessionTitle` so a provider adapter can distinguish title requests from turns
 without using generic JSON overrides. Preserve

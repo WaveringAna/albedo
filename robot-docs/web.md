@@ -262,7 +262,7 @@ when stdout and stderr are both terminals, so `albedo pair > file` draws none.
 `terminalQR` draws the code regardless of window size, and `albedo web` uses it
 too.
 
-The [iroh lifecycle actor](../apps/albedo/src/albedo/lifecycle/iroh.gleam) owns
+The [iroh lifecycle actor](../apps/albedo/src/albedo/http/iroh/iroh.gleam) owns
 the pairing addresses and saves them with the grants in `iroh-grants.json`. The
 addresses are the relay and the web address that invitations open. The web
 address defaults to `https://app.albedo.sh`, and the relay defaults to one the
@@ -286,13 +286,13 @@ daemon.
 
 - **Numeric host labels.** The URL parser in `albedo-iroh` reads a host whose
   last label looks numeric (such as `1.2.3.08`, `a.1.`, or `a.0x1`) as an IPv4
-  address. [`plain_host`](../apps/albedo/src/albedo/lifecycle/pairing.gleam)
+  address. [`plain_host`](../apps/albedo/src/albedo/http/iroh/pairing.gleam)
   therefore accepts such a host only as four decimal octets without leading
   zeros.
 - **Relay validation via helper.** Only the helper's parser knows every host it
   refuses, such as a malformed internationalized name like `xn--0.example`.
   Before saving a relay, the daemon runs `albedo-iroh relay <value>` through
-  [`iroh_relay`](../apps/albedo/src/albedo/lifecycle/iroh_relay.gleam), which
+  [`iroh_relay`](../apps/albedo/src/albedo/http/iroh/iroh_relay.gleam), which
   prints the relay as the helper registers it so the daemon can save that
   spelling. The endpoint returns `iroh_relay_refused` when the helper refuses
   the relay and `iroh_unavailable` when the helper is missing. The check runs
@@ -671,7 +671,7 @@ browser's connection through an orderly retirement:
    immediately.
 
 Staged relay moves follow the invariants documented under "Relay moves" in the
-[iroh actor](../apps/albedo/src/albedo/lifecycle/iroh.gleam).
+[iroh actor](../apps/albedo/src/albedo/http/iroh/iroh.gleam).
 `POST /server/iroh/moves` prepares the move by writing `move <tag> <relay>` to
 the helper, which opens a second endpoint with the same key beside the active
 one and writes `online <tag>` or `offline <tag>` on stdout. The actor then
@@ -721,7 +721,7 @@ sign-in flows.
 
 ### The automatic relay
 
-[`pairing`](../apps/albedo/src/albedo/lifecycle/pairing.gleam) owns the relay
+[`pairing`](../apps/albedo/src/albedo/http/iroh/pairing.gleam) owns the relay
 selection order (`relay_source` as `saved`, `environment`, `automatic`, or
 `unchosen`), `pairing.default_relay` (US East), and `pairing.candidate_relays`
 (n0's four rate-limited public relays). See
@@ -737,7 +737,7 @@ measure.
 
 Both the first invitation and a reset without `ALBEDO_IROH_RELAY`
 (`pairing.Remeasured`) call
-[`iroh_relay.nearest`](../apps/albedo/src/albedo/lifecycle/iroh_relay.gleam),
+[`iroh_relay.nearest`](../apps/albedo/src/albedo/http/iroh/iroh_relay.gleam),
 which runs `albedo-iroh nearest <candidates>` with an 8-second deadline
 (`iroh_relay.nearest_ms`). [`nearest`](../native/iroh/src/nearest.rs) opens one
 throwaway endpoint per candidate and returns the first whose relay connection
@@ -747,7 +747,7 @@ actor never blocks on the network and applies `pairing.enable` or
 
 The pairing actor owns the first invitation's measurement in a separate process,
 as "The first invitation" in
-[`iroh.gleam`](../apps/albedo/src/albedo/lifecycle/iroh.gleam) describes. That
+[`iroh.gleam`](../apps/albedo/src/albedo/http/iroh/iroh.gleam) describes. That
 way, disabling pairing cancels the waiting invitation and a second first
 invitation shares the in-flight measurement. Do not measure for an invitation in
 the HTTP handler, because the actor would not know an invitation is pending and
@@ -942,7 +942,7 @@ states in a browser with fake bindings).
 #### Grant decisions and tests
 
 The daemon makes its pairing decisions in pure functions in
-[`pairing.gleam`](../apps/albedo/src/albedo/lifecycle/pairing.gleam), covering
+[`pairing.gleam`](../apps/albedo/src/albedo/http/iroh/pairing.gleam), covering
 redeeming, revoking, renaming, turning pairing off, recording a connection,
 changing addresses, and admitting a forwarded request. Each function takes the
 grants, any waiting invitation, and clock readings as values. The iroh actor
@@ -951,16 +951,16 @@ reads the clocks, calls the functions, saves the returned state, and restarts
 signer can redeem it again unchanged. A different signer with the live code
 receives `403 iroh_invitation_used`, while every other refusal returns
 `403 iroh_invitation_forbidden` (the daemon checks the code first).
-[`iroh_grants.gleam`](../apps/albedo/src/albedo/storage/iroh_grants.gleam) owns
-the file format for saved grants.
+[`iroh_grants.gleam`](../apps/albedo/src/albedo/records/storage/iroh_grants.gleam)
+owns the file format for saved grants.
 
 Test these decisions with property and model tests in `gleam test`, and do not
 add end-to-end scenarios for them:
 
-- [`pairing_model_test`](../apps/albedo/test/albedo/lifecycle/pairing_model_test.gleam)
+- [`pairing_model_test`](../apps/albedo/test/albedo/lifecycle/pairing/pairing_model_test.gleam)
   replays generated pairing histories against a model, including wall-clock
   jumps, and checks each grant's pairing and last-connected times.
-- [`pairing_configure_test`](../apps/albedo/test/albedo/lifecycle/pairing_configure_test.gleam)
+- [`pairing_configure_test`](../apps/albedo/test/albedo/lifecycle/pairing/pairing_configure_test.gleam)
   covers address changes, ETags, and restarts of `albedo-iroh`.
 - [`iroh_routes_test`](../apps/albedo/test/albedo/http/iroh_routes_test.gleam)
   checks that a paired app reaches pairing management and never reaches
@@ -974,9 +974,9 @@ add end-to-end scenarios for them:
   checks that the CLI builds a link from every accepted web address and that the
   helper reads every accepted relay and candidate relay in the daemon's
   spelling.
-- [`iroh_grants_test`](../apps/albedo/test/albedo/storage/iroh_grants_test.gleam)
+- [`iroh_grants_test`](../apps/albedo/test/albedo/records/storage/iroh_grants_test.gleam)
   checks the `iroh-grants.json` codec.
-- [`iroh_actor_test`](../apps/albedo/test/albedo/lifecycle/iroh_actor_test.gleam)
+- [`iroh_actor_test`](../apps/albedo/test/albedo/lifecycle/pairing/iroh_actor_test.gleam)
   drives the actor with a stand-in `albedo-iroh` to cover effects pure decisions
   cannot observe, such as a paired operation arriving after a revoke.
 
@@ -2194,16 +2194,17 @@ start and end of each turn.
 ## Terminals
 
 The browser's terminal views attach over the WebSocket route in
-[`http_terminals.gleam`](../apps/albedo/src/albedo/http/http_terminals.gleam).
+[`http_terminals.gleam`](../apps/albedo/src/albedo/http/connections/http_terminals.gleam).
 The socket attaches from its first message rather than Mist's `on_init`, because
 Mist closes any socket whose `on_init` takes over 500 ms and a loaded host can
 take longer than that to launch a PTY helper.
 
-The [terminal manager](../apps/albedo/src/albedo/commands/terminals.gleam) is a
-single registered process mapping terminal IDs to workers and allowing at most
-32 terminals. Each worker owns a `python/albedo_pty.py` port, keeps the last 256
-KiB of output for reattachment, and serves attach, resize, input, signal, and
-stop before PTY output.
+The
+[terminal manager](../apps/albedo/src/albedo/records/commands/terminals.gleam)
+is a single registered process mapping terminal IDs to workers and allowing at
+most 32 terminals. Each worker owns a `python/albedo_pty.py` port, keeps the
+last 256 KiB of output for reattachment, and serves attach, resize, input,
+signal, and stop before PTY output.
 
 When the shell exits on its own, the [PTY helper](../python/albedo_pty.py) waits
 for output credit and drains pending bytes before sending the exit frame. A
