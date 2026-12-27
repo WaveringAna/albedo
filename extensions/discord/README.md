@@ -187,9 +187,9 @@ waits on the provider. In `tool` and `send` modes nothing shows while the model
 thinks or writes text, or while a tool runs, and typing stops when the request's
 call is sent. A bot that starts while its session's turn is already running (the
 stored stage is `model` or `tool`) starts preparing, so the turn's later output
-still shows typing. A turn that ends drops the letters it read, answered or
-not, so a later turn does not show typing for them. The setting is reread on
-the manager's tick, as `discord.debounceMs` is.
+still shows typing. A turn that ends drops the letters it read, answered or not,
+so a later turn does not show typing for them. The setting is reread on the
+manager's tick, as `discord.debounceMs` is.
 [`typing.gleam`](src/albedo_ext_discord/typing.gleam) decides which channels are
 due; the manager hears turns through its managed `observe` contribution.
 
