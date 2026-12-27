@@ -5,6 +5,7 @@
 //// provider that answers whole, or not right after the first output.
 
 import albedo/agent/context/provider_request
+import albedo/agent/model_loop/faults
 import albedo/agent/model_loop/history_prefix
 import albedo/agent/model_loop/loop
 import albedo/agent/model_loop/repetition
@@ -477,7 +478,7 @@ fn fixture_loop(
     0,
     fn(_) { Ok([]) },
     0,
-    0,
+    faults.none,
     fn() { Ok(loop.Unchanged) },
     fn() { turn.quieted(stop) },
     fn() { turn.quieted(stop) },

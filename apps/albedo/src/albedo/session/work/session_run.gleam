@@ -1,6 +1,7 @@
 //// The worker executes model/tool work; the session actor owns its protocol.
 
 import albedo/agent/acp_client/keeper
+import albedo/agent/model_loop/faults
 import albedo/agent/model_loop/history_prefix
 import albedo/agent/model_loop/loop
 import albedo/agent/model_loop/repetition
@@ -711,7 +712,7 @@ fn turn_loop(
     0,
     salvage_fn(owner, ledger, run_id, messages, waiting: 10_000),
     0,
-    0,
+    faults.none,
     refresh_fn(owner, run_id, messages, stop),
     fn() { exclusive || turn.quieted(stop) },
     fn() { turn.quieted(stop) },

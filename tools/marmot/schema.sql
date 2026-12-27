@@ -779,6 +779,7 @@ CREATE INDEX cell_host_media_session ON cell_host_media(session);
 CREATE INDEX cells_images ON cells(session) WHERE payload IS NOT NULL AND instr(payload,CAST('stored_data' AS BLOB))>0;
 CREATE INDEX cells_parent ON cells(parent) WHERE parent IS NOT NULL;
 CREATE INDEX cells_session ON cells(session);
+CREATE INDEX cells_unfinished ON cells(session) WHERE status='saved' AND started=1;
 CREATE INDEX checklist_items_session
   ON checklist_items(session, done, id);
 CREATE INDEX continuation_markers_session ON continuation_markers(session,seq);

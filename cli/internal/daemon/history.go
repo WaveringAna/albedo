@@ -221,6 +221,7 @@ func historyEntryEvent(entry historyEntry) (StreamEvent, error) {
 		event.Speaker = wire.Mail.SenderLabel
 		event.MailKind = wire.Mail.Kind
 		event.SenderSessionID = value(wire.Mail.SenderSessionID)
+		event.MailAnswer = wire.Mail.Answer
 	}
 	keep, err := applyHistoryEntryKind(&event, wire)
 	if err != nil || !keep {

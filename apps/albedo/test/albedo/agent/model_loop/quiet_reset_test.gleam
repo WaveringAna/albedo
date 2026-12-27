@@ -3,6 +3,7 @@
 //// `quieted` in isolation without provider retry plumbing.
 
 import albedo/agent/context/provider_request
+import albedo/agent/model_loop/faults
 import albedo/agent/model_loop/loop
 import albedo/agent/model_loop/repetition
 import albedo/kernel/execution/result_view
@@ -269,7 +270,7 @@ fn quiet_loop(
     0,
     fn(_) { Ok([]) },
     0,
-    0,
+    faults.none,
     fn() { Ok(loop.Unchanged) },
     fn() { turn.quieted(stop) },
     fn() { turn.quieted(stop) },

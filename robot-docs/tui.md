@@ -209,6 +209,15 @@ notice text in [`run.py`](../python/bindings/execution/albedo_plugins/run.py),
 kernel's cell announcement changes. A line neither client can read leaves its
 note unfolded.
 
+Mail from a child of this session folds to `received mail from <name>`, and a
+click opens the letter. Letters from other agents, webhooks and outside channels
+stay open. `fromSubagent` in
+[`render.go`](../cli/internal/tui/chat/transcript/render.go) recognizes a child
+by the letter's `answer` flag or by its place in the started sessions above. The
+web client folds the same letters by `agentBubbleRole` in
+[`mailRole.ts`](../web/src/lib/chat/mailRole.ts), which also covers the
+children's own children.
+
 [`composer.go`](../cli/internal/tui/composer.go) parses shell input, submits
 commands through the daemon client, and updates their output in chat. Only one
 shell card retains expanded output. Closing the card or expanding another one

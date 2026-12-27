@@ -36,12 +36,14 @@ type Entry struct {
 	ToolTrace    *daemon.ToolTrace
 	ShellCommand *daemon.ShellCommand
 	// Skill is the skill a user's slash activation loaded.
-	Skill               *daemon.SkillLoad
-	MessageID           string
-	ID                  string
-	Source              daemon.InputSource
-	MailKind            string
-	SenderSessionID     string
+	Skill           *daemon.SkillLoad
+	MessageID       string
+	ID              string
+	Source          daemon.InputSource
+	MailKind        string
+	SenderSessionID string
+	// MailAnswer marks a child's answer to its parent.
+	MailAnswer          bool
 	shellExpandedOutput string
 	NoteOrigin          string
 	Speaker             string
@@ -339,7 +341,7 @@ func (entry *Entry) ApplyCanonicalEvent(evt daemon.StreamEvent) {
 	switch evt.Type {
 	case daemon.EventUser:
 		entry.Speaker, entry.Source = inputSpeaker(evt), evt.Source
-		entry.MailKind, entry.SenderSessionID = evt.MailKind, evt.SenderSessionID
+		entry.MailKind, entry.SenderSessionID, entry.MailAnswer = evt.MailKind, evt.SenderSessionID, evt.MailAnswer
 		entry.Text = evt.Text
 	case daemon.EventMessage, daemon.EventThinking:
 		entry.Text = evt.Text

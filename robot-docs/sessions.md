@@ -251,11 +251,14 @@ bytes are one unit of at most 64 bytes repeated. `text` is a setting in the
 `repetition` section, 2048 by default, and `-1` turns the watch off. Call
 arguments are not watched, because code and data may repeat on purpose.
 
-The stopped call fails with `types.Looped` and follows the path of a stream that
-broke: `retry_stream` spends an attempt on it, salvage commits what it wrote,
-repeats included, and the turn goes on from there. Its note tells the model not
-to continue the repeated text, where the note for a broken stream asks it to
-continue (`model_request.cut_off`).
+The stopped call fails with `types.Looped`. The first one of a step is dropped
+whole and `retry_stream` sends the same request again: none of its calls had
+run, and a model that reads a page of its own repeats in every later request may
+start on another. A second one follows the path of a stream that broke. Salvage
+commits what it wrote, up to the first copy of the repeated text
+(`runaway.trim`), and its note tells the model not to continue that text, where
+the note for a broken stream asks it to continue (`model_request.cut_off`).
+Salvage trims the same way when a stop or a failure ends the turn on repeats.
 
 ### Status phase and safety halts
 

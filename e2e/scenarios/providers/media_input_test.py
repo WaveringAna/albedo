@@ -401,6 +401,9 @@ def test_uploaded_clips_are_served_and_reload_after_a_restart() -> None:
                 assert response.read() == WEBM
 
         app.restart()
+        with app.api(f"/sessions/{session}/media") as response:
+            held = json.load(response)["clips_held"]
+        assert held == len(WEBM_DATA) + len(LONG_MP3_DATA)
         app.prompt(session, "once more").close()
         app.idle(session)
         assert inline(asking(provider, "once more")[-1]) == [

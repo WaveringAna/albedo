@@ -1,15 +1,19 @@
 //// A turn under a strategy with a horizon reads only the rows from its cut
-//// once the session holds the prefix before it (`session_history.opening`).
-//// Defects: the tail read from the wrong row, the tail projected unlike the
-//// whole history (another provider's replies merged across the cut, rows
-//// without a provider, a result whose call is before the cut), a prefix held
-//// when its tail does not read the same alone, and the whole history read
-//// back wrong. Transcripts with repeated, interleaved and cross-provider rows
-//// are committed to a store and read every way at every user row.
+//// once the session holds the prefix before it (`session_history.opening`),
+//// and after a fold moves the cut to a later user row it reads from the
+//// earlier cut on and extends the held prefix to the new one. Defects: the
+//// tail read from the wrong row, the tail projected unlike the whole history
+//// (another provider's replies merged across the cut, rows without a
+//// provider, a result whose call is before the cut), a prefix held when its
+//// tail does not read the same alone, an extended prefix unlike the one a
+//// whole read holds, and the whole history read back wrong. Transcripts with
+//// repeated, interleaved and cross-provider rows are committed to a store
+//// and read every way at every user row.
 
 import albedo/agent/context/preparation
 import albedo/agent/model_loop/history_prefix
 import albedo/records/history/conversation
+import albedo/records/history/profile_names
 import albedo/runtime/services/core_store
 import albedo/session/history/session_history
 import albedo/support/store_fixture
@@ -147,14 +151,7 @@ pub fn a_held_prefix_reads_what_the_whole_history_does_model_test() -> Nil {
     )
   }
   use upper <- skip_refused(commit(before))
-  let assert Ok(rows) = conversation.load_entries_through(ledger, "s", upper)
-  let users =
-    list.filter_map(rows, fn(row) {
-      case row.input, row.source {
-        types.User(_), Some(transcript.SourceRef(_, seq)) -> Ok(seq)
-        _, _ -> Error(Nil)
-      }
-    })
+  let users = user_rows(ledger, upper)
   case list.drop(users, pick % int.max(list.length(users), 1)) {
     [] -> Nil
     [cut, ..] -> {
@@ -174,8 +171,80 @@ pub fn a_held_prefix_reads_what_the_whole_history_does_model_test() -> Nil {
           let assert Ok(other) = open("q", upper, Some(cut), Some(prefix))
           let assert Ok(whole_other) = open("q", upper, None, None)
           check_opening(other, whole_other)
+          // A fold moves the cut to a later user row.
+          case held.prefix {
+            None -> Nil
+            Some(prefix) ->
+              check_extended(
+                ledger,
+                upper,
+                "p",
+                types.ChatCompletions,
+                prefix,
+                cut,
+                pick,
+              )
+          }
         }
       }
+    }
+  }
+}
+
+/// The prefix held at `cut`, opened at a user row after it, is the prefix a
+/// whole read holds there, and its window stands for the same history.
+fn check_extended(
+  ledger: store.Store,
+  upper: Int,
+  provider: String,
+  protocol: types.Protocol,
+  prefix: history_prefix.Prefix,
+  cut: Int,
+  pick: Int,
+) -> Nil {
+  let later =
+    user_rows(ledger, upper)
+    |> list.filter(fn(seq) { seq > cut })
+  case list.drop(later, pick % int.max(list.length(later), 1)) {
+    [] -> Nil
+    [later, ..] -> {
+      let assert Ok(extended) =
+        session_history.opening(
+          ledger,
+          "s",
+          provider,
+          protocol,
+          upper,
+          Some(later),
+          Some(prefix),
+        )
+      let assert Ok(fresh) =
+        session_history.opening(
+          ledger,
+          "s",
+          provider,
+          protocol,
+          upper,
+          Some(later),
+          None,
+        )
+      case extended.prefix, fresh.prefix {
+        Some(extended), Some(fresh) -> {
+          assert extended == fresh
+        }
+        _, _ -> Nil
+      }
+      let assert Ok(whole) =
+        session_history.opening(
+          ledger,
+          "s",
+          provider,
+          protocol,
+          upper,
+          None,
+          None,
+        )
+      check_opening(extended, whole)
     }
   }
 }
@@ -206,6 +275,17 @@ fn skip_refused(committed: Result(Int, String), next: fn(Int) -> Nil) -> Nil {
     Ok(upper) -> next(upper)
     Error(_) -> Nil
   }
+}
+
+/// The seqs of the user rows through `upper`.
+fn user_rows(ledger: store.Store, upper: Int) -> List(Int) {
+  let assert Ok(rows) = conversation.load_entries_through(ledger, "s", upper)
+  list.filter_map(rows, fn(row) {
+    case row.input, row.source {
+      types.User(_), Some(transcript.SourceRef(_, seq)) -> Ok(seq)
+      _, _ -> Error(Nil)
+    }
+  })
 }
 
 fn store() -> store.Store {
@@ -405,6 +485,245 @@ pub fn an_image_fit_after_the_cut_retires_the_prefix_test() -> Nil {
       [sqlight.int(upper)],
     )
   assert reopen(ledger, upper, cut, prefix).window == None
+}
+
+/// The opening at `later`, the newest user row, with `prefix` held at an
+/// earlier cut: the prefix a whole read holds there, over the same history.
+fn check_whole(
+  ledger: store.Store,
+  upper: Int,
+  later: Int,
+  prefix: history_prefix.Prefix,
+  provider: String,
+  protocol: types.Protocol,
+) -> session_history.Opening {
+  let assert Ok(opened) =
+    session_history.opening(
+      ledger,
+      "s",
+      provider,
+      protocol,
+      upper,
+      Some(later),
+      Some(prefix),
+    )
+  let assert Ok(fresh) =
+    session_history.opening(
+      ledger,
+      "s",
+      provider,
+      protocol,
+      upper,
+      Some(later),
+      None,
+    )
+  let assert Ok(whole) =
+    session_history.opening(ledger, "s", provider, protocol, upper, None, None)
+  assert opened.prefix == fresh.prefix
+  check_opening(opened, whole)
+  opened
+}
+
+/// The newest user row through `upper`.
+fn newest_user(ledger: store.Store, upper: Int) -> Int {
+  let assert Ok(seq) = list.last(user_rows(ledger, upper))
+  seq
+}
+
+/// The turn after a fold adds only the rows between the two cuts. A row
+/// deleted behind the rewrite log's back is still counted, where a whole read
+/// would miss it.
+pub fn a_later_cut_reads_no_row_before_the_earlier_one_test() -> Nil {
+  let ledger = store()
+  let #(cut, _, prefix) =
+    held(ledger, [types.User("first"), types.Assistant("a")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let upper = append(ledger, [types.User("next")])
+  let assert Ok(_) =
+    store_fixture.write(ledger, "DELETE FROM transcript WHERE seq=?", [
+      sqlight.int(cut - 2),
+    ])
+  let assert Ok(_) =
+    store_fixture.write(ledger, "DELETE FROM transcript_rewrites", [])
+  let assert Some(window) =
+    reopen(ledger, upper, newest_user(ledger, upper), prefix).window
+  assert history_prefix.count(window) == 4
+}
+
+/// Another profile reads the rows before the earlier cut differently, so
+/// they are read again under it.
+pub fn another_profile_at_a_later_cut_reads_everything_test() -> Nil {
+  let ledger = store()
+  let #(_, _, prefix) =
+    held(ledger, [types.User("old"), call("c1")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let upper = append(ledger, [types.User("next")])
+  let opened =
+    check_whole(
+      ledger,
+      upper,
+      newest_user(ledger, upper),
+      prefix,
+      "q",
+      types.ChatCompletions,
+    )
+  assert opened.prefix != Some(prefix)
+}
+
+/// Another protocol reads the rows before the earlier cut differently, so
+/// they are read again under it.
+pub fn another_protocol_at_a_later_cut_reads_everything_test() -> Nil {
+  let ledger = store()
+  let #(_, _, prefix) =
+    held(ledger, [types.User("old"), call("c1")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let upper = append(ledger, [types.User("next")])
+  let opened =
+    check_whole(
+      ledger,
+      upper,
+      newest_user(ledger, upper),
+      prefix,
+      "p",
+      types.Responses,
+    )
+  assert opened.prefix != Some(prefix)
+}
+
+/// `q` taking the name `p` retires the rows tagged `p` and hands it the rows
+/// tagged `q`, so the rows before the earlier cut read differently.
+pub fn a_rename_at_a_later_cut_reads_everything_test() -> Nil {
+  let ledger = store()
+  let assert Ok(_) =
+    conversation.commit_from(
+      ledger,
+      "s",
+      [call("c1"), call("c2")],
+      session_info.Idle,
+      Some("q"),
+    )
+  let cut = append(ledger, [types.User("old")]) + 1
+  let upper = append(ledger, [types.User("task"), types.Assistant("done")])
+  let assert Ok(session_history.Opening(prefix: Some(prefix), ..)) =
+    session_history.opening(
+      ledger,
+      "s",
+      "p",
+      types.ChatCompletions,
+      upper,
+      Some(cut),
+      None,
+    )
+  let assert Ok(_) = profile_names.rename_provider(ledger, "q", "p")
+  let upper = append(ledger, [types.User("next")])
+  let opened =
+    check_whole(
+      ledger,
+      upper,
+      newest_user(ledger, upper),
+      prefix,
+      "p",
+      types.ChatCompletions,
+    )
+  assert opened.prefix != Some(prefix)
+}
+
+/// Rows traded before the earlier cut since the prefix was held: their
+/// newest is another one now, so everything is read again.
+pub fn rows_moved_before_the_earlier_cut_read_everything_test() -> Nil {
+  let ledger = store()
+  let #(cut, _, prefix) =
+    held(ledger, [types.User("aa"), types.Assistant("bb")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let upper = append(ledger, [types.User("next")])
+  let assert Ok(_) =
+    conversation.move_rows(ledger, "s", [
+      #(cut - 2, cut - 1),
+      #(cut - 1, cut - 2),
+    ])
+  let opened =
+    check_whole(
+      ledger,
+      upper,
+      newest_user(ledger, upper),
+      prefix,
+      "p",
+      types.ChatCompletions,
+    )
+  assert opened.prefix != Some(prefix)
+}
+
+/// An image fit stored from the earlier cut on swaps the images of every
+/// row before it, the held prefix's newest too.
+pub fn an_image_fit_after_the_earlier_cut_reads_everything_test() -> Nil {
+  let ledger = store()
+  let #(_, _, prefix) =
+    held(ledger, [types.User("first")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let upper = append(ledger, [types.User("next")])
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "UPDATE transcript SET row_class='image_fit' WHERE seq=?",
+      [sqlight.int(upper)],
+    )
+  let opened =
+    check_whole(
+      ledger,
+      upper,
+      newest_user(ledger, upper),
+      prefix,
+      "p",
+      types.ChatCompletions,
+    )
+  assert opened.window == None
+}
+
+/// A result after the later cut answers a call before the earlier one, where
+/// the whole history settles it.
+pub fn a_result_answering_a_call_before_the_earlier_cut_test() -> Nil {
+  let ledger = store()
+  let #(_, _, prefix) =
+    held(ledger, [types.User("first"), call("c1")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let upper =
+    append(ledger, [types.User("next"), types.ToolOutput("c1", "late", [])])
+  let opened =
+    check_whole(
+      ledger,
+      upper,
+      newest_user(ledger, upper),
+      prefix,
+      "p",
+      types.ChatCompletions,
+    )
+  assert opened.prefix != Some(prefix)
+}
+
+/// A cut before the held prefix's own, as a rewind leaves it, reads
+/// everything.
+pub fn a_cut_before_the_held_one_reads_everything_test() -> Nil {
+  let ledger = store()
+  let #(cut, upper, prefix) =
+    held(ledger, [types.User("first"), types.User("second")], [
+      types.User("task"),
+      types.Assistant("done"),
+    ])
+  let opened =
+    check_whole(ledger, upper, cut - 1, prefix, "p", types.ChatCompletions)
+  assert opened.prefix != Some(prefix)
 }
 
 /// A result read before any call of its id in the tail answers a call before

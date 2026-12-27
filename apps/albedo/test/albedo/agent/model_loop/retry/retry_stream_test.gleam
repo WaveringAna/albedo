@@ -4,14 +4,16 @@
 //// provider accepted and then went silent on more than once in a step
 //// (including after a salvaged attempt), the wrong number of attempts, waits
 //// that do not double from 250 ms, sleeping or retrying after the run was
-//// cancelled, and losing salvaged output. Each needs a provider that fails in
+//// cancelled, losing salvaged output, and keeping the first answer that looped
+//// or dropping a later one. Each needs a provider that fails in
 //// a chosen order. The end-to-end versions waited out real socket timeouts
 //// and backoff; here the provider, the publisher, and the sleep are scripted
 //// and every call is recorded, so the whole trace is compared with a model
 //// written from the ladder's documentation: eight attempts, waits doubling
-//// from 250 ms, one more go for an accepted timeout, and a salvaged attempt
-//// resuming instead of retrying.
+//// from 250 ms, one more go for an accepted timeout, a salvaged attempt
+//// resuming instead of retrying, and a first loop asked again from scratch.
 
+import albedo/agent/model_loop/faults.{type Faults, Faults}
 import albedo/agent/model_loop/loop.{Answered, Resumed}
 import albedo/observation/events as view
 import albedo_model as types
@@ -46,7 +48,7 @@ type Effect {
 
 type Outcome {
   AnsweredAt(attempt: Int)
-  ResumedAt(next: Int, accepted_timeouts: Int)
+  ResumedAt(next: Int, faults: Faults)
   Failed(types.Error)
 }
 
@@ -92,7 +94,7 @@ type Case {
   Case(
     script: List(Step),
     first: Int,
-    accepted_timeouts: Int,
+    faults: Faults,
     /// The retry notice for this attempt finds the run cancelled.
     cancel_at: Int,
   )
@@ -102,7 +104,7 @@ fn case_() -> Generator(Case) {
   qcheck.map4(
     qcheck.generic_list(step(), qcheck.bounded_int(0, 10)),
     qcheck.bounded_int(1, 3),
-    qcheck.bounded_int(0, 1),
+    qcheck.map2(qcheck.bounded_int(0, 1), qcheck.bool(), Faults),
     qcheck.bounded_int(1, 14),
     Case,
   )
@@ -135,38 +137,51 @@ fn accepted(error: types.Error) -> Bool {
   }
 }
 
+/// The step's faults after `error`, and whether the answer it ended is dropped.
+fn faulted(faults: Faults, error: types.Error) -> #(Faults, Bool) {
+  let looped = error == types.Looped
+  let silent = case accepted(error) {
+    True -> faults.accepted_timeouts + 1
+    False -> faults.accepted_timeouts
+  }
+  #(Faults(silent, faults.looped || looped), looped && !faults.looped)
+}
+
 /// The model of the ladder: the effects in order and the outcome.
 fn model(case_: Case) -> #(List(Effect), Outcome) {
-  model_loop(case_, case_.first, case_.accepted_timeouts, [])
+  model_loop(case_, case_.first, case_.faults, [])
 }
 
 fn model_loop(
   case_: Case,
   attempt: Int,
-  silent: Int,
+  faults: Faults,
   effects: List(Effect),
 ) -> #(List(Effect), Outcome) {
   let effects = [Ran(attempt), ..effects]
   case at(case_.script, attempt - case_.first) {
     Error(Nil) | Ok(Succeeds) -> #(list.reverse(effects), AnsweredAt(attempt))
     Ok(Fails(error, salvage)) -> {
-      let silent = case accepted(error) {
-        True -> silent + 1
-        False -> silent
-      }
-      case attempt < 8 && transient(error) && silent <= 1 {
+      let #(faults, dropped) = faulted(faults, error)
+      case attempt < 8 && transient(error) && faults.accepted_timeouts <= 1 {
         False -> #(list.reverse(effects), Failed(error))
         True -> {
           let assert Ok(delay) = at(waits, attempt - 1)
-          let effects = [Published(attempt + 1, delay), Salvaged, ..effects]
+          let effects = case dropped {
+            True -> effects
+            False -> [Salvaged, ..effects]
+          }
+          let effects = [Published(attempt + 1, delay), ..effects]
           case case_.cancel_at == attempt + 1 {
             True -> #(list.reverse(effects), Failed(types.Cancelled))
             False -> {
               let effects = [Slept(delay), Reset(attempt), ..effects]
               case salvage {
-                Kept -> #(list.reverse(effects), ResumedAt(attempt + 1, silent))
-                Nothing | SalvageFails ->
-                  model_loop(case_, attempt + 1, silent, effects)
+                Kept if !dropped -> #(
+                  list.reverse(effects),
+                  ResumedAt(attempt + 1, faults),
+                )
+                _ -> model_loop(case_, attempt + 1, faults, effects)
               }
             }
           }
@@ -179,7 +194,7 @@ fn model_loop(
 fn run(case_: Case) -> #(List(Effect), Outcome) {
   let effects = process.new_subject()
   let record = fn(effect) { process.send(effects, effect) }
-  // The attempt that just failed, for `salvage` to read.
+  // The attempts that failed, for `salvage` to read the last of.
   let failed = process.new_subject()
   let result =
     loop.retry_stream(
@@ -204,7 +219,7 @@ fn run(case_: Case) -> #(List(Effect), Outcome) {
       fn(attempt) { record(Reset(attempt)) },
       fn(_reason) {
         record(Salvaged)
-        let assert Ok(attempt) = process.receive(failed, 0)
+        let assert Ok(attempt) = list.last(drain(failed, []))
         let assert Ok(Fails(_, salvage)) =
           at(case_.script, attempt - case_.first)
         case salvage {
@@ -215,13 +230,13 @@ fn run(case_: Case) -> #(List(Effect), Outcome) {
       },
       fn(delay) { record(Slept(delay)) },
       case_.first,
-      case_.accepted_timeouts,
+      case_.faults,
     )
   let outcome = observed_outcome(result)
   #(drain(effects, []), outcome)
 }
 
-fn drain(effects: Subject(Effect), acc: List(Effect)) -> List(Effect) {
+fn drain(effects: Subject(a), acc: List(a)) -> List(a) {
   case process.receive(effects, 0) {
     Ok(effect) -> drain(effects, [effect, ..acc])
     Error(Nil) -> list.reverse(acc)
@@ -237,7 +252,7 @@ pub fn the_retry_ladder_follows_its_documented_policy_test() -> Nil {
 /// seven doubling waits, about 32 s.
 pub fn a_provider_that_never_answers_gets_eight_attempts_test() -> Nil {
   let silent = Fails(types.Timeout(types.AwaitingHeaders, 1000), Nothing)
-  let #(effects, outcome) = run(Case(list.repeat(silent, 9), 1, 0, 0))
+  let #(effects, outcome) = run(Case(list.repeat(silent, 9), 1, faults.none, 0))
   assert outcome == Failed(types.Timeout(types.AwaitingHeaders, 1000))
   assert list.count(effects, is_ran) == 8
   let slept =
@@ -262,19 +277,38 @@ fn is_ran(effect: Effect) -> Bool {
 pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
   let silent = Fails(types.Timeout(types.AwaitingFirstEvent, 1000), Nothing)
   let broken = Fails(types.UnexpectedEnd, Kept)
-  let #(_, outcome) = run(Case([silent, broken], 1, 0, 0))
-  assert outcome == ResumedAt(3, 1)
+  let #(_, outcome) = run(Case([silent, broken], 1, faults.none, 0))
+  assert outcome == ResumedAt(3, Faults(1, False))
   // The resumed call starts with that budget spent.
-  let #(effects, outcome) = run(Case([silent], 3, 1, 0))
+  let #(effects, outcome) = run(Case([silent], 3, Faults(1, False), 0))
   assert outcome == Failed(types.Timeout(types.AwaitingFirstEvent, 1000))
   assert effects == [Ran(3)]
+}
+
+/// The first answer that loops leaves nothing behind and its request is sent
+/// again as it was. The next one is kept, with the note that says what it did.
+pub fn the_first_loop_is_dropped_and_the_second_is_kept_test() -> Nil {
+  let loops = Fails(types.Looped, Kept)
+  let #(effects, outcome) = run(Case([loops, loops], 1, faults.none, 0))
+  assert outcome == ResumedAt(3, Faults(0, True))
+  assert effects
+    == [
+      Ran(1),
+      Published(2, 250),
+      Reset(1),
+      Slept(250),
+      Ran(2),
+      Salvaged,
+      Published(3, 500),
+      Reset(2),
+      Slept(500),
+    ]
 }
 
 fn observed_outcome(result: Result(loop.Attempt(Int), types.Error)) -> Outcome {
   case result {
     Ok(Answered(attempt)) -> AnsweredAt(attempt)
-    Ok(Resumed(kept: k, next:, accepted_timeouts:)) if k == kept ->
-      ResumedAt(next, accepted_timeouts)
+    Ok(Resumed(kept: k, next:, faults:)) if k == kept -> ResumedAt(next, faults)
     Ok(Resumed(..)) -> panic as "resumed without the salvaged output"
     Ok(loop.Restarted) -> panic as "provider retries do not restart for steering"
     Error(error) -> Failed(error)

@@ -540,27 +540,44 @@ def test_a_spill_reads_live_and_a_damaged_one_refuses() -> None:
         assert protected.read_bytes() == b"keep me"
 
 
-def test_pruning_removes_only_expired_spill_files(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # prune_spills names the spill directory; the test restores it.
+def test_pruning_scans_at_most_once_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         albedo_capture.STATE, "spill_dir", albedo_capture.STATE.spill_dir
     )
+    clock = [1_700_000_000.0]
+    monkeypatch.setattr(albedo_capture, "time", SimpleNamespace(time=lambda: clock[0]))
     directory = Path(tempfile.mkdtemp(prefix="albedo-prune-"))
-    old, fresh = directory / "old.txt", directory / "fresh.txt"
-    old.write_text("old")
+    stamp = directory / ".pruned"
+
+    def prunes() -> bool:
+        old = directory / "old.txt"
+        old.write_text("old")
+        os.utime(old, (1, 1))
+        albedo_capture.prune_spills(str(directory))
+        assert albedo_capture.STATE.spill_dir == str(directory)
+        return not old.exists()
+
+    fresh, nested = directory / "fresh.txt", directory / "nested"
     fresh.write_text("fresh")
-    nested = directory / "nested"
+    os.utime(fresh, (clock[0], clock[0]))
     nested.mkdir()
-    (nested / "keep.txt").write_text("keep")
-    now = 1_700_000_000
-    monkeypatch.setattr(albedo_capture, "time", SimpleNamespace(time=lambda: now))
-    stale = now - albedo_capture.SPILL_KEEP - 1
-    os.utime(fresh, (now, now))
-    os.utime(old, (stale, stale))
-    os.utime(nested, (stale, stale))
-    albedo_capture.prune_spills(str(directory))
-    assert not old.exists()
-    assert fresh.read_text() == "fresh"
-    assert (nested / "keep.txt").read_text() == "keep"
+    os.utime(nested, (1, 1))
+    (directory / "loop").symlink_to("loop")
+    assert prunes()
+    assert fresh.exists()
+    assert nested.exists()
+    clock[0] += 24 * 3600 - 1
+    assert not prunes()
+    clock[0] += 1
+    assert prunes()
+    os.utime(stamp, (clock[0] + 60, clock[0] + 60))
+    assert prunes()
+
+    os.utime(fresh, (clock[0] - 60, clock[0] - 60))
+    stamp.unlink()
+    stamp.symlink_to(fresh)
+    assert prunes()
+    assert fresh.stat().st_mtime == clock[0] - 60
+    stamp.unlink()
+    os.mkfifo(stamp)
+    assert prunes()

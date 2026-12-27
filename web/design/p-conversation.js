@@ -65,7 +65,7 @@ export default [
     dont: ['colour a failure without saying what failed and what to do'],
     a11y: [
       'state lines are text, not icons alone',
-      'mail from a subagent or peer says who and how it came',
+      'mail from a peer says who it is from; mail from a subagent folds to one line that says so',
     ],
     tokens: ['--field', '--accent', '--subagent', '--edge', '--danger'],
     live: { demo: [ChatScene, { session: 'bubbles', height: 600 }] },

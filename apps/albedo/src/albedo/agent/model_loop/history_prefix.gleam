@@ -65,6 +65,17 @@ pub fn split(
   }
 }
 
+/// `before`, a prefix cut earlier, and the inputs `piece` splits off before
+/// a later cut, as one prefix over the rows both cover, under `piece`'s key.
+pub fn extended(before: Prefix, piece: Prefix) -> Prefix {
+  Prefix(
+    piece.key,
+    before.count + piece.count,
+    piece.last,
+    set.union(before.cells, piece.cells),
+  )
+}
+
 /// Whether `entry` comes before the cut: a row before it, or what a
 /// projection merged before the cut row's first input.
 fn before_cut(entry: transcript.Entry, cut: Int) -> Bool {

@@ -55,23 +55,23 @@ pub fn oversized_config_is_configured_and_fails_open_without_spawning_helper_tes
   let large_payload = base <> string.repeat(" ", 2_000_000)
 
   // Missing and empty-hook files proceed without starting the helper.
-  assert hooks.evaluate(directory <> "/missing.json", "Stop", "{}")
+  assert hooks.evaluate(directory <> "/missing.json", "Stop", "", "{}")
     == hook.proceed
 
   write_file(path, exact_payload)
   assert hooks.configured(path, "Stop") == False
-  assert hooks.evaluate(path, "Stop", "{}") == hook.proceed
+  assert hooks.evaluate(path, "Stop", "", "{}") == hook.proceed
 
   write_file(path, over_payload)
   assert hooks.configured(path, "Stop") == True
-  assert hooks.evaluate(path, "Stop", "{}")
+  assert hooks.evaluate(path, "Stop", "", "{}")
     == hook.Verdict(..hook.proceed, notes: [
       "hooks failed open: " <> path <> " exceeds 1048576 bytes",
     ])
 
   write_file(path, large_payload)
   assert hooks.configured(path, "Stop") == True
-  assert hooks.evaluate(path, "Stop", "{}")
+  assert hooks.evaluate(path, "Stop", "", "{}")
     == hook.Verdict(..hook.proceed, notes: [
       "hooks failed open: " <> path <> " exceeds 1048576 bytes",
     ])
@@ -115,4 +115,45 @@ pub fn an_overflowed_helper_fails_closed_test() -> Nil {
   assert open.halt == None && open.block == None
   assert hooks.answer(helper.Exited(0, "{\"block\":\"no\"}")).block
     == Some("no")
+}
+
+pub fn a_plain_matcher_skips_what_it_cannot_match_test() -> Nil {
+  let parts = {
+    use name <- list.flat_map(["", "a", "b", "ab"])
+    [
+      #(name, string.contains(_, name)),
+      #("^" <> name, string.starts_with(_, name)),
+      #(name <> "$", string.ends_with(_, name)),
+      #("^" <> name <> "$", fn(subject) { subject == name }),
+    ]
+  }
+  use one <- list.each(parts)
+  use other <- list.each(parts)
+  use subject <- list.each(["", "a", "b", "ab", "aba"])
+  assert hooks.unmatched(group(one.0 <> "|" <> other.0), subject)
+    == !{ one.1(subject) || other.1(subject) }
+}
+
+pub fn only_a_surely_unmatched_event_starts_no_helper_test() -> Nil {
+  let directory = temporary_workspace()
+  let path = directory <> "/hooks.json"
+  let bash = "{\"matcher\":\"^Bash$\"}"
+  use #(groups, starts) <- list.each([
+    #("[" <> bash <> "]", False),
+    #("[" <> bash <> ",{\"matcher\":\"python\"}]", True),
+    #("[" <> bash <> "],\"PreToolUse\":[{}]", True),
+    #("[{}]", True),
+    #("[{\"matcher\":5}]", True),
+    #("[{\"matcher\":\"Bas.\"}]", True),
+  ])
+  write_file(path, "{\"hooks\":{\"PreToolUse\":" <> groups <> "}}")
+  // a started helper fails here, without host resources
+  assert { hooks.evaluate(path, "PreToolUse", "python", "{}") != hook.proceed }
+    == starts
+}
+
+fn group(matcher: String) -> Dynamic {
+  dynamic.properties([
+    #(dynamic.string("matcher"), dynamic.string(matcher)),
+  ])
 }

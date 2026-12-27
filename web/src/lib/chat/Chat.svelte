@@ -445,6 +445,9 @@
     for (const member of family) merged.set(member.id, member);
     return merged;
   });
+  /** What the sender of a message is to this session; null for a person or an outside trigger. */
+  const roleOf = (group: Extract<Group, { kind: 'user' }>) =>
+    agentBubbleRole(group, sessionId, knownSessions);
   // Untracked: what the callback reads must not rerun this, or two chats of
   // one session (a window and the full-screen chat) overwrite each other forever.
   $effect(() => {
@@ -1933,16 +1936,33 @@
             {#if item.key === newFrom}
               <div class="new"><Separator label="new" /></div>
             {/if}
-            {#if group.kind === 'user'}
+            {#if group.kind === 'user' && roleOf(group) === 'subagent'}
+              <details
+                class="note mail"
+                data-entry={group.key}
+                data-block={group.key}
+              >
+                <summary>
+                  <Icon name="chevron-right" size={14} class="chev" />
+                  <span>
+                    received mail from <b>
+                      {group.from?.trim() || 'a subagent'}
+                    </b>
+                  </span>
+                </summary>
+                <div class="user incoming subagent">
+                  <div class="bubble">{@render words(group.text)}</div>
+                  {#if group.at}
+                    <span class="user-foot">{@render sent(group.at)}</span>
+                  {/if}
+                </div>
+              </details>
+            {:else if group.kind === 'user'}
               {@const unseen =
                 group.state === 'sending' || group.state === 'sent'}
-              {@const agentRole = agentBubbleRole(
-                group,
-                sessionId,
-                knownSessions,
-              )}
+              {@const fromAgent = roleOf(group) !== null}
               {@const senderLabel =
-                (group.from?.trim() || null) ?? (agentRole ? 'agent' : null)}
+                (group.from?.trim() || null) ?? (fromAgent ? 'agent' : null)}
               {@const pictures = group.images.filter(
                 (picture) => !clipKind(picture.mime),
               )}
@@ -1955,9 +1975,8 @@
                 class="user"
                 role="article"
                 aria-label={byline(senderLabel ?? 'you', group.at)}
-                class:incoming={agentRole !== null}
-                class:subagent={agentRole === 'subagent'}
-                class:other-agent={agentRole === 'agent'}
+                class:incoming={fromAgent}
+                class:other-agent={fromAgent}
                 class:failed={group.state === 'failed'}
                 data-entry={group.key}
                 data-block={group.key}
@@ -1965,22 +1984,13 @@
                 {#if senderLabel || group.gap}
                   <span
                     class="plate"
-                    title={agentRole
-                      ? `${agentRole} · ${senderLabel}`
-                      : undefined}
+                    title={fromAgent ? `agent · ${senderLabel}` : undefined}
                   >
-                    {#if agentRole === 'subagent'}<Icon
-                        name="git-fork"
-                        size={12}
-                        class="subagent"
-                      />{/if}{#if agentRole}<span class="sr-only">
-                        mail from {agentRole === 'subagent'
-                          ? 'a subagent'
-                          : 'another agent'},
+                    {#if fromAgent}<span class="sr-only">
+                        mail from another agent,
                       </span>{/if}<span
                       class:you={!senderLabel}
-                      class:subagent={agentRole === 'subagent'}
-                      class:other-agent={agentRole === 'agent'}
+                      class:other-agent={fromAgent}
                     >
                       {senderLabel ?? 'you'}
                     </span>{#if group.gap}<span class="meta">
@@ -2061,11 +2071,7 @@
                 {/if}
                 {#if group.text.trim()}
                   <div class="bubble" class:unseen>
-                    {#each pieces(group.text) as piece, index (index)}{#if piece.kind === 'quote'}<blockquote>
-                          {piece.text}
-                        </blockquote>{:else if piece.kind === 'code'}<pre>{piece.text}</pre>{:else}<p>
-                          {piece.text}
-                        </p>{/if}{/each}
+                    {@render words(group.text)}
                   </div>
                 {/if}
                 {#if group.at || group.skill || (transcript.receipt === group.key && group.state !== 'failed')}
@@ -2076,15 +2082,7 @@
                       >
                         skill · {group.skill}
                       </span>{/if}
-                    {#if group.at}
-                      <time
-                        class="stamp"
-                        datetime={new Date(group.at).toISOString()}
-                        title={fullStamp(group.at)}
-                      >
-                        {stamp(group.at)}
-                      </time>
-                    {/if}
+                    {#if group.at}{@render sent(group.at)}{/if}
                     {#if transcript.receipt === group.key && group.state !== 'failed'}
                       <Receipt state={group.state} />
                     {/if}
@@ -2595,6 +2593,22 @@
     />{/await}
 {/if}
 
+{#snippet words(text: string)}
+  {#each pieces(text) as piece, index (index)}{#if piece.kind === 'quote'}<blockquote>
+        {piece.text}
+      </blockquote>{:else if piece.kind === 'code'}<pre>{piece.text}</pre>{:else}<p>
+        {piece.text}
+      </p>{/if}{/each}
+{/snippet}
+{#snippet sent(at: number)}
+  <time
+    class="stamp"
+    datetime={new Date(at).toISOString()}
+    title={fullStamp(at)}
+  >
+    {stamp(at)}
+  </time>
+{/snippet}
 {#snippet runLine()}
   {#if session}
     <ContextChip
@@ -3006,10 +3020,6 @@
   .you {
     color: var(--you);
   }
-  .plate .subagent,
-  .plate :global(.icon.subagent) {
-    color: var(--subagent);
-  }
   .plate .other-agent {
     color: var(--peer);
   }
@@ -3347,7 +3357,15 @@
     margin-inline-end: -2.64px;
     transform: rotate(90deg);
   }
-  details.note p {
+  .mail summary b {
+    color: var(--subagent);
+    font-weight: var(--weight-strong);
+  }
+  .mail .bubble {
+    color: var(--text);
+    font-size: calc(var(--type-xl) * var(--canvas-scale));
+  }
+  details.note > p {
     max-height: 40vh;
     margin: var(--space-2) 0 0 calc(14px - 2.64px + var(--space-4));
     overflow: auto;

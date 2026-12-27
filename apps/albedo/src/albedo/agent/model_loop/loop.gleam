@@ -8,6 +8,7 @@ import albedo/agent/context/preparation
 import albedo/agent/context/provider_request.{
   type Pin, type Prompt, Pinned, Unpinned,
 }
+import albedo/agent/model_loop/faults.{type Faults}
 import albedo/agent/model_loop/history_prefix
 import albedo/agent/model_loop/loop/provider_attempt.{type Called, Called}
 import albedo/agent/model_loop/measured
@@ -128,8 +129,8 @@ pub type Loop {
     /// Attempts this step already spent on streams that broke after showing
     /// output; its next call counts its retries on from them.
     spent: Int,
-    /// Accepted timeouts already spent by this step, including salvaged attempts.
-    accepted_timeouts: Int,
+    /// What this step's attempts already got wrong, including salvaged ones.
+    faults: Faults,
     refresh: fn() -> Result(Refresh, String),
     /// Whether this step may finish without assistant text: an editor prompt,
     /// or a step the model ended quietly (`end_turn()`). Asked only when
@@ -575,7 +576,7 @@ fn respond(
     Loop(
       ..state,
       spent: 0,
-      accepted_timeouts: 0,
+      faults: faults.none,
       reported: measured.of_reply(
         turn.usage,
         list.append(history_inputs, replay),
@@ -684,7 +685,7 @@ fn turn_answer(
       state.progress_reset,
       state.salvage,
       state.spent + 1,
-      accepted_timeouts: state.accepted_timeouts,
+      faults: state.faults,
       restart: state.restart,
     )
     |> result.map_error(fn(error) {
@@ -1175,7 +1176,7 @@ fn auxiliary_turn(
       requests.Title | requests.Side -> attempts
       _ -> 1
     },
-    accepted_timeouts: 0,
+    faults: faults.none,
     restart: None,
   )
   |> result.try(whole)
@@ -1470,7 +1471,8 @@ pub fn row_sizes(
 /// attached once committed, with the call as it went out. A row that cannot
 /// be written is logged and skipped, never a failed turn. Attempts count from
 /// `first`; a retryable failure after the stream showed output keeps that
-/// output through `salvage` and resumes instead of retrying.
+/// output through `salvage` and resumes instead of retrying, unless it was the
+/// step's first to loop.
 fn call(
   state: CallContext,
   kind: requests.Kind,
@@ -1485,7 +1487,7 @@ fn call(
   reset_progress: fn(Int) -> Nil,
   salvage: fn(String) -> Result(List(transcript.Entry), String),
   first: Int,
-  accepted_timeouts accepted_timeouts: Int,
+  faults faults: Faults,
   restart restart: Option(turn.Latch),
 ) -> Result(Attempt(Called), types.Error) {
   let call =
@@ -1515,7 +1517,7 @@ fn call(
     salvage,
     backoff,
     first,
-    accepted_timeouts,
+    faults,
   )
   |> restart_or(restart)
 }
@@ -1537,7 +1539,7 @@ pub type Attempt(a) {
   Restarted
   /// The stream broke after it showed output; `kept` is the rows that were
   /// committed of it, and the turn goes on from there at attempt `next`.
-  Resumed(kept: List(transcript.Entry), next: Int, accepted_timeouts: Int)
+  Resumed(kept: List(transcript.Entry), next: Int, faults: Faults)
 }
 
 /// For calls that keep nothing a broken stream showed, so never resume.
@@ -1661,7 +1663,7 @@ fn go_on(
       use _ <- result.try(plain(checkpoint(state)))
       converse(state, id, model_request.unshift(inputs, [steering]), step)
     }
-    Resumed(kept, next, accepted_timeouts) -> {
+    Resumed(kept, next, faults) -> {
       use kept <- result.try(
         kept
         |> list.reverse
@@ -1673,7 +1675,7 @@ fn go_on(
         |> plain,
       )
       run_step(
-        Loop(..state, spent: next - 1, accepted_timeouts:),
+        Loop(..state, spent: next - 1, faults:),
         id,
         model_request.unshift(inputs, [list.reverse(kept)]),
         step + 1,
@@ -1707,15 +1709,12 @@ fn fading(state: Loop, sent: extension.SentCall) -> Option(cache_fade.Fade) {
 /// handoff or a host whose ephemeral ports sit in TIME_WAIT.
 const attempts = 8
 
-/// Retries for a call that timed out after the provider accepted it. The
-/// provider was generating, and billing, the whole time, and the identical
-/// request most likely thinks just as long again, so it gets one more go.
-const accepted_timeout_retries = 1
-
 /// Reissue transient transport and gateway failures. A failed attempt that
 /// showed nothing is sent again as it was; one that showed output keeps it
-/// through `salvage`, and the call resumes from it instead. `sleep` waits
-/// out each backoff; the loop passes `backoff`.
+/// through `salvage`, and the call resumes from it instead. The first answer
+/// of a step that loops is dropped whole and asked for again: its calls never
+/// ran, and a model that reads its own repeats may start on another.
+/// `sleep` waits out each backoff; the loop passes `backoff`.
 pub fn retry_stream(
   run: fn(Int) -> Result(a, types.Error),
   publish: fn(view.Event) -> Bool,
@@ -1724,26 +1723,27 @@ pub fn retry_stream(
   salvage: fn(String) -> Result(List(transcript.Entry), String),
   sleep: fn(Int) -> Nil,
   attempt: Int,
-  accepted_timeouts: Int,
+  spent: Faults,
 ) -> Result(Attempt(a), types.Error) {
   case run(attempt) {
     Ok(value) -> Ok(Answered(value))
     Error(error) -> {
-      let accepted = model_request.accepted_timeout(error)
-      let accepted_timeouts = case accepted {
-        True -> accepted_timeouts + 1
-        False -> accepted_timeouts
-      }
+      let dropped = faults.first_loop(spent, error)
+      let spent = faults.add(spent, error)
       use <- bool.guard(
         when: attempt >= attempts
           || !model_request.retryable(error)
-          || accepted_timeouts > accepted_timeout_retries,
+          || !faults.forgiven(spent),
         return: Error(error),
       )
       let reason = model_request.retry_reason(error)
       let delay = int.bitwise_shift_left(250, attempt - 1)
       // Before the retry notice, which discards the attempt's live output.
-      let kept = case salvage(model_request.cut_off(error)) {
+      let kept = case dropped {
+        True -> Ok([])
+        False -> salvage(model_request.cut_off(error))
+      }
+      let kept = case kept {
         Ok(kept) -> kept
         Error(error) -> {
           log.warning(
@@ -1771,9 +1771,9 @@ pub fn retry_stream(
             salvage,
             sleep,
             attempt + 1,
-            accepted_timeouts,
+            spent,
           )
-        kept -> Ok(Resumed(kept, attempt + 1, accepted_timeouts))
+        kept -> Ok(Resumed(kept, attempt + 1, spent))
       }
     }
   }
@@ -1899,7 +1899,7 @@ fn summarize(
       fn(_) { Nil },
       keep_nothing,
       1,
-      accepted_timeouts: 0,
+      faults: faults.none,
       restart: None,
     )
     |> result.try(whole)

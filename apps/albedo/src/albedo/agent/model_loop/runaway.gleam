@@ -35,15 +35,62 @@ pub fn add(tail: Tail, text: String, limit: Int) -> #(Tail, Bool) {
     False,
   ))
   let last = bit_array.slice(bytes, size - limit, limit) |> result.unwrap(bytes)
-  #(Tail(last, 0), repeats(last, limit, 1))
+  #(Tail(last, 0), result.is_ok(repeated(last, limit, 1)))
 }
 
-/// Whether `bytes` equal themselves shifted by some unit's length.
-fn repeats(bytes: BitArray, size: Int, unit: Int) -> Bool {
-  use <- bool.guard(when: unit > int.min(longest_unit, size / 2), return: False)
-  bit_array.slice(bytes, 0, size - unit)
-  == bit_array.slice(bytes, unit, size - unit)
-  || repeats(bytes, size, unit + 1)
+/// The length of the shortest unit, from `unit` up, that `bytes` repeat: they
+/// equal themselves shifted by it.
+fn repeated(bytes: BitArray, size: Int, unit: Int) -> Result(Int, Nil) {
+  use <- bool.guard(
+    when: unit > int.min(longest_unit, size / 2),
+    return: Error(Nil),
+  )
+  case
+    bit_array.slice(bytes, 0, size - unit)
+    == bit_array.slice(bytes, unit, size - unit)
+  {
+    True -> Ok(unit)
+    False -> repeated(bytes, size, unit + 1)
+  }
+}
+
+/// `text` up to the first copy of what its end repeats, when that would have
+/// stopped a stream under `limit`. A model that reads a page of its own
+/// repeats may start on another.
+pub fn trim(text: String, limit: settings.Limit) -> String {
+  let bytes = bit_array.from_string(text)
+  let size = bit_array.byte_size(bytes)
+  let kept = case limit {
+    settings.Limited(limit) ->
+      bit_array.slice(bytes, size - limit, limit)
+      |> result.try(repeated(_, limit, 1))
+      |> result.map(fn(unit) { first(bytes, size - limit, unit) + unit })
+    settings.Unlimited -> Error(Nil)
+  }
+  case kept {
+    Ok(end) -> whole(bytes, end)
+    Error(Nil) -> text
+  }
+}
+
+/// Where the repeats of `unit` bytes that hold at `at` begin.
+fn first(bytes: BitArray, at: Int, unit: Int) -> Int {
+  let same =
+    at > 0
+    && bit_array.slice(bytes, at - 1, 1)
+    == bit_array.slice(bytes, at - 1 + unit, 1)
+  case same {
+    True -> first(bytes, at - 1, unit)
+    False -> at
+  }
+}
+
+/// The first `end` bytes, and the rest of a character that `end` splits.
+fn whole(bytes: BitArray, end: Int) -> String {
+  case bit_array.slice(bytes, 0, end) |> result.try(bit_array.to_string) {
+    Ok(text) -> text
+    Error(Nil) -> whole(bytes, end + 1)
+  }
 }
 
 fn key() -> local.Key(String, Tail) {

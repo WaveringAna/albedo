@@ -224,3 +224,45 @@ func TestJobNoteFoldsAndOpens(t *testing.T) {
 		t.Fatalf("opened note: %q", opened)
 	}
 }
+
+// A letter from a child of this session folds to the sender's name and opens
+// to its text; a letter from any other agent stays open.
+func TestSubagentMailFoldsAndOpens(t *testing.T) {
+	parent := "lead"
+	renderer, _ := Renderer{}.ShowStarted([]daemon.StartedSession{
+		{ID: "child", ParentID: &parent},
+		{ID: "peer"},
+	})
+	for _, tt := range []struct {
+		name   string
+		entry  Entry
+		folded bool
+	}{
+		{"a child's message", Entry{MailKind: "message", SenderSessionID: "child"}, true},
+		{"an answer whose sender is gone", Entry{MailKind: "result", MailAnswer: true}, true},
+		{"a peer's message", Entry{MailKind: "message", SenderSessionID: "peer"}, false},
+		{"a stranger's message", Entry{MailKind: "message", SenderSessionID: "other"}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			entry := tt.entry
+			entry.Kind, entry.Source, entry.Speaker, entry.Text = EntryUser, daemon.SourceMail, "Scout", "four findings"
+			shown := renderer.RenderEntry(entry, DisplayFlags{}, 100)
+			if !tt.folded {
+				if _, ok := ActionOf(shown); ok || !strings.Contains(ansi.Strip(shown), "four findings") {
+					t.Fatalf("letter is not open: %q", ansi.Strip(shown))
+				}
+				return
+			}
+			if got := ansi.Strip(shown); got != "▸ received mail from scout" {
+				t.Fatalf("folded letter: %q", got)
+			}
+			if act, ok := ActionOf(shown); !ok || act != (RowAction{VerbMore, EntryKey(entry)}) {
+				t.Fatalf("folded letter has no fold action: %v %v", act, ok)
+			}
+			opened := ansi.Strip(renderer.Toggle(EntryKey(entry)).RenderEntry(entry, DisplayFlags{}, 100))
+			if !strings.HasPrefix(opened, "▾ received mail from scout\n") || !strings.Contains(opened, "four findings") {
+				t.Fatalf("opened letter: %q", opened)
+			}
+		})
+	}
+}

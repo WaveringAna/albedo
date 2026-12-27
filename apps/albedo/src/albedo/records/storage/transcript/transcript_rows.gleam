@@ -269,8 +269,8 @@ fn window(db: sqlight.Connection, window: Window) -> Result(Hits, String) {
     db,
     window.session,
     window.low,
-    window.high,
     window.cursor,
+    window.high,
     window.rows,
     window.probe,
   ))

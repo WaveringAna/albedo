@@ -5,6 +5,7 @@ import contextlib
 import hashlib
 import os
 import re
+import stat
 import struct
 import time
 from collections.abc import Callable, Sequence
@@ -33,6 +34,7 @@ MAX_CLIPS_BYTES = 40 * 1024 * 1024
 # and lifetime; the kernel sets the directory and prunes files past SPILL_KEEP.
 SPILL_LIMIT = 16 * 1024 * 1024
 SPILL_KEEP = 14 * 24 * 3600  # seconds, the python state expiry
+PRUNE_EVERY = 24 * 3600
 
 
 @dataclass
@@ -53,22 +55,44 @@ def new_spill_file(*, prefix: str, suffix: str) -> tuple[int, str]:
 
 
 def prune_spills(directory: str) -> None:
-    """Make `directory` the spill directory, without the files past SPILL_KEEP."""
+    """Make `directory` the spill directory and prune it once a day."""
     STATE.spill_dir = directory
     try:
         Path(directory).mkdir(exist_ok=True, parents=True)
+        if not prune_due(Path(directory) / ".pruned"):
+            return
         with os.scandir(directory) as entries:
-            stale = [
-                entry.path
-                for entry in entries
-                if entry.is_file() and time.time() - entry.stat().st_mtime > SPILL_KEEP
-            ]
+            stale = [entry.path for entry in entries if expired(entry)]
     except OSError:
         STATE.spill_dir = None
         return
     for path in stale:
         with contextlib.suppress(OSError):
             Path(path).unlink()
+
+
+def expired(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_file() and time.time() - entry.stat().st_mtime > SPILL_KEEP
+    except OSError:  # a symlink loop, for one
+        return False
+
+
+def prune_due(stamp: Path) -> bool:
+    now = time.time()
+    with contextlib.suppress(OSError):
+        last = stamp.lstat()
+        if stat.S_ISREG(last.st_mode) and 0 <= now - last.st_mtime < PRUNE_EVERY:
+            return False
+    # anyone can write to /tmp/albedo-output, don't follow a link or wait on a pipe
+    flags = os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with contextlib.suppress(OSError):
+        fd = os.open(stamp, flags, 0o644)
+        try:
+            os.utime(fd, (now, now))
+        finally:
+            os.close(fd)
+    return True
 
 
 @dataclass(frozen=True)
