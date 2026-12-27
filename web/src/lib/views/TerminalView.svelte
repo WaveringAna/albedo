@@ -1,6 +1,5 @@
 <script lang="ts">
   import { serviceEnabled } from '../runtime/services.svelte';
-  const enabled = $derived(serviceEnabled('run'));
   import { tick } from 'svelte';
   import { listJobs, stopJob, type Job } from '../api';
   import { Tail, headline, outcome, readable } from '../runtime/jobs.svelte';
@@ -16,6 +15,7 @@
     onjob,
   }: { sessionId: string; jobId: string; onjob?: (job: Job) => void } =
     $props();
+  const enabled = $derived(serviceEnabled('run', sessionId));
 
   const tail = $derived(new Tail(sessionId, jobId));
   const shown = $derived(readable(tail.text));

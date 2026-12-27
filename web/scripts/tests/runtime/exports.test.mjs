@@ -24,19 +24,19 @@ const apiURL = moduleURL(`
     daemon.jobs.unshift(job);
     return job;
   }
-  export const readExport = async (id) => ({ job: { ...find(id) }, etag: 'tag-' + find(id).revision });
+  export const readExport = async ({id}) => ({ job: { ...find(id) }, etag: 'tag-' + find(id).revision });
   export const readExportPreview = async () => ({ items: [{ line: 1, offset: 0, complete: true, text: '{"type":"user","text":"hi"}' }], next: null });
   export const readExportFindings = async () => ({ items: [], next: null });
-  export async function approveExport(id, etag) {
+  export async function approveExport({id}, etag) {
     call('approve', id, etag);
     const job = find(id);
     if (etag !== 'tag-' + job.revision) throw new Error('changed');
     job.state = 'ready'; job.revision++;
     return { ...job };
   }
-  export async function cancelExport(id) { call('cancel', id); find(id).state = 'cancelled'; return find(id); }
-  export async function deleteExport(id) { call('delete', id); daemon.jobs = daemon.jobs.filter((job) => job.id !== id); }
-  export const saveExport = async (id) => call('save', id);
+  export async function cancelExport({id}) { call('cancel', id); find(id).state = 'cancelled'; return find(id); }
+  export async function deleteExport({id}) { call('delete', id); daemon.jobs = daemon.jobs.filter((job) => job.id !== id); }
+  export const saveExport = async ({id}) => call('save', id);
 `);
 const { daemon } = await import(apiURL);
 const base = new URL('../../../src/lib/sessions/export/', import.meta.url);

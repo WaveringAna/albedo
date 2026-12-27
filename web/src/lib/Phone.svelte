@@ -1,5 +1,5 @@
 <script lang="ts">
-  import Chat from './chat/Chat.svelte';
+  import SessionChat from './pairing/SessionChat.svelte';
   import Button from './ui/parts/Button.svelte';
   import { layout } from './ui/layout.svelte';
   import SessionPicker from './SessionPicker.svelte';
@@ -28,7 +28,7 @@
   // How many other chats wait on you, shown as a dot on the handle, so a
   // question elsewhere is not missed while you are in this one.
   const waiting = $derived(
-    sessions.list.filter(
+    sessions.all.filter(
       (other) =>
         other.id !== layout.session &&
         !other.preferences.archived &&
@@ -351,7 +351,7 @@
           class:covered={drawer}
           style:--composer={raised === null ? undefined : 1 - swap}
         >
-          <Chat
+          <SessionChat
             sessionId={layout.session}
             {session}
             windowId="phone:{layout.session}"
@@ -379,7 +379,7 @@
                 <span></span>
               </button>
             {/snippet}
-          </Chat>
+          </SessionChat>
         </div>
         {#if raised !== null}
           <button

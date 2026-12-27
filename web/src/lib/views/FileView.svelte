@@ -1,8 +1,9 @@
 <script lang="ts">
   import { File, type SelectedLineRange } from '@pierre/diffs';
-  import { untrack } from 'svelte';
+  import { setContext, untrack } from 'svelte';
   import { diffs } from '../sessions/anchors';
   import { ApiError, readFile, type FileText } from '../api';
+  import { sessionTarget } from '../api/transport';
   import { FILE_CHANGE } from '../transcript/changeset';
   import Markdown from '../chat/Markdown.svelte';
   import { prefs } from '../ui/prefs.svelte';
@@ -27,6 +28,12 @@
     changed?: ReadonlySet<number>;
     oncomment?: (range: SelectedLineRange) => void;
   } = $props();
+
+  // Rendered Markdown resolves session links outside the chat window, too.
+  setContext(
+    'chat-machine',
+    untrack(() => sessionTarget(sessionId).machine),
+  );
 
   let file = $state.raw<FileText | null>(null);
   let problem = $state('');

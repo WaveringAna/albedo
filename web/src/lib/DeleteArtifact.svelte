@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { Artifact } from './api';
+  import { sessionTarget } from './api/transport';
+  import { mesh } from './pairing/mesh.svelte';
   import Icon from './ui/foundation/Icon.svelte';
   import Button from './ui/parts/Button.svelte';
   import Dialog from './ui/parts/Dialog.svelte';
@@ -15,6 +17,7 @@
     refresh: () => Promise<void>;
     onclose: () => void;
   } = $props();
+  const home = $derived(mesh.label(sessionTarget(artifact.id).machine));
   let busy = $state(false);
   let problem = $state('');
 
@@ -51,7 +54,9 @@
       <Icon name="triangle-alert" />delete "{artifact.title}"?
     </h2>
     <p id="delete-artifact-warning">
-      this permanently deletes all versions of the artifact.
+      this permanently deletes all versions of the artifact{home
+        ? ` on ${home}`
+        : ''}.
     </p>
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
   {/snippet}

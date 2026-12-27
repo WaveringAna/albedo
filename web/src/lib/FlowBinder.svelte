@@ -8,7 +8,9 @@
   const flow = useSvelteFlow();
 
   $effect(() => {
-    board.attach(canvas, flow);
-    return () => board.detach(canvas, flow);
+    const owner = board;
+    const id = canvas;
+    owner.attach(id, flow);
+    return () => owner.detach(id, flow);
   });
 </script>

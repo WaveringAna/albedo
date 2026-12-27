@@ -1,7 +1,13 @@
 // A home multiplexes its live follows over one WebSocket, and each follow
 // resumes after its last fully handled batch.
 import type { components } from '../api.gen';
-import { defaultHome, type ApiHome, type ApiSocket } from './transport';
+import {
+  apiHome,
+  sessionTarget,
+  defaultHome,
+  type ApiHome,
+  type ApiSocket,
+} from './transport';
 
 type Schema = components['schemas'];
 type SessionEvent = Extract<
@@ -439,11 +445,27 @@ function createStream(home: ApiHome) {
     }
   }
 
+  function retrySocket() {
+    clearSocketTimers();
+    socket = null;
+    for (const follow of follows.values()) disconnected(follow);
+    if (!hasActive()) return;
+    reconnect = setTimeout(ensureSocket, socketDelay);
+    socketDelay = Math.min(RETRY.most, socketDelay * 2);
+  }
+
   function ensureSocket() {
     if (!hasActive() || socket) return;
     clearTimeout(reconnect);
     reconnect = undefined;
-    const ws = home.openApiSocket('/events');
+    let ws: ApiSocket;
+    try {
+      ws = home.openApiSocket('/events');
+    } catch {
+      // A restored board can ask before its paired machine is discovered.
+      retrySocket();
+      return;
+    }
     socket = ws;
     let lastMessage = Date.now();
     opening = setTimeout(() => ws.close(), 5000);
@@ -473,15 +495,7 @@ function createStream(home: ApiHome) {
     };
     ws.onerror = () => ws.close();
     ws.onclose = () => {
-      if (socket !== ws) return;
-      clearSocketTimers();
-      socket = null;
-      for (const follow of follows.values()) disconnected(follow);
-      if (hasActive()) {
-        const wait = socketDelay;
-        socketDelay = Math.min(RETRY.most, socketDelay * 2);
-        reconnect = setTimeout(ensureSocket, wait);
-      }
+      if (socket === ws) retrySocket();
     };
   }
 
@@ -616,8 +630,10 @@ function createStream(home: ApiHome) {
   return { follow, followSessions };
 }
 
-export const follow: EventStream['follow'] = (...args) =>
-  eventStream(defaultHome).follow(...args);
+export const follow: EventStream['follow'] = (key, onBatch, onState) => {
+  const { machine, id } = sessionTarget(key);
+  return eventStream(apiHome(machine)).follow(id, onBatch, onState);
+};
 
 export const followSessions: EventStream['followSessions'] = (...args) =>
   eventStream(defaultHome).followSessions(...args);

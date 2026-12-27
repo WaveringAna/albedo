@@ -1,11 +1,17 @@
 import { listGlobalExtensions, observeSettingsRevisions } from '../api';
-import { onApiReconnect } from '../api/transport';
+import { onApiReconnect, sessionTarget } from '../api/transport';
+import { mesh } from '../pairing/mesh.svelte';
 
 // HTTP services follow the daemon's global selection, including when a session
-// overrides its own tool bindings. One inventory serves every mounted window.
+// overrides its own tool bindings. One inventory per home serves its windows.
 let inventory = $state.raw<ReadonlyMap<string, boolean>>(new Map());
 
-export function serviceEnabled(id: string): boolean | undefined {
+export function serviceEnabled(
+  id: string,
+  sessionId = '',
+): boolean | undefined {
+  const { machine } = sessionTarget(sessionId);
+  if (machine) return mesh.peers.get(machine)?.services.has(id);
   return inventory.get(id);
 }
 

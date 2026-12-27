@@ -78,6 +78,8 @@ export type PtyWindow = Of<
   'pty',
   {
     terminalId: string;
+    /** A mesh viewer must attach explicitly and cannot end the shell by closing. */
+    shared?: boolean;
     sessionId?: string;
     cwd?: string;
     title?: string;

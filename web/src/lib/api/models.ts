@@ -1,6 +1,10 @@
 import type { components } from '../api.gen';
 import {
   apiClient,
+  apiHome,
+  type ApiHome,
+  atHome,
+  sessionTarget,
   observeSettingsRevisions,
   onCatalogInvalidated,
   unwrap,
@@ -17,31 +21,49 @@ export type Profile = Pick<
 const CATALOG_TTL_MS = 10_000;
 let providersRevision = '';
 type ProfilesResult = { fallback: string | null; profiles: Profile[] };
-let cachedProfiles: { value: ProfilesResult; at: number } | null = null;
-let inflightProfiles: Promise<ProfilesResult> | null = null;
-const cachedModels = new Map<string, { value: Model[]; at: number }>();
-const inflightModels = new Map<string, Promise<Model[]>>();
+type Entry<T> = { value: T; at: number };
 
-function clearCatalogCache() {
-  cachedProfiles = null;
-  cachedModels.clear();
+class Catalog {
+  profiles?: Entry<ProfilesResult>;
+  loading?: Promise<ProfilesResult>;
+  models = new Map<string, Entry<Model[]>>();
+  pending = new Map<string, Promise<Model[]>>();
 }
 
-onCatalogInvalidated(clearCatalogCache);
+// An invalidated or forgotten home's late responses only populate the old cache.
+let catalogs = new WeakMap<ApiHome, Catalog>();
+
+export function clearCatalog(machine: string) {
+  catalogs.delete(apiHome(machine));
+}
+
+function catalogFor(machine: string) {
+  const home = apiHome(machine);
+  let catalog = catalogs.get(home);
+  if (!catalog) {
+    catalog = new Catalog();
+    catalogs.set(home, catalog);
+  }
+  return catalog;
+}
+
+onCatalogInvalidated(() => {
+  catalogs = new WeakMap();
+});
 observeSettingsRevisions((group, etag) => {
   if (group === 'providers' && etag !== providersRevision) {
     providersRevision = etag;
-    clearCatalogCache();
+    clearCatalog('');
   }
 });
 
-function modelCacheKey(profile: string, sessionId?: string, initial = false) {
-  return JSON.stringify([profile, sessionId ?? '', initial]);
+function modelCacheKey(profile: string, session: string, initial: boolean) {
+  return JSON.stringify([profile, session, initial]);
 }
 
 /** Last read profile list when already fetched, for painting pickers without a spinner. */
-export function peekProfiles(): ProfilesResult | null {
-  return cachedProfiles?.value ?? null;
+export function peekProfiles(machine = ''): ProfilesResult | null {
+  return catalogFor(machine).profiles?.value ?? null;
 }
 
 /** Last read model catalogue for `profile` when already fetched. */
@@ -50,18 +72,30 @@ export function peekModels(
   sessionId?: string,
   initial = false,
 ): Model[] | null {
-  return (
-    cachedModels.get(modelCacheKey(profile, sessionId, initial))?.value ?? null
-  );
+  const { machine, id } = sessionTarget(sessionId ?? '');
+  const key = modelCacheKey(profile, id, initial);
+  return catalogFor(machine).models.get(key)?.value ?? null;
 }
 
 /** The profiles that can run a session. */
-export function profiles(): Promise<ProfilesResult> {
-  if (cachedProfiles && Date.now() - cachedProfiles.at < CATALOG_TTL_MS)
-    return Promise.resolve(cachedProfiles.value);
-  if (inflightProfiles) return inflightProfiles;
-  inflightProfiles = apiClient
-    .GET('/settings/providers')
+export function profiles(machine = ''): Promise<ProfilesResult> {
+  const catalog = catalogFor(machine);
+  const cached = catalog.profiles;
+  if (cached && Date.now() - cached.at < CATALOG_TTL_MS)
+    return Promise.resolve(cached.value);
+  return (catalog.loading ??= loadProfiles(machine)
+    .then((value) => {
+      catalog.profiles = { value, at: Date.now() };
+      return value;
+    })
+    .finally(() => {
+      catalog.loading = undefined;
+    }));
+}
+
+function loadProfiles(machine: string) {
+  return apiClient
+    .GET('/settings/providers', atHome(machine))
     .then(unwrap)
     .then((providers) => {
       const list = Object.entries(providers.profiles)
@@ -71,13 +105,8 @@ export function profiles(): Promise<ProfilesResult> {
         fallback: providers.default_profile,
         profiles: list.sort((a, b) => a.id.localeCompare(b.id)),
       };
-      cachedProfiles = { value: result, at: Date.now() };
       return result;
-    })
-    .finally(() => {
-      inflightProfiles = null;
     });
-  return inflightProfiles;
 }
 
 export type Model = components['schemas']['Model'];
@@ -88,11 +117,13 @@ export function models(
   sessionId?: string,
   initial = false,
 ): Promise<Model[]> {
-  const key = modelCacheKey(profile, sessionId, initial);
-  const cached = cachedModels.get(key);
+  const { machine, id } = sessionTarget(sessionId ?? '');
+  const catalog = catalogFor(machine);
+  const key = modelCacheKey(profile, id, initial);
+  const cached = catalog.models.get(key);
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS)
     return Promise.resolve(cached.value);
-  const pending = inflightModels.get(key);
+  const pending = catalog.pending.get(key);
   if (pending) return pending;
   const load = (async () => {
     const items: Model[] = [];
@@ -100,10 +131,11 @@ export function models(
     do {
       const page = unwrap(
         await apiClient.GET('/models', {
+          ...atHome(machine),
           params: {
             query: {
               provider_profile: profile,
-              ...(sessionId ? { session: sessionId } : {}),
+              ...(id ? { session: id } : {}),
               ...(initial ? { initial: 'true' as const } : {}),
               ...(next ? { next } : {}),
             },
@@ -113,12 +145,16 @@ export function models(
       items.push(...page.items);
       next = page.next;
     } while (next);
-    cachedModels.set(key, { value: items, at: Date.now() });
+    // Each new session has its own access check, even with the same profile.
+    catalog.models.delete(key);
+    if (catalog.models.size >= 128)
+      catalog.models.delete(catalog.models.keys().next().value!);
+    catalog.models.set(key, { value: items, at: Date.now() });
     return items;
   })().finally(() => {
-    inflightModels.delete(key);
+    catalog.pending.delete(key);
   });
-  inflightModels.set(key, load);
+  catalog.pending.set(key, load);
   return load;
 }
 
@@ -217,9 +253,13 @@ export function defaultsForPersona(
   return defaults;
 }
 
-export async function personas(workspace: string): Promise<Persona[]> {
+export async function personas(
+  workspace: string,
+  machine = '',
+): Promise<Persona[]> {
   return unwrap(
     await apiClient.GET('/extensions/personas/items', {
+      ...atHome(machine),
       params: { query: { workspace } },
     }),
   ).items;
@@ -228,10 +268,14 @@ export async function personas(workspace: string): Promise<Persona[]> {
 export async function personaWithEtag(
   workspace: string,
   id: string,
+  machine = '',
 ): Promise<{ value: PersonaDetail; etag: string }> {
   const result = await apiClient.GET(
     '/extensions/personas/items/{persona_id}',
-    { params: { path: { persona_id: id }, query: { workspace } } },
+    {
+      ...atHome(machine),
+      params: { path: { persona_id: id }, query: { workspace } },
+    },
   );
   const value = unwrap(result);
   const etag = result.response.headers.get('etag');

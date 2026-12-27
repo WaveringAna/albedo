@@ -17,6 +17,7 @@ const strip = async (file) =>
     { mode: 'transform' },
   );
 const imports = new Map([
+  ['../api/transport', moduleURL(await strip('api/transport.ts'))],
   [
     '../api',
     moduleURL(`
@@ -75,18 +76,19 @@ test('a picked model becomes the default and a picked level does not', async (t)
   assert.deepEqual(saves, []);
   binding.choose(choice('sonnet'), '"seen"', false, true);
   await settle();
-  assert.deepEqual(saves, [['work', 'sonnet']]);
+  assert.deepEqual(saves, [['work', 'sonnet', '']]);
 });
 
 test('a level picked while a model waits keeps that model as the default', async (t) => {
-  const { binding, saves } = lane(t, 'b', true);
+  const peer = 'b'.repeat(64);
+  const { binding, saves } = lane(t, `${peer}~b`, true);
   binding.choose(choice('sonnet'), '"seen"', false, true);
   binding.choose(choice('sonnet', 'high'), '"seen"', false, false);
   await settle();
   assert.deepEqual(saves, []);
   binding.observe(false);
   await settle();
-  assert.deepEqual(saves, [['work', 'sonnet']]);
+  assert.deepEqual(saves, [['work', 'sonnet', peer]]);
 });
 
 test('a default that did not save is reported on the applied choice', async (t) => {

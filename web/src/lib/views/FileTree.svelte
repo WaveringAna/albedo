@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { browseFiles, type Directory } from '../api';
   import Icon from '../ui/foundation/Icon.svelte';
@@ -10,11 +10,13 @@
   type Item = Directory['items'][number];
 
   let {
+    machine,
     root,
     marks,
     active,
     onopen,
   }: {
+    machine: string;
     root: string;
     /** Changed files by absolute path, with their status letter. */
     marks: ReadonlyMap<string, string>;
@@ -24,24 +26,21 @@
 
   const listings = new SvelteMap<string, Item[] | { problem: string }>();
   const opened = new SvelteSet<string>();
+  const controller = new AbortController();
 
   function load(dir: string) {
     if (listings.has(dir)) return;
     listings.set(dir, []);
-    browseFiles(dir).then(
+    browseFiles(dir, machine, controller.signal).then(
       (read) => listings.set(dir, read.items as Item[]),
       (failure) =>
         listings.set(dir, { problem: String(failure?.message ?? failure) }),
     );
   }
 
-  $effect(() => {
-    const at = root;
-    untrack(() => {
-      opened.clear();
-      listings.clear();
-      load(at);
-    });
+  onMount(() => {
+    load(root);
+    return () => controller.abort();
   });
 
   function toggle(dir: string) {

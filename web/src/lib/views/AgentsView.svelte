@@ -1,5 +1,6 @@
 <script lang="ts">
   import { listArtifacts, type Artifact, type Session } from '../api';
+  import { sessionTarget } from '../api/transport';
   import LiveFace from '../LiveFace.svelte';
   import { serviceEnabled } from '../runtime/services.svelte';
   import {
@@ -88,7 +89,7 @@
 
   // Artifacts are read when the list opens and whenever a session in it
   // starts or ends a turn, since a turn is what makes one.
-  const artifactsOn = $derived(serviceEnabled('artifacts'));
+  const artifactsOn = $derived(serviceEnabled('artifacts', sessionId));
   const turns = $derived(
     listed.map((session) => `${session.id}:${stateOf(session)}`).join(),
   );
@@ -99,7 +100,8 @@
     }
     void turns;
     const reading = new AbortController();
-    listArtifacts({ signal: reading.signal }).then(
+    const { machine } = sessionTarget(sessionId);
+    listArtifacts({ machine, signal: reading.signal }).then(
       (found) => {
         if (!reading.signal.aborted) artifacts = found;
       },

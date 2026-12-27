@@ -1,11 +1,13 @@
 <script lang="ts">
+  import { sessionTarget } from '../api/transport';
   import { copyText } from '../api';
   import type {
     ChipKind,
     SessionWindow,
     WindowProps,
   } from '../board/board.svelte';
-  import Chat from '../chat/Chat.svelte';
+  import SessionChat from '../pairing/SessionChat.svelte';
+  import ReplicaDialog from '../pairing/ReplicaDialog.svelte';
   import type { Panel } from '../chat/panel';
   import ContextChip from '../chat/ContextChip.svelte';
   import ModelPicker from '../chat/ModelPicker.svelte';
@@ -22,6 +24,7 @@
   import { sessionExports } from '../sessions/export/exports.svelte';
   import { serviceEnabled } from '../runtime/services.svelte';
   import EditorServersButton from '../EditorServersButton.svelte';
+  import SessionMarks from '../sessions/SessionMarks.svelte';
   import { sessions } from '../sessions/sessions.svelte';
   import BrowsersButton from '../BrowsersButton.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
@@ -30,6 +33,10 @@
 
   let { id, data, selected }: WindowProps<SessionWindow> = $props();
   const session = $derived(sessions.byId.get(data.sessionId));
+  const target = $derived(sessionTarget(data.sessionId));
+  const blocked = $derived(sessions.mesh.blocked(data.sessionId));
+  const copy = $derived(sessions.mesh.copies.get(data.sessionId));
+  let replicate = $state(false);
   const working = $derived(busy(session));
   const rootId = $derived(session?.root_id ?? data.sessionId);
   const reading = $derived(sessions.readings.get(data.sessionId));
@@ -94,6 +101,7 @@
   // record is read when the board opens it again.
   let missing = $state(false);
   $effect(() => {
+    if (blocked) replicate = false;
     if (session) missing = false;
     else if (sessions.loaded)
       sessions.ensure(data.sessionId).then((found) => (missing = !found));
@@ -206,6 +214,12 @@
 {/snippet}
 {#snippet bar()}{@render chips(false)}{/snippet}
 {#snippet menu()}
+  <SessionMarks {session} />
+  {#if session && !target.machine && sessions.mesh.peers.size}
+    <button class="item" role="menuitem" onclick={() => (replicate = true)}>
+      <Icon name="copy" />offline copies…
+    </button>
+  {/if}
   <button
     class="item"
     role="menuitem"
@@ -213,10 +227,10 @@
   >
     <Icon name="plug" />extensions
   </button>
-  <button class="item" role="menuitem" onclick={() => copyText(data.sessionId)}>
+  <button class="item" role="menuitem" onclick={() => copyText(target.id)}>
     <Icon name="copy" />copy session id
   </button>
-  {#if serviceEnabled('export')}
+  {#if serviceEnabled('export', data.sessionId)}
     <button
       class="item"
       role="menuitem"
@@ -236,14 +250,14 @@
   selected={!!selected}
   unread={notifications.unread.has(data.sessionId)}
   attention={notifications.flashing.has(data.sessionId)}
-  title={session?.name || 'untitled session'}
+  title={sessions.mesh.title(data.sessionId, copy?.name ?? session?.name)}
   place={session ? place(session.workspace) : undefined}
-  {menu}
-  meta={prefs.compactBars ? undefined : bar}
-  tools={prefs.compactBars ? undefined : terminal}
+  menu={blocked ? undefined : menu}
+  meta={blocked || prefs.compactBars ? undefined : bar}
+  tools={blocked || prefs.compactBars ? undefined : terminal}
 >
-  {#if session || !missing}
-    <Chat
+  {#if blocked || session || !missing}
+    <SessionChat
       sessionId={data.sessionId}
       {session}
       windowId={id}
@@ -260,6 +274,12 @@
     </p>
   {/if}
 </WindowFrame>
+{#if replicate}
+  <ReplicaDialog
+    sessionId={data.sessionId}
+    onclose={() => (replicate = false)}
+  />
+{/if}
 
 <style>
   .chip-slot {

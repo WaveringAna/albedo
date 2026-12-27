@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { devicePixelRatio } from 'svelte/reactivity/window';
   import { frameUrl } from '../api';
+  import { sessionTarget } from '../api/transport';
   import {
     FRAME_SANDBOX,
     FRAME_SHELL,
@@ -9,6 +10,7 @@
     frameRoot,
   } from '../artifact-frame';
   import { paired } from '../pairing/mode';
+  import { mesh } from '../pairing/mesh.svelte';
   import { artifacts, PageHost, pageHosts } from '../runtime/artifacts.svelte';
   import { boards } from '../board/boards.svelte';
   import { prefs } from '../ui/prefs.svelte';
@@ -56,21 +58,32 @@
   let loaded = $state(false);
   let asked = $state(false);
 
-  const detail = $derived(artifacts.get(artifactId));
-  const problem = $derived(artifacts.problem(artifactId));
+  const target = $derived(sessionTarget(artifactId));
+  const shell = $derived(paired || !!target.machine);
+  // A saved board can open before the browser discovers its peers.
+  const available = $derived(
+    target.machine === sessionTarget(sessionId).machine &&
+      (!target.machine || mesh.peers.has(target.machine)),
+  );
+  const detail = $derived(available ? artifacts.get(artifactId) : undefined);
+  const source = $derived(detail && { id: target.id, key: detail.key });
+  const problem = $derived(
+    available ? artifacts.problem(artifactId) : 'machine unavailable',
+  );
   const shown = $derived(version ?? detail?.version ?? null);
   const entry = $derived(
     detail?.history.find((item) => item.version === shown)?.entry ??
       detail?.entry ??
       'index.html',
   );
-  const url = $derived(detail && shown ? frameUrl(detail, shown, entry) : null);
-  // A paired browser has no /frame/ route to load. It frames a static
-  // document instead and hands it the artifact's files as it asks for them.
-  /** Another page of the artifact the reader followed a link to. */
-  let followed = $state<string | null>(null);
-  const page = $derived(followed ?? url);
-  const root = $derived(detail ? frameRoot(detail) : null);
+  const url = $derived(source && shown ? frameUrl(source, shown, entry) : null);
+  // A followed link replaces the entry only until the next version or reload.
+  let page = $derived.by(() => {
+    artifactId;
+    reloads;
+    return url;
+  });
+  const root = $derived(source ? frameRoot(source) : null);
   /**
    * What answers the frame now mounted. It serves only the document this
    * view loaded there, which carries a one-use token in its address, and
@@ -85,9 +98,9 @@
     const token = Array.from(bytes, (byte) =>
       byte.toString(16).padStart(2, '0'),
     ).join('');
-    const host = frameHost(root, page, token, {
+    const host = frameHost(target.machine, root, page, token, {
       onstart: started,
-      onopen: (path) => (followed = path),
+      onopen: (path) => (page = path),
     });
     mounted = host;
     node.src = `${FRAME_SHELL}#${token}`;
@@ -99,7 +112,7 @@
   }
   // The page's messages go to the session that made it, while it lives.
   const session = $derived(
-    detail ? (detail.session_deleted ? null : detail.session_id) : sessionId,
+    detail && !detail.session_deleted ? detail.session_id : null,
   );
 
   const host = new PageHost(
@@ -113,7 +126,7 @@
   );
 
   $effect(() => {
-    artifacts.want(artifactId, latest);
+    if (available) artifacts.want(artifactId, latest);
   });
 
   $effect(() => {
@@ -130,7 +143,7 @@
 
   $effect(() => {
     const receive = (event: MessageEvent) => {
-      if (paired && frame && event.source === frame.contentWindow)
+      if (frame && event.source === frame.contentWindow)
         mounted?.receive(event);
       host.receive(event);
     };
@@ -155,11 +168,14 @@
 
   // A new version, or a reload, is a new page to wait for.
   $effect(() => {
-    url;
-    followed = null;
-    if (reloads) artifacts.read(artifactId);
+    page;
+    reloads;
     loaded = false;
     asked = false;
+  });
+
+  $effect(() => {
+    if (available && reloads) artifacts.read(artifactId);
   });
 
   function started() {
@@ -174,7 +190,7 @@
     const list = host.failures.map((failure) => `- ${failure}`).join('\n');
     await host
       .say(
-        `The page failed:\n${list}\n\nartifacts.errors("${detail.id}") has the details.`,
+        `The page failed:\n${list}\n\nartifacts.errors("${target.id}") has the details.`,
       )
       .catch(() => (asked = false));
   }
@@ -223,11 +239,11 @@
 <div class="artifact" class:inline>
   {#if page}
     <div class="page" bind:clientWidth={across} bind:clientHeight={down}>
-      {#key `${page}#${reloads}`}
+      {#key `${artifactId}#${page}#${reloads}`}
         <iframe
           bind:this={frame}
-          src={paired ? undefined : page}
-          {@attach paired ? loadShell : undefined}
+          src={shell ? undefined : page}
+          {@attach shell ? loadShell : undefined}
           title={detail?.title}
           sandbox={FRAME_SANDBOX}
           allow="fullscreen; clipboard-write"
@@ -239,7 +255,7 @@
           style:height={inline ? (height ? `${height}px` : null) : `${down}px`}
           style:zoom={inline ? null : drawn}
           style:transform={inline ? null : `scale(${1 / drawn})`}
-          onload={paired ? undefined : started}
+          onload={shell ? undefined : started}
         ></iframe>
       {/key}
     </div>

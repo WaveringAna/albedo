@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
   import {
     ApiError,
     browse,
@@ -24,7 +24,8 @@
   } from './api';
   import { boards } from './board/boards.svelte';
   import TermsDialog from './TermsDialog.svelte';
-  import { terms } from './runtime/terms.svelte';
+  import { termsFor } from './runtime/terms.svelte';
+  import { sessionKey, sessionTarget } from './api/transport';
   import { effortTone } from './transcript/context';
   import EffortBar from './EffortBar.svelte';
   import Icon from './ui/foundation/Icon.svelte';
@@ -63,7 +64,16 @@
   // model, what to do. The trail along the top says what was picked and
   // leads back to each card; Esc steps back. A dialog on the canvas, the
   // whole screen on a phone.
-  let { onclose }: { onclose: () => void } = $props();
+  let {
+    machine,
+    onmachine,
+    onclose,
+  }: {
+    machine: string;
+    onmachine: (id: string) => void;
+    onclose: () => void;
+  } = $props();
+  const terms = termsFor(untrack(() => machine));
 
   // `inside` is a listed folder you can open; the listed folder itself has it false.
   type FolderRow = {
@@ -147,12 +157,15 @@
   let startDetail = $state('');
   let made: Session | null = null;
   const sendId = uuidv7();
-  const futureSessionId = uuidv7();
+  const futureSessionId = sessionKey(
+    untrack(() => machine),
+    uuidv7(),
+  );
 
   onDestroy(keepFocus());
 
   $effect(() => {
-    knownHosts().then(
+    knownHosts(machine).then(
       (found) => {
         hosts = found.map((host) => host.target);
         hostStates = Object.fromEntries(
@@ -161,7 +174,7 @@
       },
       () => {},
     );
-    profiles()
+    profiles(machine)
       .then((found) => {
         all = found.profiles;
         fallback = found.fallback ?? found.profiles[0]?.id ?? null;
@@ -194,7 +207,7 @@
   $effect(() => {
     const request = new AbortController();
     recent = [];
-    recentWorkspaces(sessions.defaults.worktree, request.signal).then(
+    recentWorkspaces(sessions.defaults.worktree, request.signal, machine).then(
       (found) => {
         if (!request.signal.aborted) recent = found;
       },
@@ -215,7 +228,7 @@
     const location = listed;
     if (!location || location in listings) return;
     listings = { ...listings, [location]: null };
-    browse(location).then(
+    browse(location, machine).then(
       (found) => (listings = { ...listings, [location]: found }),
       (error) =>
         (listings = {
@@ -413,7 +426,7 @@
     selectedPersonaDetail = null;
     personaResolving = false;
     effort = 'inherit';
-    personas(row.location)
+    personas(row.location, machine)
       .then(
         (found) => {
           if (generation === personaDiscovery) personaRows = found;
@@ -544,7 +557,7 @@
     effort = 'inherit';
     if (!id || !folder) return;
     personaResolving = true;
-    personaWithEtag(folder, id)
+    personaWithEtag(folder, id, machine)
       .then(({ value }) => {
         if (generation !== personaDiscovery || personaId !== id) return;
         selectedPersonaDetail = value;
@@ -578,9 +591,11 @@
       keys.add(key);
       rows.push(...rowsOf(profile, model));
     };
-    for (const session of [...sessions.list].sort((a, b) =>
-      (b.activity_at ?? '').localeCompare(a.activity_at ?? ''),
-    )) {
+    for (const session of sessions.all
+      .filter((item) => sessionTarget(item.id).machine === machine)
+      .sort((a, b) =>
+        (b.activity_at ?? '').localeCompare(a.activity_at ?? ''),
+      )) {
       if (rows.length >= USED) break;
       add(session.provider_profile, session.model);
     }
@@ -780,7 +795,10 @@
         selectedPersonaDetail?.name ?? null,
       );
       if (text.trim()) await sendMessage(made.id, sendId, text);
-      await sessions.refresh();
+      if (machine) {
+        sessions.adopt(made);
+        void sessions.mesh.peers.get(machine)?.refresh();
+      } else await sessions.refresh();
       onclose();
       boards.openSession(made);
     } catch (error) {
@@ -849,6 +867,33 @@
   {#snippet header()}
     <div class="head" bind:clientHeight={headHeight}>
       <div class="trail">
+        {#if machine || sessions.mesh.peers.size}
+          <span class="bit machine">
+            <span class="fixed">on</span>
+            {#if step === 0 && !choiceLocked}
+              <Select
+                size="sm"
+                aria-label="session machine"
+                value={machine}
+                onchange={(event) => onmachine(event.currentTarget.value)}
+              >
+                <option value="">{sessions.mesh.local || 'local'}</option>
+                {#if machine && !sessions.mesh.peers.has(machine)}
+                  <option value={machine} disabled>
+                    {sessions.mesh.label(machine)}
+                  </option>
+                {/if}
+                {#each sessions.mesh.peers as [id, peer] (id)}
+                  <option value={id} disabled={peer.offline}>
+                    {sessions.mesh.label(id)}
+                  </option>
+                {/each}
+              </Select>
+            {:else}
+              <span class="now">{sessions.mesh.label(machine)}</span>
+            {/if}
+          </span>
+        {/if}
         <span class="bit where">
           {#if folder}
             <span class="fixed">in</span>
@@ -1133,7 +1178,9 @@
           <Loading fill>loading models…</Loading>
         {:else if !all.length}
           {#if !problem}<p class="empty">
-              no providers yet. connect one in settings.
+              {machine
+                ? `no providers on ${sessions.mesh.label(machine)} yet. connect one there.`
+                : 'no providers yet. connect one in settings.'}
             </p>{/if}
         {:else}
           {#each modelRows as row, i (row.key)}
@@ -1282,6 +1329,14 @@
     min-width: 0;
     overflow: hidden;
     animation: arrive 0.3s ease;
+  }
+  .machine {
+    max-width: 100%;
+    padding: var(--space-1);
+  }
+  .machine .now {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .fixed {
     flex: none;

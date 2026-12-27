@@ -1,4 +1,10 @@
-import { ApiError, patchSettingsGroup, readSettingsGroup } from '../api';
+import {
+  ApiError,
+  clearCatalog,
+  patchSettingsGroup,
+  readSettingsGroup,
+} from '../api';
+import { apiHome, type ApiHome } from '../api/transport';
 import type { components } from '../api.gen';
 
 type UI = components['schemas']['UISettings'];
@@ -72,6 +78,8 @@ export function describeLiveOutput(
 
 /** The daemon's ui settings every client shares, under one validator. */
 class UISettings {
+  constructor(readonly machine = '') {}
+  peerRevision = $state(0);
   name = $state('');
   liveOutput = $state<LiveOutput>(DEFAULT_LIVE_OUTPUT);
   prometheus = $state<{
@@ -108,7 +116,7 @@ class UISettings {
     // settle, then read once for all invalidations during that request.
     if (this.#patching) return;
     try {
-      const read = await readSettingsGroup<UI>('ui');
+      const read = await readSettingsGroup<UI>('ui', undefined, this.machine);
       if (revision !== this.#revision) return;
       this.#take(read.value, read.etag);
       this.error = null;
@@ -124,7 +132,12 @@ class UISettings {
     this.saving = true;
     this.error = null;
     try {
-      const saved = await patchSettingsGroup<UI>('ui', etag, patch);
+      const saved = await patchSettingsGroup<UI>(
+        'ui',
+        etag,
+        patch,
+        this.machine,
+      );
       this.#patching = false;
       this.#take(saved.value, saved.etag);
       if (revision !== this.#revision) await this.refresh();
@@ -159,3 +172,25 @@ class UISettings {
 }
 
 export const uiSettings = new UISettings();
+const peerSettings = new WeakMap<ApiHome, UISettings>();
+
+/** Peer chats share their daemon's assistant name and live output default. */
+export function uiSettingsFor(machine: string) {
+  if (!machine) return uiSettings;
+  const home = apiHome(machine);
+  let settings = peerSettings.get(home);
+  if (!settings) {
+    settings = new UISettings(machine);
+    peerSettings.set(home, settings);
+    void settings.refresh();
+  }
+  return settings;
+}
+
+export function refreshPeerSettings(machine: string) {
+  clearCatalog(machine);
+  const settings = peerSettings.get(apiHome(machine));
+  if (!settings) return;
+  settings.peerRevision++;
+  return settings.refresh();
+}

@@ -46,7 +46,7 @@
     live: boolean;
     transcript: Transcript;
     session: Session | undefined;
-    onreview: (turnId: string, from: number, path?: string) => void;
+    onreview?: (turnId: string, from: number, path?: string) => void;
     onartifact: (made: Made) => void;
     ondisplay?: (shown: Displayed) => void;
   } = $props();
@@ -148,7 +148,7 @@
         step.kind === 'tool' ? (step.trace?.changes ?? []) : [],
       )
       .find((change) => change.path)?.path;
-    if (turnId && from !== null) onreview(turnId, from, path);
+    if (turnId && from !== null) onreview?.(turnId, from, path);
   }
 
   // Each artifact this stretch made or revised, at its newest version, as a
@@ -157,7 +157,8 @@
     const newest = new Map<string, Made>();
     for (const step of steps)
       if (step.kind === 'tool')
-        for (const item of madeIn(step.trace)) newest.set(item.id, item);
+        for (const item of madeIn(step.trace, transcript.sessionId))
+          newest.set(item.id, item);
     return [...newest.values()];
   });
 
@@ -272,7 +273,7 @@
           {summary.failed} failed
         </span>{/if}
     </button>
-    {#if summary.added || summary.removed}
+    {#if onreview && (summary.added || summary.removed)}
       <button
         class="counts"
         onclick={review}

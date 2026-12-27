@@ -40,6 +40,7 @@ import {
 import { Draft, draftOf } from '../chat/drafts';
 import type { Usage } from './context';
 import { follow, type SessionBatch } from '../api/stream';
+import { sessionKey, sessionTarget } from '../api/transport';
 import type { components } from '../api.gen';
 import { formatGap, outcome, type Mood } from './moods';
 import { withStarted, type Started, type StartedGroup } from './agentTree';
@@ -134,12 +135,12 @@ export interface Made {
 }
 
 /** The artifacts a trace says its cell made or revised. */
-export function madeIn(trace: Trace | undefined): Made[] {
+export function madeIn(trace: Trace | undefined, owner: string): Made[] {
   return (trace?.activities ?? []).flatMap((activity) =>
     activity.kind === 'artifact' && activity.artifact
       ? [
           {
-            id: activity.artifact.id,
+            id: sessionKey(sessionTarget(owner).machine, activity.artifact.id),
             version: activity.artifact.version,
             title: activity.target,
           },
@@ -481,6 +482,7 @@ function storedRef(part: ContentPart) {
 /** What tool results that just arrived made or displayed, reading the traces their page only referenced. */
 async function surfacedBy(
   entries: HistoryEntry[],
+  session: string,
 ): Promise<{ made: Made[]; displayed: Displayed[] }> {
   const results = entries.filter(
     (entry) => entry.kind === 'tool' && entry.tool?.status !== 'running',
@@ -495,7 +497,7 @@ async function surfacedBy(
   );
   return {
     made: results.flatMap((entry) =>
-      madeIn(traceOf(traced.get(entry.id) ?? entry)),
+      madeIn(traceOf(traced.get(entry.id) ?? entry), session),
     ),
     displayed: results.flatMap((entry) =>
       displayedIn(entry.id, traceOf(traced.get(entry.id) ?? entry)),
@@ -849,7 +851,7 @@ export class Transcript {
         if (fresh.length) {
           const hydrated = await this.#hydrateText(fresh);
           const surfaced = opened
-            ? await surfacedBy(hydrated)
+            ? await surfacedBy(hydrated, this.sessionId)
             : { made: [], displayed: [] };
           const arrived = this.#merge(hydrated);
           if (surfaced.made.length)

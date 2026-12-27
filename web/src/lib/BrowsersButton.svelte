@@ -1,7 +1,7 @@
 <script lang="ts">
   import { serviceEnabled } from './runtime/services.svelte';
-  const enabled = $derived(serviceEnabled('browser'));
   import { listBrowsers } from './api';
+  import { sessionTarget } from './api/transport';
   import {
     newest,
     startedAt,
@@ -26,6 +26,7 @@
     onopen: (pick: { browserId: string; targetId: string | null }) => void;
     up?: boolean;
   } = $props();
+  const enabled = $derived(serviceEnabled('browser', sessionId));
 
   type Listed = {
     browser: BrowserHandle;
@@ -36,7 +37,9 @@
   let rows = $state<Listed[] | null>(null);
   let problem = $state('');
 
-  $effect(() => (enabled ? browserPresence.watch() : undefined));
+  const target = $derived(sessionTarget(sessionId));
+  const presence = $derived(enabled ? browserPresence(target.machine) : null);
+  $effect(() => presence?.watch());
 
   // Asked each time the list opens: tabs come and go while it is shut.
   $effect(() => {
@@ -92,7 +95,7 @@
   }
 </script>
 
-{#if enabled && browserPresence.has(sessionId)}
+{#if presence?.has(target.id)}
   <MenuButton label="the agent's browser" {up} bind:open>
     {#snippet icon()}<Icon name="chrome" />{/snippet}
     {#if problem}

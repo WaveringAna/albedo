@@ -34,7 +34,7 @@
   import { reloadForProtocol } from './pairing/startup';
   import Button from './ui/parts/Button.svelte';
   import Input from './ui/parts/Input.svelte';
-  import { installApiTransport } from './api/transport';
+  import { apiHome, installApiTransport, pairHome } from './api/transport';
   import {
     pairKey,
     readDismissed,
@@ -286,6 +286,22 @@
     transport = next;
     installApiTransport(next);
     next.retry();
+    if (!completion) void restorePeers(next).catch(() => {});
+  }
+
+  // A saved route can reach a computer while the original one is offline.
+  // Open the workspace only when one of them accepts this tab's signer.
+  async function restorePeers(primary: IrohTransport) {
+    const { directory } = await readSigner(primary.signerId);
+    if (!directory || transport !== primary || hasConnected) return;
+    for (const { id, endpoint, relay } of directory.peers) {
+      if (!endpoint || !relay) continue;
+      pairHome(id, endpoint, relay);
+      const stop = apiHome(id).onApiReconnect(() => {
+        stop();
+        if (transport === primary) hasConnected = true;
+      });
+    }
   }
 
   async function finishPairing(
@@ -814,7 +830,8 @@
 
       {#if step === 'review' && target}
         <p class="line">
-          this invitation lets {clientName} use albedo on {computer(target)}.
+          this invitation lets {clientName} use albedo on {computer(target)} and every
+          computer in its mesh, including computers added later.
         </p>
         <section class="sheet">
           {@render identity(target, false)}
@@ -824,8 +841,8 @@
           </p>
           <h2>{clientName} will be able to</h2>
           <ul class="allows">
-            <li>read your sessions and files on {computer(target)}</li>
-            <li>start work that runs commands there as you</li>
+            <li>read your sessions and files</li>
+            <li>run commands as you</li>
             <li>change settings, accounts, and paired apps</li>
             <li>
               stay paired until you remove it in <strong>
@@ -841,8 +858,8 @@
                 that pairing.
               {:else if replaces}
                 {clientName} is paired with a different computer,
-                <code>{computerID(replaces)}</code>. pairing here replaces it,
-                and {clientName} stops using that computer.
+                <code>{computerID(replaces)}</code>. pairing here replaces that
+                pairing.
               {:else}
                 {clientName} is already paired. pairing again replaces that pairing
                 here.

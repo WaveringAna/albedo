@@ -5,7 +5,42 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createApiHome } from '../../../src/lib/api/transport.ts';
+import { pairedDirectory } from '../../../src/lib/pairing/pairing-key.ts';
 import { check, fc } from '../../property.mjs';
+
+const source = stripTypeScriptTypes(
+  await readFile(
+    new URL('../../../src/lib/pairing/iroh-transport.ts', import.meta.url),
+    'utf8',
+  ),
+  { mode: 'transform' },
+)
+  .replace("import('#albedo-iroh-web')", 'Promise.resolve(binding)')
+  .replace(/import [^;]* from '.\/pairing-key';/, '')
+  .replace(
+    /import [^;]* from '\.\.\/api\/transport';/,
+    'const defaultHome = {};',
+  )
+  .replace(/import [^;]* from '\.\.\/api';/, '')
+  .replace(/import [^;]* from '.\/startup';/, '');
+const make = new Function(
+  'binding',
+  `const { readSigner, hostOn, reloadForProtocol, protocolMatched, confirmPairingMove } = binding;
+  ${source.replaceAll('export ', '')}
+  return IrohTransport;`,
+);
+
+function transportClass(connect, overrides = {}) {
+  return make({
+    default: async () => {},
+    connect,
+    readSigner: async () => ({ host: 'host', sign: () => {} }),
+    hostOn: (host) => host,
+    reloadForProtocol: () => false,
+    protocolMatched() {},
+    ...overrides,
+  });
+}
 
 test('a paired exchange can fail or be canceled without closing the peer', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -50,33 +85,7 @@ test('a paired exchange can fail or be canceled without closing the peer', async
     },
   }));
 
-  const source = stripTypeScriptTypes(
-    await readFile(
-      new URL('../../../src/lib/pairing/iroh-transport.ts', import.meta.url),
-      'utf8',
-    ),
-    { mode: 'transform' },
-  )
-    .replace("import('#albedo-iroh-web')", 'Promise.resolve(binding)')
-    .replace(
-      /import [^;]* from '.\/pairing-key';/,
-      'const readSigner = async () => ({host: "host", sign: () => {}});' +
-        ' const hostOn = (host) => host; const settleSignerRelay = async () => {};',
-    )
-    .replace(
-      /import [^;]* from '\.\.\/api\/transport';/,
-      'const defaultHome = {};',
-    )
-    .replace(/import [^;]* from '\.\.\/api';/, '')
-    .replace(
-      /import [^;]* from '.\/startup';/,
-      'const reloadForProtocol = () => false; const protocolMatched = () => {};',
-    );
-  const make = new Function(
-    'binding',
-    source.replaceAll('export ', '') + '\nreturn IrohTransport;',
-  );
-  const IrohTransport = make({ default: async () => {}, connect });
+  const IrohTransport = transportClass(connect);
   const states = [];
   const transport = new IrohTransport('credential', (state) =>
     states.push(state),
@@ -114,6 +123,102 @@ test('a paired exchange can fail or be canceled without closing the peer', async
   assert.equal(connected.mock.callCount(), 2);
 });
 
+test('a saved directory cannot assign a partial route or redirect a machine key', async () => {
+  const id = fc
+    .uint8Array({ minLength: 32, maxLength: 32 })
+    .map((bytes) => Buffer.from(bytes).toString('hex'));
+  const ids = fc.uniqueArray(id, { minLength: 4, maxLength: 4 });
+  const invalidRelay = fc.constantFrom(
+    undefined,
+    'http://example.org/',
+    'https://user@example.org/',
+    'https://example.org/path',
+    'https://example.org/?x=1',
+  );
+  await check(
+    fc.property(
+      ids,
+      invalidRelay,
+      fc.boolean(),
+      ([mesh, home, remote, endpoint], bad, online) => {
+        const index = { mesh, self: { id: home, name: 'home' } };
+        const peer = { id: remote, name: 'peer', online };
+        const route = { ...peer, endpoint, relay: 'https://example.org/' };
+        const read = (...peers) => pairedDirectory({ ...index, peers });
+        assert.deepEqual(read(peer)?.peers, [peer]);
+        assert.deepEqual(read(route)?.peers, [route]);
+        assert.equal(read({ ...route, relay: bad }), undefined);
+        assert.equal(read({ ...route, endpoint: undefined }), undefined);
+        assert.equal(read({ ...route, id: home }), undefined);
+        assert.equal(read(route, { ...route, endpoint: home }), undefined);
+      },
+    ),
+  );
+});
+
+test('mesh peers retry independently without confirming moves or reloading the primary', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.window = new EventTarget();
+  globalThis.location = new URL('https://site.test');
+  const failures = fc.array(
+    fc.constantFrom('Error', 'IrohGrantDenied', 'IrohProtocolMismatch'),
+    { maxLength: 5 },
+  );
+  await check(
+    fc.asyncProperty(failures, async (errors) => {
+      const sign = (proof) => `signed:${proof}`;
+      let signAfterClose;
+      const attempts = [];
+      const primaryActions = [];
+      const closed = Promise.withResolvers();
+      const client = { closed: () => closed.promise, close: closed.resolve };
+      const connect = async (host, id, callback) => {
+        const error = errors[attempts.length];
+        signAfterClose = callback;
+        attempts.push({ host, id, proof: await callback('challenge') });
+        if (error) throw Object.assign(new Error(error), { name: error });
+        return client;
+      };
+      const IrohTransport = transportClass(connect, {
+        readSigner: async () => ({
+          host: 'primary',
+          moving: { move: 'one' },
+          sign,
+        }),
+        reloadForProtocol: () => primaryActions.push('reload'),
+        protocolMatched: () => primaryActions.push('matched'),
+        confirmPairingMove: async () => primaryActions.push('confirm'),
+      });
+      const primary = new IrohTransport('key', (state) =>
+        primaryActions.push(state),
+      );
+      const endpoint = 'a'.repeat(64);
+      const relay = 'https://peer.example/';
+      const peer = primary.peer(endpoint, relay);
+      let admitted = 0;
+      createApiHome(peer).onApiReconnect(() => admitted++);
+      await setImmediate();
+      for (const _ of errors) {
+        assert.equal(admitted, 0);
+        t.mock.timers.tick(15_000);
+        await setImmediate();
+      }
+      assert.equal(admitted, 1);
+      const host = JSON.stringify({ v: 1, endpoint_id: endpoint, relay });
+      const expected = { host, id: 'key', proof: 'signed:challenge' };
+      assert.deepEqual(attempts, Array(errors.length + 1).fill(expected));
+      assert.deepEqual(primaryActions, []);
+      primary.close();
+      await closed.promise;
+      await assert.rejects(signAfterClose('challenge'));
+      peer.retry();
+      await setImmediate();
+      assert.equal(attempts.length, errors.length + 1);
+    }),
+    40,
+  );
+});
+
 // Firefox has no `Request.body`. A transport that checks it before reading
 // sends every request without its body, and the daemon answers that the
 // request is not valid JSON.
@@ -137,32 +242,7 @@ test('a request body is sent where Request has no body property', async (t) => {
       };
     },
   });
-  const source = stripTypeScriptTypes(
-    await readFile(
-      new URL('../../../src/lib/pairing/iroh-transport.ts', import.meta.url),
-      'utf8',
-    ),
-    { mode: 'transform' },
-  )
-    .replace("import('#albedo-iroh-web')", 'Promise.resolve(binding)')
-    .replace(
-      /import [^;]* from '.\/pairing-key';/,
-      'const readSigner = async () => ({host: "host", sign: () => {}});' +
-        ' const hostOn = (host) => host; const settleSignerRelay = async () => {};',
-    )
-    .replace(
-      /import [^;]* from '\.\.\/api\/transport';/,
-      'const defaultHome = {};',
-    )
-    .replace(/import [^;]* from '\.\.\/api';/, '')
-    .replace(
-      /import [^;]* from '.\/startup';/,
-      'const reloadForProtocol = () => false; const protocolMatched = () => {};',
-    );
-  const IrohTransport = new Function(
-    'binding',
-    source.replaceAll('export ', '') + '\nreturn IrohTransport;',
-  )({ default: async () => {}, connect });
+  const IrohTransport = transportClass(connect);
   const transport = new IrohTransport('credential', () => {});
   t.after(() => transport.close());
   transport.retry();
@@ -204,6 +284,7 @@ test('a staged move settles over its own connection', async () => {
     );
   const transportURL = moduleURL(`
     export const apiFetch = () => { throw new Error('sent over the page'); };
+    export * from ${JSON.stringify(import.meta.resolve('../../../src/lib/api/transport.ts'))};
     export const defaultHome = {};
   `);
   const settled = [];
@@ -366,36 +447,12 @@ test('a refused protocol reloads the page or retries', async (t) => {
   const connect = t.mock.fn(async () => {
     throw mismatch;
   });
-  const source = stripTypeScriptTypes(
-    await readFile(
-      new URL('../../../src/lib/pairing/iroh-transport.ts', import.meta.url),
-      'utf8',
-    ),
-    { mode: 'transform' },
-  )
-    .replace("import('#albedo-iroh-web')", 'Promise.resolve(binding)')
-    .replace(
-      /import [^;]* from '.\/pairing-key';/,
-      'const readSigner = async () => ({host: "host", sign: () => {}});' +
-        ' const hostOn = (host) => host; const settleSignerRelay = async () => {};',
-    )
-    .replace(
-      /import [^;]* from '\.\.\/api\/transport';/,
-      'const defaultHome = {};',
-    )
-    .replace(/import [^;]* from '\.\.\/api';/, '')
-    .replace(
-      /import [^;]* from '.\/startup';/,
-      'const reloadForProtocol = () => binding.reload();' +
-        ' const protocolMatched = () => {};',
-    );
   for (const reloads of [true, false]) {
     connect.mock.resetCalls();
     const reload = t.mock.fn(() => reloads);
-    const IrohTransport = new Function(
-      'binding',
-      source.replaceAll('export ', '') + '\nreturn IrohTransport;',
-    )({ default: async () => {}, connect, reload });
+    const IrohTransport = transportClass(connect, {
+      reloadForProtocol: reload,
+    });
     const states = [];
     const transport = new IrohTransport('credential', (state) =>
       states.push(state),
@@ -421,28 +478,6 @@ test('the other-version state lasts until a connection or another failure', asyn
   globalThis.location = new URL('https://site.test');
   const failure = (name) => Object.assign(new Error(name), { name });
   const peer = { closed: () => new Promise(() => {}), close() {} };
-  const source = stripTypeScriptTypes(
-    await readFile(
-      new URL('../../../src/lib/pairing/iroh-transport.ts', import.meta.url),
-      'utf8',
-    ),
-    { mode: 'transform' },
-  )
-    .replace("import('#albedo-iroh-web')", 'Promise.resolve(binding)')
-    .replace(
-      /import [^;]* from '.\/pairing-key';/,
-      'const readSigner = async () => ({host: "host", sign: () => {}});' +
-        ' const hostOn = (host) => host; const settleSignerRelay = async () => {};',
-    )
-    .replace(
-      /import [^;]* from '\.\.\/api\/transport';/,
-      'const defaultHome = {};',
-    )
-    .replace(/import [^;]* from '\.\.\/api';/, '')
-    .replace(
-      /import [^;]* from '.\/startup';/,
-      'const reloadForProtocol = () => false; const protocolMatched = () => {};',
-    );
   // Each case is what successive attempts meet, and the states the page sees.
   const cases = [
     [
@@ -469,10 +504,7 @@ test('the other-version state lasts until a connection or another failure', asyn
       if (next === 'ok') return peer;
       throw failure(next);
     };
-    const IrohTransport = new Function(
-      'binding',
-      source.replaceAll('export ', '') + '\nreturn IrohTransport;',
-    )({ default: async () => {}, connect });
+    const IrohTransport = transportClass(connect);
     const states = [];
     const transport = new IrohTransport('credential', (state) =>
       states.push(state),

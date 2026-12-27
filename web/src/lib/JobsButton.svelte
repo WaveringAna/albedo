@@ -1,6 +1,5 @@
 <script lang="ts">
   import { serviceEnabled } from './runtime/services.svelte';
-  const enabled = $derived(serviceEnabled('run'));
   import type { Job } from './api';
   import { ago } from './ui/format';
   import { headline, outcome, watchJobs } from './runtime/jobs.svelte';
@@ -21,6 +20,7 @@
     up?: boolean;
     inline?: boolean;
   } = $props();
+  const enabled = $derived(serviceEnabled('run', sessionId));
   let jobs = $state<Job[]>([]);
   let listed = $state(false);
   let expanded = $state<Record<string, boolean>>({});

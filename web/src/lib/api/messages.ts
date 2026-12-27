@@ -1,6 +1,6 @@
 import type { components } from '../api.gen';
-import { apiClient, unwrap } from './client';
-import { getSession } from './sessions';
+import { apiClient, atHome, sessionKey, sessionTarget, unwrap } from './client';
+import { getSession, requestedSession } from './sessions';
 
 /** One side question exchange: a question asked beside the session's turn, with its answer when it lands. */
 export type SideQuestion = components['schemas']['SideQuestion'];
@@ -60,28 +60,31 @@ export async function continueSideQuestion(
   questionId: string,
   newSessionId: string,
 ): Promise<components['schemas']['Session']> {
+  const { machine, id } = sessionTarget(sourceSessionId);
+  const target = sessionKey(machine, newSessionId);
   try {
-    return unwrap(
+    const created = unwrap(
       await apiClient.PUT('/sessions/{session_id}', {
         params: {
-          path: { session_id: newSessionId },
+          path: { session_id: target },
           header: { 'If-None-Match': '*' },
         },
         body: {
           kind: 'side_question',
-          source_session_id: sourceSessionId,
+          source_session_id: id,
           side_question_id: questionId,
           name: null,
         },
       }),
     );
+    return requestedSession(target, created);
   } catch (error) {
-    const existing = await getSession(newSessionId).catch(() => null);
+    const existing = await getSession(target).catch(() => null);
     const submitted = existing?.creation?.submitted;
     if (
       existing &&
       submitted?.kind === 'side_question' &&
-      submitted.source_session_id === sourceSessionId &&
+      submitted.source_session_id === id &&
       submitted.side_question_id === questionId
     )
       return existing;
@@ -312,9 +315,11 @@ export async function answerQuestionSet(
   setId: string,
   answers: Record<string, unknown>,
   revision?: number,
+  session = '',
 ): Promise<QuestionSet> {
   return unwrap(
     await apiClient.POST('/extensions/questions/sets/{set_id}/answer', {
+      ...atHome(sessionTarget(session).machine),
       params: { path: { set_id: setId } },
       body: {
         answers,
@@ -330,9 +335,11 @@ export async function startSuggestion(
   setId: string,
   suggestion: number,
   note: string,
+  session = '',
 ): Promise<QuestionSet> {
   return unwrap(
     await apiClient.POST('/extensions/questions/sets/{set_id}/start', {
+      ...atHome(sessionTarget(session).machine),
       params: { path: { set_id: setId } },
       body: { suggestion, note, via: 'web' },
     }),
@@ -345,9 +352,11 @@ export async function replyToSuggestion(
   suggestion: number,
   note: string,
   decline: boolean,
+  session = '',
 ): Promise<QuestionSet> {
   return unwrap(
     await apiClient.POST('/extensions/questions/sets/{set_id}/reply', {
+      ...atHome(sessionTarget(session).machine),
       params: { path: { set_id: setId } },
       body: { suggestion, note, decline, via: 'web' },
     }),
@@ -358,9 +367,11 @@ export async function dismissQuestionSet(
   setId: string,
   reason = '',
   revision?: number,
+  session = '',
 ): Promise<QuestionSet> {
   return unwrap(
     await apiClient.POST('/extensions/questions/sets/{set_id}/dismiss', {
+      ...atHome(sessionTarget(session).machine),
       params: { path: { set_id: setId } },
       body: {
         via: 'web',

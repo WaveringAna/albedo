@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { BrowserWindow, WindowProps } from '../board/board.svelte';
   import { windowBoard } from '../board/boards.svelte';
+  import { mesh } from '../pairing/mesh.svelte';
   import { windowTitle } from '../tiles/title';
   import BrowserView from '../views/BrowserView.svelte';
   import WindowFrame from './WindowFrame.svelte';
@@ -12,7 +13,9 @@
   let { id, data, selected }: WindowProps<BrowserWindow> = $props();
   const getBoard = windowBoard();
   const board = $derived(getBoard());
-  const title = $derived(windowTitle({ type: 'browser', data }));
+  const title = $derived(
+    mesh.title(data.sessionId, windowTitle({ type: 'browser', data })),
+  );
 </script>
 
 <WindowFrame {id} selected={!!selected} {title}>

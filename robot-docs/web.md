@@ -1199,6 +1199,73 @@ while `--save` alone forgets them. Home Manager owns its own service definition
 (read the
 [Home Manager web service](../docs/home-manager.md#run-the-web-gateway-at-login)).
 
+## Mesh machines on a gateway
+
+A gateway page reads `GET /api/mesh/machines` at startup, on return to the page
+and every 30 seconds while visible. The
+[mesh store](../web/src/lib/pairing/mesh.svelte.ts) keeps each peer's last
+session list when a read fails. It marks the peer offline and retries without
+blocking the local list. Removing a peer from the index stops its list follow
+and removes its rows. A failed index read does not remove a peer. A paired
+browser instead reads `GET /api/server/mesh/machines` over its primary
+connection. It stores the validated directory with its signer in IndexedDB.
+Under the one-tab lock a saved route can connect before the primary wakes. Only
+an authenticated connection opens the workspace. Each peer connection uses the
+original signer and a separate iroh client. A refused peer retries; primary
+revocation closes the clients and forgets the signer and directory. A relay move
+for the primary does not reconfigure the other connections.
+
+The [pairing actor](../apps/albedo/src/albedo/http/iroh/browser_access.gleam)
+exports only local browser grants in `mesh/browser.json`. The
+[controller](../python/runtime/services/mesh/browsers.py) accepts a fresh
+announcement from a directly authenticated member and retains it for up to seven
+days offline. A new announcement replaces that issuer's grant set. A revocation
+of the machine removes the set. The actor checks the renewed 45-second
+`mesh/visitors.json` lease and local revocations before admitting a visiting
+signer. Imported signers are never exported. Loopback mesh tests do not start a
+public browser companion.
+
+The [transport](../web/src/lib/api/transport.ts) leaves local session ids
+unchanged. A remote board entry, draft or pending send uses
+`<machine id>~<session id>`. The machine id is the full endpoint key, not the
+name in the picker. Session paths and [follows](../web/src/lib/api/stream.ts)
+send the bare session id through `/api/mesh/homes/<machine id>/` on the
+[gateway](../cli/internal/attach/meshgateway/gateway.go). For a route without a
+session path, pass the machine to [`atHome`](../web/src/lib/api/client.ts).
+Never change the page transport to select a peer. A retry must use the same
+machine even when another machine has a session with the same id.
+
+The [session search](../web/src/lib/sessions/session-search.svelte.ts) keeps one
+page cursor per machine. The
+[new session dialog](../web/src/lib/NewSession.svelte) selects a machine before
+a folder. Switching machines starts the form again with that machine's folders,
+profiles, models and personas. Its SSH host picker still selects a workspace
+relative to that daemon.
+
+[Peer chats](../web/src/lib/chat/Chat.svelte) support messages, attachments,
+queue edits, side questions, shell commands, live output, model and effort
+changes, pin and archive actions, export, extension choices, browser and
+terminal streams, file review and artifact frames. An artifact on a different
+home uses the paired sandbox bridge, including when opened through a gateway.
+Requests for global settings, editor sign-in, `/stats` and `/wrapped` still
+belong on the computer's own web client. Peer actions never fall back to a local
+ID.
+
+### Reading an offline member
+
+The [mesh store](../web/src/lib/pairing/mesh.svelte.ts) queries reachable
+replica holders when a member is unreachable. It selects the freshest copy for
+each owner and session. Refused access and a missing session do not count as a
+network outage. Changing the primary pairing invalidates the selection.
+[SessionChat](../web/src/lib/pairing/SessionChat.svelte) keeps an existing
+conversation inert while showing the
+[saved transcript](../web/src/lib/pairing/SavedChat.svelte). It does not mount a
+live composer for a session first opened offline. Returning to live mode does
+not resubmit a draft. The [replica reader](../web/src/lib/pairing/replicas.ts)
+checks the owner, session, sync time and high-water mark on page reads. It
+downloads saved artifact files without executing them. See
+[offline copies](../docs/mesh.md#read-an-offline-copy).
+
 ## Session navigation
 
 On phones, [the session picker](../web/src/lib/SessionPicker.svelte) opens the
@@ -2153,6 +2220,26 @@ settings pane the status and its buttons move to a line of their own.
 The [HTTP API behavior guide](../docs/http-api-design.md) defines the browser
 client's ordering and recovery obligations, while
 [OpenAPI](../docs/openapi.yaml) owns its wire shapes.
+
+## One board in several browsers
+
+[BoardSync](../web/src/lib/board/mesh.ts) checks the authenticated home index
+while visible. It sends at most eight board requests per pass and keeps a
+checkpoint for each board, scoped by mesh and serving machine. A paired page
+keeps its boards under its signer ID. A legacy board has no signer, so the
+person must select it for recovery. The
+[wire format](../web/src/lib/board/wire.ts) qualifies session, artifact and
+terminal IDs using the source machine. The receiver drops the prefix only for
+its own IDs. A transferred PTY tile does not attach or start a process without
+an explicit action.
+
+[Board storage](../python/runtime/services/mesh/boards.py) checks the mesh,
+machine and previous revision before writing. Peers pull changed records.
+Separate logical clocks for the name and layout allow an independent rename and
+move to converge. The higher clock wins within a field, breaking ties by machine
+ID. Deletion leaves a tombstone. Each home stores up to 256 records including
+tombstones, 512 KiB per value and 32 MiB in total. Unsent notes, active tabs and
+camera positions stay local. Popouts pause the board's sync.
 
 ## One board in several tabs
 

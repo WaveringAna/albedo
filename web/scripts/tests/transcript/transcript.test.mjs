@@ -147,6 +147,10 @@ const imports = new Map([
   ['./api', apiURL],
   ['../api', apiURL],
   ['../api/stream', streamURL],
+  [
+    '../api/transport',
+    import.meta.resolve('../../../src/lib/api/transport.ts'),
+  ],
   ['./moods', moodsURL],
   ['./burst', burstURL],
   ['../runtime/job-note', jobNoteURL],
@@ -197,7 +201,7 @@ const { js } = compileModule(
     generate: 'client',
   },
 );
-const { Transcript, displayedIn, thumbnailSource } = await import(
+const { Transcript, displayedIn, madeIn, thumbnailSource } = await import(
   moduleURL(resolveImports(js.code))
 );
 const { summarize } = await import(burstURL);
@@ -207,6 +211,14 @@ const displaySource = await readFile(
 );
 const displayCode = stripTypeScriptTypes(displaySource, { mode: 'transform' });
 const { parseDisplay } = await import(moduleURL(resolveImports(displayCode)));
+
+test('an artifact in a trace opens on the home of that transcript', () => {
+  const machine = 'a'.repeat(64);
+  const artifact = { id: 'same', version: 2 };
+  const trace = { activities: [{ kind: 'artifact', target: 'new', artifact }] };
+  assert.equal(madeIn(trace, 'chat')[0].id, 'same');
+  assert.equal(madeIn(trace, `${machine}~chat`)[0].id, `${machine}~same`);
+});
 
 function entry(kind, position, seconds, turn = 'model-one', content = []) {
   return {

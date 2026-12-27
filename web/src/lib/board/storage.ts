@@ -1,4 +1,6 @@
 import type { Viewport } from '@xyflow/svelte';
+import { pairedTransport } from '../api/transport';
+import { pairingKey } from '../pairing/pairing-key';
 import {
   canvas as emptyCanvas,
   canvasOf,
@@ -27,6 +29,11 @@ import {
   type Saved,
   type Window,
 } from './types';
+
+// A pairing site can connect to unrelated computers in the same browser.
+export const profile = pairedTransport()
+  ? `${localStorage.getItem(pairingKey)}:`
+  : '';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -118,15 +125,15 @@ function named(tile: Tile): Tile {
   return tile;
 }
 
-export function loadBoard(id: string): Shared {
-  const saved = read(`albedo.board.v3:${id}`);
+export function loadBoard(id: string, scope = profile): Shared {
+  const saved = read(`${scope}albedo.board.v3:${id}`);
   if (
     !saved ||
     !isRecord(saved.root) ||
     typeof saved.root.kind !== 'string' ||
     !isRecord(saved.windows)
   )
-    return fromCanvas(read(`albedo.board.v2:${id}`));
+    return fromCanvas(read(`${scope}albedo.board.v2:${id}`));
   const windows: Record<string, Window> = {};
   for (const window of Object.values(saved.windows as Record<string, Window>))
     if (window?.id) windows[window.id] = cleaned(window);
@@ -230,7 +237,7 @@ export function withViews(root: Tile, views: Record<string, Viewport>): Tile {
 }
 
 /** A board as saved. `changed` is when each window was last closed, or each note written in: a window missing from it and from `windows` was never known to the page that saved. */
-type Shared = Saved & { changed?: Record<string, number> };
+export type Shared = Saved & { changed?: Record<string, number> };
 
 /** Whether two parts of a board match, but for the canvases' views, which are each page's own. */
 function same(a: unknown, b: unknown): boolean {
@@ -239,12 +246,30 @@ function same(a: unknown, b: unknown): boolean {
   return text(a) === text(b);
 }
 
+/** Peers may encode the same JSON object in different key orders. */
+export function canonical(value: unknown) {
+  return JSON.stringify(value, (name, part) => {
+    if (name === 'viewport') return 0;
+    if (!part || typeof part !== 'object' || Array.isArray(part)) return part;
+    return Object.fromEntries(
+      Object.keys(part)
+        .sort()
+        .map((key) => [key, part[key]]),
+    );
+  });
+}
+
 /** What this page and another made of `base`, as one board. A window goes only when one of them closed it. */
-function joined(base: Saved, mine: Shared, theirs: Shared): Saved {
+function joined(
+  base: Saved,
+  mine: Shared,
+  theirs: Shared,
+  equal = same,
+): Saved {
   /** Mine when nothing differs, so what shows it does not start again. */
   const pick = <T>(was: T, own: T, other: T, both = own): T => {
-    if (same(own, other) || same(other, was)) return own;
-    return same(own, was) ? other : both;
+    if (equal(own, other) || equal(other, was)) return own;
+    return equal(own, was) ? other : both;
   };
   const windows: Record<string, Window> = {};
   for (const id of Object.keys({ ...theirs.windows, ...mine.windows })) {
@@ -289,6 +314,7 @@ function joined(base: Saved, mine: Shared, theirs: Shared): Saved {
 /** The saved record of one board, which every page with that board open writes. `now` is the board here, and `show` shows it as another page left it, or is false when it cannot. */
 export class SharedBoard {
   #key: string;
+  version = 0;
   /** The board as this page last saved it or took it in. */
   #base: Shared;
 
@@ -298,7 +324,7 @@ export class SharedBoard {
     private now: () => Saved,
     private show: (next: Saved) => boolean,
   ) {
-    this.#key = `albedo.board.v3:${id}`;
+    this.#key = `${profile}albedo.board.v3:${id}`;
     this.#base = loaded;
   }
 
@@ -314,9 +340,43 @@ export class SharedBoard {
   }
 
   save() {
-    if (!this.#take()) return;
-    this.#base = this.#own();
-    localStorage.setItem(this.#key, JSON.stringify(this.#base));
+    const current = this.snapshot();
+    if (current) this.#persist(current);
+  }
+
+  snapshot(): Shared | undefined {
+    return this.#take() ? this.#own() : undefined;
+  }
+
+  #persist(next: Shared) {
+    localStorage.setItem(this.#key, JSON.stringify(next));
+    this.#base = next;
+    this.version++;
+  }
+
+  /** Merge against the last mesh revision, including edits still waiting to save here. */
+  receive(base: Shared | undefined, theirs: Shared) {
+    const mine = this.snapshot();
+    if (!mine || Object.keys(mine.away).length) return false;
+    const next = joined(
+      base ?? mine,
+      mine,
+      theirs,
+      (a, b) => canonical(a) === canonical(b),
+    );
+    for (const own of Object.values(mine.windows)) {
+      // Drafts never leave this page's storage. A remote update cannot send or discard one.
+      if (own.type === 'note' && !own.data.sent) next.windows[own.id] = own;
+      const other = next.windows[own.id];
+      if (own.type === 'pty' && !own.data.shared && other?.type === 'pty')
+        next.windows[own.id] = {
+          ...other,
+          data: { ...other.data, cwd: own.data.cwd, shared: undefined },
+        };
+    }
+    if (!this.show(next)) return false;
+    this.#persist({ ...this.now(), changed: changedTimes(mine, theirs) });
+    return true;
   }
 
   /** The board here, with a time for what was closed or written since `#base`. */
@@ -338,15 +398,19 @@ export class SharedBoard {
     const [{ changed, ...mine }, theirs] = [this.#own(), loadBoard(this.id)];
     const next = joined(this.#base, { ...mine, changed }, theirs);
     if (!same(mine, next) && !this.show(next)) return false;
-    const times = { ...changed };
-    for (const [id, at] of Object.entries(theirs.changed ?? {}))
-      times[id] = Math.max(at, times[id] ?? 0);
-    this.#base = { ...theirs, changed: times };
+    this.#base = { ...theirs, changed: changedTimes({ changed }, theirs) };
     return true;
   }
 }
 
+function changedTimes(mine: Pick<Shared, 'changed'>, theirs: Shared) {
+  const times = { ...mine.changed };
+  for (const [id, at] of Object.entries(theirs.changed ?? {}))
+    times[id] = Math.max(at, times[id] ?? 0);
+  return times;
+}
+
 export function forgetSavedBoard(id: string): void {
-  localStorage.removeItem(`albedo.board.v3:${id}`);
-  localStorage.removeItem(`albedo.board.v2:${id}`);
+  localStorage.removeItem(`${profile}albedo.board.v3:${id}`);
+  localStorage.removeItem(`${profile}albedo.board.v2:${id}`);
 }

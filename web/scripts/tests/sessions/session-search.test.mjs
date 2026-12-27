@@ -79,7 +79,7 @@ test('a search reports a failure, retries, and knows which query its rows answer
       'export const listSessions = (...a) => globalThis.__sessionSearch.list(...a);',
     '../api/session-filter': await read('api/session-filter.ts'),
     './sessions.svelte':
-      'export const sessions = { defaults: {}, list: [], revision: 0 };',
+      'export const sessions = { defaults: {}, all: [], revision: 0, mesh: { peers: new Map() } };',
   };
   const code = compileModule(
     `${await read('sessions/session-search.svelte.ts')}

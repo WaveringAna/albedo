@@ -114,7 +114,7 @@
   <WindowFrame
     {id}
     selected={!!selected}
-    title="changes · {session?.name || 'untitled session'}"
+    title="changes · {sessions.mesh.title(data.sessionId, session?.name)}"
   >
     {#snippet meta()}
       {#if files}

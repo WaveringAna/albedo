@@ -1,6 +1,5 @@
 <script lang="ts">
   import { serviceEnabled } from '../runtime/services.svelte';
-  const enabled = $derived(serviceEnabled('browser'));
   import { onMount } from 'svelte';
   import { devicePixelRatio } from 'svelte/reactivity/window';
   import { listBrowsers } from '../api';
@@ -42,6 +41,7 @@
     onbrowser?: (id: string | null) => void;
     onlock?: (locked: boolean) => void;
   } = $props();
+  const enabled = $derived(serviceEnabled('browser', sessionId));
 
   /** How often the view looks for a browser while it has none to draw. */
   const LIST_EVERY = 2000;

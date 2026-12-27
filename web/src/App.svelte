@@ -1,6 +1,6 @@
 <script lang="ts">
   import { paired } from './lib/pairing/mode';
-  import { tick, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { boards } from './lib/board/boards.svelte';
   import { sendAllNotes } from './lib/sessions/notes';
   import BoardView from './lib/tiles/BoardView.svelte';
@@ -45,6 +45,7 @@
   import { excerpt, withTranscriptMatches } from './lib/sessions/search-match';
   import { SessionSearch } from './lib/sessions/session-search.svelte';
   import { sessions } from './lib/sessions/sessions.svelte';
+  import { sessionTarget } from './lib/api/transport';
   import { serviceEnabled, watchServices } from './lib/runtime/services.svelte';
   import { mcp } from './lib/settings/mcp.svelte';
   import { settingsNav } from './lib/settings/settingsNav.svelte';
@@ -163,6 +164,7 @@
   /** The pane under the (?): the about card, or the keys. */
   let help = $state<'about' | 'keys' | null>(null);
   let newOpen = $state(false);
+  let machine = $state('');
   let search = $state<HTMLInputElement>();
   /** The gallery of every artifact, in the palette: to open one, or to delete one. */
   let gallery = $state<'open' | 'delete' | null>(null);
@@ -187,18 +189,27 @@
     if (sessions.link === 'online') return watchServices();
   });
 
-  const artifactsEnabled = $derived(serviceEnabled('artifacts'));
+  const artifactHomes = $derived.by(() => {
+    const homes = serviceEnabled('artifacts') ? [''] : [];
+    for (const [id, peer] of sessions.mesh.peers) {
+      if (peer.services.has('artifacts')) homes.push(id);
+    }
+    return homes;
+  });
+  const artifactsEnabled = $derived(artifactHomes.length > 0);
   // The palette finds artifacts too, so the list is read whenever it opens.
   $effect(() => {
     shelf = [];
     if (!artifactsEnabled || (!paletteOpen && !gallery)) return;
     const request = new AbortController();
-    listArtifacts({ signal: request.signal }).then(
-      (found) => {
-        if (!request.signal.aborted) shelf = found;
-      },
-      () => {},
-    );
+    for (const machine of artifactHomes) {
+      listArtifacts({ signal: request.signal, machine }).then(
+        (found) => {
+          if (!request.signal.aborted) shelf = [...shelf, ...found];
+        },
+        () => {},
+      );
+    }
     return () => request.abort();
   });
 
@@ -277,6 +288,7 @@
   }
 
   sessions.start();
+  onMount(() => boards.syncMesh());
   if (!paired) popouts.start();
 
   function focusFilter() {
@@ -287,12 +299,16 @@
   function openTerminal(cwd?: string, sessionId?: string) {
     const id = boards.board?.selected;
     const selected = id ? boards.board?.windows[id] : undefined;
-    const session =
-      selected?.type === 'session'
-        ? sessions.byId.get(selected.data.sessionId)
-        : undefined;
-    const targetCwd = cwd ?? session?.workspace ?? undefined;
-    const targetSessionId = sessionId ?? session?.id ?? undefined;
+    const targetSessionId =
+      sessionId ??
+      (selected?.type === 'session' ? selected.data.sessionId : undefined);
+    if (targetSessionId && sessions.mesh.blocked(targetSessionId))
+      return say('the session owner is unavailable');
+    const targetCwd =
+      cwd ??
+      (targetSessionId
+        ? sessions.byId.get(targetSessionId)?.workspace
+        : undefined);
     boards.board?.openPty({
       cwd: targetCwd,
       sessionId: targetSessionId,
@@ -743,6 +759,7 @@
       available: () => !!artifactsEnabled,
       label: deleting ? `delete "${artifact.title}"` : artifact.title,
       detail: [
+        sessions.mesh.label(sessionTarget(artifact.session_id).machine),
         artifact.versions > 1 ? `v${artifact.version}` : '',
         artifact.session_deleted
           ? 'from a deleted session'
@@ -789,7 +806,7 @@
         key: session.id,
         kind: 'session',
         category: 'session',
-        label: session.name || 'untitled session',
+        label: sessions.mesh.title(session.id, session.name),
         detail: session.search_match
           ? excerpt(session.search_match, paletteSessions.text)
               .map((segment) => segment.text)
@@ -841,6 +858,8 @@
     const board = boards.board;
     const parent = board?.selected;
     const session = parent && board?.sessionOf(parent);
+    if (session && sessions.mesh.blocked(session))
+      return say('the session owner is unavailable');
     if (session) board?.openExtensions(session, parent);
     else say('select a session first');
   }
@@ -1591,7 +1610,10 @@
   {@const flow = sessionExports.shown}
   {#await exportDialog() then ExportDialog}<ExportDialog
       {flow}
-      title={sessions.byId.get(flow.sessionId)?.name || 'untitled session'}
+      title={sessions.mesh.title(
+        flow.sessionId,
+        sessions.byId.get(flow.sessionId)?.name,
+      )}
       onclose={sessionExports.close}
     />{/await}
 {:else if sessionExports.told}
@@ -1601,7 +1623,10 @@
     icon={ready ? 'circle-check' : 'triangle-alert'}
     tone={ready ? 'success' : 'danger'}
     title={ready ? 'The redacted copy is ready' : 'The export stopped'}
-    desc={sessions.byId.get(flow.sessionId)?.name || 'untitled session'}
+    desc={sessions.mesh.title(
+      flow.sessionId,
+      sessions.byId.get(flow.sessionId)?.name,
+    )}
     action={{
       label: ready ? 'review' : 'open',
       run: () => sessionExports.open(flow.sessionId),
@@ -1611,9 +1636,15 @@
 {/if}
 
 {#if newOpen}
-  {#await newSession() then NewSession}<NewSession
-      onclose={() => (newOpen = false)}
-    />{/await}
+  {#await newSession() then NewSession}
+    {#key machine}
+      <NewSession
+        {machine}
+        onmachine={(id) => (machine = id)}
+        onclose={() => (newOpen = false)}
+      />
+    {/key}
+  {/await}
 {/if}
 
 {#if help}
@@ -1662,7 +1693,13 @@
     artifact={deletingArtifact}
     remove={removeArtifact}
     refresh={async () => {
-      if (artifactsEnabled) shelf = await listArtifacts();
+      if (!deletingArtifact) return;
+      const { machine } = sessionTarget(deletingArtifact.id);
+      const found = await listArtifacts({ machine });
+      shelf = [
+        ...shelf.filter((item) => sessionTarget(item.id).machine !== machine),
+        ...found,
+      ];
     }}
     onclose={() => (deletingArtifact = null)}
   />

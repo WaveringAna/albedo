@@ -8,7 +8,13 @@ import { flush } from 'svelte/internal/client';
 
 const moduleURL = (code) =>
   `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
-const imports = new Map();
+// Node's default SvelteMap is a plain Map. Exercise the browser's invalidation.
+const imports = new Map([
+  [
+    'svelte/reactivity',
+    new URL('./index-client.js', import.meta.resolve('svelte/reactivity')).href,
+  ],
+]);
 async function load(name) {
   let code = stripTypeScriptTypes(
     await readFile(
@@ -129,17 +135,21 @@ test('inactive-board children and older roots stay observed without mounted chat
   imports.set(
     'api',
     moduleURL(`
+    export const apiClient = { use() {} };
     export class ApiError extends Error {
       constructor(status) { super(String(status)); this.status = status; }
     }
     export const listSessions = async () => ({ items: globalThis.__sessionAttention.roots(), next: null });
     export const getSession = (id) => globalThis.__sessionAttention.read(id);
-    export const configureSession = async () => {};
+    export const listGlobalExtensions = async () => [];
+    export const configureSession = (...args) => globalThis.__sessionAttention.save(...args);
   `),
   );
   imports.set(
     'settings/ui-settings.svelte',
-    moduleURL('export const uiSettings = { refresh() {} };'),
+    moduleURL(
+      'export const uiSettings = { refresh() {} }; export function refreshPeerSettings() {}',
+    ),
   );
   imports.set(
     'board/boards.svelte',
@@ -154,7 +164,7 @@ test('inactive-board children and older roots stay observed without mounted chat
     'ui/prefs.svelte',
     moduleURL("export const prefs = { sessionFilter: '' };"),
   );
-  await load('transcript/session-records.svelte.ts');
+  const { sessionRecords } = await load('transcript/session-records.svelte.ts');
   await load('api/session-filter.ts');
   await load('transcript/moods.ts');
   await load('transcript/live.svelte.ts');
@@ -162,6 +172,12 @@ test('inactive-board children and older roots stay observed without mounted chat
   const { notifications } = await load('sessions/notifications.svelte.ts');
   await load('api/transport.ts');
   await load('api/stream.ts');
+  await load('pairing/pairing-key.ts');
+  imports.set(
+    'pairing/replicas',
+    moduleURL('export const replicaIndex = async () => ({ replicas: [] });'),
+  );
+  await load('pairing/mesh.svelte.ts');
   const { sessions } = await load('sessions/sessions.svelte.ts');
   const settle = async () => {
     await new Promise((resolve) => setImmediate(resolve));
@@ -265,6 +281,41 @@ test('inactive-board children and older roots stay observed without mounted chat
   emit([activity('child', 'idle', 'while-hidden')]);
   assert.ok(notifications.unread.has('child'));
   assert.ok(notifications.flashing.has('child'));
+
+  await t.test(
+    'pinning only changes records from the selected home',
+    async () => {
+      const machine = 'a'.repeat(64);
+      const id = `${machine}~root`;
+      const peer = { ...session(id), configuration_etag: 'peer' };
+      sessionRecords.remote.set(machine, [peer]);
+      const saves = [];
+      globalThis.__sessionAttention.save = (key, patch, etag) =>
+        new Promise((resolve, reject) =>
+          saves.push({ key, patch, etag, resolve, reject }),
+        );
+      const pin = sessions.mark(id, { pinned: true });
+      assert.ok(sessions.byId.get(id).preferences.pinned);
+      assert.equal(sessions.byId.get('root'), root);
+      const save = saves.shift();
+      assert.equal(save.key, id);
+      assert.equal(save.etag, 'peer');
+      save.resolve({
+        etag: 'confirmed',
+        value: { ...peer, preferences: save.patch.preferences },
+      });
+      await pin;
+      assert.equal(sessions.byId.get(id).configuration_etag, 'confirmed');
+      const archive = sessions.mark(id, { archived: true });
+      assert.ok(sessions.byId.get(id).preferences.archived);
+      saves.shift().reject(new Error('offline'));
+      await archive;
+      assert.equal(sessions.byId.get(id).preferences.archived, false);
+      assert.ok(sessions.byId.get(id).preferences.pinned);
+      assert.equal(sessions.byId.get('root'), root);
+      sessionRecords.remote.delete(machine);
+    },
+  );
 
   await t.test(
     'late open reads preserve a session the client has since learned about',

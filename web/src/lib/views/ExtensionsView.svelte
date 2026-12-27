@@ -7,6 +7,8 @@
     strategy,
   } from '../settings/extensionChoice';
   import { untrack, type Snippet } from 'svelte';
+  import { sessionTarget } from '../api/transport';
+  import { mesh } from '../pairing/mesh.svelte';
   import {
     ApiError,
     extensionChoices,
@@ -39,6 +41,7 @@
     below?: Snippet;
   } = $props();
   const scoped = $derived(sessionId !== undefined);
+  const machine = $derived(sessionTarget(sessionId ?? '').machine);
   const memoryOrder = [
     'rolling',
     'coding-lcm',
@@ -178,18 +181,20 @@
   async function save() {
     if (!pending || !data || busy) return;
     const change = pending;
+    const target = sessionId;
     saving = true;
     error = '';
     notice = `saving ${change.name}…`;
     let saved = false;
     try {
       await selectExtensions(
-        sessionId,
+        target,
         change.scope,
         change.choices,
         change.scope === 'global' ? data.globalETag : data.sessionETag,
       );
       saved = true;
+      if (target !== sessionId) return;
       pending = null;
       if (change.scope === 'global') {
         ondefaults?.();
@@ -197,6 +202,7 @@
       } else if (sessionId !== undefined) {
         notice = 'saved for this session. reloading it now…';
         const result = (await reloadSession(sessionId)).session;
+        if (target !== sessionId) return;
         notice =
           result?.state === 'applied'
             ? `choice saved · session reloaded${result.restart_required ? ' · kernel restart required' : ''}`
@@ -206,6 +212,7 @@
           notice += ` · ${result.warnings.map((warning) => warning.detail).join(' · ')}`;
       }
     } catch (cause) {
+      if (target !== sessionId) return;
       if (cause instanceof ApiError && cause.status === 412) {
         pending = null;
         notice = '';
@@ -216,7 +223,7 @@
         error = `${saved ? "choice saved. couldn't reload this session" : "couldn't save the choice"}: ${(cause as Error).message}`;
       }
     } finally {
-      await refresh();
+      if (target === sessionId) await refresh();
       saving = false;
     }
   }
@@ -287,7 +294,7 @@
     {#if pending}
       <div class="confirm">
         <Icon name="circle-help" />
-        <p>{pending.question}</p>
+        <p>{machine ? `${mesh.label(machine)} · ` : ''}{pending.question}</p>
         <span class="actions">
           <Button
             variant="ghost"
@@ -479,7 +486,9 @@
                   </div>{/if}
               </div>
               {#if selected?.id === item.id}
-                {@const openSettings = configure?.(item.id)}
+                {@const openSettings = machine
+                  ? undefined
+                  : configure?.(item.id)}
                 <div class="detail">
                   <p>{selected.description}</p>
                   {#if openSettings}<Button

@@ -6,6 +6,7 @@ import {
   type Choice,
   type SessionConfigPatch,
 } from '../api';
+import { sessionTarget } from '../api/transport';
 import { sessions } from './sessions.svelte';
 import {
   choiceQueue,
@@ -105,6 +106,7 @@ class ModelChoiceLane {
         await saveDefaultModel(
           request.choice.provider_profile,
           request.choice.model,
+          sessionTarget(request.sessionId).machine,
         ).catch((error: Error) => (defaultProblem = error.message));
     } catch (error) {
       failure = {

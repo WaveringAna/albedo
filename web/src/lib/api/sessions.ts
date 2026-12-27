@@ -2,6 +2,10 @@ import type { components } from '../api.gen';
 import {
   ApiError,
   apiClient,
+  atHome,
+  gatewayPath,
+  sessionKey,
+  sessionTarget,
   hasSessionFollow,
   onCompactionSettled,
   unwrap,
@@ -30,10 +34,29 @@ export type Choice = Pick<
 /** Conditional configuration edits preserve an observed validator and surface stale writes. */
 export type SessionConfigPatch = components['schemas']['SessionPatch'];
 
+function onMachine<T extends Session>(machine: string, session: T): T {
+  if (!machine) return session;
+  return {
+    ...session,
+    id: sessionKey(machine, session.id),
+    root_id: sessionKey(machine, session.root_id),
+    parent_id: session.parent_id
+      ? sessionKey(machine, session.parent_id)
+      : null,
+  };
+}
+
+export function requestedSession<T extends Session>(key: string, result: T) {
+  const session = onMachine(sessionTarget(key).machine, result);
+  if (session.id !== key) throw new Error('Unexpected session id');
+  return session;
+}
+
 // Older sessions may lack either time; activity falls back to creation.
 export async function listSessions(
   signal?: AbortSignal,
   options: {
+    machine?: string;
     filter?: SessionFilter;
     search?: string;
     limit?: number;
@@ -42,6 +65,7 @@ export async function listSessions(
 ): Promise<Page<Session>> {
   const page = unwrap(
     await apiClient.GET('/sessions', {
+      ...atHome(options.machine),
       params: {
         query: {
           ...(options.filter ?? {}),
@@ -56,7 +80,7 @@ export async function listSessions(
   return {
     next: page.next,
     items: page.items.map((session) => ({
-      ...session,
+      ...onMachine(options.machine ?? '', session),
       activity_at: session.activity_at ?? session.created_at,
     })),
   };
@@ -75,7 +99,7 @@ export async function readHistory(
   at: { before?: number; after?: number; limit?: number } = {},
   signal?: AbortSignal,
 ): Promise<HistoryPage> {
-  return unwrap(
+  const page = unwrap(
     await apiClient.GET('/sessions/{session_id}/history', {
       params: {
         path: { session_id: sessionId },
@@ -88,6 +112,30 @@ export async function readHistory(
       signal,
     }),
   ) as HistoryPage;
+  const { machine } = sessionTarget(sessionId);
+  // Hydration groups fields by session, but media URLs go to the browser directly.
+  if (machine) {
+    for (const entry of page.items) {
+      if (entry.mail?.sender_session_id)
+        entry.mail.sender_session_id = sessionKey(
+          machine,
+          entry.mail.sender_session_id,
+        );
+      for (const part of entry.content) {
+        if (part.kind === 'reference')
+          part.reference.url = part.reference.url.replace(
+            /^\/sessions\/([^/]+)\//,
+            (_, id: string) => `/sessions/${sessionKey(machine, id)}/`,
+          );
+        if (part.kind === 'image' && part.image.reference)
+          part.image.reference.url = gatewayPath(
+            machine,
+            part.image.reference.url,
+          );
+      }
+    }
+  }
+  return page;
 }
 
 export type RequestRecord = components['schemas']['ProviderRequestRecord'];
@@ -123,12 +171,13 @@ export async function getSession(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<components['schemas']['Session']> {
-  return unwrap(
+  const result = unwrap(
     await apiClient.GET('/sessions/{session_id}', {
       params: { path: { session_id: sessionId }, query: { tail: 0 } },
       signal,
     }),
   );
+  return requestedSession(sessionId, result);
 }
 
 export type ContextSummary = components['schemas']['ContextSummary'];
@@ -222,7 +271,8 @@ async function observeCompaction(
       return readCompaction(sessionId, action.id);
     }
   }
-  const url = `/sessions/${sessionId}/compactions/${action.id}`;
+  const { id } = sessionTarget(sessionId);
+  const url = `/sessions/${id}/compactions/${action.id}`;
   let wake = () => {};
   let notified = false;
   const stopListening = onCompactionSettled(sessionId, url, () => {
@@ -249,7 +299,7 @@ async function observeCompaction(
     function validateReceipt(value: CompactionReceipt) {
       if (
         value.id !== action.id ||
-        value.session_id !== sessionId ||
+        value.session_id !== id ||
         !['running', 'completed', 'interrupted'].includes(value.state) ||
         (value.state === 'completed') !== !!value.result
       )
@@ -306,18 +356,28 @@ export async function reloadSession(
   );
 }
 
+async function relatedSessions(
+  sessionId: string,
+  relation: 'parent_id' | 'started_by' | 'family_id',
+  signal?: AbortSignal,
+) {
+  const { machine, id } = sessionTarget(sessionId);
+  const page = unwrap(
+    await apiClient.GET('/sessions', {
+      ...atHome(machine),
+      params: { query: { [relation]: id, limit: 200 } },
+      signal,
+    }),
+  );
+  return page.items.map((session) => onMachine(machine, session));
+}
+
 /** The sessions a session started: its child agents, with their own status. */
 export async function listChildren(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<Session[]> {
-  const page = unwrap(
-    await apiClient.GET('/sessions', {
-      params: { query: { parent_id: sessionId, limit: 200 } },
-      signal,
-    }),
-  );
-  return page.items;
+  return relatedSessions(sessionId, 'parent_id', signal);
 }
 
 /** Every session a session started, its child agents and the root peers alike, with their own status. */
@@ -325,13 +385,7 @@ export async function listStarted(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<Session[]> {
-  const page = unwrap(
-    await apiClient.GET('/sessions', {
-      params: { query: { started_by: sessionId, limit: 200 } },
-      signal,
-    }),
-  );
-  return page.items;
+  return relatedSessions(sessionId, 'started_by', signal);
 }
 
 /** A whole family: the root session and every agent under it, however deep, with their own status. */
@@ -339,13 +393,7 @@ export async function listFamily(
   rootId: string,
   signal?: AbortSignal,
 ): Promise<Session[]> {
-  const page = unwrap(
-    await apiClient.GET('/sessions', {
-      params: { query: { family_id: rootId, limit: 200 } },
-      signal,
-    }),
-  );
-  return page.items;
+  return relatedSessions(rootId, 'family_id', signal);
 }
 
 /**
@@ -446,7 +494,7 @@ export async function createSession(
 ): Promise<Session> {
   // If-None-Match makes the PUT a create: it never replaces a session.
   try {
-    return unwrap(
+    const made = unwrap(
       await apiClient.PUT('/sessions/{session_id}', {
         params: {
           path: { session_id: sessionId },
@@ -463,6 +511,7 @@ export async function createSession(
         },
       }),
     );
+    return requestedSession(sessionId, made);
   } catch (error) {
     // A lost response may follow a committed creation. Never allocate another
     // identity or reuse an existing one without proving the submitted intent.
@@ -491,6 +540,12 @@ export async function createSession(
   }
 }
 
+function configuration(key: string, value: SessionConfiguration) {
+  if (value.id !== sessionTarget(key).id)
+    throw new Error('Unexpected session id');
+  return { ...value, id: key };
+}
+
 /** A session's configuration and the validator a change sends back. */
 export async function readSessionConfiguration(
   sessionId: string,
@@ -500,7 +555,7 @@ export async function readSessionConfiguration(
     params: { path: { session_id: sessionId } },
     signal,
   });
-  const value = unwrap(result);
+  const value = configuration(sessionId, unwrap(result));
   return { etag: result.response.headers.get('etag') ?? '', value };
 }
 
@@ -523,6 +578,16 @@ export async function configureSession(
 ) {
   if (!etag)
     throw new Error('Read the session before changing its configuration.');
+  const before = change.preferences?.pin_before;
+  if (typeof before === 'string') {
+    const target = sessionTarget(before);
+    if (target.machine !== sessionTarget(sessionId).machine)
+      throw new Error('Pins can only move within the same machine.');
+    change = {
+      ...change,
+      preferences: { ...change.preferences, pin_before: target.id },
+    };
+  }
   try {
     const result = unwrap(
       await apiClient.PATCH('/sessions/{session_id}/configuration', {
@@ -533,7 +598,8 @@ export async function configureSession(
         body: change,
       }),
     );
-    return result.resource;
+    const saved = result.resource;
+    return { ...saved, value: configuration(sessionId, saved.value) };
   } catch (error) {
     if (error instanceof ApiError && error.status === 412)
       throw new ApiError(

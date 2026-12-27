@@ -17,6 +17,7 @@ const typeless = async (path) =>
   );
 const clientSource = await typeless('../../../src/lib/api/client.ts');
 const sessionsSource = await typeless('../../../src/lib/api/sessions.ts');
+const messagesSource = await typeless('../../../src/lib/api/messages.ts');
 const modelsSource = await typeless('../../../src/lib/api/models.ts');
 function apiModuleUrl(
   transport = import.meta.resolve('../../../src/lib/api/transport.ts'),
@@ -39,11 +40,16 @@ function apiModuleUrl(
         ),
       ),
   );
+  const messagesURL = moduleURL(
+    messagesSource
+      .replace("'./client'", JSON.stringify(clientURL))
+      .replace("'./sessions'", JSON.stringify(sessionsURL)),
+  );
   const modelsURL = moduleURL(
     modelsSource.replace("'./client'", JSON.stringify(clientURL)),
   );
   return moduleURL(
-    `export * from ${JSON.stringify(clientURL)};\nexport * from ${JSON.stringify(sessionsURL)};\nexport * from ${JSON.stringify(modelsURL)};`,
+    `export * from ${JSON.stringify(messagesURL)};\nexport * from ${JSON.stringify(clientURL)};\nexport * from ${JSON.stringify(sessionsURL)};\nexport * from ${JSON.stringify(modelsURL)};`,
   );
 }
 const { createSession, defaultsForPersona, promptsForPersona, ApiError } =
@@ -176,6 +182,147 @@ for (const lost of [true, false])
       ...choice,
     });
   });
+
+test('machine choice binds the catalog, recovered creation, message and referenced history', async (t) => {
+  const machine = 'b'.repeat(64);
+  const base = `/api/mesh/homes/${machine}`;
+  const key = `${machine}~fixed-id`;
+  const { listSessions, models, readHistory, sendMessage } = await import(
+    apiModuleUrl()
+  );
+  const seen = [];
+  t.after(() => {
+    delete globalThis.fetch;
+  });
+  globalThis.fetch = async (url, init) => {
+    seen.push([init.method, url]);
+    const session = { ...existing, root_id: 'fixed-id' };
+    if (url.includes('/history?'))
+      return Response.json({
+        items: [
+          {
+            content: [
+              {
+                kind: 'reference',
+                reference: {
+                  url: '/sessions/fixed-id/history/content?entries=m:text',
+                },
+              },
+              {
+                kind: 'image',
+                image: {
+                  reference: { url: '/sessions/fixed-id/uploads/picture' },
+                },
+              },
+            ],
+          },
+        ],
+      });
+    if (url.endsWith('/fixed-id')) throw new TypeError('response lost');
+    if (url.endsWith('?tail=0')) return Response.json(session);
+    return Response.json({ items: [session], next: null });
+  };
+  const page = await listSessions(undefined, { machine });
+  assert.equal(page.items[0].id, key);
+  await models('codex', key, true);
+  const made = await createSession('/project', choice, key);
+  assert.equal(made.id, key);
+  await sendMessage(made.id, 'input', 'remote');
+  await sendMessage(existing.id, 'input', 'local');
+  const { items } = await readHistory(key);
+  assert.equal(
+    items[0].content[0].reference.url,
+    `/sessions/${key}/history/content?entries=m:text`,
+  );
+  assert.equal(
+    `/api${items[0].content[1].image.reference.url}`,
+    `${base}/sessions/fixed-id/uploads/picture`,
+  );
+  assert.deepEqual(seen, [
+    ['GET', `${base}/sessions?limit=200`],
+    [
+      'GET',
+      `${base}/models?provider_profile=codex&session=fixed-id&initial=true`,
+    ],
+    ['PUT', `${base}/sessions/fixed-id`],
+    ['GET', `${base}/sessions/fixed-id?tail=0`],
+    ['PUT', `${base}/sessions/fixed-id/inputs/input`],
+    ['PUT', '/api/sessions/fixed-id/inputs/input'],
+    ['GET', `${base}/sessions/fixed-id/history?limit=100`],
+  ]);
+});
+
+test('colliding peer and local ids keep models, profiles and capabilities separate', async (t) => {
+  const api = await import(apiModuleUrl());
+  const machine = 'd'.repeat(64);
+  const key = `${machine}~same`;
+  const base = `/api/mesh/homes/${machine}/`;
+  const calls = [];
+  t.after(() => delete globalThis.fetch);
+  globalThis.fetch = async (url) => {
+    calls.push(url);
+    const remote = url.startsWith(base);
+    const model = remote ? 'peer' : 'local';
+    if (url.endsWith('/server'))
+      return Response.json({
+        capabilities: { side_questions: remote ? 2 : 1 },
+      });
+    if (url.endsWith('/settings/providers'))
+      return Response.json({ profiles: { work: { model } } });
+    return Response.json({ items: [{ id: model }], next: null });
+  };
+  const [local, peer] = await Promise.all(
+    ['', machine].map(async (home) => {
+      const session = home ? key : 'same';
+      await Promise.all([
+        api.profiles(home),
+        api.models('work', session),
+        api.profiles(home),
+      ]);
+      return [
+        api.peekProfiles(home).profiles[0].model,
+        api.peekModels('work', session)[0].id,
+        await api.sideQuestionsSupported(home),
+      ];
+    }),
+  );
+  assert.deepEqual(local, ['local', 'local', false]);
+  assert.deepEqual(peer, ['peer', 'peer', true]);
+  assert.equal(calls.filter((url) => url.startsWith(base)).length, 3);
+});
+
+test('a lost side question continuation is recovered only on the source home', async (t) => {
+  const api = await import(apiModuleUrl());
+  const machine = 'e'.repeat(64);
+  const base = `/api/mesh/homes/${machine}/sessions/next`;
+  const calls = [];
+  const submitted = {
+    kind: 'side_question',
+    source_session_id: 'same',
+    side_question_id: 'q',
+    name: null,
+  };
+  t.after(() => delete globalThis.fetch);
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init.body && JSON.parse(init.body)]);
+    if (init.method === 'PUT') throw new TypeError('lost response');
+    return Response.json({
+      id: 'next',
+      root_id: 'next',
+      creation: { submitted },
+    });
+  };
+  const created = await api.continueSideQuestion(
+    `${machine}~same`,
+    'q',
+    'next',
+  );
+  assert.equal(created.id, `${machine}~next`);
+  assert.deepEqual(calls, [
+    [base, submitted],
+    [`${base}?tail=0`, undefined],
+  ]);
+});
 
 test('different persisted Blue intent cannot be claimed by Standard retry', async (t) => {
   globalThis.fetch = async (_, init) =>

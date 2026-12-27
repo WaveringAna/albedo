@@ -1,6 +1,9 @@
 import { getContext } from 'svelte';
 import { uuidv7, type Session } from '../api';
 import { BOARD_CONTEXT, Board, popped } from './board.svelte';
+import { BoardSync, queueDeletion } from './mesh';
+import { loadBoard, profile, type Shared } from './storage';
+import { uuid } from './wire';
 import { hosts } from '../tiles/hosts';
 import { layout } from '../ui/layout.svelte';
 import { prefs } from '../ui/prefs.svelte';
@@ -10,21 +13,34 @@ import { prefs } from '../ui/prefs.svelte';
 // board (and where its panels sit) until it is deleted.
 // "Workspace" stays what albedo already means by it: a session's folder.
 
-const STORAGE_KEY = 'albedo.boards.v1';
+const STORAGE_KEY = `${profile}albedo.boards.v1`;
 
 interface Entry {
   id: string;
   name: string;
   open: boolean;
+  starter?: boolean;
+  localOnly?: boolean;
 }
 
-function load(): { entries: Entry[]; active: string | null } {
+function load(key = STORAGE_KEY): { entries: Entry[]; active: string | null } {
   try {
-    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '');
+    const saved = JSON.parse(localStorage.getItem(key) ?? '');
     if (Array.isArray(saved?.entries))
       return { entries: saved.entries, active: saved.active ?? null };
   } catch {}
   return { entries: [], active: null };
+}
+
+const recovered = (id: string) => `albedo.board.recovered:${id}`;
+
+function legacyBoard(entry: Entry) {
+  if (!uuid.test(entry.id) || localStorage.getItem(recovered(entry.id)))
+    return false;
+  const saved = loadBoard(entry.id, '');
+  if (Object.keys(saved.windows).length || Object.keys(saved.away).length)
+    return true;
+  return !/^board \d+$/.test(entry.name);
 }
 
 function forgetEarlierLayouts() {
@@ -37,6 +53,12 @@ function forgetEarlierLayouts() {
 class Boards {
   #boards = new Map<string, Board>();
   entries = $state.raw<Entry[]>([]);
+  #legacy = $state.raw<Entry[]>([]);
+  legacy = $derived(
+    this.#legacy.filter(
+      (old) => !this.entries.some((entry) => entry.id === old.id),
+    ),
+  );
   #active = $state<string | null>(null);
   /** The tab whose name is being edited. */
   renaming = $state<string | null>(null);
@@ -62,14 +84,16 @@ class Boards {
   );
 
   constructor() {
-    forgetEarlierLayouts();
+    if (profile)
+      this.#legacy = load('albedo.boards.v1').entries.filter(legacyBoard);
+    else forgetEarlierLayouts();
     const saved = load();
     for (const entry of saved.entries) this.#get(entry.id);
     this.entries = saved.entries;
     this.active = this.tabs.some((tab) => tab.id === saved.active)
       ? saved.active
       : (this.tabs[0]?.id ?? null);
-    if (!this.active) this.create();
+    if (!this.active) this.create(true);
     // A popped-out window's page reads the boards but never writes them.
     if (!popped)
       $effect.root(() => {
@@ -100,11 +124,76 @@ class Boards {
     return this.entries.find((entry) => entry.id === id)?.name ?? '';
   }
 
-  create() {
+  /** A legacy pairing left no identity on its boards. Only the person can associate one. */
+  recover(id: string) {
+    const entry = this.legacy.find((item) => item.id === id);
+    if (!entry || !profile || localStorage.getItem(recovered(id))) return;
+    const layout = loadBoard(id, '');
+    for (const pane of [layout, ...Object.values(layout.away)]) {
+      for (const window of Object.values(pane.windows)) {
+        if (window.type !== 'pty') continue;
+        window.data.shared = true;
+        delete window.data.cwd;
+      }
+    }
+    localStorage.setItem(
+      `${profile}albedo.board.v3:${id}`,
+      JSON.stringify(layout),
+    );
+    const board = this.#get(id);
+    for (const pane of Object.keys(board.away)) board.bringBack(pane);
+    this.#add({ id, name: entry.name, open: true });
+    localStorage.setItem(recovered(id), '1');
+    this.#legacy = this.#legacy.filter((item) => item.id !== id);
+  }
+
+  syncMesh() {
+    if (popped) return () => {};
+    return new BoardSync(this).start();
+  }
+
+  /** The automatically created blank tab is a placeholder, not a new shared board. */
+  placeholder(id: string) {
+    const entry = this.entries.find((entry) => entry.id === id);
+    if (!entry?.starter) return false;
+    const board = this.#get(id);
+    if (board.list.length || Object.keys(board.away).length) return false;
+    return board.root.kind !== 'leaf' && !board.root.children.length;
+  }
+
+  promote(id: string) {
+    const entry = this.entries.find((item) => item.id === id);
+    if (entry?.starter) this.rename(id, entry.name);
+  }
+
+  receive(id: string, name: string, base: Shared | undefined, layout: Shared) {
+    const existing = this.entries.some((entry) => entry.id === id);
+    if (!this.#get(id).shared?.receive(base, layout)) return false;
+    if (existing) this.rename(id, name);
+    else this.#add({ id, name, open: true });
+    return true;
+  }
+
+  #add(entry: Entry) {
+    const blank =
+      this.active && this.placeholder(this.active) ? this.active : null;
+    this.entries = [...this.entries, entry];
+    if (blank) {
+      this.active = entry.id;
+      this.#drop(blank);
+    }
+  }
+
+  create(starter = false) {
     const taken = new Set(this.entries.map((entry) => entry.name));
     let number = this.entries.length + 1;
     while (taken.has(`board ${number}`)) number++;
-    const entry = { id: uuidv7(), name: `board ${number}`, open: true };
+    const entry = {
+      id: uuidv7(),
+      name: `board ${number}`,
+      open: true,
+      starter,
+    };
     const board = this.#get(entry.id);
     if (prefs.tiledBoards) board.startTiled();
     this.entries = [...this.entries, entry];
@@ -132,7 +221,7 @@ class Boards {
     const trimmed = name.trim();
     if (trimmed)
       this.entries = this.entries.map((entry) =>
-        entry.id === id ? { ...entry, name: trimmed } : entry,
+        entry.id === id ? { ...entry, name: trimmed, starter: false } : entry,
       );
   }
 
@@ -147,13 +236,34 @@ class Boards {
   }
 
   delete(id: string) {
-    if (!this.#get(id).canClose()) return;
+    const entry = this.entries.find((entry) => entry.id === id);
+    if (!entry || !this.#get(id).canClose()) return;
+    if (!entry.localOnly && !this.placeholder(id)) queueDeletion(id);
+    this.#drop(id);
+  }
+
+  /** A remote tombstone must not discard an offline edit or a local draft. */
+  deletedElsewhere(id: string, edited: boolean) {
+    const board = this.#get(id);
+    const draft = board.list.some(
+      (node) => node.type === 'note' && !node.data.sent,
+    );
+    if (edited || draft || !board.canClose()) {
+      this.entries = this.entries.map((entry) =>
+        entry.id === id ? { ...entry, localOnly: true } : entry,
+      );
+      return;
+    }
+    this.#drop(id);
+  }
+
+  #drop(id: string) {
     this.#leave(id);
     hosts.dropBoard(id);
     this.entries = this.entries.filter((entry) => entry.id !== id);
     this.#get(id).forget();
     this.#boards.delete(id);
-    if (!this.active) this.create();
+    if (!this.active) this.create(true);
   }
 
   #leave(id: string) {
@@ -216,7 +326,7 @@ class Boards {
   }
 
   /** Opens a session: a window on the canvas, or the whole screen on a phone. */
-  openSession(session: Session) {
+  openSession(session: Pick<Session, 'id'>) {
     if (layout.phone) layout.open(session.id);
     else this.board?.openSession(session.id);
   }

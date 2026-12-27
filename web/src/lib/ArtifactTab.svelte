@@ -1,6 +1,7 @@
 <script lang="ts">
   import { gatewayHref, paired } from './pairing/mode';
   import { latestFrameUrl, type Artifact } from './api';
+  import { sessionTarget } from './api/transport';
   import { artifacts } from './runtime/artifacts.svelte';
   import Icon from './ui/foundation/Icon.svelte';
 
@@ -11,6 +12,7 @@
     artifact: Pick<Artifact, 'id' | 'version'> & { key?: string };
     onclick?: () => void;
   } = $props();
+  const standalone = $derived(!paired && !sessionTarget(artifact.id).machine);
   const page = $derived(
     artifact.key
       ? { id: artifact.id, key: artifact.key }
@@ -18,11 +20,12 @@
   );
 
   $effect(() => {
-    if (!artifact.key) artifacts.want(artifact.id, artifact.version);
+    if (standalone && !artifact.key)
+      artifacts.want(artifact.id, artifact.version);
   });
 </script>
 
-{#if page && !paired}
+{#if standalone && page}
   <a
     class="tab"
     href={gatewayHref(latestFrameUrl(page))}

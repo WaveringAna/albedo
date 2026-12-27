@@ -492,8 +492,9 @@
           <p class="sub">
             {#if qr}scan the code or{/if} open the link in the app you want to pair
             and check it shows computer ID
-            <code>{computerID(settings.invitation.endpoint)}</code>. anyone with
-            the link can pair, so keep it private.
+            <code>{computerID(settings.invitation.endpoint)}</code>. keep the
+            link private. anyone with it can pair and run commands on this
+            computer and every computer in its mesh.
           </p>
         </div>
       {/if}

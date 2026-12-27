@@ -1,48 +1,78 @@
 import type { components } from '../api.gen';
 import {
   apiClient,
+  atHome,
   reportSettingsRevision,
   requestRaw,
+  sessionKey,
+  sessionTarget,
   unwrap,
 } from './client';
 
 export type Artifact = components['schemas']['Artifact'];
 export type ArtifactDetail = components['schemas']['ArtifactDetail'];
 
+function onMachine<T extends Artifact>(machine: string, artifact: T): T {
+  if (!machine) return artifact;
+  return {
+    ...artifact,
+    id: sessionKey(machine, artifact.id),
+    session_id: sessionKey(machine, artifact.session_id),
+  };
+}
+
 /** Every artifact, newest change first; with `session`, only that session's. */
 export async function listArtifacts(
-  options: { session?: string; limit?: number; signal?: AbortSignal } = {},
+  options: {
+    machine?: string;
+    session?: string;
+    limit?: number;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<Artifact[]> {
-  return unwrap(
+  const { machine: owner, id } = sessionTarget(options.session ?? '');
+  const machine = options.machine ?? owner;
+  if (owner && machine !== owner) throw new Error('Conflicting artifact homes');
+  const page = unwrap(
     await apiClient.GET('/extensions/artifacts/items', {
+      ...atHome(machine),
       params: {
         query: {
           limit: options.limit ?? 200,
-          ...(options.session ? { session: options.session } : {}),
+          ...(id ? { session: id } : {}),
         },
       },
       signal: options.signal,
     }),
-  ).items;
+  );
+  return page.items.map((artifact) => onMachine(machine, artifact));
 }
 
 /** One artifact with every version, newest first. */
 export async function getArtifact(
-  id: string,
+  key: string,
   signal?: AbortSignal,
 ): Promise<ArtifactDetail> {
-  return unwrap(
+  const { machine, id } = sessionTarget(key);
+  const detail = unwrap(
     await apiClient.GET('/extensions/artifacts/items/{artifact_id}', {
+      ...atHome(machine),
       params: { path: { artifact_id: id } },
       signal,
     }),
   );
+  if (detail.id !== id) throw new Error('Unexpected artifact id');
+  if (typeof detail.key !== 'string' || !/^[\w-]+$/.test(detail.key))
+    throw new Error('Invalid artifact key');
+  return onMachine(machine, detail);
 }
 
 /** Deletes an artifact and all its versions, from the gallery and for good. */
-export async function deleteArtifact(id: string): Promise<void> {
+export async function deleteArtifact(key: string): Promise<void> {
+  const { machine, id } = sessionTarget(key);
   unwrap(
     await apiClient.DELETE('/extensions/artifacts/items/{artifact_id}', {
+      ...atHome(machine),
       params: { path: { artifact_id: id } },
     }),
   );
@@ -90,14 +120,15 @@ export type DeclaredSettingsPatch =
 export async function readSettingsGroup<T>(
   group: string,
   signal?: AbortSignal,
+  machine = '',
 ): Promise<SettingsRead<T>> {
   const { data, response } = await requestRaw<T>(
     'GET',
     `/settings/${encodeURIComponent(group)}`,
-    { signal },
+    { signal, machine },
   );
   const etag = response.headers.get('etag') ?? '';
-  reportSettingsRevision(group, etag);
+  if (!machine) reportSettingsRevision(group, etag);
   return { etag, value: data };
 }
 
@@ -109,18 +140,20 @@ export async function patchSettingsGroup<T>(
   group: string,
   etag: string,
   patch: unknown,
+  machine = '',
 ): Promise<SettingsSaved<T>> {
   const { data: change } = await requestRaw<{
     resource: { etag: string; value: T };
     application?: components['schemas']['SettingsApplication'];
   }>('PATCH', `/settings/${encodeURIComponent(group)}`, {
+    machine,
     headers: { 'if-match': etag },
     body: patch,
   });
   const warnings = (change.application?.warnings ?? []).map(
     (warning) => warning.detail || warning.code,
   );
-  reportSettingsRevision(group, change.resource.etag);
+  if (!machine) reportSettingsRevision(group, change.resource.etag);
   return {
     etag: change.resource.etag,
     value: change.resource.value,
@@ -134,11 +167,15 @@ export async function patchSettingsGroup<T>(
 export async function saveDefaultModel(
   profile: string | null,
   model: string | null,
+  machine = '',
 ) {
   if (!profile || !model) return;
   try {
-    const { etag, value } =
-      await readSettingsGroup<ProviderSettings>('providers');
+    const { etag, value } = await readSettingsGroup<ProviderSettings>(
+      'providers',
+      undefined,
+      machine,
+    );
     if (
       value.default_profile === profile &&
       value.profiles[profile]?.model === model
@@ -148,7 +185,12 @@ export async function saveDefaultModel(
       default_profile: profile,
       profiles: { [profile]: { model } },
     };
-    await patchSettingsGroup<ProviderSettings>('providers', etag, patch);
+    await patchSettingsGroup<ProviderSettings>(
+      'providers',
+      etag,
+      patch,
+      machine,
+    );
   } catch (error) {
     throw new Error(
       `This session switched, but new sessions keep their old model: ${String((error as Error).message ?? error)}`,

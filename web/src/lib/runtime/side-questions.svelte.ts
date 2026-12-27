@@ -7,6 +7,7 @@ import {
   uuidv7,
   type SideQuestion,
 } from '../api';
+import { sessionKey, sessionTarget } from '../api/transport';
 
 export type { SideQuestion };
 
@@ -194,8 +195,9 @@ export class SideQuestions {
   async continueInNewSession(open: (sessionId: string) => void): Promise<void> {
     const exchange = this.exchange;
     if (!exchange || exchange.status !== 'answered' || this.continuing) return;
+    const { machine } = sessionTarget(this.sessionId);
     if (exchange.continuation_session_id)
-      return open(exchange.continuation_session_id);
+      return open(sessionKey(machine, exchange.continuation_session_id));
     if (this.#continuationFor !== exchange.id) {
       this.#continuationFor = exchange.id;
       this.#continuationId = uuidv7();
@@ -211,7 +213,7 @@ export class SideQuestions {
       if (this.exchange?.id === exchange.id)
         this.exchange = {
           ...this.exchange,
-          continuation_session_id: created.id,
+          continuation_session_id: sessionTarget(created.id).id,
         };
       open(created.id);
     } catch (error) {
@@ -221,7 +223,7 @@ export class SideQuestions {
         error.code === 'side_question_continued' &&
         this.exchange?.continuation_session_id
       ) {
-        open(this.exchange.continuation_session_id);
+        open(sessionKey(machine, this.exchange.continuation_session_id));
         return;
       }
       this.continueError = String((error as Error).message ?? error);

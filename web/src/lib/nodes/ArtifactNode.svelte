@@ -1,9 +1,11 @@
 <script lang="ts">
   import { gatewayHref, paired } from '../pairing/mode';
   import { frameUrl, latestFrameUrl } from '../api';
+  import { sessionTarget } from '../api/transport';
   import { artifacts } from '../runtime/artifacts.svelte';
   import type { ArtifactWindow, WindowProps } from '../board/board.svelte';
-  import { boards } from '../board/boards.svelte';
+  import { windowBoard } from '../board/boards.svelte';
+  import { mesh } from '../pairing/mesh.svelte';
   import { ago } from '../ui/format';
   import MenuButton from '../MenuButton.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
@@ -15,7 +17,12 @@
   // A page the agent made, beside the chat it came from. It follows the
   // newest version unless pinned to one from the version menu.
   let { id, data, selected }: WindowProps<ArtifactWindow> = $props();
+  const getBoard = windowBoard();
+  const standalone = $derived(!paired && !sessionTarget(data.artifact).machine);
   const detail = $derived(artifacts.get(data.artifact));
+  const title = $derived(
+    mesh.title(data.artifact, detail?.title ?? 'artifact'),
+  );
   const shown = $derived(data.version ?? detail?.version);
   const entry = $derived(
     detail?.history.find((item) => item.version === shown)?.entry ??
@@ -24,7 +31,7 @@
   );
   // A tab follows as the window does: the latest address reloads itself.
   const tab = $derived(
-    detail && shown && !paired
+    standalone && detail && shown
       ? gatewayHref(
           data.version === null
             ? latestFrameUrl(detail)
@@ -39,11 +46,11 @@
   /** Follows the newest version, or pins `version`. */
   function pin(version: number | null) {
     listed = false;
-    boards.board?.pinArtifact(id, version);
+    getBoard()?.pinArtifact(id, version);
   }
 </script>
 
-<WindowFrame {id} selected={!!selected} title={detail?.title ?? 'artifact'}>
+<WindowFrame {id} selected={!!selected} {title}>
   {#snippet meta()}
     {#if failures.length}
       <span class="failed" title={failures.join('\n')}>
@@ -106,11 +113,9 @@
   {/snippet}
 
   {#snippet menu()}
-    {#if tab}
-      <button class="item" role="menuitem" onclick={() => reloads++}>
-        <Icon name="refresh-cw" />reload the page
-      </button>
-    {/if}
+    <button class="item" role="menuitem" onclick={() => reloads++}>
+      <Icon name="refresh-cw" />reload the page
+    </button>
   {/snippet}
 
   <ArtifactView

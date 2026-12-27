@@ -5,11 +5,13 @@ import {
   readMove,
   startMove,
   uuidv7,
+  type GitHandoff,
   type Move,
   type MoveBinding,
   type TransferPreflight,
   type TransferRunsThere,
 } from '../api';
+import { sessionTarget } from '../api/transport';
 import { bareHost, splitHost } from './folderQuery';
 
 // The one question a /cd to another host's folder asks (see
@@ -43,7 +45,7 @@ export type Phase =
   'asking' | 'moving' | 'checklist' | 'finishing' | 'moved' | 'failed';
 
 export class CdQuestion {
-  /** The folder, host:/absolute once the daemon has named it. */
+  checkpoint = $state.raw<GitHandoff | null>(null);
   target = $state('');
   preflight = $state<TransferPreflight | null>(null);
   /** Why the move failed, or why the preflight could not say. */
@@ -59,6 +61,8 @@ export class CdQuestion {
   profiles = $state<Record<string, string>>({});
   /** Put away while the daemon goes on moving; the chat shows a status line instead. */
   hidden = $state(false);
+  readonly #source: ReturnType<typeof sessionTarget>;
+  readonly #alias: string;
   #transferId = '';
   #controller = new AbortController();
 
@@ -68,7 +72,9 @@ export class CdQuestion {
     target: string,
     transferId?: string,
   ) {
+    this.#source = sessionTarget(sessionId);
     this.target = target;
+    this.#alias = this.destination[0] || target;
     if (!transferId) {
       void this.#check();
       return;
@@ -78,11 +84,45 @@ export class CdQuestion {
     void this.#poll();
   }
 
+  /** The source daemon resolves a paired alias to its full machine id. */
+  get peerId(): string {
+    const host = this.preflight?.target_daemon.host ?? '';
+    return /^[0-9a-f]{64}$/.test(host) ? host : '';
+  }
+
+  get meshOnly(): boolean {
+    return this.target.startsWith('iroh://');
+  }
+
+  get destination(): [string, string] {
+    if (this.meshOnly) {
+      const [host, ...parts] = this.target.slice('iroh://'.length).split('/');
+      return [host, '/' + parts.join('/')];
+    }
+    const [host, path] = splitHost(this.target);
+    return [bareHost(host ?? ''), path];
+  }
+
   get host(): string {
-    return (
-      this.preflight?.target_daemon.host ||
-      bareHost(splitHost(this.target)[0] ?? '')
-    );
+    if (this.meshOnly || this.peerId) {
+      return /^[0-9a-f]{64}$/.test(this.#alias)
+        ? this.#alias.slice(0, 12)
+        : this.#alias;
+    }
+    return this.preflight?.target_daemon.host || this.#alias;
+  }
+
+  /** A checkpoint only prepares the folder. The move still needs confirmation. */
+  reviewCheckpoint(checkpoint = this.checkpoint) {
+    if (!checkpoint || this.#controller.signal.aborted) return;
+    this.checkpoint = checkpoint;
+    this.target = `iroh://${checkpoint.target}${checkpoint.cwd}`;
+    this.preflight = null;
+    this.failure = '';
+    this.touched = false;
+    this.yes = false;
+    this.option = 0;
+    void this.#check();
   }
 
   get checking(): boolean {
@@ -129,7 +169,7 @@ export class CdQuestion {
     const blocking = this.preflight?.runs_there.find(
       (r) => !r.ok && !r.alternatives.length && reason?.startsWith(r.reason!),
     );
-    if (reason && blocking && blocking.session_id !== this.sessionId)
+    if (reason && blocking && blocking.session_id !== this.#source.id)
       return `${blocking.name}: ${reason}`;
     return (
       reason || this.failure || `no albedo daemon answered on ${this.host}`
@@ -227,7 +267,7 @@ export class CdQuestion {
     this.phase = 'finishing';
     this.failure = '';
     try {
-      const move = await finishMove(this.#transferId);
+      const move = await finishMove(this.#transferId, this.#source.machine);
       if (this.#controller.signal.aborted) return;
       this.move = move;
       this.phase = move.state === 'active' ? 'moved' : 'checklist';
@@ -262,7 +302,7 @@ export class CdQuestion {
     try {
       const [host, path] = splitHost(this.target);
       if (!path.startsWith('/')) {
-        const listed = await browse(this.target);
+        const listed = await browse(this.target, this.#source.machine);
         this.target = splitHost(listed.directory)[0]
           ? listed.directory
           : `${host}:${listed.directory}`;
@@ -311,7 +351,13 @@ export class CdQuestion {
     )
       return;
     try {
-      this.#took(await readMove(this.#transferId, this.#controller.signal));
+      this.#took(
+        await readMove(
+          this.#transferId,
+          this.#controller.signal,
+          this.#source.machine,
+        ),
+      );
     } catch (error) {
       if (this.#controller.signal.aborted) return;
       if (this.phase === 'checklist')
@@ -327,7 +373,7 @@ export class CdQuestion {
   }
 }
 
-function message(error: unknown): string {
+export function message(error: unknown): string {
   return String((error as Error)?.message ?? error);
 }
 

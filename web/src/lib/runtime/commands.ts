@@ -8,6 +8,7 @@ import {
   sendRaw,
   unwrap,
 } from '../api';
+import { sessionTarget } from '../api/transport';
 import { rank } from '../ui/format';
 
 // Slash commands as the session's catalogue offers them (GET
@@ -347,7 +348,9 @@ export async function invoke(
     target[tokens.at(-1)!] = value;
   }
   if (operation.method !== 'GET') body ??= {};
+  const { machine } = sessionTarget(sessionId);
   const result = await sendRaw(operation.method, path, {
+    machine,
     query,
     headers,
     body,
@@ -357,6 +360,7 @@ export async function invoke(
       (fields.provider_profile as string | undefined) ??
         session.provider_profile,
       fields.model as string,
+      machine,
     );
   return { command: command.slash_name, ok: true, result };
 }

@@ -7,6 +7,7 @@ import {
   type ProviderSettings,
 } from '../api';
 import type { components } from '../api.gen';
+import { apiHome, type ApiHome } from '../api/transport';
 
 type UISettings = components['schemas']['UISettings'];
 
@@ -16,6 +17,7 @@ type UISettings = components['schemas']['UISettings'];
  * no warning rather than holding the message.
  */
 class Terms {
+  constructor(readonly machine = '') {}
   #byExtension = new Map<string, LoginTerms>();
   #profiles: ProviderSettings | null = null;
   #dismissed = new Set<string>();
@@ -35,9 +37,13 @@ class Terms {
   async #read() {
     try {
       const [auth, profiles, ui] = await Promise.all([
-        readAuth(),
-        readSettingsGroup<ProviderSettings>('providers'),
-        readSettingsGroup<UISettings>('ui'),
+        readAuth(undefined, this.machine),
+        readSettingsGroup<ProviderSettings>(
+          'providers',
+          undefined,
+          this.machine,
+        ),
+        readSettingsGroup<UISettings>('ui', undefined, this.machine),
       ]);
       this.#byExtension = new Map(
         auth.providers.flatMap((login) =>
@@ -70,11 +76,20 @@ class Terms {
     this.#dismissed.add(id);
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        const ui = await readSettingsGroup<UISettings>('ui');
+        const ui = await readSettingsGroup<UISettings>(
+          'ui',
+          undefined,
+          this.machine,
+        );
         if (ui.value.dismissed_notices.includes(id)) return;
-        await patchSettingsGroup<UISettings>('ui', ui.etag, {
-          dismissed_notices: [...ui.value.dismissed_notices, id],
-        });
+        await patchSettingsGroup<UISettings>(
+          'ui',
+          ui.etag,
+          {
+            dismissed_notices: [...ui.value.dismissed_notices, id],
+          },
+          this.machine,
+        );
         return;
       } catch (error) {
         if (!(error instanceof ApiError && error.status === 412)) return;
@@ -83,4 +98,14 @@ class Terms {
   }
 }
 
-export const terms = new Terms();
+const warnings = new WeakMap<ApiHome, Terms>();
+
+export function termsFor(machine: string) {
+  const home = apiHome(machine);
+  let terms = warnings.get(home);
+  if (!terms) {
+    terms = new Terms(machine);
+    warnings.set(home, terms);
+  }
+  return terms;
+}

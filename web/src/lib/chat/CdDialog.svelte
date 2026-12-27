@@ -6,6 +6,7 @@
   import { NOTE, QUESTION, type CdQuestion } from './cd.svelte';
   import Button from '../ui/parts/Button.svelte';
   import Dialog from '../ui/parts/Dialog.svelte';
+  import GitHandoff from './move/GitHandoff.svelte';
 
   // The /cd question for a folder on another host, centred over the page
   // like the terminal's box: ↑ ↓ move the highlight between yes, the
@@ -37,6 +38,8 @@
   const animated = $derived(
     animating && !q.hidden && prefs.animateFaces && !motion.reduced,
   );
+  const offerGit = $derived(q.canMove && q.peerId && !q.checkpoint);
+  let preparing = $state(false);
   let copied = $state('');
   const face = $derived.by(() => {
     const shown = frames(
@@ -61,6 +64,7 @@
       const option = q.options[q.option - 1];
       if (option) q.pick(option.session, option.profile);
       else if (q.yes && q.canMove) void q.begin();
+      else if (q.meshOnly) onclose();
       else onno();
     } else if (q.phase === 'failed') void q.begin();
     else if (q.phase === 'checklist') void (q.move ? q.finish() : q.reread());
@@ -81,13 +85,14 @@
 
   function keydown(event: KeyboardEvent) {
     const key = event.key;
+    if (key === 'Tab' && (offerGit || q.checkpoint)) return;
     // Enter on a footer button is that button's; anywhere else it does the highlighted line.
     if (q.phase === 'asking' && ['ArrowUp', 'ArrowDown', 'Tab'].includes(key))
       q.step(key === 'ArrowUp' || (key === 'Tab' && event.shiftKey) ? -1 : 1);
     else if (
       key === 'Enter' &&
       !event.isComposing &&
-      !(event.target as HTMLElement).closest('footer, .copy')
+      !(event.target as HTMLElement).closest('footer, .copy, .git')
     )
       act();
     else if (key !== 'Escape') return;
@@ -106,7 +111,9 @@
         ? 'disarm all and finish the move'
         : 'finish the move';
     if (q.phase === 'moved') return 'close';
-    return q.option ? 'pick' : q.yes ? 'move' : 'cd';
+    if (q.option) return 'pick';
+    if (q.yes) return 'move';
+    return q.meshOnly ? 'stay' : 'cd';
   });
 
   // The focus stays on the highlighted line, so the keys and the ring agree.
@@ -140,7 +147,7 @@
   {#snippet header()}
     <div class="where">
       <span class="title">/cd</span><span class="target" title={q.target}>
-        {q.target}
+        {q.checkpoint ? `${q.host}:${q.checkpoint.cwd}` : q.target}
       </span>
     </div>
     {#if listing || q.phase === 'moved'}
@@ -151,9 +158,19 @@
         </p>{/if}
     {:else}
       <h2 class="question">{QUESTION}</h2>
-      <p class="note">{NOTE}</p>
+      {#if !q.meshOnly}<p class="note">{NOTE}</p>{/if}
     {/if}
   {/snippet}
+  {#if q.checkpoint}
+    <p class="faint receipt" role="status">
+      Pushed <code>{q.checkpoint.remote}/{q.checkpoint.branch}</code> and
+      checked out
+      <code>{q.checkpoint.commit.slice(0, 12)}</code> in
+      <code>{q.checkpoint.cwd}</code>
+      on {q.host}.
+      {#if q.phase === 'asking'}Closing leaves the branch and worktree in place.{/if}
+    </p>
+  {/if}
   <div class="box">
     {#if q.phase === 'asking'}
       <div class="choices" role="radiogroup" aria-label="move the agent">
@@ -161,6 +178,7 @@
           type="button"
           role="radio"
           data-choice="yes"
+          tabindex={q.yes ? 0 : -1}
           class="choice"
           class:on={q.yes}
           aria-checked={q.yes}
@@ -210,6 +228,7 @@
                 type="button"
                 role="radio"
                 data-choice={n}
+                tabindex={q.option === n ? 0 : -1}
                 class="choice option"
                 class:on={q.option === n}
                 class:picked
@@ -232,6 +251,7 @@
           type="button"
           role="radio"
           data-choice="no"
+          tabindex={q.yes || q.option ? -1 : 0}
           class="choice"
           class:on={!q.yes && !q.option}
           aria-checked={!q.yes && !q.option}
@@ -246,6 +266,18 @@
           <span class="label">no</span>
         </button>
       </div>
+      {#if offerGit}
+        <div class="git">
+          <span class="faint">Workspace files stay here.</span>
+          <Button size="sm" onclick={() => (preparing = true)}>
+            Prepare Git checkpoint…
+          </Button>
+        </div>
+      {:else if q.checkpoint && !q.checking && !q.canMove}
+        <div class="git">
+          <Button onclick={() => q.reviewCheckpoint()}>Retry move check</Button>
+        </div>
+      {/if}
     {:else if q.phase === 'moving'}
       <div class="state" role="status">
         <p>
@@ -376,6 +408,10 @@
   {/snippet}
 </Dialog>
 
+{#if preparing}
+  <GitHandoff question={q} onclose={() => (preparing = false)} />
+{/if}
+
 <style>
   /* The box reads at the large size; the Dialog part draws the shell. */
   .box,
@@ -386,6 +422,17 @@
   .box {
     display: flex;
     flex-direction: column;
+  }
+  .git {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+    font-size: calc(var(--type-sm) * var(--ui-scale));
+  }
+  .receipt {
+    overflow-wrap: anywhere;
   }
   .where {
     display: flex;

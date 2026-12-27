@@ -724,7 +724,7 @@ async function readTraceFrom(
     saved.children = children;
     return children;
   });
-  const jobs = serviceEnabled('run')
+  const jobs = serviceEnabled('run', session.id)
     ? listJobs(session.id, signal).catch((): Job[] => [])
     : Promise.resolve([]);
   let started = (_time: number) => {};
@@ -904,7 +904,7 @@ async function agentsOf(
         changed
           ? appendRequests(child.id, saved, span.start, span.end, signal)
           : Promise.resolve(saved.rows),
-        serviceEnabled('run') &&
+        serviceEnabled('run', child.id) &&
         (changed || saved.jobs?.some((job) => job.state === 'running'))
           ? listJobs(child.id, signal)
           : Promise.resolve(saved.jobs ?? []),

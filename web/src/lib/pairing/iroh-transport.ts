@@ -241,24 +241,38 @@ export function protocolMismatch(error: unknown): boolean {
 export class IrohTransport implements ApiTransport {
   readonly lifecycle = new EventTarget();
   #client?: IrohClient;
+  #denied?: Error;
   #pending?: Promise<void>;
   #timer?: ReturnType<typeof setTimeout>;
   #recheck?: ReturnType<typeof setTimeout>;
   #delay = retryFirst;
   #state: LinkState = 'connecting';
   #closed = false;
+  #peers = new Set<IrohTransport>();
+  #route?: { host: string; parent: IrohTransport };
 
   constructor(
-    private readonly signer: string,
-    private readonly onState: (state: LinkState) => void,
+    readonly signerId: string,
+    private readonly onState?: (state: LinkState) => void,
   ) {
     window.addEventListener('online', this.retry);
+  }
+
+  /** A direct connection from this pairing, never from another peer. */
+  peer(endpoint: string, relay: string): IrohTransport {
+    if (this.#closed || this.#route) throw new Error('Pairing unavailable');
+    const peer = new IrohTransport(this.signerId);
+    const host = JSON.stringify({ v: 1, endpoint_id: endpoint, relay });
+    peer.#route = { host, parent: this };
+    this.#peers.add(peer);
+    peer.retry();
+    return peer;
   }
 
   #report(state: LinkState) {
     if (this.#state === state) return;
     this.#state = state;
-    this.onState(state);
+    this.onState?.(state);
     if (state === 'connected') this.#notifyConnected();
   }
 
@@ -279,6 +293,8 @@ export class IrohTransport implements ApiTransport {
 
   close() {
     this.#closed = true;
+    for (const peer of this.#peers) peer.close();
+    if (this.#route) this.#route.parent.#peers.delete(this);
     window.removeEventListener('online', this.retry);
     clearTimeout(this.#timer);
     clearTimeout(this.#recheck);
@@ -288,7 +304,7 @@ export class IrohTransport implements ApiTransport {
 
   /** Uses `client`, a connection through a relay this browser moved to. */
   adopt(client: IrohClient) {
-    if (this.#closed) {
+    if (this.#closed || this.#route) {
       client.close();
       return;
     }
@@ -300,6 +316,7 @@ export class IrohTransport implements ApiTransport {
 
   #use(client: IrohClient) {
     this.#client = client;
+    this.#denied = undefined;
     this.#delay = retryFirst;
     this.#report('connected');
     void client.closed().then(() => this.#lost(client));
@@ -315,15 +332,15 @@ export class IrohTransport implements ApiTransport {
   recheck = (announce = false) => {
     clearTimeout(this.#recheck);
     const client = this.#client;
-    if (this.#closed || !client) return;
-    void readSigner(this.signer)
+    if (this.#route || this.#closed || !client) return;
+    void readSigner(this.signerId)
       .then(async ({ moving }) => {
         if (this.#client !== client) return;
         if (!moving) {
           if (announce) this.#notifyConnected();
           return;
         }
-        const outcome = await settleMove(this.signer, client, moving);
+        const outcome = await settleMove(this.signerId, client, moving);
         if (this.#client !== client) return;
         if (outcome === 'moved' || outcome === 'unchanged')
           this.#notifyConnected();
@@ -344,16 +361,16 @@ export class IrohTransport implements ApiTransport {
         this.#use(client);
       })
       .catch((error: unknown) => {
-        if (!this.#closed) {
-          if (grantDenied(error)) this.#report('revoked');
-          else if (invalidCredential(error)) this.#report('invalid-pairing');
-          // The page is going away to load the matching build.
-          else if (protocolMismatch(error) && reloadForProtocol()) return;
-          else
-            this.#reconnect(
-              protocolMismatch(error) ? 'other-version' : 'offline',
-            );
+        if (this.#closed) return;
+        if (invalidCredential(error)) return this.#report('invalid-pairing');
+        if (error instanceof Error && grantDenied(error)) this.#denied = error;
+        // A peer may not have received this signer yet. Only the primary
+        // can revoke the pairing or trigger a page reload.
+        if (!this.#route) {
+          if (grantDenied(error)) return this.#report('revoked');
+          if (protocolMismatch(error) && reloadForProtocol()) return;
         }
+        this.#reconnect(protocolMismatch(error) ? 'other-version' : 'offline');
       })
       .finally(() => (this.#pending = undefined));
   }
@@ -367,9 +384,17 @@ export class IrohTransport implements ApiTransport {
    * waits, so a move it dropped is forgotten.
    */
   async #reach(): Promise<IrohClient> {
-    const { moving } = await readSigner(this.signer);
+    const { moving, sign } = await readSigner(this.signerId);
+    if (this.#route) {
+      const module = await loadIroh();
+      if (this.#closed) throw new Error('Pairing closed');
+      return module.connect(this.#route.host, this.signerId, async (proof) => {
+        if (this.#closed) throw new Error('Pairing closed');
+        return sign(proof);
+      });
+    }
     try {
-      return await connectSigner(this.signer);
+      return await connectSigner(this.signerId);
     } catch (error) {
       if (
         !moving ||
@@ -378,12 +403,12 @@ export class IrohTransport implements ApiTransport {
         protocolMismatch(error)
       )
         throw error;
-      const client = await connectSigner(this.signer, moving.relay).catch(
+      const client = await connectSigner(this.signerId, moving.relay).catch(
         () => {
           throw error;
         },
       );
-      const outcome = await settleMove(this.signer, client, moving);
+      const outcome = await settleMove(this.signerId, client, moving);
       if (outcome === 'unchanged' || outcome === 'pending') {
         client.close();
         throw error;
@@ -407,6 +432,7 @@ export class IrohTransport implements ApiTransport {
 
   #available(): IrohClient {
     // Reconnecting never reissues an API operation.
+    if (this.#denied) throw this.#denied;
     if (!this.#client) throw new Error('Not connected to your computer.');
     return this.#client;
   }

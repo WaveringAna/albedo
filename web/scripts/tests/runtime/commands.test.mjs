@@ -36,17 +36,19 @@ const messagesURL = await strip('api/messages.ts', [
   ['./client', clientURL],
   ['./sessions', sessionsURL],
 ]);
+const settingsURL = await strip('api/settings.ts', [['./client', clientURL]]);
 const apiShimURL = moduleURL(`
   import { apiClient, ApiError, sendRaw, unwrap } from ${JSON.stringify(clientURL)};
   import { compactSession as realCompact } from ${JSON.stringify(sessionsURL)};
   import { sendCommand } from ${JSON.stringify(messagesURL)};
   export { apiClient, ApiError, sendCommand, sendRaw, unwrap };
-  export const saveDefaultModel = (...args) => globalThis.saveDefaultModel(...args);
+  export { saveDefaultModel } from ${JSON.stringify(settingsURL)};
   export const compactSession = (...args) => (globalThis.compactSession ?? realCompact)(...args);
 `);
 const commands = await import(
   await strip('runtime/commands.ts', [
     ['../api', apiShimURL],
+    ['../api/transport', transportURL],
     ['../ui/format', formatURL],
   ])
 );
@@ -142,15 +144,25 @@ test('typed /model saves the chosen model as the default after the switch', asyn
   const { fetch } = globalThis;
   t.after(() => {
     globalThis.fetch = fetch;
-    delete globalThis.saveDefaultModel;
   });
   const steps = [];
   globalThis.fetch = async (request, options) => {
-    const method = options?.method ?? request.method ?? 'GET';
-    steps.push(method);
-    return Response.json({ id: 'session', provider_profile: 'work' });
+    steps.push([options.method, request, options.headers['if-match']]);
+    if (request.endsWith('/settings/providers')) {
+      if (options.method === 'GET')
+        return Response.json(
+          { default_profile: 'work', profiles: { work: { model: 'old' } } },
+          { headers: { etag: 'profiles' } },
+        );
+      assert.equal(JSON.parse(options.body).profiles.work.model, 'gpt-5');
+      return Response.json({ resource: { etag: 'new', value: {} } });
+    }
+    return Response.json({
+      id: 'session',
+      provider_profile: 'work',
+      configuration_etag: 'session',
+    });
   };
-  globalThis.saveDefaultModel = async (...choice) => steps.push(choice);
   const command = {
     ...modelEdit,
     operation: {
@@ -159,10 +171,22 @@ test('typed /model saves the chosen model as the default after the switch', asyn
       path_template: '/sessions/{session_id}/configuration',
       path: { session_id: { source: 'session', pointer: '/id' } },
       query: {},
-      headers: {},
+      headers: {
+        'If-Match': { source: 'session', pointer: '/configuration_etag' },
+      },
       body: { '/model': { source: 'form', pointer: '/model' } },
     },
   };
-  await commands.invoke('session', command, 'gpt-5', 'input');
-  assert.deepEqual(steps, ['GET', 'PATCH', ['work', 'gpt-5']]);
+  for (const machine of ['', 'c'.repeat(64)]) {
+    const key = machine ? `${machine}~session` : 'session';
+    const base = machine ? `/api/mesh/homes/${machine}` : '/api';
+    steps.length = 0;
+    await commands.invoke(key, command, 'gpt-5', 'input');
+    assert.deepEqual(steps, [
+      ['GET', `${base}/sessions/session`, undefined],
+      ['PATCH', `${base}/sessions/session/configuration`, 'session'],
+      ['GET', `${base}/settings/providers`, undefined],
+      ['PATCH', `${base}/settings/providers`, 'profiles'],
+    ]);
+  }
 });

@@ -1,3 +1,5 @@
+import type { components } from '../api.gen';
+
 // IndexedDB structured-clones the non-extractable key. Web Storage holds only
 // public signer IDs and pending invitation metadata.
 type Signer = {
@@ -5,7 +7,49 @@ type Signer = {
   key: CryptoKey;
   /** A relay move whose outcome this browser does not know yet. */
   moving?: StagedMove;
+  directory?: PairedDirectory;
 };
+
+export type PairedDirectory = components['schemas']['MeshMachines'];
+type Machine = PairedDirectory['self'];
+
+function validId(id: unknown): id is string {
+  return typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
+}
+
+function validMachine(machine: Machine) {
+  if (!validId(machine?.id) || typeof machine.name !== 'string') return false;
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/.test(machine.name);
+}
+
+function validRelay(relay: unknown) {
+  if (typeof relay !== 'string' || relay.length > 512) return false;
+  try {
+    const url = new URL(relay);
+    return url.protocol === 'https:' && `${url.origin}/` === relay;
+  } catch {
+    return false;
+  }
+}
+
+/** Check both the primary's response and the copy saved with this signer. */
+export function pairedDirectory(value: unknown): PairedDirectory | undefined {
+  const index = value as PairedDirectory | undefined;
+  if (!index || !validMachine(index.self)) return;
+  const { mesh, self, peers } = index;
+  if (!Array.isArray(peers) || peers.length > 32) return;
+  if (mesh !== '' && !validId(mesh)) return;
+  if (!mesh && peers.length) return;
+  const ids = new Set([self.id]);
+  for (const peer of peers) {
+    if (!validMachine(peer) || typeof peer.online !== 'boolean') return;
+    if (ids.has(peer.id)) return;
+    ids.add(peer.id);
+    if (peer.endpoint === undefined && peer.relay === undefined) continue;
+    if (!validId(peer.endpoint) || !validRelay(peer.relay)) return;
+  }
+  return index;
+}
 
 /** A relay move kept beside the saved relay until its outcome is known. */
 export type StagedMove = { relay: string; move: string };
@@ -60,7 +104,7 @@ export async function prepareSigner(host: string): Promise<string> {
 }
 
 export async function readSigner(id: string) {
-  const signer: Signer | undefined = /^[a-f0-9]{64}$/.test(id)
+  const signer: Signer | undefined = validId(id)
     ? await transaction('readonly', (store) => store.get(id))
     : undefined;
   if (
@@ -79,6 +123,7 @@ export async function readSigner(id: string) {
   return {
     host: signer.host,
     moving: signer.moving,
+    directory: pairedDirectory(signer.directory),
     sign: async (message: Uint8Array<ArrayBuffer>) =>
       new Uint8Array(await crypto.subtle.sign('Ed25519', signer.key, message)),
   };
@@ -92,12 +137,22 @@ export function hostOn(host: string, relay: string): string {
 /** Changes the saved pairing `id` under the pairing lock. */
 async function updateSigner(id: string, change: (signer: Signer) => Signer) {
   await navigator.locks.request(pairingKey, async () => {
-    const signer: Signer | undefined = await transaction('readonly', (store) =>
-      store.get(id),
-    );
-    if (!signer) return;
-    await transaction('readwrite', (store) => store.put(change(signer), id));
+    await transaction('readwrite', (store) => {
+      const read = store.get(id);
+      read.onsuccess = () => {
+        if (read.result) store.put(change(read.result), id);
+      };
+      return read;
+    });
   });
+}
+
+/** Replace the last directory received over the primary connection. */
+export async function savePairedDirectory(
+  id: string,
+  directory: PairedDirectory | undefined,
+) {
+  await updateSigner(id, (signer) => ({ ...signer, directory }));
 }
 
 /**
@@ -107,7 +162,7 @@ async function updateSigner(id: string, change: (signer: Signer) => Signer) {
  * when that answer was lost.
  */
 export async function stageSignerRelay(id: string, move: StagedMove) {
-  await updateSigner(id, ({ host, key }) => ({ host, key, moving: move }));
+  await updateSigner(id, (signer) => ({ ...signer, moving: move }));
 }
 
 /**
@@ -124,8 +179,9 @@ export async function settleSignerRelay(
   await updateSigner(id, (signer) => {
     if (signer.moving?.move !== move.move) return signer;
     return {
+      ...signer,
       host: moved ? hostOn(signer.host, move.relay) : signer.host,
-      key: signer.key,
+      moving: undefined,
     };
   });
 }

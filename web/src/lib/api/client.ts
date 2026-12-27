@@ -1,6 +1,20 @@
 import createClient, { type Middleware } from 'openapi-fetch';
 import type { paths } from '../api.gen';
-import { apiFetch } from './transport';
+import {
+  apiFetch,
+  apiHome,
+  type ApiHome,
+  gatewayPath,
+  sessionKey,
+  sessionTarget,
+} from './transport';
+
+export { apiHome, type ApiHome, gatewayPath, sessionKey, sessionTarget };
+
+/** For operations without a session path, bind this request to the chosen home. */
+export function atHome(machine = '') {
+  return machine ? { fetch: wrapFetch(apiHome(machine).apiFetch) } : {};
+}
 
 const activeSessionFollows = new Map<string, number>();
 const compactionWaiters = new Map<
@@ -234,21 +248,25 @@ export function unwrap<T>(result: {
   return result.data as T;
 }
 
+type RawOptions = {
+  query?: Record<string, unknown>;
+  headers?: Record<string, string>;
+  body?: unknown;
+  signal?: AbortSignal;
+  machine?: string;
+};
+
 export async function requestRaw<T>(
   method: string,
   path: string,
-  init: {
-    query?: Record<string, unknown>;
-    headers?: Record<string, string>;
-    body?: unknown;
-    signal?: AbortSignal;
-  } = {},
+  init: RawOptions = {},
 ): Promise<{ data: T; response: Response }> {
   const result = await apiClient.request(
     method.toLowerCase() as 'get',
     // Any GET path with query parameters types the untyped call.
     path as '/usage/quota/history',
     {
+      ...atHome(init.machine),
       ...(init.query ? { params: { query: init.query } } : {}),
       ...(init.headers ? { headers: init.headers } : {}),
       ...(init.body !== undefined ? { body: init.body as never } : {}),
@@ -277,12 +295,7 @@ export async function readETag(
 export async function sendRaw(
   method: string,
   path: string,
-  init: {
-    query?: Record<string, unknown>;
-    headers?: Record<string, string>;
-    body?: unknown;
-    signal?: AbortSignal;
-  } = {},
+  init: RawOptions = {},
 ): Promise<unknown> {
   const { data } = await requestRaw(method, path, init);
   return data ?? null;
@@ -322,35 +335,43 @@ export function uuidv7(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-let capabilities: Promise<Record<string, number>> | undefined;
+const capabilities = new WeakMap<ApiHome, Promise<Record<string, number>>>();
 
-/** The daemon's capabilities, read once per page; a failed read is tried again next time. */
-function readCapabilities(): Promise<Record<string, number>> {
-  return (capabilities ??= apiClient
-    .GET('/server')
+/** Share one read per home. A failed read is tried again next time. */
+function readCapabilities(machine: string) {
+  const home = apiHome(machine);
+  const cached = capabilities.get(home);
+  if (cached) return cached;
+  const read = apiClient
+    .GET('/server', atHome(machine))
     .then(unwrap)
     .then(
       (server) => server.capabilities,
       (error) => {
-        capabilities = undefined;
+        capabilities.delete(home);
         throw error;
       },
-    ));
+    );
+  capabilities.set(home, read);
+  return read;
 }
 
 /** Whether the daemon's `name` capability is at least `version`; false when it cannot be read. */
-function supports(name: string, version: number): Promise<boolean> {
-  return readCapabilities().then(
+function supports(
+  machine: string,
+  name: string,
+  version: number,
+): Promise<boolean> {
+  return readCapabilities(machine).then(
     (found) => (found[name] ?? 0) >= version,
     () => false,
   );
 }
 
-/** Whether the daemon offers side questions (`side_questions` capability). */
-export const sideQuestionsSupported = () => supports('side_questions', 2);
+export const sideQuestionsSupported = (machine = '') =>
+  supports(machine, 'side_questions', 2);
 
-/** Whether the daemon offers `/stats` and `/wrapped` (`stats` capability). */
-export const statsSupported = () => supports('stats', 1);
+export const statsSupported = () => supports('', 'stats', 1);
 
 /** The API digest the daemon reports, or null when it predates the field. */
 export async function readApiDigest(

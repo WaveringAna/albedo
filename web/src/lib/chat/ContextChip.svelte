@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { sessionTarget } from '../api/transport';
   import { sessions } from '../sessions/sessions.svelte';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
@@ -41,7 +42,7 @@
   import { sessionLiveOutput } from './live-output.svelte';
   import {
     sessionLiveOutputChoices,
-    uiSettings,
+    uiSettingsFor,
     type LiveOutput,
   } from '../settings/ui-settings.svelte';
 
@@ -151,6 +152,11 @@
       liveOpen = false;
       chosenStrategy = null;
       savedNotes = null;
+      strategyETag = undefined;
+      strategies = [];
+      summary = null;
+      windowInfo = null;
+      contextKey = null;
       editingWindow = false;
       windowDraft = '';
     });
@@ -163,10 +169,11 @@
   let contextKey: string | null = null;
   function refreshContext(signal?: AbortSignal) {
     const etag = session.configuration_etag;
-    const key = `${session.id}:${usage?.model ?? shownModel ?? ''}:${etag}`;
-    getContextSummary(session.id, signal)
+    const id = session.id;
+    const key = `${id}:${usage?.model ?? shownModel ?? ''}:${etag}`;
+    getContextSummary(id, signal)
       .then((read) => {
-        if (signal?.aborted) return;
+        if (signal?.aborted || session.id !== id) return;
         summary = read;
         contextKey = key;
         windowInfo = { etag, read: read.window };
@@ -362,6 +369,7 @@
   // The session's own live output choice, read again whenever its
   // configuration changes elsewhere (another client, /live-output).
   const live = $derived(sessionLiveOutput.get(sessionId));
+  const uiSettings = $derived(uiSettingsFor(sessionTarget(sessionId).machine));
   const liveChoices = $derived(sessionLiveOutputChoices(uiSettings.liveOutput));
   const liveChoice = $derived(
     liveChoices.find((choice) => choice.value === (live?.choice ?? null)) ??

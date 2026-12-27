@@ -41,30 +41,22 @@ async function load(name) {
 }
 
 globalThis.WebSocket = { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 };
-const { installApiTransport } = await load('api/transport.ts');
-const clientURL = moduleURL(
-  stripTypeScriptTypes(
-    await readFile(
-      new URL('../../../src/lib/api/client.ts', import.meta.url),
-      'utf8',
-    ),
-    { mode: 'transform' },
-  )
-    .replace(
-      "'openapi-fetch'",
-      JSON.stringify(import.meta.resolve('openapi-fetch')),
-    )
-    .replace("'./transport'", JSON.stringify(imports.get('api/transport'))),
-);
-imports.set('api', clientURL);
-const { PtyClient } = await load('runtime/terminals.svelte.ts');
-
+const { installApiTransport, pairHome, sessionKey } =
+  await load('api/transport.ts');
+await load('api/client.ts');
+const { PtyClient, deleteTerminal } = await load('runtime/terminals.svelte.ts');
 // Every socket the client opens, with the frames it sent.
 let sockets = [];
-installApiTransport({
-  fetch: () => Promise.reject(new Error('unused')),
+const machine = 'a'.repeat(64);
+const calls = [];
+const transport = (home) => ({
+  async fetch(path, init) {
+    calls.push([home, init.method, path]);
+    return Response.json({ sessions: home === 'peer' ? ['s'] : [] });
+  },
   socket(path) {
     const socket = {
+      home,
       path,
       sent: [],
       readyState: WebSocket.CONNECTING,
@@ -79,6 +71,8 @@ installApiTransport({
     return socket;
   },
 });
+installApiTransport({ ...transport('primary'), peer: () => transport('peer') });
+pairHome(machine, 'b'.repeat(64), 'https://relay.example');
 const current = () => sockets.at(-1);
 const restarts = (socket) =>
   socket.sent.filter(
@@ -108,6 +102,81 @@ function drop(socket) {
   socket.onerror?.();
   socket.onclose?.();
 }
+
+test('the peer owns terminal input, size, reconnect and close even with identical ids', async (t) => {
+  sockets = [];
+  calls.length = 0;
+  const key = sessionKey(machine, 't');
+  const sessionId = sessionKey(machine, 's');
+  const local = new PtyClient('t', { sessionId: 's' });
+  const peer = new PtyClient(key, { cwd: '/private', sessionId });
+  t.after(() => {
+    local.dispose();
+    peer.dispose();
+  });
+  local.connect();
+  peer.connect();
+  const [first, second] = sockets;
+  assert.equal(second.home, 'peer');
+  assert.equal(second.path, '/terminals/t?session_id=s');
+  open(first);
+  open(second);
+  assert.equal(local.ready.id, 't');
+  assert.equal(peer.ready.id, key);
+  peer.sendInput('x');
+  peer.resize(90, 30);
+  assert.deepEqual(second.sent[0], new TextEncoder().encode('x'));
+  assert.deepEqual(JSON.parse(second.sent[1]), {
+    type: 'resize',
+    cols: 90,
+    rows: 30,
+  });
+  drop(second);
+  peer.reconnect();
+  assert.equal(current().home, 'peer');
+  assert.equal(current().path, '/terminals/t?session_id=s&cols=90&rows=30');
+  assert.deepEqual(first.sent, []);
+  await deleteTerminal(key);
+  assert.deepEqual(calls, [['peer', 'DELETE', '/terminals/t']]);
+
+  const mixed = new PtyClient('t', { sessionId });
+  mixed.connect();
+  assert.ok(mixed.error);
+  assert.equal(sockets.length, 3);
+});
+
+test('browser presence, tab probes and live input use the session machine', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  globalThis.document = { hidden: false };
+  t.after(() => delete globalThis.document);
+  await load('api/sessions.ts');
+  await load('api/extensions.ts');
+  imports.set('api', imports.get('api/extensions'));
+  await load('runtime/browser-view.ts');
+  const { BrowserClient, browserPresence, probeTabs } = await load(
+    'runtime/browsers.svelte.ts',
+  );
+  const session = sessionKey(machine, 's');
+  t.after(browserPresence('').watch());
+  t.after(browserPresence(machine).watch());
+  await new Promise((done) => setImmediate(done));
+  assert.equal(browserPresence('').has('s'), false);
+  assert.equal(browserPresence(machine).has('s'), true);
+  const tabs = probeTabs(session, 'b');
+  const probe = current();
+  open(probe);
+  await tabs;
+  const client = new BrowserClient(session, 'b');
+  t.after(() => client.dispose());
+  client.connect();
+  open(current());
+  client.send({ type: 'reload' });
+  for (const socket of [probe, current()]) {
+    assert.equal(socket.home, 'peer');
+    assert.equal(socket.path, '/extensions/browser/view/s/b');
+  }
+  assert.deepEqual(current().sent.map(JSON.parse), [{ type: 'reload' }]);
+});
 
 test('a retry after a failed connection attaches to the same shell', () => {
   sockets = [];

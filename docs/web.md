@@ -285,6 +285,51 @@ CLI, set these options through `albedo web install`. Stop and start the gateway
 to apply a change. Home Manager uses its own
 [declared options](home-manager.md#run-the-web-gateway-at-login).
 
+## Connect Albedo machines
+
+A machine in the mesh can read sessions, access files and run commands as the
+daemon user. Only connect trusted machines. The mesh needs no account.
+`albedo pair` connects a browser to the mesh without enrolling another computer.
+
+1. Run `albedo invite --name desktop` on the first machine. Send the one-use
+   ticket privately to the second machine before the printed expiry time.
+2. Run `albedo join --name laptop` on the second machine. Paste the ticket into
+   standard input and press Enter. `albedo join TICKET` also works but can leave
+   the ticket in shell history.
+3. Run `albedo machines` on the desktop. Check the machine identities and
+   compare the pending code with the code printed on the laptop. Only if they
+   match, run `albedo accept CODE` on the desktop.
+
+`invite` and `join` enable the mesh for that Albedo home and start the daemon if
+needed. The home directory must belong to the current user and have mode `0700`.
+Set `--name` on first use or omit it to use the hostname. For tests between two
+private homes on the same computer, pass `--relay local` on both first-use
+commands to stay on loopback.
+
+```sh
+albedo machines --json
+albedo --on laptop sessions
+albedo --on laptop resume SESSION
+albedo revoke laptop
+```
+
+`--on` accepts the machine name or full ID from `albedo machines`. It also works
+with `sessions read`, `sessions send`, `send`, `stop` and `models`. Requests
+stay on that machine, including after a reconnect. A failed connection does not
+open a local session. Use `albedo revoke NAME` to cut off access from a machine.
+Revocation does not undo work already started.
+
+The `albedo web` gateway exposes the machine list at `GET /api/mesh/machines`
+without pending codes. A disabled mesh returns an empty list. The gateway routes
+requests under `/api/mesh/homes/ID/` to that machine, including the `/events`
+WebSocket. The same sign-in and origin checks apply as for local requests.
+Anyone with gateway access can therefore use paired machines too. The gateway
+sends neither browser credentials nor the local daemon token to a peer. Machine
+selection also works in a paired browser. The browser gets the other computers’
+public addresses from the computer it paired with and connects to each one
+directly. See [linking trusted computers](mesh.md) for board sync, pairing
+revocation and the offline access window.
+
 ## Pair a browser on another device
 
 Pairing lets a browser on another device use Albedo on your computer. The
@@ -341,9 +386,9 @@ sessions and your files. They can also start work that runs commands on your
 computer as the daemon's user. Pair only with browser profiles you trust with
 that user's access.
 
-A paired app can do everything the page from `albedo web` can do, including
-changing settings, connecting provider accounts, creating invitations, and
-managing other paired apps. Three kinds of callers can manage pairing:
+A paired app can change settings, connect provider accounts, create invitations,
+and manage other paired apps on the paired computer. Three kinds of callers can
+manage pairing:
 
 - a paired app
 - anyone who can open the page from `albedo web`, subject to sign-in when that

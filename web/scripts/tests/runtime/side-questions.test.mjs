@@ -50,10 +50,17 @@ let code = compileModule(stripTypeScriptTypes(source, { mode: 'transform' }), {
   filename: 'side-questions.svelte.js',
   generate: 'client',
 }).js.code;
+const imports = new Map([
+  ['../api', apiURL],
+  [
+    '../api/transport',
+    import.meta.resolve('../../../src/lib/api/transport.ts'),
+  ],
+]);
 code = code.replace(
   /from (['"])(.*?)\1/g,
   (_, _quote, path) =>
-    `from ${JSON.stringify(path === '../api' ? apiURL : import.meta.resolve(path))}`,
+    `from ${JSON.stringify(imports.get(path) ?? import.meta.resolve(path))}`,
 );
 const { SideQuestions } = await import(moduleURL(code));
 
@@ -130,6 +137,17 @@ test('a repeated continue press retries the same created session id', async () =
     store.exchange.continuation_session_id,
     api.calls.create[0].created,
   );
+});
+
+test('a continuation received in the stream opens on the same machine', async () => {
+  const peer = 'c'.repeat(64);
+  const store = new SideQuestions(`${peer}~s1`);
+  store.applyEvent(
+    exchange('one', 'answered', { continuation_session_id: 's2' }),
+  );
+  const opened = [];
+  await store.continueInNewSession((id) => opened.push(id));
+  assert.deepEqual(opened, [`${peer}~s2`]);
 });
 
 test('a terminal stream event wins over the HTTP admission response', async () => {

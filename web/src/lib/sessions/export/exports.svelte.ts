@@ -166,7 +166,7 @@ export class ExportFlow {
     this.problem = '';
     try {
       const [model, jobs] = await Promise.all([
-        readExportModel(),
+        readExportModel(undefined, this.sessionId),
         listExports(this.sessionId),
       ]);
       this.model = model;
@@ -200,7 +200,7 @@ export class ExportFlow {
     this.#act('cancel', async () => {
       if (!this.job) return;
       try {
-        await cancelExport(this.job.id);
+        await cancelExport(this.job);
         await this.again();
       } catch (error) {
         await this.#read();
@@ -214,7 +214,7 @@ export class ExportFlow {
       const job = this.job;
       if (job?.state !== 'review' || !this.reviewed) return;
       try {
-        this.#adopt(await approveExport(job.id, this.#etag));
+        this.#adopt(await approveExport(job, this.#etag));
       } catch (error) {
         await this.#read();
         if (this.job && this.job.revision !== job.revision) {
@@ -223,26 +223,26 @@ export class ExportFlow {
         }
         throw error;
       }
-      await saveExport(job.id);
+      await saveExport(job);
     });
 
   save = () =>
     this.#act('save', async () => {
-      if (this.job?.state === 'ready') await saveExport(this.job.id);
+      if (this.job?.state === 'ready') await saveExport(this.job);
     });
 
   /** Deletes the copy and starts over; the session is untouched. */
   discard = () =>
     this.#act('discard', async () => {
       if (!this.job) return;
-      await deleteExport(this.job.id);
+      await deleteExport(this.job);
       await this.again();
     });
 
   /** Back to the choice, with what the daemon has of the model now. */
   async again() {
     this.#reset();
-    this.model = await readExportModel();
+    this.model = await readExportModel(undefined, this.sessionId);
   }
 
   turn(by: 1 | -1) {
@@ -306,10 +306,11 @@ export class ExportFlow {
   }
 
   async #read() {
-    const id = this.job?.id;
-    if (!id) return;
+    const current = this.job;
+    if (!current) return;
+    const { id } = current;
     try {
-      const { job, etag } = await readExport(id);
+      const { job, etag } = await readExport(current);
       if (this.job?.id !== id) return;
       this.problem = '';
       this.#etag = etag;
@@ -331,13 +332,13 @@ export class ExportFlow {
     this.previewProblem = '';
     try {
       const { items, next } = await readExportPreview(
-        job.id,
+        job,
         this.#cursors[index],
         signal,
       );
       const from = items[0]?.line ?? 1;
       const to = items.at(-1)?.line ?? 0;
-      const found = await this.#findings(job.id, from, to, signal);
+      const found = await this.#findings(job, from, to, signal);
       if (signal.aborted) return;
       this.rows = items.map((piece) => {
         const findings = found.items.filter((one) => one.line === piece.line);
@@ -360,11 +361,16 @@ export class ExportFlow {
     }
   }
 
-  async #findings(id: string, from: number, to: number, signal: AbortSignal) {
+  async #findings(
+    job: ExportJob,
+    from: number,
+    to: number,
+    signal: AbortSignal,
+  ) {
     const items: ExportFinding[] = [];
     let next: string | null = null;
     do {
-      const page = await readExportFindings(id, from, next, signal);
+      const page = await readExportFindings(job, from, next, signal);
       for (const finding of page.items) {
         if (finding.line > to) return { items, cut: false };
         if (items.length === PAGE_FINDINGS) return { items, cut: true };

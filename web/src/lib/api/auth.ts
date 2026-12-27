@@ -1,5 +1,5 @@
 import type { components } from '../api.gen';
-import { apiClient, readETag, unwrap, uuidv7 } from './client';
+import { apiClient, atHome, readETag, unwrap, uuidv7 } from './client';
 
 /** An MCP server and its OAuth sign-in, as the mcp settings group reports them; tokens never reach the page. */
 export type McpServer = components['schemas']['MCPDefinition'] & {
@@ -14,8 +14,11 @@ export type Account = components['schemas']['Account'];
 export type LoginProvider = components['schemas']['LoginProvider'];
 export type LoginTerms = components['schemas']['LoginTerms'];
 
-export async function readAuth(signal?: AbortSignal): Promise<Auth> {
-  return unwrap(await apiClient.GET('/auth', { signal }));
+export async function readAuth(
+  signal?: AbortSignal,
+  machine = '',
+): Promise<Auth> {
+  return unwrap(await apiClient.GET('/auth', { signal, ...atHome(machine) }));
 }
 
 /** Starts a provider sign-in at a fresh id; browser and manual flows send no values. */

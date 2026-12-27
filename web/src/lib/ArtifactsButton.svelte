@@ -1,6 +1,5 @@
 <script lang="ts">
   import { serviceEnabled } from './runtime/services.svelte';
-  const enabled = $derived(serviceEnabled('artifacts'));
   import { listArtifacts, type Artifact } from './api';
   import { ago } from './ui/format';
   import MenuButton from './MenuButton.svelte';
@@ -23,6 +22,7 @@
     inline?: boolean;
     onopen: (artifact: Artifact) => void;
   } = $props();
+  const enabled = $derived(serviceEnabled('artifacts', sessionId));
   let made = $state<Artifact[]>([]);
   let listed = $state(false);
 

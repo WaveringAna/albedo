@@ -1,5 +1,12 @@
 import type { components } from '../api.gen';
-import { apiClient, apiProblem, unwrap, type Page } from './client';
+import {
+  apiClient,
+  apiProblem,
+  atHome,
+  sessionTarget,
+  unwrap,
+  type Page,
+} from './client';
 import { getSession } from './sessions';
 
 /** A folder sessions have worked in, most used first. */
@@ -10,9 +17,11 @@ export type Directory = components['schemas']['WorkspaceDirectory'];
 export async function recentWorkspaces(
   worktree: boolean | undefined,
   signal: AbortSignal,
+  machine = '',
 ): Promise<RecentWorkspace[]> {
   const page = unwrap(
     await apiClient.GET('/workspaces', {
+      ...atHome(machine),
       params: {
         query: {
           limit: 200,
@@ -25,9 +34,13 @@ export async function recentWorkspaces(
   return page.items;
 }
 
-export async function browse(location: string): Promise<Directory> {
+export async function browse(
+  location: string,
+  machine = '',
+): Promise<Directory> {
   return unwrap(
     await apiClient.GET('/workspaces', {
+      ...atHome(machine),
       params: { query: { location, limit: 200 } },
     }),
   ) as Directory;
@@ -36,23 +49,24 @@ export async function browse(location: string): Promise<Directory> {
 /** A folder's directories and files, for the diff client's tree: its pages read in turn, at most `cap` entries. */
 export async function browseFiles(
   location: string,
-  cap = 2000,
+  machine: string,
   signal?: AbortSignal,
+  cap = 2000,
 ): Promise<Directory> {
-  const first = unwrap(
-    await apiClient.GET('/workspaces', {
-      params: { query: { location, include: 'files', limit: 200 } },
-      signal,
-    }),
-  ) as Directory;
-  const items = [...first.items];
-  for (let next = first.next; next && items.length < cap;) {
-    const page = unwrap(
+  const home = atHome(machine);
+  async function read(next?: string) {
+    return unwrap(
       await apiClient.GET('/workspaces', {
+        ...home,
         params: { query: { location, include: 'files', limit: 200, next } },
         signal,
       }),
     ) as Directory;
+  }
+  const first = await read();
+  const items = [...first.items];
+  for (let next = first.next; next && items.length < cap;) {
+    const page = await read(next);
     items.push(...page.items);
     next = page.next;
   }
@@ -113,9 +127,12 @@ export async function readChanges(
 }
 
 /** The ssh hosts the daemon knows of: ones sessions worked on and its ssh config's, with their cached probe state. */
-export async function knownHosts(): Promise<components['schemas']['Host'][]> {
+export async function knownHosts(
+  machine = '',
+): Promise<components['schemas']['Host'][]> {
   return unwrap(
     await apiClient.GET('/hosts', {
+      ...atHome(machine),
       params: { query: { limit: 200 } },
     }),
   ).items;
@@ -139,6 +156,58 @@ export async function moveWorkspace(
   );
 }
 
+export type GitStatus = components['schemas']['MeshGitStatus'];
+export type GitHandoff = components['schemas']['MeshGitHandoff'];
+export type GitPlan = Omit<
+  components['schemas']['MeshGitHandoffRequest'],
+  'op' | 'session' | 'consent'
+>;
+
+async function handoff(
+  machine: string,
+  body: components['schemas']['MeshHandoffRequest'],
+  signal?: AbortSignal,
+) {
+  return unwrap(
+    await apiClient.POST('/server/mesh/handoff', {
+      ...atHome(machine),
+      body,
+      signal,
+    }),
+  );
+}
+
+export async function gitStatus(
+  sessionId: string,
+  remote: string,
+  signal: AbortSignal,
+): Promise<GitStatus> {
+  const { machine, id } = sessionTarget(sessionId);
+  const status = await handoff(
+    machine,
+    { op: 'git-status', session: id, remote },
+    signal,
+  );
+  if (!('status_id' in status) || status.remote !== remote)
+    throw new Error('Could not verify the Git status.');
+  return status;
+}
+
+export async function prepareGitHandoff(
+  sessionId: string,
+  plan: GitPlan & { consent: true },
+): Promise<GitHandoff> {
+  const { machine, id } = sessionTarget(sessionId);
+  const result = await handoff(machine, {
+    ...plan,
+    op: 'git-handoff',
+    session: id,
+  });
+  if (!('commit' in result) || result.target !== plan.target)
+    throw new Error('Could not verify the checkpoint destination.');
+  return result;
+}
+
 export type TransferPreflight = components['schemas']['TransferPreflight'];
 export type TransferRunsThere = components['schemas']['TransferRunsThere'];
 export type Move = components['schemas']['Move'];
@@ -150,9 +219,11 @@ export async function preflightMove(
   target: string,
   signal?: AbortSignal,
 ): Promise<TransferPreflight> {
+  const { machine, id } = sessionTarget(sessionId);
   return unwrap(
     await apiClient.GET('/transfers/preflight', {
-      params: { query: { session_id: sessionId, target } },
+      ...atHome(machine),
+      params: { query: { session_id: id, target } },
       signal,
     }),
   );
@@ -178,10 +249,12 @@ export async function startMove(
 
 export async function readMove(
   transferId: string,
-  signal?: AbortSignal,
+  signal: AbortSignal,
+  machine: string,
 ): Promise<Move> {
   return unwrap(
     await apiClient.GET('/transfers/{transfer_id}', {
+      ...atHome(machine),
       params: { path: { transfer_id: transferId } },
       signal,
     }),
@@ -189,9 +262,13 @@ export async function readMove(
 }
 
 /** Disarms every binding the move's checklist lists and finishes the move; a partial failure answers the move still in checklist, each binding with its status. */
-export async function finishMove(transferId: string): Promise<Move> {
+export async function finishMove(
+  transferId: string,
+  machine: string,
+): Promise<Move> {
   return unwrap(
     await apiClient.POST('/transfers/{transfer_id}/finish', {
+      ...atHome(machine),
       params: { path: { transfer_id: transferId } },
     }),
   );

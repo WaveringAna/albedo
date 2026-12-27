@@ -62,6 +62,33 @@ function read(asked) {
   return { path: url.pathname, query: url.searchParams };
 }
 
+test('an artifact and its sending session keep the selected home', async (t) => {
+  const machine = 'a'.repeat(64);
+  const item = { id: 'same', key: 'cap', session_id: 'chat' };
+  const body = { items: [item], ...item };
+  const asked = stub(t, body);
+  const [local] = await api.listArtifacts({ session: 'chat' });
+  const [peer] = await api.listArtifacts({ session: `${machine}~chat` });
+  assert.equal(local.id, 'same');
+  assert.equal(peer.id, `${machine}~same`);
+  const detail = await api.getArtifact(peer.id);
+  assert.equal(detail.id, peer.id);
+  assert.equal(detail.session_id, `${machine}~chat`);
+  await api.deleteArtifact(peer.id);
+  await assert.rejects(
+    api.listArtifacts({ session: `${machine}~chat`, machine: '' }),
+    /Conflicting artifact homes/,
+  );
+  const list = '/extensions/artifacts/items';
+  const remote = `/api/mesh/homes/${machine}${list}`;
+  assert.deepEqual(asked, [
+    `/api${list}?limit=200&session=chat`,
+    `${remote}?limit=200&session=chat`,
+    `${remote}/same`,
+    `${remote}/same`,
+  ]);
+});
+
 test('a usage read asks for its days and offset, and nothing else', async (t) => {
   const asked = stub(t);
   await api.getUsage(7, -360);

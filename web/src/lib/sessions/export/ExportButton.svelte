@@ -34,7 +34,7 @@
   >
     {word}
   </Button>
-{:else if start && serviceEnabled('export')}
+{:else if start && serviceEnabled('export', sessionId)}
   <Button
     variant="ghost"
     size="sm"

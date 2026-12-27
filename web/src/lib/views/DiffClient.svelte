@@ -8,6 +8,7 @@
     type CheckoutChanges,
     type HistoryEntry,
   } from '../api';
+  import { sessionTarget } from '../api/transport';
   import { namer } from '../transcript/burst';
   import {
     FILE_CHANGE,
@@ -117,6 +118,7 @@
   const rendered = new SvelteMap<string, boolean>();
   let stream = $state<HTMLElement>();
 
+  const machine = $derived(sessionTarget(sessionId).machine);
   const root = $derived(checkout?.checkout.root ?? workspace);
   const name = $derived(namer(root));
   const working = $derived(busy(sessions.byId.get(sessionId)));
@@ -445,7 +447,9 @@
     {/snippet}
     {#snippet children()}
       {#if side === 'files'}
-        <FileTree {root} {marks} {active} onopen={open} />
+        {#key `${machine}:${root}`}
+          <FileTree {machine} {root} {marks} {active} onopen={open} />
+        {/key}
       {:else}
         <div class="list">
           {#each shown as file (file.path)}
@@ -673,7 +677,7 @@
           </Button>{/if}
       </div>
       <div class="stream nowheel">
-        {#key active}
+        {#key `${sessionId}:${active}`}
           {#await fileView() then FileView}<FileView
               {sessionId}
               path={active}

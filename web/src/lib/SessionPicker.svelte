@@ -17,7 +17,7 @@
   import { withTranscriptMatches } from './sessions/search-match';
   import { SessionSearch } from './sessions/session-search.svelte';
   import { notifications } from './sessions/notifications.svelte';
-  import { sessions } from './sessions/sessions.svelte';
+  import { pinOrder, sessions } from './sessions/sessions.svelte';
   import { doing, triage } from './sessions/triage';
 
   // The phone's way to pick a session, and its way to check on them. First
@@ -32,7 +32,7 @@
   let query = $state('');
   let input = $state<HTMLInputElement>();
 
-  function select(session: Session) {
+  function select(session: Pick<Session, 'id'>) {
     boards.openSession(session);
     onselect?.();
   }
@@ -70,13 +70,22 @@
     () => filter.activeTyped,
     () => filter.parsed.text,
   );
+  const copies = $derived(sessions.mesh.saved(query));
   const shown = $derived(
-    result.items.filter(
-      (session) => filter.effective.archived || !session.preferences.archived,
-    ),
+    result.items.filter((session) => {
+      if (sessions.mesh.copies.has(session.id)) return false;
+      return filter.effective.archived || !session.preferences.archived;
+    }),
   );
 
-  const sorted = $derived(triage(shown, notifications.unread));
+  const sorted = $derived.by(() => {
+    const live = triage(
+      shown.filter((s) => !sessions.mesh.blocked(s.id)),
+      notifications.unread,
+    );
+    live.rest.push(...shown.filter((s) => sessions.mesh.blocked(s.id)));
+    return live;
+  });
   const triaged = $derived(sorted.needs.length + sorted.working.length > 0);
   const found = $derived(
     query || filter.hasTyped
@@ -92,10 +101,18 @@
         )
       : [],
   );
+  const empty = $derived(!copies.length && !found.length);
+  const quiet = $derived.by(() => {
+    if (!sessions.loaded || sessions.link !== 'online') return false;
+    if (!shown.length || triaged || copies.length) return false;
+    return !shown.some((s) => sessions.mesh.blocked(s.id));
+  });
   const tiles = $derived.by(() => {
     const midnight = new Date().setHours(0, 0, 0, 0);
     const shown = sorted.rest;
-    const pinned = shown.filter((session) => session.preferences.pinned);
+    const pinned = shown
+      .filter((session) => session.preferences.pinned)
+      .sort(pinOrder);
     const often = shown
       .filter((session) => (session.preferences.opens ?? 0) >= OFTEN)
       .sort((a, b) => (b.preferences.opens ?? 0) - (a.preferences.opens ?? 0));
@@ -111,6 +128,24 @@
 
 <div class="sessions">
   <div class="scroll">
+    {#if copies.length}
+      <section class="group" aria-label="saved copies">
+        <h2>saved copies · read only</h2>
+        {#each copies as copy (copy.id)}
+          <button
+            class="row"
+            class:current={copy.id === layout.session}
+            aria-current={copy.id === layout.session ? 'page' : undefined}
+            onclick={() => select(copy)}
+          >
+            <span class="name">{sessions.mesh.title(copy.id, copy.name)}</span>
+            <span class="when">
+              {ago(new Date(copy.synced_at * 1000).toISOString())}
+            </span>
+          </button>
+        {/each}
+      </section>
+    {/if}
     {#if query || filter.hasTyped}
       {#each found as session (session.id)}{@render row(session)}{/each}
       {#if result.more}
@@ -127,13 +162,11 @@
             try again
           </Button>
         </div>
-      {:else if !found.length && !result.loading && !result.more}<p
-          class="none"
-        >
+      {:else if empty && !result.loading && !result.more}<p class="none">
           nothing matches <span aria-hidden="true">(・_・ )</span>
         </p>{/if}
     {:else}
-      {#if sessions.loaded && shown.length && !triaged}
+      {#if quiet}
         <p class="calm" role="status">
           <span class="spark" aria-hidden="true">✦</span> all quiet: nothing needs
           you, nothing running
@@ -169,7 +202,9 @@
               onclick={() => select(session)}
             >
               <span class="stack">
-                <span class="name">{session.name || 'untitled session'}</span>
+                <span class="name">
+                  {sessions.mesh.title(session.id, session.name)}
+                </span>
                 {#if now}<span class="doing">{now}</span>{/if}
               </span>
               <LiveFace {session} />
@@ -189,7 +224,9 @@
               aria-current={session.id === layout.session ? 'page' : undefined}
               onclick={() => select(session)}
             >
-              <span class="name">{session.name || 'untitled session'}</span>
+              <span class="name">
+                {sessions.mesh.title(session.id, session.name)}
+              </span>
               <span class="foot">
                 <span class="where">{sessionPlace(session)}</span>
                 {#if busy(session)}<LiveFace {session} />{:else}<span
@@ -204,7 +241,7 @@
       {/if}
       {#if tiles.length && rest.length}<hr class="dots" />{/if}
       {#each rest as session (session.id)}{@render row(session)}{/each}
-      {#if sessions.loaded && !shown.length}<p class="none">
+      {#if sessions.loaded && !shown.length && !copies.length}<p class="none">
           no sessions yet <span aria-hidden="true">(・ω・)ﾉ</span>
         </p>{/if}
     {/if}
@@ -247,7 +284,8 @@
             filter.handleKey(event, { arrows: true, enter: true, escape: true })
           )
             return;
-          if (event.key === 'Enter' && found[0]) select(found[0]);
+          const first = found[0] ?? copies[0];
+          if (event.key === 'Enter' && first) select(first);
         }}
       />
       <FilterMenu {filter} up />
@@ -266,7 +304,7 @@
     onclick={() => select(session)}
   >
     <span class="stack">
-      <span class="name">{session.name || 'untitled session'}</span>
+      <span class="name">{sessions.mesh.title(session.id, session.name)}</span>
       {#if session.search_match}
         <SearchMatch match={session.search_match} query={result.text} />
       {/if}

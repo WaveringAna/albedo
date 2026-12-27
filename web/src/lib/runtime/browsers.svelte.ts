@@ -4,6 +4,12 @@
 
 import { listBrowserSessions } from '../api';
 import {
+  apiHome,
+  sessionTarget,
+  type ApiHome,
+  type ApiSocket,
+} from '../api/transport';
+import {
   decodeFrame,
   type Bytes,
   type FrameMeta,
@@ -82,6 +88,13 @@ function parseTargets(value: unknown): Target[] {
   return targets;
 }
 
+function viewSocket(sessionId: string, browserId: string) {
+  const { machine, id } = sessionTarget(sessionId);
+  return apiHome(machine).openApiSocket(
+    `/extensions/browser/view/${encodeURIComponent(id)}/${encodeURIComponent(browserId)}`,
+  );
+}
+
 export class BrowserClient {
   readonly sessionId: string;
   readonly browserId: string;
@@ -94,7 +107,7 @@ export class BrowserClient {
   /** The page size of the last frame, for mapping the pointer and the draw. */
   page = $state<{ width: number; height: number } | null>(null);
 
-  #ws: WebSocket | null = null;
+  #ws: ApiSocket | null = null;
   #disposed = false;
   #attempt = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
@@ -125,18 +138,14 @@ export class BrowserClient {
     if (this.#disposed || this.#ws) return;
     clearTimeout(this.#retry);
 
-    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${location.host}/api/extensions/browser/view/${encodeURIComponent(this.sessionId)}/${encodeURIComponent(this.browserId)}`;
-
-    let ws: WebSocket;
+    let ws: ApiSocket;
     try {
-      ws = new WebSocket(url);
+      ws = viewSocket(this.sessionId, this.browserId);
     } catch (error) {
       this.state = 'failed';
       this.detail = String((error as Error).message ?? error);
       return;
     }
-    ws.binaryType = 'arraybuffer';
     this.#ws = ws;
     this.state = 'connecting';
     this.detail = '';
@@ -258,17 +267,13 @@ export function probeTabs(
 ): Promise<{ targets: Target[]; active: string | null }> {
   const none = { targets: [], active: null };
   return new Promise((resolve) => {
-    const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    let ws: WebSocket;
+    let ws: ApiSocket;
     try {
-      ws = new WebSocket(
-        `${protocol}//${location.host}/api/extensions/browser/view/${encodeURIComponent(sessionId)}/${encodeURIComponent(browserId)}`,
-      );
+      ws = viewSocket(sessionId, browserId);
     } catch {
       resolve(none);
       return;
     }
-    ws.binaryType = 'arraybuffer';
     const finish = (found: { targets: Target[]; active: string | null }) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', abort);
@@ -299,7 +304,7 @@ const PRESENCE_EVERY = 3000;
 
 /**
  * Which sessions hold a browser, so a session window offers its browser only
- * when the agent has one. One request answers every window on the page; it
+ * when the agent has one. One request answers every window on that home; it
  * runs only while some window watches, and skips its turn while the page is
  * hidden.
  */
@@ -307,6 +312,8 @@ class BrowserPresence {
   #sessions = $state<ReadonlySet<string>>(new Set());
   #watchers = 0;
   #request: AbortController | undefined;
+
+  constructor(readonly machine: string) {}
 
   has(sessionId: string): boolean {
     return this.#sessions.has(sessionId);
@@ -331,7 +338,7 @@ class BrowserPresence {
     while (!signal.aborted) {
       if (!document.hidden) {
         try {
-          const found = await listBrowserSessions(signal);
+          const found = await listBrowserSessions(signal, this.machine);
           if (signal.aborted) return;
           const same =
             found.length === this.#sessions.size &&
@@ -347,4 +354,14 @@ class BrowserPresence {
   }
 }
 
-export const browserPresence = new BrowserPresence();
+const presence = new WeakMap<ApiHome, BrowserPresence>();
+
+export function browserPresence(machine: string) {
+  const home = apiHome(machine);
+  let browsers = presence.get(home);
+  if (!browsers) {
+    browsers = new BrowserPresence(machine);
+    presence.set(home, browsers);
+  }
+  return browsers;
+}

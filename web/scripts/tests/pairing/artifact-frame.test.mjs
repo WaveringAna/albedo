@@ -13,7 +13,10 @@ const source = stripTypeScriptTypes(
     new URL('../../../src/lib/artifact-frame.ts', import.meta.url),
     'utf8',
   ),
-).replace("import { apiFetch } from './api/transport';", '');
+).replace(
+  "'./api/transport'",
+  JSON.stringify(import.meta.resolve('../../../src/lib/api/transport.ts')),
+);
 const { frameHost, frameRequest, frameRoot, serveFrame } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`
 );
@@ -34,6 +37,7 @@ test('a page reads its files and saves only its own state and errors', () => {
     ['GET', '/frame/art1.other/2/index.html', false],
     ['GET', '/sessions', false],
     ['GET', root + '../../sessions', false],
+    ['GET', root + '.\t./sessions', false],
     ['GET', root + '2/%2e%2e/%2E%2E/sessions', false],
     ['GET', root + '2/..%2fsessions', false],
     ['GET', root + '2\\..\\sessions', false],
@@ -408,6 +412,44 @@ test('replies past the byte budget wait while the oldest reads on', async () => 
   );
 });
 
+test('one artifact copied to two homes serves and saves only on its own home', async (t) => {
+  const machine = 'a'.repeat(64);
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (path, init) => {
+    calls.push([init.method, path]);
+    return new Response('ok');
+  });
+  const entry = root + '2/index.html';
+  const next = root + '2/next.html';
+  for (const home of ['', machine]) {
+    const opened = [];
+    const host = frameHost(home, root, entry, 'right', {
+      onopen: (path) => opened.push(path),
+    });
+    t.after(() => host.stop());
+    const port = { postMessage() {}, close() {} };
+    host.receive({
+      data: { type: 'albedo-artifact-ready', token: 'right' },
+      ports: [port],
+    });
+    for (const path of [next, '/frame/other.key/1/', '/sessions'])
+      host.receive({ data: { type: 'albedo-artifact-open', path } });
+    assert.deepEqual(opened, [next]);
+    port.onmessage({ data: { id: 1, method: 'GET', path: entry } });
+    port.onmessage({
+      data: { id: 2, method: 'POST', path: root + '2/.albedo/state' },
+    });
+  }
+  const local = '/api/extensions/artifacts';
+  const peer = `/api/mesh/homes/${machine}/extensions/artifacts`;
+  assert.deepEqual(calls, [
+    ['GET', local + entry],
+    ['POST', local + root + '2/.albedo/state'],
+    ['GET', peer + entry],
+    ['POST', peer + root + '2/.albedo/state'],
+  ]);
+});
+
 test('frameHost serves the document it loaded once, until another arrives', async () => {
   const message = fc.record({
     type: fc.constantFrom('albedo-artifact-ready', 'albedo-artifact-open'),
@@ -422,7 +464,7 @@ test('frameHost serves the document it loaded once, until another arrives', asyn
         /** Each service started, and whether it has been stopped. */
         const served = [];
         const opened = [];
-        const host = frameHost(root, root + '1/index.html', 'right', {
+        const host = frameHost('', root, root + '1/index.html', 'right', {
           serve: () => {
             const one = { stopped: false };
             served.push(one);

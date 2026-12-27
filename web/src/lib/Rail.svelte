@@ -5,6 +5,7 @@
   import InputGroup from './ui/parts/InputGroup.svelte';
   import Icon from './ui/foundation/Icon.svelte';
   import { boards } from './board/boards.svelte';
+  import { sessionTarget } from './api/transport';
   import { ago, homePath, sessionPlace } from './ui/format';
   import { layout } from './ui/layout.svelte';
   import { busy } from './transcript/live.svelte';
@@ -19,7 +20,7 @@
   import FilterSuggest from './FilterSuggest.svelte';
   import SearchMatch from './SearchMatch.svelte';
   import { SessionSearch } from './sessions/session-search.svelte';
-  import { sessions } from './sessions/sessions.svelte';
+  import { pinOrder, sessions } from './sessions/sessions.svelte';
 
   let {
     search = $bindable(),
@@ -32,7 +33,7 @@
      * A session was opened from here: a rail sliding over the canvas goes,
      * and beside a docked chat it shows the session there.
      */
-    onopen?: (session: Session) => void;
+    onopen?: (session: Pick<Session, 'id'>) => void;
   } = $props();
   let query = $state('');
 
@@ -46,7 +47,10 @@
     () => filter.activeTyped,
     () => filter.parsed.text,
   );
-  const found = $derived(result.items);
+  const found = $derived(
+    result.items.filter((s) => !sessions.mesh.copies.has(s.id)),
+  );
+  const copies = $derived(sessions.mesh.saved(query));
 
   function handleSearchKey(event: KeyboardEvent) {
     if (filter.handleKey(event, { arrows: true, enter: true, escape: true }))
@@ -63,12 +67,20 @@
   const archived = $derived(
     found.filter((session) => session.preferences.archived),
   );
+  const empty = $derived.by(() => {
+    if (!sessions.loaded || result.loading || result.more) return false;
+    if (visible.length || copies.length) return false;
+    return !(query || filter.effective.archived) || !archived.length;
+  });
   let showArchived = $state(false);
   // Where a finger is the pointer, what waits on you comes first with its
   // yes and no, as on the phone, and leaves the dated sections below.
   const needs = $derived(
     layout.coarse && !query && !filter.hasTyped
-      ? triage(visible, notifications.unread).needs
+      ? triage(
+          visible.filter((s) => !sessions.mesh.blocked(s.id)),
+          notifications.unread,
+        ).needs
       : [],
   );
   const waiting = $derived(new Set(needs.map(({ session }) => session.id)));
@@ -86,11 +98,7 @@
     ];
     const left = visible
       .filter((session) => !waiting.has(session.id))
-      .sort(
-        (a, b) =>
-          (a.preferences.pin_order ?? Infinity) -
-          (b.preferences.pin_order ?? Infinity),
-      );
+      .sort(pinOrder);
     return named
       .map(([label, belongs]) => {
         const rows = left.filter(belongs);
@@ -119,11 +127,21 @@
   let dragging = $state<string | null>(null);
   let over = $state<{ id: string; after: boolean } | null>(null);
 
-  const reorderable = $derived(new Set(sessions.pins.map((pin) => pin.id)));
+  const reorderable = $derived(
+    new Set(
+      sessions.pins
+        .filter((pin) => !sessions.mesh.blocked(pin.id))
+        .map((pin) => pin.id),
+    ),
+  );
 
   function pointed(event: DragEvent, session: Session) {
     if (!dragging || dragging === session.id || !reorderable.has(session.id))
       return;
+    if (sessionTarget(dragging).machine !== sessionTarget(session.id).machine) {
+      over = null;
+      return;
+    }
     event.preventDefault();
     const box = (event.currentTarget as HTMLElement).getBoundingClientRect();
     over = { id: session.id, after: event.clientY > box.top + box.height / 2 };
@@ -131,7 +149,8 @@
 
   function dropped() {
     if (dragging && over) {
-      const rest = sessions.pins
+      const rest = sessions
+        .pinsFor(dragging)
         .map((pin) => pin.id)
         .filter((id) => id !== dragging);
       const at = rest.indexOf(over.id);
@@ -148,7 +167,7 @@
     )
       return;
     event.preventDefault();
-    const ids = sessions.pins.map((pin) => pin.id);
+    const ids = sessions.pinsFor(session.id).map((pin) => pin.id);
     const at = ids.indexOf(session.id);
     const button = event.currentTarget as HTMLElement;
     if (event.key === 'ArrowUp' ? at > 0 : at < ids.length - 1) {
@@ -178,11 +197,12 @@
         ? archived[0]
         : undefined);
     if (first) open(first);
+    else if (copies[0]) open(copies[0]);
   }
 
   // An open session's window is shown and selected, and pulses once, so it
   // can be found wherever it sits.
-  function open(session: Session) {
+  function open(session: Pick<Session, 'id'>) {
     const id = `session:${session.id}`;
     const known = !!boards.board?.windows[id];
     boards.openSession(session);
@@ -294,6 +314,34 @@
         </div>
       {/if}
     {/if}
+    {#if copies.length}
+      <h3>
+        saved copies · read only<span class="count">{copies.length}</span>
+      </h3>
+      <div class="rows" role="group" aria-label="saved copies">
+        {#each copies as copy (copy.id)}
+          <div
+            class="row"
+            class:open={onBoard.has(copy.id)}
+            class:current={current === copy.id}
+          >
+            <button
+              class="main"
+              aria-current={current === copy.id ? 'page' : undefined}
+              onclick={() => open(copy)}
+            >
+              <span class="name">{copy.name || copy.session}</span>
+              <span class="when">
+                {ago(new Date(copy.synced_at * 1000).toISOString())}
+              </span>
+              <span class="where">
+                {sessions.mesh.label(sessionTarget(copy.id).machine)}
+              </span>
+            </button>
+          </div>
+        {/each}
+      </div>
+    {/if}
     {#if sessions.problem}<p class="none" role="alert">
         {sessions.problem}
       </p>{/if}
@@ -304,14 +352,14 @@
           try again
         </Button>
       </div>
-    {:else if sessions.loaded && !result.loading && !result.more && visible.length === 0 && (!(query || filter.effective.archived) || archived.length === 0)}
+    {:else if empty}
       <p class="none">
         {query || filter.hasTyped ? 'nothing matches' : 'no sessions yet'}
         <span aria-hidden="true">
           {query || filter.hasTyped ? '(・_・ )' : '(・ω・)ﾉ'}
         </span>
       </p>
-    {:else if !sessions.loaded && sessions.link === 'connecting'}
+    {:else if !copies.length && !sessions.loaded && sessions.link === 'connecting'}
       {#each { length: 6 } as _}<div class="ghost"></div>{/each}
     {/if}
     {#if result.more}
@@ -321,6 +369,8 @@
 </aside>
 
 {#snippet row(session: Session)}
+  {@const machine = sessionTarget(session.id).machine}
+  {@const label = sessions.mesh.label(machine)}
   <div
     class="row"
     class:open={onBoard.has(session.id)}
@@ -364,46 +414,52 @@
       {:else}
         <span class="when">{ago(session.activity_at)}</span>
       {/if}
-      <span class="where">{sessionPlace(session)}</span>
+      <span class="where">
+        {label ? `${label} · ` : ''}{sessionPlace(session)}
+      </span>
       {#if session.search_match}
         <span class="matched">
           <SearchMatch match={session.search_match} query={result.text} />
         </span>
       {/if}
     </button>
-    <span class="actions">
-      <Button
-        variant="ghost"
-        size="sm"
-        icon="maximize-corners"
-        label="open full screen"
-        title="open full screen"
-        onclick={() => focus(session)}
-      />
-      {#if !session.preferences.archived}
+    {#if !sessions.mesh.blocked(session.id)}
+      <span class="actions">
         <Button
           variant="ghost"
           size="sm"
-          icon="pin"
-          label={session.preferences.pinned ? 'unpin' : 'pin'}
-          title={session.preferences.pinned ? 'unpin' : 'pin'}
-          pressed={session.preferences.pinned}
-          onclick={() =>
-            sessions.mark(session.id, { pinned: !session.preferences.pinned })}
+          icon="maximize-corners"
+          label="open full screen"
+          title="open full screen"
+          onclick={() => focus(session)}
         />
-      {/if}
-      <Button
-        variant="ghost"
-        size="sm"
-        icon="archive"
-        label={session.preferences.archived ? 'unarchive' : 'archive'}
-        title={session.preferences.archived ? 'unarchive' : 'archive'}
-        onclick={() =>
-          sessions.mark(session.id, {
-            archived: !session.preferences.archived,
-          })}
-      />
-    </span>
+        {#if !session.preferences.archived}
+          <Button
+            variant="ghost"
+            size="sm"
+            icon="pin"
+            label={session.preferences.pinned ? 'unpin' : 'pin'}
+            title={session.preferences.pinned ? 'unpin' : 'pin'}
+            pressed={session.preferences.pinned}
+            onclick={() =>
+              sessions.mark(session.id, {
+                pinned: !session.preferences.pinned,
+              })}
+          />
+        {/if}
+        <Button
+          variant="ghost"
+          size="sm"
+          icon="archive"
+          label={session.preferences.archived ? 'unarchive' : 'archive'}
+          title={session.preferences.archived ? 'unarchive' : 'archive'}
+          onclick={() =>
+            sessions.mark(session.id, {
+              archived: !session.preferences.archived,
+            })}
+        />
+      </span>
+    {/if}
   </div>
 {/snippet}
 

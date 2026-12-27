@@ -79,6 +79,35 @@ test('a configuration save returns the confirmed embedded value', async (t) => {
   assert.deepEqual(requests, ['PATCH']);
 });
 
+test('peer configuration preserves the home in the store and not on the wire', async (t) => {
+  const machine = 'a'.repeat(64);
+  const key = `${machine}~same`;
+  const calls = [];
+  let id = 'same';
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, `/api/mesh/homes/${machine}/sessions/same/configuration`);
+    calls.push(options.method);
+    if (options.method === 'GET')
+      return Response.json({ id }, { headers: { etag: 'observed' } });
+    assert.equal(options.headers['if-match'], 'observed');
+    assert.equal(JSON.parse(options.body).preferences.pin_before, 'next');
+    return Response.json({ resource: { value: { id }, etag: 'saved' } });
+  });
+  const current = await api.readSessionConfiguration(key);
+  assert.equal(current.value.id, key);
+  const move = (before) =>
+    api.configureSession(
+      key,
+      { preferences: { pin_before: before } },
+      current.etag,
+    );
+  assert.equal((await move(`${machine}~next`)).value.id, key);
+  await assert.rejects(move('next'));
+  id = 'unrelated';
+  await assert.rejects(move(`${machine}~next`));
+  assert.deepEqual(calls, ['GET', 'PATCH', 'PATCH']);
+});
+
 test('an observed stale edit is neither refreshed nor replayed', async (t) => {
   const originalFetch = globalThis.fetch;
   t.after(() => {
@@ -126,7 +155,14 @@ test('a lost compaction reply recovers the same identity and partial result', as
       result: calls.length === 2 ? null : result,
     });
   };
-  assert.deepEqual(await api.compactSession('lost-action', 'rolling'), result);
+  const machine = 'a'.repeat(64);
+  assert.deepEqual(
+    await api.compactSession(`${machine}~lost-action`, 'rolling'),
+    result,
+  );
+  assert.ok(
+    calls[0].url.startsWith(`/api/mesh/homes/${machine}/sessions/lost-action/`),
+  );
   assert.deepEqual(
     calls.map((call) => call.method),
     ['PUT', 'GET', 'GET'],

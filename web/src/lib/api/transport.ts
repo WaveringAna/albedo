@@ -13,6 +13,9 @@ export interface ApiSocket {
 export interface ApiTransport {
   /** Dispatch `connected` when this transport becomes available. */
   readonly lifecycle?: EventTarget;
+  readonly signerId?: string;
+  peer?(endpoint: string, relay: string): ApiTransport;
+  close?(): void;
   fetch(path: string, init: RequestInit): Promise<Response>;
   socket(path: string): ApiSocket;
 }
@@ -92,17 +95,14 @@ export type ApiHome = ReturnType<typeof createApiHome>;
 export let defaultHome = createApiHome();
 
 export function installApiTransport(value: ApiTransport) {
+  for (const machine of new Set([...direct.keys(), ...peers.keys()]))
+    forgetHome(machine);
   defaultHome = createApiHome(value);
 }
 
 /** Whether requests go through a paired connection instead of the gateway. */
 export function pairedTransport(): boolean {
   return defaultHome.transport !== undefined;
-}
-
-/** See `ApiHome.prioritizeHistory`. */
-export function prioritizeHistory() {
-  return defaultHome.prioritizeHistory();
 }
 
 export function onApiReconnect(fn: () => void) {
@@ -113,10 +113,112 @@ export function notifyApiConnected() {
   defaultHome.notifyApiConnected();
 }
 
-export function apiFetch(url: string, init?: RequestInit) {
-  return defaultHome.apiFetch(url, init);
+// Keep single-home board keys unchanged. The separator survives URL encoding
+// and cannot occur in a daemon session id.
+const machineId = /^[0-9a-f]{64}$/;
+const peers = new Map<string, ApiHome>();
+
+export function sessionKey(machine: string, id: string): string {
+  if (!machine) return id;
+  if (!machineId.test(machine) || !/^[\w-]+$/.test(id))
+    throw new Error('Invalid machine or session id');
+  return `${machine}~${id}`;
 }
 
-export function openApiSocket(path: string) {
-  return defaultHome.openApiSocket(path);
+export function sessionTarget(key: string) {
+  const at = key.indexOf('~');
+  if (at < 0) return { machine: '', id: key };
+  const machine = key.slice(0, at);
+  const id = key.slice(at + 1);
+  if (sessionKey(machine, id) !== key) throw new Error('Invalid session key');
+  return { machine, id };
+}
+
+export function gatewayPath(machine: string, path: string) {
+  if (!machineId.test(machine)) throw new Error('Machine unavailable');
+  const prefix = `/mesh/homes/${machine}/`;
+  const route = prefix + path.slice(1);
+  if (
+    !path.startsWith('/') ||
+    !new URL(route, 'http://gateway').pathname.startsWith(prefix)
+  )
+    throw new Error('Invalid machine path');
+  return route;
+}
+
+type Direct = { endpoint: string; relay: string; link: ApiTransport };
+const direct = new Map<string, Direct>();
+
+export function pairHome(machine: string, endpoint: string, relay: string) {
+  const parent = defaultHome.transport;
+  if (!parent?.peer || !machineId.test(machine) || !machineId.test(endpoint))
+    throw new Error('Invalid peer');
+  const current = direct.get(machine);
+  if (current?.endpoint === endpoint && current.relay === relay) return;
+  const link = parent.peer(endpoint, relay);
+  const home = apiHome(machine);
+  direct.set(machine, { endpoint, relay, link });
+  link.lifecycle?.addEventListener('connected', () => {
+    if (direct.get(machine)?.link === link) home.notifyApiConnected();
+  });
+  current?.link.close?.();
+}
+
+export function forgetHome(machine: string) {
+  const current = direct.get(machine);
+  direct.delete(machine);
+  peers.delete(machine);
+  current?.link.close?.();
+}
+
+function connected(machine: string, parent: ApiHome) {
+  const link = direct.get(machine)?.link;
+  if (parent !== defaultHome || !link) throw new Error('Machine unavailable');
+  return link;
+}
+
+export function apiHome(machine: string): ApiHome {
+  if (!machine) return defaultHome;
+  let home = peers.get(machine);
+  if (!home) {
+    const gateway = defaultHome;
+    home = gateway.transport
+      ? createApiHome({
+          fetch: async (path, init) =>
+            connected(machine, gateway).fetch(path, init),
+          socket: (path) => connected(machine, gateway).socket(path),
+        })
+      : createApiHome({
+          fetch: (path, init) =>
+            gateway.apiFetch(`/api${gatewayPath(machine, path)}`, {
+              ...init,
+              redirect: 'error',
+            }),
+          socket: (path) => gateway.openApiSocket(gatewayPath(machine, path)),
+        });
+    peers.set(machine, home);
+  }
+  return home;
+}
+
+/** Gives a chat's history priority on `machine`'s connection. */
+export function prioritizeHistory(machine = '') {
+  return apiHome(machine).prioritizeHistory();
+}
+
+export function apiFetch(url: string, init?: RequestInit) {
+  // Hydrated media may carry the gateway spelling even on a paired page.
+  if (pairedTransport() && url.startsWith('/api/mesh/homes/')) {
+    const match = /^\/api\/mesh\/homes\/([0-9a-f]{64})(\/.*)$/.exec(url);
+    if (!match) throw new Error('Invalid peer URL');
+    return apiHome(match[1]).apiFetch('/api' + match[2], init);
+  }
+  // Both core and extension session routes carry the session in the path.
+  const match =
+    /^(\/api\/(?:extensions\/[\w-]+\/)?sessions\/)([^/?]+)(.*)$/.exec(url);
+  if (match && match[2].includes('~')) {
+    const { machine, id } = sessionTarget(match[2]);
+    return apiHome(machine).apiFetch(match[1] + id + match[3], init);
+  }
+  return defaultHome.apiFetch(url, init);
 }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { mesh } from './pairing/mesh.svelte';
+  import { sessionTarget } from './api/transport';
   import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import {
@@ -39,6 +41,7 @@
     busy?: boolean;
     up?: boolean;
   } = $props();
+  const machine = $derived(sessionTarget(sessionId).machine);
   let servers = $state.raw<EditorServer[] | null>(null);
   let failure = $state('');
   let notice = $state('');
@@ -196,6 +199,8 @@
               cancel
             </Button>
           </div>
+        {:else if signInOffered(server) && machine}
+          <span class="line">manage sign-in on {mesh.label(machine)}</span>
         {:else if signInOffered(server)}
           {@const auth = server.auth}
           <div class="act">

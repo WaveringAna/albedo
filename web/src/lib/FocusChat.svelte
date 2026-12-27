@@ -1,6 +1,7 @@
 <script lang="ts">
   import { uuidv7 } from './api';
-  import Chat from './chat/Chat.svelte';
+  import { sessionKey, sessionTarget } from './api/transport';
+  import SessionChat from './pairing/SessionChat.svelte';
   import type { Panel } from './chat/panel';
   import LiveFace from './LiveFace.svelte';
   import { homePath, place } from './ui/format';
@@ -38,7 +39,9 @@
     browser: 'globe',
     job: 'activity',
   };
-  const session = $derived(sessions.byId.get(sessionId));
+  const blocked = $derived(sessions.mesh.blocked(sessionId));
+  const copy = $derived(sessions.mesh.copies.get(sessionId));
+  const session = $derived(blocked ? undefined : sessions.byId.get(sessionId));
 
   const SHARE_KEY = 'albedo.focus.desk';
   const SHARE = { least: 0.28, most: 0.68, start: 0.5 };
@@ -76,7 +79,8 @@
   /** Puts a tab on the desk (or brings its tab forward, refreshed) and shows it. */
   function open(next: Panel) {
     const key = keyOf(next);
-    if (next.kind === 'terminal') shell ??= uuidv7();
+    if (next.kind === 'terminal')
+      shell ??= sessionKey(sessionTarget(sessionId).machine, uuidv7());
     const at = tabs.findIndex((tab) => keyOf(tab) === key);
     if (at >= 0) tabs[at] = next;
     else {
@@ -195,7 +199,7 @@
       title="back to the board (Esc)"
       onclick={() => layout.unfocus()}
     />
-    <h1>{session?.name || 'untitled session'}</h1>
+    <h1>{sessions.mesh.title(sessionId, copy?.name ?? session?.name)}</h1>
     {#if session}<span class="where" title={homePath(session.workspace)}>
         {place(session.workspace)}
       </span>{/if}
@@ -203,7 +207,7 @@
     {#if session && busy(session)}<span class="face" aria-label="working">
         <LiveFace {session} />
       </span>{/if}
-    {#if tabs.length}
+    {#if !blocked && tabs.length}
       <Button
         variant="ghost"
         class="desk-toggle"
@@ -219,7 +223,7 @@
   </header>
 
   <div class="body" bind:this={body} style:--share={share}>
-    {#if panel}
+    {#if panel && !blocked}
       <aside
         class="desk"
         class:hidden={!shown}
@@ -343,9 +347,9 @@
       {/if}
     {/if}
     <main>
-      {#if session}
+      {#if blocked || session}
         {#key sessionId}
-          <Chat
+          <SessionChat
             {sessionId}
             {session}
             windowId="focus:{sessionId}"

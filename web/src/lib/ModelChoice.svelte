@@ -8,6 +8,8 @@
     type Model,
     type Profile,
   } from './api';
+  import { sessionTarget } from './api/transport';
+  import { mesh } from './pairing/mesh.svelte';
   import { shortCount } from './transcript/context';
   import {
     compareRank,
@@ -65,13 +67,16 @@
     allowBlue?: boolean;
   } = $props();
 
-  const seededProfiles = peekProfiles();
+  const key = untrack(() => sessionId);
+  const { machine } = sessionTarget(key ?? '');
+  const seededProfiles = peekProfiles(machine);
   let all = $state<Profile[]>(seededProfiles?.profiles ?? []);
   let byProfile = $state.raw<Record<string, Model[]>>(
     seededProfiles
       ? Object.fromEntries(
           seededProfiles.profiles.flatMap((p) => {
-            const cached = peekModels(p.id, sessionId) ?? peekModels(p.id);
+            const cached =
+              peekModels(p.id, key) ?? (machine ? null : peekModels(p.id));
             return cached ? [[p.id, cached] as const] : [];
           }),
         )
@@ -89,8 +94,10 @@
   const pinFirst = untrack(() => currentProfile ?? profile);
 
   onMount(() => {
-    profiles()
+    let active = true;
+    profiles(machine)
       .then((found) => {
+        if (!active) return;
         all = found.profiles;
         awaited = found.profiles
           .map((p) => p.id)
@@ -99,21 +106,29 @@
           found.profiles.find((p) => p.id === found.fallback) ??
           found.profiles[0];
         if (preset?.model) choosePreset(preset, preset.model);
-        eachCatalogue(found.profiles, { sessionId }, (id, { items, error }) => {
-          awaited = awaited.filter((waiting) => waiting !== id);
-          if (!error) byProfile = { ...byProfile, [id]: items };
-          else
-            problem = `couldn't verify model access for ${id}: ${error.message}`;
-          if (preset && id === preset.id)
-            choosePreset(preset, items[0]?.id ?? null);
-          if (id === profile) model ??= items[0]?.id ?? null;
-        });
+        eachCatalogue(
+          found.profiles,
+          { sessionId: key },
+          (id, { items, error }) => {
+            if (!active) return;
+            awaited = awaited.filter((waiting) => waiting !== id);
+            if (!error) byProfile = { ...byProfile, [id]: items };
+            else
+              problem = `couldn't verify model access for ${id}: ${error.message}`;
+            if (preset && id === preset.id)
+              choosePreset(preset, items[0]?.id ?? null);
+            if (id === profile) model ??= items[0]?.id ?? null;
+          },
+        );
       })
       .catch(
         (error) =>
           (problem = `couldn't load provider setups: ${String((error as Error).message ?? error)}`),
       )
       .finally(() => (loading = false));
+    return () => {
+      active = false;
+    };
   });
 
   /** Starts on the default profile, unless a choice was already made. */
@@ -339,7 +354,9 @@
     <Loading fill>loading models…</Loading>
   {:else if !all.length}
     {#if !problem}<p class="empty">
-        no providers yet. connect one in settings.
+        {machine
+          ? `no providers on ${mesh.label(machine)} yet. connect one there.`
+          : 'no providers yet. connect one in settings.'}
       </p>{/if}
   {:else}
     {#each groups as group (group.profile.id)}

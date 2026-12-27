@@ -55,6 +55,65 @@ async function browser(t, name) {
   return { tab, sockets, api: await import(url), ...(await import(stream)) };
 }
 
+test('paired peers keep independent streams and fail closed across a pairing change', async (t) => {
+  const { api } = await browser(t, 'paired-mesh');
+  const machine = 'a'.repeat(64),
+    endpoint = 'b'.repeat(64);
+  const calls = [],
+    children = [];
+  const primary = {
+    fetch: async (path) => {
+      calls.push(['local', path]);
+      return new Response();
+    },
+    socket: () => {
+      throw new Error('unexpected primary socket');
+    },
+    peer(id, relay) {
+      const link = {
+        lifecycle: new EventTarget(),
+        fetch: async (path) => {
+          calls.push([relay, path]);
+          return new Response();
+        },
+        socket: (path) => new WebSocket(relay + path),
+        close: t.mock.fn(),
+      };
+      assert.equal(id, endpoint);
+      children.push(link);
+      return link;
+    },
+  };
+  api.installApiTransport(primary);
+  const home = api.apiHome(machine);
+  await assert.rejects(home.apiFetch('/api/models'), /unavailable/);
+  const reconnected = t.mock.fn();
+  home.onApiReconnect(reconnected);
+  api.pairHome(machine, endpoint, 'https://one/');
+  api.pairHome(machine, endpoint, 'https://one/');
+  assert.equal(children.length, 1);
+  const key = api.sessionKey(machine, 'same-id');
+  await api.apiFetch('/api/sessions/' + key);
+  await api.apiFetch('/api/sessions/same-id');
+  assert.equal(home.openApiSocket('/events').url, 'https://one//events');
+  api.pairHome(machine, endpoint, 'https://two/');
+  assert.equal(children[0].close.mock.callCount(), 1);
+  for (const child of children)
+    child.lifecycle.dispatchEvent(new Event('connected'));
+  assert.equal(reconnected.mock.callCount(), 1);
+  await api.apiFetch(
+    '/api' + api.gatewayPath(machine, '/sessions/same-id/media'),
+  );
+  api.installApiTransport({ ...primary });
+  assert.equal(children[1].close.mock.callCount(), 1);
+  await assert.rejects(home.apiFetch('/api/models'), /unavailable/);
+  assert.deepEqual(calls, [
+    ['https://one/', '/sessions/same-id'],
+    ['local', '/sessions/same-id'],
+    ['https://two/', '/sessions/same-id/media'],
+  ]);
+});
+
 test('a home keeps its socket, listeners and resume cursor when the page changes homes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   const { api, tab, sockets, follow, eventStream } = await browser(t, 'homes');
@@ -129,6 +188,65 @@ test('a home keeps its socket, listeners and resume cursor when the page changes
   assert.deepEqual(remoteEvents, [9, 10]);
   stopRemote();
   assert.equal(getEventListeners(tab, 'visibilitychange').length, 0);
+});
+
+test('the same session id on two machines has separate follows and recovery', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { api, sockets, follow } = await browser(t, 'mesh');
+  const id = 'a'.repeat(64);
+  const got = [];
+  const stop = (key) =>
+    follow(
+      key,
+      () => got.push(key),
+      () => {},
+    );
+  const remote = api.sessionKey(id, 'shared');
+  t.after(stop('shared'));
+  t.after(stop(remote));
+  const [local, peer] = sockets;
+  local.open();
+  peer.open();
+  assert.equal(peer.url, `ws://localhost/api/mesh/homes/${id}/events`);
+  assert.equal(peer.sent[0].session_id, 'shared');
+  peer.receive({
+    key: peer.sent[0].key,
+    batch: { generation: 'g', cursor: 3, events: [] },
+  });
+  assert.deepEqual(got, [remote]);
+  peer.close();
+  t.mock.timers.tick(500);
+  const retry = sockets[2];
+  retry.open();
+  assert.equal(retry.url, peer.url);
+  assert.equal(retry.sent[0].after_seq, 3);
+  assert.equal(local.sent.length, 1);
+  assert.throws(() => api.gatewayPath(id, '/../other'));
+  assert.throws(() => stop('name~shared'));
+});
+
+test('a restored follow waits for its paired machine instead of using the primary socket', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { api, sockets, follow } = await browser(t, 'waiting');
+  const machine = 'a'.repeat(64);
+  api.installApiTransport({
+    socket: (path) => new WebSocket('primary:' + path),
+    peer: () => ({ socket: (path) => new WebSocket('peer:' + path) }),
+  });
+  const stop = follow(
+    api.sessionKey(machine, 'chat'),
+    () => {},
+    () => {},
+  );
+  t.after(stop);
+  t.mock.timers.tick(500);
+  assert.equal(sockets.length, 0);
+  api.pairHome(machine, 'b'.repeat(64), 'https://relay.example');
+  t.mock.timers.tick(1000);
+  assert.equal(sockets.length, 1);
+  sockets[0].open();
+  assert.equal(sockets[0].url, 'peer:/events');
+  assert.equal(sockets[0].sent[0].session_id, 'chat');
 });
 
 test('a resumed follow ignores buffered frames from its stopped attachment', async (t) => {

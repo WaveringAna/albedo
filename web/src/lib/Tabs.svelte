@@ -4,6 +4,20 @@
   import { notifications } from './sessions/notifications.svelte';
   import Icon from './ui/foundation/Icon.svelte';
   import Button from './ui/parts/Button.svelte';
+  import Dialog from './ui/parts/Dialog.svelte';
+
+  let recovering = $state(false);
+  let failed = $state(false);
+
+  function recover(id: string) {
+    failed = false;
+    try {
+      boards.recover(id);
+      if (!boards.legacy.length) recovering = false;
+    } catch {
+      failed = true;
+    }
+  }
 
   let dragging = $state<string | null>(null);
 
@@ -101,10 +115,59 @@
       title="New board (B)"
       onclick={() => boards.create()}
     />
+    {#if boards.legacy.length}
+      <Button variant="ghost" size="sm" onclick={() => (recovering = true)}>
+        recover boards
+      </Button>
+    {/if}
   </span>
 </div>
 
+{#if recovering}
+  <Dialog
+    aria-labelledby="recover-title"
+    oncancel={() => (recovering = false)}
+    focus="footer button"
+    sheet
+  >
+    {#snippet header()}
+      <h2 id="recover-title">recover boards</h2>
+      <p>
+        This browser saved these boards before it tracked which computer they
+        belonged to. Import only boards from this computer. Their layouts will
+        sync with its mesh. Draft notes stay in this browser.
+      </p>
+    {/snippet}
+    {#each boards.legacy as entry (entry.id)}
+      <div class="legacy">
+        <span>{entry.name}</span>
+        <Button
+          onclick={() => recover(entry.id)}
+          aria-label="import {entry.name}"
+        >
+          import
+        </Button>
+      </div>
+    {/each}
+    {#if failed}
+      <p role="alert">
+        Could not import this board. Check browser storage and try again.
+      </p>
+    {/if}
+    {#snippet footer()}
+      <Button onclick={() => (recovering = false)}>done</Button>
+    {/snippet}
+  </Dialog>
+{/if}
+
 <style>
+  .legacy {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4);
+    padding-block: var(--space-2);
+  }
   .tabs {
     display: flex;
     align-items: flex-end;

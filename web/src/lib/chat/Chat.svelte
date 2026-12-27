@@ -69,7 +69,7 @@
 
 <script lang="ts">
   import { daemonMedia, mediaUrl } from './media';
-  import { onMount, tick, untrack, type Snippet } from 'svelte';
+  import { onMount, setContext, tick, untrack, type Snippet } from 'svelte';
   import { busy, clock } from '../transcript/live.svelte';
   import { boards } from '../board/boards.svelte';
   import { popped } from '../board/board.svelte';
@@ -90,12 +90,17 @@
     type LoginTerms,
     type Session,
   } from '../api';
-  import { prioritizeHistory } from '../api/transport';
-  import { terms } from '../runtime/terms.svelte';
+  import { termsFor } from '../runtime/terms.svelte';
+  import {
+    prioritizeHistory,
+    sessionKey,
+    sessionTarget,
+  } from '../api/transport';
   import type { Usage } from '../transcript/context';
   import { watchFamily } from '../sessions/agents';
   import { workingBelow } from '../transcript/agentTree';
   import { notifications } from '../sessions/notifications.svelte';
+  import SessionMarks from '../sessions/SessionMarks.svelte';
   import { sessions } from '../sessions/sessions.svelte';
   import { agentBubbleRole } from './mailRole';
   import { compose, drafts, finishNotes } from '../sessions/notes';
@@ -109,7 +114,10 @@
   } from './attachments';
   import { fullStamp, stamp } from '../ui/format';
   import LiveFace from '../LiveFace.svelte';
-  import { liveOutputAnswer, uiSettings } from '../settings/ui-settings.svelte';
+  import {
+    liveOutputAnswer,
+    uiSettingsFor,
+  } from '../settings/ui-settings.svelte';
   import { prefs } from '../ui/prefs.svelte';
   import { overlayScrollbars } from '../ui/scrollbars';
   import { face, formatElapsed } from '../transcript/moods';
@@ -375,6 +383,11 @@
   });
 
   const initialSession = untrack(() => sessionId);
+  const { machine } = sessionTarget(initialSession);
+  setContext('chat-machine', machine);
+  const terms = termsFor(machine);
+  const uiSettings = uiSettingsFor(machine);
+  const available = $derived(!sessions.mesh.blocked(initialSession));
   const sideQuestions = new SideQuestions(initialSession);
   const userQuestions = new SessionQuestions(initialSession);
   $effect(() => () => userQuestions.destroy());
@@ -389,8 +402,9 @@
   });
   // A reset can arrive before the daemon's inventory, or while a service
   // is disabled. Read the queue and question sets when either becomes available.
-  const mailEnabled = $derived(!!serviceEnabled('mail'));
-  const questionsEnabled = $derived(!!serviceEnabled('questions'));
+  const enabled = (service: string) => !!serviceEnabled(service, sessionId);
+  const mailEnabled = $derived(enabled('mail'));
+  const questionsEnabled = $derived(enabled('questions'));
   $effect(() => transcript.enableQueue(mailEnabled));
   $effect(() => userQuestions.setEnabled(questionsEnabled));
 
@@ -425,7 +439,7 @@
   let family = $state.raw<Session[]>([]);
   $effect(() => {
     family = [];
-    if (!needsFamily) return;
+    if (!available || !needsFamily) return;
     return watchFamily(rootId, (found) => {
       if (found) family = found;
     });
@@ -436,6 +450,7 @@
   $effect(() => {
     const own = sessionId;
     working = [];
+    if (!available) return;
     return watchFamily(rootId, (found) => {
       if (found) working = workingBelow(found, own, busy);
     });
@@ -921,7 +936,9 @@
   const lifetime = new AbortController();
   let historyStatus = $state<'loading' | 'ready' | 'failed'>('loading');
   onMount(() => {
-    const release = places.has(windowId) ? undefined : prioritizeHistory();
+    const release = places.has(windowId)
+      ? undefined
+      : prioritizeHistory(machine);
     let frame: number | undefined;
     transcript
       .load(!!release)
@@ -940,7 +957,6 @@
         settled = true;
         if (release) frame = requestAnimationFrame(release);
       });
-    transcript.attach();
     return () => {
       lifetime.abort();
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -949,8 +965,12 @@
       heights.delete(windowId);
       heights.set(windowId, rows.virtualizer.itemSizeCache);
       if (heights.size > 64) heights.delete(heights.keys().next().value!);
-      transcript.detach();
     };
+  });
+  $effect(() => {
+    if (!available) return;
+    untrack(() => transcript.attach());
+    return () => transcript.detach();
   });
 
   function keep() {
@@ -1015,19 +1035,24 @@
   // The stream says when history grows. Polling is the fallback while it is
   // down, quick while the session works.
   $effect(() => {
+    if (!available) return;
     const every = transcript.streaming
       ? 20_000
       : running || transcript.pending.length
         ? 1200
         : 5000;
+    let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const tickOnce = async () => {
       if (!document.hidden && !transcript.loading)
         await transcript.poll().catch(() => {});
-      timer = setTimeout(tickOnce, every);
+      if (!stopped) timer = setTimeout(tickOnce, every);
     };
     timer = setTimeout(tickOnce, every);
-    return () => clearTimeout(timer);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
   });
 
   // Earlier pages load one at a time when the reader nears the top, keeping
@@ -1388,6 +1413,7 @@
 
   $effect(() => {
     if (
+      !available ||
       !inline ||
       historyStatus === 'loading' ||
       transcript.sessionId !== sessionId ||
@@ -1562,7 +1588,7 @@
           failed: false,
         };
       else pinNow();
-      if (chosen.delivery === 'mutation') sessions.refresh();
+      if (chosen.delivery === 'mutation') sessions.refresh(machine);
     } catch (error) {
       answer = {
         name: chosen.slash_name,
@@ -1577,6 +1603,10 @@
   async function recapCommand(chosen: Command, rest: string) {
     const fail = (text: string) =>
       (answer = { name: chosen.slash_name, text, failed: true });
+    if (machine)
+      return fail(
+        `open albedo web on ${sessions.mesh.label(machine)} for this command`,
+      );
     if (!(await statsSupported()))
       return fail('this daemon is too old for stats; update it and try again');
     if (chosen === statsCommand) return recap.openStats();
@@ -1589,10 +1619,10 @@
   // /btw as the client runs it: the question goes to the side-question
   // resource and its card, never to the transcript or pending inputs.
   async function btw(rest: string) {
-    if (!(await sideQuestionsSupported())) {
+    if (!(await sideQuestionsSupported(machine))) {
       answer = {
         name: '/btw',
-        text: 'this daemon is too old for side questions; update it and try again',
+        text: 'side questions are unavailable. check the connection and daemon version.',
         failed: true,
       };
       return;
@@ -1631,7 +1661,7 @@
       const link = (event.target as Element | null)?.closest<HTMLElement>(
         'a[data-session]',
       );
-      if (link) openBeside(link.dataset.session!);
+      if (link) openBeside(sessionKey(machine, link.dataset.session!));
     };
     root?.addEventListener('click', follow);
     return () => root?.removeEventListener('click', follow);
@@ -1641,14 +1671,16 @@
   // transcript places their rows; what each is doing comes with each read.
   let started = $state.raw(new Map<string, Session>());
   $effect(() =>
-    watchStarted(sessionId, (found) => {
-      if (!found) return;
-      started = new Map(found.map((session) => [session.id, session]));
-      transcript.started = found.map((session) => ({
-        id: session.id,
-        at: Date.parse(session.created_at ?? '') || 0,
-      }));
-    }),
+    available
+      ? watchStarted(sessionId, (found) => {
+          if (!found) return;
+          started = new Map(found.map((session) => [session.id, session]));
+          transcript.started = found.map((session) => ({
+            id: session.id,
+            at: Date.parse(session.created_at ?? '') || 0,
+          }));
+        })
+      : undefined,
   );
   // They start during a turn or by a click, which the session list hears of.
   $effect(() => {
@@ -1661,7 +1693,7 @@
   async function openContinued(id: string) {
     const draft = draftOf(id);
     draft.requestFocus();
-    sessions.refresh();
+    sessions.refresh(machine);
     openBeside(id);
     await tick();
     if (draft.focus) {
@@ -1702,9 +1734,9 @@
         sessionId,
         host || path.startsWith('/')
           ? target
-          : (await browse(target)).directory,
+          : (await browse(target, machine)).directory,
       );
-      sessions.refresh();
+      sessions.refresh(machine);
     } catch (error) {
       answer = {
         name: '/cd',
@@ -1752,7 +1784,7 @@
   // The list learns the session moved, or waits on its checklist, as soon as the move does.
   $effect(() => {
     if (question?.phase === 'moved' || question?.phase === 'checklist')
-      sessions.refresh();
+      sessions.refresh(machine);
   });
 
   // A moved session's daemon home there, read from its move once.
@@ -1762,7 +1794,7 @@
     movedHome = null;
     if (!transfer) return;
     const controller = new AbortController();
-    readMove(transfer, controller.signal)
+    readMove(transfer, controller.signal, machine)
       .then((move) => (movedHome = move.target_home))
       .catch(() => {});
     return () => controller.abort();
@@ -1853,9 +1885,10 @@
           onclick={onback}
         />
       {/if}
-      <h1>{session?.name || 'untitled session'}</h1>
+      <h1>{sessions.mesh.title(sessionId, session?.name)}</h1>
       <MenuButton label="session menu" bind:open={sessionMenu}>
         {#snippet icon()}<Icon name="ellipsis" />{/snippet}
+        <SessionMarks {session} close={() => (sessionMenu = false)} />
         {#if session?.parent_id}
           <li><button onclick={openAgents}>agents</button></li>
         {/if}
@@ -1864,13 +1897,13 @@
           <button
             onclick={() => {
               sessionMenu = false;
-              copyText(sessionId);
+              copyText(sessionTarget(sessionId).id);
             }}
           >
             copy session id
           </button>
         </li>
-        {#if serviceEnabled('export')}
+        {#if enabled('export')}
           <li>
             <button
               onclick={() => {
@@ -2578,9 +2611,11 @@
         oncanceledit={() => transcript.cancelEdit()}
         busy={running}
         commands={offered}
-        locked={session?.moved
-          ? `this session moved to ${session.moved.host}; new messages go to it there`
-          : ''}
+        locked={!available
+          ? 'machine unavailable'
+          : session?.moved
+            ? `this session moved to ${session.moved.host}; new messages go to it there`
+            : ''}
         oncommands={refreshCommands}
         oncommand={command}
         onshell={shell}
@@ -2625,7 +2660,7 @@
   {/if}
 </div>
 
-{#if question}
+{#if available && question}
   {#await cdDialog() then CdDialog}<CdDialog
       {question}
       onclose={closeQuestion}
@@ -2633,7 +2668,7 @@
     />{/await}
 {/if}
 
-{#if held}
+{#if available && held}
   {#await termsDialog() then TermsDialog}<TermsDialog
       terms={held.terms}
       title="first message"

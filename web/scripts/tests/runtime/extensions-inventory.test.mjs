@@ -91,6 +91,43 @@ function stub(t, settings) {
   return asked;
 }
 
+test('session controls stay on the peer beyond session-scoped routes', async (t) => {
+  const machine = 'a'.repeat(64);
+  const home = `/api/mesh/homes/${machine}`;
+  const session = `${machine}~shared`;
+  const job = { id: 'copy', session_id: 'shared' };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (url, { method }) => {
+    assert.ok(url.startsWith(home), `unexpected local request: ${url}`);
+    const path = url.slice(home.length);
+    requests.push([method, path]);
+    if (path === '/settings/extensions')
+      return Response.json({ inventory: [], resource: { etag: 'next' } });
+    if (path.includes('/sessions/shared/exports'))
+      return Response.json({ items: [job] });
+    return Response.json(job);
+  });
+  await api.listSkillLoads(session);
+  await api.extensionChoices(session);
+  await api.selectExtensions(session, 'global', { work: true }, 'observed');
+  const [copy] = await api.listExports(session);
+  const read = await api.readExport(copy);
+  await api.readExportPreview(read.job, null);
+  await api.readExportFindings(read.job, 1, null);
+  await api.approveExport(read.job, 'reviewed');
+  assert.ok(
+    requests.some(
+      ([, path]) => path === '/extensions/skills/loads?session_id=shared',
+    ),
+  );
+  assert.deepEqual(requests.at(-1), [
+    'POST',
+    '/extensions/export/exports/copy/approve',
+  ]);
+  job.session_id = 'unrelated';
+  await assert.rejects(api.readExport(copy));
+});
+
 test('global choices come from the settings inventory when no session exists', async (t) => {
   const asked = stub(t, { defaults: {}, inventory: [inventoryItem] });
   const choices = await api.extensionChoices();
@@ -138,19 +175,24 @@ test('service selection follows global saves and ignores late reads from a previ
       generate: 'client',
     },
   ).js.code;
+  const machine = 'a'.repeat(64);
+  const imports = new Map([
+    ['../api', apiURL],
+    [
+      '../api/transport',
+      import.meta.resolve('../../../src/lib/api/transport.ts'),
+    ],
+    [
+      '../pairing/mesh.svelte',
+      moduleURL(`export const mesh = {
+        peers: new Map([['${machine}', { services: new Set(['browser']) }]])
+      };`),
+    ],
+  ]);
   const module = compiled.replace(
     /from (['"])(.*?)\1/g,
     (_, _quote, path) =>
-      'from ' +
-      JSON.stringify(
-        path === '../api'
-          ? apiURL
-          : import.meta.resolve(
-              path === '../api/transport'
-                ? '../../../src/lib/api/transport.ts'
-                : path,
-            ),
-      ),
+      'from ' + JSON.stringify(imports.get(path) ?? import.meta.resolve(path)),
   );
   const { serviceEnabled, watchServices } = await import(
     `data:text/javascript;base64,${Buffer.from(module).toString('base64')}`
@@ -172,6 +214,9 @@ test('service selection follows global saves and ignores late reads from a previ
   await settle();
   assert.equal(serviceEnabled('work'), true);
   assert.equal(serviceEnabled('browser'), undefined);
+  assert.equal(serviceEnabled('work', `${machine}~chat`), false);
+  assert.equal(serviceEnabled('browser', `${machine}~chat`), true);
+  assert.equal(serviceEnabled('work', `${'b'.repeat(64)}~chat`), undefined);
   await api.selectExtensions(
     undefined,
     'global',

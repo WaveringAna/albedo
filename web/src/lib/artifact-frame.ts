@@ -1,8 +1,7 @@
-// An artifact's page in a browser that reached its daemon by pairing. `albedo
-// web` serves these pages itself, from /frame/. A static site cannot, so the
-// app frames /artifact-frame/, sandboxed, and answers that document's
-// requests for the artifact's files here (extensions/artifacts/README.md).
-import { apiFetch } from './api/transport';
+// Only the gateway's own artifacts load directly from /frame/. For paired
+// browsers and mesh peers, the app serves files to a sandboxed document
+// through a private channel (extensions/artifacts/README.md).
+import { apiHome } from './api/transport';
 
 /**
  * The static document that shows an artifact's page, at a folder's address.
@@ -37,6 +36,8 @@ export function frameRequest(
   path: unknown,
 ): string | null {
   if (typeof path !== 'string' || !path.startsWith(root)) return null;
+  // URL parsing removes tabs and newlines before resolving dot segments.
+  if (/[\t\n\r#]/.test(path)) return null;
   const pathname = path.split('?')[0];
   // No segment may step out of the artifact's folder, written plainly or escaped.
   if (/%(2e|2f|5c)/i.test(pathname) || pathname.includes('\\')) return null;
@@ -122,10 +123,7 @@ type Fetch = (path: string, init: RequestInit) => Promise<Response>;
 export function serveFrame(
   port: MessagePort,
   root: string,
-  {
-    limits = FRAME_LIMITS,
-    fetch = apiFetch,
-  }: { limits?: Limits; fetch?: Fetch } = {},
+  { limits = FRAME_LIMITS, fetch }: { limits?: Limits; fetch: Fetch },
 ): () => void {
   type Job = {
     id: number;
@@ -287,7 +285,7 @@ type Host = {
   /** Called with another page of the artifact that the reader followed. */
   onopen?: (path: string) => void;
   /** Answers a document's requests; `serveFrame` by default. */
-  serve?: (port: MessagePort, root: string) => () => void;
+  serve?: typeof serveFrame;
 };
 
 /**
@@ -303,6 +301,7 @@ type Host = {
  * removed. `stop` ends the frame's last service.
  */
 export function frameHost(
+  machine: string,
   root: string,
   page: string,
   token: string,
@@ -326,7 +325,7 @@ export function frameHost(
         const port = event.ports[0];
         if (!unused || message.token !== unused || !port) return;
         unused = null;
-        serving = serve(port, root);
+        serving = serve(port, root, { fetch: apiHome(machine).apiFetch });
         port.postMessage({ type: 'albedo-artifact', page });
         onstart?.();
       } else if (

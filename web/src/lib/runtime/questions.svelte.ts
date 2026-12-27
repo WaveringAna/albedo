@@ -262,7 +262,12 @@ export class SessionQuestions {
     this.error = '';
     try {
       const payload = buildAnswerPayload(target, this.drafts[target.id]);
-      await answerQuestionSet(target.id, payload, target.revision);
+      await answerQuestionSet(
+        target.id,
+        payload,
+        target.revision,
+        this.sessionId,
+      );
       await this.refresh();
     } catch (cause) {
       this.error = String((cause as Error)?.message ?? cause);
@@ -276,14 +281,14 @@ export class SessionQuestions {
    * the set. */
   async start(set: QuestionSet, index: number): Promise<void> {
     await this.#decide(set, index, (note) =>
-      startSuggestion(set.id, index, note),
+      startSuggestion(set.id, index, note, this.sessionId),
     );
   }
 
   /** Says no to one suggestion, or only sends its note. */
   async reply(set: QuestionSet, index: number, decline: boolean) {
     await this.#decide(set, index, (note) =>
-      replyToSuggestion(set.id, index, note, decline),
+      replyToSuggestion(set.id, index, note, decline, this.sessionId),
     );
   }
 
@@ -315,7 +320,12 @@ export class SessionQuestions {
     this.submitting = true;
     this.error = '';
     try {
-      await dismissQuestionSet(target.id, reason, target.revision);
+      await dismissQuestionSet(
+        target.id,
+        reason,
+        target.revision,
+        this.sessionId,
+      );
       await this.refresh();
     } catch (cause) {
       this.error = String((cause as Error)?.message ?? cause);

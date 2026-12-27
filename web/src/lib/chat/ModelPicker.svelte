@@ -14,7 +14,9 @@
     modelName,
     profileOverride,
   } from '../ui/modelEffort';
+  import { sessionTarget } from '../api/transport';
   import { prefs } from '../ui/prefs.svelte';
+  import { uiSettingsFor } from '../settings/ui-settings.svelte';
   import { settingsRevisions } from '../settings/revisions.svelte';
   import EffortBar from '../EffortBar.svelte';
   import TierBar from './TierBar.svelte';
@@ -60,6 +62,12 @@
   let hoveredPill = $state(false);
 
   const pickerSessionId = $derived(session.id);
+  const machine = $derived(sessionTarget(pickerSessionId).machine);
+  const providers = $derived(
+    machine
+      ? String(uiSettingsFor(machine).peerRevision)
+      : (settingsRevisions.providers ?? ''),
+  );
   const queue = $derived(
     binding?.sessionId === pickerSessionId ? binding.lane.queue : null,
   );
@@ -102,7 +110,8 @@
   });
 
   // Read the active profile's catalog for its names, levels, and defaults.
-  let modelEfforts = $state<{
+  let catalog = $state<{
+    session: string;
     profile: string;
     models: Model[];
     byModel: Map<string, Model>;
@@ -111,20 +120,27 @@
     revision: string;
   } | null>(null);
 
+  const modelEfforts = $derived(
+    catalog?.session === pickerSessionId && catalog.revision === providers
+      ? catalog
+      : null,
+  );
+
   $effect(() => {
     const prof = shownProfile;
-    const revision = settingsRevisions.providers ?? '';
-    if (
-      !prof ||
-      (modelEfforts?.profile === prof && modelEfforts.revision === revision)
-    )
-      return;
+    const revision = providers;
+    const sessionId = pickerSessionId;
+    if (!prof) return;
     const controller = new AbortController();
-    Promise.all([models(prof), profiles()])
+    Promise.all([
+      models(prof, machine ? sessionId : undefined),
+      profiles(machine),
+    ])
       .then(([list, found]) => {
         if (controller.signal.aborted) return;
         const provider = found.profiles.find((p) => p.id === prof);
-        modelEfforts = {
+        catalog = {
+          session: sessionId,
           icon: provider ? iconFor(provider) : '',
           profile: prof,
           revision,
@@ -144,36 +160,36 @@
         queued.provider_profile === session.provider_profile),
   );
 
+  const tierRevision = $derived(
+    JSON.stringify([
+      pickerSessionId,
+      providers,
+      session.model,
+      session.provider_profile,
+      session.configuration_etag,
+    ]),
+  );
   let tierState = $state<{
-    session: string;
     revision: string;
     value: Awaited<ReturnType<typeof sessionTier>>;
   } | null>(null);
 
   $effect(() => {
-    const sessionId = session.id;
-    const revision = settingsRevisions.providers ?? '';
-    void session.model;
-    void session.provider_profile;
-    void session.configuration_etag;
+    const sessionId = pickerSessionId;
+    const revision = tierRevision;
     if (!sessionId || !savedModel) return;
     const controller = new AbortController();
     sessionTier(sessionId, controller.signal)
       .then((value) => {
         if (controller.signal.aborted) return;
-        tierState = { session: sessionId, revision, value };
+        tierState = { revision, value };
       })
       .catch(() => {});
     return () => controller.abort();
   });
 
   const tierSupport = $derived(
-    tierState &&
-      savedModel &&
-      tierState.session === session.id &&
-      tierState.revision === (settingsRevisions.providers ?? '')
-      ? tierState.value
-      : null,
+    savedModel && tierState?.revision === tierRevision ? tierState.value : null,
   );
   const tierList = $derived(
     tierSupport?.support.status === 'supported'
@@ -355,29 +371,31 @@
 {/snippet}
 
 {#snippet choiceContent()}
-  <ModelChoice
-    bind:profile
-    bind:model
-    bind:effort
-    bind:cyberAccess
-    sessionId={session.id}
-    currentCyberAccess={shownCyber}
-    currentProfile={shownProfile}
-    currentModel={shownModel}
-    autofocus={!narrow.current}
-    showReasoning={false}
-    onpick={(p, m, e, c) =>
-      save(
-        p,
-        m,
-        e,
-        c,
-        p === shownProfile && m === shownModel ? shownTier : null,
-        true,
-        true,
-      )}
-    oneffort={(e) => save(profile, model, e, cyberAccess, shownTier, false)}
-  />
+  {#key pickerSessionId}
+    <ModelChoice
+      bind:profile
+      bind:model
+      bind:effort
+      bind:cyberAccess
+      sessionId={session.id}
+      currentCyberAccess={shownCyber}
+      currentProfile={shownProfile}
+      currentModel={shownModel}
+      autofocus={!narrow.current}
+      showReasoning={false}
+      onpick={(p, m, e, c) =>
+        save(
+          p,
+          m,
+          e,
+          c,
+          p === shownProfile && m === shownModel ? shownTier : null,
+          true,
+          true,
+        )}
+      oneffort={(e) => save(profile, model, e, cyberAccess, shownTier, false)}
+    />
+  {/key}
   {#if profileOverride(profileEffort)}
     <details class="session-details">
       <summary>session details</summary>

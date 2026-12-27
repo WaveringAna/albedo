@@ -1,5 +1,5 @@
 import type { Edge, Node, Viewport } from '@xyflow/svelte';
-import { uuidv7 } from '../api/client';
+import { sessionKey, sessionTarget, uuidv7 } from '../api/client';
 import type { ChangeScope } from '../api/workspaces';
 import { deleteTerminal } from '../runtime/terminals.svelte';
 import {
@@ -224,6 +224,7 @@ export class Board {
   #displays = new Map<string, string>();
   /** The last window pinched and its zoom before rounding, so a pinch's small steps add up rather than round away. */
   #pinched: { id: string; zoom: number } | null = null;
+  readonly shared?: SharedBoard;
   #stop: () => void;
   /** How long the layout's next change slides, in ms, when a column key slows it; 0 is the usual pace. Not saved. */
   glide = $state(0);
@@ -260,6 +261,7 @@ export class Board {
       return { windows, root, floats, left: this.#left, away };
     };
     const shared = new SharedBoard(id, saved, now, (next) => this.#share(next));
+    this.shared = shared;
     this.#stop = $effect.root(() => {
       $effect(() => shared.follow());
       $effect(() => {
@@ -647,7 +649,18 @@ export class Board {
       parent?: string;
     } = {},
   ) {
-    const terminalId = options.terminalId ?? uuidv7();
+    const session = sessionTarget(options.sessionId ?? '');
+    const terminal = sessionTarget(options.terminalId ?? uuidv7());
+    if (
+      options.sessionId &&
+      terminal.machine &&
+      terminal.machine !== session.machine
+    )
+      throw new Error('Terminal and session are on different machines');
+    const terminalId = sessionKey(
+      terminal.machine || session.machine,
+      terminal.id,
+    );
     const id = `pty:${terminalId}`;
     this.#open(
       {
@@ -1133,7 +1146,8 @@ export class Board {
       if (window?.type === 'artifact' || window?.type === 'display')
         this.#dismissed.add(id);
       if (window?.type === 'display') this.#displays.delete(id);
-      if (window?.type === 'pty') deleteTerminal(window.data.terminalId);
+      if (window?.type === 'pty' && !window.data.shared)
+        deleteTerminal(window.data.terminalId);
       if (window?.type === 'settings') hosts.free(this.id, id, 'settings');
     }
     const windows = { ...this.windows };

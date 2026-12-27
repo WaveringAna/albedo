@@ -1,5 +1,5 @@
-import { apiClient } from '../api';
-import { openApiSocket, type ApiSocket } from '../api/transport';
+import { apiClient, atHome } from '../api/client';
+import { apiHome, sessionTarget, type ApiSocket } from '../api/transport';
 
 // Interactive pseudo-terminal client connecting to the daemon's PTY service.
 
@@ -58,24 +58,35 @@ export class PtyClient {
     this.#onExit = callback;
   }
 
+  #attach() {
+    const { machine, id } = sessionTarget(this.id);
+    const { cwd, sessionId, cols, rows } = this.#options;
+    const params = new URLSearchParams();
+    if (sessionId) {
+      const session = sessionTarget(sessionId);
+      if (session.machine !== machine)
+        throw new Error('terminal and session belong to different machines');
+      params.set('session_id', session.id);
+    }
+    // A peer resolves its workspace by session id, never from a saved path.
+    if (cwd && !machine) params.set('cwd', cwd);
+    if (cols) params.set('cols', String(cols));
+    if (rows) params.set('rows', String(rows));
+    if (this.#restartNext) params.set('restart', 'true');
+    this.#restartNext = false;
+
+    const query = params.size ? `?${params}` : '';
+    return apiHome(machine).openApiSocket(
+      `/terminals/${encodeURIComponent(id)}${query}`,
+    );
+  }
+
   connect() {
     if (this.#disposed || this.#ws) return;
     clearTimeout(this.#reconnectTimer);
 
-    const params = new URLSearchParams();
-    if (this.#options.cwd) params.set('cwd', this.#options.cwd);
-    if (this.#options.sessionId)
-      params.set('session_id', this.#options.sessionId);
-    if (this.#options.cols) params.set('cols', String(this.#options.cols));
-    if (this.#options.rows) params.set('rows', String(this.#options.rows));
-    if (this.#restartNext) params.set('restart', 'true');
-    this.#restartNext = false;
-
-    const query = params.toString() ? `?${params.toString()}` : '';
-    const url = `/terminals/${encodeURIComponent(this.id)}${query}`;
-
     try {
-      const ws = openApiSocket(url);
+      const ws = this.#attach();
       this.#ws = ws;
 
       ws.onopen = () => {
@@ -96,7 +107,7 @@ export class PtyClient {
             const msg = JSON.parse(event.data);
             if (msg.type === 'ready') {
               this.ready = {
-                id: msg.id,
+                id: this.id,
                 cwd: msg.cwd,
                 shell: msg.shell,
                 cols: msg.cols,
@@ -221,9 +232,11 @@ export class PtyClient {
   }
 }
 
-export async function deleteTerminal(id: string): Promise<void> {
+export async function deleteTerminal(key: string): Promise<void> {
+  const { machine, id } = sessionTarget(key);
   await apiClient
     .DELETE('/terminals/{terminal_id}', {
+      ...atHome(machine),
       params: { path: { terminal_id: id } },
       parseAs: 'stream',
     })

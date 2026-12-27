@@ -1,13 +1,19 @@
 import type { components } from '../api.gen';
 import {
   apiClient,
+  atHome,
   apiProblem,
   readETag,
   reportSettingsRevision,
   unwrap,
 } from './client';
 import { listSessions } from './sessions';
-import { apiFetch, pairedTransport } from './transport';
+import {
+  apiHome,
+  gatewayPath,
+  pairedTransport,
+  sessionTarget,
+} from './transport';
 
 type Schemas = components['schemas'];
 
@@ -98,17 +104,24 @@ export async function chooseEmbeddings(
 /** Installed extensions and resolved global defaults; no session is selected or changed. */
 export async function listGlobalExtensions(
   signal?: AbortSignal,
+  machine = '',
 ): Promise<GlobalExtension[]> {
-  return (await readExtensionSettings(signal)).value.inventory;
+  return (await readExtensionSettings(signal, machine)).value.inventory;
 }
 
 /** The extension defaults, the installed extensions they resolve to, and the
  * validator for saving the defaults, from one read. */
-async function readExtensionSettings(signal?: AbortSignal): Promise<{
+async function readExtensionSettings(
+  signal?: AbortSignal,
+  machine = '',
+): Promise<{
   value: components['schemas']['ExtensionSettingsRead'];
   etag: string;
 }> {
-  const result = await apiClient.GET('/settings/extensions', { signal });
+  const result = await apiClient.GET('/settings/extensions', {
+    signal,
+    ...atHome(machine),
+  });
   const value = unwrap(result);
   if (!Array.isArray(value.inventory))
     throw new Error('The daemon sent a malformed global extension inventory.');
@@ -175,7 +188,7 @@ export async function extensionChoices(
         signal,
       }),
     ),
-    readExtensionSettings(signal),
+    readExtensionSettings(signal, sessionTarget(sessionId).machine),
   ]);
   const candidates = await sessionCatalog(sessionId, signal);
   return {
@@ -242,13 +255,15 @@ export async function selectExtensions(
   etag: string,
 ): Promise<unknown> {
   if (scope === 'global') {
+    const { machine } = sessionTarget(sessionId ?? '');
     const change = unwrap(
       await apiClient.PATCH('/settings/extensions', {
+        ...atHome(machine),
         params: { header: { 'If-Match': etag } },
         body: { defaults: choices },
       }),
     );
-    reportSettingsRevision('extensions', change.resource.etag);
+    if (!machine) reportSettingsRevision('extensions', change.resource.etag);
     return change;
   }
   return unwrap(
@@ -364,9 +379,14 @@ export async function listBrowsers(
 /** Every session whose kernel holds a browser to watch, in one request. */
 export async function listBrowserSessions(
   signal?: AbortSignal,
+  machine = '',
 ): Promise<string[]> {
-  return unwrap(await apiClient.GET('/extensions/browser/sessions', { signal }))
-    .sessions;
+  return unwrap(
+    await apiClient.GET('/extensions/browser/sessions', {
+      ...atHome(machine),
+      signal,
+    }),
+  ).sessions;
 }
 
 /** A page of a job's output: from `offset`, or the last page when there is none. */
@@ -413,9 +433,11 @@ export async function listSkillLoads(
   sessionId: string,
   signal?: AbortSignal,
 ): Promise<SkillLoadSummary[]> {
+  const { machine, id } = sessionTarget(sessionId);
   return unwrap(
     await apiClient.GET('/extensions/skills/loads', {
-      params: { query: { session_id: sessionId } },
+      ...atHome(machine),
+      params: { query: { session_id: id } },
       signal,
     }),
   ).items;
@@ -435,13 +457,37 @@ export type ExportPreviewPage = Schemas['ExportPreviewPage'];
 /** What this daemon's machine has of the model. 404 means export is off. */
 export async function readExportModel(
   signal?: AbortSignal,
+  sessionId = '',
 ): Promise<ExportModel> {
-  return unwrap(await apiClient.GET('/extensions/export/model', { signal }));
+  return unwrap(
+    await apiClient.GET('/extensions/export/model', {
+      ...atHome(sessionTarget(sessionId).machine),
+      signal,
+    }),
+  );
 }
 
 /** Deletes albedo's copy of the model; a Hugging Face cache is never touched. */
 export async function removeExportModel(): Promise<ExportModel> {
   return unwrap(await apiClient.DELETE('/extensions/export/model'));
+}
+
+// Job routes no longer carry the session in the path. Keep the originating
+// session key with the copy throughout review, approval and download.
+function checkedExport(
+  sessionId: string,
+  job: ExportJob,
+  id?: string,
+): ExportJob {
+  if (job.session_id !== sessionTarget(sessionId).id)
+    throw new Error('Unexpected export session');
+  if (id !== undefined && job.id !== id)
+    throw new Error('Unexpected export id');
+  return { ...job, session_id: sessionId };
+}
+
+function exportHome(job: ExportJob) {
+  return atHome(sessionTarget(job.session_id).machine);
 }
 
 /** Starts an export, downloading the model first if it is missing. The same id and scope replays it. */
@@ -450,12 +496,13 @@ export async function createExport(
   id: string,
   scope: ExportScope,
 ): Promise<ExportJob> {
-  return unwrap(
+  const job = unwrap(
     await apiClient.POST('/extensions/export/sessions/{session_id}/exports', {
       params: { path: { session_id: sessionId } },
       body: { id, scope },
     }),
   );
+  return checkedExport(sessionId, job, id);
 }
 
 /** A session's newest exports, newest first. */
@@ -469,34 +516,36 @@ export async function listExports(
       signal,
     }),
   );
-  return page.items;
+  return page.items.map((job) => checkedExport(sessionId, job));
 }
 
 /** One export, and the validator approving it needs. */
 export async function readExport(
-  id: string,
+  job: ExportJob,
   signal?: AbortSignal,
 ): Promise<{ job: ExportJob; etag: string }> {
   const result = await apiClient.GET('/extensions/export/exports/{export_id}', {
-    params: { path: { export_id: id } },
+    ...exportHome(job),
+    params: { path: { export_id: job.id } },
     signal,
   });
   return {
-    job: unwrap(result),
+    job: checkedExport(job.session_id, unwrap(result), job.id),
     etag: result.response.headers.get('etag') ?? '',
   };
 }
 
 /** One page of the redacted trace, the exact rows the zip holds. */
 export async function readExportPreview(
-  id: string,
+  job: ExportJob,
   next: string | null,
   signal?: AbortSignal,
 ): Promise<ExportPreviewPage> {
   return unwrap(
     await apiClient.GET('/extensions/export/exports/{export_id}/preview', {
+      ...exportHome(job),
       params: {
-        path: { export_id: id },
+        path: { export_id: job.id },
         query: { limit: 50, ...(next ? { next } : {}) },
       },
       signal,
@@ -506,15 +555,16 @@ export async function readExportPreview(
 
 /** One page of what was redacted, from row `line` on. */
 export async function readExportFindings(
-  id: string,
+  job: ExportJob,
   line: number,
   next: string | null,
   signal?: AbortSignal,
 ): Promise<Schemas['ExportFindingPage']> {
   return unwrap(
     await apiClient.GET('/extensions/export/exports/{export_id}/findings', {
+      ...exportHome(job),
       params: {
-        path: { export_id: id },
+        path: { export_id: job.id },
         query: { limit: 200, line_from: line, ...(next ? { next } : {}) },
       },
       signal,
@@ -524,30 +574,35 @@ export async function readExportFindings(
 
 /** Approves the copy at the revision that was read; a stale `etag` is refused. */
 export async function approveExport(
-  id: string,
+  job: ExportJob,
   etag: string,
 ): Promise<ExportJob> {
-  return unwrap(
+  const saved = unwrap(
     await apiClient.POST('/extensions/export/exports/{export_id}/approve', {
-      params: { path: { export_id: id }, header: { 'If-Match': etag } },
+      ...exportHome(job),
+      params: { path: { export_id: job.id }, header: { 'If-Match': etag } },
       body: { reviewed: true },
     }),
   );
+  return checkedExport(job.session_id, saved, job.id);
 }
 
-export async function cancelExport(id: string): Promise<ExportJob> {
-  return unwrap(
+export async function cancelExport(job: ExportJob): Promise<ExportJob> {
+  const saved = unwrap(
     await apiClient.POST('/extensions/export/exports/{export_id}/cancel', {
-      params: { path: { export_id: id } },
+      ...exportHome(job),
+      params: { path: { export_id: job.id } },
     }),
   );
+  return checkedExport(job.session_id, saved, job.id);
 }
 
 /** Deletes the redacted copy; the session is untouched. */
-export async function deleteExport(id: string): Promise<void> {
+export async function deleteExport(job: ExportJob): Promise<void> {
   unwrap(
     await apiClient.DELETE('/extensions/export/exports/{export_id}', {
-      params: { path: { export_id: id } },
+      ...exportHome(job),
+      params: { path: { export_id: job.id } },
     }),
   );
 }
@@ -557,23 +612,27 @@ export async function deleteExport(id: string): Promise<void> {
  * streams to disk, or through memory on a paired page, whose requests no
  * link can make.
  */
-export async function saveExport(id: string): Promise<void> {
-  const path = `/api/extensions/export/exports/${encodeURIComponent(id)}/archive`;
-  let href = path;
+export async function saveExport(job: ExportJob): Promise<void> {
+  const { machine } = sessionTarget(job.session_id);
+  const path = `/extensions/export/exports/${encodeURIComponent(job.id)}/archive`;
+  let href: string;
   if (pairedTransport()) {
-    const response = await apiFetch(path);
+    const response = await apiHome(machine).apiFetch(`/api${path}`);
     if (!response.ok)
       throw apiProblem(response, await response.json().catch(() => null));
     href = URL.createObjectURL(await response.blob());
+  } else {
+    href = `/api${machine ? gatewayPath(machine, path) : path}`;
   }
   const link = document.createElement('a');
   link.href = href;
-  link.download = `albedo-trace-${id}.zip`;
+  link.download = `albedo-trace-${job.id}.zip`;
   link.rel = 'noopener';
   document.body.append(link);
   link.click();
   link.remove();
-  if (href !== path) setTimeout(() => URL.revokeObjectURL(href), 60_000);
+  if (href.startsWith('blob:'))
+    setTimeout(() => URL.revokeObjectURL(href), 60_000);
 }
 
 /** The machine the daemon runs on, as this page knows it. */

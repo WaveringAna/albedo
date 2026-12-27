@@ -30,6 +30,7 @@ const apiURL = moduleURL(`
   export class ApiError extends Error {
     constructor(status, code, message) { super(message); this.status = status; this.code = code; }
   }
+  export function clearCatalog() {}
   export const calls = { settings: [], reads: [], configures: [] };
   export const replies = { settings: [], groups: [], configs: [], configures: [] };
   export function reset() {
@@ -58,7 +59,13 @@ const live = await import(
   moduleURL(
     resolveImports(
       await compile('settings/ui-settings.svelte.ts'),
-      new Map([['../api', apiURL]]),
+      new Map([
+        ['../api', apiURL],
+        [
+          '../api/transport',
+          import.meta.resolve('../../../src/lib/api/transport.ts'),
+        ],
+      ]),
     ),
   )
 );

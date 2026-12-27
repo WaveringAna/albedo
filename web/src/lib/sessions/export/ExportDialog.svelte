@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { sessionTarget } from '../../api/transport';
+  import { mesh } from '../../pairing/mesh.svelte';
   import Button from '../../ui/parts/Button.svelte';
   import Checkbox from '../../ui/parts/Checkbox.svelte';
   import Dialog from '../../ui/parts/Dialog.svelte';
@@ -27,7 +29,8 @@
     onclose,
   }: { flow: ExportFlow; title: string; onclose: () => void } = $props();
 
-  const machine = daemonMachine();
+  const home = $derived(sessionTarget(flow.sessionId).machine);
+  const machine = $derived(home ? mesh.label(home) : daemonMachine());
   const model = $derived(flow.model);
   const job = $derived(flow.job);
   const missing = $derived(megabytes(model?.bytes_missing ?? 0));

@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Session } from './api';
+  import { sessions } from './sessions/sessions.svelte';
   import { ago } from './ui/format';
   import type { Need } from './sessions/triage';
   import Button from './ui/parts/Button.svelte';
@@ -24,7 +25,7 @@
     onopen: () => void;
     onanswer: (text: string) => void;
   } = $props();
-  const name = $derived(session.name || 'untitled session');
+  const name = $derived(sessions.mesh.title(session.id, session.name));
 </script>
 
 <article

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { getContext } from 'svelte';
+  import { sessionKey } from '../api/transport';
   import { stateOf } from '../sessions/agents';
   import { sessions } from '../sessions/sessions.svelte';
   import { liveFramesEnabled, type LiveFrame } from '../ui/foundation/liveText';
@@ -58,6 +60,7 @@
 
   // Links to sessions follow their sessions, long after the message is written.
   // This runs after the text is drawn above, which may have replaced them.
+  const machine = getContext<string>('chat-machine') ?? '';
   let linked = $state.raw<string[]>([]);
   $effect(() => {
     void changed;
@@ -65,13 +68,13 @@
       element && text.includes('session:') ? linkedSessions(element) : [];
   });
   $effect(() => {
-    for (const id of linked) void sessions.ensure(id);
+    for (const id of linked) void sessions.ensure(sessionKey(machine, id));
   });
   $effect(() => {
     if (!element || !linked.length) return;
     const known = sessions.byId;
     markSessionLinks(element, (id) => {
-      const session = known.get(id);
+      const session = known.get(sessionKey(machine, id));
       return (
         session && {
           state: session.status.blocking_reason ? 'blocked' : stateOf(session),

@@ -11,14 +11,18 @@
   let { id, data, selected }: WindowProps<TerminalWindow> = $props();
   const session = $derived(sessions.byId.get(data.sessionId));
   let job = $state<Job | null>(null);
+  const title = $derived(
+    sessions.mesh.title(
+      data.sessionId,
+      job ? headline(job.command, job.kind) : session?.name,
+    ),
+  );
 </script>
 
 <WindowFrame
   {id}
   selected={!!selected}
-  title="{job?.kind === 'cell' ? 'python' : 'terminal'} · {job
-    ? headline(job.command, job.kind)
-    : session?.name || 'untitled session'}"
+  title="{job?.kind === 'cell' ? 'python' : 'terminal'} · {title}"
 >
   <TerminalView
     sessionId={data.sessionId}

@@ -1,6 +1,5 @@
 <script lang="ts">
   import { serviceEnabled } from './runtime/services.svelte';
-  const enabled = $derived(serviceEnabled('skills'));
   import { listSkillLoads, type SkillLoadSummary } from './api';
   import { ago } from './ui/format';
   import MenuButton from './MenuButton.svelte';
@@ -21,8 +20,14 @@
     up?: boolean;
     inline?: boolean;
   } = $props();
+  const enabled = $derived(serviceEnabled('skills', sessionId));
   let loaded = $state<SkillLoadSummary[]>([]);
   let listed = $state(false);
+
+  $effect(() => {
+    void sessionId;
+    loaded = [];
+  });
 
   $effect(() => {
     if (!enabled) {

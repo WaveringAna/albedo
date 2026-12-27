@@ -8,6 +8,7 @@ import {
 } from '../api/session-filter';
 import { sessions } from './sessions.svelte';
 
+type Cursors = Map<string, string | null>;
 const PAGE = 50;
 const SETTLE_MS = 150;
 
@@ -22,7 +23,7 @@ type Asked = { filter: SessionFilter; search: string };
  */
 export class SessionSearch {
   #found = $state.raw<Session[]>([]);
-  #next = $state<string | null>(null);
+  #next = $state.raw<Cursors | null>(null);
   #settling = $state(false);
   #fetching = $state(false);
   #typed: () => SessionFilter;
@@ -45,7 +46,7 @@ export class SessionSearch {
   /** Whether the daemon holds matches beyond those shown. */
   more = $derived(this.#next !== null);
   loading = $derived(this.#settling || this.#fetching);
-  items = $derived(this.#wanted ? this.#found : sessions.list);
+  items = $derived(this.#wanted ? this.#found : sessions.all);
   /** The search text `items` answer: the last query's while a new one settles. */
   text = $derived(this.#wanted ? this.#answered.text : '');
   /** Whether `items` answer the query as it stands. */
@@ -61,6 +62,7 @@ export class SessionSearch {
       const key = this.#key;
       const asked = untrack(() => this.#wanted);
       void sessions.revision;
+      void sessions.mesh.peers.size;
       // Keep the results on screen while a changed query settles; the next
       // page is no longer the same query's, so paging waits for its first.
       if (key !== shown) {
@@ -97,29 +99,49 @@ export class SessionSearch {
       await this.#read(this.#wanted, this.#next);
   }
 
-  async #read(wanted: Asked, after: string | null) {
+  async #read(wanted: Asked, after: Cursors | null) {
     const controller = (this.#inflight = new AbortController());
     const key = this.#key;
     this.#fetching = true;
     try {
-      const page = await listSessions(controller.signal, {
-        filter: wanted.filter,
-        search: wanted.search || undefined,
-        limit: after ? PAGE : Math.min(200, Math.max(PAGE, this.#found.length)),
-        next: after,
-      });
-      if (controller.signal.aborted) return;
-      this.#found = after ? [...this.#found, ...page.items] : page.items;
-      this.#next = page.next;
-      this.#answered = { key, text: wanted.search };
-      this.failed = false;
-    } catch {
-      if (controller.signal.aborted) return;
-      this.failed = true;
+      const cursors = after ?? new Map([['', null]]);
       if (!after) {
-        this.#found = [];
-        this.#next = null;
+        for (const [id, peer] of sessions.mesh.peers)
+          if (!peer.offline) cursors.set(id, null);
       }
+      const next: Cursors = new Map();
+      let first = !after;
+      this.failed = false;
+      await Promise.all(
+        [...cursors].map(async ([machine, cursor]) => {
+          try {
+            const signal = machine
+              ? AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+              : controller.signal;
+            const page = await listSessions(signal, {
+              machine,
+              filter: wanted.filter,
+              search: wanted.search || undefined,
+              limit: after
+                ? PAGE
+                : Math.min(200, Math.max(PAGE, this.#found.length)),
+              next: cursor,
+            });
+            if (controller.signal.aborted) return;
+            this.#found = first ? page.items : [...this.#found, ...page.items];
+            first = false;
+            if (page.next) next.set(machine, page.next);
+            this.#answered = { key, text: wanted.search };
+          } catch {
+            if (controller.signal.aborted) return;
+            this.failed = true;
+            next.set(machine, cursor);
+          }
+        }),
+      );
+      if (controller.signal.aborted) return;
+      if (first) this.#found = [];
+      this.#next = next.size ? next : null;
     } finally {
       if (this.#inflight === controller) this.#fetching = false;
     }
