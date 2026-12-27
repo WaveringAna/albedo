@@ -488,6 +488,24 @@ pub fn blank_model(model: String, provider: String) -> ModelInfo {
   )
 }
 
+/// Serve a catalog entry through a provider's endpoint. The request id and
+/// credential names belong to that provider, not necessarily the catalog.
+pub fn served_model(
+  info: ModelInfo,
+  model id: String,
+  provider provider: String,
+  endpoint url: String,
+  environment keys: List(String),
+) -> ModelInfo {
+  ModelInfo(
+    ..info,
+    model: id,
+    provider:,
+    endpoint: Some(url),
+    environment: keys,
+  )
+}
+
 /// `request` at the effort `info` lists nearest the one it asks for, by
 /// `types.within_efforts`, and at none for a model it lists none for or one
 /// the catalog does not know: the rule of a provider whose catalog lists each

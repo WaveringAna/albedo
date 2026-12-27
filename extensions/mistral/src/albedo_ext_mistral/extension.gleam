@@ -162,10 +162,11 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
   use found <- option.then(models.lookup_provider(provider_name, id))
   use <- bool.guard(!accounts.serves(settings.home(), url), None)
   Some(
-    extension.ModelInfo(
-      ..found,
+    extension.served_model(
+      found,
+      model: found.model,
       provider: provider_name,
-      endpoint: Some(url),
+      endpoint: url,
       environment: ["MISTRAL_API_KEY"],
     ),
   )

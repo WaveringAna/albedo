@@ -33,14 +33,13 @@ pub fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
   let url = accounts.base_url(url)
   use found <- option.then(models.lookup_provider("google", id))
   use <- bool.guard(!accounts.serves(settings.home(), url), None)
-  Some(
-    extension.ModelInfo(
-      ..found,
-      provider: provider_name,
-      endpoint: Some(url),
-      environment: accounts.environment_names(url),
-    ),
-  )
+  Some(extension.served_model(
+    found,
+    model: found.model,
+    provider: provider_name,
+    endpoint: url,
+    environment: accounts.environment_names(url),
+  ))
 }
 
 pub fn list_models(

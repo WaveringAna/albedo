@@ -468,13 +468,16 @@ fn listed_info(home: String, model: catalog.Model) -> extension.ModelInfo {
 fn unlisted_info(id: String) -> Option(extension.ModelInfo) {
   use found <- option.map(models.lookup_provider("anthropic", id))
   extension.ModelInfo(
-    ..found,
-    provider: "claude",
+    ..extension.served_model(
+      found,
+      model: found.model,
+      provider: "claude",
+      endpoint: endpoint,
+      environment: [],
+    ),
     input_modalities: list.filter(found.input_modalities, fn(mode) {
       mode == "text" || mode == "image"
     }),
-    endpoint: Some(endpoint),
-    environment: [],
   )
   |> extension.with_albedo_default
 }

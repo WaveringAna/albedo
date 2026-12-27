@@ -73,10 +73,11 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
     },
   )
   Some(
-    extension.ModelInfo(
-      ..info,
+    extension.served_model(
+      info,
+      model: info.model,
       provider: provider_name,
-      endpoint: Some(url),
+      endpoint: url,
       environment: ["GITHUB_TOKEN"],
     ),
   )

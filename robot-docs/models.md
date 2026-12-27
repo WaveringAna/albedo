@@ -67,6 +67,11 @@ which keeps its answer on the upstream as `model_info`. Compaction weighs that
 bound answer and the upstream's image limits and does not look the model up
 again.
 
+When a provider serves another catalog's entry,
+[`extension.served_model`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam)
+sets the request ID, serving provider, endpoint and credential names together.
+The catalog still supplies the limits and display name.
+
 When a model is missing, the
 [catalogue lookup](../packages/albedo_models_dev/src/albedo_models_dev.gleam)
 can infer low, medium, and high reasoning efforts from certain model names. That

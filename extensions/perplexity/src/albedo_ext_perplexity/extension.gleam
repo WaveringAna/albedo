@@ -91,11 +91,11 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
   use found <- option.then(models.lookup_provider(trainer, model))
   use <- bool.guard(!accounts.serves(settings.home(), url), None)
   Some(
-    extension.ModelInfo(
-      ..found,
+    extension.served_model(
+      found,
       model: id,
       provider: provider_name,
-      endpoint: Some(url),
+      endpoint: url,
       environment: [],
     ),
   )

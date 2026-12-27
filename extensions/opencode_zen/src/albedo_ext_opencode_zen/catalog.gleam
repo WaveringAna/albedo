@@ -29,15 +29,20 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
   use <- bool.guard(!is_endpoint(at), None)
 
   let target_endpoint = option.unwrap(at, default_base_url)
+  let serve = fn(info: extension.ModelInfo) {
+    extension.served_model(
+      info,
+      model: id,
+      provider: "opencode-zen",
+      endpoint: target_endpoint,
+      environment: ["OPENCODE_ZEN_API_KEY", "OPENCODE_API_KEY"],
+    )
+  }
   case models.lookup_provider("opencode", id) {
     Some(found) ->
       Some(
         extension.ModelInfo(
-          ..found,
-          model: id,
-          provider: "opencode-zen",
-          endpoint: Some(target_endpoint),
-          environment: ["OPENCODE_ZEN_API_KEY", "OPENCODE_API_KEY"],
+          ..serve(found),
           source: "OpenCode Zen catalog, limits from " <> found.source,
         ),
       )
@@ -47,15 +52,12 @@ fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
       let listed =
         model_lists.saved("opencode-zen", list_key(at)) |> result.unwrap([])
       use <- bool.guard(!list.contains(listed, id), None)
-      Some(models.complete_model(
+      let base =
         extension.ModelInfo(
           ..extension.blank_model(id, "opencode-zen"),
-          endpoint: Some(target_endpoint),
-          environment: ["OPENCODE_ZEN_API_KEY", "OPENCODE_API_KEY"],
           source: "OpenCode Zen catalog",
-        ),
-        Some(target_endpoint),
-      ))
+        )
+      Some(models.complete_model(serve(base), Some(target_endpoint)))
     }
   }
 }
