@@ -63,11 +63,13 @@ connect.
   computer to get the direct link. Keep it private.
 
 Use **File → Connect…** (Ctrl+L on Linux or Command+L on macOS) to switch
-connections. Opening a local gateway leaves your saved pairing intact. Boards,
-theme and notification preferences live in the app’s own profile. Drag empty
-space in the tab row to move the window. Pane pop-outs are available through a
-local gateway. Use **Settings…** in the application menu on macOS or the File
-menu on Linux. Quitting leaves the gateway and daemon running.
+connections. If the local gateway stops and stays down for about ten seconds,
+the app returns to the connection choices by itself. Opening a local gateway
+leaves your saved pairing intact. Boards, theme and notification preferences
+live in the app’s own profile. Drag empty space in the tab row to move the
+window. Pane pop-outs are available through a local gateway. Use **Settings…**
+in the application menu on macOS or the File menu on Linux. Quitting leaves the
+gateway and daemon running.
 
 ## Updating
 

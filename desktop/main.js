@@ -97,6 +97,74 @@ let opening;
 let origin;
 let quitting = false;
 
+/** Leaves the open gateway or pairing for the screen that offers both. */
+async function showConnect() {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win !== workspace) win.close();
+  }
+  origin = undefined;
+  await workspace.loadURL(site + '?connect');
+}
+
+// A replaced gateway answers on the same port within a few seconds, and its
+// page reconnects by itself.
+const gatewayGrace = 10_000;
+let gatewayCheck;
+
+async function gatewayRefuses(address) {
+  try {
+    const response = await net.fetch(address, {
+      method: 'HEAD',
+      signal: AbortSignal.timeout(2000),
+    });
+    await response.body?.cancel();
+    return false;
+  } catch (error) {
+    // Only a refused connection proves nothing listens. A slow gateway may
+    // still hold work.
+    return /ERR_CONNECTION_REFUSED/.test(String(error));
+  }
+}
+
+/**
+ * The page of a stopped gateway cannot reach anything again, and it offers no
+ * way to another connection. Return to the connection choices unless the
+ * gateway comes back.
+ */
+async function checkGateway(address) {
+  const until = Date.now() + gatewayGrace;
+  do {
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (origin !== address || !workspace) return;
+    if (!(await gatewayRefuses(address))) return;
+  } while (Date.now() < until);
+  if (origin !== address || !workspace) return;
+  const win = workspace;
+  await showConnect();
+  if (win.isDestroyed()) return;
+  await dialog.showMessageBox(win, {
+    message: 'The local gateway stopped',
+    detail:
+      'Start it again with albedo web and open its address, or pair with a computer.',
+  });
+}
+
+function watchGateway() {
+  session.defaultSession.webRequest.onErrorOccurred((details) => {
+    if (
+      !origin ||
+      gatewayCheck ||
+      details.error !== 'net::ERR_CONNECTION_REFUSED' ||
+      URL.parse(details.url)?.host !== new URL(origin).host ||
+      !workspacePage(workspace?.webContents.getURL())
+    )
+      return;
+    gatewayCheck = checkGateway(origin)
+      .catch(() => {})
+      .finally(() => (gatewayCheck = undefined));
+  });
+}
+
 function workspacePage(address) {
   const url = URL.parse(address);
   return (
@@ -280,6 +348,7 @@ else {
   });
   app.whenReady().then(() => {
     serveClient();
+    watchGateway();
     const permissions = new Set([
       'notifications',
       'clipboard-sanitized-write',
@@ -427,12 +496,7 @@ else {
               accelerator: 'CmdOrCtrl+L',
               async click() {
                 await showWorkspace();
-                if (!workspace) return;
-                for (const win of BrowserWindow.getAllWindows()) {
-                  if (win !== workspace) win.close();
-                }
-                origin = undefined;
-                await workspace.loadURL(site + '?connect');
+                if (workspace) await showConnect();
               },
             },
             ...(mac ? [] : [settings]),

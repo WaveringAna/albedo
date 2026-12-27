@@ -22,6 +22,12 @@ key from disk. The [gateway](../cli/internal/webui/server.go) decides whether to
 require sign-in. Opening a gateway keeps the saved pairing. See
 [open the desktop app](../docs/web.md#open-the-desktop-app).
 
+A page served by a stopped gateway has no way to another connection, so the main
+process watches for refused requests to the open gateway. It returns to the
+connection choices when the port refuses for ten seconds, which outlasts a
+gateway replacement on the same port. A timeout does not count, because a slow
+gateway may still hold work.
+
 The [isolated preload](../desktop/preload.js) marks the main window for the
 [title-bar styles](../desktop/titlebar.css). Reserve the native window controls
 using the overlay geometry, scope `.start` and `.end` title-bar padding to
