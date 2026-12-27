@@ -40,6 +40,7 @@ import albedo/support/poll
 import albedo_bytes/ids
 import albedo_clock
 import albedo_ports
+import albedo_process/atomic
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -81,6 +82,8 @@ type Harness {
     probes: Subject(Subject(Option(String))),
     /// Each automatic relay the actor reported saving.
     chosen: Subject(String),
+    /// The clock the actor counts an invitation's deadline in.
+    now: fn() -> Int,
   )
 }
 
@@ -177,7 +180,14 @@ fn harness_moving(
   loaded: iroh_grants.Loaded,
   move_ms: #(Int, Int),
 ) -> Harness {
-  harness_timed(delivery_ms, loaded, move_ms, Answer(None), long())
+  harness_timed(
+    delivery_ms,
+    loaded,
+    move_ms,
+    Answer(None),
+    long(),
+    albedo_clock.monotonic_ms,
+  )
 }
 
 /// Time limits longer than any wait here, as `harness_loading` sets.
@@ -186,7 +196,21 @@ fn long() -> iroh.Timing {
 }
 
 fn harness_probing(probe: Probe) -> Harness {
-  harness_timed(5000, empty(), #(10 * wait_ms, 10 * wait_ms), probe, long())
+  harness_timed(
+    5000,
+    empty(),
+    #(10 * wait_ms, 10 * wait_ms),
+    probe,
+    long(),
+    albedo_clock.monotonic_ms,
+  )
+}
+
+/// A harness whose measurement the test ends, with the invitation's time
+/// limits and the clock its deadline is counted in.
+fn harness_held(timing: iroh.Timing, now: fn() -> Int) -> Harness {
+  let move_ms = #(10 * wait_ms, 10 * wait_ms)
+  harness_timed(5000, empty(), move_ms, Held, timing, now)
 }
 
 fn harness_timed(
@@ -195,6 +219,7 @@ fn harness_timed(
   move_ms: #(Int, Int),
   probe: Probe,
   timing: iroh.Timing,
+  now: fn() -> Int,
 ) -> Harness {
   let ingress = iroh.ingress("iroh_actor_test-" <> ids.random_url(8))
   let started = process.new_subject()
@@ -233,6 +258,7 @@ fn harness_timed(
       },
       chose: fn(relay) { process.send(chosen, relay) },
       timing:,
+      now:,
       ingress:,
     )
   let name = process.new_name("iroh_actor_test")
@@ -246,6 +272,7 @@ fn harness_timed(
     commands,
     probes,
     chosen,
+    now,
   )
 }
 
@@ -294,10 +321,7 @@ fn send_invite(
   caller: Caller,
 ) -> Subject(Result(pairing.Invitation, Refusal)) {
   let reply = process.new_subject()
-  process.send(
-    harness.owner,
-    iroh.Invite(caller, albedo_clock.monotonic_ms(), None, reply),
-  )
+  process.send(harness.owner, iroh.Invite(caller, harness.now(), None, reply))
   reply
 }
 
@@ -1183,32 +1207,27 @@ pub fn overlapping_first_invitations_share_one_measurement_test() -> Nil {
   assert saved_choice(harness) == Some(euc1)
 }
 
-/// The stages at their limits, scaled down: a web address check that took
-/// all of `check_ms`, a measurement just under `nearest_ms`, and a helper
-/// ready just under `online_ms` after it started. Each finished within its
-/// own limit, so the invitation is issued. The measurement takes longer than
-/// the deadline's allowance for the save, so a deadline without it fails.
+/// Each stage ends a millisecond inside its own limit, so the invitation is
+/// issued. The check and the measurement each take longer than the deadline's
+/// allowance for the save, so a deadline without either fails.
 pub fn an_invitation_whose_stages_each_finish_in_time_is_issued_test() -> Nil {
-  let timing = iroh.Timing(check_ms: 200, nearest_ms: 1300, online_ms: 500)
-  use harness <- with(harness_timed(
-    5000,
-    empty(),
-    #(10 * wait_ms, 10 * wait_ms),
-    Held,
-    timing,
-  ))
+  let timing =
+    iroh.Timing(
+      check_ms: wait_ms,
+      nearest_ms: 10 * wait_ms,
+      online_ms: 5 * wait_ms,
+    )
+  let clock = atomic.new(1)
+  use harness <- with(harness_held(timing, fn() { atomic.get(clock, 1) }))
+  let received = harness.now()
+  atomic.add(clock, 1, timing.check_ms - 1)
   let reply = process.new_subject()
-  process.send(
-    harness.owner,
-    iroh.Invite(Local, albedo_clock.monotonic_ms() - 200, None, reply),
-  )
+  process.send(harness.owner, iroh.Invite(Local, received, None, reply))
   let probe = held(harness)
-  // nolint: albedo_test_sleep -- Delay past probe timeout to test expired invite deadline handling.
-  process.sleep(1200)
+  atomic.add(clock, 1, timing.nearest_ms - 1)
   process.send(probe, Some(euc1))
   let helper = started(harness)
-  // nolint: albedo_test_sleep -- Delay before helper readiness to test post-probe startup timing.
-  process.sleep(400)
+  atomic.add(clock, 1, timing.online_ms - 1)
   ready(harness, helper.credential)
   let assert Ok(_) = answer(reply)
   assert saved_choice(harness) == Some(euc1)
@@ -1216,22 +1235,35 @@ pub fn an_invitation_whose_stages_each_finish_in_time_is_issued_test() -> Nil {
 
 /// A measurement that leaves the helper less than its whole start before the
 /// deadline turns nothing on: the invitation fails for time with nothing
-/// saved.
+/// saved. The deadline is still far off, so its timer is not what refuses.
 pub fn a_measurement_too_late_for_the_helper_saves_nothing_test() -> Nil {
-  let timing = iroh.Timing(check_ms: 0, nearest_ms: 100, online_ms: 1000)
-  use harness <- with(harness_timed(
-    5000,
-    empty(),
-    #(10 * wait_ms, 10 * wait_ms),
-    Held,
-    timing,
-  ))
+  let timing =
+    iroh.Timing(check_ms: 0, nearest_ms: wait_ms, online_ms: 10 * wait_ms)
+  let clock = atomic.new(1)
+  use harness <- with(harness_held(timing, fn() { atomic.get(clock, 1) }))
   let reply = send_invite(harness, Local)
   let probe = held(harness)
-  // nolint: albedo_test_sleep -- Delay past invite deadline to verify request_unavailable refusal.
-  process.sleep(1200)
+  atomic.add(clock, 1, 2 * timing.nearest_ms)
   process.send(probe, Some(euc1))
   assert code(answer(reply)) == Some("request_unavailable")
+  settle(harness)
+  assert !enabled(harness)
+  assert saved_choice(harness) == None
+  assert process.receive(harness.started, 100) == Error(Nil)
+}
+
+/// The invitation's timer, on the real clock, answers a request whose
+/// measurement never ends, and not before its stages could have finished. A
+/// measurement that ends afterwards saves nothing.
+pub fn an_invitation_still_measuring_at_its_deadline_is_refused_test() -> Nil {
+  let timing = iroh.Timing(check_ms: 0, nearest_ms: 100, online_ms: 100)
+  use harness <- with(harness_held(timing, albedo_clock.monotonic_ms))
+  let began = harness.now()
+  let reply = send_invite(harness, Local)
+  let probe = held(harness)
+  assert code(answer(reply)) == Some("request_unavailable")
+  assert harness.now() - began >= timing.nearest_ms + timing.online_ms
+  process.send(probe, Some(euc1))
   settle(harness)
   assert !enabled(harness)
   assert saved_choice(harness) == None

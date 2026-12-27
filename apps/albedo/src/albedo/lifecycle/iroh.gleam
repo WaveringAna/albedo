@@ -381,6 +381,9 @@ pub type Effects {
     /// Reports a new automatic relay once it is saved. The daemon logs it.
     chose: fn(String) -> Nil,
     timing: Timing,
+    /// Monotonic milliseconds, which an invitation's deadline is counted in.
+    /// Tests supply a clock they move by hand; timers keep real time.
+    now: fn() -> Int,
     ingress: Ingress,
   )
 }
@@ -467,6 +470,7 @@ fn companion_effects(home: String, port: Int, ingress: Ingress) -> Effects {
       log.warning("pairing: chose the relay " <> relay <> " automatically")
     },
     timing: timing(),
+    now: albedo_clock.monotonic_ms,
     ingress:,
   )
 }
@@ -1271,7 +1275,7 @@ fn turn_on(
   measured: Option(String),
   reply: Subject(Result(Invitation, Refusal)),
 ) -> State {
-  let remaining = deadline - albedo_clock.monotonic_ms()
+  let remaining = deadline - state.effects.now()
   let needed =
     iroh_companion.needed_start_ms(
       state.grants_state,
@@ -1309,7 +1313,7 @@ fn await_endpoint(
   name: Option(String),
   reply: Subject(Result(Invitation, Refusal)),
 ) -> State {
-  let remaining = deadline - albedo_clock.monotonic_ms()
+  let remaining = deadline - state.effects.now()
   case remaining > 0 {
     False -> {
       process.send(reply, Error(companion_not_ready()))
@@ -1340,7 +1344,7 @@ fn wait_for(
 ) -> State {
   let state = cancel_waiting(state, replaced())
   let id = reference.new()
-  let remaining = int.max(deadline - albedo_clock.monotonic_ms(), 0)
+  let remaining = int.max(deadline - state.effects.now(), 0)
   let timer =
     process.send_after(state.subject, remaining, InvitationExpired(id))
   State(
@@ -1375,7 +1379,7 @@ fn complete_invitation(state: State, endpoint: Endpoint) -> State {
     Some(WaitingInvitation(probe: Some(_), ..)) -> state
     Some(waiting) ->
       case
-        albedo_clock.monotonic_ms() < waiting.deadline,
+        state.effects.now() < waiting.deadline,
         admitted(state, waiting.caller)
       {
         False, _ -> cancel_waiting(state, companion_not_ready())
