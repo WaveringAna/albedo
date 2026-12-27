@@ -13,9 +13,9 @@
 
 use std::{future::Future, sync::Mutex, time::Duration};
 
-use albedo_iroh::{Result, parse_relay};
+use albedo_iroh::{Result, parse_relay, transport};
 use futures_util::{StreamExt, stream::FuturesUnordered};
-use iroh::{Endpoint, RelayMode, RelayUrl, Watcher, endpoint::presets};
+use iroh::{Endpoint, RelayUrl, Watcher};
 use tokio::time::{self, Instant};
 
 /// How long the whole measurement may take, from the first bind to the first
@@ -97,11 +97,7 @@ pub async fn measure(candidates: Vec<RelayUrl>) -> Result<String> {
 /// it is closed however the measurement ends, and finishes with `relay` once
 /// the endpoint is connected to it.
 async fn attempt<'a>(relay: &'a RelayUrl, bound: &Mutex<Vec<Endpoint>>) -> Option<&'a RelayUrl> {
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::custom([relay.clone()]))
-        .bind()
-        .await
-        .ok()?;
+    let endpoint = transport::via_relay(relay).bind().await.ok()?;
     let mut status = endpoint.home_relay_status();
     bound
         .lock()

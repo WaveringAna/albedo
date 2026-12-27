@@ -1,10 +1,9 @@
 use std::{
     collections::{HashMap, VecDeque},
-    env, fs,
+    env,
     future::Future,
     io::{self, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -14,12 +13,14 @@ use std::{
 };
 
 use albedo_iroh::{
-    ALPN, Grant, Purpose, Request, Result, SignIn, parse_relay, read_json, verify_proof, write_json,
+    ALPN, Grant, Purpose, Request, Result, SignIn, parse_relay, read_json,
+    transport::{self, Identity},
+    verify_proof, write_json,
 };
 use futures_util::FutureExt;
 use iroh::{
-    Endpoint, EndpointId, RelayMode, RelayUrl, SecretKey,
-    endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
+    Endpoint, EndpointId, RelayUrl,
+    endpoint::{Connection, RecvStream, SendStream, VarInt},
 };
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -66,11 +67,6 @@ const MEMBERSHIP_POLL: Duration = Duration::from_secs(1);
 /// closes the companion when it hears back, and closing discards data still
 /// in flight. The daemon's own deadline is longer than this.
 const DELIVERY_WAIT: Duration = Duration::from_secs(2);
-/// A restarted companion starts while the previous one still holds the lock
-/// and closes its endpoint, so the lock gets a short wait before it counts as
-/// held by another running companion.
-const LOCK_WAIT: Duration = Duration::from_secs(5);
-const LOCK_RETRY: Duration = Duration::from_millis(50);
 /// Connections that have not yet proven a grant. This budget is separate from
 /// the authenticated one so neither kind of traffic can starve the other.
 const MAX_PENDING_CONNECTIONS: usize = 8;
@@ -169,83 +165,11 @@ impl Options {
     }
 }
 
-async fn open_identity(state_dir: &Path) -> Result<(SecretKey, fs::File)> {
-    let mut builder = fs::DirBuilder::new();
-    builder.mode(0o700).recursive(true).create(state_dir)?;
-    let metadata = state_dir.symlink_metadata()?;
-    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-        return Err("iroh state directory must be a private directory".into());
-    }
-
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(state_dir.join("serve.lock"))?;
-    lock_within(&lock, LOCK_WAIT)
-        .await
-        .map_err(|error| format!("lock iroh state directory: {error}"))?;
-    let key_path = state_dir.join("secret.key");
-    match key_path.symlink_metadata() {
-        Ok(metadata) => {
-            if !metadata.is_file()
-                || metadata.permissions().mode() & 0o077 != 0
-                || metadata.len() != 32
-            {
-                return Err("invalid private iroh key file".into());
-            }
-            let bytes: [u8; 32] = fs::read(key_path)?
-                .try_into()
-                .map_err(|_| "invalid iroh key")?;
-            Ok((SecretKey::from_bytes(&bytes), lock))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let key = SecretKey::generate();
-            let pending_path = state_dir.join("secret.key.tmp");
-            match fs::remove_file(&pending_path) {
-                Ok(()) => (),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error.into()),
-            }
-            let mut pending = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&pending_path)?;
-            pending.write_all(&key.to_bytes())?;
-            pending.sync_all()?;
-            fs::rename(pending_path, key_path)?;
-            fs::File::open(state_dir)?.sync_all()?;
-            Ok((key, lock))
-        }
-        Err(error) => Err(error.into()),
-    }
-}
-
-/// Takes the lock, retrying while another process holds it until `wait` ends.
-async fn lock_within(file: &fs::File, wait: Duration) -> std::result::Result<(), fs::TryLockError> {
-    let deadline = Instant::now() + wait;
-    loop {
-        match file.try_lock() {
-            Err(fs::TryLockError::WouldBlock) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    return Err(fs::TryLockError::WouldBlock);
-                }
-                time::sleep(LOCK_RETRY.min(deadline - now)).await;
-            }
-            result => return result,
-        }
-    }
-}
-
 pub async fn run() -> Result<()> {
     let options = Options::parse()?;
     let daemon = Arc::new(Daemon::from_env()?);
-    let (secret, _lock) = open_identity(&options.state_dir).await?;
-    let (endpoint, hub) = bind(&secret, &options.relay).await?;
+    let identity = Identity::open(&options.state_dir).await?;
+    let (endpoint, hub) = bind(&identity, &options.relay).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut commands = commands();
     let stop = async {
@@ -301,7 +225,7 @@ pub async fn run() -> Result<()> {
                         if let Some(replaced) = candidate.take() {
                             close(replaced.endpoint);
                         }
-                        candidate = start_move(&secret, tag, &relay, &shared).await;
+                        candidate = start_move(&identity, tag, &relay, &shared).await;
                     }
                     Some(Command::Commit(tag)) => {
                         if let Some(moved) = candidate.take_if(|moving| moving.tag == tag) {
@@ -380,13 +304,13 @@ struct Candidate {
 /// online, or that it could not be. Returns `None` after reporting a relay
 /// it cannot use.
 async fn start_move(
-    secret: &SecretKey,
+    identity: &Identity,
     tag: u64,
     relay: &str,
     shared: &Shared,
 ) -> Option<Candidate> {
     let bound = match parse_relay(relay) {
-        Ok(relay) => bind(secret, &relay)
+        Ok(relay) => bind(identity, &relay)
             .await
             .map(|(endpoint, hub)| (relay, endpoint, hub)),
         Err(error) => Err(error),
@@ -442,19 +366,13 @@ fn commands() -> tokio::sync::mpsc::UnboundedReceiver<Command> {
     receive
 }
 
-async fn bind(secret: &SecretKey, relay: &RelayUrl) -> Result<(Endpoint, Arc<loopback::Hub>)> {
+/// Browsers on this computer reach the endpoint through the hub.
+async fn bind(identity: &Identity, relay: &RelayUrl) -> Result<(Endpoint, Arc<loopback::Hub>)> {
     let hub = loopback::Hub::new();
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .add_custom_transport(hub.clone())
-        .secret_key(secret.clone())
-        .relay_mode(RelayMode::custom([relay.clone()]))
-        .alpns(vec![ALPN.to_vec()])
-        .transport_config(transport())
-        .bind()
-        .await?;
-    Ok((endpoint, hub))
+    let builder =
+        transport::listener(transport::via_relay(relay), ALPN).add_custom_transport(hub.clone());
+    Ok((identity.bind_with(builder).await?, hub))
 }
-
 #[cfg(test)]
 type DeliveryDeadline = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -580,17 +498,6 @@ impl Shared {
         self.stream_budget_full = Some(full);
         self
     }
-}
-
-/// A peer gets only the admission stream until it proves a grant, so an
-/// unauthenticated connection cannot make the transport buffer more.
-fn transport() -> QuicTransportConfig {
-    QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(VarInt::from_u32(1))
-        .max_concurrent_uni_streams(VarInt::from_u32(0))
-        // The protocol never uses application datagrams.
-        .datagram_receive_buffer_size(None)
-        .build()
 }
 
 impl Shared {
@@ -1372,13 +1279,12 @@ mod tests {
     use super::{
         Arrival, DELIVERY_WAIT, Daemon, Grant, Line, MAX_PROBLEM_BODY,
         MEMBERSHIP_TOLERATED_UNAVAILABLE, Membership, Pace, Roster, Shared, Slot, Slots,
-        grant_outcome, lock_within, read_limited,
+        grant_outcome, read_limited,
     };
     use proptest::prelude::*;
     use reqwest::StatusCode;
     use std::{
         collections::{HashMap, VecDeque},
-        fs,
         sync::Arc,
         time::Duration,
     };
@@ -1793,21 +1699,6 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::from_secs(1));
     }
 
-    fn lock_pair(name: &str) -> (fs::File, fs::File) {
-        let dir = std::env::temp_dir().join(format!("albedo-iroh-{name}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("serve.lock");
-        let open = || {
-            fs::OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-                .unwrap()
-        };
-        (open(), open())
-    }
-
     #[tokio::test(start_paused = true)]
     async fn default_delivery_deadline_waits_for_delivery_wait() {
         let (_retire, retiring) = watch::channel(None);
@@ -1815,31 +1706,5 @@ mod tests {
         let started = Instant::now();
         shared.delivery_deadline().await;
         assert_eq!(started.elapsed(), DELIVERY_WAIT);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn lock_waits_for_a_closing_companion() {
-        let (old, new) = lock_pair("closing");
-        old.try_lock().unwrap();
-        let started = Instant::now();
-        let closing = tokio::spawn(async move {
-            time::sleep(Duration::from_millis(175)).await;
-            drop(old);
-        });
-        lock_within(&new, Duration::from_secs(5)).await.unwrap();
-        closing.await.unwrap();
-        assert_eq!(started.elapsed(), Duration::from_millis(200));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn lock_held_by_a_running_companion_fails_after_the_wait() {
-        let (running, new) = lock_pair("running");
-        running.try_lock().unwrap();
-        let started = Instant::now();
-        assert!(matches!(
-            lock_within(&new, Duration::from_millis(200)).await,
-            Err(fs::TryLockError::WouldBlock)
-        ));
-        assert_eq!(started.elapsed(), Duration::from_millis(200));
     }
 }

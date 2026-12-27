@@ -1,7 +1,7 @@
 use std::{future::Future, time::Duration};
 
 use iroh::{
-    Endpoint, EndpointAddr, PublicKey, RelayMode, Signature,
+    Endpoint, EndpointAddr, PublicKey, Signature,
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use js_sys::{Error, Function, Promise, Uint8Array};
@@ -15,7 +15,7 @@ use crate::{
     ALPN, CHUNK_SIZE, Grant, Hello, HttpRequest, MAX_BODY, MAX_SOCKET_MESSAGE, Purpose, Request,
     Response, Result, SignIn, SocketKind, SocketMessage,
     pairing::{self, Host, Invitation, Refusal},
-    proof_message, protocol_refused, read_json, read_socket_message, write_json,
+    proof_message, protocol_refused, read_json, read_socket_message, transport, write_json,
     write_socket_message,
 };
 
@@ -187,16 +187,15 @@ async fn establish(
     local: Option<&loopback::Link>,
 ) -> JsResult<(Endpoint, Connection)> {
     let redeeming = matches!(&hello.purpose, Purpose::Pair { .. });
-    let builder = Endpoint::builder(presets::Minimal);
     let peer = EndpointAddr::new(host.endpoint_id);
     let (builder, address, timeout) = match local {
         Some(link) => (
-            builder.add_custom_transport(link.hub.clone()),
+            Endpoint::builder(presets::Minimal).add_custom_transport(link.hub.clone()),
             peer.with_addrs([iroh::TransportAddr::Custom(link.addr.clone())]),
             Duration::from_millis(500),
         ),
         None => (
-            builder.relay_mode(RelayMode::custom([host.relay.clone()])),
+            transport::via_relay(&host.relay),
             peer.with_relay_url(host.relay),
             CONNECT_TIMEOUT,
         ),

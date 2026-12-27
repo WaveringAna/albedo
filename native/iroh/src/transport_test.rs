@@ -13,7 +13,7 @@ use std::{
 
 use albedo_iroh::{
     ALPN, Grant, Hello, HttpRequest, Purpose, Request, Response, Result, SignIn, parse_relay,
-    proof_message, protocol_refused, read_json, write_json,
+    proof_message, protocol_refused, read_json, transport, write_json,
 };
 use iroh::{
     Endpoint, RelayMode, SecretKey,
@@ -28,9 +28,14 @@ use tokio::{
 
 use super::{
     Daemon, DeliveryDeadline, MAX_LONG_STREAMS_PER_CONNECTION, MAX_STREAMS_PER_CONNECTION, Shared,
-    Slots, transport,
+    Slots,
 };
 use crate::desktop::coding;
+
+async fn listener() -> Endpoint {
+    let local = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
+    transport::listener(local, ALPN).bind().await.unwrap()
+}
 
 pub const SIGNER: &str = "4f3c0a7b9e1d2c5f6a8b0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f7";
 pub const TOKEN: &str = "test-helper-token";
@@ -355,13 +360,7 @@ impl Companion {
         browser: QuicTransportConfig,
         configure: impl FnOnce(Shared, &Arc<watch::Sender<Option<u64>>>) -> Shared,
     ) -> Self {
-        let server = Endpoint::builder(presets::Minimal)
-            .relay_mode(RelayMode::Disabled)
-            .alpns(vec![ALPN.to_vec()])
-            .transport_config(transport())
-            .bind()
-            .await
-            .unwrap();
+        let server = listener().await;
         let address = server.addr();
         let (retire, retiring) = watch::channel(None);
         let retire = Arc::new(retire);
@@ -727,13 +726,7 @@ async fn admission(
     purpose: Purpose,
     proof: Proof,
 ) -> Grant {
-    let server = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .alpns(vec![ALPN.to_vec()])
-        .transport_config(transport())
-        .bind()
-        .await
-        .unwrap();
+    let server = listener().await;
     let client = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .bind()
@@ -1092,13 +1085,7 @@ async fn a_zstd_answer_crosses_the_companion_coded_and_decodes() {
 /// endpoint that takes up its connection, or, with `refuse`, turns it away
 /// like an arrival that finds the admission line full.
 async fn refused_protocol(alpn: &'static [u8], refuse: bool) -> bool {
-    let server = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::Disabled)
-        .alpns(vec![ALPN.to_vec()])
-        .transport_config(transport())
-        .bind()
-        .await
-        .unwrap();
+    let server = listener().await;
     let client = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
         .bind()

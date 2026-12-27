@@ -12,6 +12,7 @@ mod browser;
 pub mod pairing;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod property;
+pub mod transport;
 
 /// The protocol version, offered as the QUIC ALPN. The companion accepts only
 /// its own version, so a page and a companion from different builds fail the
