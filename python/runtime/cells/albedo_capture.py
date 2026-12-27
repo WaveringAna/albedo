@@ -62,17 +62,20 @@ def prune_spills(directory: str) -> None:
         if not prune_due(Path(directory) / ".pruned"):
             return
         with os.scandir(directory) as entries:
-            stale = [
-                entry.path
-                for entry in entries
-                if entry.is_file() and time.time() - entry.stat().st_mtime > SPILL_KEEP
-            ]
+            stale = [entry.path for entry in entries if expired(entry)]
     except OSError:
         STATE.spill_dir = None
         return
     for path in stale:
         with contextlib.suppress(OSError):
             Path(path).unlink()
+
+
+def expired(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_file() and time.time() - entry.stat().st_mtime > SPILL_KEEP
+    except OSError:  # a symlink loop, for one
+        return False
 
 
 def prune_due(stamp: Path) -> bool:

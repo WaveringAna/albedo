@@ -562,6 +562,7 @@ def test_pruning_scans_at_most_once_a_day(monkeypatch: pytest.MonkeyPatch) -> No
     os.utime(fresh, (clock[0], clock[0]))
     nested.mkdir()
     os.utime(nested, (1, 1))
+    (directory / "loop").symlink_to("loop")
     assert prunes()
     assert fresh.exists()
     assert nested.exists()
