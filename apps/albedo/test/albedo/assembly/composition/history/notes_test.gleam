@@ -16,7 +16,13 @@
 //// store needs albedo's core tables, which the extension's own test root does
 //// not have.
 
+import albedo/generated/sql/records/history/conversation_sql
+import albedo/records/history/conversation
+import albedo/records/history/history
+import albedo/records/storage/images
+import albedo/runtime/request/view
 import albedo/runtime/services/core_store
+import albedo/session/registry
 import albedo/support/store_fixture
 import albedo_ext_notes/extension as notes
 import albedo_ext_notes/generated/sql/extension_sql
@@ -29,9 +35,11 @@ import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/image_codec
 import albedo_sdk/note
+import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_sdk/transcript_codec
 import albedo_sdk/worktree
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -164,6 +172,7 @@ fn context(
       "",
       [],
     ),
+    prefix_revision: fn() { None },
   )
 }
 
@@ -679,4 +688,123 @@ pub fn notes_survive_more_output_in_the_same_turn_test() -> Nil {
     compact_once(ledger, layer, grown, [], "updated notes")
   assert list.contains(fresh, extra)
   assert compact_once(ledger, layer, grown, [], "again") == []
+}
+
+fn picture() -> types.Image {
+  let assert Ok(picture) = types.image("image/png", "iVBORw0KGgo=", 2, 2, 8)
+  picture
+}
+
+fn rewind(ledger: store.Store) -> Nil {
+  let assert Ok(_) =
+    history.rewind(ledger, [], "notes", "archive", 1, None, None)
+  Nil
+}
+
+fn shake(ledger: store.Store) -> Nil {
+  let assert Ok(_) =
+    images.shake(ledger, "notes", [types.image_identity(picture())], False)
+  Nil
+}
+
+fn fit(ledger: store.Store) -> Nil {
+  let assert Ok(scaled) =
+    types.stored_image("image/png", "scaled", 32, fn() { Error(Nil) }, 1, 1, 8)
+  let assert Ok(_) =
+    store.query(ledger, conversation_sql.commit_fits(
+      _,
+      "notes",
+      transcript_codec.pack_fit("scaled", "unscaled", scaled),
+      Some(0),
+      Some("provider"),
+    ))
+  Nil
+}
+
+fn deleted_and_back(ledger: store.Store) -> Nil {
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "CREATE TEMP TABLE kept AS SELECT * FROM compaction_notes",
+      [],
+    )
+  let assert Ok(Nil) = store.query(ledger, fn(db) { cleaner()(db, "notes") })
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "INSERT INTO compaction_notes SELECT * FROM kept",
+      [],
+    )
+  Nil
+}
+
+fn request(ledger: store.Store, layer: compaction.Notes) -> #(Bool, Bool) {
+  let reads = process.new_subject()
+  let assert Ok(entries) = conversation.load_sources(ledger, "notes")
+  let rows =
+    entries
+    |> list.map(fn(entry) {
+      transcript.Entry(..entry.entry, source: Some(entry.source))
+    })
+    |> row.history
+    |> result.unwrap([])
+  let assert Ok(apply) =
+    layer.read(
+      compaction.Context(
+        ..context(ledger, process.new_subject(), False, Never, [], ""),
+        canonical_prefix: Some(fn(_) {
+          process.send(reads, Nil)
+          Ok(rows)
+        }),
+        prefix_revision: fn() { view.prefix_revision(ledger, "notes", None) },
+      ),
+      rows,
+    )
+  let kept = [row.wrote(fold), ..rows]
+  let shown =
+    apply(compaction.Prepared(kept, Some(observation()), False, 1)).rows
+  #(shown != kept, process.receive(reads, 0) == Ok(Nil))
+}
+
+pub fn notes_are_read_again_once_their_rows_may_have_changed_test() -> Nil {
+  let rows = [
+    types.UserImage("q1", [picture()]),
+    types.Assistant("a1"),
+    types.User("q2"),
+    types.Assistant("a2"),
+  ]
+  use #(change, after) <- list.each([
+    #(fn(_) { Nil }, #(True, False)),
+    #(rewind, #(False, True)),
+    #(shake, #(False, True)),
+    #(fit, #(True, True)),
+    #(deleted_and_back, #(True, True)),
+  ])
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = registry.initialise_core(ledger)
+  let assert Ok(Nil) = store_fixture.publish_defaults(ledger, ["notes"])
+  let assert Ok(Nil) =
+    store_fixture.write(
+      ledger,
+      "INSERT INTO sessions(id, cwd, model, protocol) VALUES('notes', '/tmp', 'model', 'chat_completions')",
+      [],
+    )
+  let assert Ok(_) =
+    conversation.commit_from(
+      ledger,
+      "notes",
+      rows,
+      session_info.Idle,
+      Some("provider"),
+    )
+  let assert Ok(Nil) =
+    storage.query(
+      storage.new(ledger, "notes", notes.tables),
+      extension_sql.initialise_schema,
+    )
+  let assert [_] =
+    compact_once(ledger, layer(), rows, list.drop(rows, 2), "notes.")
+  request(ledger, layer()) |> should.equal(#(True, True))
+  change(ledger)
+  request(ledger, layer()) |> should.equal(after)
 }

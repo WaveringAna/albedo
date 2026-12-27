@@ -9,6 +9,7 @@ import albedo_ext_notes/generated/sql/extension_sql
 import albedo_ext_notes/transfer
 import albedo_model as types
 import albedo_model/size
+import albedo_process/memo
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row
 import albedo_sdk/extension
@@ -33,6 +34,8 @@ const default_budget_tokens = 2000
 
 /// The window assumed for chunking when no catalog or setting names one.
 const unknown_window_tokens = 200_000
+
+const remembered_ms = 86_400_000
 
 pub type Config {
   Config(budget_tokens: Int)
@@ -150,6 +153,7 @@ fn forget_session(
   db: sqlight.Connection,
   session: String,
 ) -> Result(Nil, String) {
+  memo.remove(checked(), session)
   use present <- result.try(extension_sql.has_notes_table(db: db))
   case present {
     [1] -> extension_sql.delete_session(db: db, session: session)
@@ -195,22 +199,35 @@ fn read(
       cut.users,
       option.unwrap(option.map(saved, fn(saved) { saved.cut.users }), 0),
     )
-  use canonical <- result.try(case context.canonical_prefix {
-    Some(read) -> read(users)
-    None -> Ok(before_user(history, users, []))
+  let line = remembered_line(context, evicted, saved)
+  let known =
+    line != None
+    && option.from_result(memo.get(checked(), context.session)) == line
+  use canonical <- result.try(case known, context.canonical_prefix {
+    True, _ -> Ok([])
+    False, Some(read) -> read(users)
+    False, None -> Ok(before_user(history, users, []))
   })
   let saved =
     option.then(saved, fn(saved) {
       let prefix =
         list.take(before_user(canonical, saved.cut.users, []), saved.rows)
       case
-        list.length(prefix) == saved.rows
-        && covering(prefix, saved.cut, saved.text) == saved.digest
+        known
+        || {
+          list.length(prefix) == saved.rows
+          && covering(prefix, saved.cut, saved.text) == saved.digest
+        }
       {
         True -> Some(saved)
         False -> None
       }
     })
+  case line, saved, known {
+    Some(line), Some(_), False ->
+      memo.put_for(checked(), context.session, line, remembered_ms)
+    _, _, _ -> Nil
+  }
   use #(saved, failure) <- result.try(case evicted {
     [] -> Ok(#(saved, None))
     _ -> refresh(config, context, history, evicted, canonical, cut, saved)
@@ -490,4 +507,27 @@ fn save(
     digest: Some(int.to_string(saved.rows) <> ":" <> saved.digest),
     text: saved.text,
   ))
+}
+
+fn checked() -> memo.Memo(String) {
+  memo.new("notes/checked", decode.string)
+}
+
+fn remembered_line(
+  context: compaction.Context,
+  evicted: List(compaction.Row),
+  saved: Option(Saved),
+) -> Option(String) {
+  // before the rows, or a change in between would go unnoticed
+  case evicted, saved, context.prefix_revision() {
+    [], Some(saved), Some(revision) ->
+      Some(
+        compaction.fingerprint(#(
+          saved,
+          storage.owner(context.storage),
+          revision,
+        )),
+      )
+    _, _, _ -> None
+  }
 }

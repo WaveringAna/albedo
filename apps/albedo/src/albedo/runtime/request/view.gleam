@@ -3,6 +3,7 @@
 
 import albedo/assembly/composition/composition
 import albedo/assembly/composition/selection
+import albedo/records/history/conversation
 import albedo/records/storage/sessions/session_configuration
 import albedo/runtime/request/clip_cost
 import albedo/runtime/request/route as request_route
@@ -96,6 +97,7 @@ pub fn scoped(
             )
           }),
           Some(canonical_prefix(ledger, prepared.id, history_upper, _)),
+          fn() { prefix_revision(ledger, prepared.id, history_upper) },
         )
       let layers = case strategy.notes {
         True -> extension.notes(enabled)
@@ -167,4 +169,19 @@ fn canonical_prefix(
     ),
   )
   row.history(list.reverse(acc.1))
+}
+
+/// an image fit changes earlier rows without moving this number
+@internal
+pub fn prefix_revision(
+  ledger: store.Store,
+  session: String,
+  upper: Option(Int),
+) -> Option(Int) {
+  case upper, conversation.fitted_from(ledger, session, 0) {
+    None, Ok(False) ->
+      conversation.prefix_revision(ledger, session, 9_223_372_036_854_775_807)
+      |> option.from_result
+    _, _ -> None
+  }
 }

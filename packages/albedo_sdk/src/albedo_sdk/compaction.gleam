@@ -239,6 +239,9 @@ pub type Context {
     sizing: Sizing,
     /// Stored inputs through the requested number of user messages.
     canonical_prefix: Option(fn(Int) -> Result(List(Row), String)),
+    /// Changes whenever the session's stored rows are rewritten. `None` when
+    /// the caller cannot say.
+    prefix_revision: fn() -> Option(Int),
   )
 }
 
