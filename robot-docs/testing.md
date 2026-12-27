@@ -341,8 +341,31 @@ concurrently. See [Gleam lint](gleam-lint.md) for optional review profiles.
 Run `test/quick.sh deslop` to check module boundaries and test timing. The
 [hygiene group](../test/quick.sh) runs the same
 [pinned deslop-please](../nix/packages/deslop-please.nix) locally and in
-[CI](../.tangled/workflows/checks.yml). Any finding or scanner error fails the
-gate.
+[CI](../.tangled/workflows/checks.yml). Scanner errors and findings outside the
+[Gleam baseline](../test/checks/deslop-gleam.allow) fail the gate. Other
+languages have no baseline.
+
+The Gleam scan starts at the repository root so imports resolve across local
+packages. Generated bindings are excluded. `deslop-please --lang gleam --json`
+lists their paths under `ignored_generated`. Pass `--include-generated` to check
+them too. Run `deslop-please --lang gleam` to include existing findings. After
+fixing one, run
+`deslop-please --lang gleam --update-allow test/checks/deslop-gleam.allow` and
+check the diff. Remove resolved entries without admitting new findings.
+
+Review each baseline entry against the behavior it protects:
+
+- A clock can be the subject of a test. Keep deadline, pacing and negative
+  assertions. Prefer a signal over a sleep when waiting for a positive result.
+  See [test sleeps](gleam-lint.md#test-sleep-rule).
+- A field update can be a provider override or a separate actor transition.
+  Share transitions that must agree on ordering, not individual field setters.
+- A cycle between directories is not a cycle between Gleam imports. Check the
+  actual edges against the layer rules. Recursive syntax walks also show up as
+  tangles.
+- Size and export counts are review prompts. Preserve public SDK imports and the
+  direct children of `extensions/` and `packages/` that
+  [package discovery](../test/packages.py) expects.
 
 The [runner](../test/checks/deslop.sh) checks the working tree. It scans Python
 from both the repository and kernel roots, each Go module and JS package
