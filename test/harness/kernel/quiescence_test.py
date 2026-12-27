@@ -18,12 +18,16 @@ import shlex
 import socket
 import tempfile
 import threading
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+import albedo_cells
 import albedo_quiescence
 import hypothesis_profiles
 from kernel_owner_support import Kernel
@@ -146,6 +150,17 @@ def test_internal_threads_and_descriptors_never_pin_a_kernel() -> None:
         assert not quiescence.ready()
         internal = ({worker}, {link.fileno()})
         assert quiescence.ready()
+
+
+def test_a_kernel_that_is_not_quiet_waits_for_the_next_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timers: list[Callable[[], None]] = []
+    loop = SimpleNamespace(call_later=lambda _delay, ask: timers.append(ask))
+    monkeypatch.setattr(albedo_cells, "LOOP", loop)
+    monkeypatch.setattr(albedo_cells, "send", lambda _frame: None)
+    albedo_cells.refresh_work()
+    assert timers == [albedo_cells.refresh_work]
 
 
 # A cua-driver that answers MCP over stdio and runs until its stdin closes.

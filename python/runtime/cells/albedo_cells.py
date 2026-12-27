@@ -145,7 +145,6 @@ class _State:
     native_fd: int = -1
     death_fd: int | None = None
     shutting_down: bool = False
-    recheck: asyncio.TimerHandle | None = None
 
 
 STATE = _State()
@@ -1369,11 +1368,6 @@ def own_resources() -> tuple[set[threading.Thread], set[int]]:
     return threads, descriptors | NAMESPACE.descriptors()
 
 
-def recheck_work() -> None:
-    STATE.recheck = None
-    publish_work()
-
-
 def publish_work() -> None:
     quiet = STATE.quiescence is not None and STATE.quiescence.ready()
     bg_cells = BACKGROUNDED.live()
@@ -1386,10 +1380,6 @@ def publish_work() -> None:
         for e in bg_cells
     )
     observation = (len(CELL_TASKS), quiet, albedo_memory.bloated(), bg_key)
-    if not quiet and not CELL_TASKS and STATE.recheck is None:
-        # A finishing cell's own task and timer thread are still unwinding;
-        # sample again soon instead of waiting for the periodic refresh.
-        STATE.recheck = LOOP.call_later(0.05, recheck_work)
     if observation != STATE.last_work:
         STATE.last_work = observation
         send(

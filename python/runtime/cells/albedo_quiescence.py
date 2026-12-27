@@ -75,7 +75,7 @@ class Quiescence:
             timer not in self.timers
             and not timer.cancelled()
             and getattr(getattr(timer, "_callback", None), "__name__", "")
-            not in ("refresh_work", "recheck_work")
+            != "refresh_work"
             for timer in timers
         )
 
