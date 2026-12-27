@@ -7,9 +7,9 @@
 //// past their limit. Each case runs the route's own projection and
 //// continuation tokens over an in-memory store, so no daemon is needed.
 
-import albedo/history/conversation
-import albedo/http/http_transcript.{type Cursor, Cursor}
-import albedo/storage/core_store
+import albedo/http/sessions/http_transcript.{type Cursor, Cursor}
+import albedo/records/history/conversation
+import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo_model as types
 import albedo_model/replay

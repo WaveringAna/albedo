@@ -19,14 +19,14 @@
 //// the check load-sensitive. The queues are ETS rows, so a private bus shows
 //// them exactly, step by step, in process.
 
-import albedo/observation/bus_queues.{type Bus, type Subscription}
+import albedo/platform/bus/bus_queues.{type Bus, type Subscription}
+import albedo/records/storage/transcript/transcript_text
+import albedo/runtime/services/core_store
 import albedo/session/registry
-import albedo/session/session_collection
-import albedo/storage/core_store
-import albedo/storage/transcript_text
-import albedo/support/poll
+import albedo/session/registry/session_collection
 import albedo/support/store_fixture
 import albedo_property
+import albedo_property/poll
 import albedo_sdk/store
 import albedo_sqlite
 import gleam/dict.{type Dict}

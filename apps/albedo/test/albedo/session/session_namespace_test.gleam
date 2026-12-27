@@ -3,7 +3,7 @@
 //// would almost never go; lost retained output and failed saves still keep it.
 
 import albedo/kernel as python
-import albedo/session/session_namespace
+import albedo/session/history/session_namespace
 import gleam/option.{None, Some}
 
 fn saved(

@@ -12,12 +12,12 @@
 //// messages, on the in-process harness. Only an in-process test can hold
 //// these owners at a chosen point.
 
-import albedo/history/conversation
+import albedo/observation/session_activity
+import albedo/records/history/conversation
+import albedo/records/storage/sessions/session_configuration
+import albedo/records/storage/sessions/session_workspace
 import albedo/runtime
 import albedo/session
-import albedo/session/session_activity
-import albedo/session/session_configuration
-import albedo/session/session_workspace
 import albedo/session/stall_support as stall
 import albedo/support/turn_harness as h
 import albedo_model as types
@@ -161,9 +161,9 @@ pub fn status_reads_wait_out_a_busy_runtime_test_() -> albedo_property.Timed {
       result_ok(session.status_read(harness.session)),
     ))
   })
-  // nolint: albedo_test_sleep -- Hold stalled actor past session.read_timeout_ms to verify read timeout.
-  process.sleep(session.read_timeout_ms + 1000)
+  let early = process.receive(reads, session.read_timeout_ms + 1000)
   stall.resume(pid)
+  assert early == Error(Nil)
   let assert Ok(first) = process.receive(reads, 30_000)
   let assert Ok(second) = process.receive(reads, 30_000)
   assert first.1 && second.1

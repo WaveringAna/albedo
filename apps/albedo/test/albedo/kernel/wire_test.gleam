@@ -4,7 +4,7 @@
 //// brackets outside strings, and E2E would need a reply built to the exact
 //// boundary to notice an off-by-one or a string it misreads.
 
-import albedo/kernel/wire
+import albedo/kernel/protocol/wire
 import gleam/dynamic/decode
 import gleam/json
 import gleam/string

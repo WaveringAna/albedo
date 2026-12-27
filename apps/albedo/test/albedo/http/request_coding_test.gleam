@@ -1,7 +1,7 @@
 //// `http_coding.decode` refuses truncated, trailing, oversized, and
 //// undeclared-size zstd bodies instead of reading them in part.
 
-import albedo/http/http_coding.{Gzip, Malformed, TooLarge, Zstd}
+import albedo/http/transport/http_coding.{Gzip, Malformed, TooLarge, Zstd}
 import gleam/bit_array
 import gleam/dynamic.{type Dynamic}
 

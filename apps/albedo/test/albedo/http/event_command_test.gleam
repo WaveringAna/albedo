@@ -10,7 +10,7 @@
 //// The parser is pure, so generated frames replace the end-to-end cases that
 //// sent a few of them over a socket.
 
-import albedo/http/event_command.{
+import albedo/http/events/event_command.{
   CollectionTarget, Ping, SessionTarget, Stop, Subscribe,
 }
 import albedo_property

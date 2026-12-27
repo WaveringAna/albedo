@@ -7,13 +7,13 @@
 
 import albedo/kernel as python
 import albedo/kernel/driver
-import albedo/kernel/environment
-import albedo/kernel/process_probe.{
+import albedo/kernel/process/process_probe.{
   type Sample, Halted, Live, Unsampled, Vanished,
 }
-import albedo/kernel/recovery
-import albedo/kernel/termination
-import albedo/kernel/wedge
+import albedo/kernel/process/recovery
+import albedo/kernel/process/termination
+import albedo/kernel/process/wedge
+import albedo/platform/host/environment
 import albedo/runtime/state as runtime_state
 import albedo_property
 import gleam/dict

@@ -1,7 +1,7 @@
-import albedo/history/conversation
+import albedo/records/history/conversation
+import albedo/records/storage/images as stored_images
 import albedo/runtime
-import albedo/runtime/media_copies
-import albedo/storage/images as stored_images
+import albedo/runtime/request/media_copies
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo_env

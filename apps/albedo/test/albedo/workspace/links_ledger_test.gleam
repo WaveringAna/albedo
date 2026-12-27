@@ -7,7 +7,7 @@
 //// The model is a partition of four workspaces and, for each, how many
 //// times its group has changed.
 
-import albedo/history/conversation
+import albedo/records/history/conversation
 import albedo/runtime
 import albedo_ext_links/ledger.{AlreadyLinked, Changed, MemberNotLinked}
 import albedo_property

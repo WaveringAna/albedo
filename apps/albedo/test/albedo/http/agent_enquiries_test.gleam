@@ -4,17 +4,17 @@
 //// agent, or a model picker that started an agent it had already heard
 //// from or opened a sign-in, shows in what the peer was sent.
 
-import albedo/acp_client/enquiry
-import albedo/acp_client/offers
-import albedo/http/http_agent_enquiries
+import albedo/agent/acp_client/enquiry
+import albedo/agent/acp_client/offers
+import albedo/http/connections/http_agent_enquiries
+import albedo/platform/settings/settings
 import albedo/runtime
-import albedo/session/session_provider
-import albedo/settings/settings
+import albedo/session/history/session_provider
 import albedo/support/agent_peer
-import albedo/support/poll
 import albedo/support/scratch
 import albedo_file
 import albedo_property
+import albedo_property/poll
 import albedo_protect
 import albedo_sdk/profiles
 import gleam/bit_array

@@ -6,14 +6,14 @@
 //// resource process itself ends, or survives, as the ownership contract
 //// requires. E2E cannot kill the runtime or a scheduler worker at a gate.
 
-import albedo/composition/extensions
-import albedo/composition/selection
+import albedo/assembly/composition/extensions
+import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/kernel/link
 import albedo/runtime
 import albedo/runtime/admission
 import albedo/runtime/boot
-import albedo/runtime/kernels
+import albedo/runtime/boot/kernels
 import albedo/runtime/ownership_support
 import albedo/runtime/state as runtime_state
 import albedo/session/session_fixture

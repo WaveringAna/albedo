@@ -13,7 +13,7 @@ import gleam/list
 import gleam/string
 
 /// Runs the Erlang expression `call`, such as
-/// `'albedo@settings@settings_update_test':isolated()`, in a new VM that
+/// `'albedo@platform@settings@settings_update_test':isolated()`, in a new VM that
 /// shares this VM's code path, with `environment` added to its
 /// environment. Fails the test with the VM's output when `call` raises or
 /// the VM goes silent for 30 seconds, and prints its output on failure.

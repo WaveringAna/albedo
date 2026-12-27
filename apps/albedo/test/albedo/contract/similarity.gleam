@@ -7,8 +7,8 @@
 //// so the property sends each batch of generated pairs to
 //// `test/contract/similarity.py` and compares the answers.
 
+import albedo/agent/model_loop/similarity
 import albedo/contract/peer.{type Peer}
-import albedo/model_loop/similarity
 import albedo_property
 import gleam/dynamic/decode
 import gleam/float

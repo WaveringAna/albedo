@@ -8,15 +8,16 @@
 //// can stop the actor and start a new one on the same store. Nothing here
 //// is a fake of the unit under test: only the provider is scripted.
 
-import albedo/composition/extensions
-import albedo/history/conversation
-import albedo/lifecycle/host_memory
+import albedo/assembly/composition/extensions
+import albedo/observation/session_activity
+import albedo/platform/host/host_memory
+import albedo/records/history/conversation
+import albedo/records/storage/operations
+import albedo/records/storage/submission
 import albedo/runtime
 import albedo/session
-import albedo/session/session_activity
+import albedo/session/actor/coordinator
 import albedo/session/session_fixture
-import albedo/session/turn
-import albedo/storage/operations
 import albedo/support/scratch
 import albedo_clock
 import albedo_file
@@ -538,7 +539,7 @@ fn boot(
       None,
     )
   let assert Ok(_) = conversation.create(runtime.ledger(host), info)
-  let assert Ok(worker) = session.start(host, info, home)
+  let assert Ok(worker) = coordinator.start(host, info, home)
   Harness(host, home, workspace, id, script, worker)
 }
 
@@ -588,7 +589,7 @@ pub fn restart(harness: Harness) -> Harness {
 pub fn reopen(harness: Harness) -> Harness {
   let assert Ok(info) =
     history.get(storage.host(runtime.ledger(harness.host)), harness.id)
-  let assert Ok(worker) = session.start(harness.host, info, harness.home)
+  let assert Ok(worker) = coordinator.start(harness.host, info, harness.home)
   Harness(..harness, session: worker)
 }
 
@@ -634,14 +635,18 @@ pub fn tiers(harness: Harness) -> List(Option(String)) {
 
 /// Send a person's message, as `PUT /sessions/{id}/inputs/{input}` does.
 pub fn say(harness: Harness, text: String) -> String {
-  say_from(harness, text, turn.Chat)
+  say_from(harness, text, submission.Chat)
 }
 
 /// Send a message from `source`, such as a scheduled prompt.
-pub fn say_from(harness: Harness, text: String, source: turn.Source) -> String {
+pub fn say_from(
+  harness: Harness,
+  text: String,
+  source: submission.Source,
+) -> String {
   let input = uuid_v7()
   let submission =
-    turn.Submission(
+    submission.Submission(
       text,
       text,
       "harness",

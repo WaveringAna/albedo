@@ -1,8 +1,8 @@
 //// Emit the model tool reference using the shipped extension registry.
 
-import albedo/composition/extensions
-import albedo/kernel/base
-import albedo/storage/core_store
+import albedo/assembly/composition/extensions
+import albedo/kernel/commands/base
+import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo_ext_agents/extension as agents
 import albedo_ext_discord/extension as discord
@@ -28,7 +28,7 @@ pub fn main() -> Nil {
     "# Model tools
 
 Every session has the `python` tool. Call extension bindings inside a Python cell. The remaining sections cover the
-[shipped extensions](../apps/albedo/src/albedo/composition/extensions.gleam)
+[shipped extensions](../apps/albedo/src/albedo/assembly/composition/extensions.gleam)
 in alphabetical order. A session sees the contributions of its active
 extensions. The tool schema uses the OpenAI Responses wire format.
 

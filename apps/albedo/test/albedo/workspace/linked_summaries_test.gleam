@@ -7,10 +7,10 @@
 //// recipient or outlive its caller, and a link made while a session
 //// prepares must never leave it publishing the group it read before.
 
-import albedo/composition/extensions
+import albedo/assembly/composition/extensions
 import albedo/runtime
+import albedo/runtime/services/linked_summaries
 import albedo/session/session_fixture
-import albedo/workspace/linked_summaries
 import albedo_clock
 import albedo_ext_links
 import albedo_ext_links/ledger as albedo_ext_links_ledger

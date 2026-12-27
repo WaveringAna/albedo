@@ -4,9 +4,9 @@
 //// in-process test can send, and read the held actors' mailboxes.
 
 import albedo/session
-import albedo/support/poll as test_poll
 import albedo_clock
 import albedo_process/actor_call
+import albedo_property/poll as test_poll
 import albedo_protect
 import albedo_sdk/store.{type Store}
 import gleam/dynamic.{type Dynamic}

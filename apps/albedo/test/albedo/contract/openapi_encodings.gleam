@@ -9,12 +9,12 @@
 //// The validation is the Go end-to-end contract's own
 //// (`cli/internal/testutil/testwire`), run once per batch in one process.
 
-import albedo/commands/shell_commands
 import albedo/contract/peer.{type Peer}
-import albedo/history/projection as history_projection
 import albedo/observation/events
-import albedo/session/session_activity
-import albedo/storage/operations
+import albedo/observation/session_activity
+import albedo/records/commands/shell_commands
+import albedo/records/history/projection as history_projection
+import albedo/records/storage/operations
 import albedo_model as types
 import albedo_property
 import gleam/bit_array

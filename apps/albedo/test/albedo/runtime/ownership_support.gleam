@@ -6,16 +6,16 @@
 //// Messages read from another process's mailbox are matched by their Gleam
 //// type, so a change to that type recompiles this module with it.
 
-import albedo/composition/extensions
+import albedo/assembly/composition/extensions
 import albedo/kernel as python
 import albedo/kernel/driver
-import albedo/kernel/spare
+import albedo/kernel/process/spare
 import albedo/runtime
 import albedo/runtime/admission
 import albedo/runtime/state as runtime_state
-import albedo/support/poll as test_poll
 import albedo/support/scratch
 import albedo_clock
+import albedo_property/poll as test_poll
 import albedo_protect
 import gleam/dict
 import gleam/dynamic.{type Dynamic}

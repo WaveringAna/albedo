@@ -9,11 +9,11 @@
 //// that takes one, deletes one session, and checks that exactly its rows
 //// went. A new table is covered without anyone listing it here.
 
-import albedo/history/conversation
+import albedo/records/history/conversation
+import albedo/records/storage/mail
+import albedo/records/storage/sessions/family as daemon_family
 import albedo/runtime
-import albedo/session/family as daemon_family
 import albedo/session/registry
-import albedo/storage/mail
 import albedo_clock
 import albedo_model as types
 import albedo_sdk/session_info

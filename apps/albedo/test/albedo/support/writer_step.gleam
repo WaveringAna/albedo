@@ -7,9 +7,9 @@
 //// Each gate is its own coordinator. Test modules run in parallel, so a gate
 //// is never found by a registered name: two held at once would collide.
 
-import albedo/support/poll
 import albedo_clock
 import albedo_process
+import albedo_property/poll
 import albedo_sdk/store.{type Store}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode

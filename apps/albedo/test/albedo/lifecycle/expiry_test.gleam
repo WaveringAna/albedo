@@ -13,8 +13,8 @@
 //// originals go with their state file, and an archive with no state file
 //// goes on the same rule.
 
-import albedo/attachments/pastes
-import albedo/lifecycle/maintenance
+import albedo/records/attachments/pastes
+import albedo/session/registry/maintenance
 import albedo/support/scratch
 import albedo_file/info
 import albedo_property

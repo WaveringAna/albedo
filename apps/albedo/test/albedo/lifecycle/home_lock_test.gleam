@@ -1,8 +1,8 @@
 /// Concurrent ownership of one home conflicts with the one-daemon E2E harness.
 import albedo/lifecycle/server
-import albedo/support/poll
 import albedo/support/scratch
 import albedo_clock
+import albedo_property/poll
 import gleam/erlang/process
 import gleam/int
 import gleam/result

@@ -1,20 +1,21 @@
 //// Kernel ownership and timed-out execution state need nonflaky runtime-level probes.
 
-import albedo/composition/selection
+import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/kernel/driver
 import albedo/kernel/link
-import albedo/refusal
+import albedo/platform/refusal
 import albedo/runtime
 import albedo/runtime/catalog as session_catalog
 import albedo/runtime/copy_support
 import albedo/runtime/state as runtime_state
 import albedo/session
+import albedo/session/actor/coordinator
 import albedo/session/session_fixture
-import albedo/support/poll
 import albedo/support/scratch
 import albedo_clock
 import albedo_property
+import albedo_property/poll
 import albedo_protect
 import albedo_sdk/extension
 import albedo_sdk/history
@@ -65,7 +66,7 @@ fn settled_memory(kernel: process.Pid, deadline: Int) -> Int {
           status == atom.to_dynamic(atom.create("waiting"))
           && function
           == as_dynamic(#(
-            atom.create("albedo@kernel@driver"),
+            atom.create("albedo@kernel@driver@owner"),
             atom.create("loop"),
             1,
           ))
@@ -493,7 +494,7 @@ pub fn blocked_preparations_leave_session_capture_responsive_test() -> Nil {
   session_fixture.create(host, "reader", home)
   let assert Ok(info) =
     history.get(storage.host(runtime.ledger(host)), "reader")
-  let assert Ok(reader) = session.start(host, info, home)
+  let assert Ok(reader) = coordinator.start(host, info, home)
   let #(outcome, completed) =
     capture_during_preparation(host, reader, requests, events)
   session.close(reader)

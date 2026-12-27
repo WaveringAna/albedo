@@ -11,7 +11,9 @@
 //// checked here over small pools whose sizes and idle times sit on the
 //// limits' boundaries and repeat.
 
-import albedo/lifecycle/reaper.{type Candidate, type Limits, Candidate, Limits}
+import albedo/kernel/process/reaper.{
+  type Candidate, type Limits, Candidate, Limits,
+}
 import albedo_property
 import gleam/int
 import gleam/list

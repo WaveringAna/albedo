@@ -1,9 +1,9 @@
 //// A daemon as the server hands extension services, over a runtime a test
 //// started.
 
-import albedo/kernel/jobs
+import albedo/kernel/commands/jobs
+import albedo/records/storage/inbox
 import albedo/runtime
-import albedo/session/inbox
 import albedo/workspace/locations
 import albedo/workspace/worktree
 import albedo_sdk/command

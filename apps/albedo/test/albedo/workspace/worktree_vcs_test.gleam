@@ -1,7 +1,7 @@
 //// runs worktree detection against real jj and git repos. a stub provider
 //// can't catch a mismatch with what they really write (.jj/repo, --git-common-dir, porcelain).
 
-import albedo/storage/core_store
+import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo/workspace/local_run
 import albedo/workspace/worktree

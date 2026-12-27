@@ -10,9 +10,9 @@
 //// strings run through the validators in `http_iroh`, which are pure.
 
 import albedo/http/http_iroh
-import albedo/lifecycle/iroh
-import albedo/lifecycle/iroh_relay
-import albedo/lifecycle/pairing
+import albedo/http/iroh/iroh
+import albedo/http/iroh/iroh_relay
+import albedo/http/iroh/pairing
 import albedo_property
 import gleam/bit_array
 import gleam/bytes_tree
