@@ -262,35 +262,36 @@ fn resolve(
   // `count` stays None: the ChatGPT backend a Codex sign-in token reaches has
   // no count endpoint; `/responses/input_tokens` belongs to the OpenAI API,
   // which that token is not issued for.
-  let upstream =
-    rotation.upstream(
-      base_url,
-      types.Responses,
-      profile_pool_with_fast(
-        context.home,
-        context.session,
-        context.profile,
-        context.fast,
-        context.cyber_access,
-        // The ChatGPT backend names no charge.
-        fn(client, request, on_event) {
-          catalog.lookup(context.home, base_url, request.model)
-          |> extension.within_listed_efforts(request, _)
-          |> wire.stream(client, _, on_event)
-        },
-      ),
-      connection,
-      fn(client, error, summary) {
-        case error {
-          types.Refused(types.RateLimited(_), ..) ->
-            option.map(summary, limit_message)
-          types.Refused(types.CredentialRejected, ..) ->
-            Some("ChatGPT sign-in was revoked; run /login")
-          _ -> profile_failure(context.home, context.profile, client, error)
-        }
+  rotation.configured(
+    base_url,
+    types.Responses,
+    profile_pool_with_fast(
+      context.home,
+      context.session,
+      context.profile,
+      context.fast,
+      context.cyber_access,
+      // The ChatGPT backend names no charge.
+      fn(client, request, on_event) {
+        catalog.lookup(context.home, base_url, request.model)
+        |> extension.within_listed_efforts(request, _)
+        |> wire.stream(client, _, on_event)
       },
-      account_label,
-      types.ImageLimits(
+    ),
+    connection,
+    fn(client, error, summary) {
+      case error {
+        types.Refused(types.RateLimited(_), ..) ->
+          option.map(summary, limit_message)
+        types.Refused(types.CredentialRejected, ..) ->
+          Some("ChatGPT sign-in was revoked; run /login")
+        _ -> profile_failure(context.home, context.profile, client, error)
+      }
+    },
+    account_label,
+    rotation.Features(
+      ..rotation.defaults(),
+      images: types.ImageLimits(
         types.max_image_edge,
         None,
         types.openai_vision,
@@ -302,10 +303,11 @@ fn resolve(
         types.max_clip_bytes,
         types.full_fidelity,
       ),
-    )
-  // The ChatGPT backend answers `Unsupported parameter: max_output_tokens`
-  // and applies its own ceiling.
-  extension.Upstream(..upstream, output: extension.ProviderCeiling)
+      // The ChatGPT backend answers `Unsupported parameter: max_output_tokens`
+      // and applies its own ceiling.
+      output: extension.ProviderCeiling,
+    ),
+  )
 }
 
 pub type Connection {
@@ -408,29 +410,11 @@ fn request_for_mode(
   request: types.Request,
   fast: Bool,
 ) -> Result(types.Request, types.Error) {
-  use <- bool.lazy_guard(when: !fast, return: fn() {
-    Ok(
-      types.Request(
-        ..request,
-        options: types.Options(..request.options, service_tier: None),
-      ),
-    )
-  })
+  use model <- types.for_fast_mode(request, fast)
   case
-    catalog.fast_mode(
-      home,
-      client.connection.api_key,
-      client.account_id,
-      request.model,
-    )
+    catalog.fast_mode(home, client.connection.api_key, client.account_id, model)
   {
-    extension.FastAvailable(mode, _) ->
-      Ok(
-        types.Request(
-          ..request,
-          options: types.Options(..request.options, service_tier: Some(mode)),
-        ),
-      )
+    extension.FastAvailable(mode, _) -> Ok(mode)
     extension.FastUnavailable(reason) | extension.FastUnknown(reason) ->
       Error(types.InvalidRequest(
         "cannot use fast mode with selected ChatGPT account: " <> reason,

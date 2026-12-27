@@ -372,10 +372,10 @@ pub fn prepare(
       request.options,
     )
   let fingerprint = fingerprint(profile, base)
-  let thread =
-    thread(request.store, list.last(chain), profile, fingerprint, input)
   let sent =
-    types.Request(..base, options: types.Options(..request.options, thread:))
+    types.for_conversation(base, request.store, fn() {
+      previous_thread(list.last(chain), profile, fingerprint, input)
+    })
   let history = [
     chat.restored(chains.history(chain, outputs)),
     ..list.map(reads, response_input.replayed(_, outputs))
@@ -424,28 +424,23 @@ pub fn kept(prepared: Prepared, turn: types.Turn) -> chains.Response {
   chains.Response(..prepared.kept, thread: turn.thread, output: turn.output)
 }
 
-/// What the request asks of the provider's copy of the conversation: to
-/// continue the thread the chain's last response left, when it went to the
-/// same profile with the same `fingerprint` and the client adds no
-/// assistant turn the thread does not hold; else to start one. A response
-/// the client does not store keeps no thread.
-fn thread(
-  store: Bool,
+/// Continue only on the same profile with the same fingerprint, and only
+/// when the client adds no assistant turn the thread does not hold.
+fn previous_thread(
   last: Result(chains.Response, Nil),
   profile: String,
   fingerprint: String,
   input: List(response_input.Item),
-) -> Option(types.Thread) {
-  case store, last {
-    False, _ -> None
-    True, Ok(chains.Response(thread: Some(previous), ..) as last)
+) -> Option(String) {
+  case last {
+    Ok(chains.Response(thread: Some(previous), ..) as last)
       if last.profile == profile && last.fingerprint == fingerprint
     ->
       case list.any(input, response_input.says_assistant) {
-        True -> Some(types.StartThread)
-        False -> Some(types.ContinueThread(previous))
+        True -> None
+        False -> Some(previous)
       }
-    True, _ -> Some(types.StartThread)
+    _ -> None
   }
 }
 

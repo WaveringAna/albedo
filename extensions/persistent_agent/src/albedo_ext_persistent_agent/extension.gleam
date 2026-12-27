@@ -1513,18 +1513,10 @@ fn forming(
     forming_text(opening <> " until this note", recent, read),
     policy,
   ))
-  types.Request(
-    ..request,
-    input: list.append(request.input, [
-      types.User(note.wrap(memory_origin, text)),
-    ]),
-    max_output_tokens: Some(forming.output_cap(
-      request.max_output_tokens,
-      max_memory_tokens,
-    )),
-    // A longer prompt than the call it derives from leaves less room, which
-    // the route resolves for this request.
-    options: types.Options(..request.options, patient: False, output_room: None),
+  types.background_request(
+    request,
+    forming.output_cap(request.max_output_tokens, max_memory_tokens),
+    Some(types.User(note.wrap(memory_origin, text))),
   )
 }
 

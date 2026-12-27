@@ -252,10 +252,10 @@ fn ping_due(
 ) -> Warmer {
   let started = env.now()
   let request =
-    types.Request(
-      ..call.request,
-      max_output_tokens: Some(ping_budget(call.protocol, call.request.model)),
-      options: types.Options(..call.request.options, patient: False),
+    types.background_request(
+      call.request,
+      ping_budget(call.protocol, call.request.model),
+      None,
     )
   let outcome = handle.call(request, call.prefix)
   let warmer = Warmer(..warmer, pings: warmer.pings + 1)

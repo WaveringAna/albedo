@@ -81,17 +81,18 @@ fn resolve(
   )
   let pool = pool(context.home, context.profile, context.session, context.keys)
   use client <- result.map(pool.current())
-  let upstream = key_accounts.upstream(pool, client, explain)
   // Mistral streams Chat Completions but counts on its Responses endpoint,
   // `/v1/responses/input_tokens`, which takes the history as Responses input.
-  extension.Upstream(
-    ..upstream,
-    count: Some(key_accounts.count(
-      pool,
-      token_count.responses_endpoint(_, wire.refusal),
-      count.portable_responses_body,
-    )),
-  )
+  let features =
+    rotation.Features(
+      ..rotation.defaults(),
+      count: Some(key_accounts.count(
+        pool,
+        token_count.responses_endpoint(_, wire.refusal),
+        count.portable_responses_body,
+      )),
+    )
+  key_accounts.configured(pool, client, explain, features)
 }
 
 /// The profile's own key, pinned account or rotation, else the saved or

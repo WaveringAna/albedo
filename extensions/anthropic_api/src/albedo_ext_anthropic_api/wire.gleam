@@ -70,10 +70,10 @@ pub fn stream(
     None -> messages.inline
   }
   use mode <- thread.exchange(request.options.thread)
-  let options = types.Options(..request.options, thread: mode)
   use #(encoded_mode, exchange) <- result.try(encode(
     client,
-    types.Request(..request, options:),
+    request,
+    mode,
     uploaded,
     profile_headers,
     coding,
@@ -128,6 +128,7 @@ fn owner(client: albedo_openai.Client) -> String {
 fn encode(
   client: albedo_openai.Client,
   request: types.Request,
+  attempt: Option(types.Thread),
   uploaded: messages.Uploaded,
   profile_headers: List(#(String, String)),
   coding: Option(Coding),
@@ -139,11 +140,12 @@ fn encode(
     Error(types.InvalidRequest("Anthropic API key or baseUrl is invalid")),
   )
   use thinking_fields <- result.try(thinking.fields(request))
-  use #(mode, fields) <- result.try(messages.threaded_fields(
+  use #(mode, fields) <- result.try(messages.attempt_fields(
     request,
     Some(cache_ttl_seconds),
     Some(blocks_detail),
     uploaded,
+    attempt,
   ))
   let body =
     thinking_fields

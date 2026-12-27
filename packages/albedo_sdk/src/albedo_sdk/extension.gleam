@@ -541,6 +541,36 @@ pub fn with_albedo_default(info: ModelInfo) -> ModelInfo {
   }
 }
 
+/// `info` with `tokens` as its default window, as the model fact `fact` says.
+/// A larger window the catalog knows stays available once the user raises the
+/// cap, and `source` names the fact after the catalog.
+pub fn with_context_limit(
+  info: ModelInfo,
+  tokens: Int,
+  fact: String,
+) -> ModelInfo {
+  let ceiling = case info.max_context_tokens, info.context_tokens {
+    Some(max), Some(ctx) -> Some(int.max(max, ctx))
+    Some(max), None -> Some(max)
+    None, Some(ctx) -> Some(ctx)
+    None, None -> None
+  }
+  let max_context_tokens = case ceiling {
+    Some(max) if max > tokens -> Some(max)
+    _ -> None
+  }
+  let source = case info.source {
+    "" -> ""
+    source -> source <> "; "
+  }
+  ModelInfo(
+    ..info,
+    context_tokens: Some(tokens),
+    max_context_tokens:,
+    source: source <> fact,
+  )
+}
+
 pub type ModelCatalog {
   ModelCatalog(
     lookup: fn(String, Option(String)) -> Option(ModelInfo),
@@ -1133,7 +1163,7 @@ pub type McpServers {
 /// a home records a breaking one under it, and a daemon that finds a name it
 /// does not know refuses that home. Prefix it with the extension's name. When
 /// a breaking migration, or its whole extension, is removed, its name moves to
-/// `retired` in `albedo/storage/migrations`, so it stays known.
+/// `retired` in `albedo/records/storage/migrations`, so it stays known.
 pub type Migration {
   /// Applied immediately after the owning extension creates its tables, in
   /// the same transaction as its record when it is breaking.
@@ -1462,6 +1492,27 @@ pub fn unscoped(ledger: store.Store) -> storage.Storage {
   storage.host(ledger)
 }
 
+/// Host only. Run `tool` with the extension's storage handle bound to the
+/// session in the tool context, as `scoped` does for a contribution.
+pub fn scoped_tool(
+  tool: Tool,
+  extension: Extension,
+  ledger: store.Store,
+) -> Tool {
+  let scope = storage_of(extension, ledger)
+  Tool(
+    ..tool,
+    invoke: fn(context: Context, arguments) {
+      let storage = storage.bind(scope, context.session)
+      tool.invoke(Context(..context, storage:), arguments)
+    },
+    recover: fn(context: Context) {
+      let storage = storage.bind(scope, context.session)
+      tool.recover(Context(..context, storage:))
+    },
+  )
+}
+
 /// A contribution of `extension` whose tools and routes see its storage
 /// handle, bound to their context's session, as their context's `storage`,
 /// and whose routes see the capabilities it does not declare denied
@@ -1476,19 +1527,7 @@ pub fn scoped(
   let scope = storage_of(extension, ledger)
   Managed(
     ..value,
-    tools: list.map(value.tools, fn(tool) {
-      Tool(
-        ..tool,
-        invoke: fn(context: Context, arguments) {
-          let storage = storage.bind(scope, context.session)
-          tool.invoke(Context(..context, storage:), arguments)
-        },
-        recover: fn(context: Context) {
-          let storage = storage.bind(scope, context.session)
-          tool.recover(Context(..context, storage:))
-        },
-      )
-    }),
+    tools: list.map(value.tools, scoped_tool(_, extension, ledger)),
     routes: list.map(value.routes, fn(route) {
       let #(namespace, handle) = route
       #(namespace, fn(context: host.Context, method, arguments) {
@@ -2143,6 +2182,25 @@ pub fn python_module(
     tables: [],
     uses: [],
   )
+}
+
+/// A Python module with a settings section and its host route. Register the
+/// settings and route before loading the module's own contribution.
+pub fn configured_python_module(
+  name: String,
+  description: String,
+  module: String,
+  instructions: String,
+  requires: List(String),
+  declaration: settings.Declaration,
+  routes: List(Route),
+) -> Extension {
+  let python = python_module(name, description, module, instructions, requires)
+  Extension(..python, plugins: [
+    SettingsPlugin(declaration),
+    ToolPlugin(ToolContribution(..empty_tool_contribution, routes:)),
+    ..python.plugins
+  ])
 }
 
 /// Whether `extension` runs on `host`: extensions with no `PlatformPlugin`
@@ -3193,30 +3251,12 @@ pub fn model_info(
     )
   {
     None -> catalog
-    Some(entry) -> {
-      let ceiling = case info.max_context_tokens, info.context_tokens {
-        Some(max), Some(ctx) -> Some(int.max(max, ctx))
-        Some(max), None -> Some(max)
-        None, Some(ctx) -> Some(ctx)
-        None, None -> None
-      }
-      let max_context = case ceiling {
-        Some(max) if max > entry.context_tokens -> Some(max)
-        _ -> None
-      }
-      let source = case info.source {
-        "" -> ""
-        source -> source <> "; "
-      }
-      Some(
-        ModelInfo(
-          ..info,
-          context_tokens: Some(entry.context_tokens),
-          max_context_tokens: max_context,
-          source: source <> "context-limits (" <> entry.id <> ")",
-        ),
-      )
-    }
+    Some(entry) ->
+      Some(with_context_limit(
+        info,
+        entry.context_tokens,
+        "context-limits (" <> entry.id <> ")",
+      ))
   }
 }
 
@@ -3237,31 +3277,25 @@ fn model_names(
   })
 }
 
-/// a remote list can wait on its first fetch, see `provider_model_names_ready`.
+/// The ids `listing` shows a picker, for the catalog named `owner`. A remote
+/// list can wait on its first fetch, see `provider_model_names_ready`.
 pub fn listed(owner: String, listing: Listing) -> List(String) {
-  read(owner, listing, None)
-}
-
-fn read(
-  owner: String,
-  listing: Listing,
-  keep: Option(List(String)),
-) -> List(String) {
   case listing {
     Unlisted -> []
     Local(ids) -> ids
     Remote(key, fetch, fallback) ->
       model_lists.ids(owner, key, network_context.carried(fetch), fallback)
-    Shown(listing, choices) -> pick(read(owner, listing, None), choices, keep)
+    Shown(listing, _) -> listed(owner, listing)
   }
 }
 
-fn pick(
-  ids: List(String),
-  choices: fn(List(String), List(String)) -> List(String),
-  keep: Option(List(String)),
-) -> List(String) {
-  option.map(keep, choices(ids, _)) |> option.unwrap(ids)
+/// `listed`, with a `Shown` list narrowed to its picker's choices
+/// and the ids in `keep`.
+fn chosen(owner: String, listing: Listing, keep: List(String)) -> List(String) {
+  case listing {
+    Shown(listing, choices) -> choices(listed(owner, listing), keep)
+    _ -> listed(owner, listing)
+  }
 }
 
 /// The remote list behind a provider and endpoint, with the catalog owning it.
@@ -3335,7 +3369,7 @@ pub fn provider_model_choices(
   keep: List(String),
 ) -> List(String) {
   provider_names(installed, provider, endpoint, keys, fn(owner, listing) {
-    read(owner, listing, Some(keep))
+    chosen(owner, listing, keep)
   })
 }
 
@@ -4001,6 +4035,55 @@ fn route_upstream(upstream: Upstream, route: route.Route) -> Upstream {
           network_context.with_route(route, fn() { files.delete(id) })
         },
       )
+    }),
+  )
+}
+
+/// Host only. Bind a model to a provider once. Count and stream must see
+/// the same readable input, but only streaming fills the output limit.
+pub fn bind_model(
+  upstream: Upstream,
+  info: Option(ModelInfo),
+  effort: Option(types.Effort),
+  limits: types.ImageLimits,
+  ceiling: fn() -> OutputCeiling,
+  copies: fn(List(types.Input)) -> List(types.Input),
+) -> Upstream {
+  let #(output, stream) = case upstream.output {
+    NoCeiling -> {
+      let bound = Upstream(..upstream, output: ceiling())
+      #(bound.output, fn(request, on_event) {
+        upstream.stream(as_sent(bound, request), on_event)
+      })
+    }
+    specified -> #(specified, upstream.stream)
+  }
+  let prepare = fn(input) { list.map(input, types.readable_input(limits, _)) }
+  let readable = fn(request: types.Request, input) {
+    types.Request(
+      ..request,
+      input: types.within_request_budget(copies(input), limits),
+    )
+  }
+  Upstream(
+    ..upstream,
+    model_info: info,
+    resolved_effort: effort,
+    images: limits,
+    output:,
+    stream: fn(request, on_event) {
+      stream(readable(request, prepare(request.input)), on_event)
+    },
+    count: option.map(upstream.count, fn(count) {
+      fn(request: types.Request) {
+        let input = prepare(request.input)
+        // Counting would send the clips a second time.
+        use <- bool.guard(
+          list.any(input, types.carries_clip),
+          Error(types.Unsupported("a request with clips is not counted")),
+        )
+        count(readable(request, input))
+      }
     }),
   )
 }

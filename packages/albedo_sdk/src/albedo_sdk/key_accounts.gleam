@@ -85,7 +85,17 @@ pub fn upstream(
   first: Connection,
   explain: fn(types.Error) -> Option(String),
 ) -> extension.Upstream {
-  rotation.upstream(
+  configured(pool, first, explain, rotation.defaults())
+}
+
+/// Like `upstream`, with the features of the selected provider route.
+pub fn configured(
+  pool: rotation.Pool(Connection),
+  first: Connection,
+  explain: fn(types.Error) -> Option(String),
+  features: rotation.Features,
+) -> extension.Upstream {
+  rotation.configured(
     first.client.base_url,
     first.client.protocol,
     pool,
@@ -104,7 +114,7 @@ pub fn upstream(
       }
     },
     fn(connection) { label(connection.account) },
-    types.any_images,
+    features,
   )
 }
 

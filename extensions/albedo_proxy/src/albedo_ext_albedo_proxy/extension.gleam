@@ -9,6 +9,7 @@ import albedo_openai
 import albedo_sdk/extension
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment.{type KeyEnvironment}
+import albedo_sdk/rotation
 import albedo_sdk/settings
 import gleam/bool
 import gleam/option.{type Option, None, Some}
@@ -98,21 +99,23 @@ fn resolve(
     )
   Some({
     use connection <- result.map(pool.current())
-    extension.Upstream(
-      ..key_accounts.upstream(pool, connection, explain),
-      images: types.ImageLimits(
-        types.max_image_edge,
-        None,
-        types.default_vision,
-        // The proxy takes the clips Chat Completions names on every route.
-        types.chat_audio,
-        False,
-        types.request_clip_budget,
-        types.max_clip_bytes,
-        types.full_fidelity,
-      ),
-      keeps_threads: True,
-    )
+    let features =
+      rotation.Features(
+        ..rotation.defaults(),
+        images: types.ImageLimits(
+          types.max_image_edge,
+          None,
+          types.default_vision,
+          // The proxy takes the clips Chat Completions names on every route.
+          types.chat_audio,
+          False,
+          types.request_clip_budget,
+          types.max_clip_bytes,
+          types.full_fidelity,
+        ),
+        keeps_threads: True,
+      )
+    key_accounts.configured(pool, connection, explain, features)
   })
 }
 

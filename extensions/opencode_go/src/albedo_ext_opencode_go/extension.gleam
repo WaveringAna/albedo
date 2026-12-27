@@ -115,28 +115,28 @@ fn resolve(
     )
   // `count` stays None: OpenCode Go publishes no token-count endpoint for its
   // Chat Completions, Responses or Messages routes.
-  let upstream =
-    rotation.upstream(
-      client.client.connection.base_url,
-      client.client.connection.protocol,
-      pool,
-      client,
-      fn(_, error, summary) { explain_marked(error, summary) },
-      fn(client) {
-        rotation.key_label(accounts.access(credentials.value(client.account)))
-      },
-      types.ImageLimits(
+  rotation.configured(
+    client.client.connection.base_url,
+    client.client.connection.protocol,
+    pool,
+    client,
+    fn(_, error, summary) { explain_marked(error, summary) },
+    fn(client) {
+      rotation.key_label(accounts.access(credentials.value(client.account)))
+    },
+    rotation.Features(
+      ..rotation.defaults(),
+      images: types.ImageLimits(
         ..types.any_images,
         media: wire.media(route),
         frame_rate: wire.frame_rate(route),
         clip_budget: wire.clip_budget,
       ),
-    )
-  // A model served on the Messages route caches only the prefixes a request
-  // marks; the gateway's other routes cache on their own.
-  extension.Upstream(..upstream, cache_marks: fn(request: types.Request) {
-    wire.cache_marks(route, request)
-  })
+      // A model served on the Messages route caches only the prefixes a request
+      // marks; the gateway's other routes cache on their own.
+      cache_marks: wire.cache_marks(route, _),
+    ),
+  )
 }
 
 pub type Connection {

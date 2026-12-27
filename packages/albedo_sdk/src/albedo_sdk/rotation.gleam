@@ -144,6 +144,32 @@ fn budget() -> Budget {
 /// Backoff when every account is briefly limited: about a minute in all.
 const waits = [4000, 8000, 15_000, 30_000]
 
+/// Features the provider declares when resolving a route. Runtime policy, such
+/// as the selected effort and catalog limits, applies after resolution.
+pub type Features {
+  Features(
+    images: types.ImageLimits,
+    output: extension.OutputCeiling,
+    cache_marks: fn(types.Request) -> List(types.CacheMark),
+    count: Option(fn(types.Request) -> Result(Int, types.Error)),
+    files: Option(extension.Files),
+    keeps_threads: Bool,
+  )
+}
+
+/// By default the runtime sets the output ceiling and the provider manages
+/// its own cache. The route has no count endpoint, file store or threads.
+pub fn defaults() -> Features {
+  Features(
+    images: types.any_images,
+    output: extension.NoCeiling,
+    cache_marks: fn(_) { [] },
+    count: None,
+    files: None,
+    keeps_threads: False,
+  )
+}
+
 /// An upstream that rotates through `pool` starting from `first`. `explain`
 /// is given the account the failing attempt went to, not necessarily `first`;
 /// `label` names the account that served, without naming its credential;
@@ -156,6 +182,27 @@ pub fn upstream(
   explain: fn(account, types.Error, Option(Limited)) -> Option(String),
   label: fn(account) -> String,
   images: types.ImageLimits,
+) -> extension.Upstream {
+  configured(
+    endpoint,
+    protocol,
+    pool,
+    first,
+    explain,
+    label,
+    Features(..defaults(), images:),
+  )
+}
+
+/// Like `upstream`, with the features of the selected provider route.
+pub fn configured(
+  endpoint: String,
+  protocol: types.Protocol,
+  pool: Pool(account),
+  first: account,
+  explain: fn(account, types.Error, Option(Limited)) -> Option(String),
+  label: fn(account) -> String,
+  features: Features,
 ) -> extension.Upstream {
   let slot = new_slot()
   extension.Upstream(
@@ -195,14 +242,14 @@ pub fn upstream(
         account -> Some(account)
       }
     },
-    fn(_) { [] },
-    images,
-    extension.NoCeiling,
-    None,
-    None,
-    None,
-    files: None,
-    keeps_threads: False,
+    cache_marks: features.cache_marks,
+    images: features.images,
+    output: features.output,
+    resolved_effort: None,
+    model_info: None,
+    count: features.count,
+    files: features.files,
+    keeps_threads: features.keeps_threads,
   )
 }
 

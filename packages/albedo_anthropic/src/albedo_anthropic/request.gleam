@@ -120,7 +120,7 @@ pub fn fields(
   ttl: Option(Int),
   detail_tag: Option(String),
 ) -> Result(List(#(String, Json)), Error) {
-  uploaded_prompt(request, ttl, detail_tag, inline, None)
+  attempt_fields(request, ttl, detail_tag, inline, None)
   |> result.map(fn(encoded) { encoded.1 })
 }
 
@@ -134,17 +134,19 @@ pub fn inline(_data: types.ImageData) -> Result(Json, Nil) {
   Error(Nil)
 }
 
-/// Messages fields for a route that supports threads, and the mode encoded.
+/// Encode the thread requested by the original call.
 pub fn threaded_fields(
   request: Request,
   ttl: Option(Int),
   detail_tag: Option(String),
   uploaded: Uploaded,
 ) -> Result(#(Option(types.Thread), List(#(String, Json))), Error) {
-  uploaded_prompt(request, ttl, detail_tag, uploaded, request.options.thread)
+  attempt_fields(request, ttl, detail_tag, uploaded, request.options.thread)
 }
 
-fn uploaded_prompt(
+/// Encode the thread mode for this attempt. A retry may replay the entire
+/// input even when the original request asked to continue a thread.
+pub fn attempt_fields(
   request: Request,
   ttl: Option(Int),
   detail_tag: Option(String),
