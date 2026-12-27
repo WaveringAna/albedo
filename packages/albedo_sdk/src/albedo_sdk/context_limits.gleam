@@ -23,22 +23,31 @@ pub type Entry {
   )
 }
 
-fn table() -> model_facts.Table(Entry) {
+pub fn table() -> model_facts.Table(Entry) {
   model_facts.section("context", entry_decoder())
 }
 
-pub fn lookup_endpoint(
-  extension: String,
-  endpoint: Option(String),
-  model: String,
+/// Prefer the serving route's window. A fallback catalog may attribute the
+/// same model to another extension, or return a different endpoint or ID.
+pub fn lookup(
+  entries: List(Entry),
+  route: #(String, Option(String), String),
+  catalog: #(String, Option(String), String),
 ) -> Option(Entry) {
-  model_facts.first(
-    table().entries,
-    fn(entry) { entry.match },
-    extension,
-    option.map(endpoint, model_facts.host) |> option.unwrap(""),
-    model,
-  )
+  let find = fn(identity) {
+    let #(extension, endpoint, model) = identity
+    model_facts.first(
+      entries,
+      fn(entry) { entry.match },
+      extension,
+      option.map(endpoint, model_facts.host) |> option.unwrap(""),
+      model,
+    )
+  }
+  case find(route) {
+    option.None if route != catalog -> find(catalog)
+    matched -> matched
+  }
 }
 
 pub fn entry_decoder() -> decode.Decoder(Entry) {

@@ -261,14 +261,8 @@ async function observeCompaction(
         );
     }
     validateReceipt(receipt);
-    const deadline = Date.now() + 200_000;
     let delay = 200;
     while (receipt.state === 'running') {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0)
-        throw new Error(
-          `Compaction ${action.id} is still unresolved. Retry to read the same action.`,
-        );
       if (!notified) {
         // A followed session announces the settled action. A slow poll still
         // catches an interruption that sends no notice, such as when the
@@ -277,7 +271,7 @@ async function observeCompaction(
         await new Promise<void>((resolve) => {
           const timer = setTimeout(
             resolve,
-            Math.min(followed ? FOLLOWED_COMPACTION_POLL : delay, remaining),
+            followed ? FOLLOWED_COMPACTION_POLL : delay,
           );
           wake = () => {
             clearTimeout(timer);

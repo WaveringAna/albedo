@@ -102,13 +102,15 @@ A `context` section has `tokens`, a window from 1 to 100,000,000:
 ```
 
 [`extension.model_info`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam)
-uses the first matching context entry as the model's default window. For a model
-absent from every catalog, the lookup matches the serving extension, endpoint
-host, and requested model ID. A matching entry supplies the window without
-inventing an output limit or input modalities. Its source includes
-`context-limits (<id>)`. When the catalog's window is larger, it becomes
-`max_context_tokens`, so `/raise-cap` and the model picker can still raise the
-cap to the provider's ceiling. The shipped table has no context entries.
+uses the first matching context entry as the model's default window. Albedo
+matches the serving extension, endpoint host, and requested model ID first. If
+none match, it tries the catalog's provider, endpoint, and model ID. A catalog
+can supply the endpoint when the profile omits it. A matching entry supplies the
+window without inventing an output limit or input modalities. Its source
+includes `context-limits (<id>)`. When the catalog's window is larger, it
+becomes `max_context_tokens`, so `/raise-cap` and the model picker can still
+raise the cap to the provider's ceiling. The shipped table has no context
+entries.
 
 To declare a private model's window for every session on its endpoint, add an
 entry to `$ALBEDO_HOME/model-facts.json` on the daemon host:

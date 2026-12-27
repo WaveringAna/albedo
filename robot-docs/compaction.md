@@ -9,8 +9,10 @@ compaction observation.
 
 Explicit HTTP compactions use
 [durable receipts](operations.md#compaction-receipts). Connection loss does not
-cancel accepted work. The receipt preserves a failed result after a strategy was
-applied, and interrupted receipts require inspection before new work.
+cancel accepted work. The [web client](../web/src/lib/api/sessions.ts) follows
+the same action while its receipt says `running`, even when a fold takes several
+minutes. The receipt preserves a failed result after a strategy was applied, and
+interrupted receipts require inspection before new work.
 
 ## Request preparation
 
@@ -196,6 +198,9 @@ all map to `ContextTooLong`:
 - Google's `The message size (N bytes) exceeds 30.000MB limit.`
 - Gemini's
   `The input token count exceeds the maximum number of tokens allowed N.`
+- [OpenAI-compatible HTTP and stream errors](../packages/albedo_model/src/albedo_model/refusal.gleam)
+  that say the prompt does not fit and give the prompt and context token counts,
+  even without an error code
 - Anthropic's `request_too_large`
 - Anthropic's 400 `invalid_request_error` (`prompt is too long: ...`)
 - a 413 from any other provider, or from another Albedo's

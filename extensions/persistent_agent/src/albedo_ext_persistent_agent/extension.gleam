@@ -1308,7 +1308,9 @@ fn hear(former: Former, heard: Heard) -> Former {
     Heard(handle, extension.CallSent(call)) ->
       Former(..former, sent: Some(#(handle, call)))
     // The next turn's request is not the one this former holds.
-    Heard(_, extension.Compacted) -> Former(..former, sent: None)
+    Heard(_, extension.Compacted)
+    | Heard(_, extension.TurnEnded(cancelled: True)) ->
+      Former(..former, sent: None)
     Heard(_, extension.TurnEnded(cancelled: False)) -> {
       case former.sent {
         Some(#(handle, call)) ->
@@ -1318,7 +1320,9 @@ fn hear(former: Former, heard: Heard) -> Former {
           }
         None -> Nil
       }
-      former
+      // A later turn can fail without sending a successful call. Never
+      // replay this turn's prefix again, even if formation failed.
+      Former(..former, sent: None)
     }
     Heard(_, _) -> former
   }

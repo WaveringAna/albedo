@@ -182,6 +182,10 @@ fn too_long(message: Option(String)) -> Bool {
   || string.contains(message, "exceeds the context")
   || string.contains(message, "exceeds the available context")
   || string.contains(message, "prompt is too long")
+  || {
+    string.contains(message, "prompt does not fit")
+    && string.contains(message, "tokens and the context is")
+  }
 }
 
 /// The error names OpenAI-compatible APIs use, including the compatible

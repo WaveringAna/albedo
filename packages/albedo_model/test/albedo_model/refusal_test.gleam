@@ -53,6 +53,16 @@ pub fn openai_context_length_message_classifies_as_too_long_test() -> Nil {
   let assert Refused(types.ContextTooLong, Some(400), _) =
     refusal.openai(400, llamacpp)
 
+  let overflow =
+    "{\"error\":{\"message\":\"the prompt does not fit: it is 9100 tokens and the context is 8192, 908 tokens over.\",\"type\":\"invalid_request_error\",\"code\":null}}"
+  let assert Refused(types.ContextTooLong, Some(400), _) =
+    refusal.openai(400, overflow)
+  let assert Refused(types.Rejected, Some(400), _) =
+    refusal.openai(
+      400,
+      "{\"error\":{\"message\":\"the prompt does not fit the template\",\"type\":\"invalid_request_error\"}}",
+    )
+
   // A 401 still blames the credential regardless of message text.
   let assert Refused(types.CredentialRejected, Some(401), _) =
     refusal.openai(401, deepseek)
