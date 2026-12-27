@@ -20,6 +20,7 @@ import albedo_sdk/projection
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
+import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -274,8 +275,9 @@ pub type Opening {
   )
 }
 
-/// `opening_entries`, reading only the rows from `cut` on when `held`
-/// still describes the rows before it. Otherwise it reads them all, and
+/// `opening_entries`, reading only the rows from `cut` on when `held` still
+/// describes the rows before it, or before an earlier cut that the rows
+/// from it on extend it to (`extended`). Otherwise it reads them all, and
 /// keeps only their prefix once the rows from `cut` on read alone the same.
 pub fn opening(
   ledger: store.Store,
@@ -296,17 +298,6 @@ pub fn opening(
   let tail = fn() {
     tail_entries(ledger, session, provider, protocol, upper, key)
   }
-  let held =
-    option.then(held, fn(prefix) {
-      case history_prefix.key(prefix) == key {
-        True -> Some(prefix)
-        False -> None
-      }
-    })
-  use held_tail <- result.try(case held {
-    Some(_) -> tail()
-    None -> Ok(None)
-  })
   let windowed = fn(prefix, tail) {
     let read = fn() { whole() |> result.map(list.reverse) }
     Opening(
@@ -315,16 +306,66 @@ pub fn opening(
       Some(prefix),
     )
   }
-  case held, held_tail {
-    Some(prefix), Some(tail) -> Ok(windowed(prefix, tail))
-    _, _ -> {
-      use entries <- result.try(whole())
-      use alone <- result.map(tail())
-      case alone, holdable(entries, alone, key) {
-        Some(tail), Some(prefix) -> windowed(prefix, tail)
-        _, _ -> Opening(entries, None, None)
+  let read_all = fn() {
+    use entries <- result.try(whole())
+    use alone <- result.map(tail())
+    case alone, holdable(entries, alone, key) {
+      Some(tail), Some(prefix) -> windowed(prefix, tail)
+      _, _ -> Opening(entries, None, None)
+    }
+  }
+  let same_cut =
+    option.map(held, fn(prefix) { history_prefix.key(prefix) == key })
+    |> option.unwrap(False)
+  case held {
+    Some(prefix) if same_cut -> {
+      use alone <- result.try(tail())
+      case alone {
+        Some(tail) -> Ok(windowed(prefix, tail))
+        None -> read_all()
       }
     }
+    Some(prefix) ->
+      case extended(ledger, session, provider, protocol, upper, key, prefix) {
+        Ok(#(prefix, tail)) -> Ok(windowed(prefix, tail))
+        Error(Nil) -> read_all()
+      }
+    None -> read_all()
+  }
+}
+
+/// `held`, cut before `key`'s cut, grown to it by the rows between the two,
+/// and the entries from `key`'s cut on, newest first. `Error` when `held` is
+/// not cut earlier, no longer describes the rows before its cut, the rows
+/// from either cut on do not read alone as they do in the whole history, or a
+/// read fails.
+fn extended(
+  ledger: store.Store,
+  session: String,
+  provider: String,
+  protocol: types.Protocol,
+  upper: Int,
+  key: history_prefix.Key,
+  held: history_prefix.Prefix,
+) -> Result(#(history_prefix.Prefix, List(transcript.Entry)), Nil) {
+  let under = history_prefix.key(held)
+  let read_from = fn(key) {
+    tail_entries(ledger, session, provider, protocol, upper, key)
+    |> result.replace_error(Nil)
+    |> result.try(option.to_result(_, Nil))
+  }
+  use <- bool.guard(when: under.cut >= key.cut, return: Error(Nil))
+  use now <- result.try(
+    prefix_key(ledger, session, provider, protocol, under.cut)
+    |> result.replace_error(Nil),
+  )
+  use <- bool.guard(when: now != under, return: Error(Nil))
+  use read <- result.try(read_from(under))
+  use #(piece, rest) <- result.try(history_prefix.split(list.reverse(read), key))
+  use alone <- result.try(read_from(key))
+  case alone == list.reverse(rest) {
+    True -> Ok(#(history_prefix.extended(held, piece), alone))
+    False -> Error(Nil)
   }
 }
 

@@ -74,7 +74,16 @@ after it. Later turns under the same cut, profile, protocol and renames read
 only the rows from the cut on
 ([`session_history.opening`](../apps/albedo/src/albedo/session/session_history.gleam))
 and only count the rest, as long as no stored row before the cut changed since
-and no image fit is stored after it. Triggers in
+and no image fit is stored after it. After a fold moves the horizon to a later
+user row, the next turn reads from the earlier cut on instead of the whole
+transcript: the rows from the earlier cut on must read as they did for the turn
+that held the prefix, and the rows from the new cut on must read alone as they
+do within them. It adds the rows before the new cut to the held prefix and holds
+the grown prefix under the new cut. When the held prefix no longer describes the
+rows before its cut (a rename, another profile or protocol, a changed row), when
+an image fit is stored from that cut on, or when a result among the rows read
+answers a call before them, it reads the whole transcript, as a session holding
+no prefix does. Triggers in
 [the transcript tracking script](../apps/albedo/src/albedo/history/conversation/sql/install_transcript_tracking.sql)
 log every change to a stored row other than an append in `transcript_rewrites`,
 so a write that rewrites, moves, deletes or reinserts a row needs no step of its

@@ -90,9 +90,9 @@ pub type State(message) {
     home: String,
     self: Subject(message),
     history: Option(List(transcript.Entry)),
-    /// The rows before the cut of the last turn that read them all, as its
+    /// The rows before the cut of the last turn that read them, as its
     /// strategy no longer reads them; a turn under the same cut and rows
-    /// reads only the rows after it.
+    /// reads only the rows after it, and a later cut adds the rows between.
     held_prefix: Option(history_prefix.Prefix),
     /// No tool call in the transcript lacks its result: known once a turn
     /// ends cleanly, until the next turn starts. While False, admission scans
