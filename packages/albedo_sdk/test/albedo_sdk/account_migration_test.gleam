@@ -10,13 +10,14 @@
 //// end-to-end tests wrote. Keep them as they are while startup still reads
 //// that shape.
 
+import albedo_bytes/ids
 import albedo_env
 import albedo_property
 import albedo_sdk/credentials
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
-import gleam/erlang/atom.{type Atom}
+import gleam/erlang/atom
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
@@ -667,11 +668,7 @@ fn fixture(name: String, run: fn(String) -> Nil) -> Nil {
 }
 
 fn scratch(run: fn(String) -> Nil) -> Nil {
-  let home =
-    "/tmp/albedo-account-migration-test-"
-    <> int.to_string(system_time())
-    <> "-"
-    <> int.to_string(unique_integer([atom.create("positive")]))
+  let home = "/tmp/albedo-account-migration-test-" <> ids.random_hex(8)
   let assert True = make_dir(home) == ok()
   let saved =
     list.map(environment, fn(name) { #(name, albedo_env.lookup(name)) })
@@ -710,12 +707,6 @@ fn raw(home: String, file: String) -> String {
 fn ok() -> Dynamic {
   atom.to_dynamic(atom.create("ok"))
 }
-
-@external(erlang, "erlang", "unique_integer")
-fn unique_integer(modifiers: List(Atom)) -> Int
-
-@external(erlang, "erlang", "system_time")
-fn system_time() -> Int
 
 @external(erlang, "file", "make_dir")
 fn make_dir(path: String) -> Dynamic

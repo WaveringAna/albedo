@@ -36,11 +36,13 @@ import simplifile
 
 /// Run every rule suite with an isolated temporary fixture.
 pub fn main() -> Nil {
-  let root = case argv.load().arguments {
+  let parent = case argv.load().arguments {
     [directory] -> directory
-    _ -> "/tmp/albedo-lint-" <> int.to_string(system_time())
+    _ -> "/tmp"
   }
-  let assert Ok(_) = simplifile.create_directory_all(root)
+  let root =
+    parent <> "/albedo-lint-" <> int.to_string(int.random(1_000_000_000_000))
+  let assert Ok(_) = simplifile.create_directory(root)
   extension_boundary_test.run(root <> "/extension_boundary_test")
   package_rules_test.run(root <> "/package_rules_test")
   process_registration_test.run(root <> "/process_registration_test")
@@ -73,6 +75,3 @@ pub fn main() -> Nil {
   let assert Ok(_) = simplifile.delete(root)
   Nil
 }
-
-@external(erlang, "erlang", "system_time")
-fn system_time() -> Int

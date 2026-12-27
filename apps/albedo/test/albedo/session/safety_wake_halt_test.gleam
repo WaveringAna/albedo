@@ -8,7 +8,7 @@ import albedo_ext_rolling
 import albedo_model as types
 import albedo_property
 import albedo_sdk/letter as mail_value
-import gleam/erlang/process
+import albedo_sdk/store
 import gleam/list
 import gleam/option.{None, Some}
 
@@ -180,8 +180,9 @@ pub fn compaction_clears_safety_halt_and_drains_queued_mail_test_() -> albedo_pr
 }
 
 fn assert_stays_halted(harness: h.Harness, expected: Int) -> Nil {
-  // nolint: albedo_test_sleep -- Settle window verifying queued mail does not wake a safety-halted session.
-  process.sleep(300)
+  // The writer notifies the actor after replying to mail.post. Wait for
+  // that send before asking the actor whether it is idle.
+  store.query(runtime.ledger(harness.host), fn(_) { Nil })
   h.idle(harness, 5000)
   assert list.length(non_title_requests(harness)) == expected
 }

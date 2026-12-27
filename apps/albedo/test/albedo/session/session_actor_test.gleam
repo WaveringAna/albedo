@@ -61,14 +61,16 @@ pub fn a_capture_waiting_for_a_reader_keeps_the_actor_responsive_test() -> Nil {
   let outcome = process.new_subject()
   // A first read loads what the actor keeps, as a client's first look does.
   let _ = h.session_summary(harness)
-  let gate = stall.hold_readers(runtime.ledger(harness.host))
-  stall.start(harness.session, stall.Capture, outcome)
-  stall.wait_capture()
-  let answered = stall.responsive(harness.session)
-  stall.release_readers(gate)
+  let actor = harness.session
+  let answered = {
+    use <- stall.with_capture_held(runtime.ledger(harness.host))
+    let caller =
+      process.spawn(fn() { process.send(outcome, session.capture(actor)) })
+    stall.wait_reader(caller)
+    stall.responsive(actor)
+  }
   assert answered
-  let assert Ok(captured) = process.receive(outcome, 20_000)
-  assert string.starts_with(captured, "Ok(")
+  let assert Ok(Ok(_)) = process.receive(outcome, 20_000)
   h.stop(harness)
 }
 

@@ -109,8 +109,10 @@ pub fn a_message_during_a_fold_is_sent_after_the_fold_test_() -> albedo_property
   let _ = h.say(harness, "first")
   let assert Ok(release) = process.receive(reached, 20_000)
   late_event(harness)
-  // nolint: albedo_test_sleep -- Let the session process the inbox change before the fold returns.
-  process.sleep(100)
+  // The writer sends InboxChanged after replying. Wait for that send and
+  // the actor's next read before releasing the summarizer.
+  store.query(runtime.ledger(harness.host), fn(_) { Nil })
+  let _ = h.session_summary(harness)
   process.send(release, Nil)
   h.idle(harness, 20_000)
   let requests = h.requests(harness)

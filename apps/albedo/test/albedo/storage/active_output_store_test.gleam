@@ -15,6 +15,7 @@ import albedo/storage/active_output_store.{SegmentOrigin, Text}
 import albedo/support/scratch
 import albedo_bytes/term_codec
 import albedo_file
+import albedo_file/info
 import albedo_property
 import albedo_protect
 import gleam/bit_array
@@ -46,14 +47,14 @@ fn list_dir(path: String) -> Result(List(Charlist), Dynamic)
 @external(erlang, "maps", "put")
 fn map_put(key: Atom, value: a, map: Dynamic) -> Dynamic
 
-@external(erlang, "os", "system_time")
-fn system_time(unit: Millisecond) -> Int
-
-type Millisecond {
-  Millisecond
-}
-
 const lease = 900_000
+
+/// The sweep measures age from the data file's mtime. Start one millisecond
+/// into that second so a lease rounded to whole seconds expires too early.
+fn just_after_write(home: String, id: String) -> Int {
+  let assert Ok(data) = info.read(home <> "/active-output/" <> id <> ".data")
+  data.mtime * 1000 + 1
+}
 
 fn spill(home: String, session: String, text: String) -> String {
   let assert Ok(id) =
@@ -78,8 +79,8 @@ fn files(home: String, extension: String) -> List(String) {
 
 pub fn a_released_lease_reads_until_it_ends_then_is_swept_test() -> Nil {
   let home = scratch.directory("runtime-workspace-")
-  let now = system_time(Millisecond)
   let id = spill(home, "session", "spilled α")
+  let now = just_after_write(home, id)
   let assert Ok(Nil) = active_output_store.lease_at(home, "session", id, now)
   active_output_store.release_at(home, id, now)
   let read = fn(session, at) {
@@ -99,8 +100,8 @@ pub fn a_released_lease_reads_until_it_ends_then_is_swept_test() -> Nil {
 
 pub fn a_held_spill_outlives_its_lease_until_released_test() -> Nil {
   let home = scratch.directory("runtime-workspace-")
-  let now = system_time(Millisecond)
   let id = spill(home, "session", "held")
+  let now = just_after_write(home, id)
   let assert Ok(Nil) = active_output_store.lease_at(home, "session", id, now)
   // Its owner, this process, is alive: a sweep past the lease keeps it.
   active_output_store.maintenance_at(home, now + 2 * lease)
@@ -202,7 +203,6 @@ pub fn recovery_reads_a_spilled_tail_past_an_unreadable_neighbour_test() -> Nil 
 pub fn an_offset_inside_a_character_is_refused_test() -> Nil {
   let home = scratch.directory("active-output-offsets-")
   use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  let now = system_time(Millisecond)
   let scalar =
     qcheck.from_generators(qcheck.return("a"), [
       qcheck.return("é"),
@@ -216,6 +216,7 @@ pub fn an_offset_inside_a_character_is_refused_test() -> Nil {
   let text = string.concat(scalars)
   let size = string.code_unit_size(text)
   let id = spill(home, "session", text)
+  let now = just_after_write(home, id)
   let assert Ok(Nil) = active_output_store.lease_at(home, "session", id, now)
   let starts =
     list.scan(scalars, 0, fn(at, scalar) { at + string.code_unit_size(scalar) })
@@ -250,7 +251,6 @@ fn rewrite_meta(
 pub fn malformed_expiry_preserves_live_and_recoverable_spills_test() -> Nil {
   let home = scratch.directory("active-output-malformed-expiry-")
   use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  let now = system_time(Millisecond)
   let assert Ok(live_id) =
     active_output_store.create(
       home,
@@ -288,6 +288,7 @@ pub fn malformed_expiry_preserves_live_and_recoverable_spills_test() -> Nil {
     |> map_put(atom.create("expires"), "bad", _)
   })
 
+  let now = just_after_write(home, recoverable_id)
   active_output_store.maintenance_at(home, now)
   active_output_store.maintenance_at(home, now + 2 * lease)
   let remaining = files(home, ".data")
@@ -299,8 +300,8 @@ pub fn malformed_expiry_preserves_live_and_recoverable_spills_test() -> Nil {
 pub fn failed_usage_save_retries_recovery_on_next_maintenance_test() -> Nil {
   let home = scratch.directory("active-output-recover-retry-")
   use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  let now = system_time(Millisecond)
-  let _id = spill(home, "session", "recount me")
+  let id = spill(home, "session", "recount me")
+  let now = just_after_write(home, id)
   let usage = home <> "/active-output/usage.etf"
   let _ = delete(usage)
   let _ = make_dir(usage)

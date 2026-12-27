@@ -363,9 +363,8 @@ pub fn an_interrupted_turn_keeps_its_receipt_without_waking_the_model_test() -> 
   let id = shell(harness, 2)
   assert session.interrupt(harness.session)
   h.idle(harness, 20_000)
-  // Settle any wake the receipt might have caused.
-  // nolint: albedo_test_sleep -- Settle window verifying interrupted shell receipt triggers no wake.
-  process.sleep(200)
+  // A receipt's post-commit notification can follow the first idle read.
+  store.query(runtime.ledger(harness.host), fn(_) { Nil })
   h.idle(harness, 20_000)
   assert list.length(turn_requests(harness)) == 1
   let assert Ok(found) =

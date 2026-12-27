@@ -11,6 +11,7 @@ import albedo_ext_google_ai_studio/accounts
 import albedo_property
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment
+import albedo_sdk/mail
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/json
@@ -143,11 +144,7 @@ fn pick(choices: List(String)) -> Generator(String) {
 /// A home with one plain `studio` profile and the case's saved keys, and the
 /// case's environment keys set for the duration of `run`.
 fn scratch(case_: Case, run: fn(String) -> Nil) -> Nil {
-  let home =
-    "/tmp/albedo-studio-accounts-test-"
-    <> int.to_string(system_time())
-    <> "-"
-    <> int.to_string(int.absolute_value(unique_integer()))
+  let home = "/tmp/albedo-studio-accounts-test-" <> mail.new_id()
   let _ = make_dir(home)
   write(
     home,
@@ -229,12 +226,6 @@ fn write(home: String, file: String, value: json.Json) -> Nil {
   let _ = write_file(home <> "/" <> file, json.to_string(value))
   Nil
 }
-
-@external(erlang, "erlang", "system_time")
-fn system_time() -> Int
-
-@external(erlang, "erlang", "unique_integer")
-fn unique_integer() -> Int
 
 @external(erlang, "file", "make_dir")
 fn make_dir(path: String) -> Dynamic
