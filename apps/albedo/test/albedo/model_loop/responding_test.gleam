@@ -477,7 +477,7 @@ fn fixture_loop(
     0,
     fn(_) { Ok([]) },
     0,
-    0,
+    loop.no_faults,
     fn() { Ok(loop.Unchanged) },
     fn() { turn.quieted(stop) },
     fn() { turn.quieted(stop) },

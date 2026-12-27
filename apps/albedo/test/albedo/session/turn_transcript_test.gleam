@@ -3,9 +3,10 @@
 ////
 //// Defects: streamed text or thinking lost on a stop; a broken stream that
 //// showed output retried from scratch (its output duplicated or lost)
-//// instead of resumed; an empty broken attempt not retried; thinking sent
-//// back to the provider; a turn of only reasoning ending silently, or the
-//// same request sent again instead of one nudge; the nudge kept in history.
+//// instead of resumed; an empty broken attempt not retried; a loop's repeats
+//// kept in the history; thinking sent back to the provider; a turn of only
+//// reasoning ending silently, or the same request sent again instead of one
+//// nudge; the nudge kept in history.
 //// These run the real session actor, model loop, and store, with only the
 //// provider scripted (`support/turn_harness`): the end-to-end versions
 //// differed only in the HTTP provider fixture.
@@ -76,27 +77,52 @@ pub fn a_broken_stream_resumes_from_what_it_showed_test() -> Nil {
   h.stop(harness)
 }
 
-/// A model that writes dots forever is stopped, keeps what it wrote before
-/// them, and is told not to go on with them.
-pub fn a_reply_stuck_on_dots_is_cut_off_and_goes_on_test() -> Nil {
-  let dots = list.repeat(types.TextDelta(0, 0, ".\n\n"), 5000)
+/// `said`, and then dots until the stream is stopped.
+fn stuck_on_dots(said: String) -> h.Reply {
+  h.Reply(
+    [
+      types.TextDelta(0, 0, said),
+      ..list.repeat(types.TextDelta(0, 0, ".\n\n"), 5000)
+    ],
+    h.Ends(h.text_turn("never reached")),
+  )
+}
+
+/// A model that writes dots forever is stopped and asked again as if it had
+/// not written them.
+pub fn a_reply_stuck_on_dots_once_leaves_no_trace_test() -> Nil {
+  let harness = h.start([stuck_on_dots("saving it now "), h.text("saved")], [])
+  let _ = h.say(harness, "save the game")
+  h.idle(harness, 20_000)
+  let assert [first, second] = h.requests(harness)
+  assert first.input == second.input
+  let kept = transcript_text(harness)
+  assert list.length(kept) == 2
+  assert count_containing(kept, "saving it now") == 0
+  assert count_containing(kept, "saved") == 1
+  h.stop(harness)
+}
+
+/// One that does it again keeps what it wrote before the dots, and is told
+/// not to go on with them.
+pub fn a_reply_stuck_on_dots_twice_is_cut_off_and_goes_on_test() -> Nil {
   let harness =
     h.start(
       [
-        h.Reply(
-          [types.TextDelta(0, 0, "saving it now "), ..dots],
-          h.Ends(h.text_turn("never reached")),
-        ),
+        stuck_on_dots("right, now "),
+        stuck_on_dots("saving it now "),
         h.text("saved"),
       ],
       [],
     )
   let _ = h.say(harness, "save the game")
   h.idle(harness, 20_000)
-  let assert [_, second] = h.requests(harness)
-  let assert [_, partial, note] = texts(second.input)
+  let assert [_, _, third] = h.requests(harness)
+  let sent = texts(third.input)
+  let assert [_, partial, note] = sent
   assert string.contains(partial, "saving it now")
-  assert string.length(partial) < 6000
+  assert count_containing(sent, "right, now") == 0
+  assert list.length(string.split(partial, ".\\n\\n")) == 2
   assert string.contains(note, "Do not continue that text")
   let kept = transcript_text(harness)
   assert count_containing(kept, continue_note) == 0

@@ -6,6 +6,8 @@
 import albedo_sdk/session_info
 
 import albedo/history/conversation
+import albedo/model_loop/repetition
+import albedo/model_loop/runaway
 import albedo/observation/active_output
 import albedo/observation/tool_progress
 import albedo/runtime
@@ -171,7 +173,8 @@ pub fn recover_crashed(
   }
 }
 
-/// The streamed text and thinking as one unfinished assistant item.
+/// The streamed text and thinking as one unfinished assistant item, without
+/// the repeats that end a looping stream.
 fn partial(
   segments: List(#(active_output_store.OutputKind, String, Option(Int))),
 ) -> Result(List(types.Input), String) {
@@ -198,6 +201,7 @@ fn joined(
     }
   })
   |> string.concat
+  |> runaway.trim(repetition.text_limit())
 }
 
 /// The longest the model thought in any streamed thinking segment.
