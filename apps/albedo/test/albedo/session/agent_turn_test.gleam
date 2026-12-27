@@ -29,6 +29,7 @@ import albedo/storage/agent_conversations
 import albedo/storage/mail
 import albedo/support/agent_peer
 import albedo/support/fresh_vm
+import albedo/support/poll
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness.{type Harness, Harness} as h
@@ -128,7 +129,10 @@ fn native(asked: Subject(Asked)) -> extension.Extension {
 /// CONTEXT-zq gets context, and a reply naming hold-zq is held once. It
 /// also records the answers of turns an outside event opened alone, as an
 /// extension that delivers them would, and reports each to `answers`.
-fn gate(answers: Subject(extension.ExternalAnswer)) -> extension.Extension {
+fn gate(
+  answers: Subject(extension.ExternalAnswer),
+  paused: Subject(Subject(Nil)),
+) -> extension.Extension {
   extension.Extension(
     "gate",
     "hooks for the agent turn test",
@@ -145,6 +149,18 @@ fn gate(answers: Subject(extension.ExternalAnswer)) -> extension.Extension {
               _, True -> hook.Verdict(..hook.proceed, context: ["HOOKED-zq"])
               _, _ -> hook.proceed
             }
+          hook.Called(call:, ..) -> {
+            case string.contains(call.arguments, "pause-zq") {
+              True -> {
+                let resume = process.new_subject()
+                process.send(paused, resume)
+                let assert Ok(Nil) = process.receive(resume, 20_000)
+                Nil
+              }
+              False -> Nil
+            }
+            hook.proceed
+          }
           hook.Stopping(reply:, held: 0, ..) ->
             case string.contains(reply, "hold-zq") {
               True -> hook.Verdict(..hook.proceed, context: ["GO-ON-zq"])
@@ -199,22 +215,35 @@ fn begin(
 /// VM that started this one gives up on a silent one.
 fn turn(harness: Harness, text: String) -> Nil {
   let _ = h.say(harness, text)
-  rest(harness, 1200)
+  rest(harness, 120_000)
   io.println("turn done: " <> text)
 }
 
-fn rest(harness: Harness, tries: Int) -> Nil {
-  case h.session_summary(harness).status.phase, tries {
-    session_activity.Idle, _ -> Nil
-    _, 0 -> panic as "the session did not come to rest"
-    _, _ -> {
-      case tries % 50 {
-        0 -> io.println("waiting")
-        _ -> Nil
-      }
-      // nolint: albedo_test_sleep -- Polling helper: the session summary is read until the session rests.
-      process.sleep(100)
-      rest(harness, tries - 1)
+/// The cell has run, but the agent has not read its result yet.
+fn during_call(
+  harness: Harness,
+  paused: Subject(Subject(Nil)),
+  code: String,
+  change: fn() -> Nil,
+) -> Nil {
+  let _ = h.say(harness, "python " <> code <> " # pause-zq")
+  let assert Ok(resume) = process.receive(paused, 20_000)
+  change()
+  process.send(resume, Nil)
+  rest(harness, 120_000)
+}
+
+fn rest(harness: Harness, remaining_ms: Int) -> Nil {
+  let idle =
+    poll.eventually(5000, 100, fn() {
+      h.session_summary(harness).status.phase == session_activity.Idle
+    })
+  case idle {
+    True -> Nil
+    False if remaining_ms <= 5000 -> panic as "the session did not come to rest"
+    False -> {
+      io.println("waiting")
+      rest(harness, remaining_ms - 5000)
     }
   }
 }
@@ -253,19 +282,9 @@ fn results(peer: String) -> List(String) {
   })
 }
 
-/// Whether the peer logs `method` more than `before` times within `tries`
-/// short waits: it reads a message once it has finished the prompt it was
-/// answering.
-fn heard_more(peer: String, method: String, before: Int, tries: Int) -> Bool {
-  case count(peer, method) > before, tries {
-    True, _ -> True
-    False, 0 -> False
-    False, _ -> {
-      // nolint: albedo_test_sleep -- Polling helper: the peer's request log is read, which sends no event.
-      process.sleep(20)
-      heard_more(peer, method, before, tries - 1)
-    }
-  }
+/// The peer reads messages once it has finished the prompt it was answering.
+fn heard_more(peer: String, method: String, before: Int) -> Bool {
+  poll.eventually(2000, 20, fn() { count(peer, method) > before })
 }
 
 fn count(peer: String, method: String) -> Int {
@@ -427,7 +446,12 @@ pub fn isolated() -> Nil {
     )
   let asked = process.new_subject()
   let answers = process.new_subject()
-  let installed = [native(asked), albedo_ext_acp.extension(), gate(answers)]
+  let paused = process.new_subject()
+  let installed = [
+    native(asked),
+    albedo_ext_acp.extension(),
+    gate(answers, paused),
+  ]
   let assert Ok(host) =
     runtime.start_with_config(
       home <> "/albedo.db",
@@ -507,7 +531,7 @@ pub fn isolated() -> Nil {
     )
     == Ok([#("turn", "agent", 15, 2, 1, 1)])
   let assert Ok(boundary) = conversation.committed_snapshot(ledger, "a")
-  assert read_through(ledger, "a", 100) == Some(boundary.upper)
+  assert read_through(ledger, "a") == Ok(boundary.upper)
 
   // The next turn is one more prompt in the same conversation.
   turn(a, "hello")
@@ -529,7 +553,7 @@ pub fn isolated() -> Nil {
       Some("keep the greeting"),
     )
     == Ok(#("SUMMARY-zq", newest.source.seq))
-  rest(a, 1200)
+  rest(a, 120_000)
   let assert [#("session/new", aside)] =
     agent_peer.heard(peer)
     |> list.filter(fn(message) { message.0 == "session/new" })
@@ -549,11 +573,10 @@ pub fn isolated() -> Nil {
 
   // A note that arrives while a python call runs joins the turn. The agent
   // reads it with the call's result, and is sent no prompt for it.
-  let _ = h.say(a, "python await asyncio.sleep(2); print(7)")
-  // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the note inside it.
-  process.sleep(400)
-  let _ = h.say_from(a, "NOTE-zq", queued.Note("daemon"))
-  rest(a, 1200)
+  during_call(a, paused, "print(7)", fn() {
+    let _ = h.say_from(a, "NOTE-zq", queued.Note("daemon"))
+    Nil
+  })
   let assert Ok(last) = list.last(h.transcript(a))
   assert said(last.input) == "it printed 7"
   assert list.length(prompts(peer)) == 4
@@ -588,7 +611,7 @@ pub fn isolated() -> Nil {
     process.receive(answers, 60_000)
   assert string.starts_with(reply, "heard ")
     && string.contains(reply, "EVENT-zq")
-  rest(a, 1200)
+  rest(a, 120_000)
   io.println("answered an event")
 
   // A cell that ends the turn (`end_turn()`) ends it: the agent is cancelled
@@ -597,7 +620,7 @@ pub fn isolated() -> Nil {
   let assert Ok(last) = list.last(h.transcript(a))
   let assert types.ToolOutput(..) = last.input
   assert stage(a) == session_info.Idle
-  assert heard_more(peer, "session/cancel", 0, 100)
+  assert heard_more(peer, "session/cancel", 0)
   io.println("ended quietly")
 
   // Output of another cell of the step is read first, whichever ran first,
@@ -625,6 +648,8 @@ pub fn isolated() -> Nil {
     [
       "together await end_turn() ;; kept = 41",
       "together kept += 1 ;; await end_turn()",
+      // The peer waits for the first result before it sends the second call.
+      "listed await end_turn() ;; copied = kept",
       "steps print('0 failed') ;; await end_turn()",
     ],
     fn(cells) {
@@ -632,10 +657,10 @@ pub fn isolated() -> Nil {
       turn(a, cells)
       let assert Ok(last) = list.last(h.transcript(a))
       assert #(cells, said(last.input)) == #(cells, "")
-      assert heard_more(peer, "session/cancel", cancelled, 100)
+      assert heard_more(peer, "session/cancel", cancelled)
     },
   )
-  turn(a, "python print(kept)")
+  turn(a, "python print(copied)")
   let assert Ok(last) = list.last(h.transcript(a))
   assert said(last.input) == "it printed 42"
   io.println("read a step's cells")
@@ -666,13 +691,11 @@ pub fn isolated() -> Nil {
   // next request would be built: the agent is set to it before it reads the
   // call's result, and reads the session's note of the switch with it.
   let sets = count(peer, "session/set_config_option")
-  let _ = h.say(a, "python await asyncio.sleep(2); print(8)")
-  // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the switch inside it.
-  process.sleep(400)
-  assert session.switch_model(a.session, "tester", "agent", "small", None)
-    == Ok(True)
-  rest(a, 1200)
-  assert heard_more(peer, "session/set_config_option", sets, 100)
+  during_call(a, paused, "print(8)", fn() {
+    assert session.switch_model(a.session, "tester", "agent", "small", None)
+      == Ok(True)
+  })
+  assert heard_more(peer, "session/set_config_option", sets)
   let assert Ok(#("session/set_config_option", set)) =
     list.last(agent_peer.heard(peer))
   assert decode.run(set, decode.at(["value"], decode.string)) == Ok("small")
@@ -718,7 +741,7 @@ pub fn isolated() -> Nil {
     ])
   let sent = list.length(prompts(peer))
   let a = h.reopen(a)
-  rest(a, 1200)
+  rest(a, 120_000)
   assert stage(a) == session_info.Interrupted
   assert list.length(prompts(peer)) == sent
   assert native_turns(asked, 0) == 0
@@ -731,19 +754,17 @@ pub fn isolated() -> Nil {
 
   // The model's own choice of effort waits for the turn's end too: the agent
   // reads its settings as a turn opens.
-  let _ = h.say(a, "python await asyncio.sleep(2); print(4)")
-  // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the choice inside it.
-  process.sleep(400)
-  let assert Ok(chosen) =
-    command_state.context(a.id).state(command.EffortSelect(
-      "default",
-      command.ModelCall,
-    ))
-  assert string.contains(
-    json.to_string(command.result_json(chosen)),
-    "applies when this turn ends",
-  )
-  rest(a, 1200)
+  during_call(a, paused, "print(4)", fn() {
+    let assert Ok(chosen) =
+      command_state.context(a.id).state(command.EffortSelect(
+        "default",
+        command.ModelCall,
+      ))
+    assert string.contains(
+      json.to_string(command.result_json(chosen)),
+      "applies when this turn ends",
+    )
+  })
   let assert Ok(carried) = list.last(results(peer))
   assert !string.contains(carried, "set your effort")
   let assert Ok(transcript.Entry(input: types.User(note), ..)) =
@@ -754,12 +775,10 @@ pub fn isolated() -> Nil {
   // A switch to another agent's profile that arrives mid-turn waits for the
   // turn's end: the agent that began the turn finishes it, and the next
   // turn opens a conversation with the other agent from the transcript.
-  let _ = h.say(a, "python await asyncio.sleep(2); print(5)")
-  // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the switch inside it.
-  process.sleep(400)
-  assert session.switch_model(a.session, "tester", "other", "small", None)
-    == Ok(True)
-  rest(a, 1200)
+  during_call(a, paused, "print(5)", fn() {
+    assert session.switch_model(a.session, "tester", "other", "small", None)
+      == Ok(True)
+  })
   assert stage(a) == session_info.Idle
   let assert Ok(carried) = list.last(results(peer))
   assert !string.contains(carried, "switched this session")
@@ -780,12 +799,16 @@ pub fn isolated() -> Nil {
   // part there: the call's result is stored, the agent is stopped, and the
   // model the session now runs on finishes the turn.
   calm(a)
-  let _ = h.say(a, "python await asyncio.sleep(2); print(9)")
-  // nolint: albedo_test_sleep -- Timing fixture: the agent's 2 s cell sends nothing to wait on; this lands the switch inside it.
-  process.sleep(400)
-  assert session.switch_model(a.session, "tester", "plain", "plain-model", None)
-    == Ok(True)
-  rest(a, 1200)
+  during_call(a, paused, "print(9)", fn() {
+    assert session.switch_model(
+        a.session,
+        "tester",
+        "plain",
+        "plain-model",
+        None,
+      )
+      == Ok(True)
+  })
   let assert Ok(last) = list.last(h.transcript(a))
   assert said(last.input) == "native answer"
   assert list.any(h.transcript(a), fn(entry) {
@@ -829,21 +852,14 @@ pub fn isolated() -> Nil {
 
 /// How far the session's saved conversation read, once a turn's end reached
 /// the store: the keeper saves it after the turn's worker is done.
-fn read_through(
-  ledger: store.Store,
-  session: String,
-  tries: Int,
-) -> option.Option(Int) {
-  case agent_conversations.load(ledger, session), tries {
-    Ok(Some(agent_conversations.Conversation(through: Some(through), ..))), _ ->
-      Some(through)
-    _, 0 -> None
-    _, _ -> {
-      // nolint: albedo_test_sleep -- Polling helper: the stored conversation row is read until it records how far it read.
-      process.sleep(20)
-      read_through(ledger, session, tries - 1)
+fn read_through(ledger: store.Store, session: String) -> Result(Int, Nil) {
+  poll.until(2000, 20, fn() {
+    case agent_conversations.load(ledger, session) {
+      Ok(Some(agent_conversations.Conversation(through: Some(through), ..))) ->
+        Ok(through)
+      _ -> Error(Nil)
     }
-  }
+  })
 }
 
 /// The model the next title request named.

@@ -453,8 +453,10 @@ stored and before the agent reads it.
   that fast. `omp` starts a step's calls together and announces each. The ending
   cell's result is held for 50 ms while other calls may arrive. A call that was
   announced and is still missing may be waiting for that result, so the driver
-  then gives it and waits one more second. A call that an agent makes in turn
-  after the ending cell, and did not announce, is not waited for.
+  then gives it and waits one more second. If the announced cell finishes
+  silently, the driver holds its result instead so the agent cannot continue the
+  prompt before cancellation. The driver does not wait for an unannounced call
+  the agent makes in turn after the ending cell.
 - **Hooks.** `Prompted` hooks are asked before the agent is contacted
   (`loop.prompt_hooks`). A block ends the turn with the message kept. `Stopping`
   hooks are asked when a prompt ends with nothing more to send, and before a

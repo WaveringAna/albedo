@@ -14,6 +14,7 @@ import albedo/observation/events as view
 import albedo/runtime
 import albedo/session/session_fixture
 import albedo/session/turn
+import albedo/support/poll
 import albedo/usage/usage
 import albedo_model as types
 import albedo_ports/subprocess
@@ -554,7 +555,7 @@ pub fn a_python_call_over_the_bridge_is_stored_once_by_the_turn_test() -> Nil {
   let scene = scene()
   let caller =
     process.spawn(fn() {
-      process.send(scene.log, "served:" <> served(0))
+      process.send(scene.log, "served:" <> served())
       connection.notify(scene.agent, "test/continue", json.null())
     })
   // A note that joined the turn while the call ran is read with its result,
@@ -634,7 +635,7 @@ pub fn other_agents_names_for_the_python_call_store_it_once_test() -> Nil {
   list.each(["python as omp", "python by title"], fn(spoken) {
     let caller =
       process.spawn(fn() {
-        let _ = served(0)
+        let _ = served()
         connection.notify(scene.agent, "test/continue", json.null())
       })
     let assert #(Ok(driver.Finished(None)), log) = play(scene, spoken, [])
@@ -652,7 +653,7 @@ pub fn other_agents_names_for_the_python_call_store_it_once_test() -> Nil {
 // is recorded as the prompt's request.
 pub fn a_turn_that_fails_as_a_call_is_served_stops_the_agent_test() -> Nil {
   let scene = scene()
-  process.spawn(fn() { served(0) })
+  process.spawn(fn() { served() })
   let assert #(Error(loop.RunFailed("the session went away")), log) =
     play(scene, "fails", [])
   assert list.contains(log, "request:15/2")
@@ -664,7 +665,7 @@ pub fn a_cell_that_ends_the_turn_stops_the_agent_and_keeps_nothing_after_test() 
   let scene = scene()
   let call = fn() {
     process.spawn(fn() {
-      let _ = served(0)
+      let _ = served()
       connection.notify(scene.agent, "test/continue", json.null())
     })
   }
@@ -695,7 +696,7 @@ pub fn a_turn_that_waits_for_an_answer_ends_over_unread_output_test() -> Nil {
   let scene = scene()
   list.each([1, 2], fn(_) {
     process.spawn(fn() {
-      let _ = served(0)
+      let _ = served()
       connection.notify(scene.agent, "test/continue", json.null())
     })
   })
@@ -710,7 +711,7 @@ pub fn a_request_boundary_follows_the_session_s_settings_test() -> Nil {
   let scene = scene()
   let call = fn() {
     process.spawn(fn() {
-      process.send(scene.log, "served:" <> served(0))
+      process.send(scene.log, "served:" <> served())
       connection.notify(scene.agent, "test/continue", json.null())
     })
   }
@@ -740,16 +741,18 @@ pub fn a_request_boundary_follows_the_session_s_settings_test() -> Nil {
 }
 
 /// Calls python through the bridge once a turn serves the token.
-fn served(tries: Int) -> String {
-  case bridge.python("tok", "{\"code\":\"1\"}") {
-    bridge.Answered(bridge.Served(text, _)) -> text
-    bridge.Failed(why) -> "failed: " <> why
-    bridge.NoTurn if tries < 1000 -> {
-      // nolint: albedo_test_sleep -- Polling helper: the bridge reports no turn until the driver serves the token.
-      process.sleep(5)
-      served(tries + 1)
-    }
-    bridge.NoTurn -> "no turn"
+fn served() -> String {
+  let result =
+    poll.until(5000, 5, fn() {
+      case bridge.python("tok", "{\"code\":\"1\"}") {
+        bridge.Answered(bridge.Served(text, _)) -> Ok(text)
+        bridge.Failed(why) -> Ok("failed: " <> why)
+        bridge.NoTurn -> Error(Nil)
+      }
+    })
+  case result {
+    Ok(text) -> text
+    Error(Nil) -> "no turn"
   }
 }
 

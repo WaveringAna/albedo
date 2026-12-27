@@ -155,9 +155,8 @@ type Call {
   Call(arguments: String, reply: Subject(bridge.Answer), asked_ms: Int)
 }
 
-/// A turn a cell ended, while the step's other cells may still come. The
-/// ending cell's result is held back meanwhile, since an agent that has every
-/// result asks its model to go on.
+/// A turn a cell ended, while the step's other cells may still come. Hold
+/// one result back: an agent with every result asks its model to go on.
 type Closing {
   Closing(until_ms: Int, held: Option(fn() -> Nil))
 }
@@ -383,7 +382,7 @@ fn closing_until(state: State, wait_ms: Int) -> State {
   State(..state, closing: Some(Closing(until_ms, held)))
 }
 
-/// `state` after giving the agent the ending cell's result, if it was held.
+/// `state` after giving the agent any result held back.
 fn released(state: State) -> State {
   case state.closing {
     Some(Closing(until_ms, Some(answer))) -> {
@@ -583,7 +582,9 @@ fn cell_done(
       cancel(state)
       Ok(Left)
     }
-    _, True, [], None ->
+    // A serial agent may already have the ending cell's result. Hold the
+    // next silent result in its place until the driver cancels the prompt.
+    _, True, [], None | _, True, [], Some(Closing(held: None, ..)) ->
       loop(
         State(..state, closing: Some(Closing(0, Some(answer))))
         |> closing_until(settle_ms),

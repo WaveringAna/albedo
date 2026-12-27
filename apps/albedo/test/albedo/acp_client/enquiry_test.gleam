@@ -11,6 +11,7 @@ import albedo/acp_client/wire.{Choice}
 import albedo/runtime
 import albedo/session/turn
 import albedo/support/agent_peer
+import albedo/support/poll
 import albedo/support/scratch
 import albedo_file
 import albedo_property
@@ -207,7 +208,7 @@ pub fn an_agent_that_wants_a_sign_in_is_asked_to_sign_in_once_test_() -> albedo_
     }
   }
   // The agent is stopped when the enquiry ends; its process exits after.
-  assert #(name, gone(directory, 100)) == #(name, True)
+  assert #(name, gone(directory)) == #(name, True)
 }
 
 /// The agent is asked to sign in by the first way it advertises.
@@ -270,7 +271,7 @@ pub fn stopping_the_worker_gives_a_sign_in_up_test_() -> albedo_property.Timed {
   assert #(name, process.receive(scene.waited, 20_000)) == #(name, Ok(Nil))
   assert #(name, agent_peer.running(directory)) == #(name, True)
   leave(worker)
-  assert #(name, gone(directory, 100)) == #(name, True)
+  assert #(name, gone(directory)) == #(name, True)
   case name {
     "stopped" -> {
       assert process.receive(answered, 20_000) == Ok(None)
@@ -281,17 +282,8 @@ pub fn stopping_the_worker_gives_a_sign_in_up_test_() -> albedo_property.Timed {
   process.kill(worker)
 }
 
-/// Whether the peer ended within `tries` short waits.
-fn gone(directory: String, tries: Int) -> Bool {
-  case agent_peer.running(directory), tries {
-    False, _ -> True
-    True, 0 -> False
-    True, _ -> {
-      // nolint: albedo_test_sleep -- Polling helper: the peer's process table is read, nothing announces its exit.
-      process.sleep(50)
-      gone(directory, tries - 1)
-    }
-  }
+fn gone(directory: String) -> Bool {
+  poll.eventually(5000, 50, fn() { !agent_peer.running(directory) })
 }
 
 /// An enquiry a form began is read while it runs and can be given up, which
@@ -306,14 +298,16 @@ pub fn an_enquiry_is_followed_and_given_up_test_() -> albedo_property.Timed {
     enquiry.begin(scene.home, ledger, asked, advice, "NOTE-zq")
   }
   assert begin(hanging) == Ok(enquiry.Asking)
-  assert reaches(scene, "p", enquiry.SigningIn("NOTE-zq"), 400)
+  assert poll.eventually(20_000, 50, fn() {
+    enquiry.progress(scene.home, "p") == Ok(enquiry.SigningIn("NOTE-zq"))
+  })
   // Asking the same again joins the enquiry that runs: one agent was started.
   assert begin(hanging) == Ok(enquiry.SigningIn("NOTE-zq"))
   assert list.count(agent_peer.methods(directory), fn(m) { m == "initialize" })
     == 1
   enquiry.cancel(scene.home, "p")
   assert enquiry.progress(scene.home, "p") == Ok(enquiry.Cancelled)
-  assert gone(directory, 100)
+  assert gone(directory)
   // Giving it up again changes nothing.
   enquiry.cancel(scene.home, "p")
   assert enquiry.progress(scene.home, "p") == Ok(enquiry.Cancelled)
@@ -321,7 +315,7 @@ pub fn an_enquiry_is_followed_and_given_up_test_() -> albedo_property.Timed {
   // A finished enquiry is asked again, and answers what the agent offers.
   let #(_, ready) = agent(scene, "p", [], [])
   assert begin(ready) == Ok(enquiry.Asking)
-  let assert Some(told) = offers_once_answered(scene, "p", 400)
+  let assert Some(told) = offers_once_answered(scene, "p")
   assert offers.read(scene.home, "p", command) == Some(told)
   // Another home's enquiry of the same name is its own.
   assert enquiry.progress(scene.home <> "/other", "p") == Error(Nil)
@@ -338,39 +332,23 @@ pub fn an_enquiry_is_followed_and_given_up_test_() -> albedo_property.Timed {
   assert begin(extra) == Error(enquiry.Busy)
   list.each(held, enquiry.cancel(scene.home, _))
   assert begin(extra) == Ok(enquiry.Asking)
-  let assert Some(_) = offers_once_answered(scene, "extra", 400)
+  let assert Some(_) = offers_once_answered(scene, "extra")
   Nil
-}
-
-fn reaches(
-  scene: Scene,
-  profile: String,
-  wanted: enquiry.Progress,
-  tries: Int,
-) -> Bool {
-  case enquiry.progress(scene.home, profile) == Ok(wanted), tries {
-    True, _ -> True
-    False, 0 -> False
-    False, _ -> {
-      // nolint: albedo_test_sleep -- Polling helper: enquiry progress is read from its registry, which sends no event.
-      process.sleep(50)
-      reaches(scene, profile, wanted, tries - 1)
-    }
-  }
 }
 
 fn offers_once_answered(
   scene: Scene,
   profile: String,
-  tries: Int,
 ) -> option.Option(offers.Offers) {
-  case enquiry.progress(scene.home, profile), tries {
-    Ok(enquiry.Answered(told)), _ -> Some(told)
-    Ok(enquiry.Asking), tries if tries > 0 -> {
-      // nolint: albedo_test_sleep -- Polling helper: enquiry progress is read from its registry, which sends no event.
-      process.sleep(50)
-      offers_once_answered(scene, profile, tries - 1)
-    }
-    _, _ -> None
+  let progress =
+    poll.settle(
+      20_000,
+      50,
+      fn() { enquiry.progress(scene.home, profile) },
+      fn(reply) { reply != Ok(enquiry.Asking) },
+    )
+  case progress {
+    Ok(enquiry.Answered(told)) -> Some(told)
+    _ -> None
   }
 }
