@@ -14,6 +14,7 @@ against `albedo_quiescence.Quiescence` on a real event loop, and each plugin's
 import asyncio
 import contextlib
 import os
+import shlex
 import socket
 import tempfile
 import threading
@@ -177,7 +178,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 shift
-exec env -i HOME={home} PATH={old}:$PATH SHELL={old}/loginsh /bin/sh -c "$*"
+exec env -i HOME={home} PATH={old}:"$PATH" SHELL={old}/loginsh /bin/sh -c "$*"
 """
 
 OWNED = (
@@ -224,10 +225,12 @@ def test_an_open_browser_is_owned_until_closed() -> None:
 
 def test_an_open_remote_connection_is_owned_until_closed() -> None:
     root = Path(tempfile.mkdtemp(prefix="fake-host-"))
-    bin_, old, home = (root / name for name in ("bin", "old", "home"))
+    bin_, old, home = (root / name for name in ("ssh bin", "old", "home"))
     for directory in (bin_, old, home):
         directory.mkdir()
-    (bin_ / "ssh").write_text(FAKE_SSH.format(home=home, old=old))
+    (bin_ / "ssh").write_text(
+        FAKE_SSH.format(home=shlex.quote(str(home)), old=shlex.quote(str(old)))
+    )
     (old / "python3").write_text("#!/bin/sh\necho 3.9\n")
     (old / "uname").write_text(
         '#!/bin/sh\n[ "$1" = -m ] && echo unsupported || echo Linux\n'

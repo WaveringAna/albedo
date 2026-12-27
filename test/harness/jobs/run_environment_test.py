@@ -172,7 +172,10 @@ def test_only_selected_shims_wrap_the_jobs_own_path() -> None:
                 home, path = root / "second", inherited
 
 
-def test_cargo_runs_through_mbx_without_what_keeps_builds_apart() -> None:
+def test_cargo_runs_through_mbx_without_what_keeps_builds_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ALBEDO_NIX_ENV", raising=False)
     with contextlib.ExitStack() as stack:
         home = stack.enter_context(tempfile.TemporaryDirectory())
         kernel = Kernel(stack, {"ALBEDO_HOME": home}, "mbx")
