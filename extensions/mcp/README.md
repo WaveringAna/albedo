@@ -673,8 +673,10 @@ Event delivery enforces these defaults and bounds:
 Poll scheduling respects `nextPollMs` above a 1-second floor, transient failures
 back off up to 5 minutes, and terminal failures pause the subscription with a
 reason shown by `subscriptions()` and post one notice to the owning session.
-Fixing the cause (such as signing in) allows `mcp.events.resume(id)` to continue
-from the saved cursor. Keep Events policy and SQL here and use the SDK inbox
+Repeating the failure while paused sends no further notice. A new pause after
+resume sends its own notice even within the same millisecond. Fixing the cause
+(such as signing in) allows `mcp.events.resume(id)` to continue from the saved
+cursor. Keep Events policy and SQL here and use the SDK inbox
 ([contributing](../../robot-docs/contributing.md)).
 
 ## Channel notifications

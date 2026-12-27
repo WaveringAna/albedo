@@ -26,7 +26,6 @@ import albedo_sdk/storage
 import albedo_sdk/store
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/erlang/process
 import gleam/int
 import gleam/json
 import gleam/list
@@ -1374,9 +1373,6 @@ pub fn a_filter_lost_again_after_resume_posts_a_new_notice_test() -> Nil {
       "no filter installed in this kernel",
     )
   let assert Ok(_) = ledger.resume(scope, session, sub.id, "fingerprint")
-  // The clock decides the notice's key; make sure the second pause is later.
-  // nolint: albedo_test_sleep -- Advance clock so second pause gets a distinct timestamp key.
-  process.sleep(2)
   let assert Ok(paused) =
     ledger.filter_lost(
       scope,
@@ -1514,13 +1510,9 @@ pub fn a_terminal_failure_pauses_and_posts_one_notice_test() -> Nil {
     )
   assert current(scope).status == ledger.Active
   assert letters(db) == []
+  let failure = client.Invalid("malformed result")
   let assert Ok(_) =
-    ledger.fail(
-      scope,
-      inbox.extension_inbox(),
-      current(scope),
-      client.Invalid("malformed result"),
-    )
+    ledger.fail(scope, inbox.extension_inbox(), current(scope), failure)
   let paused = current(scope)
   assert paused.status == ledger.Paused
   assert paused.detail
@@ -1537,9 +1529,15 @@ pub fn a_terminal_failure_pauses_and_posts_one_notice_test() -> Nil {
     scope,
     inbox.extension_inbox(),
     paused,
-    client.Invalid("malformed result"),
+    failure,
   ))
   assert list.length(letters(db)) == 1
+  // The same failure after a resume is a new pause.
+  let assert Ok(resumed) = ledger.resume(scope, session, sub.id, "fingerprint")
+  let assert Ok(_) =
+    ledger.fail(scope, inbox.extension_inbox(), resumed, failure)
+  assert current(scope).status == ledger.Paused
+  assert list.length(letters(db)) == 2
   // A full inbox rolls the pause and the notice back together, so the retry
   // can still tell the session.
   let assert Ok(_) =
@@ -1550,14 +1548,9 @@ pub fn a_terminal_failure_pauses_and_posts_one_notice_test() -> Nil {
     )
   let assert Ok(second) =
     subscribe(scope, session, "other", "{}", ledger.default_limits())
-  assert ledger.fail(
-      scope,
-      inbox.extension_inbox(),
-      second,
-      client.Invalid("malformed result"),
-    )
+  assert ledger.fail(scope, inbox.extension_inbox(), second, failure)
     == Error("the session's inbox is full")
-  let assert Ok([_, still]) = ledger.list(scope, session, origin.Configured)
-  assert still.status == ledger.Active
+  let assert Ok(subscriptions) = ledger.list(scope, session, origin.Configured)
+  assert list.contains(subscriptions, second)
   assert store.close(db) == Ok(Nil)
 }

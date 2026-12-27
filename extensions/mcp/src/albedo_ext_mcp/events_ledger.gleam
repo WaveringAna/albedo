@@ -1089,18 +1089,13 @@ pub fn clear_filter(
   })
 }
 
-/// What the session is told when its subscription pauses. `prefix` names the
-/// pause, `detail` follows the subscription and `display` is the short line.
+/// The transaction checks for an active subscription before posting. A new
+/// pause after resume needs a new key even within the same millisecond.
 fn notice(
-  prefix: String,
   observed: Subscription,
   detail: String,
   display: String,
-  at_ms: Int,
 ) -> input.Input {
-  // One letter per pause: a later loss, after the filter was installed and
-  // the subscription resumed, is a new pause and must reach the session too.
-  let key = prefix <> observed.id <> ":" <> int.to_string(at_ms)
   let body =
     "MCP Events: subscription "
     <> observed.id
@@ -1116,41 +1111,30 @@ fn notice(
     text: body,
     display: display <> observed.server,
     delivery: letter.AfterTurn,
-    key: input.Filed(
-      digest.hex(digest.sha256(<<key:utf8>>)),
-      "mcp:" <> observed.id,
-    ),
+    key: input.Filed(ids.random_hex(32), "mcp:" <> observed.id),
   )
 }
 
 /// What the session is told when its subscription's filter is gone.
-fn filter_lost_notice(
-  observed: Subscription,
-  reason: String,
-  at_ms: Int,
-) -> input.Input {
+fn filter_lost_notice(observed: Subscription, reason: String) -> input.Input {
   notice(
-    "mcp-event-filter-lost:",
     observed,
     " is paused: "
       <> reason
       <> ". Occurrences are waiting at its saved cursor. await mcp.events.resume(id) polls from there again, and the kernel rebuilds the filter from its saved source; a filter with no saved source has to be installed again first with await mcp.events.set_filter(id, filter).",
     "MCP Events: filter lost on ",
-    at_ms,
   )
 }
 
 /// What the session is told when a poll fails terminally and its subscription
 /// pauses.
-fn paused(observed: Subscription, detail: String, at_ms: Int) -> input.Input {
+fn paused(observed: Subscription, detail: String) -> input.Input {
   notice(
-    "mcp-event-paused:",
     observed,
     " is paused: "
       <> detail
       <> ". Occurrences are waiting at its saved cursor. Fix the cause, then resume from the saved cursor with await mcp.events.resume(id).",
     "MCP Events: subscription paused on ",
-    at_ms,
   )
 }
 
@@ -1194,7 +1178,7 @@ fn pause_for_lost_filter(
   let detail = Some("event filter lost: " <> reason)
   let now = albedo_clock.system_ms()
   use _ <- result.try(
-    inbox.post_in(connection, filter_lost_notice(stored, reason, now))
+    inbox.post_in(connection, filter_lost_notice(stored, reason))
     |> result.map_error(input.refused_text),
   )
   use table <- result.try(table(stored.source))
@@ -1295,7 +1279,7 @@ pub fn fail(
       let updated = case terminal(failure) {
         True -> {
           use _ <- result.try(
-            inbox.post_in(connection, paused(observed, text, now))
+            inbox.post_in(connection, paused(observed, text))
             |> result.map_error(input.refused_text),
           )
           events_sql.pause(
