@@ -179,6 +179,18 @@ pub fn object_fields(
   }
 }
 
+/// Insert or replace one field. Reject non-objects and non-string keys.
+pub fn put(
+  object: Dynamic,
+  key: String,
+  value: Dynamic,
+) -> Result(Dynamic, Nil) {
+  case object_fields(object) {
+    Ok(map) -> Ok(term.to_dynamic(dict.insert(map, key, value)))
+    Error(_) -> Error(Nil)
+  }
+}
+
 // The decoder's map holds string keys; any other key is never looked up.
 fn get(object: Dynamic, key: String) -> Result(Dynamic, Nil) {
   use <- bool.guard(when: !is_map(object), return: Error(Nil))

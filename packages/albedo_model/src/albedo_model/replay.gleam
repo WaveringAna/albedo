@@ -5,7 +5,6 @@ import albedo_json/fields
 import albedo_model as types
 import albedo_model/reasoning
 import albedo_protect
-import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json.{type Json}
@@ -172,12 +171,16 @@ fn rewrite_value(
       )
       use arguments <- result.try(fields.string(value, "arguments"))
       use arguments <- result.try(rewrite_arguments(arguments, rewrite))
-      put(value, "arguments", dynamic.string(arguments))
+      fields.put(value, "arguments", dynamic.string(arguments))
     }
     types.ChatCompletions -> {
       use calls <- result.try(fields.list(value, "tool_calls"))
       use calls <- result.try(rewrite_calls(calls, tool, rewrite, False, []))
-      use updated <- result.map(put(value, "tool_calls", dynamic.list(calls)))
+      use updated <- result.map(fields.put(
+        value,
+        "tool_calls",
+        dynamic.list(calls),
+      ))
       rewrite_converse_details(updated, tool, rewrite)
     }
   }
@@ -211,12 +214,12 @@ fn rewrite_call(
   use <- fields.require(fields.string(function, "name") == Ok(tool))
   use arguments <- result.try(fields.string(function, "arguments"))
   use arguments <- result.try(rewrite_arguments(arguments, rewrite))
-  use updated_function <- result.try(put(
+  use updated_function <- result.try(fields.put(
     function,
     "arguments",
     dynamic.string(arguments),
   ))
-  put(call, "function", updated_function)
+  fields.put(call, "function", updated_function)
 }
 
 fn rewrite_converse_details(
@@ -226,7 +229,7 @@ fn rewrite_converse_details(
 ) -> Dynamic {
   case fields.list(value, "reasoning_details") {
     Ok(details) ->
-      put(
+      fields.put(
         value,
         "reasoning_details",
         dynamic.list(
@@ -248,7 +251,7 @@ fn rewrite_converse_detail(
     fields.list(detail, "blocks")
   {
     True, Ok(blocks) ->
-      put(
+      fields.put(
         detail,
         "blocks",
         dynamic.list(list.map(blocks, rewrite_converse_block(_, tool, rewrite))),
@@ -268,8 +271,8 @@ fn rewrite_converse_block(
     use <- fields.require(fields.string(tool_use, "name") == Ok(tool))
     use input <- result.try(fields.object(tool_use, "input"))
     use input <- result.try(rewrite(input))
-    use updated_tool_use <- result.try(put(tool_use, "input", input))
-    put(block, "toolUse", updated_tool_use)
+    use updated_tool_use <- result.try(fields.put(tool_use, "input", input))
+    fields.put(block, "toolUse", updated_tool_use)
   }
   result.unwrap(rewritten, block)
 }
@@ -292,14 +295,4 @@ fn rewrite_arguments(
     Ok(rewritten) -> rewritten
     Error(_) -> Error(Nil)
   }
-}
-
-fn put(object: Dynamic, key: String, value: Dynamic) -> Result(Dynamic, Nil) {
-  use map <- result.map(
-    fields.object_fields(object) |> result.replace_error(Nil),
-  )
-  dict.insert(map, key, value)
-  |> dict.to_list
-  |> list.map(fn(entry) { #(dynamic.string(entry.0), entry.1) })
-  |> dynamic.properties
 }

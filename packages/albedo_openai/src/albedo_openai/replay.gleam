@@ -6,7 +6,6 @@ import albedo_json/fields
 import albedo_model as types
 import gleam/bit_array
 import gleam/bool
-import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json
@@ -39,7 +38,7 @@ pub fn repair_with(
     types.ChatCompletions -> {
       use calls <- result.try(fields.list(value, "tool_calls"))
       use calls <- result.try(repair_calls(calls, False, []))
-      put(value, "tool_calls", dynamic.list(calls))
+      fields.put(value, "tool_calls", dynamic.list(calls))
     }
   }
   case repaired {
@@ -63,7 +62,7 @@ fn repair_call(
   let repaired = result.unwrap(repair_arguments(call), call)
   let repaired = case fields.string(repaired, "call_id") {
     Ok(id) ->
-      put(repaired, "call_id", dynamic.string(call_id(id)))
+      fields.put(repaired, "call_id", dynamic.string(call_id(id)))
       |> result.unwrap(repaired)
     Error(Nil) -> repaired
   }
@@ -85,7 +84,7 @@ fn repair_calls(
       let repaired = {
         use function <- result.try(fields.object(call, "function"))
         use function <- result.try(repair_arguments(function))
-        put(call, "function", function)
+        fields.put(call, "function", function)
       }
       case repaired {
         Ok(call) -> repair_calls(rest, True, [call, ..kept])
@@ -103,16 +102,6 @@ fn repair_arguments(object: Dynamic) -> Result(Dynamic, Nil) {
   let size = string.code_unit_size(arguments)
   case json.parse(arguments, decode.dict(decode.string, decode.dynamic)) {
     Ok(_) if size <= max_arguments_bytes -> Error(Nil)
-    _ -> put(object, "arguments", dynamic.string("{}"))
+    _ -> fields.put(object, "arguments", dynamic.string("{}"))
   }
-}
-
-fn put(object: Dynamic, key: String, value: Dynamic) -> Result(Dynamic, Nil) {
-  use object_fields <- result.map(
-    fields.object_fields(object) |> result.replace_error(Nil),
-  )
-  dict.insert(object_fields, key, value)
-  |> dict.to_list
-  |> list.map(fn(pair) { #(dynamic.string(pair.0), pair.1) })
-  |> dynamic.properties
 }

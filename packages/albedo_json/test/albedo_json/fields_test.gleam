@@ -27,6 +27,13 @@ pub fn object_fields_keeps_maps_with_only_string_keys_test() -> Nil {
         #("opaque", nested),
       ]),
     )
+  assert fields.put(object, "content", term.json_null())
+    == Ok(
+      dynamic.properties([
+        #(dynamic.string("content"), term.json_null()),
+        #(dynamic.string("opaque"), nested),
+      ]),
+    )
   let refused = [
     term.json_null(),
     dynamic.list([]),
@@ -40,5 +47,6 @@ pub fn object_fields_keeps_maps_with_only_string_keys_test() -> Nil {
   ]
   assert list.all(refused, fn(value) {
     fields.object_fields(value) == Error(dict.new())
+    && fields.put(value, "content", term.json_null()) == Error(Nil)
   })
 }
