@@ -39,6 +39,7 @@ pub type Outgoing {
   Execute(
     id: String,
     code: String,
+    turn: Option(String),
     durable: Bool,
     max_edge: Int,
     text_only: Bool,
@@ -98,6 +99,7 @@ pub fn encode(frame: Outgoing) -> String {
     Execute(..) ->
       typed("execute", frame.id, [
         #("code", json.string(frame.code)),
+        #("turn", json.nullable(frame.turn, json.string)),
         #("durable", json.bool(frame.durable)),
         #("max_edge", json.int(frame.max_edge)),
         #("text_only", json.bool(frame.text_only)),

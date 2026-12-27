@@ -389,7 +389,8 @@ fn execute() -> Generator(wire.Outgoing) {
       qcheck.bool(),
       qcheck.generic_list(text(), qcheck.bounded_int(0, 3)),
     ),
-    qcheck.tuple5(
+    qcheck.tuple6(
+      qcheck.option_from(text()),
       qcheck.option_from(qcheck.float()),
       any_int(),
       any_int(),
@@ -398,9 +399,10 @@ fn execute() -> Generator(wire.Outgoing) {
     ),
     fn(a, b) {
       let #(id, code, durable, max_edge, text_only, media) = a
-      let #(max_fps, clip_room, max_clip_bytes, snapshots, timeout_ms) = b
+      let #(turn, max_fps, clip_room, max_clip_bytes, snapshots, timeout_ms) = b
       wire.Execute(
         id:,
+        turn:,
         code:,
         durable:,
         max_edge:,

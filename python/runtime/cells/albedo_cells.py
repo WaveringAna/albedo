@@ -666,10 +666,14 @@ def display(
 
 
 async def end_turn(reason: str = "", *, force: bool = False) -> None:  # noqa: ARG001  # kept for compatibility; not sent anywhere
-    """End this turn without user-facing output. Refuses if the current cell
-    has stdout/stderr output or attached media, unless `force=True`. The turn
-    goes on when another cell of the same step printed, attached media or
-    failed, so that result is read first. `reason` is not sent anywhere."""
+    """End the turn that ran this cell, without user-facing output. It takes
+    effect after the current step, once the step's other tool calls finish, and
+    steering that arrives before then cancels it, so the turn goes on. The turn
+    also goes on when another cell of the same step printed, attached media or
+    failed, so that result is read first. Raises if that turn has already
+    ended, as it may have for a backgrounded cell, and leaves a later turn
+    alone. Refuses if the current cell has stdout/stderr output or attached
+    media, unless `force=True`. `reason` is not sent anywhere."""
     await albedo_cell_tools.end_turn_call(
         host=host,
         drain_final=lambda: drain(final=True),
@@ -1569,6 +1573,7 @@ async def _finish_foreground_cell(
 async def _serve_execute(message: albedo_protocol.Execute) -> None:
     capture = Capture(
         message["id"],
+        turn=message.get("turn"),
         text_only=message.get("text_only", False),
         media=tuple(message.get("media", [])),
         max_fps=message.get("max_fps"),

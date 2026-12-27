@@ -649,6 +649,7 @@ pub fn tools_see_their_own_extensions_handle_bound_to_the_caller_test() -> Nil {
         session:,
         kernel: process.self(),
         call_id: "call",
+        turn: None,
         workspace: "/tmp",
         images: types.any_images,
         clip_room: types.any_images.clip_budget,

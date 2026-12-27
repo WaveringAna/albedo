@@ -11,7 +11,7 @@ import albedo_sdk/store
 import gleam/bool
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -30,6 +30,7 @@ fn owned_by(
 fn tool_call(
   runtime: runtime_state.Runtime,
   session: runtime_state.Session,
+  turn: Option(String),
   call: types.ToolCall,
   images: types.ImageLimits,
   clip_room: Int,
@@ -42,6 +43,7 @@ fn tool_call(
         session.id,
         session.kernel,
         call.id,
+        turn,
         session.cwd,
         images,
         clip_room,
@@ -54,12 +56,13 @@ fn tool_call(
 pub fn invoke(
   runtime: runtime_state.Runtime,
   session: runtime_state.Session,
+  turn: String,
   call: types.ToolCall,
   images: types.ImageLimits,
   clip_room: Int,
 ) -> Result(#(types.Input, Bool), String) {
   use _ <- result.try(owned_by(runtime, session.owner))
-  case tool_call(runtime, session, call, images, clip_room) {
+  case tool_call(runtime, session, Some(turn), call, images, clip_room) {
     Error(_) ->
       Ok(#(
         refusal(
@@ -177,7 +180,7 @@ fn recover(
   images: types.ImageLimits,
   clip_room: Int,
 ) -> #(types.Input, Bool) {
-  let saved = case tool_call(runtime, session, call, images, clip_room) {
+  let saved = case tool_call(runtime, session, None, call, images, clip_room) {
     Ok(#(tool, context)) -> extension.recover(tool, context)
     Error(_) -> None
   }

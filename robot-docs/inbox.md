@@ -397,9 +397,17 @@ attached media, and returns that output and media with the error. Call
 On success, `end_turn` calls `cells.end_turn`
 ([`kernel/cells`](../apps/albedo/src/albedo/kernel/commands/cells.gleam)), which
 raises the running turn's quiet slot (`turn.quiet`, through
-`command.QuietTurn`). `cells.no_reply` stays accepted on the host route for
-kernels started before the rename, and `end_turn` falls back to it if an older
-daemon refuses `cells.end_turn` as unknown.
+`command.QuietTurn`). The call names the turn that ran the cell. The daemon
+sends that ID with each cell (`turn` in the `execute` frame), the cell's capture
+keeps it, and a copy run by `cells.run` inherits it. When that turn has ended,
+as it may have for a backgrounded cell, the call fails with
+`"the turn that ran this cell has ended"` and a later turn goes on untouched. A
+turn resumed after a daemon restart is a new turn. A kernel started before the
+daemon sent the ID names no turn, and its call quiets whichever turn is running.
+Outside a cell, such as in an event filter, `end_turn` raises without calling
+the daemon. `cells.no_reply` stays accepted on the host route for kernels
+started before the rename, and `end_turn` falls back to it if an older daemon
+refuses `cells.end_turn` as unknown.
 
 When the step's tool calls finish, the turn ends without another model request
 unless steering inputs or a `Stopping` hook hold it open. It also continues when

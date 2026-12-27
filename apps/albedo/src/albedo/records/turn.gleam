@@ -245,11 +245,14 @@ pub fn select_restart(
 }
 
 /// End the running turn without user-facing output once this step's tool
-/// calls finish. False when no turn runs. A turn that `waits` for an answer
-/// still does when another cell of the step only ends it quietly.
-pub fn quiet(activity: Activity, waits: Bool) -> Bool {
+/// calls finish. False when no turn runs, or when `only` names another one.
+/// A turn that `waits` for an answer still does when another cell of the step
+/// only ends it quietly.
+pub fn quiet(activity: Activity, only: Option(String), waits: Bool) -> Bool {
   case activity {
-    Running(Run(work: Turn(..), stop:, ..)) -> {
+    Running(Run(work: Turn(..), id:, stop:, ..))
+      if only == None || only == Some(id)
+    -> {
       atomic.put(stop.cells, 2, case waits || waiting(stop) {
         True -> 2
         False -> 1

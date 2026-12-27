@@ -23,6 +23,7 @@ VALID_INCOMING: list[dict[str, object]] = [
         "type": "execute",
         "id": "c1",
         "code": "x = 1",
+        "turn": "t1",
         "durable": True,
         "snapshots": True,
         "max_edge": 100,

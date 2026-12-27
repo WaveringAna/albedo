@@ -783,8 +783,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         reply,
         Nil,
       )
-    session.QuietTurn(waits, reply) ->
-      session_queue.handle_quiet_turn(state, waits, reply)
+    session.QuietTurn(turn, waits, reply) ->
+      session_queue.handle_quiet_turn(state, turn, waits, reply)
     session.EditInput(submission, reply) ->
       session_shared.transition(
         reply,

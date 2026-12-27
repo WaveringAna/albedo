@@ -569,12 +569,15 @@ pub fn handle_abort(
 @internal
 pub fn handle_quiet_turn(
   state: State(message),
+  only: Option(String),
   waits: Bool,
   reply: Subject(Result(Nil, String)),
 ) -> actor.Next(State(message), message) {
-  session_shared.answer(state, reply, case turn.quiet(state.activity, waits) {
-    True -> Ok(Nil)
-    False -> Error("no turn is running")
+  let quieted = turn.quiet(state.activity, only, waits)
+  session_shared.answer(state, reply, case quieted, only {
+    True, _ -> Ok(Nil)
+    False, Some(_) -> Error("the turn that ran this cell has ended")
+    False, None -> Error("no turn is running")
   })
 }
 

@@ -279,6 +279,7 @@ fn exec_cell(harness: Harness, cell: Int) -> #(Harness, Expect, Bool) {
   let data =
     wire.encode(wire.Execute(
       id: cell_id(cell),
+      turn: None,
       code: "pass",
       durable: False,
       max_edge: 0,
@@ -580,6 +581,7 @@ pub fn a_kernel_spinning_in_native_code_is_backgrounded_then_held_to_its_deadlin
         "s/spin",
         wire.encode(wire.Execute(
           id: "s/spin",
+          turn: None,
           code: "spin()",
           durable: False,
           max_edge: 0,

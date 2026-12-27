@@ -118,6 +118,7 @@ class Capture:
         id: str,
         kind: str = "cell",
         *,
+        turn: str | None = None,
         text_only: bool = False,
         media: tuple[str, ...] = (),
         max_fps: float | None = None,
@@ -127,6 +128,8 @@ class Capture:
     ) -> None:
         self.id: str = id
         self.kind: str = kind
+        # The turn that ran the cell; None from a daemon that names none.
+        self.turn: str | None = turn
         self.text_only: bool = text_only
         self.media: tuple[str, ...] = media
         self.max_fps: float | None = max_fps
@@ -567,9 +570,11 @@ class Capture:
         )
 
     def child(self, id: str) -> Capture:
-        """Create a nested cell capture inheriting media and trace limits."""
+        """Create a nested cell capture inheriting the turn, media and trace
+        limits."""
         return Capture(
             id,
+            turn=self.turn,
             text_only=self.text_only,
             media=self.media,
             max_fps=self.max_fps,

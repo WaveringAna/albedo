@@ -164,7 +164,14 @@ fn invoke(
         // next checkpoint.
         Error(why) -> Ok(#(model_request.refused(call, why), True))
         Ok(kernel) ->
-          runtime.invoke(from.host, kernel, call, from.images, clip_room)
+          runtime.invoke(
+            from.host,
+            kernel,
+            from.run_id,
+            call,
+            from.images,
+            clip_room,
+          )
       }
   })
   let body = case output {

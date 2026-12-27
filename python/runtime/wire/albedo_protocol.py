@@ -28,6 +28,7 @@ class Execute(TypedDict, closed=True):
     type: Literal["execute"]
     id: str
     code: str
+    turn: NotRequired[str | None]
     durable: NotRequired[bool]
     snapshots: NotRequired[bool]
     max_edge: NotRequired[int]

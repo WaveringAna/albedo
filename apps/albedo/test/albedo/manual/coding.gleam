@@ -144,6 +144,7 @@ fn run(
               use #(output, _) <- result.try(runtime.invoke(
                 host,
                 session,
+                "manual",
                 call,
                 types.any_images,
                 types.request_clip_budget,

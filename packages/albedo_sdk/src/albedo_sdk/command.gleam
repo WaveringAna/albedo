@@ -194,10 +194,12 @@ pub type StateOp {
   /// Put waiting rows first in the queue, in this order.
   QueueArrange(ids: List(String))
   /// End the running turn without user-facing output once this step's tool
-  /// calls finish. Cleared if steering or a `Stopping` hook continues the
-  /// turn onto another step. So does output of the step's other cells that the
-  /// model has not read, unless the turn `waits` for an answer.
-  QuietTurn(waits: Bool)
+  /// calls finish. With `turn`, only while that turn runs: once it has ended
+  /// the call fails and a later turn is left alone. Cleared if steering or a
+  /// `Stopping` hook continues the turn onto another step. So does output of
+  /// the step's other cells that the model has not read, unless the turn
+  /// `waits` for an answer.
+  QuietTurn(turn: Option(String), waits: Bool)
   /// Whether the session's kernel is stale and what keeps it.
   KernelReport
   /// Swap a stale kernel now, ending its live jobs as a restart would.

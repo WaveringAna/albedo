@@ -866,6 +866,7 @@ pub fn execute(
     python.execute_saved(
       session.kernel,
       id,
+      None,
       code,
       timeout_ms,
       types.any_images,
@@ -897,14 +898,16 @@ pub fn tools(prepared: Prepared) -> List(types.Tool) {
   runtime_tools.tools(prepared)
 }
 
+/// Runs one tool call of the turn `turn`.
 pub fn invoke(
   runtime: Runtime,
   session: Session,
+  turn: String,
   call: types.ToolCall,
   images: types.ImageLimits,
   clip_room: Int,
 ) -> Result(#(types.Input, Bool), String) {
-  runtime_tools.invoke(runtime, session, call, images, clip_room)
+  runtime_tools.invoke(runtime, session, turn, call, images, clip_room)
 }
 
 /// `call` as the python cell it stands for when it names a kernel binding

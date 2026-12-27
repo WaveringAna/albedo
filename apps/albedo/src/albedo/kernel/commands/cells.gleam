@@ -74,9 +74,23 @@ pub fn handle(
     "cells.list" -> list_cells(scope, session, args)
     // A turn that needs no user-facing output may end cleanly via
     // `cells.end_turn`; `cells.no_reply` stays accepted for older kernels.
+    // `turn` is the turn that ran the calling cell. A kernel from before it
+    // names none, which quiets whichever turn is running.
     "cells.end_turn" | "cells.no_reply" -> {
-      use _ <- result.try(rpc.fields(args, [], "end_turn takes no arguments"))
-      command.state_json(session_state.state, command.QuietTurn(waits: False))
+      use turn <- result.try(parse(
+        args,
+        ["turn"],
+        decode.optional_field(
+          "turn",
+          None,
+          decode.map(decode.string, Some),
+          decode.success,
+        ),
+      ))
+      command.state_json(
+        session_state.state,
+        command.QuietTurn(turn:, waits: False),
+      )
       |> result.map_error(command.state_error_text)
     }
     "cells.read"

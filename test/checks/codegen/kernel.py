@@ -16,6 +16,7 @@ _CODECS: dict[object, tuple[str, str]] = {
     int: ("Int", "json.int({})"),
     bool: ("Bool", "json.bool({})"),
     list[str]: ("List(String)", "json.array({}, json.string)"),
+    str | None: ("Option(String)", "json.nullable({}, json.string)"),
     float | None: ("Option(Float)", "json.nullable({}, json.float)"),
     list[str] | None: (
         "Option(List(String))",

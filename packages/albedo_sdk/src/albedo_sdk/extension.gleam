@@ -72,6 +72,9 @@ pub type Context {
     session: String,
     kernel: kernel.Kernel,
     call_id: String,
+    /// The turn that made the call. None when a restart recovers a call an
+    /// earlier turn made.
+    turn: Option(String),
     workspace: String,
     /// What the session's provider takes, so a tool never hands the model
     /// an image its next request would be refused for.

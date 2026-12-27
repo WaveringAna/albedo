@@ -442,7 +442,8 @@ fn wait_set(
     context.session_state.state(
       command.ExtensionChanged(ledger.session_url(context.session)),
     )
-  let _quieted = context.session_state.state(command.QuietTurn(waits: True))
+  let _quieted =
+    context.session_state.state(command.QuietTurn(turn: None, waits: True))
   types.set_to_json(promoted)
 }
 

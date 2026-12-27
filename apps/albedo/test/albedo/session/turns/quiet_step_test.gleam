@@ -1,9 +1,11 @@
-//// What the other cells of a step do to `end_turn()` and to a blocking `ask()`.
+//// What the other cells of a step do to `end_turn()` and to a blocking `ask()`,
+//// and what a late `end_turn()` does to a turn that did not run its cell.
 
 import albedo/support/turn_harness as h
 import albedo_ext_questions/extension as questions_extension
 import albedo_ext_run/extension as run_extension
 import gleam/list
+import gleam/string
 
 fn requests_after(cells: List(String)) -> Int {
   let cells =
@@ -55,4 +57,39 @@ pub fn waiting_on_an_open_question_ends_the_turn_too_test() -> Nil {
   let wait =
     "asked = await ask([{'question': 'Which one?'}], blocking=False)\nawait questions.wait(asked.id)"
   assert requests_after(["print('0 failed')", wait]) == 1
+}
+
+/// The second cell goes to the background and outlives its turn. Its own timer
+/// is set before its code runs, so the threshold it restores is for later
+/// cells. The next turn's cell lets it call `end_turn()` and waits for the
+/// answer, so the call lands while that turn's step runs. The late cell then
+/// stays running, because its completion notice would steer the turn on.
+pub fn a_late_end_turn_leaves_the_next_turn_running_test() -> Nil {
+  let harness =
+    h.start(
+      [
+        h.python(
+          "c1",
+          "import albedo_cells\nalbedo_cells.BACKGROUND_SECONDS = 0.05\ngo, late = asyncio.Event(), asyncio.Future()",
+        ),
+        h.python(
+          "c2",
+          "albedo_cells.BACKGROUND_SECONDS = 60\nawait go.wait()\ntry:\n    await end_turn()\n    late.set_result('quieted')\nexcept Exception as error:\n    late.set_result(str(error))\nawait asyncio.sleep(60)",
+        ),
+        h.text("it runs in the background"),
+        h.python("c3", "go.set()\nawait late"),
+        h.text("read the late answer"),
+      ],
+      [run_extension.extension()],
+    )
+  let _ = h.say(harness, "start")
+  h.idle(harness, 20_000)
+  assert list.length(h.requests(harness)) == 3
+  let _ = h.say(harness, "next")
+  h.idle(harness, 20_000)
+  let count = list.length(h.requests(harness))
+  let seen = list.map(h.transcript(harness), h.describe) |> string.join("\n")
+  h.stop(harness)
+  assert count == 5
+  assert string.contains(seen, "the turn that ran this cell has ended")
 }

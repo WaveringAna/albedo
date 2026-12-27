@@ -166,6 +166,7 @@ pub fn execute(
   run(
     kernel,
     id,
+    None,
     code,
     timeout_ms,
     False,
@@ -181,11 +182,13 @@ pub fn execute(
 /// over them, or any image for a text-only model, and `show_media` a clip the
 /// model does not read, and the cell fails there, where the model can see why.
 /// A failed cell also names the saved cell the error came from, which is a
-/// `cells.run` copy when the failure was nested. With `save`, the cell row is
+/// `cells.run` copy when the failure was nested. `turn` is the turn whose call
+/// this is, which `end_turn` in the cell names. With `save`, the cell row is
 /// written in the commit that saves the frame executing it instead of before.
 pub fn execute_saved(
   kernel: Kernel,
   id: String,
+  turn: Option(String),
   code: String,
   timeout_ms: Int,
   images: types.ImageLimits,
@@ -197,12 +200,24 @@ pub fn execute_saved(
     True -> Some(code)
     False -> None
   }
-  run(kernel, id, code, timeout_ms, True, images, clip_room, snapshots, save)
+  run(
+    kernel,
+    id,
+    turn,
+    code,
+    timeout_ms,
+    True,
+    images,
+    clip_room,
+    snapshots,
+    save,
+  )
 }
 
 fn run(
   kernel: Kernel,
   id: String,
+  turn: Option(String),
   code: String,
   timeout_ms: Int,
   durable: Bool,
@@ -236,6 +251,7 @@ fn run(
       let command =
         wire.encode(wire.Execute(
           id:,
+          turn:,
           code:,
           durable:,
           max_edge: types.max_image_edge,

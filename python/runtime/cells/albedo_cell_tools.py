@@ -253,7 +253,9 @@ async def end_turn_call(
     capture: Capture | None,
     force: bool,
 ) -> None:
-    if not force and capture is not None:
+    if capture is None:
+        raise RuntimeError("end_turn works only from a cell: it ends the cell's turn")
+    if not force:
         _ = drain_final()
         if capture.seen or capture.images:
             raise RuntimeError(
@@ -261,7 +263,9 @@ async def end_turn_call(
                 "attached media; use a separate silent cell or pass force=True"
             )
     try:
-        await host("cells.end_turn", {})
+        await host(
+            "cells.end_turn", {} if capture.turn is None else {"turn": capture.turn}
+        )
     except albedo_api.HostError as error:
         if error.code != "cell" or str(error) != "unknown cells operation":
             raise

@@ -80,6 +80,7 @@ fn tool_context(
     session:,
     kernel: dead_pid(),
     call_id:,
+    turn: None,
     workspace: "/tmp",
     images: types.any_images,
     clip_room: types.any_images.clip_budget,

@@ -4,13 +4,15 @@ E2E always pairs the kernel with the current daemon, which accepts
 `cells.end_turn`; driving the kernel directly tests the fallback to
 `cells.no_reply` when an older daemon refuses `cells.end_turn` as unknown,
 and confirms real refusals like "no turn is running" do not fall back.
+It also checks which turn each call names, down to a nested or backgrounded
+cell.
 """
 
 import contextlib
 from collections.abc import Callable, Generator
 from typing import Any
 
-from kernel_owner_support import OwnerChannel
+from kernel_owner_support import Kernel, OwnerChannel
 from media_capture_support import IMAGE, PNG
 
 REFUSAL = "end_turn cannot run when the cell has stdout/stderr output or attached media"
@@ -128,3 +130,60 @@ def test_force_quiets_the_turn_with_output_and_media() -> None:
             assert done["output"] == "kept output\n", name
             assert done["images"] == [PNG], name
             assert calls == ["cells.end_turn"], name
+
+
+NAMES_ITS_TURN = """
+import albedo_cells as kernel
+kernel.BACKGROUND_SECONDS = 0.05
+go = asyncio.Event()
+"""
+
+
+def test_a_cell_names_the_turn_that_ran_it() -> None:
+    named: list[object] = []
+
+    def host(method: str, args: Any) -> object:
+        if method == "cells.prepare":
+            return {"id": "copy", "source": "await end_turn()"}
+        if method == "cells.end_turn":
+            named.append(args)
+        return None
+
+    with contextlib.closing(Kernel(host=host)) as kernel:
+        # An older daemon sends no turn, and refuses arguments it does not know.
+        assert kernel.execute("await end_turn()")["status"] == "ok"
+        assert named == [{}]
+        named.clear()
+        nested = kernel.execute("await cells.run('saved')", turn="t1")
+        assert nested["status"] == "ok", nested
+        assert named == [{"turn": "t1"}]
+        named.clear()
+
+        assert kernel.execute(NAMES_ITS_TURN, turn="t1")["status"] == "ok"
+        # Its own timer is already set, so this restores later cells' threshold.
+        late = "kernel.BACKGROUND_SECONDS = 60\nawait go.wait()\nawait end_turn()"
+        assert kernel.execute(late, turn="t1")["status"] == "backgrounded"
+        done = kernel.execute("go.set()\nawait asyncio.sleep(0.2)", turn="t2")
+        assert done["status"] == "ok", done
+        assert named == [{"turn": "t1"}]
+
+
+def test_end_turn_outside_a_cell_never_reaches_the_daemon() -> None:
+    methods: list[str] = []
+
+    def host(method: str, args: Any) -> object:  # the host's shape
+        methods.append(method)
+
+    # A task in an empty context stands for plugin code that no cell runs.
+    code = """
+import contextvars
+task = asyncio.get_running_loop().create_task(
+    end_turn(), context=contextvars.Context()
+)
+await task
+"""
+    with contextlib.closing(Kernel(host=host)) as kernel:
+        done = kernel.execute(code, turn="t1")
+    assert done["status"] == "error", done
+    assert "end_turn works only from a cell" in done["output"]
+    assert "cells.end_turn" not in methods

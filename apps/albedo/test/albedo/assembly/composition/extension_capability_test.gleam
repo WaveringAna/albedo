@@ -1394,7 +1394,7 @@ fn operations() -> List(command.StateOp) {
     command.QueueRead(1),
     command.QueueDrop([]),
     command.QueueArrange([]),
-    command.QuietTurn(False),
+    command.QuietTurn(None, False),
     command.KernelReport,
     command.KernelUpgrade,
     command.KernelRestart,

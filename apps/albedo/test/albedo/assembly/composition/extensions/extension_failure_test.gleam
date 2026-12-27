@@ -170,6 +170,7 @@ fn answer(
     runtime.invoke(
       host,
       session,
+      "turn",
       types.ToolCall("call_1", name, "{}"),
       types.any_images,
       types.request_clip_budget,
@@ -259,6 +260,7 @@ pub fn a_fatal_tool_still_ends_the_turn_test() -> Nil {
   runtime.invoke(
     host,
     session,
+    "turn",
     types.ToolCall("call_1", "record", "{}"),
     types.any_images,
     types.request_clip_budget,

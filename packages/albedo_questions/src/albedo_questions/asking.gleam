@@ -55,7 +55,7 @@ pub fn announce(state: command.Context, set: QuestionSet) -> Nil {
     state.state(command.ExtensionChanged(ledger.session_url(set.session)))
   case set.blocking {
     True -> {
-      let _quieted = state.state(command.QuietTurn(waits: True))
+      let _quieted = state.state(command.QuietTurn(turn: None, waits: True))
       Nil
     }
     False -> Nil
