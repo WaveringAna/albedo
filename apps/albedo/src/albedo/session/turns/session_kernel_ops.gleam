@@ -953,7 +953,8 @@ fn occupied(state: State(message), signals: Signals(message)) -> Bool {
 
 /// Stop an idle session, keeping its kernel's variables first: a clean stop is
 /// the other moment they are worth saving.
-fn close_idle(
+@internal
+pub fn close_idle(
   state: State(message),
   cleanup_registrations: fn(String) -> Nil,
 ) -> Nil {

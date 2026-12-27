@@ -42,6 +42,7 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/set
 import gleam/string
 
 pub type Watcher {
@@ -71,6 +72,52 @@ pub type KernelNotice {
 /// changes.
 pub type SafetyHalt {
   SafetyHalt(provider: String, model: String, cyber_access: Option(String))
+}
+
+/// Only the actor that acquired the quorum reservation can seal it.
+/// An interrupted turn never becomes clean by running another turn.
+pub type Reservation {
+  Unreserved
+  Reserved(set.Set(String))
+  Sealed
+  Interrupted
+}
+
+pub fn reserved(state: State(m)) -> Bool {
+  case state.reservation {
+    Reserved(_) -> True
+    _ -> False
+  }
+}
+
+/// Start an empty reservation. One already held keeps its inputs.
+pub fn reserve(state: State(m)) -> State(m) {
+  use <- bool.guard(reserved(state), state)
+  State(..state, reservation: Reserved(set.new()))
+}
+
+pub fn reserve_input(state: State(m), id: String) -> State(m) {
+  case state.reservation {
+    Reserved(inputs) ->
+      State(..state, reservation: Reserved(set.insert(inputs, id)))
+    _ -> state
+  }
+}
+
+pub fn interrupt_reservation(state: State(m)) -> State(m) {
+  State(..state, reservation: Interrupted)
+}
+
+pub fn seal_reservation(state: State(m)) -> State(m) {
+  State(..state, reservation: Sealed)
+}
+
+pub fn retire_inputs(state: State(m), ids: List(String)) -> State(m) {
+  case state.reservation {
+    Reserved(inputs) ->
+      State(..state, reservation: Reserved(list.fold(ids, inputs, set.delete)))
+    _ -> state
+  }
 }
 
 pub type State(message) {
@@ -105,6 +152,7 @@ pub type State(message) {
     /// ends cleanly, until the next turn starts. While False, admission scans
     /// the transcript for calls a crash cut off.
     results_settled: Bool,
+    reservation: Reservation,
     latest_usage: Option(usage.Metadata),
     /// The total cost of every call that the session made, as the request
     /// ledger totalled it. It belongs to the session and not to a call: it

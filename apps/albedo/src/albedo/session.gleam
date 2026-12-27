@@ -13,6 +13,7 @@ import albedo/observation/context_snapshot
 import albedo/observation/events as view
 import albedo/observation/session_activity
 import albedo/platform/bus/bus
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/commands/shell_commands
 import albedo/records/history/conversation
@@ -37,6 +38,7 @@ import albedo/runtime/state as runtime_state
 import albedo/session/history/session_namespace
 import albedo/session/history/session_provider
 import albedo/session/routing/session_extensions
+import albedo/session/session_failover
 import albedo/session/session_state
 import albedo/session/turns/session_admission
 import albedo/session/turns/session_kernel_ops
@@ -193,6 +195,7 @@ pub type SubmissionError {
 }
 
 pub type Message {
+  CheckpointBarrier(session_failover.Checkpoint, Subject(Result(Bool, String)))
   StartShell(String, String, Subject(Result(shell_commands.Command, Refusal)))
   StopShell(String, Subject(Result(shell_commands.Command, Refusal)))
   ShellChanged(shell_commands.Command, Subject(Nil))
@@ -840,6 +843,44 @@ fn context_page(
   |> result.map_error(command.Other)
 }
 
+/// Called while the controller refuses all new work for this session. A lost
+/// actor cannot vouch for the clean end of a reservation it used to hold.
+pub fn checkpoint_idle(
+  id: String,
+  generation: Option(String),
+  acknowledged: Bool,
+) -> Result(Nil, String) {
+  use check <- result.try(session_failover.checkpoint(generation, acknowledged))
+  case live(id), check {
+    None, session_failover.Enroll | None, session_failover.Review -> Ok(Nil)
+    None, session_failover.Reseal(_) ->
+      Error("the session actor holding the reservation stopped")
+    Some(worker), _ -> {
+      use release <- result.try(checkpoint_barrier(worker, check))
+      use <- bool.guard(!release, Ok(Nil))
+      // Automatic release refuses live work or an incomplete namespace save.
+      let released = actor_call.try_call(worker, 5000, Release(_, True, False))
+      use <- bool.guard(
+        released != Ok(True),
+        Error("the session kernel is busy"),
+      )
+      case checkpoint_barrier(worker, check) {
+        Ok(False) -> Ok(Nil)
+        _ -> Error("the session did not remain idle")
+      }
+    }
+  }
+}
+
+fn checkpoint_barrier(
+  worker: Session,
+  check: session_failover.Checkpoint,
+) -> Result(Bool, String) {
+  actor_call.try_call(worker, 5000, CheckpointBarrier(check, _))
+  |> result.replace_error("the session did not answer the checkpoint barrier")
+  |> result.flatten
+}
+
 /// Remove the saved variables after a session has stopped.
 pub fn discard_state(home: String, id: String) -> Nil {
   session_shared.discard_state(home, id)
@@ -1422,7 +1463,11 @@ fn command_op(
     command.ContextPage(section, page) ->
       context_page(session, section, page)
       |> result.map(command.JsonState)
-    command.Submit(display, text, client) ->
+    command.Submit(display, text, client) -> {
+      use _ <- result.try(
+        fence.local(home, id)
+        |> result.replace_error(command.Other(fence.restricted)),
+      )
       inbox.post(
         runtime.ledger(host),
         id,
@@ -1444,6 +1489,7 @@ fn command_op(
         command.JsonState(json.object([#("submitted", json.bool(True))])),
       )
       |> result.map_error(command.Other)
+    }
     command.QueueRead(limit) ->
       inbox.items(runtime.ledger(host), id, limit)
       |> result.map(fn(read) { command.Queued(read.0, read.1) })

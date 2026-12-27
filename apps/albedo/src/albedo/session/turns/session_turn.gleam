@@ -23,6 +23,7 @@ import albedo/session/history/session_provider
 import albedo/session/routing/session_extensions
 import albedo/session/routing/session_shake
 import albedo/session/routing/session_switch
+import albedo/session/session_failover
 import albedo/session/session_state.{type State}
 import albedo/session/turns/session_kernel_boot.{type BootMessages}
 import albedo/session/turns/session_kernel_ops.{type ReleaseMessages}
@@ -179,6 +180,7 @@ fn start_in_workspace(
   state: State(message),
   hooks: TurnHooks(message),
 ) -> State(message) {
+  use <- bool.guard(result.is_error(session_failover.executing(state)), state)
   let refreshed = case session_shared.uses_kernel(state) {
     True -> Ok(state)
     False -> session_extensions.refresh_settings(state)
@@ -888,6 +890,7 @@ fn finished_turn(
     }
     _, _, _, _ -> state
   }
+  let state = session_failover.finished(state)
   let state = hooks.on_report_compaction(state, run, outcome, persisted)
   let state = case run.work, persisted {
     turn.Turn(..), Ok(_) -> {

@@ -40,6 +40,7 @@ pub fn state(
     history: Some([]),
     held_prefix: None,
     results_settled: False,
+    reservation: session_state.Unreserved,
     latest_usage: None,
     spent: None,
     activity: turn.Resting,

@@ -15,6 +15,7 @@ import albedo_sdk/session_identity.{
 } as identity
 import albedo_sqlite
 
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/platform/settings/family_limits
 import albedo/records/storage/mail
@@ -258,6 +259,7 @@ pub fn link_in(
   name: String,
   limits: family_limits.Limits,
 ) -> Result(Member, Refusal) {
+  use _ <- result.try(fence.local(settings.home(), parent))
   use _ <- result.try(open_in(connection, parent))
   use _ <- result.try(
     families.valid_name(name)
@@ -313,6 +315,9 @@ pub fn link_in(
 
 pub fn close(db: store.Store, session: String) -> Result(Nil, String) {
   store.query(db, fn(connection) {
+    use _ <- result.try(
+      fence.local(settings.home(), session) |> result.map_error(refusal.explain),
+    )
     store.transaction(connection, fn() { close_in(connection, session) })
   })
 }
@@ -414,6 +419,7 @@ pub fn claim_deletion(
           Error(refusal.Unavailable("deletion admission deadline reached"))
         False -> Ok(Nil)
       })
+      use _ <- result.try(fence.local(settings.home(), request.session))
       use revisions <- result.try(
         family_sql.claim_deletion(db: db, id: request.session)
         |> refusal.storage,

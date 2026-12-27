@@ -25,6 +25,7 @@ import albedo/kernel/link
 import albedo/kernel/migrations/cell_images
 import albedo/platform/accounts/quota
 import albedo/platform/bus/bus
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/commands/terminals
 import albedo/records/history/conversation
@@ -69,6 +70,7 @@ import albedo_sdk/migration
 import albedo_sdk/oauth
 import albedo_sdk/profiles as configuration
 import albedo_sdk/store
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/atom
 import gleam/erlang/process.{type Subject}
@@ -392,6 +394,10 @@ fn handle_adopt(state: State, id: String) -> actor.Next(State, a) {
 }
 
 fn handle_rewarm(state: State, id: String) -> actor.Next(State, a) {
+  use <- bool.guard(
+    fence.protected(state.config.home, id),
+    actor.continue(state),
+  )
   let #(state, found) = activate(state, id)
   case found {
     Ok(worker) -> session.rewarm(worker)

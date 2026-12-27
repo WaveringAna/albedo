@@ -25,6 +25,7 @@ mist = { path = "../../vendor/mist" }
 gleam_http = ">= 4.4.0 and < 5.0.0"
 yamerl = ">= 0.10.0 and < 1.0.0"
 gleam_crypto = ">= 1.0.0 and < 2.0.0"
+ra = "3.3.0"
 # First-party workspace packages; see robot-docs/workspace-packages.md.
 albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }

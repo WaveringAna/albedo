@@ -3,6 +3,7 @@
 //// here holds the registry up.
 
 import albedo/platform/bus/bus
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/history/conversation
 import albedo/records/storage/mail
@@ -22,6 +23,7 @@ import albedo_env/log
 import albedo_sdk/extension
 import albedo_sdk/input
 import albedo_sdk/letter as mail_value
+import albedo_sdk/settings
 import albedo_sdk/store
 import albedo_sdk/transfer
 import gleam/bool
@@ -157,6 +159,7 @@ fn dispatch_schedule(
   job: extension.Due,
 ) -> Nil {
   let db = runtime.ledger(host)
+  use <- bool.guard(fence.protected(settings.home(), job.session), Nil)
   let id = int.to_string(job.id)
   let skipped = job.kind == "heartbeat" && bus.is_running(job.session)
   case
@@ -222,6 +225,10 @@ fn store_occurrence(
     <> job.prompt
   store.query(db, fn(connection) {
     store.transaction(connection, fn() {
+      use <- bool.guard(
+        fence.protected(settings.home(), job.session),
+        Ok(False),
+      )
       use advanced <- result.try(job.advance(
         connection,
         albedo_clock.system_seconds(),

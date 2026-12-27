@@ -10,6 +10,7 @@ import albedo/generated/sql/records/transfer/moves_sql
 import albedo/generated/sql/records/usage/stats_sql
 import albedo/generated/sql/records/usage/usage_hours_sql
 import albedo/kernel/cell_storage
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/platform/settings/family_limits
 import albedo/records/commands/shell_commands
@@ -42,6 +43,7 @@ import albedo_sdk/message_content as events
 import albedo_sdk/prompts
 import albedo_sdk/session_identity as identity
 import albedo_sdk/session_info.{Importing, Info, Interrupted, Model, Tool}
+import albedo_sdk/settings
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
@@ -442,7 +444,7 @@ pub fn creation_available_in(
   case exists, deleted {
     True, _ -> Error(refusal.SessionExists)
     False, True -> Error(refusal.SessionDeleted)
-    False, False -> Ok(Nil)
+    False, False -> fence.local(settings.home(), id)
   }
 }
 
@@ -939,6 +941,10 @@ pub fn create_peer(
 ) -> Result(Nil, String) {
   store.query(ledger, fn(db) {
     store.transaction(db, fn() {
+      use _ <- result.try(
+        fence.local(settings.home(), caller)
+        |> result.map_error(refusal.explain),
+      )
       use _ <- result.try(create_in(db, info))
       use _ <- result.try(session_prompts.bind_in(
         db,

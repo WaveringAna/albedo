@@ -1,6 +1,7 @@
 //// One coordinator per session. Workers own model/tool loops; clients never own workers.
 
 import albedo/agent/context/provider_request
+import albedo/assembly/acp/acp_session
 import albedo/kernel as python
 import albedo/kernel/commands/tool_progress as tool_progress_state
 import albedo/observation/active_output
@@ -8,6 +9,7 @@ import albedo/observation/event_buffer
 import albedo/observation/events as view
 import albedo/observation/output_pace
 import albedo/observation/session_activity
+import albedo/platform/mesh/fence
 import albedo/platform/refusal
 import albedo/records/commands/shell_commands
 import albedo/records/history/conversation
@@ -17,6 +19,7 @@ import albedo/records/side_question
 import albedo/records/storage/inbox
 import albedo/records/storage/mail
 import albedo/records/storage/sessions/session_configuration
+import albedo/records/storage/sessions/session_workspace
 import albedo/records/transfer/moves
 import albedo/records/turn
 import albedo/runtime
@@ -24,6 +27,7 @@ import albedo/session.{type Message, type Session, type State}
 import albedo/session/actor/capture
 import albedo/session/history/session_namespace
 import albedo/session/history/session_provider
+import albedo/session/session_failover
 import albedo/session/session_state
 import albedo/session/turns/session_admission
 import albedo/session/turns/session_kernel_boot
@@ -279,6 +283,7 @@ fn initialise_session(
       history: None,
       held_prefix: None,
       results_settled: False,
+      reservation: session_state.Unreserved,
       latest_usage: latest_usage,
       spent: spent,
       activity: activity,
@@ -513,7 +518,121 @@ fn kind_from_probe(
   }
 }
 
+// Only entry points need a marker lookup. Streaming, observations and a
+// worker's completion messages do not wait for the controller.
+fn local_only(message: Message) -> Option(fn() -> Nil) {
+  let reason = refusal.Unavailable(fence.restricted)
+  case message {
+    session.StartShell(_, _, reply) -> decline(reply, reason)
+    session.ShakeMedia(_, reply) -> decline(reply, fence.restricted)
+    session.SwitchModel(_, _, _, _, reply) -> decline(reply, fence.restricted)
+    session.ChangeConfiguration(_, _, _, reply) -> decline(reply, reason)
+    session.DropQueued(_, reply) -> decline(reply, fence.restricted)
+    session.ArrangeQueue(_, reply) -> decline(reply, fence.restricted)
+    session.HoldInput(_, reply) -> decline(reply, reason)
+    session.EditInput(_, reply) -> decline(reply, reason)
+    session.ChangeWorkspace(_, reply) ->
+      decline(reply, session_workspace.Native(reason))
+    session.ApplyWorkspace(reply) -> decline(reply, fence.restricted)
+    session.ChangeModel(_, _, _, reply) -> decline(reply, fence.restricted)
+    session.ChangeEffort(_, _, reply) -> decline(reply, fence.restricted)
+    session.ChangeTier(_, _, reply) -> decline(reply, fence.restricted)
+    session.ChangeCompactAt(_, reply) -> decline(reply, fence.restricted)
+    session.AskSideQuestion(_, _, reply) ->
+      decline(reply, side_question.Unavailable)
+    session.ClaimSideContinuation(_, _, reply) ->
+      decline(reply, side_question.Unavailable)
+    session.GenerateTitle(reply) -> decline(reply, reason)
+    session.ChangeName(_, reply) | session.SuggestName(_, reply) ->
+      decline(reply, fence.restricted)
+    session.UpgradeKernel(reply) -> decline(reply, reason)
+    session.RestartKernel(_, reply) -> decline(reply, fence.restricted)
+    session.CallInBackground(_, _, reply) -> decline(reply, fence.restricted)
+    session.Compact(_, _, reply) -> decline(reply, reason)
+    session.AdmitCompaction(_, _, reply) -> decline(reply, reason)
+    session.ReloadData(reply) -> decline(reply, fence.restricted)
+    session.ClaimDeletion(_, _, _, reply) -> decline(reply, reason)
+    session.CloseAgent(reply) -> decline(reply, fence.restricted)
+    session.RewindHistory(_, _, _, _, reply) -> decline(reply, reason)
+    session.StartSummary(_, _, _, ack) -> decline(ack, reason)
+    session.ChildrenObserved(work, _) -> local_only(work)
+    session.PublishACPOverlay(_, _, _, reply) ->
+      decline(reply, acp_session.Busy)
+    session.EnsureKernel(reply) -> decline(reply, fence.restricted)
+    session.ReadKernel(reply) -> Some(fn() { process.send(reply, None) })
+    session.ExpireState(reply) -> Some(fn() { process.send(reply, False) })
+    session.Resume
+    | session.Rewarm
+    | session.ResumeTitle
+    | session.RefreshRequested(_)
+    | session.ApplyPendingSwitch -> Some(fn() { Nil })
+    _ -> None
+  }
+}
+
+fn decline(reply: Subject(Result(a, e)), error: e) -> Option(fn() -> Nil) {
+  Some(fn() { process.send(reply, Error(error)) })
+}
+
 fn handle(state: State, message: Message) -> actor.Next(State, Message) {
+  case local_only(message) {
+    Some(refuse) -> {
+      use <- bool.lazy_guard(fence.protected(state.home, state.info.id), fn() {
+        refuse()
+        actor.continue(state)
+      })
+      dispatch(state, message)
+    }
+    None -> dispatch(state, message)
+  }
+}
+
+fn guarded_work(
+  state: State,
+  reply: Subject(Result(a, String)),
+  proceed: fn() -> actor.Next(State, Message),
+) -> actor.Next(State, Message) {
+  case session_failover.executing(state) {
+    Error(reason) -> session_shared.answer(state, reply, Error(reason))
+    Ok(_) -> proceed()
+  }
+}
+
+fn handle_checkpoint_barrier(
+  state: State,
+  check: session_failover.Checkpoint,
+  reply: Subject(Result(Bool, String)),
+) -> actor.Next(State, Message) {
+  let idle =
+    session_failover.idle(state, check, session_shared.uses_kernel(state))
+  case idle, state.kernel, check {
+    False, _, _ ->
+      session_shared.answer(
+        state,
+        reply,
+        Error("the session has not completed cleanly"),
+      )
+    True, Some(_), _ -> session_shared.answer(state, reply, Ok(True))
+    True, None, session_failover.Review -> {
+      // A failed review must not leave an actor that can reuse the old busy
+      // generation. Nothing is cancelled or removed from the inbox.
+      session_kernel_ops.close_idle(state, session.cleanup_registrations)
+      session_shared.wake_watchers(state)
+      process.send(reply, Ok(False))
+      actor.stop()
+    }
+    True, None, session_failover.Reseal(_) ->
+      session_shared.answer(
+        session_state.seal_reservation(state),
+        reply,
+        Ok(False),
+      )
+    True, None, session_failover.Enroll ->
+      session_shared.answer(state, reply, Ok(False))
+  }
+}
+
+fn dispatch(state: State, message: Message) -> actor.Next(State, Message) {
   // Anything a client sends counts as attention; a detached session goes quiet.
   // Listing sessions reads their summaries and is not attention.
   let state = case message {
@@ -547,6 +666,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
     False -> session_workspace_ops.settle(state, workspace_messages())
   }
   case message {
+    session.CheckpointBarrier(check, reply) ->
+      handle_checkpoint_barrier(state, check, reply)
     session.StartShell(id, command, reply) ->
       session_shell.start_shell(state, id, command, reply, shell_messages())
     session.StopShell(id, reply) ->
@@ -615,13 +736,15 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         reply,
         signals(),
       )
-    session.RequestBoundary(id, reply) ->
+    session.RequestBoundary(id, reply) -> {
+      use <- guarded_work(state, reply)
       session_worker.handle_request_boundary(
         state,
         id,
         reply,
         session.RestKernel,
       )
+    }
     session.ChangeConfiguration(expected, patch, attachment, reply) ->
       session_admission.handle_change_configuration(
         state,
@@ -663,7 +786,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         result,
         opened_hooks(),
       )
-    session.AcquireKernel(id, reply) ->
+    session.AcquireKernel(id, reply) -> {
+      use <- guarded_work(state, reply)
       session_kernel_boot.acquire_kernel(
         state,
         id,
@@ -671,6 +795,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         session.AcquireKernel(id, reply),
         boot_messages(),
       )
+    }
     session.EnsureKernel(reply) ->
       session_kernel_boot.ensure_kernel(
         state,
@@ -1276,6 +1401,10 @@ fn handle_landed(
   actor.continue(session_state.answer_captures(state))
 }
 
+fn cannot_unload(state: State, children_busy: Bool) -> Bool {
+  children_busy || session_state.reserved(state)
+}
+
 fn finish_idle_work(
   state: State,
   work: Message,
@@ -1286,7 +1415,7 @@ fn finish_idle_work(
     session.Unload(reply) ->
       session_kernel_ops.finish_unload(
         state,
-        children_busy,
+        cannot_unload(state, children_busy),
         reply,
         signals(),
         session.cleanup_registrations,
@@ -1399,7 +1528,8 @@ fn fail_workspace_reset_parked(
 /// Whether a message must bypass normal turn and workspace-move settlement.
 fn read_only(message: Message) -> Bool {
   case message {
-    session.SideQuestionFinished(..)
+    session.CheckpointBarrier(..)
+    | session.SideQuestionFinished(..)
     | session.CancelSideQuestion(..)
     | session.DismissSideQuestion(..)
     | session.ClaimSideContinuation(..)

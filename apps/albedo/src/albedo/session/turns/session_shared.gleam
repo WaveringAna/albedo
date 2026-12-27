@@ -5,11 +5,12 @@ import albedo/assembly/acp/acp_session
 import albedo/assembly/composition/selection
 import albedo/kernel/execution/state_file
 import albedo/observation/events as view
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/history/conversation
 import albedo/records/storage/inbox
 import albedo/records/storage/requests
-import albedo/records/storage/submission.{type Submission} as submitted
+import albedo/records/storage/submission.{type Queued, type Submission} as submitted
 import albedo/records/turn
 import albedo/records/usage/usage
 import albedo/runtime
@@ -29,6 +30,7 @@ import albedo_sdk/compaction
 import albedo_sdk/extension
 import albedo_sdk/family as families
 import albedo_sdk/history as stored_history
+import albedo_sdk/letter
 import albedo_sdk/storage
 import albedo_sdk/transcript
 import gleam/bit_array
@@ -40,6 +42,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
+import gleam/set
 
 @internal
 pub type Signals(message) {
@@ -196,9 +199,30 @@ pub fn queued(state: State(message)) -> Result(List(submitted.Queued), String) {
     turn.letters(state.active_submissions),
     family_closed(state) == Ok(True),
   )
-  |> result.map(
-    list.take_while(_, fn(row) { !dict.has_key(state.held, row.id) }),
-  )
+  |> result.map(fn(rows) {
+    let ready =
+      list.take_while(rows, fn(row) { !dict.has_key(state.held, row.id) })
+    case ready, state.reservation {
+      [], _ -> []
+      _, session_state.Reserved(inputs) ->
+        list.filter(ready, protected_input(_, inputs))
+      _, session_state.Unreserved -> {
+        use <- bool.guard(fence.protected(state.home, state.info.id), [])
+        ready
+      }
+      _, _ -> []
+    }
+  })
+}
+
+// Ambient rows cannot start or steer a protected turn. The native checkpoint
+// rejects any such rows still waiting in the durable inbox.
+fn protected_input(row: Queued, inputs: set.Set(String)) -> Bool {
+  case row.kind, row.delivery {
+    letter.Input(letter.Typed), _ -> set.contains(inputs, row.id)
+    letter.Note, letter.Attach -> True
+    _, _ -> False
+  }
 }
 
 /// Whether a row waiting in the inbox starts a turn.

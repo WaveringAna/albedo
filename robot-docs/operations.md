@@ -82,6 +82,83 @@ owns retention, admission limits, and uncertain-result handling. Reload and
 kernel actions remain synchronous until the compaction receipt pattern has
 proved useful.
 
+## Mesh ownership journal
+
+Each of three paired homes must enroll the same voters with `quorum-enable` on
+its [local control socket](../python/runtime/services/mesh/controller.py). The
+[supervisor](../python/runtime/services/mesh/quorum.py) pins the ordered machine
+IDs under `mesh/raft` and starts a separate Erlang VM. Only
+[private Unix sockets](../apps/albedo/src/albedo/platform/mesh/albedo_mesh_dist.erl)
+connect its hidden distribution driver to authenticated voter streams. Keep the
+voter identity and Raft data together. Restoring an old copy or deleting the log
+can invalidate prior decisions.
+
+[`quorum-query`](../apps/albedo/src/albedo/platform/mesh/albedo_mesh_ra.erl)
+reads the leader, term (`epoch`), session revision, pending effect and latest
+checkpoint through a majority. An optional `key` selects a committed entry. The
+group elects one leader for all sessions. `quorum-acquire` checks local
+leadership and refuses a session with a pending effect. This check grants no
+lease. `quorum-handoff` requests a leadership transfer to a voter and requires
+no pending effect in any session. Check the leader again after an uncertain
+result.
+
+The leader accepts
+[`quorum-append`](../apps/albedo/src/albedo/platform/mesh/journal.gleam) with
+the current epoch, a session, a key and up to 16 KiB of JSON payload. The
+journal retains each decision by session and key. Identical retries return the
+original revision. A change of kind, payload or receipt target conflicts. After
+`pending`, only a `receipt` naming that key in `effect` can advance the session.
+On timeout, query the key and reconcile any external effect before recording its
+outcome. Neither election nor replay runs a tool. These records are separate
+from the local admission store. A `checkpoint` records caller metadata, not a
+restorable session, and an election does not move a live turn.
+
+Run the [loopback exercise](../test/manual/mesh/raft.py) in `nix develop` with
+`ALBEDO_IROH_BIN` set to the built helper.
+
+### Protected session execution
+
+The [authority register](../apps/albedo/src/albedo/platform/mesh/journal.gleam)
+is a separate state machine operation in the same Raft group. A consistent read
+returns one latest value and revision per session. Only the controller issues
+compare-and-swap writes. The group leader need not own the session. Upgrading
+only some voters is unsafe: all must understand the authority operation.
+
+The [controller](../python/runtime/services/mesh/recovery/ownership.py) writes a
+durable marker under `mesh/protected` before enrollment. The
+[session fence](../apps/albedo/src/albedo/platform/mesh/fence.gleam) applies
+even with mesh networking disabled. Before admission the controller changes
+`idle` to `busy` under quorum, binding work to its own incarnation and the
+session actor's generation. Lost replies never authorize execution. A busy
+reservation does not expire. The actor rechecks it before queued work can run.
+The marker also blocks conflicting moves and non-chat mutations. It does not
+fence independent terminal processes, private extension state or external
+systems.
+
+To seal, the controller refuses new entry without queuing behind the actor,
+checks the
+[actor barrier](../apps/albedo/src/albedo/session/session_failover.gleam), and
+requests [a native export](../apps/albedo/src/albedo/session/checkpoints.gleam).
+The export drains outstanding writes and checks eligibility on its snapshot.
+[Cold storage](../python/runtime/services/mesh/recovery/snapshot.py) validates
+session, targets, activation, manifest and segment digests. It preserves the
+last committed checkpoint while gathering a new one. The controller records
+`idle` with that digest only after all initial holders or a subsequent majority
+acknowledge durable copies. A cancelled enrollment discards unpublished data.
+
+A standby must observe owner loss, confirm it with the other survivor, verify
+the committed digest and find an unused local ID before it can replace the exact
+`idle` revision with `promoting`. A concurrent admission or another promotion
+can win instead. Only the winner restores, using the existing import receipt.
+The owner remains fenced until activation and workspace verification succeed. A
+stale session is never overwritten. Terminal failures can be reviewed only on
+the busy owner with explicit confirmation of the current revision; the
+`reviewing` state prevents further work even if the subsequent export fails.
+
+The [three-daemon test](../test/manual/mesh/failover.py) covers clean owner
+loss, interruption after a tool effect and explicit review. See
+[operator commands](../docs/mesh.md#protect-a-session-with-three-voters).
+
 ## Related pages
 
 - [All topics](README.md)

@@ -7,6 +7,7 @@ import albedo/assembly/acp/acp_session
 import albedo/observation/events as view
 import albedo/observation/session_activity
 import albedo/platform/bus/bus
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/history/queued_switch
 import albedo/records/storage/inbox
@@ -22,6 +23,7 @@ import albedo/session/routing/session_extensions
 import albedo/session/routing/session_shake
 import albedo/session/routing/session_switch
 import albedo/session/session/creation as session_creation
+import albedo/session/session_failover
 import albedo/session/session_state.{type State}
 import albedo/session/turns/session_kernel_boot.{type BootMessages}
 import albedo/session/turns/session_naming
@@ -118,6 +120,16 @@ fn admit_new_operation(
   reply: Subject(admission),
   hooks: AdmissionHooks(message, admission),
 ) -> actor.Next(State(message), message) {
+  let reject = fn(state: State(message), reason) {
+    case fence.local(state.home, state.info.id) {
+      Error(error) ->
+        session_shared.answer(state, reply, hooks.decided(Error(error)))
+      Ok(_) -> {
+        operations.reject_then(db, operation, reason, process.send(committed, _))
+        session_shared.answer(state, reply, hooks.committing(db))
+      }
+    }
+  }
   let matches = case observed_answer {
     None -> Ok(True)
     Some(id) -> observed_answer_matches(state, id)
@@ -126,29 +138,47 @@ fn admit_new_operation(
     case matches {
       Error(error) ->
         session_shared.answer(state, reply, hooks.decided(Error(error)))
-      Ok(_) -> {
-        operations.reject_then(
-          db,
-          operation,
+      Ok(_) ->
+        reject(
+          state,
           operations.Rejection(
             409,
             "observed_answer_changed",
             "the session no longer waits for a reply to the observed answer",
           ),
-          process.send(committed, _),
         )
-        session_shared.answer(state, reply, hooks.committing(db))
-      }
     }
   })
   let #(state, image_error) = session_shared.refused_media(state, submission)
   let refusal = submission_rejection(state, submission, image_error)
   case refusal {
-    Some(reason) -> {
-      operations.reject_then(db, operation, reason, process.send(committed, _))
-      session_shared.answer(state, reply, hooks.committing(db))
-    }
-    None -> {
+    Some(reason) -> reject(state, reason)
+    None ->
+      admit_valid_operation(
+        state,
+        db,
+        operation,
+        submission,
+        committed,
+        reply,
+        hooks,
+      )
+  }
+}
+
+fn admit_valid_operation(
+  state: State(message),
+  db: store.Store,
+  operation: operations.Request,
+  submission: Submission,
+  committed: Subject(Result(operations.Receipt, Refusal)),
+  reply: Subject(admission),
+  hooks: AdmissionHooks(message, admission),
+) -> actor.Next(State(message), message) {
+  case session_failover.admit(state, submission) {
+    Error(reason) ->
+      session_shared.answer(state, reply, hooks.decided(Error(reason)))
+    Ok(state) -> {
       let self = state.self
       let session = state.info.id
       let wrap = hooks.on_committed
@@ -225,7 +255,7 @@ pub fn admission_committed(
         -> {
           let state =
             session_naming.maybe_start(
-              state,
+              session_state.reserve_input(state, id),
               submission,
               input_outcome.acceptance_order,
               on_title_finished,

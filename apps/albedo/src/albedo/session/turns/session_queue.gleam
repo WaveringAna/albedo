@@ -365,6 +365,7 @@ fn cancel_input_in(
         Ok(_) -> {
           process.send(reply, Ok(outcomes.cancelled))
           state
+          |> session_state.retire_inputs([id])
           |> session_submission.refresh_ids([id])
           |> session_kernel_boot.withdraw_empty_queue_boot(signals)
           |> session_state.queue_changed

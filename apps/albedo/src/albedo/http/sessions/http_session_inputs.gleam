@@ -7,6 +7,7 @@ import albedo/assembly/composition/capability_catalog
 import albedo/http/configuration/http_wire
 import albedo/http/connections/http_acp
 import albedo/http/http_api
+import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/attachments/media_uploads
 import albedo/records/attachments/pastes
@@ -205,6 +206,12 @@ fn prepare_input(
   input_id: String,
   files_key: String,
 ) -> Result(submission.Submission, Refusal) {
+  // Commands can run extension code and file expansion writes into the home
+  // before durable admission. Only plain messages take the protected path.
+  use _ <- result.try(case input {
+    http_api.MessageInput(_, [], [], [], _, _) -> Ok(Nil)
+    _ -> fence.local(config.home, session_id)
+  })
   let client = case input {
     http_api.MessageInput(client_id: client, ..)
     | http_api.ContinueInput(client)
