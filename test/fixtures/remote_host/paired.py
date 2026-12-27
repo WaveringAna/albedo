@@ -1,113 +1,79 @@
-"""Private visit endpoint for the remote harness. The optional Rust example
-carries the same exchange between two authenticated loopback endpoints.
-"""
+"""The optional rust fixture connects two separate pinned endpoints."""
 
 import asyncio
-import json
 import os
-import sys
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import patch
 
-import albedo_ssh
-
-KERNEL = Path(__file__).resolve().parents[3] / "python/albedo_kernel.py"
-
-
-async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    while data := await reader.read(65536):
-        writer.write(data)
-        await writer.drain()
-    writer.close()
+import albedo_visits
 
 
 class Peer:
-    def __init__(self, workspace: Path) -> None:
-        self.workspace = workspace
+    def __init__(self) -> None:
         self.boots = 0
         self.stopped = asyncio.Event()
 
-    async def visit(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
-        try:
-            request = json.loads(await reader.readline())
-            assert request["version"] == 1
-            if request["op"] == "kernel":
-                assert request["bundle"] == albedo_ssh.staged_name()
-                assert request["cwd"] == str(self.workspace)
-                await self._kernel(reader, writer, request["modules"])
-            elif request["op"] == "write":
-                assert request["path"] == str(self.workspace / "blob")
-                data = await reader.readexactly(request["size"])
-                (self.workspace / "blob").write_bytes(data)
-                writer.write(b'{"ok":true}\n')
-            else:
-                assert request["op"] == "read"
-                assert request["path"] == str(self.workspace / "blob")
-                data = (self.workspace / "blob").read_bytes()[: request["limit"]]
-                writer.write(
-                    json.dumps({"ok": True, "size": len(data)}).encode() + b"\n" + data
-                )
-        finally:
-            writer.close()
 
-    async def _kernel(
-        self,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
-        modules: list[str],
-    ) -> None:
-        self.boots += 1
-        child = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-E",
-            "-u",
-            str(KERNEL),
-            json.dumps(modules),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            cwd=self.workspace,
-            env={**os.environ, "ALBEDO_REMOTE_TARGET": "iroh://box"},
-        )
-        assert child.stdin and child.stdout
-        writer.write(
-            json.dumps({"ok": True, "cwd": str(self.workspace)}).encode() + b"\n"
-        )
-        try:
-            await asyncio.gather(
-                _copy(reader, child.stdin), _copy(child.stdout, writer)
-            )
-        finally:
-            if child.returncode is None:
-                child.terminate()
-            await child.wait()
-            self.stopped.set()
+async def identity(binary: str, directory: Path) -> str:
+    child = await asyncio.create_subprocess_exec(
+        binary, "id", str(directory), stdout=asyncio.subprocess.PIPE
+    )
+    out, _ = await child.communicate()
+    assert child.returncode == 0
+    return out.decode().strip()
+
+
+@asynccontextmanager
+async def helper(binary: str, *args: str | Path) -> AsyncGenerator[str]:
+    child = await asyncio.create_subprocess_exec(
+        binary, *args, stdout=asyncio.subprocess.PIPE
+    )
+    try:
+        assert child.stdout
+        line = await asyncio.wait_for(child.stdout.readline(), 10)
+        assert line.startswith(b"READY")
+        yield line.decode().strip().removeprefix("READY").strip()
+    finally:
+        if child.returncode is None:
+            child.terminate()
+        await child.wait()
 
 
 @asynccontextmanager
 async def paired(home: Path, workspace: Path) -> AsyncGenerator[Peer]:
-    peer = Peer(workspace)
+    peer = Peer()
     directory = home / "iroh/peers/box"
     directory.mkdir(mode=0o700, parents=True)
     visit = directory / "visit.sock"
     bridge = os.environ.get("ALBEDO_TEST_KERNEL_LINK")
     host = home / "host.sock" if bridge else visit
-    async with await asyncio.start_unix_server(peer.visit, host):
-        if not bridge:
-            yield peer
-            return
-        link = await asyncio.create_subprocess_exec(
-            bridge, str(visit), str(host), stdout=asyncio.subprocess.PIPE
-        )
+    owner = albedo_visits.VisitHost(
+        "box", workspace, ["run", "files", "work", "skills"]
+    )
+    original = albedo_visits._Visit.kernel
+
+    async def counted(
+        visit: albedo_visits._Visit, cwd: Path, modules: list[str], name: str
+    ) -> None:
+        peer.boots += 1
         try:
-            assert (
-                link.stdout
-                and await asyncio.wait_for(link.stdout.readline(), 5) == b"READY\n"
-            )
-            yield peer
+            await original(visit, cwd, modules, name)
         finally:
-            if link.returncode is None:
-                link.terminate()
-            await link.wait()
+            peer.stopped.set()
+
+    with patch.object(albedo_visits._Visit, "kernel", counted):
+        async with owner.listen(host):
+            if not bridge:
+                yield peer
+                return
+            server, client = home / "host", home / "visitor"
+            server_id, client_id = await asyncio.gather(
+                identity(bridge, server), identity(bridge, client)
+            )
+            async with (
+                helper(bridge, "host", server, client_id, host) as address,
+                helper(bridge, "visit", client, server_id, address, visit),
+            ):
+                yield peer

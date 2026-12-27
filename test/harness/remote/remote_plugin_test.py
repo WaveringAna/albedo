@@ -800,6 +800,14 @@ def test_paired_name_and_uri_share_one_kernel_and_do_not_use_ssh() -> None:
             try:
                 assert rem is other
                 assert peer.boots == 1
+                subset = await connect("box", remote_cwd=fx.workspace, modules=["run"])
+                try:
+                    assert peer.boots == 2 and subset is not rem
+                    assert await subset.run("pwd").text() == str(cwd) + "\n"
+                finally:
+                    await subset.close()
+                await asyncio.wait_for(peer.stopped.wait(), 5)
+                peer.stopped.clear()
                 assert await rem.run("pwd").text() == str(cwd) + "\n"
                 data = bytes(range(256)) * 1024
                 await rem.write("blob", data)

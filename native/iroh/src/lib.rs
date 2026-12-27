@@ -9,6 +9,10 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 #[cfg(target_family = "wasm")]
 mod browser;
+#[cfg(unix)]
+pub mod kernel_link;
+#[cfg(unix)]
+pub mod mesh;
 pub mod pairing;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod property;

@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-use iroh::{Endpoint, SecretKey, endpoint::Builder};
+use iroh::{Endpoint, EndpointId, RelayUrl, SecretKey, endpoint::Builder};
 use tokio::time::{self, Instant};
 
 use crate::Result;
@@ -89,12 +89,27 @@ impl Identity {
         }
     }
 
+    /// The public endpoint ID for peer configuration.
+    #[must_use]
+    pub fn id(&self) -> EndpointId {
+        self.key.public()
+    }
+
     /// Binds an endpoint with this identity and the caller's transport settings.
     ///
     /// # Errors
     /// Returns the endpoint bind error.
     pub async fn bind_with(&self, builder: Builder) -> Result<Endpoint> {
         Ok(builder.secret_key(self.key.clone()).bind().await?)
+    }
+
+    /// Binds a listener with this identity on a single home relay.
+    ///
+    /// # Errors
+    /// Returns the endpoint bind error. The caller waits for relay readiness.
+    pub async fn bind(&self, relay: &RelayUrl, protocol: &[u8]) -> Result<Endpoint> {
+        self.bind_with(super::listener(super::via_relay(relay), protocol))
+            .await
     }
 }
 

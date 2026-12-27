@@ -31,6 +31,7 @@ async fn main() -> std::process::ExitCode {
             None => desktop::run().await,
             Some(_) => Err("usage: albedo-iroh desktop".into()),
         },
+        Some(mode) if mode == "mesh" => albedo_iroh::mesh::run(&args.collect::<Vec<_>>()).await,
         _ => companion::run().await,
     };
     match result {

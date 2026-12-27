@@ -8,6 +8,21 @@ use iroh::{
 
 #[cfg(not(target_family = "wasm"))]
 mod identity;
+#[cfg(unix)]
+pub(crate) mod link;
+
+/// A listener or dialer confined to IPv4 loopback, without discovery or relays.
+///
+/// # Errors
+/// Returns an error if iroh rejects the loopback bind address.
+#[cfg(unix)]
+pub fn loopback(port: u16) -> crate::Result<Builder> {
+    Ok(Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Disabled)
+        .clear_ip_transports()
+        .bind_addr((std::net::Ipv4Addr::LOCALHOST, port))?)
+}
+
 #[cfg(not(target_family = "wasm"))]
 pub use identity::Identity;
 

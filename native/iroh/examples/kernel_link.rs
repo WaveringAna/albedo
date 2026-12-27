@@ -1,112 +1,94 @@
-//! Manual kernel transport check. Both socket paths belong in a private scratch directory.
-//! Each visitor gets a stream on one authenticated loopback connection.
+//! Manual loopback check. Run `id` once for each private state directory.
+//! Give each process the other endpoint's public ID, never its key.
 
 #[cfg(not(unix))]
 fn main() {}
 
 #[cfg(unix)]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> albedo_iroh::Result<()> {
     local::run()
 }
 
 #[cfg(unix)]
 mod local {
-    use std::{env, error::Error, net::Ipv4Addr, path::Path};
-
-    use albedo_iroh::transport;
-    use futures_util::{StreamExt, stream::FuturesUnordered};
-    use iroh::{
-        Endpoint, RelayMode,
-        endpoint::{Builder, Connection, RecvStream, SendStream, VarInt, presets},
+    use std::{
+        env, fs,
+        net::{Ipv4Addr, SocketAddrV4},
+        path::Path,
     };
+
+    use albedo_iroh::{
+        Result, kernel_link,
+        transport::{self, Identity},
+    };
+    use iroh::EndpointAddr;
     use tokio::{
-        io::{copy_bidirectional, join},
-        net::{UnixListener, UnixStream},
+        net::UnixListener,
         signal::unix::{SignalKind, signal},
     };
 
-    const ALPN: &[u8] = b"albedo/kernel-link-test/1";
-    const LIMIT: usize = 16;
-    type Result<T> = std::result::Result<T, Box<dyn Error>>;
-
-    fn loopback() -> Result<Builder> {
-        Ok(Endpoint::builder(presets::Minimal)
-            .relay_mode(RelayMode::Disabled)
-            .clear_ip_transports()
-            .bind_addr((Ipv4Addr::LOCALHOST, 0))?)
-    }
+    const USAGE: &str = "usage: kernel_link id STATE_DIR
+       kernel_link host STATE_DIR VISITOR_ID HOST.sock
+       kernel_link visit STATE_DIR HOST_ID 127.0.0.1:PORT VISIT.sock";
 
     #[tokio::main(flavor = "current_thread")]
     pub async fn run() -> Result<()> {
-        let args: Vec<_> = env::args_os().collect();
-        let [_, visit, host] = args.as_slice() else {
-            return Err("usage: kernel_link VISIT.sock HOST.sock".into());
+        let args: Vec<_> = env::args_os().skip(1).collect();
+        let [mode, state, rest @ ..] = args.as_slice() else {
+            return Err(USAGE.into());
         };
-        let server = transport::listener(loopback()?, ALPN).bind().await?;
-        let client = loopback()?.bind().await?;
-        let accept = async {
-            let attempt = server.accept().await.ok_or("listener closed")?;
-            Result::Ok(attempt.await?)
-        };
-        let connect = async { Result::Ok(client.connect(server.addr(), ALPN).await?) };
-        let (dial, incoming) = tokio::try_join!(connect, accept)?;
-        if incoming.remote_id() != client.id() {
-            return Err("unexpected client".into());
+        let mode = mode.to_str().ok_or(USAGE)?;
+        let identity = Identity::open(Path::new(state)).await?;
+        if mode == "id" && rest.is_empty() {
+            println!("{}", identity.id());
+            return Ok(());
         }
-        incoming.set_max_concurrent_bi_streams(VarInt::from_u32(LIMIT.try_into()?));
+
         let mut terminate = signal(SignalKind::terminate())?;
-        let sockets = UnixListener::bind(visit)?;
-        println!("READY");
-        let result = tokio::select! {
-            result = serve(sockets, Path::new(host), dial, incoming) => result,
-            _ = terminate.recv() => Ok(()),
-            _ = tokio::signal::ctrl_c() => Ok(()),
+        let builder = transport::loopback(0)?;
+        let builder = if mode == "host" {
+            transport::listener(builder, kernel_link::ALPN)
+        } else {
+            builder
         };
-        std::fs::remove_file(visit)?;
-        result
-    }
-
-    async fn serve(
-        listener: UnixListener,
-        host: &Path,
-        dial: Connection,
-        incoming: Connection,
-    ) -> Result<()> {
-        let mut visits = FuturesUnordered::new();
-        let mut hosts = FuturesUnordered::new();
-        loop {
+        let endpoint = identity.bind_with(builder).await?;
+        let stop = async {
             tokio::select! {
-                socket = listener.accept(), if visits.len() < LIMIT => {
-                    visits.push(visit(socket?.0, &dial));
-                }
-                stream = incoming.accept_bi(), if hosts.len() < LIMIT => {
-                    hosts.push(forward(host, stream?));
-                }
-                Some(result) = visits.next() => report("visitor", result),
-                Some(result) = hosts.next() => report("host", result),
-                error = dial.closed() => return Err(error.into()),
+                _ = terminate.recv() => (),
+                _ = tokio::signal::ctrl_c() => (),
             }
-        }
-    }
-
-    fn report(side: &str, result: Result<()>) {
-        if let Err(error) = result {
-            eprintln!("{side}: {error}");
-        }
-    }
-
-    async fn visit(mut socket: UnixStream, connection: &Connection) -> Result<()> {
-        let (mut send, recv) = connection.open_bi().await?;
-        // QUIC announces a stream on its first write. The host may speak first.
-        send.write_all(&[0]).await?;
-        copy_bidirectional(&mut socket, &mut join(recv, send)).await?;
-        Ok(())
-    }
-
-    async fn forward(host: &Path, (send, mut recv): (SendStream, RecvStream)) -> Result<()> {
-        recv.read_exact(&mut [0]).await?;
-        let mut socket = UnixStream::connect(host).await?;
-        copy_bidirectional(&mut socket, &mut join(recv, send)).await?;
-        Ok(())
+        };
+        let result = match (mode, rest) {
+            ("host", [visitor, path]) => {
+                let visitor = visitor.to_str().ok_or(USAGE)?.parse()?;
+                let addr = endpoint.addr();
+                let local = addr.ip_addrs().next().ok_or("no loopback address")?;
+                println!("READY {local}");
+                tokio::select! {
+                    result = kernel_link::host(&endpoint, visitor, Path::new(path)) => result,
+                    () = stop => Ok(()),
+                }
+            }
+            ("visit", [host, addr, path]) => {
+                let host = host.to_str().ok_or(USAGE)?.parse()?;
+                let addr: SocketAddrV4 = addr.to_str().ok_or(USAGE)?.parse()?;
+                if *addr.ip() != Ipv4Addr::LOCALHOST {
+                    return Err(USAGE.into());
+                }
+                let peer = EndpointAddr::new(host).with_ip_addr(addr.into());
+                let visitor = kernel_link::Visitor::connect(&endpoint, peer).await?;
+                let listener = UnixListener::bind(path)?;
+                println!("READY");
+                let result = tokio::select! {
+                    result = visitor.visit(listener) => result,
+                    () = stop => Ok(()),
+                };
+                fs::remove_file(path)?;
+                result
+            }
+            _ => Err(USAGE.into()),
+        };
+        endpoint.close().await;
+        result
     }
 }
