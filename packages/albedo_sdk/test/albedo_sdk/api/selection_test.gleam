@@ -141,6 +141,39 @@ pub fn session_enabled_and_deliverable_match_model_test_() -> albedo_property.Ti
   assert store.close(ledger) == Ok(Nil)
 }
 
+pub fn observing_a_disabled_default_retires_only_inherited_grants_test() -> Nil {
+  let ledger = open_store(True, None, True)
+  let assert Ok(Nil) =
+    store.writing(ledger, fn(conn) {
+      let run = fn(sql) { albedo_sqlite.run(sql, on: conn, with: []) }
+      let assert Ok(_) = run("CREATE TABLE sessions(id TEXT PRIMARY KEY)")
+      let assert Ok(_) =
+        run("INSERT INTO sessions(id) VALUES ('explicit'), ('inherited')")
+      let assert Ok(_) =
+        run("INSERT INTO session_extensions VALUES ('explicit','target',1)")
+      let assert Ok(_) =
+        run(
+          "INSERT INTO session_effective_extension_grants VALUES ('explicit','target','e',1), ('inherited','target','i',1)",
+        )
+      let token = fn(session) {
+        extension_sql.effective_grant(
+          db: conn,
+          name: "target",
+          session:,
+          enabled: 1,
+        )
+        |> albedo_sqlite.optional_first
+      }
+      assert token("inherited") == Ok(Some("i"))
+      let assert Ok(Nil) = grants.observe(conn, "target", False)
+      let assert Ok(Nil) = grants.observe(conn, "target", True)
+      assert token("inherited") == Ok(None)
+      assert token("explicit") == Ok(Some("e"))
+      Ok(Nil)
+    })
+  assert store.close(ledger) == Ok(Nil)
+}
+
 fn write_session_override(ledger: store.Store, override: Option(Bool)) -> Nil {
   case override {
     None -> Nil

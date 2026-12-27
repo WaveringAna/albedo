@@ -21,6 +21,53 @@ fn dummy_upstream(output: extension.OutputCeiling) -> extension.Upstream {
   )
 }
 
+pub fn binding_prepares_count_and_stream_but_only_caps_the_stream_test() -> Nil {
+  let before = dummy_upstream(extension.NoCeiling)
+  let expected = [types.User("prepared")]
+  let route =
+    extension.Upstream(
+      ..before,
+      stream: fn(request: types.Request, _) {
+        assert request.input == expected
+        assert request.max_output_tokens == Some(29)
+        Error(types.Cancelled)
+      },
+      count: Some(fn(request: types.Request) {
+        assert request.input == expected
+        assert request.max_output_tokens == None
+        Ok(2)
+      }),
+    )
+  let bound =
+    extension.bind_model(
+      route,
+      None,
+      None,
+      types.any_images,
+      fn() { extension.ModelCeiling(29, None, "fixture") },
+      fn(_) { expected },
+    )
+  let assert Some(count) = bound.count
+  assert count(tiny_request()) == Ok(2)
+  assert bound.stream(tiny_request(), fn(_) { types.Continue })
+    == Error(types.Cancelled)
+}
+
+pub fn binding_does_not_override_a_provider_ceiling_test() -> Nil {
+  let route = dummy_upstream(extension.ProviderCeiling)
+  let bound =
+    extension.bind_model(
+      route,
+      None,
+      None,
+      types.any_images,
+      fn() { panic as "provider already sets the output limit" },
+      fn(input) { input },
+    )
+  assert bound.output == extension.ProviderCeiling
+  assert bound.count == None
+}
+
 fn tiny_request() -> types.Request {
   types.Request(
     model: "deepseek-flash",

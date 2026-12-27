@@ -8,7 +8,7 @@
 //// pasted code, a mix-up, any page aborting a sign-in, or a mistyped paste
 //// ending one. The rules are pure, so the cases are tables; the
 //// flow that runs them is covered in
-//// apps/albedo/test/albedo/accounts/oauth_test.gleam.
+//// apps/albedo/test/albedo/platform/accounts/oauth_test.gleam.
 
 import albedo_bytes/scalars
 import albedo_sdk/oauth

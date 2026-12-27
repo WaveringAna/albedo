@@ -7,7 +7,11 @@
 //// outcome and records every attempt and pause.
 
 import albedo_model as types
+import albedo_openai
 import albedo_property
+import albedo_sdk/extension
+import albedo_sdk/key_accounts
+import albedo_sdk/key_environment
 import albedo_sdk/rotation
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -167,6 +171,53 @@ pub fn the_pool_hears_which_account_answered_test() -> Nil {
     )
   assert process.receive(heard, 0) == Ok("stale")
   assert process.receive(heard, 0) == Error(Nil)
+}
+
+pub fn route_features_do_not_reselect_the_first_connection_test() -> Nil {
+  let profile =
+    key_accounts.Profile("", "test", "test", key_environment.empty())
+  let first =
+    key_accounts.Connection(
+      key_accounts.anonymous(profile, "https://example.test"),
+      albedo_openai.client(types.Responses, "https://example.test/v1", ""),
+    )
+  let pool =
+    key_accounts.pool(
+      fn() { panic as "route construction must use the first connection" },
+      fn(_) { Ok(first.client) },
+      fn(_, _, _) { panic as "no stream expected" },
+    )
+  let plain = key_accounts.upstream(pool, first, fn(_) { None })
+  assert plain.images == types.any_images
+  assert plain.output == extension.NoCeiling
+  assert plain.cache_marks(request()) == []
+  assert plain.count == None
+  assert plain.files == None
+  assert !plain.keeps_threads
+
+  let marks = [types.CacheMark(types.ToolsSpan, 300)]
+  let features =
+    rotation.Features(
+      images: types.anthropic_images,
+      output: extension.ProviderCeiling,
+      cache_marks: fn(_) { marks },
+      count: Some(fn(_) { Ok(42) }),
+      files: Some(
+        extension.Files(fn(name, _, _) { Ok(name) }, fn(_) { Ok(Nil) }),
+      ),
+      keeps_threads: True,
+    )
+  let route = key_accounts.configured(pool, first, fn(_) { None }, features)
+  assert route.endpoint == first.client.base_url
+  assert route.protocol == types.Responses
+  assert route.images == types.anthropic_images
+  assert route.output == extension.ProviderCeiling
+  assert route.cache_marks(request()) == marks
+  let assert Some(count) = route.count
+  assert count(request()) == Ok(42)
+  let assert Some(files) = route.files
+  assert files.upload("image", "image/png", <<>>) == Ok("image")
+  assert route.keeps_threads
 }
 
 pub fn upstream_explains_the_limit_recorded_by_the_attempt_test() -> Nil {

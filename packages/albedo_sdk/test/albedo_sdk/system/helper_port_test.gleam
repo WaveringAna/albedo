@@ -5,6 +5,7 @@
 import albedo_clock
 import albedo_ports/subprocess
 import albedo_property
+import albedo_property/poll
 import albedo_sdk/helper_port
 import gleam/bit_array
 import gleam/dynamic/decode
@@ -140,24 +141,11 @@ pub fn kill_ends_a_helper_that_ignores_stdin_test() -> Nil {
     })
   let assert Ok(line) = process.receive(lines, 10_000)
   let assert Ok(pid) = json.parse(line, decode.at(["pid"], decode.int))
-  let alive = fn() {
+  let status = fn() {
     subprocess.execute(kill, ["-0", int.to_string(pid)], None, Some(2000)).0
-    == 0
   }
-  assert alive()
+  assert status() == 0
   helper_port.kill(helper)
   assert !process.is_alive(helper_port.pid(helper))
-  assert eventually(fn() { !alive() }, 50)
-}
-
-fn eventually(check: fn() -> Bool, tries: Int) -> Bool {
-  case check(), tries {
-    True, _ -> True
-    False, 0 -> False
-    False, _ -> {
-      // nolint: albedo_test_sleep -- Polling interval in eventually helper loop.
-      process.sleep(100)
-      eventually(check, tries - 1)
-    }
-  }
+  assert poll.settle_attempts(51, 100, status, fn(code) { code != 0 }) == 1
 }

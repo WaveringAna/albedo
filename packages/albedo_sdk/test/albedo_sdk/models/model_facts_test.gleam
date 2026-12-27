@@ -8,6 +8,7 @@
 import albedo_property
 import albedo_sdk/cache_ttl
 import albedo_sdk/context_limits
+import albedo_sdk/extension
 import albedo_sdk/model_facts
 import gleam/dict
 import gleam/dynamic
@@ -210,6 +211,48 @@ pub fn a_fallback_catalog_cannot_hide_the_serving_routes_window_test() -> Nil {
   let other = entry("other", "catalog.test", "alias", 400_000)
   assert context_limits.lookup([other, own], route, catalog) == Some(own)
   assert context_limits.lookup([other], route, catalog) == Some(other)
+}
+
+/// A model fact sets the default window. Whatever larger window the catalog
+/// knows, from its cap or its own default, is what raising the cap allows.
+pub fn a_context_limit_keeps_the_catalogs_larger_window_as_the_cap_test() -> Nil {
+  let info = fn(context_tokens, max_context_tokens, source) {
+    extension.ModelInfo(
+      ..extension.blank_model("model", "provider"),
+      context_tokens:,
+      max_context_tokens:,
+      source:,
+      endpoint: Some("https://serving.test"),
+      max_output_tokens: Some(64),
+    )
+  }
+  list.each(
+    [
+      // The catalog's cap, its default, and the fact, with the cap kept.
+      #(None, None, None),
+      #(Some(100), None, None),
+      #(Some(200), None, None),
+      #(Some(300), None, Some(300)),
+      #(None, Some(200), None),
+      #(None, Some(300), Some(300)),
+      #(Some(100), Some(300), Some(300)),
+      #(Some(300), Some(100), Some(300)),
+      #(Some(100), Some(150), None),
+    ],
+    fn(known) {
+      let #(context_tokens, max_context_tokens, cap) = known
+      let limited = fn(source) {
+        extension.with_context_limit(
+          info(context_tokens, max_context_tokens, source),
+          200,
+          "context-limits (fact)",
+        )
+      }
+      assert limited("") == info(Some(200), cap, "context-limits (fact)")
+      assert limited("catalog")
+        == info(Some(200), cap, "catalog; context-limits (fact)")
+    },
+  )
 }
 
 // Generated layers ------------------------------------------------------------
