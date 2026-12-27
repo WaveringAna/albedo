@@ -273,9 +273,10 @@ fn unique_ids(entries: List(#(String, String))) -> List(#(String, String)) {
   list.fold(entries, [], fn(kept, e) {
     case list.any(kept, fn(k: #(String, String)) { k.0 == e.0 }) {
       True -> kept
-      False -> list.append(kept, [e])
+      False -> [e, ..kept]
     }
   })
+  |> list.reverse
 }
 
 pub fn merged_layers_keep_each_ids_newest_fields_in_place_test() -> Nil {

@@ -311,9 +311,10 @@ fn dedupe(headers: List(#(String, String))) -> List(#(String, String)) {
   list.fold(headers, [], fn(kept: List(#(String, String)), header) {
     case list.any(kept, fn(other) { other.0 == header.0 }) {
       True -> kept
-      False -> list.append(kept, [header])
+      False -> [header, ..kept]
     }
   })
+  |> list.reverse
 }
 
 fn cuts() -> Generator(List(Int)) {

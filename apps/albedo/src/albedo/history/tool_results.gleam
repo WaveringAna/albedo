@@ -194,8 +194,8 @@ fn still_open(
 /// The result a request carries for a call whose output nothing carries.
 pub const unpaired_result = "interrupted, no output"
 
-/// Pairing state: the request so far (newest first), the calls of the block
-/// being read that no result answered yet, and that block, or -1.
+/// The request so far and the current block's unanswered call ids, both
+/// newest first. `block` is the current block or -1.
 type Pair {
   Pair(items: List(types.Input), pending: List(String), block: Int)
 }
@@ -230,7 +230,7 @@ fn pair_step(state: Pair, row: #(types.Input, Int)) -> Pair {
         list.fold(message_content.calls(input), pending, fn(acc, call) {
           case list.contains(acc, call.id) {
             True -> acc
-            False -> list.append(acc, [call.id])
+            False -> [call.id, ..acc]
           }
         })
       Pair([input, ..items], pending, block)
@@ -253,7 +253,7 @@ fn flush_unpaired(
   items: List(types.Input),
   pending: List(String),
 ) -> List(types.Input) {
-  list.fold(pending, items, fn(acc, id) {
+  list.fold(list.reverse(pending), items, fn(acc, id) {
     [types.ToolOutput(id, unpaired_result, []), ..acc]
   })
 }

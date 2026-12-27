@@ -292,12 +292,8 @@ fn end_newest_block(segments: List(Segment)) -> List(Segment) {
 }
 
 fn add_calls(ids: List(String), input: types.Input) -> List(String) {
-  list.fold(message_content.calls(input), ids, fn(ids, call) {
-    case list.contains(ids, call.id) {
-      True -> ids
-      False -> list.append(ids, [call.id])
-    }
-  })
+  let calls = list.map(message_content.calls(input), fn(call) { call.id })
+  list.append(ids, calls) |> list.unique
 }
 
 /// The documented pairing: each block is followed by the first answer to

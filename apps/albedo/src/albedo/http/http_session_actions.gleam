@@ -893,23 +893,20 @@ fn reload_cache_policy_json() -> json.Json {
 }
 
 fn model_reload_json(model: #(String, Result(Nil, String))) -> json.Json {
+  let #(provider, result) = model
+  let #(state, observed_at, failure) = case result {
+    Ok(_) -> #("refreshed", http_wire.timestamp(usage.now()), json.null())
+    Error(reason) -> #(
+      "failed",
+      json.null(),
+      sdk_http_api.reason("model_reload_failed", reason),
+    )
+  }
   json.object([
-    #("provider", json.string(model.0)),
-    #(
-      "state",
-      json.string(case model.1 {
-        Ok(_) -> "refreshed"
-        Error(_) -> "failed"
-      }),
-    ),
-    #("observed_at", case model.1 {
-      Ok(_) -> http_wire.timestamp(usage.now())
-      Error(_) -> json.null()
-    }),
-    #("failure", case model.1 {
-      Ok(_) -> json.null()
-      Error(reason) -> sdk_http_api.reason("model_reload_failed", reason)
-    }),
+    #("provider", json.string(provider)),
+    #("state", json.string(state)),
+    #("observed_at", observed_at),
+    #("failure", failure),
   ])
 }
 
