@@ -24,7 +24,12 @@ passes `chunkTokens`. Folds start only once request sizes rely on trusted
 measured usage or settled estimates (never provisional estimates).
 
 The former asks for a memory at the end of the turn's own request, so the
-provider reads the prefix from cache. It reads the session's compaction policy
+provider reads the prefix from cache. The former releases that request at the
+end of the turn, even if the memory failed or the turn was cancelled. A later
+turn with no successful call cannot replay it. The next successful turn or fold
+can still form a memory from the stored rows.
+
+The former reads the session's compaction policy
 ([persona compaction instructions](../../robot-docs/compaction.md#persona-compaction-instructions))
 when it forms a memory. `augment` appends the policy's instructions to the
 request, and `replace_system` skips the in-band memory, leaving it to the fold.

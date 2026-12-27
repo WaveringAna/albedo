@@ -3168,7 +3168,11 @@ pub fn model_info(
   }
   let target_endpoint = option.or(info.endpoint, endpoint)
   case
-    context_limits.lookup_endpoint(info.provider, target_endpoint, info.model)
+    context_limits.lookup(
+      context_limits.table().entries,
+      #(provider, option.or(endpoint, info.endpoint), model),
+      #(info.provider, target_endpoint, info.model),
+    )
   {
     None -> catalog
     Some(entry) -> {

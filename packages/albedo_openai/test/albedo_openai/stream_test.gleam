@@ -8,6 +8,14 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
+pub fn chat_context_overflow_without_a_code_test() -> Nil {
+  let data =
+    "{\"error\":{\"message\":\"the prompt does not fit: it is 9100 tokens and the context is 8192, 908 tokens over.\",\"type\":\"invalid_request_error\",\"code\":null}}"
+  let assert Error(types.Refused(types.ContextTooLong, None, _)) =
+    send(stream.new(types.ChatCompletions), "", data)
+  Nil
+}
+
 pub fn responses_incomplete_never_exposes_executable_calls_test() -> Result(
   #(stream.State, List(types.Event), Option(types.Turn)),
   types.Error,

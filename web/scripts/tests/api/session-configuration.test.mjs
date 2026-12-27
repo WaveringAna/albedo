@@ -106,6 +106,8 @@ test('a lost compaction reply recovers the same identity and partial result', as
   t.after(() => {
     globalThis.fetch = originalFetch;
   });
+  let elapsed = 0;
+  t.mock.method(Date, 'now', () => (elapsed += 240_000));
   const calls = [];
   const result = {
     state: 'failed',
@@ -120,16 +122,16 @@ test('a lost compaction reply recovers the same identity and partial result', as
     return Response.json({
       id: url.split('/').at(-1),
       session_id: 'lost-action',
-      state: 'completed',
-      result,
+      state: calls.length === 2 ? 'running' : 'completed',
+      result: calls.length === 2 ? null : result,
     });
   };
   assert.deepEqual(await api.compactSession('lost-action', 'rolling'), result);
   assert.deepEqual(
     calls.map((call) => call.method),
-    ['PUT', 'GET'],
+    ['PUT', 'GET', 'GET'],
   );
-  assert.equal(calls[0].url, calls[1].url);
+  assert.ok(calls.every((call) => call.url === calls[0].url));
 });
 
 test('overlapping compaction callers share admission and retain mismatched receipts for recovery', async (t) => {

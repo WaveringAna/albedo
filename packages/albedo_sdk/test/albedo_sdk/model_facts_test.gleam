@@ -194,6 +194,24 @@ pub fn entries_in_the_old_table_shapes_read_as_their_section_test() -> Nil {
   |> should.equal([#("old-context", 100_000, "kept")])
 }
 
+pub fn a_fallback_catalog_cannot_hide_the_serving_routes_window_test() -> Nil {
+  let route = #("openai", Some("https://private.test/api"), "private-model")
+  let catalog = #("other", Some("https://catalog.test"), "alias")
+  let entry = fn(provider, host, model, tokens) {
+    context_limits.Entry(
+      provider,
+      "local",
+      model_facts.Match(Some([provider]), Some([host]), Some([model])),
+      tokens,
+      "",
+    )
+  }
+  let own = entry("openai", "private.test", "private-model", 262_144)
+  let other = entry("other", "catalog.test", "alias", 400_000)
+  assert context_limits.lookup([other, own], route, catalog) == Some(own)
+  assert context_limits.lookup([other], route, catalog) == Some(other)
+}
+
 // Generated layers ------------------------------------------------------------
 
 /// Layers over a four-id domain, so most ids are overridden, some only once,
