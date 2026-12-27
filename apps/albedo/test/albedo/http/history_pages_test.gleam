@@ -8,23 +8,34 @@
 //// continuation tokens over an in-memory store, so no daemon is needed.
 
 import albedo/http/sessions/http_transcript.{type Cursor, Cursor}
+import albedo/records/attachments/uploads
 import albedo/records/history/conversation
+import albedo/records/storage/inbox
+import albedo/records/storage/submission
 import albedo/runtime/services/core_store
+import albedo/session/work/session_submission
+import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo_model as types
 import albedo_model/replay
 import albedo_property
 import albedo_sdk/history
+import albedo_sdk/location
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
+import gleam/bit_array
+import gleam/bytes_tree
+import gleam/crypto
 import gleam/dynamic/decode
+import gleam/http/request
 import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/string
 import gleeunit/should
+import mist
 import qcheck
 
 const secret = "history-pages-test"
@@ -230,6 +241,76 @@ pub fn pages_cover_the_history_once_in_either_direction_test_() -> albedo_proper
   { list.length(whole) >= list.length(inputs) } |> should.be_true
   forwards(ledger, id, limit, snapshot.upper) |> should.equal(whole)
   backwards(ledger, id, limit, snapshot.upper) |> should.equal(whole)
+}
+
+/// The user pasted the previous note before editing a queued upload.
+/// The entry's second file has the old name and size but different bytes.
+pub fn attachments_follow_the_committed_edit_test() -> Nil {
+  let home = scratch.directory("history-files-")
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = conversation.create(ledger, info("s"))
+  let save = fn(input, text, bytes) {
+    let files = [uploads.Upload("x.html", ""), uploads.Upload("x.html", bytes)]
+    let assert Ok(checked) = uploads.check(files, location.Local("/tmp"))
+    let assert Ok(saved) = uploads.expand(text, checked, home, "s", input)
+    saved
+  }
+  let #(original, _) = save("msg", "", "b2xk")
+  let key = "msg-0123456789abcdef0123456789abcdef"
+  let #(text, files) = save(key, original, "bmV3")
+  let text = string.replace(text, home, "/old/home")
+  let edited =
+    submission.Submission(
+      original,
+      text,
+      "client",
+      submission.Chat,
+      [],
+      Some("msg"),
+      Some("msg"),
+      Some(original),
+      files,
+      None,
+    )
+  let assert Ok(_) = inbox.post(ledger, "s", "client", edited)
+  let assert Ok(_) =
+    conversation.commit_operations(
+      ledger,
+      "s",
+      session_submission.inputs([edited]),
+      session_info.Model,
+      None,
+      [],
+      session_submission.commits([edited], 0),
+      [],
+      [],
+      "run",
+      "/tmp",
+      [],
+    )
+  let read = fn(index, input) {
+    let req =
+      request.new()
+      |> request.set_query([#("input_id", input)])
+      |> request.set_body(<<>>)
+    http_transcript.attachment(home, Ok(ledger), "s", "1", index, req)
+  }
+  let answer = read("1", "msg")
+  assert answer.status == 200
+  let assert mist.Bytes(body) = answer.body
+  assert bytes_tree.to_bit_array(body) == <<"new":utf8>>
+  assert read("0", "msg").status == 200
+  assert read("2", "msg").status == 404
+  assert read("-1", "msg").status == 400
+  assert read("1", "other").status == 404
+  let hash =
+    crypto.hash(crypto.Sha256, <<"new":utf8>>) |> bit_array.base16_encode
+  let path = home <> "/pastes/s/" <> key <> "-" <> hash <> ".html"
+  scratch.write_bytes(path, <<"old":utf8>>)
+  assert read("1", "msg").status == 404
+  scratch.cleanup(home)
+  assert read("0", "msg").status == 404
 }
 
 /// Ordinary assistant history omits the redundant default speaker field.

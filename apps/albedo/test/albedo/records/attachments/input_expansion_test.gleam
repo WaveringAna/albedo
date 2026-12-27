@@ -199,7 +199,9 @@ pub fn expand_saves_the_uploaded_bytes_and_is_repeatable_test() -> Nil {
       assert string.starts_with(model_text, text <> "\n\n")
       // A filename cannot open a note of its own.
       assert list.length(string.split(model_text, "<system-note")) == 2
-      list.each(files, fn(file) {
+      list.index_fold(files, Nil, fn(_, file, index) {
+        assert uploads.read(home, "session", input, metadata, model_text, index)
+          == Ok(file.bytes)
         let digest =
           crypto.hash(crypto.Sha256, file.bytes) |> bit_array.base16_encode
         let prefix = home <> "/pastes/session/" <> input <> "-" <> digest
@@ -210,6 +212,7 @@ pub fn expand_saves_the_uploaded_bytes_and_is_repeatable_test() -> Nil {
         assert string.ends_with(name(file), suffix)
         let assert Ok(saved) = albedo_file.read(prefix <> suffix)
         assert saved == file.bytes
+        Nil
       })
     }
   }

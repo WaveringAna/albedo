@@ -11,16 +11,22 @@
 //// imported numbers land above its own; an older source is one whose mail
 //// table predates inbox positions.
 
+import albedo/records/attachments/uploads
+import albedo/records/storage/inbox
 import albedo/records/storage/migrations/usage_hours
 import albedo/records/transfer/transfer_pair.{type Daemon}
 import albedo/records/transfer/transfers.{Ready, Refusal}
+import albedo/records/turn
 import albedo/support/store_fixture
+import albedo_file
 import albedo_model as types
 import albedo_property
 import albedo_property/poll
+import albedo_sdk/location
 import albedo_sdk/store
 import albedo_sdk/transcript_codec
 import albedo_sqlite
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/int
 import gleam/list
@@ -28,6 +34,36 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import qcheck.{type Generator}
 import sqlight
+
+pub fn attached_files_move_with_their_session_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(30)
+  let source = transfer_pair.start()
+  let target = transfer_pair.start()
+  let assert Ok(_) =
+    albedo_file.write_private(source.home <> "/pastes/other/private", <<42>>)
+  attachment_cases(source, target)
+  transfer_pair.stop(source)
+  transfer_pair.stop(target)
+}
+
+fn attachment_cases(source: Daemon, target: Daemon) -> Nil {
+  use bytes <- albedo_property.run(6, qcheck.byte_aligned_bit_array())
+  let session = transfer_pair.transfer_id()
+  let files = [uploads.Upload("data.bin", bit_array.base64_encode(bytes, True))]
+  let assert Ok(checked) = uploads.check(files, location.Local("/source"))
+  let assert Ok(#(text, metadata)) =
+    uploads.expand("", checked, source.home, session, "input")
+  transfer_pair.session(source, session, "/source", [text])
+  let _ = transfer_pair.activated(source, target, session)
+  let directory = target.home <> "/pastes/" <> session
+  assert uploads.read(target.home, session, "input", metadata, text, 0)
+    == Ok(bytes)
+  assert !albedo_file.is_file(target.home <> "/pastes/other/private")
+  let assert Ok([note]) = inbox.waiting(target.ledger, session, [], False)
+  assert !turn.starts_turn([note])
+  let assert Ok([message]) = inbox.take(target.ledger, session, [note.id])
+  assert string.contains(message.text, directory)
+}
 
 type Calls {
   Calls(

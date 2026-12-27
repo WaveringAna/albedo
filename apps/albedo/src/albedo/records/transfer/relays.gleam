@@ -1,31 +1,121 @@
-//// The connection a source daemon keeps to a target daemon: one ssh to the
-//// host running `albedo_transfer_relay.py` from the staged bundle, which
-//// forwards framed HTTP calls to the loopback daemon there with its own
-//// token. Every ssh shares the host's ControlMaster, so a second relay to
-//// the same host costs no new sign-in. Moves (`transfer/moves.gleam`) and
-//// forwarded mail (`transfer/forwarding.gleam`) both talk through it.
+//// Moves and forwarded mail use one framed relay. The relay runs on the
+//// source for a paired machine, or on the target over SSH. Only the target
+//// reads its daemon token.
 
+import albedo/platform/host/environment
+import albedo/platform/host/process_name
+import albedo/platform/host/python_tree
 import albedo/records/transfer/transfers.{type Refusal, Refusal}
 import albedo/workspace/ssh
 import albedo_clock
+import albedo_file
+import albedo_file/info
 import albedo_ports
 import albedo_sdk/hosts
 import albedo_sdk/location
+import albedo_sdk/settings
 import albedo_sdk/transfer
 import albedo_wire_http as http
 import albedo_wire_operations as ops
 import gleam/bit_array
+import gleam/bool
 import gleam/bytes_tree
 import gleam/dynamic/decode
 import gleam/erlang/port.{type Port}
 import gleam/int
 import gleam/json
-import gleam/option.{type Option, None, Some}
+import gleam/list
+import gleam/option.{None, Some}
 import gleam/order
 import gleam/result
+import gleam/string
 
-/// `host:/abs` as a remote location: the ssh target and the location.
+/// Resolve the alias only when accepting a new move. Later retries and mail
+/// must still address the same machine if the alias changes or is revoked.
+pub fn destination(home: String, target: String) -> Result(String, Refusal) {
+  case target {
+    "iroh://" <> rest -> {
+      use #(name, path) <- result.try(split_mesh(rest))
+      case endpoint_id(name) {
+        True -> Ok("iroh://" <> name <> path)
+        False -> paired(home, name, path)
+      }
+    }
+    _ -> {
+      use #(_, parsed) <- result.try(remote(target))
+      let name = host_name(parsed)
+      case info.read_link(home <> "/iroh/peers/" <> name), parsed {
+        Error(info.Missing), _ -> Ok(location.to_string(parsed))
+        _, location.Remote(None, _, path) -> paired(home, name, path)
+        _, _ ->
+          Error(Refusal("invalid_request", "omit the user for a paired machine"))
+      }
+    }
+  }
+}
+
+fn split_mesh(rest: String) -> Result(#(String, String), Refusal) {
+  let invalid =
+    Refusal("invalid_request", "expected iroh://machine/absolute/path")
+  use #(name, path) <- result.try(
+    string.split_once(rest, "/") |> result.replace_error(invalid),
+  )
+  case location.parse(name <> ":/" <> path) {
+    Ok(location.Remote(None, host, path)) if host == name -> Ok(#(host, path))
+    _ -> Error(invalid)
+  }
+}
+
+fn endpoint_id(value: String) -> Bool {
+  string.code_unit_size(value) == 64
+  && list.all(string.to_graphemes(value), string.contains("0123456789abcdef", _))
+}
+
+fn paired(home: String, name: String, path: String) -> Result(String, Refusal) {
+  let invalid =
+    Refusal("invalid_request", "no valid paired identity for " <> name)
+  use bytes <- result.try(
+    albedo_file.read_within(home <> "/iroh/peers", name <> "/id", 65)
+    |> result.replace_error(invalid),
+  )
+  use id <- result.try(
+    bit_array.to_string(bytes) |> result.replace_error(invalid),
+  )
+  let id = string.trim_end(id)
+  case endpoint_id(id) {
+    True -> Ok("iroh://" <> id <> path)
+    False -> Error(invalid)
+  }
+}
+
+/// The paired name of a pinned machine id. Returns `host` unchanged when it
+/// is not an id or no pairing here names it.
+pub fn label(home: String, host: String) -> String {
+  use <- bool.guard(!endpoint_id(host), host)
+  info.list(home <> "/iroh/peers")
+  |> result.unwrap([])
+  |> list.find(fn(name) { paired(home, name, "") == Ok("iroh://" <> host) })
+  |> result.unwrap(host)
+}
+
+/// Decode a stored target without reading the current alias directory.
 pub fn remote(target: String) -> Result(#(String, location.Location), Refusal) {
+  case target {
+    "iroh://" <> rest -> {
+      use #(id, path) <- result.try(split_mesh(rest))
+      case endpoint_id(id) {
+        True -> Ok(#("iroh://" <> id, location.Remote(None, id, path)))
+        False ->
+          Error(Refusal("invalid_request", "expected a pinned machine id"))
+      }
+    }
+    _ -> ssh_location(target)
+  }
+}
+
+fn ssh_location(
+  target: String,
+) -> Result(#(String, location.Location), Refusal) {
   let invalid = Refusal("invalid_request", "target must be host:/absolute/path")
   use parsed <- result.try(
     location.parse(target) |> result.map_error(Refusal("invalid_request", _)),
@@ -36,7 +126,7 @@ pub fn remote(target: String) -> Result(#(String, location.Location), Refusal) {
   }
 }
 
-/// The host of a move's `host:/abs` target.
+/// The host or machine id of a move target.
 pub fn target_host(target: String) -> String {
   remote(target)
   |> result.map(fn(found) { host_name(found.1) })
@@ -51,7 +141,7 @@ pub fn host_name(target: location.Location) -> String {
 }
 
 /// A connection to another daemon: its home, and how to send it one HTTP
-/// call and close it. `connect` makes one over ssh; a test makes one that
+/// call and close it. `connect` starts a relay; a test makes one that
 /// calls an in-process daemon.
 pub type Relay {
   Relay(
@@ -63,7 +153,7 @@ pub type Relay {
 }
 
 /// How a move or forwarding reaches a daemon: `connect`'s arguments, the
-/// ssh target and host, the ssh and relay deadlines, and a progress callback.
+/// endpoint and host, the ssh and relay deadlines, and a progress callback.
 pub type Connector =
   fn(String, String, Int, Int, fn(String) -> Nil) -> Result(Relay, Trouble)
 
@@ -78,7 +168,7 @@ pub type Trouble {
 
 pub const call_ms = 120_000
 
-/// The relay to the daemon a `host:/abs` target names, checked to speak this
+/// The relay to the daemon a move target names, checked to speak this
 /// daemon's transfer protocol.
 pub fn reach(
   target: String,
@@ -126,12 +216,69 @@ pub fn unobserved(_reason: String) -> Nil {
 /// before each step. A host that can't run albedo's python is refused; one
 /// out of reach or needing a sign-in is tried again.
 pub fn connect(
-  ssh_target: String,
+  endpoint: String,
   host: String,
   ssh_ms: Int,
   relay_ms: Int,
   waiting: fn(String) -> Nil,
 ) -> Result(Relay, Trouble) {
+  let opened = case endpoint {
+    "iroh://" <> id -> {
+      waiting("connecting to " <> host <> " over the mesh")
+      open_mesh(id, relay_ms) |> result.map_error(Transport)
+    }
+    _ -> open_ssh(endpoint, host, ssh_ms, waiting)
+  }
+  use port <- result.try(opened)
+  use hello <- result.try(
+    frame(port, albedo_clock.monotonic_ms() + relay_ms)
+    |> result.map_error(fn(why) {
+      close_port(port)
+      Transport("can't reach the albedo daemon on " <> host <> ": " <> why)
+    }),
+  )
+  greet(port, host, hello)
+}
+
+const framing = [
+  albedo_ports.Binary,
+  albedo_ports.Packet(4),
+  albedo_ports.ExitStatus,
+  albedo_ports.UseStdio,
+  albedo_ports.Hide,
+]
+
+fn open_mesh(id: String, timeout_ms: Int) -> Result(Port, String) {
+  use #(python, kernel) <- result.try(
+    python_tree.local_paths()
+    |> result.map_error(fn(error) {
+      let python_tree.Unavailable(reason) = error
+      reason
+    }),
+  )
+  let script =
+    albedo_file.join(albedo_file.dirname(kernel), "albedo_transfer_relay.py")
+  albedo_ports.start(process_name.python(python, "transfer"), [
+    albedo_ports.Args([
+      "-I",
+      "-u",
+      script,
+      "--mesh",
+      settings.home(),
+      id,
+      int.to_string(timeout_ms),
+    ]),
+    albedo_ports.Env(environment.clean()),
+    ..framing
+  ])
+}
+
+fn open_ssh(
+  ssh_target: String,
+  host: String,
+  ssh_ms: Int,
+  waiting: fn(String) -> Nil,
+) -> Result(Port, Trouble) {
   waiting("connecting to " <> host <> " over ssh")
   use found <- result.try(
     ssh.reach(ssh_target, ssh_ms)
@@ -145,12 +292,13 @@ pub fn connect(
   )
   let commands = found.commands
   waiting("starting the relay to the albedo daemon on " <> host)
-  use #(port, hello) <- result.try(
-    open(commands.argv, commands.relay, commands.auth_sock, relay_ms)
-    |> result.map_error(fn(why) {
-      Transport("can't reach the albedo daemon on " <> host <> ": " <> why)
-    }),
-  )
+  ssh.open_remote(commands.argv, commands.relay, commands.auth_sock, framing)
+  |> result.map_error(fn(why) {
+    Transport("can't reach the albedo daemon on " <> host <> ": " <> why)
+  })
+}
+
+fn greet(port: Port, host: String, hello: BitArray) -> Result(Relay, Trouble) {
   let greeting = {
     use error <- decode.optional_field(
       "error",
@@ -482,36 +630,6 @@ pub fn backoff(attempt: Int) -> Int {
   )
 }
 
-// The ssh port a move's driver talks to the target daemon through. It runs
-// albedo_transfer_relay.py on the target. Every frame on it is 4-byte
-// length-prefixed: the relay's hello first, then two frames per call each
-// way (a JSON header, then the raw body).
-
-/// Starts the relay (`argv` ends with the target) and waits for its hello.
-fn open(
-  argv: List(String),
-  command: String,
-  auth_sock: Option(String),
-  timeout_ms: Int,
-) -> Result(#(Port, BitArray), String) {
-  use port <- result.try(
-    ssh.open_remote(argv, command, auth_sock, [
-      albedo_ports.Binary,
-      albedo_ports.Packet(4),
-      albedo_ports.ExitStatus,
-      albedo_ports.UseStdio,
-      albedo_ports.Hide,
-    ]),
-  )
-  case frame(port, albedo_clock.monotonic_ms() + timeout_ms) {
-    Ok(hello) -> Ok(#(port, hello))
-    Error(why) -> {
-      close_port(port)
-      Error(why)
-    }
-  }
-}
-
 /// One call: the header and body out, the answer's header and body back.
 fn relay_call(
   port: Port,
@@ -566,7 +684,7 @@ fn frame(port: Port, deadline: Int) -> Result(BitArray, String) {
   case albedo_ports.next(port, albedo_ports.remaining(deadline)) {
     Ok(albedo_ports.Data(data)) -> Ok(data)
     Ok(albedo_ports.Exited(status)) ->
-      Error("ssh " <> albedo_ports.describe_exit(status))
+      Error("relay " <> albedo_ports.describe_exit(status))
     Ok(_) -> frame(port, deadline)
     Error(Nil) -> Error("the target stopped answering")
   }

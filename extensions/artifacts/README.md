@@ -105,7 +105,9 @@ and no daemon access.
   `415`.
 - **Asset queries.** A file address ignores its query, so `style.css?v=2` reads
   `style.css`. Only `.albedo/file` and `.albedo/version` read their query, and
-  refuse unknown parameters.
+  refuse unknown parameters. For replication, `.albedo/file?name=...&raw=true`
+  returns the stored file as a download without the page bridge or state. Use a
+  version number rather than `latest` to read one version consistently.
 - **Unsupported in paired frames.** Paired frames do not support runtime
   relative `element.style` URLs, script-initiated navigation (`location`,
   `window.open`, form submits), sync `XHR`, computed `import(expr)`, late-added

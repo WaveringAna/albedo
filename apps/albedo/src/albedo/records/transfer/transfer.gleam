@@ -199,11 +199,16 @@ fn shifts() -> List(transfer.Shift) {
   ]
 }
 
-/// Each session's shell captures and its saved kernel state, when it has one.
+/// Each session's saved attachments, shell captures and kernel state.
 /// The namespace is best effort: a target that cannot restore it starts fresh.
 fn files(scope: transfer.Scope) -> Result(List(transfer.File), String) {
   list.try_map(scope.sessions, fn(session) {
     let state = "kernels/" <> session <> ".state"
+    use attachments <- result.try(directory_files(
+      scope.home,
+      "pastes/" <> session,
+      "",
+    ))
     use captures <- result.try(directory_files(
       scope.home,
       "shell-output/" <> session,
@@ -218,7 +223,7 @@ fn files(scope: transfer.Scope) -> Result(List(transfer.File), String) {
       True -> [transfer.OnDisk(state, scope.home <> "/" <> state)]
       False -> []
     }
-    Ok(list.flatten([captures, kernel, originals]))
+    Ok(list.flatten([attachments, captures, kernel, originals]))
   })
   |> result.map(list.flatten)
 }
@@ -237,7 +242,7 @@ fn directory_files(
   })
 }
 
-/// Places shell captures and saved kernel state where the target's daemon
+/// Places attachments, shell captures and state where the target's daemon
 /// keeps them; a file already there is kept, so a resumed install repeats
 /// nothing. A kernel state that cannot be placed is reported, not fatal.
 fn install(

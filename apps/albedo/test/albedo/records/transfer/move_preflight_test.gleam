@@ -13,6 +13,7 @@ import albedo/records/transfer/moves
 import albedo/records/transfer/relays
 import albedo/records/transfer/transfer_pair.{type Daemon}
 import albedo/support/store_fixture
+import albedo_file
 import albedo_sdk/store
 import albedo_sdk/transfer
 import albedo_sqlite
@@ -202,6 +203,41 @@ pub fn an_unreachable_target_is_unavailable_with_its_reason_test() -> Nil {
   assert found.protocol == None
   let assert Some(reason) = found.reason
   assert string.contains(reason, "Connection refused")
+}
+
+pub fn a_move_pins_the_machine_for_resumption_and_mail_test() -> Nil {
+  use source, _, session <- pair
+  let home = source.home
+  let marker = home <> "/iroh/peers/peer/id"
+  let id = string.repeat("a1", 32)
+  let target = "iroh://" <> id <> "/w"
+  assert relays.destination(home, "peer:/w") == Ok("peer:/w")
+  let assert Error(_) = relays.destination(home, "iroh://peer/w")
+  let assert Ok(_) = albedo_file.write_private(marker, <<id:utf8, "\n">>)
+  let assert Ok(offer) =
+    moves.preflight_with(
+      source.ledger,
+      home,
+      transfer_pair.adapters(source),
+      session,
+      "peer:/w",
+      fn(endpoint, host, _, _, _) {
+        assert endpoint == "iroh://" <> id
+        assert host == "peer"
+        Error(relays.Transport("offline"))
+      },
+    )
+  assert !offer.available
+  assert relays.destination(home, "peer:/a/../w") == Ok(target)
+  assert relays.destination(home, "iroh://peer/w") == Ok(target)
+  assert relays.label(home, id) == "peer"
+  assert relays.label(home, string.repeat("b2", 32)) == string.repeat("b2", 32)
+  assert relays.label(home, "vassago") == "vassago"
+  let assert Error(_) = relays.destination(home, "user@peer:/w")
+  let assert Ok(_) = albedo_file.write_private(marker, <<"corrupt">>)
+  let assert Error(_) = relays.destination(home, "peer:/w")
+  let assert Ok(#(endpoint, _)) = relays.remote(target)
+  assert endpoint == "iroh://" <> id
 }
 
 fn pair(run: fn(Daemon, Daemon, String) -> Nil) -> Nil {

@@ -17,6 +17,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import sqlight
 
 /// Whether one session of a move can run on the target: its profile there
 /// offering its model, else why not and which other profiles there offer it.
@@ -40,10 +41,17 @@ pub fn wanted(
   sessions: List(String),
   profiles: List(#(String, String)),
 ) -> Result(List(#(String, String, String)), String) {
+  store.reading(ledger, wanted_in(_, sessions, profiles))
+}
+
+/// Checkpoint activation must name the profile in the exported snapshot.
+pub fn wanted_in(
+  db: sqlight.Connection,
+  sessions: List(String),
+  profiles: List(#(String, String)),
+) -> Result(List(#(String, String, String)), String) {
   let ids = json.to_string(json.array(sessions, json.string))
-  use rows <- result.map(
-    store.reading(ledger, moves_sql.wanted(db: _, param: ids)),
-  )
+  use rows <- result.map(moves_sql.wanted(db:, param: ids))
   use session <- list.filter_map(sessions)
   use row <- result.map(list.find(rows, fn(row) { row.id == session }))
   let profile = list.key_find(profiles, session) |> result.unwrap(row.provider)

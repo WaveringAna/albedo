@@ -322,17 +322,29 @@ fn handle_frame_file(
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   use #(artifact, found) <- result.try(framed(daemon, capability, version))
   // An invalid file path is hidden like a missing asset, including overlong names.
-  use params.GetArtifactFileByNameQuery(name) <- result.try(
+  use params.GetArtifactFileByNameQuery(name:, raw:) <- result.try(
     params.decode_get_artifact_file_by_name_query(query)
     |> result.map_error(fn(error) {
       case error {
         params.InvalidParameter("name", _) -> not_found()
+        params.InvalidParameter("raw", _) ->
+          api.invalid("raw must be true or false")
         _ -> api.invalid("a file selector takes one name")
       }
     }),
   )
   use <- bool.lazy_guard(!ledger.valid_path(name), fn() { Error(no_file(name)) })
-  file(daemon, req, artifact, found, version == "latest", name)
+  case raw {
+    False -> file(daemon, req, artifact, found, version == "latest", name)
+    True -> {
+      use selected <- result.try(
+        frame.resolve(found.files, name) |> result.replace_error(no_file(name)),
+      )
+      ledger.data(daemon.storage, selected.hash)
+      |> result.map_error(failure)
+      |> result.map(api.download)
+    }
+  }
 }
 
 fn handle_frame_asset(

@@ -6,13 +6,12 @@
 //// goes away does not stop it, and a daemon restart resumes it from its state
 //// (`resume`).
 ////
-//// The driver reaches the target over one ssh connection running
-//// `albedo_transfer_relay.py` from the staged bundle, which forwards framed
-//// HTTP calls to the target's loopback daemon with that daemon's own token;
-//// the token never leaves the target. robot-docs/workspaces.md has the rest.
+//// `relays` carries the driver's HTTP calls over the mesh or SSH. Only the
+//// target reads its daemon token. See robot-docs/workspaces.md.
 
 import albedo/generated/sql/records/storage/sessions/session_rows_sql
 import albedo/generated/sql/records/transfer/moves_sql
+import albedo/platform/mesh/fence
 import albedo/platform/network/webhook_intake
 import albedo/records/storage/mail
 import albedo/records/transfer/forwarding
@@ -415,8 +414,11 @@ pub fn start(
   profiles: List(#(String, String)),
 ) -> Result(Move, Refusal) {
   use _ <- result.try(transfers.valid_id(id))
-  use #(_, path) <- result.try(relays.remote(target))
-  let target = location.to_string(path)
+  use <- bool.guard(
+    fence.protected(home, session),
+    Error(Refusal("transfer_conflict", fence.restricted)),
+  )
+  use target <- result.try(relays.destination(home, target))
   let profiles = list.sort(profiles, fn(a, b) { string.compare(a.0, b.0) })
   let mapping = profiles_json(profiles)
   use prior <- result.try(case read(ledger, id) {
@@ -478,16 +480,22 @@ pub fn start(
       use _ <- result.try(check_profile_scope(ledger, session, profiles))
       let now = albedo_clock.system_ms()
       use _ <- result.try(
-        store.writing(ledger, moves_sql.insert_move(
-          db: _,
-          id: Some(id),
-          session: session,
-          target: target,
-          state: move_state_name(Checking),
-          profiles: mapping,
-          created_at: now,
-          updated_at: now,
-        ))
+        store.writing(ledger, fn(connection) {
+          use <- bool.guard(
+            fence.protected(home, session),
+            Error(fence.restricted),
+          )
+          moves_sql.insert_move(
+            db: connection,
+            id: Some(id),
+            session: session,
+            target: target,
+            state: move_state_name(Checking),
+            profiles: mapping,
+            created_at: now,
+            updated_at: now,
+          )
+        })
         |> storage,
       )
       launch(home, ledger, adapters, id)
@@ -576,7 +584,7 @@ const preflight_relay_open_ms = 5000
 
 /// Whether `session` could move to `target` now, answered within the 30 s
 /// the terminal client waits even when every step is slow: the session's
-/// scope at rest, the target's daemon reachable over ssh, and one call
+/// scope at rest, the target's daemon reachable, and one call
 /// there saying its transfer protocol is this daemon's, its schema takes
 /// what the export would send, and every session in scope can run there.
 pub fn preflight(
@@ -598,6 +606,7 @@ pub fn preflight_with(
   target: String,
   connect: relays.Connector,
 ) -> Result(Preflight, Refusal) {
+  use target <- result.try(relays.destination(home_dir, target))
   use #(ssh_target, parsed) <- result.try(relays.remote(target))
   let host = relays.host_name(parsed)
   let found = Preflight(False, None, None, host, None, None, [], [])
@@ -617,7 +626,7 @@ pub fn preflight_with(
       case
         connect(
           ssh_target,
-          host,
+          relays.label(home_dir, host),
           preflight_ssh_ms,
           preflight_relay_open_ms,
           relays.unobserved,
@@ -653,7 +662,8 @@ fn ask_target(
     use wants <- result.try(
       move_profiles.wanted(ledger, found.sessions, []) |> retried,
     )
-    move_profiles.check(ledger, relay, found.host, segments, wants)
+    let host = relays.label(home_dir, found.host)
+    move_profiles.check(ledger, relay, host, segments, wants)
   }
   case checked {
     Error(trouble) -> unavailable(found, trouble)
@@ -849,14 +859,13 @@ fn reach(driver: Driver, move: Move) -> Result(relays.Relay, relays.Trouble) {
   use #(ssh_target, parsed) <- result.try(
     relays.remote(move.target) |> result.map_error(relays.Refused),
   )
-  let host = relays.host_name(parsed)
   let waiting = fn(reason) {
     let _noted = note(driver, Some(reason))
     Nil
   }
   use relay <- result.try(driver.connect(
     ssh_target,
-    host,
+    relays.label(driver.home, relays.host_name(parsed)),
     ssh.boot_wait_ms,
     relay_open_ms,
     waiting,
@@ -1131,7 +1140,7 @@ fn activate(
       Error(
         relays.Refused(move_profiles.activation_refusal(
           driver.ledger,
-          host,
+          relays.label(driver.home, host),
           wants,
           move.profiles,
           answer,
@@ -1393,7 +1402,7 @@ fn sessions(ledger: store.Store, id: String) -> Result(List(String), String) {
 }
 
 /// What would still act here for `sessions`, as each owner lists it.
-fn armed(
+pub fn armed(
   ledger: store.Store,
   adapters: List(transfer.Adapter),
   sessions: List(String),

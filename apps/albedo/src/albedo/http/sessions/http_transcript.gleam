@@ -6,6 +6,7 @@ import albedo_sdk/transcript
 import albedo/http/http_api
 import albedo/observation/events as session_events
 import albedo/platform/refusal.{type Refusal}
+import albedo/records/attachments/uploads
 import albedo/records/history/projection as history_projection
 import albedo/records/history/source_pages
 import albedo/records/storage/images as stored_images
@@ -557,14 +558,7 @@ pub fn contents(
       params.decode_get_history_content_batch_query,
     ))
     use ledger <- result.try(storage |> result.map_error(refusal.failure))
-    use snapshot <- result.try(
-      history.snapshot(storage.host(ledger), id)
-      |> result.map_error(refusal.unavailable),
-    )
-    use _ <- result.try(
-      session_lookup.info(storage.host(ledger), id)
-      |> result.map_error(refusal.failure),
-    )
+    use snapshot <- result.try(history_snapshot(ledger, id))
     use specs <- result.try(content_entry_specs(query.entries))
     let raw_key =
       specs
@@ -924,6 +918,53 @@ fn fit_image_to_edge(
   }
 }
 
+/// A committed upload, pinned to its input in case history was rewound.
+pub fn attachment(
+  home: String,
+  storage: Result(store.Store, Refusal),
+  id: String,
+  entry_id: String,
+  index: String,
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  let outcome = {
+    use query <- result.try(sdk_http_api.parameters(req, ["input_id"]))
+    use input <- result.try(case query {
+      [#("input_id", value)] if value != "" -> Ok(value)
+      _ -> Error(sdk_http_api.invalid("input_id is required"))
+    })
+    use index <- result.try(case int.parse(index) {
+      Ok(n) if n >= 0 && n < uploads.max_files -> Ok(n)
+      _ -> Error(sdk_http_api.invalid("invalid attachment index"))
+    })
+    use ledger <- result.try(storage |> result.map_error(refusal.failure))
+    use snapshot <- result.try(history_snapshot(ledger, id))
+    use source <- result.try(entry_source(ledger, snapshot, entry_id))
+    let missing = refusal.failure(refusal.EntryUnknown)
+    use entry <- result.try(
+      history_projection.project(source)
+      |> list.find(fn(entry) {
+        entry.id == entry_id && entry.input_id == Some(input)
+      })
+      |> result.replace_error(missing),
+    )
+    use text <- result.try(case source.entries {
+      [row] ->
+        case row.entry.input {
+          types.User(text) | types.UserImage(text, _) -> Ok(text)
+          _ -> Error(missing)
+        }
+      _ -> Error(missing)
+    })
+    use bytes <- result.map(
+      uploads.read(home, id, input, entry.files, text, index)
+      |> result.map_error(refusal.failure),
+    )
+    sdk_http_api.download(bytes)
+  }
+  http_api.answer(outcome)
+}
+
 /// One image field's decoded bytes with its own MIME type, optionally fitted to
 /// an `edge` bound (256, 512, or 1024 px) when larger.
 pub fn image(
@@ -1111,15 +1152,41 @@ fn history_entry(
   id: String,
   entry_id: String,
 ) -> Result(history_projection.Entry, sdk_http_api.Failure) {
+  use snapshot <- result.try(history_snapshot(ledger, id))
+  history_entry_in(ledger, snapshot, id, entry_id)
+}
+
+fn history_snapshot(
+  ledger: store.Store,
+  id: String,
+) -> Result(transcript.Snapshot, sdk_http_api.Failure) {
   use snapshot <- result.try(
     history.snapshot(storage.host(ledger), id)
     |> result.map_error(refusal.unavailable),
   )
-  use _ <- result.try(
+  use _ <- result.map(
     session_lookup.info(storage.host(ledger), id)
     |> result.map_error(refusal.failure),
   )
-  history_entry_in(ledger, snapshot, id, entry_id)
+  snapshot
+}
+
+fn entry_source(
+  ledger: store.Store,
+  snapshot: transcript.Snapshot,
+  entry_id: String,
+) -> Result(source_pages.SourcePage, sdk_http_api.Failure) {
+  use position <- result.try(
+    string.split(entry_id, "-")
+    |> list.first
+    |> result.try(int.parse)
+    |> result.replace_error(refusal.failure(refusal.EntryUnknown)),
+  )
+  source_pages.read_range(
+    ledger,
+    source_pages.Range(snapshot, source_pages.After(position - 1), 1, 0),
+  )
+  |> result.map_error(refusal.unavailable)
 }
 
 fn history_entry_in(
@@ -1162,19 +1229,7 @@ fn history_entry_in(
       )
     }
     _ -> {
-      use position <- result.try(
-        string.split(entry_id, "-")
-        |> list.first
-        |> result.try(int.parse)
-        |> result.replace_error(refusal.failure(refusal.EntryUnknown)),
-      )
-      use source <- result.try(
-        source_pages.read_range(
-          ledger,
-          source_pages.Range(snapshot, source_pages.After(position - 1), 1, 0),
-        )
-        |> result.map_error(refusal.unavailable),
-      )
+      use source <- result.try(entry_source(ledger, snapshot, entry_id))
       history_projection.project(source)
       |> list.find(fn(entry) { entry.id == entry_id })
       |> result.replace_error(refusal.failure(refusal.EntryUnknown))

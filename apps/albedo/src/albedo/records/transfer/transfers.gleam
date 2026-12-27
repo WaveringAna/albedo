@@ -23,6 +23,7 @@ import albedo_clock
 import albedo_protect
 import albedo_sdk/core_tables
 import albedo_sdk/extension
+import albedo_sdk/input
 import albedo_sdk/store
 import albedo_sdk/transfer.{type Adapter, type Occurrence, type Segment}
 import albedo_wire/transfers as wire
@@ -36,6 +37,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/set
 import gleam/string
 import sqlight
 
@@ -252,24 +254,8 @@ pub fn export(
       let exported =
         store.snapshot(ledger, fn(db) {
           use #(root, workspace, sessions) <- result.try(scope(db, session))
-          use watermark <- result.try(watermark(db, sessions))
           let scope = transfer.Scope(home, sessions, workspace)
-          use #(rows, files) <- result.try(
-            segments.export(db, adapters, scope, dir)
-            |> result.map_error(Refusal("export_failed", _)),
-          )
-          Ok(Manifest(
-            id,
-            origin,
-            root,
-            workspace,
-            sessions,
-            watermark,
-            list.append(
-              list.map(rows, Entry(Rows, _)),
-              list.map(files, Entry(File, _)),
-            ),
-          ))
+          export_in(db, scope, adapters, id, root, origin, dir)
         })
       case exported {
         Error(refusal) -> {
@@ -297,6 +283,34 @@ pub fn export(
       }
     }
   }
+}
+
+/// Write the native segments for a scope validated on the caller's
+/// snapshot. A move retains them under an export receipt. A mesh checkpoint
+/// uses a fresh directory and the controller removes it after copying.
+pub fn export_in(
+  db: sqlight.Connection,
+  scope: transfer.Scope,
+  adapters: List(Adapter),
+  id: String,
+  root: String,
+  origin: String,
+  dir: String,
+) -> Result(Manifest, Refusal) {
+  use watermark <- result.try(watermark(db, scope.sessions))
+  use #(rows, files) <- result.try(
+    segments.export(db, adapters, scope, dir)
+    |> result.map_error(Refusal("export_failed", _)),
+  )
+  Ok(Manifest(
+    id,
+    origin,
+    root,
+    scope.workspace,
+    scope.sessions,
+    watermark,
+    list.append(list.map(rows, Entry(Rows, _)), list.map(files, Entry(File, _))),
+  ))
 }
 
 /// What `export` would list for `session`, without the data: each owner's
@@ -1297,6 +1311,7 @@ fn install(
       let #(path, segment) = item
       #(segment.owner, transfer.Staged(segment.name, path))
     })
+  let attachments = attached_sessions(staged)
   use lost <- result.try(
     list.try_fold(adapters, [], fn(lost, adapter) {
       case list.key_filter(staged, adapter.name) {
@@ -1333,6 +1348,7 @@ fn install(
       sessions_json: sessions_json(current),
       importing_stage: session_info.stage_name(session_info.Importing),
     ))
+    use _ <- result.try(note_attachments(db, scope, attachments))
     let family = current.activation.family
     use _ <- result.try(
       list.try_each(family.stubs, fn(stub) {
@@ -1385,6 +1401,45 @@ fn install(
       ),
     ))
   })
+}
+
+/// Uploaded paths in past turns are absolute. Keep that history intact and
+/// tell only the sessions whose files arrived where to find them now.
+fn attached_sessions(
+  staged: List(#(String, transfer.Staged)),
+) -> set.Set(String) {
+  staged
+  |> list.filter_map(fn(file) {
+    case file.0, string.split(file.1.name, "/") {
+      "core", ["pastes", session, _] -> Ok(session)
+      _, _ -> Error(Nil)
+    }
+  })
+  |> set.from_list
+}
+
+fn note_attachments(
+  db: sqlight.Connection,
+  scope: transfer.Scope,
+  attachments: set.Set(String),
+) -> Result(Nil, String) {
+  use session <- list.try_each(scope.sessions)
+  use <- bool.guard(!set.contains(attachments, session), Ok(Nil))
+  let directory = scope.home <> "/pastes/" <> session
+  let note =
+    input.note(
+      session,
+      "move",
+      "Attachments moved with the session.",
+      "This session moved. Read saved attachments and long pastes from "
+        <> json.to_string(json.string(directory))
+        <> " using the same filenames as before, even if earlier messages name a different directory.",
+    )
+  case inbox.extension_inbox().post_in(db, note) {
+    // An imported full inbox cannot drain until activation commits.
+    Error(input.Full) | Ok(_) -> Ok(Nil)
+    Error(input.Failed(reason)) -> Error(reason)
+  }
 }
 
 /// The segment path uses its index in the full manifest, before filtering.

@@ -1,5 +1,5 @@
 //// Letters between sessions on two daemons after a move. The source can
-//// always reach the target over its own ssh (`transfer/relays.gleam`); the
+//// reach the target through its own relay (`transfer/relays.gleam`); the
 //// target usually can't reach the source (a laptop asleep), so the source
 //// drives both directions:
 ////
@@ -12,7 +12,7 @@
 ////   has sessions related to moved ones, acknowledging what it admitted on
 ////   the next call.
 ////
-//// Either side admits a letter once by its id. A peer is a `host:/abs`
+//// Either side admits a letter once by its id. A peer is a stored
 //// move target where this daemon pushes, or the identity of the daemon that
 //// collects from here. A letter that waits a day bounces to its sender.
 

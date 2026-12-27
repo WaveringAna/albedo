@@ -4,10 +4,13 @@
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/attachments/pastes
 import albedo/records/storage/operations
+import albedo_file
 import albedo_sdk/location
 import albedo_sdk/note
 import gleam/bit_array
+import gleam/bool
 import gleam/crypto
+import gleam/dynamic/decode
 import gleam/json
 import gleam/list
 import gleam/result
@@ -75,8 +78,7 @@ pub fn expand(
 ) -> Result(#(String, List(operations.FileMetadata)), String) {
   use paths <- result.try(
     list.try_map(files, fn(file) {
-      let hash =
-        crypto.hash(crypto.Sha256, file.bytes) |> bit_array.base16_encode
+      let hash = digest(file.bytes)
       let path =
         string.join(
           [
@@ -106,6 +108,96 @@ pub fn expand(
         metadata,
       ))
   }
+}
+
+/// Only the committed display identifies uploads. Its matching model note
+/// supplies the edit nonce and hash, never a path to open directly.
+pub fn read(
+  home: String,
+  session: String,
+  input: String,
+  files: List(operations.FileMetadata),
+  text: String,
+  index: Int,
+) -> Result(BitArray, Refusal) {
+  let missing = refusal.ContentUnknown("entry attachment was not found")
+  use <- bool.guard(index < 0 || index >= max_files, Error(missing))
+  use <- bool.guard(!valid_name(session) || !valid_name(input), Error(missing))
+  use file <- result.try(
+    list.drop(files, index) |> list.first |> result.replace_error(missing),
+  )
+  use <- bool.guard(file.bytes < 0 || file.bytes > max_bytes, Error(missing))
+  let prefix = session <> "/" <> input <> "-"
+  use #(suffix, hash) <- result.try(
+    saved_suffix(text, list.length(files), index, file.name, prefix)
+    |> result.replace_error(missing),
+  )
+  use bytes <- result.try(
+    albedo_file.read_within(home <> "/pastes", prefix <> suffix, file.bytes)
+    |> result.map_error(fn(error) {
+      case error {
+        albedo_file.Unreadable(_) ->
+          refusal.Unavailable("could not read entry attachment")
+        _ -> missing
+      }
+    }),
+  )
+  case bit_array.byte_size(bytes) == file.bytes && digest(bytes) == hash {
+    True -> Ok(bytes)
+    False -> Error(missing)
+  }
+}
+
+fn saved_suffix(
+  text: String,
+  count: Int,
+  index: Int,
+  name: String,
+  prefix: String,
+) -> Result(#(String, String), Nil) {
+  // Earlier notes, including lookalikes typed by the user, are not this upload.
+  use tail <- result.try(string.split(text, "\n\n<system-note") |> list.last)
+  use body <- result.try(note.body("attachments", "<system-note" <> tail))
+  let lines = string.split(body, "\n")
+  use <- bool.guard(list.length(lines) != count + 2, Error(Nil))
+  use line <- result.try(list.drop(lines, index + 1) |> list.first)
+  let label = "Attached file " <> quoted(name) <> ": "
+  use <- bool.guard(!string.starts_with(line, label), Error(Nil))
+  use path <- result.try(
+    json.parse(string.remove_prefix(line, label), decode.string)
+    |> result.replace_error(Nil),
+  )
+  // A session move copies the files without rewriting historical messages.
+  let parts = string.split(path, "/pastes/" <> prefix)
+  use suffix <- result.try(case list.reverse(parts) {
+    [suffix, _, ..] -> Ok(suffix)
+    _ -> Error(Nil)
+  })
+  let ext = extension(name)
+  use <- bool.guard(!string.ends_with(suffix, ext), Error(Nil))
+  case string.split(string.remove_suffix(suffix, ext), "-") {
+    [hash] -> checked_suffix("", hash, ext)
+    [edit, hash] -> {
+      use <- bool.guard(string.code_unit_size(edit) != 32, Error(Nil))
+      use _ <- result.try(bit_array.base16_decode(edit))
+      checked_suffix(edit <> "-", hash, ext)
+    }
+    _ -> Error(Nil)
+  }
+}
+
+fn checked_suffix(
+  edit: String,
+  hash: String,
+  ext: String,
+) -> Result(#(String, String), Nil) {
+  use <- bool.guard(string.code_unit_size(hash) != 64, Error(Nil))
+  use _ <- result.try(bit_array.base16_decode(hash))
+  Ok(#(edit <> hash <> ext, hash))
+}
+
+fn digest(bytes: BitArray) -> String {
+  crypto.hash(crypto.Sha256, bytes) |> bit_array.base16_encode
 }
 
 // A filename can contain '<system-note'; keep it JSON data inside our note.

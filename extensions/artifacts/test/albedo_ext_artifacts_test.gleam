@@ -831,6 +831,19 @@ pub fn latest_follows_the_newest_version_test() -> Nil {
     == "2"
   assert body_text(get(daemon, ["frame", cap, "1", "app.js"], [], [])) == "1"
 
+  let selector = ["frame", cap, "1", ".albedo", "file"]
+  let query = [#("raw", "true"), #("name", "index.html")]
+  let raw = get(daemon, selector, query, [])
+  assert #(raw.status, body_text(raw)) == #(200, "<p>one</p>")
+  assert response.get_header(raw, "content-type")
+    == Ok("application/octet-stream")
+  assert response.get_header(raw, "content-disposition") == Ok("attachment")
+  assert response.get_header(raw, "x-content-type-options") == Ok("nosniff")
+  assert response.get_header(raw, "cache-control") == Ok("no-store")
+  let bad = ["frame", id <> ".wrong", "1", ".albedo", "file"]
+  assert get(daemon, bad, query, []).status == 404
+  assert get(daemon, selector, [#("raw", "true"), ..query], []).status == 400
+
   let odd = "50% off/a?b#c.txt"
   let _ =
     save_files(daemon, Some(id), [#("index.html", "<p>3</p>"), #(odd, "odd")])

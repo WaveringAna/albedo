@@ -27,21 +27,38 @@ and gather retain their separate time bounds.
 [`ssh`](../apps/albedo/src/albedo/workspace/ssh.gleam) caches each host's probe
 result for 1 minute when ready and 5 seconds on failure, so repeated reads of an
 unreachable host do not each wait on SSH. `ssh.ready` returns that cached
-failure. By contrast, a relay opened for a move, its completion, or letter
-forwarding connects through `ssh.reach`. A cached failure in `ssh.reach` starts
-a fresh probe, so an action taken after the host comes back is not refused on an
-earlier answer. The daemon's cache probes through `albedo_ssh.py`, while
+failure. An SSH relay opened for a move, its completion, or letter forwarding
+connects through `ssh.reach`. A cached failure in `ssh.reach` starts a fresh
+probe, so an action taken after the host comes back is not refused on an earlier
+answer. The daemon's cache probes through `albedo_ssh.py`, while
 `ssh.start_cache` accepts a custom prober so tests can exercise the cache's
 rules without SSH.
 
 A [`relays.Relay`](../apps/albedo/src/albedo/records/transfer/relays.gleam)
 holds the target daemon's home and two functions, one to send an HTTP call and
-one to close the relay. `relays.connect` builds a relay over SSH, and the move
-steps that reach a target take that connector as a parameter
-(`moves.preflight_with`, `moves.finish_with`), so a test can pass a relay that
-calls a daemon in the same VM or simulates SSH failure.
+one to close the relay. The move steps that reach a target take the connector as
+a parameter (`moves.preflight_with`, `moves.finish_with`), so a test can pass a
+relay that calls a daemon in the same VM or simulates a connection failure.
 
-The relay starts in the host's login shell, so its first answer waits on the
+For a move to `name:/absolute/path`, `relays.destination` checks
+`$ALBEDO_HOME/iroh/peers/<name>/id`. If the peer directory exists, use the
+machine name without an SSH user. An unreadable or invalid identity refuses the
+move. With no peer directory the target uses SSH. `iroh://name/absolute/path`
+requires a paired identity. A full machine id can replace the name in that URI.
+The [move driver](../apps/albedo/src/albedo/records/transfer/moves.gleam) stores
+`iroh://<id>/absolute/path` so retries, completion and
+[forwarded mail](../apps/albedo/src/albedo/records/transfer/forwarding.gleam)
+keep addressing that machine after a restart or alias change. Losing mesh access
+does not switch a stored move to SSH. These forms apply to moves between
+daemons, not remote workspace checks.
+
+On the mesh, `relays.connect` starts the
+[relay](../python/albedo_transfer_relay.py) on the source. It dials the target
+through the local `mesh/control.sock` once per HTTP request. The first dial
+returns the target home. The source sends no bearer token. Over SSH the relay
+runs on the target and reads that daemon's token there.
+
+The SSH relay starts in the host's login shell, so its first answer waits on the
 user's profile as well as on SSH. A relay that has not answered by its deadline
 reports `"can't reach the albedo daemon"`, so do not give the preflight's relay
 less time to start than its SSH probe (`moves.preflight_relay_open_ms`). With
@@ -172,6 +189,18 @@ changes. The golden case in
 [`transfer_codec_test`](../apps/albedo/test/albedo/records/transfer/transfer_codec_test.gleam)
 pins the bytes and digest of a known export.
 
+The [core adapter](../apps/albedo/src/albedo/records/transfer/transfer.gleam)
+carries stored media and regular files still in `pastes/<session>` for each
+session in scope, including
+[uploaded files](../apps/albedo/src/albedo/records/attachments/uploads.gleam)
+and [long pastes](../apps/albedo/src/albedo/records/attachments/pastes.gleam).
+Earlier messages keep their absolute paths. At activation, `transfers` queues a
+note naming the new directory for each affected session unless its inbox is
+full. The note does not start a turn. The
+[artifact adapter](../extensions/artifacts/src/albedo_ext_artifacts/transfer.gleam)
+carries versions and their file contents. The move does not copy workspace files
+or unsent media drafts.
+
 Transfer adapters declare which extension data travels. See
 [carry rows when a session moves](../docs/extensions.md#carry-rows-when-a-session-moves)
 for an adapter's tables, shifts, and activation. A transfer is not ongoing
@@ -184,15 +213,30 @@ bindings or accounting for late occurrences, the source skips an adapter when
 all of its declared tables are absent, whereas an adapter with a present table
 reports any storage error to the move.
 
+### Preparing a Git handoff
+
+The CLI and the [move dialog](../web/src/lib/chat/move/GitHandoff.svelte)
+request a preview before publishing. The
+[HTTP handler](../apps/albedo/src/albedo/http/http_mesh.gleam) resolves the
+source workspace from the session. The
+[checkpoint service](../python/runtime/services/mesh/checkpoint.py) checks that
+the operator approved the current preview, the named remote and specific
+worktree paths. It prepares a temporary Git index and creates a new branch only
+if the ref is absent. The destination must have the same configured remote. It
+checks the commit when creating the detached worktree. The move itself still
+uses the normal preflight and checklist. A failed move cannot roll back a Git
+push. See [handoff commands](../docs/mesh.md#moving-a-checkout) and the
+[two-daemon test](../test/manual/mesh/handoff.py).
+
 ### Move phases
 
 The source's driver in
 [`moves`](../apps/albedo/src/albedo/records/transfer/moves.gleam) records each
 phase before it leaves it, and a restarted daemon resumes every unfinished move
 from its recorded phase (`moves.resume`). It reaches the target through one
-relay connection and opens it again after a drop. Every call it makes there is
-one the target answers the same way when repeated, so a call lost on the way out
-or back is simply made again. The target's routes are in
+relay process and opens it again after a drop. Every call it makes there is one
+the target answers the same way when repeated, so a call lost on the way out or
+back is simply made again. The target's routes are in
 [`http_transfers`](../apps/albedo/src/albedo/http/transfer/http_transfers.gleam).
 
 | Phase        | Calls to the target                                                                          | After a dropped connection or a restart                                                                                                                                                                                                |

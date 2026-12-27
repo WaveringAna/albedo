@@ -7139,8 +7139,9 @@ paths:
       responses:
         '200':
           description:
-            The file, as `getArtifactFile` serves it. An HTML file has the page
-            bridge injected at the start of its head.
+            By default, `getArtifactFile` injects the page bridge into HTML.
+            With `raw=true`, the daemon returns the stored bytes as an
+            application/octet-stream attachment without the bridge or state.
           content:
             '*/*':
               schema:
@@ -7190,6 +7191,13 @@ paths:
           schema:
             type: string
             maxLength: 512
+        - name: raw
+          in: query
+          required: false
+          description: Return only the exact manifest file, without rendering.
+          schema:
+            type: boolean
+            default: false
       x-albedo-audience: extension
       x-albedo-go-client: false
       x-albedo-recovery: safe-read
