@@ -802,8 +802,10 @@ after startup.
 [`upgrade`](../apps/albedo/src/albedo/kernel.gleam) snapshots the old namespace,
 starts a replacement, and restores state before retiring the old kernel and its
 jobs. The returned `Carried` information records what survived and what did not.
-A snapshot is not a guarantee that every Python object or running job can be
-carried. See [Python kernel state](kernel-state.md).
+Not every Python object or running job survives. Once the session is idle and
+has no live kernel, its [saved variables expire](kernel-state.md#state-expiry)
+by default 14 days after the last assistant reply, not 14 days after the
+upgrade.
 
 [`runtime/kernels.gleam`](../apps/albedo/src/albedo/runtime/boot/kernels.gleam)
 owns runtime operations for opening, staging, upgrading, stopping, and
