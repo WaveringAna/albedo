@@ -34,12 +34,37 @@ pub fn ids(
 }
 
 /// The input modalities each model reports under `architecture`, as
-/// OpenRouter and llama.cpp-style servers list them. Models without the field
-/// are left out, so an absent list never reads as text-only.
+/// OpenRouter, Gufo, and llama.cpp-style servers list them, or
+/// `["text", "image"]` when a row without `architecture.input_modalities`
+/// lists `"vision"` in `labels` (as Lemonade and Open WebUI do). Models
+/// without either are left out, so an absent field never reads as text-only.
 pub fn input_modalities(body: BitArray) -> List(#(String, List(String))) {
-  rows(body, api.input_model_decoder(), fn(model) {
-    #(model.id, model.architecture.input_modalities)
-  })
+  rows(body, input_modalities_decoder(), fn(found) { found })
+}
+
+fn input_modalities_decoder() -> decode.Decoder(#(String, List(String))) {
+  decode.one_of(
+    decode.map(api.input_model_decoder(), fn(model) {
+      #(model.id, model.architecture.input_modalities)
+    }),
+    or: [vision_label_decoder()],
+  )
+}
+
+fn vision_label_decoder() -> decode.Decoder(#(String, List(String))) {
+  use id <- decode.field("id", decode.string)
+  use labels <- decode.field("labels", decode.list(decode.dynamic))
+  let has_vision =
+    list.any(labels, fn(item) {
+      case decode.run(item, decode.string) {
+        Ok(label) -> string.lowercase(label) == "vision"
+        Error(_) -> False
+      }
+    })
+  case has_vision {
+    True -> decode.success(#(id, ["text", "image"]))
+    False -> decode.failure(#(id, []), "vision label")
+  }
 }
 
 /// What each model reports it produces under `architecture`; a chat model

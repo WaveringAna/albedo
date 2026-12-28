@@ -178,6 +178,11 @@ fn resolve(
             |> option.lazy_or(fn() {
               models_dev.lookup(request.model, Some(client.base_url))
             })
+            |> extension.with_model_facts(
+              "nexus",
+              request.model,
+              Some(client.base_url),
+            )
             |> extension.within_listed_efforts(request, _)
           use exchange <- result.try(albedo_openai.encode_request(
             client,

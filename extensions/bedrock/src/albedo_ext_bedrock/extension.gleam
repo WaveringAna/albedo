@@ -246,10 +246,13 @@ fn stream_request(
         base_url,
         albedo_clock.system_seconds(),
         // Converse requests take `reasoning`'s verified levels instead.
-        extension.within_listed_efforts(
-          request,
-          lookup(request.model, Some(base_url)),
-        ),
+        lookup(request.model, Some(base_url))
+          |> extension.with_model_facts(
+            "bedrock",
+            request.model,
+            Some(base_url),
+          )
+          |> extension.within_listed_efforts(request, _),
         on_event,
       )
     }

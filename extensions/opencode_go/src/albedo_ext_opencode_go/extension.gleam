@@ -162,6 +162,11 @@ pub fn pool(
       let endpoint = connection.client.connection.base_url
       let route = wire.route_on(connection.client, request.model)
       catalog.catalog().lookup(request.model, Some(endpoint))
+      |> extension.with_model_facts(
+        "opencode-go",
+        request.model,
+        Some(endpoint),
+      )
       |> extension.within_listed_efforts(request, _)
       |> wire.stream_on(route, connection.client, _, on_event)
     },

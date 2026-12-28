@@ -433,18 +433,7 @@ fn pool_mode(
       Ok(albedo_openai.client(protocol, endpoint, key))
     },
     fn(client, request, on_event) {
-      // The endpoint's own facts, else models.dev's, as the catalog reads them.
-      let request =
-        lookup(request.model, Some(client.base_url))
-        |> option.lazy_or(fn() {
-          models.lookup(request.model, Some(client.base_url))
-        })
-        |> extension.within_listed_efforts(request, _)
-      use request <- result.try(fast.request_for_mode(
-        client.base_url,
-        request,
-        fast_enabled,
-      ))
+      use request <- result.try(prepare_request(client, request, fast_enabled))
       let custom = case extra_headers {
         [] -> []
         _ -> headers.expand(extra_headers, session, session_name())
@@ -469,6 +458,27 @@ fn pool_mode(
       )
     },
   )
+}
+
+/// Applies the endpoint's `/models` facts, models.dev fallback, `model-facts.json`,
+/// and Fast mode rules to `request` before encoding.
+pub fn prepare_request(
+  client: albedo_openai.Client,
+  request: types.Request,
+  fast_enabled: Bool,
+) -> Result(types.Request, types.Error) {
+  let request =
+    lookup(request.model, Some(client.base_url))
+    |> option.lazy_or(fn() {
+      models.lookup(request.model, Some(client.base_url))
+    })
+    |> extension.with_model_facts(
+      "openai",
+      request.model,
+      Some(client.base_url),
+    )
+    |> extension.within_listed_efforts(request, _)
+  fast.request_for_mode(client.base_url, request, fast_enabled)
 }
 
 /// The user agent of every request this extension sends.

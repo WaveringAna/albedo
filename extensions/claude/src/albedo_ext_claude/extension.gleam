@@ -274,7 +274,9 @@ fn stream_connection(
     wire.stream_for_mode(
       context.home,
       auth,
-      extension.within_listed_efforts(request, lookup(request.model, None)),
+      lookup(request.model, None)
+        |> extension.with_model_facts("claude", request.model, None)
+        |> extension.within_listed_efforts(request, _),
       context.fast,
       fn(event) {
         case event {

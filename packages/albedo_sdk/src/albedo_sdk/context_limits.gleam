@@ -34,20 +34,12 @@ pub fn lookup(
   route: #(String, Option(String), String),
   catalog: #(String, Option(String), String),
 ) -> Option(Entry) {
-  let find = fn(identity) {
-    let #(extension, endpoint, model) = identity
-    model_facts.first(
-      entries,
-      fn(entry) { entry.match },
-      extension,
-      option.map(endpoint, model_facts.host) |> option.unwrap(""),
-      model,
-    )
-  }
-  case find(route) {
-    option.None if route != catalog -> find(catalog)
-    matched -> matched
-  }
+  model_facts.first_for_route(
+    entries,
+    fn(entry) { entry.match },
+    route,
+    catalog,
+  )
 }
 
 pub fn entry_decoder() -> decode.Decoder(Entry) {

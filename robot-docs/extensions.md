@@ -474,10 +474,13 @@ The SDK also provides these helpers:
   [`sdk/layered_table`](../packages/albedo_sdk/src/albedo_sdk/layered_table.gleam)
   from the shipped default, a remote copy, and local overrides.
   [`sdk/context_limits`](../packages/albedo_sdk/src/albedo_sdk/context_limits.gleam),
-  [`sdk/cache_ttl`](../packages/albedo_sdk/src/albedo_sdk/cache_ttl.gleam), and
-  [`sdk/media_facts`](../packages/albedo_sdk/src/albedo_sdk/media_facts.gleam)
-  read its context window, prompt-cache lifetime, and clip sections. See
-  [model facts](model-facts.md).
+  [`sdk/cache_ttl`](../packages/albedo_sdk/src/albedo_sdk/cache_ttl.gleam),
+  [`sdk/media_facts`](../packages/albedo_sdk/src/albedo_sdk/media_facts.gleam),
+  [`sdk/reasoning_facts`](../packages/albedo_sdk/src/albedo_sdk/reasoning_facts.gleam),
+  and
+  [`sdk/modality_facts`](../packages/albedo_sdk/src/albedo_sdk/modality_facts.gleam)
+  read its context window, prompt-cache lifetime, clip, reasoning effort, and
+  input modality sections. See [model facts](model-facts.md).
 - [`sdk/location`](../packages/albedo_sdk/src/albedo_sdk/location.gleam) parses,
   normalizes, and formats where a session works as a local path or
   `[user@]host:/path`. It reads nothing itself, so `label` and `to_json` take

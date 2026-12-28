@@ -5,11 +5,19 @@
 //// and section lookups catch one section's entry shadowing another's, without
 //// relying on the daemon-wide file cache or background fetch timing.
 
+import albedo_bytes/ids
+import albedo_env
+import albedo_file
+import albedo_model as types
 import albedo_property
+import albedo_protect
 import albedo_sdk/cache_ttl
 import albedo_sdk/context_limits
 import albedo_sdk/extension
+import albedo_sdk/modality_facts
 import albedo_sdk/model_facts
+import albedo_sdk/reasoning_facts
+import gleam/bit_array
 import gleam/dict
 import gleam/dynamic
 import gleam/int
@@ -211,6 +219,348 @@ pub fn a_fallback_catalog_cannot_hide_the_serving_routes_window_test() -> Nil {
   let other = entry("other", "catalog.test", "alias", 400_000)
   assert context_limits.lookup([other, own], route, catalog) == Some(own)
   assert context_limits.lookup([other], route, catalog) == Some(other)
+}
+
+pub fn reasoning_section_normalizes_efforts_and_validates_default_test() -> Nil {
+  let make = fn(id, reasoning) {
+    dict.from_list([
+      #("id", dynamic.string(id)),
+      #("reasoning", object(reasoning)),
+    ])
+  }
+  let merged =
+    model_facts.merge_layers([
+      #("local", [
+        make("gufo", [
+          #(
+            "efforts",
+            dynamic.list([
+              dynamic.string("max"),
+              dynamic.string("low"),
+              dynamic.string("high"),
+              dynamic.string("low"),
+            ]),
+          ),
+          #("default", dynamic.string("high")),
+        ]),
+        make("no-default", [
+          #(
+            "efforts",
+            dynamic.list([dynamic.string("high"), dynamic.string("low")]),
+          ),
+        ]),
+        make("cleared", [#("efforts", dynamic.list([]))]),
+        make("bad-effort", [
+          #(
+            "efforts",
+            dynamic.list([dynamic.string("low"), dynamic.string("turbo")]),
+          ),
+        ]),
+        make("default-not-offered", [
+          #(
+            "efforts",
+            dynamic.list([dynamic.string("low"), dynamic.string("high")]),
+          ),
+          #("default", dynamic.string("medium")),
+        ]),
+        make("empty-with-default", [
+          #("efforts", dynamic.list([])),
+          #("default", dynamic.string("high")),
+        ]),
+      ]),
+    ])
+  let table =
+    model_facts.decode_section(
+      merged,
+      "reasoning",
+      reasoning_facts.entry_decoder(),
+      [],
+    )
+  list.map(table.entries, fn(e) { #(e.id, e.efforts, e.default_effort) })
+  |> should.equal([
+    #("gufo", [types.Low, types.High, types.Max], Some(types.High)),
+    #("no-default", [types.Low, types.High], None),
+    #("cleared", [], None),
+  ])
+}
+
+pub fn modalities_section_normalizes_and_rejects_empty_inputs_test() -> Nil {
+  let make = fn(id, input) {
+    dict.from_list([
+      #("id", dynamic.string(id)),
+      #("modalities", object([#("input", dynamic.list(input))])),
+    ])
+  }
+  let merged =
+    model_facts.merge_layers([
+      #("local", [
+        make("vision", [
+          dynamic.string(" Text "),
+          dynamic.string("IMAGE"),
+          dynamic.string("text"),
+        ]),
+        make("text-only", [dynamic.string("text")]),
+        make("empty", []),
+        make("blank", [dynamic.string("   ")]),
+      ]),
+    ])
+  let table =
+    model_facts.decode_section(
+      merged,
+      "modalities",
+      modality_facts.entry_decoder(),
+      [],
+    )
+  list.map(table.entries, fn(e) { #(e.id, e.input) })
+  |> should.equal([
+    #("vision", ["text", "image"]),
+    #("text-only", ["text"]),
+  ])
+}
+
+pub fn reasoning_and_modalities_sections_are_independent_and_prefer_route_test() -> Nil {
+  let route = #("openai", Some("https://openwebui.test/api"), "Gufo-Model")
+  let fallback = #("other", Some("https://catalog.test"), "alias")
+  let merged =
+    model_facts.merge_layers([
+      #("local", [
+        dict.from_list([
+          #("id", dynamic.string("route-reasoning")),
+          #(
+            "match",
+            object([
+              #("extension", dynamic.string("openai")),
+              #("host", dynamic.string("openwebui.test")),
+              #("model", dynamic.string("Gufo-Model")),
+            ]),
+          ),
+          #(
+            "reasoning",
+            object([
+              #(
+                "efforts",
+                dynamic.list([
+                  dynamic.string("low"),
+                  dynamic.string("high"),
+                  dynamic.string("max"),
+                ]),
+              ),
+            ]),
+          ),
+        ]),
+        dict.from_list([
+          #("id", dynamic.string("host-modalities")),
+          #(
+            "match",
+            object([
+              #("host", dynamic.string("openwebui.test")),
+              #("model", dynamic.string("*Gufo*")),
+            ]),
+          ),
+          #(
+            "modalities",
+            object([
+              #(
+                "input",
+                dynamic.list([dynamic.string("text"), dynamic.string("image")]),
+              ),
+            ]),
+          ),
+        ]),
+        dict.from_list([
+          #("id", dynamic.string("fallback-reasoning")),
+          #("match", object([#("model", dynamic.string("alias"))])),
+          #(
+            "reasoning",
+            object([#("efforts", dynamic.list([dynamic.string("medium")]))]),
+          ),
+        ]),
+      ]),
+    ])
+  let reasoning =
+    model_facts.decode_section(
+      merged,
+      "reasoning",
+      reasoning_facts.entry_decoder(),
+      [],
+    )
+  let modalities =
+    model_facts.decode_section(
+      merged,
+      "modalities",
+      modality_facts.entry_decoder(),
+      [],
+    )
+  let assert Some(r) =
+    reasoning_facts.lookup(reasoning.entries, route, fallback)
+  assert r.id == "route-reasoning"
+  assert r.efforts == [types.Low, types.High, types.Max]
+  let assert Some(m) =
+    modality_facts.lookup(modalities.entries, route, fallback)
+  assert m.id == "host-modalities"
+  assert m.input == ["text", "image"]
+}
+
+pub fn with_reasoning_updates_efforts_and_default_effort_invariants_test() -> Nil {
+  let provider_info =
+    extension.ModelInfo(
+      ..extension.blank_model("m", "openai"),
+      efforts: [types.Low, types.Medium, types.High],
+      default_effort: Some(types.Medium),
+      default_effort_source: "provider",
+      source: "catalog",
+    )
+  // Explicit default from the fact overrides provider default.
+  let with_default =
+    extension.with_reasoning(
+      provider_info,
+      [types.Low, types.High, types.Max],
+      Some(types.High),
+      "reasoning (gufo)",
+    )
+  assert with_default.efforts == [types.Low, types.High, types.Max]
+  assert with_default.default_effort == Some(types.High)
+  assert with_default.default_effort_source == "provider"
+  assert with_default.source == "catalog; reasoning (gufo)"
+
+  // Omitting default clears a provider default no longer in efforts.
+  let cleared_default =
+    extension.with_reasoning(
+      provider_info,
+      [types.Low, types.High, types.Max],
+      None,
+      "reasoning (gufo)",
+    )
+  assert cleared_default.default_effort == None
+
+  // Omitting default keeps a provider default that is still in efforts.
+  let kept_default =
+    extension.with_reasoning(
+      provider_info,
+      [types.Low, types.Medium],
+      None,
+      "reasoning (gufo)",
+    )
+  assert kept_default.default_effort == Some(types.Medium)
+
+  // An Albedo fallback default follows the new list.
+  let albedo_info =
+    extension.ModelInfo(
+      ..extension.blank_model("m", "claude"),
+      efforts: [types.Low, types.High],
+      default_effort: Some(types.High),
+      default_effort_source: "albedo",
+    )
+  let updated_albedo =
+    extension.with_reasoning(
+      albedo_info,
+      [types.Low, types.Medium],
+      None,
+      "reasoning (cap)",
+    )
+  assert updated_albedo.default_effort == Some(types.Medium)
+  assert updated_albedo.default_effort_source == "albedo"
+  assert updated_albedo.source == "reasoning (cap)"
+
+  let empty_albedo =
+    extension.with_reasoning(albedo_info, [], None, "reasoning (none)")
+  assert empty_albedo.efforts == []
+  assert empty_albedo.default_effort == None
+}
+
+pub fn model_info_applies_context_reasoning_and_modalities_from_local_file_test() -> Nil {
+  use home <- with_home
+  let endpoint = Some("https://openwebui.narwhal-snapper.ts.net/api")
+  let table =
+    "{\"version\":1,\"entries\":[{\"id\":\"mistral-gufo\",\"match\":{\"extension\":\"openai\",\"host\":\"openwebui.narwhal-snapper.ts.net\",\"model\":\"Mistral-5-Nano-Gufo\"},\"context\":{\"tokens\":262144},\"reasoning\":{\"efforts\":[\"low\",\"high\",\"max\"],\"default\":\"high\"},\"modalities\":{\"input\":[\"text\",\"image\"]}},{\"id\":\"reasoning-only\",\"match\":{\"extension\":\"openai\",\"model\":\"Only-Reasoner\"},\"reasoning\":{\"efforts\":[\"low\",\"high\"]}},{\"id\":\"clear-efforts\",\"match\":{\"extension\":\"openai\",\"model\":\"No-Reason\"},\"reasoning\":{\"efforts\":[]}}]}"
+  let assert Ok(Nil) =
+    albedo_file.write_private(
+      albedo_file.join(home, "model-facts.json"),
+      bit_array.from_string(table),
+    )
+
+  // Absent from every catalog: model-facts supplies context, reasoning, modalities.
+  let assert Some(info) =
+    extension.model_info([], "openai", "Mistral-5-Nano-Gufo", endpoint)
+  assert info.context_tokens == Some(262_144)
+  assert info.efforts == [types.Low, types.High, types.Max]
+  assert info.default_effort == Some(types.High)
+  assert info.default_effort_source == "provider"
+  assert info.input_modalities == ["text", "image"]
+  assert info.source
+    == "context-limits (mistral-gufo); reasoning (mistral-gufo); modalities (mistral-gufo)"
+
+  // Reasoning-only fact does not invent context or modalities.
+  let assert Some(only_r) =
+    extension.model_info([], "openai", "Only-Reasoner", endpoint)
+  assert only_r.context_tokens == None
+  assert only_r.input_modalities == []
+  assert only_r.efforts == [types.Low, types.High]
+
+  // Unmatched model without a catalog still returns None.
+  assert extension.model_info([], "openai", "Unlisted-Model", endpoint) == None
+
+  // Matching model-facts override catalog efforts, modalities, and context.
+  let catalog_ext =
+    extension.Extension(
+      "openai",
+      "fixture",
+      [],
+      [
+        extension.ModelsPlugin(extension.ModelCatalog(
+          fn(id, url) {
+            Some(
+              extension.ModelInfo(
+                ..extension.blank_model(id, "openai"),
+                context_tokens: Some(131_072),
+                efforts: [types.Low, types.Medium, types.High],
+                input_modalities: ["text"],
+                endpoint: url,
+                source: "fixture catalog",
+              ),
+            )
+          },
+          fn(_, _, _) { extension.Unlisted },
+          None,
+        )),
+      ],
+      extension.no_initialise,
+      tables: [],
+      uses: [],
+    )
+  let assert Some(overridden) =
+    extension.model_info(
+      [catalog_ext],
+      "openai",
+      "Mistral-5-Nano-Gufo",
+      endpoint,
+    )
+  assert overridden.context_tokens == Some(262_144)
+  assert overridden.efforts == [types.Low, types.High, types.Max]
+  assert overridden.default_effort == Some(types.High)
+  assert overridden.input_modalities == ["text", "image"]
+
+  // Explicit empty efforts list clears catalog efforts.
+  let assert Some(cleared) =
+    extension.model_info([catalog_ext], "openai", "No-Reason", endpoint)
+  assert cleared.efforts == []
+  assert cleared.context_tokens == Some(131_072)
+  assert cleared.input_modalities == ["text"]
+}
+
+fn with_home(body: fn(String) -> a) -> a {
+  let previous = albedo_env.lookup("ALBEDO_HOME")
+  let home = "/tmp/albedo-model-facts-test-" <> ids.random_hex(8)
+  let assert Ok(Nil) = albedo_file.ensure_directory(home)
+  albedo_env.set("ALBEDO_HOME", home)
+  albedo_protect.finally(run: fn() { body(home) }, after: fn() {
+    case previous {
+      Some(prev) -> albedo_env.set("ALBEDO_HOME", prev)
+      None -> albedo_env.unset("ALBEDO_HOME")
+    }
+    let _ = albedo_file.delete_tree(home)
+    Nil
+  })
 }
 
 /// A model fact sets the default window. Whatever larger window the catalog

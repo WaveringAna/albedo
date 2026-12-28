@@ -122,10 +122,13 @@ fn pool(
     fn(client, request, on_event) {
       wire.stream(
         wire.Client(client, session),
-        extension.within_listed_efforts(
-          request,
-          models.lookup_provider(provider_name, request.model),
-        ),
+        models.lookup_provider(provider_name, request.model)
+          |> extension.with_model_facts(
+            provider_name,
+            request.model,
+            Some(client.base_url),
+          )
+          |> extension.within_listed_efforts(request, _),
         on_event,
       )
     },

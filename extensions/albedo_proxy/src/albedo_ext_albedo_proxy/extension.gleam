@@ -93,6 +93,11 @@ fn resolve(
           |> option.lazy_or(fn() {
             models.lookup(request.model, Some(client.base_url))
           })
+          |> extension.with_model_facts(
+            provider,
+            request.model,
+            Some(client.base_url),
+          )
           |> extension.within_listed_efforts(request, _)
         wire.stream(client, context.session, request, on_event)
       },

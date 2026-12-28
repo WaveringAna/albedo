@@ -130,10 +130,9 @@ fn pool(
       rotation.same_client(a.client.connection, b.client.connection)
     },
     stream: fn(connection, request, on_event) {
-      catalog.catalog().lookup(
-        request.model,
-        Some(connection.client.connection.base_url),
-      )
+      let endpoint = Some(connection.client.connection.base_url)
+      catalog.catalog().lookup(request.model, endpoint)
+      |> extension.with_model_facts("github-copilot", request.model, endpoint)
       |> extension.within_listed_efforts(request, _)
       |> wire.stream(connection.client, _, on_event)
     },

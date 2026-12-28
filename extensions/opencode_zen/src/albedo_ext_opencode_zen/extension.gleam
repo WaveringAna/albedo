@@ -80,7 +80,9 @@ fn upstream(client: wire.Client) -> extension.Upstream {
     client.connection.base_url,
     client.connection.protocol,
     fn(request, on_event) {
-      catalog.catalog().lookup(request.model, Some(client.connection.base_url))
+      let endpoint = Some(client.connection.base_url)
+      catalog.catalog().lookup(request.model, endpoint)
+      |> extension.with_model_facts("opencode-zen", request.model, endpoint)
       |> extension.within_listed_efforts(request, _)
       |> wire.stream(client, _, on_event)
     },

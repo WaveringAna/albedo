@@ -1,9 +1,13 @@
+import albedo_bytes/ids
+import albedo_env
 import albedo_ext_openai/extension
+import albedo_file
 import albedo_http/body as request_body
 import albedo_model as types
 import albedo_openai
 import albedo_openai/request as wire
 import albedo_openai/request_coding
+import albedo_protect
 import gleam/bit_array
 import gleam/dict
 import gleam/json
@@ -123,6 +127,87 @@ pub fn no_endpoint_is_asked_to_store_a_conversation_test() -> Nil {
   assert string.contains(plain, "\"store\":false")
   assert encoded(Some(types.StartThread)) == plain
   assert encoded(Some(types.ContinueThread("resp_1"))) == plain
+}
+
+pub fn prepare_request_sends_reasoning_effort_from_model_facts_test() -> Nil {
+  use home <- with_home
+  let openwebui = "https://openwebui.narwhal-snapper.ts.net/api"
+  let facts =
+    "{\"version\":1,\"entries\":[{\"id\":\"mistral-gufo\",\"match\":{\"extension\":\"openai\",\"host\":\"openwebui.narwhal-snapper.ts.net\",\"model\":\"Mistral-5-Nano-Gufo\"},\"reasoning\":{\"efforts\":[\"low\",\"high\",\"max\"],\"default\":\"high\"}}]}"
+  let assert Ok(Nil) =
+    albedo_file.write_private(
+      albedo_file.join(home, "model-facts.json"),
+      bit_array.from_string(facts),
+    )
+
+  let chat_client = albedo_openai.client(types.ChatCompletions, openwebui, "")
+  let encode_chat = fn(model, effort) {
+    let base = albedo_openai.request(model, [types.User("hi")])
+    let request =
+      types.Request(
+        ..base,
+        options: types.Options(..base.options, effort: Some(effort)),
+      )
+    let assert Ok(prepared) =
+      extension.prepare_request(chat_client, request, False)
+    let assert Ok(body) = wire.encode(types.ChatCompletions, prepared)
+    #(prepared.options.effort, string_tree.to_string(body))
+  }
+
+  let #(low_effort, low_body) = encode_chat("Mistral-5-Nano-Gufo", types.Low)
+  assert low_effort == Some(types.Low)
+  assert string.contains(low_body, "\"reasoning_effort\":\"low\"")
+
+  let #(high_effort, high_body) = encode_chat("Mistral-5-Nano-Gufo", types.High)
+  assert high_effort == Some(types.High)
+  assert string.contains(high_body, "\"reasoning_effort\":\"high\"")
+
+  let #(max_effort, max_body) = encode_chat("Mistral-5-Nano-Gufo", types.Max)
+  assert max_effort == Some(types.Max)
+  assert string.contains(max_body, "\"reasoning_effort\":\"max\"")
+
+  // Unlisted medium steps down to nearest lower offered effort (low).
+  let #(med_effort, med_body) = encode_chat("Mistral-5-Nano-Gufo", types.Medium)
+  assert med_effort == Some(types.Low)
+  assert string.contains(med_body, "\"reasoning_effort\":\"low\"")
+
+  // Responses API encodes the same model-facts effort under reasoning.effort.
+  let responses_client = albedo_openai.client(types.Responses, openwebui, "")
+  let base = albedo_openai.request("Mistral-5-Nano-Gufo", [types.User("hi")])
+  let req =
+    types.Request(
+      ..base,
+      options: types.Options(..base.options, effort: Some(types.High)),
+    )
+  let assert Ok(prepared_responses) =
+    extension.prepare_request(responses_client, req, False)
+  let assert Ok(responses_body) =
+    wire.encode(types.Responses, prepared_responses)
+  assert string.contains(
+    string_tree.to_string(responses_body),
+    "\"reasoning\":{\"effort\":\"high\"}",
+  )
+
+  // Model absent from catalog and model-facts still omits reasoning_effort.
+  let #(unknown_effort, unknown_body) =
+    encode_chat("Unlisted-Local", types.High)
+  assert unknown_effort == None
+  assert !string.contains(unknown_body, "reasoning_effort")
+}
+
+fn with_home(body: fn(String) -> a) -> a {
+  let previous = albedo_env.lookup("ALBEDO_HOME")
+  let home = "/tmp/albedo-ext-openai-facts-" <> ids.random_hex(8)
+  let assert Ok(Nil) = albedo_file.ensure_directory(home)
+  albedo_env.set("ALBEDO_HOME", home)
+  albedo_protect.finally(run: fn() { body(home) }, after: fn() {
+    case previous {
+      Some(prev) -> albedo_env.set("ALBEDO_HOME", prev)
+      None -> albedo_env.unset("ALBEDO_HOME")
+    }
+    let _ = albedo_file.delete_tree(home)
+    Nil
+  })
 }
 
 fn coding(

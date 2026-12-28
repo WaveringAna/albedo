@@ -108,6 +108,36 @@ pub fn limits_read_the_context_and_output_names_servers_use_test() -> Nil {
     ]
 }
 
+pub fn lemonade_and_openwebui_rows_preserve_context_length_and_vision_label_test() -> Nil {
+  use home <- with_home
+  let body =
+    bit_array.from_string(
+      "{\"data\":[{\"id\":\"Mistral-5-Nano-Gufo\",\"context_length\":262144,\"max_context_window\":1048576,\"labels\":[\"chat\",\"reasoning\",\"vision\",\"tool-calling\",\"mtp\"],\"info\":{\"meta\":{\"capabilities\":{\"vision\":true}}}},{\"id\":\"Qwen3.8-Flash-Next-Halogen\",\"context_length\":262144,\"labels\":[\"chat\",\"reasoning\"]}]}",
+    )
+  endpoint_models.save_facts(
+    home,
+    endpoint,
+    catalog.input_modalities(body),
+    catalog.efforts(body),
+    catalog.limits(body),
+  )
+  let assert Some(gufo) =
+    endpoint_models.lookup("openai", "Mistral-5-Nano-Gufo", Some(endpoint))
+  assert gufo.context_tokens == Some(262_144)
+  assert gufo.max_context_tokens == Some(262_144)
+  assert gufo.input_modalities == ["text", "image"]
+  assert gufo.efforts == []
+
+  let assert Some(halogen) =
+    endpoint_models.lookup(
+      "openai",
+      "Qwen3.8-Flash-Next-Halogen",
+      Some(endpoint),
+    )
+  assert halogen.context_tokens == Some(262_144)
+  assert halogen.input_modalities == []
+}
+
 /// Runs `body` with `ALBEDO_HOME` at a fresh directory, restoring the
 /// previous value and removing the directory however `body` ends.
 fn with_home(body: fn(String) -> a) -> a {

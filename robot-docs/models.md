@@ -59,9 +59,12 @@ requires the named provider.
 [`extension.model_info`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam)
 asks the catalog of the provider extension that serves the model first, then the
 other enabled catalogs in load order, so a generic catalog never responds for a
-model its provider describes. It applies a matching `context` entry of the
-[model facts](model-facts.md) to each catalog answer as its default window
-([context windows](model-facts.md#context-windows)). Every lookup names that
+model its provider describes. It calls `extension.with_model_facts` to apply
+matching `context`, `reasoning`, and `modalities` entries of the
+[model facts](model-facts.md) to each catalog answer, or to create a model entry
+when no catalog matches ([context windows](model-facts.md#context-windows),
+[reasoning efforts](model-facts.md#reasoning-efforts),
+[input modalities](model-facts.md#input-modalities)). Every lookup names that
 provider, including the model picker, `/compact-at`, and `runtime.upstream`,
 which keeps its answer on the upstream as `model_info`. Compaction weighs that
 bound answer and the upstream's image limits and does not look the model up
@@ -246,11 +249,12 @@ applies its own rule using what its catalog knows about the model. Nothing
 outside the provider reads a model's effort list to choose a request's effort:
 
 - Claude, Codex, the OpenAI-compatible provider, GitHub Copilot, OpenCode Go,
-  OpenCode Zen, Mistral, Perplexity, and Bedrock Messages use
-  `extension.within_listed_efforts` with their catalog's entry for the model.
-  That helper selects the highest listed level below the requested one, or else
-  the lowest above it, never stepping down to `none`, and sends no effort for a
-  model listed without efforts or not listed at all (`types.nearest_effort`).
+  OpenCode Zen, Mistral, Perplexity, and Bedrock Messages apply
+  `extension.with_model_facts` to their catalog entry and pass the result to
+  `extension.within_listed_efforts`. That helper selects the highest listed
+  level below the requested one, or else the lowest above it, never stepping
+  down to `none`, and sends no effort for a model listed without efforts or not
+  listed at all (`types.nearest_effort`).
 - Bedrock Converse applies the same rule to its verified levels, and sends no
   reasoning fields for a model without a verified mapping.
 - The Anthropic gateway applies it to `thinking.supported_efforts`.
@@ -565,18 +569,21 @@ headers, timeouts, and HTTP status policy.
 
 The generic
 [OpenAI-compatible extension](../extensions/openai/src/albedo_ext_openai/extension.gleam)
-also keeps the `architecture.input_modalities` reported by each listed model
-(read by
+also keeps the input modalities reported by each listed model (read by
 [`catalog.input_modalities`](../packages/albedo_openai/src/albedo_openai/catalog.gleam))
 in `openai-modalities-<hash>.json` per endpoint, and its catalog lookup combines
-them with models.dev. A model that reports only text input gets its images
-projected out instead of sent to a server that would refuse them. A model reads
-audio or video clips only when its modalities list `audio` or `video` (see
-[audio and video input](media.md)). The [proxy](../extensions/proxy/README.md)
-lists its `<profile>/<model>` entries in the same shape, with the input
-modalities from its own cached catalog less those the route's upstream or the
-proxy cannot carry, so another daemon reaching Claude through the proxy still
-sends images, and sends audio only to a route that takes it.
+them with models.dev. `catalog.input_modalities` reads
+`architecture.input_modalities` first, and otherwise reports `["text", "image"]`
+when a row lists `"vision"` in `labels` (as Lemonade and Open WebUI emit). Rows
+without either are left out so an absent field never reads as text-only. A model
+that reports only text input gets its images projected out instead of sent to a
+server that would refuse them. A model reads audio or video clips only when its
+modalities list `audio` or `video` (see [audio and video input](media.md)). The
+[proxy](../extensions/proxy/README.md) lists its `<profile>/<model>` entries in
+the same shape, with the input modalities from its own cached catalog less those
+the route's upstream or the proxy cannot carry, so another daemon reaching
+Claude through the proxy still sends images, and sends audio only to a route
+that takes it.
 
 Each successful refresh replaces the saved input modalities for that endpoint,
 while an omitted field falls back to the usual catalog lookup. The same file

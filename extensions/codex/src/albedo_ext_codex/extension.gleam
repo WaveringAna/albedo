@@ -274,6 +274,7 @@ fn resolve(
       // The ChatGPT backend names no charge.
       fn(client, request, on_event) {
         catalog.lookup(context.home, base_url, request.model)
+        |> extension.with_model_facts("codex", request.model, Some(base_url))
         |> extension.within_listed_efforts(request, _)
         |> wire.stream(client, _, on_event)
       },

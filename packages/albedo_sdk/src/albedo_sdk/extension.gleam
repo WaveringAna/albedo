@@ -27,6 +27,7 @@ import albedo_sdk/location
 import albedo_sdk/mail
 import albedo_sdk/mcp_check
 import albedo_sdk/migration
+import albedo_sdk/modality_facts
 import albedo_sdk/model_lists
 import albedo_sdk/network
 import albedo_sdk/network_context
@@ -35,6 +36,7 @@ import albedo_sdk/page
 import albedo_sdk/peers
 import albedo_sdk/platform.{type Platform}
 import albedo_sdk/profiles
+import albedo_sdk/reasoning_facts
 import albedo_sdk/request_history
 import albedo_sdk/retrieval
 import albedo_sdk/selection
@@ -562,16 +564,55 @@ pub fn with_context_limit(
     Some(max) if max > tokens -> Some(max)
     _ -> None
   }
-  let source = case info.source {
-    "" -> ""
-    source -> source <> "; "
-  }
   ModelInfo(
     ..info,
     context_tokens: Some(tokens),
     max_context_tokens:,
-    source: source <> fact,
+    source: append_source(info.source, fact),
   )
+}
+
+/// `info` with the reasoning efforts (and optional provider default) from a
+/// model fact. When the fact omits a default, an Albedo fallback default
+/// follows the new list and a provider default is kept only if the new list
+/// still offers it.
+pub fn with_reasoning(
+  info: ModelInfo,
+  efforts: List(types.Effort),
+  default_effort: Option(types.Effort),
+  fact: String,
+) -> ModelInfo {
+  let #(default_effort, default_effort_source) =
+    reasoning_facts.resolve_default(
+      efforts,
+      default_effort,
+      info.default_effort,
+      info.default_effort_source,
+      albedo_default_effort,
+    )
+  ModelInfo(
+    ..info,
+    efforts:,
+    default_effort:,
+    default_effort_source:,
+    source: append_source(info.source, fact),
+  )
+}
+
+/// `info` with the input modalities stated by a model fact.
+fn with_input_modalities(
+  info: ModelInfo,
+  input_modalities: List(String),
+  fact: String,
+) -> ModelInfo {
+  ModelInfo(..info, input_modalities:, source: append_source(info.source, fact))
+}
+
+fn append_source(current: String, addition: String) -> String {
+  case current {
+    "" -> addition
+    source -> source <> "; " <> addition
+  }
 }
 
 pub type ModelCatalog {
@@ -3227,10 +3268,10 @@ fn gather(
 
 /// What the catalogs say of `model` as the extension named `provider` serves
 /// it: that extension's catalog first, then the other enabled ones in order,
-/// with the matching model fact as its default window even if no catalog answers.
-/// Asking the provider first gives a profile without a base url its own
-/// provider's facts for an id an earlier catalog also lists, such as
-/// Antigravity's Claude models.
+/// with matching `context`, `reasoning`, and `modalities` model facts applied
+/// even when no catalog answers. Asking the provider first gives a profile
+/// without a base url its own provider's facts for an id an earlier catalog
+/// also lists, such as Antigravity's Claude models.
 pub fn model_info(
   installed: List(Extension),
   provider: String,
@@ -3244,26 +3285,68 @@ pub fn model_info(
       { entry.1 }.lookup(model, endpoint) |> option.to_result(Nil)
     })
     |> option.from_result
-  let info = case catalog {
-    Some(info) -> info
-    None -> ModelInfo(..blank_model(model, provider), endpoint:)
-  }
-  let target_endpoint = option.or(info.endpoint, endpoint)
-  case
-    context_limits.lookup(
-      context_limits.table().entries,
-      #(provider, option.or(endpoint, info.endpoint), model),
-      #(info.provider, target_endpoint, info.model),
+  with_model_facts(catalog, provider, model, endpoint)
+}
+
+/// Apply matching `context`, `reasoning`, and `modalities` entries from
+/// `model-facts.json` to `catalog`, preferring the serving route over a
+/// fallback catalog identity. Returns `None` when `catalog` is `None` and no
+/// model fact matches.
+pub fn with_model_facts(
+  catalog: Option(ModelInfo),
+  provider: String,
+  model: String,
+  endpoint: Option(String),
+) -> Option(ModelInfo) {
+  let info =
+    option.unwrap(catalog, ModelInfo(..blank_model(model, provider), endpoint:))
+  let route = #(provider, option.or(endpoint, info.endpoint), model)
+  let target = #(info.provider, option.or(info.endpoint, endpoint), info.model)
+  let context =
+    context_limits.lookup(context_limits.table().entries, route, target)
+  let reasoning =
+    reasoning_facts.lookup(reasoning_facts.table().entries, route, target)
+  let modalities =
+    modality_facts.lookup(modality_facts.table().entries, route, target)
+  let matched =
+    list.any(
+      [
+        option.is_some(catalog),
+        option.is_some(context),
+        option.is_some(reasoning),
+        option.is_some(modalities),
+      ],
+      fn(present) { present },
     )
-  {
-    None -> catalog
-    Some(entry) ->
-      Some(with_context_limit(
-        info,
-        entry.context_tokens,
-        "context-limits (" <> entry.id <> ")",
-      ))
-  }
+  use <- bool.guard(!matched, None)
+  info
+  |> apply_fact(context, fn(info, entry: context_limits.Entry) {
+    with_context_limit(
+      info,
+      entry.context_tokens,
+      "context-limits (" <> entry.id <> ")",
+    )
+  })
+  |> apply_fact(reasoning, fn(info, entry: reasoning_facts.Entry) {
+    with_reasoning(
+      info,
+      entry.efforts,
+      entry.default_effort,
+      "reasoning (" <> entry.id <> ")",
+    )
+  })
+  |> apply_fact(modalities, fn(info, entry: modality_facts.Entry) {
+    with_input_modalities(info, entry.input, "modalities (" <> entry.id <> ")")
+  })
+  |> Some
+}
+
+fn apply_fact(
+  info: ModelInfo,
+  matched: Option(entry),
+  update: fn(ModelInfo, entry) -> ModelInfo,
+) -> ModelInfo {
+  option.map(matched, update(info, _)) |> option.unwrap(info)
 }
 
 /// an empty listing falls through to the next catalog.

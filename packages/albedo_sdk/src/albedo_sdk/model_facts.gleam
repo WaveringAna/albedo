@@ -1,7 +1,8 @@
 //// Albedo's own facts about models that the catalogs lack, in one table
 //// matched by provider extension, endpoint host, and model. An entry carries
 //// one or more sections: `cache` read by `cache_ttl`, `context` by
-//// `context_limits`, and `media` by `media_facts`.
+//// `context_limits`, `media` by `media_facts`, `reasoning` by
+//// `reasoning_facts`, and `modalities` by `modality_facts`.
 ////
 //// Layers merge by id, later ones winning: the shipped
 //// `priv/model-facts.json`, a remote copy refreshed in the background, the
@@ -56,7 +57,7 @@ pub type Table(entry) {
   Table(entries: List(entry), layers: List(Layer))
 }
 
-const sections = ["cache", "context", "media"]
+const sections = ["cache", "context", "media", "reasoning", "modalities"]
 
 /// The fields an entry in the cache-ttl.json shape keeps in its policy.
 const cache_fields = ["policy", "clock", "tiers", "read", "survival"]
@@ -89,6 +90,31 @@ pub fn first(
   entries
   |> list.find(fn(entry) { matches(match(entry), extension, host, model) })
   |> option.from_result
+}
+
+/// The first of `entries` whose match covers the serving `route`, else the
+/// `catalog` identity when it differs. A fallback catalog may attribute the
+/// same model to another extension, endpoint, or ID.
+pub fn first_for_route(
+  entries: List(entry),
+  match: fn(entry) -> Match,
+  route: #(String, Option(String), String),
+  catalog: #(String, Option(String), String),
+) -> Option(entry) {
+  let find = fn(identity) {
+    let #(extension, endpoint, model) = identity
+    first(
+      entries,
+      match,
+      extension,
+      option.map(endpoint, host) |> option.unwrap(""),
+      model,
+    )
+  }
+  case find(route) {
+    None if route != catalog -> find(catalog)
+    matched -> matched
+  }
 }
 
 /// Every one of `entries` whose match covers the request, in table order.
