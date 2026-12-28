@@ -94,7 +94,7 @@ pub fn a_silent_connector_times_out_rather_than_being_unknown_test() -> Nil {
       None,
       endpoint.seams(),
     )
-  let served = bundle.test_servers([link])
+  let served = bundle.with_links([link])
   let failed =
     all_hold([
       #("describe server/tool", fn() {
@@ -123,7 +123,10 @@ pub fn a_silent_connector_times_out_rather_than_being_unknown_test() -> Nil {
       }),
       #("another server", fn() {
         bundle.describe(served, "other/tool")
-        == Error(#("unknown", "unknown MCP operation; mcp.tools() lists them"))
+        == Error(#(
+          "not_found",
+          "MCP server other is not available in this session",
+        ))
       }),
     ])
   worker.close_all(
@@ -241,8 +244,7 @@ pub fn a_listing_past_the_kernel_frame_is_paged_across_servers_test_() -> albedo
     serving("alpha", alpha, watching),
     serving("beta", beta, watching),
   ]
-  let pages =
-    read_all(bundle.test_servers(links), None, [], catalogue.page_bytes)
+  let pages = read_all(bundle.with_links(links), None, [], catalogue.page_bytes)
   worker.close_all(
     [watcher.handle(watching), ..list.map(links, connection.handle)],
     endpoint.close_ms,
@@ -270,7 +272,7 @@ pub fn a_huge_query_is_cut_before_the_lookup_deadline_test_() -> albedo_property
   let link = serving("big", tools("big", catalogue.server_bound), watching)
   let query =
     "tool9999 " <> string.repeat("lorem ipsum dolor sit amet ", 1_250_000)
-  let found = bundle.search(bundle.test_servers([link]), query, None, 3)
+  let found = bundle.search(bundle.with_links([link]), query, None, 3)
   worker.close_all(
     [watcher.handle(watching), connection.handle(link)],
     endpoint.close_ms,
@@ -320,7 +322,7 @@ fn with_two(
     serving("alpha", alpha, watching),
     serving("beta", beta, watching),
   ]
-  let result = check(bundle.test_servers(links))
+  let result = check(bundle.with_links(links))
   worker.close_all(
     [watcher.handle(watching), ..list.map(links, connection.handle)],
     endpoint.close_ms,
@@ -493,7 +495,7 @@ pub fn a_refresh_between_pages_makes_the_cursor_stale_test_() -> albedo_property
     let owner = extension.preparation_owner(process.self())
     let assert Ok(watching) = watcher.start(owner, [], 30_000)
     let #(link, server) = refreshing(before, after, watching)
-    let served = bundle.test_servers([link])
+    let served = bundle.with_links([link])
     let bytes =
       smallest(1, 100_000, fn(bytes) {
         list.length(read_page(served, None, bytes).names) >= 2
@@ -605,7 +607,7 @@ pub fn a_call_says_its_server_is_legacy_test() -> Nil {
   let #(link, _) = refreshing(tools, tools, watching)
   let assert [tool] = tools
   let called =
-    bundle.call(bundle.test_servers([link]), tool.advertised, "{}", "", fn(_) {
+    bundle.call(bundle.with_links([link]), tool.advertised, "{}", "", fn(_) {
       Nil
     })
   worker.close_all(
@@ -663,7 +665,7 @@ pub fn a_cancel_for_a_disconnected_server_dials_nothing_test() -> Nil {
   endpoint.close(opened)
   let assert None = until_current(link, False, 100)
   drain(server)
-  assert !bundle.cancel(bundle.test_servers([link]), "fake/tool", "k1")
+  assert !bundle.cancel(bundle.with_links([link]), "fake/tool", "k1")
   assert albedo_ports.next(server, 0) == Error(Nil)
   worker.close_all(
     [connection.handle(link), watcher.handle(watching)],

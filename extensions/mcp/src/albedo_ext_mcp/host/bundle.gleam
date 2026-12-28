@@ -662,11 +662,11 @@ fn resolve(
   served: Servers,
   name: String,
 ) -> Result(#(catalogue.Operation, Link), #(String, String)) {
-  let candidates = case string.split_once(name, "/") {
+  use candidates <- result.try(case string.split_once(name, "/") {
     Ok(#(server, _)) ->
-      list.filter(served.links, fn(link) { connection.name(link) == server })
-    Error(Nil) -> served.links
-  }
+      find_server(served, server) |> result.map(fn(link) { [link] })
+    Error(Nil) -> Ok(served.links)
+  })
   let answers =
     list.map(candidates, fn(link) {
       #(link, connection.inspect(link, catalogue.named(_, name)))
@@ -685,9 +685,8 @@ fn resolve(
   }
 }
 
-/// `links` as the routes hold them, for tests of what a route answers.
-@internal
-pub fn test_servers(links: List(Link)) -> Servers {
+/// A configured route with these connectors, empty before the first server.
+pub fn with_links(links: List(Link)) -> Servers {
   Servers(links, dispatch.settings_advice())
 }
 
@@ -824,16 +823,24 @@ pub fn server(
   served: Servers,
   name: String,
 ) -> Result(endpoint.Endpoint, #(String, String)) {
-  case list.find(served.links, fn(link) { connection.name(link) == name }) {
-    Error(Nil) -> Error(#("not_found", "unknown MCP server " <> name))
-    Ok(link) ->
-      case connection.request(link) {
-        connection.Available(server) -> Ok(server)
-        connection.NeedsSignIn(reason) ->
-          Error(#("mcp", served.advice.call(name, reason)))
-        connection.Unavailable -> Error(#("mcp", dispatch.unavailable(name)))
-      }
+  use link <- result.try(find_server(served, name))
+  case connection.request(link) {
+    connection.Available(server) -> Ok(server)
+    connection.NeedsSignIn(reason) ->
+      Error(#("mcp", served.advice.call(name, reason)))
+    connection.Unavailable -> Error(#("mcp", dispatch.unavailable(name)))
   }
+}
+
+fn find_server(
+  served: Servers,
+  name: String,
+) -> Result(Link, #(String, String)) {
+  list.find(served.links, fn(link) { connection.name(link) == name })
+  |> result.replace_error(#(
+    "not_found",
+    "MCP server " <> name <> " is not available in this session",
+  ))
 }
 
 /// What the caller of a dispatched call hears while it waits.

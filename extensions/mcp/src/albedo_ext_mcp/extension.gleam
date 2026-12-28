@@ -393,9 +393,9 @@ fn prepare_editor(
   }
 }
 
-/// `source`'s subscription routes alone, without instructions, while
-/// `session` holds rows they serve (`origin.served`). One read of six indexed
-/// EXISTS probes decides, so a session holding none pays nothing more.
+/// Keep subscription routes only for rows they serve. Configured MCP retains
+/// its binding and empty catalogue so the first and last server need only a
+/// route rebind, not a replacement kernel.
 fn held(
   scope: storage.Storage,
   session: String,
@@ -415,14 +415,27 @@ fn held(
       })
     _ -> False
   }
-  use <- bool.guard(when: !holds, return: Ok(None))
+  let routes = case holds {
+    True -> subscriptions
+    False -> []
+  }
+  let routes = case source {
+    origin.Editor -> routes
+    origin.Configured -> [
+      #("mcp", fn(_, method, args) {
+        route(bundle.with_links([]), fn(_, _) { Nil }, method, args)
+      }),
+      ..routes
+    ]
+  }
+  use <- bool.guard(when: routes == [], return: Ok(None))
   Ok(
     Some(
       extension.owned(
         extension.Managed(
           ..extension.empty(),
           shared_python_modules: ["mcp"],
-          routes: subscriptions,
+          routes:,
         ),
         fn() { Ok(Nil) },
         fn() { Nil },
@@ -543,10 +556,7 @@ fn save_catalogue(
   Nil
 }
 
-/// The configured servers' binding and subscription routes. With no server
-/// configured a session gets the routes alone while it holds subscriptions
-/// they serve, as an editor session without servers does, so MCP being on
-/// costs a session nothing until a server is added.
+/// An empty configuration needs no connector, watcher or prompt text.
 fn prepare(
   preparation: extension.Preparation,
   config: Config,

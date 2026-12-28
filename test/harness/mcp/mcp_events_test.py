@@ -673,11 +673,14 @@ def test_a_name_added_after_boot_is_minted_when_first_used() -> None:
     with plugin_state() as stub:
         stub.answers["mcp.list"] = page([found("docs", "get", 0)])
         mcp, looked = booted(stub)
+        assert stub.calls == []
         docs = mcp.docs
+        assert looked == [("mcp.list", None)]
+        looked.clear()
         kept = docs.get
         assert not hasattr(mcp, "_private")
         assert not hasattr(docs, "_private")
-        # A keyword is not mintable at boot, so a string probe asks nothing.
+        # A keyword cannot be minted, so a string probe asks nothing.
         assert not hasattr(docs, "class")
         assert looked == []
 
@@ -734,8 +737,9 @@ def test_a_silent_daemon_makes_a_missing_name_an_attribute_error() -> None:
     with plugin_state() as stub:
         stub.answers["mcp.list"] = page([found("docs", "get", 0)])
         mcp, _ = booted(stub)
+        docs = mcp.docs
         stub.refusing["mcp.list"] = "timeout"
-        assert getattr(mcp.docs, "nbytes", None) is None
+        assert getattr(docs, "nbytes", None) is None
         with pytest.raises(AttributeError, match="did not answer: mcp.list refused"):
             _ = mcp.late
 
@@ -839,8 +843,8 @@ def test_a_listing_the_catalogue_changed_under_starts_over() -> None:
 
 
 def test_minting_skips_a_catalogue_that_keeps_changing() -> None:
-    # Kernel boot lists to mint; a catalogue that changes under every attempt
-    # must not fail the binding's setup.
+    # Without a blocking host call, setup lists once. A catalogue that
+    # changes under every attempt must not fail setup.
     class Churning(Stub):
         @override
         async def __call__(self, route: str, args: dict[str, object]) -> object:

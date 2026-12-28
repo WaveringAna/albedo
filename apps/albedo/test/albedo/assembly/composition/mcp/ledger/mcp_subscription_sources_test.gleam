@@ -476,11 +476,8 @@ pub fn a_session_without_editor_servers_keeps_the_routes_to_its_subscriptions_te
   assert store.close(db) == Ok(Nil)
 }
 
-/// With no server configured, `mcp` prepares what an editor session without
-/// servers does: nothing, or the routes alone while the session holds
-/// subscriptions they serve. It brings no binding, module or instructions, so
-/// the extension being on by default costs such a session nothing.
-pub fn a_session_without_configured_servers_carries_only_its_subscription_routes_test() -> Nil {
+/// Adding the first configured server must not change the kernel's modules.
+pub fn a_session_without_servers_keeps_the_binding_but_no_instructions_test() -> Nil {
   let #(db, scope) = open(["mcp"], fresh)
   let prepared = fn() {
     mcp_owner_support.prepare_configured_for(db, session, ["mcp"])
@@ -488,14 +485,16 @@ pub fn a_session_without_configured_servers_carries_only_its_subscription_routes
       #(
         list.map(managed.routes, fn(route) { route.0 }),
         managed.instructions,
-        managed.python_modules,
+        managed.shared_python_modules,
       )
     })
   }
-  assert prepared() == None
+  assert prepared() == Some(#(["mcp"], "", ["mcp"]))
   subscribe_each(scope, origin.Configured)
   assert prepared()
-    == Some(#(["mcp_events", "mcp_channels", "mcp_resources"], "", []))
+    == Some(
+      #(["mcp", "mcp_events", "mcp_channels", "mcp_resources"], "", ["mcp"]),
+    )
   assert store.close(db) == Ok(Nil)
 }
 

@@ -6,9 +6,8 @@ live catalogue, which covers every server; no MCP operation is a model tool.
 Configured servers answer on the `mcp` routes and an ACP editor's on the
 `editor_mcp` routes; a session may have either, both, or neither, and their
 server names never collide.
-`mcp.<server>.<tool>(**arguments)` methods are minted from the catalogue at
-kernel boot, and again when a name is missing: a reload gives a running kernel
-new servers without booting it.
+`mcp.<server>.<tool>(**arguments)` methods are minted on first lookup, so a
+reload gives a running kernel new servers without booting it.
 
 `mcp.channels` is the channel servers this session listens to: servers that
 push messages of their own. The daemon owns the listeners and wakes the
@@ -416,23 +415,20 @@ async def _first(
     """The first source that knows the name answers. One the session lacks,
     or that does not know the name, defers to the next; a server that did not
     answer (a timeout) outranks a name no source knows."""
-    failure: Exception | None = None
-    timeout: Exception | None = None
+    failures: dict[str, Exception] = {}
+    priority = ("timeout", "unknown", "not_found", "unavailable")
     for source in sources:
         try:
             return await ask(source)
         except error as caught:
             code = getattr(caught, "code", None)
-            if code == "timeout":
-                timeout = timeout or caught
-            elif code not in ("unavailable", "not_found", "unknown"):
+            if code not in priority:
                 raise
-            elif failure is None or code in ("not_found", "unknown"):
-                failure = caught
-    chosen = timeout or failure
-    if chosen is None:
-        raise RuntimeError("no MCP sources configured")
-    raise chosen
+            failures.setdefault(code, caught)
+    for code in priority:
+        if code in failures:
+            raise failures[code]
+    raise RuntimeError("no MCP sources configured")
 
 
 async def _each(
@@ -1005,8 +1001,7 @@ class McpError(HostError):
 
 
 async def setup(api: PythonApi) -> dict[str, object]:
-    """Mint `mcp.<server>.<tool>` from the boot catalogue. Event batches arrive
-    as a daemon event, which the kernel runs here."""
+    """Defer minting until first lookup when the kernel can call host_now."""
     _STATE.host = api.host
     _STATE.host_now = getattr(api, "host_now", None)
     _STATE.bounded = getattr(api, "bounded", None)
@@ -1021,5 +1016,6 @@ async def setup(api: PythonApi) -> dict[str, object]:
         api.owns_resources(lambda: bool(_FILTERS))
     host = scoped_host(api.host, McpError)
     mcp = Mcp(host, McpError)
-    _mint(mcp, await _catalogue(host))
+    if _STATE.host_now is None:
+        _mint(mcp, await _catalogue(host))
     return {"mcp": mcp, "McpError": McpError}
