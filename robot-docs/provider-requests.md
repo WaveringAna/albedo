@@ -63,6 +63,14 @@ bounds HTTP and provider error details to 2,000 text scalars before adding a
 truncation marker. See
 [`Call`, `outcome`, and `record`](../apps/albedo/src/albedo/records/storage/requests.gleam).
 
+For OpenAI-compatible failures, the
+[refusal decoder](../packages/albedo_model/src/albedo_model/refusal.gleam)
+prefixes the message with unrecognised names such as `[audio_not_ready]`. It
+keeps short ASCII identifiers, not arbitrary values. Without a readable message,
+the decoder falls back to the HTTP body or the
+[Responses event](../packages/albedo_openai/src/albedo_openai/responses.gleam)
+so a backend's own error format stays visible.
+
 A turn an [external agent](acp-client.md#usage-and-context) runs sends no
 request of Albedo's. Each prompt the agent answers is still one `turn` row, and
 each summary it writes one `summarizer` row, with provider `acp:<executable>`,
@@ -265,6 +273,19 @@ Responses backend accepts.
   and Bedrock's
   [Converse wire](../extensions/bedrock/src/albedo_ext_bedrock/converse_wire.gleam)
   send empty input.
+
+## OpenAI-compatible server errors
+
+The [refusal decoder](../packages/albedo_model/src/albedo_model/refusal.gleam)
+classifies `server_error`, `service_unavailable_error` and
+`vector_store_timeout` as `Unavailable` in HTTP errors and stream events. A more
+specific code such as `context_length_exceeded` takes precedence over a broad
+server error. An unnamed HTTP 500 still fails. A 503 is retryable by status
+alone.
+
+The [model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) retries
+an unavailable provider with the same request if it has no output to keep.
+Otherwise it saves the partial output and resumes from it.
 
 ## Retries after accepted timeouts
 

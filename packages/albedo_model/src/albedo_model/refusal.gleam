@@ -3,6 +3,7 @@
 //// generic code then matches only `types.Refusal`.
 
 import albedo_model.{type Error, type Refusal} as types
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
@@ -72,12 +73,7 @@ pub fn limited(limit: types.Limit) -> Refusal {
 /// An HTTP failure from an OpenAI-compatible API:
 /// `{"error": {"message", "type", "code"}}`.
 pub fn openai(status: Int, body: String) -> Error {
-  let said = parse_said(body)
-  types.Refused(
-    named(status, openai_classify(said)),
-    Some(status),
-    option.unwrap(said.message, body),
-  )
+  openai_failure(parse_said(body), Some(status), body)
 }
 
 /// The refusal a body names, else its status says. A 401 is the credential
@@ -103,12 +99,46 @@ pub fn spent_quota(body: String) -> Bool {
 /// An `error` event inside an OpenAI-compatible stream, carrying its fields
 /// at the top or nested under `error`.
 pub fn openai_event(value: Dynamic, fallback: String) -> Error {
-  let said = event_said(value)
-  types.Refused(
-    option.unwrap(openai_classify(said), types.Failed),
-    None,
-    option.unwrap(said.message, fallback),
-  )
+  openai_failure(event_said(value), None, fallback)
+}
+
+fn openai_failure(said: Said, status: Option(Int), fallback: String) -> Error {
+  let classified = openai_classify(said)
+  let reason = case status {
+    Some(status) -> named(status, classified)
+    None -> option.unwrap(classified, types.Failed)
+  }
+  let names = list.filter(said.names, diagnostic_name) |> list.unique
+  let detail = case said.message, names, reason {
+    None, _, _ -> fallback
+    Some(text), [], _ -> text
+    Some(text), ["invalid_request_error"], _ | Some(text), ["not_found"], _ ->
+      text
+    Some(text), _, types.Failed
+    | Some(text), _, types.Rejected
+    | Some(text), _, types.Unavailable
+    -> "[" <> string.join(names, ", ") <> "] " <> text
+    Some(text), _, _ -> text
+  }
+  types.Refused(reason, status, detail)
+}
+
+/// Keep short identifiers, never a free-form field or the event tag `error`.
+fn diagnostic_name(name: String) -> Bool {
+  use <- bool.guard(name == "error" || string.code_unit_size(name) > 64, False)
+  let letter = fn(code) {
+    code >= 65 && code <= 90 || code >= 97 && code <= 122
+  }
+  let codes =
+    string.to_utf_codepoints(name) |> list.map(string.utf_codepoint_to_int)
+  case codes {
+    [] -> False
+    [first, ..rest] ->
+      letter(first)
+      && list.all(rest, fn(code) {
+        letter(code) || code >= 48 && code <= 57 || code == 95
+      })
+  }
 }
 
 /// The `type` and `code` names and the message of an error body.
@@ -162,12 +192,24 @@ fn non_empty(text: String) -> Option(String) {
 
 fn openai_classify(said: Said) -> Option(Refusal) {
   case openai_reason(said.names) {
-    None | Some(types.Rejected) ->
-      case too_long(said.message) {
-        True -> Some(types.ContextTooLong)
-        False -> openai_reason(said.names)
-      }
-    other -> other
+    Some(reason) -> Some(reason)
+    None -> {
+      // A broad server type must not hide a specific code such as a spent quota.
+      use <- bool.guard(too_long(said.message), Some(types.ContextTooLong))
+      use <- bool.guard(
+        list.any(said.names, server_failure),
+        Some(types.Unavailable),
+      )
+      None
+    }
+  }
+}
+
+fn server_failure(name: String) -> Bool {
+  case string.lowercase(name) {
+    "server_error" | "service_unavailable_error" | "vector_store_timeout" ->
+      True
+    _ -> False
   }
 }
 

@@ -34,6 +34,32 @@ pub fn gateway_numeric_codes_read_as_names_test() -> Nil {
     == Refused(types.Failed, Some(500), "boom")
 }
 
+pub fn an_openai_server_error_can_be_retried_even_on_http_500_test() -> Nil {
+  let body = "{\"error\":{\"type\":\"server_error\",\"message\":\"retry\"}}"
+  let assert Refused(types.Unavailable, Some(500), _) =
+    refusal.openai(500, body)
+  let assert Refused(types.Unavailable, Some(503), _) =
+    refusal.openai(503, body)
+  let assert Refused(types.CredentialRejected, Some(401), _) =
+    refusal.openai(401, body)
+  let specific =
+    "{\"error\":{\"type\":\"server_error\",\"code\":\"context_length_exceeded\"}}"
+  let assert Refused(types.ContextTooLong, _, _) = refusal.openai(500, specific)
+  Nil
+}
+
+pub fn openai_unknown_error_names_survive_without_the_body_test() -> Nil {
+  let body =
+    "{\"error\":{\"type\":\"speech_error\",\"code\":\"not_ready\",\"message\":\"offline\",\"param\":\"secret\"}}"
+  assert refusal.openai(500, body)
+    == Refused(types.Failed, Some(500), "[speech_error, not_ready] offline")
+}
+
+pub fn openai_shows_the_body_when_the_backend_uses_its_own_shape_test() -> Nil {
+  let body = "{\"detail\":\"Unsupported parameter: x\"}"
+  assert refusal.openai(400, body) == Refused(types.Rejected, Some(400), body)
+}
+
 pub fn statuses_alone_keep_their_retry_meaning_test() -> Nil {
   assert refusal.by_status(503) == types.Unavailable
   assert refusal.by_status(529) == types.Unavailable

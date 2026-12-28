@@ -48,15 +48,14 @@ pub fn responses_provider_failures_and_malformed_fields_are_typed_test() -> Nil 
     "{\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"capacity\"}}}"
   assert send(stream.new(types.Responses), "response.failed", failed)
     == Error(types.Refused(types.Failed, None, "capacity"))
-  // An error event names its cause at the top or nested under `error`; one
-  // of neither shape is shown as it came rather than as a decode failure.
+  // An error event names its cause at the top or nested under `error`.
   let top = "{\"type\":\"error\",\"message\":\"rate limited\"}"
   assert send(stream.new(types.Responses), "error", top)
     == Error(types.Refused(types.Failed, None, "rate limited"))
   let nested =
     "{\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"overloaded\"}}"
   assert send(stream.new(types.Responses), "error", nested)
-    == Error(types.Refused(types.Failed, None, "overloaded"))
+    == Error(types.Refused(types.Unavailable, None, "[server_error] overloaded"))
   let assert Error(types.Refused(types.ContextTooLong, None, unknown)) =
     send(
       stream.new(types.Responses),
@@ -77,6 +76,53 @@ pub fn responses_provider_failures_and_malformed_fields_are_typed_test() -> Nil 
     == Error(types.Unsupported(
       "unsupported Responses semantic event: response.custom_tool_call_input.delta",
     ))
+}
+
+pub fn responses_retry_server_errors_by_name_not_message_test() -> Nil {
+  let failed =
+    "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"offline\"}}}"
+  let assert Error(types.Refused(types.Unavailable, None, _)) =
+    send(stream.new(types.Responses), "response.failed", failed)
+  let top =
+    "{\"type\":\"error\",\"code\":\"service_unavailable_error\",\"message\":\"offline\"}"
+  let assert Error(types.Refused(types.Unavailable, None, _)) =
+    send(stream.new(types.Responses), "error", top)
+  let timeout = "{\"type\":\"error\",\"code\":\"vector_store_timeout\"}"
+  let assert Error(types.Refused(types.Unavailable, None, _)) =
+    send(stream.new(types.Responses), "error", timeout)
+  let unknown =
+    "{\"type\":\"error\",\"code\":\"audio_not_ready\",\"message\":\"Audio processing is temporarily unavailable. Please try again.\"}"
+  assert send(stream.new(types.Responses), "error", unknown)
+    == Error(types.Refused(
+      types.Failed,
+      None,
+      "[audio_not_ready] Audio processing is temporarily unavailable. Please try again.",
+    ))
+}
+
+pub fn responses_keep_a_new_code_under_a_broad_server_type_test() -> Nil {
+  let event =
+    "{\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"code\":\"audio_busy\",\"message\":\"busy\"}}"
+  assert send(stream.new(types.Responses), "error", event)
+    == Error(types.Refused(
+      types.Unavailable,
+      None,
+      "[server_error, audio_busy] busy",
+    ))
+}
+
+pub fn responses_show_the_event_when_the_backend_uses_its_own_shape_test() -> Nil {
+  let event = "{\"type\":\"error\",\"detail\":\"Unsupported parameter: x\"}"
+  let assert Error(types.Refused(types.Failed, None, detail)) =
+    send(stream.new(types.Responses), "error", event)
+  assert string.contains(detail, "Unsupported parameter: x")
+}
+
+pub fn responses_keep_only_names_alongside_the_message_test() -> Nil {
+  let event =
+    "{\"type\":\"response.failed\",\"response\":{\"input\":\"secret\",\"error\":{\"type\":\"speech_error\",\"code\":\"sk-secret\",\"message\":\"offline\"}}}"
+  assert send(stream.new(types.Responses), "response.failed", event)
+    == Error(types.Refused(types.Failed, None, "[speech_error] offline"))
 }
 
 pub fn responses_argument_deltas_name_the_tool_their_item_opened_with_test() -> Result(
