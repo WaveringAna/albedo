@@ -3,39 +3,9 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize } from 'node:path';
+import { headersFor, parseHeaders } from '../../web/scripts/static-headers.mjs';
 
 export const dist = join(import.meta.dirname, '../../web/dist');
-
-/** The rules in a build's _headers file. */
-function readRules(root) {
-  const rules = [];
-  for (const line of readFileSync(join(root, '_headers'), 'utf8').split('\n')) {
-    if (!line.trim() || line.trim().startsWith('#')) continue;
-    if (!/^\s/.test(line)) rules.push({ path: line.trim(), headers: [] });
-    else {
-      // `! Name` drops a header that a wider pattern set.
-      const [, dropped] = /^\s+! (\S+)$/.exec(line) ?? [];
-      const [, name, value] = /^\s+([^:!]+):\s*(.*)$/.exec(line) ?? [];
-      rules.at(-1).headers.push(dropped ? [dropped, null] : [name, value]);
-    }
-  }
-  return rules;
-}
-
-/** The response headers the rules give a path. */
-function headersFor(rules, pathname) {
-  const merged = new Map();
-  for (const { path, headers } of rules) {
-    const matches = path.endsWith('*')
-      ? pathname.startsWith(path.slice(0, -1))
-      : pathname === path;
-    if (!matches) continue;
-    for (const [name, value] of headers)
-      if (value === null) merged.delete(name.toLowerCase());
-      else merged.set(name.toLowerCase(), value);
-  }
-  return merged;
-}
 
 const types = {
   '.html': 'text/html; charset=utf-8',
@@ -95,7 +65,9 @@ export async function serveSite(
   { root = dist, pages = false, headers = true, head = '' } = {},
 ) {
   root = normalize(root);
-  const rules = headers ? readRules(root) : [];
+  const rules = headers
+    ? parseHeaders(readFileSync(join(root, '_headers'), 'utf8'))
+    : [];
   const server = createServer((req, res) => {
     const { pathname } = new URL(req.url, 'http://site.invalid');
     for (const [name, value] of headersFor(rules, pathname))

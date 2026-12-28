@@ -3,27 +3,22 @@
 // (web/Containerfile) runs it after the build, so the server always sends the
 // policy that matches the built page.
 import { readFile } from 'node:fs/promises';
+import { parseHeaders } from './static-headers.mjs';
 
 const text = await readFile(
   new URL('../dist/_headers', import.meta.url),
   'utf8',
 );
-// _headers is a path pattern on its own line, then indented lines. A line is
-// `Name: value`, or `! Name` to drop a header that a wider pattern set.
-const rules = [];
-for (const line of text.split('\n')) {
-  if (!line.trim()) continue;
-  if (!line.startsWith(' ')) {
-    rules.push({ path: line.trim(), headers: [] });
-    continue;
-  }
-  const [, dropped] = /^\s+! (\S+)$/.exec(line) ?? [];
-  const [, name, value] = /^\s+([^:!]+): (.*)$/.exec(line) ?? [];
-  if (!rules.length || (!dropped && !name) || /["`{}\n]/.test(value ?? '')) {
-    throw new Error(`Cannot write this header for Caddy: ${line}`);
-  }
-  rules.at(-1).headers.push(dropped ? `-${dropped}` : `${name} "${value}"`);
-}
+const rules = parseHeaders(text).map(({ path, headers }) => ({
+  path,
+  headers: headers.map(([name, value]) => {
+    if (value === null) return `-${name}`;
+    if (/["`{}]/.test(value)) {
+      throw new Error(`Cannot write this header for Caddy: ${name}: ${value}`);
+    }
+    return `${name} "${value}"`;
+  }),
+}));
 if (!rules.some((rule) => rule.path === '/*' && rule.headers.length)) {
   throw new Error('dist/_headers has no site-wide headers');
 }

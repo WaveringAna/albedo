@@ -1,0 +1,34 @@
+when:
+  - event: ['push']
+    branch: ['main']
+  - event: ['manual']
+
+engine: microvm
+image: nixos
+runs_on: [orobas]
+
+environment:
+  NIX_CONFIG: |
+    experimental-features = nix-command flakes
+    accept-flake-config = true
+    extra-substituters = https://albedo.cachix.org?priority=30 https://tg.cachix.org?priority=30 https://cache.nixos.org
+    extra-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= albedo.cachix.org-1:IS9j0mxv++EvWfedcgFRTQFBUBL+H/ahWy0LzK67qJ0= tg.cachix.org-1:e2ux5xNOJcVN2s4iA0+Q1Ptc50scVTx63EDRr8S6B+Q=
+  WISPCTL_NO_PROGRESS: '1'
+
+steps:
+  - name: build and publish the paired web client
+    command: |
+      set -eu
+      dist=$(nix build -L --no-link --print-out-paths .#albedo-web)
+      if [ "${TANGLED_REF:-}" != refs/heads/main ]; then
+        echo "not main: nothing deployed"
+      elif [ -z "${WISPCTL_APP_PASSWORD:-}" ]; then
+        echo "no WISPCTL_APP_PASSWORD secret: nothing deployed"
+      else
+        main=$(git ls-remote --exit-code origin refs/heads/main)
+        if [ "$(git rev-parse HEAD)" != "$(printf '%s\n' "$main" | cut -f1)" ]; then
+          echo "superseded on main: nothing deployed"
+        else
+          nix shell --inputs-from . nixpkgs#nodejs -c node web/scripts/deploy-wisp.mjs "$dist"
+        fi
+      fi

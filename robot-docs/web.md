@@ -796,6 +796,19 @@ moved.
 
 ### Deploy the static site
 
+The [web workflow](../.tangled/workflows/web.yml) publishes `albedo-web` to
+[app.albedo.sh](https://app.albedo.sh) on Wisp. It builds on pushes to `main`
+and on manual runs. It publishes only if its checkout matches the remote `main`
+tip when deployment starts. The workflow uses the same `WISPCTL_APP_PASSWORD`
+secret as the [docs workflow](../.tangled/workflows/docs.yml).
+
+[`deploy-wisp.mjs`](../web/scripts/deploy-wisp.mjs) deploys to
+`okami.mom/albedo-app` and converts the build's `_headers` into Wisp site
+settings. It checks that the hostname serves the expected HTML, pairing
+WebAssembly, and frame policies. Publication does not change DNS or the Wisp
+domain mapping. If publication fails after the file upload, rerun the workflow
+on `main` to apply the settings and check the live site.
+
 The repository builds a container image of the site from
 [`web/Containerfile`](../web/Containerfile). Build it from the repository root:
 
