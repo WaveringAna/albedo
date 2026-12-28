@@ -447,17 +447,22 @@ fn summarize_chunks(
   model: String,
   previous: Option(String),
   chunks: List(List(compaction.Row)),
-  max_output_tokens: Int,
+  target: Int,
   progress: fn(compaction.ProgressUpdate) -> Nil,
 ) -> Result(String, String) {
+  let instructions =
+    compaction.summary_instructions
+    <> " Keep the summary under "
+    <> int.to_string(target)
+    <> " tokens."
   use summary <- result.try(
     list.try_fold(chunks, previous, fn(previous, chunk) {
       summarize(compaction.SummaryRequest(
         model,
         previous,
         chunk,
-        max_output_tokens,
-        compaction.summary_instructions,
+        compaction.max_summary_tokens,
+        instructions,
         None,
         compaction.HistorySummary,
       ))

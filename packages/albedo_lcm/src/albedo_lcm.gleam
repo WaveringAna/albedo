@@ -26,7 +26,7 @@ import gleam/string
 
 /// Room for a summary of any length: a guard against a runaway reply, not a
 /// budget the summary is squeezed into.
-pub const max_summary_tokens = 16_000
+pub const max_summary_tokens = compaction.max_summary_tokens
 
 /// Appended for the one retry after an empty reply.
 const plain_prose_retry =

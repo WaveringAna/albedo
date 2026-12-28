@@ -6,6 +6,7 @@ import albedo_ext_persistent_agent/forming
 import albedo_lcm/graph
 import albedo_model as types
 import albedo_property
+import albedo_sdk/compaction
 import albedo_sdk/compaction/row
 import albedo_sdk/compaction_prompt.{Augment, Policy, ReplaceSystem}
 import albedo_sdk/transcript
@@ -42,7 +43,7 @@ pub fn a_memory_follows_the_policy_and_the_turns_output_limit_test() -> Nil {
     Some(Policy(Augment, _)), None -> False
     Some(Policy(ReplaceSystem, _)), _ -> asked == None
   }
-  let cap = forming.output_cap(sent, limit)
+  let cap = compaction.output_cap(sent, limit)
   assert cap <= limit
   assert case sent {
     Some(sent) -> cap <= sent && { cap == limit || cap == sent }

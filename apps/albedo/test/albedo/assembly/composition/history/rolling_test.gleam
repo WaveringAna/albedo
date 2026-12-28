@@ -153,11 +153,13 @@ pub fn long_eviction_summarizes_in_chunks_test() -> Nil {
     _,
     None,
     first,
-    _,
-    _,
+    limit,
+    instructions,
     _,
     compaction.HistorySummary,
   )) = process.receive(requests, 0)
+  assert limit == 16_000
+  assert string.contains(instructions, "200 tokens")
   let assert Ok(compaction.SummaryRequest(
     _,
     Some(previous),

@@ -5,7 +5,6 @@
 
 import albedo_sdk/compaction
 import albedo_sdk/compaction_prompt.{type Policy, Augment, Policy, ReplaceSystem}
-import gleam/int
 import gleam/option.{type Option, None, Some}
 
 /// What the note asks under the session's compaction `policy`, or `None`
@@ -17,14 +16,5 @@ pub fn instructions(text: String, policy: Option(Policy)) -> Option(String) {
     None -> Some(text)
     Some(Policy(Augment, custom)) -> Some(compaction.augmented(text, custom))
     Some(Policy(ReplaceSystem, _)) -> None
-  }
-}
-
-/// The output a memory may take: `limit`, and never more than the turn's
-/// own request allowed.
-pub fn output_cap(sent: Option(Int), limit: Int) -> Int {
-  case sent {
-    Some(cap) -> int.min(cap, limit)
-    None -> limit
   }
 }

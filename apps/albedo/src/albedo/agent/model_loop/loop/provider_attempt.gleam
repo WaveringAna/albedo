@@ -14,6 +14,7 @@ import albedo/records/turn
 import albedo_env/log
 import albedo_model as types
 import albedo_model/size
+import albedo_sdk/compaction
 import albedo_sdk/extension
 import albedo_sdk/settings
 import albedo_sdk/store
@@ -79,9 +80,18 @@ pub fn run(call: Call, attempt: Int) -> Result(Called, types.Error) {
   // Resolved once per attempt: calibration, this call's own included,
   // can move the limit before the call is reported or restored, so the
   // request streamed is the one reported and recorded.
-  let request = case call.prompt_size {
-    Some(total) -> extension.as_sent_sized(upstream, call.request, total)
-    None -> extension.as_sent(upstream, call.request)
+  let request = case kind, call.prompt_size, call.request.max_output_tokens {
+    requests.Summarizer, None, Some(limit) -> {
+      let sent =
+        extension.as_sent(
+          upstream,
+          types.Request(..call.request, max_output_tokens: None),
+        )
+      let cap = compaction.output_cap(sent.max_output_tokens, limit)
+      types.Request(..sent, max_output_tokens: Some(cap))
+    }
+    _, Some(total), _ -> extension.as_sent_sized(upstream, call.request, total)
+    _, None, _ -> extension.as_sent(upstream, call.request)
   }
   let started = requests.now()
   let trace = stream_trace.new(started)

@@ -61,9 +61,6 @@ const name = "persistent-agent"
 /// for a new one.
 const memory_origin = "memory"
 
-/// Room for thinking and a long memory: a guard against a runaway reply.
-const max_memory_tokens = 16_000
-
 /// A spec node shorter than this is a summary that failed, re-formed with
 /// the recent ones when the user compacts.
 const degenerate_chars = 1000
@@ -1515,7 +1512,10 @@ fn forming(
   ))
   types.background_request(
     request,
-    forming.output_cap(request.max_output_tokens, max_memory_tokens),
+    compaction.output_cap(
+      request.max_output_tokens,
+      compaction.max_summary_tokens,
+    ),
     Some(types.User(note.wrap(memory_origin, text))),
   )
 }

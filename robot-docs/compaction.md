@@ -329,6 +329,12 @@ instructions.
 
 ## Summary failures and progress
 
+[Rolling](../packages/albedo_rolling/src/albedo_rolling.gleam) asks for at most
+10% of the window in writing (128 to 2048 tokens). Like LCM, it allows 16,000
+tokens for thinking and writing together. The
+[provider attempt](../apps/albedo/src/albedo/agent/model_loop/loop/provider_attempt.gleam)
+also caps a summary at the model's resolved output limit.
+
 [`reply_text`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam) rejects
 an empty summarizer reply and detects replies that stopped before finishing. A
 long reply cut at its output limit is kept as a `Summary` with `cut_off` set,
