@@ -273,13 +273,12 @@ fn serve(
 
 fn upstream(
   script: Subject(ScriptMessage),
-  effort: Option(types.Effort),
-  tier: Option(String),
-  model: String,
+  context: extension.ModelContext,
 ) -> extension.Upstream {
+  let extension.ModelContext(effort:, tier:, model:, protocol:, ..) = context
   extension.Upstream(
     endpoint: "scripted",
-    protocol: types.Responses,
+    protocol:,
     stream: fn(request, on_event) {
       let reply = case is_title(request) {
         // Title generation is its own request, answered from its own
@@ -397,15 +396,7 @@ pub fn provider_extension(
         extension.ModelProvider(
           ..extension.chat_provider(provider, fn(context) {
             case context.provider == provider {
-              True ->
-                Some(
-                  Ok(upstream(
-                    script,
-                    context.effort,
-                    context.tier,
-                    context.model,
-                  )),
-                )
+              True -> Some(Ok(upstream(script, context)))
               False -> None
             }
           }),
@@ -449,7 +440,7 @@ pub fn start_with_optional(
   extensions: List(extension.Extension),
   off: List(String),
 ) -> Harness {
-  boot(replies, extensions, Catalog([], None), off)
+  boot(replies, extensions, Catalog([], None), off, types.Responses)
 }
 
 /// `start`, with a provider that offers `catalog`.
@@ -458,7 +449,12 @@ pub fn start_with_catalog(
   extensions: List(extension.Extension),
   catalog: Catalog,
 ) -> Harness {
-  boot(replies, extensions, catalog, [])
+  boot(replies, extensions, catalog, [], types.Responses)
+}
+
+/// A session whose provider replays native chat messages, including signed thinking.
+pub fn start_chat(replies: List(Reply), catalog: Catalog) -> Harness {
+  boot(replies, [], catalog, [], types.ChatCompletions)
 }
 
 fn boot(
@@ -466,6 +462,7 @@ fn boot(
   added: List(extension.Extension),
   catalog: Catalog,
   off: List(String),
+  protocol: types.Protocol,
 ) -> Harness {
   let model = case catalog.models {
     [#(first, _), ..] -> first
@@ -484,7 +481,7 @@ fn boot(
     json.object([
       #("extension", json.string("scripted")),
       #("model", json.string(model)),
-      #("protocol", json.string("responses")),
+      #("protocol", json.string(types.protocol_name(protocol))),
       ..case catalog.effort {
         Some(effort) -> [#("effort", json.string(effort))]
         None -> []
@@ -528,7 +525,7 @@ fn boot(
       workspace,
       provider,
       model,
-      types.Responses,
+      protocol,
       session_info.Idle,
       None,
       effort,

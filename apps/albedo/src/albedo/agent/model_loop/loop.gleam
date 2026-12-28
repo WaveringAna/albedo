@@ -512,7 +512,7 @@ fn respond(
   )
   let provider_request.Built(
     request:,
-    prefix: _,
+    prefix:,
     extent:,
     sent: history_entries,
     rendered:,
@@ -533,26 +533,29 @@ fn respond(
     prepared.observation,
     prepared.compacted,
   )
-  // The stream callbacks run in the stream's own process and are copied there
-  // with everything they capture: they take these fields, not the loop state.
-  let answer =
+  let first =
     turn_answer(
       state,
       step,
-      extent,
-      compaction.row_inputs(history),
-      request.input,
+      request,
+      prefix,
+      history_inputs,
       prepared.observation,
     )
-  let first = answer(request)
   use <- overflowed(state, id, inputs, step, first)
   use called <- result.try(first)
-  use answered <- go_on(state, id, inputs, step, called)
-  // A turn that ends with neither a reply nor a call left the user nothing.
-  // Sending the same request again buys another full reasoning pass that
-  // likely ends the same way, so the one retry says what went wrong.
-  use called <- result.try(retry_empty_turn(state, request, answered, answer))
   use Called(attempt, row, turn, sent) <- go_on(state, id, inputs, step, called)
+  let speechless_turn =
+    model_request.speechless(turn) && !state.allow_empty_reply()
+  use <- bool.lazy_guard(speechless_turn && !state.faults.nudged, fn() {
+    use note <- result.try(nudge(state))
+    run_step(
+      Loop(..state, faults: faults.Faults(..state.faults, nudged: True)),
+      id,
+      model_request.unshift(inputs, [note]),
+      step + 1,
+    )
+  })
   let completed_usage = completion_usage(state, sent, row, turn, request)
   let replay = list.map(turn.output, types.Replay)
   // The request row learns the seq of the row it produced, and the session
@@ -579,8 +582,6 @@ fn respond(
       ),
     )),
   )
-  let speechless_turn =
-    model_request.speechless(turn) && !state.allow_empty_reply()
   let state =
     Loop(
       ..state,
@@ -638,89 +639,88 @@ fn respond(
 fn turn_answer(
   state: Loop,
   step: Int,
-  extent: provider_request.Extent,
+  request: types.Request,
+  prefix: requests.Prefix,
   history: List(types.Input),
-  prepared_input: List(types.Input),
   observation: Option(compaction.Observation),
-) -> fn(types.Request) -> Result(Attempt(Called), Failure) {
+) -> Result(Attempt(Called), Failure) {
+  // The stream callbacks run in the stream's own process and are copied there
+  // with everything they capture: they take these fields, not the loop state.
   let #(run_id, publish, progress_delta) = #(
     state.run_id,
     state.publish,
     state.progress_delta,
   )
   let message_id = run_id <> ":" <> int.to_string(step)
-  let route = route(state)
-  let reported = state.reported
-  fn(request: types.Request) {
-    let prompt_size =
-      turn_prompt_size(
-        route,
-        reported,
-        history,
-        prepared_input,
-        observation,
-        request,
-      )
-    let prefix = provider_request.request_prefix(request, extent, observation)
-    call(
-      call_context(state, state.upstream),
-      requests.Turn,
+  let prompt_size =
+    turn_prompt_size(
+      route(state),
+      state.reported,
+      history,
+      observation,
       request,
-      Some(prompt_size),
-      prefix,
-      requests.input_chain_from_head(prefix.head_hash, request.input),
-      thread_for(state, request, prefix),
-      publish,
-      fn(event) {
-        case view.stream_event(run_id, message_id, event) {
-          Some(serialized) ->
-            case publish(serialized) {
-              True -> types.Continue
-              False -> types.Stop
-            }
-          None -> types.Continue
-        }
-      },
-      fn(attempt, event) {
-        case event {
-          types.ArgumentsDelta(output_index, name, fragment) ->
-            case progress_delta(step, attempt, output_index, name, fragment) {
-              True -> types.Continue
-              False -> types.Stop
-            }
-          _ -> types.Continue
-        }
-      },
-      state.progress_reset,
-      recover(state, _),
-      state.spent + 1,
-      faults: state.faults,
-      restart: state.restart,
     )
-    |> result.map_error(fn(error) {
-      ProviderFailed(
-        error,
-        model_request.describe(state.upstream, state.model, error),
-      )
-    })
-  }
+  call(
+    call_context(state, state.upstream),
+    requests.Turn,
+    request,
+    Some(prompt_size),
+    prefix,
+    requests.input_chain_from_head(prefix.head_hash, request.input),
+    thread_for(state, request, prefix),
+    publish,
+    fn(event) {
+      case view.stream_event(run_id, message_id, event) {
+        Some(serialized) ->
+          case publish(serialized) {
+            True -> types.Continue
+            False -> types.Stop
+          }
+        None -> types.Continue
+      }
+    },
+    fn(attempt, event) {
+      case event {
+        types.ArgumentsDelta(output_index, name, fragment) ->
+          case progress_delta(step, attempt, output_index, name, fragment) {
+            True -> types.Continue
+            False -> types.Stop
+          }
+        _ -> types.Continue
+      }
+    },
+    state.progress_reset,
+    recover(state, _),
+    state.spent + 1,
+    faults: state.faults,
+    restart: state.restart,
+  )
+  |> result.map_error(fn(error) {
+    ProviderFailed(
+      error,
+      model_request.describe(state.upstream, state.model, error),
+    )
+  })
 }
 
-/// A retry note stays before the answer: removing it would invalidate the
-/// signed thinking that Claude produced after reading it.
 fn recover(
   state: Loop,
   recovery: Recovery,
 ) -> Result(List(transcript.Entry), String) {
   case recovery {
-    NoteOnly(text) ->
-      commit_hooked(
-        state,
-        [transcript.note_row("repetition", text)],
-        session_info.Model,
-      )
+    NoteOnly(text) -> retry_note(state, "repetition", text)
     KeepOutput(text) -> state.salvage(text)
   }
+}
+
+/// Removing a retry note would invalidate the signed thinking that Claude
+/// produced after reading it.
+fn retry_note(
+  state: Loop,
+  origin: String,
+  text: String,
+) -> Result(List(transcript.Entry), String) {
+  commit_hooked(state, [transcript.note_row(origin, text)], session_info.Model)
 }
 
 /// What a turn call asks of the provider's copy of the conversation, on a
@@ -746,32 +746,21 @@ fn thread_for(
   |> Some
 }
 
-/// The prompt size for `output_room`: reuses the compaction observation's
-/// counted or reported-plus-delta total when `request` matches the prepared
-/// input, else computes it from `reported` plus any new inputs.
+/// Reuse the prompt size from compaction when available.
 fn turn_prompt_size(
   route: size.Route,
   reported: Option(measured.ReportedUsage),
   history: List(types.Input),
-  prepared_input: List(types.Input),
   observation: Option(compaction.Observation),
   request: types.Request,
 ) -> size.Total {
-  case request.input == prepared_input, observation {
-    True, Some(compaction.Observation(size: Some(total), ..)) -> total
-    same, _ -> {
-      let inputs = case same {
-        True -> history
-        False ->
-          list.append(
-            history,
-            list.drop(request.input, list.length(prepared_input)),
-          )
-      }
+  case observation {
+    Some(compaction.Observation(size: Some(total), ..)) -> total
+    _ -> {
       measured.request_size(
         None,
         reported,
-        inputs,
+        history,
         size.estimate(route, _),
         fn() {
           size.estimate_request(
@@ -918,17 +907,7 @@ fn run_tool_calls(
   }
 }
 
-fn retry_empty_turn(
-  state: Loop,
-  request: types.Request,
-  answered: Called,
-  answer: fn(types.Request) -> Result(Attempt(Called), Failure),
-) -> Result(Attempt(Called), Failure) {
-  use <- bool.guard(
-    !model_request.speechless(answered.turn) || state.allow_empty_reply(),
-    Ok(Answered(answered)),
-  )
-  let nudge = types.User(model_request.speechless_nudge)
+fn nudge(state: Loop) -> Result(List(transcript.Entry), Failure) {
   use <- bool.guard(
     !state.publish(view.Retry(
       state.run_id,
@@ -938,7 +917,7 @@ fn retry_empty_turn(
     )),
     Error(RunFailed("cancelled")),
   )
-  answer(types.Request(..request, input: list.append(request.input, [nudge])))
+  plain(retry_note(state, "empty reply", model_request.speechless_nudge))
 }
 
 fn run_tool_step(

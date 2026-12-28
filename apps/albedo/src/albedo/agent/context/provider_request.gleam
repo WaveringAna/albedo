@@ -251,7 +251,7 @@ pub fn build(
 
 /// The request's prefix identity: its head, and the projection that stands in
 /// for the history compaction replaced.
-pub fn request_prefix(
+fn request_prefix(
   request: types.Request,
   extent: Extent,
   observation: Option(compaction.Observation),

@@ -1,6 +1,7 @@
 // Signed Claude SSE replay, schema unions, billing hashes, and stored-credential enumeration have edge cases absent from the fake E2E provider.
 import albedo/agent/model_loop/loop
 import albedo/support/scratch
+import albedo/support/turn_harness as h
 import albedo_anthropic/schema as schemas
 import albedo_anthropic/stream as messages_stream
 import albedo_ext_claude/accounts as claude_accounts
@@ -419,7 +420,7 @@ pub fn claude_refusal_details_and_text_reach_failure_message_test() -> Nil {
   assert string.contains(failure, "I can’t help with that request.")
 }
 
-pub fn claude_stream_shows_thinking_and_replays_it_signed_test() -> Nil {
+fn signed_answer(model: String) -> #(List(String), types.Turn) {
   let chunks = [
     "{\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}",
     "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}",
@@ -431,8 +432,50 @@ pub fn claude_stream_shows_thinking_and_replays_it_signed_test() -> Nil {
     "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
     "{\"type\":\"message_stop\"}",
   ]
-  let #(deltas, turn) =
-    feed_thinking(wire.reducer("claude-opus-5-5", []), chunks, [])
+  feed_thinking(wire.reducer(model, []), chunks, [])
+}
+
+/// Removing a retry note before replaying the signed thinking it elicited
+/// changes the prefix Claude checks against the signature.
+pub fn the_nudge_stays_before_the_thinking_it_elicited_test() -> Nil {
+  let model = "claude-opus-5-6"
+  let #(_, answer) = signed_answer(model)
+  let reply = h.Reply([], h.Ends(answer))
+  let harness =
+    h.start_chat(
+      [h.Reply([], h.Ends(h.text_turn(""))), reply, reply],
+      h.Catalog([#(model, [types.High])], Some("high")),
+    )
+  list.each(["start", "next"], fn(text) {
+    let _ = h.say(harness, text)
+    h.idle(harness, 20_000)
+  })
+  let assert [_, retry, next] = h.requests(harness)
+  h.stop(harness)
+  let assert [prompt] = message_blocks(retry)
+  let assert [replayed, [thinking, _], _] = message_blocks(next)
+  assert decode.run(thinking, decode.at(["signature"], decode.string))
+    == Ok("sig_1")
+  let text = decode.run(_, decode.at(["text"], decode.string))
+  let assert Ok([question, nudge]) = list.try_map(prompt, text)
+  assert string.contains(nudge, "your previous response ended with no reply")
+  assert list.try_map(replayed, text) == Ok([question, nudge])
+}
+
+fn message_blocks(request: types.Request) -> List(List(Dynamic)) {
+  let assert Ok(exchange) =
+    wire.encode(no_files_home, subscription, limited(request))
+  let content = decode.at(["content"], decode.list(decode.dynamic))
+  let assert Ok(blocks) =
+    json.parse(
+      sent(exchange.body),
+      decode.at(["messages"], decode.list(content)),
+    )
+  blocks
+}
+
+pub fn claude_stream_shows_thinking_and_replays_it_signed_test() -> Nil {
+  let #(deltas, turn) = signed_answer("claude-opus-5-5")
   assert deltas == ["weighing ", "options"]
   let item = list_first(turn.output)
   assert events.thinking_text(item) == "weighing options"

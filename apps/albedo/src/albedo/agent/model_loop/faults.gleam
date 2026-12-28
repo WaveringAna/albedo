@@ -4,10 +4,10 @@ import albedo/agent/model_loop/model_request
 import albedo_model as types
 
 pub type Faults {
-  Faults(accepted_timeouts: Int, looped: Bool)
+  Faults(accepted_timeouts: Int, looped: Bool, nudged: Bool)
 }
 
-pub const none = Faults(0, False)
+pub const none = Faults(0, False, False)
 
 /// Retries for a call that timed out after the provider accepted it. The
 /// provider was generating, and billing, the whole time, and the identical

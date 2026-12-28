@@ -265,6 +265,15 @@ copy of the repeated text (`runaway.trim`), followed by the same instruction.
 Salvage trims the same way when a stop or a failure ends the turn on repeats.
 For a broken stream without a loop, the note asks the model to continue.
 
+### Empty replies
+
+If a completed turn has no visible reply or tool call and the turn requires a
+reply, the [model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam)
+discards that response and commits a note asking for an answer or a tool call.
+The note stays before the retry's answer for the same reason as a
+[repetition note](#repeating-text). A second empty reply ends the turn with an
+error.
+
 ### Status phase and safety halts
 
 A session's status phase

@@ -6,7 +6,7 @@
 //// instead of resumed; an empty broken attempt not retried; a loop's repeats
 //// kept in the history; thinking sent back to the provider; a turn of only
 //// reasoning ending silently, or the same request sent again instead of one
-//// nudge; the nudge kept in history.
+//// nudge; a nudge missing from later requests.
 //// These run the real session actor, model loop, and store, with only the
 //// provider scripted (`support/turn_harness`): the end-to-end versions
 //// differed only in the HTTP provider fixture.
@@ -213,12 +213,11 @@ pub fn a_turn_of_only_reasoning_is_asked_once_for_its_answer_test() -> Nil {
   let _ = h.say(harness, "what now")
   h.idle(harness, 20_000)
   let assert [first, second] = h.requests(harness)
-  // The nudge goes out after the same history and is never kept.
   let assert [nudged, ..earlier] = list.reverse(second.input)
   assert list.reverse(earlier) == first.input
   assert string.contains(string.inspect(nudged), nudge)
   let kept = transcript_text(harness)
-  assert count_containing(kept, nudge) == 0
+  assert count_containing(kept, nudge) == 1
   assert count_containing(kept, "the answer") == 1
   h.stop(harness)
 }
@@ -276,7 +275,7 @@ fn shapes() -> Generator(List(Shape)) {
 
 /// Whatever a provider's replies are, the turn settles, every request
 /// carries each salvaged answer at most once, nothing streamed twice is kept
-/// twice, and the nudge never reaches the transcript.
+/// twice, and the model is nudged at most once.
 pub fn any_reply_sequence_settles_without_duplicating_output_test() -> Nil {
   // Each retry waits out real backoff, so the gate runs few cases; a final
   // answer keeps a short script from running into the whole ladder.
@@ -286,7 +285,7 @@ pub fn any_reply_sequence_settles_without_duplicating_output_test() -> Nil {
   let _ = h.say(harness, "go")
   h.idle(harness, 30_000)
   let kept = transcript_text(harness)
-  assert count_containing(kept, nudge) == 0
+  assert count_containing(kept, nudge) <= 1
   list.index_map(shapes, fn(_, index) {
     let label = "answer" <> string.repeat("!", index) <> "\""
     assert count_containing(kept, label) <= 1

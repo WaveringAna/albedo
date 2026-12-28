@@ -104,7 +104,7 @@ fn case_() -> Generator(Case) {
   qcheck.map4(
     qcheck.generic_list(step(), qcheck.bounded_int(0, 10)),
     qcheck.bounded_int(1, 3),
-    qcheck.map2(qcheck.bounded_int(0, 1), qcheck.bool(), Faults),
+    qcheck.map3(qcheck.bounded_int(0, 1), qcheck.bool(), qcheck.bool(), Faults),
     qcheck.bounded_int(1, 14),
     Case,
   )
@@ -144,7 +144,10 @@ fn faulted(faults: Faults, error: types.Error) -> #(Faults, Bool) {
     True -> faults.accepted_timeouts + 1
     False -> faults.accepted_timeouts
   }
-  #(Faults(silent, faults.looped || looped), looped && !faults.looped)
+  #(
+    Faults(silent, faults.looped || looped, faults.nudged),
+    looped && !faults.looped,
+  )
 }
 
 /// The model of the ladder: the effects in order and the outcome.
@@ -276,10 +279,11 @@ fn is_ran(effect: Effect) -> Bool {
 pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
   let silent = Fails(types.Timeout(types.AwaitingFirstEvent, 1000), Nothing)
   let broken = Fails(types.UnexpectedEnd, Kept)
+  let timed_out = Faults(..faults.none, accepted_timeouts: 1)
   let #(_, outcome) = run(Case([silent, broken], 1, faults.none, 0))
-  assert outcome == ResumedAt(3, Faults(1, False))
+  assert outcome == ResumedAt(3, timed_out)
   // The resumed call starts with that budget spent.
-  let #(effects, outcome) = run(Case([silent], 3, Faults(1, False), 0))
+  let #(effects, outcome) = run(Case([silent], 3, timed_out, 0))
   assert outcome == Failed(types.Timeout(types.AwaitingFirstEvent, 1000))
   assert effects == [Ran(3)]
 }
@@ -287,12 +291,13 @@ pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
 /// Both attempts leave notes. Only the second leaves its output too.
 pub fn the_first_loop_is_dropped_and_the_second_is_kept_test() -> Nil {
   let loops = Fails(types.Looped, Kept)
+  let looped = Faults(..faults.none, looped: True)
   let #(effects, outcome) = run(Case([loops], 1, faults.none, 0))
-  assert outcome == ResumedAt(2, Faults(0, True))
+  assert outcome == ResumedAt(2, looped)
   assert effects
     == [Ran(1), Salvaged(True), Published(2, 250), Reset(1), Slept(250)]
-  let #(effects, outcome) = run(Case([loops], 2, Faults(0, True), 0))
-  assert outcome == ResumedAt(3, Faults(0, True))
+  let #(effects, outcome) = run(Case([loops], 2, looped, 0))
+  assert outcome == ResumedAt(3, looped)
   assert effects
     == [Ran(2), Salvaged(False), Published(3, 500), Reset(2), Slept(500)]
 }
