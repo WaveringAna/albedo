@@ -199,6 +199,18 @@ pub fn opencode_respects_explicit_exhaustion_without_a_percentage_test() -> Nil 
   assert monthly.window_seconds == Some(2_592_000)
 }
 
+pub fn quota_numbers_may_be_text_and_unreadable_ones_lose_only_themselves_test() -> Nil {
+  let report =
+    query("opencode-go", key(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"usage\":{\"rolling\":{\"percent\":\"12.5\"},\"weekly\":{\"percent\":\"40\"},\"monthly\":{\"percent\":\"many\"}}}",
+      )
+    })
+  assert list.map(report.limits, fn(limit) { limit.used_percent })
+    == [Some(12.5), Some(40.0), None]
+}
+
 pub fn provider_failures_are_report_data_without_raw_response_text_test() -> Nil {
   let assert Ok(wrong) = poll.fetch("anthropic", key(), 0)
   assert wrong.error == Some("anthropic needs an OAuth account")
