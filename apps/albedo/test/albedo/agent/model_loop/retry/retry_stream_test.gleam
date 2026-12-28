@@ -1,4 +1,4 @@
-//// The provider retry ladder (`loop.retry_stream`).
+//// The provider retry ladder (`retry.retry_stream`).
 ////
 //// Defects: retrying an error that should end the call, retrying a call the
 //// provider accepted and then went silent on more than once in a step
@@ -14,7 +14,7 @@
 //// resuming instead of retrying, and a first loop asked again from scratch.
 
 import albedo/agent/model_loop/faults.{type Faults, Faults}
-import albedo/agent/model_loop/loop.{Answered, Resumed}
+import albedo/agent/model_loop/loop/retry.{Answered, Resumed}
 import albedo/observation/events as view
 import albedo_model as types
 import albedo_property
@@ -197,7 +197,7 @@ fn run(case_: Case) -> #(List(Effect), Outcome) {
   // The attempts that failed, for `salvage` to read the last of.
   let failed = process.new_subject()
   let result =
-    loop.retry_stream(
+    retry.retry_stream(
       fn(attempt) {
         record(Ran(attempt))
         process.send(failed, attempt)
@@ -305,12 +305,15 @@ pub fn the_first_loop_is_dropped_and_the_second_is_kept_test() -> Nil {
     ]
 }
 
-fn observed_outcome(result: Result(loop.Attempt(Int), types.Error)) -> Outcome {
+fn observed_outcome(
+  result: Result(retry.Attempt(Int), types.Error),
+) -> Outcome {
   case result {
     Ok(Answered(attempt)) -> AnsweredAt(attempt)
     Ok(Resumed(kept: k, next:, faults:)) if k == kept -> ResumedAt(next, faults)
     Ok(Resumed(..)) -> panic as "resumed without the salvaged output"
-    Ok(loop.Restarted) -> panic as "provider retries do not restart for steering"
+    Ok(retry.Restarted) ->
+      panic as "provider retries do not restart for steering"
     Error(error) -> Failed(error)
   }
 }
