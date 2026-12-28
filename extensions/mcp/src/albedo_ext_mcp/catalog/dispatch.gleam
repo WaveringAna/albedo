@@ -7,11 +7,11 @@ import albedo_ext_mcp/client
 import albedo_ext_mcp/client/client_progress
 import albedo_ext_mcp/protocol/param_headers
 import albedo_model as types
-import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
+import gleam/result
 import gleam/string
 
 const max_result_bytes = 4_194_304
@@ -114,6 +114,11 @@ pub fn encode_result(value: Dynamic) -> Result(String, String) {
   }
 }
 
+/// Rejects a server's result when its JSON encoding exceeds the safe output limit.
+pub fn check_result(value: Dynamic) -> Result(Dynamic, String) {
+  encode_result(value) |> result.replace(value)
+}
+
 pub fn unavailable(name: String) -> String {
   "MCP server '" <> name <> "' is unavailable"
 }
@@ -157,8 +162,6 @@ pub fn settings_advice() -> Advice {
 
 fn object(fields: List(#(String, Dynamic))) -> Dynamic {
   fields
-  |> dict.from_list
-  |> dict.to_list
   |> list.map(fn(field) { #(dynamic.string(field.0), field.1) })
   |> dynamic.properties
 }

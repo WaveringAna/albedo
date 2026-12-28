@@ -8,9 +8,11 @@
 import albedo/support/scratch
 import albedo_ext_mcp/host/bundle.{type Bundle}
 import albedo_ext_mcp/resources/skills_rpc
+import albedo_ext_mcp/servers/servers
 import albedo_ports/subprocess
 import albedo_sdk/capabilities
 import albedo_sdk/extension
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/json
@@ -44,18 +46,28 @@ fn prepared(control: String, mode: String) -> Bundle {
   }
   let assert Ok(python) = subprocess.on_path("python3")
   let server =
-    json.object([
-      #("type", json.string("stdio")),
-      #("command", json.string(python)),
-      #(
-        "args",
-        json.array([absname("../../e2e/fake_mcp_server.py")], json.string),
+    servers.Server(
+      transport: servers.Stdio(
+        command: python,
+        arguments: [absname("../../e2e/fake_mcp_server.py")],
+        cwd: None,
+        environment: dict.from_list([
+          #("FAKE_MCP_CONTROL", servers.Literal(control)),
+        ]),
       ),
-      #("env", json.object([#("FAKE_MCP_CONTROL", json.string(control))])),
-    ])
+      enabled: True,
+      enabled_tools: None,
+      disabled_tools: [],
+      channel: False,
+      startup_timeout_ms: 20_000,
+      call_timeout_ms: 60_000,
+      max_call_timeout_ms: None,
+    )
   let config =
-    json.object([#("servers", json.object([#("docs", server)]))])
-    |> json.to_string
+    servers.Config(
+      servers: dict.from_list([#("docs", server)]),
+      retry_ms: servers.default_retry(),
+    )
   let assert Ok(prepared) =
     bundle.prepare(
       config,

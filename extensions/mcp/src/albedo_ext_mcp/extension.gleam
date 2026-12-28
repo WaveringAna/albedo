@@ -48,7 +48,7 @@ import albedo_sdk/settings
 import albedo_sdk/storage
 import albedo_sdk/supervisor_owner
 import gleam/bool
-import gleam/dict.{type Dict}
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
@@ -59,49 +59,6 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
 import gleam/result
 import gleam/string
-
-/// A stdio `env` or HTTP `headers` value: a literal string, or the name of a
-/// daemon environment variable that `servers.transport` reads at connect time.
-type EnvValue {
-  Literal(value: String)
-  EnvRef(name: String)
-}
-
-type Transport {
-  Stdio(
-    command: String,
-    arguments: List(String),
-    cwd: Option(String),
-    environment: Dict(String, EnvValue),
-  )
-  /// A server at the unix socket `path`, with no program behind it.
-  Socket(path: String)
-  Http(
-    url: String,
-    headers: Dict(String, EnvValue),
-    bearer_token_env_var: Option(String),
-    oauth: Bool,
-  )
-}
-
-type Server {
-  Server(
-    transport: Transport,
-    enabled: Bool,
-    enabled_tools: Option(List(String)),
-    disabled_tools: List(String),
-    channel: Bool,
-    startup_timeout_ms: Int,
-    call_timeout_ms: Int,
-    /// None when the settings name no ceiling, so `servers` applies its
-    /// default and a server saved before the setting keeps its fingerprint.
-    max_call_timeout_ms: Option(Int),
-  )
-}
-
-type Config {
-  Config(servers: Dict(String, Server), retry_ms: Int)
-}
 
 fn retry() -> settings.Setting(Int) {
   settings.whole(
@@ -116,7 +73,7 @@ fn retry() -> settings.Setting(Int) {
 
 /// Servers are saved through the mcp settings group; the retry is a declared
 /// setting.
-fn config_section() -> settings.Section(Config) {
+fn config_section() -> settings.Section(servers.Config) {
   settings.section(
     "mcp",
     "MCP servers",
@@ -128,10 +85,10 @@ fn config_section() -> settings.Section(Config) {
       settings.field(channels_config.debounce()),
     ],
     {
-      use servers <- decode.optional_field(
+      use configured <- decode.optional_field(
         "servers",
         dict.new(),
-        decode.dict(decode.string, server_decoder()),
+        decode.dict(decode.string, servers.server_decoder()),
       )
       use retry_ms <- settings.value(retry())
       // Read by `channels_config`; a save that is not a list of names is
@@ -141,106 +98,10 @@ fn config_section() -> settings.Section(Config) {
         [],
         decode.list(decode.string),
       )
-      decode.success(Config(servers, retry_ms))
+      decode.success(servers.Config(configured, retry_ms))
     },
     Ok,
   )
-}
-
-fn server_decoder() -> decode.Decoder(Server) {
-  use kind <- decode.field("type", decode.string)
-  use enabled <- decode.optional_field("enabled", True, decode.bool)
-  use enabled_tools <- decode.optional_field(
-    "enabledTools",
-    None,
-    decode.optional(decode.list(decode.string)),
-  )
-  use disabled_tools <- decode.optional_field(
-    "disabledTools",
-    [],
-    decode.list(decode.string),
-  )
-  use channel <- decode.optional_field("channel", False, decode.bool)
-  use startup <- decode.optional_field("startupTimeoutMs", 20_000, decode.int)
-  use call <- decode.optional_field("callTimeoutMs", 60_000, decode.int)
-  use max_call <- decode.optional_field(
-    "maxCallTimeoutMs",
-    None,
-    decode.optional(decode.int),
-  )
-  case kind {
-    "stdio" -> stdio_decoder()
-    "socket" -> socket_decoder()
-    "http" -> http_decoder()
-    _ -> decode.failure(Stdio("", [], None, dict.new()), "MCP transport type")
-  }
-  |> decode.then(fn(transport) {
-    let server =
-      Server(
-        transport,
-        enabled,
-        enabled_tools,
-        disabled_tools,
-        channel,
-        startup,
-        call,
-        max_call,
-      )
-    case timeouts_allowed(startup, call, max_call) {
-      True -> decode.success(server)
-      False -> decode.failure(server, "positive MCP timeouts")
-    }
-  })
-}
-
-/// Whether a server's timeouts are whole milliseconds up to an hour, with a
-/// ceiling no shorter than its call timeout.
-fn timeouts_allowed(startup: Int, call: Int, max_call: Option(Int)) -> Bool {
-  let within_an_hour = fn(ms) { ms > 0 && ms <= 3_600_000 }
-  let ceiling = option.unwrap(max_call, call)
-  within_an_hour(startup)
-  && within_an_hour(call)
-  && within_an_hour(ceiling)
-  && ceiling >= call
-}
-
-fn stdio_decoder() -> decode.Decoder(Transport) {
-  use command <- decode.field("command", decode.string)
-  use arguments <- decode.optional_field("args", [], decode.list(decode.string))
-  use cwd <- decode.optional_field("cwd", None, decode.optional(decode.string))
-  use environment <- decode.optional_field(
-    "env",
-    dict.new(),
-    decode.dict(decode.string, env_value_decoder()),
-  )
-  decode.success(Stdio(command, arguments, cwd, environment))
-}
-
-fn socket_decoder() -> decode.Decoder(Transport) {
-  use path <- decode.field("socket", decode.string)
-  decode.success(Socket(path))
-}
-
-fn http_decoder() -> decode.Decoder(Transport) {
-  use url <- decode.field("url", decode.string)
-  use headers <- decode.optional_field(
-    "headers",
-    dict.new(),
-    decode.dict(decode.string, env_value_decoder()),
-  )
-  use bearer <- decode.optional_field(
-    "bearerTokenEnvVar",
-    None,
-    decode.optional(decode.string),
-  )
-  use oauth <- decode.optional_field("oauth", True, decode.bool)
-  decode.success(Http(url, headers, bearer, oauth))
-}
-
-fn env_value_decoder() -> decode.Decoder(EnvValue) {
-  decode.one_of(decode.map(decode.string, Literal), [
-    decode.map(decode.field("env", decode.string, decode.success), EnvRef),
-  ])
 }
 
 pub fn configured_extension() -> extension.Extension {
@@ -559,7 +420,7 @@ fn save_catalogue(
 /// An empty configuration needs no connector, watcher or prompt text.
 fn prepare(
   preparation: extension.Preparation,
-  config: Config,
+  config: servers.Config,
   events: kernel.Events,
   subscriptions: List(host.Route),
 ) -> Result(Option(extension.Owned), String) {
@@ -568,7 +429,7 @@ fn prepare(
     held(scope, session, origin.Configured, subscriptions)
   })
   use handle <- result.try(bundle.prepare(
-    encode_config(config),
+    config,
     preparation.preferences,
     fn(server, fingerprint) { saved_catalogue(scope, server, fingerprint) },
     fn(server, fingerprint, catalogue) {
@@ -831,7 +692,10 @@ fn call_operation(
 ) -> Result(json.Json, #(String, String)) {
   let decoder = {
     use name <- decode.field("name", decode.string)
-    use arguments <- decode.field("arguments", decode.dynamic)
+    use arguments <- decode.field(
+      "arguments",
+      decode.dict(decode.string, decode.dynamic),
+    )
     use key <- decode.optional_field("progress", "", call_key())
     decode.success(#(name, arguments, key))
   }
@@ -841,20 +705,10 @@ fn call_operation(
       "mcp.call needs name and arguments",
     )),
   )
-  use answer <- result.try(
-    bundle.call(
-      served,
-      name,
-      json.to_string(types.encode_value(arguments)),
-      key,
-      progressed(key, _),
-    ),
+  use answer <- result.map(
+    bundle.call(served, name, arguments, key, progressed(key, _)),
   )
-  use returned <- result.map(
-    json.parse(answer.result, decode.dynamic)
-    |> result.replace_error(#("mcp", "MCP returned invalid JSON")),
-  )
-  called(returned, answer)
+  called(answer)
 }
 
 /// `<route>.cancel`: cancels the running call its caller named by `progress`.
@@ -889,7 +743,7 @@ fn call_key() -> decode.Decoder(String) {
 /// `outputSchema` the kernel checks its `structuredContent` against, null
 /// when it declares none, and `legacy`, whether the server speaks a revision
 /// before 2026-07-28, where `structuredContent` is a JSON object.
-fn called(returned: Dynamic, answer: bundle.Called) -> Json {
+fn called(answer: bundle.Called) -> Json {
   let schema = case answer.operation.kind {
     catalogue.Tool -> [
       #(
@@ -900,81 +754,7 @@ fn called(returned: Dynamic, answer: bundle.Called) -> Json {
     ]
     _ -> []
   }
-  json.object([#("result", types.encode_value(returned)), ..schema])
-}
-
-fn encode_config(config: Config) -> String {
-  json.object([
-    #(
-      "servers",
-      json.object(
-        config.servers
-        |> dict.to_list
-        |> list.map(fn(entry) { #(entry.0, encode_server(entry.1)) }),
-      ),
-    ),
-    #("retryMs", json.int(config.retry_ms)),
-  ])
-  |> json.to_string
-}
-
-fn encode_server(server: Server) -> Json {
-  let common = [
-    #("enabled", json.bool(server.enabled)),
-    #("disabledTools", json.array(server.disabled_tools, json.string)),
-    #("channel", json.bool(server.channel)),
-    #("startupTimeoutMs", json.int(server.startup_timeout_ms)),
-    #("callTimeoutMs", json.int(server.call_timeout_ms)),
-  ]
-  let common = case server.enabled_tools {
-    None -> common
-    Some(values) -> [
-      #("enabledTools", json.array(values, json.string)),
-      ..common
-    ]
-  }
-  let common = case server.max_call_timeout_ms {
-    None -> common
-    Some(ms) -> [#("maxCallTimeoutMs", json.int(ms)), ..common]
-  }
-  case server.transport {
-    Stdio(command, arguments, cwd, environment) ->
-      json.object([
-        #("type", json.string("stdio")),
-        #("command", json.string(command)),
-        #("args", json.array(arguments, json.string)),
-        #("cwd", json.nullable(cwd, json.string)),
-        #("env", encode_env_values(environment)),
-        ..common
-      ])
-    Socket(path) ->
-      json.object([
-        #("type", json.string("socket")),
-        #("socket", json.string(path)),
-        ..common
-      ])
-    Http(url, headers, bearer, oauth) ->
-      json.object([
-        #("type", json.string("http")),
-        #("url", json.string(url)),
-        #("headers", encode_env_values(headers)),
-        #("bearerTokenEnvVar", json.nullable(bearer, json.string)),
-        #("oauth", json.bool(oauth)),
-        ..common
-      ])
-  }
-}
-
-fn encode_env_values(values: Dict(String, EnvValue)) -> Json {
-  values
-  |> dict.to_list
-  |> list.map(fn(entry) {
-    case entry.1 {
-      Literal(value) -> #(entry.0, json.string(value))
-      EnvRef(name) -> #(entry.0, json.object([#("env", json.string(name))]))
-    }
-  })
-  |> json.object
+  json.object([#("result", types.encode_value(answer.result)), ..schema])
 }
 
 /// The host capabilities `editor-mcp` uses: it resolves the session's editor

@@ -26,6 +26,7 @@
 
 import albedo_bytes/digest
 import albedo_clock
+import albedo_env/log
 import albedo_ext_mcp/client
 import albedo_ext_mcp/events/events_config
 import albedo_ext_mcp/events/events_ledger
@@ -35,7 +36,6 @@ import albedo_ext_mcp/servers/endpoint
 import albedo_ext_mcp/servers/identity
 import albedo_ext_mcp/servers/origin.{type Origin, type Source}
 import albedo_process
-import albedo_protect
 import albedo_sdk/input
 import albedo_sdk/kernel as sdk_kernel
 import albedo_sdk/network_context
@@ -98,6 +98,8 @@ pub opaque type Message {
   /// The session prepared with its editor's servers, which may differ from
   /// those its workers hold.
   EditorChanged(session: String)
+  /// A linked worker (or linked parent) exited.
+  WorkerExited(process.ExitMessage)
 }
 
 /// A running manager. A supervisor's restart starts another, which
@@ -158,6 +160,9 @@ type State {
     suspended: Dict(#(String, Source), Int),
     /// The monotonic time of the next sweep for ended sessions.
     sweep_at: Int,
+    /// Per-pair crash count and earliest monotonic retry time after an
+    /// abnormal worker exit, preventing tight respawn loops.
+    crash_backoff: Dict(Pair, #(Int, Int)),
     /// Spawns a worker linked to the manager.
     spawn: fn(fn() -> Nil) -> Pid,
   )
@@ -285,6 +290,11 @@ fn start_at(
   announce: fn(Manager) -> Nil,
 ) -> Result(actor.Started(Manager), actor.StartError) {
   actor.new_with_initialiser(startup_timeout_ms, fn(self) {
+    process.trap_exits(True)
+    let selector =
+      process.new_selector()
+      |> process.select(self)
+      |> process.select_trapped_exits(WorkerExited)
     process.send(self, Tick)
     announce(Manager(self))
     Ok(
@@ -296,8 +306,10 @@ fn start_at(
         leases.new(max_network_leases),
         dict.new(),
         albedo_clock.monotonic_ms(),
+        dict.new(),
         spawn,
       ))
+      |> actor.selecting(selector)
       |> actor.returning(Manager(self)),
     )
   })
@@ -317,6 +329,56 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       )
     Tick -> tick(state)
     EditorChanged(session) -> actor.continue(editor_changed_in(state, session))
+    WorkerExited(exit) -> worker_exited(state, exit)
+  }
+}
+
+/// Isolate abnormal worker exits so one failing pair logs and backs off
+/// without killing sibling workers or the manager. Non-worker abnormal exits
+/// (such as supervisor shutdown) still stop the manager.
+fn worker_exited(
+  state: State,
+  exit: process.ExitMessage,
+) -> actor.Next(State, Message) {
+  let found =
+    dict.to_list(state.workers)
+    |> list.find(fn(entry) { { entry.1 }.pid == exit.pid })
+  case found, exit.reason {
+    Ok(#(pair, _)), process.Normal ->
+      actor.continue(
+        State(
+          ..state,
+          workers: dict.delete(state.workers, pair),
+          crash_backoff: dict.delete(state.crash_backoff, pair),
+        ),
+      )
+    Ok(#(pair, _)), reason -> {
+      log.error(
+        "MCP Events worker for "
+        <> { pair.1 }.server
+        <> " crashed: "
+        <> endpoint.exit_summary(reason),
+      )
+      let crashes = case dict.get(state.crash_backoff, pair) {
+        Ok(#(previous, _)) -> previous + 1
+        Error(Nil) -> 1
+      }
+      let retry_at =
+        albedo_clock.monotonic_ms()
+        + albedo_clock.delay_ms(endpoint.crash_backoff_ms(crashes))
+      actor.continue(
+        State(
+          ..state,
+          workers: dict.delete(state.workers, pair),
+          crash_backoff: dict.insert(state.crash_backoff, pair, #(
+            crashes,
+            retry_at,
+          )),
+        ),
+      )
+    }
+    Error(Nil), process.Normal -> actor.continue(state)
+    Error(Nil), _ -> actor.stop()
   }
 }
 
@@ -331,6 +393,16 @@ fn editor_changed_in(state: State, session: String) -> State {
       _ -> Nil
     }
   })
+  let state =
+    State(
+      ..state,
+      crash_backoff: dict.filter(state.crash_backoff, fn(pair, _) {
+        case pair.1 {
+          origin.EditorServer(session: owner, ..) -> owner != session
+          origin.ConfiguredServer(_) -> True
+        }
+      }),
+    )
   events_ledger.reattach(
     state.host.storage,
     session,
@@ -394,6 +466,11 @@ fn sweep(state: State, now: Int) -> State {
 fn wake_pair(state: State, pair: Pair) -> State {
   let #(session, server) = pair
   let standing = #(session, origin.source(server))
+  let backed_off = case dict.get(state.crash_backoff, pair) {
+    Ok(#(_, retry_at)) -> retry_at > albedo_clock.monotonic_ms()
+    Error(Nil) -> False
+  }
+  use <- bool.guard(when: backed_off, return: state)
   case dict.get(state.workers, pair), dict.has_key(state.suspended, standing) {
     Ok(worker), _ -> {
       process.send(worker.wake, Nil)
@@ -414,7 +491,7 @@ fn wake_pair(state: State, pair: Pair) -> State {
           )
         Ended -> {
           let _ended = events_ledger.end_session(state.host.storage, session)
-          state
+          State(..state, crash_backoff: dict.delete(state.crash_backoff, pair))
         }
       }
   }
@@ -450,11 +527,7 @@ fn spawn_worker(state: State, pair: Pair) -> Result(Worker, Nil) {
   let State(host:, seams:, self: manager, spawn:, ..) = state
   use #(pid, wake) <- result.map(
     albedo_process.start_linked_worker(spawn, startup_timeout_ms, fn(wake) {
-      let _completed =
-        albedo_protect.attempt(fn() {
-          loop(Context(host, seams, manager, pair, wake), None, dict.new())
-        })
-      Nil
+      loop(Context(host, seams, manager, pair, wake), None, dict.new())
     }),
   )
   Worker(pid, wake)

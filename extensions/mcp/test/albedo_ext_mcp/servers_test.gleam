@@ -630,3 +630,20 @@ pub fn an_editors_literal_values_are_withheld_from_errors_test() -> Nil {
   assert list.contains(sent, "header-secret-value")
   assert list.contains(sent, "query")
 }
+
+/// Converting a decoded `Server` directly to `Dynamic` preserves the exact
+/// fingerprint produced by the previous JSON encode/decode round-trip.
+pub fn server_to_dynamic_preserves_json_fingerprint_test() -> Nil {
+  let samples = [
+    "{\"type\":\"stdio\",\"command\":\"mcp\",\"args\":[\"--flag\"],\"cwd\":null,\"env\":{\"A\":\"1\",\"B\":{\"env\":\"HOME\"}},\"enabled\":true,\"disabledTools\":[\"x\"],\"channel\":false,\"startupTimeoutMs\":20000,\"callTimeoutMs\":60000}",
+    "{\"type\":\"http\",\"url\":\"https://mcp.example/mcp\",\"headers\":{\"X-A\":\"1\",\"X-B\":{\"env\":\"TOKEN\"}},\"bearerTokenEnvVar\":null,\"oauth\":true,\"enabled\":true,\"enabledTools\":[\"echo\"],\"disabledTools\":[],\"channel\":true,\"startupTimeoutMs\":10000,\"callTimeoutMs\":30000,\"maxCallTimeoutMs\":120000}",
+    "{\"type\":\"socket\",\"socket\":\"/tmp/mcp.sock\",\"enabled\":true,\"disabledTools\":[],\"channel\":false,\"startupTimeoutMs\":20000,\"callTimeoutMs\":60000}",
+  ]
+  let empty = input("{}")
+  list.each(samples, fn(raw) {
+    let parsed = input(raw)
+    let assert Ok(server) = decode.run(parsed, servers.server_decoder())
+    assert servers.fingerprint(servers.to_dynamic(server), empty)
+      == servers.fingerprint(parsed, empty)
+  })
+}

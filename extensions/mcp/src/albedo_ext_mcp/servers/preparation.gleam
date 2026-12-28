@@ -5,12 +5,11 @@
 import albedo_ext_mcp/catalog/catalogue
 import albedo_ext_mcp/servers/endpoint.{type Endpoint, type Owners}
 import albedo_ext_mcp/servers/servers
-import albedo_protect
 import albedo_sdk/capabilities
 import albedo_sdk/mcp_check
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -75,13 +74,8 @@ pub fn join(
         secrets,
         owners,
       ))
-      use _ <- result.try(save_cold(
-        server,
-        name,
-        fingerprint,
-        catalogue,
-        cache.1,
-      ))
+      use <- endpoint.on_crash(fn() { endpoint.close(server) })
+      cache.1(name, fingerprint, catalogue.encode(catalogue))
       Ok(#(
         name,
         config,
@@ -118,15 +112,16 @@ pub fn overlay(
 /// Configured servers in order. An invalid one closes those already joined
 /// and fails the preparation; an unreachable one is offline.
 pub fn configured(
-  candidates: List(#(String, Dynamic)),
+  candidates: List(#(String, servers.Server)),
   preferences: Preferences,
   cache: Cache,
   owners: Owners,
   join: fn(String, Dynamic, Cache, Owners) -> Result(Joined, Failure),
 ) -> Result(#(List(Joined), List(Offline)), String) {
   joining(candidates, [], [], fn(candidate) {
-    let #(name, config) = candidate
-    let attempt = case selected(name, config, preferences) {
+    let #(name, server) = candidate
+    let config = servers.to_dynamic(server)
+    let attempt = case selected(name, server, preferences) {
       Ok(False) -> Ok(None)
       Ok(True) -> join(name, config, cache, owners) |> result.map(Some)
       Error(reason) -> Error(Invalid(reason))
@@ -146,8 +141,12 @@ fn joining(
 ) -> Result(#(List(Joined), List(Offline)), String) {
   case candidates {
     [] -> Ok(#(list.reverse(joined), list.reverse(offline)))
-    [candidate, ..rest] ->
-      case attempt(candidate) {
+    [candidate, ..rest] -> {
+      let outcome = {
+        use <- endpoint.on_crash(fn() { close_joined(joined) })
+        attempt(candidate)
+      }
+      case outcome {
         #(_, _, Ok(None)) -> joining(rest, joined, offline, attempt)
         #(_, _, Ok(Some(server))) ->
           joining(rest, [server, ..joined], offline, attempt)
@@ -158,6 +157,7 @@ fn joining(
         #(name, config, Error(failure)) ->
           joining(rest, joined, [#(name, config, failure), ..offline], attempt)
       }
+    }
   }
 }
 
@@ -244,8 +244,15 @@ fn link_loop(
 ) -> Result(List(connector), String) {
   case joined {
     [] -> Ok(list.reverse(linked))
-    [server, ..rest] ->
-      case link(server) {
+    [server, ..rest] -> {
+      let outcome = {
+        use <- endpoint.on_crash(fn() {
+          close(linked)
+          close_joined(joined)
+        })
+        link(server)
+      }
+      case outcome {
         Ok(connector) -> link_loop(rest, [connector, ..linked], link, close)
         Error(reason) -> {
           close(linked)
@@ -253,26 +260,6 @@ fn link_loop(
           Error(reason)
         }
       }
-  }
-}
-
-/// A save that crashes closes the client it would have saved for.
-fn save_cold(
-  server: Endpoint,
-  name: String,
-  fingerprint: String,
-  catalogue: Catalogue,
-  save: Save,
-) -> Result(Nil, Failure) {
-  case
-    albedo_protect.attempt(fn() {
-      save(name, fingerprint, catalogue.encode(catalogue))
-    })
-  {
-    Ok(Nil) -> Ok(Nil)
-    Error(_) -> {
-      endpoint.close(server)
-      Error(Invalid("MCP configuration is invalid"))
     }
   }
 }
@@ -281,25 +268,11 @@ fn save_cold(
 /// and not turned off among the session's capability choices.
 fn selected(
   name: String,
-  config: Dynamic,
+  server: servers.Server,
   preferences: Preferences,
 ) -> Result(Bool, String) {
-  case decode.run(config, decode.dict(decode.dynamic, decode.dynamic)) {
-    Error(_) -> Error("MCP configuration is invalid")
-    Ok(_) -> {
-      let enabled =
-        decode.run(config, decode.at(["enabled"], decode.dynamic))
-        |> result.unwrap(dynamic.bool(True))
-        |> decode.run(decode.bool)
-      case enabled, capabilities.enabled(preferences, capabilities.Mcp, name) {
-        Ok(True), Ok(True) -> Ok(True)
-        Ok(False), _ -> Ok(False)
-        _, Ok(False) -> Ok(False)
-        _, Error(reason) -> Error(reason)
-        Error(_), Ok(True) -> Error("MCP configuration is invalid")
-      }
-    }
-  }
+  use <- bool.guard(when: !server.enabled, return: Ok(False))
+  capabilities.enabled(preferences, capabilities.Mcp, name)
 }
 
 /// Closes the cold clients no connector has acknowledged yet.

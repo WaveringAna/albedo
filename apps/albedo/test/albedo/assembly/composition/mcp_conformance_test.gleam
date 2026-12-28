@@ -806,7 +806,7 @@ pub fn a_tools_metadata_and_structured_result_pass_through_test() -> Nil {
         fake_server.start(list.append(flags, ["--tools", metadata_tool]))
       let opened = fake_server.open(fake)
       let assert Ok(#([tool], _)) =
-        catalogue.discover_guarded("fake", opened, 5000, config)
+        catalogue.discover("fake", opened, 5000, config)
       assert tool.title == Some("Echo it")
       assert tool.annotations
         == catalogue.Annotations(

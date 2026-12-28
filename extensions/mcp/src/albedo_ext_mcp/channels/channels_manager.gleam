@@ -37,7 +37,6 @@ import albedo_ext_mcp/servers/endpoint
 import albedo_ext_mcp/servers/identity
 import albedo_ext_mcp/servers/origin.{type Origin, type Source}
 import albedo_process
-import albedo_protect
 import albedo_sdk/input
 import albedo_sdk/network_context
 import albedo_sdk/storage
@@ -234,6 +233,8 @@ type Message {
     status: channels_ledger.Status,
     detail: Option(String),
   )
+  /// A linked worker (or linked parent) exited.
+  WorkerExited(process.ExitMessage)
 }
 
 /// What the manager tells a worker.
@@ -267,6 +268,9 @@ type State {
     unoffered: Dict(Pair, String),
     /// The workers told to stop that are not yet down.
     stopping: Dict(Pair, Pid),
+    /// Per-pair crash count and earliest monotonic retry time after an
+    /// abnormal worker exit, preventing tight respawn loops.
+    crash_backoff: Dict(Pair, #(Int, Int)),
     /// Spawns a worker linked to the manager.
     spawn: fn(fn() -> Nil) -> Pid,
   )
@@ -323,6 +327,11 @@ pub fn start_spawning(
   spawn: fn(fn() -> Nil) -> Pid,
 ) -> Result(actor.Started(Nil), actor.StartError) {
   actor.new_with_initialiser(startup_timeout_ms, fn(self) {
+    process.trap_exits(True)
+    let selector =
+      process.new_selector()
+      |> process.select(self)
+      |> process.select_trapped_exits(WorkerExited)
     process.send(self, Tick)
     Ok(
       actor.initialised(State(
@@ -333,8 +342,10 @@ pub fn start_spawning(
         [],
         dict.new(),
         dict.new(),
+        dict.new(),
         spawn,
       ))
+      |> actor.selecting(selector)
       |> actor.returning(Nil),
     )
   })
@@ -360,6 +371,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       }
       actor.continue(state)
     }
+    WorkerExited(exit) -> worker_exited(state, exit)
     Tick -> {
       let workers =
         dict.filter(state.workers, fn(_, worker) {
@@ -374,6 +386,65 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   }
 }
 
+/// Isolate abnormal worker exits so one failing pair logs, reports
+/// unavailable, and backs off without killing sibling workers or the manager.
+fn worker_exited(
+  state: State,
+  exit: process.ExitMessage,
+) -> actor.Next(State, Message) {
+  let active =
+    dict.to_list(state.workers)
+    |> list.find(fn(entry) { { entry.1 }.pid == exit.pid })
+  let stopping =
+    dict.to_list(state.stopping)
+    |> list.find(fn(entry) { entry.1 == exit.pid })
+  case active, stopping, exit.reason {
+    Ok(#(pair, _)), _, process.Normal ->
+      actor.continue(
+        State(
+          ..state,
+          workers: dict.delete(state.workers, pair),
+          crash_backoff: dict.delete(state.crash_backoff, pair),
+        ),
+      )
+    Ok(#(pair, _)), _, reason -> {
+      log.error(
+        "MCP channel worker for "
+        <> { pair.1 }.server
+        <> " crashed: "
+        <> endpoint.exit_summary(reason),
+      )
+      state.seams.report(
+        pair,
+        channels_ledger.Unavailable,
+        Some("the channel listener crashed unexpectedly"),
+      )
+      let crashes = case dict.get(state.crash_backoff, pair) {
+        Ok(#(previous, _)) -> previous + 1
+        Error(Nil) -> 1
+      }
+      let retry_at =
+        now() + albedo_clock.delay_ms(endpoint.crash_backoff_ms(crashes))
+      actor.continue(
+        State(
+          ..state,
+          workers: dict.delete(state.workers, pair),
+          crash_backoff: dict.insert(state.crash_backoff, pair, #(
+            crashes,
+            retry_at,
+          )),
+        ),
+      )
+    }
+    _, Ok(#(pair, _)), _ ->
+      actor.continue(
+        State(..state, stopping: dict.delete(state.stopping, pair)),
+      )
+    Error(Nil), Error(Nil), process.Normal -> actor.continue(state)
+    Error(Nil), Error(Nil), _ -> actor.stop()
+  }
+}
+
 /// Start and stop workers for the pairs the subscriptions and settings ask
 /// for. A failed read changes nothing: live listeners stay up rather than
 /// being stopped on a guess.
@@ -383,7 +454,8 @@ fn reconcile(state: State) -> State {
     // Nothing is subscribed and nothing listens, so the settings are not
     // read at all. What was reported goes, so a pair subscribed again says
     // again why it is not listened to.
-    Ok([]), True -> State(..state, unoffered: dict.new())
+    Ok([]), True ->
+      State(..state, unoffered: dict.new(), crash_backoff: dict.new())
     Ok(pairs), _ ->
       case state.seams.config() {
         Error(_) -> state
@@ -391,8 +463,20 @@ fn reconcile(state: State) -> State {
           let refused = logged(state.refused, config.refused)
           let #(wanted, unoffered) = wanted(state.seams, config, pairs)
           report_unoffered(state, unoffered)
-          let #(workers, stopping) = apply(state, wanted)
-          State(..state, workers:, refused:, unoffered:, stopping:)
+          let crash_backoff =
+            dict.filter(state.crash_backoff, fn(pair, _) {
+              dict.has_key(wanted, pair)
+            })
+          let #(workers, stopping) =
+            apply(State(..state, crash_backoff:), wanted)
+          State(
+            ..state,
+            workers:,
+            refused:,
+            unoffered:,
+            stopping:,
+            crash_backoff:,
+          )
         }
       }
   }
@@ -507,9 +591,18 @@ fn apply(
         }
       },
     )
+  let current = now()
   let workers =
     dict.fold(wanted, kept, fn(workers, pair, want) {
-      case dict.has_key(workers, pair) || dict.has_key(stopping, pair) {
+      let backed_off = case dict.get(state.crash_backoff, pair) {
+        Ok(#(_, retry_at)) -> retry_at > current
+        Error(Nil) -> False
+      }
+      case
+        dict.has_key(workers, pair)
+        || dict.has_key(stopping, pair)
+        || backed_off
+      {
         True -> workers
         False ->
           case spawn_worker(state, pair, want) {
@@ -532,11 +625,7 @@ fn spawn_worker(
   use #(pid, wake) <- result.map(
     albedo_process.start_linked_worker(spawn, startup_timeout_ms, fn(wake) {
       let context = Context(seams, manager, pair, wake, process.new_subject())
-      let _completed =
-        albedo_protect.attempt(fn() {
-          step(context, server, debounce_ms, Waiting(0, now()))
-        })
-      Nil
+      step(context, server, debounce_ms, Waiting(0, now()))
     }),
   )
   Worker(pid, wake, Sent(server.fingerprint, debounce_ms))

@@ -10,8 +10,6 @@ import albedo_ext_mcp/client/open_failure
 import albedo_ext_mcp/oauth/oauth_targets as targets
 import albedo_http
 import albedo_http/buffered
-import albedo_model as types
-import albedo_protect
 import albedo_sdk/network_context
 import albedo_sdk/oauth
 import gleam/bit_array
@@ -535,16 +533,11 @@ fn client_metadata(client: Object) -> Result(#(String, String), Nil) {
     decode.string,
   ))
   use id <- result.try(decode_field(client, "clientId", decode.string))
-  use <- bool.guard(when: !url_allowed(endpoint), return: Error(Nil))
-  case uri.parse(endpoint), id {
-    _, "" -> Error(Nil)
-    Ok(uri.Uri(scheme: Some(scheme), host: Some(host), ..)), _ if host != "" ->
-      case string.lowercase(scheme) {
-        "https" | "http" -> Ok(#(endpoint, id))
-        _ -> Error(Nil)
-      }
-    _, _ -> Error(Nil)
-  }
+  use <- bool.guard(
+    when: !url_allowed(endpoint) || id == "",
+    return: Error(Nil),
+  )
+  Ok(#(endpoint, id))
 }
 
 /// Whether every token and the scope a token response gives fit in a
@@ -584,24 +577,25 @@ const max_error_code = 64
 /// (`open_failure.line`): its OAuth `error` code and description, or the
 /// status.
 pub fn described(what: String, status: Int, answer: Option(Dynamic)) -> String {
-  let error =
+  let error_decoder = {
+    use code <- decode.field("error", decode.string)
+    use detail <- decode.optional_field(
+      "error_description",
+      None,
+      decode.one_of(decode.map(decode.string, Some), [decode.success(None)]),
+    )
+    decode.success(#(code, detail))
+  }
+  let parsed =
     option.to_result(answer, Nil)
-    |> result.try(fn(answer) {
-      decode.run(answer, object_decoder()) |> result.replace_error(Nil)
+    |> result.try(fn(body) {
+      decode.run(body, error_decoder) |> result.replace_error(Nil)
     })
-  case
-    result.try(error, fn(answer) {
-      option.to_result(text(answer, "error"), Nil)
-    })
-  {
-    Ok(error_code) -> {
-      let detail = case
-        result.try(error, fn(answer) {
-          option.to_result(text(answer, "error_description"), Nil)
-        })
-      {
-        Ok(detail) -> ": " <> scalars.take(detail, 512)
-        Error(Nil) -> ""
+  case parsed {
+    Ok(#(error_code, detail)) -> {
+      let detail = case detail {
+        Some(text) -> ": " <> scalars.take(text, 512)
+        None -> ""
       }
       open_failure.line(
         what
@@ -631,8 +625,8 @@ const max_redirects = 3
 /// credentials; a registration or token request follows none. A redirect
 /// not followed fails with a constant reason, so a metadata location that
 /// answers one holds no usable document. Every request goes only where
-/// `oauth_targets` admits it. A fault reading the answer is a failed
-/// request, never a crash of the caller.
+/// `oauth_targets` admits it. An unreadable or truncated HTTP response is a
+/// failed request (`Error`), not a crash of the caller.
 pub fn fetch_json(
   server: targets.Server,
   method: String,
@@ -645,10 +639,7 @@ pub fn fetch_json(
     _ -> 0
   }
   let headers = [#("accept", "application/json"), ..headers]
-  albedo_protect.rescue(fn() {
-    fetched(server, method, url, headers, body, hops)
-  })
-  |> result.lazy_unwrap(fn() { Error(unreachable(url)) })
+  fetched(server, method, url, headers, body, hops)
 }
 
 fn fetched(
@@ -732,14 +723,7 @@ pub fn object_decoder() -> decode.Decoder(Object) {
 }
 
 pub fn to_dynamic(value: Object) -> Dynamic {
-  value
-  |> dict.to_list
-  |> list.map(fn(entry) { #(dynamic.string(entry.0), entry.1) })
-  |> dynamic.properties
-}
-
-pub fn encode_json(value: Dynamic) -> String {
-  types.encode_value(value) |> json.to_string
+  term.to_dynamic(value)
 }
 
 /// A field's value, or null when it is absent.
@@ -757,7 +741,7 @@ pub fn decode_field(
   decoder: decode.Decoder(a),
 ) -> Result(a, Nil) {
   dict.get(value, key)
-  |> result.try(fn(value) {
-    decode.run(value, decoder) |> result.replace_error(Nil)
+  |> result.try(fn(field) {
+    decode.run(field, decoder) |> result.replace_error(Nil)
   })
 }

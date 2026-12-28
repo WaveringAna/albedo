@@ -16,6 +16,7 @@
 
 import albedo_bytes/term
 import albedo_clock
+import albedo_env/log
 import albedo_ext_mcp/client
 import albedo_ext_mcp/client/open_failure
 import albedo_ext_mcp/oauth/oauth_discovery as discovery
@@ -37,6 +38,9 @@ import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
+import gleam/erlang/atom
+import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -906,10 +910,8 @@ fn registered(plan: Plan, redirect: String) -> Result(Registered, Failure) {
         })
         |> option.then(fn(registration) {
           case
-            protocol.field(registration, "issuer")
-            == dynamic.string(plan.issuer)
-            && protocol.field(registration, "redirectUri")
-            == dynamic.string(redirect)
+            protocol.text(registration, "issuer") == Some(plan.issuer)
+            && protocol.text(registration, "redirectUri") == Some(redirect)
           {
             True -> Some(registration)
             False -> None
@@ -940,25 +942,21 @@ fn register(
   redirect: String,
 ) -> Result(Registered, Failure) {
   let request = [
-    #("client_name", dynamic.string("albedo")),
-    #("redirect_uris", dynamic.list([dynamic.string(redirect)])),
+    #("client_name", json.string("albedo")),
+    #("redirect_uris", json.array([redirect], json.string)),
     #(
       "grant_types",
-      dynamic.list([
-        dynamic.string("authorization_code"),
-        dynamic.string("refresh_token"),
-      ]),
+      json.array(["authorization_code", "refresh_token"], json.string),
     ),
-    #("response_types", dynamic.list([dynamic.string("code")])),
-    #("token_endpoint_auth_method", dynamic.string("none")),
-    #("application_type", dynamic.string("native")),
+    #("response_types", json.array(["code"], json.string)),
+    #("token_endpoint_auth_method", json.string("none")),
+    #("application_type", json.string("native")),
   ]
   let request = case plan.scope {
-    Some(scope) -> [#("scope", dynamic.string(scope)), ..request]
+    Some(scope) -> [#("scope", json.string(scope)), ..request]
     None -> request
   }
-  let body =
-    request |> dict.from_list |> protocol.to_dynamic |> protocol.encode_json
+  let body = json.object(request) |> json.to_string
   case
     protocol.fetch_json(
       plan.server,
@@ -1135,11 +1133,12 @@ pub fn issuer(plan: Plan) -> oauth.Issuer {
 }
 
 fn promised(plan: Plan) -> Bool {
-  protocol.field(
+  protocol.decode_field(
     plan.metadata,
     "authorization_response_iss_parameter_supported",
+    decode.bool,
   )
-  == dynamic.bool(True)
+  == Ok(True)
 }
 
 /// The account a stored credential names: one per server, so a new sign-in
@@ -1270,9 +1269,60 @@ fn answer(
   generic: String,
   run: fn() -> Result(a, Failure),
 ) -> Result(a, String) {
-  case albedo_protect.attempt(run) {
+  case albedo_protect.rescue(run) {
     Ok(Ok(value)) -> Ok(value)
     Ok(Error(Failed(reason))) -> Error(reason)
-    Ok(Error(Broken)) | Error(_) -> Error(generic)
+    Ok(Error(Broken)) -> Error(generic)
+    Error(crash) -> {
+      log.error(
+        "MCP OAuth error ("
+        <> generic
+        <> "): "
+        <> atom.to_string(crash.class)
+        <> ": "
+        <> crash_summary(crash.reason),
+      )
+      Error(generic)
+    }
   }
+}
+
+/// A secret-safe summary of an exception reason without formatting match values.
+fn crash_summary(reason: Dynamic) -> String {
+  let gleam_error = {
+    use kind <- decode.field(
+      atom.to_dynamic(atom.create("gleam_error")),
+      atom.decoder(),
+    )
+    use module <- decode.optional_field(
+      atom.to_dynamic(atom.create("module")),
+      "",
+      decode.string,
+    )
+    use function <- decode.optional_field(
+      atom.to_dynamic(atom.create("function")),
+      "",
+      decode.string,
+    )
+    use line <- decode.optional_field(
+      atom.to_dynamic(atom.create("line")),
+      0,
+      decode.int,
+    )
+    decode.success(
+      atom.to_string(kind)
+      <> " in "
+      <> module
+      <> ":"
+      <> function
+      <> ":"
+      <> int.to_string(line),
+    )
+  }
+  let tag =
+    decode.one_of(decode.map(atom.decoder(), atom.to_string), [
+      decode.at([0], decode.map(atom.decoder(), atom.to_string)),
+    ])
+  decode.run(reason, decode.one_of(gleam_error, [tag]))
+  |> result.unwrap("unexpected exception")
 }

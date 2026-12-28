@@ -3,7 +3,9 @@
 //// the composition adopts it from the runtime and closes it when the
 //// contribution closes. See extensions/mcp/README.md.
 
+import albedo_bytes/term
 import albedo_clock
+import albedo_env/log
 import albedo_ext_mcp/catalog/catalogue
 import albedo_ext_mcp/catalog/dispatch
 import albedo_ext_mcp/client
@@ -26,9 +28,10 @@ import albedo_sdk/network_context
 import albedo_sdk/settings
 import albedo_sdk/worker
 import gleam/bool
-import gleam/dict
+import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
+import gleam/erlang/atom
 import gleam/erlang/process
 import gleam/int
 import gleam/json
@@ -85,7 +88,7 @@ const close_slack_ms = 500
 /// once and dials in the background; one without connects here, since
 /// nothing else can say what it offers.
 pub fn prepare(
-  config: String,
+  config: servers.Config,
   preferences: fn() -> Result(capabilities.Preferences, String),
   lookup: Lookup,
   save: preparation.Save,
@@ -93,10 +96,9 @@ pub fn prepare(
   session: Option(client.Identity),
 ) -> Result(Bundle, String) {
   use <- guarded(invalid_configuration)
-  use #(candidates, retry) <- result.try(
-    servers.configured_candidates(config)
-    |> result.replace_error(invalid_configuration),
-  )
+  let candidates =
+    dict.to_list(config.servers)
+    |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
   // No configured server chooses among nothing, so it reads no preferences.
   use preferences <- result.try(case candidates {
     [] -> Ok(capabilities.unscoped())
@@ -117,7 +119,7 @@ pub fn prepare(
   finish(
     joined,
     offline,
-    retry,
+    config.retry_ms,
     "Configured MCP servers",
     dispatch.settings_advice(),
     owner,
@@ -292,12 +294,25 @@ pub fn check_candidate(
   }
 }
 
-/// A crash anywhere in preparation is the preparation's invalid message.
+/// Outer host-isolation boundary for preparation: logs a secret-safe summary
+/// of any unexpected crash instead of silently hiding its reason.
 fn guarded(
   message: String,
   run: fn() -> Result(value, String),
 ) -> Result(value, String) {
-  albedo_protect.attempt(run) |> result.unwrap(Error(message))
+  case albedo_protect.rescue(run) {
+    Ok(result) -> result
+    Error(crash) -> {
+      log.error(
+        message
+        <> ": "
+        <> atom.to_string(crash.class)
+        <> ": "
+        <> endpoint.crash_summary(crash.reason),
+      )
+      Error(message)
+    }
+  }
 }
 
 fn configured_join(
@@ -308,19 +323,14 @@ fn configured_join(
   session: Option(client.Identity),
   seams: Seams,
 ) -> Result(Joined, preparation.Failure) {
-  let joined =
-    albedo_protect.attempt(fn() {
-      case servers.valid_name(name) {
-        False -> Error(preparation.Invalid("MCP server name is invalid"))
-        True ->
-          case secrets.server(name) {
-            Error(reason) -> Error(preparation.Invalid(reason))
-            Ok(secrets) ->
-              join(name, config, secrets, cache, owners, session, seams)
-          }
-      }
-    })
-  result.unwrap(joined, Error(preparation.Invalid(invalid_configuration)))
+  use <- bool.guard(
+    when: !servers.valid_name(name),
+    return: Error(preparation.Invalid("MCP server name is invalid")),
+  )
+  case secrets.server(name) {
+    Error(reason) -> Error(preparation.Invalid(reason))
+    Ok(secrets) -> join(name, config, secrets, cache, owners, session, seams)
+  }
 }
 
 /// A joined server is its catalogue and how its connector starts: from the
@@ -343,10 +353,7 @@ fn join(
       }
     })
   }
-  albedo_protect.attempt(fn() {
-    preparation.join(name, config, secrets, cache, owners, connect)
-  })
-  |> result.unwrap(Error(preparation.Invalid(invalid_configuration)))
+  preparation.join(name, config, secrets, cache, owners, connect)
 }
 
 /// The bundle of `joined`, with a watcher that asks `probe(name, config)`
@@ -377,22 +384,19 @@ fn finish(
       let link = fn(server: Joined) {
         let #(name, config, secrets, found, start) = server
         let limit = dict.get(described.limits, name) |> result.unwrap(0)
-        albedo_protect.attempt(fn() {
-          seams.before_link(name)
-          connection.start(
-            name,
-            config,
-            secrets,
-            found,
-            limit,
-            start,
-            watcher,
-            owner,
-            session,
-            seams,
-          )
-        })
-        |> result.unwrap(Error(Nil))
+        seams.before_link(name)
+        connection.start(
+          name,
+          config,
+          secrets,
+          found,
+          limit,
+          start,
+          watcher,
+          owner,
+          session,
+          seams,
+        )
         |> result.replace_error("MCP connector did not start")
       }
       let close_links = fn(links) { close(Closer(links, watcher)) }
@@ -726,30 +730,27 @@ pub fn close(closer: Closer) -> Nil {
   worker.close_all(handles(closer), endpoint.close_ms + close_slack_ms)
 }
 
-/// A call's answer: the server's result as JSON, the operation called, and
+/// A call's answer: the server's decoded result, the operation called, and
 /// whether the server speaks a revision before 2026-07-28, which returns
 /// `structuredContent` as a JSON object (2025-11-25
 /// server/tools#structured-content).
 pub type Called {
-  Called(result: String, operation: catalogue.Operation, legacy: Bool)
+  Called(result: Dynamic, operation: catalogue.Operation, legacy: Bool)
 }
 
-/// Calls the operation `name` means with `arguments`, a JSON object's text.
+/// Calls the operation `name` means with `arguments`, a validated object map.
 /// `key` lets the caller `cancel` the call while it runs, and the progress its
 /// server reports goes to `forward`, at most once a second
 /// (`client_progress.report_gap_ms`).
 pub fn call(
   served: Servers,
   name: String,
-  arguments: String,
+  arguments: Dict(String, Dynamic),
   key: String,
   forward: fn(progress.Progress) -> Nil,
 ) -> Result(Called, #(String, String)) {
   use #(operation, link) <- result.try(resolve(served, name))
-  albedo_protect.attempt(fn() {
-    call_link(link, operation, arguments, key, forward, served.advice)
-  })
-  |> result.unwrap(Error("MCP request failed before dispatch"))
+  call_link(link, operation, arguments, key, forward, served.advice)
   |> result.map(fn(answer) { Called(answer.0, operation, answer.1) })
   |> result.map_error(fn(message) { #("mcp", message) })
 }
@@ -772,47 +773,42 @@ pub fn cancel(served: Servers, name: String, key: String) -> Bool {
   }
 }
 
-/// The server's result as JSON, and whether the server is legacy (`Called`).
+/// The server's result and whether the server is legacy (`Called`).
 fn call_link(
   link: Link,
   operation: catalogue.Operation,
-  arguments: String,
+  arguments: Dict(String, Dynamic),
   key: String,
   forward: fn(progress.Progress) -> Nil,
   advice: dispatch.Advice,
-) -> Result(#(String, Bool), String) {
+) -> Result(#(Dynamic, Bool), String) {
   let name = connection.name(link)
-  let decoded =
-    json.parse(arguments, decode.dynamic)
-    |> result.replace_error(Nil)
-    |> result.try(fn(value) {
-      decode.run(value, decode.dict(decode.dynamic, decode.dynamic))
-      |> result.replace(value)
-      |> result.replace_error(Nil)
-    })
-  case decoded {
-    Error(Nil) -> Error("MCP request failed before dispatch")
-    Ok(arguments) ->
-      case connection.request(link) {
-        connection.Available(server) ->
-          case timed_dispatch(operation, server, arguments, key, forward) {
-            Ok(value) ->
-              dispatch.encode_result(value)
-              |> result.map(fn(text) { #(text, !client.modern(server.client)) })
-            Error(client.Timeout) ->
-              Error(
-                "MCP request timed out; outcome unknown. Inspect effects before any retry.",
-              )
-            Error(client.Unauthorized(reason)) ->
-              Error(advice.call(name, reason))
-            Error(_) ->
-              Error(
-                "MCP request failed; outcome unknown. Inspect effects before any retry.",
-              )
-          }
-        connection.NeedsSignIn(reason) -> Error(advice.call(name, reason))
-        connection.Unavailable -> Error(dispatch.unavailable(name))
+  case connection.request(link) {
+    connection.Available(server) ->
+      case
+        timed_dispatch(
+          operation,
+          server,
+          term.to_dynamic(arguments),
+          key,
+          forward,
+        )
+      {
+        Ok(value) ->
+          dispatch.check_result(value)
+          |> result.map(fn(result) { #(result, !client.modern(server.client)) })
+        Error(client.Timeout) ->
+          Error(
+            "MCP request timed out; outcome unknown. Inspect effects before any retry.",
+          )
+        Error(client.Unauthorized(reason)) -> Error(advice.call(name, reason))
+        Error(_) ->
+          Error(
+            "MCP request failed; outcome unknown. Inspect effects before any retry.",
+          )
       }
+    connection.NeedsSignIn(reason) -> Error(advice.call(name, reason))
+    connection.Unavailable -> Error(dispatch.unavailable(name))
   }
 }
 
@@ -869,10 +865,7 @@ fn timed_dispatch(
   let reporting = client_progress.Reporting(ceiling:, key:, report:)
   let worker =
     network_context.spawn_unlinked(fn() {
-      albedo_protect.attempt(fn() {
-        dispatch.dispatch(operation, server.client, arguments, reporting)
-      })
-      |> result.unwrap(Error(lost))
+      dispatch.dispatch(operation, server.client, arguments, reporting)
       |> process.send(results, _)
     })
   let monitor = process.monitor(worker)

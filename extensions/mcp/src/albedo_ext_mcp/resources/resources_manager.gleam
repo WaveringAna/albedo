@@ -46,7 +46,6 @@ import albedo_ext_mcp/servers/endpoint
 import albedo_ext_mcp/servers/identity
 import albedo_ext_mcp/servers/origin.{type Origin, type Source}
 import albedo_process
-import albedo_protect
 import albedo_sdk/input
 import albedo_sdk/network_context
 import albedo_sdk/storage
@@ -228,6 +227,8 @@ type Message {
     status: Status,
     detail: Option(String),
   )
+  /// A linked worker (or linked parent) exited.
+  WorkerExited(process.ExitMessage)
 }
 
 /// What the manager tells a worker.
@@ -258,6 +259,9 @@ type State {
     refused: Dict(Origin, #(List(String), String)),
     /// The workers told to stop that are not yet down.
     stopping: Dict(Origin, Pid),
+    /// Per-server crash count and earliest monotonic retry time after an
+    /// abnormal worker exit, preventing tight respawn loops.
+    crash_backoff: Dict(Origin, #(Int, Int)),
   )
 }
 
@@ -322,6 +326,11 @@ type Wait {
 
 pub fn start(seams: Seams) -> Result(actor.Started(Nil), actor.StartError) {
   actor.new_with_initialiser(startup_timeout_ms, fn(self) {
+    process.trap_exits(True)
+    let selector =
+      process.new_selector()
+      |> process.select(self)
+      |> process.select_trapped_exits(WorkerExited)
     process.send(self, Tick)
     Ok(
       actor.initialised(State(
@@ -331,7 +340,9 @@ pub fn start(seams: Seams) -> Result(actor.Started(Nil), actor.StartError) {
         leases.new(max_network_leases),
         dict.new(),
         dict.new(),
+        dict.new(),
       ))
+      |> actor.selecting(selector)
       |> actor.returning(Nil),
     )
   })
@@ -357,6 +368,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       }
       actor.continue(state)
     }
+    WorkerExited(exit) -> worker_exited(state, exit)
     Tick -> {
       let workers =
         dict.filter(state.workers, fn(_, worker) {
@@ -371,6 +383,66 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
   }
 }
 
+/// Isolate abnormal worker exits so one failing server logs, reports
+/// unavailable, and backs off without killing sibling workers or the manager.
+fn worker_exited(
+  state: State,
+  exit: process.ExitMessage,
+) -> actor.Next(State, Message) {
+  let active =
+    dict.to_list(state.workers)
+    |> list.find(fn(entry) { { entry.1 }.pid == exit.pid })
+  let stopping =
+    dict.to_list(state.stopping)
+    |> list.find(fn(entry) { entry.1 == exit.pid })
+  case active, stopping, exit.reason {
+    Ok(#(server, _)), _, process.Normal ->
+      actor.continue(
+        State(
+          ..state,
+          workers: dict.delete(state.workers, server),
+          crash_backoff: dict.delete(state.crash_backoff, server),
+        ),
+      )
+    Ok(#(server, worker)), _, reason -> {
+      log.error(
+        "MCP resource worker for "
+        <> server.server
+        <> " crashed: "
+        <> endpoint.exit_summary(reason),
+      )
+      state.seams.report(
+        server,
+        worker.sent.uris,
+        channels_ledger.Unavailable,
+        Some("the resource listener crashed unexpectedly"),
+      )
+      let crashes = case dict.get(state.crash_backoff, server) {
+        Ok(#(previous, _)) -> previous + 1
+        Error(Nil) -> 1
+      }
+      let retry_at =
+        now() + albedo_clock.delay_ms(endpoint.crash_backoff_ms(crashes))
+      actor.continue(
+        State(
+          ..state,
+          workers: dict.delete(state.workers, server),
+          crash_backoff: dict.insert(state.crash_backoff, server, #(
+            crashes,
+            retry_at,
+          )),
+        ),
+      )
+    }
+    _, Ok(#(server, _)), _ ->
+      actor.continue(
+        State(..state, stopping: dict.delete(state.stopping, server)),
+      )
+    Error(Nil), Error(Nil), process.Normal -> actor.continue(state)
+    Error(Nil), Error(Nil), _ -> actor.stop()
+  }
+}
+
 /// Start and stop workers for the servers the subscriptions ask for. A
 /// failed read changes nothing: live listeners stay up rather than being
 /// stopped on a guess.
@@ -379,7 +451,8 @@ fn reconcile(state: State) -> State {
     Error(_), _ -> state
     // What was reported goes, so a server watched again says again why it is
     // not listened to.
-    Ok([]), True -> State(..state, refused: dict.new())
+    Ok([]), True ->
+      State(..state, refused: dict.new(), crash_backoff: dict.new())
     Ok(watches), _ -> {
       let #(wanted, refused) =
         watched(state.seams, watches)
@@ -406,8 +479,13 @@ fn reconcile(state: State) -> State {
             )
         }
       })
-      let #(workers, stopping) = apply(state, dict.from_list(wanted))
-      State(..state, workers:, refused:, stopping:)
+      let wanted = dict.from_list(wanted)
+      let crash_backoff =
+        dict.filter(state.crash_backoff, fn(server, _) {
+          dict.has_key(wanted, server)
+        })
+      let #(workers, stopping) = apply(State(..state, crash_backoff:), wanted)
+      State(..state, workers:, refused:, stopping:, crash_backoff:)
     }
   }
 }
@@ -474,9 +552,18 @@ fn apply(
         }
       },
     )
+  let current = now()
   let workers =
     dict.fold(wanted, kept, fn(workers, server, want) {
-      case dict.has_key(workers, server) || dict.has_key(stopping, server) {
+      let backed_off = case dict.get(state.crash_backoff, server) {
+        Ok(#(_, retry_at)) -> retry_at > current
+        Error(Nil) -> False
+      }
+      case
+        dict.has_key(workers, server)
+        || dict.has_key(stopping, server)
+        || backed_off
+      {
         True -> workers
         False ->
           case spawn_worker(state, server, want) {
@@ -502,11 +589,7 @@ fn spawn_worker(
       startup_timeout_ms,
       fn(wake) {
         let context = Context(seams, manager, server, wake)
-        let _completed =
-          albedo_protect.attempt(fn() {
-            step(context, config, uris, Waiting(0, now()))
-          })
-        Nil
+        step(context, config, uris, Waiting(0, now()))
       },
     ),
   )

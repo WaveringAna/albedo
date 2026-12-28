@@ -42,6 +42,206 @@ const default_max_call_ms = 3_600_000
 
 const default_retry_ms = 30_000
 
+/// A stdio `env` or HTTP `headers` value: a literal string, or the name of a
+/// daemon environment variable that `transport` reads at connect time.
+pub type EnvValue {
+  Literal(value: String)
+  EnvRef(name: String)
+}
+
+pub type Transport {
+  Stdio(
+    command: String,
+    arguments: List(String),
+    cwd: Option(String),
+    environment: Dict(String, EnvValue),
+  )
+  /// A server at the unix socket `path`, with no program behind it.
+  Socket(path: String)
+  Http(
+    url: String,
+    headers: Dict(String, EnvValue),
+    bearer_token_env_var: Option(String),
+    oauth: Bool,
+  )
+}
+
+pub type Server {
+  Server(
+    transport: Transport,
+    enabled: Bool,
+    enabled_tools: Option(List(String)),
+    disabled_tools: List(String),
+    channel: Bool,
+    startup_timeout_ms: Int,
+    call_timeout_ms: Int,
+    /// None when the settings name no ceiling, so `servers` applies its
+    /// default and a server saved before the setting keeps its fingerprint.
+    max_call_timeout_ms: Option(Int),
+  )
+}
+
+pub type Config {
+  Config(servers: Dict(String, Server), retry_ms: Int)
+}
+
+/// Decodes one configured server from the `mcp.servers` settings map.
+pub fn server_decoder() -> decode.Decoder(Server) {
+  use kind <- decode.field("type", decode.string)
+  use enabled <- decode.optional_field("enabled", True, decode.bool)
+  use enabled_tools <- decode.optional_field(
+    "enabledTools",
+    None,
+    decode.optional(decode.list(decode.string)),
+  )
+  use disabled_tools <- decode.optional_field(
+    "disabledTools",
+    [],
+    decode.list(decode.string),
+  )
+  use channel <- decode.optional_field("channel", False, decode.bool)
+  use startup <- decode.optional_field(
+    "startupTimeoutMs",
+    default_startup_ms,
+    positive_ms_decoder(),
+  )
+  use call <- decode.optional_field(
+    "callTimeoutMs",
+    default_call_ms,
+    positive_ms_decoder(),
+  )
+  use max_call <- decode.optional_field(
+    "maxCallTimeoutMs",
+    None,
+    decode.optional(positive_ms_decoder()),
+  )
+  let transport_decoder = case kind {
+    "stdio" -> {
+      use command <- decode.field("command", decode.string)
+      use arguments <- decode.optional_field(
+        "args",
+        [],
+        decode.list(decode.string),
+      )
+      use cwd <- decode.optional_field(
+        "cwd",
+        None,
+        decode.optional(decode.string),
+      )
+      use environment <- decode.optional_field(
+        "env",
+        dict.new(),
+        decode.dict(decode.string, saved_env_value_decoder()),
+      )
+      decode.success(Stdio(command, arguments, cwd, environment))
+    }
+    "socket" -> {
+      use path <- decode.field("socket", decode.string)
+      decode.success(Socket(path))
+    }
+    "http" -> {
+      use url <- decode.field("url", decode.string)
+      use headers <- decode.optional_field(
+        "headers",
+        dict.new(),
+        decode.dict(decode.string, saved_env_value_decoder()),
+      )
+      use bearer <- decode.optional_field(
+        "bearerTokenEnvVar",
+        None,
+        decode.optional(decode.string),
+      )
+      use oauth <- decode.optional_field("oauth", True, decode.bool)
+      decode.success(Http(url, headers, bearer, oauth))
+    }
+    _ -> decode.failure(Stdio("", [], None, dict.new()), "MCP transport type")
+  }
+  use transport <- decode.then(transport_decoder)
+  let server =
+    Server(
+      transport,
+      enabled,
+      enabled_tools,
+      disabled_tools,
+      channel,
+      startup,
+      call,
+      max_call,
+    )
+  case option.unwrap(max_call, call) >= call {
+    True -> decode.success(server)
+    False -> decode.failure(server, "positive MCP timeouts")
+  }
+}
+
+/// Converts a typed configured server to the Dynamic map shape that
+/// `fingerprint`, `transport`, `timeouts`, and `catalogue` expect, matching
+/// the JSON field layout and optional-key omission so saved fingerprints stay
+/// stable.
+pub fn to_dynamic(server: Server) -> Dynamic {
+  let common = [
+    #("enabled", dynamic.bool(server.enabled)),
+    #(
+      "disabledTools",
+      dynamic.list(list.map(server.disabled_tools, dynamic.string)),
+    ),
+    #("channel", dynamic.bool(server.channel)),
+    #("startupTimeoutMs", dynamic.int(server.startup_timeout_ms)),
+    #("callTimeoutMs", dynamic.int(server.call_timeout_ms)),
+  ]
+  let common = case server.enabled_tools {
+    None -> common
+    Some(values) -> [
+      #("enabledTools", dynamic.list(list.map(values, dynamic.string))),
+      ..common
+    ]
+  }
+  let common = case server.max_call_timeout_ms {
+    None -> common
+    Some(ms) -> [#("maxCallTimeoutMs", dynamic.int(ms)), ..common]
+  }
+  let encode_env = fn(values: Dict(String, EnvValue)) {
+    dict.to_list(values)
+    |> list.map(fn(entry) {
+      #(entry.0, case entry.1 {
+        Literal(value) -> dynamic.string(value)
+        EnvRef(name) -> properties([#("env", dynamic.string(name))])
+      })
+    })
+    |> properties
+  }
+  let nullable = fn(value) {
+    case value {
+      Some(text) -> dynamic.string(text)
+      None -> term.json_null()
+    }
+  }
+  case server.transport {
+    Stdio(command, arguments, cwd, environment) -> [
+      #("type", dynamic.string("stdio")),
+      #("command", dynamic.string(command)),
+      #("args", dynamic.list(list.map(arguments, dynamic.string))),
+      #("cwd", nullable(cwd)),
+      #("env", encode_env(environment)),
+      ..common
+    ]
+    Socket(path) -> [
+      #("type", dynamic.string("socket")),
+      #("socket", dynamic.string(path)),
+      ..common
+    ]
+    Http(url, headers, bearer, oauth) -> [
+      #("type", dynamic.string("http")),
+      #("url", dynamic.string(url)),
+      #("headers", encode_env(headers)),
+      #("bearerTokenEnvVar", nullable(bearer)),
+      #("oauth", dynamic.bool(oauth)),
+      ..common
+    ]
+  }
+  |> properties
+}
+
 /// The probe interval of servers whose settings name none, such as an
 /// editor's.
 pub fn default_retry() -> Int {
@@ -79,33 +279,36 @@ pub fn valid_name(name: String) -> Bool {
 }
 
 /// A timeout or retry in milliseconds: a whole number from 1 to 3,600,000.
-fn positive_ms(value: Dynamic) -> Result(Int, Nil) {
-  case decode.run(value, decode.int) {
-    Ok(ms) if ms > 0 && ms <= 3_600_000 -> Ok(ms)
-    _ -> Error(Nil)
+fn positive_ms_decoder() -> decode.Decoder(Int) {
+  use ms <- decode.then(decode.int)
+  case ms > 0 && ms <= 3_600_000 {
+    True -> decode.success(ms)
+    False -> decode.failure(ms, "positive milliseconds")
   }
 }
 
 /// The startup and call timeouts of a server's configuration.
 pub fn timeouts(config: Dynamic) -> Result(#(Int, Int), Nil) {
-  use startup <- result.try(
-    positive_ms(member(
-      config,
+  let decoder = {
+    use startup <- decode.optional_field(
       "startupTimeoutMs",
-      dynamic.int(default_startup_ms),
-    )),
-  )
-  use call <- result.try(
-    positive_ms(member(config, "callTimeoutMs", dynamic.int(default_call_ms))),
-  )
-  Ok(#(startup, call))
+      default_startup_ms,
+      positive_ms_decoder(),
+    )
+    use call <- decode.optional_field(
+      "callTimeoutMs",
+      default_call_ms,
+      positive_ms_decoder(),
+    )
+    decode.success(#(startup, call))
+  }
+  decode.run(config, decoder) |> result.replace_error(Nil)
 }
 
 /// The longest a call to a server may run while it reports progress: its
 /// `maxCallTimeoutMs`, or the default when the settings name none.
 pub fn call_ceiling(config: Dynamic) -> Int {
-  member(config, "maxCallTimeoutMs", dynamic.int(default_max_call_ms))
-  |> positive_ms
+  decode.run(config, decode.at(["maxCallTimeoutMs"], positive_ms_decoder()))
   |> result.unwrap(default_max_call_ms)
 }
 
@@ -138,12 +341,13 @@ pub fn fingerprint(
   config: Dynamic,
   secrets: Dynamic,
 ) -> Result(String, String) {
+  let any_map = decode.dict(decode.dynamic, decode.dynamic)
   use config <- result.try(
-    decode.run(config, native_map())
+    decode.run(config, any_map)
     |> result.replace_error("MCP server entry must be an object"),
   )
   use secrets <- result.try(
-    decode.run(secrets, native_map())
+    decode.run(secrets, any_map)
     |> result.replace_error("MCP server entry must be an object"),
   )
   let server =
@@ -151,11 +355,11 @@ pub fn fingerprint(
     |> dict.delete(dynamic.string("tools"))
     |> dict.delete(dynamic.string("channel"))
     |> dict.delete(dynamic.string("protocolVersion"))
-    |> from_map
+    |> term.to_dynamic
   let stable =
     dict.delete(secrets, dynamic.string("oauth"))
     |> without_binding
-    |> from_map
+    |> term.to_dynamic
   term_codec.encode_deterministic(#(server, stable))
   |> digest.sha256
   |> digest.hex
@@ -168,18 +372,25 @@ pub fn fingerprint(
 fn without_binding(secrets: Dict(Dynamic, Dynamic)) -> Dict(Dynamic, Dynamic) {
   let key = dynamic.string("oauthClient")
   let issuer = dynamic.string("issuer")
-  case dict.get(secrets, key) |> result.try(client_fields) {
+  case
+    dict.get(secrets, key)
+    |> result.try(fn(value) {
+      decode.run(value, decode.dict(decode.dynamic, decode.dynamic))
+      |> result.replace_error(Nil)
+    })
+  {
     Ok(client) ->
       case dict.has_key(client, issuer) {
-        True -> dict.insert(secrets, key, from_map(dict.delete(client, issuer)))
+        True ->
+          dict.insert(
+            secrets,
+            key,
+            term.to_dynamic(dict.delete(client, issuer)),
+          )
         False -> secrets
       }
     Error(Nil) -> secrets
   }
-}
-
-fn client_fields(client: Dynamic) -> Result(Dict(Dynamic, Dynamic), Nil) {
-  decode.run(client, native_map()) |> result.replace_error(Nil)
 }
 
 /// Checks saved transport references and a secrets patch without resolving
@@ -190,190 +401,174 @@ pub fn validate_settings(
   secret: Dynamic,
 ) -> Result(Nil, String) {
   {
-    use <- check(valid_name(name))
+    use <- bool.guard(when: !valid_name(name), return: Error(Nil))
     use _ <- result.try(case server {
       None -> Ok(Nil)
-      Some(config) -> validate_server(config)
+      Some(config) ->
+        decode.run(config, validate_server_decoder())
+        |> result.replace_error(Nil)
     })
-    use secret <- result.try(object(secret))
+    use secret <- result.try(
+      decode.run(secret, decode.dict(decode.string, decode.dynamic))
+      |> result.replace_error(Nil),
+    )
     dict.to_list(secret)
     |> list.try_each(fn(entry) { validate_secret(entry.0, entry.1) })
   }
   |> result.replace_error(invalid_settings)
 }
 
-fn validate_server(config: Dynamic) -> Result(Nil, Nil) {
-  use fields <- result.try(object(config))
-  let get = fn(key, default) { dict.get(fields, key) |> result.unwrap(default) }
-  use _ <- result.try(
-    decode.run(get("enabled", dynamic.bool(True)), decode.bool)
-    |> result.replace_error(Nil),
+fn validate_server_decoder() -> decode.Decoder(Nil) {
+  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
+  use server <- decode.then(server_decoder())
+  use oauth <- decode.optional_field("oauth", True, decode.bool)
+  use _ <- decode.optional_field("args", [], decode.list(decode.string))
+  use pin <- decode.optional_field(
+    "protocolVersion",
+    None,
+    decode.optional(decode.string),
   )
-  // A server may ask for its Claude Code channel, which keeps a listener of
-  // its own; it is off unless the saved settings say otherwise.
-  use _ <- result.try(
-    decode.run(get("channel", dynamic.bool(False)), decode.bool)
-    |> result.replace_error(Nil),
+  use bearer <- decode.optional_field(
+    "bearerTokenEnvVar",
+    None,
+    decode.optional(decode.string),
   )
-  use oauth <- result.try(
-    decode.run(get("oauth", dynamic.bool(True)), decode.bool)
-    |> result.replace_error(Nil),
+  use headers <- decode.optional_field(
+    "headers",
+    dict.new(),
+    decode.dict(decode.string, env_value_decoder()),
   )
-  let timeout = fn(key, default) { positive_ms(get(key, dynamic.int(default))) }
-  use _ <- result.try(timeout("startupTimeoutMs", default_startup_ms))
-  use call <- result.try(timeout("callTimeoutMs", default_call_ms))
-  let ceiling_value = get("maxCallTimeoutMs", term.json_null())
-  let ceiling_result = case ceiling_value == term.json_null() {
-    True -> Ok(default_max_call_ms)
-    False -> timeout("maxCallTimeoutMs", default_max_call_ms)
-  }
-  use ceiling <- result.try(ceiling_result)
-  // A call's ceiling may not end it before its own idle wait would.
-  use <- check(ceiling >= call)
-  use _ <- result.try(
-    list.try_each(["args", "enabledTools", "disabledTools"], fn(key) {
-      let value = get(key, dynamic.list([]))
-      case key == "enabledTools" && value == term.json_null() {
-        True -> Ok(Nil)
-        False -> strings(value) |> result.replace(Nil)
-      }
-    }),
+  use env <- decode.optional_field(
+    "env",
+    dict.new(),
+    decode.dict(decode.string, env_value_decoder()),
   )
-  use _ <- result.try(validate_transport(fields, oauth))
-  use _ <- result.try(validate_references(get))
-  use _ <- result.try(validate_pin(get("protocolVersion", term.json_null())))
-  let variable = get("bearerTokenEnvVar", term.json_null())
-  case variable == term.json_null() {
-    True -> Ok(Nil)
-    False -> {
-      use name <- result.try(text(variable))
-      check(valid_env_name(name), fn() { Ok(Nil) })
-    }
+  let valid =
+    valid_transport(fields, server.transport, oauth, pin)
+    && option.map(pin, list.contains(oauth_discovery.origin_sign_in_versions, _))
+    != Some(False)
+    && option.map(bearer, valid_env_name) != Some(False)
+    && valid_references("headers", headers)
+    && valid_references("env", env)
+  case valid {
+    True -> decode.success(Nil)
+    False -> decode.failure(Nil, "valid MCP server")
   }
 }
 
-fn validate_transport(
-  fields: dict.Dict(String, Dynamic),
+fn valid_transport(
+  fields: Dict(String, Dynamic),
+  transport: Transport,
   oauth: Bool,
-) -> Result(Nil, Nil) {
-  let get = fn(key, default) { dict.get(fields, key) |> result.unwrap(default) }
-  case text(get("type", term.json_null())) {
-    Ok("http") -> {
-      use <- check(
-        oauth || get("protocolVersion", term.json_null()) == term.json_null(),
-      )
-      use url <- result.try(text(get("url", term.json_null())))
-      check(oauth.plain_url(url), fn() {
-        unreferenced(fields, ["command", "socket"])
-      })
-    }
-    Ok("stdio") -> {
-      use <- check(oauth)
-      use <- check(get("protocolVersion", term.json_null()) == term.json_null())
-      use command <- result.try(text(get("command", term.json_null())))
-      check(command != "", fn() { unreferenced(fields, ["url", "socket"]) })
-    }
-    Ok("socket") -> {
-      use <- check(oauth)
-      use <- check(get("protocolVersion", term.json_null()) == term.json_null())
-      use path <- result.try(text(get("socket", term.json_null())))
-      check(socket_allowed(path), fn() {
-        unreferenced(fields, ["command", "url"])
-      })
-    }
-    _ -> Error(Nil)
+  pin: Option(String),
+) -> Bool {
+  case transport {
+    Http(url:, ..) ->
+      { oauth || pin == None }
+      && oauth.plain_url(url)
+      && unreferenced(fields, ["command", "socket"])
+    Stdio(command:, ..) ->
+      valid_local_transport(fields, oauth, pin, command != "", ["url", "socket"])
+    Socket(path:) ->
+      valid_local_transport(fields, oauth, pin, socket_allowed(path), [
+        "command",
+        "url",
+      ])
   }
 }
 
-/// The protocol version a server's settings pin, for a server whose sign-in
-/// cannot learn it: only one that signs in at its origin.
-fn validate_pin(pinned: Dynamic) -> Result(Nil, Nil) {
-  use <- bool.guard(when: pinned == term.json_null(), return: Ok(Nil))
-  use pinned <- result.try(text(pinned))
-  check(list.contains(oauth_discovery.origin_sign_in_versions, pinned), fn() {
-    Ok(Nil)
-  })
+fn valid_local_transport(
+  fields: Dict(String, Dynamic),
+  oauth: Bool,
+  pin: Option(String),
+  target_ok: Bool,
+  others: List(String),
+) -> Bool {
+  oauth && pin == None && target_ok && unreferenced(fields, others)
 }
 
-fn validate_references(
-  get: fn(String, Dynamic) -> Dynamic,
-) -> Result(Nil, Nil) {
-  list.try_each(["headers", "env"], fn(field) {
-    use references <- result.try(object(get(field, dynamic.properties([]))))
-    dict.to_list(references)
-    |> list.try_each(fn(entry) {
-      let #(target, reference) = entry
-      use <- check(valid_target(field, target))
-      case environment_name(reference), text(reference) {
-        Ok(name), _ -> check(valid_env_name(name), fn() { Ok(Nil) })
-        _, Ok(literal) ->
-          check(field != "headers" || !has_newline(literal), fn() { Ok(Nil) })
-        _, _ -> Error(Nil)
-      }
-    })
+fn valid_references(field: String, references: Dict(String, EnvValue)) -> Bool {
+  dict.to_list(references)
+  |> list.all(fn(entry) {
+    let #(target, reference) = entry
+    valid_target(field, target)
+    && case reference {
+      EnvRef(name) -> valid_env_name(name)
+      Literal(literal) -> field != "headers" || !has_newline(literal)
+    }
   })
 }
 
 /// A configured client: a text id, and an issuer, when saved, that is an
 /// http(s) URL with a host.
-fn validate_client(value: Dynamic) -> Result(Nil, Nil) {
-  use client <- result.try(object(value))
-  use id <- result.try(dict.get(client, "clientId"))
-  use id <- result.try(text(id))
-  use <- check(id != "")
-  case dict.get(client, "issuer") {
-    Ok(issuer) -> {
-      use issuer <- result.try(text(issuer))
-      check(oauth.plain_url(issuer), fn() { Ok(Nil) })
-    }
-    Error(Nil) -> Ok(Nil)
+fn validate_client_decoder() -> decode.Decoder(Nil) {
+  use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
+  use id <- decode.field("clientId", decode.string)
+  use issuer <- decode.optional_field(
+    "issuer",
+    None,
+    decode.map(decode.string, Some),
+  )
+  let valid_issuer = case issuer {
+    None -> True
+    Some(url) -> oauth.plain_url(url)
+  }
+  case id != "" && valid_issuer {
+    True -> decode.success(Nil)
+    False -> decode.failure(Nil, "valid OAuth client")
   }
 }
 
 fn validate_secret(field: String, value: Dynamic) -> Result(Nil, Nil) {
-  let null = value == term.json_null()
   case field {
-    "bearerToken" if null -> Ok(Nil)
     "bearerToken" -> {
-      use token <- result.try(text(value))
-      check(!has_newline(token), fn() { Ok(Nil) })
+      use token <- result.try(
+        decode.run(value, decode.optional(decode.string))
+        |> result.replace_error(Nil),
+      )
+      case token {
+        Some(token) ->
+          bool.guard(has_newline(token), Error(Nil), fn() { Ok(Nil) })
+        None -> Ok(Nil)
+      }
     }
-    "oauth" -> object(value) |> result.replace(Nil)
-    "oauthClient" -> validate_client(value)
-    "headers" | "env" if null -> Ok(Nil)
+    "oauth" ->
+      decode.run(value, decode.dict(decode.string, decode.dynamic))
+      |> result.replace(Nil)
+      |> result.replace_error(Nil)
+    "oauthClient" ->
+      decode.run(value, validate_client_decoder()) |> result.replace_error(Nil)
     "headers" | "env" -> validate_secret_entries(field, value)
     _ -> Error(Nil)
   }
 }
 
 fn validate_secret_entries(field: String, value: Dynamic) -> Result(Nil, Nil) {
-  use changes <- result.try(object(value))
-  dict.to_list(changes)
-  |> list.try_each(fn(entry) {
-    let #(target, change) = entry
-    use <- check(valid_target(field, target))
-    case change == term.json_null(), text(change) {
-      True, _ -> Ok(Nil)
-      False, Ok(literal) ->
-        check(field != "headers" || !has_newline(literal), fn() { Ok(Nil) })
-      False, Error(Nil) -> Error(Nil)
-    }
-  })
+  let entries_decoder =
+    decode.optional(decode.dict(decode.string, decode.optional(decode.string)))
+  use entries <- result.try(
+    decode.run(value, entries_decoder) |> result.replace_error(Nil),
+  )
+  let changes = option.unwrap(entries, dict.new())
+  let valid =
+    dict.to_list(changes)
+    |> list.all(fn(entry) {
+      valid_target(field, entry.0)
+      && option.map(entry.1, fn(lit) { field != "headers" || !has_newline(lit) })
+      != Some(False)
+    })
+  bool.guard(!valid, Error(Nil), fn() { Ok(Nil) })
 }
 
 /// A server entry names exactly one transport, so the references of another
 /// one are refused.
-fn unreferenced(
-  fields: Dict(String, Dynamic),
-  others: List(String),
-) -> Result(Nil, Nil) {
-  let named = fn(key) {
+fn unreferenced(fields: Dict(String, Dynamic), others: List(String)) -> Bool {
+  !list.any(others, fn(key) {
     case dict.get(fields, key) {
       Ok(value) -> value != term.json_null()
       Error(Nil) -> False
     }
-  }
-  check(!list.any(others, named), fn() { Ok(Nil) })
+  })
 }
 
 fn valid_target(field: String, target: String) -> Bool {
@@ -438,15 +633,13 @@ fn transport_with(
   secrets: Dynamic,
   auths: Auths,
 ) -> Result(client.Transport, String) {
-  use fields <- result.try(defined(object(config)))
-  let kind = text(field_or(fields, "type", term.json_null()))
   let sent = sent(config, secrets)
-  case kind {
-    Ok("http") -> http_transport(name, False, fields, secrets, sent, auths)
+  case decode.run(config, decode.at(["type"], decode.string)) {
+    Ok("http") -> http_transport(name, False, config, secrets, sent, auths)
     Ok("editor_http") ->
-      http_transport(name, True, fields, secrets, sent, auths)
-    Ok("stdio") -> stdio_transport(fields, secrets)
-    Ok("socket") -> socket_transport(fields)
+      http_transport(name, True, config, secrets, sent, auths)
+    Ok("stdio") -> stdio_transport(config, secrets)
+    Ok("socket") -> socket_transport(config)
     _ -> Error(invalid_definition)
   }
 }
@@ -456,20 +649,17 @@ fn transport_with(
 /// environment values, and the query values of its URL as written and
 /// decoded.
 pub fn sent(config: Dynamic, secrets: Dynamic) -> List(String) {
-  let fields = object(config) |> result.unwrap(dict.new())
   let headers =
-    http_headers(fields, secrets)
+    http_headers(config, secrets)
     |> result.unwrap([])
     |> list.flat_map(fn(header) { [header.1, ..credential(header.1)] })
   let environment =
-    environment(
-      field_or(fields, "env", dynamic.properties([])),
-      member(secrets, "env", dynamic.properties([])),
-    )
+    environment(config, secrets)
     |> result.unwrap([])
     |> list.map(fn(variable) { variable.1 })
   let query =
-    text(field_or(fields, "url", term.json_null()))
+    decode.run(config, decode.at(["url"], decode.string))
+    |> result.replace_error(Nil)
     |> result.try(uri.parse)
     |> result.try(fn(url) { option.to_result(url.query, Nil) })
     |> result.unwrap("")
@@ -504,41 +694,30 @@ fn query_values(parameter: String) -> List(String) {
   }
 }
 
-/// A shape error as the reason a transport is not built.
-fn defined(value: Result(a, Nil)) -> Result(a, String) {
-  result.replace_error(value, invalid_definition)
-}
-
-fn field_or(
-  fields: Dict(String, Dynamic),
-  key: String,
-  default: Dynamic,
-) -> Dynamic {
-  dict.get(fields, key) |> result.unwrap(default)
-}
-
 fn http_transport(
   name: String,
   editor: Bool,
-  fields: Dict(String, Dynamic),
+  config: Dynamic,
   secrets: Dynamic,
   sent: List(String),
   auths: Auths,
 ) -> Result(client.Transport, String) {
   use url <- result.try(
-    defined(text(field_or(fields, "url", term.json_null()))),
+    decode.run(config, decode.at(["url"], decode.string))
+    |> result.replace_error(invalid_definition),
   )
   use <- bool.guard(when: url == "", return: Error(invalid_definition))
   use <- bool.guard(when: !url_allowed(url), return: Error(oauth.url_refusal))
-  use headers <- result.try(http_headers(fields, secrets))
+  use headers <- result.try(http_headers(config, secrets))
   let authorised =
     list.any(headers, fn(header) {
       string.lowercase(header.0) == "authorization"
     })
   let oauth_off =
-    field_or(fields, "oauth", dynamic.bool(True)) == dynamic.bool(False)
+    decode.run(config, decode.at(["oauth"], decode.bool)) == Ok(False)
   let workspace =
-    text(field_or(fields, "workspace", term.json_null())) |> result.unwrap("")
+    decode.run(config, decode.at(["workspace"], decode.string))
+    |> result.unwrap("")
   let home = settings.home()
   Ok(
     client.Http(url, headers, case editor, authorised || oauth_off {
@@ -557,40 +736,50 @@ pub fn editor_http(
   config: Dynamic,
   secrets: Dynamic,
 ) -> Result(#(String, Bool), Nil) {
-  use fields <- result.try(object(config))
-  use url <- result.try(text(field_or(fields, "url", term.json_null())))
-  case text(field_or(fields, "type", term.json_null())) {
-    Ok("editor_http") -> {
-      let headers = object(member(secrets, "headers", dynamic.properties([])))
-      Ok(#(
-        url,
-        result.unwrap(headers, dict.new()) |> dict.has_key("authorization"),
-      ))
+  let decoder = {
+    use kind <- decode.field("type", decode.string)
+    use url <- decode.field("url", decode.string)
+    case kind {
+      "editor_http" -> decode.success(url)
+      _ -> decode.failure(url, "editor_http")
     }
-    _ -> Error(Nil)
   }
+  use url <- result.map(
+    decode.run(config, decoder) |> result.replace_error(Nil),
+  )
+  let authorised =
+    decode.run(
+      secrets,
+      decode.at(["headers"], decode.dict(decode.string, decode.dynamic)),
+    )
+    |> result.map(dict.has_key(_, "authorization"))
+    |> result.unwrap(False)
+  #(url, authorised)
 }
 
 fn stdio_transport(
-  fields: Dict(String, Dynamic),
+  config: Dynamic,
   secrets: Dynamic,
 ) -> Result(client.Transport, String) {
-  use command <- result.try(
-    defined(text(field_or(fields, "command", term.json_null()))),
+  let decoder = {
+    use command <- decode.field("command", decode.string)
+    use arguments <- decode.optional_field(
+      "args",
+      [],
+      decode.list(decode.string),
+    )
+    use cwd <- decode.optional_field(
+      "cwd",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(command, arguments, option.unwrap(cwd, "")))
+  }
+  use #(command, arguments, cwd) <- result.try(
+    decode.run(config, decoder) |> result.replace_error(invalid_definition),
   )
   use <- bool.guard(when: command == "", return: Error(invalid_definition))
-  use arguments <- result.try(
-    defined(strings(field_or(fields, "args", dynamic.list([])))),
-  )
-  let cwd = field_or(fields, "cwd", term.json_null())
-  use cwd <- result.try(case cwd == term.json_null() {
-    True -> Ok("")
-    False -> defined(text(cwd))
-  })
-  use given <- result.try(environment(
-    field_or(fields, "env", dynamic.properties([])),
-    member(secrets, "env", dynamic.properties([])),
-  ))
+  use given <- result.try(environment(config, secrets))
   use command <- result.try(executable(command))
   use python <- result.try(executable("python3"))
   use launcher <- result.try(
@@ -603,11 +792,10 @@ fn stdio_transport(
   ))
 }
 
-fn socket_transport(
-  fields: Dict(String, Dynamic),
-) -> Result(client.Transport, String) {
+fn socket_transport(config: Dynamic) -> Result(client.Transport, String) {
   use path <- result.try(
-    defined(text(field_or(fields, "socket", term.json_null()))),
+    decode.run(config, decode.at(["socket"], decode.string))
+    |> result.replace_error(invalid_definition),
   )
   use <- bool.guard(
     when: !socket_allowed(path),
@@ -619,48 +807,65 @@ fn socket_transport(
 /// The configured headers, resolved, then the saved ones, then a bearer
 /// token. A later header replaces an earlier one of the same name.
 fn http_headers(
-  config: Dict(String, Dynamic),
+  config: Dynamic,
   secrets: Dynamic,
 ) -> Result(List(#(String, String)), String) {
-  use raw <- result.try(
-    defined(object(
-      dict.get(config, "headers") |> result.unwrap(dynamic.properties([])),
-    )),
+  let config_decoder = {
+    use headers <- decode.optional_field(
+      "headers",
+      dict.new(),
+      decode.dict(decode.string, env_value_decoder()),
+    )
+    use variable <- decode.optional_field(
+      "bearerTokenEnvVar",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(headers, variable))
+  }
+  let secrets_decoder = {
+    use saved <- decode.optional_field(
+      "headers",
+      dict.new(),
+      decode.dict(decode.string, decode.string),
+    )
+    use token <- decode.optional_field(
+      "bearerToken",
+      None,
+      decode.optional(decode.string),
+    )
+    decode.success(#(saved, token))
+  }
+  use #(raw, variable) <- result.try(
+    decode.run(config, config_decoder)
+    |> result.replace_error(invalid_definition),
   )
   use resolved <- result.try(
     dict.fold(raw, Ok([]), fn(headers, name, reference) {
       use headers <- result.try(headers)
-      use value <- result.try(reference_value(reference))
+      use value <- result.try(resolve_env_value(reference))
       set_header(headers, name, value)
     }),
   )
-  use saved <- result.try(
-    defined(object(member(secrets, "headers", dynamic.properties([])))),
+  use #(saved, token) <- result.try(
+    decode.run(secrets, secrets_decoder)
+    |> result.replace_error(invalid_definition),
   )
   use headers <- result.try(
     dict.fold(saved, Ok(resolved), fn(headers, name, value) {
       use headers <- result.try(headers)
-      use value <- result.try(defined(text(value)))
       set_header(headers, name, value)
     }),
   )
-  let variable =
-    dict.get(config, "bearerTokenEnvVar") |> result.unwrap(term.json_null())
-  let token = member(secrets, "bearerToken", term.json_null())
-  case variable == term.json_null(), token == term.json_null() {
-    True, True -> Ok(headers)
-    False, True -> {
-      use variable <- result.try(defined(text(variable)))
+  case variable, token {
+    None, None -> Ok(headers)
+    Some(variable), None -> {
       use token <- result.try(required_env(variable))
       set_header(headers, "authorization", "Bearer " <> token)
     }
-    True, False ->
-      case text(token) {
-        Ok(token) if token != "" ->
-          set_header(headers, "authorization", "Bearer " <> token)
-        _ -> Error(invalid_definition)
-      }
-    False, False -> Error(invalid_definition)
+    None, Some(token) if token != "" ->
+      set_header(headers, "authorization", "Bearer " <> token)
+    _, _ -> Error(invalid_definition)
   }
 }
 
@@ -679,22 +884,43 @@ fn set_header(
 /// The variables a stdio server is given: its configured ones, resolved,
 /// then its saved ones.
 fn environment(
-  raw: Dynamic,
-  saved: Dynamic,
+  config: Dynamic,
+  secrets: Dynamic,
 ) -> Result(List(#(String, String)), String) {
-  use raw <- result.try(defined(object(raw)))
-  use saved <- result.try(defined(object(saved)))
+  use raw <- result.try(
+    decode.run(
+      config,
+      decode.optional_field(
+        "env",
+        dict.new(),
+        decode.dict(decode.string, env_value_decoder()),
+        decode.success,
+      ),
+    )
+    |> result.replace_error(invalid_definition),
+  )
+  use saved <- result.try(
+    decode.run(
+      secrets,
+      decode.optional_field(
+        "env",
+        dict.new(),
+        decode.dict(decode.string, decode.string),
+        decode.success,
+      ),
+    )
+    |> result.replace_error(invalid_definition),
+  )
   use added <- result.try(
     dict.fold(raw, Ok([]), fn(given, target, reference) {
       use given <- result.try(given)
-      use value <- result.try(reference_value(reference))
+      use value <- result.try(resolve_env_value(reference))
       Ok([#(target, value), ..given])
     }),
   )
   use saved <- result.try(
     dict.fold(saved, Ok([]), fn(given, target, value) {
       use given <- result.try(given)
-      use value <- result.try(defined(text(value)))
       use <- bool.guard(
         when: !valid_env_name(target),
         return: Error(invalid_definition),
@@ -707,27 +933,41 @@ fn environment(
 
 /// A literal value, or the value of the daemon variable `{"env": name}`
 /// names, which must be set.
-fn reference_value(reference: Dynamic) -> Result(String, String) {
-  case environment_name(reference) {
-    Ok(name) -> required_env(name)
-    Error(Nil) -> defined(text(reference))
+fn resolve_env_value(reference: EnvValue) -> Result(String, String) {
+  case reference {
+    EnvRef(name) -> required_env(name)
+    Literal(value) -> Ok(value)
   }
 }
 
-fn environment_name(reference: Dynamic) -> Result(String, Nil) {
-  case object(reference) {
-    Ok(fields) ->
-      case dict.to_list(fields) {
-        [#("env", name)] -> text(name)
-        _ -> Error(Nil)
-      }
-    Error(Nil) -> Error(Nil)
+/// Lenient env/header value decoder for reading already-saved settings:
+/// accepts an `{"env": name}` object even if extra keys were saved earlier.
+fn saved_env_value_decoder() -> decode.Decoder(EnvValue) {
+  decode.one_of(decode.map(decode.string, Literal), [
+    decode.map(decode.field("env", decode.string, decode.success), EnvRef),
+  ])
+}
+
+/// Strict env/header value decoder for settings validation and transport
+/// resolution: an env reference must contain only the `"env"` key.
+fn env_value_decoder() -> decode.Decoder(EnvValue) {
+  let reference = {
+    use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
+    case dict.to_list(fields) {
+      [#("env", value)] ->
+        case decode.run(value, decode.string) {
+          Ok(name) -> decode.success(EnvRef(name))
+          Error(_) -> decode.failure(EnvRef(""), "env name")
+        }
+      _ -> decode.failure(EnvRef(""), "env reference")
+    }
   }
+  decode.one_of(decode.map(decode.string, Literal), [reference])
 }
 
 fn required_env(name: String) -> Result(String, String) {
-  variable(name)
-  |> result.replace_error("the daemon's environment does not set " <> name)
+  albedo_env.lookup(name)
+  |> option.to_result("the daemon's environment does not set " <> name)
 }
 
 fn valid_env_name(name: String) -> Bool {
@@ -757,42 +997,6 @@ fn all_bytes(bytes: BitArray, valid: fn(Int) -> Bool) -> Bool {
     <<byte, rest:bytes>> -> valid(byte) && all_bytes(rest, valid)
     _ -> True
   }
-}
-
-fn check(condition: Bool, next: fn() -> Result(a, Nil)) -> Result(a, Nil) {
-  use <- bool.guard(when: !condition, return: Error(Nil))
-  next()
-}
-
-fn object(value: Dynamic) -> Result(Dict(String, Dynamic), Nil) {
-  decode.run(value, decode.dict(decode.string, decode.dynamic))
-  |> result.replace_error(Nil)
-}
-
-fn native_map() -> decode.Decoder(Dict(Dynamic, Dynamic)) {
-  decode.dict(decode.dynamic, decode.dynamic)
-}
-
-fn from_map(fields: Dict(Dynamic, Dynamic)) -> Dynamic {
-  fields |> dict.to_list |> dynamic.properties
-}
-
-fn text(value: Dynamic) -> Result(String, Nil) {
-  decode.run(value, decode.string) |> result.replace_error(Nil)
-}
-
-fn strings(value: Dynamic) -> Result(List(String), Nil) {
-  decode.run(value, decode.list(decode.string)) |> result.replace_error(Nil)
-}
-
-/// A map member, or `default` when the value is a map without it.
-fn member(value: Dynamic, key: String, default: Dynamic) -> Dynamic {
-  decode.run(value, decode.at([key], decode.dynamic)) |> result.unwrap(default)
-}
-
-/// The daemon's value of variable `name`, when it is set.
-fn variable(name: String) -> Result(String, Nil) {
-  albedo_env.lookup(name) |> option.to_result(Nil)
 }
 
 fn stdio_environment(
@@ -838,34 +1042,6 @@ fn launcher() -> Result(String, Nil) {
     albedo_file.join(dir, "python"),
     "runtime/services/mcp_stdio.py",
   )
-}
-
-/// The configured servers in name order, and the retry interval, from the
-/// `mcp` section as JSON.
-pub fn configured_candidates(
-  config: String,
-) -> Result(#(List(#(String, Dynamic)), Int), Nil) {
-  let decoder = {
-    use servers <- decode.optional_field(
-      "servers",
-      dict.new(),
-      decode.dict(decode.string, decode.dynamic),
-    )
-    use retry <- decode.optional_field(
-      "retryMs",
-      dynamic.int(default_retry_ms),
-      decode.dynamic,
-    )
-    decode.success(#(servers, retry))
-  }
-  use #(servers, retry) <- result.try(
-    json.parse(config, decoder) |> result.replace_error(Nil),
-  )
-  use retry <- result.try(positive_ms(retry))
-  let candidates =
-    dict.to_list(servers)
-    |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
-  Ok(#(candidates, retry))
 }
 
 /// An editor's servers with literal credentials in the secrets record.

@@ -31,6 +31,7 @@ import albedo_property/poll
 import albedo_sdk/extension
 import albedo_sdk/worker
 import gleam/bit_array
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -107,7 +108,9 @@ pub fn a_silent_connector_times_out_rather_than_being_unknown_test() -> Nil {
         ))
       }),
       #("call", fn() {
-        timed_out(bundle.call(served, "uber/tool", "{}", "", fn(_) { Nil }))
+        timed_out(
+          bundle.call(served, "uber/tool", dict.new(), "", fn(_) { Nil }),
+        )
       }),
       #("search one server", fn() {
         timed_out(bundle.search(served, "tool", Some("uber"), 10))
@@ -510,7 +513,7 @@ pub fn a_refresh_between_pages_makes_the_cursor_stale_test_() -> albedo_property
     let stale =
       bundle.definitions_within(served, False, None, first.next, bytes)
     let called =
-      bundle.call(served, removed.advertised, "{}", "", fn(_) { Nil })
+      bundle.call(served, removed.advertised, dict.new(), "", fn(_) { Nil })
     worker.close_all(
       [watcher.handle(watching), connection.handle(link)],
       endpoint.close_ms,
@@ -607,9 +610,13 @@ pub fn a_call_says_its_server_is_legacy_test() -> Nil {
   let #(link, _) = refreshing(tools, tools, watching)
   let assert [tool] = tools
   let called =
-    bundle.call(bundle.with_links([link]), tool.advertised, "{}", "", fn(_) {
-      Nil
-    })
+    bundle.call(
+      bundle.with_links([link]),
+      tool.advertised,
+      dict.new(),
+      "",
+      fn(_) { Nil },
+    )
   worker.close_all(
     [watcher.handle(watching), connection.handle(link)],
     endpoint.close_ms,
@@ -617,7 +624,7 @@ pub fn a_call_says_its_server_is_legacy_test() -> Nil {
   let assert Ok(called) = called
   assert called.legacy
   assert called.operation == tool
-  assert json.parse(called.result, decode.at(["structuredContent"], decode.int))
+  assert decode.run(called.result, decode.at(["structuredContent"], decode.int))
     == Ok(1)
 }
 

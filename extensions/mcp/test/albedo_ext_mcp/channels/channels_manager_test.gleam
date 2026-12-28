@@ -602,6 +602,44 @@ pub fn a_pair_subscribed_again_says_again_why_it_is_not_listened_to_test() -> Ni
   hears(heard, channel_support.wait_ms, reported) |> should.be_true
 }
 
+/// A crashing worker does not kill the manager, reports unavailable, and
+/// backs off instead of respawning on every tick.
+pub fn a_crashing_worker_is_isolated_and_backed_off_test() -> Nil {
+  let key = "crashing-worker"
+  save(key, Facts([#("fake", "f1")], [pair], True, [], [], [], []))
+  let heard = process.new_subject()
+  let reads = process.new_subject()
+  let opens = process.new_subject()
+  let base = seams(key, heard)
+  let assert Ok(manager) =
+    channels_manager.start(
+      channels_manager.Seams(
+        ..base,
+        pairs: fn() {
+          process.send(reads, Nil)
+          base.pairs()
+        },
+        open: fn(_, _) {
+          process.send(opens, Nil)
+          panic as "simulated channel worker crash"
+        },
+      ),
+    )
+  use <- albedo_protect.finally(after: fn() { stop(manager.pid) })
+  let assert Ok(Nil) = process.receive(opens, channel_support.wait_ms)
+  hears(heard, channel_support.wait_ms, fn(message) {
+    case message {
+      Report(reported, channels_ledger.Unavailable, Some(_)) -> reported == pair
+      _ -> False
+    }
+  })
+  |> should.be_true
+  process.is_alive(manager.pid) |> should.be_true
+  reads_after(reads, 2)
+  // No immediate respawn during the crash backoff window.
+  process.receive(opens, 100) |> should.equal(Error(Nil))
+}
+
 /// Waits for `count` more reads of the subscriptions, one a tick, than were
 /// made before.
 fn reads_after(reads: Subject(Nil), count: Int) -> Nil {

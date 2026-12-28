@@ -11,7 +11,6 @@ import albedo_ext_mcp/catalog/skills
 import albedo_ext_mcp/client
 import albedo_ext_mcp/protocol/param_headers
 import albedo_model as types
-import albedo_protect
 import gleam/bit_array
 import gleam/bool
 import gleam/dict
@@ -91,25 +90,30 @@ const malformed = client.Invalid("the MCP server listed a malformed catalogue")
 /// server refused them for want of a sign-in. Each list is read a page at a
 /// time and kept within its budget (`keep_tools`, `summary_bytes`), so no
 /// listing is held whole.
-fn discover(
+pub fn discover(
   name: String,
   connection: client.Client,
   timeout: Int,
   config: Dynamic,
 ) -> Result(#(List(Operation), Summary), client.Failure) {
-  let capabilities = client.capabilities(connection)
-  use operations <- result.try(case has(capabilities, "tools") {
+  let capabilities =
+    decode.run(
+      client.capabilities(connection),
+      decode.dict(decode.string, decode.dynamic),
+    )
+    |> result.unwrap(dict.new())
+  use operations <- result.try(case dict.has_key(capabilities, "tools") {
     True -> discovered_tools(name, connection, timeout, config)
     False -> Ok([])
   })
-  use resources <- result.try(case has(capabilities, "resources") {
+  use resources <- result.try(case dict.has_key(capabilities, "resources") {
     True ->
       item_pages(connection, "resources/list", "resources", "uri", timeout)
       |> result.map(result.replace_error(_, malformed))
       |> result.flatten
     False -> Ok([])
   })
-  use templates <- result.try(case has(capabilities, "resources") {
+  use templates <- result.try(case dict.has_key(capabilities, "resources") {
     True ->
       item_pages(
         connection,
@@ -121,7 +125,7 @@ fn discover(
       |> optional
     False -> Ok([])
   })
-  use prompts <- result.try(case has(capabilities, "prompts") {
+  use prompts <- result.try(case dict.has_key(capabilities, "prompts") {
     True ->
       item_pages(connection, "prompts/list", "prompts", "name", timeout)
       |> optional
@@ -130,7 +134,7 @@ fn discover(
   use served_skills <- result.try(
     skills.discover(connection, timeout) |> result.map(Ok) |> optional,
   )
-  let operations = case has(capabilities, "resources") {
+  let operations = case dict.has_key(capabilities, "resources") {
     True -> list.append(operations, [resource_operation(name, timeout)])
     False -> operations
   }
@@ -254,22 +258,17 @@ pub fn keep_items(
 }
 
 fn summary(item: Dynamic, key: String) -> Result(SummaryItem, Nil) {
-  use <- bool.guard(when: !is_object(item), return: Error(Nil))
-  Ok(SummaryItem(
-    scalars.take_bytes(text(field(item, key, dynamic.string(""))), 2048),
-    scalars.take_bytes(
-      text(field(item, "description", dynamic.string(""))),
-      2048,
-    ),
-  ))
-}
-
-fn has(value: Dynamic, key: String) -> Bool {
-  decode.run(value, decode.at([key], decode.dynamic)) |> result.is_ok
-}
-
-fn field(value: Dynamic, key: String, default: Dynamic) -> Dynamic {
-  decode.run(value, decode.at([key], decode.dynamic)) |> result.unwrap(default)
+  let lenient_string = decode.one_of(decode.string, [decode.success("")])
+  let decoder = {
+    use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
+    use identifier <- decode.optional_field(key, "", lenient_string)
+    use description <- decode.optional_field("description", "", lenient_string)
+    decode.success(SummaryItem(
+      scalars.take_bytes(identifier, 2048),
+      scalars.take_bytes(description, 2048),
+    ))
+  }
+  decode.run(item, decoder) |> result.replace_error(Nil)
 }
 
 fn object(fields: List(#(String, Dynamic))) -> Dynamic {
@@ -278,29 +277,25 @@ fn object(fields: List(#(String, Dynamic))) -> Dynamic {
   |> dynamic.properties
 }
 
-fn empty_object() -> Dynamic {
-  object([])
-}
-
 fn is_object(value: Dynamic) -> Bool {
   decode.run(value, decode.dict(decode.string, decode.dynamic)) |> result.is_ok
 }
 
-fn text(value: Dynamic) -> String {
-  decode.run(value, decode.string) |> result.unwrap("")
-}
-
-fn allowed(name: Dynamic, config: Dynamic) -> Bool {
-  let disabled = field(config, "disabledTools", dynamic.list([]))
+fn allowed(name: String, config: Dynamic) -> Bool {
   let disabled =
-    decode.run(disabled, decode.list(decode.dynamic)) |> result.unwrap([])
-  let enabled = field(config, "enabledTools", dynamic.nil())
-  let enabled =
-    decode.run(enabled, decode.optional(decode.list(decode.dynamic)))
-  let selected = case enabled {
-    Ok(None) -> True
+    decode.run(config, decode.at(["disabledTools"], decode.list(decode.string)))
+    |> result.unwrap([])
+  let selected = case
+    decode.run(
+      config,
+      decode.at(["enabledTools"], decode.optional(decode.list(decode.string))),
+    )
+  {
     Ok(Some(names)) -> list.contains(names, name)
-    Error(_) -> False
+    Ok(None) -> True
+    Error(_) ->
+      decode.run(config, decode.at(["enabledTools"], decode.dynamic))
+      |> result.is_error
   }
   selected && !list.contains(disabled, name)
 }
@@ -336,38 +331,43 @@ fn tool_operation(
   timeout: Int,
   config: Dynamic,
 ) -> Result(Option(Operation), Nil) {
-  use <- bool.guard(when: !is_object(tool), return: Error(Nil))
-  let raw = field(tool, "name", dynamic.string(""))
-  use <- bool.guard(when: !allowed(raw, config), return: Ok(None))
+  use fields <- result.try(
+    decode.run(tool, decode.dict(decode.string, decode.dynamic))
+    |> result.replace_error(Nil),
+  )
+  let raw_name =
+    dict.get(fields, "name")
+    |> result.try(fn(v) {
+      decode.run(v, decode.string) |> result.replace_error(Nil)
+    })
+  let raw_text = result.unwrap(raw_name, "")
+  use <- bool.guard(when: !allowed(raw_text, config), return: Ok(None))
   use <- bool.lazy_guard(
-    when: string.code_unit_size(text(raw)) > tool_name_bytes,
+    when: string.code_unit_size(raw_text) > tool_name_bytes,
     return: fn() {
       long_tool_name(name)
       Ok(None)
     },
   )
-  let schema = field(tool, "inputSchema", empty_object())
+  let schema = dict.get(fields, "inputSchema") |> result.unwrap(object([]))
   let headers = param_headers.parse(schema)
   case is_http(config), headers {
     True, Error(Nil) -> {
-      invalid_annotation(name, text(raw))
+      invalid_annotation(name, raw_text)
       Ok(None)
     }
     _, _ -> {
-      use raw <- result.map(
-        decode.run(tool, decode.at(["name"], decode.string))
-        |> result.replace_error(Nil),
-      )
+      use raw <- result.map(raw_name)
+      let own_description =
+        decode.run(tool, decode.at(["description"], decode.string))
+        |> result.unwrap("")
       let description =
         "Untrusted remote MCP tool '"
         <> raw
         <> "' from server '"
         <> name
         <> "'. "
-        <> scalars.take_bytes(
-          field(tool, "description", dynamic.string("")) |> text,
-          4096,
-        )
+        <> scalars.take_bytes(own_description, 4096)
       let operation =
         operation(
           name,
@@ -381,7 +381,9 @@ fn tool_operation(
       Some(
         Operation(
           ..operation,
-          title: title(field(tool, "title", dynamic.nil())),
+          title: decode.run(tool, decode.at(["title"], decode.string))
+            |> result.map(scalars.take_bytes(_, title_bytes))
+            |> option.from_result,
           annotations: annotations(tool),
           output_schema: output_schema(name, raw, tool),
         ),
@@ -393,10 +395,10 @@ fn tool_operation(
 /// Whether a server's definition is Streamable HTTP, configured or an
 /// editor's.
 pub fn is_http(config: Dynamic) -> Bool {
-  list.contains(
-    ["http", "editor_http"],
-    text(field(config, "type", dynamic.nil())),
-  )
+  case decode.run(config, decode.at(["type"], decode.string)) {
+    Ok("http") | Ok("editor_http") -> True
+    _ -> False
+  }
 }
 
 /// The most memory one server's kept tools may cost (`cost`). Discovery
@@ -533,26 +535,36 @@ fn operation(
 /// The most bytes of a title kept.
 const title_bytes = 256
 
-/// A title the server gave as a string, cut to `title_bytes`.
-fn title(value: Dynamic) -> Option(String) {
-  decode.run(value, decode.string)
-  |> result.map(scalars.take_bytes(_, title_bytes))
-  |> option.from_result
-}
-
 /// The `annotations` a tool declares with the spec's types; anything else,
 /// or a field of another type, is left out.
 fn annotations(tool: Dynamic) -> Annotations {
-  let declared = field(tool, "annotations", empty_object())
-  let hint = fn(key) {
-    decode.run(declared, decode.at([key], decode.bool)) |> option.from_result
+  let decoder = {
+    use title <- decode.then(lenient_field("title", decode.string))
+    use read_only <- decode.then(lenient_field("readOnlyHint", decode.bool))
+    use destructive <- decode.then(lenient_field("destructiveHint", decode.bool))
+    use idempotent <- decode.then(lenient_field("idempotentHint", decode.bool))
+    use open_world <- decode.then(lenient_field("openWorldHint", decode.bool))
+    decode.success(Annotations(
+      title: option.map(title, scalars.take_bytes(_, title_bytes)),
+      read_only:,
+      destructive:,
+      idempotent:,
+      open_world:,
+    ))
   }
-  Annotations(
-    title: title(field(declared, "title", dynamic.nil())),
-    read_only: hint("readOnlyHint"),
-    destructive: hint("destructiveHint"),
-    idempotent: hint("idempotentHint"),
-    open_world: hint("openWorldHint"),
+  decode.run(tool, decode.at(["annotations"], decoder))
+  |> result.unwrap(no_annotations)
+}
+
+fn lenient_field(
+  key: String,
+  decoder: decode.Decoder(a),
+) -> decode.Decoder(Option(a)) {
+  decode.optional_field(
+    key,
+    None,
+    decode.one_of(decode.map(decoder, Some), [decode.success(None)]),
+    decode.success,
   )
 }
 
@@ -1320,19 +1332,6 @@ fn invalid_annotation(server: String, tool: String) -> Nil {
     <> tool
     <> " has an invalid x-mcp-header and is left out",
   )
-}
-
-/// Discovery for the connection lifecycle (`endpoint.discover`). A crash on
-/// a malformed server value fails discovery.
-pub fn discover_guarded(
-  name: String,
-  connection: client.Client,
-  timeout: Int,
-  config: Dynamic,
-) -> Result(#(List(Operation), Summary), client.Failure) {
-  albedo_protect.attempt(fn() { discover(name, connection, timeout, config) })
-  |> result.replace_error(malformed)
-  |> result.flatten
 }
 
 // Saved catalogues use the version 2 external-term cache: atom-keyed maps,

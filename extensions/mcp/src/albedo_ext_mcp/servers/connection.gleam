@@ -17,7 +17,6 @@
 
 import albedo_bytes/ids
 import albedo_clock
-import albedo_env/log
 import albedo_ext_mcp/catalog/catalogue
 import albedo_ext_mcp/client
 import albedo_ext_mcp/client/open_failure
@@ -30,7 +29,6 @@ import albedo_ext_mcp/servers/servers
 import albedo_ext_mcp/servers/watcher.{type Watcher}
 import albedo_process
 import albedo_process/actor_call
-import albedo_protect
 import albedo_sdk/extension
 import albedo_sdk/mcp_check
 import albedo_sdk/network_context
@@ -179,7 +177,7 @@ pub fn start(
       case connected {
         None -> Ok(#(state, inbox))
         Some(server) ->
-          case transfer(seams, server) {
+          case seams.transfer(server.client, process.self()) {
             Ok(Nil) -> Ok(#(held(state, server), inbox))
             Error(Nil) -> {
               endpoint.close(server)
@@ -230,7 +228,7 @@ pub fn current(link: Link) -> Option(Endpoint) {
 
 /// `run` over the operations the connector serves, run in its process so
 /// the catalogue is not copied to the caller. Error when the connector is
-/// gone, does not answer within 5 s, or `run` crashes.
+/// gone or does not answer within 5 s.
 pub fn inspect(
   link: Link,
   run: fn(List(catalogue.Operation)) -> a,
@@ -246,22 +244,10 @@ pub fn inspect_generation(
 ) -> Result(a, Nil) {
   actor_call.try_call(link.inbox, inspect_ms, fn(reply) {
     Inspect(fn(operations, generation) {
-      process.send(
-        reply,
-        albedo_protect.attempt(fn() { run(operations, generation) }),
-      )
+      process.send(reply, run(operations, generation))
     })
   })
   |> result.replace_error(Nil)
-  |> result.try(result.replace_error(_, Nil))
-}
-
-/// The client moves to the calling connector. A crash counts as a refusal:
-/// a transfer that may have happened before its reply was lost leaves the
-/// caller to close the client.
-fn transfer(seams: Seams, server: Endpoint) -> Result(Nil, Nil) {
-  albedo_protect.attempt(fn() { seams.transfer(server.client, process.self()) })
-  |> result.unwrap(Error(Nil))
 }
 
 fn held(state: State, server: Endpoint) -> State {
@@ -437,48 +423,21 @@ fn start_refresh(state: State, server: Endpoint) -> State {
   let pid =
     network_context.spawn(fn() {
       let found = case seams.discover(server) {
-        Ok(found) if found == known.catalogue -> Ok(None)
-        Ok(found) ->
-          case save(known.save, name, known.fingerprint, found) {
-            Ok(Nil) -> {
-              watcher.report(watcher, name)
-              Ok(Some(found))
-            }
-            Error(Nil) -> Error(Nil)
-          }
-        Error(_) -> Ok(None)
+        Ok(found) if found == known.catalogue -> None
+        Ok(found) -> {
+          known.save(name, known.fingerprint, catalogue.encode(found))
+          watcher.report(watcher, name)
+          Some(found)
+        }
+        Error(_) -> None
       }
-      // A save that failed ends this worker without a result, which settles
-      // the attempt like any other worker death.
-      case found {
-        Ok(found) -> process.send(inbox, Refreshed(attempt, found))
-        Error(Nil) -> Nil
-      }
+      process.send(inbox, Refreshed(attempt, found))
     })
   let monitor = process.monitor(pid)
   State(
     ..state,
     policy: connector.refresh_started(state.policy, attempt, #(pid, monitor)),
   )
-}
-
-fn save(
-  save: preparation.Save,
-  name: String,
-  fingerprint: String,
-  found: Catalogue,
-) -> Result(Nil, Nil) {
-  case
-    albedo_protect.attempt(fn() {
-      save(name, fingerprint, catalogue.encode(found))
-    })
-  {
-    Ok(Nil) -> Ok(Nil)
-    Error(_) -> {
-      log.error("MCP server " <> name <> ": its catalogue could not be saved")
-      Error(Nil)
-    }
-  }
 }
 
 fn dial(state: State, purpose: Purpose) -> State {
@@ -493,18 +452,13 @@ fn dial(state: State, purpose: Purpose) -> State {
       // Until accepted, the client must die with this attempt, not wait for
       // the longer-lived connector to end.
       let owner = endpoint.Owner(process.self())
-      case
+      let result =
         dialled(name, config, secrets, purpose, watcher, owner, session, seams)
-      {
-        Error(Nil) -> Nil
-        Ok(result) -> {
-          process.send(inbox, Dialled(attempt, result, accepted))
-          process.new_selector()
-          |> process.select_map(accepted, fn(_) { Nil })
-          |> process.select_specific_monitor(watching, fn(_) { Nil })
-          |> process.selector_receive_forever
-        }
-      }
+      process.send(inbox, Dialled(attempt, result, accepted))
+      process.new_selector()
+      |> process.select_map(accepted, fn(_) { Nil })
+      |> process.select_specific_monitor(watching, fn(_) { Nil })
+      |> process.selector_receive_forever
     })
   let monitor = process.monitor(pid)
   State(
@@ -513,8 +467,6 @@ fn dial(state: State, purpose: Purpose) -> State {
   )
 }
 
-/// Error when a changed catalogue could not be saved: the attempt ends
-/// without a result, which leaves its waiters unavailable.
 fn dialled(
   name: String,
   config: Dynamic,
@@ -524,33 +476,23 @@ fn dialled(
   owner: endpoint.Owners,
   session: Option(client.Identity),
   seams: Seams,
-) -> Result(Dial, Nil) {
+) -> Dial {
   case purpose {
     Redial ->
-      Ok(
-        case
-          endpoint.open_through(name, config, secrets, owner, session, seams)
-        {
-          Ok(server) -> Opened(server, None)
-          Error(refusal) -> Refused(refusal)
-        },
-      )
+      case endpoint.open_through(name, config, secrets, owner, session, seams) {
+        Ok(server) -> Opened(server, None)
+        Error(refusal) -> Refused(refusal)
+      }
     Confirm(expected, fingerprint, store) ->
       case endpoint.connect(name, config, secrets, owner, session, seams) {
         Ok(#(server, found)) if found == expected ->
-          Ok(Opened(server, Some(expected)))
-        Ok(#(server, found)) ->
-          case save(store, name, fingerprint, found) {
-            Ok(Nil) -> {
-              watcher.report(watcher, name)
-              Ok(Opened(server, Some(found)))
-            }
-            Error(Nil) -> {
-              endpoint.close(server)
-              Error(Nil)
-            }
-          }
-        Error(refusal) -> Ok(Refused(refusal))
+          Opened(server, Some(expected))
+        Ok(#(server, found)) -> {
+          store(name, fingerprint, catalogue.encode(found))
+          watcher.report(watcher, name)
+          Opened(server, Some(found))
+        }
+        Error(refusal) -> Refused(refusal)
       }
   }
 }
@@ -559,7 +501,7 @@ fn dialled(
 fn transfer_dial(state: State, result: Dial) -> Dial {
   case result {
     Opened(server, _) ->
-      case transfer(state.seams, server) {
+      case state.seams.transfer(server.client, process.self()) {
         Ok(Nil) -> result
         Error(Nil) -> {
           endpoint.close(server)

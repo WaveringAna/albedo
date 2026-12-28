@@ -15,39 +15,50 @@ import albedo/support/scratch
 import albedo_clock
 import albedo_ext_mcp/host/bundle.{type Bundle}
 import albedo_ext_mcp/protocol/progress
+import albedo_ext_mcp/servers/servers
 import albedo_ports/subprocess
 import albedo_property/poll
 import albedo_sdk/capabilities
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
 import albedo_sdk/mcp_check
+import gleam/dict
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
 /// A bundle of one configured server, `fake`, running the fake stdio server
-/// with `control` as its control directory and these extra settings.
-fn prepared(control: String, settings: List(#(String, json.Json))) -> Bundle {
+/// with `control` as its control directory and an optional call ceiling.
+fn prepared(control: String, max_call_timeout_ms: Option(Int)) -> Bundle {
   let assert Ok(python) = subprocess.on_path("python3")
   let server =
-    json.object([
-      #("type", json.string("stdio")),
-      #("command", json.string(python)),
-      #(
-        "args",
-        json.array([absname("../../e2e/fake_mcp_server.py")], json.string),
+    servers.Server(
+      transport: servers.Stdio(
+        command: python,
+        arguments: [absname("../../e2e/fake_mcp_server.py")],
+        cwd: None,
+        environment: dict.from_list([
+          #("FAKE_MCP_CONTROL", servers.Literal(control)),
+        ]),
       ),
-      #("env", json.object([#("FAKE_MCP_CONTROL", json.string(control))])),
-      #("callTimeoutMs", json.int(1000)),
-      ..settings
-    ])
+      enabled: True,
+      enabled_tools: None,
+      disabled_tools: [],
+      channel: False,
+      startup_timeout_ms: 20_000,
+      call_timeout_ms: 1000,
+      max_call_timeout_ms:,
+    )
   let config =
-    json.object([#("servers", json.object([#("fake", server)]))])
-    |> json.to_string
+    servers.Config(
+      servers: dict.from_list([#("fake", server)]),
+      retry_ms: servers.default_retry(),
+    )
   let assert Ok(prepared) =
     bundle.prepare(
       config,
@@ -67,14 +78,14 @@ fn call(
   prepared: Bundle,
   message: String,
   key: String,
-) -> #(Result(String, String), List(progress.Progress), Int) {
+) -> #(Result(Dynamic, String), List(progress.Progress), Int) {
   let forwarded = process.new_subject()
   let started = albedo_clock.monotonic_ms()
   let answer =
     bundle.call(
       bundle.servers(prepared),
       "fake/echo",
-      json.object([#("message", json.string(message))]) |> json.to_string,
+      dict.from_list([#("message", dynamic.string(message))]),
       key,
       process.send(forwarded, _),
     )
@@ -104,7 +115,7 @@ fn await(check: fn() -> Bool, what: String, remaining: Int) -> Nil {
 
 pub fn a_call_forwards_the_progress_its_server_reports_test() -> Nil {
   let control = scratch.directory("albedo-mcp-call-")
-  let prepared = prepared(control, [])
+  let prepared = prepared(control, None)
   // Three steps 0.6 s apart: longer than the 1 s idle wait in all, and
   // reported at most once a second.
   let #(answer, forwarded, _) = call(prepared, "progress 3 0.6", "steps")
@@ -120,7 +131,7 @@ pub fn a_call_forwards_the_progress_its_server_reports_test() -> Nil {
 
 pub fn a_call_cancelled_by_its_key_is_cancelled_on_the_server_test() -> Nil {
   let control = scratch.directory("albedo-mcp-call-")
-  let prepared = prepared(control, [])
+  let prepared = prepared(control, None)
   let served = bundle.servers(prepared)
   let forwarded = process.new_subject()
   let answered = process.new_subject()
@@ -130,7 +141,7 @@ pub fn a_call_cancelled_by_its_key_is_cancelled_on_the_server_test() -> Nil {
       bundle.call(
         served,
         "fake/echo",
-        json.object([#("message", json.string("endless"))]) |> json.to_string,
+        dict.from_list([#("message", dynamic.string("endless"))]),
         "k1",
         process.send(forwarded, _),
       )
@@ -149,7 +160,7 @@ pub fn a_call_cancelled_by_its_key_is_cancelled_on_the_server_test() -> Nil {
     bundle.call(
       served,
       "fake/echo",
-      json.object([#("message", json.string("cancel probe"))]) |> json.to_string,
+      dict.from_list([#("message", dynamic.string("cancel probe"))]),
       "cancel probe",
       fn(_) { Nil },
     )
@@ -168,7 +179,7 @@ pub fn a_call_cancelled_by_its_key_is_cancelled_on_the_server_test() -> Nil {
 
 pub fn a_server_ceiling_ends_a_call_however_much_it_reports_test() -> Nil {
   let control = scratch.directory("albedo-mcp-call-")
-  let prepared = prepared(control, [#("maxCallTimeoutMs", json.int(2000))])
+  let prepared = prepared(control, Some(2000))
   let #(answer, forwarded, took) = call(prepared, "endless", "k2")
   let assert Error(message) = answer
   assert string.contains(message, "timed out")

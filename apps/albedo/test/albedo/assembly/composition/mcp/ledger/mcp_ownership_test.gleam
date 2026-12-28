@@ -871,15 +871,14 @@ pub fn a_discovery_sign_in_refusal_reaches_the_caller_test() -> Nil {
 type Transfer {
   Accepted
   Rejected
-  Exception
   Uncertain
 }
 
 /// A dial attempt keeps its client until the connector owns it. A transfer
-/// refused, crashed, or unconfirmed closes the client and leaves the
-/// waiting call unavailable; only an accepted one answers it.
+/// refused or unconfirmed closes the client and leaves the waiting call
+/// unavailable; only an accepted one answers it.
 pub fn dial_waiters_hear_only_after_client_transfer_test() -> Nil {
-  list.each([Accepted, Rejected, Exception, Uncertain], transfer_attempt)
+  list.each([Accepted, Rejected, Uncertain], transfer_attempt)
 }
 
 fn transfer_attempt(mode: Transfer) -> Nil {
@@ -951,10 +950,6 @@ fn transfer_seams(mode: Transfer, at: Subject(Held)) -> endpoint.Seams {
       case mode {
         Accepted -> client.transfer(connection, owner)
         Rejected -> Error(Nil)
-        Exception -> {
-          let assert Ok(Nil) = client.transfer(connection, owner)
-          panic as "the transfer reply failed"
-        }
         Uncertain -> {
           let assert Ok(Nil) = client.transfer(connection, owner)
           Error(Nil)
