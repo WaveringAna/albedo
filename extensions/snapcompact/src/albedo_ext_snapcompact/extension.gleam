@@ -19,6 +19,7 @@ import albedo_model as types
 import albedo_model/refusal
 import albedo_model/size
 import albedo_rolling as rolling
+import albedo_rolling/tail
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row
 import albedo_sdk/extension
@@ -401,7 +402,7 @@ pub fn memory() -> extension.Extension {
       extension.CleanPlugin(forget_session),
       extension.FollowPlugin(fn(context, change) {
         case change {
-          // The user-only cut can match again after replay with new replies.
+          // A whole-turn cut can match again after replay with new replies.
           follow.Truncated(session, _) -> forget_session(context.db, session)
           follow.Forked(..)
           | follow.WorktreeRemoved(..)
@@ -416,13 +417,15 @@ pub fn memory() -> extension.Extension {
           routes: transcript.routes(),
         ),
       ),
-      extension.FoldPlugin(compaction.ScopedFolds(
-        "snapcompact",
-        ["snapcompact"],
-        // The archive cut is counted in user messages, which no provider's
-        // conversion changes.
-        fn(scope, session, _, history) { stored_prior(scope, session, history) },
-      )),
+      extension.FoldPlugin(
+        compaction.ScopedFolds(
+          "snapcompact",
+          ["snapcompact"],
+          fn(scope, session, _, history) {
+            stored_prior(scope, session, history)
+          },
+        ),
+      ),
     ],
     initialise,
     tables: tables,
@@ -461,14 +464,8 @@ fn stored_prior(
   history: List(compaction.Row),
 ) -> Result(compaction.Prior, String) {
   use saved <- result.try(load_archive(scope, session))
-  case
-    option.then(saved, fn(archive) {
-      compaction.resume(compaction.row_inputs(history), archive.cut)
-      |> result.map(fn(split) { #(archive, split.0, split.1) })
-      |> option.from_result
-    })
-  {
-    Some(#(archive, evicted, _)) -> {
+  case resume_archive(saved, history) {
+    Some(#(archive, evicted, rest)) -> {
       let pages = paginate_cells(archive.text, fold_page_cells)
       let total = int.to_string(list.length(pages))
       let folds =
@@ -482,11 +479,21 @@ fn stored_prior(
             <> string.replace(page, newline_cell, "\n"),
           ))
         })
-      let #(_, rest) = list.split(history, list.length(evicted))
+      let folds = list.append(folds, tail.task(archive.cut, evicted))
       Ok(compaction.Prior(folds, rest, Some(list.length(evicted))))
     }
     _ -> compaction.no_prior(history)
   }
+}
+
+fn resume_archive(
+  saved: Option(Archive),
+  history: List(compaction.Row),
+) -> Option(#(Archive, List(compaction.Row), List(compaction.Row))) {
+  use archive <- option.then(saved)
+  tail.resume(history, archive.cut)
+  |> result.map(fn(split) { #(archive, split.0, split.1) })
+  |> option.from_result
 }
 
 /// The strategy under fixed settings, as the daemon runs it once its
@@ -572,7 +579,6 @@ type Survey {
     previous: Option(Archive),
     evicted: List(compaction.Row),
     rest: List(compaction.Row),
-    tail: List(compaction.Row),
     shape: Shape,
     limit: Int,
     capacity: Option(Int),
@@ -603,16 +609,7 @@ fn survey(
   use saved <- result.try(load_archive(context.storage, context.session))
   // An archive this history no longer matches is ignored until the next
   // compaction replaces it.
-  let resumed =
-    option.then(saved, fn(archive) {
-      compaction.resume(compaction.row_inputs(folded), archive.cut)
-      |> result.map(fn(split) {
-        let #(evicted_rows, tail_rows) =
-          list.split(folded, list.length(split.0))
-        #(archive, evicted_rows, tail_rows)
-      })
-      |> option.from_result
-    })
+  let resumed = resume_archive(saved, folded)
   let shape = fit(shape(context.images.vision.geometry), context.images)
   // The session's window, then this strategy's setting, then the catalog's,
   // as every strategy reads them.
@@ -620,7 +617,7 @@ fn survey(
     compaction.effective_window(config.context_window_tokens, context, folded)
     |> option.map(fn(capacity) { capacity.tokens })
   let limit = frame_budget(config, shape, context.images, capacity)
-  let #(previous, evicted, tail) = case resumed {
+  let #(previous, evicted, rest) = case resumed {
     None -> #(None, [], folded)
     Some(#(archive, evicted, tail)) -> #(Some(archive), evicted, tail)
   }
@@ -629,8 +626,7 @@ fn survey(
     folded:,
     previous:,
     evicted:,
-    rest: list.drop(folded, list.length(folded) - list.length(tail)),
-    tail:,
+    rest:,
     shape:,
     limit:,
     capacity:,
@@ -641,11 +637,19 @@ fn survey(
 fn shown(context: compaction.Context, survey: Survey) -> Shown {
   let #(current, status) = case survey.previous {
     None -> #(survey.folded, "not_needed")
-    Some(archive) ->
-      view(context.storage, survey.shape, survey.limit, archive, survey.tail)
+    Some(archive) -> {
+      let task = tail.task(archive.cut, survey.evicted)
+      view(
+        context.storage,
+        survey.shape,
+        survey.limit,
+        archive,
+        list.append(task, survey.rest),
+      )
+    }
   }
   let folds =
-    list.length(survey.folds) + list.length(current) - list.length(survey.tail)
+    list.length(survey.folds) + list.length(current) - list.length(survey.rest)
   Shown(
     current:,
     status:,
@@ -677,8 +681,7 @@ fn tail_budget(
   }
 }
 
-/// The saved archive's frames ahead of the verbatim tail. A compaction is
-/// due once the trigger is reached and more than a whole unit remains.
+/// The saved archive's frames ahead of the verbatim tail.
 fn visual_project(
   config: Config,
   context: compaction.Context,
@@ -686,17 +689,17 @@ fn visual_project(
 ) -> Result(compaction.View, String) {
   use survey <- result.try(survey(config, context, history))
   let current = shown(context, survey)
-  let #(view, evicted, rest) = surveyed_view(config, context, survey, current)
+  let #(view, split) = surveyed_view(config, context, survey, current)
   case view.due {
     False -> Ok(view)
     True ->
       Ok(
         compaction.Planned(view.rows, view.observation, True, view.folds, fn() {
-          use next <- result.map(commit_survey(context, survey, evicted, rest))
+          use next <- result.map(commit_survey(context, survey, split))
           // The notes layer rewrites its saved inputs after this commit.
           let sizing = compaction.Sizing(..context.sizing, notes: [])
           let context = compaction.Context(..context, sizing:)
-          let #(view, _, _) =
+          let #(view, _) =
             surveyed_view(config, context, next, shown(context, next))
           view
         }),
@@ -709,11 +712,10 @@ fn surveyed_view(
   context: compaction.Context,
   survey: Survey,
   shown: Shown,
-) -> #(compaction.View, List(compaction.Row), List(compaction.Row)) {
+) -> #(compaction.View, tail.Split) {
   let measured = size.total_tokens(shown.total)
   let budget = tail_budget(config, context, survey, fn() { measured })
-  let #(evicted, rest) =
-    compaction.split_sized_rows(survey.rest, budget, context.sizing)
+  let split = tail.split(survey.rest, budget, context.sizing)
   #(
     compaction.View(
       list.append(survey.folds, shown.current),
@@ -732,34 +734,28 @@ fn surveyed_view(
         survey.capacity,
         config.trigger_percent,
       )
-        && evicted != [],
+        && split.evicted != [],
       shown.folds,
     ),
-    evicted,
-    rest,
+    split,
   )
 }
 
 fn commit_survey(
   context: compaction.Context,
   survey: Survey,
-  evicted: List(compaction.Row),
-  rest: List(compaction.Row),
+  split: tail.Split,
 ) -> Result(Survey, String) {
+  let evicted = list.append(survey.evicted, split.evicted)
+  let cut = tail.cut_of(evicted, split, context.sizing)
   let archive =
-    extend(survey.shape, survey.limit, survey.previous, survey.evicted, evicted)
+    extend(survey.shape, survey.limit, survey.previous, cut, split.evicted)
   use _ <- result.map(save_archive(context.storage, context.session, archive))
-  Survey(
-    ..survey,
-    previous: Some(archive),
-    evicted: list.append(survey.evicted, evicted),
-    rest:,
-    tail: rest,
-  )
+  Survey(..survey, previous: Some(archive), evicted:, rest: split.rest)
 }
 
 /// Ages the history before the verbatim tail into the archive; answers
-/// whether anything did, since a whole unit is never split.
+/// whether anything did.
 fn visual_compact(
   config: Config,
   context: compaction.Context,
@@ -770,10 +766,11 @@ fn visual_compact(
     tail_budget(config, context, survey, fn() {
       size.total_tokens(shown(context, survey).total)
     })
-  case compaction.split_sized_rows(survey.rest, budget, context.sizing) {
-    #([], _) -> Ok(False)
-    #(evicted, rest) ->
-      commit_survey(context, survey, evicted, rest)
+  let split = tail.split(survey.rest, budget, context.sizing)
+  case split.evicted {
+    [] -> Ok(False)
+    _ ->
+      commit_survey(context, survey, split)
       |> result.map(fn(_) { True })
   }
 }
@@ -784,7 +781,7 @@ fn extend(
   shape: Shape,
   limit: Int,
   previous: Option(Archive),
-  evicted: List(compaction.Row),
+  cut: compaction.Cut,
   newly_evicted: List(compaction.Row),
 ) -> Archive {
   let fresh = normalize(list.map(newly_evicted, archived_input))
@@ -793,14 +790,7 @@ fn extend(
     None -> #(fresh, 0)
   }
   let #(text, trimmed) = bound(shape, limit, text)
-  Archive(
-    compaction.cut_of(list.append(
-      compaction.row_inputs(evicted),
-      compaction.row_inputs(newly_evicted),
-    )),
-    text,
-    dropped + trimmed,
-  )
+  Archive(cut, text, dropped + trimmed)
 }
 
 /// A long tool output archives as its size and its row, which

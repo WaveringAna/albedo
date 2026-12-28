@@ -4,9 +4,11 @@
 //// the E2E fake provider declares none. Escape and scalar boundaries are
 //// asserted directly because rendered images cannot prove byte integrity.
 
+import albedo/assembly/composition/history/tool_step
 import albedo_ext_snapcompact/extension as snapcompact
 import albedo_model as types
 import albedo_model/size
+import albedo_rolling/tail
 import albedo_sdk/compaction
 import gleam/json
 import gleam/list
@@ -100,6 +102,32 @@ pub fn cut_resumes_across_projection_changes_test() -> Nil {
   |> should.equal(Error(Nil))
   // No user message left after the cut: nothing to resume into.
   compaction.resume(prefix, cut) |> should.equal(Error(Nil))
+
+  let task = types.User("a task too big for one token")
+  let reasoning =
+    replay(types.Responses, "{\"type\":\"reasoning\",\"id\":\"rs_1\"}")
+  let calls = [tool_step.call("a"), tool_step.call("b")]
+  let a = types.ToolOutput("a", "one", [])
+  let b = types.ToolOutput("b", "two", [])
+  let last = [reasoning, ..tool_step.step("c", 500)]
+  let history = fn(results) {
+    list.flatten([[task, reasoning], calls, results, last])
+    |> compaction.unsourced
+  }
+  let interrupted = history([a])
+  assert compaction.row_inputs(tail.split(interrupted, 1, sizing()).rest)
+    == last
+  let late = list.append(interrupted, compaction.unsourced([b]))
+  assert tail.split(late, 1, sizing()).evicted == []
+  let split = tail.split(history([a, b]), 1, sizing())
+  assert compaction.row_inputs(split.rest) == last
+  let cut = tail.cut_of(split.evicted, split, sizing())
+  assert tail.task(cut, split.evicted) == []
+  let projected =
+    list.flatten([[task], calls, [a, b], last]) |> compaction.unsourced
+  let assert Ok(#(_, rest)) = tail.resume(projected, cut)
+  assert compaction.row_inputs(rest) == last
+  assert tail.resume(history([b, a]), cut) == Error(Nil)
 }
 
 fn replay(protocol: types.Protocol, body: String) -> types.Input {

@@ -4,6 +4,7 @@
 //// the strategy never created the archive table. The strategy reads only a
 //// `Context`, so these run with a fixed configuration and no provider.
 
+import albedo/assembly/composition/history/tool_step
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo_ext_snapcompact/extension as snapcompact
@@ -243,7 +244,10 @@ pub fn a_due_visual_request_surveys_once_test() -> Nil {
       process.send(surveyed, Nil)
       compaction.no_prior(inputs)
     })
-  let inputs = history(4, 4000)
+  let task = types.User("finish this task")
+  let second = tool_step.step("two", 7000)
+  let turn = [task, ..list.append(tool_step.step("one", 7000), second)]
+  let inputs = stored(turn)
   let assert Ok(prepared) = compaction.prepare(strategy, [], context, inputs)
   assert prepared.compacted
   let assert Ok(Nil) = process.receive(surveyed, 0)
@@ -251,6 +255,18 @@ pub fn a_due_visual_request_surveys_once_test() -> Nil {
   let assert Ok(reloaded) = strategy.project(base, inputs)
   assert prepared.folds == reloaded.folds
   assert prepared.observation == reloaded.observation
+  assert compaction.row_inputs(list.drop(reloaded.rows, reloaded.folds - 1))
+    == [task, ..second]
+
+  let third = tool_step.step("three", 7000)
+  let longer = list.append(turn, third)
+  let forced = compaction.Context(..base, force: True)
+  let assert Ok(True) = strategy.compact(forced, stored(longer))
+  let next = [types.User("continue")]
+  let assert Ok(reloaded) =
+    strategy.project(base, stored(list.append(longer, next)))
+  assert compaction.row_inputs(list.drop(reloaded.rows, reloaded.folds - 1))
+    == [task, ..list.append(third, next)]
   assert store.close(ledger) == Ok(Nil)
 }
 

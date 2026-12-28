@@ -259,8 +259,7 @@ the durable transcript intact ([commands](../extensions/commands/README.md)).
   archive table yet.
 - [`rolling`](../extensions/rolling/README.md)
   ([`albedo_rolling`](../packages/albedo_rolling/README.md)) maintains an
-  incremental summary keyed by user-message fingerprints and clears stale state
-  on transcript rewind.
+  incremental summary and clears stale state on transcript rewind.
 - [`coding-lcm`](../extensions/lcm/README.md)
   ([`albedo_lcm`](../packages/albedo_lcm/README.md)) maintains a hierarchical
   DAG summary graph owned by `lcm-memory`. `FollowPlugin` handles forks and
@@ -270,6 +269,20 @@ the durable transcript intact ([commands](../extensions/commands/README.md)).
   first-person memories and consolidates older levels over the shared LCM graph
   when total memory exceeds `memoryTokens`, recording 24-hour failed-merge
   backoffs locally.
+
+`rolling` and `snapcompact`
+[split the tail](../packages/albedo_rolling/src/albedo_rolling/tail.gleam)
+between user turns whenever possible. If no whole turn can leave and the tail
+exceeds its budget, they can fold through a completed group of tool results.
+They keep at least the newest response with all its calls and results, even when
+that step alone exceeds the budget. They also show the original task before the
+remaining steps if the user row alone fit the budget at fold time.
+
+A whole-turn cut still counts and fingerprints user messages. A cut inside a
+turn also counts tool results and fingerprints their IDs in order. Both survive
+provider switches that split or merge assistant rows. The tagged fingerprint
+records whether to show the task, so a new estimate does not change the cached
+prefix. Neither strategy moves the history horizon inside a turn.
 
 See [shared library tables](extensions.md#shared-library-tables) for how
 strategies share `rolling` and `lcm-memory` storage handles.

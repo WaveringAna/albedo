@@ -2,6 +2,7 @@
 //// or impossible to drive reliably through the shared E2E daemon.
 
 import albedo/assembly/composition/extensions
+import albedo/assembly/composition/history/tool_step
 import albedo/runtime
 import albedo/session/session_fixture
 import albedo_ext_rolling/extension as rolling_extension
@@ -123,16 +124,13 @@ fn saved_cut(ledger: store.Store) -> Result(List(#(Int, String)), String) {
 /// half the window, carrying the summary forward.
 pub fn long_eviction_summarizes_in_chunks_test() -> Nil {
   let #(host, session) = host(rolling.Config(Some(2000), 90, 25))
-  let history =
-    list.flatten(list.repeat(long_history(), 4))
-    |> list.index_map(fn(input, index) {
-      case input {
-        types.User(text) -> types.User(int.to_string(index) <> text)
-        other -> other
-      }
-    })
+  let task = types.User(string.repeat("word ", 100))
+  let steps =
+    [1, 2, 3, 4, 5, 6]
+    |> list.flat_map(fn(index) { tool_step.step(int.to_string(index), 1600) })
+  let history = [task, ..steps]
   let requests = process.new_subject()
-  let assert Ok(_) =
+  let assert Ok([types.User(_), kept, ..tail]) =
     runtime.compact_history_scoped(
       host,
       runtime.prepared(session),
@@ -149,6 +147,8 @@ pub fn long_eviction_summarizes_in_chunks_test() -> Nil {
       },
       history,
     )
+  assert kept == task
+  assert tail == tool_step.step("6", 1600)
   let assert Ok(compaction.SummaryRequest(
     _,
     None,

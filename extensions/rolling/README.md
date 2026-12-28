@@ -13,10 +13,10 @@ implementation, tables, and default settings.
   `MigrationPlugin` (`rolling_observation`), `CleanPlugin`, `FollowPlugin`
 
 `configured_extension` accepts an explicit `rolling.Config` for embedders
-without saved settings. Rolling stores a summary keyed by fingerprints of the
-covered user messages so cuts survive provider switches and transfers. The
-`FollowPlugin` clears saved rolling state on transcript rewinds inside the same
-transaction so replaying identical prompts does not resurrect invalidated
-replies.
+without saved settings. Rolling saves the summary with a
+[portable cut](../../packages/albedo_rolling/src/albedo_rolling/tail.gleam) that
+survives provider switches and transfers. The `FollowPlugin` clears saved
+rolling state on transcript rewinds inside the same transaction so replaying
+identical prompts does not resurrect invalidated replies.
 
 See [compaction](../../robot-docs/compaction.md).

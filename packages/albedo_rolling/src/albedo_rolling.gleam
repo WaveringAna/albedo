@@ -4,6 +4,7 @@
 import albedo_model as types
 import albedo_model/size
 import albedo_rolling/generated/sql/state_sql
+import albedo_rolling/tail
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row
 import albedo_sdk/image_codec
@@ -310,9 +311,7 @@ fn compaction_due(
   let rows = list.append(folds, prior.rest)
   let remaining_rows =
     list.drop(rows, list.length(history) - list.length(remaining))
-  let #(evicted, _) =
-    compaction.split_sized_rows(remaining_rows, budget, context.sizing)
-  evicted != []
+  tail.split(remaining_rows, budget, context.sizing).evicted != []
 }
 
 /// Summarizes what leaves the request into the saved summary and saves the
@@ -353,19 +352,18 @@ fn compact(
       force,
       config.tail_percent,
     )
-  let #(newly_evicted_rows, tail_rows) =
-    compaction.split_sized_rows(remaining_rows, tail_budget, context.sizing)
+  let split = tail.split(remaining_rows, tail_budget, context.sizing)
   use _ <- result.try(compaction.require(
     history != [],
     "cannot compact an empty conversation",
   ))
   use _ <- result.try(compaction.require(
-    newly_evicted_rows != [],
+    split.evicted != [],
     "cannot compact further without splitting the newest conversation/tool unit",
   ))
   let chunks =
     compaction.chunk_sized_rows(
-      newly_evicted_rows,
+      split.evicted,
       int.max(1000, capacity / 2),
       context.sizing,
     )
@@ -381,19 +379,16 @@ fn compact(
     int.min(2048, int.max(128, capacity / 10)),
     context.compacting,
   ))
-  let evicted = list.append(evicted, newly_evicted_rows)
-  let next = view_of(summary, tail_rows, evicted)
+  let evicted = list.append(evicted, split.evicted)
+  let state = State(summary, tail.cut_of(evicted, split, context.sizing))
+  let next = view_of(state, split.rest, evicted)
   // The fit guarantee belongs to a real window; a forced compaction's
   // synthetic window is a tail budget, so the projection always saves.
   use _ <- result.try(compaction.require(
     size.total_tokens(context.sizing.request(next.rows)) < capacity || force,
     "summary, recap, and indivisible recent tail do not fit the context window",
   ))
-  use _ <- result.try(save_state(
-    own,
-    session,
-    State(summary, compaction.cut_of(compaction.row_inputs(evicted))),
-  ))
+  use _ <- result.try(save_state(own, session, state))
   Ok(True)
 }
 
@@ -481,8 +476,7 @@ fn summarize_chunks(
 fn projection(resumed: Option(Resumed), history: List(compaction.Row)) -> View {
   case resumed {
     None -> View([], [], history, history)
-    Some(Resumed(State(summary, _), evicted, tail)) ->
-      view_of(summary, tail, evicted)
+    Some(Resumed(state, evicted, tail)) -> view_of(state, tail, evicted)
   }
 }
 
@@ -490,18 +484,21 @@ fn projection(resumed: Option(Resumed), history: List(compaction.Row)) -> View {
 /// evicted, and the verbatim tail they sit before. Both change only when
 /// compaction runs, so the request prefix stays cached between compactions.
 fn view_of(
-  summary: String,
+  state: State,
   tail: List(compaction.Row),
   evicted: List(compaction.Row),
 ) -> View {
   let folded = [
     row.wrote(types.User(
       "[older conversation summary; model-generated]\n"
-      <> summary
+      <> state.summary
       <> "\n[end older conversation summary]",
     )),
   ]
-  let recap = list.map(recap(evicted), row.wrote)
+  let recap = case tail.task(state.cut, evicted) {
+    [] -> list.map(recap(evicted), row.wrote)
+    task -> task
+  }
   View(folded, recap, tail, list.append(folded, list.append(recap, tail)))
 }
 
@@ -561,11 +558,8 @@ fn resume_cut(
   state: State,
   history: List(compaction.Row),
 ) -> #(Option(Resumed), Bool) {
-  case compaction.resume(compaction.row_inputs(history), state.cut) {
-    Ok(#(evicted, _)) -> {
-      let #(evicted_rows, tail_rows) = list.split(history, list.length(evicted))
-      #(Some(Resumed(state, evicted_rows, tail_rows)), False)
-    }
+  case tail.resume(history, state.cut) {
+    Ok(#(evicted, rest)) -> #(Some(Resumed(state, evicted, rest)), False)
     Error(Nil) -> #(None, True)
   }
 }
