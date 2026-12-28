@@ -6,7 +6,7 @@ through the host worktree service.
 
 - **Requires**: `[]`
 - **Uses**: `capability.Sessions`, `capability.Worktrees`
-- **Tables**: `[]` (core owns the `worktrees` table)
+- **Tables**: `[]` (core owns `worktrees` and `agent_worktree_caches`)
 - **Plugins**: `TransferPlugin`, `ToolPlugin` (`worktrees`), `ManagedPlugin`
 
 [`worktrees.py`](../../python/bindings/session/albedo_plugins/worktrees.py)

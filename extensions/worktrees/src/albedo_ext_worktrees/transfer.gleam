@@ -6,5 +6,9 @@ pub fn adapter() -> transfer.Adapter {
       "worktrees",
       "worktree checkouts live under this daemon's home",
     ),
+    transfer.Excluded(
+      "agent_worktree_caches",
+      "device and inode identify a checkout on the source daemon's filesystem",
+    ),
   ])
 }

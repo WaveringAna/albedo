@@ -6,10 +6,14 @@ version-control checkouts through the host's worktree service:
 - [`sdk/worktree`](../packages/albedo_sdk/src/albedo_sdk/worktree.gleam) defines
   `Provider` (`WorktreePlugin`), `Worktree`, the `Worktrees` capability record,
   `Origins`, and path and command helpers (preserving whitespace in names).
-- Core [`worktree`](../apps/albedo/src/albedo/workspace/worktree.gleam) owns the
-  `worktrees` table, placement and naming, provider detection, occupancy checks,
-  `remove` with followers, `observation/bus` running-session lookup, and
-  `worktree_sql.forget_session` cleanup.
+- Core [`worktree`](../apps/albedo/src/albedo/workspace/worktree.gleam) owns
+  `worktrees` and `agent_worktree_caches`, placement and naming, provider
+  detection, occupancy checks, `remove` with followers, `observation/bus`
+  running-session lookup, and `worktree_sql.forget_session` cleanup.
+- The
+  [transfer adapter](../extensions/worktrees/src/albedo_ext_worktrees/transfer.gleam)
+  leaves both tables on the source daemon when a session moves. Checkout paths,
+  devices and inodes belong to that daemon's filesystem.
 
 | Function                                                                                        | Owner                                                      |
 | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
