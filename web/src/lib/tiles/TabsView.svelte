@@ -172,6 +172,7 @@
   }
   .tab > button[role='tab'] {
     display: flex;
+    flex: 1;
     align-items: center;
     min-width: 0;
     gap: 7px;
