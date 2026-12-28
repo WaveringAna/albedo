@@ -569,6 +569,7 @@
   let pinned = $state(true);
   let farFromBottom = $state(false);
   const scrollPin = new ScrollPin();
+  let layoutBefore: ScrollSample | null = null;
   let dockHeight = $state(0);
   // The end of the chat as it was when the reader scrolled up from it, so a
   // new message or more of a reply below can be told from older ones loading
@@ -678,10 +679,20 @@
       scrollEndThreshold: 40,
       useAnimationFrameWithResizeObserver: true,
       scrollTo,
+      beforeUpdate: () => {
+        layoutBefore = pinned && scroller ? scrollSample(scroller) : null;
+      },
       // Rows drawn or dropped above the reader move what they read: held again
       // before the page paints, not a frame later when the thread's size is seen.
       // A scroll since the place was read (its event not yet handled) wins.
       onUpdate: () => {
+        const before = layoutBefore;
+        layoutBefore = null;
+        if (pinned && scroller && before) {
+          // A commit can draw fewer rows for a flush and clamp scrollTop
+          // before restoring the height; follow the end, not the clamp.
+          scrollPin.layoutClamp(before, scrollSample(scroller));
+        }
         if (
           pinned ||
           !scroller ||

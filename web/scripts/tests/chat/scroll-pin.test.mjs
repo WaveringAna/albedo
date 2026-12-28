@@ -104,6 +104,33 @@ test('composer shrinking clamps scrollTop downward at gap 0 without unpinning, t
   assert.equal(decision.pinned, false);
 });
 
+test('a layout clamp during an update keeps a pinned thread following when it grows back', () => {
+  const { pin, maxScroll, scrollHeight, clientHeight } = startAtBottom();
+  const before = { scrollTop: maxScroll, scrollHeight, clientHeight };
+  const after = { scrollTop: maxScroll - 80, scrollHeight, clientHeight };
+  assert.equal(pin.layoutClamp(before, after), true);
+  assert.equal(pin.pinned, true);
+  assert.equal(pin.pinnedTop, maxScroll - 80);
+
+  // Following the end writes the bottom and its echoed event stays pinned.
+  pin.noteWrite(after.scrollTop, maxScroll);
+  const decision = pin.onScroll({
+    scrollTop: maxScroll,
+    scrollHeight,
+    clientHeight,
+  });
+  assert.equal(decision.automatic, true);
+  assert.equal(decision.pinned, true);
+});
+
+test('a layout clamp does not keep a reader already scrolled up before the update', () => {
+  const { pin, maxScroll, scrollHeight, clientHeight } = startAtBottom();
+  const before = { scrollTop: maxScroll - 12, scrollHeight, clientHeight };
+  const after = { scrollTop: maxScroll - 20, scrollHeight, clientHeight };
+  assert.equal(pin.layoutClamp(before, after), false);
+  assert.equal(pin.pinned, true);
+});
+
 test('no-op scrollTo write does not leave a stale autoScrollTop that hides an upward scroll', () => {
   const { pin, maxScroll, scrollHeight, clientHeight } = startAtBottom();
   // Redundant write at the same scrollTop fires no browser scroll event.

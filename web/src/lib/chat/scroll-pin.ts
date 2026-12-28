@@ -56,6 +56,19 @@ export class ScrollPin {
     if (this.pinned) this.pinnedTop = after;
   }
 
+  /**
+   * Keeps a pinned chat following when a layout clamp lowered `scrollTop`
+   * during an update. A reader already scrolled up before it stays unpinned.
+   */
+  layoutClamp(before: ScrollSample, after: ScrollSample): boolean {
+    if (!this.pinned || this.scrolledUp(before)) return false;
+    if (after.scrollTop >= before.scrollTop - SCROLL_TOLERANCE) return false;
+    const { maxScroll } = bottomGap(after);
+    this.pinnedTop = Math.min(after.scrollTop, maxScroll);
+    this.lastTop = after.scrollTop;
+    return true;
+  }
+
   /** Programmatically pins the chat (e.g. after sending a message or clicking latest). */
   pin(scrollTop: number): void {
     this.pinned = true;

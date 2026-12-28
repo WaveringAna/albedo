@@ -1472,7 +1472,9 @@ returns to the saved fraction of its height.
 [`ScrollPin`](../web/src/lib/chat/scroll-pin.ts) tracks bottom-following against
 the last pinned scroll position so small upward steps accumulate and unpin
 immediately instead of snapping back on layout or overscan measurement, while
-composer or queue growth under a pinned thread keeps it at the end.
+composer or queue growth under a pinned thread keeps it at the end. A commit
+that clamps `scrollTop` while rows redraw keeps following the end instead of
+taking the clamp for an upward scroll.
 [`scroll-pin.test.mjs`](../web/scripts/tests/chat/scroll-pin.test.mjs) tests
 those transitions.
 

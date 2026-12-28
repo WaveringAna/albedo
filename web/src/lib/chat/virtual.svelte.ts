@@ -20,6 +20,8 @@ type Options = Omit<
   list: HTMLElement | undefined;
   /** Writes `scrollTop` and passes it to `syncScroll`. The virtualizer scrolls through it too. */
   scrollTo: (top: number) => void;
+  /** Runs before the DOM updates, to read the scroller before a layout clamp. */
+  beforeUpdate?: () => void;
   /** Runs once the drawn rows have committed and been measured, before the page paints. */
   onUpdate: () => void;
 };
@@ -87,11 +89,16 @@ export function placeVirtualRows(
 export class VirtualList {
   readonly virtualizer: Virtualizer<HTMLElement, HTMLElement>;
   #version = $state(0);
+  // onChange bumps this; the pre effect watches it and bumps #version itself.
+  #changes = $state(0);
   #reportOffset: ((offset: number, isScrolling: boolean) => void) | null = null;
 
   constructor(options: () => Options) {
-    const settings = (): VirtualizerOptions<HTMLElement, HTMLElement> => {
-      const { scroller, list, scrollTo, onUpdate, ...rest } = options();
+    const settings = (
+      opts = options(),
+    ): VirtualizerOptions<HTMLElement, HTMLElement> => {
+      const { scroller, list, scrollTo, beforeUpdate, onUpdate, ...rest } =
+        opts;
       return {
         ...rest,
         getScrollElement: () => scroller ?? null,
@@ -106,12 +113,15 @@ export class VirtualList {
             stop?.();
           };
         },
-        onChange: () => this.#version++,
+        onChange: () => this.#changes++,
       };
     };
     this.virtualizer = new Virtualizer(untrack(settings));
     $effect.pre(() => {
-      this.virtualizer.setOptions(settings());
+      void this.#changes;
+      const opts = options();
+      opts.beforeUpdate?.();
+      this.virtualizer.setOptions(settings(opts));
       untrack(() => this.#version++);
     });
     $effect(() => this.virtualizer._didMount());
