@@ -1,5 +1,5 @@
-//// Alibaba console session fallback. The four gateway calls may be
-//// identified by API in the envelope or by their position in the batch.
+//// Alibaba console session fallback. The gateway calls may be identified
+//// by API in the envelope or by their position in the batch.
 
 import albedo_sdk/http
 import albedo_sdk/usage_feed/fields.{type Object}
@@ -38,26 +38,23 @@ pub fn fetch(
   let headers = headers(session, location)
   let token = fields.trimmed(session, "secToken")
   let replies =
-    list.map(
-      ["usage", "subscription", "quota-config", "reset-card/list"],
-      fn(name) {
-        let api = prefix <> name
-        let url =
-          gateway
-          <> "?action=IntlBroadScopeAspnGateway&product=sfm_bailian&"
-          <> http.form_encode([#("api", api)])
-          <> "&_v="
-        let body = form(api, location, region, config, token)
-        let #(status, raw) = send("POST", url, headers, Some(body))
-        let parsed = fields.parse(raw)
-        let identity =
-          result.map(parsed, fn(payload) {
-            let data = fields.child(payload, "data") |> result.unwrap(payload)
-            fields.value(data, "api")
-          })
-        #(identity, status, parsed)
-      },
-    )
+    list.map(["usage", "subscription"], fn(name) {
+      let api = prefix <> name
+      let url =
+        gateway
+        <> "?action=IntlBroadScopeAspnGateway&product=sfm_bailian&"
+        <> http.form_encode([#("api", api)])
+        <> "&_v="
+      let body = form(api, location, region, config, token)
+      let #(status, raw) = send("POST", url, headers, Some(body))
+      let parsed = fields.parse(raw)
+      let identity =
+        result.map(parsed, fn(payload) {
+          let data = fields.child(payload, "data") |> result.unwrap(payload)
+          fields.value(data, "api")
+        })
+      #(identity, status, parsed)
+    })
   let usage = select(replies, "usage", 0)
   let subscription = select(replies, "subscription", 1)
   case usage {
