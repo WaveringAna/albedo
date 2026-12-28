@@ -2,9 +2,8 @@
 //// The catalog is cached on disk and read locally; it is never invented.
 
 import albedo_model as types
-import albedo_models_dev/catalog.{type LookupError, MissingModel, Unavailable}
+import albedo_models_dev/catalog.{MissingModel}
 import albedo_models_dev/catalog_cache
-import albedo_protect
 import albedo_sdk/extension
 import albedo_sdk/network
 import albedo_sdk/network_context
@@ -89,7 +88,7 @@ pub fn refresh() -> Nil {
         Error(_) -> Nil
         Ok(route) ->
           network_context.with_route(route, fn() {
-            native_refresh(path(), url, hours * 3_600_000)
+            catalog_cache.refresh(path(), url, hours * 3_600_000, accept)
           })
       }
     _ -> Nil
@@ -103,7 +102,7 @@ pub fn reload() -> Result(Nil, String) {
   use #(Config(url, _), routes) <- result.try(load_config())
   use route <- result.try(network.route(routes, None, network.Models))
   use <- network_context.with_route(route)
-  native_reload(path(), url)
+  catalog_cache.reload(path(), url, accept)
 }
 
 fn path() -> String {
@@ -117,8 +116,17 @@ pub fn lookup(
   endpoint: Option(String),
 ) -> Option(extension.ModelInfo) {
   refresh()
-  let catalog = path()
-  case native_lookup(catalog, model, option.unwrap(endpoint, "")) {
+  let file = path()
+  use #(index, providers) <- option.then(
+    option.from_result(catalog_cache.catalog(file)),
+  )
+  case
+    catalog.select(
+      catalog.candidates_for(index, model),
+      providers,
+      catalog.host_of(option.unwrap(endpoint, "")),
+    )
+  {
     Error(MissingModel) -> {
       let efforts = infer_reasoning_efforts(model)
       case efforts {
@@ -134,7 +142,7 @@ pub fn lookup(
       }
     }
     Error(_) -> None
-    Ok(info) -> Some(with_source(info, catalog))
+    Ok(info) -> Some(with_source(info, file))
   }
 }
 
@@ -145,24 +153,42 @@ pub fn lookup_provider(
   model: String,
 ) -> Option(extension.ModelInfo) {
   refresh()
-  let catalog = path()
-  case native_lookup_provider(catalog, provider, model) {
-    Ok(info) -> Some(with_source(info, catalog))
-    Error(_) -> None
-  }
+  let file = path()
+  use #(index, providers) <- option.then(
+    option.from_result(catalog_cache.catalog(file)),
+  )
+  use info <- option.map(
+    option.from_result(catalog.select_provider(
+      catalog.candidates_for(index, model),
+      providers,
+      provider,
+    )),
+  )
+  with_source(info, file)
 }
 
 pub fn list(provider: String, endpoint: Option(String)) -> List(String) {
   refresh()
-  native_list(path(), provider, option.unwrap(endpoint, ""))
-  |> result.unwrap([])
+  let listed = {
+    use #(_, providers) <- result.try(catalog_cache.catalog(path()))
+    catalog.list_provider(
+      providers,
+      provider,
+      catalog.host_of(option.unwrap(endpoint, "")),
+    )
+  }
+  result.unwrap(listed, [])
 }
 
 /// The environment variables the cached catalog under `home` names for the
 /// API keys of providers whose endpoint host matches `endpoint`. It reads the
 /// cache only and never starts a refresh.
 pub fn env_names(home: String, endpoint: String) -> List(String) {
-  native_env_names(home <> "/" <> catalog_file, endpoint)
+  case catalog_cache.catalog(home <> "/" <> catalog_file) {
+    Ok(#(_, providers)) ->
+      catalog.env_for_host(providers, catalog.host_of(endpoint))
+    Error(_) -> []
+  }
 }
 
 fn with_source(
@@ -187,81 +213,8 @@ fn accept(body: BitArray) -> Result(String, String) {
     when: bit_array.byte_size(body) > max_bytes,
     return: Error("models catalog response is too large"),
   )
-  case albedo_protect.attempt(fn() { catalog.compact(body) }) {
-    Ok(Ok(trimmed)) -> Ok(trimmed)
-    _ -> Error("models catalog response is not valid")
-  }
-}
-
-fn native_refresh(path: String, url: String, max_age_ms: Int) -> Nil {
-  catalog_cache.refresh(path, url, max_age_ms, accept)
-}
-
-fn native_reload(path: String, url: String) -> Result(Nil, String) {
-  catalog_cache.reload(path, url, accept)
-}
-
-fn native_lookup(
-  path: String,
-  model: String,
-  endpoint: String,
-) -> Result(extension.ModelInfo, LookupError) {
-  albedo_protect.attempt(fn() {
-    case catalog_cache.catalog(path) {
-      Ok(#(index, providers)) ->
-        catalog.select(
-          catalog.candidates_for(index, model),
-          providers,
-          catalog.host_of(endpoint),
-        )
-      Error(reason) -> Error(Unavailable(reason))
-    }
-  })
-  |> result.replace_error(Unavailable("models catalog lookup failed"))
-  |> result.flatten
-}
-
-/// A provider-owned transport must not borrow another provider's metadata
-/// when a shared model id has a different context or output limit.
-fn native_lookup_provider(
-  path: String,
-  provider: String,
-  model: String,
-) -> Result(extension.ModelInfo, LookupError) {
-  albedo_protect.attempt(fn() {
-    case catalog_cache.catalog(path) {
-      Ok(#(index, providers)) ->
-        catalog.select_provider(
-          catalog.candidates_for(index, model),
-          providers,
-          provider,
-        )
-      Error(reason) -> Error(Unavailable(reason))
-    }
-  })
-  |> result.replace_error(Unavailable("models catalog lookup failed"))
-  |> result.flatten
-}
-
-fn native_env_names(path: String, endpoint: String) -> List(String) {
-  case catalog_cache.catalog(path) {
-    Ok(#(_, providers)) ->
-      catalog.env_for_host(providers, catalog.host_of(endpoint))
-    Error(_) -> []
-  }
-}
-
-fn native_list(
-  path: String,
-  provider: String,
-  endpoint: String,
-) -> Result(List(String), String) {
-  albedo_protect.attempt(fn() {
-    use #(_, providers) <- result.try(catalog_cache.catalog(path))
-    catalog.list_provider(providers, provider, catalog.host_of(endpoint))
-  })
-  |> result.replace_error("models catalog listing failed")
-  |> result.flatten
+  catalog.compact(body)
+  |> result.replace_error("models catalog response is not valid")
 }
 
 /// Fills in missing fields of a ModelInfo (context tokens, max output tokens,

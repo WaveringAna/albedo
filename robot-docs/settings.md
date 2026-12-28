@@ -368,14 +368,10 @@ caller's own busy message and still report a recovery failure. `load`,
 when it could not be recorded or published. `read_capabilities` reads
 `capabilities.json` under the lock, up to `capability_bytes`.
 
-The raising `read`, `object`, `commit_group`, and `check` remain for existing
-callers. They throw the term `{settings, Message}`, so call them only inside
-`guarded`, which returns that message and any other crash as
-`"invalid settings"`. Use the result functions in new code. `read_json` and
-`read_object` read any JSON file, holding the lock of its directory when it is
-one of the settings documents, and return the native reason as an atom. The
-lock's held mark is a process dictionary entry that `settings_store` clears
-through
+`read_json` and `read_object` read any JSON file, holding the lock of its
+directory when it is one of the settings documents, and return the native reason
+as an atom. The lock's held mark is a process dictionary entry that
+`settings_store` clears through
 [`albedo_protect.finally`](../packages/albedo_protect/src/albedo_protect.gleam)
 when a run crashes.
 

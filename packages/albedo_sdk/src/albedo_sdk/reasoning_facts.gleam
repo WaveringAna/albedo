@@ -4,6 +4,7 @@
 
 import albedo_model as types
 import albedo_sdk/model_facts
+import gleam/bool
 import gleam/dynamic/decode
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -78,11 +79,13 @@ pub fn entry_decoder() -> decode.Decoder(Entry) {
 fn reasoning_decoder() -> decode.Decoder(
   #(List(types.Effort), Option(types.Effort)),
 ) {
-  use raw_efforts <- decode.field("efforts", decode.list(effort_decoder()))
-  let efforts =
-    raw_efforts
-    |> list.map(types.effort_name)
-    |> types.parse_efforts
+  use names <- decode.field("efforts", decode.list(decode.string))
+  let unique = list.unique(names)
+  let efforts = types.parse_efforts(unique)
+  use <- bool.guard(
+    list.length(efforts) != list.length(unique),
+    decode.failure(#([], None), "valid reasoning efforts"),
+  )
   use default_effort <- decode.optional_field(
     "default",
     None,

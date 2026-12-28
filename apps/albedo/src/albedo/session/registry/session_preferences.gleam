@@ -6,6 +6,7 @@ import albedo/generated/sql/records/storage/sessions/session_rows_sql
 import albedo/generated/sql/session/registry/session_preferences_sql
 import albedo/records/storage/sessions/session_configuration
 import albedo/runtime/catalog as session_catalog
+import albedo_sdk/settings_documents
 import albedo_sdk/settings_store
 import albedo_sdk/store
 import gleam/dict
@@ -245,16 +246,14 @@ fn resolve_session_choices(
 
 /// Read the preferences saved in `picker.json` and `capabilities.json` under
 /// the settings lock, hand them to `apply`, and then drop the imported keys
-/// from those files when `apply` succeeds. A settings failure or a crash
-/// answers its settings error.
+/// from those files when `apply` succeeds.
 fn migrate_files(
   home: String,
   apply: fn(PreferencesImport) -> Result(Nil, String),
 ) -> Result(Nil, String) {
   use <- settings_store.with_lock(home)
-  use <- settings_store.guarded
-  let picker = settings_store.read(home, "picker.json")
-  let caps = settings_store.read(home, "capabilities.json")
+  use picker <- result.try(settings_store.load(home, "picker.json"))
+  use caps <- result.try(settings_store.load(home, "capabilities.json"))
   use saved <- result.try(
     decode_import(
       settings_store.to_dynamic(picker),
@@ -268,24 +267,20 @@ fn migrate_files(
     list.any(picker_keys, dict.has_key(picker, _))
     || dict.has_key(caps, "sessions")
   case changed {
-    True -> {
-      let _committed =
-        settings_store.commit_group(
-          home,
-          dict.from_list([
-            #(
-              "picker.json",
-              settings_store.to_dynamic(dict.drop(picker, picker_keys)),
-            ),
-            #(
-              "capabilities.json",
-              settings_store.to_dynamic(dict.delete(caps, "sessions")),
-            ),
-          ]),
-        )
-      Nil
-    }
-    False -> Nil
+    True ->
+      settings_documents.commit_group(
+        home,
+        dict.from_list([
+          #(
+            "picker.json",
+            settings_store.to_dynamic(dict.drop(picker, picker_keys)),
+          ),
+          #(
+            "capabilities.json",
+            settings_store.to_dynamic(dict.delete(caps, "sessions")),
+          ),
+        ]),
+      )
+    False -> Ok(Nil)
   }
-  Ok(Nil)
 }

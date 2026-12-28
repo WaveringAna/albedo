@@ -7,7 +7,6 @@ import albedo_clock
 import albedo_env
 import albedo_process/local
 import albedo_process/lock as key_lock
-import albedo_protect
 import albedo_sdk/account_migration
 import albedo_sdk/accounts
 import albedo_sdk/credential_store.{type Object}
@@ -738,15 +737,12 @@ fn read_config(home: String) -> Result(Dynamic, Nil) {
 /// The store's saved credentials in file order, or none when creds.json
 /// cannot be read.
 fn saved_values(home: String, store: String) -> List(Dynamic) {
-  albedo_protect.attempt(fn() {
-    case credential_store.accounts(credential_store.path(home)) {
-      Ok(accounts) ->
-        credential_store.values(accounts, store)
-        |> list.map(credential_store.to_dynamic)
-      Error(_) -> []
-    }
-  })
-  |> result.unwrap([])
+  case credential_store.accounts(credential_store.path(home)) {
+    Ok(accounts) ->
+      credential_store.values(accounts, store)
+      |> list.map(credential_store.to_dynamic)
+    Error(_) -> []
+  }
 }
 
 fn read_store(path: String) -> Result(Dynamic, Nil) {

@@ -16,9 +16,7 @@
 import albedo_bytes/term_codec
 import albedo_file
 import albedo_file/info
-import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom.{type Atom}
 import gleam/int
@@ -107,17 +105,17 @@ fn replay(
   path: String,
 ) -> Result(Nil, RecoveryError(refusal)) {
   use bytes <- result.try(
-    read_file(path)
+    albedo_file.read_detailed(path)
     |> result.map_error(fn(reason) {
-      RecoveryFailed(ReadRecord, atom_reason(reason))
+      RecoveryFailed(ReadRecord, info.reason(reason))
     }),
   )
   use files <- result.try(decode_record(journal, bytes))
   use _ <- result.try(journal.check(files) |> result.map_error(RefusedRecord))
   use _ <- result.try(publish(journal, files))
   use _ <- result.try(
-    posix(delete(path))
-    |> result.map_error(RecoveryFailed(DeleteRecord, _)),
+    albedo_file.remove(path)
+    |> result.map_error(fn(error) { RecoveryFailed(DeleteRecord, error.reason) }),
   )
   sync_directory(journal.directory)
   |> result.map_error(fn(failure) { RecoveryFailed(failure.0, failure.1) })
@@ -203,29 +201,3 @@ fn sync_directory(directory: String) -> Result(Nil, #(Step, Atom)) {
     }
   })
 }
-
-/// `ok` as `Ok(Nil)`, and `{error, Reason}` as its reason.
-fn posix(outcome: Dynamic) -> Result(Nil, Atom) {
-  use <- bool.guard(
-    when: outcome == atom.to_dynamic(atom.create("ok")),
-    return: Ok(Nil),
-  )
-  Error(
-    decode.run(outcome, decode.at([1], decode.dynamic))
-    |> result.unwrap(outcome)
-    |> atom_reason,
-  )
-}
-
-/// A reason that is not an atom, which these raw file calls do not give,
-/// reads as `unknown`.
-fn atom_reason(reason: Dynamic) -> Atom {
-  decode.run(reason, atom.decoder())
-  |> result.unwrap(atom.create("unknown"))
-}
-
-@external(erlang, "file", "read_file")
-fn read_file(path: String) -> Result(BitArray, Dynamic)
-
-@external(erlang, "file", "delete")
-fn delete(path: String) -> Dynamic

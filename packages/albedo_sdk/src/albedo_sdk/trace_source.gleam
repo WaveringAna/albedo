@@ -114,15 +114,13 @@ pub fn collect(
   let walker =
     process.spawn_unlinked(fn() {
       let walked =
-        albedo_protect.rescue(fn() {
-          storage.snapshot(ledger, fn(db) {
-            albedo_protect.rescue(fn() {
-              walk(storage.core(ledger).trace, db, bounds, budget, pages)
-            })
-            |> result.unwrap(Error("export read failed"))
+        storage.snapshot(ledger, fn(db) {
+          // The snapshot callback runs on the database reader.
+          albedo_protect.rescue(fn() {
+            walk(storage.core(ledger).trace, db, bounds, budget, pages)
           })
+          |> result.unwrap(Error("export read failed"))
         })
-        |> result.unwrap(Error("export read failed"))
       process.send(pages, Walked(walked))
     })
   let monitor = process.monitor(walker)

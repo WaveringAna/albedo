@@ -17,6 +17,7 @@ import albedo_file/info as file_info
 import albedo_sdk/credential_store.{type Object}
 import albedo_sdk/key_accounts
 import albedo_sdk/profiles
+import albedo_sdk/settings_documents
 import albedo_sdk/settings_store
 import gleam/bool
 import gleam/crypto
@@ -42,19 +43,14 @@ pub fn run(home: String) -> Result(Nil, String) {
   }
 }
 
-/// Reads and commits raise settings failures, and malformed documents crash.
-/// `guarded` turns both into errors, as the settings store does everywhere.
 fn migrate(home: String) -> Result(Nil, String) {
-  use <- settings_store.guarded
-  let config = settings_store.read(home, "config.json")
-  let creds = settings_store.read(home, "creds.json")
+  use config <- result.try(settings_store.load(home, "config.json"))
+  use creds <- result.try(settings_store.load(home, "creds.json"))
   let upgrade = below_two(get_or(config, "accountsVersion", dyn(0)))
   let saved = saved_profiles(config)
-  let accounts =
-    settings_store.object("accounts", creds)
-    |> normalize_opencode
-    |> identify_accounts
-  let secrets = settings_store.object("providers", creds)
+  use accounts <- result.try(settings_store.section(creds, "accounts"))
+  let accounts = identify_accounts(normalize_opencode(accounts))
+  use secrets <- result.try(settings_store.section(creds, "providers"))
   use #(key_profiles, accounts, remaining) <- result.try(
     dict.to_list(saved)
     |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
@@ -91,9 +87,9 @@ fn migrate(home: String) -> Result(Nil, String) {
     |> dict.insert("accounts", dyn(accounts))
     |> dict.insert("providers", dyn(next_secrets))
   case #(next_config, next_creds) == #(config, creds) {
-    True -> Nil
+    True -> Ok(Nil)
     False ->
-      settings_store.commit_group(
+      settings_documents.commit_group(
         home,
         dict.from_list([
           #("config.json", dyn(next_config)),
@@ -101,7 +97,6 @@ fn migrate(home: String) -> Result(Nil, String) {
         ]),
       )
   }
-  Ok(Nil)
 }
 
 fn filter_remaining_secrets(
@@ -137,7 +132,6 @@ fn try_map_values(
 /// A profile saved with Antigravity's `extra-low` effort, at `minimal`, the
 /// name `types.Effort` gives that level.
 fn renamed_effort(profile: Dynamic) -> Dynamic {
-  use <- bool.guard(when: !is_map(profile), return: profile)
   case object(profile) {
     Ok(fields) ->
       case dict.get(fields, "effort") == Ok(dyn("extra-low")) {
@@ -151,14 +145,9 @@ fn renamed_effort(profile: Dynamic) -> Dynamic {
 /// The saved profiles: config.json's `providers`, or the whole document as
 /// `default` when it predates named profiles.
 fn saved_profiles(config: Object) -> Object {
-  case dict.get(config, "providers") {
-    Ok(found) ->
-      case is_map(found), object(found) {
-        True, Ok(fields) -> fields
-        _, _ -> legacy_profile(config)
-      }
-    Error(Nil) -> legacy_profile(config)
-  }
+  dict.get(config, "providers")
+  |> result.try(credential_store.object)
+  |> result.lazy_unwrap(fn() { legacy_profile(config) })
 }
 
 fn legacy_profile(config: Object) -> Object {
@@ -175,9 +164,8 @@ fn legacy_profile(config: Object) -> Object {
 
 fn put_profiles(config: Object, saved: Object) -> Result(Object, String) {
   case dict.has_key(config, "providers"), dict.get(saved, "default") {
-    True, _ -> Ok(dict.insert(config, "providers", dyn(saved)))
     False, Ok(profile) -> object(profile)
-    False, Error(Nil) -> Ok(dict.insert(config, "providers", dyn(saved)))
+    _, _ -> Ok(dict.insert(config, "providers", dyn(saved)))
   }
 }
 
@@ -230,22 +218,15 @@ fn identify_accounts(accounts: Object) -> Object {
 
 /// A value keeps a nonempty account id, or gets a new random one.
 fn identify(value: Object) -> Object {
-  case dict.get(value, "_albedo_account_id") {
-    Ok(id) ->
-      case is_binary(id) && byte_size(id) > 0 {
-        True -> value
-        False -> with_new_id(value)
-      }
-    Error(Nil) -> with_new_id(value)
+  case credential_store.text(value, "_albedo_account_id") {
+    Ok(id) if id != "" -> value
+    _ ->
+      dict.insert(
+        value,
+        "_albedo_account_id",
+        dyn(digest.hex(crypto.strong_random_bytes(16))),
+      )
   }
-}
-
-fn with_new_id(value: Object) -> Object {
-  dict.insert(
-    value,
-    "_albedo_account_id",
-    dyn(digest.hex(crypto.strong_random_bytes(16))),
-  )
 }
 
 type Migration =
@@ -257,10 +238,9 @@ fn migrate_key(
   state: Migration,
   entry: #(String, Dynamic),
 ) -> Result(Migration, String) {
-  let #(saved, accounts, secrets) = state
   let #(name, profile) = entry
-  use <- bool.guard(when: !is_map(profile), return: Ok(state))
-  use profile <- result.try(object(profile))
+  use profile <- with_profile(profile, state)
+  let #(saved, accounts, secrets) = state
   let extension =
     get_or(profile, "extension", dyn(profiles.default_extension()))
   use key <- result.try(profile_key(name, profile, secrets))
@@ -298,13 +278,9 @@ fn profile_key(
   profile: Object,
   secrets: Object,
 ) -> Result(Dynamic, String) {
-  case dict.get(profile, "apiKey") {
-    Ok(key) ->
-      case is_binary(key) && byte_size(key) > 0 {
-        True -> Ok(key)
-        False -> secret_key(name, secrets)
-      }
-    Error(Nil) -> secret_key(name, secrets)
+  case credential_store.text(profile, "apiKey") {
+    Ok(value) if value != "" -> Ok(dyn(value))
+    _ -> secret_key(name, secrets)
   }
 }
 
@@ -314,13 +290,9 @@ fn secret_key(name: String, secrets: Object) -> Result(Dynamic, String) {
 }
 
 fn endpoint(profile: Object, extension: String) -> String {
-  case dict.get(profile, "baseUrl") {
-    Ok(url) ->
-      case is_binary(url) && byte_size(url) > 0, text(url) {
-        True, Ok(base_url) -> base_url
-        _, _ -> default_endpoint(extension)
-      }
-    Error(Nil) -> default_endpoint(extension)
+  case credential_store.text(profile, "baseUrl") {
+    Ok(value) if value != "" -> value
+    _ -> default_endpoint(extension)
   }
 }
 
@@ -412,8 +384,7 @@ fn bind_legacy(
   secrets: Object,
   alibaba_ids: List(String),
 ) -> Result(Dynamic, String) {
-  use <- bool.guard(when: !is_map(profile), return: Ok(profile))
-  use profile <- result.try(object(profile))
+  use profile <- with_profile(profile, profile)
   use original_value <- result.try(
     dict.get(originals, name) |> result.replace_error("invalid settings"),
   )
@@ -515,13 +486,13 @@ fn alibaba(
     dict.to_list(originals)
     |> list.sort(fn(left, right) { string.compare(left.0, right.0) })
     |> list.filter_map(fn(entry) {
-      case is_map(entry.1), object(entry.1) {
-        True, Ok(profile) ->
+      case object(entry.1) {
+        Ok(profile) ->
           case dict.get(profile, "extension") == Ok(dyn("alibaba")) {
             True -> Ok(#(entry.0, profile))
             False -> Error(Nil)
           }
-        _, _ -> Error(Nil)
+        Error(_) -> Error(Nil)
       }
     })
   let legacy = legacy_values(get_or(accounts, "alibaba", dyn([])))
@@ -586,10 +557,10 @@ fn legacy_values(values: Dynamic) -> List(Object) {
 }
 
 fn legacy_value(value: Dynamic) -> Object {
-  case is_map(value), is_binary(value) {
-    True, _ -> object(value) |> result.unwrap(dict.new())
-    False, True -> dict.from_list([#("apiKey", value)])
-    False, False -> dict.new()
+  case object(value), text(value) {
+    Ok(fields), _ -> fields
+    _, Ok(_) -> dict.from_list([#("apiKey", value)])
+    _, _ -> dict.new()
   }
 }
 
@@ -612,10 +583,7 @@ fn env_ids(names: List(String)) -> List(String) {
 }
 
 fn get_or(object: Object, key: String, default: Dynamic) -> Dynamic {
-  case dict.get(object, key) {
-    Ok(value) -> value
-    Error(Nil) -> default
-  }
+  dict.get(object, key) |> result.unwrap(default)
 }
 
 /// Whether a saved `accountsVersion` is below 2 in Erlang's term order, where
@@ -626,6 +594,18 @@ fn below_two(version: Dynamic) -> Bool {
 
 fn dyn(value: a) -> Dynamic {
   settings_store.to_dynamic(value)
+}
+
+/// Preserve legacy non-object entries while migrating each profile object.
+fn with_profile(
+  value: Dynamic,
+  skipped: a,
+  migrate: fn(Object) -> Result(a, String),
+) -> Result(a, String) {
+  case object(value) {
+    Ok(profile) -> migrate(profile)
+    Error(_) -> Ok(skipped)
+  }
 }
 
 /// A JSON object. A value that is not one reports "invalid settings".
@@ -642,12 +622,3 @@ fn text(value: Dynamic) -> Result(String, String) {
 
 @external(erlang, "erlang", "<")
 fn less_than(left: Dynamic, right: Dynamic) -> Bool
-
-@external(erlang, "erlang", "is_map")
-fn is_map(value: Dynamic) -> Bool
-
-@external(erlang, "erlang", "is_binary")
-fn is_binary(value: Dynamic) -> Bool
-
-@external(erlang, "erlang", "byte_size")
-fn byte_size(value: Dynamic) -> Int

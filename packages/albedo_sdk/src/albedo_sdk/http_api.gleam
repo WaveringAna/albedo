@@ -193,7 +193,7 @@ pub fn validate_id(id: String, now: Int) -> Result(Nil, IdentityFailure) {
 
 /// The 48-bit millisecond timestamp of a lowercase UUIDv7. Like the `$` of
 /// the regular expression this replaced, one final newline is allowed.
-fn uuid_v7_timestamp(id: BitArray) -> Result(Int, Nil) {
+pub fn uuid_v7_timestamp(id: BitArray) -> Result(Int, Nil) {
   case id {
     <<
       first:bytes-size(8),

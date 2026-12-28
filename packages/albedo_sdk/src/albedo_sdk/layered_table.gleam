@@ -10,14 +10,12 @@
 import albedo_bytes/term
 import albedo_file/info as file_info
 import albedo_process/pinned
-import albedo_protect
 import albedo_sdk/settings_store
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/result
 
 /// Layer files above this size are not read.
 const max_bytes = 1_048_576
@@ -84,24 +82,21 @@ fn parsed_layers(owner: String) -> pinned.Pinned(Parsed) {
 }
 
 /// The merged table, rebuilt only when a layer changed.
-pub fn table(source: Source(table)) -> Result(table, String) {
-  albedo_protect.attempt(fn() {
-    let resolved = list.map(source.layers, resolve(source, _))
-    let key = list.map(resolved, key)
-    case pinned.get(merged_tables(), source.owner) {
-      Ok(#(cached, table)) if cached == key -> table
-      _ -> {
-        let table =
-          source.build(
-            list.map(resolved, fn(layer) { #(layer.name, layer.entries) }),
-            list.map(resolved, report),
-          )
-        pinned.put(merged_tables(), source.owner, #(key, table))
-        table
-      }
+pub fn table(source: Source(table)) -> table {
+  let resolved = list.map(source.layers, resolve(source, _))
+  let key = list.map(resolved, key)
+  case pinned.get(merged_tables(), source.owner) {
+    Ok(#(cached, table)) if cached == key -> table
+    _ -> {
+      let table =
+        source.build(
+          list.map(resolved, fn(layer) { #(layer.name, layer.entries) }),
+          list.map(resolved, report),
+        )
+      pinned.put(merged_tables(), source.owner, #(key, table))
+      table
     }
-  })
-  |> result.replace_error(source.label <> " table could not be read")
+  }
 }
 
 /// Drops what is cached for a layer file that was just replaced: a new file

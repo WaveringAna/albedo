@@ -10,15 +10,9 @@
 //// completes the replacement rather than undoing it. This module decides
 //// which documents a group may replace, their limits, and the messages.
 ////
-//// `load`, `section`, `commit` and `lock` report failures as values. The
-//// older `read`, `object`, `commit_group` and `check` raise a settings
-//// failure instead, the term `{settings, Message}` thrown with Erlang's
-//// `throw`. Call those only inside `guarded`, which turns a raised settings
-//// failure into its message and any other crash, including a Gleam `panic`
-//// or failed `let assert`, into `"invalid settings"`.
+//// `load`, `section`, `commit` and `lock` report failures as values.
 
 import albedo_bytes/term
-import albedo_bytes/text
 import albedo_file
 import albedo_file/info as file_info
 import albedo_file/journal
@@ -162,11 +156,8 @@ fn is_held(key: LockKey) -> Bool {
 /// The absolute form of `home` that keys its settings lock, so callers that
 /// track per-home state under the lock agree with it on which home is which.
 pub fn directory(home: String) -> String {
-  let home = text_path(home)
-  case albedo_file.is_absolute(home) {
-    True -> home
-    False -> text_path(albedo_file.absolute(home))
-  }
+  use <- bool.guard(albedo_file.is_absolute(home), home)
+  albedo_file.absolute(home)
 }
 
 // ---- recovery ---------------------------------------------------------------
@@ -232,7 +223,13 @@ pub fn commit(
   home: String,
   documents: Dict(String, Dynamic),
 ) -> Result(Nil, StoreError) {
-  let documents = dict.map_values(documents, fn(_, value) { encode(value) })
+  // Values may come from an extension. OTP raises on non-JSON terms.
+  use documents <- result.try(
+    albedo_protect.rescue(fn() {
+      dict.map_values(documents, fn(_, value) { encode(value) })
+    })
+    |> result.replace_error(Refused),
+  )
   journal.commit(journal(home), documents)
   |> result.map_error(fn(failure) {
     case failure {
@@ -292,7 +289,6 @@ const locked_files = [
 /// the native reasons: `enoent` and other POSIX atoms, and `invalid` for
 /// content that is not JSON.
 pub fn read_json(path: String) -> Result(Dynamic, Atom) {
-  let path = text_path(path)
   case list.contains(locked_files, albedo_file.basename(path)) {
     True ->
       lock(albedo_file.dirname(path), fn() { read_json_unlocked(path) }, fn(_) {
@@ -327,26 +323,20 @@ pub fn load(
 ) -> Result(Dict(String, Dynamic), String) {
   case file {
     "capabilities.json" -> {
-      let unreadable = "capabilities.json is not a readable JSON object"
       use bytes <- result.try(read_capabilities(home))
-      case json.parse_bits(bytes, decode.dynamic) {
-        Ok(value) -> as_object(value) |> result.replace_error(unreadable)
-        Error(_) -> Error(unreadable)
-      }
+      json.parse_bits(bytes, decode.dict(decode.string, decode.dynamic))
+      |> result.replace_error("capabilities.json is not a readable JSON object")
     }
     _ -> {
       let path = albedo_file.join(home, file)
       case file_info.read(path) {
         Error(file_info.Missing) -> Ok(dict.new())
-        Error(file_info.Unreadable(_)) ->
-          Error(file <> " is not a readable settings file")
-        Ok(info) ->
-          case info.kind == file_info.Regular && info.size <= document_bytes {
-            False -> Error(file <> " is not a readable settings file")
-            True ->
-              read_object(path)
-              |> result.replace_error(file <> " is not a readable JSON object")
-          }
+        Ok(info)
+          if info.kind == file_info.Regular && info.size <= document_bytes
+        ->
+          read_object(path)
+          |> result.replace_error(file <> " is not a readable JSON object")
+        _ -> Error(file <> " is not a readable settings file")
       }
     }
   }
@@ -355,17 +345,11 @@ pub fn load(
 /// The bytes of `capabilities.json` under the home's lock, `{}` when it is
 /// missing. A file over `capability_bytes` is an error.
 pub fn read_capabilities(home: String) -> Result(BitArray, String) {
-  lock(home, fn() { read_capabilities_locked(home) }, fn(failure) {
-    Error(reason(failure, busy: "settings store is busy"))
-  })
-}
-
-fn read_capabilities_locked(home: String) -> Result(BitArray, String) {
+  use <- with_lock(home)
   let unreadable = Error("could not read capabilities.json")
   let path = albedo_file.join(home, "capabilities.json")
   case file_info.read(path) {
     Error(file_info.Missing) -> Ok(<<"{}">>)
-    Error(file_info.Unreadable(_)) -> unreadable
     Ok(info) if info.kind == file_info.Regular ->
       case albedo_file.read_prefix(path, capability_bytes + 1) {
         Ok(bytes) ->
@@ -375,7 +359,7 @@ fn read_capabilities_locked(home: String) -> Result(BitArray, String) {
           }
         Error(_) -> unreadable
       }
-    Ok(_) -> unreadable
+    _ -> unreadable
   }
 }
 
@@ -403,79 +387,6 @@ pub fn encode(value: Dynamic) -> BitArray {
   bit_array.from_string(albedo_json.encode(value))
 }
 
-// ---- raising API ------------------------------------------------------------
-
-/// A raised settings failure, the term `{settings, Message}` thrown with
-/// Erlang's `throw`. `guarded` catches it.
-type Raised {
-  Settings(message: String)
-}
-
-/// Why a raising commit refused its documents, the error
-/// `invalid_settings_replacement`. `guarded` answers it as
-/// `"invalid settings"`, like any other crash.
-type Refusal {
-  InvalidSettingsReplacement
-}
-
-/// Run `run`, turning a raised settings failure into its message and any other
-/// crash into `"invalid settings"`.
-pub fn guarded(run: fn() -> Result(a, String)) -> Result(a, String) {
-  case albedo_protect.rescue(run) {
-    Ok(result) -> result
-    Error(crash) -> Error(raised(crash) |> result.unwrap("invalid settings"))
-  }
-}
-
-/// The message of a raised settings failure.
-fn raised(crash: albedo_protect.Crash) -> Result(String, Nil) {
-  use <- bool.guard(crash.class != atom.create("throw"), Error(Nil))
-  let settings = {
-    use tag <- decode.field(0, atom.decoder())
-    use message <- decode.field(1, decode.string)
-    case tag == atom.create("settings") {
-      True -> decode.success(message)
-      False -> decode.failure("", "settings failure")
-    }
-  }
-  decode.run(crash.reason, settings) |> result.replace_error(Nil)
-}
-
-/// The value of `result`, raising its error as a settings failure.
-fn value(result: Result(a, String)) -> a {
-  case result {
-    Ok(value) -> value
-    Error(message) -> throw(Settings(message))
-  }
-}
-
-/// `load`, raising its failure. Call it only inside `guarded`.
-pub fn read(home: String, file: String) -> Dict(String, Dynamic) {
-  value(load(home, file))
-}
-
-/// `read` without decoding the document's type.
-pub fn read_dynamic(home: String, file: String) -> Dynamic {
-  to_dynamic(read(home, file))
-}
-
-/// `section`, raising its failure. Call it only inside `guarded`.
-pub fn object(
-  key: String,
-  document: Dict(String, Dynamic),
-) -> Dict(String, Dynamic) {
-  value(section(document, key))
-}
-
-/// `commit`, raising its failure. Call it only inside `guarded`.
-pub fn commit_group(home: String, documents: Dict(String, Dynamic)) -> Nil {
-  case commit(home, documents) {
-    Ok(Nil) -> Nil
-    Error(Unavailable(reason)) -> throw(Settings(reason))
-    Error(Refused) -> erlang_error(InvalidSettingsReplacement)
-  }
-}
-
 /// The JSON `null` value as the native JSON codec reads and writes it.
 pub fn null() -> Dynamic {
   atom.create("null") |> atom.to_dynamic
@@ -497,15 +408,5 @@ fn holding(key: LockKey, run: fn() -> a) -> a {
   local.with_value(lock_key(key), True, run)
 }
 
-@external(erlang, "erlang", "throw")
-fn throw(raised: Raised) -> a
-
-@external(erlang, "erlang", "error")
-fn erlang_error(refusal: Refusal) -> a
-
 @external(erlang, "erlang", "is_map")
 fn is_map(value: Dynamic) -> Bool
-
-fn text_path(path: String) -> String {
-  text.to_string(to_dynamic(path)) |> result.unwrap(path)
-}

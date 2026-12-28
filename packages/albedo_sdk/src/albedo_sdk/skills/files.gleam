@@ -10,7 +10,6 @@ import albedo_bytes/digest
 import albedo_bytes/term_codec
 import albedo_file
 import albedo_file/info as file_info
-import albedo_protect
 import albedo_sdk/file_fingerprint
 import albedo_sdk/skills/frontmatter
 import albedo_sdk/skills/paths
@@ -127,8 +126,7 @@ pub fn discover(
   builtin: String,
 ) -> Result(Discovery, String) {
   use <- paths.with_link_memo
-  use scanned <- result.try(scan(workspace, home, builtin))
-  let #(candidates, diagnostics, limited) = scanned
+  let #(candidates, diagnostics, limited) = scan(workspace, home, builtin)
   let fingerprints =
     list.map(candidates, fn(candidate) { bounded_fingerprint(candidate.source) })
   let fingerprint =
@@ -145,7 +143,7 @@ pub fn select(
   builtin: String,
 ) -> Result(Selection, String) {
   use <- paths.with_link_memo
-  use #(candidates, diagnostics, _) <- result.try(scan(workspace, home, builtin))
+  let #(candidates, diagnostics, _) = scan(workspace, home, builtin)
   let collected =
     list.try_fold(candidates, [], fn(acc, candidate) {
       case candidate {
@@ -224,44 +222,34 @@ type Pass {
   )
 }
 
-fn scan(
-  workspace: String,
-  home: String,
-  builtin: String,
-) -> Result(Scanned, String) {
-  albedo_protect.attempt(fn() {
-    let user =
-      scan_roots(roots(workspace, home), Pass(dict.new(), [], [], 0, False, []))
-    let shipped =
-      scan_roots(
-        builtin_roots(builtin),
-        Pass(
-          dict.new(),
-          [],
-          user.diagnostics,
-          user.count,
-          user.limited,
-          user.scanned,
-        ),
-      )
-    let winners = dict.merge(shipped.winners, user.winners)
-    let candidates =
-      list.append(
-        list.reverse(user.candidates),
-        list.reverse(shipped.candidates),
-      )
-      |> unique
-      |> list.map(with_precedence(_, winners))
-    let diagnostics = case shipped.limited {
-      True -> [
-        "skill discovery limit reached; remaining entries ignored",
-        ..shipped.diagnostics
-      ]
-      False -> shipped.diagnostics
-    }
-    #(candidates, limit_diagnostics(list.reverse(diagnostics)), shipped.limited)
-  })
-  |> result.replace_error("skill discovery failed")
+fn scan(workspace: String, home: String, builtin: String) -> Scanned {
+  let user =
+    scan_roots(roots(workspace, home), Pass(dict.new(), [], [], 0, False, []))
+  let shipped =
+    scan_roots(
+      builtin_roots(builtin),
+      Pass(
+        dict.new(),
+        [],
+        user.diagnostics,
+        user.count,
+        user.limited,
+        user.scanned,
+      ),
+    )
+  let winners = dict.merge(shipped.winners, user.winners)
+  let candidates =
+    list.append(list.reverse(user.candidates), list.reverse(shipped.candidates))
+    |> unique
+    |> list.map(with_precedence(_, winners))
+  let diagnostics = case shipped.limited {
+    True -> [
+      "skill discovery limit reached; remaining entries ignored",
+      ..shipped.diagnostics
+    ]
+    False -> shipped.diagnostics
+  }
+  #(candidates, limit_diagnostics(list.reverse(diagnostics)), shipped.limited)
 }
 
 /// The first candidate of each id.
@@ -707,24 +695,19 @@ fn object(info: file_info.Info) -> #(Int, Int, Int) {
 pub fn activate(
   skill: Recorded,
 ) -> Result(#(String, String, String, String), String) {
-  albedo_protect.attempt(fn() {
-    use #(canonical, _) <- result.try(check_selected(skill))
-    case albedo_file.read_prefix(canonical, max_skill_bytes + 1) {
-      Ok(instructions) ->
-        case bit_array.byte_size(instructions) > max_skill_bytes {
-          True -> Error("SKILL.md exceeds 1048576 bytes")
-          False ->
-            case bit_array.to_string(instructions) {
-              Ok(text) ->
-                Ok(#(skill.name, skill.description, skill.source, text))
-              Error(Nil) -> Error("SKILL.md must be UTF-8 text")
-            }
-        }
-      Error(_) -> Error("SKILL.md cannot be read")
-    }
-  })
-  |> result.replace_error("skill activation failed")
-  |> result.flatten
+  use #(canonical, _) <- result.try(check_selected(skill))
+  case albedo_file.read_prefix(canonical, max_skill_bytes + 1) {
+    Ok(instructions) ->
+      case bit_array.byte_size(instructions) > max_skill_bytes {
+        True -> Error("SKILL.md exceeds 1048576 bytes")
+        False ->
+          case bit_array.to_string(instructions) {
+            Ok(text) -> Ok(#(skill.name, skill.description, skill.source, text))
+            Error(Nil) -> Error("SKILL.md must be UTF-8 text")
+          }
+      }
+    Error(_) -> Error("SKILL.md cannot be read")
+  }
 }
 
 /// The files bundled with a recorded skill, sorted, whether the listing was
@@ -732,18 +715,14 @@ pub fn activate(
 pub fn list_resources(
   skill: Recorded,
 ) -> Result(#(List(String), Bool, List(String)), String) {
-  albedo_protect.attempt(fn() {
-    use #(_, directory) <- result.try(check_selected(skill))
-    let walk =
-      walk_resources(directory, "", 0, Walk([], 0, [], 0, False), dict.new())
-    Ok(#(
-      list.sort(walk.files, string.compare),
-      walk.truncated,
-      limit_diagnostics(list.reverse(walk.diagnostics)),
-    ))
-  })
-  |> result.replace_error("resource listing failed")
-  |> result.flatten
+  use #(_, directory) <- result.try(check_selected(skill))
+  let walk =
+    walk_resources(directory, "", 0, Walk([], 0, [], 0, False), dict.new())
+  Ok(#(
+    list.sort(walk.files, string.compare),
+    walk.truncated,
+    limit_diagnostics(list.reverse(walk.diagnostics)),
+  ))
 }
 
 /// One page of a recorded skill's bundled file.
@@ -757,12 +736,8 @@ pub fn read_resource(
     when: offset < 0 || limit < 1 || limit > max_read_bytes,
     return: Error("offset must be nonnegative and limit must be 1..65536"),
   )
-  albedo_protect.attempt(fn() {
-    use #(_, directory) <- result.try(check_selected(skill))
-    read_selected_resource(directory, relative, offset, limit)
-  })
-  |> result.replace_error("resource read failed")
-  |> result.flatten
+  use #(_, directory) <- result.try(check_selected(skill))
+  read_selected_resource(directory, relative, offset, limit)
 }
 
 /// The resolved `SKILL.md` and directory of a recorded skill, once its

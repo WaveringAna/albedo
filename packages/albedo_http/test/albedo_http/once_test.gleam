@@ -28,10 +28,6 @@ pub fn invalid_headers_never_connect_test() -> Nil {
       [#("name:injected", "value")],
       [#("name", "value\rInjected: yes")],
       [#("name", "value\nInjected: yes")],
-      // What an untyped caller could pass where a header is expected.
-      [coerce(#(atom.create("name"), "value"))],
-      [coerce(#("name", atom.create("value")))],
-      [coerce(atom.create("malformed"))],
     ],
     invalid_headers_never_connect,
   )
@@ -240,7 +236,3 @@ fn send_timeout(socket: socket.Socket) -> Dynamic {
 
 @external(erlang, "inet", "getopts")
 fn getopts(socket: socket.Socket, options: List(atom.Atom)) -> Dynamic
-
-/// A value of any type where the callee's type says otherwise.
-@external(erlang, "gleam_stdlib", "identity")
-fn coerce(value: a) -> b

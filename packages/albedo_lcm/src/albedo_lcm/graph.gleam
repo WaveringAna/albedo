@@ -560,8 +560,7 @@ pub fn save_leaves(
   session: String,
   leaves: List(Leaf),
 ) -> Result(Nil, String) {
-  use ledger <- result.try(owned(caller, Some(session)))
-  save_leaves_as(ledger, session, leaves, spec_voice)
+  save_leaves_as(caller, session, leaves, spec_voice)
 }
 
 /// `save_leaves`, written in `voice`.
@@ -620,9 +619,8 @@ pub fn save_parent(
   cut_off: Bool,
   written_by: Option(Int),
 ) -> Result(Int, String) {
-  use ledger <- result.try(owned(caller, Some(session)))
   save_parent_as(
-    ledger,
+    caller,
     session,
     children,
     summary,

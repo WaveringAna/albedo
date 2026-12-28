@@ -241,16 +241,20 @@ const saved_files = [
 fn saved_documents(
   home: String,
 ) -> Result(Result(List(#(String, Dict(String, Dynamic))), String), String) {
-  albedo_protect.attempt(fn() {
-    settings_store.with_lock(home, fn() {
-      Ok(
-        list.map(saved_files, fn(name) {
-          #(name, settings_store.read(home, name))
-        }),
-      )
-    })
-  })
-  |> result.replace_error(unavailable)
+  settings_store.lock(
+    home,
+    fn() {
+      list.try_map(saved_files, fn(name) {
+        use doc <- result.map(settings_store.load(home, name))
+        #(name, doc)
+      })
+      |> result.map(Ok)
+      |> result.replace_error(unavailable)
+    },
+    fn(failure) {
+      Ok(Error(settings_store.reason(failure, busy: "settings store is busy")))
+    },
+  )
 }
 
 const unavailable = "composition inputs are unavailable"
@@ -274,27 +278,24 @@ fn walk_sources(
 ) -> Result(#(String, String), String) {
   use saved <- result.try(saved_documents(home))
   use saved <- result.try(saved |> result.replace_error(unavailable))
-  albedo_protect.attempt(fn() {
-    let files = #(
-      skill_files.inputs(workspace, sources_home, builtin),
-      instruction_files.inputs(workspace, sources_home, legacy_prompts),
-    )
-    let section = fn(file, key) {
-      list.key_find(saved, file)
-      |> result.try(dict.get(_, key))
-      |> result.unwrap(settings_store.to_dynamic(dict.new()))
-    }
-    // Effective extension names are captured separately by preparation.
-    // Provider credentials and unrelated defaults are not loaded plugins.
-    let servers = case has_mcp {
-      True ->
-        Some(#(section("extensions.json", "mcp"), section("creds.json", "mcp")))
-      False -> None
-    }
-    let basis = #(files, servers, section("capabilities.json", "global"))
-    #(term_fingerprint(#(saved, files)), term_fingerprint(basis))
-  })
-  |> result.replace_error(unavailable)
+  let files = #(
+    skill_files.inputs(workspace, sources_home, builtin),
+    instruction_files.inputs(workspace, sources_home, legacy_prompts),
+  )
+  let section = fn(file, key) {
+    list.key_find(saved, file)
+    |> result.try(dict.get(_, key))
+    |> result.unwrap(settings_store.to_dynamic(dict.new()))
+  }
+  // Effective extension names are captured separately by preparation.
+  // Provider credentials and unrelated defaults are not loaded plugins.
+  let servers = case has_mcp {
+    True ->
+      Some(#(section("extensions.json", "mcp"), section("creds.json", "mcp")))
+    False -> None
+  }
+  let basis = #(files, servers, section("capabilities.json", "global"))
+  Ok(#(term_fingerprint(#(saved, files)), term_fingerprint(basis)))
 }
 
 fn term_fingerprint(term: a) -> String {
@@ -361,7 +362,9 @@ fn read_snapshot(
   ))
   let mcp = extension.mcp_servers(inventory.installed)
   use definitions <- result.try(case mcp {
-    Some(owner) -> owner.definitions(home)
+    Some(owner) ->
+      albedo_protect.rescue(fn() { owner.definitions(home) })
+      |> result.unwrap(Error("invalid settings"))
     None -> Ok([])
   })
   use preferences <- result.try(capability_preferences.load(
@@ -403,10 +406,7 @@ fn read_snapshot(
     list.map(files.candidates, fn(candidate) {
       Candidate(
         candidate.id,
-        case candidate.kind {
-          capability_catalog.Skill -> capability_catalog.Skill
-          _ -> capability_catalog.Instruction
-        },
+        candidate.kind,
         candidate.title,
         option.unwrap(candidate.description, ""),
         candidate.source,

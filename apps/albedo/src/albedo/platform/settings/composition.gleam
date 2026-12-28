@@ -4,7 +4,9 @@
 import albedo/platform/settings/projection
 import albedo_bytes/digest
 import albedo_bytes/term_codec
+import albedo_protect
 import albedo_sdk/extension
+import albedo_sdk/settings/view
 import albedo_sdk/settings_store
 import gleam/dict
 import gleam/list
@@ -19,16 +21,30 @@ pub fn composition_revision(
   mcp: Option(extension.McpServers),
 ) -> Result(String, String) {
   use <- settings_store.with_lock(home)
-  use <- settings_store.guarded
-  let documents =
-    ["extensions.json", "capabilities.json", "creds.json"]
-    |> list.map(fn(file) { #(file, settings_store.read_dynamic(home, file)) })
-    |> dict.from_list
+  use documents <- result.try(
+    list.try_map(
+      ["extensions.json", "capabilities.json", "creds.json"],
+      fn(file) {
+        use doc <- result.map(settings_store.load(home, file))
+        #(file, settings_store.to_dynamic(doc))
+      },
+    ),
+  )
+  let mcp =
+    option.map(mcp, fn(owner) {
+      extension.McpServers(..owner, view: fn(entry, secret) {
+        albedo_protect.rescue(fn() { owner.view(entry, secret) })
+        |> result.unwrap(Error(view.InvalidValue))
+      })
+    })
   use groups <- result.try(
-    projection.composition_groups(documents, mcp)
+    projection.composition_groups(dict.from_list(documents), mcp)
     |> result.replace_error("invalid settings composition groups"),
   )
-  let revisions = settings_store.read(home, "settings-revisions.json")
+  use revisions <- result.try(settings_store.load(
+    home,
+    "settings-revisions.json",
+  ))
   let names = case mcp {
     None -> ["extensions", "capabilities"]
     Some(_) -> ["extensions", "mcp", "capabilities"]

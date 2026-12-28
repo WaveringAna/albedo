@@ -59,8 +59,8 @@ albedo_model = { path = "../albedo_model" }
 albedo_openai = { path = "../albedo_openai" }
 albedo_process = { path = "../albedo_process" }
 albedo_property = { path = "../albedo_property" }
-albedo_protect = { path = "../albedo_protect" }
 albedo_sdk = { path = "../albedo_sdk" }
+exception = { version = ">= 2.0.0 and < 3.0.0" }
 gleam_erlang = { version = ">= 1.3.0 and < 2.0.0" }
 gleam_json = { version = ">= 3.1.0 and < 4.0.0" }
 gleam_stdlib = { version = ">= 1.0.0 and < 2.0.0" }

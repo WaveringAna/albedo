@@ -80,14 +80,21 @@ recv(tls, Socket) -> ssl:recv(Socket, 0, 0).
 tags(tcp) -> {tcp, tcp_passive, tcp_closed, tcp_error};
 tags(tls) -> {ssl, ssl_passive, ssl_closed, ssl_error}.
 
-%% One piece of an iodata body as albedo_http/body.Piece: {bytes, Term, Size}
-%% for a binary or a byte, {cons, Head, Tail} and empty for the (possibly
-%% improper) list structure, and {part_piece, Part} for a deferred or digest
-%% part, albedo_http/body.Part's own tuples, which body.gleam places in its
-%% plan.
+%% Classify the untyped pieces of a body. Bytes may appear only in a list
+%% head, and only a list or binary may be the tail. The Gleam walker handles
+%% invalid_piece and checks the order and lengths of deferred and digest parts.
 piece(Piece) when is_binary(Piece) -> {bytes, Piece, byte_size(Piece)};
-piece(Byte) when is_integer(Byte) -> {bytes, Byte, 1};
-piece([Head | Tail]) -> {cons, Head, Tail};
-piece([]) -> empty;
-piece({albedo_http_deferred, _Size, _Read} = Part) -> {part_piece, Part};
-piece({albedo_http_digest, _Init, _Update, _Emit, _Placeholder} = Part) -> {part_piece, Part}.
+piece(Byte) when is_integer(Byte), Byte >= 0, Byte =< 255 -> {byte, Byte};
+piece([Head | Tail]) when is_list(Tail); is_binary(Tail) -> {cons, Head, Tail};
+piece([]) ->
+    empty;
+piece({albedo_http_deferred, Size, Read} = Part) when
+    is_integer(Size), Size >= 0, is_function(Read, 0)
+->
+    {part_piece, Part};
+piece({albedo_http_digest, Init, Update, Emit, Placeholder} = Part) when
+    is_function(Init, 0), is_function(Update, 2), is_function(Emit, 1), is_binary(Placeholder)
+->
+    {part_piece, Part};
+piece(_) ->
+    invalid_piece.

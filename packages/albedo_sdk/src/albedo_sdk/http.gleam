@@ -48,7 +48,7 @@ pub fn get_no_redirect(
   headers: List(#(String, String)),
   timeouts: Timeouts,
 ) -> Result(#(Int, BitArray), String) {
-  buffered("GET", url, headers, None, timeouts, False)
+  get(url, headers, timeouts)
 }
 
 /// Serialize and POST JSON with application/json content type without

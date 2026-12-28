@@ -25,6 +25,7 @@ import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string_tree.{type StringTree}
 
 /// A part as it sits in a body's iodata. The constructors compile to the
@@ -50,7 +51,8 @@ type Encoding {
 }
 
 /// A part of `size` bytes that `read` returns while the body is written. A
-/// read that fails or returns another size fails the request.
+/// read that returns an error or another size fails the request. A callback
+/// that raises propagates to its caller after socket cleanup.
 pub fn deferred(size: Int, read: fn() -> Result(BitArray, Nil)) -> StringTree {
   coerce(AlbedoHttpDeferred(size, read))
 }
@@ -58,6 +60,7 @@ pub fn deferred(size: Int, read: fn() -> Result(BitArray, Nil)) -> StringTree {
 /// A digest part. `init`, `update` and `emit` compute the digest of the whole
 /// body, fed in order with `placeholder` where the part stands; `emit`'s
 /// bytes then go on the wire in its place and must be exactly as long.
+/// A raising callback propagates to its caller after socket cleanup.
 pub fn digest(
   init init: fn() -> state,
   update update: fn(state, BitArray) -> state,
@@ -141,7 +144,7 @@ pub fn encode(body: StringTree) -> #(Option(String), StringTree) {
 /// What the walk found in a body.
 type Plan {
   /// No parts: the body is written as it is.
-  Plain
+  Plain(length: Int)
   /// Data runs and parts in order, the body's length on the wire, and its
   /// digest, if any.
   Segmented(segments: List(Segment), length: Int, digest: Option(Part))
@@ -183,11 +186,8 @@ pub type WriteFailure {
 /// breaks.
 pub fn prepare(body: StringTree) -> Result(#(Int, Prepared), Invalid) {
   case segments(body) {
-    Ok(Plain) ->
-      case string_tree.byte_size(body) {
-        0 -> Ok(#(0, EmptyBody))
-        length -> Ok(#(length, PlainBody(body)))
-      }
+    Ok(Plain(0)) -> Ok(#(0, EmptyBody))
+    Ok(Plain(length)) -> Ok(#(length, PlainBody(body)))
     Ok(Segmented(segments, length, digest)) ->
       Ok(#(length, SegmentedBody(segments, hasher(digest))))
     Error(invalid) -> Error(invalid)
@@ -197,7 +197,7 @@ pub fn prepare(body: StringTree) -> Result(#(Int, Prepared), Invalid) {
 /// Whether a body may be compressed: it is valid and holds no deferred part.
 fn compressible(body: StringTree) -> Bool {
   case segments(body) {
-    Ok(Plain) -> True
+    Ok(Plain(_)) -> True
     Ok(Segmented(segments, ..)) ->
       !list.any(segments, fn(segment) {
         case segment {
@@ -216,10 +216,7 @@ pub fn write(
   send: fn(StringTree) -> Result(Nil, Dynamic),
 ) -> Result(Nil, WriteFailure) {
   let send = fn(data: Dynamic) {
-    case send(coerce(data)) {
-      Ok(Nil) -> Ok(Nil)
-      Error(reason) -> Error(SendError(reason))
-    }
+    send(coerce(data)) |> result.map_error(SendError)
   }
   case body {
     EmptyBody -> Ok(Nil)
@@ -235,46 +232,35 @@ fn write_segments(
 ) -> Result(Nil, WriteFailure) {
   case segments {
     [] -> Ok(Nil)
-    [Data(data), ..rest] ->
-      case send(data) {
-        Ok(Nil) -> write_segments(send, rest, feed(hasher, data))
-        Error(failure) -> Error(failure)
-      }
-    [Deferred(size, read), ..rest] ->
-      case read_payload(size, read) {
-        Error(invalid) -> Error(WriteInvalid(invalid))
-        Ok(payload) ->
-          case send(coerce(payload)) {
-            Ok(Nil) -> write_segments(send, rest, feed(hasher, coerce(payload)))
-            Error(failure) -> Error(failure)
-          }
-      }
-    [Digest(emit, placeholder), ..rest] ->
-      case digest_value(emit, placeholder, rest, hasher) {
-        Error(invalid) -> Error(WriteInvalid(invalid))
-        Ok(value) ->
-          case send(coerce(value)) {
-            Ok(Nil) -> write_segments(send, rest, Done)
-            Error(failure) -> Error(failure)
-          }
-      }
+    [Data(data), ..rest] -> {
+      use Nil <- result.try(send(data))
+      write_segments(send, rest, feed(hasher, data))
+    }
+    [Deferred(size, read), ..rest] -> {
+      use payload <- result.try(
+        read_payload(size, read) |> result.map_error(WriteInvalid),
+      )
+      use Nil <- result.try(send(coerce(payload)))
+      write_segments(send, rest, feed(hasher, coerce(payload)))
+    }
+    [Digest(emit, placeholder), ..rest] -> {
+      use value <- result.try(
+        digest_value(emit, placeholder, rest, hasher)
+        |> result.map_error(WriteInvalid),
+      )
+      use Nil <- result.try(send(coerce(value)))
+      write_segments(send, rest, Done)
+    }
   }
 }
 
 /// The exact bytes sent on the wire, with deferred parts read and the digest
 /// in place, or the rule the body breaks.
 pub fn materialize(body: StringTree) -> Result(BitArray, Invalid) {
-  let materialized =
-    albedo_protect.rescue(fn() {
-      case segments(body) {
-        Ok(Plain) -> Ok(iolist_to_binary(coerce(body)))
-        Ok(Segmented(segments, _, digest)) -> fold(segments, hasher(digest), [])
-        Error(invalid) -> Error(invalid)
-      }
-    })
-  case materialized {
-    Ok(result) -> result
-    Error(_) -> Error(Malformed)
+  case segments(body) {
+    Ok(Plain(_)) -> Ok(iolist_to_binary(coerce(body)))
+    Ok(Segmented(segments, _, digest)) -> fold(segments, hasher(digest), [])
+    Error(invalid) -> Error(invalid)
   }
 }
 
@@ -378,6 +364,9 @@ type Piece {
   /// A list cell; its tail may be a binary, as iodata allows.
   Cons(head: Dynamic, tail: Dynamic)
   Empty
+  /// A byte is valid only as the head of a list cell.
+  Byte(term: Dynamic)
+  InvalidPiece
   PartPiece(part: Part)
 }
 
@@ -395,16 +384,17 @@ type Walk {
 }
 
 fn segments(body: StringTree) -> Result(Plan, Invalid) {
-  case walk(coerce(body), Walk([], [], 0, False, None)) {
+  case walk(piece(coerce(body)), Walk([], [], 0, False, None)) {
     Error(invalid) -> Error(invalid)
-    Ok(Walk(deferred: False, digest: None, ..)) -> Ok(Plain)
+    Ok(Walk(deferred: False, digest: None, length:, ..)) -> Ok(Plain(length))
     Ok(Walk(current:, done:, length:, digest:, ..)) ->
       Ok(Segmented(list.reverse(flush(current, done)), length, digest))
   }
 }
 
-fn walk(term: Dynamic, state: Walk) -> Result(Walk, Invalid) {
-  case piece(term) {
+fn walk(item: Piece, state: Walk) -> Result(Walk, Invalid) {
+  case item {
+    InvalidPiece | Byte(_) -> Error(Malformed)
     Bytes(term, size) ->
       Ok(
         Walk(
@@ -414,11 +404,14 @@ fn walk(term: Dynamic, state: Walk) -> Result(Walk, Invalid) {
         ),
       )
     Empty -> Ok(state)
-    Cons(head, tail) ->
-      case walk(head, state) {
-        Ok(state) -> walk(tail, state)
-        Error(invalid) -> Error(invalid)
+    Cons(head, tail) -> {
+      let head = case piece(head) {
+        Byte(term) -> Bytes(term, 1)
+        item -> item
       }
+      use state <- result.try(walk(head, state))
+      walk(piece(tail), state)
+    }
     PartPiece(AlbedoHttpDeferred(size, read)) ->
       case state.digest {
         Some(_) -> Error(DeferredAfterDigest)

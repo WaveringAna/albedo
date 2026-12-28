@@ -13,7 +13,6 @@
 
 import albedo_bytes/term
 import albedo_bytes/term_codec
-import albedo_bytes/text as native_text
 import albedo_clock
 import albedo_file
 import albedo_file/info as file_info
@@ -58,13 +57,13 @@ pub fn write(path: String, data: Dynamic) -> Result(Nil, Dynamic) {
       |> result.replace_error(atom.to_dynamic(atom.create("invalid")))
   }
   use bytes <- result.try(encoded)
-  albedo_file.write_private(text_path(path), bytes)
+  albedo_file.write_private(path, bytes)
   |> result.map_error(fn(error) { atom.to_dynamic(error.reason) })
 }
 
 /// Whether a regular file is missing or older than `max_age_ms`.
 pub fn stale(path: String, max_age_ms: Int) -> Bool {
-  case file_info.read(text_path(path)) {
+  case file_info.read(path) {
     Ok(info) if info.kind == file_info.Regular ->
       !{ albedo_clock.system_ms() - info.mtime * 1000 < max_age_ms }
     _ -> True
@@ -677,11 +676,4 @@ pub fn null() -> Dynamic {
 /// their JSON terms.
 pub fn to_dynamic(value: a) -> Dynamic {
   term.to_dynamic(value)
-}
-
-// ---- natives ----------------------------------------------------------------
-
-/// A path given as a binary or a character list, as a binary.
-fn text_path(path: String) -> String {
-  native_text.to_string(to_dynamic(path)) |> result.unwrap(path)
 }

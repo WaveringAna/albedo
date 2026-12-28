@@ -69,13 +69,7 @@ const max_bytes = 1_048_576
 /// The entries that carry `section`, decoded by `decoder`, which reads the
 /// whole entry. An entry that fails it is reported and left out.
 pub fn section(name: String, decoder: decode.Decoder(entry)) -> Table(entry) {
-  case layered_table.table(source(name, decoder)) {
-    Ok(table) -> table
-    Error(reason) -> {
-      log.warning(label <> ": " <> reason)
-      Table([], [])
-    }
-  }
+  layered_table.table(source(name, decoder))
 }
 
 /// The first of `entries` whose match covers the request. The file lists

@@ -8,7 +8,7 @@ import albedo_file
 import albedo_model as types
 import albedo_models_dev/endpoint_models
 import albedo_openai/catalog
-import albedo_protect
+import exception
 import gleam/bit_array
 import gleam/dict
 import gleam/option.{None, Some}
@@ -145,7 +145,7 @@ fn with_home(body: fn(String) -> a) -> a {
   let home = "/tmp/albedo-openai-facts-" <> ids.random_hex(8)
   let assert Ok(Nil) = albedo_file.ensure_directory(home)
   albedo_env.set("ALBEDO_HOME", home)
-  albedo_protect.finally(run: fn() { body(home) }, after: fn() {
+  use <- exception.defer(fn() {
     case previous {
       Some(prev) -> albedo_env.set("ALBEDO_HOME", prev)
       None -> albedo_env.unset("ALBEDO_HOME")
@@ -153,4 +153,5 @@ fn with_home(body: fn(String) -> a) -> a {
     let _ = albedo_file.delete_tree(home)
     Nil
   })
+  body(home)
 }

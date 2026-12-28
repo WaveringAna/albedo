@@ -21,8 +21,8 @@ pub fn inflate(bytes: BitArray, max_bytes: Int) -> Result(BitArray, Nil) {
   // `zlib` reports a damaged stream by raising.
   albedo_protect.attempt(fn() {
     let stream = open()
-    let inflated =
-      albedo_protect.attempt(fn() {
+    albedo_protect.finally(
+      fn() {
         let _initialized = inflate_init(stream)
         let inflated =
           collect(stream, safe_inflate(stream, bytes), [], 0, max_bytes)
@@ -30,11 +30,10 @@ pub fn inflate(bytes: BitArray, max_bytes: Int) -> Result(BitArray, Nil) {
         // truncated or rewritten stream is refused.
         let _ended = inflate_end(stream)
         inflated
-      })
-    let _closed = close(stream)
-    inflated
+      },
+      fn() { close(stream) },
+    )
   })
-  |> result.flatten
   |> result.flatten
   |> result.replace_error(Nil)
 }

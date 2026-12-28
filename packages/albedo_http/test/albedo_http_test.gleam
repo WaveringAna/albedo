@@ -476,6 +476,9 @@ pub fn bodies_that_break_the_part_rules_are_refused_test() -> Nil {
       request_body.DeferredAfterDigest,
     ),
     #(digest(<<"111">>), request_body.DigestLength),
+    #(raw_body([256]), request_body.Malformed),
+    #(raw_body([-1]), request_body.Malformed),
+    #(raw_body(1), request_body.Malformed),
     #(
       request_body.deferred(3, fn() { Ok(<<"ab">>) }),
       request_body.UnreadablePart,
@@ -567,3 +570,7 @@ pub fn connection_options_match_whole_tokens_test() -> Nil {
   assert !framing.closing([#("connection", "closed")])
   assert framing.closing([#("connection", "x-close, ClOsE")])
 }
+
+/// Iodata enters the classifier as an untyped Erlang term.
+@external(erlang, "gleam_stdlib", "identity")
+fn raw_body(value: a) -> string_tree.StringTree

@@ -338,17 +338,9 @@ fn valid_request(
   }
 }
 
-// Erlang callers can pass any term, so the shape is checked first.
 fn valid_header(header: #(String, String)) -> Bool {
-  let entry: Dynamic = coerce(header)
-  is_tuple(entry)
-  && tuple_size(entry) == 2
-  && is_binary(element(1, entry))
-  && is_binary(element(2, entry))
-  && {
-    let #(name, value) = header
-    is_field_name(name) && !has_bytes(value, "\r") && !has_bytes(value, "\n")
-  }
+  let #(name, value) = header
+  is_field_name(name) && !has_bytes(value, "\r") && !has_bytes(value, "\n")
 }
 
 /// Whether `name` is a nonempty RFC 9110 HTTP field-name token.
@@ -613,8 +605,12 @@ fn start(
   pooled: Bool,
 ) -> Result(State, Error) {
   let transport = request.transport
-  case protect(fn() { send_request(request, connected, headers, body) }) {
-    Ok(Ok(Nil)) ->
+  case
+    on_raise(fn() { send_request(request, connected, headers, body) }, fn() {
+      failed_socket(request, connected)
+    })
+  {
+    Ok(Nil) ->
       case socket.active(transport, connected, active_count) {
         Ok(Nil) ->
           Ok(State(
@@ -639,17 +635,13 @@ fn start(
           Error(TransportError(failure("request failed", reason)))
         }
       }
-    Ok(Error(Refused(why))) -> {
+    Error(Refused(why)) -> {
       socket.discard(transport, connected)
       Error(RequestRefused(why))
     }
-    Ok(Error(SendFailed(why))) -> {
+    Error(SendFailed(why)) -> {
       failed_socket(request, connected)
       Error(TransportError(why))
-    }
-    Error(Nil) -> {
-      failed_socket(request, connected)
-      Error(TransportError("request failed"))
     }
   }
 }
@@ -1369,9 +1361,6 @@ fn tuple_size(value: Dynamic) -> Int
 
 @external(erlang, "erlang", "element")
 fn element(index: Int, tuple: Dynamic) -> Dynamic
-
-@external(erlang, "erlang", "is_binary")
-fn is_binary(value: Dynamic) -> Bool
 
 @external(erlang, "erlang", "is_atom")
 fn is_atom(value: Dynamic) -> Bool

@@ -1,7 +1,10 @@
 //// Check declared defaults before loading a section. Boolean settings accept
 //// JSON booleans only; omission and null inherit.
 
+import albedo_bytes/ids
+import albedo_file
 import albedo_property
+import albedo_protect
 import albedo_sdk/settings
 import albedo_sdk/settings/declared
 import albedo_sdk/settings_store
@@ -149,4 +152,33 @@ pub fn boolean_settings_validate_and_project_test_() -> albedo_property.Timed {
       True
     })
   })
+}
+
+pub fn non_json_replacement_refuses_the_whole_group_test() -> Nil {
+  let home = "/tmp/albedo-sdk-settings-" <> ids.random_hex(12)
+  let assert Ok(Nil) = albedo_file.ensure_directory(home)
+  use <- albedo_protect.finally(after: fn() { albedo_file.delete_tree(home) })
+  let assert Ok(Nil) =
+    settings_store.with_lock(home, fn() {
+      let config = dict.from_list([#("saved", True)])
+      let assert Ok(Nil) =
+        settings_store.commit(
+          home,
+          dict.from_list([#("config.json", settings_store.to_dynamic(config))]),
+        )
+      let invalid =
+        settings_store.to_dynamic(dict.from_list([#("bad", fn() { Nil })]))
+      assert settings_store.commit(
+          home,
+          dict.from_list([
+            #("config.json", settings_store.to_dynamic(dict.new())),
+            #("creds.json", invalid),
+          ]),
+        )
+        == Error(settings_store.Refused)
+      assert settings_store.load(home, "config.json")
+        == Ok(dict.map_values(config, fn(_, value) { dynamic.bool(value) }))
+      Ok(Nil)
+    })
+  Nil
 }

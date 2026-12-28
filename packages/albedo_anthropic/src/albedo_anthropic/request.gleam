@@ -519,10 +519,7 @@ pub fn tool_use_block(
   let input = case
     json.parse(arguments, decode.dict(decode.string, decode.dynamic))
   {
-    Ok(_) ->
-      json.parse(arguments, decode.dynamic)
-      |> result.map(types.encode_value)
-      |> result.unwrap(json.object([]))
+    Ok(fields) -> json.dict(fields, fn(key) { key }, types.encode_value)
     Error(_) -> json.object([])
   }
   content.tool_use(id, name, input)

@@ -3,6 +3,7 @@
 
 import albedo_model as types
 import albedo_sdk/credential_store
+import albedo_sdk/settings_documents
 import albedo_sdk/settings_store
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -376,10 +377,8 @@ pub fn select_default(
   model: String,
 ) -> Result(Nil, String) {
   use <- settings_store.with_lock(home)
-  use <- settings_store.guarded
-  use config <- result.try(
-    validate_saved_config(settings_store.read_dynamic(home, "config.json")),
-  )
+  use document <- result.try(settings_documents.read(home, "config.json"))
+  use config <- result.try(validate_saved_config(document))
   use profiles <- result.try(settings_store.section(config, "providers"))
   use selected_raw <- result.try(
     dict.get(profiles, provider)
@@ -402,11 +401,10 @@ pub fn select_default(
         settings_store.to_dynamic(selected),
       )),
     )
-  settings_store.commit_group(
+  settings_documents.commit_group(
     home,
     dict.from_list([#("config.json", settings_store.to_dynamic(config))]),
   )
-  Ok(Nil)
 }
 
 type ConfigFile {

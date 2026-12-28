@@ -316,7 +316,7 @@ pub fn a_signed_in_profile_follows_the_clis_rotated_key_test() -> Nil {
     let assert Ok(unbound) = nexus_accounts.select(profile, "unbound")
     assert key_accounts.key(unbound) == fake_key
     assert key_accounts.identity(unbound) == "cli:accounts/x1/users/x1"
-    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let assert Ok([public_id]) = auth_accounts.saved_account_ids(home)
     write_file(
       home <> "/config.json",
       config(",\"accountId\":\"" <> public_id <> "\""),
@@ -371,7 +371,7 @@ pub fn a_first_sign_in_creates_a_profile_on_the_listed_model_test() -> Nil {
     let #(id, flow) = start(flows, home, login)
     let complete = submit(flows, home, id, login, flow, "good-code")
     assert field(complete, "state") == "complete"
-    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let assert Ok([public_id]) = auth_accounts.saved_account_ids(home)
     assert profile_names(home) == ["nexus"]
     assert saved_text(home, ["active"]) == "nexus"
     assert saved_text(home, ["providers", "nexus", "extension"]) == "nexus"
@@ -431,13 +431,13 @@ pub fn a_saved_account_gets_its_profile_on_the_next_sign_in_test() -> Nil {
     let #(id, flow) = start(flows, home, offline)
     let complete = submit(flows, home, id, offline, flow, "good-code")
     assert field(complete, "state") == "complete"
-    assert list.length(auth_accounts.saved_account_ids(home)) == 1
+    let assert Ok([_]) = auth_accounts.saved_account_ids(home)
     assert profile_names(home) == []
     let online = login.login_with(listing)
     let #(again_id, again_flow) = start(flows, home, online)
     let again = submit(flows, home, again_id, online, again_flow, "good-code")
     assert field(again, "state") == "complete"
-    assert list.length(auth_accounts.saved_account_ids(home)) == 1
+    let assert Ok([_]) = auth_accounts.saved_account_ids(home)
     assert profile_names(home) == ["nexus"]
     assert saved_text(home, ["providers", "nexus", "model"])
       == "accounts/fireworks/models/rune"
@@ -485,7 +485,7 @@ pub fn signing_out_removes_the_saved_account_and_keeps_the_cli_key_test() -> Nil
     assert field(complete, "state") == "complete"
     assert profile_names(home) |> list.sort(string.compare)
       == ["nexus", "other"]
-    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let assert Ok([public_id]) = auth_accounts.saved_account_ids(home)
     let keys = key_environment.empty()
     let assert Ok(projected) =
       auth_accounts.account_projection(home, [login], keys)
@@ -502,7 +502,7 @@ pub fn signing_out_removes_the_saved_account_and_keeps_the_cli_key_test() -> Nil
       == ["work"]
     let assert Ok(Nil) =
       auth_accounts.remove_account(home, [login], public_id, keys)
-    assert auth_accounts.saved_account_ids(home) == []
+    assert auth_accounts.saved_account_ids(home) == Ok([])
     assert profile_names(home) == ["other"]
     assert saved_text(home, ["active"]) == "other"
     let assert Ok(cli_key) = albedo_file.read(home <> "/.nexus/fake-key")
@@ -581,7 +581,7 @@ pub fn a_cli_key_shows_the_expiry_the_cli_recorded_test() -> Nil {
     let #(id, flow) = start(flows, home, login)
     let complete = submit(flows, home, id, login, flow, "good-code")
     assert field(complete, "state") == "complete"
-    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let assert Ok([public_id]) = auth_accounts.saved_account_ids(home)
     let user = "accounts/x1/users/x1"
     minted(home, "key_2", user, ",\"expiresAt\":\"2026-12-28T19:38:01.566Z\"")
     assert expiry(home, login, public_id) == Some("2026-12-28T19:38:01.566Z")
@@ -654,7 +654,7 @@ pub fn a_cli_signed_in_as_someone_else_never_lends_its_key_test() -> Nil {
     let #(id, flow) = start(flows, home, login)
     let complete = submit(flows, home, id, login, flow, "good-code")
     assert field(complete, "state") == "complete"
-    let assert [public_id] = auth_accounts.saved_account_ids(home)
+    let assert Ok([public_id]) = auth_accounts.saved_account_ids(home)
     let keys = key_environment.empty()
     let assert Ok(_) =
       auth_accounts.rename_account(home, [login], public_id, "work", keys)

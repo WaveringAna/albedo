@@ -8,8 +8,8 @@ import albedo_env
 import albedo_file
 import albedo_model as types
 import albedo_models_dev
-import albedo_protect
 import albedo_sdk/extension
+import exception
 import gleam/bit_array
 import gleam/option.{None, Some}
 
@@ -74,7 +74,7 @@ fn with_catalog(body: fn() -> a) -> a {
       bit_array.from_string(catalog),
     )
   albedo_env.set("ALBEDO_HOME", home)
-  albedo_protect.finally(run: body, after: fn() {
+  use <- exception.defer(fn() {
     case previous {
       Some(prev) -> albedo_env.set("ALBEDO_HOME", prev)
       None -> albedo_env.unset("ALBEDO_HOME")
@@ -82,4 +82,5 @@ fn with_catalog(body: fn() -> a) -> a {
     let _ = albedo_file.delete_tree(home)
     Nil
   })
+  body()
 }

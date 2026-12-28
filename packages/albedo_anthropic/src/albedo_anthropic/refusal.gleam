@@ -30,11 +30,12 @@ pub fn event(value: Dynamic) -> Error {
 }
 
 fn classify(said: refusal.Said) -> Option(Refusal) {
-  case reason(said.names) {
+  let classified = reason(said.names)
+  case classified {
     Some(types.Rejected) | None ->
       case too_long(said.message) {
         True -> Some(types.ContextTooLong)
-        False -> reason(said.names)
+        False -> classified
       }
     other -> other
   }
