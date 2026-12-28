@@ -8,7 +8,8 @@ requires `["remote"]`, and declares no capabilities or tables.
 - [`extension.gleam`](src/albedo_ext_colab/extension.gleam) contributes Google
   OAuth login and the `colab.account` host route.
 - [`accounts.gleam`](src/albedo_ext_colab/accounts.gleam) returns the active
-  account's email and access token to the kernel.
+  account's email and access token to the kernel. An unreadable credential store
+  returns a storage error. An empty store prompts the user to sign in.
 
 ## Python binding and validation
 

@@ -15,7 +15,6 @@ import gleam/bool
 import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 
 const provider_name = "google-ai-studio"
 
@@ -78,10 +77,6 @@ fn pool(
   session: String,
   keys: KeyEnvironment,
 ) -> rotation.Pool(key_accounts.Connection) {
-  let session = case string.trim(session) {
-    "" -> "albedo"
-    id -> id
-  }
   key_accounts.pool(
     fn() { accounts.select(home, profile, session, keys) },
     fn(account) {

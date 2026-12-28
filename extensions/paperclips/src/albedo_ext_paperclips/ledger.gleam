@@ -174,22 +174,14 @@ pub fn session_labels(
   |> result.map_error(Storage)
   |> result.map(fn(found) {
     list.filter_map(found, fn(names) {
-      case label(names) {
-        "" -> Error(Nil)
-        shown -> Ok(#(names.id, shown))
+      case names.given, names.family, session_facts.label(names) {
+        "", None, "new session" | "", _, "" -> Error(Nil)
+        "", _, shown -> Ok(#(names.id, shown))
+        given, _, _ -> Ok(#(names.id, given))
       }
     })
     |> dict.from_list
   })
-}
-
-fn label(names: session_facts.Names) -> String {
-  case names.given, names.family, names.title {
-    "", Some(family), _ -> family
-    "", None, "new session" -> ""
-    "", None, title -> title
-    given, _, _ -> given
-  }
 }
 
 pub fn get(store: Store, id: Int) -> Result(Vent, Error) {

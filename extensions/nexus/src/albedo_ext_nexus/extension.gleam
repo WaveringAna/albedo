@@ -8,6 +8,7 @@ import albedo_models_dev as models_dev
 import albedo_openai
 import albedo_openai/catalog as model_catalog
 import albedo_openai/count
+import albedo_openai/headers
 import albedo_openai/request as wire
 import albedo_openai/request_coding
 import albedo_openai/stream as reducer
@@ -141,11 +142,10 @@ fn resolve(
 ) -> Option(Result(extension.Upstream, String)) {
   use <- bool.guard(context.provider != provider_name, None)
   Some({
-    use _ <- result.try(accounts.profile_endpoint(context.home, context.profile))
-    let session = case string.trim(context.session) {
-      "" -> "albedo"
-      id -> id
-    }
+    use endpoint <- result.try(accounts.profile_endpoint(
+      context.home,
+      context.profile,
+    ))
     let account_profile =
       key_accounts.Profile(
         context.home,
@@ -155,7 +155,7 @@ fn resolve(
       )
     let pool =
       key_accounts.pool(
-        fn() { accounts.select(account_profile, session) },
+        fn() { accounts.select_at(account_profile, context.session, endpoint) },
         fn(account) {
           let endpoint = key_accounts.endpoint(account)
           let key = key_accounts.key(account)
@@ -194,7 +194,7 @@ fn resolve(
               ..exchange,
               headers: list.flatten([
                 exchange.headers,
-                identity_headers(context.session),
+                headers.identity(user_agent, context.session),
               ]),
             ),
             network_context.transport(),
@@ -258,28 +258,6 @@ fn encoder(
     }
     _, _ -> wire.encode
   }
-}
-
-fn identity_headers(session: String) -> List(#(String, String)) {
-  let plain =
-    session != ""
-    && string.to_utf_codepoints(session)
-    |> list.all(is_plain_session_codepoint)
-  case plain {
-    True -> [#("user-agent", user_agent), #("session-id", session)]
-    False -> [#("user-agent", user_agent)]
-  }
-}
-
-fn is_plain_session_codepoint(codepoint: UtfCodepoint) -> Bool {
-  let value = string.utf_codepoint_to_int(codepoint)
-  is_ascii_alnum_code(value) || value == 45 || value == 46 || value == 95
-}
-
-fn is_ascii_alnum_code(value: Int) -> Bool {
-  { value >= 48 && value <= 57 }
-  || { value >= 65 && value <= 90 }
-  || { value >= 97 && value <= 122 }
 }
 
 fn explain(keyless: Bool, error: types.Error) -> Option(String) {

@@ -23,9 +23,15 @@ pub fn select(
   profile: key_accounts.Profile,
   session: String,
 ) -> Result(key_accounts.Account, String) {
-  let endpoint =
-    profile_endpoint(profile.home, profile.name)
-    |> result.unwrap(cli.endpoint)
+  use endpoint <- result.try(profile_endpoint(profile.home, profile.name))
+  select_at(profile, session, endpoint)
+}
+
+pub fn select_at(
+  profile: key_accounts.Profile,
+  session: String,
+  endpoint: String,
+) -> Result(key_accounts.Account, String) {
   key_accounts.select_with(
     profile,
     session,

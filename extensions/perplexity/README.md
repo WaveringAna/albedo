@@ -12,7 +12,8 @@ Search API web search.
 
 Model requests use the Responses wire through a profile-bound key pool, and
 [`search.gleam`](src/albedo_ext_perplexity/search.gleam) implements web search
-and search settings.
+and search settings. Invalid profile settings stop model requests before the
+extension can fall back to an environment or default endpoint.
 
 See [authentication](../../robot-docs/auth.md) and
 [web search](../web_search/README.md).

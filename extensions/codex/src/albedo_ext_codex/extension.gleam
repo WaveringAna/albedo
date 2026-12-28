@@ -564,11 +564,8 @@ fn limit_message(limit: rotation.Limited) -> String {
 
 /// How /login lists a stored Codex account.
 fn login_account(credential: Dynamic) -> oauth.Account {
-  case
-    decode.run(credential, decode.dict(decode.dynamic, decode.dynamic)),
-    decode.run(credential, accounts.fields())
-  {
-    Ok(_), Ok(account) -> {
+  case decode.run(credential, accounts.fields()) {
+    Ok(account) -> {
       let name = case accounts.email(account), accounts.account_id(account) {
         "", "" -> "chatgpt account"
         "", account_id -> account_id
@@ -592,6 +589,6 @@ fn login_account(credential: Dynamic) -> oauth.Account {
         plan: oauth.plan(accounts.plan(account)),
       )
     }
-    _, _ -> oauth.account("", "invalid chatgpt account", "", False)
+    Error(_) -> oauth.account("", "invalid chatgpt account", "", False)
   }
 }

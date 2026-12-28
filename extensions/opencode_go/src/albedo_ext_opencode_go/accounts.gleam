@@ -10,6 +10,7 @@ import albedo_sdk/http
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/oauth
 import albedo_sdk/rotation
+import albedo_sdk/usage_feed/fields as json_fields
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -106,14 +107,12 @@ fn device_credential(
   server: String,
   token: Dict(String, Dynamic),
 ) -> Result(Dict(String, Dynamic), String) {
-  let access = token_field(token, "access_token")
-  case token_field(token, "refresh_token") {
+  let access = json_fields.value(token, "access_token")
+  case json_fields.value(token, "refresh_token") {
     "" -> Error("OpenCode Console token response is incomplete.")
     refresh -> {
-      let expires_in = case dict.get(token, "expires_in") {
-        Ok(value) -> positive_seconds(value, 3600)
-        Error(Nil) -> 3600
-      }
+      let expires_in =
+        json_fields.read(token, "expires_in", seconds()) |> option.unwrap(3600)
       let user = console_user(server, access)
       let orgs = console_orgs(server, access)
       Ok(console_credential(
@@ -121,7 +120,7 @@ fn device_credential(
         access:,
         refresh:,
         expires: albedo_clock.system_ms() + expires_in * 1000 - 60_000,
-        granted_org: token_field(token, "org_id"),
+        granted_org: json_fields.value(token, "org_id"),
         user:,
         orgs:,
       ))
@@ -248,25 +247,6 @@ fn console_get(
     Ok(#(200, body)) ->
       json.parse_bits(body, decoder) |> result.replace_error(Nil)
     _ -> Error(Nil)
-  }
-}
-
-/// A token response string field, empty when absent or not a string.
-fn token_field(token: Dict(String, Dynamic), name: String) -> String {
-  dict.get(token, name)
-  |> result.try(fn(value) {
-    decode.run(value, decode.string) |> result.replace_error(Nil)
-  })
-  |> result.unwrap("")
-}
-
-/// Uses a positive integer or rounds a positive float, which may produce zero.
-/// Other inputs use the default.
-fn positive_seconds(value: Dynamic, default: Int) -> Int {
-  case decode.run(value, decode.int), decode.run(value, decode.float) {
-    Ok(seconds), _ if seconds > 0 -> seconds
-    _, Ok(seconds) if seconds >. 0.0 -> float.round(seconds)
-    _, _ -> default
   }
 }
 
@@ -532,17 +512,25 @@ fn renew_oauth_account(
   }
 }
 
+// A positive fraction can round to zero. It must not buy another hour.
 fn seconds() -> decode.Decoder(Int) {
-  decode.one_of(decode.int, [
-    decode.map(decode.float, fn(v) { float.round(v) }),
-    decode.success(3600),
-  ])
-  |> decode.map(fn(v) {
-    case v > 0 {
-      True -> v
-      False -> 3600
-    }
-  })
+  decode.one_of(
+    decode.map(decode.int, fn(v) {
+      case v > 0 {
+        True -> v
+        False -> 3600
+      }
+    }),
+    [
+      decode.map(decode.float, fn(v) {
+        case v >. 0.0 {
+          True -> float.round(v)
+          False -> 3600
+        }
+      }),
+      decode.success(3600),
+    ],
+  )
 }
 
 fn refresh(previous: Subscription) -> Result(Subscription, String) {

@@ -71,7 +71,8 @@ pub fn extension() -> extension.Extension {
 /// because they are the agent's.
 fn lookup(id: String, at: Option(String)) -> Option(extension.ModelInfo) {
   use <- bool.guard(option.is_some(at), None)
-  use <- bool.guard(!named(saved_profiles(), id), None)
+  use saved <- option.then(option.from_result(saved_profiles(settings.home())))
+  use <- bool.guard(!named(saved, id), None)
   Some(
     extension.ModelInfo(
       ..extension.blank_model(id, provider_name),
@@ -120,14 +121,18 @@ fn list_models(
   _keys: KeyEnvironment,
 ) -> extension.Listing {
   use <- bool.guard(provider != provider_name, extension.Unlisted)
-  extension.Local(offered(saved_profiles()))
+  case saved_profiles(settings.home()) {
+    Ok(saved) -> extension.Local(offered(saved))
+    Error(_) -> extension.Unlisted
+  }
 }
 
 /// Every usable saved profile that names this extension.
-fn saved_profiles() -> List(profiles.Provider) {
-  profiles.providers(settings.home())
-  |> result.unwrap([])
-  |> list.filter(fn(profile) { profile.extension == provider_name })
+fn saved_profiles(home: String) -> Result(List(profiles.Provider), String) {
+  use saved <- result.map(
+    profiles.providers(home) |> result.map_error(profiles.explain),
+  )
+  list.filter(saved, fn(profile) { profile.extension == provider_name })
 }
 
 /// The model ids `saved` agent profiles list, in profile order with each id
@@ -152,8 +157,9 @@ fn resolve(
   context: extension.ModelContext,
 ) -> Option(Result(extension.Upstream, String)) {
   use <- bool.guard(context.provider != provider_name, None)
-  Some(
-    Ok(extension.Upstream(
+  Some({
+    use saved <- result.map(saved_profiles(context.home))
+    extension.Upstream(
       endpoint: "",
       protocol: context.protocol,
       stream: fn(_, _) { Error(types.Unsupported(external_agent)) },
@@ -166,9 +172,7 @@ fn resolve(
       account: fn() { None },
       cache_marks: fn(_) { [] },
       images: limits(
-        list.find(saved_profiles(), fn(profile) {
-          profile.name == context.profile
-        })
+        list.find(saved, fn(profile) { profile.name == context.profile })
           |> option.from_result,
         context.model,
       ),
@@ -179,6 +183,6 @@ fn resolve(
       count: None,
       files: None,
       keeps_threads: False,
-    )),
-  )
+    )
+  })
 }

@@ -42,10 +42,11 @@ pub fn app() -> google_oauth.App {
 }
 
 pub fn signed_in(home: String) -> Result(#(String, String), String) {
-  use accounts <- result.try(
-    credentials.accounts(home, "google-colab", decoder())
-    |> result.replace_error(signed_out),
-  )
+  use accounts <- result.try(credentials.accounts(
+    home,
+    "google-colab",
+    decoder(),
+  ))
   let selected = list.filter(accounts, credentials.selected)
   use account <- result.try(
     list.first(list.append(selected, accounts))

@@ -11,6 +11,7 @@ Credentials. It handles Gemini models only (Claude models use
 - **Plugins**: `ModelProviderPlugin` (`"google-vertex"`)
 
 The resolver builds Vertex Gemini requests using the profile's project and
-location settings and acquires ADC tokens for upstream calls.
+location settings and acquires ADC tokens for upstream calls. Token requests
+report transport failures separately from HTTP error responses.
 
 See [authentication](../../robot-docs/auth.md).

@@ -145,16 +145,12 @@ fn worktree_note(
   }
 }
 
-fn session_cwd(db: storage.Storage, session: String) -> String {
-  session_facts.describe(db, [session])
-  |> result.unwrap([])
-  |> list.first
-  |> result.map(fn(found) { found.workspace })
-  |> result.unwrap("")
-}
-
-fn session_at(db: storage.Storage, cwd: String) -> Bool {
-  session_facts.occupied(db, cwd) |> result.unwrap(False)
+fn session_cwd(db: storage.Storage, session: String) -> Result(String, String) {
+  use found <- result.try(session_facts.describe(db, [session]))
+  case found {
+    [row, ..] if row.workspace != "" -> Ok(row.workspace)
+    _ -> Error("session workspace is unavailable")
+  }
 }
 
 fn doctrine(
@@ -511,23 +507,12 @@ fn worktree_arg(args: dynamic.Dynamic) -> Result(WorktreeRequest, String) {
   )
 }
 
-fn requested_cwd(args: dynamic.Dynamic) -> String {
-  decode.run(
+fn string_arg(args: dynamic.Dynamic, name: String) -> Result(String, String) {
+  decode_projected(
     args,
-    decode.optional_field("cwd", "", decode.string, decode.success),
+    decode.optional_field(name, "", decode.string, decode.success),
+    name <> " must be a string",
   )
-  |> result.unwrap("")
-}
-
-fn base_workspace(
-  db: storage.Storage,
-  args: dynamic.Dynamic,
-  caller: String,
-) -> String {
-  case requested_cwd(args) {
-    "" -> session_cwd(db, caller)
-    cwd -> cwd
-  }
 }
 
 fn with_worktree(
@@ -536,11 +521,15 @@ fn with_worktree(
   args: dynamic.Dynamic,
   name: String,
   caller: String,
-  base: String,
   start: fn(String) -> Result(#(a, String), String),
 ) -> Result(a, String) {
   use request <- result.try(worktree_arg(args))
-  let cwd = requested_cwd(args)
+  use cwd <- result.try(string_arg(args, "cwd"))
+  use base <- result.try(case request, cwd {
+    NoWorktree, _ -> Ok(cwd)
+    _, "" -> session_cwd(db, caller)
+    _, cwd -> Ok(cwd)
+  })
   use wt <- result.try(case request {
     NoWorktree -> Ok(None)
     AutoWorktree ->
@@ -586,7 +575,10 @@ fn cleanup_auto_worktree(
 ) -> Nil {
   case request, wt {
     AutoWorktree, Some(worktree) -> {
-      use <- bool.guard(when: session_at(db, worktree.workspace), return: Nil)
+      use <- bool.guard(
+        session_facts.occupied(db, worktree.workspace) != Ok(False),
+        Nil,
+      )
       let _removed = worktrees.remove(db, base, worktree.id, True)
       Nil
     }
@@ -794,19 +786,13 @@ fn rpc_start(
   use tier <- result.try(service.optional_text(args, "tier"))
   use prompt_value <- result.try(prompts_arg(args))
   use assistant_name <- result.try(assistant_name_arg(args))
-  let base = base_workspace(db, args, session)
   use _ <- result.try(case string.trim(model) == "" && prompt_value == None {
     True -> Error("provide a model or prompts")
     False -> Ok(Nil)
   })
-  let role =
-    decode.run(
-      args,
-      decode.optional_field("role", "", decode.string, decode.success),
-    )
-    |> result.unwrap("")
+  use role <- result.try(string_arg(args, "role"))
   use started <- result.try(
-    with_worktree(db, worktrees, args, name, session, base, fn(dir) {
+    with_worktree(db, worktrees, args, name, session, fn(dir) {
       agents.start(
         control,
         agents.Peer(
@@ -857,14 +843,8 @@ fn rpc_spawn(
   use tier <- result.try(service.optional_text(args, "tier"))
   use prompt_value <- result.try(prompts_arg(args))
   use assistant_name <- result.try(assistant_name_arg(args))
-  let base = base_workspace(db, args, session)
-  let verifier =
-    decode.run(
-      args,
-      decode.optional_field("verifier", "", decode.string, decode.success),
-    )
-    |> result.unwrap("")
-    |> string.trim
+  use verifier <- result.try(string_arg(args, "verifier"))
+  let verifier = string.trim(verifier)
   use _ <- result.try(
     case
       string.trim(task),
@@ -882,7 +862,7 @@ fn rpc_spawn(
     family.valid_name(name) |> result.map_error(family.name_text),
   )
   use member <- result.try(
-    with_worktree(db, worktrees, args, name, session, base, fn(dir) {
+    with_worktree(db, worktrees, args, name, session, fn(dir) {
       agents.spawn(
         control,
         agents.Child(
@@ -1012,14 +992,13 @@ fn rpc_resources(
   args: dynamic.Dynamic,
 ) -> Result(json.Json, String) {
   use _ <- result.try(validate_args(args, ["to"]))
-  let to =
-    decode.run(
-      args,
-      decode.optional_field("to", "", decode.string, decode.success),
-    )
-    |> result.unwrap("")
-    |> string.trim
-  use owners <- result.try(resolve_resource_owners(db, kernels, session, to))
+  use to <- result.try(string_arg(args, "to"))
+  use owners <- result.try(resolve_resource_owners(
+    db,
+    kernels,
+    session,
+    string.trim(to),
+  ))
   Ok(json.array(owners, resources.to_json))
 }
 
@@ -1030,18 +1009,8 @@ fn rpc_set_role(
 ) -> Result(json.Json, String) {
   use _ <- result.try(validate_args(args, ["role", "id"]))
   use role <- result.try(service.text(args, "role"))
-  let target =
-    decode.run(
-      args,
-      decode.optional_field(
-        "id",
-        None,
-        decode.optional(decode.string),
-        decode.success,
-      ),
-    )
-    |> result.unwrap(None)
-    |> option.unwrap(session)
+  use id <- result.try(service.optional_text(args, "id"))
+  let target = option.unwrap(id, session)
   use _ <- result.try(
     case target == session || family.owns(db, session, target) {
       True -> Ok(Nil)
@@ -1216,7 +1185,7 @@ fn handle_fields(
     Some(member) -> #(member.name, member.depth, Some(member.parent))
     None -> #(family.name_of(db, session), 0, None)
   }
-  let cwd = session_cwd(db, session)
+  let cwd = session_cwd(db, session) |> result.unwrap("")
   let prompts =
     session_prompts.read_metadata_for(db, session) |> result.unwrap(None)
   let assistant_name =

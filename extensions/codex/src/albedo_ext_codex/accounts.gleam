@@ -9,6 +9,7 @@ import albedo_sdk/http
 import albedo_sdk/oauth
 import albedo_sdk/rotation
 import albedo_sdk/usage_feed
+import albedo_sdk/usage_feed/fields as json_fields
 import gleam/bit_array
 import gleam/bool
 import gleam/dict
@@ -101,15 +102,11 @@ fn person(token: String) -> String {
       decode.optional_field(
         "chatgpt_user_id",
         "",
-        decode.one_of(decode.string, [decode.success("")]),
+        credentials.lenient_text(),
         decode.success,
       ),
     )
-    use subject <- decode.optional_field(
-      "sub",
-      "",
-      decode.one_of(decode.string, [decode.success("")]),
-    )
+    use subject <- decode.optional_field("sub", "", credentials.lenient_text())
     decode.success(first([auth, subject]))
   }
   case string.split(token, ".") {
@@ -187,18 +184,11 @@ fn payload_claims(
   use #(auth, profile) <- result.map(
     json.parse_bits(bytes, decoder) |> result.replace_error(Nil),
   )
-  let text = fn(members, key) {
-    dict.get(members, key)
-    |> result.try(fn(value) {
-      decode.run(value, decode.string) |> result.replace_error(Nil)
-    })
-    |> result.unwrap("")
-  }
   #(
-    text(auth, "chatgpt_account_id"),
-    text(auth, "chatgpt_account_user_id"),
-    string.lowercase(text(profile, "email")),
-    text(auth, "chatgpt_plan_type"),
+    json_fields.value(auth, "chatgpt_account_id"),
+    json_fields.value(auth, "chatgpt_account_user_id"),
+    string.lowercase(json_fields.value(profile, "email")),
+    json_fields.value(auth, "chatgpt_plan_type"),
   )
 }
 
@@ -214,41 +204,25 @@ pub fn select(
   session: String,
   profile: String,
 ) -> Result(credentials.Stored(Account), String) {
-  use values <- result.try(
-    credentials.accounts(home, "openai-codex", decoder())
-    |> result.replace_error(signed_out),
-  )
+  use values <- result.try(credentials.accounts(home, "openai-codex", decoder()))
   use values <- result.try(credentials.bound(home, profile, values))
-  choose(credentials.order("codex", values, session, identity, None), session)
+  let ordered = credentials.order("codex", values, session, identity, None)
+  use ready <- result.map(
+    list.fold_until(ordered, Error(signed_out), fn(last, stored) {
+      let value = credentials.value(stored)
+      use <- bool.guard(!valid(value), list.Continue(last))
+      case renew(stored) {
+        Error(_) as failure -> list.Continue(failure)
+        Ok(_) as ready -> list.Stop(ready)
+      }
+    }),
+  )
+  credentials.remember("codex", session, identity(credentials.value(ready)))
+  ready
 }
 
 const signed_out =
   "Codex is not authenticated; run /login and add a ChatGPT account"
-
-fn choose(
-  values: List(credentials.Stored(Account)),
-  session: String,
-) -> Result(credentials.Stored(Account), String) {
-  case values {
-    [] -> Error(signed_out)
-    [value, ..rest] ->
-      case valid(credentials.value(value)) {
-        False -> choose(rest, session)
-        True ->
-          case renew(value) {
-            Error(_) -> choose(rest, session)
-            Ok(ready) -> {
-              credentials.remember(
-                "codex",
-                session,
-                identity(credentials.value(ready)),
-              )
-              Ok(ready)
-            }
-          }
-      }
-  }
-}
 
 fn renew(
   stored: credentials.Stored(Account),

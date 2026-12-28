@@ -32,6 +32,10 @@ pub fn colab_with_no_account_says_to_sign_in_test() -> Nil {
   ))
 }
 
+pub fn unreadable_credentials_are_distinct_from_signing_out_test() -> Nil {
+  assert signed_in(["{"]) == Error("Stored credentials are unreadable")
+}
+
 /// Sign in from a home whose creds.json holds `saved` as Google Colab's.
 fn signed_in(saved: List(String)) -> Result(#(String, String), String) {
   let home = "/tmp/albedo-colab-" <> int.to_string(unique())

@@ -30,7 +30,9 @@ own, in these phases:
 
 The create request picks the job's id, so a client that lost the answer can ask
 again without starting a second export. An export goes on when the client
-closes. A cancel stops the worker before it answers.
+closes. A cancel stops the worker before it answers. If a job crashes, the
+coordinator logs its ID and exception class, discards the partial export and
+reports an internal failure. The exception reason can contain private text.
 
 Files are private to the user, under `$ALBEDO_HOME/export/jobs/<id>/`. At
 startup the daemon fails exports an earlier one left running (`interrupted`) and

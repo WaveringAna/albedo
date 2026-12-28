@@ -19,7 +19,8 @@ rotation.
 
 If you already have a CLI key, you can skip sign-in. Add a Nexus profile for the
 Fireworks endpoint without a key or account. Custom endpoints never inherit the
-CLI key.
+CLI key. The resolver checks the profile endpoint once and uses it throughout
+account selection. Invalid settings stop resolution before CLI lookup.
 
 `/login` starts `nexus login --browser --json --no-open --paste-code --force` in
 a [pseudo-terminal](../../python/runtime/services/albedo_nexus_login.py). Open
