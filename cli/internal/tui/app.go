@@ -1335,9 +1335,10 @@ func (m *Workspace) openTreePicker(forkOnly bool) tea.Cmd {
 	if m.ActiveSession == nil {
 		return nil
 	}
-	m.TreePicker = tree.New(m.Conn, m.ActiveSession.ID)
 	if forkOnly {
 		m.TreePicker = tree.NewFork(m.Conn, m.ActiveSession.ID)
+	} else {
+		m.TreePicker = tree.New(m.Conn, m.ActiveSession.ID)
 	}
 	return m.openScreen(AppStateTreePicker, &m.TreePicker)
 }

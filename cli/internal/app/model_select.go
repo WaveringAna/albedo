@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,15 +24,21 @@ type modelChoice struct {
 }
 
 // configuredModels lists every provider's models, the active provider first.
-// A provider lists its default model first, even when its catalog cannot be
-// read, as the daemon does when it resolves an agent's model.
-func configuredModels(ctx context.Context, conn *daemon.Connection, profiles config.Profiles) []providerModels {
+// Keep known defaults and readable catalogs so a prompt can still use them.
+func configuredModels(ctx context.Context, conn *daemon.Connection, profiles config.Profiles) ([]providerModels, error) {
+	var catalogErr error
 	names := profiles.ChatNames()
 	listed := make([]providerModels, 0, len(names))
 	for _, name := range names {
 		settings := profiles.Providers[name]
 		models := []string{settings.Model}
-		catalog, _ := daemon.ListProfileModels(ctx, conn, settings)
+		catalog, err := daemon.ListProfileModels(ctx, conn, settings)
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			catalogErr = errors.Join(catalogErr, fmt.Errorf("provider %s: %w", name, err))
+		}
 		for _, model := range catalog {
 			if !slices.Contains(models, model.ID) {
 				models = append(models, model.ID)
@@ -39,7 +46,7 @@ func configuredModels(ctx context.Context, conn *daemon.Connection, profiles con
 		}
 		listed = append(listed, providerModels{name, slices.DeleteFunc(models, func(id string) bool { return id == "" })})
 	}
-	return listed
+	return listed, catalogErr
 }
 
 // chooseModel resolves a model the way the daemon resolves an agent's model:
@@ -103,7 +110,11 @@ func (s *Service) Models(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	var models []string
-	for _, p := range configuredModels(ctx, conn, profiles) {
+	listed, err := configuredModels(ctx, conn, profiles)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range listed {
 		for _, model := range p.models {
 			models = append(models, p.provider+"/"+model)
 		}

@@ -3,7 +3,6 @@ package quota
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -80,9 +79,6 @@ func (m *Model) load() tea.Cmd {
 func (m *Model) loadCmd(gen int) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return quotaLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		readings, err := daemon.GetLatestQuota(context.Background(), conn)
 		return quotaLoadedMsg{Readings: readings, Err: err, At: time.Now(), Gen: gen}
 	}
@@ -113,9 +109,6 @@ func (m *Model) trailCmd(r daemon.QuotaObservation, gen int) tea.Cmd {
 	conn := m.Conn
 	key, since := quotaKey(r), m.trailSince(r)
 	return func() tea.Msg {
-		if conn == nil {
-			return quotaHistoryMsg{Err: errors.New("daemon connection unavailable"), Key: key, Gen: gen}
-		}
 		readings, err := daemon.GetQuotaTrail(context.Background(), conn, daemon.QuotaTrailQuery{
 			Provider: r.Provider, Account: r.AccountID, Limit: r.LimitID, Since: since,
 		})

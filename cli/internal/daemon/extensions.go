@@ -507,7 +507,7 @@ func ExecutePageAction(ctx context.Context, conn *Connection, request PageAction
 	if err != nil {
 		return CommandResult{}, err
 	}
-	return extensionResult(payload), nil
+	return extensionResult(payload)
 }
 
 func executeBoundOperation(ctx context.Context, conn *Connection, declared protocol.ActionOperation, row *PageRow, form map[string]json.RawMessage, session *Session) ([]byte, error) {
@@ -780,7 +780,7 @@ func executeBoundMutation(ctx context.Context, conn *Connection, op operation, r
 	return payload, err
 }
 
-func extensionResult(data []byte) CommandResult {
+func extensionResult(data []byte) (CommandResult, error) {
 	result := CommandResult{Result: data, Message: "Saved."}
 	var envelope struct {
 		Message           string                        `json:"message"`
@@ -790,29 +790,34 @@ func extensionResult(data []byte) CommandResult {
 		NotificationCount int64                         `json:"notification_count"`
 		Truncated         bool                          `json:"truncated"`
 	}
-	if json.Unmarshal(data, &envelope) == nil {
-		if envelope.Message != "" {
-			result.Message = envelope.Message
-		}
-		if envelope.Notification != nil && envelope.Notification.State == "failed" {
-			result.Message = "Saved; notification failed: " + value(envelope.Notification.Detail)
-		}
-		for _, target := range envelope.Notifications {
-			if target.Notification.State == "failed" {
-				if result.Message == "Saved." {
-					result.Message = "Saved; notifications failed:"
-				}
-				result.Message += " " + target.SessionID + ": " + value(target.Notification.Detail)
+	if err := json.Unmarshal(data, &envelope); err != nil {
+		return CommandResult{}, fieldError("extension result")
+	}
+	if envelope.Message != "" {
+		result.Message = envelope.Message
+	}
+	if envelope.Notification != nil && envelope.Notification.State == "failed" {
+		result.Message = "Saved; notification failed: " + value(envelope.Notification.Detail)
+	}
+	for _, target := range envelope.Notifications {
+		if target.Notification.State == "failed" {
+			if result.Message == "Saved." {
+				result.Message = "Saved; notifications failed:"
 			}
-		}
-		if envelope.Truncated {
-			result.Message += fmt.Sprintf(" Notification results show %d of %d sessions.", len(envelope.Notifications), envelope.NotificationCount)
-		}
-		if envelope.Page != nil {
-			result.Page, _ = pageValue(*envelope.Page)
+			result.Message += " " + target.SessionID + ": " + value(target.Notification.Detail)
 		}
 	}
-	return result
+	if envelope.Truncated {
+		result.Message += fmt.Sprintf(" Notification results show %d of %d sessions.", len(envelope.Notifications), envelope.NotificationCount)
+	}
+	if envelope.Page != nil {
+		page, err := pageValue(*envelope.Page)
+		if err != nil {
+			return CommandResult{}, err
+		}
+		result.Page = page
+	}
+	return result, nil
 }
 
 // Built-in operations have typed contracts independent of their page layout.

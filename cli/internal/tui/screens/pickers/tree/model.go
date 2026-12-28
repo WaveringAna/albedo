@@ -3,7 +3,6 @@ package tree
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -131,10 +130,6 @@ func (m *Model) loadPage(after int64) (Model, tea.Cmd) {
 func (m *Model) loadTreeCmd(after int64, gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return treeLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
-
 		items, next, err := daemon.GetSessionTree(context.Background(), conn, sessionID, after, 50)
 		return treeLoadedMsg{Items: items, NextCursor: next, Err: err, Gen: gen}
 	}
@@ -143,9 +138,6 @@ func (m *Model) loadTreeCmd(after int64, gen int) tea.Cmd {
 func (m *Model) rewindCmd(checkpointID string, summarize bool, gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return treeRewoundMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		outcome, err := daemon.RewindSession(context.Background(), conn, sessionID, checkpointID, summarize)
 		return treeRewoundMsg{Outcome: outcome, Err: err, Gen: gen}
 	}
@@ -154,9 +146,6 @@ func (m *Model) rewindCmd(checkpointID string, summarize bool, gen int) tea.Cmd 
 func (m *Model) forkCmd(checkpointID string, gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return treeForkedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		branch, err := daemon.ForkSession(context.Background(), conn, sessionID, daemon.ForkRequest{Checkpoint: checkpointID})
 		return treeForkedMsg{Session: branch, Err: err, Gen: gen}
 	}

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func backgroundWeb(cmd *cobra.Command, deps Dependencies, options webui.Options, save, stop, rotate, noOpen bool) error {
+func backgroundWeb(cmd *cobra.Command, deps Dependencies, live listenerConfig, save, stop, rotate, noOpen bool) error {
 	home := config.HomeDir()
 	lock, lockErr := serverLock("web-control")
 	if lockErr != nil {
@@ -44,18 +45,18 @@ func backgroundWeb(cmd *cobra.Command, deps Dependencies, options webui.Options,
 		return declaredWeb(cmd, deps, unit, stop, rotate, noOpen)
 	}
 	if save || unit.Registered() {
-		return managedWeb(cmd, deps, unit, options, save, stop, rotate, noOpen)
+		return managedWeb(cmd, deps, unit, live.flags, save, stop, rotate, noOpen)
 	}
-	return detachedBackgroundWeb(cmd, deps, options, stop, rotate, noOpen)
+	return detachedBackgroundWeb(cmd, deps, live, stop, rotate, noOpen)
 }
 
-func detachedBackgroundWeb(cmd *cobra.Command, deps Dependencies, options webui.Options, stop, rotate, noOpen bool) error {
+func detachedBackgroundWeb(cmd *cobra.Command, deps Dependencies, live listenerConfig, stop, rotate, noOpen bool) error {
 	manifest, manifestErr := webui.ReadManifest(webui.ManifestPath())
 	alive := manifestErr == nil && webui.ManifestAliveContext(cmd.Context(), manifest)
 	if stop {
 		return stopDetachedWeb(cmd, manifest, manifestErr, alive)
 	}
-	plan, err := planDetachedWeb(cmd, deps.ProjectRoot, manifest, manifestErr, alive, options, rotate)
+	plan, err := planDetachedWeb(cmd, deps.ProjectRoot, manifest, manifestErr, alive, live, rotate)
 	if err != nil {
 		return err
 	}
@@ -74,10 +75,15 @@ type detachedWebPlan struct {
 	restartLive bool
 }
 
-func planDetachedWeb(cmd *cobra.Command, projectRoot string, manifest webui.Manifest, manifestErr error, alive bool, options webui.Options, rotate bool) (detachedWebPlan, error) {
-	options, selection, err := applyDetachedSelection(cmd, options, alive, manifest)
+func planDetachedWeb(cmd *cobra.Command, projectRoot string, manifest webui.Manifest, manifestErr error, alive bool, live listenerConfig, rotate bool) (detachedWebPlan, error) {
+	selection, err := webGatewaySelection(cmd, true)
 	if err != nil {
 		return detachedWebPlan{}, err
+	}
+	selection.apply(&live.flags)
+	live.bind = selection.bind
+	if alive && webOptionsConflict(cmd, live, manifest.Options, selection) {
+		return detachedWebPlan{}, errDifferentOptions
 	}
 	// A gateway from another build is replaced with the same options and key,
 	// when it is a detached gateway that proves it owns web.json.
@@ -88,7 +94,7 @@ func planDetachedWeb(cmd *cobra.Command, projectRoot string, manifest webui.Mani
 		// Restart how the last server was published, even if it died without
 		// removing web.json: its tailscale handler still points at the port.
 		// What this command selected explicitly still wins.
-		options = relaunchOptions(cmd, manifest, options, selection)
+		live.flags = relaunchOptions(cmd, manifest, live.flags, selection)
 	}
 	// A keyless gateway does not hold the key, so a new link needs no restart.
 	if rotate && alive {
@@ -99,30 +105,18 @@ func planDetachedWeb(cmd *cobra.Command, projectRoot string, manifest webui.Mani
 	restartLive := shouldRestartLiveWeb(alive, upgrade, rotate, manifest)
 	var launch gatewayLaunch
 	if !alive || restartLive {
-		launch, err = prepareDetachedLaunch(manifest, manifestErr, options, projectRoot, rotate, upgrade, restore)
+		launch, err = prepareDetachedLaunch(manifest, manifestErr, live, projectRoot, rotate, upgrade, restore)
 		if err != nil {
 			return detachedWebPlan{}, err
 		}
 	}
 	return detachedWebPlan{
-		options:     options,
+		options:     live.flags,
 		launch:      launch,
 		upgrade:     upgrade,
 		restore:     restore,
 		restartLive: restartLive,
 	}, nil
-}
-
-func applyDetachedSelection(cmd *cobra.Command, options webui.Options, alive bool, manifest webui.Manifest) (webui.Options, webSelection, error) {
-	selection, err := webGatewaySelection(cmd, true)
-	if err != nil {
-		return webui.Options{}, webSelection{}, err
-	}
-	selection.apply(&options)
-	if alive && webOptionsConflict(cmd, options, manifest.Options, selection) {
-		return webui.Options{}, webSelection{}, errDifferentOptions
-	}
-	return options, selection, nil
 }
 
 func shouldRelaunchManifest(rotate, upgrade, restore bool, manifestErr error) bool {
@@ -181,33 +175,18 @@ func stopDetachedWeb(cmd *cobra.Command, manifest webui.Manifest, manifestErr er
 	return err
 }
 
-func webOptionsConflict(cmd *cobra.Command, options, running webui.Options, selection webSelection) bool {
-	return webFlagOptionsConflict(cmd, options, running) || webSelectionConflict(options, running, selection)
+func webOptionsConflict(cmd *cobra.Command, live listenerConfig, running webui.Options, selection webSelection) bool {
+	flags, bind := cmd.Flags(), live.bind
+	return flags.Changed("port") && (bind == nil || bind.Port() == "") && live.flags.Port != running.Port ||
+		flags.Changed("local") && live.flags.Local != running.Local ||
+		flags.Changed("public-url") && live.flags.Public != running.Public ||
+		flags.Changed("tailnet-https") && live.flags.TailnetHTTPS != running.TailnetHTTPS ||
+		flags.Changed("allow") && !running.AllowsNetworks(live.networks) ||
+		selection.conflicts(live.flags, running)
 }
 
-func webFlagOptionsConflict(cmd *cobra.Command, options, running webui.Options) bool {
-	flags := cmd.Flags()
-	bind := explicitBind(options)
-	if flags.Changed("port") && (bind == nil || bind.Port() == "") && options.Port != running.Port {
-		return true
-	}
-	if flags.Changed("local") && options.Local != running.Local {
-		return true
-	}
-	if flags.Changed("public-url") && options.Public != running.Public {
-		return true
-	}
-	if flags.Changed("tailnet-https") && options.TailnetHTTPS != running.TailnetHTTPS {
-		return true
-	}
-	return flags.Changed("allow") && !options.SameAllow(running)
-}
-
-func webSelectionConflict(options, running webui.Options, selection webSelection) bool {
-	if selection.BindURL != nil && options.BindURL != running.BindURL {
-		return true
-	}
-	return selection.NoAuth != nil && !sameAuthOverride(options, running)
+func (s webSelection) conflicts(requested, running webui.Options) bool {
+	return s.BindURL != nil && requested.BindURL != running.BindURL || s.NoAuth != nil && !sameAuthOverride(requested, running)
 }
 
 func checkDetachedUpgrade(cmd *cobra.Command, manifest webui.Manifest, projectRoot string) bool {
@@ -225,14 +204,14 @@ func checkDetachedUpgrade(cmd *cobra.Command, manifest webui.Manifest, projectRo
 	return false
 }
 
-func prepareDetachedLaunch(manifest webui.Manifest, manifestErr error, options webui.Options, projectRoot string, rotate, upgrade, restore bool) (gatewayLaunch, error) {
+func prepareDetachedLaunch(manifest webui.Manifest, manifestErr error, live listenerConfig, projectRoot string, rotate, upgrade, restore bool) (gatewayLaunch, error) {
 	// Everything the new gateway needs is checked while the old one
 	// still serves.
 	var recorded *webui.Manifest
 	if manifestErr == nil && (rotate || upgrade || restore) {
 		recorded = &manifest
 	}
-	launch, err := prepareGateway(recorded, options, projectRoot)
+	launch, err := prepareGateway(recorded, live, projectRoot)
 	if err != nil && upgrade {
 		return gatewayLaunch{}, fmt.Errorf("albedo web is still running the older build: %w", err)
 	}
@@ -377,16 +356,20 @@ func printRunningWebLinks(cmd *cobra.Command, deps Dependencies, manifest webui.
 // the child reaches the same networks and prints the same origin. A recorded
 // origin that no longer parses is left out, rather than handed to the child to
 // reject.
-func serveArgs(options webui.Options) []string {
-	args := append([]string{"--serve"}, webGatewayArgs(options)...)
-	for _, network := range options.Allow {
+func serveArgs(live listenerConfig) []string {
+	args := append([]string{"--serve"}, webGatewayArgs(live.flags)...)
+	for _, network := range live.flags.Allow {
 		args = append(args, "--allow", network)
 	}
-	if options.Local {
+	if live.flags.Local {
 		args = append(args, "--local")
 	}
-	switch public := options.PublicOrigin(); {
-	case options.TailnetHTTPS:
+	public := live.public
+	if public == nil || public.String() != live.flags.Public {
+		public = live.flags.PublicOrigin()
+	}
+	switch {
+	case live.flags.TailnetHTTPS:
 		args = append(args, "--tailnet-https")
 	case public != nil:
 		args = append(args, "--public-url", public.String())
@@ -428,7 +411,7 @@ func webDestinations(manifest webui.Manifest) (*url.URL, []webDestination, error
 	if public != nil {
 		destinations[0] = webDestination{origin: public, kind: "main", reachable: true}
 	}
-	tailnetPublic := manifest.PublicOnTailnet()
+	tailnetPublic := public != nil && slices.Contains(manifest.Names, public.Hostname())
 	if len(manifest.Names) > 0 && !tailnetPublic {
 		destinations = append(destinations, webDestination{origin: webui.HTTPOrigin(manifest.Names[0], manifest.Port), kind: "tailnet", reachable: true})
 	}
@@ -622,8 +605,15 @@ var startWebGateway = func(ctx context.Context, launch gatewayLaunch) error {
 // page. A replacement calls it before the recorded gateway stops, so a missing
 // piece leaves that gateway serving. recorded is the gateway being replaced or
 // restored, or nil for a fresh start.
-func prepareGateway(recorded *webui.Manifest, options webui.Options, projectRoot string) (gatewayLaunch, error) {
-	if err := validateWebListener(options); err != nil {
+func prepareGateway(recorded *webui.Manifest, live listenerConfig, projectRoot string) (gatewayLaunch, error) {
+	if live.bind == nil && live.flags.BindURL != "" {
+		bind, err := webui.ParseBindURL(live.flags.BindURL)
+		if err != nil {
+			return gatewayLaunch{}, err
+		}
+		live.bind = bind
+	}
+	if err := validateWebBind(live.flags, live.bind); err != nil {
 		return gatewayLaunch{}, err
 	}
 	executable, err := gatewayExecutable()
@@ -637,9 +627,9 @@ func prepareGateway(recorded *webui.Manifest, options webui.Options, projectRoot
 	if err != nil {
 		return gatewayLaunch{}, err
 	}
-	args := serveArgs(options)
+	args := serveArgs(live)
 	if recorded != nil {
-		if port := replacementPort(*recorded, options); port != 0 {
+		if port := replacementPort(*recorded, live); port != 0 {
 			args = append(args, "--replace-port", strconv.Itoa(port))
 		}
 	}
@@ -788,9 +778,8 @@ func replaceByHand(manifest webui.Manifest) error {
 // gateway took, so links that point at it keep working. It is 0 otherwise. The
 // bind URL keeps asking for port 0, so web.json still matches the selection in
 // web.toml, and a fresh start asks for any free port.
-func replacementPort(recorded webui.Manifest, options webui.Options) int {
-	bind := explicitBind(options)
-	if bind == nil || bind.Port() != "0" || options.BindURL != recorded.BindURL {
+func replacementPort(recorded webui.Manifest, live listenerConfig) int {
+	if live.bind == nil || live.bind.Port() != "0" || live.flags.BindURL != recorded.BindURL {
 		return 0
 	}
 	return recorded.Port
@@ -804,7 +793,7 @@ func replacementPort(recorded webui.Manifest, options webui.Options) int {
 // listener. A record from before the gateway noted its listener counts as
 // loopback only. A no-sign-in selection this command makes still wins.
 func limitRecordedNoAuth(recorded webui.Manifest, options *webui.Options, selection webSelection) {
-	if selection.NoAuth != nil || !explicitlyKeyless(*options) || loopbackOnly(*options) || recorded.ServedBeyondLoopback() {
+	if selection.NoAuth != nil || !explicitlyKeyless(*options) || selection.loopbackOnly(*options) || recorded.ServedBeyondLoopback() {
 		return
 	}
 	options.NoAuthOverride = nil
@@ -972,7 +961,7 @@ func ReplaceStaleWeb(ctx context.Context, projectRoot string) (bool, error) {
 	if err = detachedReplaceable(manifest); err != nil {
 		return false, err
 	}
-	launch, err := prepareGateway(&manifest, replacementOptions(manifest), projectRoot)
+	launch, err := prepareGateway(&manifest, listenerConfig{flags: replacementOptions(manifest)}, projectRoot)
 	if err != nil {
 		return false, fmt.Errorf("albedo web is still running the older build: %w", err)
 	}

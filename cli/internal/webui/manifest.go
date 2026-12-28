@@ -46,6 +46,9 @@ type Options struct {
 // it is not behind a proxy. A recorded origin that no longer parses counts as
 // none: the links then stay on loopback.
 func (o Options) PublicOrigin() *url.URL {
+	if o.Public == "" {
+		return nil
+	}
 	origin, err := ParseOrigin(o.Public)
 	if err != nil {
 		return nil
@@ -58,6 +61,16 @@ func (o Options) PublicOrigin() *url.URL {
 // different server.
 func (o Options) SameAllow(other Options) bool {
 	return slices.Equal(canonicalNetworks(o.Allow), canonicalNetworks(other.Allow))
+}
+
+// AllowsNetworks compares a recorded allow list with parsed listener flags.
+func (o Options) AllowsNetworks(networks []*net.IPNet) bool {
+	names := make([]string, len(networks))
+	for i, network := range networks {
+		names[i] = network.String()
+	}
+	slices.Sort(names)
+	return slices.Equal(canonicalNetworks(o.Allow), slices.Compact(names))
 }
 
 func canonicalNetworks(networks []string) []string {
@@ -118,14 +131,6 @@ const (
 	LaunchService    = "service"
 	LaunchForeground = "foreground"
 )
-
-// PublicOnTailnet reports whether the public origin is the tailnet's own name:
-// this machine over https. Its direct http links would only lose the secure
-// origin (notifications, clipboard).
-func (m Manifest) PublicOnTailnet() bool {
-	public := m.PublicOrigin()
-	return public != nil && slices.Contains(m.Names, public.Hostname())
-}
 
 // LinkOrigin is the origin for a link someone may open on another device: the
 // public one, else the tailnet name, a Tailscale address, any other shared
@@ -256,7 +261,7 @@ func ManifestAliveContext(ctx context.Context, manifest Manifest) bool {
 		return false
 	}
 	process, err := os.FindProcess(manifest.PID)
-	if err != nil || process == nil || process.Signal(os.Signal(syscall.Signal(0))) != nil {
+	if err != nil || process.Signal(syscall.Signal(0)) != nil {
 		return false
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, manifest.URL, http.NoBody)

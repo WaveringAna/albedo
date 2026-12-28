@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -142,9 +141,6 @@ func (m *Model) Init() tea.Cmd {
 
 // RefreshTickCmd schedules the calm minute-level page refresh when connected.
 func (m *Model) RefreshTickCmd() tea.Cmd {
-	if m.Conn == nil {
-		return nil
-	}
 	m.refreshTickGen++
 	gen, tickGen := m.Generation, m.refreshTickGen
 	return tea.Tick(pageRefreshInterval, func(time.Time) tea.Msg {
@@ -155,9 +151,6 @@ func (m *Model) RefreshTickCmd() tea.Cmd {
 func (m *Model) silentRefreshCmd(gen int) tea.Cmd {
 	conn, sessionID, command, previous := m.Conn, m.SessionID, m.Command, m.Doc
 	return func() tea.Msg {
-		if conn == nil {
-			return nil
-		}
 		doc, err := daemon.RefreshPage(context.Background(), conn, sessionID, command, previous)
 		return pageRefreshedMsg{Doc: doc, Err: err, Gen: gen}
 	}
@@ -169,9 +162,6 @@ func (m *Model) Confirming() bool { return m.confirm.Asking() }
 func (m *Model) loadPageCmd(gen int) tea.Cmd {
 	conn, sessionID, command, previous := m.Conn, m.SessionID, m.Command, m.Doc
 	return func() tea.Msg {
-		if conn == nil {
-			return pageLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		doc, err := daemon.RefreshPage(context.Background(), conn, sessionID, command, previous)
 		if err != nil {
 			return pageLoadedMsg{Err: err, Gen: gen}
@@ -189,10 +179,6 @@ func (m *Model) executeActionCmd(act PageAction, row *PageRow, gen int) tea.Cmd 
 		session = m.Doc.Session
 	}
 	return func() tea.Msg {
-		if conn == nil {
-			return pageActionExecutedMsg{Action: act, Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
-
 		if act.Operation.OperationID == "mergeLinkGroups" {
 			if raw, ok := form["other_workspace"]; ok {
 				var target string
@@ -334,7 +320,7 @@ func (m *Model) handlePageLoaded(msg pageLoadedMsg) (Model, tea.Cmd) {
 }
 
 func (m *Model) handlePageRefreshTick(msg pageRefreshTickMsg) (Model, tea.Cmd) {
-	if msg.Gen != m.Generation || msg.TickGen != m.refreshTickGen || m.Conn == nil {
+	if msg.Gen != m.Generation || msg.TickGen != m.refreshTickGen {
 		return *m, nil
 	}
 	if m.Mode != modeBrowse || m.Busy || m.Confirming() {

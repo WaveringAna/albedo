@@ -210,9 +210,6 @@ func (m *Picker) Init() tea.Cmd {
 func (m *Picker) listCmd(c profileCatalog) tea.Cmd {
 	conn, ctx, generation, sessionID := m.conn, m.readCtx, m.generation, m.sessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return modelCatalogLoadedMsg{Generation: generation, Profile: c.name, Err: errors.New("daemon connection unavailable")}
-		}
 		listed, err := daemon.ListSessionProfileModels(ctx, conn, sessionID, c.name)
 		if err != nil {
 			return modelCatalogLoadedMsg{Generation: generation, Profile: c.name, Err: err}
@@ -344,7 +341,7 @@ func raisable(model daemon.Model) bool {
 
 // Wait for the catalog before resolving unlisted IDs individually.
 func (m *Picker) compactable(r modelRow) bool {
-	return r.model.Listed || (m.conn != nil && !m.catalog(r.profile).loading)
+	return r.model.Listed || !m.catalog(r.profile).loading
 }
 
 func (m *Picker) editWindow(r modelRow) (Picker, tea.Cmd) {

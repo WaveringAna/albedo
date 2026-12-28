@@ -215,7 +215,7 @@ func (m *Workspace) loadCommandCatalogCmd(gen int) tea.Cmd {
 		sessionID = m.ActiveSession.ID
 	}
 	return func() tea.Msg {
-		if conn == nil || !hasSession {
+		if !hasSession {
 			return commandCatalogLoadedMsg{Gen: gen}
 		}
 
@@ -254,8 +254,8 @@ func (m *Workspace) changeModelCmd(change daemon.ModelChangeRequest, gen int) te
 	startedOn := startingModel(m.Profiles)
 	profiles := maps.Clone(m.Profiles.Providers)
 	return func() tea.Msg {
-		if conn == nil || !hasSession {
-			return modelChangedMsg{Err: errors.New("no active session or connection"), SessionID: sessionID, Gen: gen}
+		if !hasSession {
+			return modelChangedMsg{Err: errors.New("no active session"), SessionID: sessionID, Gen: gen}
 		}
 
 		if change.Provider == "" {
@@ -290,8 +290,8 @@ func (m *Workspace) executeCommandCmd(name, args string, gen int) tea.Cmd {
 		sessionID = m.ActiveSession.ID
 	}
 	return func() tea.Msg {
-		if conn == nil || !hasSession {
-			return commandExecutedMsg{Name: name, Err: errors.New("no active session or connection"), Gen: gen}
+		if !hasSession {
+			return commandExecutedMsg{Name: name, Err: errors.New("no active session"), Gen: gen}
 		}
 
 		res, acknowledgedModelsETag, err := invokeSessionCommand(conn, captured, currentProfile, catalog, modelsETag, sessionID, name, args)
@@ -824,9 +824,7 @@ func (m *Workspace) ApplyUI(prefs daemon.UIPreferences) {
 		m.ListingGen++ // Earlier listings predate these acknowledged session facts.
 	}
 	if prefs.ETag != "" {
-		if m.UI.AssistantName != prefs.AssistantName {
-			m.UI.AssistantName = prefs.AssistantName
-		}
+		m.UI.AssistantName = prefs.AssistantName
 		m.UI.Thinking, m.UI.Tools, m.UI.ETag = prefs.Thinking, prefs.Tools, prefs.ETag
 		m.UI.LiveOutput = prefs.LiveOutput
 		if prefs.DismissedNotices != nil {
@@ -909,9 +907,6 @@ type termsSavedMsg struct {
 
 func (m *Workspace) loadTermsCmd() tea.Cmd {
 	conn := m.Conn
-	if conn == nil {
-		return nil
-	}
 	return func() tea.Msg {
 		listed, err := daemon.SignInList(context.Background(), conn)
 		return termsLoadedMsg{signIns: listed.Providers, err: err}

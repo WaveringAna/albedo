@@ -3,7 +3,6 @@ package usage
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"albedo/cli/internal/terminalclient/widgets"
@@ -62,9 +61,6 @@ func (m *Model) load() (Model, tea.Cmd) {
 func (m *Model) loadCmd(gen int) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return usageLoadedMsg{Err: errors.New(screenstate.Unreachable), Gen: gen}
-		}
 		_, seconds := time.Now().Zone()
 		// A day is the terminal's own, so the daemon is told how far ahead of
 		// UTC this clock runs and counts the days from there; both reads ask

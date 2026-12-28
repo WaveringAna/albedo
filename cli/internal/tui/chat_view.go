@@ -774,7 +774,7 @@ type bodyKey struct {
 
 func (k bodyKey) same(o bodyKey) bool {
 	return k.width == o.width && k.height == o.height &&
-		sameStrings(k.rows, o.rows) && sameStrings(k.sidebar, o.sidebar)
+		slices.Equal(k.rows, o.rows) && slices.Equal(k.sidebar, o.sidebar)
 }
 
 // composerKey names what the input block is drawn from. The textarea and frame
@@ -790,18 +790,6 @@ type composerKey struct {
 }
 
 func (k composerKey) same(o composerKey) bool { return k == o }
-
-func sameStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
 
 // sameGlances compares two glance lists by what the sidebar draws from them.
 func sameGlances(a, b []PageGlance) bool {

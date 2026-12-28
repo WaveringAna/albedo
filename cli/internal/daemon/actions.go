@@ -1182,7 +1182,7 @@ func (c *ChatClient) CancelSideQuestion(ctx context.Context, id string) (SideQue
 // SideQuestionsSupported reports whether the attached daemon advertises the
 // side_questions capability. An unattached connection reports false.
 func (c *ChatClient) SideQuestionsSupported() bool {
-	return c.conn != nil && c.conn.binding().capability("side_questions") >= 2
+	return c.conn.binding().capability("side_questions") >= 2
 }
 
 // ContinueSideQuestion creates the continuation session frozen in handle.
@@ -1268,9 +1268,6 @@ type (
 
 // ListQuestions reads open user-facing question sets for this session.
 func (c *ChatClient) ListQuestions(ctx context.Context) ([]QuestionSet, error) {
-	if c == nil || c.conn == nil {
-		return nil, nil
-	}
 	list, err := requestJSON[protocol.QuestionSetList](ctx, c.conn, operation{Name: "list session questions", BuildRequest: protocol.NewListSessionQuestionsRequest(c.agentID, &protocol.ListSessionQuestionsParams{Status: new("open")}), Policy: readRecovery})
 	return list.Sets, err
 }
@@ -1345,7 +1342,7 @@ func InvokeDeclaredCommand(ctx context.Context, conn *Connection, snapshot Sessi
 		page.read = &pageRead{Name: command.Name, Description: command.Description, Operation: command.Operation, Form: maps.Clone(arguments)}
 		return CommandResult{Result: data, Page: page}, nil
 	}
-	return extensionResult(data), nil
+	return extensionResult(data)
 }
 
 func invokeInputCommand(ctx context.Context, conn *Connection, sessionID string, command SessionCommand, arguments map[string]json.RawMessage) (CommandResult, error) {

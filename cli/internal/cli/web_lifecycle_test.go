@@ -194,8 +194,13 @@ func launchedOptions(t *testing.T, args []string) webui.Options {
 	// The gateway records the port it bound: a bind URL's port wins over
 	// --port, and a replacement's port stands in for port 0 (0 here means
 	// whatever port was free).
-	if bind := explicitBind(options); bind != nil && bind.Port() != "" {
-		options.Port = listenPort(options)
+	if bind, err := (webSelection{}).bindFor(options); err != nil {
+		t.Fatal(err)
+	} else if bind.Port() != "" {
+		options.Port, err = strconv.Atoi(bind.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
 		if options.Port == 0 {
 			options.Port, _ = flags.GetInt("replace-port")
 		}
@@ -939,9 +944,13 @@ func TestAReplacementListensOnTheRecordedPort(t *testing.T) {
 	}
 	recorded := free.Addr().(*net.TCPAddr).Port
 	_ = free.Close()
-	options := webui.Options{BindURL: "http://127.0.0.1:0"}
+	bind, err := webui.ParseBindURL("http://127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := listenerConfig{bind: bind}
 	for replace, want := range map[int]int{recorded: recorded, 0: 0} {
-		listener, err := listenWeb(t.Context(), "127.0.0.1", options, replace)
+		listener, err := live.listen(t.Context(), "127.0.0.1", replace, "web")
 		if err != nil {
 			t.Fatal(err)
 		}

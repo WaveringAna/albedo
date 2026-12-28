@@ -1039,14 +1039,14 @@ func checkToolTraceInvariants(t *testing.T, trace *ToolTrace) {
 
 func checkAgentEventInvariants(t *testing.T, raw []byte) {
 	t.Helper()
-	ev, ok, err := decodeAgentEvent(raw)
+	ev, kind, err := decodeAgentEvent(raw)
 	if err != nil {
-		if ok || ev != nil {
+		if kind != "" || ev != nil {
 			t.Fatalf("decodeAgentEvent returned non-nil event alongside error %v: %+v", err, ev)
 		}
 		return
 	}
-	if !ok {
+	if ev == nil {
 		return
 	}
 	switch ev.Type {

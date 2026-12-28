@@ -4,7 +4,6 @@ package contextscreen
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -175,10 +174,6 @@ func compactionStatusLabel(status daemon.CompactionStatus) string {
 func (m *Model) loadSnapshotCmd(gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return contextSnapshotLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
-
 		snapshot, err := daemon.GetContextSnapshot(context.Background(), conn, sessionID)
 		if err != nil {
 			return contextSnapshotLoadedMsg{Err: err, Gen: gen}
@@ -194,9 +189,6 @@ func (m *Model) loadPageCmd(sectionID string, page, gen int) tea.Cmd {
 		snapshotID = m.Snapshot.SnapshotID
 	}
 	return func() tea.Msg {
-		if conn == nil {
-			return contextPageLoadedMsg{SectionID: sectionID, Page: page, Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		data, err := daemon.GetContextPage(context.Background(), conn, sessionID, snapshotID, sectionID, int64(page))
 		if err != nil {
 			return contextPageLoadedMsg{SectionID: sectionID, Page: page, Err: err, Gen: gen}

@@ -69,10 +69,6 @@ func runPairInvite(cmd *cobra.Command, deps Dependencies, pageURL, browserName s
 	if err != nil {
 		return err
 	}
-	// The ID is what the user compares by eye with the app.
-	if !hexID(invite.EndpointID) {
-		return fmt.Errorf("the daemon returned an invalid computer ID %q", invite.EndpointID)
-	}
 	link, err := PairingLink(invite)
 	if err != nil {
 		return err
@@ -91,7 +87,7 @@ func printPairInvitation(cmd *cobra.Command, invite protocol.IrohInvitation, lin
 	stderr := cmd.ErrOrStderr()
 	_, _ = fmt.Fprintf(stderr, "\npairing invitation for %s\n", name)
 	// Grouped in fours, as the web client shows it, to compare by eye.
-	// hexID above guarantees 64 characters.
+	// PairingLink validated all 64 characters of the endpoint ID.
 	id := invite.EndpointID
 	_, _ = fmt.Fprintf(stderr, "  computer ID  %.4s %.4s %.4s\n", id, id[4:], id[8:])
 	// 0 is no expiry: the daemon's clock gave a time the invitation

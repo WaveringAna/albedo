@@ -479,11 +479,16 @@ func (p *photonProject) user(ctx context.Context, create bool) (*photonUser, err
 	var wrapped struct {
 		User *photonUser `json:"user"`
 	}
-	if json.Unmarshal(value, &wrapped) == nil && wrapped.User != nil {
+	if err := json.Unmarshal(value, &wrapped); err != nil {
+		return nil, err
+	}
+	if wrapped.User != nil {
 		return wrapped.User, nil
 	}
 	var created photonUser
-	_ = json.Unmarshal(value, &created)
+	if err := json.Unmarshal(value, &created); err != nil {
+		return nil, err
+	}
 	return &created, nil
 }
 
@@ -628,7 +633,9 @@ func requestPhotonDeviceCode(ctx context.Context, host string) (photonDeviceCode
 		return photonDeviceCode{}, "", err
 	}
 	var code photonDeviceCode
-	_ = json.Unmarshal(value, &code)
+	if err = json.Unmarshal(value, &code); err != nil {
+		return photonDeviceCode{}, "", err
+	}
 	link := code.VerificationURIComplete
 	if link == "" {
 		link = code.VerificationURI
@@ -740,7 +747,9 @@ func (p *photonProject) create(ctx context.Context, out io.Writer, home string) 
 	var created struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(data, &created)
+	if err = json.Unmarshal(data, &created); err != nil {
+		return err
+	}
 	p.ID = created.ID
 	if p.ID == "" {
 		return errors.New("missing project ID in Photon response")
@@ -752,7 +761,12 @@ func (p *photonProject) create(ctx context.Context, out io.Writer, home string) 
 	var secret struct {
 		ProjectSecret string `json:"projectSecret"`
 	}
-	_ = json.Unmarshal(secretRaw, &secret)
+	if err := json.Unmarshal(secretRaw, &secret); err != nil {
+		return err
+	}
+	if strings.TrimSpace(secret.ProjectSecret) == "" {
+		return errors.New("missing project secret in Photon response")
+	}
 	p.Secret = secret.ProjectSecret
 	return p.save(home)
 }

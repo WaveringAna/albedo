@@ -495,9 +495,6 @@ func (m *Model) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
 	conn, ctx := m.Conn, m.readCtx
 	return func() tea.Msg {
 		note := ""
-		if conn == nil {
-			return loginModelsLoadedMsg{Note: "Could not load the models.dev catalog. Enter a model ID manually.", Gen: gen}
-		}
 		models, err := daemon.ListModels(ctx, conn, ext, endpoint)
 		names := make([]string, len(models))
 		for i, model := range models {
@@ -517,31 +514,37 @@ func (m *Model) fetchCatalogCmd(ext, endpoint string, gen int) tea.Cmd {
 // makes it the default. Editing one, or adding one that cannot chat, saves it
 // and lists again.
 func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
-	conn, stale, etag, gen := m.Conn, m.profilesStale, m.Profiles.ETag, m.Generation
-	if m.Editing {
-		return m.reloadCmd(func(ctx context.Context) error {
-			validated, err := settings.Validate()
+	conn, stale, previous, gen := m.Conn, m.profilesStale, m.Profiles.ETag, m.Generation
+	editing := m.Editing
+	save := func(ctx context.Context) (config.Settings, error) {
+		etag := previous
+		if stale {
+			profiles, err := daemon.ProviderProfiles(ctx, conn)
 			if err != nil {
-				return err
+				return settings, err
 			}
-			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag), false)
-		})
+			etag = profiles.ETag
+		}
+		var validated config.Settings
+		var err error
+		if editing {
+			validated, err = settings.Validate()
+		} else {
+			validated, err = withKeyAccount(ctx, conn, name, settings)
+		}
+		if err != nil {
+			return validated, err
+		}
+		return validated, daemon.SaveProvider(ctx, conn, name, validated, etag, !editing && !settings.NoChat)
 	}
-	if settings.NoChat {
+	if editing || settings.NoChat {
 		return m.reloadCmd(func(ctx context.Context) error {
-			validated, err := withKeyAccount(ctx, conn, name, settings)
-			if err != nil {
-				return err
-			}
-			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag), false)
+			_, err := save(ctx)
+			return err
 		})
 	}
 	return func() tea.Msg {
-		validated, err := withKeyAccount(context.Background(), conn, name, settings)
-		if err != nil {
-			return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
-		}
-		err = daemon.SaveProvider(context.Background(), conn, name, validated, resolveProvidersETag(context.Background(), conn, stale, etag), true)
+		validated, err := save(context.Background())
 		return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 	}
 }
@@ -562,18 +565,6 @@ func withKeyAccount(ctx context.Context, conn *daemon.Connection, name string, s
 		validated.APIKey = ""
 	}
 	return validated, nil
-}
-
-// resolveProvidersETag is the profiles version a save names: the one this screen
-// read, or, once that is known to be old, the daemon's current one. It runs
-// in the save's command.
-func resolveProvidersETag(ctx context.Context, conn *daemon.Connection, stale bool, etag string) string {
-	if stale {
-		if profiles, err := daemon.ProviderProfiles(ctx, conn); err == nil {
-			return profiles.ETag
-		}
-	}
-	return etag
 }
 
 // agentForm sets up how a profile starts the external agent that runs its

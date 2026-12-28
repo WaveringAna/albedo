@@ -81,7 +81,7 @@ func GetSettings(ctx context.Context, conn *Connection) (Settings, error) {
 func profilesValue(wire protocol.ProviderSettings, etag string) config.Profiles {
 	result := config.Profiles{Active: value(wire.DefaultProfile), Providers: map[string]config.Settings{}, ETag: etag}
 	for name, profile := range wire.Profiles {
-		result.Providers[name] = config.Settings{ProfileName: name, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: idsToStrings(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent), NoChat: profile.Chat != nil && !*profile.Chat}
+		result.Providers[name] = config.Settings{ProfileName: name, Extension: profile.Extension, API: value(profile.API), BaseURL: value(profile.Endpoint), Model: profile.Model, Protocol: profile.Protocol, HasKey: profile.HasKey, Effort: profile.Effort, ImageEdge: intPointer(profile.ImageEdge), AccountID: profile.AccountID, AccountIDs: slices.Concat(profile.AccountIDs), Rotation: profile.Rotation, Project: profile.Project, Location: profile.Location, Agent: agentValue(profile.Agent), NoChat: profile.Chat != nil && !*profile.Chat}
 	}
 	return result
 }
@@ -663,15 +663,6 @@ type (
 		Accounts                                []Account
 	}
 )
-
-func idsToStrings(ids []protocol.ID) []string {
-	if len(ids) == 0 {
-		return nil
-	}
-	result := make([]string, len(ids))
-	copy(result, ids)
-	return result
-}
 
 // PutKeyAccount stores a key under a client-generated UUIDv7.
 func PutKeyAccount(ctx context.Context, conn *Connection, provider, endpoint, key, label string) (Account, error) {

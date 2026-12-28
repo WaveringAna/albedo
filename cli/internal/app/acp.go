@@ -27,7 +27,7 @@ type ACPSettings struct {
 	Window     *int
 	Strategies []string
 	Strategy   string
-	// Notes explain missing entries from provider catalogues.
+	// Notes explain unavailable catalogue entries and session settings.
 	Notes []string
 }
 
@@ -138,6 +138,7 @@ func appendUnique(models []string, id string) []string {
 func (a *ACPConnection) scopeModel(ctx context.Context, session, provider, model string, settings *ACPSettings) {
 	models, err := daemon.ListSessionProfileModels(ctx, a.connection, session, provider)
 	if err != nil {
+		settings.Notes = append(settings.Notes, fmt.Sprintf("session provider %s: %v", provider, err))
 		return
 	}
 	for _, candidate := range models {
@@ -169,10 +170,14 @@ func (a *ACPConnection) readSelection(ctx context.Context, session string, setti
 			tokens := int(*window)
 			settings.Window = &tokens
 		}
+	} else {
+		settings.Notes = append(settings.Notes, fmt.Sprintf("session configuration: %v", err))
 	}
 	if state, err := daemon.CompactionStrategies(ctx, a.connection, session); err == nil {
 		settings.Strategies = state.Strategies
 		settings.Strategy = state.Current
+	} else {
+		settings.Notes = append(settings.Notes, fmt.Sprintf("compaction strategies: %v", err))
 	}
 }
 

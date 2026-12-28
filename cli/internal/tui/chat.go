@@ -1338,9 +1338,6 @@ type ChatQuestionsSettledMsg struct {
 // ChatModel integration commands
 
 func (m *ChatModel) loadQuestionsCmd(forceOpen bool) tea.Cmd {
-	if m.client == nil {
-		return nil
-	}
 	return m.listQuestionsCmd(m.questions.BeginLoad(), forceOpen)
 }
 
