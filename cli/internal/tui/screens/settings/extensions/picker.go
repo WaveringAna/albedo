@@ -109,9 +109,6 @@ func (m *Picker) Init() tea.Cmd {
 func (m *Picker) loadExtensionsCmd(gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return PickerLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		items, err := daemon.ListExtensions(context.Background(), conn, sessionID)
 		return PickerLoadedMsg{Extensions: items, Err: err, Gen: gen}
 	}
@@ -123,9 +120,6 @@ func (m *Picker) changeExtensionCmd(name, scope string, enabled bool, gen int) t
 	conn, sessionID := m.Conn, m.SessionID
 	etag := m.extensionETag(name, scope)
 	return func() tea.Msg {
-		if conn == nil {
-			return extensionToggledMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		body := daemon.CapabilitySelectionRequest{Name: name, Scope: scope, ETag: etag}
 		if scope != "inherit" {
 			body.Enabled = &enabled

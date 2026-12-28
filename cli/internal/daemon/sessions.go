@@ -900,16 +900,12 @@ func decodeAgentBatch(rawEvents []json.RawMessage) ([]AgentEvent, []string, erro
 	events := []AgentEvent{}
 	kinds := []string{}
 	for _, raw := range rawEvents {
-		event, ok, err := decodeAgentEvent(raw)
+		event, kind, err := decodeAgentEvent(raw)
 		if err != nil {
 			return nil, nil, err
 		}
-		var header struct {
-			Type string `json:"type"`
-		}
-		_ = json.Unmarshal(raw, &header)
-		kinds = append(kinds, header.Type)
-		if ok {
+		kinds = append(kinds, kind)
+		if event != nil {
 			events = append(events, *event)
 		}
 	}
@@ -947,27 +943,27 @@ var agentEventDecoders = map[string]func(json.RawMessage) (*AgentEvent, error){
 	}),
 }
 
-func decodeAgentEvent(raw json.RawMessage) (*AgentEvent, bool, error) {
+func decodeAgentEvent(raw json.RawMessage) (*AgentEvent, string, error) {
 	var envelope struct {
 		Type string          `json:"type"`
 		Data json.RawMessage `json:"data"`
 	}
 	if err := decodeRequired(raw, &envelope, "type", "data"); err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	if envelope.Type == "" || envelope.Data == nil || string(envelope.Data) == "null" {
-		return nil, false, fieldError("collection event")
+		return nil, "", fieldError("collection event")
 	}
 	decode, ok := agentEventDecoders[envelope.Type]
 	if !ok {
-		return nil, false, nil
+		return nil, envelope.Type, nil
 	}
 	event, err := decode(raw)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	event.Type = AgentEventType(envelope.Type)
-	return event, true, nil
+	return event, envelope.Type, nil
 }
 
 func agentResetEvent(event protocol.CollectionResetEvent) (*AgentEvent, error) {

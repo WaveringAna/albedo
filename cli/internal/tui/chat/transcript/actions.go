@@ -55,9 +55,7 @@ func EntryKey(entry Entry) string {
 
 // ToggleBlock renders a card before and after changing its fold state.
 func (r Renderer) ToggleBlock(key string, before []Entry, entry Entry, flags DisplayFlags) (next Renderer, old, fresh []string, open bool) {
-	was := r
-	was.open = maps.Clone(r.open)
-	old, _ = was.Block(before, entry, flags)
+	old, _ = r.Block(before, entry, flags)
 	r = r.Toggle(key)
 	fresh, _ = r.Block(before, entry, flags)
 	return r, old, fresh, r.open[key]
@@ -65,9 +63,7 @@ func (r Renderer) ToggleBlock(key string, before []Entry, entry Entry, flags Dis
 
 // ToggleBurstBlock preserves the other folds while rendering the change.
 func (r Renderer) ToggleBurstBlock(key string, before, burst []Entry, flags DisplayFlags) (next Renderer, old, fresh []string, open bool) {
-	was := r
-	was.open = maps.Clone(r.open)
-	old = was.BurstBlock(before, burst, flags)
+	old = r.BurstBlock(before, burst, flags)
 	r = r.Toggle(key)
 	fresh = r.BurstBlock(before, burst, flags)
 	return r, old, fresh, r.open[key]

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -105,7 +104,7 @@ func resolveInstallWebOptions(cmd *cobra.Command, unit loginservice.WebUnit, por
 			return webui.Options{}, webui.Options{}, err
 		}
 	}
-	if err = validateWebListener(options); err != nil {
+	if err = selection.validateListener(options); err != nil {
 		return webui.Options{}, webui.Options{}, err
 	}
 	return previous, options, nil
@@ -197,9 +196,12 @@ var errRunningGateway = errors.New("a gateway is already running, so its service
 // gateway took.
 func gatewayDiffers(requested, running webui.Options) bool {
 	daemonNetworks := !requested.Local && len(requested.Allow) == 0
-	port := listenPort(requested)
+	bind, err := (webSelection{}).bindFor(requested)
+	if err != nil {
+		return true
+	}
 	return requested.BindURL != running.BindURL || !sameAuthOverride(requested, running) ||
-		port != 0 && port != listenPort(running) ||
+		bind.Port() == "" && requested.Port != 0 && requested.Port != running.Port ||
 		requested.Local != running.Local || !daemonNetworks && !requested.SameAllow(running)
 }
 
@@ -362,12 +364,7 @@ func prepareManagedWebOptions(cmd *cobra.Command, service loginservice.WebUnit, 
 		}
 		selection.apply(options)
 		limitInheritedNoAuth(saved, options, selection)
-		if err := validateWebListener(*options); err != nil {
-			return err
-		}
-	}
-	for _, text := range options.Allow {
-		if _, err := webui.ParseNetwork(text); err != nil {
+		if err := selection.validateListener(*options); err != nil {
 			return err
 		}
 	}
@@ -423,7 +420,7 @@ func saveManagedWebAllow(ctx context.Context, conn *daemon.Connection, service l
 	if settingsErr != nil {
 		return false, settingsErr
 	}
-	if _, err := daemon.PatchUI(ctx, conn, settings.UI.ETag, protocol.UISettingsPatch{WebAllow: protocol.SetPatch(slices.AppendSeq([]string{}, slices.Values(allow)))}); err != nil {
+	if _, err := daemon.PatchUI(ctx, conn, settings.UI.ETag, protocol.UISettingsPatch{WebAllow: protocol.SetPatch(append([]string{}, allow...))}); err != nil {
 		return false, fmt.Errorf("cannot save the allowed networks: %w", err)
 	}
 	if installed && len(allow) == 0 {

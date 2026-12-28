@@ -227,9 +227,6 @@ func (m *Index) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 }
 
 func (m *Index) LoadPanes(conn *daemon.Connection, hasSession bool) tea.Cmd {
-	if conn == nil {
-		return nil
-	}
 	m.generation = screenstate.NextGeneration()
 	gen := m.generation
 	return func() tea.Msg {

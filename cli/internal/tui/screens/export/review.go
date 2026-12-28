@@ -107,9 +107,6 @@ func (m *Model) openExport(export daemon.TraceExport) tea.Cmd {
 func (m *Model) readCmd(v *view) tea.Cmd {
 	conn, id, gen := m.Conn, v.export.ID, v.gen
 	return func() tea.Msg {
-		if conn == nil {
-			return readMsg{Gen: gen, Err: errors.New(screenstate.Unreachable)}
-		}
 		export, err := daemon.GetTraceExport(context.Background(), conn, id)
 		return readMsg{Gen: gen, Export: export, Err: err}
 	}
@@ -176,9 +173,6 @@ func (m *Model) fetch(v *view, index int) tea.Cmd {
 	v.fetching = index
 	conn, id, gen := m.Conn, v.export.ID, v.gen
 	return func() tea.Msg {
-		if conn == nil {
-			return previewMsg{Gen: gen, Index: index, Err: errors.New(screenstate.Unreachable)}
-		}
 		page, err := daemon.GetTraceExportPreview(context.Background(), conn, id, cursor)
 		return previewMsg{Gen: gen, Index: index, Page: page, Err: err}
 	}
@@ -457,9 +451,6 @@ func (m *Model) save(path string, replace bool) tea.Cmd {
 	conn, export, gen := m.Conn, v.export, v.gen
 	run := func() tea.Msg {
 		defer cancel()
-		if conn == nil {
-			return savedMsg{Gen: gen, Err: errors.New(screenstate.Unreachable)}
-		}
 		result, err := daemon.DownloadTraceExport(ctx, conn, export, path, replace, func(done, total int64) {
 			moving.done.Store(done)
 			moving.total.Store(total)

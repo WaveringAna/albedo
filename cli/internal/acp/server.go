@@ -1010,13 +1010,14 @@ func (a *adapter) resolveMCPTransport(name string, fields map[string]json.RawMes
 				fields[key] = json.RawMessage("[]")
 			}
 		}
+		return kind, nil
 	}
 	kind, present := fields["type"]
 	if !present {
 		return "", nil
 	}
 	var transport string
-	if json.Unmarshal(kind, &transport) != nil || (transport != "http" && transport != "sse" && (!a.v2 || transport != "stdio")) {
+	if json.Unmarshal(kind, &transport) != nil || (transport != "http" && transport != "sse") {
 		return "", invalidParams(fmt.Sprintf("MCP server %q has an unrecognized type", name))
 	}
 	return transport, nil

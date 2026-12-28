@@ -4,7 +4,6 @@ package export
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -116,9 +115,6 @@ func (m *Model) Close() {
 func (m *Model) loadCmd(gen int) tea.Cmd {
 	conn, session := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return loadedMsg{Gen: gen, Err: errors.New(screenstate.Unreachable)}
-		}
 		local, err := daemon.GetExportModel(context.Background(), conn)
 		if err != nil {
 			return loadedMsg{Gen: gen, Err: err}
@@ -255,9 +251,6 @@ func (m *Model) begin(change func(context.Context, *daemon.Connection) changedMs
 	m.Generation = screenstate.NextGeneration()
 	gen, conn := m.Generation, m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return changedMsg{Gen: gen, Err: errors.New(screenstate.Unreachable)}
-		}
 		result := change(context.Background(), conn)
 		result.Gen = gen
 		return result

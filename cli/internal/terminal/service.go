@@ -88,12 +88,17 @@ func Confirmed(answer string) bool {
 
 func (t *Service) Open(ctx context.Context, prepared app.PreparedOpen) error {
 	final, err := t.runApp(ctx, prepared, func(settings daemon.Settings) *tui.Workspace {
+		var listErr error
 		sessions := prepared.Sessions
 		if prepared.Selected == nil {
-			sessions = tui.SessionsUnderSavedFilter(ctx, prepared.Connection, prepared.Sessions)
+			sessions, listErr = tui.SessionsUnderSavedFilter(ctx, prepared.Connection, prepared.Sessions)
 		}
 		//nolint:contextcheck // NewWorkspace registers interactive Bubble Tea fetch callbacks that run on the event loop
-		return tui.NewWorkspace(prepared.Connection, tui.Bootstrap{Sessions: sessions, Settings: settings}, prepared.Selected, prepared.Workspace, prepared.LoginRequired, t.OpenBrowser)
+		workspace := tui.NewWorkspace(prepared.Connection, tui.Bootstrap{Sessions: sessions, Settings: settings}, prepared.Selected, prepared.Workspace, prepared.LoginRequired, t.OpenBrowser)
+		if listErr != nil {
+			workspace.AddError("Could not apply the saved filter. Showing all sessions. " + listErr.Error())
+		}
+		return workspace
 	})
 	if err != nil {
 		return err

@@ -76,7 +76,7 @@ func TestServeArgsCarryTheOptions(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if args := serveArgs(test.options); !slices.Equal(args, test.want) {
+			if args := serveArgs(listenerConfig{flags: test.options}); !slices.Equal(args, test.want) {
 				t.Errorf("serveArgs(%+v) = %q, want %q", test.options, args, test.want)
 			}
 		})
@@ -187,7 +187,7 @@ func TestRelaunchKeepsTheCommandsSelections(t *testing.T) {
 	if !got.Local || len(got.Allow) != 0 || got.BindURL != "http://127.0.0.1:4317" || got.NoAuthOverride == nil || *got.NoAuthOverride {
 		t.Fatalf("relaunch options %+v", got)
 	}
-	if err = validateWebListener(got); err != nil {
+	if err = selection.validateListener(got); err != nil {
 		t.Fatal(err)
 	}
 
@@ -200,8 +200,8 @@ func TestRelaunchKeepsTheCommandsSelections(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = relaunchOptions(command, wide, webui.Options{Port: 4317}, selection)
-	if !slices.Equal(serveArgs(got), serveArgs(recorded)) {
-		t.Fatalf("relaunch %q, recorded %q", serveArgs(got), serveArgs(recorded))
+	if !slices.Equal(serveArgs(listenerConfig{flags: got}), serveArgs(listenerConfig{flags: recorded})) {
+		t.Fatalf("relaunch %q, recorded %q", serveArgs(listenerConfig{flags: got}), serveArgs(listenerConfig{flags: recorded}))
 	}
 }
 
@@ -219,7 +219,7 @@ func TestAnInheritedNoAuthStaysOnLoopback(t *testing.T) {
 		change(&next)
 		return next
 	}
-	given := webSelection{config.WebGateway{NoAuth: &keyless}}
+	given := webSelection{NoAuth: &keyless}
 	for _, test := range []struct {
 		selection          webSelection
 		name               string

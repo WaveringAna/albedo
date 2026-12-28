@@ -244,19 +244,19 @@ func applyHistoryJSONPart(event *StreamEvent, part historyPart) error {
 	case "result":
 		applyHistoryResultPart(event, part.Value)
 	case "elapsed_ms":
-		_ = json.Unmarshal(part.Value, &event.ElapsedMs)
+		return unmarshalHistoryField(part.Value, &event.ElapsedMs, "history "+part.Field)
 	case "origin":
-		return unmarshalHistoryString(part.Value, &event.Origin, "history origin")
+		return unmarshalHistoryField(part.Value, &event.Origin, "history origin")
 	case "speaker":
-		return unmarshalHistoryString(part.Value, &event.Speaker, "history speaker")
+		return unmarshalHistoryField(part.Value, &event.Speaker, "history speaker")
 	case "skill":
-		applyHistorySkillPart(event, part.Value)
+		return applyHistorySkillPart(event, part.Value)
 	case "shell_command":
 		return applyHistoryShellCommandPart(event, part.Value)
 	case "strategy":
-		_ = json.Unmarshal(part.Value, &event.Strategy)
+		return unmarshalHistoryField(part.Value, &event.Strategy, "history "+part.Field)
 	case "evicted_entries":
-		_ = json.Unmarshal(part.Value, &event.Evicted)
+		return unmarshalHistoryField(part.Value, &event.Evicted, "history "+part.Field)
 	}
 	return nil
 }
@@ -270,18 +270,22 @@ func applyHistoryResultPart(event *StreamEvent, raw json.RawMessage) {
 	event.ToolResult = string(raw)
 }
 
-func unmarshalHistoryString(raw json.RawMessage, target *string, fieldName string) error {
+func unmarshalHistoryField(raw json.RawMessage, target any, fieldName string) error {
 	if err := json.Unmarshal(raw, target); err != nil {
 		return fieldError(fieldName)
 	}
 	return nil
 }
 
-func applyHistorySkillPart(event *StreamEvent, raw json.RawMessage) {
+func applyHistorySkillPart(event *StreamEvent, raw json.RawMessage) error {
 	var load SkillLoad
-	if json.Unmarshal(raw, &load) == nil && load.Name != "" {
+	if err := json.Unmarshal(raw, &load); err != nil {
+		return fieldError("history skill")
+	}
+	if load.Name != "" {
 		event.Skill = &load
 	}
+	return nil
 }
 
 func applyHistoryShellCommandPart(event *StreamEvent, raw json.RawMessage) error {

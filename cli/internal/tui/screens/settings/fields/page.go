@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -175,9 +174,6 @@ func (m *Model) Init() tea.Cmd { return m.loadCmd(m.Generation) }
 func (m *Model) loadCmd(gen int) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return LoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		settings, err := daemon.GetExtensionSettings(context.Background(), conn)
 		if err != nil {
 			return LoadedMsg{Err: err, Gen: gen}

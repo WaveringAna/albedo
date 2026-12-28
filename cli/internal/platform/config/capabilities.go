@@ -8,10 +8,8 @@ type CapabilityPrefs struct {
 }
 
 func (p CapabilityPrefs) Enabled(session, kind, name string) bool {
-	if groups := p.Sessions[session]; groups != nil {
-		if state, ok := groups[kind][name]; ok {
-			return state
-		}
+	if state, ok := p.Sessions[session][kind][name]; ok {
+		return state
 	}
 	if state, ok := p.Global[kind][name]; ok {
 		return state

@@ -157,10 +157,6 @@ func (m *Model) loadCmd(gen int, quiet bool) tea.Cmd {
 	seq := screenstate.NextGeneration()
 	return func() tea.Msg {
 		msg := discordLoadedMsg{Gen: gen, Seq: seq, Quiet: quiet, Mounted: true}
-		if conn == nil {
-			msg.Err = errors.New("daemon connection unavailable")
-			return msg
-		}
 		ctx := context.Background()
 		if !loadDiscordExtensionState(ctx, conn, session, &msg) {
 			return msg
@@ -238,9 +234,6 @@ func (m *Model) begin(notice string, reload bool, change func(context.Context, *
 	m.Generation = screenstate.NextGeneration()
 	conn, gen, form := m.Conn, m.Generation, m.Form
 	return *m, func() tea.Msg {
-		if conn == nil {
-			return discordSavedMsg{Gen: gen, Form: form, Err: errors.New("daemon connection unavailable")}
-		}
 		bot, err := change(context.Background(), conn)
 		return discordSavedMsg{Gen: gen, Form: form, Bot: bot, Notice: notice, Reload: reload, Err: err}
 	}

@@ -648,7 +648,7 @@ func (m *Model) inputSignInCmd(id, input string, gen int) tea.Cmd {
 // daemon's callback listener.
 func (m *Model) cancelSignInCmd(id string) tea.Cmd {
 	conn := m.Conn
-	if id == "" || conn == nil {
+	if id == "" {
 		return nil
 	}
 	return func() tea.Msg {

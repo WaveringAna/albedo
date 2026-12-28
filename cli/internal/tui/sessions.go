@@ -254,18 +254,17 @@ func (m *Workspace) relistForFilter() tea.Cmd {
 }
 
 // SessionsUnderSavedFilter is the start screen's first listing: the sessions
-// under the saved filter. It is whole when the filter asks nothing or the
-// daemon cannot say.
-func SessionsUnderSavedFilter(ctx context.Context, conn *daemon.Connection, whole []daemon.Session) []daemon.Session {
+// under the saved filter. A failed read returns the original rows and the error.
+func SessionsUnderSavedFilter(ctx context.Context, conn *daemon.Connection, whole []daemon.Session) ([]daemon.Session, error) {
 	filter := fields.CurrentPreferences().SessionFilterValue()
 	if filter.Equal(daemon.SessionFilter{}) {
-		return whole
+		return whole, nil
 	}
 	listed, err := daemon.ListSessionsUnder(ctx, conn, filter, true)
 	if err != nil {
-		return whole
+		return whole, err
 	}
-	return listed
+	return listed, nil
 }
 
 // loadSessionsCmd lists the sessions again. Messages clear when the listing is
@@ -284,9 +283,6 @@ func (m *Workspace) loadSessionsCmd(notices ...string) tea.Cmd {
 		notice = notices[0]
 	}
 	return func() tea.Msg {
-		if conn == nil {
-			return sessionsLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		sessions, err := daemon.ListSessionsUnder(context.Background(), conn, filter, keepPins)
 		return sessionsLoadedMsg{Sessions: sessions, Err: err, Gen: gen, Notice: notice}
 	}
@@ -295,9 +291,6 @@ func (m *Workspace) loadSessionsCmd(notices ...string) tea.Cmd {
 func (m *Workspace) renameSessionCmd(rename chrome.SessionRenameMsg) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return chrome.SessionRenamedMsg{SessionRenameMsg: rename, Err: errors.New("daemon connection unavailable")}
-		}
 		etag := rename.ETag
 		if etag == "" {
 			current, err := currentCondition(conn, rename.ID)
@@ -315,9 +308,6 @@ func (m *Workspace) deleteSessionCmd(id string, condition daemon.SessionConditio
 	m.ListingGen++
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return sessionDeletedMsg{ID: id, Err: errors.New("daemon connection unavailable")}
-		}
 		if condition.ETag == "" || condition.FamilyRevision == "" {
 			current, err := currentCondition(conn, id)
 			if err != nil {
@@ -339,9 +329,6 @@ func currentCondition(conn *daemon.Connection, id string) (daemon.SessionConditi
 func (m *Workspace) createSessionCmd(gen creationGen, workspace, persona string) tea.Cmd {
 	conn := m.Conn
 	return func() tea.Msg {
-		if conn == nil {
-			return sessionCreatedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
-		}
 		request := daemon.CreateSessionRequest{Workspace: workspace}
 		if persona != "" {
 			definition, _, err := daemon.GetPersona(context.Background(), conn, workspace, persona)
@@ -492,7 +479,7 @@ type sessionFactsMsg struct {
 // observed before any of them is refused when it is used. One read in flight at
 // a time answers all of them, and one that arrives meanwhile is read once more.
 func (m *Workspace) refreshSessionFactsCmd() tea.Cmd {
-	if m.Conn == nil || m.ActiveSession == nil {
+	if m.ActiveSession == nil {
 		return nil
 	}
 	if m.refreshingSession {

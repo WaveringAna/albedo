@@ -130,23 +130,59 @@ func runWeb(cmd *cobra.Command, deps Dependencies, opts webRunOptions) error {
 	if opts.port < 0 || opts.port > 65535 || opts.replacePort < 0 || opts.replacePort > 65535 {
 		return errors.New("port must be between 0 and 65535")
 	}
-	options := webui.Options{Port: opts.port, Allow: opts.allow, Local: opts.local, TailnetHTTPS: opts.tailnetHTTPS}
-	if opts.publicURL != "" {
-		public, err := webui.ParseOrigin(opts.publicURL)
+	live, err := newListenerConfig(opts.port, opts.allow, opts.publicURL, opts.tailnetHTTPS)
+	if err != nil {
+		return err
+	}
+	live.flags.Local = opts.local
+	if !opts.foreground && !opts.serve {
+		return backgroundWeb(cmd, deps, live, opts.save, opts.stop, opts.newLink, opts.noOpen)
+	}
+	return serveWebForeground(cmd, deps, opts, live, dist)
+}
+
+// listenerConfig keeps parsed inputs for a running web or proxy listener.
+// Only Options crosses the process boundary.
+type listenerConfig struct {
+	bind, public *url.URL
+	networks     []*net.IPNet
+	flags        webui.Options
+}
+
+func newListenerConfig(port int, allow []string, public string, https bool) (listenerConfig, error) {
+	live := listenerConfig{flags: webui.Options{Port: port, TailnetHTTPS: https}}
+	if public != "" {
+		origin, err := webui.ParseOrigin(public)
+		if err != nil {
+			return listenerConfig{}, err
+		}
+		live.public, live.flags.Public = origin, origin.String()
+	}
+	err := live.setNetworks(allow)
+	return live, err
+}
+
+func (live *listenerConfig) setNetworks(allow []string) error {
+	live.flags.Allow, live.networks = allow, nil
+	for _, value := range allow {
+		network, err := webui.ParseNetwork(value)
 		if err != nil {
 			return err
 		}
-		options.Public = public.String()
+		live.networks = append(live.networks, network)
 	}
-	if !opts.foreground && !opts.serve {
-		return backgroundWeb(cmd, deps, options, opts.save, opts.stop, opts.newLink, opts.noOpen)
-	}
-	return serveWebForeground(cmd, deps, opts, options, dist)
+	return nil
 }
 
-func serveWebForeground(cmd *cobra.Command, deps Dependencies, opts webRunOptions, options webui.Options, dist string) error {
-	options, err := resolveWebForegroundOptions(cmd, opts, options)
+func serveWebForeground(cmd *cobra.Command, deps Dependencies, opts webRunOptions, live listenerConfig, dist string) error {
+	// Detached and supervised children use the settings supplied by their launcher.
+	selection, err := webGatewaySelection(cmd, !opts.serve && !opts.service)
 	if err != nil {
+		return err
+	}
+	selection.apply(&live.flags)
+	live.bind = selection.bind
+	if err = validateWebBind(live.flags, live.bind); err != nil {
 		return err
 	}
 	lock, lockErr := serverLock("web")
@@ -154,65 +190,46 @@ func serveWebForeground(cmd *cobra.Command, deps Dependencies, opts webRunOption
 		return lockErr
 	}
 	defer func() { _ = lock.Close() }()
-	conn, options, err := connectWebGateway(cmd.Context(), deps, options)
+	conn, err := deps.Application.Connect(cmd.Context())
 	if err != nil {
 		return err
+	}
+	if len(live.flags.Allow) == 0 && !live.flags.Local {
+		settings, readErr := daemon.GetSettings(cmd.Context(), conn)
+		if readErr != nil {
+			return readErr
+		}
+		if err = live.setNetworks(settings.UI.WebAllow); err != nil {
+			return err
+		}
 	}
 	access := webui.NewAccess()
-	bind, addresses, names, tailnet, err := configureWebAccess(cmd, access, options)
+	bind, addresses, names, tailnet, err := live.configureAccess(cmd.Context(), access, true)
 	if err != nil {
 		return err
 	}
-	listener, port, err := listenWebTCP(cmd.Context(), bind, options, opts.replacePort)
+	listener, port, err := live.listenTCP(cmd.Context(), bind, opts.replacePort, "web")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	options.Port = port
-	noAuth := webWithoutAuth(bind, options)
+	live.flags.Port = port
+	noAuth := webWithoutAuth(bind, live.flags)
 	server, err := webui.New(dist, conn, access, noAuth)
 	if err != nil {
 		return err
 	}
-	release, err := publishWebOrigin(cmd, server, tailnet, &options)
+	release, err := live.publish(cmd, access, tailnet)
 	if err != nil {
 		return err
 	}
 	defer release()
-	manifest := buildWebManifest(options, names, addresses, bind, noAuth, "", opts.serve, opts.service, dist)
+	manifest := buildWebManifest(live.flags, names, addresses, bind, noAuth, "", opts.serve, opts.service, dist)
 	return runPublishedWebGateway(cmd, deps, listener, server, manifest, opts)
 }
 
-func resolveWebForegroundOptions(cmd *cobra.Command, opts webRunOptions, options webui.Options) (webui.Options, error) {
-	// Detached and supervised children use the settings supplied by their launcher.
-	selection, err := webGatewaySelection(cmd, !opts.serve && !opts.service)
-	if err != nil {
-		return webui.Options{}, err
-	}
-	selection.apply(&options)
-	if err = validateWebListener(options); err != nil {
-		return webui.Options{}, err
-	}
-	return options, nil
-}
-
-func connectWebGateway(ctx context.Context, deps Dependencies, options webui.Options) (*daemon.Connection, webui.Options, error) {
-	conn, err := deps.Application.Connect(ctx)
-	if err != nil {
-		return nil, webui.Options{}, err
-	}
-	settings, err := daemon.GetSettings(ctx, conn)
-	if err != nil {
-		return nil, webui.Options{}, err
-	}
-	if len(options.Allow) == 0 && !options.Local {
-		options.Allow = settings.UI.WebAllow
-	}
-	return conn, options, nil
-}
-
-func listenWebTCP(ctx context.Context, bind string, options webui.Options, replacePort int) (net.Listener, int, error) {
-	listener, err := listenWeb(ctx, bind, options, replacePort)
+func (live *listenerConfig) listenTCP(ctx context.Context, bind string, replacePort int, service string) (net.Listener, int, error) {
+	listener, err := live.listen(ctx, bind, replacePort, service)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -250,10 +267,10 @@ func runPublishedWebGateway(cmd *cobra.Command, deps Dependencies, listener net.
 	return <-served
 }
 
-func publishWebOrigin(cmd *cobra.Command, server *webui.Server, tailnet webui.Tailnet, options *webui.Options) (func(), error) {
+func (live *listenerConfig) publish(cmd *cobra.Command, access *webui.Access, tailnet webui.Tailnet) (func(), error) {
 	release := func() {}
-	if options.TailnetHTTPS {
-		claim, err := tailnet.ServeHTTPS(options.Port)
+	if live.flags.TailnetHTTPS {
+		claim, err := tailnet.ServeHTTPS(live.flags.Port)
 		if err != nil {
 			return nil, err
 		}
@@ -261,13 +278,13 @@ func publishWebOrigin(cmd *cobra.Command, server *webui.Server, tailnet webui.Ta
 		if err != nil {
 			return nil, err
 		}
-		options.Public = origin.String()
+		live.public, live.flags.Public = origin, origin.String()
 		// Tailscale's handler outlives this process unless it is removed:
 		// take it down on Ctrl-C, --stop and a failed start alike.
-		release = func() { releaseTailnet(cmd, options.Port) }
+		release = func() { releaseTailnet(cmd, live.flags.Port) }
 	}
-	if public := options.PublicOrigin(); public != nil {
-		server.Publish(public)
+	if live.public != nil {
+		access.Publish(live.public)
 	}
 	return release, nil
 }
@@ -289,7 +306,10 @@ func buildWebManifest(options webui.Options, names, addresses []string, bind str
 		URL: webui.HTTPOrigin(host, options.Port).String(), NoAuth: noAuth, Build: webui.RunningBuild(),
 		Listen: bind, Secret: secret, Mode: mode, WebDist: absolutePath(dist),
 	}
-	manifest.Origin = manifest.LinkOrigin()
+	manifest.Origin = options.Public
+	if manifest.Origin == "" {
+		manifest.Origin = manifest.LinkOrigin()
+	}
 	return manifest
 }
 
@@ -328,21 +348,26 @@ func addWebGatewayFlags(flags *pflag.FlagSet) {
 	flags.Bool("no-auth", false, "allow access without a browser sign-in key")
 }
 
-type webSelection struct{ config.WebGateway }
+type webSelection struct {
+	config.WebGateway
+
+	bind *url.URL
+}
 
 func webGatewaySelection(cmd *cobra.Command, useAmbient bool) (webSelection, error) {
 	settings, err := config.ReadWebGateway(cmd.Flags(), useAmbient)
 	if err != nil {
 		return webSelection{}, err
 	}
+	var bind *url.URL
 	if settings.BindURL != nil && *settings.BindURL != "" {
-		bind, err := webui.ParseBindURL(*settings.BindURL)
+		bind, err = webui.ParseBindURL(*settings.BindURL)
 		if err != nil {
 			return webSelection{}, err
 		}
 		*settings.BindURL = bind.String()
 	}
-	return webSelection{settings}, nil
+	return webSelection{settings, bind}, nil
 }
 
 func (s webSelection) apply(options *webui.Options) {
@@ -419,7 +444,7 @@ func explicitlyKeyless(options webui.Options) bool {
 // applies. A --no-auth on this command line, in the environment or web.toml
 // still wins, and an unchanged listener keeps what it was given.
 func limitInheritedNoAuth(previous webui.Options, options *webui.Options, selection webSelection) {
-	if selection.NoAuth != nil || !explicitlyKeyless(*options) || loopbackOnly(*options) || sameExposure(previous, *options) {
+	if selection.NoAuth != nil || !explicitlyKeyless(*options) || selection.loopbackOnly(*options) || sameExposure(previous, *options) {
 		return
 	}
 	options.NoAuthOverride = nil
@@ -428,11 +453,13 @@ func limitInheritedNoAuth(previous webui.Options, options *webui.Options, select
 // loopbackOnly reports whether options can only listen on loopback and publish
 // nothing. A gateway without --local or a loopback bind URL may share to the
 // tailnet or the daemon's saved networks when it starts.
-func loopbackOnly(options webui.Options) bool {
+func (s webSelection) loopbackOnly(options webui.Options) bool {
 	if options.Public != "" || options.TailnetHTTPS {
 		return false
 	}
-	if bind := explicitBind(options); bind != nil {
+	if bind, err := s.bindFor(options); err != nil {
+		return false
+	} else if bind.Host != "" {
 		return net.ParseIP(bind.Hostname()).IsLoopback()
 	}
 	return options.Local && len(options.Allow) == 0
@@ -443,24 +470,31 @@ func sameExposure(a, b webui.Options) bool {
 		a.Public == b.Public && a.TailnetHTTPS == b.TailnetHTTPS
 }
 
-// The caller canonicalizes BindURL when reading settings. Keep the URL's
-// requested port in the manifest while Options.Port records the actual port.
-func explicitBind(options webui.Options) *url.URL {
-	bind, _ := webui.ParseBindURL(options.BindURL)
-	return bind
-}
-
-func listenPort(options webui.Options) int {
-	if bind := explicitBind(options); bind != nil && bind.Port() != "" {
-		port, _ := strconv.Atoi(bind.Port())
-		return port
+// A saved listener comes from a manifest or an installed service.
+func (s webSelection) bindFor(options webui.Options) (url.URL, error) {
+	if s.bind != nil {
+		return *s.bind, nil
 	}
-	return options.Port
+	if options.BindURL == "" {
+		return url.URL{}, nil
+	}
+	bind, err := webui.ParseBindURL(options.BindURL)
+	if err != nil {
+		return url.URL{}, err
+	}
+	return *bind, nil
 }
 
-func validateWebListener(options webui.Options) error {
-	bind := explicitBind(options)
-	if bind == nil {
+func (s webSelection) validateListener(options webui.Options) error {
+	bind, err := s.bindFor(options)
+	if err != nil {
+		return err
+	}
+	return validateWebBind(options, &bind)
+}
+
+func validateWebBind(options webui.Options, bind *url.URL) error {
+	if bind == nil || bind.Host == "" {
 		return nil
 	}
 	host := bind.Hostname()
@@ -473,23 +507,20 @@ func validateWebListener(options webui.Options) error {
 	return nil
 }
 
-func configureWebAccess(cmd *cobra.Command, access *webui.Access, options webui.Options) (string, []string, []string, webui.Tailnet, error) {
-	networks, err := parseAllowedNetworks(options.Allow)
-	if err != nil {
-		return "", nil, nil, webui.Tailnet{}, err
-	}
+func (live *listenerConfig) configureAccess(ctx context.Context, access *webui.Access, shareTailnet bool) (string, []string, []string, webui.Tailnet, error) {
+	networks := live.networks
 	bind := "127.0.0.1"
-	explicit := explicitBind(options)
+	explicit := live.bind
 	if explicit != nil {
 		bind = explicit.Hostname()
 	}
 	explicitLoopback := explicit != nil && net.ParseIP(bind).IsLoopback()
-	tailnet, onTailnet := detectWebTailnet(cmd.Context(), options, explicitLoopback)
+	tailnet, onTailnet := live.detectTailnet(ctx, explicitLoopback, shareTailnet)
 	if explicitLoopback {
 		access.Answer(bind)
 		return bind, nil, nil, tailnet, nil
 	}
-	implicit := explicit == nil && len(networks) == 0 && onTailnet
+	implicit := explicit == nil && len(networks) == 0 && onTailnet && shareTailnet
 	if implicit {
 		networks = []*net.IPNet{webui.TailscaleNetwork}
 	}
@@ -497,7 +528,7 @@ func configureWebAccess(cmd *cobra.Command, access *webui.Access, options webui.
 	if err != nil {
 		return "", nil, nil, tailnet, err
 	}
-	addresses, err = applyWebAccessFilters(access, addresses, networks, implicit, options.Allow)
+	addresses, err = applyWebAccessFilters(access, addresses, networks, implicit, live.flags.Allow)
 	if err != nil {
 		return "", nil, nil, tailnet, err
 	}
@@ -508,20 +539,8 @@ func configureWebAccess(cmd *cobra.Command, access *webui.Access, options webui.
 	return bind, addresses, names, tailnet, nil
 }
 
-func parseAllowedNetworks(allow []string) ([]*net.IPNet, error) {
-	var networks []*net.IPNet
-	for _, value := range allow {
-		network, err := webui.ParseNetwork(value)
-		if err != nil {
-			return nil, err
-		}
-		networks = append(networks, network)
-	}
-	return networks, nil
-}
-
-func detectWebTailnet(ctx context.Context, options webui.Options, explicitLoopback bool) (webui.Tailnet, bool) {
-	if options.Local || (explicitLoopback && !options.TailnetHTTPS) {
+func (live *listenerConfig) detectTailnet(ctx context.Context, loopback, shareTailnet bool) (webui.Tailnet, bool) {
+	if live.flags.Local || !live.flags.TailnetHTTPS && (loopback || !shareTailnet && len(live.networks) == 0) {
 		return webui.Tailnet{}, false
 	}
 	return webui.CurrentTailnet(ctx)
@@ -549,7 +568,7 @@ func applyWebAccessFilters(access *webui.Access, addresses []string, networks []
 	}
 	shared := access.Share(networks, addresses)
 	if len(shared) == 0 && !implicit {
-		return nil, fmt.Errorf("the web listener has no address in %s", strings.Join(allow, ", "))
+		return nil, fmt.Errorf("the listener has no address in %s", strings.Join(allow, ", "))
 	}
 	return shared, nil
 }
@@ -567,13 +586,20 @@ func applyWebTailnetNames(access *webui.Access, addresses []string, tailnet webu
 	return tailnet.Names
 }
 
-// listenWeb opens the gateway's listener. replacePort is the port a
-// replacement takes in place of a bind URL's port 0 (replacementPort), and 0
-// for any other start.
-func listenWeb(ctx context.Context, bind string, options webui.Options, replacePort int) (net.Listener, error) {
-	port := listenPort(options)
-	if port == 0 && explicitBind(options) != nil {
-		port = replacePort
+// A replacement reuses the port previously assigned to a port-zero bind.
+func (live *listenerConfig) listen(ctx context.Context, bind string, replacePort int, service string) (net.Listener, error) {
+	port := live.flags.Port
+	if live.bind != nil {
+		if text := live.bind.Port(); text != "" {
+			n, err := strconv.Atoi(text)
+			if err != nil {
+				return nil, err
+			}
+			port = n
+		}
+		if port == 0 {
+			port = replacePort
+		}
 	}
 	var listenConfig net.ListenConfig
 	// On systems that allow a wildcard and loopback socket on the same port,
@@ -581,12 +607,12 @@ func listenWeb(ctx context.Context, bind string, options webui.Options, replaceP
 	if bind == "0.0.0.0" && port != 0 {
 		probe, err := listenConfig.Listen(ctx, "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err != nil {
-			return nil, fmt.Errorf("cannot listen on 127.0.0.1:%d, is another albedo web running? (use --port or --bind-url to pick another): %w", port, err)
+			return nil, fmt.Errorf("cannot listen on 127.0.0.1:%d, is another albedo %s running? (choose another listener port): %w", port, service, err)
 		}
 		_ = probe.Close()
 	}
 	network := "tcp"
-	if options.BindURL != "" {
+	if live.bind != nil {
 		network = "tcp4"
 	}
 	listener, err := listenConfig.Listen(ctx, network, net.JoinHostPort(bind, strconv.Itoa(port)))

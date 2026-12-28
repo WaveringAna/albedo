@@ -162,9 +162,6 @@ func (m *Picker) Init() tea.Cmd {
 
 func listPersonasCmd(conn *daemon.Connection, workspace string, gen int, forSession bool) tea.Cmd {
 	return func() tea.Msg {
-		if conn == nil {
-			return personasLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen, ForSession: forSession}
-		}
 		personas, err := daemon.ListPersonas(context.Background(), conn, workspace)
 		if unavailable, ok := errors.AsType[*daemon.APIError](err); ok && unavailable.StatusCode == http.StatusNotFound {
 			err = nil

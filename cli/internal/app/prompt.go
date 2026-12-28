@@ -57,7 +57,12 @@ func resolvePromptModel(ctx context.Context, conn *daemon.Connection, model stri
 	if err != nil {
 		return modelChoice{}, err
 	}
-	return chooseModel(configuredModels(ctx, conn, profiles), profiles.Active, model)
+	listed, catalogErr := configuredModels(ctx, conn, profiles)
+	choice, err := chooseModel(listed, profiles.Active, model)
+	if err != nil && catalogErr != nil {
+		return modelChoice{}, catalogErr
+	}
+	return choice, err
 }
 
 func preparePromptSession(ctx context.Context, conn *daemon.Connection, options PromptOptions, choice modelChoice) (string, error) {

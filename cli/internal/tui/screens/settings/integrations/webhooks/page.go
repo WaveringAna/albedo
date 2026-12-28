@@ -113,9 +113,6 @@ func (m *Model) Init() tea.Cmd { return m.loadCmd(m.Generation) }
 func (m *Model) loadCmd(gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
-		if conn == nil {
-			return webhooksLoadedMsg{Gen: gen, Err: errors.New("daemon connection unavailable")}
-		}
 		ctx := context.Background()
 		mounted, err := checkWebhooksExtension(ctx, conn, sessionID)
 		if err != nil {
