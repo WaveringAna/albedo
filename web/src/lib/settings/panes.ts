@@ -58,7 +58,7 @@ const services = new Map<
     'mcp',
     {
       label: 'MCP servers',
-      description: 'Reload a session after changing its MCP servers.',
+      description: 'Open sessions pick up a change on their next turn.',
       screen: Mcp,
     },
   ],

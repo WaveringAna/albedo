@@ -382,7 +382,7 @@ class McpStore {
       this.#say(
         on
           ? `Turned ${name} on.${reloadTail(saved)}`
-          : `Turned ${name} off.${saved.compositionChanged ? ' Sessions drop its tools when they reload.' : ''}`,
+          : `Turned ${name} off.${saved.compositionChanged ? ' Open sessions drop its tools on their next turn.' : ''}`,
       );
     } catch (error) {
       if (error instanceof Conflicted) {
@@ -587,7 +587,9 @@ class McpStore {
 }
 
 const reloadTail = (saved: Saved) =>
-  saved.compositionChanged ? ' Sessions pick it up when they reload.' : '';
+  saved.compositionChanged
+    ? ' Open sessions pick it up on their next turn.'
+    : '';
 
 const conflictText = (name: string, error: Conflicted) =>
   error.reason === 'removed'
