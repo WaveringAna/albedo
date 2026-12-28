@@ -1,10 +1,11 @@
 //// Process helpers: naming a process for observation, naming a callback
 //// without its environment, collecting a process's garbage once what it
-//// holds grows, lowering a background job's priority, and starting or
-//// stopping linked workers cleanly.
+//// holds grows, bounding a process's memory, lowering a background job's
+//// priority, and starting or stopping linked workers cleanly.
 
 import albedo_protect
 import gleam/bool
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom.{type Atom}
@@ -45,6 +46,34 @@ pub fn collect_over(words: Int) -> Nil {
   Nil
 }
 
+/// Kills the caller at garbage collection if its heap and referenced binaries
+/// exceed `words`. Spawned processes do not inherit the limit.
+pub fn limit_memory(words: Int) -> Nil {
+  let _previous =
+    process_flag(
+      MaxHeapSize,
+      dict.from_list([
+        #(Size, dynamic.int(words)),
+        #(Kill, dynamic.bool(True)),
+        #(ErrorLogger, dynamic.bool(True)),
+        #(IncludeSharedBinaries, dynamic.bool(True)),
+      ]),
+    )
+  Nil
+}
+
+type ProcessFlag {
+  MaxHeapSize
+  Priority
+}
+
+type MemoryLimit {
+  Size
+  Kill
+  ErrorLogger
+  IncludeSharedBinaries
+}
+
 /// Unlinks `pid` from the calling process and terminates it with `kill`, so
 /// killing a linked worker does not bring down the caller too.
 pub fn unlink_and_kill(pid: process.Pid) -> Nil {
@@ -65,17 +94,13 @@ pub fn lower_priority() -> Nil {
   Nil
 }
 
-type PriorityFlag {
-  Priority
-}
-
 type Priority {
   Low
 }
 
-// It answers the previous priority, which may be any level.
+// It answers the flag's previous value.
 @external(erlang, "erlang", "process_flag")
-fn process_flag(flag: PriorityFlag, value: Priority) -> Dynamic
+fn process_flag(flag: ProcessFlag, value: value) -> Dynamic
 
 /// Starts a linked worker with `spawn`, waiting up to `timeout_ms` for it to
 /// create and hand back its typed subject before running `run`. If the worker

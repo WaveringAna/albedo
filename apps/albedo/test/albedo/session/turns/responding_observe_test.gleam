@@ -6,40 +6,12 @@
 import albedo/session
 import albedo/support/turn_harness as h
 import albedo_model as types
-import albedo_sdk/extension
 import gleam/erlang/process.{type Subject}
 import gleam/list
 
-fn listener(heard: Subject(String)) -> extension.Extension {
-  extension.Extension(
-    "responding-listener",
-    "reports turn events to the test",
-    [],
-    [
-      extension.ManagedPlugin(fn(_) {
-        Ok(
-          extension.Managed(..extension.empty(), observe: fn(_, event) {
-            case event {
-              extension.TurnStarted(_) -> process.send(heard, "started")
-              extension.Responding -> process.send(heard, "responding")
-              extension.TurnFailed(reason) ->
-                process.send(heard, "failed:" <> reason)
-              extension.TurnEnded(_) -> process.send(heard, "ended")
-              _ -> Nil
-            }
-          }),
-        )
-      }),
-    ],
-    extension.no_initialise,
-    tables: [],
-    uses: [],
-  )
-}
-
 fn turn(reply: h.Reply) -> List(String) {
   let heard = process.new_subject()
-  let harness = h.start([reply], [listener(heard)])
+  let harness = h.start([reply], [h.listener(heard)])
   let _ = h.say(harness, "hello")
   h.idle(harness, 60_000)
   let events =
@@ -71,7 +43,7 @@ pub fn a_turn_that_fails_before_answering_never_responds_test() -> Nil {
 pub fn a_cancelled_turn_never_reports_failure_test() -> Nil {
   let reached = process.new_subject()
   let heard = process.new_subject()
-  let harness = h.start([h.Reply([], h.Hangs(reached))], [listener(heard)])
+  let harness = h.start([h.Reply([], h.Hangs(reached))], [h.listener(heard)])
   let _ = h.say(harness, "hello")
   let assert Ok(Nil) = process.receive(reached, 20_000)
   assert session.interrupt(harness.session)

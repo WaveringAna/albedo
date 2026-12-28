@@ -8,6 +8,7 @@ import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/process
+import gleam/list
 import gleam/result
 import gleam/string
 import gleeunit
@@ -163,6 +164,52 @@ pub fn start_linked_worker_timeout_kills_slow_worker_and_keeps_caller_alive_test
     |> process.selector_receive(2000)
   Nil
 }
+
+/// Wait for the monitor before allocating under the 8 MiB limit.
+fn limited(work: fn() -> Int) -> process.ExitReason {
+  let ready = process.new_subject()
+  let pid =
+    process.spawn_unlinked(fn() {
+      albedo_process.limit_memory(1_048_576)
+      let begin = process.new_subject()
+      process.send(ready, begin)
+      let assert Ok(Nil) = process.receive(begin, 5000)
+      work()
+    })
+  let assert Ok(begin) = process.receive(ready, 5000)
+  let down = process.monitor(pid)
+  process.send(begin, Nil)
+  let assert Ok(process.ProcessDown(_, _, reason)) =
+    process.new_selector()
+    |> process.select_specific_monitor(down, fn(down) { down })
+    |> process.selector_receive(20_000)
+  reason
+}
+
+/// Holds `count` separate binaries of 1 MiB through a collection.
+fn hold_binaries(count: Int) -> Int {
+  let held =
+    list.repeat(Nil, count) |> list.map(fn(_) { copy(<<0>>, 1_048_576) })
+  let _ = garbage_collect()
+  list.length(held)
+}
+
+pub fn a_memory_limit_counts_the_binaries_a_process_holds_test() -> Nil {
+  assert limited(fn() { hold_binaries(16) }) == process.Killed
+  assert limited(fn() { hold_binaries(4) }) == process.Normal
+}
+
+pub fn a_memory_limit_counts_the_heap_test() -> Nil {
+  let hold = fn(words) { list.length(list.repeat(0, words / 2)) }
+  assert limited(fn() { hold(2_097_152) }) == process.Killed
+  assert limited(fn() { hold(65_536) }) == process.Normal
+}
+
+@external(erlang, "binary", "copy")
+fn copy(bytes: BitArray, times: Int) -> BitArray
+
+@external(erlang, "erlang", "garbage_collect")
+fn garbage_collect() -> Bool
 
 pub fn unlink_and_kill_ends_linked_child_without_killing_caller_test() -> Nil {
   let ready = process.new_subject()

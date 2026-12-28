@@ -313,7 +313,8 @@ fn observe_and_summarize(kind: Atom, info: Dynamic) -> String {
     "long_schedule" -> {
       metrics.count(metric.StallSchedule)
       case is_list(info) {
-        True -> format("~b ms", [property(info, Timeout)])
+        True ->
+          format("~b ms", [property(info, Timeout)]) <> schedule_detail(info)
         False -> ""
       }
     }
@@ -326,6 +327,38 @@ fn observe_and_summarize(kind: Atom, info: Dynamic) -> String {
       ""
     }
     _ -> ""
+  }
+}
+
+/// Where a process was scheduled in and out, or which operation a port ran.
+/// Only names and arities are printed, never a term the process holds.
+fn schedule_detail(info: Dynamic) -> String {
+  case decode.run(property(info, PortOp), atom.decoder()) {
+    Ok(operation) -> format(" (port op ~0tp)", [atom.to_dynamic(operation)])
+    Error(_) ->
+      " (in at "
+      <> location(property(info, In))
+      <> ", out at "
+      <> location(property(info, Out))
+      <> ")"
+  }
+}
+
+/// `module:function/arity`, or `unknown` where the VM reports `undefined`.
+fn location(mfa: Dynamic) -> String {
+  let parts = {
+    use module <- decode.field(0, atom.decoder())
+    use function <- decode.field(1, atom.decoder())
+    use arity <- decode.field(2, decode.int)
+    decode.success([
+      atom.to_dynamic(module),
+      atom.to_dynamic(function),
+      term.to_dynamic(arity),
+    ])
+  }
+  case decode.run(mfa, parts) {
+    Ok(parts) -> format("~0tp:~0tp/~b", parts)
+    Error(_) -> "unknown"
   }
 }
 
@@ -384,6 +417,9 @@ fn self_info(item: ProcessInfoItem) -> Dynamic {
 type StallProperty {
   Timeout
   HeapSize
+  In
+  Out
+  PortOp
 }
 
 type ProcessInfoItem {

@@ -446,6 +446,7 @@ fn run_stoppable_stream(
       let answer = process.new_subject()
       let helper =
         process.spawn(fn() {
+          albedo_process.limit_memory(memory_limit_words)
           let outcome = upstream.stream(request, on_event)
           let explanation = case outcome {
             Error(error) -> upstream.explain(error)
@@ -535,6 +536,21 @@ fn delivery_client(
       }
       on_event(event)
     })
+  })
+}
+
+/// 2 GiB on a 64-bit VM. A collection can count both the old and new heaps.
+const memory_limit_words = 268_435_456
+
+fn spawn_worker(
+  kind: atom.Atom,
+  run_id: String,
+  work: fn() -> Nil,
+) -> process.Pid {
+  process.spawn_unlinked(fn() {
+    albedo_process.limit_memory(memory_limit_words)
+    albedo_process.label(kind, run_id)
+    work()
   })
 }
 
@@ -629,8 +645,7 @@ pub fn start(
       report(owner, messages.prefix(run_id, prefix, _))
     })
   let pid =
-    process.spawn_unlinked(fn() {
-      albedo_process.label(atom.create("albedo_worker"), run_id)
+    spawn_worker(atom.create("albedo_worker"), run_id, fn() {
       process.send(
         owner,
         messages.finished(
@@ -1007,8 +1022,7 @@ pub fn start_background(
       None,
     )
   let pid =
-    process.spawn_unlinked(fn() {
-      albedo_process.label(atom.create("albedo_background"), run_id)
+    spawn_worker(atom.create("albedo_background"), run_id, fn() {
       let started = albedo_clock.system_ms()
       let outcome = loop.auxiliary(worker, request, prefix, requests.Background)
       process.send(owner, finished(run_id, started, outcome))
@@ -1060,6 +1074,7 @@ fn run_supervised(
   let answer = process.new_subject()
   let helper =
     process.spawn_unlinked(fn() {
+      albedo_process.limit_memory(memory_limit_words)
       let outcome = run(stop)
       process.send(answer, Done(outcome))
     })

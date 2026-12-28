@@ -487,6 +487,7 @@ pub fn handle_finished(
 pub fn session_process_down(
   state: State(message),
   pid: process.Pid,
+  reason: process.ExitReason,
   hooks: TurnHooks(message),
 ) -> actor.Next(State(message), message) {
   let state =
@@ -503,7 +504,7 @@ pub fn session_process_down(
             state,
             run,
             reply,
-            Error("background call worker stopped"),
+            Error("background call worker " <> stopped(reason)),
             hooks,
           )
         turn.Summary(_, _, reply) ->
@@ -511,7 +512,7 @@ pub fn session_process_down(
             state,
             run,
             reply,
-            Error("the summary worker stopped"),
+            Error("the summary worker " <> stopped(reason)),
             hooks,
           )
         _ ->
@@ -519,12 +520,20 @@ pub fn session_process_down(
             state,
             run,
             Error(loop.RunFailed(
-              "worker stopped; execution may have had effects",
+              "worker " <> stopped(reason) <> "; execution may have had effects",
             )),
             hooks,
           )
       }
     _ -> actor.continue(state)
+  }
+}
+
+fn stopped(reason: process.ExitReason) -> String {
+  case reason {
+    process.Killed ->
+      "was killed (check the daemon log for a memory limit report)"
+    process.Normal | process.Abnormal(_) -> "stopped"
   }
 }
 

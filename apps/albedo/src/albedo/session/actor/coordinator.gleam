@@ -1137,8 +1137,8 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       session_shared.transition(reply, session_progress.context_read(state))
     session.Finished(id, outcome) ->
       session_worker.handle_finished(state, id, outcome, turn_hooks())
-    session.Down(process.ProcessDown(_, pid, _)) ->
-      session_worker.session_process_down(state, pid, turn_hooks())
+    session.Down(process.ProcessDown(_, pid, reason)) ->
+      session_worker.session_process_down(state, pid, reason, turn_hooks())
     session.Down(_) -> actor.continue(state)
     session.Idle(reply) ->
       session_kernel_ops.handle_idle(state, reply, session.Report)

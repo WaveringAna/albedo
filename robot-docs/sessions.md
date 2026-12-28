@@ -90,6 +90,27 @@ ACP cancellation has an additional attachment authorization check at the actor
 transition. See [ACP](acp.md) and
 [`acp_session.authorize_cancellation`](../apps/albedo/src/albedo/assembly/acp/acp_session.gleam).
 
+### Worker memory
+
+[`session_run`](../apps/albedo/src/albedo/session/work/session_run.gleam) sets
+`max_heap_size` to 2 GiB (268,435,456 words on a 64-bit VM) on each turn,
+compaction, summary and background worker. The provider stream helper and the
+helper for titles and side questions each get a separate limit. Spawned
+processes do not inherit it.
+
+At garbage collection the VM counts referenced binaries and heap space,
+including the space needed to copy live terms. It logs
+`maximum heap size reached` and kills the process if the total exceeds the
+limit. A linked stream helper and its worker exit together. The session reports
+a failed turn and can accept another message. A `killed` exit alone does not
+identify the cause.
+
+This check cannot stop a single allocation before collection or a large copy
+into another process. Spawning the stream helper copies the request and
+callbacks before the helper runs.
+[`turn_lifecycle_test`](../apps/albedo/test/albedo/session/turns/turn_lifecycle_test.gleam)
+checks the helper's heap after a long turn with tool images.
+
 ## Attached files
 
 [`http_sessions.input`](../apps/albedo/src/albedo/http/sessions/http_sessions.gleam)

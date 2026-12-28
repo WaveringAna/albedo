@@ -11,23 +11,40 @@
 import albedo/runtime
 import albedo/runtime/ownership_support
 import albedo/session
+import albedo/session/work/session_run
 import albedo/support/turn_harness as h
 import albedo_model as types
+import albedo_process
 import albedo_property
 import albedo_property/poll
-import gleam/erlang/atom.{type Atom}
+import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
+import gleam/erlang/atom
 import gleam/erlang/process.{type Pid}
 import gleam/int
 import gleam/list
 import gleam/option.{None}
 import gleam/string
 
-fn queue_length(pid: Pid) -> Int {
-  process_info(pid, atom.create("message_queue_len")).1
+type Item {
+  MessageQueueLen
+  TotalHeapSize
+  MaxHeapSize
+  Links
 }
 
 @external(erlang, "erlang", "process_info")
-fn process_info(pid: Pid, item: Atom) -> #(Atom, Int)
+fn process_info(pid: Pid, item: Item) -> Dynamic
+
+fn info(pid: Pid, item: Item, decoder: decode.Decoder(a)) -> a {
+  let assert Ok(value) =
+    decode.run(process_info(pid, item), decode.at([1], decoder))
+  value
+}
+
+fn queue_length(pid: Pid) -> Int {
+  info(pid, MessageQueueLen, decode.int)
+}
 
 fn runtime_pid(host: runtime.Runtime) -> Pid {
   let assert Ok(pid) = process.subject_owner(host.subject)
@@ -71,26 +88,54 @@ pub fn a_cancelled_preparation_does_not_cancel_the_next_input_test() -> Nil {
   h.stop(harness)
 }
 
+const pixel =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+fn step(index: Int) -> h.Reply {
+  let code = case index {
+    i if i >= 85 && i < 100 ->
+      "import base64; show_media(base64.b64decode('" <> pixel <> "'))"
+    100 -> "print('x' * 7168)"
+    i -> "print(" <> int.to_string(i) <> ")"
+  }
+  h.python("c" <> int.to_string(index), code)
+}
+
 /// More than a hundred tool steps in one turn all run and are answered.
 /// Its store writes can outlast eunit's default limit on a loaded CI disk.
 pub fn a_turn_of_more_than_a_hundred_tool_steps_completes_test_() -> albedo_property.Timed {
   use <- albedo_property.within(30)
   let steps = 101
+  let reached = process.new_subject()
+  let finish = h.Reply([], h.Waits(reached, h.text_turn("finished")))
   let replies =
-    list.append(
-      list.repeat(Nil, steps)
-        |> list.index_map(fn(_, index) {
-          h.python(
-            "c" <> int.to_string(index),
-            "print(" <> int.to_string(index) <> ")",
-          )
-        }),
-      [h.text("finished")],
-    )
+    list.repeat(Nil, steps)
+    |> list.index_map(fn(_, index) { step(index) })
+    |> list.append([finish])
   let harness = h.start(replies, [])
   let _ = h.say(harness, "continue for over 100 turns")
+  // Spawning the provider copies the request and its callbacks before the
+  // helper can set its own heap limit. Check that copy while it waits.
+  let assert Ok(release) = process.receive(reached, 120_000)
+  let assert Ok(helper) = process.subject_owner(release)
+  let words = info(helper, TotalHeapSize, decode.int)
+  process.send(release, Nil)
   h.idle(harness, 120_000)
-  assert list.length(h.requests(harness)) == steps + 1
+  let requests = h.requests(harness)
+  assert list.length(requests) == steps + 1
+  let assert Ok(last) = list.last(requests)
+  assert list.count(last.input, fn(input) {
+      case input {
+        types.ToolOutput(_, _, [image]) ->
+          case types.image_data(image) {
+            types.StoredData(..) -> True
+            _ -> False
+          }
+        _ -> False
+      }
+    })
+    == 15
+  assert words < 1_048_576
   let entries = h.transcript(harness)
   let outputs =
     list.count(entries, fn(entry) {
@@ -119,4 +164,72 @@ pub fn a_turn_stopped_before_its_first_token_leaves_the_session_ready_test() -> 
     string.contains(h.describe(entry), "finished")
   })
   h.stop(harness)
+}
+
+type Limit {
+  Limit(words: Int, kill: Bool, logged: Bool, binaries: Bool)
+}
+
+fn limit(pid: process.Pid) -> Limit {
+  let decoder = {
+    use words <- decode.field(atom.create("size"), decode.int)
+    use kill <- decode.field(atom.create("kill"), decode.bool)
+    use logged <- decode.field(atom.create("error_logger"), decode.bool)
+    use binaries <- decode.field(
+      atom.create("include_shared_binaries"),
+      decode.bool,
+    )
+    decode.success(Limit(words:, kill:, logged:, binaries:))
+  }
+  info(pid, MaxHeapSize, decoder)
+}
+
+const expected = Limit(268_435_456, kill: True, logged: True, binaries: True)
+
+pub fn a_killed_worker_fails_its_turn_and_leaves_the_session_working_test() -> Nil {
+  let heard = process.new_subject()
+  let reached = process.new_subject()
+  let waiting = h.Reply([], h.Waits(reached, h.text_turn("never sent")))
+  let harness = h.start([waiting, h.text("still here")], [h.listener(heard)])
+  let _ = h.say(harness, "hello")
+  let assert Ok(release) = process.receive(reached, 20_000)
+  let assert Ok(helper) = process.subject_owner(release)
+  let assert [worker] =
+    info(helper, Links, decode.list(albedo_process.pid_decoder()))
+  assert limit(worker) == expected
+  assert limit(helper) == expected
+
+  let worker_down = process.monitor(worker)
+  // The package tests exceed a small heap limit. Do not allocate 2 GiB here.
+  process.kill(helper)
+  let assert Ok(process.ProcessDown(_, _, process.Killed)) =
+    process.new_selector()
+    |> process.select_specific_monitor(worker_down, fn(down) { down })
+    |> process.selector_receive(10_000)
+  let assert Ok("started") = process.receive(heard, 20_000)
+  let assert Ok("failed:" <> reason) = process.receive(heard, 20_000)
+  assert string.contains(reason, "was killed")
+  assert string.contains(reason, "memory limit")
+  assert string.contains(reason, "execution may have had effects")
+  h.idle(harness, 20_000)
+
+  let _ = h.say(harness, "are you there")
+  h.idle(harness, 60_000)
+  let answered =
+    h.transcript(harness)
+    |> list.any(fn(entry) { string.contains(h.describe(entry), "still here") })
+  h.stop(harness)
+  assert answered
+}
+
+pub fn a_supervised_call_runs_under_the_limit_test() -> Nil {
+  let owner = process.new_subject()
+  let _ =
+    session_run.supervised(
+      owner,
+      10_000,
+      fn(_) { Ok(limit(process.self())) },
+      fn(outcome) { outcome },
+    )
+  assert process.receive(owner, 15_000) == Ok(session_run.Done(Ok(expected)))
 }

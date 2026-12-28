@@ -107,6 +107,34 @@ pub const brief = "brief"
 type Sent =
   #(types.Request, Option(types.Effort), Option(String))
 
+/// Forwards turn lifecycle events in the order the session emits them.
+pub fn listener(heard: Subject(String)) -> extension.Extension {
+  extension.Extension(
+    "responding-listener",
+    "reports turn events to the test",
+    [],
+    [
+      extension.ManagedPlugin(fn(_) {
+        Ok(
+          extension.Managed(..extension.empty(), observe: fn(_, event) {
+            case event {
+              extension.TurnStarted(_) -> process.send(heard, "started")
+              extension.Responding -> process.send(heard, "responding")
+              extension.TurnFailed(reason) ->
+                process.send(heard, "failed:" <> reason)
+              extension.TurnEnded(_) -> process.send(heard, "ended")
+              _ -> Nil
+            }
+          }),
+        )
+      }),
+    ],
+    extension.no_initialise,
+    tables: [],
+    uses: [],
+  )
+}
+
 /// A text answer.
 pub fn text(body: String) -> Reply {
   Reply([types.TextDelta(0, 0, body)], Ends(text_turn(body)))

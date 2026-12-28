@@ -1,14 +1,15 @@
 //// The VM's one system monitor cannot be driven through the HTTP API: this
-//// proves a stall names its labelled process, a late wake is reported, and a
-//// burst stays bounded.
+//// proves a stall names its labelled process, a long schedule says where it
+//// ran, a late wake is reported, and a burst stays bounded.
 
 import albedo/observation/stalls
+import albedo_bytes/term
 import albedo_clock
 import albedo_process
 import albedo_protect
 import gleam/dynamic.{type Dynamic}
-import gleam/erlang/atom
-import gleam/erlang/process.{type Subject}
+import gleam/erlang/atom.{type Atom}
+import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/list
 import gleam/option.{None}
@@ -25,10 +26,10 @@ fn restore(previous: Dynamic) -> Dynamic
 @external(erlang, "erlang", "garbage_collect")
 fn garbage_collect() -> Bool
 
-fn with_monitor(options: stalls.Options, body: fn() -> a) -> a {
+fn with_monitor(options: stalls.Options, body: fn(Pid) -> a) -> a {
   let previous = current_monitor()
   let monitor = stalls.start(options)
-  albedo_protect.finally(body, fn() {
+  albedo_protect.finally(fn() { body(monitor) }, fn() {
     process.kill(monitor)
     let _ = restore(previous)
     Nil
@@ -60,15 +61,88 @@ pub fn names_the_process_with_a_large_heap_test() -> Nil {
       report: process.send(lines, _),
       name: None,
     )
-  use <- with_monitor(options)
-  process.spawn_unlinked(fn() {
-    albedo_process.label(atom.create("albedo_session"), "stalled-fixture")
-    let big = list.repeat(0, 2_000_000)
-    let _ = garbage_collect()
-    let _ = list.length(big)
-    Nil
-  })
-  assert string.contains(await(lines, "stalled-fixture"), "large_heap")
+  use _ <- with_monitor(options)
+  let fixture =
+    process.spawn_unlinked(fn() {
+      albedo_process.label(atom.create("albedo_session"), "stalled-fixture")
+      let big = list.repeat(0, 2_000_000)
+      let _ = garbage_collect()
+      let _ = list.length(big)
+      // The monitor reads the label after the collection.
+      process.sleep_forever()
+    })
+  let line =
+    albedo_protect.finally(fn() { await(lines, "stalled-fixture") }, fn() {
+      process.kill(fixture)
+    })
+  assert string.contains(line, "large_heap")
+}
+
+/// Encodes as the VM's `{monitor, Source, long_schedule, Info}`.
+type Event {
+  Monitor(Dynamic, Kind, List(Info))
+}
+
+type Kind {
+  LongSchedule
+}
+
+type Info {
+  Timeout(Int)
+  In(Dynamic)
+  Out(#(Atom, Atom, Int))
+  PortOp(Atom)
+}
+
+@external(erlang, "erlang", "send")
+fn send(monitor: Pid, event: Event) -> Event
+
+@external(erlang, "erlang", "ports")
+fn ports() -> List(Dynamic)
+
+/// The VM reports `undefined` for a location it does not know, and a port's
+/// operation in place of locations. The records are sent by hand because no
+/// ordinary code runs unyielding for a known time.
+pub fn a_long_schedule_says_where_it_ran_test() -> Nil {
+  let lines = process.new_subject()
+  let options =
+    stalls.Options(
+      ..stalls.defaults(),
+      large_heap: 1_000_000_000,
+      long_gc: 3_600_000,
+      long_schedule: 3_600_000,
+      busy_port: False,
+      max_lines: 1_000_000,
+      report: process.send(lines, _),
+      name: None,
+    )
+  use monitor <- with_monitor(options)
+  let undefined = atom.to_dynamic(atom.create("undefined"))
+  let source = term.to_dynamic(process.self())
+  let out = #(atom.create("gleam@list"), atom.create("map"), 2)
+  let _ =
+    send(
+      monitor,
+      Monitor(source, LongSchedule, [
+        Timeout(33_749),
+        In(undefined),
+        Out(out),
+      ]),
+    )
+  assert string.contains(
+    await(lines, "33749 ms"),
+    "(in at unknown, out at gleam@list:map/2)",
+  )
+  let assert [port, ..] = ports()
+  let _ =
+    send(
+      monitor,
+      Monitor(port, LongSchedule, [
+        Timeout(33_750),
+        PortOp(atom.create("proc_sig")),
+      ]),
+    )
+  assert string.contains(await(lines, "33750 ms"), "(port op proc_sig)")
 }
 
 /// The lines a window reported, up to the one counting what it left out.
@@ -91,7 +165,7 @@ pub fn a_burst_is_limited_to_the_window_budget_test() -> Nil {
       report: process.send(lines, _),
       name: None,
     )
-  use <- with_monitor(options)
+  use _ <- with_monitor(options)
   list.each(list.repeat(Nil, 60), fn(_) {
     process.spawn_unlinked(fn() {
       let _ = list.length(list.repeat(0, 200_000))
@@ -137,7 +211,7 @@ pub fn a_wake_the_host_delayed_is_reported_test() -> Nil {
       report: process.send(lines, _),
       name: None,
     )
-  use <- with_monitor(options)
+  use _ <- with_monitor(options)
   let line = await(lines, "woke")
   let assert Ok(#(_, rest)) = string.split_once(line, "woke ")
   let assert Ok(#(late, _)) = string.split_once(rest, " ms late")

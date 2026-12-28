@@ -72,8 +72,9 @@ package's name, so the module `albedo_process/memo` compiles to the atom
   processes, names callbacks, generates VM-unique integers (`unique_integer`,
   `unique_positive_integer`, and `unique_monotonic_positive_integer`),
   `collect_over` garbage-collects the calling process once its heap and
-  referenced off-heap binaries pass a combined size, `unlink_and_kill` unlinks
-  and kills a linked process without taking the caller down, and
+  referenced off-heap binaries pass a combined size, `limit_memory` has the
+  runtime kill the caller at collection above a set limit, `unlink_and_kill`
+  unlinks and kills a linked process without taking the caller down, and
   `start_linked_worker` starts a linked worker with a subject handshake and
   timeout cleanup.
   - `albedo_process/actor_call` makes monitored calls, `memo` keeps expiring

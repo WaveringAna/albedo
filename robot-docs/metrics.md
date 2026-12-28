@@ -485,6 +485,12 @@ earlier and can end before this interval.
   `albedo_runtime_stall_lateness_duration_seconds` (excess over the due time).
   The delay alone does not establish a host fault.
 
+  A `long_schedule` log line adds the `module:function/arity` where the process
+  was scheduled in and out, or `unknown` where the VM reports none. A port's
+  line names its operation instead. The stall lies between the two locations, so
+  neither one alone identifies the slow call. The time is wall-clock, so it
+  includes swapping. Locations carry no arguments and are not metric labels.
+
 - `albedo_runtime_reservations_total{lane}` counts winning public slot claims.
   `albedo_runtime_reservation_reprobes_total` counts the subset needing more
   than one probe, not current occupancy. `albedo_runtime_cleanup_events_total`
