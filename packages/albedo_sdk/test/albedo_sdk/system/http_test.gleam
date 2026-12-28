@@ -25,6 +25,35 @@ import mist
 
 const fixture = <<0, 255, 42>>
 
+pub fn retrying_asks_again_after_a_transport_failure_test() -> Nil {
+  let answers = process.new_subject()
+  process.send(answers, Error("closed"))
+  process.send(answers, Ok(#(200, <<"ok">>)))
+  let answer =
+    http.retrying(
+      fn() {
+        let assert Ok(answer) = process.receive(answers, 0)
+        answer
+      },
+      fn(_) { Nil },
+    )
+  assert answer == Ok(#(200, <<"ok">>))
+}
+
+pub fn retrying_asks_once_for_a_refusal_test() -> Nil {
+  let answers = process.new_subject()
+  process.send(answers, Ok(#(401, <<"no">>)))
+  let answer =
+    http.retrying(
+      fn() {
+        let assert Ok(answer) = process.receive(answers, 0)
+        answer
+      },
+      fn(_) { panic as "a refusal must not wait" },
+    )
+  assert answer == Ok(#(401, <<"no">>))
+}
+
 /// A loopback server that answers 418 with `fixture` when the request
 /// matches what `expect` wants, and 500 otherwise. Runs `run` with its URL.
 fn with_endpoint(

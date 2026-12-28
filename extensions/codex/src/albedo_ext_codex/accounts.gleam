@@ -324,11 +324,16 @@ fn post(fields: List(#(String, String))) -> Result(#(Int, BitArray), String) {
 
 fn refresh(previous: Account) -> Result(Account, String) {
   case
-    post([
-      #("grant_type", "refresh_token"),
-      #("refresh_token", previous.refresh),
-      #("client_id", client_id),
-    ])
+    http.retrying(
+      fn() {
+        post([
+          #("grant_type", "refresh_token"),
+          #("refresh_token", previous.refresh),
+          #("client_id", client_id),
+        ])
+      },
+      albedo_clock.sleep,
+    )
   {
     Ok(#(200, body)) -> parse_refresh(body, previous)
     Ok(#(status, body)) ->

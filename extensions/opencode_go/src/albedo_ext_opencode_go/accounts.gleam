@@ -554,15 +554,20 @@ fn refresh(previous: Subscription) -> Result(Subscription, String) {
         default_console,
       ]),
     )
-  use #(status, body) <- result.try(http.post_json(
-    server <> "/auth/device/token",
-    [#("accept", "application/json"), #("user-agent", "albedo/1.0")],
-    json.object([
-      #("grant_type", json.string("refresh_token")),
-      #("refresh_token", json.string(option.unwrap(previous.refresh, ""))),
-      #("client_id", json.string("opencode-cli")),
-    ]),
-    buffered.Timeouts(30_000, 10_000),
+  use #(status, body) <- result.try(http.retrying(
+    fn() {
+      http.post_json(
+        server <> "/auth/device/token",
+        [#("accept", "application/json"), #("user-agent", "albedo/1.0")],
+        json.object([
+          #("grant_type", json.string("refresh_token")),
+          #("refresh_token", json.string(option.unwrap(previous.refresh, ""))),
+          #("client_id", json.string("opencode-cli")),
+        ]),
+        buffered.Timeouts(30_000, 10_000),
+      )
+    },
+    albedo_clock.sleep,
   ))
   case status {
     200 -> {

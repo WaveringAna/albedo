@@ -433,14 +433,19 @@ fn post(
   fields: List(#(String, json.Json)),
   kind: String,
 ) -> Result(Account, String) {
-  case
+  let ask = fn() {
     http.post_json(
       "https://platform.claude.com/v1/oauth/token",
       [#("accept", "application/json")],
       json.object(fields),
       buffered.Timeouts(30_000, 10_000),
     )
-  {
+  }
+  let answer = case kind {
+    "refresh" -> http.retrying(ask, albedo_clock.sleep)
+    _ -> ask()
+  }
+  case answer {
     Ok(#(200, body)) -> token(body)
     Ok(#(status, body)) if kind == "refresh" ->
       case credentials.refused(status, body) {

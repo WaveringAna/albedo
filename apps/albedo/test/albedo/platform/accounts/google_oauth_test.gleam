@@ -147,7 +147,7 @@ fn refresh(
   #(result, stored, await())
 }
 
-/// A one-shot token endpoint and a function that closes it and returns the
+/// A token endpoint and a function that closes it and returns the first
 /// form it received. The form reaches the caller before the answer goes
 /// out, so once the client has its answer the form is already queued;
 /// closing the listener ends an endpoint nobody called.
@@ -160,41 +160,48 @@ fn serve(status: Int, body: String) -> #(String, fn() -> String) {
       tcp.Ip(tcp.loopback),
     ])
   let forms = process.new_subject()
-  process.spawn_unlinked(fn() {
-    case tcp.accept(listener) {
-      Ok(socket) -> {
-        let assert Ok(_request) = tcp.recv_packet(socket, 0, 30_000)
-        let length = content_length(socket, 0)
-        tcp.setopts(socket, [tcp.Packet(tcp.Raw)])
-        let assert Ok(form) = tcp.recv(socket, length, 30_000)
-        let assert Ok(form) = bit_array.to_string(form)
-        process.send(forms, form)
-        let body = bit_array.from_string(body)
-        let assert Ok(Nil) =
-          tcp.send(
-            socket,
-            bit_array.concat([
-              <<"HTTP/1.1 ", int.to_string(status):utf8, " X\r\n">>,
-              <<"Content-Type: application/json\r\nConnection: close\r\n">>,
-              <<
-                "Content-Length: ",
-                int.to_string(bit_array.byte_size(body)):utf8,
-              >>,
-              <<"\r\n\r\n">>,
-              body,
-            ]),
-          )
-        tcp.close(socket)
-        Nil
-      }
-      Error(_) -> Nil
-    }
-  })
+  process.spawn_unlinked(fn() { serve_all(listener, forms, status, body) })
   let url = "http://127.0.0.1:" <> int.to_string(tcp.port(listener)) <> "/token"
   #(url, fn() {
     tcp.close(listener)
     process.receive(forms, 0) |> result.unwrap("no request")
   })
+}
+
+fn serve_all(
+  listener: tcp.Socket,
+  forms: process.Subject(String),
+  status: Int,
+  body: String,
+) -> Nil {
+  case tcp.accept(listener) {
+    Ok(socket) -> {
+      let assert Ok(_request) = tcp.recv_packet(socket, 0, 30_000)
+      let length = content_length(socket, 0)
+      tcp.setopts(socket, [tcp.Packet(tcp.Raw)])
+      let assert Ok(form) = tcp.recv(socket, length, 30_000)
+      let assert Ok(form) = bit_array.to_string(form)
+      process.send(forms, form)
+      let answer = bit_array.from_string(body)
+      let assert Ok(Nil) =
+        tcp.send(
+          socket,
+          bit_array.concat([
+            <<"HTTP/1.1 ", int.to_string(status):utf8, " X\r\n">>,
+            <<"Content-Type: application/json\r\nConnection: close\r\n">>,
+            <<
+              "Content-Length: ",
+              int.to_string(bit_array.byte_size(answer)):utf8,
+            >>,
+            <<"\r\n\r\n">>,
+            answer,
+          ]),
+        )
+      tcp.close(socket)
+      serve_all(listener, forms, status, body)
+    }
+    Error(_) -> Nil
+  }
 }
 
 /// Reads the request's headers and returns its `Content-Length`, or

@@ -501,10 +501,15 @@ pub fn session_until(now: Int, refresh_in: Int, expires_at: Int) -> Int {
 }
 
 fn mint(github: String) -> Result(Session, String) {
-  use #(status, body) <- result.try(http.get(
-    github_api() <> "/copilot_internal/v2/token",
-    headers(github, True),
-    buffered.Timeouts(10_000, 5000),
+  use #(status, body) <- result.try(http.retrying(
+    fn() {
+      http.get(
+        github_api() <> "/copilot_internal/v2/token",
+        headers(github, True),
+        buffered.Timeouts(10_000, 5000),
+      )
+    },
+    albedo_clock.sleep,
   ))
   case status {
     200 -> decode_minted_session(github, body)

@@ -144,16 +144,21 @@ fn refresh(app: App, previous: Tokens) -> Result(Tokens, String) {
     False -> Error("stored " <> app.name <> " credential is invalid")
   })
   use #(status, body) <- result.try(
-    http.post_form(
-      app.token_url,
-      [#("accept", "application/json")],
-      [
-        #("client_id", app.client_id),
-        #("client_secret", app.client_secret),
-        #("refresh_token", previous.refresh),
-        #("grant_type", "refresh_token"),
-      ],
-      buffered.Timeouts(15_000, 10_000),
+    http.retrying(
+      fn() {
+        http.post_form(
+          app.token_url,
+          [#("accept", "application/json")],
+          [
+            #("client_id", app.client_id),
+            #("client_secret", app.client_secret),
+            #("refresh_token", previous.refresh),
+            #("grant_type", "refresh_token"),
+          ],
+          buffered.Timeouts(15_000, 10_000),
+        )
+      },
+      albedo_clock.sleep,
     )
     |> result.replace_error(app.name <> " token refresh failed"),
   )

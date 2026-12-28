@@ -9,6 +9,7 @@
 //// and timeouts are the package's types.
 
 import albedo_bytes
+import albedo_clock
 import albedo_http/buffered.{type Body, type Response, type Timeouts}
 import albedo_sdk/network_context
 import gleam/int
@@ -112,6 +113,36 @@ pub fn request(
       error -> buffered.describe(error)
     }
   })
+}
+
+/// Asks again after a quick transport failure or 429/5xx, waiting 1 s then 3 s.
+/// A slow failure is final: callers can hold a lock others give up on after 20 s.
+pub fn retrying(
+  ask: fn() -> Result(#(Int, BitArray), String),
+  wait: fn(Int) -> Nil,
+) -> Result(#(Int, BitArray), String) {
+  ask_again(ask, wait, [1000, 3000])
+}
+
+fn ask_again(
+  ask: fn() -> Result(#(Int, BitArray), String),
+  wait: fn(Int) -> Nil,
+  waits: List(Int),
+) -> Result(#(Int, BitArray), String) {
+  let started = albedo_clock.monotonic_ms()
+  let answer = ask()
+  let quick = albedo_clock.monotonic_ms() - started < 4000
+  let passing = case answer {
+    Error(_) -> True
+    Ok(#(status, _)) -> status == 429 || status >= 500
+  }
+  case waits {
+    [delay, ..rest] if quick && passing -> {
+      wait(delay)
+      ask_again(ask, wait, rest)
+    }
+    _ -> answer
+  }
 }
 
 /// Format a failed status with at most the first 2 KiB of response bytes.
