@@ -17,11 +17,13 @@ import albedo_model as types
 import albedo_property
 import gleam/erlang/process
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/string
 import qcheck.{type Generator}
 
 const nudge = "your previous response ended with no reply and no tool call"
+
+const loop_note = "Do not continue that text"
 
 const continue_note = "Continue from where it stopped"
 
@@ -88,16 +90,34 @@ fn stuck_on_dots(said: String) -> h.Reply {
   )
 }
 
-/// A model that writes dots forever is stopped and asked again as if it had
-/// not written them.
-pub fn a_reply_stuck_on_dots_once_leaves_no_trace_test() -> Nil {
-  let harness = h.start([stuck_on_dots("saving it now "), h.text("saved")], [])
+/// The retry note must stay before the answer, even after a restart. A
+/// provider that kept the conversation can then continue it by id.
+pub fn a_first_loop_leaves_only_its_note_before_the_answer_test() -> Nil {
+  let saved = types.Turn(..h.text_turn("saved"), thread: Some("r1"))
+  let harness =
+    h.start_with_catalog(
+      [
+        stuck_on_dots("saving it now "),
+        h.Reply([], h.Ends(saved)),
+        h.text("ok"),
+      ],
+      [],
+      h.Catalog([#(h.keeping, [])], None),
+    )
   let _ = h.say(harness, "save the game")
   h.idle(harness, 20_000)
-  let assert [first, second] = h.requests(harness)
-  assert first.input == second.input
+  let harness = h.restart(harness)
+  let _ = h.say(harness, "play on")
+  h.idle(harness, 20_000)
+  let assert [first, second, third] = h.requests(harness)
+  let assert [types.User(note), ..earlier] = list.reverse(second.input)
+  assert list.reverse(earlier) == first.input
+  assert string.contains(note, loop_note)
+  assert list.take(third.input, 2) == second.input
+  assert third.options.thread == Some(types.ContinueThread("r1"))
   let kept = transcript_text(harness)
-  assert list.length(kept) == 2
+  assert list.length(kept) == 5
+  assert count_containing(kept, loop_note) == 1
   assert count_containing(kept, "saving it now") == 0
   assert count_containing(kept, "saved") == 1
   h.stop(harness)
@@ -117,14 +137,17 @@ pub fn a_reply_stuck_on_dots_twice_is_cut_off_and_goes_on_test() -> Nil {
     )
   let _ = h.say(harness, "save the game")
   h.idle(harness, 20_000)
-  let assert [_, _, third] = h.requests(harness)
+  let assert [_, second, third] = h.requests(harness)
+  assert list.take(third.input, 2) == second.input
   let sent = texts(third.input)
-  let assert [_, partial, note] = sent
+  let assert [_, first_note, partial, note] = sent
+  assert string.contains(first_note, loop_note)
   assert string.contains(partial, "saving it now")
   assert count_containing(sent, "right, now") == 0
   assert list.length(string.split(partial, ".\\n\\n")) == 2
-  assert string.contains(note, "Do not continue that text")
+  assert string.contains(note, loop_note)
   let kept = transcript_text(harness)
+  assert count_containing(kept, loop_note) == 2
   assert count_containing(kept, continue_note) == 0
   assert count_containing(kept, "never reached") == 0
   assert count_containing(kept, "saved") == 1

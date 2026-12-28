@@ -11,7 +11,7 @@
 //// and every call is recorded, so the whole trace is compared with a model
 //// written from the ladder's documentation: eight attempts, waits doubling
 //// from 250 ms, one more go for an accepted timeout, a salvaged attempt
-//// resuming instead of retrying, and a first loop asked again from scratch.
+//// resuming instead of retrying, and a first loop leaving only a note.
 
 import albedo/agent/model_loop/faults.{type Faults, Faults}
 import albedo/agent/model_loop/loop/retry.{Answered, Resumed}
@@ -40,7 +40,7 @@ type Salvage {
 /// Every effect `retry_stream` has, in order.
 type Effect {
   Ran(attempt: Int)
-  Salvaged
+  Salvaged(note_only: Bool)
   Published(attempt: Int, delay: Int)
   Reset(attempt: Int)
   Slept(delay: Int)
@@ -167,20 +167,14 @@ fn model_loop(
         False -> #(list.reverse(effects), Failed(error))
         True -> {
           let assert Ok(delay) = at(waits, attempt - 1)
-          let effects = case dropped {
-            True -> effects
-            False -> [Salvaged, ..effects]
-          }
+          let effects = [Salvaged(dropped), ..effects]
           let effects = [Published(attempt + 1, delay), ..effects]
           case case_.cancel_at == attempt + 1 {
             True -> #(list.reverse(effects), Failed(types.Cancelled))
             False -> {
               let effects = [Slept(delay), Reset(attempt), ..effects]
               case salvage {
-                Kept if !dropped -> #(
-                  list.reverse(effects),
-                  ResumedAt(attempt + 1, faults),
-                )
+                Kept -> #(list.reverse(effects), ResumedAt(attempt + 1, faults))
                 _ -> model_loop(case_, attempt + 1, faults, effects)
               }
             }
@@ -217,8 +211,13 @@ fn run(case_: Case) -> #(List(Effect), Outcome) {
       },
       "run",
       fn(attempt) { record(Reset(attempt)) },
-      fn(_reason) {
-        record(Salvaged)
+      fn(recovery) {
+        record(
+          Salvaged(case recovery {
+            retry.NoteOnly(_) -> True
+            retry.KeepOutput(_) -> False
+          }),
+        )
         let assert Ok(attempt) = list.last(drain(failed, []))
         let assert Ok(Fails(_, salvage)) =
           at(case_.script, attempt - case_.first)
@@ -285,24 +284,17 @@ pub fn a_silent_accepted_call_is_retried_once_across_a_salvage_test() -> Nil {
   assert effects == [Ran(3)]
 }
 
-/// The first answer that loops leaves nothing behind and its request is sent
-/// again as it was. The next one is kept, with the note that says what it did.
+/// Both attempts leave notes. Only the second leaves its output too.
 pub fn the_first_loop_is_dropped_and_the_second_is_kept_test() -> Nil {
   let loops = Fails(types.Looped, Kept)
-  let #(effects, outcome) = run(Case([loops, loops], 1, faults.none, 0))
+  let #(effects, outcome) = run(Case([loops], 1, faults.none, 0))
+  assert outcome == ResumedAt(2, Faults(0, True))
+  assert effects
+    == [Ran(1), Salvaged(True), Published(2, 250), Reset(1), Slept(250)]
+  let #(effects, outcome) = run(Case([loops], 2, Faults(0, True), 0))
   assert outcome == ResumedAt(3, Faults(0, True))
   assert effects
-    == [
-      Ran(1),
-      Published(2, 250),
-      Reset(1),
-      Slept(250),
-      Ran(2),
-      Salvaged,
-      Published(3, 500),
-      Reset(2),
-      Slept(500),
-    ]
+    == [Ran(2), Salvaged(False), Published(3, 500), Reset(2), Slept(500)]
 }
 
 fn observed_outcome(

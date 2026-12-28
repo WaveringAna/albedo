@@ -251,14 +251,19 @@ bytes are one unit of at most 64 bytes repeated. `text` is a setting in the
 `repetition` section, 2048 by default, and `-1` turns the watch off. Call
 arguments are not watched, because code and data may repeat on purpose.
 
-The stopped call fails with `types.Looped`. The first one of a step is dropped
-whole and `retry_stream` sends the same request again: none of its calls had
-run, and a model that reads a page of its own repeats in every later request may
-start on another. A second one follows the path of a stream that broke. Salvage
-commits what it wrote, up to the first copy of the repeated text
-(`runaway.trim`), and its note tells the model not to continue that text, where
-the note for a broken stream asks it to continue (`model_request.cut_off`).
+The stopped call fails with `types.Looped`. On the first loop of a step,
+[`retry_stream`](../apps/albedo/src/albedo/agent/model_loop/loop/retry.gleam)
+discards the reply. None of its tool calls ran. The turn commits only a
+[note](../apps/albedo/src/albedo/agent/model_loop/model_request.gleam) telling
+the model not to continue the repeated text, then retries from that note. The
+note stays in the transcript because removing a message before a signed thinking
+block can make
+[Claude reject the next request](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#keep-earlier-turns-unchanged).
+
+On a later loop of the same step, salvage commits the reply through the first
+copy of the repeated text (`runaway.trim`), followed by the same instruction.
 Salvage trims the same way when a stop or a failure ends the turn on repeats.
+For a broken stream without a loop, the note asks the model to continue.
 
 ### Status phase and safety halts
 

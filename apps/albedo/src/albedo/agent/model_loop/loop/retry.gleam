@@ -17,9 +17,14 @@ import gleam/int
 pub type Attempt(a) {
   Answered(a)
   Restarted
-  /// The stream broke after it showed output; `kept` is the rows that were
-  /// committed of it, and the turn goes on from there at attempt `next`.
+  /// Resume at attempt `next` from the rows committed during recovery.
   Resumed(kept: List(transcript.Entry), next: Int, faults: Faults)
+}
+
+/// What a turn commits before it resumes a failed call.
+pub type Recovery {
+  NoteOnly(String)
+  KeepOutput(String)
 }
 
 /// Attempts per provider call. Waits double from 250ms, so the last retry
@@ -30,15 +35,15 @@ pub const attempts = 8
 /// Reissue transient transport and gateway failures. A failed attempt that
 /// showed nothing is sent again as it was; one that showed output keeps it
 /// through `salvage`, and the call resumes from it instead. The first answer
-/// of a step that loops is dropped whole and asked for again: its calls never
-/// ran, and a model that reads its own repeats may start on another.
+/// of a step that loops leaves only a note: its calls never ran, and a model
+/// that reads its own repeats may start on another.
 /// `sleep` waits out each backoff; the loop passes `backoff`.
 pub fn retry_stream(
   run: fn(Int) -> Result(a, types.Error),
   publish: fn(view.Event) -> Bool,
   run_id: String,
   reset_progress: fn(Int) -> Nil,
-  salvage: fn(String) -> Result(List(transcript.Entry), String),
+  salvage: fn(Recovery) -> Result(List(transcript.Entry), String),
   sleep: fn(Int) -> Nil,
   attempt: Int,
   spent: Faults,
@@ -57,11 +62,12 @@ pub fn retry_stream(
       let reason = model_request.retry_reason(error)
       let delay = int.bitwise_shift_left(250, attempt - 1)
       // Before the retry notice, which discards the attempt's live output.
-      let kept = case dropped {
-        True -> Ok([])
-        False -> salvage(model_request.cut_off(error))
+      let note = model_request.cut_off(error)
+      let recovery = case dropped {
+        True -> NoteOnly(note)
+        False -> KeepOutput(note)
       }
-      let kept = case kept {
+      let kept = case salvage(recovery) {
         Ok(kept) -> kept
         Error(error) -> {
           log.warning(

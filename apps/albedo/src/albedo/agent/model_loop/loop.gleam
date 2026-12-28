@@ -13,7 +13,8 @@ import albedo/agent/model_loop/faults.{type Faults}
 import albedo/agent/model_loop/history_prefix
 import albedo/agent/model_loop/loop/provider_attempt.{type Called, Called}
 import albedo/agent/model_loop/loop/retry.{
-  type Attempt, Answered, Restarted, Resumed,
+  type Attempt, type Recovery, Answered, KeepOutput, NoteOnly, Restarted,
+  Resumed,
 }
 import albedo/agent/model_loop/measured
 import albedo/agent/model_loop/model_request
@@ -691,7 +692,7 @@ fn turn_answer(
         }
       },
       state.progress_reset,
-      state.salvage,
+      recover(state, _),
       state.spent + 1,
       faults: state.faults,
       restart: state.restart,
@@ -702,6 +703,23 @@ fn turn_answer(
         model_request.describe(state.upstream, state.model, error),
       )
     })
+  }
+}
+
+/// A retry note stays before the answer: removing it would invalidate the
+/// signed thinking that Claude produced after reading it.
+fn recover(
+  state: Loop,
+  recovery: Recovery,
+) -> Result(List(transcript.Entry), String) {
+  case recovery {
+    NoteOnly(text) ->
+      commit_hooked(
+        state,
+        [transcript.note_row("repetition", text)],
+        session_info.Model,
+      )
+    KeepOutput(text) -> state.salvage(text)
   }
 }
 
@@ -1518,9 +1536,7 @@ pub fn row_sizes(
 /// id of the attempt that succeeded is answered so its transcript seq can be
 /// attached once committed, with the call as it went out. A row that cannot
 /// be written is logged and skipped, never a failed turn. Attempts count from
-/// `first`; a retryable failure after the stream showed output keeps that
-/// output through `salvage` and resumes instead of retrying, unless it was the
-/// step's first to loop.
+/// `first`. A retry that committed rows resumes from them.
 fn call(
   state: CallContext,
   kind: requests.Kind,
@@ -1533,7 +1549,7 @@ fn call(
   on_event: fn(types.Event) -> types.Control,
   progress_event: fn(Int, types.Event) -> types.Control,
   reset_progress: fn(Int) -> Nil,
-  salvage: fn(String) -> Result(List(transcript.Entry), String),
+  salvage: fn(Recovery) -> Result(List(transcript.Entry), String),
   first: Int,
   faults faults: Faults,
   restart restart: Option(turn.Latch),
@@ -1582,7 +1598,7 @@ fn restart_or(
 }
 
 /// For calls that keep nothing a broken stream showed, so never resume.
-fn keep_nothing(_reason: String) -> Result(List(transcript.Entry), String) {
+fn keep_nothing(_recovery: Recovery) -> Result(List(transcript.Entry), String) {
   Ok([])
 }
 
