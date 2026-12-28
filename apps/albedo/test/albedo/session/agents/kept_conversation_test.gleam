@@ -110,9 +110,9 @@ const too_large =
     ),
   )
 
-/// The chain's turns fit, but the summary of an ordinary fold sends the whole
-/// history and is the first request that does not.
-pub fn a_fold_whose_summary_is_too_large_names_shake_test() -> Nil {
+/// The automatic summary fails first. The turn still goes out on its own
+/// chain, and its 413 forces a fold despite the automatic retry delay.
+pub fn a_refused_turn_forces_a_fold_after_a_failed_summary_test() -> Nil {
   let harness =
     h.start_with_catalog(
       [
@@ -132,9 +132,14 @@ pub fn a_fold_whose_summary_is_too_large_names_shake_test() -> Nil {
   turn(harness, "first" <> string.repeat(" words", 500))
   turn(harness, "second" <> string.repeat(" words", 500))
   turn(harness, "third" <> string.repeat(" words", 8000))
-  // Two turns, then the summary alone.
   assert asked(harness)
-    == [Some(types.StartThread), Some(types.ContinueThread("r1")), None]
+    == [
+      Some(types.StartThread),
+      Some(types.ContinueThread("r1")),
+      None,
+      Some(types.ContinueThread("r2")),
+      None,
+    ]
   assert string.contains(string.inspect(h.session_summary(harness)), "/shake")
   h.stop(harness)
 }

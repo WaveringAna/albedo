@@ -262,11 +262,76 @@ pub fn a_request_that_fails_before_it_answers_announces_nothing_test() -> Nil {
   assert log == []
 }
 
+pub fn a_failed_fold_warns_and_waits_for_the_request_to_grow_test() -> Nil {
+  let attempts = process.new_subject()
+  let strategy =
+    compaction.Strategy(
+      "fixture",
+      fn(_, history) {
+        let count = list.length(history)
+        let total = size.total([size.Measured(count * 300, size.ReportedUsage)])
+        let seen =
+          compaction.sized_observation(
+            "fixture",
+            "",
+            "",
+            "",
+            80,
+            None,
+            total,
+            count,
+            count,
+          )
+        Ok(compaction.View(history, Some(seen), True, 0))
+      },
+      fn(_, history) {
+        process.send(attempts, list.length(history))
+        Error("summary unavailable")
+      },
+      False,
+      compaction.no_horizon,
+    )
+  let plugin = blocker()
+  let plugin =
+    extension.Extension(..plugin, plugins: [
+      extension.CompactionPlugin(strategy),
+      ..plugin.plugins
+    ])
+  let script = [
+    Request(False, [], Ok(tool_turn("one"))),
+    Request(False, [], Ok(tool_turn("two"))),
+    Request(False, [], Ok(text_turn("done"))),
+  ]
+  use state, events <- scripted(script, plugin)
+  // Refuse the first checkpoint after the failed fold. No note or request
+  // should have gone out, so the same script is still available.
+  let cancelled =
+    loop.Loop(..state, publish: fn(event) {
+      case event {
+        view.Checkpoint -> process.receive(attempts, 0) == Error(Nil)
+        _ -> state.publish(event)
+      }
+    })
+  let assert Error(loop.RunFailed(_)) =
+    loop.run(cancelled, "run-1", initial(), 0)
+  assert drain(events, []) == []
+  let assert Ok(_) = loop.run(state, "run-1", initial(), 0)
+  assert process.receive(attempts, 0) == Ok(1)
+  assert process.receive(attempts, 0) == Ok(5)
+  assert process.receive(attempts, 0) == Error(Nil)
+  assert list.count(drain(events, []), fn(event) { event == "compaction" }) == 2
+}
+
 fn run(
   script: List(Request),
 ) -> #(Result(Option(String), String), List(String)) {
   use state, published <- scripted(script, blocker())
-  let initial = [
+  let result = loop.run(state, "run-1", initial(), 0) |> option_text
+  #(result, drain(published, []))
+}
+
+fn initial() -> List(transcript.Entry) {
+  [
     transcript.Entry(
       types.User("start"),
       Some(1),
@@ -277,10 +342,6 @@ fn run(
       True,
     ),
   ]
-  let result =
-    loop.run(state, "run-1", initial, 0)
-    |> option_text
-  #(result, drain(published, []))
 }
 
 fn scripted(
@@ -353,6 +414,7 @@ fn upstream(requests: Subject(Request), run: turn.Run) -> extension.Upstream {
 fn record(published: Subject(String), event: view.Event) -> Bool {
   case event {
     view.Responding -> process.send(published, "responding")
+    view.Note("compaction", _) -> process.send(published, "compaction")
     view.Text(text:, ..) if text != "" ->
       process.send(published, "text:" <> text)
     view.Thinking(text:, ..) if text != "" ->
@@ -475,6 +537,7 @@ fn fixture_loop(
     None,
     ignore,
     False,
+    None,
     0,
     fn(_) { Ok([]) },
     0,

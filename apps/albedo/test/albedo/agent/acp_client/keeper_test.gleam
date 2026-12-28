@@ -7,7 +7,6 @@
 //// request the peer was or was not sent. So does a turn that begins while
 //// the agent still reports on an earlier prompt.
 
-import albedo/agent/acp_client/backoff
 import albedo/agent/acp_client/bridge
 import albedo/agent/acp_client/connection
 import albedo/agent/acp_client/keeper
@@ -15,6 +14,7 @@ import albedo/agent/acp_client/offers.{Offers}
 import albedo/agent/acp_client/options
 import albedo/agent/acp_client/sign_in
 import albedo/agent/acp_client/wire.{Choice}
+import albedo/agent/context/backoff
 import albedo/records/storage/sessions/agent_conversations.{
   Context, Conversation,
 }

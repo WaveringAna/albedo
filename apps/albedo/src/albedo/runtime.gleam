@@ -1818,7 +1818,7 @@ fn prepared_inputs(
     compaction.unprojected,
     fn() { False },
     None,
-    compaction.no_lifecycle,
+    compaction.prepare,
   )
   |> result.map(fn(prepared) { compaction.row_inputs(prepared.rows) })
 }
@@ -1843,7 +1843,12 @@ pub fn prepare_view_scoped(
   project: compaction.Project,
   replayable: fn() -> Bool,
   sizing: Option(compaction.Sizing),
-  lifecycle: compaction.Lifecycle,
+  prepare: fn(
+    compaction.Strategy,
+    List(compaction.Notes),
+    compaction.Context,
+    List(compaction.Row),
+  ) -> Result(compaction.Prepared, String),
 ) -> Result(compaction.Prepared, String) {
   use _ <- result.try(owned_by(runtime, prepared.owner))
   request_view.scoped(
@@ -1861,9 +1866,7 @@ pub fn prepare_view_scoped(
     replayable,
     sizing,
     None,
-    fn(strategy, layers, context, history) {
-      compaction.prepare_with(strategy, layers, context, history, lifecycle)
-    },
+    prepare,
   )
 }
 

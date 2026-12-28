@@ -15,7 +15,7 @@ import albedo_sdk/python_repair
 import albedo_sdk/transcript
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{type Option, Some}
 import gleam/result
 
 /// What preparing a history takes from whoever drives the turn.
@@ -37,6 +37,7 @@ pub type Preparation {
     /// Whether the provider still caches the last request's prefix.
     cached: fn() -> Bool,
     sizing: compaction.Sizing,
+    retry: Option(compaction.Retry),
     publish: fn(view.Event) -> Bool,
     report: fn(compaction.ProgressUpdate) -> Nil,
     /// Answers a PreCompact hook's question about the fold it starts.
@@ -51,6 +52,13 @@ pub fn prepare(
   entries: List(transcript.Entry),
   trigger: hook.CompactionTrigger,
 ) -> Result(compaction.Prepared, String) {
+  let lifecycle =
+    compaction_hooks.lifecycle(
+      compaction_hooks.Session(from.kernel, from.publish, from.report),
+      trigger,
+      from.omitted + list.length(entries),
+      from.ask,
+    )
   runtime.prepare_view_scoped(
     from.host,
     from.kernel,
@@ -78,12 +86,16 @@ pub fn prepare(
     },
     from.cached,
     Some(from.sizing),
-    compaction_hooks.lifecycle(
-      compaction_hooks.Session(from.kernel, from.publish, from.report),
-      trigger,
-      from.omitted + list.length(entries),
-      from.ask,
-    ),
+    fn(strategy, layers, context, history) {
+      compaction.prepare_attempt(
+        strategy,
+        layers,
+        context,
+        history,
+        lifecycle,
+        from.retry,
+      )
+    },
   )
   |> result.map(fn(prepared) {
     compaction.Prepared(

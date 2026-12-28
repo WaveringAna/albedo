@@ -129,6 +129,7 @@ fn int_range(count: Int) -> List(Int) {
 fn run(
   scenario: Scenario,
   ledger: store.Store,
+  retry: Option(compaction.Retry),
 ) -> #(Result(Prepared, String), List(Call)) {
   let log = process.new_subject()
   let projections = process.new_subject()
@@ -223,7 +224,7 @@ fn run(
       )
     })
   let result =
-    compaction.prepare_with(
+    compaction.prepare_attempt(
       strategy,
       layers,
       context(scenario, ledger, log),
@@ -243,6 +244,7 @@ fn run(
           process.send(log, After(option.is_some(prepared)))
         },
       ),
+      retry,
     )
   #(result, drain(log, []))
 }
@@ -446,7 +448,7 @@ fn layer_compactions(
 pub fn prepare_follows_its_contract_test() -> Nil {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
   use scenario <- albedo_property.run(200, scenario_generator())
-  let #(result, calls) = run(scenario, ledger)
+  let #(result, calls) = run(scenario, ledger, None)
   let #(want, want_calls) = expected(scenario)
   calls |> should.equal(want_calls)
   case result, want {
@@ -463,6 +465,25 @@ pub fn prepare_follows_its_contract_test() -> Nil {
     }
   })
   |> fn(compactions) { { compactions <= 1 } |> should.be_true }
+}
+
+pub fn only_an_automatic_write_failure_can_be_deferred_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  list.each([False, True], fn(planned) {
+    let due =
+      Scenario(False, True, True, [], Error(Nil), 1, None, planned, False)
+    let retry = compaction.Retry(fn(_) { True }, fn() { Ok(Nil) })
+    let attempt = run(_, ledger, Some(retry))
+    let assert #(Ok(prepared), calls) = attempt(due)
+    assert !prepared.compacted
+    assert prepared.rows == rows(shown(1))
+    let assert Some(observation) = prepared.observation
+    assert observation.status == "fold_failed"
+    assert list.count(calls, fn(call) { call == Projected(False, None) }) == 2
+    let assert #(Error(_), _) = attempt(Scenario(..due, failing: [2]))
+    let assert #(Error(_), _) = attempt(Scenario(..due, force: True))
+  })
+  assert store.close(ledger) == Ok(Nil)
 }
 
 /// Both fold paths rewrite notes after the strategy's last projection.
@@ -532,7 +553,13 @@ pub fn finished_request_includes_rewritten_notes_test() -> Nil {
         compaction.no_horizon,
       )
     let assert Ok(result) =
-      compaction.prepare(strategy, [note], base, history())
+      compaction.prepare_with(
+        strategy,
+        [note],
+        base,
+        history(),
+        compaction.no_lifecycle,
+      )
     let assert Some(final) = result.observation
     let actual = base.sizing.request(rows([rewritten, ..inputs]))
     assert final.size == Some(actual)

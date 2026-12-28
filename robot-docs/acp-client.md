@@ -28,7 +28,7 @@ the daemon means an editor-attached session.
 | [`prompt`](../apps/albedo/src/albedo/agent/acp_client/prompt.gleam)                                   | A turn's prompt blocks, and the earlier conversation as text                            |
 | [`driver`](../apps/albedo/src/albedo/agent/acp_client/driver.gleam)                                   | One turn: stored rows, live output, python calls, steering, permission answers, stop    |
 | [`ask`](../apps/albedo/src/albedo/agent/acp_client/ask.gleam)                                         | One prompt whose answer is only its text, for a summary                                 |
-| [`backoff`](../apps/albedo/src/albedo/agent/acp_client/backoff.gleam)                                 | When a fold that failed is tried again                                                  |
+| [`backoff`](../apps/albedo/src/albedo/agent/context/backoff.gleam)                                    | When a fold that failed is tried again                                                  |
 | [`bridge`](../apps/albedo/src/albedo/agent/acp_client/bridge.gleam)                                   | Conversation token to the turn that serves its python calls, and the listener's address |
 | [`mcp_server`](../apps/albedo/src/albedo/agent/acp_client/mcp_server.gleam)                           | The MCP server with one tool, `python`                                                  |
 | [`http_agent_mcp`](../apps/albedo/src/albedo/http/connections/http_agent_mcp.gleam)                   | The loopback route `POST /mcp/<token>`                                                  |
@@ -552,7 +552,7 @@ opening rows, so a fold happens at a turn's start and never inside one:
 A strategy can refuse a fold after it spent the agent's summary prompts, as
 `rolling` does under a window barely larger than the instructions. A failed fold
 is therefore not tried again until the conversation has grown
-([`backoff`](../apps/albedo/src/albedo/agent/acp_client/backoff.gleam)): by an
+([`backoff`](../apps/albedo/src/albedo/agent/context/backoff.gleam)): by an
 eighth of the tokens it held when the fold failed, at least 1,024, and by twice
 as much after each further failure, up to as much again as it held. The measure
 is the one the strategy's trigger reads (`agent_handoff.weight`). The keeper

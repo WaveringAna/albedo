@@ -6,7 +6,6 @@
 //// prompt to `driver.run`.
 
 import albedo/agent/acp_client/agent_file
-import albedo/agent/acp_client/backoff
 import albedo/agent/acp_client/connection
 import albedo/agent/acp_client/driver
 import albedo/agent/acp_client/keeper.{type Keeper}
@@ -15,6 +14,7 @@ import albedo/agent/acp_client/options
 import albedo/agent/acp_client/prompt
 import albedo/agent/acp_client/sign_in
 import albedo/agent/acp_client/wire
+import albedo/agent/context/backoff
 import albedo/agent/context/provider_request
 import albedo/agent/model_loop/loop.{type Failure, RunFailed}
 import albedo/agent/model_loop/model_request

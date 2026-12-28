@@ -3,7 +3,7 @@
 //// prompts at every turn, and one that never tried again would leave the
 //// history unfolded for good.
 
-import albedo/agent/acp_client/backoff.{Failed}
+import albedo/agent/context/backoff.{Failed}
 import albedo_property
 import gleam/list
 import gleam/option.{None, Some}

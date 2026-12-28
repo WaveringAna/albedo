@@ -86,6 +86,7 @@ pub fn prepare(
       // cache to outlive, since the agent keeps what it was sent.
       cached: fn() { !opened.fresh },
       sizing: sizing(from, opened, upstream, entries),
+      retry: None,
       publish: from.publish,
       report: from.compacting,
       ask: fn(folding: compaction.Folding, question) {

@@ -4,6 +4,7 @@ import albedo_env/log
 import albedo_protect
 import albedo_sdk/session_info
 
+import albedo/agent/context/backoff
 import albedo/agent/context/preparation
 import albedo/agent/context/provider_request.{
   type Pin, type Prompt, Pinned, Unpinned,
@@ -120,6 +121,7 @@ pub type Loop {
     /// Whether this run already told the session its window is too small
     /// for compaction to make room.
     warned_small: Bool,
+    unfolded: Option(backoff.Failed),
     /// How often a `Stopping` hook already kept this turn going.
     held: Int,
     /// Commits what a failed provider attempt streamed, with this note to go
@@ -246,7 +248,10 @@ fn run_step(
   use refreshed <- result.try(plain(state.refresh()))
   let #(state, inputs) = case refreshed {
     Unchanged -> #(state, inputs)
-    Reloaded(entries) -> #(Loop(..state, reported: None, window: None), entries)
+    Reloaded(entries) -> #(
+      Loop(..state, reported: None, window: None, unfolded: None),
+      entries,
+    )
     Switched(selected) -> #(
       Loop(
         ..state,
@@ -258,6 +263,7 @@ fn run_step(
         cancel_upstream: selected.cancel_upstream,
         reported: None,
         warned_small: False,
+        unfolded: None,
       ),
       selected.inputs,
     )
@@ -515,7 +521,7 @@ fn respond(
     Pinned(..) -> Nil
   }
   let history_inputs = compaction.row_inputs(history)
-  let state = warn_small(Loop(..state, rendered:), prepared.observation)
+  let state = fold_status(Loop(..state, rendered:), prepared)
   state.record_context(
     state.profile,
     state.upstream.protocol,
@@ -1313,6 +1319,37 @@ fn checkpoint(state: Loop) -> Result(Nil, String) {
   compaction.require(state.publish(view.Checkpoint), "cancelled")
 }
 
+fn fold_tokens(state: Loop, prepared: compaction.Prepared) -> Int {
+  prepared.observation
+  |> option.then(fn(observed) { observed.size })
+  |> option.lazy_unwrap(fn() { sizing(state).request(prepared.rows) })
+  |> size.total_tokens
+}
+
+fn fold_status(state: Loop, prepared: compaction.Prepared) -> Loop {
+  case prepared.observation {
+    Some(compaction.Observation(status: "fold_failed", strategy:, source:, ..)) -> {
+      let _told =
+        state.publish(view.note(
+          "compaction",
+          strategy
+            <> " could not compact the history: "
+            <> source
+            <> ". The turn goes on, and compaction is tried again once the history has grown.",
+        ))
+      let failed = backoff.failed(state.unfolded, fold_tokens(state, prepared))
+      Loop(..state, unfolded: Some(failed))
+    }
+    _ -> {
+      let state = case prepared.compacted {
+        True -> Loop(..state, unfolded: None)
+        False -> state
+      }
+      warn_small(state, prepared.observation)
+    }
+  }
+}
+
 /// Tells the session once per run that its strategy sends requests over the
 /// trigger because a fold cannot make room, so the cause is seen rather than
 /// guessed from a growing context.
@@ -1359,6 +1396,15 @@ fn prepare(
       summarize: summarize(state, _),
       cached: fn() { cached(state) },
       sizing: sizing(state),
+      retry: Some(
+        compaction.Retry(
+          fn(prepared) {
+            state.unfolded == None
+            || backoff.due(state.unfolded, fold_tokens(state, prepared))
+          },
+          fn() { checkpoint(state) },
+        ),
+      ),
       publish: state.publish,
       report: state.report_compacting,
       ask: fn(folding, question) { ask_before_fold(state, folding, question) },
@@ -1588,7 +1634,13 @@ fn overflowed(
         ))
       let state = Loop(..state, overflowed: True)
       case force_compact(state, inputs, hook.Overflow) {
-        Ok(Nil) -> converse(Loop(..state, reported: None), id, inputs, step)
+        Ok(Nil) ->
+          converse(
+            Loop(..state, reported: None, unfolded: None),
+            id,
+            inputs,
+            step,
+          )
         Error(_) -> Error(still_too_large(error, message))
       }
     }

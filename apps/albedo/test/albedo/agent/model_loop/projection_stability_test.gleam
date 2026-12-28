@@ -623,7 +623,7 @@ fn prepare(
     },
     fn() { replayable },
     None,
-    compaction.no_lifecycle,
+    compaction.prepare,
   )
 }
 

@@ -21,9 +21,10 @@ state without writing it or calling a model.
 [`prepare`](../packages/albedo_sdk/src/albedo_sdk/compaction.gleam) projects the
 history, applies notes layers, and compacts when the strategy says the
 projection is due or the request forces compaction. It compacts at most once per
-request, then projects again. Errors propagate to the caller. Because a due
-request projects twice, keep work that only the compaction needs, such as
-rendering or a full measurement, out of `project`.
+request, then projects again. Errors propagate unless the caller opts into
+[automatic fold recovery](#summary-failures-and-progress). Because a due request
+projects twice, keep work that only the compaction needs, such as rendering or a
+full measurement, out of `project`.
 
 The daemon calls `prepare` from
 [`context/preparation`](../apps/albedo/src/albedo/agent/context/preparation.gleam),
@@ -328,6 +329,22 @@ applies the pinned policy. Strategies retain ownership of their task
 instructions.
 
 ## Summary failures and progress
+
+If an automatic fold fails in `compact` or `advance`, the
+[model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) checks for
+cancellation before reprojecting. If the turn is still live, it reports the
+reason in a compaction note and continues. The SDK reads the saved projection
+again because the strategy may have saved part of its work. It reports
+`fold_failed` without claiming a successful compaction. Projection failures and
+errors applying notes still stop the turn.
+
+Within that turn, the next automatic attempt waits for the request to grow by an
+eighth or 1024 tokens, whichever is larger. Each further failure doubles the
+required growth, up to eight times that amount. The loop and
+[ACP agent](acp-client.md#compaction) use the same
+[retry rule](../apps/albedo/src/albedo/agent/context/backoff.gleam). A manual
+fold or the one retry after `ContextTooLong` never waits and still reports an
+error if the fold fails.
 
 [Rolling](../packages/albedo_rolling/src/albedo_rolling.gleam) asks for at most
 10% of the window in writing (128 to 2048 tokens). Like LCM, it allows 16,000

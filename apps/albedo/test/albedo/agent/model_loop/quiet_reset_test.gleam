@@ -267,6 +267,7 @@ fn quiet_loop(
     None,
     ignore_report,
     False,
+    None,
     0,
     fn(_) { Ok([]) },
     0,
