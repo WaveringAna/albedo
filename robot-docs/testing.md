@@ -579,10 +579,13 @@ settings must give itself a private home. Pass a temporary directory as the
 `home` argument, as
 [configuration_test](../apps/albedo/test/albedo/session/settings/configuration_test.gleam)
 and [turn_harness](../apps/albedo/test/albedo/support/turn_harness.gleam) do, or
-run in a disposable VM with its own `ALBEDO_HOME`, as
-[settings_update_test](../apps/albedo/test/albedo/platform/settings/settings_update_test.gleam)
-does for code that reads only the environment. Do not change `ALBEDO_HOME` or
-`HOME` in the shared VM.
+run in a disposable VM for code that reads the environment. Start the child
+entry point with `use home <- fresh_vm.with_home()`, as
+[agent_turn_test](../apps/albedo/test/albedo/session/agents/agent_turn_test.gleam)
+does. [The helper](../apps/albedo/test/albedo/support/fresh_vm.gleam) creates a
+fresh directory for both `HOME` and `ALBEDO_HOME` and removes it on return or
+exception. Write fixtures inside that callback so direct calls also leave
+inherited settings alone. Do not change either variable in the shared VM.
 
 When the run ends, `albedo_test_home` looks for the settings documents
 (`config.json`, `extensions.json`, `capabilities.json`, `creds.json`,

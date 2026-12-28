@@ -1053,31 +1053,25 @@ fn store_credential(
       })
       // A new account joins its service's profiles in the same commit; a
       // sign-in again keeps the account's id and place.
-      use config <- result.try(
-        case join, known_account(creds, store, public_id) {
-          Joins(first), known if !known || first != None -> {
-            let current = settings_store.read_dynamic(home, "config.json")
-            use <- bool.guard(
-              known
-                && profile_uses(
-                credential_store.object(current) |> result.unwrap(dict.new()),
-                flow.provider,
-              ),
-              Ok(None),
-            )
-            auth_accounts.joined(
-              current,
-              next_creds,
-              store,
-              flow.provider,
-              public_id,
-              first,
-            )
-            |> result.map(Some)
+      use config <- result.try(case join {
+        NoJoin -> Ok(None)
+        Joins(first) -> {
+          let current = settings_store.read_dynamic(home, "config.json")
+          use updated <- result.map(auth_accounts.joined(
+            current,
+            known_account(creds, store, public_id),
+            next_creds,
+            store,
+            flow.provider,
+            public_id,
+            first,
+          ))
+          case updated == current {
+            True -> None
+            False -> Some(updated)
           }
-          _, _ -> Ok(None)
-        },
-      )
+        }
+      })
       let next =
         finish(
           owner,

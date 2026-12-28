@@ -25,7 +25,6 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo_file
 import albedo_property
-import albedo_protect
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -35,12 +34,7 @@ import gleam/option.{None, Some}
 
 pub fn a_keeper_holds_one_agent_and_conversation_test_() -> albedo_property.Timed {
   use <- albedo_property.within(120)
-  let home = scratch.directory("albedo-keeper-")
-  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  fresh_vm.run("'albedo@agent@acp_client@keeper_test':isolated()", [
-    #("ALBEDO_HOME", home),
-    #("HOME", home),
-  ])
+  fresh_vm.run("'albedo@agent@acp_client@keeper_test':isolated()", [])
 }
 
 fn spec(
@@ -111,6 +105,7 @@ fn ended(pid: process.Pid) -> Bool {
 
 /// Runs in the VM `a_keeper_holds_one_agent_and_conversation_test_` starts.
 pub fn isolated() -> Nil {
+  use _ <- fresh_vm.with_home()
   let assert Ok(host) = runtime.start(":memory:")
   session_fixture.initialise(host)
   session_fixture.create(host, "s", "/tmp")

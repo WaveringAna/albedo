@@ -17,7 +17,6 @@ import albedo_model as types
 import albedo_openai
 import albedo_ports
 import albedo_property
-import albedo_protect
 import albedo_sdk/extension
 import albedo_sdk/profiles
 import albedo_sdk/session_info
@@ -51,21 +50,16 @@ const config =
 /// Its runtime start and store writes can outlast eunit's default limit.
 pub fn an_agent_profile_resolves_through_the_runtime_test_() -> albedo_property.Timed {
   use <- albedo_property.within(60)
-  let home = scratch.directory("albedo-acp-")
-  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  let _ = scratch.write(home, "config.json", config)
-  fresh_vm.run("'albedo@assembly@composition@tools@acp_test':isolated()", [
-    #("ALBEDO_HOME", home),
-    #("HOME", home),
-    #("ALBEDO_ACP_TEST_KEY", "from-the-daemon"),
-  ])
+  fresh_vm.run("'albedo@assembly@composition@tools@acp_test':isolated()", [])
 }
 
 /// Runs in the VM `an_agent_profile_resolves_through_the_runtime_test_`
 /// starts, whose home holds `config`. Every expectation is checked, and the
 /// ones that fail are named together.
 pub fn isolated() -> Nil {
-  let home = albedo_env.get("ALBEDO_HOME")
+  use home <- fresh_vm.with_home()
+  let _ = scratch.write(home, "config.json", config)
+  albedo_env.set("ALBEDO_ACP_TEST_KEY", "from-the-daemon")
   let acp = albedo_ext_acp.extension()
   let assert Ok(host) = runtime.start_with_extensions(home <> "/acp.db", [acp])
   session_fixture.initialise(host)

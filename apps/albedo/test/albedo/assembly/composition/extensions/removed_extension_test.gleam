@@ -19,12 +19,10 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness.{type Harness, Harness} as h
-import albedo_env
 import albedo_file
 import albedo_model as types
 import albedo_property
 import albedo_property/poll
-import albedo_protect
 import albedo_sdk/profiles
 import albedo_sdk/session_info
 import gleam/dict
@@ -51,17 +49,9 @@ const extensions = "{\"enabled\":{\"antigravity\":true,\"warm\":false}}"
 
 pub fn a_home_that_used_the_removed_extension_still_works_test_() -> albedo_property.Timed {
   use <- albedo_property.within(120)
-  let home = scratch.directory("albedo-removed-")
-  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  let _ = scratch.write(home, "config.json", config)
-  let _ = scratch.write(home, "creds.json", creds)
-  let _ = scratch.write(home, "extensions.json", extensions)
   fresh_vm.run(
     "'albedo@assembly@composition@extensions@removed_extension_test':isolated()",
-    [
-      #("ALBEDO_HOME", home),
-      #("HOME", home),
-    ],
+    [],
   )
 }
 
@@ -118,8 +108,11 @@ fn blocked(harness: Harness, remaining_ms: Int) -> String {
 /// Runs in the VM `a_home_that_used_the_removed_extension_still_works_test_`
 /// starts, whose home holds the documents above.
 pub fn isolated() -> Nil {
+  use home <- fresh_vm.with_home()
+  let _ = scratch.write(home, "config.json", config)
+  let _ = scratch.write(home, "creds.json", creds)
+  let _ = scratch.write(home, "extensions.json", extensions)
   host_install.install()
-  let home = albedo_env.get("ALBEDO_HOME")
   let workspace = scratch.directory("albedo-removed-workspace-")
   host_memory.set_kernel_budget(256 * 1024)
   let assert Ok(Nil) = albedo_file.ensure_directory(home <> "/kernels")

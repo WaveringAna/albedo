@@ -2,8 +2,11 @@
 //// process-wide state such as the environment, a libc cache or a traced
 //// registered process, which parallel suites in the test VM would see.
 
+import albedo/support/scratch
+import albedo_env
 import albedo_ports
 import albedo_ports/subprocess
+import albedo_protect
 import gleam/bit_array
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/charlist.{type Charlist}
@@ -11,6 +14,18 @@ import gleam/int
 import gleam/io
 import gleam/list
 import gleam/string
+
+/// Call first inside a disposable VM, including when invoking a fixture
+/// directly. Never trust an inherited home as scratch space.
+pub fn with_home(run: fn(String) -> Nil) -> Nil {
+  let home = scratch.directory("albedo-vm-")
+  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
+  albedo_env.set("HOME", home)
+  albedo_env.set("ALBEDO_HOME", home)
+  assert albedo_env.get("HOME") == home
+  assert albedo_env.get("ALBEDO_HOME") == home
+  run(home)
+}
 
 /// Runs the Erlang expression `call`, such as
 /// `'albedo@platform@settings@settings_update_test':isolated()`, in a new VM that

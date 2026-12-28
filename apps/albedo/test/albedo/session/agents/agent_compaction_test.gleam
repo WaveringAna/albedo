@@ -34,14 +34,12 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness.{type Harness, Harness} as h
-import albedo_env
 import albedo_ext_acp
 import albedo_file
 import albedo_model as types
 import albedo_model/size
 import albedo_property
 import albedo_property/poll
-import albedo_protect
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row
 import albedo_sdk/extension
@@ -63,12 +61,7 @@ import sqlight
 
 pub fn an_agent_session_compacts_into_a_new_conversation_test_() -> albedo_property.Timed {
   use <- albedo_property.within(300)
-  let home = scratch.directory("albedo-agent-compaction-")
-  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
-  fresh_vm.run("'albedo@session@agents@agent_compaction_test':isolated()", [
-    #("ALBEDO_HOME", home),
-    #("HOME", home),
-  ])
+  fresh_vm.run("'albedo@session@agents@agent_compaction_test':isolated()", [])
 }
 
 /// What the strategy saved for a session: its summary, and how many rows
@@ -425,8 +418,8 @@ fn profile(fields: List(#(String, json.Json))) -> json.Json {
 /// Runs in the VM `an_agent_session_compacts_into_a_new_conversation_test_`
 /// starts.
 pub fn isolated() -> Nil {
+  use home <- fresh_vm.with_home()
   host_install.install()
-  let home = albedo_env.get("ALBEDO_HOME")
   let workspace = scratch.directory("albedo-agent-workspace-")
   let peer = scratch.directory("albedo-agent-peer-")
   host_memory.set_kernel_budget(256 * 1024)

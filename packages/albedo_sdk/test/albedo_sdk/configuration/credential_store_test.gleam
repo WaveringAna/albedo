@@ -271,6 +271,7 @@ pub fn profiles_settings_and_auth_accounts_malformed_test() -> Nil {
     let assert Error(_) =
       auth_accounts.joined(
         bad_providers_doc,
+        False,
         credential_store.to_dynamic(dict.new()),
         "accounts",
         "ext",
@@ -280,6 +281,7 @@ pub fn profiles_settings_and_auth_accounts_malformed_test() -> Nil {
     let assert Error(_) =
       auth_accounts.joined(
         credential_store.to_dynamic("bad"),
+        False,
         credential_store.to_dynamic(dict.new()),
         "accounts",
         "ext",

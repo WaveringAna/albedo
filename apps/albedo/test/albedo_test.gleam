@@ -1,7 +1,6 @@
 import albedo/lifecycle/host_install
 import albedo_ports/subprocess
 import albedo_sdk/priv
-import albedo_test_home
 import albedo_test_runner
 import gleam/int
 import gleam/io
@@ -14,7 +13,6 @@ pub fn main() -> Nil {
   // Tests read shipped files and start Python helpers as the daemon does.
   host_install.install()
   ensure_renderer()
-  albedo_test_home.isolate()
   albedo_test_runner.main()
 }
 

@@ -41,11 +41,15 @@ pub fn isolate() -> Nil {
   }
   let dir = root <> "/gleam-" <> charlist.to_string(getpid())
   let user_home = dir <> "/user-home"
-  let _ = ensure_path(user_home)
+  assert ensure_path(root) == atom.to_dynamic(atom.create("ok"))
+  assert make_dir(dir) == atom.to_dynamic(atom.create("ok"))
+  assert make_dir(user_home) == atom.to_dynamic(atom.create("ok"))
   let _ = put(key(), dir)
   albedo_env.set("ALBEDO_HOME", dir)
   albedo_env.set("TMPDIR", dir)
   albedo_env.set("HOME", user_home)
+  assert albedo_env.get("HOME") == user_home
+  assert albedo_env.get("ALBEDO_HOME") == dir
   // A detached kernel a test never stopped ends soon after, not in an hour.
   albedo_env.set("ALBEDO_KERNEL_GRACE_SECONDS", "20")
 }
@@ -86,6 +90,9 @@ fn key() -> Atom {
 
 @external(erlang, "os", "getpid")
 fn getpid() -> Charlist
+
+@external(erlang, "file", "make_dir")
+fn make_dir(path: String) -> Dynamic
 
 @external(erlang, "filelib", "ensure_path")
 fn ensure_path(path: String) -> Dynamic

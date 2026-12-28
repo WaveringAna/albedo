@@ -1058,7 +1058,8 @@ fn selects_nothing(profile: Object) -> Bool {
 /// - each profile of the extension with `accountIds` gains it at the end;
 /// - each with neither a pin nor a list, nor a saved key, rotates through
 ///   every saved sign-in of the store, in file order, the new one last;
-/// - a profile pinned by `accountId` is left alone;
+/// - a missing pin can follow the only saved account on sign-in, including
+///   a repeat sign-in, which otherwise leaves existing profiles alone;
 /// - when no profile uses the extension, `first` (a model and protocol)
 ///   creates one named after it (`name`, `name-2`, ...) that rotates through
 ///   the new account, and it becomes the default when none is set.
@@ -1066,6 +1067,7 @@ fn selects_nothing(profile: Object) -> Bool {
 /// Pure: the caller commits the result with the credential.
 pub fn joined(
   config: Dynamic,
+  known: Bool,
   creds: Dynamic,
   store: String,
   extension: String,
@@ -1086,8 +1088,10 @@ pub fn joined(
   let saved = dict.get(config, "providers") |> result.unwrap(dyn(empty()))
   use entries <- result.try(profile_entries(saved))
   let keys = settings_store.object("providers", creds)
-  let signed_in_ids =
+  let accounts =
     credential_store.values(settings_store.object("accounts", creds), store)
+  let signed_in_ids =
+    accounts
     |> list.filter(fn(value) {
       credential_store.field(value, "type") != dyn("key")
     })
@@ -1099,6 +1103,10 @@ pub fn joined(
       text_or(entry.1, "extension", profiles.default_extension()) == extension
     })
   let null = credential_store.null()
+  let sole = case accounts, signed_in_ids {
+    [_], [only] -> only == id
+    _, _ -> False
+  }
   let next = case own, first {
     [], Some(#(model, protocol)) -> {
       let name = free_name(extension, entries, 1)
@@ -1120,20 +1128,26 @@ pub fn joined(
             ..list.map(entries, fn(entry) { #(entry.0, dyn(entry.1)) })
           ]),
         )
-      case credential_store.field(config, "active") {
-        active if active == null -> dict.insert(config, "active", dyn(name))
-        active ->
-          case decode.run(active, decode.string) {
-            Ok("") | Error(_) -> dict.insert(config, "active", dyn(name))
-            Ok(_) -> config
-          }
+      case text_or(config, "active", "") {
+        "" -> dict.insert(config, "active", dyn(name))
+        _ -> config
       }
     }
     [], None -> config
     _, _ -> {
       let updated =
         list.map(entries, fn(entry) {
-          join_existing_profile(entry, own, keys, id, signed_in_ids, null)
+          let #(name, profile) = entry
+          use <- bool.guard(!list.contains(own, entry), #(name, dyn(profile)))
+          let keyed = dict.has_key(keys, name) || has_inline_key(profile)
+          let pinned = credential_store.field(profile, "accountId") != null
+          let next = case pinned, sole, keyed, known {
+            True, True, False, _ -> repair_pin(profile, id)
+            False, _, _, False ->
+              join_rotation(profile, keyed, id, signed_in_ids)
+            _, _, _, _ -> profile
+          }
+          #(name, dyn(next))
         })
       dict.insert(config, "providers", object(updated))
     }
@@ -1187,48 +1201,35 @@ fn project_oauth_account(
   |> dict.insert("rotated_by_profiles", dyn(rotated_profiles(entries, id)))
 }
 
-fn join_existing_profile(
-  entry: #(String, Object),
-  own: List(#(String, Object)),
-  keys: Object,
+// A restored config may name an account lost with creds.json. Environment
+// keys live outside the store, so their absence says nothing about them.
+fn repair_pin(profile: Object, id: String) -> Object {
+  case credential_store.text(profile, "accountId") {
+    Ok("env:" <> _) | Ok("") | Error(_) -> profile
+    Ok(_) -> dict.insert(profile, "accountId", dyn(id))
+  }
+}
+
+fn join_rotation(
+  profile: Object,
+  keyed: Bool,
   id: String,
   signed_in_ids: List(String),
-  null: Dynamic,
-) -> #(String, Dynamic) {
-  let #(name, profile) = entry
-  let joins = list.contains(own, entry)
-  let pinned = credential_store.field(profile, "accountId") != null
-  let listed =
-    decode.run(
-      credential_store.field(profile, "accountIds"),
-      decode.list(decode.dynamic),
-    )
-  let next = case joins, pinned, listed {
-    False, _, _ | _, True, _ -> profile
-    True, False, Ok([_, ..] as ids) ->
+) -> Object {
+  case rotation_ids(profile) {
+    [] if keyed || signed_in_ids == [] -> profile
+    [] -> dict.insert(profile, "accountIds", dyn(signed_in_ids))
+    ids ->
       case list.contains(ids, dyn(id)) {
         True -> profile
         False ->
           dict.insert(profile, "accountIds", dyn(list.append(ids, [dyn(id)])))
       }
-    True, False, _ ->
-      case dict.has_key(keys, name) || has_inline_key(profile) {
-        True -> profile
-        False ->
-          case signed_in_ids {
-            [] -> profile
-            ids -> dict.insert(profile, "accountIds", dyn(ids))
-          }
-      }
   }
-  #(name, dyn(next))
 }
 
 fn has_inline_key(profile: Object) -> Bool {
-  case credential_store.text(profile, "apiKey") {
-    Ok(key) -> key != ""
-    Error(_) -> False
-  }
+  text_or(profile, "apiKey", "") != ""
 }
 
 /// `base`, else `base-2`, `base-3`, ... the first no profile takes.

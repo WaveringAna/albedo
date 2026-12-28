@@ -570,7 +570,14 @@ A model sign-in that creates a new account joins its service in the same
 settings group as the credential through `auth_accounts.joined`. Each profile of
 the extension with `accountIds` gains the account at the end. Each profile with
 neither a pin, a list, nor a saved key rotates through every saved sign-in of
-the store in file order, while pinned and keyed profiles are left alone.
+the store in file order. A new or repeated model sign-in repairs a stale
+`accountId` on a profile of that extension when the sign-in is the only account
+in its store. This lets a restored profile use the new account after the old
+credentials were lost. Environment pins, keyed profiles and pins with multiple
+accounts to choose from stay unchanged. A repeat sign-in preserves rotation
+membership and order. See
+[auth_accounts](../packages/albedo_sdk/src/albedo_sdk/auth_accounts.gleam) and
+[oauth_flows](../packages/albedo_sdk/src/albedo_sdk/oauth_flows.gleam).
 
 When no profile uses the extension, the sign-in creates one named after it
 (`name`, `name-2`, and so on) with `rotation: failover`, and makes it the

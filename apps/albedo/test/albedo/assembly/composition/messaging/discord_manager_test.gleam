@@ -26,7 +26,6 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness as h
-import albedo_env
 import albedo_ext_discord/extension as discord_extension
 import albedo_ext_discord/gateway/manager
 import albedo_ext_discord/gateway/port
@@ -34,7 +33,6 @@ import albedo_ext_discord/ledger
 import albedo_ext_discord/messages/memory
 import albedo_model as types
 import albedo_property
-import albedo_protect
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
 import albedo_sdk/input
@@ -351,18 +349,16 @@ pub fn a_bot_started_mid_turn_shows_typing_when_the_model_answers_test() -> Nil 
 
 pub fn typing_modes_follow_the_setting_test_() -> albedo_property.Timed {
   use <- albedo_property.within(120)
-  let home = scratch.directory("discord-typing-modes-")
-  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
   fresh_vm.run(
     "'albedo@assembly@composition@messaging@discord_manager_test':isolated_typing_modes()",
-    [#("ALBEDO_HOME", home), #("HOME", home)],
+    [],
   )
 }
 
 /// Runs in the VM the test starts, where `discord.typing` is read from a
 /// private `ALBEDO_HOME`.
 pub fn isolated_typing_modes() -> Nil {
-  let home = albedo_env.get("ALBEDO_HOME")
+  use home <- fresh_vm.with_home()
   set_typing(home, "")
   let #(gateway, typing, dir, launch) = typing_world(session_info.Idle)
   say(launch, "200000000000000002")

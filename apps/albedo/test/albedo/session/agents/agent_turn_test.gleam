@@ -33,7 +33,6 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo/support/turn_harness.{type Harness, Harness} as h
-import albedo_env
 import albedo_ext_acp
 import albedo_file
 import albedo_model as types
@@ -66,12 +65,16 @@ import sqlight
 
 pub fn an_agent_profile_runs_its_turns_through_the_agent_test_() -> albedo_property.Timed {
   use <- albedo_property.within(300)
-  let home = scratch.directory("albedo-agent-turn-")
-  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
+  // A direct invocation can inherit a developer's provider configuration.
+  let inherited = scratch.directory("agent-inherited-")
+  use <- albedo_protect.finally(after: fn() { scratch.cleanup(inherited) })
+  let original = "{\"providers\":{}}"
+  let _ = scratch.write(inherited, "config.json", original)
   fresh_vm.run("'albedo@session@agents@agent_turn_test':isolated()", [
-    #("ALBEDO_HOME", home),
-    #("HOME", home),
+    #("ALBEDO_HOME", inherited),
+    #("HOME", inherited),
   ])
+  assert scratch.read(inherited, "config.json") == original
 }
 
 /// What the fallback provider was asked: whether for a title, and for which
@@ -367,8 +370,8 @@ fn profile(fields: List(#(String, json.Json))) -> json.Json {
 /// Runs in the VM `an_agent_profile_runs_its_turns_through_the_agent_test_`
 /// starts.
 pub fn isolated() -> Nil {
+  use home <- fresh_vm.with_home()
   host_install.install()
-  let home = albedo_env.get("ALBEDO_HOME")
   let workspace = scratch.directory("albedo-agent-workspace-")
   let peer = scratch.directory("albedo-agent-peer-")
   host_memory.set_kernel_budget(256 * 1024)

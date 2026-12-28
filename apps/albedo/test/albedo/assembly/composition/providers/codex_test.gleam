@@ -611,6 +611,7 @@ pub fn chatgpt_accounts_are_a_user_in_a_workspace_test() -> Nil {
   let assert Ok(joined) =
     auth_accounts.joined(
       config,
+      False,
       creds,
       "openai-codex",
       "codex",

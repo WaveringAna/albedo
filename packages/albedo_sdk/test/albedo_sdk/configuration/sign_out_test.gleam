@@ -19,6 +19,44 @@ import gleam/option.{None}
 import gleam/result
 import gleam/string
 
+pub fn signing_in_repairs_a_missing_pin_only_for_an_unambiguous_service_test() -> Nil {
+  let assert Ok(current) =
+    json.parse(
+      config("work", [
+        #("work", "service", [#("accountId", json.string("lost"))]),
+        #("env", "service", [#("accountId", json.string("env:KEY"))]),
+        #("other", "another", [#("accountId", json.string("lost"))]),
+        #("keyed", "service", [#("accountId", json.string("lost"))]),
+      ]),
+      decode.dynamic,
+    )
+  let join = fn(known, accounts) {
+    let assert Ok(saved) =
+      json.parse(creds(accounts, ["keyed"]), decode.dynamic)
+    let assert Ok(next) =
+      auth_accounts.joined(
+        current,
+        known,
+        saved,
+        "service-store",
+        "service",
+        "new",
+        None,
+      )
+    next
+  }
+  let pin = fn(next, name) {
+    decode.run(next, decode.at(["providers", name, "accountId"], decode.string))
+  }
+  let repaired = join(False, [sign_in("new")])
+  assert pin(repaired, "work") == Ok("new")
+  assert pin(repaired, "env") == Ok("env:KEY")
+  assert pin(repaired, "other") == Ok("lost")
+  assert pin(repaired, "keyed") == Ok("lost")
+  assert join(True, [sign_in("new")]) == repaired
+  assert join(False, [sign_in("lost"), sign_in("new")]) == current
+}
+
 pub fn the_last_sign_out_of_a_service_removes_its_setups_test() -> Nil {
   use home <- scratch
   write(home, "creds.json", creds([sign_in("one")], []))

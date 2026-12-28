@@ -155,18 +155,15 @@ fn closed(close: fn() -> Nil, body: fn() -> Nil) -> Nil {
 /// `retryMs` and the session is asked to refresh. Saved settings need an
 /// `ALBEDO_HOME` of their own, so this runs in a VM of its own.
 pub fn an_editor_server_that_starts_late_asks_its_session_to_refresh_test() -> Nil {
-  let home = scratch.directory("albedo-mcp-watcher-home-")
-  let _ = scratch.write(home, "extensions.json", "{\"mcp\":{\"retryMs\":1}}")
-  use <- closed(fn() { scratch.cleanup(home) })
   fresh_vm.run(
     "'albedo@assembly@composition@mcp@mcp_watcher_test':late_editor_server()",
-    [
-      #("ALBEDO_HOME", home),
-    ],
+    [],
   )
 }
 
 pub fn late_editor_server() -> Nil {
+  use home <- fresh_vm.with_home()
+  let _ = scratch.write(home, "extensions.json", "{\"mcp\":{\"retryMs\":1}}")
   host_install.install()
   let control = scratch.directory("albedo-mcp-watcher-")
   let program = control <> "/late-server"

@@ -93,6 +93,7 @@ type ReportOption {
 }
 
 pub fn main() -> Nil {
+  albedo_test_home.isolate()
   // albedo_test.gleam is the executable entrypoint, not a test suite.
   let modules =
     wildcard(
