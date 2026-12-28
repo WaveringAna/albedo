@@ -1,5 +1,6 @@
 //// Reconfigure a session's extensions without losing its prompt or namespace.
 
+import albedo/assembly/composition/composition
 import albedo/assembly/composition/selection
 import albedo/observation/events as view
 import albedo/platform/bus/bus
@@ -177,6 +178,30 @@ fn finish_applied(
     reloaded(state),
     Ok(Reloaded(loaded_revision, list.append(warnings, runtime_warnings))),
   )
+}
+
+/// A failed refresh must not start a turn with a removed server still callable.
+pub fn refresh_settings(
+  state: session_state.State(message),
+) -> Result(
+  session_state.State(message),
+  #(session_state.State(message), String),
+) {
+  case session_state.composition(state) {
+    None -> Ok(state)
+    Some(prepared) ->
+      case
+        composition.mcp_pending(prepared.composition, state.home, state.info.id)
+      {
+        Error(error) -> Error(#(state, error))
+        Ok(False) -> Ok(state)
+        Ok(True) ->
+          case reload(state, "MCP server settings changed") {
+            #(state, Ok(_)) -> Ok(state)
+            #(state, Error(error)) -> Error(#(state, error))
+          }
+      }
+  }
 }
 
 pub fn refresh_requested(

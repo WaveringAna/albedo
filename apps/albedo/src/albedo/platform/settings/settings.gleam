@@ -14,6 +14,7 @@
 //// and nothing is saved.
 
 import albedo/platform/settings/live_output
+import albedo/platform/settings/mcp_changes
 import albedo/platform/settings/projection
 import albedo_json
 import albedo_model as types
@@ -389,17 +390,22 @@ fn matched(inputs: Inputs, etag: String) -> Result(#(Object, Object), Refusal) {
   Ok(#(documents, revisions))
 }
 
+fn mcp_inputs(next: Object) -> Result(#(Object, Object), Refusal) {
+  use extensions <- result.try(document(next, "extensions.json"))
+  use mcp <- result.try(patch.section(extensions, "mcp"))
+  use definitions <- result.try(patch.section(mcp, "servers"))
+  use creds <- result.try(document(next, "creds.json"))
+  use secrets <- result.try(patch.section(creds, "mcp"))
+  Ok(#(definitions, secrets))
+}
+
 /// The changed MCP servers of a patch as its candidate holds them. A probe
 /// may record that a server asks for a sign-in, which is not a change.
 fn checked_candidates(
   patch: Object,
   next: Object,
 ) -> Result(List(Checked), Refusal) {
-  use extensions <- result.try(document(next, "extensions.json"))
-  use mcp <- result.try(patch.section(extensions, "mcp"))
-  use definitions <- result.try(patch.section(mcp, "servers"))
-  use creds <- result.try(document(next, "creds.json"))
-  use secrets <- result.try(patch.section(creds, "mcp"))
+  use #(definitions, secrets) <- result.try(mcp_inputs(next))
   use changes <- result.try(patch.section(patch, "definitions"))
   sorted(changes)
   |> list.filter(fn(change) { change.1 != patch.null() })
@@ -470,6 +476,23 @@ fn publish(
   use fields <- result.try(validator(group, value, revisions))
   let projected = patch.dynamic_of(dict.insert(fields, "value", value))
   use resource <- result.try(published_resource(group, projected))
+  use notify <- result.try(case resource, unchanged {
+    MCPResource(resource), False -> {
+      use #(prior, old_secrets) <- result.try(mcp_inputs(documents))
+      use #(saved, secrets) <- result.try(mcp_inputs(next))
+      let enabled =
+        resource.value.definitions
+        |> dict.filter(fn(_, server) { server.enabled })
+        |> dict.keys
+      Ok(fn() {
+        mcp_changes.published(inputs.home, enabled, fn(name) {
+          dict.get(prior, name) != dict.get(saved, name)
+          || dict.get(old_secrets, name) != dict.get(secrets, name)
+        })
+      })
+    }
+    _, _ -> Ok(fn() { Nil })
+  })
   // An unchanged extensions patch still publishes its defaults. SQLite may
   // lag a hand edit or a file whose previous publication failed.
   use _ <- result.try(
@@ -480,6 +503,7 @@ fn publish(
       }
     }),
   )
+  notify()
   Ok(Publication(resource:, validation:))
 }
 

@@ -262,6 +262,22 @@ returns. The host closes connections when the contribution closes.
 entrypoints, calls, adoption, close, settings and editor probes, and the lookups
 the routes make (`definitions`, `search`, `describe`, `call`).
 
+`PATCH /settings/mcp` publishes an in-memory revision after saving the server
+settings. A session with `mcp` enabled checks it before starting a turn. Adding,
+editing, enabling, disabling or removing a server the session uses takes the
+same reload path as a catalogue change. Several saves before the next turn need
+one reload. The current turn keeps its routes. A server excluded by this
+session's preferences does not trigger a reload, nor does an unrelated setting.
+Editing files directly still needs `/reload`.
+
+The first and last server follow the same rule. An empty configuration keeps the
+shared Python binding and an empty lookup route, but adds no MCP prompt text,
+watcher or connector. Changing only MCP servers rebinds the kernel's routes in
+place. With the previous prompt pinned, the model gets a capabilities note after
+the transcript instead of a rewritten prefix. A call to
+`mcp.call("server/tool")` after that server is removed raises `McpError` with
+`code == "not_found"`.
+
 Each server's connector holds its catalogue, and the routes ask it through
 `connection.inspect`, which runs the lookup in the connector's process. The
 route captures only the connectors (`bundle.Servers`), never the operations: the
@@ -280,11 +296,10 @@ replaces its catalogue with a different one. A cursor from a replaced catalogue
 is refused as `changed`, since its offset would repeat or skip operations; the
 binding then lists from the start, three times at most, and minting mints
 nothing from a catalogue still changing. The binding mints `mcp.<server>.<tool>`
-at kernel boot and again, through the blocking `host_now`, when a name is
-missing: a reload rebinds a running kernel's routes without booting it.
-`<route>.search` scores the catalogue in the daemon (`catalogue.search`) and
-`<route>.describe` returns one operation with its schema. `<route>.list` and
-`<route>.search` take an optional `server`.
+through the blocking `host_now` on first use of a name. Kernel boot does not
+list the catalogue. `<route>.search` scores the catalogue in the daemon
+(`catalogue.search`) and `<route>.describe` returns one operation with its
+schema. `<route>.list` and `<route>.search` take an optional `server`.
 
 A connector that does not answer a lookup within 5 seconds is a `timeout`, with
 a message naming the server and asking for a retry, never an unknown operation:
@@ -1305,7 +1320,7 @@ runs replaces any already waiting, and the newest one waiting when the call ends
 is still given. Lines and the function run in the calling cell's context. The
 hook is named `on_progress` so that every ordinary tool argument name,
 `progress` included, stays a keyword argument of the tool; a tool argument named
-`on_progress` itself goes in `arguments`. Boot-time catalogues also mint
+`on_progress` itself goes in `arguments`. The binding also offers
 `await mcp.<server>.<tool>(**args)`. `mcp.events` holds the session's
 [Events subscriptions](#upstream-events) and their filters, `mcp.channels` its
 [channel subscriptions](#channel-notifications), `mcp.resources` its

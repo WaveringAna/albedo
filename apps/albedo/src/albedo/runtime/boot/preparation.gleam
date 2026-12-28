@@ -2,11 +2,13 @@
 //// its instructions and context, admitting the preparation, and settling it
 //// when the worker reports back or gives up.
 
+import albedo/assembly/composition/capability_catalog
 import albedo/assembly/composition/composition
 import albedo/assembly/composition/selection
 import albedo/kernel as python
 import albedo/kernel/link
 import albedo/platform/bus/bus
+import albedo/platform/settings/mcp_changes
 import albedo/records/storage/sessions/session_prompts
 import albedo/runtime/admission
 import albedo/runtime/boot/kernels
@@ -54,6 +56,7 @@ pub fn build_cached(
   // Observation paths only read an existing mirror and never contact a host.
   let run_dir = mirror_run_dir(inventory, id, cwd)
   let project = project_files.readable(cwd, run_dir)
+  let mcp_revision = mcp_changes.revision(settings.home())
   use basis <- result.try(observation.composition_basis(inventory, id, retained))
   use selected <- result.try(case selected {
     Some(value) -> Ok(value)
@@ -100,7 +103,16 @@ pub fn build_cached(
     Ok(prompts)
   }
   case prepared {
-    Ok(#(replacement, appended, policy)) ->
+    Ok(#(replacement, appended, policy)) -> {
+      let composed = case basis {
+        None -> composed
+        Some(observed) ->
+          composition.watch_mcp(
+            composed,
+            mcp_revision,
+            selected_mcp(observed.snapshot),
+          )
+      }
       Ok(runtime_state.Cached(
         cwd,
         composed,
@@ -117,11 +129,20 @@ pub fn build_cached(
         inventory.peers,
         policy,
       ))
+    }
     Error(error) -> {
       composition.close(composed)
       Error(error)
     }
   }
+}
+
+fn selected_mcp(snapshot: session_catalog.Snapshot) -> List(String) {
+  snapshot.candidates
+  |> list.filter(fn(item) {
+    item.kind == capability_catalog.Mcp && item.effective_enabled
+  })
+  |> list.map(fn(item) { item.id })
 }
 
 fn mirror_run_dir(

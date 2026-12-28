@@ -7,6 +7,8 @@ again with the wider scope; and a token type other than bearer is refused. The b
 is the test: it follows the
 authorization server's redirect to the daemon's loopback callback.
 
+The session starts with no servers. Saving, disabling and removing a server
+must update the next turn without replacing its kernel or its warm prefix.
 This is the one daemon scenario for a streamable HTTP MCP server: the
 client's wire is
 apps/albedo/test/albedo/assembly/composition/mcp_conformance_test.gleam,
@@ -26,7 +28,7 @@ import socket
 import stat
 import urllib.error
 import urllib.request
-from typing import Any, override
+from typing import Any, Literal, override
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -42,6 +44,8 @@ from harness import (
     mcp_call,
     mcp_operations,
     operation_id,
+    python,
+    system_prompt,
     text,
 )
 from scenario_support.acp_support import AcpClient
@@ -67,6 +71,7 @@ class Web:
 
     def __init__(self, auth: AuthServer, server: Server) -> None:
         self.tool = "echo"
+        self.live: Literal["open", "call", "remove"] | None = None
         self.auth = auth
         self.server = server
         self.provider: Provider
@@ -77,6 +82,19 @@ class Web:
         called = any(
             item.get("type") == "function_call_output" for item in request["input"][-1:]
         )
+        if self.live and not called:
+            if self.live == "open":
+                return python("print(os.getpid())")
+            if self.live == "remove":
+                self.patch({"live": None, "unused": None})
+            return python(
+                "print(os.getpid(), len(await mcp.tools('live')))\n"
+                "try:\n"
+                "    reply = await mcp.call('live/echo', message='hi')\n"
+                "    print(reply.content[0].text)\n"
+                "except McpError as error:\n"
+                "    print(error.code)"
+            )
         wanted = f"web/{self.tool}"
         if wanted in mcp_operations(request) and not called:
             return mcp_call(wanted, message="hi")
@@ -186,6 +204,56 @@ class Web:
         return [entry["authorization"] for entry in self.server.seen]
 
 
+def check_live_settings(web: Web, server: Server) -> None:
+    web.live = "open"
+    opening = web.turn("before adding live")
+    before = opening[0]
+    assert mcp_operations(before) == []
+    pid = web.output(opening).strip()
+    web.live = "call"
+    definition = {"transport": "http", "url": server.url, "oauth": False}
+    assert web.patch({"live": definition})["application"]["composition_changed"]
+    web.patch({"live": {"enabled_tools": ["echo"]}})
+    added = web.turn("call live")
+    assert mcp_operations(added[0]) == ["live/echo"]
+    assert system_prompt(added[0]) == system_prompt(before)
+    assert web.output(added).startswith(f"{pid} 1\n")
+    assert "echoed" in web.output(added)
+
+    web.patch({"live": {"enabled": False}})
+    disabled = web.turn("try live while disabled")
+    assert web.output(disabled).splitlines() == [f"{pid} 0", "not_found"]
+    web.patch({"live": {"enabled": True}})
+    assert "echoed" in web.output(web.turn("live again"))
+
+    web.patch({"unused": {**definition, "enabled": False}})
+    with web.app.api("/settings/ui") as response:
+        tools = json.load(response)["tools"]
+        etag = response.headers["ETag"]
+    web.app.api(
+        "/settings/ui", {"tools": not tools}, method="PATCH", headers={"If-Match": etag}
+    ).close()
+
+    def connections() -> int:
+        return sum(
+            (entry["message"] or {}).get("method") == "initialize"
+            for entry in server.seen
+        )
+
+    seen = connections()
+    assert seen > 0
+    # The running turn still calls the server after the settings save.
+    web.live = "remove"
+    assert "echoed" in web.output(web.turn("still connected"))
+    assert connections() == seen
+
+    web.live = "call"
+    removed = web.turn("try live after removal")
+    assert mcp_operations(removed[0]) == []
+    assert web.output(removed).splitlines() == [f"{pid} 0", "not_found"]
+    web.live = None
+
+
 def test_sign_in_refresh_and_step_up() -> None:
     with contextlib.ExitStack() as stack:
         auth = AuthServer().start()
@@ -198,11 +266,14 @@ def test_sign_in_refresh_and_step_up() -> None:
             Albedo(provider, protocol="responses", prepare=prepare)
         )
         web.session = app.session()
+        live = Server().start()
+        stack.callback(live.stop)
+        check_live_settings(web, live)
+
         # A server that answers 401 is saved anyway, needing a sign-in.
         web.patch({"web": {"transport": "http", "url": web.server.url}})
         auth = web.auth_state()
         assert auth["state"] == "needs_sign_in", auth
-        web.set_mcp(enabled=True)
         requests = web.turn("anything there?")
         assert mcp_operations(requests[0]) == []
         assert "needs the user to sign in" in json.dumps(requests[0])

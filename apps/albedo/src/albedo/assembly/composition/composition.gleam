@@ -9,6 +9,7 @@ import albedo/kernel/execution/tool as cell_tool
 import albedo/platform/bus/bus
 import albedo/platform/network/webhook_intake
 import albedo/platform/settings/capability_preferences
+import albedo/platform/settings/mcp_changes
 import albedo/records/storage/mail
 import albedo/workspace/instruction_files
 import albedo/workspace/locations
@@ -55,6 +56,7 @@ pub opaque type Composition {
     /// The host's selection capability, which each extension's commands
     /// receive in their `command.Invocation` when it declares `Selection`.
     selection: selection.Selection,
+    mcp_watch: option.Option(mcp_changes.Watch),
   )
 }
 
@@ -81,7 +83,8 @@ pub fn compose(
   selection: selection.Selection,
   worktrees: sdk_worktree.Worktrees,
 ) -> Composition {
-  let empty = Composition(selected, [], [], [], [], ledger, selection)
+  let empty =
+    Composition(selected, [], [], [], [], ledger, selection, option.None)
   let candidates = dependency_order([harness, ..selected])
   let names = list.map(candidates, fn(item) { item.name })
   let offerings =
@@ -149,6 +152,35 @@ pub fn compose(
       }
     })
   retain_supported(composed)
+}
+
+/// Track only the configured MCP owner that actually composed.
+pub fn watch_mcp(
+  composition: Composition,
+  revision: Int,
+  servers: List(String),
+) -> Composition {
+  let watch =
+    extension.mcp_servers(composition.extensions)
+    |> option.map(fn(_) { mcp_changes.watch(revision, servers) })
+  Composition(..composition, mcp_watch: watch)
+}
+
+pub fn mcp_pending(
+  composition: Composition,
+  home: String,
+  session: String,
+) -> Result(Bool, String) {
+  case composition.mcp_watch {
+    option.None -> Ok(False)
+    option.Some(watch) ->
+      mcp_changes.pending(watch, home, fn() {
+        capability_preferences.load(
+          home,
+          option.Some(#(storage.host(composition.ledger), session)),
+        )
+      })
+  }
 }
 
 fn unmet_requirements(

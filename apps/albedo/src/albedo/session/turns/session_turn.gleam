@@ -20,6 +20,7 @@ import albedo/runtime/state as runtime_state
 import albedo/session/history/session_history
 import albedo/session/history/session_namespace
 import albedo/session/history/session_provider
+import albedo/session/routing/session_extensions
 import albedo/session/routing/session_shake
 import albedo/session/routing/session_switch
 import albedo/session/session_state.{type State}
@@ -173,6 +174,20 @@ fn start_waiting_in_workspace(
 }
 
 fn start_in_workspace(
+  state: State(message),
+  hooks: TurnHooks(message),
+) -> State(message) {
+  let refreshed = case session_shared.uses_kernel(state) {
+    True -> Ok(state)
+    False -> session_extensions.refresh_settings(state)
+  }
+  case refreshed {
+    Error(#(state, error)) -> failed_queued(state, error, hooks.signals)
+    Ok(state) -> open_in_workspace(state, hooks)
+  }
+}
+
+fn open_in_workspace(
   state: State(message),
   hooks: TurnHooks(message),
 ) -> State(message) {
