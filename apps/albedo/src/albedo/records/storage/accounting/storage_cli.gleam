@@ -3,10 +3,13 @@
 import albedo/generated/sql/records/storage/accounting/storage_cli/legacy_sql
 import albedo/generated/sql/records/storage/accounting/storage_cli_sql
 import albedo/generated/sql/records/storage/sessions/session_bytes_sql
+import albedo/generated/sql/workspace/worktree_sql
 import albedo/platform/host/disk
 import albedo/records/storage/accounting/storage_report
 import albedo/records/storage/sessions/session_bytes
+import albedo/workspace/worktree/artifacts
 import albedo_bytes/text
+import albedo_clock
 import albedo_file
 import albedo_protect
 import albedo_sdk/generated/sql/store_sql
@@ -18,6 +21,7 @@ import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/charlist
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/json
 import gleam/list
@@ -162,6 +166,16 @@ pub fn main(
       inspect(database, scratch, False)
     ["storage", "inspect-owned", database, scratch] ->
       inspect(database, scratch, True)
+    ["storage", "worktrees", home, "preview"] -> worktrees(home, False)
+    ["storage", "worktrees", home, "apply"] -> {
+      use _ <- result.try(
+        claim_home(home)
+        |> result.replace_error(
+          "cannot lock home for cleanup; stop the daemon before applying worktree gc",
+        ),
+      )
+      worktrees(home, True)
+    }
     ["storage", "maintain", home] -> maintain(home, claim_home, remove, vacuum)
     _ ->
       Error(
@@ -541,4 +555,41 @@ fn shrink(
       #("After", json.int(after)),
     ]),
   )
+}
+
+fn worktrees(home: String, apply: Bool) -> Result(Nil, String) {
+  let cutoff = albedo_clock.system_seconds() - 3600
+  let candidates = fn(target) {
+    with_database(home <> "/albedo.sqlite", "ro", worktree_sql.cache_candidates(
+      db: _,
+      target: target,
+      cutoff: cutoff * 1000,
+    ))
+  }
+  use reports <- result.map(artifacts.collect(
+    home,
+    candidates,
+    fn(_) { True },
+    apply,
+    cutoff,
+  ))
+  let verb = case apply {
+    True -> "removed"
+    False -> "eligible"
+  }
+  case reports {
+    [] -> io.println("No eligible agent worktrees.")
+    _ ->
+      list.each(reports, fn(report) {
+        io.println(
+          report.id
+          <> "  "
+          <> int.to_string(report.bytes)
+          <> " bytes in "
+          <> int.to_string(report.directories)
+          <> " directories "
+          <> verb,
+        )
+      })
+  }
 }

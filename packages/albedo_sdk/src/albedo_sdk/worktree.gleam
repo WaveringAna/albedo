@@ -14,6 +14,7 @@
 import albedo_bytes/scalars
 import albedo_file
 import albedo_file/info
+import albedo_protect
 import albedo_sdk/local_command
 import albedo_sdk/location
 import albedo_sdk/storage
@@ -465,6 +466,17 @@ pub fn delete_verified(
   path: String,
   expected: Identity,
 ) -> Result(Nil, String) {
+  remove_verified(path, expected, delete_tree)
+}
+
+/// As delete_verified, but let a cache owner check and remove only the
+/// entries it recognized. The callback runs on the private name after the
+/// identity check. On refusal or a crash, restore the directory.
+pub fn remove_verified(
+  path: String,
+  expected: Identity,
+  remove: fn(String) -> Result(Nil, String),
+) -> Result(Nil, String) {
   let held = quarantine_path(path)
   case albedo_file.move(path, held) {
     Error(albedo_file.WriteError(reason:)) ->
@@ -481,10 +493,10 @@ pub fn delete_verified(
     Ok(Nil) ->
       case dir_identity(held) {
         Ok(Some(found)) if found == expected ->
-          case delete_tree(held) {
+          case albedo_protect.guarded(fn() { remove(held) }) {
             Ok(Nil) -> Ok(Nil)
             Error(reason) ->
-              case albedo_file.move(held, path) {
+              case restore(held, path) {
                 Ok(Nil) ->
                   Error(
                     "could not delete "
@@ -505,7 +517,7 @@ pub fn delete_verified(
               }
           }
         _ ->
-          case albedo_file.move(held, path) {
+          case restore(held, path) {
             Ok(Nil) ->
               Error(path <> " changed after it was checked; it was not deleted")
             Error(_) ->
@@ -516,6 +528,15 @@ pub fn delete_verified(
               )
           }
       }
+  }
+}
+
+// A new build may have recreated even an empty directory at the original
+// path. Leave it alone and report the private name to the caller.
+fn restore(held: String, path: String) -> Result(Nil, Nil) {
+  case dir_identity(path) {
+    Ok(None) -> albedo_file.move(held, path) |> result.replace_error(Nil)
+    _ -> Error(Nil)
   }
 }
 

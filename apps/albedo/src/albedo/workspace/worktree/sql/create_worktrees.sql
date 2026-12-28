@@ -13,3 +13,8 @@ CREATE TABLE IF NOT EXISTS worktrees (
     created_by TEXT,
     created_at INTEGER NOT NULL
   ) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS agent_worktree_caches (
+  worktree TEXT PRIMARY KEY REFERENCES worktrees(id) ON DELETE CASCADE,
+  device INTEGER NOT NULL,
+  inode INTEGER NOT NULL
+) WITHOUT ROWID;

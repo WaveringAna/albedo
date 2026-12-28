@@ -189,3 +189,34 @@ func storageHint(w io.Writer) error {
 	_, err := io.WriteString(w, text.String())
 	return err
 }
+
+func newWorktrees(deps Dependencies) *cobra.Command {
+	root := &cobra.Command{Use: "worktrees", Short: "inspect managed checkouts and reclaim build caches"}
+	usage := &cobra.Command{Use: "usage", Short: "show logical file sizes by checkout", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		sizes, err := deps.Storage.WorktreeUsage(cmd.Context())
+		if err != nil {
+			return err
+		}
+		var total int64
+		for _, row := range sizes {
+			total += row.Bytes
+			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%12s  %q\n", storageSize(row.Bytes), row.ID); err != nil {
+				return err
+			}
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%12s  total\n", storageSize(total))
+		return err
+	}}
+	var preview bool
+	gc := &cobra.Command{Use: "gc", Short: "clear verified build caches in closed agent worktrees with the daemon stopped", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		report, err := deps.Storage.WorktreeGC(cmd.Context(), preview)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprint(cmd.OutOrStdout(), report)
+		return err
+	}}
+	gc.Flags().BoolVar(&preview, "dry-run", false, "show eligible bytes without removing files")
+	root.AddCommand(usage, gc)
+	return root
+}

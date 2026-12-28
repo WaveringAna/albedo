@@ -191,10 +191,13 @@ type State {
     self: Subject(Message),
     scheduling: Option(process.Pid),
     maintenance: Option(process.Pid),
+    cache_worker: Option(process.Pid),
     /// Mail arrived while a dispatcher ran; read the inbox again after it.
     mail_waiting: Bool,
     stage: Stage,
     last_state_expiry: Int,
+    last_worktree_check: Int,
+    last_worktree_sweep: Int,
   )
 }
 
@@ -281,16 +284,21 @@ fn serve(state: State, message: Message) -> actor.Next(State, a) {
 }
 
 fn handle_process_down(state: State, pid: process.Pid) -> actor.Next(State, a) {
-  case state.scheduling == Some(pid), state.maintenance == Some(pid) {
-    True, _ -> {
+  case
+    state.scheduling == Some(pid),
+    state.maintenance == Some(pid),
+    state.cache_worker == Some(pid)
+  {
+    True, _, _ -> {
       let state = State(..state, scheduling: None)
       case state.mail_waiting {
         True -> actor.continue(dispatch(state, False))
         False -> actor.continue(state)
       }
     }
-    _, True -> actor.continue(State(..state, maintenance: None))
-    False, False -> actor.continue(handle_worker_down(state, pid))
+    _, True, _ -> actor.continue(State(..state, maintenance: None))
+    _, _, True -> actor.continue(State(..state, cache_worker: None))
+    _, _, _ -> actor.continue(handle_worker_down(state, pid))
   }
 }
 
@@ -494,7 +502,7 @@ fn handle_mail_waiting(state: State) -> actor.Next(State, a) {
 }
 
 fn handle_sweep(state: State) -> actor.Next(State, a) {
-  let state = start_sweep(state)
+  let state = state |> start_sweep |> start_cache_worker
   let _timer =
     albedo_clock.send_after(state.self, sweep_interval(state.config), Sweep)
   actor.continue(state)
@@ -555,6 +563,35 @@ fn handle_session_worker_down(
       )
       holding(state, previous.id, #(previous, None))
     }
+  }
+}
+
+// A slow checkout walk must never occupy the registry's maintenance slot.
+// Monitor it independently and pass only the references it needs.
+fn start_cache_worker(state: State) -> State {
+  let now = albedo_clock.system_seconds()
+  case state.cache_worker, now - state.last_worktree_check >= 3600 {
+    None, True -> {
+      let daily = now - state.last_worktree_sweep >= 86_400
+      let home = state.config.home
+      let host = state.host
+      let owner = process.self()
+      let worker =
+        process.spawn_unlinked(fn() {
+          maintenance.clean_worktrees(host, home, now, daily, owner)
+        })
+      let _monitor = process.monitor(worker)
+      State(
+        ..state,
+        cache_worker: Some(worker),
+        last_worktree_check: now,
+        last_worktree_sweep: case daily {
+          True -> now
+          False -> state.last_worktree_sweep
+        },
+      )
+    }
+    _, _ -> state
   }
 }
 
@@ -951,8 +988,11 @@ pub fn start(
         self,
         None,
         None,
+        None,
         False,
         stage,
+        0,
+        0,
         0,
       ))
       |> actor.returning(self)

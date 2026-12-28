@@ -1,6 +1,9 @@
 //// One bounded maintenance worker per registry. Session owners decide releases.
 
+import albedo/generated/sql/workspace/worktree_sql
+import albedo/platform/bus/bus
 import albedo/platform/host/host_memory
+import albedo/workspace/worktree/artifacts
 import albedo_sdk/session_info
 
 import albedo/kernel as python
@@ -24,6 +27,7 @@ import albedo_env/log
 import albedo_file
 import albedo_process/actor_call
 import albedo_sdk/store
+import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
@@ -641,4 +645,40 @@ fn filename_extension(name: String) -> String {
 
 fn filename_rootname(name: String, extension: String) -> String {
   albedo_file.rootname_without(name, extension)
+}
+
+/// Called by the registry's independent cache worker, never by run.
+pub fn clean_worktrees(
+  host: runtime.Runtime,
+  home: String,
+  now: Int,
+  daily: Bool,
+  owner: process.Pid,
+) -> Nil {
+  let cutoff = now - 3600
+  let ledger = runtime.ledger(host)
+  let candidates = fn(target) {
+    store.reading(ledger, worktree_sql.cache_candidates(
+      db: _,
+      target: target,
+      cutoff: cutoff * 1000,
+    ))
+  }
+  let idle = fn(id) {
+    process.is_alive(owner)
+    && session.live(id) == None
+    && !bus.is_running(id)
+    && !list.any(runtime.held_kernels(host), fn(entry) { entry.0 == id })
+  }
+  let outcome = {
+    use rows <- result.try(candidates(""))
+    case rows != [] && artifacts.automatic(home, daily) {
+      False -> Ok([])
+      True -> artifacts.collect(home, candidates, idle, True, cutoff)
+    }
+  }
+  case outcome {
+    Error(reason) -> log.warning("worktree cache cleanup failed: " <> reason)
+    Ok(_) -> Nil
+  }
 }

@@ -262,6 +262,32 @@ pub fn create(
   created_by: Option(String),
   session: Option(String),
 ) -> Result(Worktree, String) {
+  create_checkout(
+    ledger,
+    providers,
+    followers,
+    origin_cwd,
+    name,
+    revision,
+    branch,
+    created_by,
+    session,
+    False,
+  )
+}
+
+fn create_checkout(
+  ledger: storage.Storage,
+  providers: List(Provider),
+  followers: List(follow.Follower),
+  origin_cwd: String,
+  name: Option(String),
+  revision: Option(String),
+  branch: Option(String),
+  created_by: Option(String),
+  session: Option(String),
+  automatic: Bool,
+) -> Result(Worktree, String) {
   use _ <- result.try(initialise(ledger))
   use _ <- result.try(case location.parse(origin_cwd) {
     Ok(location.Local(_)) -> Ok(Nil)
@@ -309,7 +335,12 @@ pub fn create(
       session: session,
       exists: contract.is_dir(path),
     )
-  case record(ledger, followers, wt, created_by) {
+  case
+    record(ledger, followers, wt, created_by, case automatic, made {
+      True, Ok(identity) -> identity
+      _, _ -> None
+    })
+  {
     Ok(Nil) -> Ok(wt)
     // The checkout is undone as `remove` would undo it, bound to the
     // directory this creation made: a workspace renamed in the meantime is
@@ -347,7 +378,7 @@ pub fn create_for_agent(
         6,
       )
   }
-  create(
+  create_checkout(
     ledger,
     providers,
     followers,
@@ -357,6 +388,7 @@ pub fn create_for_agent(
     None,
     Some(created_by),
     None,
+    True,
   )
 }
 
@@ -547,7 +579,8 @@ pub fn remove(
       <> wt.path,
     ),
   )
-  use _ <- result.try(case force, occupant(ledger, wt) {
+  use current <- result.try(occupant(ledger, wt))
+  use _ <- result.try(case force, current {
     False, Some(active_session) ->
       Error(
         "worktree "
@@ -637,7 +670,7 @@ pub fn running_occupant(
   wt: Worktree,
 ) -> Option(String) {
   use <- denied_none(ledger, "running_occupant")
-  occupant(ledger, wt)
+  occupant(ledger, wt) |> result.unwrap(None)
 }
 
 /// `None` when `ledger` may not call `function`, whose answer is an
@@ -654,9 +687,12 @@ fn denied_none(
   }
 }
 
-fn occupant(ledger: storage.Storage, wt: Worktree) -> Option(String) {
-  sessions_in(ledger, wt)
-  |> result.unwrap([])
+fn occupant(
+  ledger: storage.Storage,
+  wt: Worktree,
+) -> Result(Option(String), String) {
+  use ids <- result.map(sessions_in(ledger, wt))
+  ids
   |> list.find(bus.is_running)
   |> option.from_result
 }
@@ -742,6 +778,7 @@ fn record(
   followers: List(follow.Follower),
   wt: Worktree,
   created_by: Option(String),
+  automatic: Option(contract.Identity),
 ) -> Result(Nil, String) {
   storage.query(ledger, fn(db) {
     store.transaction(db, fn() {
@@ -760,6 +797,17 @@ fn record(
         created_by: created_by,
         created_at: albedo_clock.system_seconds(),
       ))
+      use _ <- result.try(worktree_sql.clear_agent(db:, worktree: wt.id))
+      use _ <- result.try(case automatic {
+        None -> Ok(Nil)
+        Some(identity) ->
+          worktree_sql.mark_agent(
+            db:,
+            worktree: wt.id,
+            device: identity.major,
+            inode: identity.inode,
+          )
+      })
       follow.apply(
         followers,
         follow.Context(db, origins()),

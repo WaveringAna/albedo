@@ -5,6 +5,20 @@ import gleam/option.{type Option}
 import sqlight
 
 /// Shared return type for queries in this directory:
+///   src/albedo/workspace/worktree/sql/cache_candidates.sql
+pub type CacheRow {
+  CacheRow(
+    id: String,
+    path: String,
+    repo: String,
+    name: String,
+    session: String,
+    device: Int,
+    inode: Int,
+  )
+}
+
+/// Shared return type for queries in this directory:
 ///   src/albedo/workspace/worktree/sql/all_recorded.sql
 ///   src/albedo/workspace/worktree/sql/by_repo_and_name.sql
 ///   src/albedo/workspace/worktree/sql/find_with_repo.sql
@@ -26,6 +40,17 @@ pub type WorktreeRow {
     branch: Option(String),
     session: Option(String),
   )
+}
+
+fn cache_row_decoder() -> decode.Decoder(CacheRow) {
+  use id <- decode.field(0, decode.string)
+  use path <- decode.field(1, decode.string)
+  use repo <- decode.field(2, decode.string)
+  use name <- decode.field(3, decode.string)
+  use session <- decode.field(4, decode.string)
+  use device <- decode.field(5, decode.int)
+  use inode <- decode.field(6, decode.int)
+  decode.success(CacheRow(id:, path:, repo:, name:, session:, device:, inode:))
 }
 
 fn worktree_row_decoder() -> decode.Decoder(WorktreeRow) {
@@ -91,12 +116,38 @@ pub fn by_repo_and_name(
   )
 }
 
+/// Generated from src/albedo/workspace/worktree/sql/cache_candidates.sql
+pub fn cache_candidates(
+  db db: sqlight.Connection,
+  target target: String,
+  cutoff cutoff: Int,
+) -> Result(List(CacheRow), String) {
+  albedo_sqlite.rows(
+    "SELECT w.id AS id, w.path, w.repo, w.name, w.session AS session, a.device, a.inode FROM agent_worktree_caches a JOIN worktrees w ON w.id=a.worktree JOIN sessions s ON s.id=w.session LEFT JOIN session_family f ON f.session=s.id WHERE w.kind='git' AND (w.id=@target OR @target='') AND COALESCE(f.closed_at,s.peer_closed_at) BETWEEN 1 AND @cutoff AND NOT EXISTS ( SELECT 1 FROM sessions other WHERE other.id<>s.id AND ( other.cwd=w.path OR instr(other.cwd,w.path || '/')=1 OR other.desired_workspace=w.path OR instr(other.desired_workspace,w.path || '/')=1 ) ) ORDER BY COALESCE(f.closed_at,s.peer_closed_at), w.id",
+    on: db,
+    with: [sqlight.text(target), sqlight.int(cutoff)],
+    expecting: cache_row_decoder(),
+  )
+}
+
+/// Generated from src/albedo/workspace/worktree/sql/clear_agent.sql
+pub fn clear_agent(
+  db db: sqlight.Connection,
+  worktree worktree: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "DELETE FROM agent_worktree_caches WHERE worktree=@worktree",
+    on: db,
+    with: [sqlight.text(worktree)],
+  )
+}
+
 /// Generated from src/albedo/workspace/worktree/sql/create_worktrees.sql
 pub fn create_worktrees(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/workspace/worktree/sql/create_worktrees.sql",
-      "CREATE TABLE IF NOT EXISTS worktrees (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    path TEXT NOT NULL,\n    workspace TEXT NOT NULL,\n    repo TEXT NOT NULL,\n    origin TEXT NOT NULL,\n    kind TEXT NOT NULL,\n    revision TEXT,\n    branch TEXT,\n    session TEXT,\n    created_by TEXT,\n    created_at INTEGER NOT NULL\n  ) WITHOUT ROWID;",
+      "CREATE TABLE IF NOT EXISTS worktrees (\n    id TEXT PRIMARY KEY,\n    name TEXT NOT NULL,\n    path TEXT NOT NULL,\n    workspace TEXT NOT NULL,\n    repo TEXT NOT NULL,\n    origin TEXT NOT NULL,\n    kind TEXT NOT NULL,\n    revision TEXT,\n    branch TEXT,\n    session TEXT,\n    created_by TEXT,\n    created_at INTEGER NOT NULL\n  ) WITHOUT ROWID;\nCREATE TABLE IF NOT EXISTS agent_worktree_caches (\n  worktree TEXT PRIMARY KEY REFERENCES worktrees(id) ON DELETE CASCADE,\n  device INTEGER NOT NULL,\n  inode INTEGER NOT NULL\n) WITHOUT ROWID;",
     ),
     on: db,
   )
@@ -207,6 +258,20 @@ pub fn made_from_in(
     on: db,
     with: [sqlight.text(origin)],
     expecting: decode.field(0, decode.string, decode.success),
+  )
+}
+
+/// Generated from src/albedo/workspace/worktree/sql/mark_agent.sql
+pub fn mark_agent(
+  db db: sqlight.Connection,
+  worktree worktree: String,
+  device device: Int,
+  inode inode: Int,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "INSERT INTO agent_worktree_caches(worktree,device,inode) VALUES(@worktree,@device,@inode)",
+    on: db,
+    with: [sqlight.text(worktree), sqlight.int(device), sqlight.int(inode)],
   )
 }
 

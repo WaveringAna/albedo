@@ -127,6 +127,52 @@ reconciles membership and `work` moves work-ledger items to origin on removal.
 `personas` deletes the persona heads, baselines, and definitions scoped to the
 removed workspace. Closing an agent does not remove its worktree.
 
+## Build cache cleanup
+
+Use [`albedo worktrees usage`](../cli/internal/cli/storage.go) to see logical
+file sizes by checkout, including unregistered folders. Shared blocks can make
+the space recovered smaller. Preview eligible outputs with
+`albedo worktrees gc --dry-run`. For manual cleanup, finish any external builds,
+stop the daemon and run `albedo worktrees gc`. The
+[storage helper](../apps/albedo/src/albedo/records/storage/accounting/storage_cli.gleam)
+takes the home lock before applying cleanup.
+
+The [registry](../apps/albedo/src/albedo/session/registry.gleam) monitors one
+[cache worker](../apps/albedo/src/albedo/session/registry/maintenance.gleam)
+separately so a large checkout scan cannot hold up session maintenance. It
+checks at the first sweep and daily thereafter. Between daily sweeps it checks
+hourly when eligible worktrees exist. A worktree directory total of at least 10
+GiB or less than 5 GiB free triggers an earlier pass. Set
+`ALBEDO_WORKTREE_BUDGET_GIB` in the daemon environment to change the soft
+threshold. Zero disables automatic cleanup. A pass considers all eligible
+checkouts, oldest closure first. It never removes a checkout or a branch.
+
+[Creation](../apps/albedo/src/albedo/workspace/worktree.gleam) records the
+directory identity only for automatically created agent worktrees. The
+[candidate query](../apps/albedo/src/albedo/workspace/worktree/sql/cache_candidates.sql)
+requires an attached Git agent closed for at least an hour and no other session
+pointing into the checkout. Older checkouts, explicit worktrees, deleted session
+records and jj workspaces stay untouched. The daemon skips live sessions and
+held kernels. Stop external tools before manual cleanup. Albedo cannot observe
+every process started outside the session.
+
+[Artifact discovery](../apps/albedo/src/albedo/workspace/worktree/artifacts.gleam)
+checks checkout identity, repository membership and ignored build roots beside
+tracked manifests. The
+[file checks](../apps/albedo/src/albedo/workspace/worktree/cache_files.gleam)
+recognize Gleam module caches and metadata under `_gleam_artefacts`, Cargo
+targets named by compiler dependency files and completed incremental caches
+under a tagged target. Source copies, headers and unrecognized outputs stay. A
+link, nested directory, unexpected file, unreadable entry or write within the
+last hour protects its whole cache directory.
+
+Before removing files, the worker
+[sets the directory aside](../packages/albedo_sdk/src/albedo_sdk/worktree.gleam)
+under a private name and checks its identity, contents, Git index, ignore rules
+and session eligibility again. A failed check restores the directory or reports
+where it remains. Cleanup unlinks only the inspected files and removes the empty
+directory. A subsequent build may recompile dependencies.
+
 ## Agents
 
 Agent creation accepts an existing worktree or request to create one, placing

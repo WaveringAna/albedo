@@ -1,10 +1,16 @@
 //// runs worktree detection against real jj and git repos. a stub provider
 //// can't catch a mismatch with what they really write (.jj/repo, --git-common-dir, porcelain).
 
+import albedo/generated/sql/workspace/worktree_sql
+import albedo/platform/settings/family_limits
+import albedo/records/history/conversation
+import albedo/records/storage/sessions/family
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo/workspace/local_run
 import albedo/workspace/worktree
+import albedo/workspace/worktree/artifacts
+import albedo_clock
 import albedo_env
 import albedo_ext_git/extension as git
 import albedo_ext_jj/extension as jj
@@ -12,13 +18,16 @@ import albedo_ext_work/extension as work_extension
 import albedo_ext_work/generated/sql/ledger_sql
 import albedo_ext_work/ledger as work
 import albedo_file
+import albedo_model
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/renderer
+import albedo_sdk/session_info
 import albedo_sdk/settings
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/worktree as contract
+import gleam/bit_array
 import gleam/dynamic
 import gleam/erlang/charlist
 import gleam/list
@@ -32,6 +41,7 @@ fn followers() -> List(follow.Follower) {
 
 fn new_ledger() -> store.Store {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
   let assert Ok(Nil) =
     storage.query(
       storage.new(ledger, "work", work.tables),
@@ -933,4 +943,193 @@ pub fn jj_remove_exempts_only_its_own_git_link_test() -> Nil {
     let assert Ok(True) = remove_named(ledger, repo, "linked", False)
     Nil
   })
+}
+
+pub fn collect_only_known_build_outputs_of_a_closed_agent_test() -> Nil {
+  let repo = git_repo("cache-owner")
+  let ledger = new_ledger()
+  let assert Ok(_) = family.initialise(ledger)
+  let host = storage.host(ledger)
+  let service = worktree.capability([git.provider()], [])
+  let assert Ok(wt) =
+    service.create_for_agent(host, repo, "generated", "parent")
+  let parent =
+    session_info.Info(
+      "parent",
+      "parent",
+      repo,
+      "provider",
+      "model",
+      albedo_model.Responses,
+      session_info.Idle,
+      None,
+      None,
+      None,
+      False,
+      None,
+      None,
+      None,
+    )
+  let assert Ok(_) = conversation.create(ledger, parent)
+  let assert Ok(_) =
+    conversation.create(
+      ledger,
+      session_info.Info(..parent, id: "child", cwd: wt.path),
+    )
+  let assert Ok(_) =
+    store.query(ledger, fn(db) {
+      family.link_in(
+        db,
+        "child",
+        "parent",
+        "child",
+        family_limits.Limits(settings.Limited(12), settings.Limited(3)),
+      )
+    })
+  let assert Ok(_) = service.attach_session(host, wt.id, "child")
+  let cutoff = albedo_clock.system_seconds() + 3600
+  let rows = fn(target) {
+    store.reading(ledger, worktree_sql.cache_candidates(
+      db: _,
+      target: target,
+      cutoff: cutoff * 1000,
+    ))
+  }
+  assert rows("") == Ok([])
+  let assert Ok(_) = family.close(ledger, "child")
+  let assert Ok([row]) = rows("")
+  assert store.reading(ledger, worktree_sql.cache_candidates(
+      db: _,
+      target: wt.id,
+      cutoff: 1,
+    ))
+    == Ok([])
+  let write = fn(file, text) {
+    let assert Ok(_) = albedo_file.write(wt.path <> "/" <> file, <<text:utf8>>)
+    Nil
+  }
+  write("gleam.toml", "name = \"sample\"")
+  write(".gitignore", "/build/\n/target/\n")
+  run("git", ["add", "gleam.toml", ".gitignore"], wt.path)
+  let base = "build/dev/erlang/"
+  let cache = base <> "sample/_gleam_artefacts"
+  let keep = base <> "secret/_gleam_artefacts"
+  run("mkdir", ["-p", cache, keep], wt.path)
+  let path = wt.path <> "/" <> cache
+  let assert Ok(_) =
+    albedo_file.write(path <> "/one.cache", <<3, "one":utf8, 0, 1>>)
+  let assert Ok(_) = albedo_file.write(path <> "/one.cache_meta", <<2, 0>>)
+  write(base <> "sample/handwritten.erl", "-module(handwritten).")
+  write(base <> "sample/local.mjs", "export const x = 1")
+  write(cache <> "/handwritten.erl", "-module(handwritten).")
+  write(keep <> "/two.cache", "def")
+  write(keep <> "/.env", "keep")
+  run("ln", ["-s", "sample", base <> "alias"], wt.path)
+  let run_gc = fn(apply, idle) {
+    artifacts.collect(settings.home(), rows, fn(_) { idle }, apply, cutoff)
+  }
+  let none = Ok([artifacts.Report(wt.id, 0, 0)])
+  assert run_gc(True, True) == none
+  let assert Ok(_) = albedo_file.remove(path <> "/handwritten.erl")
+  let expected = Ok([artifacts.Report(wt.id, 8, 1)])
+  assert run_gc(False, True) == expected
+  assert run_gc(True, False) == Ok([artifacts.Report(wt.id, 0, 0)])
+  let swapped = worktree_sql.CacheRow(..row, inode: row.inode + 1)
+  assert artifacts.collect(
+      settings.home(),
+      fn(_) { Ok([swapped]) },
+      fn(_) { True },
+      True,
+      cutoff,
+    )
+    == Ok([artifacts.Report(wt.id, 0, 0)])
+  run("git", ["add", "-f", cache <> "/one.cache"], wt.path)
+  assert run_gc(True, True) == Ok([artifacts.Report(wt.id, 0, 0)])
+  run("git", ["rm", "--cached", cache <> "/one.cache"], wt.path)
+  // Race the real rename, without sleeping. The candidate lookup observes
+  // the missing original only while the private directory is held.
+  let race = fn(change) {
+    let changed = fn(target) {
+      case contract.is_dir(path) {
+        False -> change()
+        True -> Nil
+      }
+      rows(target)
+    }
+    let assert Error(_) =
+      artifacts.collect(settings.home(), changed, fn(_) { True }, True, cutoff)
+    assert albedo_file.read(path <> "/one.cache") == Ok(<<3, "one":utf8, 0, 1>>)
+    assert contract.set_aside(path) == Ok([])
+  }
+  race(fn() {
+    let assert Ok(_) = service.attach_session(host, wt.id, "parent")
+    Nil
+  })
+  let assert Ok(_) = service.attach_session(host, wt.id, "child")
+  let blob = run("git", ["rev-parse", "HEAD:sub/keep"], wt.path) |> string.trim
+  race(fn() {
+    run(
+      "git",
+      [
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "100644," <> blob <> "," <> cache <> "/one.cache",
+      ],
+      wt.path,
+    )
+    Nil
+  })
+  run(
+    "git",
+    ["update-index", "--force-remove", "--", cache <> "/one.cache"],
+    wt.path,
+  )
+  let rebuild = fn(target) {
+    case contract.is_dir(path) {
+      True -> Nil
+      False -> {
+        run("mkdir", [cache], wt.path)
+        Nil
+      }
+    }
+    rows(target)
+  }
+  let assert Error(_) =
+    artifacts.collect(settings.home(), rebuild, fn(_) { True }, True, cutoff)
+  let assert Ok([held]) = contract.set_aside(path)
+  assert contract.is_file(held <> "/one.cache")
+  let assert Ok(_) = albedo_file.delete_directory(path)
+  let assert Ok(_) = albedo_file.move(held, path)
+  assert run_gc(True, True) == expected
+  assert contract.is_file(wt.path <> "/" <> base <> "sample/handwritten.erl")
+  assert contract.is_file(wt.path <> "/" <> base <> "sample/local.mjs")
+  assert !contract.is_dir(wt.path <> "/" <> cache)
+  assert contract.is_file(wt.path <> "/" <> keep <> "/.env")
+  assert contract.is_file(wt.path <> "/gleam.toml")
+  assert run_gc(True, True) == Ok([artifacts.Report(wt.id, 0, 0)])
+  write("Cargo.toml", "[package]")
+  run("git", ["add", "Cargo.toml"], wt.path)
+  run("mkdir", ["-p", "target/debug/deps"], wt.path)
+  let binary = "target/debug/deps/sample-1234567890abcdef"
+  write(binary, "executable")
+  write(binary <> ".d", "deps")
+  assert run_gc(True, True) == Ok([artifacts.Report(wt.id, 0, 0)])
+  write("target/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55")
+  // A tag and a plausible pair of file names alone are insufficient.
+  assert run_gc(True, True) == none
+  let target = wt.path <> "/" <> binary
+  let dep_info = target <> ".d: src/main.rs\n\n" <> target <> ": src/main.rs\n"
+  write(binary <> ".d", dep_info)
+  assert run_gc(True, True) == none
+  let assert Ok(_) = albedo_file.write(target, <<127, "ELF":utf8, 1, 2>>)
+  write("target/debug/deps/custom.bin", "private")
+  assert run_gc(True, True) == none
+  let assert Ok(_) =
+    albedo_file.remove(wt.path <> "/target/debug/deps/custom.bin")
+  let size = 6 + bit_array.byte_size(<<dep_info:utf8>>)
+  assert run_gc(True, True) == Ok([artifacts.Report(wt.id, size, 1)])
+  assert !contract.is_dir(wt.path <> "/target/debug/deps")
+  let assert Ok(True) = service.remove(host, repo, wt.id, True)
+  Nil
 }

@@ -308,3 +308,25 @@ with sqlite3.connect(sys.argv[1]) as db:
 	}
 	helper.close()
 }
+
+func TestWorktreeUsageKeepsSeparateCheckoutsAndSkipsLinks(t *testing.T) {
+	t.Parallel()
+	service := Service{Home: t.TempDir()}
+	root := filepath.Join(service.Home, "wt", "repo")
+	for _, name := range []string{"one", "two"} {
+		dir := filepath.Join(root, name, "nested")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "data"), []byte(name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(root, filepath.Join(root, "one", "link")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.WorktreeUsage(t.Context())
+	if err != nil || !slices.Equal(got, []WorktreeSize{{"repo/one", 3}, {"repo/two", 3}}) {
+		t.Fatalf("usage %v: %v", got, err)
+	}
+}

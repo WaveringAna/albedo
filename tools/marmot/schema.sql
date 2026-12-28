@@ -4,6 +4,11 @@ CREATE TABLE agent_conversations(
   conversation TEXT NOT NULL,
   token TEXT NOT NULL
 , through INTEGER, used INTEGER, size INTEGER);
+CREATE TABLE agent_worktree_caches (
+  worktree TEXT PRIMARY KEY REFERENCES worktrees(id) ON DELETE CASCADE,
+  device INTEGER NOT NULL,
+  inode INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE artifact_errors (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  artifact TEXT NOT NULL,
