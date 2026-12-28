@@ -697,7 +697,7 @@ fn refuse(state: State, message: Message) -> Nil {
 fn closed_health(stage: Stage) -> String {
   case stage {
     Closing -> "daemon_stopping"
-    _ -> "daemon_unavailable"
+    Open | Orphaned -> "daemon_unavailable"
   }
 }
 

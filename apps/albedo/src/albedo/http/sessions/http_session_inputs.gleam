@@ -549,7 +549,7 @@ fn input_decision_response(
   case outcome.receipt.status {
     operations.Accepted ->
       sdk_http_api.reply(outcome.receipt.http_status, http_wire.input(outcome))
-    _ ->
+    operations.Rejected ->
       sdk_http_api.problem(
         outcome.receipt.http_status,
         rejection_failure(outcome.receipt),
@@ -597,7 +597,6 @@ pub fn cancel(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -659,10 +658,8 @@ pub fn hold(
   registry: Subject(Message),
   id: String,
   input_id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use worker <- result.try(waiting_input(registry, id, input_id))
     use _ <- result.try(
       session.hold_input(worker, input_id) |> result.map_error(refusal.failure),

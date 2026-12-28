@@ -277,9 +277,29 @@ fn job_error(failure: ledger.Failure) -> wire.ExportJobError {
     _ -> #(None, None)
   }
   wire.ExportJobError(
-    code: ledger.failure_code(failure)
-      |> wire.export_job_error_code_from_string
-      |> result.unwrap(wire.ExportJobErrorCodeInternal),
+    code: case failure {
+      ledger.DownloadStopped -> wire.ExportJobErrorCodeDownloadStopped
+      ledger.DownloadRefused -> wire.ExportJobErrorCodeDownloadRefused
+      ledger.DownloadDamaged -> wire.ExportJobErrorCodeDownloadDamaged
+      ledger.DiskFull(..) -> wire.ExportJobErrorCodeDiskFull
+      ledger.ModelUnwritable -> wire.ExportJobErrorCodeModelUnwritable
+      ledger.RouteUnusable -> wire.ExportJobErrorCodeRouteUnusable
+      ledger.RunnerMissing -> wire.ExportJobErrorCodeRunnerMissing
+      ledger.ModelUnusable -> wire.ExportJobErrorCodeModelUnusable
+      ledger.WorkerFailed -> wire.ExportJobErrorCodeWorkerFailed
+      ledger.WorkerTimeout -> wire.ExportJobErrorCodeWorkerTimeout
+      ledger.WorkerInvalidReply -> wire.ExportJobErrorCodeWorkerInvalidReply
+      ledger.TooLarge -> wire.ExportJobErrorCodeTooLarge
+      ledger.KnownSecretSurvived -> wire.ExportJobErrorCodeKnownSecretSurvived
+      ledger.KeyCollision -> wire.ExportJobErrorCodeKeyCollision
+      ledger.SourceUnreadable -> wire.ExportJobErrorCodeSourceUnreadable
+      ledger.CredentialsUnreadable ->
+        wire.ExportJobErrorCodeCredentialsUnreadable
+      ledger.StorageFailed -> wire.ExportJobErrorCodeStorageFailed
+      ledger.Interrupted -> wire.ExportJobErrorCodeInterrupted
+      ledger.TraceTooLarge -> wire.ExportJobErrorCodeTraceTooLarge
+      ledger.Internal -> wire.ExportJobErrorCodeInternal
+    },
     detail: ledger.failure_detail(failure),
     bytes_needed: needed,
     bytes_free: free,

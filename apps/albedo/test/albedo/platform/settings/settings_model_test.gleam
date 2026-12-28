@@ -170,8 +170,22 @@ fn revision(home: String, group: String) -> Int {
   dict.get(revisions(home), group) |> result.unwrap(0)
 }
 
+fn modeled_group(name: String) -> settings.Group {
+  case name {
+    "ui" -> settings.UI
+    "models" -> settings.Models
+    "providers" -> settings.Providers
+    "extensions" -> settings.Extensions
+    _ -> panic as name
+  }
+}
+
 fn etag(home: String, group: String) -> Result(String, Nil) {
-  case settings.observe_group(home, group, [], None, fn(_) { True }) {
+  case
+    settings.observe_group(home, Some(modeled_group(group)), [], None, fn(_) {
+      True
+    })
+  {
     Ok(settings.GroupSnapshot(value, Some(etag))) -> {
       list.each(secrets, fn(secret) {
         assert !string.contains(albedo_json.encode(value), secret)
@@ -189,11 +203,12 @@ fn patch(
   etag: String,
   body: String,
 ) -> Result(settings.Publication, settings.Refusal) {
+  let assert Ok(value) = albedo_json.decode(<<body:utf8>>)
   settings.patch_group(
     home,
-    group,
+    modeled_group(group),
     etag,
-    body,
+    value,
     ["openai", "bedrock"],
     [],
     fn(_) { Ok(dict.new()) },
@@ -445,7 +460,9 @@ fn keys(home: String, model: Model, described: String) -> Nil {
     [_, ..] -> Nil
     [] -> {
       let assert Ok(settings.GroupSnapshot(value, _)) =
-        settings.observe_group(home, "providers", [], None, fn(_) { True })
+        settings.observe_group(home, Some(settings.Providers), [], None, fn(_) {
+          True
+        })
       let projected =
         decode.run(value, decode.at(["profiles", "z", "has_key"], decode.bool))
         |> option.from_result
@@ -693,7 +710,9 @@ pub fn a_legacy_flat_provider_survives_a_save_test() -> Nil {
   write(home, "creds.json", "{}")
   let has_key = fn() {
     let assert Ok(settings.GroupSnapshot(value, Some(etag))) =
-      settings.observe_group(home, "providers", [], None, fn(_) { True })
+      settings.observe_group(home, Some(settings.Providers), [], None, fn(_) {
+        True
+      })
     assert !string.contains(albedo_json.encode(value), "legacy-secret")
     #(
       decode.run(
@@ -800,12 +819,12 @@ pub fn an_interrupted_publication_is_finished_by_the_next_read_test() -> Nil {
   let _ = file_delete(home <> "/picker.json")
   let assert True = make_dir(home <> "/picker.json") == ok()
   let assert Error(#(503, "settings_unavailable", detail)) =
-    settings.observe_group(home, "ui", [], None, fn(_) { True })
+    settings.observe_group(home, Some(settings.UI), [], None, fn(_) { True })
   assert string.contains(detail, "write picker.json failed (") as detail
   assert read_file(journal) == Ok(record)
   let _ = del_dir_r(home <> "/picker.json")
   let assert Ok(_) =
-    settings.observe_group(home, "ui", [], None, fn(_) { True })
+    settings.observe_group(home, Some(settings.UI), [], None, fn(_) { True })
   assert result.is_error(read_file(journal))
   assert field(home, "picker.json", ["thinking"], decode.bool) == Ok(False)
   assert revision(home, "ui") == 1
@@ -820,11 +839,13 @@ pub fn an_unchanged_extensions_patch_still_publishes_its_defaults_test() -> Nil 
   let published = process.new_subject()
   let disable = fn() {
     let assert Ok(etag) = etag(home, "extensions")
+    let assert Ok(value) =
+      albedo_json.decode(<<"{\"defaults\":{\"skills\":false}}":utf8>>)
     settings.patch_group(
       home,
-      "extensions",
+      settings.Extensions,
       etag,
-      "{\"defaults\":{\"skills\":false}}",
+      value,
       [],
       [],
       fn(_) { Ok(dict.new()) },

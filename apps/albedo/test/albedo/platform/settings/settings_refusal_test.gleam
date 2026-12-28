@@ -4,7 +4,9 @@
 
 import albedo/platform/settings/composition
 import albedo/platform/settings/live_output
-import albedo/platform/settings/settings
+import albedo/platform/settings/settings.{
+  Capabilities, DeclaredSettings, Extensions, MCP, Models, Providers, UI,
+}
 import albedo_env
 import albedo_ext_mcp
 import albedo_ext_mcp/servers/servers
@@ -75,67 +77,67 @@ const scorer =
 
 /// A patch to one group and the refusal it must answer.
 type Case {
-  Case(group: String, patch: String, refusal: settings.Refusal)
+  Case(group: settings.Group, patch: String, refusal: settings.Refusal)
 }
 
 pub fn malformed_patches_answer_their_refusal_test() -> Nil {
   [
-    Case("ui", "{\"tools\": 1}", invalid),
-    Case("ui", "{\"web_allow\": \"a\"}", invalid),
-    Case("ui", "{\"live_output\": \"fast\"}", invalid),
-    Case("ui", "{\"live_output\": null}", invalid),
-    Case("ui", "[1]", invalid),
-    Case("models", "{\"raised_caps\": [1]}", unpublished),
-    Case("models", "{\"raised_caps\": {\"m\": 1}, \"compact_at\": 3}", invalid),
-    Case("models", "{\"compact_at\": {\"m\": 0}}", invalid),
-    Case("extensions", "{\"defaults\": null}", unpublished),
-    Case("extensions", "{\"defaults\": {\"z\": \"yes\"}}", invalid),
-    Case("extensions", "{\"defaults\": {\"conflict\": true}}", #(
+    Case(UI, "{\"tools\": 1}", invalid),
+    Case(UI, "{\"web_allow\": \"a\"}", invalid),
+    Case(UI, "{\"live_output\": \"fast\"}", invalid),
+    Case(UI, "{\"live_output\": null}", invalid),
+    Case(UI, "[1]", invalid),
+    Case(Models, "{\"raised_caps\": [1]}", unpublished),
+    Case(Models, "{\"raised_caps\": {\"m\": 1}, \"compact_at\": 3}", invalid),
+    Case(Models, "{\"compact_at\": {\"m\": 0}}", invalid),
+    Case(Extensions, "{\"defaults\": null}", unpublished),
+    Case(Extensions, "{\"defaults\": {\"z\": \"yes\"}}", invalid),
+    Case(Extensions, "{\"defaults\": {\"conflict\": true}}", #(
       400,
       "selection_conflict",
       "choose one",
     )),
-    Case("extension_settings", "{}", #(
+    Case(DeclaredSettings, "{}", #(
       400,
       "invalid_request",
       "Include a values object with the settings to change, grouped by section name.",
     )),
-    Case("capabilities", "{\"choices\": \"changed\"}", #(
+    Case(Capabilities, "{\"choices\": \"changed\"}", #(
       409,
       "catalog_changed",
       "catalog changed",
     )),
-    Case("capabilities", "{\"choices\": \"long\"}", invalid),
-    Case("capabilities", "{\"choices\": \"big\"}", #(
+    Case(Capabilities, "{\"choices\": \"long\"}", invalid),
+    Case(Capabilities, "{\"choices\": \"big\"}", #(
       409,
       "settings_capacity",
       "capability preferences exceed their saved byte limit",
     )),
-    Case("providers", "{\"profiles\": [1]}", unpublished),
-    Case("providers", "{\"profiles\": {\"b\": {\"nope\": 1}}}", invalid),
-    Case("providers", "{\"profiles\": {\"b\": {\"effort\": \"\"}}}", invalid),
-    Case("providers", "{\"renames\": {\"a\": \"z\", \"b\": \"z\"}}", #(
+    Case(Providers, "{\"profiles\": [1]}", unpublished),
+    Case(Providers, "{\"profiles\": {\"b\": {\"nope\": 1}}}", invalid),
+    Case(Providers, "{\"profiles\": {\"b\": {\"effort\": \"\"}}}", invalid),
+    Case(Providers, "{\"renames\": {\"a\": \"z\", \"b\": \"z\"}}", #(
       400,
       "invalid_request",
       "two profiles cannot take one name",
     )),
-    Case("providers", "{\"renames\": {\"q\": \"z\"}}", #(
+    Case(Providers, "{\"renames\": {\"q\": \"z\"}}", #(
       409,
       "unknown_profile",
       "no profile is named q",
     )),
-    Case("providers", "{\"renames\": {\"q\": 7, \"a\": \"b\"}}", #(
+    Case(Providers, "{\"renames\": {\"q\": 7, \"a\": \"b\"}}", #(
       409,
       "profile_exists",
       "a profile is already named b",
     )),
-    Case("providers", "{\"default_profile\": \"zz\"}", #(
+    Case(Providers, "{\"default_profile\": \"zz\"}", #(
       409,
       "invalid_default_profile",
       "replace or clear the selected profile",
     )),
     Case(
-      "providers",
+      Providers,
       "{\"profiles\": {\"lines\": "
         <> scorer
         <> "}, \"default_profile\": \"lines\"}",
@@ -145,18 +147,18 @@ pub fn malformed_patches_answer_their_refusal_test() -> Nil {
         "lines cannot chat, so it cannot be the default",
       ),
     ),
-    Case("providers", "{\"profiles\": {\"a\": " <> scorer <> "}}", #(
+    Case(Providers, "{\"profiles\": {\"a\": " <> scorer <> "}}", #(
       409,
       "invalid_default_profile",
       "a cannot chat, so it cannot be the default",
     )),
-    Case("providers", "{\"profiles\": {\"b\": {\"account_ids\": []}}}", #(
+    Case(Providers, "{\"profiles\": {\"b\": {\"account_ids\": []}}}", #(
       400,
       "invalid_request",
       "account_ids must contain at least one account ID. Send null to clear the list.",
     )),
     Case(
-      "providers",
+      Providers,
       "{\"profiles\": {\"b\": {\"account_id\": \"k1\", \"account_ids\": [\"k1\"]}}}",
       #(
         400,
@@ -164,18 +166,18 @@ pub fn malformed_patches_answer_their_refusal_test() -> Nil {
         "Set account_id to null when selecting an account rotation.",
       ),
     ),
-    Case("providers", "{\"profiles\": {\"b\": {\"account_id\": \"zz\"}}}", #(
+    Case(Providers, "{\"profiles\": {\"b\": {\"account_id\": \"zz\"}}}", #(
       400,
       "account_unknown",
       "Account does not belong to this provider",
     )),
     Case(
-      "providers",
+      Providers,
       "{\"profiles\": {\"n\": {\"extension\": \"nothere\", \"model\": \"q\"}}}",
       #(400, "provider_unknown", "Provider extension is not installed"),
     ),
     Case(
-      "providers",
+      Providers,
       "{\"profiles\": {\"c\": {\"extension\": \"openai\", \"endpoint\": \"http://127.0.0.1:1/v1\", \"account_id\": \"k1\"}}}",
       #(
         400,
@@ -183,24 +185,24 @@ pub fn malformed_patches_answer_their_refusal_test() -> Nil {
         "Clear the API key before selecting accounts",
       ),
     ),
-    Case("mcp", "{\"definitions\": null}", unpublished),
+    Case(MCP, "{\"definitions\": null}", unpublished),
     Case(
-      "mcp",
+      MCP,
       "{\"definitions\": {\"invalid\": {\"transport\": \"stdio\", \"command\": \"x\"}}, \"validate_connection\": false}",
       invalid,
     ),
     Case(
-      "mcp",
+      MCP,
       "{\"definitions\": {\"n\": {\"transport\": \"stdio\", \"command\": \"x\", \"secrets\": {\"bearer_token\": \"t\"}}}, \"validate_connection\": false}",
       invalid,
     ),
     Case(
-      "mcp",
+      MCP,
       "{\"definitions\": {\"local\": {\"environment\": {\"S\": {\"source\": \"literal\", \"value\": \"v\"}}, \"secrets\": {\"environment\": {\"S\": \"s\"}}}}, \"validate_connection\": false}",
       invalid,
     ),
     Case(
-      "mcp",
+      MCP,
       "{\"definitions\": {\"mutate\": {\"transport\": \"http\", \"url\": \"https://x.test\"}}}",
       #(
         412,
@@ -215,6 +217,26 @@ pub fn malformed_patches_answer_their_refusal_test() -> Nil {
     #(case_.group, case_.patch, patch(home, case_.group, etag, case_.patch))
     |> should_equal(#(case_.group, case_.patch, Error(case_.refusal)))
   })
+}
+
+/// A crashing extension refuses publication during validation or the unlocked probe.
+pub fn crashing_mcp_callbacks_leave_the_group_unchanged_test() -> Nil {
+  use home <- with_home
+  let owner = servers(home)
+  let assert Ok(tag) = etag(home, MCP)
+  let body =
+    "{\"definitions\": {\"new\": {\"transport\": \"stdio\", \"command\": \"x\"}}}"
+  use broken <- list.each([
+    extension.McpServers(..owner, validate: fn(_, _, _) {
+      panic as "invalid extension state"
+    }),
+    extension.McpServers(..owner, check: fn(_, _, _) {
+      panic as "extension check failed"
+    }),
+  ])
+  assert patch_with(home, MCP, tag, body, Some(broken))
+    == Error(#(503, "settings_unavailable", "MCP settings are unavailable"))
+  assert etag(home, MCP) == Ok(tag)
 }
 
 /// A server named for each failure kind its check can report, with the code
@@ -235,12 +257,11 @@ const kinds = [
 pub fn a_server_that_fails_its_check_is_refused_for_its_kind_test() -> Nil {
   use #(name, _, code) <- list.each(kinds)
   use home <- with_home
-  let assert Ok(etag) = etag(home, "mcp")
-  let before =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+  let assert Ok(etag) = etag(home, MCP)
+  let before = observe(home, MCP)
   patch(
     home,
-    "mcp",
+    MCP,
     etag,
     "{\"definitions\": {\""
       <> name
@@ -255,7 +276,7 @@ pub fn a_server_that_fails_its_check_is_refused_for_its_kind_test() -> Nil {
         <> "' failed its connection check, so nothing was saved: why",
     )),
   )
-  settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+  observe(home, MCP)
   |> should_equal(before)
 }
 
@@ -265,31 +286,31 @@ pub fn live_output_reads_capped_until_chosen_test() -> Nil {
   use home <- with_home
   let mode = fn() {
     let assert Ok(settings.GroupSnapshot(value, _)) =
-      settings.observe_group(home, "ui", [], None, fn(_) { True })
+      settings.observe_group(home, Some(UI), [], None, fn(_) { True })
     let assert Ok(mode) =
       decode.run(value, decode.at(["live_output"], decode.string))
     mode
   }
   mode() |> should.equal("capped")
-  let assert Ok(etag) = etag(home, "ui")
-  let assert Ok(_) = patch(home, "ui", etag, "{\"live_output\": \"off\"}")
+  let assert Ok(etag) = etag(home, UI)
+  let assert Ok(_) = patch(home, UI, etag, "{\"live_output\": \"off\"}")
   mode() |> should.equal("off")
   live_output.default(home) |> should.equal(live_output.Off)
 }
 
 pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
   use home <- with_home
-  let assert Ok(etag) = etag(home, "mcp")
+  let assert Ok(etag) = etag(home, MCP)
   let created =
     patch(
       home,
-      "mcp",
+      MCP,
       etag,
       "{\"definitions\": {\"sock\": {\"transport\": \"socket\", \"socket\": \"/tmp/mcp.sock\", \"channel\": true}}, \"validate_connection\": false}",
     )
   created |> should.be_ok
   let assert Ok(settings.GroupSnapshot(value, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+    observe(home, MCP)
   decode.run(
     value,
     decode.at(["definitions", "sock", "transport"], decode.string),
@@ -302,40 +323,38 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
 
   patch(
     home,
-    "mcp",
+    MCP,
     next_etag,
     "{\"definitions\": {\"sock\": {\"enabled\": false}}, \"validate_connection\": false}",
   )
   |> should.be_ok
   let assert Ok(settings.GroupSnapshot(value, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+    observe(home, MCP)
   decode.run(value, decode.at(["definitions", "sock", "enabled"], decode.bool))
   |> should.equal(Ok(False))
 
   let assert Ok(_) =
     patch(
       home,
-      "mcp",
+      MCP,
       next_etag,
       "{\"definitions\": {\"sock\": {\"transport\": \"http\", \"socket\": null, \"url\": \"https://example.test/mcp\"}}, \"validate_connection\": false}",
     )
-  let assert Ok(settings.GroupSnapshot(_, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+  let assert Ok(settings.GroupSnapshot(_, Some(next_etag))) = observe(home, MCP)
   let assert Ok(_) =
     patch(
       home,
-      "mcp",
+      MCP,
       next_etag,
       "{\"definitions\": {\"sock\": {\"transport\": \"stdio\", \"socket\": null, \"url\": null, \"command\": \"echo\", \"arguments\": [\"hi\"]}}, \"validate_connection\": false}",
     )
   // Back to a socket, as a form does: it clears the command and sends the
   // empty argument list it has.
-  let assert Ok(settings.GroupSnapshot(_, Some(next_etag))) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+  let assert Ok(settings.GroupSnapshot(_, Some(next_etag))) = observe(home, MCP)
   let assert Ok(_) =
     patch(
       home,
-      "mcp",
+      MCP,
       next_etag,
       "{\"definitions\": {\"sock\": {\"transport\": \"socket\", \"socket\": \"/tmp/mcp.sock\", \"command\": null, \"arguments\": []}}, \"validate_connection\": false}",
     )
@@ -344,17 +363,17 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
 
 pub fn protocol_pins_are_refused_for_non_oauth_transports_test() -> Nil {
   use home <- with_home
-  let assert Ok(etag) = etag(home, "mcp")
+  let assert Ok(etag) = etag(home, MCP)
   patch(
     home,
-    "mcp",
+    MCP,
     etag,
     "{\"definitions\": {\"local\": {\"protocol_version\": \"2025-03-26\"}}, \"validate_connection\": false}",
   )
   |> should_equal(Error(invalid))
   patch(
     home,
-    "mcp",
+    MCP,
     etag,
     "{\"definitions\": {\"web\": {\"oauth\": false, \"protocol_version\": \"2025-03-26\"}}, \"validate_connection\": false}",
   )
@@ -365,16 +384,16 @@ pub fn missing_mcp_owner_leaves_malformed_server_settings_opaque_test() -> Nil {
   use home <- with_home
   let assert Ok(before) = composition.composition_revision(home, None)
   let assert Ok(settings.GroupSnapshot(_, Some(tag))) =
-    settings.observe_group(home, "capabilities", [], None, fn(_) { True })
+    settings.observe_group(home, Some(Capabilities), [], None, fn(_) { True })
   let broken =
     string.replace(extensions, "\"type\": \"http\"", "\"enabled\": \"oops\"")
   write(home, "extensions.json", broken)
   let assert Error(_) =
     composition.composition_revision(home, Some(servers(home)))
   composition.composition_revision(home, None) |> should.equal(Ok(before))
-  let assert Ok(_) = patch_with(home, "capabilities", tag, "{}", None)
+  let assert Ok(_) = patch_with(home, Capabilities, tag, "{}", None)
   let assert Ok(_) =
-    settings.observe_group(home, "extensions", [], None, fn(_) { True })
+    settings.observe_group(home, Some(Extensions), [], None, fn(_) { True })
   let assert Error(_) =
     composition.composition_revision(home, Some(servers(home)))
   Nil
@@ -392,8 +411,7 @@ pub fn a_server_without_a_ceiling_keeps_none_through_an_edit_test() -> Nil {
     "extensions.json",
     "{\"mcp\": {\"servers\": {\"local\": {\"type\": \"stdio\", \"command\": \"echo\", \"env\": {}, \"headers\": {}}}}}",
   )
-  let assert Ok(settings.GroupSnapshot(value, _)) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+  let assert Ok(settings.GroupSnapshot(value, _)) = observe(home, MCP)
   decode.run(
     value,
     decode.at(
@@ -417,11 +435,11 @@ pub fn a_server_without_a_ceiling_keeps_none_through_an_edit_test() -> Nil {
 
 /// Patches the saved "local" server with `fields`.
 fn edit_local(home: String, fields: String) -> Nil {
-  let assert Ok(current) = etag(home, "mcp")
+  let assert Ok(current) = etag(home, MCP)
   let assert Ok(_) =
     patch(
       home,
-      "mcp",
+      MCP,
       current,
       "{\"definitions\": {\"local\": "
         <> fields
@@ -451,10 +469,7 @@ fn fingerprint(server: Dynamic) -> String {
 pub fn a_pinned_protocol_version_is_saved_shown_and_removed_test() -> Nil {
   use home <- with_home
   let shown = fn() {
-    let assert Ok(settings.GroupSnapshot(value, _)) =
-      settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) {
-        True
-      })
+    let assert Ok(settings.GroupSnapshot(value, _)) = observe(home, MCP)
     decode.run(
       value,
       decode.at(
@@ -514,8 +529,7 @@ pub fn a_configured_client_keeps_its_shape_through_other_edits_test() -> Nil {
   let issuer = "https://auth.example"
   set_client(home, "{\"client_id\": \"cid\", \"issuer\": \"" <> issuer <> "\"}")
   assert client_field(web_secrets(home), "issuer") == Ok(issuer)
-  let assert Ok(settings.GroupSnapshot(value, _)) =
-    settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
+  let assert Ok(settings.GroupSnapshot(value, _)) = observe(home, MCP)
   assert decode.run(
       value,
       decode.at(["definitions", "web", "auth", "client_issuer"], decode.string),
@@ -537,11 +551,11 @@ fn client_keys(secrets: Dynamic) -> List(String) {
 }
 
 fn edit_web(home: String, fields: String) -> Nil {
-  let assert Ok(etag) = etag(home, "mcp")
+  let assert Ok(etag) = etag(home, MCP)
   let assert Ok(_) =
     patch(
       home,
-      "mcp",
+      MCP,
       etag,
       "{\"definitions\": {\"web\": "
         <> fields
@@ -580,7 +594,7 @@ fn client_field(secrets: Dynamic, key: String) -> Result(String, Nil) {
 
 pub fn preconditions_and_store_failures_answer_their_refusal_test() -> Nil {
   use home <- with_home
-  patch(home, "ui", "", "{\"tools\": true}")
+  patch(home, UI, "", "{\"tools\": true}")
   |> should_equal(
     Error(#(
       428,
@@ -588,7 +602,7 @@ pub fn preconditions_and_store_failures_answer_their_refusal_test() -> Nil {
       "If-Match is required. Read this settings group and send its current ETag with the change.",
     )),
   )
-  patch(home, "ui", "\"stale\"", "{\"tools\": true}")
+  patch(home, UI, "\"stale\"", "{\"tools\": true}")
   |> should_equal(
     Error(#(
       412,
@@ -597,10 +611,10 @@ pub fn preconditions_and_store_failures_answer_their_refusal_test() -> Nil {
     )),
   )
   let assert Ok(settings.GroupSnapshot(_, Some(etag))) =
-    settings.observe_group(home, "mcp", [], None, fn(_) { True })
+    settings.observe_group(home, Some(MCP), [], None, fn(_) { True })
   patch_with(
     home,
-    "mcp",
+    MCP,
     etag,
     "{\"definitions\": {\"n\": {\"transport\": \"stdio\", \"command\": \"x\"}}}",
     None,
@@ -609,7 +623,7 @@ pub fn preconditions_and_store_failures_answer_their_refusal_test() -> Nil {
     Error(#(503, "mcp_unavailable", "no installed extension checks MCP servers")),
   )
   write(home, ".settings-recovery", "junk")
-  patch(home, "ui", etag, "{}")
+  patch(home, UI, etag, "{}")
   |> should_equal(
     Error(#(
       503,
@@ -637,8 +651,8 @@ pub fn a_profile_of_a_removed_extension_blocks_no_other_edit_test() -> Nil {
     "Provider extension is not installed",
   )
   let edit = fn(patch_text) {
-    let assert Ok(tag) = etag(home, "providers")
-    patch(home, "providers", tag, patch_text)
+    let assert Ok(tag) = etag(home, Providers)
+    patch(home, Providers, tag, patch_text)
   }
   edit("{\"profiles\": {\"b\": {\"model\": \"g\"}}}") |> should_equal(Ok(""))
   saved(home, "config.json", ["providers", "b", "model"])
@@ -685,8 +699,8 @@ pub fn a_profile_of_a_missing_account_blocks_no_other_edit_test() -> Nil {
     "Account does not belong to this provider",
   )
   let edit = fn(patch_text) {
-    let assert Ok(tag) = etag(home, "providers")
-    patch(home, "providers", tag, patch_text)
+    let assert Ok(tag) = etag(home, Providers)
+    patch(home, Providers, tag, patch_text)
   }
   let field = fn(name, key) {
     saved(home, "config.json", ["providers", name, key])
@@ -730,11 +744,11 @@ pub fn invalid_saved_overrides_do_not_block_other_settings_test() -> Nil {
     "extensions.json",
     "{\"compactAt\":{\"old\":0,\"current\":8192},\"raisedCaps\":{\"old\":\"true\"}}",
   )
-  let assert Ok(tag) = etag(home, "models")
+  let assert Ok(tag) = etag(home, Models)
   let assert Ok(_) =
-    patch(home, "models", tag, "{\"raised_caps\":{\"current\":true}}")
+    patch(home, Models, tag, "{\"raised_caps\":{\"current\":true}}")
   let assert Ok(settings.GroupSnapshot(models, _)) =
-    settings.observe_group(home, "models", [], None, fn(_) { True })
+    settings.observe_group(home, Some(Models), [], None, fn(_) { True })
   assert models
     == parsed(
       "{\"compact_at\":{\"current\":8192},\"raised_caps\":{\"current\":true}}",
@@ -752,11 +766,11 @@ pub fn invalid_saved_overrides_do_not_block_other_settings_test() -> Nil {
       "\"b\": {\"imageEdge\":0, \"effort\":false, ",
     ),
   )
-  let assert Ok(tag) = etag(home, "providers")
+  let assert Ok(tag) = etag(home, Providers)
   let assert Ok(_) =
-    patch(home, "providers", tag, "{\"profiles\":{\"a\":{\"model\":\"g\"}}}")
+    patch(home, Providers, tag, "{\"profiles\":{\"a\":{\"model\":\"g\"}}}")
   let assert Ok(settings.GroupSnapshot(providers, _)) =
-    settings.observe_group(home, "providers", [], None, fn(_) { True })
+    settings.observe_group(home, Some(Providers), [], None, fn(_) { True })
   list.each(["image_edge", "effort"], fn(field) {
     assert decode.run(
         providers,
@@ -778,8 +792,8 @@ pub fn a_profile_patch_keeps_its_agent_test() -> Nil {
     "config.json",
     string.replace(config, "\"b\": {", "\"b\": {\"agent\": " <> agent <> ", "),
   )
-  let assert Ok(tag) = etag(home, "providers")
-  patch(home, "providers", tag, "{\"profiles\": {\"b\": {\"model\": \"g\"}}}")
+  let assert Ok(tag) = etag(home, Providers)
+  patch(home, Providers, tag, "{\"profiles\": {\"b\": {\"model\": \"g\"}}}")
   |> should_equal(Ok(""))
   saved(home, "config.json", ["providers", "b", "model"])
   |> should_equal(dynamic.string("g"))
@@ -912,10 +926,10 @@ pub fn a_profile_patch_refuses_an_agent_it_cannot_save_test() -> Nil {
 /// profile when it is renamed.
 pub fn an_agent_fallback_follows_its_profile_test() -> Nil {
   use home <- with_home
-  let assert Ok(tag) = etag(home, "providers")
+  let assert Ok(tag) = etag(home, Providers)
   patch(
     home,
-    "providers",
+    Providers,
     tag,
     "{\"profiles\": {
       \"n\": {\"extension\": \"openai\", \"model\": \"m\",
@@ -923,8 +937,8 @@ pub fn an_agent_fallback_follows_its_profile_test() -> Nil {
       \"b\": {\"agent\": {\"command\": [\"agy\"], \"fallback\": \"n\"}}}}",
   )
   |> should_equal(Ok(""))
-  let assert Ok(tag) = etag(home, "providers")
-  patch(home, "providers", tag, "{\"renames\": {\"n\": \"later\"}}")
+  let assert Ok(tag) = etag(home, Providers)
+  patch(home, Providers, tag, "{\"renames\": {\"n\": \"later\"}}")
   |> should_equal(Ok(""))
   saved(home, "config.json", ["providers", "b", "agent", "fallback"])
   |> should_equal(dynamic.string("later"))
@@ -935,10 +949,10 @@ fn set_agent(
   profile: String,
   agent: String,
 ) -> Result(String, settings.Refusal) {
-  use tag <- result.try(etag(home, "providers"))
+  use tag <- result.try(etag(home, Providers))
   patch(
     home,
-    "providers",
+    Providers,
     tag,
     "{\"profiles\": {\"" <> profile <> "\": {\"agent\": " <> agent <> "}}}",
   )
@@ -946,10 +960,7 @@ fn set_agent(
 
 /// A profile's `agent` as the providers group shows it.
 fn projected_agent(home: String, profile: String) -> Dynamic {
-  let assert Ok(settings.GroupSnapshot(value, _)) =
-    settings.observe_group(home, "providers", [], Some(servers(home)), fn(_) {
-      True
-    })
+  let assert Ok(settings.GroupSnapshot(value, _)) = observe(home, Providers)
   let assert Ok(agent) =
     decode.run(value, decode.at(["profiles", profile, "agent"], decode.dynamic))
   agent
@@ -966,10 +977,20 @@ fn saved_fixture(path: List(String)) -> Dynamic {
   value
 }
 
-fn etag(home: String, group: String) -> Result(String, settings.Refusal) {
-  case
-    settings.observe_group(home, group, [], Some(servers(home)), fn(_) { True })
-  {
+fn observe(
+  home: String,
+  group: settings.Group,
+) -> Result(settings.GroupSnapshot, settings.Refusal) {
+  settings.observe_group(home, Some(group), [], Some(servers(home)), fn(_) {
+    True
+  })
+}
+
+fn etag(
+  home: String,
+  group: settings.Group,
+) -> Result(String, settings.Refusal) {
+  case observe(home, group) {
     Ok(settings.GroupSnapshot(_, Some(etag))) -> Ok(etag)
     Ok(_) -> Error(#(0, "", "no etag"))
     Error(refusal) -> Error(refusal)
@@ -978,7 +999,7 @@ fn etag(home: String, group: String) -> Result(String, settings.Refusal) {
 
 fn patch(
   home: String,
-  group: String,
+  group: settings.Group,
   etag: String,
   patch: String,
 ) -> Result(String, settings.Refusal) {
@@ -987,7 +1008,7 @@ fn patch(
 
 fn patch_with(
   home: String,
-  group: String,
+  group: settings.Group,
   etag: String,
   patch: String,
   mcp: Option(extension.McpServers),
@@ -996,7 +1017,7 @@ fn patch_with(
     home,
     group,
     etag,
-    patch,
+    parsed(patch),
     ["openai", "bedrock", "codex", "scorer"],
     [],
     resolve,

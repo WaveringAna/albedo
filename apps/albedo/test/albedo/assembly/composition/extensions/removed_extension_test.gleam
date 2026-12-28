@@ -30,7 +30,7 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/string
 import sqlight
 
@@ -141,7 +141,9 @@ pub fn isolated() -> Nil {
   assert gem.extension == "antigravity"
   let assert Ok(_) = profiles.named(home, "work")
   let assert Ok(settings.GroupSnapshot(shown, _)) =
-    settings.observe_group(home, "providers", [], None, fn(_) { True })
+    settings.observe_group(home, Some(settings.Providers), [], None, fn(_) {
+      True
+    })
   let assert Ok(listed) =
     decode.run(
       shown,

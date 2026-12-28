@@ -17,6 +17,7 @@ import albedo/platform/settings/live_output
 import albedo/platform/settings/mcp_changes
 import albedo/platform/settings/metrics_settings
 import albedo/platform/settings/projection
+import albedo_env/log
 import albedo_json
 import albedo_model as types
 import albedo_protect
@@ -34,6 +35,7 @@ import albedo_sdk/settings/patch.{Null, Present}
 import albedo_sdk/settings/view
 import albedo_sdk/settings_store
 import albedo_web/etag
+import albedo_wire
 import albedo_wire/settings as wire
 import gleam/bit_array
 import gleam/bool
@@ -41,6 +43,7 @@ import gleam/crypto
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
+import gleam/erlang/atom
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -57,16 +60,15 @@ pub type Group {
   UI
 }
 
-pub fn parse_group(name: String) -> Result(Group, String) {
-  case name {
-    "providers" -> Ok(Providers)
-    "mcp" -> Ok(MCP)
-    "extensions" -> Ok(Extensions)
-    "extension_settings" -> Ok(DeclaredSettings)
-    "capabilities" -> Ok(Capabilities)
-    "models" -> Ok(Models)
-    "ui" -> Ok(UI)
-    _ -> Error("unknown settings group")
+fn group_name(group: Group) -> String {
+  case group {
+    Providers -> "providers"
+    MCP -> "mcp"
+    Extensions -> "extensions"
+    DeclaredSettings -> "extension_settings"
+    Capabilities -> "capabilities"
+    Models -> "models"
+    UI -> "ui"
   }
 }
 
@@ -102,7 +104,7 @@ pub type CommitDefaults =
 type Inputs {
   Inputs(
     home: String,
-    group: String,
+    group: Group,
     providers: List(String),
     logins: List(oauth.Login),
     resolve: fn(Dynamic) ->
@@ -168,18 +170,18 @@ const revisions_file = "settings-revisions.json"
 // ---- observe ----------------------------------------------------------------
 
 /// One group's value with its ETag, or every group with each one's validator
-/// when `group` is empty. `chats` says whether profiles of an extension can
+/// when `group` is None. `chats` says whether profiles of an extension can
 /// run a session (`extension.runs_sessions`).
 pub fn observe_group(
   home: String,
-  group: String,
+  group: Option(Group),
   declarations: List(declared.Declared),
   mcp: Option(extension.McpServers),
   chats: fn(String) -> Bool,
 ) -> Result(GroupSnapshot, Refusal) {
   use <- locked(home)
   use groups <- result.try(case group {
-    "ui" -> {
+    Some(UI) -> {
       use picker <- result.try(load(home, "picker.json"))
       use ui <- result.try(
         projected(projection.ui_group(
@@ -196,7 +198,7 @@ pub fn observe_group(
   })
   use revisions <- result.try(load(home, revisions_file))
   case group {
-    "" -> {
+    None -> {
       use resources <- result.try(
         dict.to_list(groups)
         |> list.try_map(fn(entry) {
@@ -212,7 +214,8 @@ pub fn observe_group(
         )
       Ok(GroupSnapshot(patch.dynamic_of(value), None))
     }
-    _ -> {
+    Some(selected) -> {
+      let group = group_name(selected)
       use value <- result.try(group_value(group, groups))
       use tag <- result.try(group_etag(group, value, revisions))
       Ok(GroupSnapshot(value, Some(tag)))
@@ -228,9 +231,9 @@ pub fn observe_group(
 /// `chats` is as `observe_group` takes it.
 pub fn patch_group(
   home: String,
-  group: String,
+  group: Group,
   etag: String,
-  patch: String,
+  patch: Dynamic,
   providers: List(String),
   logins: List(oauth.Login),
   resolve: fn(Dynamic) ->
@@ -258,19 +261,19 @@ pub fn patch_group(
       chats:,
     )
   let captured = {
-    use <- locked(home)
+    use <- locked(inputs.home)
     use #(documents, revisions) <- result.try(matched(inputs, etag))
-    use patch <- result.try(case albedo_json.decode(<<patch:utf8>>) {
-      Ok(value) -> patch.object_or_invalid(value)
-      Error(_) -> Error(patch.invalid())
-    })
+    use patch <- result.try(
+      decode.run(patch, decode.dict(decode.string, patch_value()))
+      |> result.replace_error(patch.invalid()),
+    )
     use #(next, validation) <- result.try(candidate(inputs, patch, documents))
-    use _ <- result.try(case group {
-      "providers" -> validate_provider_accounts(inputs, documents, next)
+    use _ <- result.try(case inputs.group {
+      Providers -> validate_provider_accounts(inputs, documents, next)
       _ -> Ok(Nil)
     })
     let probe =
-      group == "mcp"
+      inputs.group == MCP
       && dict.get(patch, "validate_connection") != Ok(dynamic.bool(False))
     case probe {
       True -> {
@@ -285,7 +288,7 @@ pub fn patch_group(
           validation,
           revisions,
         ))
-        follow_live_output(home, group, patch)
+        follow_live_output(inputs.home, inputs.group, patch)
         Ok(Complete(response))
       }
     }
@@ -296,8 +299,10 @@ pub fn patch_group(
     Ok(Probe(patch, checked)) -> {
       // Candidate clients are closed by the check before publication.
       // Starting them must not hold the lock unrelated readers wait on.
-      use _ <- result.try(list.try_each(checked, probe_mcp_server(mcp, _)))
-      use <- locked(home)
+      use _ <- result.try(
+        list.try_each(checked, probe_mcp_server(inputs.mcp, _)),
+      )
+      use <- locked(inputs.home)
       use #(documents, revisions) <- result.try(matched(inputs, etag))
       use #(next, validation) <- result.try(candidate(inputs, patch, documents))
       // Redacted validators alone cannot detect direct secret changes.
@@ -314,11 +319,23 @@ pub fn patch_group(
   }
 }
 
+/// Settings schemas admit integral JSON numbers written with a fraction or an
+/// exponent. Keep them as integers in the native settings documents.
+fn patch_value() -> decode.Decoder(Dynamic) {
+  decode.one_of(decode.map(albedo_wire.whole_number(), dynamic.int), [
+    decode.map(
+      decode.dict(decode.string, decode.recursive(patch_value)),
+      patch.dynamic_of,
+    ),
+    decode.dynamic,
+  ])
+}
+
 /// Sessions read the home's live output default from memory, so a saved
 /// change replaces it there too.
-fn follow_live_output(home: String, group: String, patch: Object) -> Nil {
+fn follow_live_output(home: String, group: Group, patch: Object) -> Nil {
   case group, dict.get(patch, "live_output") {
-    "ui", Ok(value) ->
+    UI, Ok(value) ->
       case decode.run(value, live_output.decoder()) {
         Ok(mode) -> live_output.saved_default(home, mode)
         Error(_) -> Nil
@@ -333,14 +350,37 @@ fn probe_mcp_server(
 ) -> Result(Nil, Refusal) {
   use servers <- result.try(mcp_servers(mcp))
   case
-    albedo_protect.attempt(fn() {
+    albedo_protect.rescue(fn() {
       servers.check(server.0, server.1, patch.dynamic_of(server.2))
     })
   {
     Ok(Ok(Nil)) -> Ok(Nil)
     Ok(Error(failure)) -> Error(unconnected(server.0, failure))
-    Error(_) -> Error(patch.invalid())
+    Error(crash) -> Error(mcp_crashed("check", crash))
   }
+}
+
+fn mcp_crashed(callback: String, crash: albedo_protect.Crash) -> Refusal {
+  // Exception payloads can contain the credentials passed to the callback.
+  // Log the BEAM reason tag, never its arguments or a free-form panic message.
+  let tag =
+    decode.one_of(atom.decoder(), [
+      decode.field(0, atom.decoder(), decode.success),
+      decode.field(atom.create("gleam_error"), atom.decoder(), decode.success),
+    ])
+  let reason =
+    decode.run(crash.reason, tag)
+    |> result.map(atom.to_string)
+    |> result.unwrap("exception")
+  log.error(
+    "MCP settings "
+    <> callback
+    <> " crashed: "
+    <> atom.to_string(crash.class)
+    <> " "
+    <> reason,
+  )
+  #(503, "settings_unavailable", "MCP settings are unavailable")
 }
 
 /// The refusal of server `name`, which failed its connection check for
@@ -374,7 +414,7 @@ fn matched(inputs: Inputs, etag: String) -> Result(#(Object, Object), Refusal) {
     inputs.mcp,
     inputs.chats,
   ))
-  use prior <- result.try(group_value(inputs.group, groups))
+  use prior <- result.try(group_value(group_name(inputs.group), groups))
   use revisions <- result.try(load(inputs.home, revisions_file))
   use _ <- result.try(case etag {
     "" ->
@@ -384,7 +424,11 @@ fn matched(inputs: Inputs, etag: String) -> Result(#(Object, Object), Refusal) {
         "If-Match is required. Read this settings group and send its current ETag with the change.",
       ))
     _ -> {
-      use current <- result.try(group_etag(inputs.group, prior, revisions))
+      use current <- result.try(group_etag(
+        group_name(inputs.group),
+        prior,
+        revisions,
+      ))
       patch.ensure(etag == current, #(
         412,
         "precondition_failed",
@@ -433,7 +477,7 @@ fn with_defaults(
   commit: fn() -> Result(Nil, Refusal),
 ) -> Result(Nil, Refusal) {
   case inputs.group {
-    "extensions" -> {
+    Extensions -> {
       use choices <- result.try(
         decode.run(
           value,
@@ -456,7 +500,7 @@ fn publish(
   validation: wire.SettingsApplicationValidation,
   revisions: Object,
 ) -> Result(Publication, Refusal) {
-  let group = inputs.group
+  let group = group_name(inputs.group)
   use groups <- result.try(groups(
     inputs.home,
     next,
@@ -481,7 +525,7 @@ fn publish(
   // Refuse an unrepresentable result before committing the documents.
   use fields <- result.try(validator(group, value, revisions))
   let projected = patch.dynamic_of(dict.insert(fields, "value", value))
-  use resource <- result.try(published_resource(group, projected))
+  use resource <- result.try(published_resource(inputs.group, projected))
   use notify <- result.try(case resource, unchanged {
     MCPResource(resource), False -> {
       use #(prior, old_secrets) <- result.try(mcp_inputs(documents))
@@ -514,12 +558,9 @@ fn publish(
 }
 
 fn published_resource(
-  group: String,
+  group: Group,
   value: Dynamic,
 ) -> Result(Resource, Refusal) {
-  use group <- result.try(
-    parse_group(group) |> result.replace_error(patch.invalid()),
-  )
   let decoder = case group {
     Providers ->
       decode.map(wire.provider_settings_resource_decoder(), ProviderResource)
@@ -569,14 +610,13 @@ fn candidate(
   documents: Object,
 ) -> Result(Candidate, Refusal) {
   case inputs.group {
-    "providers" -> providers_candidate(inputs, patch, documents)
-    "extensions" -> extensions_candidate(inputs, patch, documents)
-    "extension_settings" -> declared_candidate(inputs, patch, documents)
-    "models" -> models_candidate(patch, documents)
-    "ui" -> ui_candidate(patch, documents)
-    "capabilities" -> capabilities_candidate(inputs, patch, documents)
-    "mcp" -> mcp_candidate(inputs, patch, documents)
-    _ -> Error(patch.invalid())
+    Providers -> providers_candidate(inputs, patch, documents)
+    Extensions -> extensions_candidate(inputs, patch, documents)
+    DeclaredSettings -> declared_candidate(inputs, patch, documents)
+    Models -> models_candidate(patch, documents)
+    UI -> ui_candidate(patch, documents)
+    Capabilities -> capabilities_candidate(inputs, patch, documents)
+    MCP -> mcp_candidate(inputs, patch, documents)
   }
 }
 
@@ -1822,7 +1862,7 @@ fn apply_mcp_change(
   ))
   use _ <- result.try(
     case
-      albedo_protect.attempt(fn() {
+      albedo_protect.rescue(fn() {
         servers.validate(
           name,
           patch.dynamic_of(definition),
@@ -1831,7 +1871,8 @@ fn apply_mcp_change(
       })
     {
       Ok(Ok(Nil)) -> Ok(Nil)
-      _ -> Error(patch.invalid())
+      Ok(Error(_)) -> Error(patch.invalid())
+      Error(crash) -> Error(mcp_crashed("validate", crash))
     },
   )
   Ok(#(

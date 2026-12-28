@@ -369,7 +369,7 @@ pub fn snapshot(
   path: String,
   timeout_ms: Int,
 ) -> Result(Saved, Error) {
-  state(kernel, wire.Snapshot(id: "snapshot", path:), timeout_ms)
+  state(kernel, "snapshot", fn(id) { wire.Snapshot(id:, path:) }, timeout_ms)
 }
 
 /// Revive a namespace written earlier. A missing file is an ordinary Invalid error.
@@ -378,22 +378,24 @@ pub fn restore(
   path: String,
   timeout_ms: Int,
 ) -> Result(Saved, Error) {
-  state(kernel, wire.Restore(id: "restore", path:, originals: None), timeout_ms)
+  state(
+    kernel,
+    "restore",
+    fn(id) { wire.Restore(id:, path:, originals: None) },
+    timeout_ms,
+  )
 }
 
 fn state(
   kernel: Kernel,
-  frame: wire.Outgoing,
+  id: String,
+  frame: fn(String) -> wire.Outgoing,
   timeout_ms: Int,
 ) -> Result(Saved, Error) {
-  let id = case frame {
-    wire.Snapshot(id:, ..) | wire.Restore(id:, ..) -> id
-    _ -> "state"
-  }
   use response <- result.try(execute_native(
     kernel,
     id,
-    wire.encode(frame),
+    wire.encode(frame(id)),
     timeout_ms,
     None,
   ))
@@ -1345,7 +1347,8 @@ fn restore_upgrade_snapshot(
       }
       use restored <- result.try(state(
         kernel,
-        wire.Restore(id: "restore", path:, originals:),
+        "restore",
+        fn(id) { wire.Restore(id:, path:, originals:) },
         state_timeout,
       ))
       use _ <- result.try(case target, restored.original_sha256 {

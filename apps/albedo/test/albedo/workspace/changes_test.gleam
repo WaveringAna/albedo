@@ -137,7 +137,7 @@ pub fn a_git_checkout_reports_every_change_against_head_and_upstream_test() -> N
 
   let found = read(repo, Uncommitted)
   assert #(found.kind, found.root, found.head, found.branch)
-    == #("git", repo, Some(head), Some("main"))
+    == #(changes.Git, repo, Some(head), Some("main"))
   assert #(found.base, found.label, found.commit)
     == #(Uncommitted, "HEAD", Some(head))
   assert !found.truncated
@@ -315,7 +315,7 @@ fn colocated_jj(repo: String) -> Nil {
   let before = operations(repo)
 
   let found = read(repo, Uncommitted)
-  assert #(found.kind, found.branch) == #("jj", Some("main"))
+  assert #(found.kind, found.branch) == #(changes.Jj, Some("main"))
   assert #(found.base, found.label, found.commit)
     == #(Uncommitted, "@-", Some(parent))
   assert statuses(found)
@@ -433,7 +433,7 @@ pub fn spending_the_budget_leaves_out_every_diff_after_the_first_too_large_test(
   use #(files, budget) <- albedo_property.run(300, spent_files())
   let found =
     changes.Changes(
-      kind: "git",
+      kind: changes.Git,
       root: "/repo",
       head: None,
       branch: None,

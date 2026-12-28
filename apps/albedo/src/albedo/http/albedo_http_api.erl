@@ -49,23 +49,21 @@ zstd_params() -> #{compressionLevel => 1, windowLog => ?zstd_window_log}.
 %% One frame that declares its decoded size, at most Limit bytes. Output is
 %% produced in bounded steps, so a frame that lies about its size cannot
 %% allocate past Limit, and a truncated frame fails the size check.
-%% try ... of does not catch exceptions in its clauses. The case sits inside
-%% try, where a corrupt payload that makes zstd:stream throw is malformed.
 zstd_decompress(Data, Limit) ->
-    try
-        case zstd:get_frame_header(Data) of
-            {ok, #{frameContentSize := Size}} when is_integer(Size), Size > Limit ->
-                {error, too_large};
-            {ok, #{frameContentSize := Size}} when is_integer(Size) ->
-                {ok, Context} = zstd:context(decompress),
-                try
-                    inflate(Context, Data, Size, [], 0)
-                after
-                    zstd:close(Context)
-                end;
-            _ ->
-                {error, malformed}
-        end
+    try zstd:get_frame_header(Data) of
+        {ok, #{frameContentSize := Size}} when is_integer(Size), Size > Limit ->
+            {error, too_large};
+        {ok, #{frameContentSize := Size}} when is_integer(Size) ->
+            {ok, Context} = zstd:context(decompress),
+            try
+                inflate(Context, Data, Size, [], 0)
+            catch
+                _:_ -> {error, malformed}
+            after
+                zstd:close(Context)
+            end;
+        _ ->
+            {error, malformed}
     catch
         _:_ -> {error, malformed}
     end.

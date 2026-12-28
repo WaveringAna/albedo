@@ -54,17 +54,19 @@ reports the same one each time. Keep that order when changing a check. Failures
 fall into these classes:
 
 - `400 invalid_request` with `invalid settings candidate` indicates a malformed
-  value, an unknown field, a profile rejected by its owner, or a crash in an MCP
-  plugin callback. Provider checks also return `400` with `credential_conflict`,
-  `account_unknown`, `provider_unknown`, or `two profiles cannot take one name`.
-  An empty `account_ids` list returns `400 invalid_request`. Send `null` to
-  clear the list.
+  value, an unknown field, a profile rejected by its owner, or an MCP server
+  definition rejected by its validator. Provider checks also return `400` with
+  `credential_conflict`, `account_unknown`, `provider_unknown`, or
+  `two profiles cannot take one name`. An empty `account_ids` list returns
+  `400 invalid_request`. Send `null` to clear the list.
 - `409` indicates `invalid_default_profile`, `unknown_profile`,
   `profile_exists`, `catalog_changed`, or `settings_capacity`. A profile that
   [cannot chat](models.md#what-a-provider-can-do) is an
   `invalid_default_profile`.
 - `503 settings_unavailable` with the underlying reason indicates a busy lock or
-  a failed recovery.
+  a failed recovery. If an MCP validation or connection-check callback crashes,
+  the daemon logs the callback and exception tag, returns this code, and leaves
+  the candidate unpublished.
 - `422` indicates a changed MCP server that failed its connection check. The
   check's
   [`mcp_check.Failure`](../packages/albedo_sdk/src/albedo_sdk/mcp_check.gleam)

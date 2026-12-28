@@ -354,11 +354,11 @@ fn handle_deliver(
               daemon.tell_refused(session, "A delivery to webhook " <> name)
             False -> Nil
           }
-          api.Failure(
-            410,
-            "session_moved",
-            moved_detail(daemon.moved_host(session), url),
-          )
+          case daemon.moved_host(session) {
+            Ok(host) ->
+              api.Failure(410, "session_moved", moved_detail(host, url))
+            Error(reason) -> failure(hooks.Storage(reason))
+          }
         }
         _ -> failure(error)
       }

@@ -51,7 +51,14 @@ fn schedule(state: runtime_state.State) -> runtime_state.State {
         runtime_state.Observe(..) ->
           running >= runtime_state.boot_slots
           || observations >= runtime_state.boot_slots - 1
-        _ ->
+        runtime_state.StopSpare(..)
+        | runtime_state.Compose(..)
+        | runtime_state.BootKernel(..)
+        | runtime_state.AttachKernel(..)
+        | runtime_state.UpgradeKernel(..)
+        | runtime_state.RecomposeDesired(..)
+        | runtime_state.SwapStale(..)
+        | runtime_state.ApplyReload(..) ->
           running >= runtime_state.boot_slots
           || preparations >= runtime_state.boot_slots - 1
       }
@@ -143,6 +150,8 @@ fn work(
     Some(request) -> work_class(request)
     None -> runtime_state.StopWork
   }
+  // Cleanup can be scheduled on behalf of a suspended runtime. Its workers
+  // must observe the runtime that will settle their results.
   let runtime = process.subject_owner(self) |> result.unwrap(process.self())
   let pid =
     process.spawn_unlinked(fn() {
@@ -241,8 +250,7 @@ fn start(
   spare: Option(python.Spare),
 ) -> runtime_state.State {
   mark_worker_running(state, request)
-  let runtime_owner =
-    process.subject_owner(state.self) |> result.unwrap(process.self())
+  let runtime_owner = process.self()
   let owner = state.ledger
   let inventory =
     observation.composition_inventory(state.ledger, state.installed)
@@ -401,7 +409,10 @@ fn mark_worker_running(
     | runtime_state.SwapStale(id, generation, ..)
     | runtime_state.ApplyReload(id, generation, ..) ->
       admission.running(state.admission, id, generation)
-    _ -> Nil
+    runtime_state.WarmSpare(..)
+    | runtime_state.StopSpare(..)
+    | runtime_state.StopKernel(..)
+    | runtime_state.Observe(ticket: None, ..) -> Nil
   }
 }
 
@@ -691,7 +702,15 @@ pub fn preparation_abandoned(
         Error("reload preparation exited; resource cleanup is unconfirmed"),
         reply,
       )
-    _ -> state
+    runtime_state.WarmSpare(..)
+    | runtime_state.StopSpare(..)
+    | runtime_state.StopKernel(..)
+    | runtime_state.Observe(..)
+    | runtime_state.BootKernel(..)
+    | runtime_state.AttachKernel(..)
+    | runtime_state.UpgradeKernel(..)
+    | runtime_state.SwapStale(..)
+    | runtime_state.ApplyReload(..) -> state
   }
 }
 

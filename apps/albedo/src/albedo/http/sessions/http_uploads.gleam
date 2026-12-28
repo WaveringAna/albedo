@@ -50,12 +50,17 @@ pub fn put(
       |> result.map_error(refusal.failure),
     )
     let #(mime_type, width, height, bytes) = types.image_meta(upload.image)
+    use mime <- result.try(
+      wire_sessions.upload_mime_type_from_string(mime_type)
+      |> result.replace_error(refusal.unavailable(
+        "unsupported stored upload media type",
+      )),
+    )
     Ok(sdk_http_api.reply(
       200,
       wire_sessions.encode_upload(wire_sessions.Upload(
         id: upload_id,
-        mime_type: wire_sessions.upload_mime_type_from_string(mime_type)
-          |> result.unwrap(wire_sessions.UploadMimeTypeImagePng),
+        mime_type: mime,
         width:,
         height:,
         size: bytes,

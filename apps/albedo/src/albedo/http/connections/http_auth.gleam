@@ -43,55 +43,39 @@ import gleam/result
 import gleam/string
 import mist
 
-pub fn settings(
+pub fn get_settings(
   config: Config,
-  group: String,
+  group: Option(settings.Group),
   registry: Subject(Message),
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
-  let outcome = {
-    use selected <- result.try(case group {
-      "" if req.method == Get -> Ok(None)
-      _ ->
-        settings.parse_group(group)
-        |> result.map(Some)
-        |> result.map_error(sdk_http_api.invalid)
-    })
-    case req.method, selected {
-      Get, _ -> {
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        // Reading the settings is where a hand edit of extensions.json is
-        // usually checked first; deliveries follow it from here on.
-        case runtime.reconcile_defaults(host) {
-          Ok(Nil) -> Nil
-          Error(reason) ->
-            log.warning("extension defaults were not published: " <> reason)
-        }
-        use observed <- result.try(
-          settings.observe_group(
-            config.home,
-            group,
-            core_settings.all(runtime.installed(host)),
-            extension.mcp_servers(runtime.installed(host)),
-            extension.runs_sessions(runtime.installed(host), _),
-          )
-          |> result.map_error(http_api.native_failure),
-        )
-        use body <- result.try(settings_body(host, selected, observed.value))
-        let response = sdk_http_api.reply(200, body)
-        Ok(case observed.etag {
-          None -> response
-          Some(etag) -> response |> response.set_header("etag", etag)
-        })
-      }
-      _, Some(parsed_group) ->
-        patch_settings_group(config, registry, group, parsed_group, req)
-      _, None -> Error(sdk_http_api.invalid("settings group is required"))
+  http_api.answer({
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    // Reading the settings is where a hand edit of extensions.json is
+    // usually checked first; deliveries follow it from here on.
+    case runtime.reconcile_defaults(host) {
+      Ok(Nil) -> Nil
+      Error(reason) ->
+        log.warning("extension defaults were not published: " <> reason)
     }
-  }
-  http_api.answer(outcome)
+    use observed <- result.try(
+      settings.observe_group(
+        config.home,
+        group,
+        core_settings.all(runtime.installed(host)),
+        extension.mcp_servers(runtime.installed(host)),
+        extension.runs_sessions(runtime.installed(host), _),
+      )
+      |> result.map_error(http_api.native_failure),
+    )
+    use body <- result.try(settings_body(host, group, observed.value))
+    let response = sdk_http_api.reply(200, body)
+    Ok(case observed.etag {
+      None -> response
+      Some(etag) -> response |> response.set_header("etag", etag)
+    })
+  })
 }
 
 fn settings_body(
@@ -173,55 +157,46 @@ fn read_setting(
   )
 }
 
-type SettingsPatch {
-  ProviderPatch(wire_settings.ProviderSettingsPatch)
-  MCPPatch(wire_settings.MCPSettingsPatch)
-  ExtensionPatch(wire_settings.ExtensionSettingsPatch)
-  DeclaredPatch(wire_settings.DeclaredSettingsPatch)
-  CapabilityPatch(wire_settings.CapabilitySettingsPatch)
-  ModelPatch(wire_settings.ModelSettingsPatch)
-  UIPatch(wire_settings.UISettingsPatch)
+type PatchEffect {
+  Profiles(wire_settings.ProviderSettingsPatch)
+  ChatName
+  NoEffect
 }
 
-fn settings_patch_decoder(
+fn patch_decoder(
   group: settings.Group,
-) -> decode.Decoder(SettingsPatch) {
-  case group {
+) -> decode.Decoder(#(Dynamic, PatchEffect)) {
+  use raw <- decode.then(decode.dynamic)
+  let effect = case group {
     settings.Providers ->
-      decode.map(wire_settings.provider_settings_patch_decoder(), ProviderPatch)
+      decode.map(wire_settings.provider_settings_patch_decoder(), Profiles)
     settings.MCP ->
-      decode.map(wire_settings.mcp_settings_patch_decoder(), MCPPatch)
+      decode.map(wire_settings.mcp_settings_patch_decoder(), fn(_) { NoEffect })
     settings.Extensions ->
-      decode.map(
-        wire_settings.extension_settings_patch_decoder(),
-        ExtensionPatch,
-      )
+      decode.map(wire_settings.extension_settings_patch_decoder(), fn(_) {
+        NoEffect
+      })
     settings.DeclaredSettings ->
-      decode.map(wire_settings.declared_settings_patch_decoder(), DeclaredPatch)
+      decode.map(wire_settings.declared_settings_patch_decoder(), fn(_) {
+        NoEffect
+      })
     settings.Capabilities ->
-      decode.map(
-        wire_settings.capability_settings_patch_decoder(),
-        CapabilityPatch,
-      )
+      decode.map(wire_settings.capability_settings_patch_decoder(), fn(_) {
+        NoEffect
+      })
     settings.Models ->
-      decode.map(wire_settings.model_settings_patch_decoder(), ModelPatch)
+      decode.map(wire_settings.model_settings_patch_decoder(), fn(_) {
+        NoEffect
+      })
     settings.UI ->
-      decode.map(wire_settings.ui_settings_patch_decoder(), UIPatch)
+      decode.map(wire_settings.ui_settings_patch_decoder(), fn(ui) {
+        case ui.assistant_name {
+          Some(_) -> ChatName
+          None -> NoEffect
+        }
+      })
   }
-}
-
-fn encode_settings_patch(patch: SettingsPatch) -> json.Json {
-  case patch {
-    ProviderPatch(value) -> wire_settings.encode_provider_settings_patch(value)
-    MCPPatch(value) -> wire_settings.encode_mcp_settings_patch(value)
-    ExtensionPatch(value) ->
-      wire_settings.encode_extension_settings_patch(value)
-    DeclaredPatch(value) -> wire_settings.encode_declared_settings_patch(value)
-    CapabilityPatch(value) ->
-      wire_settings.encode_capability_settings_patch(value)
-    ModelPatch(value) -> wire_settings.encode_model_settings_patch(value)
-    UIPatch(value) -> wire_settings.encode_ui_settings_patch(value)
-  }
+  decode.map(effect, fn(effect) { #(raw, effect) })
 }
 
 fn settings_validator(
@@ -255,78 +230,62 @@ fn settings_validator(
   })
 }
 
-fn patch_settings_group(
+pub fn patch_settings_group(
   config: Config,
   registry: Subject(Message),
-  group: String,
-  selected: settings.Group,
+  group: settings.Group,
   req: request.Request(BitArray),
-) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use patch <- result.try(sdk_http_api.schema_body(
-    req,
-    settings_patch_decoder(selected),
-  ))
-  use observed <- result.try(settings_validator(req, selected))
-  use host <- result.try(
-    registry.host(registry) |> result.map_error(refusal.failure),
-  )
-  let logins = runtime.logins(host)
-  let providers = provider_extensions(host)
-  let composes = settings.composes(selected)
-  use before <- result.try(case composes {
-    True ->
-      composition.composition_revision(
-        config.home,
-        extension.mcp_servers(runtime.installed(host)),
-      )
-      |> result.map(Some)
-      |> result.map_error(refusal.unavailable)
-    False -> Ok(None)
-  })
-  use changed <- result.try(
-    apply_settings_patch(
-      config,
-      host,
-      group,
-      observed,
-      encode_settings_patch(patch) |> json.to_string,
-      providers,
-      logins,
+) -> response.Response(mist.ResponseData) {
+  http_api.answer({
+    use #(patch, effect) <- result.try(sdk_http_api.schema_body(
+      req,
+      patch_decoder(group),
+    ))
+    use observed <- result.try(settings_validator(req, group))
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
     )
-    |> result.map_error(http_api.native_failure),
-  )
-  let warnings = case patch {
-    ProviderPatch(value) -> follow_renames(registry, host, value)
-    _ -> []
-  }
-  use after <- result.try(case composes {
-    True ->
-      composition.composition_revision(
-        config.home,
-        extension.mcp_servers(runtime.installed(host)),
-      )
-      |> result.map(Some)
-      |> result.map_error(refusal.unavailable)
-    False -> Ok(None)
-  })
-  // GET /sessions?needs_reload=true observes which loaded sessions are behind.
-  let application =
-    wire_settings.SettingsApplication(
-      composition_changed: composes && before != after,
-      validation: changed.validation,
-      warnings:,
+    let composes = settings.composes(group)
+    let revision = fn() {
+      case composes {
+        True ->
+          composition.composition_revision(
+            config.home,
+            extension.mcp_servers(runtime.installed(host)),
+          )
+          |> result.map(Some)
+          |> result.map_error(refusal.unavailable)
+        False -> Ok(None)
+      }
+    }
+    use before <- result.try(revision())
+    use changed <- result.try(
+      apply_settings_patch(config, host, group, observed, patch)
+      |> result.map_error(http_api.native_failure),
     )
-  case patch {
-    UIPatch(wire_settings.UISettingsPatch(assistant_name: Some(_), ..)) ->
-      registry.chat_name_changed(registry)
-    _ -> Nil
-  }
-  bus.invalidate(
-    [router.path(router.GetSettings), router.path(router.ListSessions)],
-    [],
-    True,
-  )
-  Ok(sdk_http_api.reply(200, settings_change(changed.resource, application)))
+    let warnings = case effect {
+      Profiles(value) -> follow_renames(registry, host, value)
+      NoEffect | ChatName -> []
+    }
+    use after <- result.try(revision())
+    // GET /sessions?needs_reload=true observes which loaded sessions are behind.
+    let application =
+      wire_settings.SettingsApplication(
+        composition_changed: before != after,
+        validation: changed.validation,
+        warnings:,
+      )
+    case effect {
+      ChatName -> registry.chat_name_changed(registry)
+      NoEffect | Profiles(_) -> Nil
+    }
+    bus.invalidate(
+      [router.path(router.GetSettings), router.path(router.ListSessions)],
+      [],
+      True,
+    )
+    Ok(sdk_http_api.reply(200, settings_change(changed.resource, application)))
+  })
 }
 
 fn settings_change(
@@ -383,11 +342,9 @@ fn provider_extensions(host: runtime.Runtime) -> List(String) {
 fn apply_settings_patch(
   config: Config,
   host: runtime.Runtime,
-  group: String,
+  group: settings.Group,
   observed: String,
-  patch: String,
-  providers: List(String),
-  logins: List(oauth.Login),
+  patch: Dynamic,
 ) -> Result(settings.Publication, #(Int, String, String)) {
   let patch_group = fn(commit_defaults) {
     settings.patch_group(
@@ -395,8 +352,8 @@ fn apply_settings_patch(
       group,
       observed,
       patch,
-      providers,
-      logins,
+      provider_extensions(host),
+      runtime.logins(host),
       fn(patch) { resolve_global_capabilities(config.home, host, patch) },
       fn(current, changes) {
         selection.change_defaults(
@@ -416,7 +373,7 @@ fn apply_settings_patch(
   }
   case group {
     // Even an unchanged patch republishes the saved selection.
-    "extensions" ->
+    settings.Extensions ->
       patch_group(fn(choices, save) {
         let installed = runtime.installed(host)
         let built_in = runtime.base_defaults(host)

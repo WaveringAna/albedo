@@ -253,7 +253,9 @@ fn aws(group: Dynamic, field: String) -> Dynamic {
 
 fn observe(home: String) -> #(Dynamic, String) {
   let assert Ok(settings.GroupSnapshot(value, Some(tag))) =
-    settings.observe_group(home, "providers", [], None, fn(_) { True })
+    settings.observe_group(home, Some(settings.Providers), [], None, fn(_) {
+      True
+    })
   #(value, tag)
 }
 
@@ -262,16 +264,21 @@ fn patch(
   tag: String,
   change: List(#(String, json.Json)),
 ) -> Result(wire.ProviderSettingsResource, settings.Refusal) {
-  use publication <- result.map(
-    settings.patch_group(
-      home,
-      "providers",
-      tag,
+  let assert Ok(value) =
+    json.parse(
       json.to_string(
         json.object([
           #("profiles", json.object([#("aws", json.object(change))])),
         ]),
       ),
+      decode.dynamic,
+    )
+  use publication <- result.map(
+    settings.patch_group(
+      home,
+      settings.Providers,
+      tag,
+      value,
       ["bedrock", "openai"],
       [],
       fn(_) { panic as "unused resolver" },

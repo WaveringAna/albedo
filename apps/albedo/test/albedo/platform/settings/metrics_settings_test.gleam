@@ -21,7 +21,7 @@ fn no_bind(_: Nil) -> Result(Nil, String) {
 
 fn read(home: String) -> #(Bool, String, String) {
   let assert Ok(settings.GroupSnapshot(value, Some(tag))) =
-    settings.observe_group(home, "ui", [], None, fn(_) { True })
+    settings.observe_group(home, Some(settings.UI), [], None, fn(_) { True })
   let assert Ok(ui) = decode.run(value, wire.ui_settings_decoder())
   let assert Some(requested) = ui.prometheus
   let assert Some(status) = ui.prometheus_status
@@ -33,11 +33,12 @@ fn patch(
   tag: String,
   body: String,
 ) -> Result(settings.Publication, settings.Refusal) {
+  let assert Ok(value) = json.parse(body, decode.dynamic)
   settings.patch_group(
     home,
-    "ui",
+    settings.UI,
     tag,
-    body,
+    value,
     [],
     [],
     fn(_) { Ok(dict.new()) },
@@ -110,7 +111,7 @@ pub fn malformed_saved_switch_keeps_notices_readable_and_is_repairable_test() ->
   metrics_settings.start(home, configured, no_bind)
   let assert #(False, "invalid_config", fresh) = read(home)
   let assert Ok(settings.GroupSnapshot(all, None)) =
-    settings.observe_group(home, "", [], None, fn(_) { True })
+    settings.observe_group(home, None, [], None, fn(_) { True })
   let assert Ok(snapshot) = decode.run(all, wire.settings_decoder())
   assert snapshot.group_resources.ui.etag == fresh
   assert snapshot.ui.dismissed_notices == ["seen"]

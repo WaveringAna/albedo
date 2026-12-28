@@ -44,7 +44,7 @@ pub fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
     fn(snapshot) { runtime.profile_efforts_reader(host, home, snapshot) },
     fn(snapshot) { runtime.profile_model_info_reader(host, home, snapshot) },
     extension.chats(runtime.installed(host), _),
-    fn() { [] },
+    fn() { Ok([]) },
     fn() { Ok([]) },
     fn() {
       Ok(extension.finders(
@@ -56,7 +56,7 @@ pub fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
     },
     fn(_, _, _) { Nil },
     fn(_, _) { Nil },
-    fn(_) { None },
+    fn(_) { Ok(None) },
     fn(session) {
       command.Context(
         fn(_) { panic as "no session state is read" },

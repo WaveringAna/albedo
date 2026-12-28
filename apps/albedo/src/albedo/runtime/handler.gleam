@@ -84,60 +84,159 @@ fn handle_request(
   state: runtime_state.State,
   message: runtime_state.Message,
 ) -> actor.Next(runtime_state.State, a) {
-  let unavailable = unavailable_reason(state, message)
-  case unavailable {
-    Some(reason) ->
-      case refuse(state, message, reason) {
-        True -> continue(state)
-        False -> dispatch(state, message)
-      }
-    None ->
-      case message {
-        runtime_state.Open(id, cwd, answer) ->
-          case
-            !dict.has_key(state.stopping, id)
-            && !dict.has_key(state.deferred, id)
-            && option.is_some(runtime_state.stop_failure(state, id))
-          {
-            True ->
-              continue(reconcile_open(state, id, cwd, answer) |> boot.boot_next)
-            False -> dispatch(state, message)
-          }
-        _ -> dispatch(state, message)
-      }
+  let dispatch = fn(wait: Option(String)) {
+    case wait {
+      None -> serve(state, message)
+      Some(id) ->
+        continue(
+          runtime_state.defer(state, id, case state.current {
+            Some(ticket) -> runtime_state.Submitted(ticket, message)
+            None -> message
+          }),
+        )
+    }
   }
-}
-
-fn unavailable_reason(
-  state: runtime_state.State,
-  message: runtime_state.Message,
-) -> Option(String) {
-  use <- bool.guard(
-    when: option.is_some(state.shutdown),
-    return: Some("runtime is shutting down"),
-  )
+  let request = fn(wait, failed, refuse) {
+    case state.shutdown, failed {
+      Some(_), _ -> {
+        refuse("runtime is shutting down")
+        continue(state)
+      }
+      None, Some(reason) -> {
+        refuse("previous kernel stop is unconfirmed: " <> reason)
+        continue(state)
+      }
+      None, None -> dispatch(wait)
+    }
+  }
+  let waiting = fn(id, boot) {
+    option_if(session_settling(state, id, boot), id)
+  }
+  let stop_failure = fn(id) {
+    case state.shutdown {
+      None -> runtime_state.stop_failure(state, id)
+      Some(_) -> None
+    }
+  }
   case message {
-    runtime_state.Open(id, ..) -> open_stop_failure(state, id)
-    runtime_state.Upgrade(id, ..)
-    | runtime_state.Reattach(id, ..)
-    | runtime_state.Reload(id, ..)
-    | runtime_state.ReloadDesired(id, ..) ->
-      runtime_state.stop_failure(state, id)
-      |> option.map(fn(reason) {
-        "previous kernel stop is unconfirmed: " <> reason
+    runtime_state.Open(id, cwd, answer) ->
+      admit_open(state, id, cwd, answer, fn(failure) {
+        request(waiting(id, False), failure, fn(reason) {
+          answer(Error(python.Unavailable(reason)))
+        })
       })
-    _ -> None
+    runtime_state.Upgrade(id, answer) ->
+      request(waiting(id, False), stop_failure(id), fn(reason) {
+        answer(Error(reason))
+      })
+    runtime_state.Reattach(id, _, reply) ->
+      request(waiting(id, False), stop_failure(id), fn(_) {
+        process.send(reply, Nil)
+      })
+    runtime_state.Reload(id, _, _, reply)
+    | runtime_state.ReloadDesired(id, _, reply) ->
+      request(
+        option_if(reload_settling(state, id), id),
+        stop_failure(id),
+        fn(reason) {
+          process.send(
+            reply,
+            runtime_state.ApplyFailed(
+              dict.get(state.sessions, id) |> option.from_result,
+              reason,
+            ),
+          )
+        },
+      )
+    runtime_state.Reset(id, reply) | runtime_state.Forget(id, reply) ->
+      request(waiting(id, True), None, fn(_) { process.send(reply, Nil) })
+    runtime_state.RequiredReset(id) | runtime_state.RequiredForget(id) ->
+      dispatch(waiting(id, True))
+    runtime_state.Restart(id, answer) ->
+      request(waiting(id, True), None, fn(reason) { answer(Error(reason)) })
+    runtime_state.Delete(id, reply) ->
+      request(waiting(id, True), None, fn(reason) {
+        process.send(reply, Error(reason))
+      })
+    runtime_state.WhenPressed(answer) ->
+      request(None, None, fn(_) { answer(False) })
+    runtime_state.Peek(id, _, reply) ->
+      request(waiting(id, False), None, fn(reason) {
+        process.send(reply, Error(reason))
+      })
+    runtime_state.Prepare(id, _, answer) ->
+      request(waiting(id, False), None, fn(reason) {
+        answer(Error(python.Unavailable(reason)))
+      })
+    runtime_state.ObserveComposition(_, _, reply) ->
+      request(None, None, fn(reason) {
+        process.send(reply, Error(session_catalog.Failed(reason)))
+      })
+    runtime_state.ObserveCatalog(_, _, reply) ->
+      request(None, None, fn(reason) {
+        process.send(reply, Error(session_catalog.Failed(reason)))
+      })
+    runtime_state.ObserveLoaded(_, reply) ->
+      request(None, None, fn(reason) { process.send(reply, Error(reason)) })
+    runtime_state.Summaries(_, reply) ->
+      request(None, None, fn(reason) { process.send(reply, Error(reason)) })
+    runtime_state.LinkedSummaries(_, reply) ->
+      request(None, None, fn(reason) { process.send(reply, Error(reason)) })
+    runtime_state.Submitted(..)
+    | runtime_state.CancelSubmitted(..)
+    | runtime_state.AdmissionSnapshot(..)
+    | runtime_state.AdmissionStopped
+    | runtime_state.FillSpares
+    | runtime_state.SpareReady(..)
+    | runtime_state.SpareAbandoned(..)
+    | runtime_state.SpareStopped(..)
+    | runtime_state.SpareAvailable(..)
+    | runtime_state.WantSpares
+    | runtime_state.SparesQuiet
+    | runtime_state.Composed(..)
+    | runtime_state.Booted(..)
+    | runtime_state.UpgradedKernel(..)
+    | runtime_state.Recomposed(..)
+    | runtime_state.ReloadFinished(..)
+    | runtime_state.Observed(..)
+    | runtime_state.PeekPrompt(..)
+    | runtime_state.LoadedIDs(..)
+    | runtime_state.HeldKernels(..)
+    | runtime_state.Stopped(..)
+    | runtime_state.ShutdownComplete(..)
+    | runtime_state.Stop(..)
+    | runtime_state.Detach(..)
+    | runtime_state.Reattached(..)
+    | runtime_state.Finished(..)
+    | runtime_state.WorkerExited(..)
+    | runtime_state.PreparationAbandoned(..)
+    | runtime_state.BootAbandoned(..)
+    | runtime_state.Abandoned(..) -> serve(state, message)
   }
 }
 
-fn open_stop_failure(state: runtime_state.State, id: String) -> Option(String) {
-  use <- bool.guard(
-    when: dict.has_key(state.stopping, id) || dict.has_key(state.deferred, id),
-    return: None,
+fn admit_open(
+  state: runtime_state.State,
+  id: String,
+  cwd: String,
+  answer: fn(Result(runtime_state.Session, python.Error)) -> Nil,
+  next: fn(Option(String)) -> actor.Next(runtime_state.State, a),
+) -> actor.Next(runtime_state.State, a) {
+  use <- bool.lazy_guard(
+    when: state.shutdown != None
+      || dict.has_key(state.stopping, id)
+      || dict.has_key(state.deferred, id),
+    return: fn() { next(None) },
   )
-  use reason <- option.then(runtime_state.stop_failure(state, id))
-  use <- bool.guard(when: !live_unstopped_kernel(state, id), return: None)
-  Some("previous kernel stop is unconfirmed: " <> reason)
+  case runtime_state.stop_failure(state, id) {
+    None -> next(None)
+    Some(reason) ->
+      case live_unstopped_kernel(state, id) {
+        True -> next(Some(reason))
+        False ->
+          continue(reconcile_open(state, id, cwd, answer) |> boot.boot_next)
+      }
+  }
 }
 
 fn live_unstopped_kernel(state: runtime_state.State, id: String) -> Bool {
@@ -179,140 +278,6 @@ fn reconcile_open(
       }
     }),
   )
-}
-
-fn refuse(
-  state: runtime_state.State,
-  message: runtime_state.Message,
-  reason: String,
-) -> Bool {
-  case message {
-    runtime_state.Open(_, _, answer) -> {
-      answer(Error(python.Unavailable(reason)))
-      True
-    }
-    runtime_state.Upgrade(_, answer) -> {
-      answer(Error(reason))
-      True
-    }
-    runtime_state.Reload(id, _, _, reply)
-    | runtime_state.ReloadDesired(id, _, reply) -> {
-      process.send(
-        reply,
-        runtime_state.ApplyFailed(
-          dict.get(state.sessions, id) |> option.from_result,
-          reason,
-        ),
-      )
-      True
-    }
-    runtime_state.Reattach(_, _, reply)
-    | runtime_state.Reset(_, reply)
-    | runtime_state.Forget(_, reply) -> {
-      process.send(reply, Nil)
-      True
-    }
-    runtime_state.Restart(_, answer) -> {
-      answer(Error(reason))
-      True
-    }
-    runtime_state.Delete(_, reply) -> {
-      process.send(reply, Error(reason))
-      True
-    }
-    runtime_state.WhenPressed(answer) -> {
-      answer(False)
-      True
-    }
-    runtime_state.Peek(_, _, reply) -> {
-      process.send(reply, Error(reason))
-      True
-    }
-    runtime_state.Prepare(_, _, answer) -> {
-      answer(Error(python.Unavailable(reason)))
-      True
-    }
-    _ -> refuse_observation(message, reason)
-  }
-}
-
-fn refuse_observation(message: runtime_state.Message, reason: String) -> Bool {
-  case message {
-    runtime_state.ObserveComposition(_, _, reply) -> {
-      process.send(reply, Error(session_catalog.Failed(reason)))
-      True
-    }
-    runtime_state.ObserveCatalog(_, _, reply) -> {
-      process.send(reply, Error(session_catalog.Failed(reason)))
-      True
-    }
-    runtime_state.ObserveLoaded(_, reply) -> {
-      process.send(reply, Error(reason))
-      True
-    }
-    runtime_state.Summaries(_, reply) -> {
-      process.send(reply, Error(reason))
-      True
-    }
-    runtime_state.LinkedSummaries(_, reply) -> {
-      process.send(reply, Error(reason))
-      True
-    }
-    _ -> False
-  }
-}
-
-fn dispatch(
-  state: runtime_state.State,
-  message: runtime_state.Message,
-) -> actor.Next(runtime_state.State, a) {
-  case settling(state, message) {
-    Some(id) ->
-      continue(
-        runtime_state.defer(state, id, case state.current {
-          Some(ticket) -> runtime_state.Submitted(ticket, message)
-          None -> message
-        }),
-      )
-    None -> serve(state, message)
-  }
-}
-
-/// The session a composition change targets while its kernel is booting,
-/// attaching, or being swapped: the change waits for it (see `deferred`).
-fn settling(
-  state: runtime_state.State,
-  message: runtime_state.Message,
-) -> Option(String) {
-  case message {
-    runtime_state.RequiredReset(id)
-    | runtime_state.RequiredForget(id)
-    | runtime_state.Open(id, ..)
-    | runtime_state.Upgrade(id, ..)
-    | runtime_state.Peek(id, ..)
-    | runtime_state.Prepare(id, ..)
-    | runtime_state.Reattach(id, ..)
-    | runtime_state.Reset(id, ..)
-    | runtime_state.Restart(id, ..)
-    | runtime_state.Forget(id, ..)
-    | runtime_state.Delete(id, ..) ->
-      option_if(session_settling(state, id, waits_for_boot(message)), id)
-    runtime_state.Reload(id, ..) | runtime_state.ReloadDesired(id, ..) ->
-      option_if(reload_settling(state, id), id)
-    _ -> None
-  }
-}
-
-fn waits_for_boot(message: runtime_state.Message) -> Bool {
-  case message {
-    runtime_state.RequiredReset(..)
-    | runtime_state.RequiredForget(..)
-    | runtime_state.Reset(..)
-    | runtime_state.Restart(..)
-    | runtime_state.Forget(..)
-    | runtime_state.Delete(..) -> True
-    _ -> False
-  }
 }
 
 fn session_settling(
@@ -492,8 +457,9 @@ fn serve(
       continue(
         preparation.prepare_only(state, id, cwd, answer) |> boot.boot_next,
       )
-    runtime_state.RequiredReset(id) | runtime_state.RequiredForget(id) ->
-      begin_required_cleanup(state, message, id)
+    runtime_state.RequiredReset(id) -> begin_required_cleanup(state, id, Reset)
+    runtime_state.RequiredForget(id) ->
+      begin_required_cleanup(state, id, Forget)
     runtime_state.Reset(id, reply) ->
       continue(
         kernels.begin_stop(state, id, runtime_state.ResetKernel(reply))
@@ -619,16 +585,21 @@ fn reply_linked_summaries(
   continue(state)
 }
 
+type RequiredCleanup {
+  Reset
+  Forget
+}
+
 fn begin_required_cleanup(
   state: runtime_state.State,
-  message: runtime_state.Message,
   id: String,
+  cleanup: RequiredCleanup,
 ) -> actor.Next(runtime_state.State, a) {
   case state.current {
     Some(ticket) -> {
-      let action = case message {
-        runtime_state.RequiredReset(_) -> runtime_state.ResetOwned(ticket)
-        _ -> runtime_state.ForgetOwned(ticket)
+      let action = case cleanup {
+        Reset -> runtime_state.ResetOwned(ticket)
+        Forget -> runtime_state.ForgetOwned(ticket)
       }
       continue(kernels.begin_stop(state, id, action) |> boot.boot_next)
     }

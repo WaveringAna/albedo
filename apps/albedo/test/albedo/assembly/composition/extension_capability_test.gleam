@@ -575,7 +575,10 @@ fn daemon_catalog_fields(world: World) -> List(Call) {
       present(d.model_info(option.None)("profile", "model") != None)
     }),
     on_daemon(world, "sessions", [capability.Sessions], fn(d) {
-      present(d.sessions() != [])
+      case d.sessions() {
+        Ok(list) -> present(list != [])
+        Error(reason) -> outcome(Error(reason))
+      }
     }),
     on_daemon(world, "linked_summaries", [capability.Sessions], fn(d) {
       present(d.linked_summaries([]) != dict.new())
@@ -626,7 +629,10 @@ fn daemon_service_fields(world: World) -> List(Call) {
       heard(world, "tell_refused")
     }),
     on_daemon(world, "moved_host", [capability.Remote], fn(d) {
-      some(d.moved_host(test_host.own))
+      case d.moved_host(test_host.own) {
+        Ok(host) -> some(host)
+        Error(reason) -> outcome(Error(reason))
+      }
     }),
     on_daemon(world, "session_state", [capability.SessionState], fn(d) {
       state_answers(d.session_state(test_host.own))

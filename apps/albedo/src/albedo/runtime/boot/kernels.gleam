@@ -267,14 +267,20 @@ pub fn begin_stop(
     state.detaching
     && case action {
       runtime_state.ForgetKernel(_) | runtime_state.ForgetOwned(_) -> True
-      _ -> False
+      runtime_state.RetireKernel
+      | runtime_state.ResetOwned(..)
+      | runtime_state.ResetKernel(..)
+      | runtime_state.RestartKernel(..)
+      | runtime_state.DeleteKernel(..) -> False
     }
   let close = case action {
     runtime_state.ResetKernel(_)
     | runtime_state.ResetOwned(_)
     | runtime_state.RestartKernel(_)
     | runtime_state.RetireKernel -> False
-    _ -> True
+    runtime_state.ForgetOwned(..)
+    | runtime_state.ForgetKernel(..)
+    | runtime_state.DeleteKernel(..) -> True
   }
   let run = fn() {
     execute_stop(
@@ -317,18 +323,24 @@ fn execute_stop(
     True -> python.stop_recorded(owner, id)
     False -> Ok(Nil)
   })
+  let forget_lost = case action {
+    runtime_state.DeleteKernel(..) | runtime_state.RestartKernel(..) -> True
+    runtime_state.RetireKernel
+    | runtime_state.ResetOwned(..)
+    | runtime_state.ForgetOwned(..)
+    | runtime_state.ResetKernel(..)
+    | runtime_state.ForgetKernel(..) -> False
+  }
   use _ <- result.try(stop_current_or_recorded(
     owner,
     id,
     current,
-    action,
-    retry,
+    forget_lost || retry,
     detach,
   ))
-  use _ <- result.try(case action {
-    runtime_state.DeleteKernel(_) | runtime_state.RestartKernel(_) ->
-      link.forget_lost(owner, id)
-    _ -> Ok(Nil)
+  use _ <- result.try(case forget_lost {
+    True -> link.forget_lost(owner, id)
+    False -> Ok(Nil)
   })
   case cached, close {
     Some(cached), True -> composition.close(cached.composition)
@@ -341,8 +353,7 @@ fn stop_current_or_recorded(
   owner: store.Store,
   id: String,
   current: Option(runtime_state.Session),
-  action: runtime_state.StopAction,
-  retry: Bool,
+  stop_recorded: Bool,
   detach: Bool,
 ) -> Result(Nil, String) {
   case current {
@@ -351,15 +362,8 @@ fn stop_current_or_recorded(
       Ok(Nil)
     }
     Some(session) -> stop_session_kernel(owner, id, session.kernel)
-    None ->
-      case action {
-        // A restart after a daemon restart may come before the recorded
-        // kernel was attached again; it must not come back afterwards.
-        runtime_state.DeleteKernel(_) | runtime_state.RestartKernel(_) ->
-          python.stop_recorded(owner, id)
-        _ if retry -> python.stop_recorded(owner, id)
-        _ -> Ok(Nil)
-      }
+    None if stop_recorded -> python.stop_recorded(owner, id)
+    None -> Ok(Nil)
   }
 }
 
@@ -478,6 +482,18 @@ fn enqueue_stop(
   run: fn() -> Result(Nil, String),
   credit: Option(Reference),
 ) -> runtime_state.State {
+  let #(reconciles, cleanup) = case action {
+    runtime_state.RetireKernel -> #([], Some(run))
+    runtime_state.ResetOwned(..)
+    | runtime_state.ForgetOwned(..)
+    | runtime_state.ResetKernel(..)
+    | runtime_state.RestartKernel(..)
+    | runtime_state.ForgetKernel(..)
+    | runtime_state.DeleteKernel(..) -> #(
+      dict.get(state.failed_stops, id) |> result.unwrap(dict.new()) |> dict.keys,
+      None,
+    )
+  }
   runtime_state.State(
     ..state,
     stopping: dict.insert(
@@ -490,17 +506,8 @@ fn enqueue_stop(
           runtime_state.Stopping(
             generation,
             action,
-            case action {
-              runtime_state.RetireKernel -> []
-              _ ->
-                dict.get(state.failed_stops, id)
-                |> result.unwrap(dict.new())
-                |> dict.keys
-            },
-            case action {
-              runtime_state.RetireKernel -> Some(run)
-              _ -> None
-            },
+            reconciles,
+            cleanup,
             credit,
           ),
         ),
@@ -534,7 +541,12 @@ fn settle_stopped(
   // does not hold writes nothing here: it never had one to stop.
   let held = case action {
     runtime_state.DeleteKernel(_) -> dict.get(state.sessions, id)
-    _ -> Error(Nil)
+    runtime_state.RetireKernel
+    | runtime_state.ResetOwned(..)
+    | runtime_state.ForgetOwned(..)
+    | runtime_state.ResetKernel(..)
+    | runtime_state.RestartKernel(..)
+    | runtime_state.ForgetKernel(..) -> Error(Nil)
   }
   let pending =
     dict.get(state.stopping, id)
@@ -607,7 +619,13 @@ fn update_stop_state(
     Error(_) ->
       case action {
         runtime_state.RetireKernel -> failures
-        _ -> dict.filter(failures, fn(_, failure) { failure.cleanup != None })
+        runtime_state.ResetOwned(..)
+        | runtime_state.ForgetOwned(..)
+        | runtime_state.ResetKernel(..)
+        | runtime_state.RestartKernel(..)
+        | runtime_state.ForgetKernel(..)
+        | runtime_state.DeleteKernel(..) ->
+          dict.filter(failures, fn(_, failure) { failure.cleanup != None })
       }
   }
   let state =
@@ -640,14 +658,21 @@ fn clear_stopped_session(
 ) -> runtime_state.State {
   let state = case action {
     runtime_state.RetireKernel -> state
-    _ -> runtime_state.without_session(state, id)
+    runtime_state.ResetOwned(..)
+    | runtime_state.ForgetOwned(..)
+    | runtime_state.ResetKernel(..)
+    | runtime_state.RestartKernel(..)
+    | runtime_state.ForgetKernel(..)
+    | runtime_state.DeleteKernel(..) -> runtime_state.without_session(state, id)
   }
   case action {
     runtime_state.ResetKernel(_)
     | runtime_state.ResetOwned(_)
     | runtime_state.RestartKernel(_)
     | runtime_state.RetireKernel -> state
-    _ -> runtime_state.unloaded(state, id)
+    runtime_state.ForgetOwned(..)
+    | runtime_state.ForgetKernel(..)
+    | runtime_state.DeleteKernel(..) -> runtime_state.unloaded(state, id)
   }
 }
 

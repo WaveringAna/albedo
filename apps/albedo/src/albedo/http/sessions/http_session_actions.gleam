@@ -34,7 +34,7 @@ import albedo_wire_params as params
 import albedo_wire_router as router
 import gleam/dict
 import gleam/erlang/process.{type Subject}
-import gleam/http.{Get, Patch}
+import gleam/http
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -64,14 +64,11 @@ pub fn validate_assistant_name(
 }
 
 pub fn visit(
-  _config: Config,
   registry: Subject(Message),
   id: String,
   visit_id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -225,66 +222,61 @@ pub fn fast_mode(
     use worker <- result.try(
       registry.lookup(registry, id) |> result.map_error(refusal.failure),
     )
-    case req.method {
-      Patch -> {
-        // Fast mode changes how turns run and what they cost, so an ACP
-        // session's editor owns it, as it owns the model.
-        use _ <- result.try(http_acp.guard_unless_holder(registry, id, req))
-        use body <- result.try(sdk_http_api.schema_body(
-          req,
-          wire.patch_fast_mode_request_application_merge_patch_json_decoder(),
-        ))
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        use observed <- result.try(
-          conversation.capture(runtime.ledger(host), id)
-          |> result.map_error(refusal.failure),
-        )
-        use headers <- result.try(sdk_http_api.decode_headers(
-          req,
-          params.decode_patch_fast_mode_headers,
-        ))
-        use _ <- result.try(sdk_http_api.check_match(
-          headers.if_match,
-          http_configuration.etag(observed.configuration),
-        ))
-        // Invert the configuration protected by If-Match, not a client-side
-        // snapshot. The session owner checks this version again before saving.
-        let enabled = case body.state {
-          wire.PatchFastModeRequestApplicationMergePatchJsonStateOn -> True
-          wire.PatchFastModeRequestApplicationMergePatchJsonStateOff -> False
-          wire.PatchFastModeRequestApplicationMergePatchJsonStateToggle ->
-            !observed.configuration.fast
-        }
-        let version =
-          session_configuration.Version(
-            observed.configuration.revision,
-            observed.family.revision,
-          )
-        use _ <- result.try(
-          session.change_configuration(
-            worker,
-            version,
-            session_configuration.Patch(
-              ..session_configuration.no_edits,
-              fast: Some(enabled),
-            ),
-            None,
-          )
-          |> result.map_error(refusal.failure),
-        )
-        use #(body, configuration) <- result.try(
-          session.read_fast_resource(worker)
-          |> result.map_error(refusal.unavailable),
-        )
-        Ok(
-          sdk_http_api.reply(200, body)
-          |> response.set_header("etag", http_configuration.etag(configuration)),
-        )
-      }
-      _ -> Error(sdk_http_api.invalid("fast-mode supports GET and PATCH"))
+    // Fast mode changes how turns run and what they cost, so an ACP
+    // session's editor owns it, as it owns the model.
+    use _ <- result.try(http_acp.guard_unless_holder(registry, id, req))
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.patch_fast_mode_request_application_merge_patch_json_decoder(),
+    ))
+    use host <- result.try(
+      registry.host(registry) |> result.map_error(refusal.failure),
+    )
+    use observed <- result.try(
+      conversation.capture(runtime.ledger(host), id)
+      |> result.map_error(refusal.failure),
+    )
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_patch_fast_mode_headers,
+    ))
+    use _ <- result.try(sdk_http_api.check_match(
+      headers.if_match,
+      http_configuration.etag(observed.configuration),
+    ))
+    // Invert the configuration protected by If-Match, not a client-side
+    // snapshot. The session owner checks this version again before saving.
+    let enabled = case body.state {
+      wire.PatchFastModeRequestApplicationMergePatchJsonStateOn -> True
+      wire.PatchFastModeRequestApplicationMergePatchJsonStateOff -> False
+      wire.PatchFastModeRequestApplicationMergePatchJsonStateToggle ->
+        !observed.configuration.fast
     }
+    let version =
+      session_configuration.Version(
+        observed.configuration.revision,
+        observed.family.revision,
+      )
+    use _ <- result.try(
+      session.change_configuration(
+        worker,
+        version,
+        session_configuration.Patch(
+          ..session_configuration.no_edits,
+          fast: Some(enabled),
+        ),
+        None,
+      )
+      |> result.map_error(refusal.failure),
+    )
+    use #(body, configuration) <- result.try(
+      session.read_fast_resource(worker)
+      |> result.map_error(refusal.unavailable),
+    )
+    Ok(
+      sdk_http_api.reply(200, body)
+      |> response.set_header("etag", http_configuration.etag(configuration)),
+    )
   }
   http_api.answer(outcome)
 }
@@ -292,25 +284,19 @@ pub fn fast_mode(
 pub fn tier(
   registry: Subject(Message),
   id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
     use worker <- result.try(
       registry.lookup(registry, id) |> result.map_error(refusal.failure),
     )
-    case req.method {
-      Get -> {
-        use #(body, configuration) <- result.try(
-          session.read_tier_resource(worker)
-          |> result.map_error(refusal.unavailable),
-        )
-        Ok(
-          sdk_http_api.reply(200, body)
-          |> response.set_header("etag", http_configuration.etag(configuration)),
-        )
-      }
-      _ -> Error(sdk_http_api.invalid("tier supports GET"))
-    }
+    use #(body, configuration) <- result.try(
+      session.read_tier_resource(worker)
+      |> result.map_error(refusal.unavailable),
+    )
+    Ok(
+      sdk_http_api.reply(200, body)
+      |> response.set_header("etag", http_configuration.etag(configuration)),
+    )
   }
   http_api.answer(outcome)
 }
@@ -714,17 +700,19 @@ fn reload_session_and_models(
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
   use session_result <- result.try(case target {
     wire.ReloadRequestTargetModels -> Ok(None)
-    _ -> reload_session_part(registry, host, id) |> result.map(Some)
+    wire.ReloadRequestTargetSession | wire.ReloadRequestTargetBoth ->
+      reload_session_part(registry, host, id) |> result.map(Some)
   })
   use models <- result.try(case target {
     wire.ReloadRequestTargetSession -> Ok([])
-    _ ->
+    wire.ReloadRequestTargetModels | wire.ReloadRequestTargetBoth ->
       runtime.reload_catalogs(host, id)
       |> result.map_error(refusal.unavailable)
   })
   let cache_policy = case target {
     wire.ReloadRequestTargetSession -> None
-    _ -> Some(reload_cache_policy())
+    wire.ReloadRequestTargetModels | wire.ReloadRequestTargetBoth ->
+      Some(reload_cache_policy())
   }
   Ok(sdk_http_api.reply(
     200,

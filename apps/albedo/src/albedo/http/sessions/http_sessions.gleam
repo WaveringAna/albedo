@@ -34,7 +34,6 @@ import albedo_sdk/history
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/location
 import albedo_sdk/profiles as configuration
-import albedo_sdk/prompts
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
@@ -220,7 +219,6 @@ pub fn create(
       id,
       submitted,
       headers.albedo_attachment_token,
-      req,
     ))
     // Resolved here, not in the registry: listing models can wait on an
     // endpoint. A missing parent is left for the registry to report.
@@ -323,7 +321,7 @@ fn resolve_creation(
   ledger: store.Store,
   intent: session_creation.Intent,
 ) -> Result(registry.CreationSelection, Refusal) {
-  let prompt_inputs = case intent {
+  let #(prompt_values, assistant_name) = case intent {
     session_creation.NewSession(prompts:, assistant_name:, ..)
     | session_creation.ChildSession(prompts:, assistant_name:, ..) -> #(
       prompts,
@@ -331,15 +329,8 @@ fn resolve_creation(
     )
     _ -> #(None, None)
   }
-  use prompt_values <- result.try(case prompt_inputs.0 {
-    None -> Ok(None)
-    Some(value) ->
-      prompts.validate(value)
-      |> result.map(Some)
-      |> result.map_error(refusal.Unavailable)
-  })
   use _ <- result.try(
-    http_session_actions.validate_assistant_name(Some(prompt_inputs.1)),
+    http_session_actions.validate_assistant_name(Some(assistant_name)),
   )
   use model_choice <- result.try(case intent {
     session_creation.ChildSession(parent_id:, model:, ..) -> {
@@ -390,7 +381,7 @@ fn resolve_creation(
     }
     _ -> Ok(None)
   })
-  Ok(registry.CreationSelection(prompt_values, prompt_inputs.1, model_choice))
+  Ok(registry.CreationSelection(prompt_values, assistant_name, model_choice))
 }
 
 // An ambiguous reply can follow a durable commit. Keep the claim until a
@@ -426,21 +417,17 @@ fn acp_creation(
   id: String,
   submitted: session_creation.Intent,
   attachment_token: Option(String),
-  req: request.Request(BitArray),
 ) -> Result(
   #(session_creation.Intent, Option(#(acp.Digest, acp_attachments.Catalogues))),
   sdk_http_api.Failure,
 ) {
   case submitted {
     session_creation.AcpSession(workspace, servers, _) -> {
-      use digest <- result.try(case attachment_token {
-        Some(token) ->
-          acp.digest(token)
-          |> result.replace_error(sdk_http_api.invalid(
-            "attachment token is malformed",
-          ))
-        None -> http_api.require_attachment_token(req)
-      })
+      use token <- result.try(option.to_result(
+        attachment_token,
+        sdk_http_api.missing_attachment_token,
+      ))
+      use digest <- result.try(http_api.attachment_digest(token))
       use servers <- result.try(http_acp.resolve_servers(installed, servers))
       use identities <- result.try(
         acp.identities(config.home, servers)
@@ -852,88 +839,6 @@ fn parse_catalog_cursor(
   }
 }
 
-pub fn input(
-  config: Config,
-  registry: Subject(Message),
-  id: String,
-  input_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.input(config, registry, id, input_id, req)
-}
-
-pub fn input_read(
-  registry: Subject(Message),
-  id: String,
-  input_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.input_read(registry, id, input_id, req)
-}
-
-pub fn visit(
-  config: Config,
-  registry: Subject(Message),
-  id: String,
-  visit_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.visit(config, registry, id, visit_id, req)
-}
-
-pub fn cancel(
-  registry: Subject(Message),
-  id: String,
-  input_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.cancel(registry, id, input_id, req)
-}
-
-/// `POST /sessions/{id}/inputs/{input_id}/hold`: hold a person's waiting
-/// message while they edit it, or renew the hold. Nothing queued from it on is
-/// read until the edit is saved or released, or the lease runs out unrenewed.
-pub fn hold(
-  registry: Subject(Message),
-  id: String,
-  input_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.hold(registry, id, input_id, req)
-}
-
-/// `DELETE /sessions/{id}/inputs/{input_id}/hold`: the message is read as it
-/// is, in its place in the queue.
-pub fn release(
-  registry: Subject(Message),
-  id: String,
-  input_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.release(registry, id, input_id, req)
-}
-
-/// `POST /sessions/{id}/inputs/{input_id}/edit`: a message body put in place
-/// of the person's message still waiting under `input_id`, which keeps its id
-/// and its place in the queue and is no longer held.
-pub fn edit(
-  config: Config,
-  registry: Subject(Message),
-  id: String,
-  input_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.edit(config, registry, id, input_id, req)
-}
-
-pub fn interrupt(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_inputs.interrupt(registry, id, req)
-}
-
 pub type ContextRead {
   Summary
   Section(snapshot_id: String, section_id: String)
@@ -1059,109 +964,6 @@ fn context_summary_or_section(
       Ok(sdk_http_api.reply(200, http_wire.context(snapshot, window)))
     }
   }
-}
-
-pub fn patch(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.patch(registry, id, req)
-}
-
-pub fn fast_mode(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.fast_mode(registry, id, req)
-}
-
-pub fn tier(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.tier(registry, id, req)
-}
-
-pub fn delete(
-  config: Config,
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.delete(config, registry, id, req)
-}
-
-/// The window a session compacts against: its own, else its model's.
-pub fn media(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.media(registry, id, req)
-}
-
-pub fn shake(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.shake(registry, id, req)
-}
-
-/// Cut a session back to before a user message. The removed tail stays in an
-/// archived session of its own, named in the answer.
-pub fn rewind(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.rewind(registry, id, req)
-}
-
-pub fn upgrade(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.upgrade(registry, id, req)
-}
-
-/// Replaces the session's kernel with an empty one, stopping the running turn
-/// first; the reply waits until the old kernel has stopped.
-pub fn restart(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.restart(registry, id, req)
-}
-
-pub fn compaction(
-  registry: Subject(Message),
-  id: String,
-  action_id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.compaction(registry, id, action_id, req)
-}
-
-pub fn reload(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.reload(registry, id, req)
-}
-
-pub fn retitle(
-  registry: Subject(Message),
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  http_session_actions.retitle(registry, id, req)
 }
 
 fn resolve_side_creation(

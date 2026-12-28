@@ -331,12 +331,8 @@ fn usage_filter(
 
 /// `target` is the raw path segment: a bracketed IPv6 host arrives
 /// percent-encoded (`%5B::1%5D`), so it is decoded before it is parsed.
-pub fn probe(
-  target: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
+pub fn probe(target: String) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use target <- result.try(
       uri.percent_decode(target)
       |> result.replace_error(sdk_http_api.invalid(
@@ -651,8 +647,10 @@ fn fitted(found: changes.Changes) -> json.Json {
 fn changes_json(found: changes.Changes) -> json.Json {
   wire_sessions.encode_checkout_changes(wire_sessions.CheckoutChanges(
     checkout: wire_sessions.CheckoutChangesCheckout(
-      kind: wire_sessions.checkout_changes_checkout_kind_from_string(found.kind)
-        |> result.unwrap(wire_sessions.CheckoutChangesCheckoutKindGit),
+      kind: case found.kind {
+        changes.Git -> wire_sessions.CheckoutChangesCheckoutKindGit
+        changes.Jj -> wire_sessions.CheckoutChangesCheckoutKindJj
+      },
       root: found.root,
       head: found.head,
       branch: found.branch,

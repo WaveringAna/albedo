@@ -16,7 +16,9 @@ import albedo/http/http_metrics
 import albedo/http/iroh/iroh
 import albedo/http/request_metrics
 import albedo/http/sessions/http_active_output
+import albedo/http/sessions/http_session_actions
 import albedo/http/sessions/http_session_collection
+import albedo/http/sessions/http_session_inputs
 import albedo/http/sessions/http_sessions
 import albedo/http/sessions/http_shell_commands
 import albedo/http/sessions/http_side_questions
@@ -1050,7 +1052,7 @@ fn daemon(
       runtime.profile_model_info_reader(host, config.home, snapshot)
     },
     extension.chats(runtime.installed(host), _),
-    fn() { registry.list(registry) |> result.unwrap([]) },
+    fn() { registry.list(registry) },
     fn() {
       runtime.global(host)
       |> result.map(extension.searches(_, runtime.ledger(host)))
@@ -1070,8 +1072,7 @@ fn daemon(
     },
     fn(session) {
       moves.moved(runtime.ledger(host), session)
-      |> result.unwrap(None)
-      |> option.map(fn(record) { record.host })
+      |> result.map(option.map(_, fn(record) { record.host }))
     },
     command_state.context,
     session_control.call,
@@ -1163,21 +1164,45 @@ fn dispatch_json_route(
   case route {
     router.GetServer -> protocol_server(config, registry, instance_id)
     router.ShutdownServer -> protocol_shutdown(registry, instance_id, req)
-    router.GetSettings -> http_auth.settings(config, "", registry, req)
-    router.GetProviderSettings | router.PatchProviderSettings ->
-      http_auth.settings(config, "providers", registry, req)
-    router.GetMcpSettings | router.PatchMcpSettings ->
-      http_auth.settings(config, "mcp", registry, req)
-    router.GetExtensionSettings | router.PatchExtensionSettings ->
-      http_auth.settings(config, "extensions", registry, req)
-    router.GetDeclaredSettings | router.PatchDeclaredSettings ->
-      http_auth.settings(config, "extension_settings", registry, req)
-    router.GetCapabilitySettings | router.PatchCapabilitySettings ->
-      http_auth.settings(config, "capabilities", registry, req)
-    router.GetModelSettings | router.PatchModelSettings ->
-      http_auth.settings(config, "models", registry, req)
-    router.GetUiSettings | router.PatchUiSettings ->
-      http_auth.settings(config, "ui", registry, req)
+    router.GetSettings -> http_auth.get_settings(config, None, registry)
+    router.GetProviderSettings ->
+      http_auth.get_settings(config, Some(settings.Providers), registry)
+    router.PatchProviderSettings ->
+      http_auth.patch_settings_group(config, registry, settings.Providers, req)
+    router.GetMcpSettings ->
+      http_auth.get_settings(config, Some(settings.MCP), registry)
+    router.PatchMcpSettings ->
+      http_auth.patch_settings_group(config, registry, settings.MCP, req)
+    router.GetExtensionSettings ->
+      http_auth.get_settings(config, Some(settings.Extensions), registry)
+    router.PatchExtensionSettings ->
+      http_auth.patch_settings_group(config, registry, settings.Extensions, req)
+    router.GetDeclaredSettings ->
+      http_auth.get_settings(config, Some(settings.DeclaredSettings), registry)
+    router.PatchDeclaredSettings ->
+      http_auth.patch_settings_group(
+        config,
+        registry,
+        settings.DeclaredSettings,
+        req,
+      )
+    router.GetCapabilitySettings ->
+      http_auth.get_settings(config, Some(settings.Capabilities), registry)
+    router.PatchCapabilitySettings ->
+      http_auth.patch_settings_group(
+        config,
+        registry,
+        settings.Capabilities,
+        req,
+      )
+    router.GetModelSettings ->
+      http_auth.get_settings(config, Some(settings.Models), registry)
+    router.PatchModelSettings ->
+      http_auth.patch_settings_group(config, registry, settings.Models, req)
+    router.GetUiSettings ->
+      http_auth.get_settings(config, Some(settings.UI), registry)
+    router.PatchUiSettings ->
+      http_auth.patch_settings_group(config, registry, settings.UI, req)
 
     router.GetStorage -> http_resources.storage(config, registry, req)
     router.GetUsage -> http_resources.usage_summary(registry, req)
@@ -1191,7 +1216,7 @@ fn dispatch_json_route(
     router.ListModels -> http_resources.models(config, registry, req)
     router.GetWorkspaces -> http_resources.workspaces(config, registry, req)
     router.ListHosts -> http_resources.hosts(config, registry, req)
-    router.ProbeHost(target) -> http_resources.probe(target, req)
+    router.ProbeHost(target) -> http_resources.probe(target)
     router.BeginAgentEnquiry(profile)
     | router.GetAgentEnquiry(profile)
     | router.CancelAgentEnquiry(profile) ->
@@ -1216,24 +1241,27 @@ fn dispatch_json_route(
       http_transfers.activate(config, registry, id, req)
     router.ListSessions -> http_session_collection.read(config, registry, req)
     router.CreateSession(id) -> http_sessions.create(config, registry, id, req)
-    router.GenerateSessionTitle(id) -> http_sessions.retitle(registry, id, req)
-    router.PatchFastMode(id) -> http_sessions.fast_mode(registry, id, req)
-    router.GetSessionTier(id) -> http_sessions.tier(registry, id, req)
+    router.GenerateSessionTitle(id) ->
+      http_session_actions.retitle(registry, id, req)
+    router.PatchFastMode(id) ->
+      http_session_actions.fast_mode(registry, id, req)
+    router.GetSessionTier(id) -> http_session_actions.tier(registry, id)
     router.GetSession(id) ->
       http_sessions.read(config, registry, id, req, http_sessions.Snapshot)
-    router.PatchSession(id) -> http_sessions.patch(registry, id, req)
+    router.PatchSession(id) -> http_session_actions.patch(registry, id, req)
     router.GetSessionConfiguration(id) ->
       http_sessions.read(config, registry, id, req, http_sessions.Configuration)
     router.GetSessionStatus(id) ->
       http_sessions.read(config, registry, id, req, http_sessions.Status)
 
-    router.DeleteSession(id) -> http_sessions.delete(config, registry, id, req)
+    router.DeleteSession(id) ->
+      http_session_actions.delete(config, registry, id, req)
     router.PutSideQuestion(id, question_id) ->
       http_side_questions.put(registry, id, question_id, req)
     router.PatchSideQuestion(id, question_id) ->
       http_side_questions.patch(registry, id, question_id, req)
     router.CancelSideQuestion(id, question_id) ->
-      http_side_questions.cancel(registry, id, question_id, req)
+      http_side_questions.cancel(registry, id, question_id)
     router.PutShellCommand(id, command_id) ->
       http_shell_commands.put(registry, id, command_id, req)
     router.GetShellCommand(id, command_id) ->
@@ -1243,20 +1271,21 @@ fn dispatch_json_route(
     router.GetShellCommandOutput(id, command_id) ->
       http_shell_commands.output(registry, id, command_id, req)
     router.PutInput(id, input_id) ->
-      http_sessions.input(config, registry, id, input_id, req)
+      http_session_inputs.input(config, registry, id, input_id, req)
     router.PutUpload(id, upload_id) ->
       http_uploads.put(config, registry, id, upload_id, req)
     router.GetInput(id, input_id) ->
-      http_sessions.input_read(registry, id, input_id, req)
+      http_session_inputs.input_read(registry, id, input_id, req)
     router.CancelInput(id, input_id) ->
-      http_sessions.cancel(registry, id, input_id, req)
+      http_session_inputs.cancel(registry, id, input_id, req)
     router.HoldInput(id, input_id) ->
-      http_sessions.hold(registry, id, input_id, req)
+      http_session_inputs.hold(registry, id, input_id)
     router.ReleaseInput(id, input_id) ->
-      http_sessions.release(registry, id, input_id, req)
+      http_session_inputs.release(registry, id, input_id, req)
     router.EditInput(id, input_id) ->
-      http_sessions.edit(config, registry, id, input_id, req)
-    router.InterruptSession(id) -> http_sessions.interrupt(registry, id, req)
+      http_session_inputs.edit(config, registry, id, input_id, req)
+    router.InterruptSession(id) ->
+      http_session_inputs.interrupt(registry, id, req)
     router.GetAcpPlan(id) -> http_acp.plan(registry, id)
     router.AttachAcpSession(id) -> http_acp.attach(config, registry, id, req)
     router.ReleaseAcpSession(id) -> http_acp.release(registry, id, req)
@@ -1266,7 +1295,7 @@ fn dispatch_json_route(
     router.SignOutAcpmcpServer(id, name) ->
       http_acp.sign_out(registry, id, name)
     router.RecordVisit(id, visit_id) ->
-      http_sessions.visit(config, registry, id, visit_id, req)
+      http_session_actions.visit(registry, id, visit_id)
     router.GetHistory(id) ->
       http_transcript.history(
         config.token,
@@ -1304,14 +1333,15 @@ fn dispatch_json_route(
     router.GetCatalog(id) -> http_sessions.catalog(config, registry, id, req)
     router.GetSessionFile(id) -> http_resources.file(registry, id, req)
     router.GetSessionChanges(id) -> http_resources.changes(registry, id, req)
-    router.ReloadSession(id) -> http_sessions.reload(registry, id, req)
-    router.RewindSession(id) -> http_sessions.rewind(registry, id, req)
-    router.GetSessionMedia(id) -> http_sessions.media(registry, id, req)
-    router.ShakeSessionMedia(id) -> http_sessions.shake(registry, id, req)
-    router.UpgradeKernel(id) -> http_sessions.upgrade(registry, id, req)
-    router.RestartKernel(id) -> http_sessions.restart(registry, id, req)
+    router.ReloadSession(id) -> http_session_actions.reload(registry, id, req)
+    router.RewindSession(id) -> http_session_actions.rewind(registry, id, req)
+    router.GetSessionMedia(id) -> http_session_actions.media(registry, id, req)
+    router.ShakeSessionMedia(id) ->
+      http_session_actions.shake(registry, id, req)
+    router.UpgradeKernel(id) -> http_session_actions.upgrade(registry, id, req)
+    router.RestartKernel(id) -> http_session_actions.restart(registry, id, req)
     router.PutCompaction(id, action_id) | router.GetCompaction(id, action_id) ->
-      http_sessions.compaction(registry, id, action_id, req)
+      http_session_actions.compaction(registry, id, action_id, req)
     router.GetAuth -> http_auth.auth(config, registry)
     router.PutKeyAccount(id) -> http_auth.keys(config, req, id)
     router.CreateLogin(id)
@@ -1486,7 +1516,7 @@ fn dismissed_notices(
   home: String,
 ) -> Result(List(String), sdk_http_api.Failure) {
   use ui <- result.try(
-    settings.observe_group(home, "ui", [], None, fn(_) { True })
+    settings.observe_group(home, Some(settings.UI), [], None, fn(_) { True })
     |> result.map_error(http_api.native_failure),
   )
   decode.run(

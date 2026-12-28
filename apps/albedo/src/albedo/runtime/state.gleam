@@ -655,7 +655,7 @@ pub fn swaps(stale: Option(python.Stale), live_jobs: fn() -> Int) -> Bool {
   case stale {
     None -> False
     Some(python.Protocol) -> True
-    Some(_) -> live_jobs() == 0
+    Some(python.Bundle) | Some(python.Modules) -> live_jobs() == 0
   }
 }
 

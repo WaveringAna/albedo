@@ -155,10 +155,8 @@ pub fn cancel(
   registry: Subject(registry.Message),
   id: String,
   question_id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use worker <- result.try(existing_worker(registry, id))
     session.cancel_side_question(worker, question_id)
     |> result.map(envelope)

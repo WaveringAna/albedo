@@ -559,7 +559,7 @@ pub fn the_mounted_intake_refuses_disabled_and_moved_sessions_test() -> Nil {
   let known_host =
     extension.Daemon(..daemon, moved_host: fn(session) {
       assert session == "infra"
-      Some("new-host")
+      Ok(Some("new-host"))
     })
   let detail =
     "this hook's session moved to new-host; send deliveries to " <> url
@@ -568,6 +568,14 @@ pub fn the_mounted_intake_refuses_disabled_and_moved_sessions_test() -> Nil {
     == Ok(#("infra", "A delivery to webhook updates"))
   check_gone(known_host, second_hook.id, second_secret, detail)
   assert process.receive(notes, 0) == Error(Nil)
+  let unavailable =
+    extension.Daemon(..daemon, moved_host: fn(_) { Error("store unavailable") })
+  let failed = deliver(unavailable, second_hook.id, second_secret)
+  assert failed.status == 503
+  let assert mist.Bytes(tree) = failed.body
+  let assert Ok(body) = bytes_tree.to_bit_array(tree) |> bit_array.to_string
+  assert json.parse(body, decode.at(["code"], decode.string))
+    == Ok("storage_failed")
   assert store.close(storage.ledger(db)) == Ok(Nil)
 }
 
@@ -636,12 +644,12 @@ fn routing_daemon(home: String, ledger: store.Store) -> extension.Daemon {
     fn(_) { empty_catalog },
     fn(_) { fn(_, _) { None } },
     fn(_) { True },
-    fn() { [] },
+    fn() { Ok([]) },
     fn() { Ok([]) },
     fn() { Error("unused") },
     ignore_invalidation,
     fn(_, _) { Nil },
-    fn(_) { None },
+    fn(_) { Ok(None) },
     routing_state,
     fn(_) { Ok(session_control.RunningState(True)) },
     fn() { Error(Nil) },

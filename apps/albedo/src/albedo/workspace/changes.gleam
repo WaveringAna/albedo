@@ -74,10 +74,14 @@ pub type FileChange {
   )
 }
 
+pub type Kind {
+  Git
+  Jj
+}
+
 pub type Changes {
   Changes(
-    /// "git" or "jj".
-    kind: String,
+    kind: Kind,
     /// Spelled as the workspace is, host-prefixed when remote.
     root: String,
     head: Option(String),
@@ -283,7 +287,7 @@ fn git_changes(
     Untracked,
   ))
   Ok(Changes(
-    kind: "git",
+    kind: Git,
     root: runner.show(root),
     head: option.map(status.oid, short),
     branch: status.branch,
@@ -728,7 +732,7 @@ fn colocated_changes(
   // know yet is one jj has not snapshotted: new in `@`.
   use files <- result.try(diff_against(batch, against, status.untracked, Added))
   Ok(Changes(
-    kind: "jj",
+    kind: Jj,
     root: runner.show(root),
     head: facts.change,
     branch: facts.bookmark,
@@ -783,7 +787,7 @@ fn jj_changes(
     False -> Some(scalars.take(facts.base, 12))
   }
   Ok(Changes(
-    kind: "jj",
+    kind: Jj,
     root: runner.show(root),
     head: facts.change,
     branch: facts.bookmark,

@@ -194,10 +194,11 @@ pub fn snapshot(
     effort: summary.effort,
     tier: summary.tier,
     fast: summary.fast,
-    cyber_access: Some(
-      option.then(capture.info.cyber_access, fn(access) {
-        wire_sessions.session_cyber_access_from_string(access)
-        |> option.from_result
+    cyber_access: option.map(
+      summary.cyber_access,
+      option.map(_, fn(access) {
+        let wire_sessions.SessionSummaryCyberAccessDaybreakBlue = access
+        wire_sessions.SessionCyberAccessDaybreakBlue
       }),
     ),
     status: summary.status,

@@ -1196,13 +1196,13 @@ with a stand-in of the same type:
   `Error("<extension> does not declare <capability>")`. The inbox's `post` and
   `post_in` return `input.Failed` with that text, `intake_port` returns
   `Error(Nil)` as it does while the listener is down, and job book reads return
-  `Unavailable` with that text.
-- `Daemon.models`, the reader `Daemon.efforts` returns, `Daemon.sessions`, and
-  the selection's `raised_caps` return an empty list, and
-  `Daemon.linked_summaries` returns an empty dictionary. `Daemon.chats`,
-  `session_allows`, `enabled_by_default`, `session_enabled`,
-  `session_enabled_in`, `deliverable`, and `deliverable_in` return `False`.
-  `invalidate` and `tell_refused` do nothing. `moved_host`, `intake_url`,
+  `Unavailable` with that text. `Daemon.sessions` and `Daemon.moved_host` return
+  the refusal as an error.
+- `Daemon.models`, the reader `Daemon.efforts` returns, and the selection's
+  `raised_caps` return an empty list, and `Daemon.linked_summaries` returns an
+  empty dictionary. `Daemon.chats`, `session_allows`, `enabled_by_default`,
+  `session_enabled`, `session_enabled_in`, `deliverable`, and `deliverable_in`
+  return `False`. `invalidate` and `tell_refused` do nothing. `intake_url`,
   `Startup.editor_servers`, and the reader `Daemon.model_info` returns answer
   `None`.
 - On `host.Context`, a denied `Providers` capability passes empty lists for

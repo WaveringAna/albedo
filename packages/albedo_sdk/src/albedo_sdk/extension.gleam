@@ -1293,7 +1293,7 @@ pub type Daemon {
       fn(String, String) -> Option(ModelInfo),
     /// Whether a saved profile can run a session (`chats`).
     chats: fn(profiles.Provider) -> Bool,
-    sessions: fn() -> List(session_info.Info),
+    sessions: fn() -> Result(List(session_info.Info), String),
     searches: fn() -> Result(List(web_search.Provider), String),
     /// The saved profiles that score lines or embed texts (`finders`).
     finders: fn() -> Result(retrieval.Finders, String),
@@ -1303,8 +1303,8 @@ pub type Daemon {
     /// after the session (the first) moved to another daemon. Does nothing for
     /// a session with no move record. Note-write failures are logged.
     tell_refused: fn(String, String) -> Nil,
-    /// The session's destination host, if its move record is available.
-    moved_host: fn(String) -> Option(String),
+    /// The destination of a moved session. A failed lookup returns its error.
+    moved_host: fn(String) -> Result(Option(String), String),
     /// The command context of the session the argument names, for services
     /// that act on a session their request names. Its state calls serialize
     /// through that session's actor and answer "session unavailable" when the
@@ -1742,10 +1742,10 @@ fn refused_three(refusal: fn() -> String) -> fn(a, b, c) -> Result(d, String) {
 }
 
 /// `daemon` with every capability `extension` does not declare replaced by
-/// a denying stand-in. `models`, `efforts`, `sessions`, and
-/// `linked_summaries` answer an empty list. `invalidate` and `tell_refused` do
-/// nothing. `model_info` and `moved_host` answer `None`, and `chats` answers
-/// False. Each logs the refusal.
+/// a denying stand-in. `sessions` and `moved_host` return the refusal as an
+/// error. `models`, `efforts`, and `linked_summaries` answer empty collections.
+/// `invalidate` and `tell_refused` do nothing. `model_info` answers `None`,
+/// and `chats` answers False. Each logs the refusal.
 pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
   Daemon(
     ..daemon,
@@ -1799,10 +1799,7 @@ pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
     },
     moved_host: {
       use refusal <- gate(extension, capability.Remote, daemon.moved_host)
-      fn(_) {
-        let _logged = refusal()
-        None
-      }
+      fn(_) { Error(refusal()) }
     },
     session_state: gated_daemon_session_state(extension, daemon),
     control: gated_control(extension, daemon.control),
@@ -1879,12 +1876,9 @@ fn gated_daemon_linked_summaries(
 fn gated_daemon_sessions(
   extension: Extension,
   daemon: Daemon,
-) -> fn() -> List(session_info.Info) {
+) -> fn() -> Result(List(session_info.Info), String) {
   use refusal <- gate(extension, capability.Sessions, daemon.sessions)
-  fn() {
-    let _logged = refusal()
-    []
-  }
+  fn() { Error(refusal()) }
 }
 
 /// `preparation` with every capability `extension` does not declare

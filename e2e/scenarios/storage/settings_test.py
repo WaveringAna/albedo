@@ -161,6 +161,10 @@ def test_a_settings_save_reaches_sessions() -> None:
         assert "needs_reload_count" not in ui["application"]
         assert pending() == set()
 
+        # OpenAPI integers also accept JSON numbers with a zero fractional part.
+        models = settings.patch("models", {"compact_at": {"test-model": 8192.0}})
+        assert models["resource"]["value"]["compact_at"]["test-model"] == 8192
+
         # A refused default saves nothing.
         extension_file = settings.app.home / "extensions.json"
         before_bytes = extension_file.read_bytes()
@@ -231,7 +235,7 @@ def test_a_settings_save_reaches_sessions() -> None:
         # without a reload.
         saved = settings.patch(
             "extension_settings",
-            {"values": {"rolling": {"contextWindowTokens": 120000}}},
+            {"values": {"rolling": {"contextWindowTokens": 120000.0}}},
         )
         assert not saved["application"]["composition_changed"]
         settings.turn()
