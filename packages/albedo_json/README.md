@@ -5,7 +5,8 @@ field readers and decode diagnostics. Its modules cover these tasks:
 
 - [`albedo_json`](src/albedo_json.gleam) exports `decode`, with `DuplicateKey`,
   `TrailingContent`, and `Invalid` failures, plus `encode` and `to_json` for
-  native terms.
+  native terms. `decode_with_float` lets callers choose how to handle a valid
+  float token outside the range of a BEAM float.
 - [`albedo_json/fields`](src/albedo_json/fields.gleam) reads strings, integers,
   lists, and objects from decoded values.
 - [`albedo_json/decoding`](src/albedo_json/decoding.gleam) formats errors using

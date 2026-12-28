@@ -7,7 +7,6 @@
   extensions,
   web,
   render,
-  usageCore,
 }: let
   daemon = baseDaemon.override {inherit extensions;};
   server = mkServer daemon tui;
@@ -25,7 +24,7 @@ in
       done
     '';
     passthru = {
-      inherit daemon tui render usageCore web extensions;
+      inherit daemon tui render web extensions;
     };
     meta =
       tui.meta

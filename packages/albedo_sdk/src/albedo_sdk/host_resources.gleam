@@ -1,7 +1,7 @@
 //// Process-wide resources the host lends the SDK for work outside any
 //// session: where albedo's shipped assets are, how to start its Python
 //// scripts, and which CA roots its TLS clients trust. `sdk/priv`,
-//// `sdk/helper`, the renderer, the usage feed, extension services and
+//// `sdk/helper`, the renderer, extension services and
 //// workers such as Discord's bots, and every connection
 //// `network_context.connection_options` opens use them, where no context
 //// reaches.

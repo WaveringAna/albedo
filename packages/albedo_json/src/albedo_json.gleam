@@ -24,9 +24,26 @@ pub type DecodeError {
 
 /// The one JSON value in `bytes`, surrounded by whitespace at most.
 pub fn decode(bytes: BitArray) -> Result(Dynamic, DecodeError) {
+  decode_using(bytes, decoders())
+}
+
+/// Decode one value with a caller-supplied conversion for float tokens.
+/// OTP checks the number syntax first and supplies a decimal point even
+/// when the input uses an integral mantissa with an exponent.
+pub fn decode_with_float(
+  bytes: BitArray,
+  convert: fn(String) -> Dynamic,
+) -> Result(Dynamic, DecodeError) {
+  decode_using(bytes, dict.insert(decoders(), Float, term.to_dynamic(convert)))
+}
+
+fn decode_using(
+  bytes: BitArray,
+  callbacks: Dict(Callback, Dynamic),
+) -> Result(Dynamic, DecodeError) {
   let decoded =
     albedo_protect.rescue(fn() {
-      let #(value, _, rest) = otp_decode(bytes, Nil, decoders())
+      let #(value, _, rest) = otp_decode(bytes, Nil, callbacks)
       #(value, trim(rest))
     })
   case decoded {
@@ -53,7 +70,7 @@ pub fn to_json(value: Dynamic) -> json.Json {
 
 /// The callbacks `json:decode/3` builds objects with. Pushing a key the
 /// object already holds raises `duplicate_key`, which ends the decode.
-fn decoders() -> Dict(ObjectCallback, Dynamic) {
+fn decoders() -> Dict(Callback, Dynamic) {
   dict.from_list([
     #(ObjectStart, term.to_dynamic(fn(_) { dict.new() })),
     #(
@@ -76,7 +93,8 @@ fn decoders() -> Dict(ObjectCallback, Dynamic) {
   ])
 }
 
-type ObjectCallback {
+type Callback {
+  Float
   ObjectStart
   ObjectPush
   ObjectFinish
@@ -86,7 +104,7 @@ type ObjectCallback {
 fn otp_decode(
   bytes: BitArray,
   accumulator: Nil,
-  decoders: Dict(ObjectCallback, Dynamic),
+  decoders: Dict(Callback, Dynamic),
 ) -> #(Dynamic, Nil, BitArray)
 
 @external(erlang, "json", "encode")

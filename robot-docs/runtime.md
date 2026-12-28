@@ -403,10 +403,9 @@ and the filtered PEM written under albedo's home for the programs it starts.
 [`sdk/priv`](../packages/albedo_sdk/src/albedo_sdk/priv.gleam), whose `shipped`
 function names a shipped file only once a `priv` directory exists, and
 [`sdk/helper`](../packages/albedo_sdk/src/albedo_sdk/helper.gleam) both read
-through `host_resources`. Through them, the renderer, the usage feed, MCP's
-stdio launcher, the artifacts bridge, the shipped tables, skills and
-instructions, and the kernel's tree read shipped assets. Discord's bots start
-through `open_python`, and
+through `host_resources`. Through them, the renderer, MCP's stdio launcher, the
+artifacts bridge, the shipped tables, skills and instructions, and the kernel's
+tree read shipped assets. Discord's bots start through `open_python`, and
 [`network_context.connection_options`](../packages/albedo_sdk/src/albedo_sdk/network_context.gleam)
 reads `trusted_roots` each time a connection opens.
 

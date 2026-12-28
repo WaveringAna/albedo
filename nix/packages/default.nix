@@ -13,7 +13,6 @@
     render = pkgs.callPackage ./render.nix {};
     render-remote = pkgs.callPackage ./render-remote.nix {inherit render;};
     irohWeb = pkgs.callPackage ./iroh.nix {browser = true;};
-    usageCore = pkgs.callPackage ./usage-core.nix {src = inputs.usage-core;};
     tg = pkgs.callPackage "${inputs.tg}/nix/tg.nix" {};
     daemon = config.packages.albedo-daemon;
     web = pkgs.callPackage ./web.nix {
@@ -36,7 +35,7 @@
         meta = daemon.meta // {mainProgram = "albedo-server";};
       };
     albedo = pkgs.callPackage ./albedo.nix {
-      inherit tui web render usageCore mkServer;
+      inherit tui web render mkServer;
       baseDaemon = daemon;
       inherit (daemon) extensions;
     };
@@ -117,7 +116,7 @@
   in {
     packages =
       {
-        inherit chrome-headless-shell complexipy model onnxruntime render render-remote usageCore albedo tg daemon;
+        inherit chrome-headless-shell complexipy model onnxruntime render render-remote albedo tg daemon;
         deslop-please = pkgs.callPackage ./deslop-please.nix {};
         inherit (albedoCodegen) gleam-openapi;
         albedo-apigen = albedoCodegen.apigen;

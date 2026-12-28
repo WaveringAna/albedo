@@ -33,7 +33,9 @@ These extensions contribute sources today:
 - An OpenCode Go key profile polls the first key it resolves to.
 - An OpenAI-compatible profile polls the feed its endpoint host names. The
   [OpenAI extension](../extensions/openai/src/albedo_ext_openai/extension.gleam)
-  maps the Hyper, DeepSeek, and Alibaba hosts.
+  maps the Hyper, DeepSeek, and Alibaba hosts. On `api.z.ai` it selects the
+  [Z.ai feed](usage-feed.md#reading-limits) for the Coding Plan endpoint
+  `/api/coding/paas/v4` only. Standard API profiles share that host.
 
 ## Cadence
 

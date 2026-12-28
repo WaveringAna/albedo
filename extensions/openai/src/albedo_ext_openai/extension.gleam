@@ -391,13 +391,19 @@ fn quota_profile_decoder() -> decode.Decoder(#(String, String)) {
   decode.success(#(base_url, api_key))
 }
 
-/// The usage feed an endpoint host names. Alibaba's hosts share one feed.
+/// Only Coding Plan profiles should send their key to Z.ai's quota API.
+/// Standard API profiles use the same host and a different path.
 fn feed_provider(base_url: String) -> Result(String, Nil) {
   use parsed <- result.try(uri.parse(base_url) |> result.replace_error(Nil))
   use host <- result.try(parsed.host |> option.to_result(Nil))
   case string.lowercase(host) {
     "hyper.charm.land" -> Ok("hyper")
     "api.deepseek.com" -> Ok("deepseek")
+    "api.z.ai" ->
+      case parsed.path {
+        "/api/coding/paas/v4" | "/api/coding/paas/v4/" -> Ok("zai")
+        _ -> Error(Nil)
+      }
     "token-plan.ap-southeast-1.maas.aliyuncs.com"
     | "dashscope.aliyuncs.com"
     | "dashscope-intl.aliyuncs.com"

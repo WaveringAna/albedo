@@ -17,7 +17,6 @@
   makeWrapper,
   render,
   renderRemote,
-  usageCore,
   extensions,
   resources,
 }: let
@@ -185,7 +184,6 @@ in
         mkdir -p $out/lib/albedo/albedo/priv/bin
         ln -s ${render}/bin/albedo-render $out/lib/albedo/albedo/priv/bin/albedo-render
         ln -s ${renderRemote} $out/lib/albedo/albedo/priv/remote-render
-        ln -s ${usageCore}/bin/usage $out/lib/albedo/albedo/priv/bin/usage
         mkdir -p $out/libexec/albedo
         install -m 755 ${iroh}/bin/albedo-iroh $out/libexec/albedo/albedo-iroh
         makeWrapper $out/lib/albedo/albedo/priv/bin/albedo-daemon $out/bin/albedo-daemon \

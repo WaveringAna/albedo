@@ -6,15 +6,48 @@
 import albedo_bytes/ids
 import albedo_env
 import albedo_ext_openai/accounts
+import albedo_ext_openai/extension as openai
 import albedo_file
 import albedo_model as types
 import albedo_protect
+import albedo_sdk/extension
 import albedo_sdk/key_accounts
 import albedo_sdk/key_environment
 import gleam/bit_array
 import gleam/json
 
 const lavaridge_url = "http://lavaridge.narwhal-snapper.ts.net:13305/api/v1"
+
+pub fn only_a_zai_coding_plan_profile_supplies_a_quota_key_test() -> Nil {
+  use home <- with_home
+  let profile = fn(url) {
+    json.object([
+      #("extension", json.string("openai")),
+      #("baseUrl", json.string(url)),
+      #("apiKey", json.string("fake-key")),
+      #("model", json.string("glm")),
+      #("protocol", json.string("chat_completions")),
+    ])
+  }
+  write_config(
+    home,
+    json.object([
+      #(
+        "providers",
+        json.object([
+          #("coding", profile("https://api.z.ai/api/coding/paas/v4/")),
+          #("standard", profile("https://api.z.ai/api/paas/v4")),
+        ]),
+      ),
+    ]),
+  )
+  let assert [#("openai", source)] =
+    extension.quota_sources([openai.extension()])
+  let keys = key_environment.empty()
+  let assert Ok(target) = source.profile(home, "coding", keys)
+  assert #(target.provider, target.label) == #("zai", "coding")
+  assert source.profile(home, "standard", keys) == Error(Nil)
+}
 
 pub fn custom_endpoint_without_credentials_selects_anonymous_account_test() -> Nil {
   use home <- with_home

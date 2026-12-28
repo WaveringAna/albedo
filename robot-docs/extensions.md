@@ -432,7 +432,7 @@ provider contracts:
 - [`sdk/model_lists`](../packages/albedo_sdk/src/albedo_sdk/model_lists.gleam)
   provides provider model-list helpers.
 - [`sdk/usage_feed`](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam)
-  handles usage driver execution and bounded I/O.
+  defines quota sources and readings for the [usage feed](usage-feed.md).
 
 The SDK also provides these helpers:
 

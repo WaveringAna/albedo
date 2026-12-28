@@ -77,9 +77,9 @@ hook, so the next `albedo web` replaces a gateway from another build. See
 [The daemon module](../apps/albedo/package.nix) selects its explicit
 [shipment builder](../apps/albedo/shipment.nix). It materializes the top-level
 Python tree and selects the interpreter built by [uv2nix](../python/package.nix)
-from the [kernel lockfile](../python/uv.lock). It installs renderer and usage
-helpers, sets the private Photon dependency directory, includes `albedo-iroh`
-under `libexec/albedo`, and seals the shipment after fixup. The
+from the [kernel lockfile](../python/uv.lock). It installs renderer helpers,
+sets the private Photon dependency directory, includes `albedo-iroh` under
+`libexec/albedo`, and seals the shipment after fixup. The
 [Home Manager](../nix/home-manager/module.nix) web unit and agent run
 `albedo-web` by store path, so switching to another package changes the unit and
 triggers an activation restart of the gateway.

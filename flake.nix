@@ -47,12 +47,6 @@
       inputs.pyproject-nix.follows = "pyproject-nix";
     };
 
-    # Pinned Zig usage CLI consumed by the daemon as a non-flake source tree.
-    usage-core = {
-      url = "git+https://tangled.org/ptr.pet/provide-usage?ref=main&rev=4d3aaca676265ee8f9000508b1b15d94d4edd240";
-      flake = false;
-    };
-
     # Regenerates packages/albedo_wire from docs/openapi.yaml.
     gleam-openapi = {
       url = "git+https://tangled.org/albedo.sh/gleam-openapi?ref=main&rev=172fc92d1ead129d6f631d21fd6f73b84d63335e";

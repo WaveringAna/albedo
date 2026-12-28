@@ -67,7 +67,7 @@ import albedo_sdk/oauth_flows
 import albedo_sdk/profiles as configuration
 import albedo_sdk/startup
 import albedo_sdk/store
-import albedo_sdk/usage_feed
+import albedo_sdk/usage_feed/poll as usage_poll
 import albedo_sqlite
 import albedo_wire/proxy as wire_proxy
 import albedo_wire/server as wire_server
@@ -160,7 +160,7 @@ fn start(
         quota.start(
           config.home,
           runtime.ledger(host),
-          usage_feed.fetch,
+          usage_poll.fetch,
           extension.quota_sources(runtime.installed(host)),
           runtime.key_environment(host),
         )

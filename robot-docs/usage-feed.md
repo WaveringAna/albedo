@@ -1,72 +1,76 @@
 # Usage feed
 
-The usage feed drives the `usage-core` executable to obtain provider account and
-limit reports.
-[`usage_feed.gleam`](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam)
-owns the round loop, report types, executable resolution, and request answers.
-[`subprocess.gleam`](../packages/albedo_ports/src/albedo_ports/subprocess.gleam)
-owns the command policy, the port I/O, and the stdout cap it is given, over the
-shared port binding in
-[`albedo_ports.gleam`](../packages/albedo_ports/src/albedo_ports.gleam), which
-owns the timeout kill. The daemon quota component consumes the report in
-[`quota.gleam`](../apps/albedo/src/albedo/platform/accounts/quota.gleam).
+The [quota poller](quota.md) calls
+[`poll.fetch(provider, credential, now_ms)`](../packages/albedo_sdk/src/albedo_sdk/usage_feed/poll.gleam)
+once per account in a worker under the provider's network route. Callers of
+`albedo_sdk/usage_feed.fetch` should import `albedo_sdk/usage_feed/poll` and
+call `poll.fetch` with the same arguments and result type. Each feed runs in
+Gleam. The [SDK](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam) defines
+`Source`, `Target`, `Report`, and `Limit`. Extensions supply the provider ID,
+account label and credential. Supply the current access token and account
+metadata for OAuth. Keep refresh tokens in the extension. Never log credentials,
+requests or response bodies.
 
-## Rounds and errors
+## Requests and errors
 
-`fetch(provider, credential, now_ms)` sends a JSON envelope to a fresh
-`usage advance -` process on each round. The envelope contains the credential
-and prior responses on stdin, not in arguments. The driver parses the last
-nonempty output line as a report, an error, or requests to answer. It stops
-after six rounds. See `fetch`, `loop`, and `step` in
-[`usage_feed.gleam`](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam).
+[`usage_feed.http_request`](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam)
+uses [SDK HTTP](../packages/albedo_sdk/src/albedo_sdk/http.gleam) with a
+30-second request timeout and a 10-second connection timeout. It moves the
+content type into the request body, defaulting to `application/json`. A
+transport failure gives the feed status zero and a reason. Unsupported methods
+give `invalid_method`. For invalid UTF-8, decode only the first 200 bytes
+lossily for the reason. Decoding the entire refused body can consume unbounded
+time and memory.
 
-A core error step becomes `Ok(Report(error: Some(...)))`. Driver failures,
-including missing executable, invalid output, timeout, or exceeding the round
-limit, return `Error`. A transport error becomes an HTTP answer with status 0
-and a reason body.
+[Provider errors](../packages/albedo_sdk/src/albedo_sdk/usage_feed/poll.gleam)
+return `Ok(Report(error: Some(...)))`, including an unknown provider, an HTTP
+failure or malformed JSON. The
+[poller](../apps/albedo/src/albedo/platform/accounts/quota.gleam) records the
+reading and runs the source's healing callback before scheduling the next poll.
+A failed poll backs off.
 
-## Request execution
+The [poll](../packages/albedo_sdk/src/albedo_sdk/usage_feed/poll.gleam) allows
+less than 8 MiB for the credential JSON and all response bodies combined. It
+checks buffered responses before parsing them. Exceeding the budget returns a
+driver error and skips healing, even when the last response was optional. The
+budget counts the actual bytes without a replay envelope.
 
-`usage_feed.http_request` sends HTTP requests through
-[`sdk/http`](../packages/albedo_sdk/src/albedo_sdk/http.gleam) with a 30-second
-timeout. It moves the `content-type` header into the request body and defaults
-it to `application/json`. A method that `sdk/http` does not send returns status
-0 with the body `invalid_method`. A response body must be UTF-8. Any other body
-returns status 0 with a reason that quotes, lossily decoded, at most its first
-200 bytes. Do not decode the whole body lossily: the time and memory that takes
-grow with every invalid byte, so a hostile server could make them as large as
-the body it sends.
+## Reading limits
 
-Command requests receive an environment limited to `PATH`, `HOME`, locale,
-timezone, and proxy variables. Their timeout defaults to 15 seconds and is
-capped at 60 seconds, and stdout is capped at 64 KiB. An unavailable command or
-timeout returns status 126. See `execute` and `command_environment` in
-[`subprocess.gleam`](../packages/albedo_ports/src/albedo_ports/subprocess.gleam).
-Timeout cleanup in `albedo_ports.kill` uses a `kill` executable on `PATH`. Local
-commands and change listings use the same `command_environment` and `kill`.
+[Shared fields](../packages/albedo_sdk/src/albedo_sdk/usage_feed/fields.gleam)
+accept numeric strings and normalize reset times to epoch milliseconds.
+[Readings](../packages/albedo_sdk/src/albedo_sdk/usage_feed/reading.gleam) clamp
+percentages to 0 through 100. The default status is `unknown` without a
+percentage, `warning` at 90 percent and `exhausted` at 100 percent. Keep limit
+IDs stable across polls because the history groups by ID.
 
-The executable resolves through `ALBEDO_USAGE_CORE` when set, otherwise
-`bin/usage` in the application's `priv` directory (or
-`apps/albedo/priv/bin/usage` in local builds) and then `PATH`. The priv
-directory comes from
-[`priv.directory`](../packages/albedo_sdk/src/albedo_sdk/priv.gleam), which the
-daemon installs at boot as a [host resource](runtime.md#host-resources). An
-invalid override does not fall back to the bundled binary. Envelope and response
-data can contain credentials and must not be logged. Resolution is `resolve` in
-[`usage_feed.gleam`](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam).
+- [Anthropic](../packages/albedo_sdk/src/albedo_sdk/usage_feed/anthropic.gleam)
+  reads usage and profile, including scoped windows and extra credits.
+- [Codex](../packages/albedo_sdk/src/albedo_sdk/usage_feed/codex.gleam) uses
+  account metadata or token claims and keys additional windows by metered
+  feature. Relative resets use the poll's supplied time.
+- [OpenCode Go and DeepSeek](../packages/albedo_sdk/src/albedo_sdk/usage_feed/subscriptions.gleam)
+  read fixed windows and a pay-as-you-go balance respectively. A balance alone
+  supplies no percentage window.
+- [Hyper](../packages/albedo_sdk/src/albedo_sdk/usage_feed/hyper.gleam) selects
+  a team before fetching billing and members. A failed member lookup leaves the
+  credential email in place.
+- [Alibaba](../packages/albedo_sdk/src/albedo_sdk/usage_feed/alibaba.gleam)
+  reads the signed-in Bailian account with `bl usage token-plan`. Only the
+  region and site vary. The
+  [bounded command runner](../packages/albedo_ports/src/albedo_ports/subprocess.gleam)
+  limits the environment to PATH, HOME, locale, timezone and proxy variables,
+  stdout to 64 KiB and execution to 15 seconds. A selected proxy route prevents
+  the command from running. A supplied
+  [console session](../packages/albedo_sdk/src/albedo_sdk/usage_feed/console.gleam)
+  provides the HTTP fallback when the command cannot supply windows.
+- [Z.ai](../packages/albedo_sdk/src/albedo_sdk/usage_feed/zai.gleam) reads
+  five-hour and weekly Coding Plan windows for credit and token plans. Monthly
+  MCP requests have no fixed window length in seconds. The feed sends the raw
+  API key in the authorization header. It uses the reported percentage first,
+  then the spent or remaining amount against the allowance.
 
-## Report and packaging
-
-`Report` contains optional account ID, email, plan, and error, plus a list of
-`Limit` values. Limits include an ID, label, status, and optional usage, window,
-reset, and scope fields. Their decoding is in
-[`usage_feed.gleam`](../packages/albedo_sdk/src/albedo_sdk/usage_feed.gleam).
-The external core is pinned in [`flake.nix`](../flake.nix) and built by
-[`usage-core.nix`](../nix/packages/usage-core.nix). Provider-specific semantics
-belong to that pinned dependency, not this page.
-
-Keep the package's `-Dcpu=baseline` build flag. Distributed binaries must not
-require the build host's CPU extensions.
+See [quota sources](quota.md#accounts) for profile discovery.
 
 ## Related pages
 
