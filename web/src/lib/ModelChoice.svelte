@@ -18,7 +18,7 @@
     type MatchRank,
   } from './ui/format';
   import EffortBar from './EffortBar.svelte';
-  import { modelName, startingEffort } from './ui/modelEffort';
+  import { modelName, modelNameIndex, startingEffort } from './ui/modelEffort';
   import SearchCard from './SearchCard.svelte';
   import Loading from './ui/parts/Loading.svelte';
   import ProviderIcon, { iconFor } from './settings/ProviderIcon.svelte';
@@ -67,7 +67,7 @@
 
   const seededProfiles = peekProfiles();
   let all = $state<Profile[]>(seededProfiles?.profiles ?? []);
-  let byProfile = $state<Record<string, Model[]>>(
+  let byProfile = $state.raw<Record<string, Model[]>>(
     seededProfiles
       ? Object.fromEntries(
           seededProfiles.profiles.flatMap((p) => {
@@ -101,7 +101,7 @@
         if (preset?.model) choosePreset(preset, preset.model);
         eachCatalogue(found.profiles, { sessionId }, (id, { items, error }) => {
           awaited = awaited.filter((waiting) => waiting !== id);
-          if (!error) byProfile[id] = items;
+          if (!error) byProfile = { ...byProfile, [id]: items };
           else
             problem = `couldn't verify model access for ${id}: ${error.message}`;
           if (preset && id === preset.id)
@@ -207,8 +207,9 @@
         blue: boolean;
       }[] = [];
       const rows = rowsOf(p);
+      const names = modelNameIndex(rows);
       for (const m of rows) {
-        const name = modelName(m, rows);
+        const name = modelName(m, names);
         for (const blue of [
           false,
           ...(allowBlue && m.cyber_access?.status === 'supported'

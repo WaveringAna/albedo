@@ -47,6 +47,7 @@
     effectiveEffort,
     choiceForLevel,
     modelName,
+    modelNameIndex,
     startingEffort,
   } from './ui/modelEffort';
   import {
@@ -117,7 +118,12 @@
 
   let all = $state.raw<Profile[]>([]);
   let fallback = $state<string | null>(null);
-  let catalog = $state.raw<Record<string, Model[]>>({});
+  type Catalogue = {
+    items: Model[];
+    byId: Map<string, Model>;
+    names: ReturnType<typeof modelNameIndex>;
+  };
+  let catalog = $state.raw<Record<string, Catalogue>>({});
   /** Profiles whose models are still on their way. */
   let awaited = $state.raw<string[]>([]);
   let catalogProblem = $state('');
@@ -164,7 +170,14 @@
           { sessionId: futureSessionId, initial: true },
           (profile, { items, error }) => {
             awaited = awaited.filter((id) => id !== profile);
-            catalog = { ...catalog, [profile]: items };
+            catalog = {
+              ...catalog,
+              [profile]: {
+                items,
+                byId: new Map(items.map((m) => [m.id, m])),
+                names: modelNameIndex(items),
+              },
+            };
             if (error)
               catalogProblem = `couldn't verify model access for ${profile}: ${error.message}`;
           },
@@ -459,12 +472,12 @@
   const profileOf = (id: string) => all.find((p) => p.id === id);
 
   function rowOf(profile: string, model: string, blue = false): ModelRow {
-    const entry = catalog[profile]?.find((m) => m.id === model);
+    const entry = catalog[profile]?.byId.get(model);
     return {
       key: `${profile}/${model}${blue ? ':daybreak_blue' : ''}`,
       profile,
       model,
-      label: modelName(entry ?? { id: model }, catalog[profile]),
+      label: modelName(entry ?? { id: model }, catalog[profile]?.names),
       efforts: entry ? entry.efforts : null,
       defaultEffort: entry?.default_effort ?? null,
       defaultEffortSource: entry?.default_effort_source ?? null,
@@ -477,7 +490,7 @@
   }
 
   function rowsOf(profile: string, model: string): ModelRow[] {
-    const entry = catalog[profile]?.find((m) => m.id === model);
+    const entry = catalog[profile]?.byId.get(model);
     return [
       rowOf(profile, model),
       ...(entry?.cyber_access?.status === 'supported'
@@ -499,8 +512,8 @@
   // Keep the imported default available when its known profile omits it.
   const everyModel = $derived.by(() => {
     const rows = all.flatMap((p) =>
-      catalog[p.id]?.length
-        ? catalog[p.id].flatMap((m) => rowsOf(p.id, m.id))
+      catalog[p.id]?.items.length
+        ? catalog[p.id].items.flatMap((m) => rowsOf(p.id, m.id))
         : p.model
           ? [rowOf(p.id, p.model)]
           : [],

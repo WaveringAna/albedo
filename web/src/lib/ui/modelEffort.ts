@@ -3,17 +3,31 @@ import { prefs } from './prefs.svelte';
 
 type ModelRef = { id: string; label?: string | null };
 
+/** Index a whole list once. A null owner means distinct IDs share this suffix. */
+export function modelNameIndex(provider: readonly ModelRef[]) {
+  const owners = new Map<string, string | null>();
+  for (const { id } of provider) {
+    const short = shortModelId(id);
+    if (!owners.has(short)) owners.set(short, id);
+    else if (owners.get(short) !== id) owners.set(short, null);
+  }
+  return owners;
+}
+
 export function modelName(
   model: ModelRef,
-  provider?: readonly ModelRef[],
+  provider?: readonly ModelRef[] | Map<string, string | null>,
 ): string {
   const label = model.label?.trim();
   if (prefs.modelNames !== 'ids' && label && label !== model.id)
     return nameCase(label);
   const short = shortModelId(model.id);
-  const shared = provider?.some(
-    (other) => other.id !== model.id && shortModelId(other.id) === short,
-  );
+  const shared =
+    provider instanceof Map
+      ? provider.has(short) && provider.get(short) !== model.id
+      : provider?.some(
+          (other) => other.id !== model.id && shortModelId(other.id) === short,
+        );
   const name = shared ? model.id : short;
   return prefs.modelNames === 'ids' ? name : nameCase(name);
 }

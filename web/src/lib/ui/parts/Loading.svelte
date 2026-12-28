@@ -1,6 +1,7 @@
 <!-- A named wait. Say what is loading, and show what has arrived beside it. -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
+  import Icon from '../foundation/Icon.svelte';
 
   let {
     fill = false,
@@ -13,7 +14,7 @@
 </script>
 
 <div class="loading" class:fill role="status">
-  <span class="spinner" aria-hidden="true"></span>
+  <Icon name="clock" />
   <span>{@render children()}</span>
 </div>
 
@@ -33,24 +34,5 @@
     height: 100%;
     min-height: 180px;
     margin: auto 0;
-  }
-  .spinner {
-    flex: none;
-    width: 16px;
-    height: 16px;
-    border: 1.75px solid color-mix(in oklab, currentColor 22%, transparent);
-    border-top-color: currentColor;
-    border-radius: 50%;
-    animation: spin 680ms linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .spinner {
-      animation: none;
-    }
   }
 </style>

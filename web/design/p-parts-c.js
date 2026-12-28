@@ -493,7 +493,7 @@ ${live('demo')}`,
     dont: ['hold a whole list back for its slowest source'],
     a11y: [
       'a status role, so the words are read out when it appears',
-      'the spinner is hidden; the words say everything',
+      'the clock is decorative; the words say everything',
     ],
     tokens: ['--muted', 'currentColor'],
     live: { demo: LoadingDemo },

@@ -14,7 +14,7 @@ const read = async (path) =>
   );
 const prefs = moduleURL('export const prefs = { modelNames: "names" };');
 const format = moduleURL(await read('ui/format.ts'));
-const { modelName } = await import(
+const { modelName, modelNameIndex } = await import(
   moduleURL(
     (await read('ui/modelEffort.ts'))
       .replace("'./prefs.svelte'", `'${prefs}'`)
@@ -72,4 +72,20 @@ test('a short ID another model of the provider shares stays the full ID', () => 
     modelName({ ...routers, label: 'Foo' }, [routers, models]),
     'Foo',
   );
+});
+
+test('indexed names preserve collisions, duplicate IDs and missing defaults', () => {
+  const provider = [
+    { id: 'a/b', label: 'Bee' },
+    { id: 'c/b' },
+    { id: 'a/d' },
+    { id: 'a/d' },
+  ];
+  const index = modelNameIndex(provider);
+  for (const names of ['names', 'lowercase', 'ids']) {
+    withNames(names, () => {
+      for (const row of [...provider, { id: 'other/d' }, { id: 'other/e' }])
+        assert.equal(modelName(row, index), modelName(row, provider));
+    });
+  }
 });
