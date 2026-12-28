@@ -114,7 +114,7 @@ fn dependencies(dir: String, original: String, names: List(String)) -> Bool {
   let deps = list.filter(names, fn(name) { string.ends_with(name, ".d") })
   let targets =
     list.try_fold(deps, set.new(), fn(acc, name) {
-      let stem = string.drop_end(name, 2)
+      let stem = albedo_file.rootname_without(name, ".d")
       use <- bool.guard(!hashed(stem), Error(Nil))
       use text <- result.try(
         wt.read_regular(dir <> "/" <> name, 4_194_304)

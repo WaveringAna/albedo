@@ -31,31 +31,28 @@ pub fn collect(
   cutoff: Int,
 ) -> Result(List(Report), String) {
   use rows <- result.try(candidates(""))
-  list.try_map(rows, fn(row) {
-    let empty = Report(row.id, 0, 0)
-    use <- bool.guard(!idle(row.session) || !owned(home, row), Ok(empty))
-    let current = fn() {
-      use fresh <- result.map(candidates(row.id))
-      list.contains(fresh, row) && idle(row.session)
+  use row <- list.try_map(rows)
+  let empty = Report(row.id, 0, 0)
+  use <- bool.guard(!idle(row.session) || !owned(home, row), Ok(empty))
+  let current = fn() {
+    use fresh <- result.map(candidates(row.id))
+    list.contains(fresh, row) && idle(row.session)
+  }
+  use report, unit <- list.try_fold(discover(row), empty)
+  case inspect(unit, row.device, cutoff) {
+    Error(_) -> Ok(report)
+    Ok(#(identity, snapshot)) -> {
+      use _ <- result.try(case apply {
+        False -> Ok(Nil)
+        True -> reclaim(home, row, unit, identity, snapshot, current, cutoff)
+      })
+      Ok(Report(
+        row.id,
+        report.bytes + cache.bytes(snapshot),
+        report.directories + 1,
+      ))
     }
-    list.try_fold(discover(row), empty, fn(report, unit) {
-      case inspect(unit, row.device, cutoff) {
-        Error(_) -> Ok(report)
-        Ok(#(identity, snapshot)) -> {
-          use _ <- result.try(case apply {
-            False -> Ok(Nil)
-            True ->
-              reclaim(home, row, unit, identity, snapshot, current, cutoff)
-          })
-          Ok(Report(
-            row.id,
-            report.bytes + cache.bytes(snapshot),
-            report.directories + 1,
-          ))
-        }
-      }
-    })
-  })
+  }
 }
 
 fn inspect(
@@ -115,14 +112,14 @@ fn eligible(row: sql.CacheRow, unit: Output) -> Bool {
   let parent = albedo_file.dirname(unit.path)
   let relative = wt.relative_subdir(row.path, parent)
   let root = unit.root
-  let prefix =
-    string.drop_end(root, string.code_unit_size(albedo_file.basename(root)))
-  let manifest =
-    prefix
-    <> case unit.kind {
-      cache.Gleam -> "gleam.toml"
-      _ -> "Cargo.toml"
-    }
+  let file = case unit.kind {
+    cache.Gleam -> "gleam.toml"
+    _ -> "Cargo.toml"
+  }
+  let manifest = case albedo_file.dirname(root) {
+    "." -> file
+    dir -> albedo_file.join(dir, file)
+  }
   directories(row.path, string.split(relative, "/"))
   && regular(row.path <> "/" <> manifest)
   && { unit.kind == cache.Gleam || tagged(row.path <> "/" <> root) }
