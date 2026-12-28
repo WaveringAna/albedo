@@ -608,8 +608,9 @@ fn index(text: String, needle: String) -> Int {
 
 /// A workspace SYSTEM.md replaces albedo's base prompt, and APPEND_SYSTEM.md
 /// lands after the extension context and before the project's instructions.
-/// Both are pinned like the rest of the prompt: a reload sends their new
-/// text as a note, and compaction sends it as the prompt.
+/// A reload sends a new SYSTEM.md as the prompt, whatever is cached. A new
+/// APPEND_SYSTEM.md is pinned like the rest: a reload sends it as a note, and
+/// compaction sends it as the prompt.
 pub fn workspace_system_files_replace_the_base_and_append_before_instructions_test() -> Nil {
   let harness =
     h.start([], [
@@ -633,13 +634,20 @@ pub fn workspace_system_files_replace_the_base_and_append_before_instructions_te
     < index(sent, "PROJECT_CONVENTION_ONLY")
 
   write(harness, "SYSTEM.md", "NEW_BASE_ONLY")
+  let assert Ok(_) = session.reload(harness.session)
+  let replaced = turn(harness, "after system file reload")
+  let assert Some(sent) = replaced.instructions
+  assert string.starts_with(sent, "NEW_BASE_ONLY\n")
+  assert string.contains(sent, "CUSTOM_APPEND_ONLY")
+  assert !string.contains(string.inspect(replaced), "CUSTOM_BASE_ONLY")
+
   write(harness, "APPEND_SYSTEM.md", "NEW_APPEND_ONLY")
   let assert Ok(_) = session.reload(harness.session)
-  let reloaded = turn(harness, "after system file reload")
+  let reloaded = turn(harness, "after append file reload")
   assert reloaded.instructions == Some(sent)
-  let assert [note] = notes(reloaded)
-  assert string.contains(note, "NEW_BASE_ONLY")
+  let assert Ok(note) = list.last(notes(reloaded))
   assert string.contains(note, "NEW_APPEND_ONLY")
+  assert !string.contains(note, "BASE_ONLY")
 
   h.push(harness, list.repeat(h.text("older conversation summary"), 4))
   let assert Ok(report) = session.compact_session(harness.session, None)
@@ -649,5 +657,73 @@ pub fn workspace_system_files_replace_the_base_and_append_before_instructions_te
   assert string.starts_with(current, "NEW_BASE_ONLY\n")
   assert string.contains(current, "NEW_APPEND_ONLY")
   assert !string.contains(current, "CUSTOM_APPEND_ONLY")
+  h.stop(harness)
+}
+
+/// A SYSTEM.md that appears, loses its end or goes away replaces the base
+/// prompt each time, live or across a restart, and even when an earlier
+/// change left the old prompt pinned. Appending it to the old one would leave
+/// the model with both.
+pub fn a_changed_system_file_replaces_the_sent_base_test() -> Nil {
+  let harness =
+    h.start([], [albedo_ext_commands.extension(), albedo_ext_skills.extension()])
+  let base = "You are a coding agent operating inside albedo"
+  let opens = fn(request: types.Request, text: String) {
+    string.starts_with(option.unwrap(request.instructions, ""), text)
+  }
+  assert opens(turn(harness, "first turn"), base)
+  skill(harness, "demo", "pins the first prompt")
+  let assert Ok(_) = session.reload(harness.session)
+  assert opens(turn(harness, "pinned"), base)
+
+  write(harness, "SYSTEM.md", "FOLDER_BASE\nFOLDER_END\n")
+  let assert Ok(_) = session.reload(harness.session)
+  let added = turn(harness, "file added")
+  assert opens(added, "FOLDER_BASE\nFOLDER_END\n")
+  assert !string.contains(option.unwrap(added.instructions, ""), base)
+
+  write(harness, "SYSTEM.md", "FOLDER_BASE\n")
+  let harness = h.restart(harness)
+  let trimmed = turn(harness, "file trimmed")
+  assert opens(trimmed, "FOLDER_BASE\n")
+  assert !string.contains(option.unwrap(trimmed.instructions, ""), "FOLDER_END")
+
+  albedo_file.delete(harness.workspace <> "/SYSTEM.md")
+  let assert Ok(_) = session.reload(harness.session)
+  let removed = turn(harness, "file removed")
+  assert opens(removed, base)
+  assert !string.contains(
+    option.unwrap(removed.instructions, ""),
+    "FOLDER_BASE",
+  )
+  h.stop(harness)
+}
+
+/// Builds that pinned a replaced base saved the old prompt with the new one as
+/// known, so nothing looks changed when the session opens again. Its next turn
+/// drops the pin.
+pub fn a_pin_of_a_replaced_base_goes_at_the_next_turn_test() -> Nil {
+  let harness = h.start([], [albedo_ext_commands.extension()])
+  write(harness, "SYSTEM.md", "FOLDER_BASE\n")
+  let first = turn(harness, "first turn")
+  let ledger = runtime.ledger(harness.host)
+  let assert Ok(Some(known)) =
+    store.query(ledger, prompt_pins.known_prompt_in(_, harness.id))
+  let #(prompt_pins.PinnedPrompt(instructions, context), _) = known
+  let old =
+    prompt_pins.PinnedPrompt(
+      string.replace(instructions, "FOLDER_BASE", "HOME_BASE"),
+      context,
+    )
+  let assert Ok(_) =
+    conversation.append_capability_update(
+      ledger,
+      harness.id,
+      prompt_pins.Pin(old, 0),
+      known,
+      transcript.note_row("capabilities changed", "HOME_NOTE"),
+    )
+  let harness = h.restart(harness)
+  assert turn(harness, "after restart").instructions == first.instructions
   h.stop(harness)
 }

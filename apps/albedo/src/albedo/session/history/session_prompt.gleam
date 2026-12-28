@@ -1,7 +1,8 @@
 //// Which system prompt a session sends when its prompt changes, and the cache
 //// accounting that goes with it. The prompt a session sent stays pinned while
 //// the provider may hold it: until its cache expires, or compaction rewrites
-//// the history it was cached with.
+//// the history it was cached with. A changed base prompt, which SYSTEM.md
+//// replaces, is not pinned: beside the old one it would only add to it.
 
 import albedo_clock
 import albedo_sdk/session_info
@@ -24,6 +25,7 @@ import albedo_sdk/transcript
 import gleam/bool
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 
 /// A changed prompt invalidates the provider's cached prefix, so the next
 /// request uses the current prompt: any pin is released and cached-usage
@@ -103,10 +105,9 @@ pub fn remember_prompt_with(
   state: session_state.State(message),
   tools: List(types.Tool),
 ) -> session_state.State(message) {
-  case runtime.peek_prompt(state.host, state.info.id) {
-    Some(#(instructions, context)) -> {
+  case current_prompt(state) {
+    Some(prompt) -> {
       let #(ledger, session) = #(runtime.ledger(state.host), state.info.id)
-      let prompt = prompt_pins.PinnedPrompt(instructions, context)
       let tools = requests.tools_hash(tools)
       session_state.write_then(
         state,
@@ -159,7 +160,26 @@ fn current_prompt(
   state: session_state.State(message),
 ) -> Option(prompt_pins.PinnedPrompt) {
   runtime.peek_prompt(state.host, state.info.id)
-  |> option.map(fn(prompt) { prompt_pins.PinnedPrompt(prompt.0, prompt.1) })
+  |> option.map(fn(prompt) {
+    prompt_pins.PinnedPrompt(string.concat(prompt.0), prompt.1)
+  })
+}
+
+/// Whether the pinned prompt opens with another base than the current one. Only
+/// joined text is saved, so a changed end of the old base and a dropped first
+/// block after it look alike. Both answer True: that costs one cache miss,
+/// while a missed change keeps sending a prompt the user replaced.
+fn base_replaced(state: session_state.State(message)) -> Bool {
+  case state.pin, runtime.peek_prompt(state.host, state.info.id) {
+    provider_request.Pinned(sent, _), Some(#([base, ..blocks], _)) -> {
+      let blocks = string.concat(blocks)
+      case string.ends_with(sent.instructions, blocks) {
+        True -> sent.instructions != base <> blocks
+        False -> !string.starts_with(sent.instructions, base)
+      }
+    }
+    _, _ -> False
+  }
 }
 
 /// What became of a changed prompt.
@@ -231,7 +251,8 @@ fn report_unloaded_change(
 }
 
 /// Before a turn: once the provider can hold nothing under the pin, the
-/// current prompt costs no more to send than the pinned one, so it is used.
+/// current prompt costs no more to send than the pinned one, so it is used. It
+/// is also used when the pin holds a base prompt that has been replaced.
 pub fn release_expired_pin(
   state: session_state.State(message),
   tools: List(types.Tool),
@@ -239,7 +260,7 @@ pub fn release_expired_pin(
   use <- bool.guard(when: state.pin == provider_request.Unpinned, return: state)
   let released =
     current_prompt(state)
-    |> option.then(replace_cold_prompt(state, _, tools))
+    |> option.then(replace_stale_prompt(state, _, tools))
   case released {
     None | Some(#(_, NothingToTell)) -> state
     Some(#(state, Told(detail))) ->
@@ -247,17 +268,14 @@ pub fn release_expired_pin(
     Some(#(state, Untold(error))) ->
       session_state.emit(
         state,
-        view.error(
-          "the prompt cache expired, but the current system prompt could not be adopted: "
-          <> error,
-        ),
+        view.error("the current system prompt could not be adopted: " <> error),
       )
   }
 }
 
 /// Tells the model what changed since `previous`, the prompt it was last told
-/// about. The prompt it was sent stays pinned while the provider may hold it,
-/// else the current one replaces it.
+/// about. The prompt it was sent stays pinned while the provider may hold it
+/// and its base is the current one, else the current prompt replaces it.
 pub fn announce_changed_prompt(
   state: session_state.State(message),
   previous: Option(prompt_pins.PinnedPrompt),
@@ -285,7 +303,7 @@ fn announce_change(
   // Held before anything is saved: a prompt the model was not told about must
   // not be sent, or cached, when saving fails.
   let #(state, held) = hold_prompt(state, previous)
-  replace_cold_prompt(state, current, tools)
+  replace_stale_prompt(state, current, tools)
   |> option.lazy_unwrap(fn() { pin_prompt(state, held, current, tools) })
 }
 
@@ -370,15 +388,26 @@ fn replace_prompt(
   }
 }
 
-/// `replace_prompt` once the provider can hold nothing of the prompt this
-/// session sent, or `None` while it may. A running turn keeps sending the
-/// prompt it started with, so that one is never replaced.
-fn replace_cold_prompt(
+/// `replace_prompt` once the pinned prompt has no reason to stay: its base was
+/// replaced, or the provider can hold nothing of it. `None` keeps it. A running
+/// turn keeps sending the prompt it started with, so that one is never replaced.
+fn replace_stale_prompt(
   state: session_state.State(message),
   current: prompt_pins.PinnedPrompt,
   tools: List(types.Tool),
 ) -> Option(#(session_state.State(message), Announced)) {
   use <- bool.guard(when: turn.running(state.activity) != None, return: None)
+  case base_replaced(state) {
+    True -> Some(replace_prompt(state, current, tools))
+    False -> replace_cold_prompt(state, current, tools)
+  }
+}
+
+fn replace_cold_prompt(
+  state: session_state.State(message),
+  current: prompt_pins.PinnedPrompt,
+  tools: List(types.Tool),
+) -> Option(#(session_state.State(message), Announced)) {
   let #(ledger, now) = #(runtime.ledger(state.host), albedo_clock.system_ms())
   case prompt_pins.prompt_warm(ledger, state.info.id, now) {
     Ok(True) | Error(_) -> None

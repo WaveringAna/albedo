@@ -23,7 +23,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
-import gleam/string
 
 fn continue(state: runtime_state.State) -> actor.Next(runtime_state.State, a) {
   admission.retain_resources(
@@ -478,7 +477,7 @@ fn serve(
         reply,
         dict.get(state.compositions, id)
           |> result.map(fn(cached) {
-            Some(#(string.concat(cached.instructions), cached.context))
+            Some(#(cached.instructions, cached.context))
           })
           |> result.unwrap(None),
       )

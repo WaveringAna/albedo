@@ -513,7 +513,7 @@ fn application_result(
 pub fn peek_prompt(
   runtime: Runtime,
   id: String,
-) -> Option(#(String, List(ContextBlock))) {
+) -> Option(#(List(String), List(ContextBlock))) {
   call(
     runtime,
     admission.Observation,

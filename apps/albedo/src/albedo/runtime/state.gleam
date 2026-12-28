@@ -178,7 +178,8 @@ pub type Cached {
   Cached(
     cwd: String,
     composition: composition.Composition,
-    /// Shared text fragments. Only a consumer that needs a prompt joins them.
+    /// Shared text fragments, the base prompt first. Only a consumer that needs
+    /// a prompt joins them.
     instructions: List(String),
     context: List(ContextBlock),
     loaded_revision: Option(String),
@@ -540,7 +541,7 @@ pub type Message {
     String,
     Subject(Result(CatalogObservation, session_catalog.Failure)),
   )
-  PeekPrompt(String, Subject(Option(#(String, List(ContextBlock)))))
+  PeekPrompt(String, Subject(Option(#(List(String), List(ContextBlock)))))
   LoadedIDs(Subject(List(String)))
   HeldKernels(Subject(List(#(String, Session))))
   RequiredReset(String)

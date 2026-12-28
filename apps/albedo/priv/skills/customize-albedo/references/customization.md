@@ -52,10 +52,11 @@ extension context, ahead of ordinary instruction files.
 Extension context and instruction files still follow it. Prefer appending unless
 the user wants to replace built-in guidance.
 
-Reload can retain the cached prompt and communicate changed text as a note. The
-revised prompt takes over after compaction or in a new session. Tool-set changes
-can invalidate the cache instead. A retained cache does not imply a failed
-reload.
+After a reload, a changed `SYSTEM.md` replaces the base prompt from the next
+turn. For other changes, reload can retain the cached prompt and communicate
+changed text as a note. The revised prompt then takes over after compaction or
+in a new session. Tool-set changes can invalidate the cache instead. A retained
+cache does not imply a failed reload.
 
 ## Personas
 

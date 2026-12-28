@@ -91,6 +91,12 @@ of these happens:
 - Compaction replaces more of the history the prompt was cached with.
 - A turn starts after the prompt's cache has run out.
 - The tool set or the selected prompt changes.
+- The base prompt changes, for example when `SYSTEM.md` is added to the
+  workspace, edited or removed. The new base replaces the old one from the next
+  turn, because a note beside the old one would only add to it.
+  `APPEND_SYSTEM.md` and context blocks stay pinned. Only the joined text is
+  saved, so dropping the first extension instruction block can also release the
+  pin.
 
 When the cache has already run out, a changed prompt is sent as it is, and the
 note only says that it supersedes earlier notes. A running turn keeps the prompt
