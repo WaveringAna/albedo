@@ -208,11 +208,15 @@ Sessions on a deleted profile keep naming it. Do not move rows between profiles
 by name alone.
 
 A `providers` patch checks that each profile's extension is installed and that
-its account belongs to that provider. A profile that was saved under an
-extension that is no longer installed, and that the patch leaves as it is, is
-not checked (`settings.validate_provider_accounts`), so it does not block edits
-to the other profiles. Changing it, renaming it or adding another one for that
-extension is `400 provider_unknown`, and deleting it works.
+each account it chooses belongs to that provider. A choice that was already
+saved, for the same extension and endpoint, is kept even when its account is
+gone, for example after signing in again. It does not block a model change or
+edits to other profiles, and a request on that profile reports the missing
+account. Choosing an unknown account is `400 account_unknown`. A profile that
+was saved under an extension that is no longer installed, and that the patch
+leaves as it is, is not checked (`settings.validate_provider_accounts`), so it
+does not block edits to the other profiles. Changing it, renaming it or adding
+another one for that extension is `400 provider_unknown`, and deleting it works.
 
 ## Typed extension updates
 

@@ -659,6 +659,68 @@ pub fn a_profile_of_a_removed_extension_blocks_no_other_edit_test() -> Nil {
   dict.keys(left) |> list.sort(string.compare) |> should_equal(["a", "b", "c"])
 }
 
+/// A profile whose saved account is gone keeps that choice through edits to
+/// it and to the others. A changed choice is still checked, and choosing an
+/// account that exists or none works.
+pub fn a_profile_of_a_missing_account_blocks_no_other_edit_test() -> Nil {
+  use home <- with_home
+  let gone =
+    "{\"extension\": \"openai\", \"model\": \"old\", \"baseUrl\": \"http://127.0.0.1:1/v1\", \"protocol\": \"chat_completions\", "
+  write(
+    home,
+    "config.json",
+    string.replace(
+      config,
+      "\"b\": {",
+      "\"pinned\": "
+        <> gone
+        <> "\"accountId\": \"x9\"}, \"listed\": "
+        <> gone
+        <> "\"accountIds\": [\"k1\", \"x9\"]}, \"b\": {",
+    ),
+  )
+  let unknown = #(
+    400,
+    "account_unknown",
+    "Account does not belong to this provider",
+  )
+  let edit = fn(patch_text) {
+    let assert Ok(tag) = etag(home, "providers")
+    patch(home, "providers", tag, patch_text)
+  }
+  let field = fn(name, key) {
+    saved(home, "config.json", ["providers", name, key])
+  }
+  edit("{\"profiles\": {\"b\": {\"model\": \"g\"}}}") |> should_equal(Ok(""))
+  field("b", "model") |> should_equal(dynamic.string("g"))
+  edit(
+    "{\"default_profile\": \"pinned\", \"profiles\": {\"pinned\": {\"model\": \"new\"}}}",
+  )
+  |> should_equal(Ok(""))
+  field("pinned", "model") |> should_equal(dynamic.string("new"))
+  field("pinned", "accountId") |> should_equal(dynamic.string("x9"))
+  edit("{\"profiles\": {\"listed\": {\"model\": \"new\"}}}")
+  |> should_equal(Ok(""))
+  field("listed", "accountIds") |> should_equal(parsed("[\"k1\", \"x9\"]"))
+
+  [
+    "{\"profiles\": {\"pinned\": {\"account_id\": \"x8\"}}}",
+    "{\"profiles\": {\"pinned\": {\"extension\": \"codex\"}}}",
+    "{\"profiles\": {\"pinned\": {\"endpoint\": \"http://127.0.0.1:2/v1\"}}}",
+    "{\"profiles\": {\"listed\": {\"account_ids\": [\"x9\"]}}}",
+    "{\"profiles\": {\"n\": {\"extension\": \"openai\", \"model\": \"q\", \"endpoint\": \"http://127.0.0.1:1/v1\", \"protocol\": \"chat_completions\", \"account_id\": \"x9\"}}}",
+  ]
+  |> list.each(fn(patch_text) {
+    #(patch_text, edit(patch_text))
+    |> should_equal(#(patch_text, Error(unknown)))
+  })
+  edit("{\"profiles\": {\"pinned\": {\"account_id\": \"k1\"}}}")
+  |> should_equal(Ok(""))
+  field("pinned", "accountId") |> should_equal(dynamic.string("k1"))
+  edit("{\"profiles\": {\"listed\": {\"account_ids\": null}}}")
+  |> should_equal(Ok(""))
+}
+
 /// A patch of a profile's other fields keeps the agent it holds.
 pub fn a_profile_patch_keeps_its_agent_test() -> Nil {
   use home <- with_home

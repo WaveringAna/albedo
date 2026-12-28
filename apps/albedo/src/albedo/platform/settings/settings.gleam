@@ -1124,10 +1124,11 @@ fn upsert_key_account(
   ))
 }
 
-/// Every profile's credential choice names an account its provider holds,
-/// and a profile with a saved key selects no account. A profile `saved`
-/// already held as it is, under an extension that is no longer installed,
-/// is left alone: it cannot run, and it must not block edits to the others.
+/// Every credential choice the candidate makes names an account its provider
+/// holds, and a profile with a saved key selects no account. A choice `saved`
+/// already held stays even when its account is gone: a request on it says so,
+/// and it must not block other edits. A profile held as it is, under an
+/// extension that is no longer installed, is left alone for the same reason.
 fn validate_provider_accounts(
   inputs: Inputs,
   saved: Object,
@@ -1192,9 +1193,9 @@ fn validate_provider_accounts(
         patch.get_or(credential, "_albedo_account_id", patch.null()) == id
       })
     }
-    use profile <- result.try(patch.object_or_invalid(profile))
-    let pin = patch.get_or(profile, "accountId", patch.null())
-    let rotation = patch.get_or(profile, "accountIds", patch.null())
+    use fields <- result.try(patch.object_or_invalid(profile))
+    let pin = patch.get_or(fields, "accountId", patch.null())
+    let rotation = patch.get_or(fields, "accountIds", patch.null())
     let unknown = #(
       400,
       "account_unknown",
@@ -1207,11 +1208,17 @@ fn validate_provider_accounts(
         "Choose either account_id or account_ids",
       )),
     )
+    let kept = case dict.get(before, name) {
+      Ok(held) ->
+        credential_choice(name, held) == credential_choice(name, profile)
+      Error(Nil) -> False
+    }
+    let accepted = fn(id) { kept || known(id) }
     use _ <- result.try(case pin == patch.null() {
       True -> Ok(Nil)
-      False -> patch.ensure(known(pin), unknown)
+      False -> patch.ensure(accepted(pin), unknown)
     })
-    use _ <- result.try(validate_rotation_accounts(rotation, known, unknown))
+    use _ <- result.try(validate_rotation_accounts(rotation, accepted, unknown))
     patch.ensure(
       { pin == patch.null() && rotation == patch.null() }
         || !dict.has_key(keys, name),
@@ -1222,6 +1229,22 @@ fn validate_provider_accounts(
       ),
     )
   })
+}
+
+/// What decides which accounts a profile can use, and which it chose.
+fn credential_choice(
+  name: String,
+  profile: Dynamic,
+) -> Result(Object, Refusal) {
+  normalized(name, profile)
+  |> result.map(
+    dict.take(_, [
+      "extension",
+      "baseUrl",
+      "accountId",
+      "accountIds",
+    ]),
+  )
 }
 
 fn validate_rotation_accounts(
