@@ -136,7 +136,7 @@ fn pool_mode(
   key_accounts.pool(
     fn() { accounts.select(home, profile, session, keys) },
     fn(account) {
-      let endpoint = accounts.endpoint(home, profile, account)
+      use endpoint <- result.try(accounts.endpoint(home, profile, account))
       // An agent run searches before answering, so its first event can take longer.
       Ok(
         albedo_openai.Client(

@@ -16,6 +16,7 @@ import albedo_sdk/extension
 import albedo_sdk/http
 import albedo_sdk/network
 import albedo_sdk/network_context
+import albedo_sdk/usage_feed/fields as json_fields
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -396,7 +397,7 @@ fn verified_models(
     |> result.replace_error("ChatGPT account metadata is invalid"),
   )
   use _ <- result.try(
-    case value(entry, "accessHash", decode.string, "") == access_hash(access) {
+    case json_fields.value(entry, "accessHash") == access_hash(access) {
       True -> Ok(Nil)
       False ->
         Error("ChatGPT account bearer changed during capability verification")
@@ -623,7 +624,9 @@ fn refresh_with(
   use <- bool.guard(
     when: !force
       && matches_identity
-      && now - value(entry, "fetchedAt", decode.int, 0) < max_age_ms,
+      && now
+      - option.unwrap(json_fields.read(entry, "fetchedAt", decode.int), 0)
+      < max_age_ms,
     return: Ok(Nil),
   )
   use etag <- result.try(cached_etag(entry, matches_identity, force))
@@ -668,8 +671,8 @@ fn entry_matches_identity(
   version: String,
   access: String,
 ) -> Bool {
-  value(entry, "clientVersion", decode.string, "") == version
-  && value(entry, "accessHash", decode.string, "") == access_hash(access)
+  json_fields.value(entry, "clientVersion") == version
+  && json_fields.value(entry, "accessHash") == access_hash(access)
 }
 
 fn cached_etag(
@@ -717,19 +720,6 @@ fn cached_object(
   }
 }
 
-fn value(
-  fields: dict.Dict(String, Dynamic),
-  key: String,
-  decoder: decode.Decoder(a),
-  default: a,
-) -> a {
-  dict.get(fields, key)
-  |> result.try(fn(raw) {
-    decode.run(raw, decoder) |> result.replace_error(Nil)
-  })
-  |> result.unwrap(default)
-}
-
 fn encode_fields(
   fields: dict.Dict(String, Dynamic),
 ) -> dict.Dict(String, json.Json) {
@@ -753,8 +743,9 @@ fn check_version(
   now: Int,
   get: fn(String, List(#(String, String))) -> Result(Response, Nil),
 ) -> #(String, dict.Dict(String, json.Json)) {
-  let version = value(cached, "clientVersion", decode.string, "")
-  let checked = value(cached, "versionCheckedAt", decode.int, 0)
+  let version = json_fields.value(cached, "clientVersion")
+  let checked =
+    option.unwrap(json_fields.read(cached, "versionCheckedAt", decode.int), 0)
   let encoded = encode_fields(cached)
   use <- bool.guard(
     when: version != ""
@@ -850,14 +841,14 @@ fn normalize_row(raw: Dynamic) -> Result(Model, Nil) {
     decode.run(raw, decode.dict(decode.string, decode.dynamic))
     |> result.replace_error(Nil),
   )
-  let slug = value(fields, "slug", decode.string, "")
+  let slug = json_fields.value(fields, "slug")
   use <- bool.guard(when: slug == "", return: Error(Nil))
-  let name = value(fields, "display_name", decode.string, slug)
+  let name = option.unwrap(json_fields.text(fields, "display_name"), slug)
   let input =
-    value(fields, "input_modalities", decode.list(decode.dynamic), [])
+    json_fields.items(fields, "input_modalities")
     |> list.filter_map(fn(item) { decode.run(item, decode.string) })
   let efforts =
-    value(fields, "supported_reasoning_levels", decode.list(decode.dynamic), [])
+    json_fields.items(fields, "supported_reasoning_levels")
     |> list.filter_map(fn(item) {
       decode.run(item, {
         use effort <- decode.field("effort", decode.string)
@@ -887,17 +878,18 @@ fn normalize_row(raw: Dynamic) -> Result(Model, Nil) {
       "" -> slug
       _ -> name
     },
-    positive(value(fields, "context_window", decode.int, 0)),
-    positive(value(fields, "max_context_window", decode.int, 0)),
+    option.then(
+      json_fields.read(fields, "context_window", decode.int),
+      positive,
+    ),
+    option.then(
+      json_fields.read(fields, "max_context_window", decode.int),
+      positive,
+    ),
     input,
     usable_efforts(efforts),
     validated_default(
-      value(
-        fields,
-        "default_reasoning_level",
-        decode.optional(decode.string),
-        None,
-      ),
+      json_fields.text(fields, "default_reasoning_level"),
       usable_efforts(efforts),
     ),
     service_tiers,
@@ -907,7 +899,7 @@ fn normalize_row(raw: Dynamic) -> Result(Model, Nil) {
       Ok(raw_visibility) ->
         decode.run(raw_visibility, decode.string) == Ok("list")
     },
-    value(fields, "priority", decode.int, 1_000_000),
+    option.unwrap(json_fields.read(fields, "priority", decode.int), 1_000_000),
   ))
 }
 

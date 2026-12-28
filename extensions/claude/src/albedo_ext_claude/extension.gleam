@@ -372,6 +372,7 @@ fn authenticate(
     decode.optional_field("apiKey", "", decode.string, decode.success)
   case configuration.settings(context.home, context.profile, api_key) {
     Ok(key) if key != "" -> Ok(Connection(wire.ApiKey(key), None))
+    Error(reason) if context.profile != "" -> Error(reason)
     _ -> {
       use stored <- result.try(accounts.select(
         context.home,
@@ -483,22 +484,17 @@ fn unlisted_info(id: String) -> Option(extension.ModelInfo) {
 
 /// Login shares the account identity rule with refresh and selection.
 fn account(credential: Dynamic) -> oauth.Account {
-  case decode.run(credential, decode.dict(decode.dynamic, decode.dynamic)) {
-    Error(_) -> oauth.account("", "invalid Claude account", "", False)
-    Ok(_) -> {
-      // A stored id that is not text has no name /login can show.
-      let id = accounts.login_identity(credential)
-      oauth.Account(
-        ..oauth.account(
-          id,
-          "Claude Pro/Max",
-          credentials.text(credential, "organizationName"),
-          oauth.selected(credential),
-        ),
-        email: oauth.reported(credential, "email"),
-        plan: oauth.reported(credential, "plan"),
-        workspace: oauth.reported(credential, "organizationName"),
-      )
-    }
-  }
+  // A stored id that is not text has no name /login can show.
+  let id = accounts.login_identity(credential)
+  oauth.Account(
+    ..oauth.account(
+      id,
+      "Claude Pro/Max",
+      credentials.text(credential, "organizationName"),
+      oauth.selected(credential),
+    ),
+    email: oauth.reported(credential, "email"),
+    plan: oauth.reported(credential, "plan"),
+    workspace: oauth.reported(credential, "organizationName"),
+  )
 }

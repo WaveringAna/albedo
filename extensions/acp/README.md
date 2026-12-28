@@ -27,6 +27,8 @@ models and efforts.
   `{"env": "VAR"}` reference from the daemon's environment. A profile without an
   `agent` object, a program that is not found, and a reference to an unset
   variable are errors that name what is missing.
+- If the saved profiles cannot be read, model resolution reports the error. The
+  catalog reports no listing or lookup until the profiles can be read.
 - The catalog lists the `agent.models` of every saved `acp` profile, the ids a
   person wrote by hand. Most profiles list none, since the clients ask the agent
   instead ([asking the agent](../../robot-docs/models.md#asking-the-agent)).

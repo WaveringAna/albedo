@@ -10,15 +10,11 @@ import albedo_jwt
 import albedo_process/memo
 import albedo_sdk/credentials
 import albedo_sdk/http
-import albedo_sdk/oauth
 import gleam/bit_array
 import gleam/dynamic/decode
-import gleam/int
 import gleam/json
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 
 pub type Credentials {
   ServiceAccount(client_email: String, private_key: String, token_uri: String)
@@ -52,7 +48,8 @@ type Raw {
 
 pub fn load(path: String) -> Result(Credentials, String) {
   use text <- result.try(
-    read_file(path)
+    albedo_file.read(path)
+    |> result.try(bit_array.to_string)
     |> result.replace_error("could not read Vertex credentials at " <> path),
   )
   from_text(text)
@@ -67,10 +64,11 @@ pub fn from_text(text: String) -> Result(Credentials, String) {
     json.parse(text, raw_decoder())
     |> result.replace_error("invalid Vertex credentials JSON"),
   )
-  let token_uri =
-    non_empty(raw.token_uri)
-    |> option.or(non_empty(raw.token_url))
-    |> option.unwrap(default_token_uri)
+  let token_uri = case raw.token_uri, raw.token_url {
+    "", "" -> default_token_uri
+    "", url -> url
+    uri, _ -> uri
+  }
   case raw.private_key, raw.client_email {
     "", _ | _, "" ->
       case raw.refresh_token, raw.client_id, raw.client_secret {
@@ -89,13 +87,6 @@ pub fn from_text(text: String) -> Result(Credentials, String) {
       }
     private_key, client_email ->
       Ok(ServiceAccount(client_email, private_key, token_uri))
-  }
-}
-
-fn non_empty(value: String) -> Option(String) {
-  case value {
-    "" -> None
-    _ -> Some(value)
   }
 }
 
@@ -168,29 +159,30 @@ fn mint(creds: Credentials) -> Result(#(String, Int), String) {
   case creds {
     ServiceAccount(client_email, private_key, token_uri) ->
       service_account_token(client_email, private_key, token_uri)
-    RefreshToken(client_id, client_secret, refresh_token, token_uri, basic_auth) ->
+    RefreshToken(client_id, client_secret, refresh_token, token_uri, basic_auth) -> {
+      let fields = [
+        #("grant_type", "refresh_token"),
+        #("refresh_token", refresh_token),
+      ]
       case basic_auth {
         True ->
           post_for_token_as(
             token_uri,
-            oauth.form_encode([
-              #("grant_type", "refresh_token"),
-              #("refresh_token", refresh_token),
-            ]),
+            fields,
             Some(basic_header(client_id, client_secret)),
           )
         False ->
           post_for_token_as(
             token_uri,
-            oauth.form_encode([
-              #("grant_type", "refresh_token"),
+            [
               #("client_id", client_id),
               #("client_secret", client_secret),
-              #("refresh_token", refresh_token),
-            ]),
+              ..fields
+            ],
             None,
           )
       }
+    }
   }
 }
 
@@ -214,10 +206,10 @@ fn service_account_token(
   )
   post_for_token_as(
     token_uri,
-    oauth.form_encode([
+    [
       #("grant_type", "urn:ietf:params:oauth:grant-type:jwt-bearer"),
       #("assertion", assertion),
-    ]),
+    ],
     None,
   )
 }
@@ -232,66 +224,30 @@ fn basic_header(client_id: String, client_secret: String) -> String {
 
 fn post_for_token_as(
   token_uri: String,
-  body: String,
+  fields: List(#(String, String)),
   authorization: Option(String),
 ) -> Result(#(String, Int), String) {
   let headers = case authorization {
-    Some(value) -> [
-      #("content-type", "application/x-www-form-urlencoded"),
-      #("authorization", value),
-    ]
-    None -> [#("content-type", "application/x-www-form-urlencoded")]
+    Some(value) -> [#("authorization", value)]
+    None -> []
   }
-  let #(status, response) = http_request("POST", token_uri, headers, Some(body))
+  use #(status, response) <- result.try(
+    http.post_form(
+      token_uri,
+      headers,
+      fields,
+      buffered.Timeouts(30_000, 10_000),
+    )
+    |> result.map_error(fn(reason) { "Vertex token request failed: " <> reason }),
+  )
   case status {
     200 ->
-      json.parse(response, {
+      json.parse_bits(response, {
         use token <- decode.field("access_token", decode.string)
         use expires <- decode.optional_field("expires_in", 0, decode.int)
         decode.success(#(token, expires))
       })
       |> result.replace_error("Vertex token response had no access_token")
-    _ ->
-      Error(
-        "Vertex token request failed ("
-        <> int.to_string(status)
-        <> "): "
-        <> response,
-      )
-  }
-}
-
-fn read_file(path: String) -> Result(String, Nil) {
-  use bytes <- result.try(albedo_file.read(path) |> result.replace_error(Nil))
-  bit_array.to_string(bytes) |> result.replace_error(Nil)
-}
-
-fn http_request(
-  method: String,
-  url: String,
-  headers: List(#(String, String)),
-  body: Option(String),
-) -> #(Int, String) {
-  let content_type =
-    headers
-    |> list.find(fn(header) { string.lowercase(header.0) == "content-type" })
-    |> result.map(fn(header) { header.1 })
-    |> result.unwrap("application/json")
-  let headers =
-    list.filter(headers, fn(header) {
-      string.lowercase(header.0) != "content-type"
-    })
-  let body =
-    option.map(body, fn(text) {
-      buffered.Body(content_type, bit_array.from_string(text))
-    })
-  case
-    http.request(method, url, headers, body, buffered.Timeouts(30_000, 10_000))
-  {
-    Ok(response) -> #(
-      response.status,
-      bit_array.to_string(response.body) |> result.unwrap(""),
-    )
-    Error(detail) -> #(0, detail)
+    _ -> Error(http.failure("Vertex token request", status, response))
   }
 }

@@ -634,22 +634,12 @@ pub fn sessions(
   |> storage_error
   |> result.map(fn(found) {
     list.map(found, fn(names) {
-      #(names.id, case shown(names) {
-        "" -> None
-        label -> Some(label)
+      #(names.id, case names.given, names.family, session_facts.label(names) {
+        "", None, "new session" | "", _, "" -> None
+        "", _, label -> Some(label)
+        given, _, _ -> Some(given)
       })
     })
     |> dict.from_list
   })
-}
-
-/// The name someone gave a session, else its family name, else a title
-/// other than the default one.
-fn shown(names: session_facts.Names) -> String {
-  case names.given, names.family, names.title {
-    "", Some(family), _ -> family
-    "", None, "new session" -> ""
-    "", None, title -> title
-    given, _, _ -> given
-  }
 }

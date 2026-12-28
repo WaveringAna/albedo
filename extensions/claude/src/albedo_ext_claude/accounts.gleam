@@ -10,6 +10,7 @@ import albedo_process/lock
 import albedo_process/memo
 import albedo_sdk/credentials
 import albedo_sdk/http
+import albedo_sdk/oauth
 import albedo_sdk/usage_feed
 import gleam/bit_array
 import gleam/bool
@@ -128,8 +129,8 @@ fn account_identity(
 pub fn login_identity(credential: Dynamic) -> String {
   let recorded =
     subscription_identity(Subscriber(
-      account: nonempty(credentials.text(credential, "accountUuid")),
-      organization: nonempty(credentials.text(credential, "organizationUuid")),
+      account: oauth.reported(credential, "accountUuid"),
+      organization: oauth.reported(credential, "organizationUuid"),
       organization_name: None,
       email: None,
       plan: None,
@@ -195,44 +196,28 @@ pub fn select(
   session: String,
   profile: String,
 ) -> Result(credentials.Stored(Account), String) {
-  use values <- result.try(
-    credentials.accounts(home, "anthropic", decoder())
-    |> result.replace_error(signed_out),
-  )
+  use values <- result.try(credentials.accounts(home, "anthropic", decoder()))
   use values <- result.try(credentials.bound(home, profile, values))
-  first(credentials.order("claude", values, session, identity, None), session)
+  let ordered = credentials.order("claude", values, session, identity, None)
+  use ready <- result.map(
+    list.fold_until(ordered, Error(signed_out), fn(last, stored) {
+      let value = credentials.value(stored)
+      use <- bool.guard(
+        value.access == "" || value.refresh == "",
+        list.Continue(last),
+      )
+      case renew(stored) {
+        Error(_) as failure -> list.Continue(failure)
+        Ok(_) as ready -> list.Stop(ready)
+      }
+    }),
+  )
+  credentials.remember("claude", session, identity(credentials.value(ready)))
+  ready
 }
 
 const signed_out =
   "Claude is not authenticated; run /login and add a Claude account"
-
-fn first(
-  values: List(credentials.Stored(Account)),
-  session: String,
-) -> Result(credentials.Stored(Account), String) {
-  case values {
-    [] -> Error(signed_out)
-    [stored, ..rest] ->
-      case try_ready(stored, session) {
-        Ok(ready) -> Ok(ready)
-        Error(_) -> first(rest, session)
-      }
-  }
-}
-
-fn try_ready(
-  stored: credentials.Stored(Account),
-  session: String,
-) -> Result(credentials.Stored(Account), String) {
-  let value = credentials.value(stored)
-  use <- bool.guard(
-    when: value.access == "" || value.refresh == "",
-    return: Error(signed_out),
-  )
-  use ready <- result.map(renew(stored))
-  credentials.remember("claude", session, identity(credentials.value(ready)))
-  ready
-}
 
 fn renew(
   stored: credentials.Stored(Account),
@@ -676,16 +661,6 @@ pub fn parse_subscriber(body: BitArray) -> Result(Subscriber, Nil) {
 }
 
 fn subscriber_decoder() -> decode.Decoder(Subscriber) {
-  let text = fn(name) {
-    decode.optional_field(
-      name,
-      None,
-      decode.one_of(decode.map(decode.string, nonempty), [
-        decode.success(None),
-      ]),
-      decode.success,
-    )
-  }
   let flag = fn(name) {
     decode.optional_field(
       name,
@@ -695,45 +670,29 @@ fn subscriber_decoder() -> decode.Decoder(Subscriber) {
     )
   }
   let account = {
-    use uuid <- decode.then(text("uuid"))
-    use email <- decode.then(text("email"))
+    use raw <- decode.then(decode.dynamic)
     use max <- decode.then(flag("has_claude_max"))
     use pro <- decode.then(flag("has_claude_pro"))
-    decode.success(
-      #(uuid, email, case max, pro {
-        True, _ -> Some("Max")
-        False, True -> Some("Pro")
-        False, False -> None
-      }),
-    )
+    let plan = case max, pro {
+      True, _ -> Some("Max")
+      False, True -> Some("Pro")
+      False, False -> None
+    }
+    decode.success(#(raw, plan))
   }
-  let organization = {
-    use uuid <- decode.then(text("uuid"))
-    use name <- decode.then(text("name"))
-    decode.success(#(uuid, name))
-  }
-  {
-    use account <- decode.field("account", account)
-    use organization <- decode.optional_field(
-      "organization",
-      #(None, None),
-      decode.one_of(organization, [decode.success(#(None, None))]),
-    )
-    decode.success(Subscriber(
-      account.0,
-      organization.0,
-      organization.1,
-      account.1,
-      account.2,
-    ))
-  }
-}
-
-fn nonempty(text: String) -> Option(String) {
-  case string.trim(text) {
-    "" -> None
-    text -> Some(text)
-  }
+  use #(account, plan) <- decode.field("account", account)
+  use org <- decode.optional_field(
+    "organization",
+    dynamic.nil(),
+    decode.dynamic,
+  )
+  decode.success(Subscriber(
+    oauth.reported(account, "uuid"),
+    oauth.reported(org, "uuid"),
+    oauth.reported(org, "name"),
+    oauth.reported(account, "email"),
+    plan,
+  ))
 }
 
 fn device(uuid: String) -> String {

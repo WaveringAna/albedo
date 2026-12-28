@@ -15,7 +15,9 @@ The extension splits account management, request wiring, and search across three
 modules:
 
 - [`accounts.gleam`](src/albedo_ext_claude/accounts.gleam) owns OAuth exchange,
-  credential selection, and quota recovery.
+  credential selection, and quota recovery. A malformed profile stops
+  authentication before OAuth selection. If no usable account refreshes,
+  selection returns the last refresh error.
 - [`wire.gleam`](src/albedo_ext_claude/wire.gleam) adds OAuth identity and beta
   headers (including `extended-cache-ttl-2025-04-11`, effort, and model-gated
   fast-mode betas) and calls `https://api.anthropic.com/v1/messages`.

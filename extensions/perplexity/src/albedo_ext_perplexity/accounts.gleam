@@ -45,11 +45,13 @@ pub fn endpoint(
   home: String,
   profile: String,
   account: key_accounts.Account,
-) -> String {
+) -> Result(String, String) {
+  use profile_endpoint <- result.map(configuration.settings(
+    home,
+    profile,
+    profile_endpoint_decoder(),
+  ))
   let account_endpoint = key_accounts.endpoint(account)
-  let profile_endpoint =
-    configuration.settings(home, profile, profile_endpoint_decoder())
-    |> result.unwrap("")
   let endpoint = case account_endpoint, profile_endpoint {
     "", "" -> environment_endpoint()
     "", endpoint -> endpoint

@@ -13,7 +13,8 @@ web search, image generation, and quota reads.
   (`"openai-codex"`)
 
 [`accounts.gleam`](src/albedo_ext_codex/accounts.gleam) handles multi-account
-selection and quota lookup.
+selection and quota lookup. Selection reports credential store failures and
+returns the last refresh error if every eligible account fails.
 [`catalog.gleam`](src/albedo_ext_codex/catalog.gleam) fetches models over the
 `codex` outbound route and supplements missing limits from `models.dev`.
 [`imagegen.gleam`](src/albedo_ext_codex/imagegen.gleam) supplies the Codex image

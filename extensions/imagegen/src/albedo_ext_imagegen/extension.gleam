@@ -379,12 +379,6 @@ fn generate(
     list.length(request.references) > 5,
     Error("at most five references are allowed"),
   )
-  use <- bool.guard(
-    !calls.valid_id(request.call_id),
-    Error(
-      "call_id must contain only ASCII letters, digits, hyphen or underscore (1..128 bytes)",
-    ),
-  )
   let inline_bytes =
     list.fold(request.references, 0, fn(total, ref) {
       case ref {

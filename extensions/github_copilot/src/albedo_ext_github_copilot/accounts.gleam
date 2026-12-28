@@ -13,6 +13,7 @@ import albedo_sdk/http
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/oauth
 import albedo_sdk/rotation
+import albedo_sdk/usage_feed/fields as json_fields
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -361,9 +362,11 @@ pub fn device_flow() -> oauth.DeviceFlow {
 fn device_credential(
   token: Dict(String, Dynamic),
 ) -> Result(Dict(String, Dynamic), String) {
-  let access = field(token, "access_token", decode.string, "")
+  let access = json_fields.value(token, "access_token")
   let user = copilot_user(access) |> result.unwrap(dict.new())
-  case field(user, "chat_enabled", decode.bool, True) {
+  case
+    option.unwrap(json_fields.read(user, "chat_enabled", decode.bool), True)
+  {
     False -> Error(entitlement_error(user))
     True -> Ok(oauth_credential(access, user))
   }
@@ -371,7 +374,10 @@ fn device_credential(
 
 fn entitlement_error(user: Dict(String, Dynamic)) -> String {
   use <- bool.guard(
-    when: field(user, "can_signup_for_limited", decode.bool, False),
+    when: option.unwrap(
+      json_fields.read(user, "can_signup_for_limited", decode.bool),
+      False,
+    ),
     return: "This GitHub account is not signed up for GitHub Copilot. Sign up for Copilot Free at https://github.com/features/copilot/plans and connect again.",
   )
   "This GitHub account has no GitHub Copilot access; it needs an active Copilot subscription or a seat from an organization."
@@ -383,13 +389,13 @@ fn oauth_credential(
   access: String,
   user: Dict(String, Dynamic),
 ) -> Dict(String, Dynamic) {
-  let login = field(user, "login", decode.string, "")
+  let login = json_fields.value(user, "login")
   let #(id, label) = case login {
     "" -> #(fingerprint(access), "GitHub Copilot")
     _ -> #(login, login)
   }
   let api =
-    field(user, "endpoints", decode.at(["api"], decode.string), "")
+    json_fields.value(json_fields.nested(user, "endpoints"), "api")
     |> model_catalog.root
   [
     #("type", "oauth"),
@@ -421,19 +427,6 @@ fn copilot_user(access: String) -> Result(Dict(String, Dynamic), Nil) {
       |> result.replace_error(Nil)
     _ -> Error(Nil)
   }
-}
-
-fn field(
-  values: Dict(String, Dynamic),
-  name: String,
-  decoder: decode.Decoder(value),
-  default: value,
-) -> value {
-  dict.get(values, name)
-  |> result.try(fn(value) {
-    decode.run(value, decoder) |> result.replace_error(Nil)
-  })
-  |> result.unwrap(default)
 }
 
 /// Minted Copilot session tokens by GitHub token fingerprint. They live in

@@ -14,7 +14,6 @@ import albedo_sdk/oauth
 import albedo_sdk/rotation
 import albedo_sdk/usage_feed
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -261,17 +260,13 @@ fn with_detail(prefix: String, detail: String) -> String {
 
 /// Login uses the account policy while retaining incomplete legacy rows.
 fn account(credential: Dynamic) -> oauth.Account {
-  case decode.run(credential, decode.dict(decode.dynamic, decode.dynamic)) {
-    Error(_) -> oauth.account("", "invalid OpenCode Go account", "", False)
-    Ok(_) ->
-      oauth.Account(
-        ..oauth.account(
-          id: accounts.login_identity(credential),
-          label: accounts.login_label(credential),
-          detail: oauth.limit_detail(credential, albedo_clock.system_ms()),
-          selected: oauth.selected(credential),
-        ),
-        email: oauth.reported(credential, "email"),
-      )
-  }
+  oauth.Account(
+    ..oauth.account(
+      id: accounts.login_identity(credential),
+      label: accounts.login_label(credential),
+      detail: oauth.limit_detail(credential, albedo_clock.system_ms()),
+      selected: oauth.selected(credential),
+    ),
+    email: oauth.reported(credential, "email"),
+  )
 }

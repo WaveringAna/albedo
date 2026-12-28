@@ -11,7 +11,6 @@ import albedo_sdk/oauth
 import albedo_sdk/settings
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/json
 import gleam/option
 import gleam/result
@@ -143,17 +142,12 @@ fn exchange(
 }
 
 fn account(credential: Dynamic) -> oauth.Account {
-  case decode.run(credential, decode.dict(decode.dynamic, decode.dynamic)) {
-    Error(_) -> oauth.account("colab", "colab", "", False)
-    Ok(_) -> {
-      let email = case credentials.text(credential, "email") {
-        "" -> "google-colab account"
-        email -> email
-      }
-      oauth.Account(
-        ..oauth.account(email, email, "", oauth.selected(credential)),
-        email: oauth.reported(credential, "email"),
-      )
-    }
+  let email = case credentials.text(credential, "email") {
+    "" -> "google-colab account"
+    email -> email
   }
+  oauth.Account(
+    ..oauth.account(email, email, "", oauth.selected(credential)),
+    email: oauth.reported(credential, "email"),
+  )
 }

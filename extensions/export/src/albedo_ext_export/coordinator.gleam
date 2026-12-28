@@ -14,9 +14,11 @@ import albedo_file/info
 import albedo_local_models as local_models
 import albedo_process
 import albedo_protect
+import albedo_sdk/log
 import albedo_sdk/network_context
 import albedo_sdk/storage
 import albedo_sdk/trace_source
+import gleam/erlang/atom
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -281,22 +283,33 @@ fn launch(state: State, record: ledger.Job) -> Running {
     network_context.spawn_unlinked(fn() {
       let cancel = process.new_subject()
       process.send(self, JobStarted(record.id, cancel))
-      let outcome =
-        albedo_protect.rescue(fn() {
-          job.run(
-            job.Context(
-              storage:,
-              job: record,
-              models: model.store(home),
-              home:,
-              cancel:,
-              report: fn(progress) {
-                process.send(self, JobProgress(record.id, progress))
-              },
-            ),
+      let run = fn() {
+        job.run(
+          job.Context(
+            storage:,
+            job: record,
+            models: model.store(home),
+            home:,
+            cancel:,
+            report: fn(progress) {
+              process.send(self, JobProgress(record.id, progress))
+            },
+          ),
+        )
+      }
+      let outcome = case albedo_protect.rescue(run) {
+        Ok(outcome) -> outcome
+        Error(crash) -> {
+          // The exception reason can contain unredacted history.
+          log.error(
+            "Export job "
+            <> record.id
+            <> " crashed: "
+            <> atom.to_string(crash.class),
           )
-        })
-        |> result.unwrap(job.Stopped(stop.Failed(ledger.Internal)))
+          job.Stopped(stop.Failed(ledger.Internal))
+        }
+      }
       case outcome {
         job.Published -> Nil
         job.Stopped(stopped) -> discard(storage, home, record.id, stopped)

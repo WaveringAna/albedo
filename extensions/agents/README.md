@@ -43,6 +43,13 @@ Otherwise, the daemon uses ordinary model fallback. `spawn` caps `verifier` at
 4,096 Unicode scalars and accepts `cyber_access` and `worktree`. Both, and
 `switch`, accept `tier`, refused unless the model offers it.
 
+The RPCs reject non-string values for `role`, `verifier`, `cwd` and the
+`resources` target. For `set_role`, omit `id` or pass null to update the caller.
+A malformed ID leaves the role unchanged.
+
+If a start fails, the extension removes an automatically created worktree only
+when the session store confirms that it is unoccupied.
+
 `prompts.load_files(paths)` calls
 [`sdk/prompt_files`](../../packages/albedo_sdk/src/albedo_sdk/prompt_files.gleam)
 to read 1 to 32 explicit absolute regular UTF-8 files (not restricted to `.md`)

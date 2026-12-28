@@ -233,7 +233,8 @@ fn credentials_path() -> String {
 
 /// `[header]`'s `key = value` lines, up to the next `[...]` line or EOF.
 fn section(path: String, header: String) -> Result(Dict(String, String), Nil) {
-  use text <- result.try(read_file(path))
+  use bytes <- result.try(albedo_file.read(path))
+  use text <- result.try(bit_array.to_string(bytes))
   parse_section(text, header)
 }
 
@@ -294,9 +295,4 @@ fn collect(
           }
       }
   }
-}
-
-fn read_file(path: String) -> Result(String, Nil) {
-  use bytes <- result.try(albedo_file.read(path) |> result.replace_error(Nil))
-  bit_array.to_string(bytes) |> result.replace_error(Nil)
 }
