@@ -2,7 +2,7 @@
 //// or impossible to drive reliably through the shared E2E daemon.
 
 import albedo/assembly/composition/extensions
-import albedo/assembly/composition/history/tool_step
+import albedo/assembly/composition/tool_step_support as tool_step
 import albedo/runtime
 import albedo/session/session_fixture
 import albedo_ext_rolling/extension as rolling_extension

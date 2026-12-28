@@ -4,7 +4,7 @@
 //// the strategy never created the archive table. The strategy reads only a
 //// `Context`, so these run with a fixed configuration and no provider.
 
-import albedo/assembly/composition/history/tool_step
+import albedo/assembly/composition/tool_step_support as tool_step
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo_ext_snapcompact/extension as snapcompact
