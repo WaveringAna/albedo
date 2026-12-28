@@ -1,13 +1,18 @@
 //// Agent Client Protocol v1 as albedo's client uses it: the params it sends,
 //// and typed readings of what an agent answers and reports. Fields an agent
-//// may omit read as absent instead of failing the message.
+//// may omit read as absent instead of failing the message. The shapes are
+//// `acp_client.openapi.yaml`'s, whose codecs `generate.sh` writes; this
+//// module fills what an agent left out and keeps what the client decides.
 
+import albedo/agent/acp_client/generated/wire/acp
 import albedo_json
 import albedo_model as types
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode.{type Decoder}
 import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 
 pub const protocol_version = 1
@@ -29,8 +34,8 @@ pub const steering_method = "_session/steering"
 /// Whether a `steering_method` result says the words joined a running turn,
 /// which its outcome `injected` does. `promptRequired` says none was running.
 pub fn joined() -> Decoder(Bool) {
-  use outcome <- decode.optional_field("outcome", "", decode.string)
-  decode.success(outcome == "injected")
+  use steered <- decode.map(acp.steering_result_decoder())
+  steered.outcome == Some("injected")
 }
 
 pub const cancel_method = "session/cancel"
@@ -80,94 +85,75 @@ pub type Agent {
 /// `initialize` params. The client serves no file or terminal requests, so
 /// the agent keeps its own readers and editors.
 pub fn initialize(client_version: String) -> Json {
-  json.object([
-    #("protocolVersion", json.int(protocol_version)),
-    #(
-      "clientCapabilities",
-      json.object([
-        #(
-          "fs",
-          json.object([
-            #("readTextFile", json.bool(False)),
-            #("writeTextFile", json.bool(False)),
-          ]),
-        ),
-        #("terminal", json.bool(False)),
-      ]),
+  acp.encode_initialize_params(acp.InitializeParams(
+    protocol_version:,
+    client_capabilities: acp.ClientCapabilities(
+      fs: acp.FileCapabilities(read_text_file: False, write_text_file: False),
+      terminal: False,
     ),
-    #(
-      "clientInfo",
-      json.object([
-        #("name", json.string("albedo")),
-        #("title", json.string("Albedo")),
-        #("version", json.string(client_version)),
-      ]),
-    ),
-  ])
+    client_info: acp.ClientInfo(version: client_version),
+  ))
 }
 
 pub fn agent() -> Decoder(Agent) {
-  let capability = fn(path) {
-    decode.optionally_at(
-      ["agentCapabilities", ..path],
-      False,
-      decode.one_of(decode.bool, [decode.success(True)]),
-    )
+  use said <- decode.map(acp.initialize_result_decoder())
+  let capable = said.agent_capabilities
+  let sessions = option.then(capable, fn(found) { found.session_capabilities })
+  let prompts = option.then(capable, fn(found) { found.prompt_capabilities })
+  Agent(
+    protocol: said.protocol_version,
+    name: said.agent_info
+      |> option.then(fn(info) { info.name })
+      |> option.unwrap(""),
+    version: said.agent_info
+      |> option.then(fn(info) { info.version })
+      |> option.unwrap(""),
+    http_mcp: capable
+      |> option.then(fn(found) { found.mcp_capabilities })
+      |> option.then(fn(mcp) { mcp.http })
+      |> declared,
+    appends_system_prompt: capable
+      |> option.then(fn(found) { found.meta })
+      |> option.then(fn(meta) { meta.antigravity })
+      |> option.then(fn(antigravity) { antigravity.system_prompt })
+      |> option.then(fn(prompt) { prompt.append })
+      |> declared,
+    resumes: sessions |> option.then(fn(found) { found.resume }) |> declared,
+    closes: sessions |> option.then(fn(found) { found.close }) |> declared,
+    forks: sessions |> option.then(fn(found) { found.fork }) |> declared,
+    pictures: prompts |> option.then(fn(found) { found.image }) |> declared,
+    audio: prompts |> option.then(fn(found) { found.audio }) |> declared,
+    embedded: prompts
+      |> option.then(fn(found) { found.embedded_context })
+      |> declared,
+    auth_methods: said.auth_methods
+      |> option.unwrap([])
+      |> list.map(fn(method) { method.id }),
+    steers: said.meta
+      |> option.then(fn(meta) { meta.steering })
+      |> option.then(fn(steering) { steering.supported })
+      |> option.then(boolean)
+      |> option.unwrap(False),
+  )
+}
+
+/// Whether a capability is there: anything an agent puts under its name says
+/// it is, but `false`.
+fn declared(capability: Option(Dynamic)) -> Bool {
+  case capability {
+    None -> False
+    Some(value) -> option.unwrap(boolean(value), True)
   }
-  use protocol <- decode.field("protocolVersion", decode.int)
-  use name <- decode.then(decode.optionally_at(
-    ["agentInfo", "name"],
-    "",
-    decode.string,
-  ))
-  use version <- decode.then(decode.optionally_at(
-    ["agentInfo", "version"],
-    "",
-    decode.string,
-  ))
-  use http_mcp <- decode.then(capability(["mcpCapabilities", "http"]))
-  use appends_system_prompt <- decode.then(
-    capability(["_meta", "antigravity", "systemPrompt", "append"]),
-  )
-  use resumes <- decode.then(capability(["sessionCapabilities", "resume"]))
-  use closes <- decode.then(capability(["sessionCapabilities", "close"]))
-  use forks <- decode.then(capability(["sessionCapabilities", "fork"]))
-  use pictures <- decode.then(capability(["promptCapabilities", "image"]))
-  use audio <- decode.then(capability(["promptCapabilities", "audio"]))
-  use embedded <- decode.then(
-    capability(["promptCapabilities", "embeddedContext"]),
-  )
-  use auth_methods <- decode.optional_field(
-    "authMethods",
-    [],
-    decode.list(decode.at(["id"], decode.string)),
-  )
-  use steers <- decode.then(decode.optionally_at(
-    ["_meta", "steering", "supported"],
-    False,
-    decode.one_of(decode.bool, [decode.success(False)]),
-  ))
-  decode.success(Agent(
-    protocol:,
-    name:,
-    version:,
-    http_mcp:,
-    appends_system_prompt:,
-    resumes:,
-    closes:,
-    forks:,
-    pictures:,
-    audio:,
-    embedded:,
-    auth_methods:,
-    steers:,
-  ))
+}
+
+fn boolean(value: Dynamic) -> Option(Bool) {
+  decode.run(value, decode.bool) |> option.from_result
 }
 
 /// `authenticate` params: the agent signs the person in by `method`, one of
 /// its `auth_methods`, and answers once they have finished.
 pub fn authenticate(method: String) -> Json {
-  json.object([#("methodId", json.string(method))])
+  acp.encode_authenticate_params(acp.AuthenticateParams(method_id: method))
 }
 
 /// An MCP server a new session is given.
@@ -182,7 +168,7 @@ pub fn new_session(
   servers: List(McpServer),
   append: Option(String),
 ) -> Json {
-  json.object(session_fields(cwd, servers, append))
+  session_params(None, cwd, servers, append)
 }
 
 /// `session/resume` params: `new_session`'s, for the conversation `session`
@@ -193,56 +179,34 @@ pub fn resume_session(
   servers: List(McpServer),
   append: Option(String),
 ) -> Json {
-  json.object([
-    #("sessionId", json.string(session)),
-    ..session_fields(cwd, servers, append)
-  ])
+  session_params(Some(session), cwd, servers, append)
 }
 
-fn session_fields(
+fn session_params(
+  session: Option(String),
   cwd: String,
   servers: List(McpServer),
   append: Option(String),
-) -> List(#(String, Json)) {
-  let meta = case append {
-    None -> []
-    Some(text) -> [
-      #(
-        "_meta",
-        json.object([
-          #(
-            "antigravity",
-            json.object([
-              #("systemPrompt", json.object([#("append", json.string(text))])),
-            ]),
-          ),
-        ]),
-      ),
-    ]
-  }
-  [
-    #("cwd", json.string(cwd)),
-    #("mcpServers", json.array(servers, mcp_server)),
-    ..meta
-  ]
+) -> Json {
+  let meta =
+    option.map(append, fn(text) {
+      acp.SessionMeta(acp.AntigravityMeta(acp.SystemPromptAppend(text)))
+    })
+  acp.encode_session_params(acp.SessionParams(
+    session_id: session,
+    cwd:,
+    mcp_servers: list.map(servers, mcp_server),
+    meta:,
+  ))
 }
 
-fn mcp_server(server: McpServer) -> Json {
+fn mcp_server(server: McpServer) -> acp.McpServerParams {
   let HttpMcp(name, url, headers) = server
-  json.object([
-    #("type", json.string("http")),
-    #("name", json.string(name)),
-    #("url", json.string(url)),
-    #(
-      "headers",
-      json.array(headers, fn(header) {
-        json.object([
-          #("name", json.string(header.0)),
-          #("value", json.string(header.1)),
-        ])
-      }),
-    ),
-  ])
+  acp.McpServerParams(
+    name:,
+    url:,
+    headers: list.map(headers, fn(header) { acp.HttpHeader(header.0, header.1) }),
+  )
 }
 
 pub type Choice {
@@ -265,30 +229,30 @@ pub type Opened {
 }
 
 pub fn opened() -> Decoder(Opened) {
-  use session <- decode.field("sessionId", decode.string)
-  use options <- decode.then(options())
-  decode.success(Opened(session, options))
+  use result <- decode.map(acp.opened_result_decoder())
+  Opened(result.session_id, offered(result.config_options))
 }
 
 /// The `configOptions` of a `session/new` or `session/set_config_option`
 /// result, or of a `config_option_update`; empty when the agent sent none.
 pub fn options() -> Decoder(List(ConfigOption)) {
-  decode.optionally_at(["configOptions"], [], decode.list(config_option()))
+  use result <- decode.map(acp.options_result_decoder())
+  offered(result.config_options)
 }
 
-fn config_option() -> Decoder(ConfigOption) {
-  use id <- decode.field("id", decode.string)
-  use name <- decode.optional_field("name", id, decode.string)
-  use category <- decode.optional_field("category", "", decode.string)
-  use current <- decode.optional_field("currentValue", "", decode.string)
-  use choices <- decode.optional_field("options", [], decode.list(choice()))
-  decode.success(ConfigOption(id, name, category, current, choices))
-}
-
-fn choice() -> Decoder(Choice) {
-  use value <- decode.field("value", decode.string)
-  use name <- decode.optional_field("name", value, decode.string)
-  decode.success(Choice(value, name))
+fn offered(options: Option(List(acp.ConfigOption))) -> List(ConfigOption) {
+  use option <- list.map(option.unwrap(options, []))
+  let choices =
+    list.map(option.unwrap(option.options, []), fn(choice) {
+      Choice(choice.value, option.unwrap(choice.name, choice.value))
+    })
+  ConfigOption(
+    option.id,
+    option.unwrap(option.name, option.id),
+    option.unwrap(option.category, ""),
+    option.unwrap(option.current_value, ""),
+    choices,
+  )
 }
 
 /// One block of a prompt. `data` is base64 text, already read: an agent
@@ -304,39 +268,28 @@ pub type Block {
 }
 
 pub fn prompt(session: String, blocks: List(Block)) -> Json {
-  json.object([
-    #("sessionId", json.string(session)),
-    #("prompt", json.array(blocks, block)),
-  ])
+  acp.encode_prompt_params(acp.PromptParams(
+    session_id: session,
+    prompt: list.map(blocks, block),
+  ))
 }
 
-fn block(block: Block) -> Json {
+fn block(block: Block) -> acp.PromptBlock {
   case block {
-    Text(text) ->
-      json.object([#("type", json.string("text")), #("text", json.string(text))])
-    Image(mime_type, data) -> media("image", mime_type, data)
-    Audio(mime_type, data) -> media("audio", mime_type, data)
+    Text(text) -> acp.PromptBlockText(acp.TextBlock(text))
+    Image(mime_type, data) ->
+      acp.PromptBlockImage(acp.ImageBlock(mime_type:, data:))
+    Audio(mime_type, data) ->
+      acp.PromptBlockAudio(acp.AudioBlock(mime_type:, data:))
     Embedded(name, mime_type, data) ->
-      json.object([
-        #("type", json.string("resource")),
-        #(
-          "resource",
-          json.object([
-            #("uri", json.string("file:///" <> name)),
-            #("mimeType", json.string(mime_type)),
-            #("blob", json.string(data)),
-          ]),
-        ),
-      ])
+      acp.PromptBlockResource(
+        acp.ResourceBlock(acp.BlobResource(
+          uri: "file:///" <> name,
+          mime_type:,
+          blob: data,
+        )),
+      )
   }
-}
-
-fn media(kind: String, mime_type: String, data: String) -> Json {
-  json.object([
-    #("type", json.string(kind)),
-    #("mimeType", json.string(mime_type)),
-    #("data", json.string(data)),
-  ])
 }
 
 pub type StopReason {
@@ -378,31 +331,26 @@ pub type Stopped {
 }
 
 pub fn stopped() -> Decoder(Stopped) {
-  use name <- decode.field("stopReason", decode.string)
-  use usage <- decode.optional_field("usage", None, decode.optional(usage()))
-  decode.success(Stopped(
-    case name {
-      "end_turn" -> EndTurn
-      "max_tokens" -> MaxTokens
-      "max_turn_requests" -> MaxTurnRequests
-      "refusal" -> Refusal
-      "cancelled" -> Cancelled
-      other -> OtherStop(other)
-    },
-    usage,
-  ))
-}
-
-fn usage() -> Decoder(Usage) {
-  let count = fn(name, next) {
-    decode.optional_field(name, 0, decode.int, next)
+  use result <- decode.map(acp.prompt_result_decoder())
+  let reason = case result.stop_reason {
+    "end_turn" -> EndTurn
+    "max_tokens" -> MaxTokens
+    "max_turn_requests" -> MaxTurnRequests
+    "refusal" -> Refusal
+    "cancelled" -> Cancelled
+    other -> OtherStop(other)
   }
-  use input <- count("inputTokens")
-  use output <- count("outputTokens")
-  use cached_read <- count("cachedReadTokens")
-  use cached_write <- count("cachedWriteTokens")
-  use thought <- count("thoughtTokens")
-  decode.success(Usage(input, output, cached_read, cached_write, thought))
+  let usage = {
+    use used <- option.map(option.flatten(result.usage))
+    Usage(
+      option.unwrap(used.input_tokens, 0),
+      option.unwrap(used.output_tokens, 0),
+      option.unwrap(used.cached_read_tokens, 0),
+      option.unwrap(used.cached_write_tokens, 0),
+      option.unwrap(used.thought_tokens, 0),
+    )
+  }
+  Stopped(reason, usage)
 }
 
 /// The failure an agent reported as its whole reply. agy answers `end_turn`
@@ -427,20 +375,20 @@ pub fn executor_error(reply: String) -> Option(String) {
 /// `session/close` params: the agent stops what `session` is doing and
 /// frees what it holds open for it.
 pub fn close_session(session: String) -> Json {
-  json.object([#("sessionId", json.string(session))])
+  acp.encode_session_ref(acp.SessionRef(session_id: session))
 }
 
 /// `session/cancel` notification params.
 pub fn cancel(session: String) -> Json {
-  json.object([#("sessionId", json.string(session))])
+  close_session(session)
 }
 
 pub fn set_option(session: String, option: String, value: String) -> Json {
-  json.object([
-    #("sessionId", json.string(session)),
-    #("configId", json.string(option)),
-    #("value", json.string(value)),
-  ])
+  acp.encode_set_option_params(acp.SetOptionParams(
+    session_id: session,
+    config_id: option,
+    value:,
+  ))
 }
 
 pub type ToolStatus {
@@ -514,19 +462,21 @@ pub fn update() -> Decoder(#(String, Update)) {
   use update <- decode.field("update", {
     use kind <- decode.field("sessionUpdate", decode.string)
     case kind {
-      "agent_message_chunk" -> chunk(kind) |> decode.map(read(_, MessageChunk))
-      "agent_thought_chunk" -> chunk(kind) |> decode.map(read(_, ThoughtChunk))
+      "agent_message_chunk" -> chunk(kind, MessageChunk)
+      "agent_thought_chunk" -> chunk(kind, ThoughtChunk)
       "tool_call" -> tool_call() |> decode.map(ToolCalled)
       "tool_call_update" -> tool_call() |> decode.map(ToolChanged)
       "usage_update" -> {
-        use used <- decode.optional_field("used", 0, decode.int)
-        use size <- decode.optional_field("size", 0, decode.int)
-        decode.success(ContextUsed(used, size))
+        use context <- decode.map(acp.context_usage_decoder())
+        ContextUsed(
+          option.unwrap(context.used, 0),
+          option.unwrap(context.size, 0),
+        )
       }
       "config_option_update" -> options() |> decode.map(OptionsChanged)
       "session_info_update" -> {
-        use title <- decode.optional_field("title", "", decode.string)
-        decode.success(Titled(title))
+        use info <- decode.map(acp.session_info_decoder())
+        Titled(option.unwrap(info.title, ""))
       }
       other -> decode.success(Unread(other))
     }
@@ -534,51 +484,31 @@ pub fn update() -> Decoder(#(String, Update)) {
   decode.success(#(session, update))
 }
 
-/// A chunk's text, or the kind of a chunk that carries something else.
-fn chunk(kind: String) -> Decoder(Result(String, String)) {
-  decode.optionally_at(
-    ["content", "text"],
-    Error(kind),
-    decode.string |> decode.map(Ok),
-  )
+/// A chunk's text as `as_update`, or the kind of a chunk that carries
+/// something else.
+fn chunk(kind: String, as_update: fn(String) -> Update) -> Decoder(Update) {
+  use chunk <- decode.map(acp.content_chunk_decoder())
+  case chunk_text(chunk) {
+    Ok(text) -> as_update(text)
+    Error(Nil) -> Unread(kind)
+  }
 }
 
-fn read(
-  chunk: Result(String, String),
-  as_update: fn(String) -> Update,
-) -> Update {
-  case chunk {
-    Ok(text) -> as_update(text)
-    Error(kind) -> Unread(kind)
-  }
+fn chunk_text(chunk: acp.ContentChunk) -> Result(String, Nil) {
+  chunk.content
+  |> option.then(fn(content) { content.text })
+  |> option.to_result(Nil)
 }
 
 fn tool_call() -> Decoder(ToolCall) {
-  let text = fn(name, next) {
-    decode.optional_field(name, None, decode.optional(decode.string), next)
-  }
-  use id <- decode.field("toolCallId", decode.string)
-  use name <- text("name")
-  use title <- text("title")
-  use kind <- text("kind")
-  use status <- text("status")
-  use input <- decode.optional_field("rawInput", None, json_text())
-  use output <- decode.optional_field("rawOutput", None, json_text())
-  use content <- decode.optional_field(
-    "content",
-    [],
-    decode.list(decode.optionally_at(
-      ["content", "text"],
-      None,
-      decode.string |> decode.map(Some),
-    )),
-  )
-  decode.success(ToolCall(
-    id:,
-    name:,
-    title:,
-    kind:,
-    status: option.then(status, fn(status) {
+  acp.tool_call_fields_decoder() |> decode.map(called)
+}
+
+fn called(call: acp.ToolCallFields) -> ToolCall {
+  let status =
+    call.status
+    |> option.flatten
+    |> option.then(fn(status) {
       case status {
         "pending" -> Some(Pending)
         "in_progress" -> Some(InProgress)
@@ -586,20 +516,29 @@ fn tool_call() -> Decoder(ToolCall) {
         "failed" -> Some(Failed)
         _ -> None
       }
-    }),
-    input:,
-    output:,
-    text: option.values(content),
-  ))
+    })
+  ToolCall(
+    id: call.tool_call_id,
+    name: option.flatten(call.name),
+    title: option.flatten(call.title),
+    kind: option.flatten(call.kind),
+    status:,
+    input: option.then(call.raw_input, json_text),
+    output: option.then(call.raw_output, json_text),
+    text: list.filter_map(option.unwrap(call.content, []), chunk_text),
+  )
 }
 
 /// A JSON value as text: a string as it is, anything else re-encoded, and
 /// null as absent.
-fn json_text() -> Decoder(Option(String)) {
-  decode.one_of(decode.string |> decode.map(Some), [
-    decode.optional(decode.dynamic)
-    |> decode.map(option.map(_, albedo_json.encode)),
-  ])
+fn json_text(value: Dynamic) -> Option(String) {
+  case decode.run(value, decode.string) {
+    Ok(text) -> Some(text)
+    Error(_) ->
+      decode.run(value, decode.optional(decode.dynamic))
+      |> result.unwrap(None)
+      |> option.map(albedo_json.encode)
+  }
 }
 
 pub type PermissionOption {
@@ -613,37 +552,30 @@ pub type Permission {
 
 /// `session/request_permission` params.
 pub fn permission() -> Decoder(Permission) {
-  use session <- decode.field("sessionId", decode.string)
-  use call <- decode.field("toolCall", tool_call())
-  use options <- decode.optional_field(
-    "options",
-    [],
-    decode.list({
-      use id <- decode.field("optionId", decode.string)
-      use name <- decode.optional_field("name", id, decode.string)
-      use kind <- decode.optional_field("kind", "", decode.string)
-      decode.success(PermissionOption(id, name, kind))
-    }),
-  )
-  decode.success(Permission(session, call, options))
+  use asked <- decode.map(acp.permission_request_decoder())
+  let options =
+    list.map(option.unwrap(asked.options, []), fn(choice) {
+      PermissionOption(
+        choice.option_id,
+        option.unwrap(choice.name, choice.option_id),
+        option.unwrap(choice.kind, ""),
+      )
+    })
+  Permission(asked.session_id, called(asked.tool_call), options)
 }
 
 /// The answer that picks one of a permission request's options.
 pub fn selected(option: String) -> Json {
-  json.object([
-    #(
-      "outcome",
-      json.object([
-        #("outcome", json.string("selected")),
-        #("optionId", json.string(option)),
-      ]),
-    ),
-  ])
+  answer("selected", Some(option))
 }
 
 /// The answer to a permission request whose turn was cancelled.
 pub fn cancelled() -> Json {
-  json.object([
-    #("outcome", json.object([#("outcome", json.string("cancelled"))])),
-  ])
+  answer("cancelled", None)
+}
+
+fn answer(outcome: String, option: Option(String)) -> Json {
+  acp.encode_permission_answer(
+    acp.PermissionAnswer(acp.PermissionOutcome(outcome:, option_id: option)),
+  )
 }

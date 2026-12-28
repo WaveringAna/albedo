@@ -17,6 +17,7 @@ import (
 
 	"albedo/cli/internal/app"
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/tui"
@@ -68,7 +69,7 @@ func (t *Service) announceMigration(ctx context.Context, conn *daemon.Connection
 	if err != nil && !errors.Is(err, io.EOF) {
 		return daemon.Settings{}, err
 	}
-	if err = daemon.DismissServerNotices(ctx, conn, settings.UI.ETag, dismissed); err != nil {
+	if _, err = daemon.PatchUI(ctx, conn, settings.UI.ETag, protocol.UISettingsPatch{DismissedNotices: protocol.SetPatch(dismissed)}); err != nil {
 		return daemon.Settings{}, err
 	}
 	// Acknowledgement changes the UI validator; seed the TUI from that result.

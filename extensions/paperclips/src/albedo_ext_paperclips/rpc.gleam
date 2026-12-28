@@ -3,10 +3,11 @@
 //// command against the same global ledger.
 
 import albedo_ext_paperclips/ledger as paperclips
+import albedo_ext_paperclips/service
 import albedo_sdk/rpc
+import albedo_wire/paperclips as wire
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/int
 import gleam/json
 import gleam/option.{Some}
 import gleam/result
@@ -50,20 +51,6 @@ fn parse(
   rpc.args(args, allowed, decoder, paperclips.Invalid("invalid vent arguments"))
 }
 
-fn invalidate_vent(
-  invalidate: fn(List(String), List(String), Bool) -> Nil,
-  vent: paperclips.Vent,
-) -> Nil {
-  invalidate(
-    [
-      "/extensions/paperclips/items/" <> int.to_string(vent.id),
-      "/extensions/paperclips/items",
-    ],
-    [],
-    True,
-  )
-}
-
 fn dispatch(
   store: paperclips.Store,
   cwd: String,
@@ -86,7 +73,14 @@ fn dispatch(
         ["topic", "message", "title", "suggestion"],
         decoder,
       ))
-      use topic <- result.try(paperclips.parse_topic(topic))
+      use topic <- result.try(
+        wire.paperclip_topic_from_string(topic)
+        |> result.replace_error(paperclips.Invalid(
+          "unknown vent topic "
+          <> topic
+          <> "; use harness, workflow, bug, user, or other",
+        )),
+      )
       use vent <- result.try(paperclips.create(
         store,
         cwd,
@@ -96,7 +90,7 @@ fn dispatch(
         suggestion,
         Some(session),
       ))
-      invalidate_vent(invalidate, vent)
+      invalidate(service.item_urls(vent.id), [], True)
       Ok(paperclips.to_json(vent))
     }
     "paperclips.resolve" -> {
@@ -107,7 +101,7 @@ fn dispatch(
       }
       use #(id, note) <- result.try(parse(args, ["id", "note"], decoder))
       use vent <- result.try(paperclips.resolve(store, id, note, session))
-      invalidate_vent(invalidate, vent)
+      invalidate(service.item_urls(vent.id), [], True)
       Ok(paperclips.to_json(vent))
     }
     "paperclips.list" -> {

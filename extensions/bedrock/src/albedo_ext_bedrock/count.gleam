@@ -5,6 +5,7 @@
 
 import albedo_anthropic/refusal
 import albedo_ext_bedrock/converse_wire
+import albedo_ext_bedrock/generated/count as count_wire
 import albedo_ext_bedrock/wire
 import albedo_model.{type Error, type Request} as types
 import albedo_sdk/token_count
@@ -25,7 +26,8 @@ pub fn ask(
     "converse" -> converse_wire.count_input(request)
     _ -> wire.count_input(request)
   })
-  let body = json.object([#("input", input)])
+  let body =
+    count_wire.encode_count_tokens_request(count_wire.CountTokensRequest(input:))
   use endpoint <- result.try(endpoint(auth, base_url, now, request.model, body))
   token_count.ask(endpoint, body)
 }

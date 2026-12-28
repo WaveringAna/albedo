@@ -1,6 +1,7 @@
 //// Gemini `streamGenerateContent` SSE chunks reduced to albedo events and a plain
 //// chat-shaped replay message: text, thinking text, and tool calls only.
 
+import albedo_gemini/generated/protocol.{type Part, Part}
 import albedo_gemini/refusal
 import albedo_json/decoding
 import albedo_json/fields
@@ -8,6 +9,7 @@ import albedo_model as types
 import albedo_model/replay
 import albedo_model_stream.{type Reducer}
 import gleam/bit_array
+import gleam/bool
 import gleam/crypto
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -39,10 +41,6 @@ type Chunk {
     usage: Option(types.Usage),
     blocked: Option(String),
   )
-}
-
-type Part {
-  Part(text: String, thought: Bool, call: Option(#(String, String, String)))
 }
 
 pub fn reducer() -> Reducer {
@@ -77,38 +75,44 @@ fn decode_chunk(
   state: State,
   value: dynamic.Dynamic,
 ) -> Result(#(State, List(types.Event)), types.Error) {
-  use error <- result.try(
-    decode.run(
-      value,
-      object({
-        use error <- decode.optional_field(
-          "error",
-          None,
-          present(
-            object({
-              use _ <- decode.optional_field("message", "", decode.string)
-              use _ <- decode.optional_field("status", "", decode.string)
-              decode.success(Nil)
-            }),
-          ),
-        )
-        decode.success(error)
-      }),
-    )
-    |> result.replace_error(types.InvalidEvent("invalid Gemini stream error")),
-  )
-  case error {
-    Some(_) -> Error(refusal.event(value, "unknown Gemini stream error"))
-    None -> {
-      use chunk <- result.try(
-        decode.run(value, chunk_decoder())
-        |> result.replace_error(types.InvalidEvent(
-          "invalid Gemini stream chunk",
-        )),
-      )
-      apply(state, chunk)
+  use <- bool.lazy_guard(!fields.absent(value, "error"), fn() {
+    case decode.run(value, protocol.error_envelope_decoder()) {
+      Ok(_) -> Error(refusal.event(value, "unknown Gemini stream error"))
+      Error(_) -> Error(types.InvalidEvent("invalid Gemini stream error"))
     }
+  })
+  use chunk <- result.try(
+    decode.run(value, protocol.chunk_decoder())
+    |> result.replace_error(types.InvalidEvent("invalid Gemini stream chunk")),
+  )
+  apply(state, project(chunk))
+}
+
+/// Validate every candidate, but publish only the first.
+fn project(chunk: protocol.Chunk) -> Chunk {
+  let #(parts, finish) = case chunk.candidates {
+    Some([first, ..]) -> {
+      let parts = option.then(first.content, fn(content) { content.parts })
+      let message = option.flatten(first.finish_message)
+      #(
+        option.unwrap(parts, []),
+        option.map(first.finish_reason, Stop(_, message)),
+      )
+    }
+    _ -> #([], None)
   }
+  let usage =
+    option.map(chunk.usage_metadata, fn(value) {
+      to_usage(
+        option.unwrap(value.prompt_token_count, 0),
+        option.unwrap(value.candidates_token_count, 0),
+        value.cached_content_token_count,
+        value.thoughts_token_count,
+      )
+    })
+  let blocked =
+    option.then(chunk.prompt_feedback, fn(feedback) { feedback.block_reason })
+  Chunk(parts, finish, usage, blocked)
 }
 
 fn apply(
@@ -136,8 +140,14 @@ fn apply(
 }
 
 fn add(blocks: List(Block), part: Part) -> #(List(Block), List(types.Event)) {
-  case part {
-    Part(call: Some(#(id, name, arguments)), ..) -> {
+  case part.function_call, part.text, part.thought {
+    Some(call), _, _ -> {
+      let id = option.unwrap(call.id, "")
+      let name = call.name
+      let arguments =
+        option.unwrap(call.args, dynamic.properties([]))
+        |> types.encode_value
+        |> json.to_string
       let existing = calls(blocks)
       let index = list.length(existing)
       let id = case id == "" || list.any(existing, fn(call) { call.id == id }) {
@@ -149,15 +159,15 @@ fn add(blocks: List(Block), part: Part) -> #(List(Block), List(types.Event)) {
         types.ArgumentsDelta(index, name, arguments),
       ])
     }
-    Part(text: "", ..) -> #(blocks, [])
-    Part(text: text, thought: True, ..) ->
+    None, None, _ | None, Some(""), _ -> #(blocks, [])
+    None, Some(text), Some(True) ->
       case blocks {
         [Thought(previous), ..rest] -> #([Thought([text, ..previous]), ..rest], [
           types.ThinkingDelta(text),
         ])
         _ -> #([Thought([text]), ..blocks], [types.ThinkingDelta(text)])
       }
-    Part(text: text, ..) ->
+    None, Some(text), _ ->
       case blocks {
         [Text(previous), ..rest] -> #([Text([text, ..previous]), ..rest], [
           types.TextDelta(0, 0, text),
@@ -278,76 +288,6 @@ fn call_id() -> String {
   }
 }
 
-// Validate object containers too: optional fields alone would accept a
-// scalar/null container as if every field were absent.
-fn object(decoder: decode.Decoder(a)) -> decode.Decoder(a) {
-  use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
-  decoder
-}
-
-fn present(decoder: decode.Decoder(a)) -> decode.Decoder(Option(a)) {
-  use value <- decode.then(decoder)
-  decode.success(Some(value))
-}
-
-fn chunk_decoder() -> decode.Decoder(Chunk) {
-  let candidate =
-    object({
-      use parts <- decode.optional_field(
-        "content",
-        [],
-        object({
-          use parts <- decode.optional_field(
-            "parts",
-            [],
-            decode.list(part_decoder()),
-          )
-          decode.success(parts)
-        }),
-      )
-      use finish <- decode.optional_field(
-        "finishReason",
-        None,
-        present(decode.string),
-      )
-      use message <- decode.optional_field(
-        "finishMessage",
-        None,
-        decode.optional(decode.string),
-      )
-      decode.success(#(parts, option.map(finish, Stop(_, message))))
-    })
-  object({
-    use candidates <- decode.optional_field(
-      "candidates",
-      [],
-      decode.list(candidate),
-    )
-    use usage <- decode.optional_field(
-      "usageMetadata",
-      None,
-      present(usage_decoder()),
-    )
-    use blocked <- decode.optional_field(
-      "promptFeedback",
-      None,
-      object({
-        use reason <- decode.optional_field(
-          "blockReason",
-          None,
-          present(decode.string),
-        )
-        decode.success(reason)
-      }),
-    )
-    let #(parts, finish) = case candidates {
-      [first, ..] -> first
-      [] -> #([], None)
-    }
-    decode.success(Chunk(parts, finish, usage, blocked))
-  })
-}
-
 /// What `chunk_decoder` reads from a chunk without an error, prompt
 /// feedback, or function call and with at most one candidate, read with the
 /// field readers. Error(Nil) for anything else, which the decoders then read.
@@ -388,7 +328,7 @@ fn text_part(part: dynamic.Dynamic) -> Result(Part, Nil) {
   use <- fields.require(fields.absent(part, "functionCall"))
   use text <- result.try(fields.string_or(part, "text", ""))
   use thought <- result.map(fields.bool_or(part, "thought", False))
-  Part(text, thought, None)
+  Part(Some(text), Some(thought), None, None)
 }
 
 fn read_usage(usage: dynamic.Dynamic) -> Result(types.Usage, Nil) {
@@ -397,61 +337,6 @@ fn read_usage(usage: dynamic.Dynamic) -> Result(types.Usage, Nil) {
   use cached <- result.try(fields.present_int(usage, "cachedContentTokenCount"))
   use thoughts <- result.map(fields.present_int(usage, "thoughtsTokenCount"))
   to_usage(prompt, candidates, cached, thoughts)
-}
-
-fn part_decoder() -> decode.Decoder(Part) {
-  object({
-    use text <- decode.optional_field("text", "", decode.string)
-    use thought <- decode.optional_field("thought", False, decode.bool)
-    use call <- decode.optional_field(
-      "functionCall",
-      None,
-      present(
-        object(
-          function_call({
-            use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
-            decode.dynamic
-          }),
-        )
-        |> decode.map(fn(call) {
-          #(call.0, call.1, json.to_string(types.encode_value(call.2)))
-        }),
-      ),
-    )
-    decode.success(Part(text, thought, call))
-  })
-}
-
-/// Decode a Gemini function call with the argument shape accepted by its endpoint.
-fn function_call(
-  arguments: decode.Decoder(dynamic.Dynamic),
-) -> decode.Decoder(#(String, String, dynamic.Dynamic)) {
-  use id <- decode.optional_field("id", "", decode.string)
-  use name <- decode.field("name", decode.string)
-  use args <- decode.optional_field("args", dynamic.properties([]), arguments)
-  decode.success(#(id, name, args))
-}
-
-fn usage_decoder() -> decode.Decoder(types.Usage) {
-  object({
-    use prompt <- decode.optional_field("promptTokenCount", 0, decode.int)
-    use candidates <- decode.optional_field(
-      "candidatesTokenCount",
-      0,
-      decode.int,
-    )
-    use cached <- decode.optional_field(
-      "cachedContentTokenCount",
-      None,
-      present(decode.int),
-    )
-    use thoughts <- decode.optional_field(
-      "thoughtsTokenCount",
-      None,
-      present(decode.int),
-    )
-    decode.success(to_usage(prompt, candidates, cached, thoughts))
-  })
 }
 
 /// Gemini reports candidate and thinking token counts separately.

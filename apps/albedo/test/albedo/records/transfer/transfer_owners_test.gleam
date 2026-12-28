@@ -45,6 +45,7 @@ import albedo_sdk/store
 import albedo_sdk/tool
 import albedo_sdk/transcript_codec
 import albedo_sdk/transfer
+import albedo_wire/paperclips as wire
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/atom
@@ -422,7 +423,7 @@ pub fn vents_answer_by_shifted_id_test() -> Nil {
       paperclips.create(
         paperclips_storage(target),
         destination,
-        paperclips.Other,
+        wire.PaperclipTopicOther,
         "",
         message,
         "",
@@ -433,7 +434,7 @@ pub fn vents_answer_by_shifted_id_test() -> Nil {
     paperclips.create(
       paperclips_storage(source),
       source_workspace,
-      paperclips.Bug,
+      wire.PaperclipTopicBug,
       "",
       "moved vent",
       "",

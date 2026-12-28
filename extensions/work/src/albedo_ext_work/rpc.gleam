@@ -1,17 +1,17 @@
 //// The same ledger operations used by the Python tool and other clients.
 
 import albedo_ext_work/ledger as work
+import albedo_ext_work/service
 import albedo_sdk/rpc
 import albedo_sdk/storage
 import albedo_sdk/worktree.{type Origins}
+import albedo_wire/work as wire
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None}
 import gleam/result
-import gleam/uri
 
 pub fn handle(
   store: storage.Storage,
@@ -66,16 +66,7 @@ fn invalidate_item(
 ) -> Nil {
   let urls =
     list.unique([cwd, item.workspace])
-    |> list.flat_map(fn(workspace) {
-      let encoded = uri.percent_encode(workspace)
-      [
-        "/extensions/work/items/"
-          <> int.to_string(item.id)
-          <> "?workspace="
-          <> encoded,
-        "/extensions/work/items?workspace=" <> encoded,
-      ]
-    })
+    |> list.flat_map(service.item_urls(item.id, _))
   invalidate(urls, [], True)
 }
 
@@ -149,7 +140,7 @@ fn dispatch(
         )
         use status <- decode.optional_field(
           "status",
-          work.status_name(current.status),
+          wire.work_item_status_to_string(current.status),
           decode.string,
         )
         use session <- decode.optional_field(
@@ -169,7 +160,14 @@ fn dispatch(
         ["id", "revision", "title", "notes", "status", "session", "run"],
         decoder,
       ))
-      use status <- result.try(work.parse_status(status))
+      use status <- result.try(
+        wire.work_item_status_from_string(status)
+        |> result.replace_error(work.Invalid(
+          "unknown work status "
+          <> status
+          <> "; use open, active, blocked, done, or cancelled",
+        )),
+      )
       use item <- result.try(work.update(
         store,
         origins,

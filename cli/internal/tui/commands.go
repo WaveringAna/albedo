@@ -14,6 +14,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/tui/screens/inspect/page"
@@ -361,13 +362,13 @@ func invokeSessionCommand(
 			break
 		}
 		var reloaded daemon.SessionReloadResult
-		reloaded, err = daemon.ReloadSession(ctx, conn, sessionID, daemon.ReloadRequest{Target: target})
+		reloaded, err = daemon.ReloadSession(ctx, conn, sessionID, daemon.ReloadRequest{Target: &target})
 		res.Message = reloaded.Message()
 	case "/kernel":
 		res.Message, err = executeKernelCommand(ctx, conn, sessionID, args)
 	case "/compact":
 		var compacted daemon.CompactionResult
-		compacted, err = daemon.CompactSession(ctx, conn, sessionID, strings.TrimSpace(args))
+		compacted, err = daemon.CompactSession(ctx, conn, sessionID, strings.TrimSpace(args), "")
 		res.Message = compacted.Message()
 	default:
 		res, err = executeCatalogCommand(ctx, conn, snapshot, catalog, name, args)
@@ -401,7 +402,7 @@ func executeRaiseCapCommand(
 			break
 		}
 	}
-	acknowledgedModelsETag, err := daemon.SetModelContextCap(ctx, conn, daemon.ModelContextCapRequest{Model: listed, ETag: modelsETag, Enabled: enabled})
+	acknowledgedModelsETag, err := daemon.SetModelCaps(ctx, conn, daemon.ModelCapsRequest{Model: listed, ETag: modelsETag, Raise: &enabled})
 	return daemon.CommandResult{Message: "Context cap preference saved."}, acknowledgedModelsETag, err
 }
 
@@ -799,14 +800,21 @@ func (m *Workspace) handleSessionPreference(msg sessionlist.PreferenceMsg) tea.C
 	m.UISaving = true
 	m.SettingsGen++
 	m.ListingGen++
-	patch := daemon.UIPreferencesPatch{ETag: msg.ETag}
-	switch msg.Field {
-	case "pinned":
-		patch.Pinned = &msg.Value
-	case "archived":
-		patch.Archived = &msg.Value
+	conn, gen := m.Conn, m.SettingsGen
+	change := protocol.SetPatch(msg.Value)
+	patch, action := protocol.PreferencePatch{Pinned: change}, "unpin"
+	switch {
+	case msg.Field == "archived" && msg.Value:
+		patch, action = protocol.PreferencePatch{Archived: change}, "archive"
+	case msg.Field == "archived":
+		patch, action = protocol.PreferencePatch{Archived: change}, "restore"
+	case msg.Value:
+		action = "pin"
 	}
-	return m.patchUICmd(msg.ID, patch, m.SettingsGen)
+	return func() tea.Msg {
+		prefs, err := daemon.PatchSessionUI(context.Background(), conn, msg.ID, msg.ETag, patch)
+		return uiSavedMsg{Prefs: prefs, SettingsGen: gen, Session: msg.ID, Action: action, Err: err}
+	}
 }
 
 // ApplyUI takes acknowledged shared preferences from the daemon.
@@ -868,47 +876,11 @@ func (m *Workspace) loadSettingsCmd(gen int) tea.Cmd {
 	}
 }
 
-// sessionAction is what a session's patch does, for a failure to name.
-func sessionAction(patch daemon.UIPreferencesPatch) string {
-	switch {
-	case patch.Archived != nil && *patch.Archived:
-		return "archive"
-	case patch.Archived != nil:
-		return "restore"
-	case patch.Pinned != nil && *patch.Pinned:
-		return "pin"
-	case patch.Pinned != nil:
-		return "unpin"
-	}
-	return ""
-}
-
-func (m *Workspace) patchUICmd(session string, patch daemon.UIPreferencesPatch, gen int) tea.Cmd {
-	conn := m.Conn
-	if session == "" {
-		patch.ETag = m.UI.ETag
-	}
-	if patch.Thinking != nil {
-		patch.Thinking = new(*patch.Thinking)
-	}
-	if patch.Tools != nil {
-		patch.Tools = new(*patch.Tools)
-	}
-	if patch.Pinned != nil {
-		patch.Pinned = new(*patch.Pinned)
-	}
-	if patch.Archived != nil {
-		patch.Archived = new(*patch.Archived)
-	}
+func (m *Workspace) patchUICmd(patch protocol.UISettingsPatch, gen int) tea.Cmd {
+	conn, etag := m.Conn, m.UI.ETag
 	return func() tea.Msg {
-		var prefs daemon.UIPreferences
-		var err error
-		if session == "" {
-			prefs, err = daemon.PatchUI(context.Background(), conn, patch)
-		} else {
-			prefs, err = daemon.PatchSessionUI(context.Background(), conn, session, patch)
-		}
-		return uiSavedMsg{Prefs: prefs, SettingsGen: gen, Session: session, Action: sessionAction(patch), Err: err}
+		prefs, err := daemon.PatchUI(context.Background(), conn, etag, patch)
+		return uiSavedMsg{Prefs: prefs, SettingsGen: gen, Err: err}
 	}
 }
 
@@ -942,7 +914,7 @@ func (m *Workspace) loadTermsCmd() tea.Cmd {
 	}
 	return func() tea.Msg {
 		listed, err := daemon.SignInList(context.Background(), conn)
-		return termsLoadedMsg{signIns: listed.Logins, err: err}
+		return termsLoadedMsg{signIns: listed.Providers, err: err}
 	}
 }
 
@@ -982,7 +954,7 @@ func (m *Workspace) termsFor(profile string) *daemon.Terms {
 	if !known || settings.HasKey {
 		return nil
 	}
-	i := slices.IndexFunc(m.signIns, func(s daemon.SignIn) bool { return s.Provider == settings.Extension })
+	i := slices.IndexFunc(m.signIns, func(s daemon.SignIn) bool { return s.ID == settings.Extension })
 	if i < 0 {
 		return nil
 	}

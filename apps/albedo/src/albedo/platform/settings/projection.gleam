@@ -1,13 +1,17 @@
 //// Read-only projections at the native settings document boundary.
-//// Values not validated by the original reader remain raw until encoding.
+//// Keep the original documents for merging. Optional overrides from older
+//// versions and hand edits can exceed the bounds of the public settings view.
 
 import albedo/platform/settings/live_output
 import albedo_model as types
+import albedo_sdk/context_limits
 import albedo_sdk/credential_store
 import albedo_sdk/extension
 import albedo_sdk/profiles as configuration
 import albedo_sdk/settings/declared
 import albedo_sdk/settings/view.{type Error, InvalidSection, InvalidValue}
+import albedo_wire as wire
+import albedo_wire/common
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -172,8 +176,7 @@ pub fn groups(
     }),
   )
   use composition <- result.try(composition_groups(documents, mcp))
-  use raised <- result.try(section(extensions, "raisedCaps"))
-  use compact_at <- result.try(section(extensions, "compactAt"))
+  use models <- result.try(model_settings(extensions))
   use ui <- result.try(ui_group(picker))
   let providers =
     view.object([
@@ -191,18 +194,48 @@ pub fn groups(
     view.object(
       list.append(dict.to_list(composition), [
         #("providers", providers),
-        #(
-          "models",
-          view.object([
-            #("raised_caps", view.object(dict.to_list(raised))),
-            #("compact_at", view.object(dict.to_list(compact_at))),
-          ]),
-        ),
+        #("models", models),
         #("extension_settings", declared.project(declarations, extensions)),
         #("ui", ui),
       ]),
     ),
   )
+}
+
+// An unreadable override does not apply to the model. Keep it in the
+// document so a patch to a different key cannot silently remove it.
+fn model_settings(extensions: Dynamic) -> Result(Dynamic, Error) {
+  use raised <- result.try(section(extensions, "raisedCaps"))
+  use compact_at <- result.try(section(extensions, "compactAt"))
+  let caps =
+    dict.filter(raised, fn(_, raw) {
+      result.is_ok(decode.run(raw, decode.bool))
+    })
+  let windows =
+    dict.filter(compact_at, fn(_, raw) {
+      case decode.run(raw, decode.int) {
+        Ok(n) -> context_limits.is_window(n)
+        Error(_) -> False
+      }
+    })
+  Ok(
+    view.object([
+      #("raised_caps", view.object(dict.to_list(caps))),
+      #("compact_at", view.object(dict.to_list(windows))),
+    ]),
+  )
+}
+
+fn optional_setting(
+  fields: Dict(String, Dynamic),
+  name: String,
+  decoder: decode.Decoder(a),
+) -> Dynamic {
+  let raw = value(fields, name, view.null())
+  case decode.run(raw, decoder) {
+    Ok(_) -> raw
+    Error(_) -> view.null()
+  }
 }
 
 fn profile(
@@ -242,13 +275,21 @@ fn profile(
   })
   Ok(Profile(
     saved,
-    value(fields, "effort", view.null()),
-    value(fields, "imageEdge", view.null()),
-    value(fields, "accountId", view.null()),
-    value(fields, "accountIds", view.null()),
+    optional_setting(fields, "effort", wire.text_max(100)),
+    optional_setting(
+      fields,
+      "imageEdge",
+      wire.integer(minimum: Some(1), maximum: Some(65_536)),
+    ),
+    optional_setting(fields, "accountId", common.id_decoder()),
+    optional_setting(
+      fields,
+      "accountIds",
+      wire.list_of(common.id_decoder(), min_items: 1, max_items: Some(50)),
+    ),
     rotation(value(fields, "rotation", view.null())),
-    value(fields, "project", view.null()),
-    value(fields, "location", view.null()),
+    optional_setting(fields, "project", wire.text_max(256)),
+    optional_setting(fields, "location", wire.text_max(256)),
     has_key || pinned_key(creds, saved),
   ))
 }

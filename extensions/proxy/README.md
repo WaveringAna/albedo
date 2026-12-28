@@ -27,7 +27,9 @@ Default admission requires the daemon token. Setting
 `ALBEDO_PROXY_ALLOW_ANONYMOUS=1` switches these routes to `LocalAccess`. The
 POST routes admit a body of any size, the others 65,536 bytes. Messages and
 Files routes take the `beta=true` query Anthropic's SDKs add, and
-`GET /v1/files` takes `limit` (1 to 1000, default 20).
+`GET /v1/files` takes `limit` (1 to 1000, default 20). Uploads ignore `limit`
+for compatibility. Generated parameter decoders check the query values and the
+upload profile header before the proxy contacts a provider.
 
 An oversized body on these relay routes is read and discarded, up to four times
 the limit within 30 seconds, before the daemon answers 413 and closes the
@@ -85,9 +87,17 @@ profiles.
 ## Translation
 
 [`chat.gleam`](src/albedo_ext_proxy/chat.gleam) splits `model` at the first
-slash, defaulting to the profile's saved model. `chat.from_fields` accepts the
-fields in `request_fields`, logs unknown fields at debug level, and validates
-options, tool counts, and token limits, returning 400 on invalid input.
+slash, defaulting to the profile's saved model. All three routes decode requests
+with
+[the generated proxy codecs](../../packages/albedo_wire/src/albedo_wire/proxy.gleam).
+The proxy also checks role restrictions, nonblank identifiers and integer token
+limits. Invalid requests return 400 in the route's error format.
+
+The Messages schema closes each role's content blocks and tool definitions.
+Responses accepts replayed items with provider fields, including messages
+without a `type`. The adapters translate typed blocks, tools and options into
+the shared conversation. Each route logs the names of unknown top-level fields
+at debug level, excluding recognized client hints.
 
 `reasoning_effort` or `reasoning.effort` must be a valid
 [`Effort`](../../packages/albedo_model/src/albedo_model.gleam) supported by the

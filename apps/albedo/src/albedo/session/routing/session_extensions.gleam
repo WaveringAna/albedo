@@ -196,20 +196,16 @@ pub fn refresh_requested(
 fn reloaded(
   state: session_state.State(message),
 ) -> session_state.State(message) {
-  let base = "/sessions/" <> state.info.id
+  let resources = [
+    view.stale_session(state.info.id),
+    view.stale_configuration(state.info.id),
+    view.stale_catalog(state.info.id),
+    view.stale_context(state.info.id),
+  ]
   bus.invalidate(
-    [
-      base,
-      base <> "/configuration",
-      base <> "/catalog",
-      base <> "/context",
-    ],
+    list.map(resources, fn(data) { data.url }),
     [state.info.id],
     False,
   )
-  state
-  |> session_state.invalidate(view.StaleSession, base)
-  |> session_state.invalidate(view.StaleSettings, base <> "/configuration")
-  |> session_state.invalidate(view.StaleCatalog, base <> "/catalog")
-  |> session_state.invalidate(view.StaleContext, base <> "/context")
+  list.fold(resources, state, session_state.invalidate)
 }

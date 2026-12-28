@@ -2,6 +2,7 @@
 //// here is one: `text` gives none for empty text, and `recorded` drops the
 //// empty text blocks a stream recorded.
 
+import albedo_anthropic/generated/protocol as api
 import albedo_model.{type Input, Assistant, Replay, ToolOutput, User, UserImage} as types
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -19,23 +20,20 @@ pub opaque type Block {
 pub fn text(text: String) -> List(Block) {
   case text {
     "" -> []
-    _ -> [Block([#("type", json.string("text")), #("text", json.string(text))])]
+    _ -> [Block(api.encode_text_fields(api.TextFields(text, option.None)))]
   }
 }
 
 /// An image block read from `source`.
 pub fn image(source: Json) -> Block {
-  Block([#("type", json.string("image")), #("source", source)])
+  Block(api.encode_image_fields(api.ImageFields(source, option.None)))
 }
 
 /// A tool call, its `input` an object.
 pub fn tool_use(id: String, name: String, input: Json) -> Block {
-  Block([
-    #("type", json.string("tool_use")),
-    #("id", json.string(id)),
-    #("name", json.string(name)),
-    #("input", input),
-  ])
+  Block(
+    api.encode_tool_use_fields(api.ToolUseFields(id, name, input, option.None)),
+  )
 }
 
 /// The result of tool call `id`, made of `content`. Without any it is the
@@ -53,23 +51,18 @@ pub fn text_result(id: String, text: String) -> Block {
 }
 
 fn result_with(id: String, content: Json) -> Block {
-  Block([
-    #("type", json.string("tool_result")),
-    #("tool_use_id", json.string(id)),
-    #("content", content),
-  ])
+  Block(
+    api.encode_tool_result_fields(api.ToolResultFields(id, content, option.None)),
+  )
 }
 
 /// A block as a Messages stream recorded it, or none for an empty text
 /// block, which a stream may record and a request may not carry.
 pub fn recorded(value: Dynamic) -> List(Block) {
-  let empty_text = {
-    use kind <- decode.field("type", decode.string)
-    use text <- decode.optional_field("text", "", decode.string)
-    decode.success(kind == "text" && text == "")
-  }
-  case decode.run(value, empty_text) {
-    Ok(True) -> []
+  case decode.run(value, api.recorded_block_decoder()) {
+    Ok(api.RecordedBlock("text", text))
+      if text == option.None || text == Some("")
+    -> []
     _ -> [Recorded(types.encode_value(value))]
   }
 }

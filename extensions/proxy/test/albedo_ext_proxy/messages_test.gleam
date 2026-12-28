@@ -16,6 +16,7 @@ import albedo_ext_proxy/chat
 import albedo_ext_proxy/messages
 import albedo_model as types
 import albedo_property
+import albedo_wire/proxy as wire
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -302,7 +303,7 @@ pub fn a_reply_with_no_events_starts_with_its_own_usage_test() -> Nil {
 pub fn a_failed_stream_still_starts_once_test() -> Nil {
   let names = fn(stream) {
     messages.failed(stream, client_reply, "down")
-    |> list.map(fn(event) { event.name })
+    |> list.map(wire.get_proxy_message_event_tag)
   }
   let fresh = messages.stream(token)
   assert names(fresh) == ["message_start", "error"]
@@ -320,10 +321,10 @@ fn delta(
 
 /// The start's input, cache read and cache write tokens.
 fn start_usage(event: messages.Event) -> #(Int, Int, Int) {
-  assert event.name == "message_start"
+  assert wire.get_proxy_message_event_tag(event) == "message_start"
   let tokens = fn(name) {
     field(
-      json.to_string(event.data),
+      json.to_string(wire.encode_proxy_message_event(event)),
       decode.at(["message", "usage", name], decode.int),
     )
   }
@@ -338,15 +339,15 @@ fn start_usage(event: messages.Event) -> #(Int, Int, Int) {
 /// as it reads.
 fn read(events: List(messages.Event)) -> List(Block) {
   let assert [first, ..] = events
-  assert first.name == "message_start"
+  assert wire.get_proxy_message_event_tag(first) == "message_start"
   let assert Ok(last) = list.last(events)
-  assert last.name == "message_stop"
+  assert wire.get_proxy_message_event_tag(last) == "message_stop"
   let #(blocks, open, ended) =
     list.fold(events, #(dict.new(), [], False), fn(acc, event) {
       let #(blocks, open, ended) = acc
       assert !ended
-      let data = json.to_string(event.data)
-      case event.name {
+      let data = json.to_string(wire.encode_proxy_message_event(event))
+      case wire.get_proxy_message_event_tag(event) {
         "content_block_start" -> {
           let index = field(data, decode.at(["index"], decode.int))
           assert index == dict.size(blocks)
@@ -422,4 +423,43 @@ fn ordered(blocks: Dict(Int, Block)) -> List(Block) {
   dict.to_list(blocks)
   |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
   |> list.map(fn(pair) { pair.1 })
+}
+
+/// The wire schema leaves messages open and has no token ceiling.
+pub fn message_fields_and_token_limits_remain_strict_test() -> Nil {
+  let assert Ok(extra) =
+    json.parse(
+      "{\"model\":\"p\",\"messages\":[{\"role\":\"user\",\"content\":\"ok\",\"name\":\"extra\"}]}",
+      decode.dynamic,
+    )
+  let assert Error(_) = messages.parse(extra)
+  let assert Ok(large) =
+    json.parse(
+      "{\"model\":\"p\",\"messages\":[],\"max_tokens\":9007199254740992}",
+      decode.dynamic,
+    )
+  let assert Error(_) = messages.parse(large)
+  Nil
+}
+
+pub fn tool_choice_and_effort_reach_the_provider_test() -> Nil {
+  let assert Ok(raw) =
+    json.parse(
+      "{
+      \"model\":\"p\",\"messages\":[],
+      \"system\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"text\",\"text\":\"b\"}],
+      \"tools\":[{\"name\":\"ls\",\"input_schema\":{},\"strict\":true}],
+      \"tool_choice\":{\"type\":\"tool\",\"name\":\"ls\",\"disable_parallel_tool_use\":true},
+      \"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"low\"}
+    }",
+      decode.dynamic,
+    )
+  let assert Ok(parsed) = messages.parse(raw)
+  let assert Ok(completion) = messages.completion(parsed, dict.new())
+  let request = completion.request
+  assert request.instructions == Some("a\n\nb")
+  let assert [types.Tool("ls", _, _, True)] = request.tools
+  assert request.options.tool_choice == Some(types.NamedTool("ls"))
+  assert request.options.parallel_tool_calls == Some(False)
+  assert request.options.effort == Some(types.Low)
 }

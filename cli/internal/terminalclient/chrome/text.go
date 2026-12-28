@@ -114,3 +114,11 @@ func OnOff(on bool) string {
 	}
 	return "off"
 }
+
+// Text is an optional wire string, empty when the daemon sent none.
+func Text(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}

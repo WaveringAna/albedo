@@ -17,6 +17,7 @@ sqlight = ">= 1.2.0 and < 2.0.0"
 albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 albedo_web = { path = "../../packages/albedo_web" }
 
 [dev_dependencies]

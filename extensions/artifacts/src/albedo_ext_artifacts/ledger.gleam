@@ -11,6 +11,7 @@ import albedo_ext_artifacts/generated/sql/versions_sql
 import albedo_sdk/sessions as session_facts
 import albedo_sdk/storage
 import albedo_sqlite
+import albedo_wire/artifacts as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -545,12 +546,7 @@ pub fn set_state(
   id: String,
   state: Dict(String, String),
 ) -> Result(Nil, Error) {
-  let text =
-    state
-    |> dict.to_list
-    |> list.map(fn(pair) { #(pair.0, json.string(pair.1)) })
-    |> json.object
-    |> json.to_string
+  let text = wire.encode_artifact_state(state) |> json.to_string
   use <- bool.guard(
     string.code_unit_size(text) > state_limit,
     Error(Invalid("a page saves at most 1 MiB")),

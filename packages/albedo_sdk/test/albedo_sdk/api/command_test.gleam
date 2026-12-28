@@ -141,7 +141,7 @@ pub fn state_json_encodes_all_state_result_variants_test() -> Nil {
     let item =
       queue.Item(
         id: "q1",
-        kind: "chat",
+        kind: queue.kind(letter.Input(letter.Typed)),
         source: "chat",
         from: "you",
         sender: None,

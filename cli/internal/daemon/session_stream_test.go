@@ -767,7 +767,7 @@ func TestParseToolTraceKeepsEveryKindTheKernelRecords(t *testing.T) {
 	if trace == nil || len(trace.Activities) != 4 {
 		t.Fatalf("trace dropped: %+v", trace)
 	}
-	if run := trace.Activities[0]; run.MS == nil || *run.MS != 1500 || run.OK == nil || !*run.OK {
+	if run := trace.Activities[0]; run.Ms == nil || *run.Ms != 1500 || run.Ok == nil || !*run.Ok {
 		t.Fatalf("run lost its outcome: %+v", run)
 	}
 	if ParseToolTrace([]byte(`{"activities":[{"kind":"run","target":"x","ms":-1}],"changes":[]}`)) != nil {
@@ -943,14 +943,8 @@ func checkChatEventInvariants(t *testing.T, raw []byte) {
 		if ev.Invalidation == nil || !strings.HasPrefix(ev.Invalidation.URL, "/") || strings.HasPrefix(ev.Invalidation.URL, "//") {
 			t.Fatalf("invalid invalidate event accepted: %+v", ev.Invalidation)
 		}
-		flags := 0
-		for _, flag := range []bool{ev.Invalidation.Session, ev.Invalidation.Settings, ev.Invalidation.Catalog, ev.Invalidation.Context, ev.Invalidation.Extension} {
-			if flag {
-				flags++
-			}
-		}
-		if flags != 1 {
-			t.Fatalf("invalidate event must set exactly 1 resource flag, got %d: %+v", flags, ev.Invalidation)
+		if !slices.Contains([]string{"session", "settings", "catalog", "context", "extension", "compaction"}, ev.Invalidation.Kind) {
+			t.Fatalf("invalidate event of an unknown kind accepted: %+v", ev.Invalidation)
 		}
 	case EventTurnMembership:
 		if ev.Receipt == nil || ev.OperationID == "" || ev.TurnID == "" || len(ev.SubmissionIDs) != 1 {
@@ -975,12 +969,12 @@ func checkToolProgressInvariants(t *testing.T, p *ToolProgress) {
 	if p.Phase != "generating" && p.Phase != "running" {
 		t.Fatalf("invalid ToolProgress phase: %q", p.Phase)
 	}
-	if utf8.RuneCountInString(p.Title) > 160 || len(p.Title) > 400 {
-		t.Fatalf("ToolProgress title exceeds bounds: runes=%d bytes=%d", utf8.RuneCountInString(p.Title), len(p.Title))
+	if utf8.RuneCountInString(value(p.Title)) > 160 || len(value(p.Title)) > 400 {
+		t.Fatalf("ToolProgress title exceeds bounds: runes=%d bytes=%d", utf8.RuneCountInString(value(p.Title)), len(value(p.Title)))
 	}
-	if p.Code != nil {
-		if p.Code.Offset < 0 || utf8.RuneCountInString(p.Code.Text) > 512 || len(p.Code.Text) > 2048 {
-			t.Fatalf("ToolProgress code preview exceeds bounds: %+v", p.Code)
+	if p.Preview != nil {
+		if p.Preview.OffsetScalars < 0 || utf8.RuneCountInString(p.Preview.Text) > 512 || len(p.Preview.Text) > 2048 {
+			t.Fatalf("ToolProgress code preview exceeds bounds: %+v", p.Preview)
 		}
 	}
 }
@@ -1004,11 +998,11 @@ func checkToolTraceInvariants(t *testing.T, trace *ToolTrace) {
 		default:
 			t.Fatalf("activity %d has invalid kind %q", i, act.Kind)
 		}
-		if utf8.RuneCountInString(act.Target) > 1000 || utf8.RuneCountInString(act.Detail) > 16000 {
+		if utf8.RuneCountInString(act.Target) > 1000 || utf8.RuneCountInString(value(act.Detail)) > 16000 {
 			t.Fatalf("activity %d exceeds rune bounds", i)
 		}
-		if act.MS != nil && *act.MS < 0 {
-			t.Fatalf("activity %d has negative MS %d", i, *act.MS)
+		if act.Ms != nil && *act.Ms < 0 {
+			t.Fatalf("activity %d has negative MS %d", i, *act.Ms)
 		}
 	}
 	snapshotBytes := 0
@@ -1081,7 +1075,7 @@ func checkAgentEventInvariants(t *testing.T, raw []byte) {
 	}
 }
 
-// FuzzDecodeParsers fuzzes ParseToolTrace, decodeToolProgress,
+// FuzzDecodeParsers fuzzes ParseToolTrace, decodeToolProgressEvent,
 // decodeAgentEvent, object, and decodeRequired on arbitrary JSON/byte inputs.
 func FuzzDecodeParsers(f *testing.F) {
 	seeds := []string{
@@ -1118,22 +1112,14 @@ func FuzzDecodeParsers(f *testing.F) {
 			checkToolTraceInvariants(t, trace)
 		}
 
-		if progress, present, err := decodeToolProgress(raw); err == nil {
-			if !present {
-				if progress != nil || string(raw) != "null" {
-					t.Fatalf("decodeToolProgress returned present=false without error for %q", raw)
-				}
-			} else {
-				if progress == nil {
-					t.Fatalf("decodeToolProgress returned present=true with nil progress for %q", raw)
-				}
-				if len(raw) > 8192 {
-					t.Fatalf("decodeToolProgress accepted %d-byte payload", len(raw))
-				}
-				checkToolProgressInvariants(t, progress)
+		wrapped := slices.Concat([]byte(`{"type":"tool_progress","sequence":1,"data":{"progress":`), raw, []byte(`}}`))
+		if event, err := decodeToolProgressEvent(wrapped); err == nil {
+			if len(wrapped) > 8192 {
+				t.Fatalf("decodeToolProgressEvent accepted a %d-byte event", len(wrapped))
 			}
-		} else if present || progress != nil {
-			t.Fatalf("decodeToolProgress returned non-nil progress alongside error %v", err)
+			if event.Progress != nil {
+				checkToolProgressInvariants(t, event.Progress)
+			}
 		}
 
 		checkAgentEventInvariants(t, raw)

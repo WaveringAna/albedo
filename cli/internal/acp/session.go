@@ -363,7 +363,7 @@ func (s *session) emitUsage(pending []*daemon.Usage) {
 }
 
 func usageOf(info *daemon.Usage, window int) sdk.SessionUsageUpdate {
-	update := sdk.SessionUsageUpdate{SessionUpdate: string(updateUsage), Size: int64(window), Used: int64(usedTokens(info))}
+	update := sdk.SessionUsageUpdate{SessionUpdate: string(updateUsage), Size: int64(window), Used: usedTokens(info)}
 	if window > 0 && update.Used > update.Size {
 		update.Used = update.Size
 	}
@@ -377,7 +377,7 @@ func usageOf(info *daemon.Usage, window int) sdk.SessionUsageUpdate {
 	return update
 }
 
-func usedTokens(info *daemon.Usage) int {
+func usedTokens(info *daemon.Usage) int64 {
 	switch {
 	case info.PromptTokens != nil && *info.PromptTokens >= 0:
 		return *info.PromptTokens
@@ -727,7 +727,11 @@ func (s *session) observeToolProgress(progress *daemon.ToolProgress) {
 	id := progress.CallID
 	switch s.tools[id] {
 	case toolUnseen:
-		s.announceTool(id, progress.Name, progress.Title)
+		title := ""
+		if progress.Title != nil {
+			title = *progress.Title
+		}
+		s.announceTool(id, progress.Name, title)
 	case toolAnnounced:
 		s.update(progressedTool(id))
 	case toolCompleted:

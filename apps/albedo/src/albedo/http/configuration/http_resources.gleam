@@ -28,7 +28,6 @@ import albedo_model as types
 import albedo_process/within
 import albedo_sdk/cache_ttl
 import albedo_sdk/extension
-import albedo_sdk/hosts as sdk_hosts
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/location
 import albedo_sdk/model_facts
@@ -42,6 +41,7 @@ import albedo_wire/sessions as wire_sessions
 import albedo_wire/storage as wire_storage
 import albedo_wire/usage as wire_usage
 import albedo_wire/workspaces as wire_workspaces
+import albedo_wire_params as params
 import gleam/bytes_tree
 import gleam/dict
 import gleam/dynamic/decode
@@ -65,16 +65,19 @@ pub fn hosts(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["target", "limit", "next"]),
+    use #(query, parameters) <- result.try(
+      sdk_http_api.decode_query_request_with_pairs(
+        req,
+        params.decode_list_hosts_query,
+      ),
     )
-    use limit <- result.try(http_api.limit_parameter(parameters, 50))
+    let limit = query.limit
     use sessions <- result.try(
       registry.list(registry) |> result.map_error(refusal.unavailable),
     )
-    let targets = case list.key_find(parameters, "target") {
-      Ok(target) -> [target]
-      Error(_) -> hosts.targets(list.map(sessions, fn(info) { info.cwd }))
+    let targets = case query.target {
+      Some(target) -> [target]
+      None -> hosts.targets(list.map(sessions, fn(info) { info.cwd }))
     }
     let revision = etag.strong(json.to_string(json.array(targets, json.string)))
     use offset <- result.try(http_api.page_offset(
@@ -100,7 +103,7 @@ pub fn hosts(
       200,
       wire_hosts.encode_host_page(wire_hosts.HostPage(
         items: list.map(shown, fn(target) {
-          host_observation(ssh.observe(target, False))
+          sdk_http_api.wire_host(ssh.observe(target, False))
         }),
         next:,
       )),
@@ -109,51 +112,11 @@ pub fn hosts(
   http_api.answer(outcome)
 }
 
-fn host_observation(observation: sdk_hosts.Observation) -> common.Host {
-  common.Host(
-    step: option.then(observation.step, fn(step) {
-      common.host_step_from_string(step) |> option.from_result
-    }),
-    target: observation.target,
-    state: common.host_state_from_string(observation.state)
-      |> result.unwrap(common.HostStateUnknown),
-    detail: option.map(observation.detail, fn(detail) {
-      common.SafeReason(
-        code: observation.state,
-        detail: scalars.take(detail, 4096),
-      )
-    }),
-    observed_at: None,
-    os: option.map(observation.host, fn(host) { host.os }),
-    architecture: option.map(observation.host, fn(host) { host.arch }),
-    home: option.map(observation.host, fn(host) { host.home }),
-    authentication: option.map(observation.control, fn(control) {
-      common.HostAuthentication(
-        instructions: "Authenticate this SSH target in a terminal, then start a new probe.",
-        ssh_target: observation.target,
-        control_path: Some(control),
-      )
-    }),
-  )
-}
-
-/// `GET /usage`: what the provider calls used over the last `days` days (7 by
-/// default, at most 90), a day being the client's own: `utc_offset_minutes` is
-/// how far ahead of UTC its clock runs. `days` has one total for each, `lines`
-/// one for each profile, account and model over the whole window, and `scopes`
-/// every provider and account the window saw, which is what `provider` and
-/// `account` choose from. `provider` narrows the days and lines to one
-/// provider's rows, and `account` to one account of it; neither narrows
-/// `scopes`, so a client still learns what it could show. An empty `account` is
-/// a provider without an account pool, and an account needs the provider it
-/// belongs to.
 /// The newest reading of every limit of every account the daemon polls.
 pub fn quota_latest(
   registry: Subject(Message),
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -163,9 +126,9 @@ pub fn quota_latest(
     )
     Ok(sdk_http_api.reply(
       200,
-      wire_usage.encode_quota_latest(wire_usage.QuotaLatest(
-        items: list.take(readings, 200) |> list.map(quota_observation),
-      )),
+      wire_usage.encode_quota_latest(
+        wire_usage.QuotaLatest(items: list.take(readings, 200)),
+      ),
     ))
   })
 }
@@ -177,20 +140,16 @@ pub fn quota_history(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use parameters <- result.try(
-      http_api.json_parameters(req, [
-        "limit",
-        "next",
-        "quota_provider",
-        "quota_account",
-        "quota_limit",
-        "quota_since",
-      ]),
+    use #(query, parameters) <- result.try(
+      sdk_http_api.decode_query_request_with_pairs(
+        req,
+        params.decode_get_quota_history_query,
+      ),
     )
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
-    use limit <- result.try(http_api.limit_parameter(parameters, 50))
+    let limit = query.limit
     use before <- result.try(http_api.page_offset(
       config.token,
       req,
@@ -213,97 +172,51 @@ pub fn quota_history(
           req,
           parameters,
           "",
-          last.id,
+          last.sequence,
         ))
       _, _ -> None
     }
     Ok(sdk_http_api.reply(
       200,
-      wire_usage.encode_quota_page(wire_usage.QuotaPage(
-        items: list.map(shown, quota_observation),
-        next:,
-      )),
+      wire_usage.encode_quota_page(wire_usage.QuotaPage(items: shown, next:)),
     ))
   })
 }
 
-fn quota_observation(sample: quota.Sample) -> wire_usage.QuotaObservation {
-  wire_usage.QuotaObservation(
-    sequence: sample.id,
-    provider: sample.provider,
-    account_id: sample.account,
-    limit_id: sample.limit_id,
-    label: sample.label,
-    plan: sample.plan,
-    used_percent: sample.used_percent,
-    window_label: sample.window_label,
-    window_seconds: sample.window_seconds,
-    resets_at: option.map(sample.resets_at, albedo_clock.format_rfc3339),
-    scope: sample.scope,
-    status: sample.status,
-    source: sample.source,
-    error: option.map(sample.error, fn(detail) {
-      common.SafeReason(
-        code: "quota_failed",
-        detail: scalars.take(detail, 4096),
-      )
-    }),
-    observed_at: albedo_clock.format_rfc3339(sample.observed_at),
-  )
-}
-
+/// `GET /usage`: what the provider calls used over the last `days` days (7 by
+/// default, at most 90), a day being the client's own: `utc_offset_minutes` is
+/// how far ahead of UTC its clock runs. `days` has one total for each, `lines`
+/// one for each profile, account and model over the whole window, and `scopes`
+/// every provider and account the window saw, which is what `provider` and
+/// `account` choose from. `provider` narrows the days and lines to one
+/// provider's rows, and `account` to one account of it; neither narrows
+/// `scopes`, so a client still learns what it could show. An empty `account` is
+/// a provider without an account pool, and an account needs the provider it
+/// belongs to.
 pub fn usage_summary(
   registry: Subject(Message),
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, [
-        "days",
-        "utc_offset_minutes",
-        "provider",
-        "account",
-      ]),
-    )
-    use days <- result.try(sdk_http_api.integer_parameter(
-      parameters,
-      "days",
-      7,
-      90,
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_usage_query,
     ))
-    use _ <- result.try(case days > 0 {
-      True -> Ok(Nil)
-      False ->
-        Error(sdk_http_api.invalid("query integer is outside its allowed range"))
-    })
-    use offset <- result.try(utc_offset(parameters))
-    use filter <- result.try(usage_filter(parameters))
+    use filter <- result.try(usage_filter(query))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
-    let now = albedo_clock.system_ms()
     use summary <- result.try(
       usage_hours.summary(
         runtime.ledger(host),
-        now,
-        days,
-        offset * 60_000,
+        albedo_clock.system_ms(),
+        query.days,
+        query.utc_offset_minutes,
         filter,
       )
       |> result.map_error(refusal.unavailable),
     )
-    Ok(sdk_http_api.reply(
-      200,
-      wire_usage.encode_usage_summary(wire_usage.UsageSummary(
-        generated_at: albedo_clock.format_rfc3339(now),
-        utc_offset_minutes: offset,
-        days: list.map(summary.days, usage_day),
-        lines: list.map(summary.lines, usage_line),
-        scopes: list.map(summary.scopes, usage_scope),
-        lines_truncated: summary.lines_truncated,
-        scopes_truncated: summary.scopes_truncated,
-      )),
-    ))
+    Ok(sdk_http_api.reply(200, wire_usage.encode_usage_summary(summary)))
   }
   http_api.answer(outcome)
 }
@@ -314,14 +227,10 @@ pub fn stats_report(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["year", "utc_offset_minutes"]),
-    )
-    use year <- result.try(case list.key_find(parameters, "year") {
-      Ok(value) -> year_value(value) |> result.map(Some)
-      Error(Nil) -> Ok(None)
-    })
-    use offset <- result.try(utc_offset(parameters))
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_stats_query,
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -330,8 +239,8 @@ pub fn stats_report(
         runtime.ledger(host),
         runtime.stats_contributions(host),
         albedo_clock.system_ms(),
-        year,
-        offset,
+        query.year,
+        query.utc_offset_minutes,
       )
       |> result.map_error(refusal.unavailable),
     )
@@ -347,15 +256,14 @@ pub fn wrapped_state(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["year", "utc_offset_minutes"]),
-    )
-    use offset <- result.try(utc_offset(parameters))
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_wrapped_query,
+    ))
     let now = albedo_clock.system_ms()
-    use year <- result.try(case list.key_find(parameters, "year") {
-      Ok(value) -> year_value(value)
-      Error(Nil) -> Ok(stats.current_year(now, offset))
-    })
+    let offset = query.utc_offset_minutes
+    let year =
+      option.lazy_unwrap(query.year, fn() { stats.current_year(now, offset) })
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -382,8 +290,6 @@ pub fn wrapped_seen(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use year <- result.try(year_value(year))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
@@ -408,89 +314,18 @@ fn year_value(value: String) -> Result(Int, sdk_http_api.Failure) {
   }
 }
 
-fn usage_day(day: usage_hours.Day) -> wire_usage.UsageDay {
-  let total = day.total
-  wire_usage.UsageDay(
-    start: albedo_clock.format_rfc3339(day.start_ms),
-    calls: total.calls,
-    errors: total.errors,
-    input_tokens: total.input_tokens,
-    cached_input_tokens: total.cached_input_tokens,
-    cache_creation_tokens: total.cache_creation_tokens,
-    output_tokens: total.output_tokens,
-    reasoning_tokens: total.reasoning_tokens,
-  )
-}
-
-fn usage_line(line: usage_hours.Line) -> wire_usage.UsageLine {
-  let total = line.total
-  wire_usage.UsageLine(
-    profile: line.profile,
-    provider: line.provider,
-    account: usage_account(line.account),
-    model: line.model,
-    calls: total.calls,
-    errors: total.errors,
-    input_tokens: total.input_tokens,
-    cached_input_tokens: total.cached_input_tokens,
-    cache_creation_tokens: total.cache_creation_tokens,
-    output_tokens: total.output_tokens,
-    reasoning_tokens: total.reasoning_tokens,
-  )
-}
-
-/// One provider and account a usage window saw: what a selector chooses from.
-fn usage_scope(scope: usage_hours.Scope) -> wire_usage.UsageScope {
-  wire_usage.UsageScope(
-    provider: scope.provider,
-    account: usage_account(scope.account),
-  )
-}
-
-/// An empty account is a provider without an account pool, null on the wire.
-fn usage_account(account: String) -> Option(String) {
-  case account {
-    "" -> None
-    account -> Some(account)
-  }
-}
-
 /// What `GET /usage` was asked to count: one provider's rows, and one account of
 /// them when `account` is given. An empty account is a provider without an
 /// account pool, and an account with no provider to belong to is a mistake,
 /// because two providers can label accounts the same way.
 fn usage_filter(
-  parameters: List(#(String, String)),
+  query: params.GetUsageQuery,
 ) -> Result(usage_hours.Filter, sdk_http_api.Failure) {
-  case list.key_find(parameters, "provider") {
-    Ok("") -> Error(sdk_http_api.invalid("provider must not be empty"))
-    Ok(provider) ->
-      Ok(usage_hours.OfProvider(
-        provider,
-        list.key_find(parameters, "account") |> option.from_result,
-      ))
-    Error(_) ->
-      case list.key_find(parameters, "account") {
-        Ok(_) ->
-          Error(sdk_http_api.invalid("account needs the provider it belongs to"))
-        Error(_) -> Ok(usage_hours.AllScopes)
-      }
-  }
-}
-
-fn utc_offset(
-  parameters: List(#(String, String)),
-) -> Result(Int, sdk_http_api.Failure) {
-  case list.key_find(parameters, "utc_offset_minutes") {
-    Error(_) -> Ok(0)
-    Ok(value) ->
-      case int.parse(value) {
-        Ok(minutes) if minutes >= -720 && minutes <= 840 -> Ok(minutes)
-        _ ->
-          Error(sdk_http_api.invalid(
-            "utc_offset_minutes must be between -720 and 840",
-          ))
-      }
+  case query.provider, query.account {
+    Some(provider), account -> Ok(usage_hours.OfProvider(provider, account))
+    None, Some(_) ->
+      Error(sdk_http_api.invalid("account needs the provider it belongs to"))
+    None, None -> Ok(usage_hours.AllScopes)
   }
 }
 
@@ -501,7 +336,6 @@ pub fn probe(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(sdk_http_api.empty_body(req))
     use target <- result.try(
       uri.percent_decode(target)
@@ -516,7 +350,7 @@ pub fn probe(
     )
     Ok(sdk_http_api.reply(
       202,
-      common.encode_host(host_observation(ssh.observe(target, True))),
+      common.encode_host(sdk_http_api.wire_host(ssh.observe(target, True))),
     ))
   }
   http_api.answer(outcome)
@@ -564,19 +398,28 @@ pub fn workspaces(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, [
-        "location",
-        "include",
-        "worktree",
-        "limit",
-        "next",
-      ]),
+    use #(query, parameters) <- result.try(
+      sdk_http_api.decode_query_request_with_pairs(
+        req,
+        params.decode_get_workspaces_query,
+      ),
     )
-    use limit <- result.try(http_api.limit_parameter(parameters, 50))
-    case list.key_find(parameters, "location") {
-      Error(_) -> recent_workspaces(config, registry, req, parameters, limit)
-      Ok(at) -> workspace_directory(config, req, parameters, limit, at)
+    case query.location, query.include, query.worktree {
+      None, None, worktree ->
+        recent_workspaces(
+          config,
+          registry,
+          req,
+          parameters,
+          query.limit,
+          worktree,
+        )
+      None, Some(_), _ ->
+        Error(sdk_http_api.invalid("include requires location"))
+      Some(at), include, None ->
+        workspace_directory(config, req, parameters, query.limit, at, include)
+      Some(_), _, Some(_) ->
+        Error(sdk_http_api.invalid("worktree only filters recent workspaces"))
     }
   }
   http_api.answer(outcome)
@@ -588,12 +431,8 @@ fn recent_workspaces(
   req: request.Request(BitArray),
   parameters: List(#(String, String)),
   limit: Int,
+  worktree: Option(Bool),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use _ <- result.try(case list.key_find(parameters, "include") {
-    Error(_) -> Ok(Nil)
-    _ -> Error(sdk_http_api.invalid("include requires location"))
-  })
-  use worktree <- result.try(http_api.boolean_parameter(parameters, "worktree"))
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
@@ -646,14 +485,11 @@ fn workspace_directory(
   parameters: List(#(String, String)),
   limit: Int,
   at: String,
+  include: Option(String),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use _ <- result.try(case list.key_find(parameters, "worktree") {
-    Error(_) -> Ok(Nil)
-    _ -> Error(sdk_http_api.invalid("worktree only filters recent workspaces"))
-  })
-  use #(preview, files) <- result.try(
-    workspace_include(list.key_find(parameters, "include")),
-  )
+  let parts = string.split(option.unwrap(include, ""), ",")
+  let preview = list.contains(parts, "preview")
+  let files = list.contains(parts, "files")
   use directory <- result.try(folder_read(
     fn() { folders.directory(at, files) },
     folder_failure,
@@ -669,95 +505,79 @@ fn workspace_directory(
   let shown = list.drop(directory.items, offset) |> list.take(limit)
   let next = case offset + list.length(shown) < list.length(directory.items) {
     True ->
-      http_api.continuation(
+      Some(http_api.continuation_token(
         config.token,
         req,
         parameters,
         revision,
         offset + list.length(shown),
-      )
-    False -> json.null()
+      ))
+    False -> None
   }
   let host =
     location.parse(directory.location)
     |> result.map(location.ssh_target)
     |> result.unwrap(Error(Nil))
     |> option.from_result
-  let fields = [
-    #("directory", json.string(directory.location)),
-    #("parent", json.nullable(directory.parent, json.string)),
-    #("home", json.string(directory.home)),
-    #(
-      "host",
-      json.nullable(host, fn(target) {
-        sdk_http_api.host(ssh.observe(target, False))
-      }),
-    ),
-    #("items", json.array(shown, directory_item_json(_, files))),
-    #("next", next),
-  ]
-  use fields <- result.try(case preview {
-    False -> Ok(fields)
+  use observation <- result.try(case preview {
+    False -> Ok(None)
     True ->
       folder_read(
         fn() { folders.observe_preview(directory.location) },
         folder_failure,
       )
       |> result.map(fn(preview) {
-        [
-          #("preview", http_wire.workspace_preview(preview, directory.location)),
-          ..fields
-        ]
+        Some(http_wire.workspace_preview(preview, directory.location))
       })
   })
-  Ok(sdk_http_api.reply(200, json.object(fields)))
-}
-
-fn directory_item_json(item: folders.DirectoryItem, files: Bool) -> json.Json {
-  let listed = case files {
-    False -> []
-    True -> [
-      #(
-        "kind",
-        json.string(case item.file {
-          True -> "file"
-          False -> "directory"
+  Ok(sdk_http_api.reply(
+    200,
+    wire_workspaces.encode_workspace_directory(
+      wire_workspaces.WorkspaceDirectory(
+        directory: directory.location,
+        parent: directory.parent,
+        home: Some(directory.home),
+        host: option.map(host, fn(target) {
+          sdk_http_api.wire_host(ssh.observe(target, False))
         }),
+        items: list.map(shown, directory_item(_, files)),
+        next:,
+        preview: observation,
       ),
-      #("size", case item.file {
-        True -> json.int(item.size)
-        False -> json.null()
-      }),
-      #("ignored", json.nullable(item.ignored, json.bool)),
-    ]
-  }
-  json.object([
-    #("name", json.string(item.name)),
-    #("location", json.string(item.location)),
-    #("vcs", json.nullable(item.vcs, json.string)),
-    #("modified_at", http_wire.timestamp(item.modified * 1000)),
-    #("hidden", json.bool(item.hidden)),
-    ..listed
-  ])
+    ),
+  ))
 }
 
-/// Whether `include` asks for the preview and for files: `preview`,
-/// `files`, or both comma-separated.
-fn workspace_include(
-  include: Result(String, Nil),
-) -> Result(#(Bool, Bool), sdk_http_api.Failure) {
-  case include {
-    Error(Nil) -> Ok(#(False, False))
-    Ok(include) ->
-      string.split(include, ",")
-      |> list.try_fold(#(False, False), fn(wanted, part) {
-        case part {
-          "preview" -> Ok(#(True, wanted.1))
-          "files" -> Ok(#(wanted.0, True))
-          _ -> Error(sdk_http_api.invalid("unknown workspace include"))
-        }
-      })
+fn directory_item(
+  item: folders.DirectoryItem,
+  files: Bool,
+) -> wire_workspaces.WorkspaceDirectoryItemsItem {
+  let #(kind, size, ignored) = case files, item.file {
+    False, _ -> #(None, None, None)
+    True, True -> #(
+      Some(wire_workspaces.WorkspaceDirectoryItemsItemKindFile),
+      Some(Some(item.size)),
+      Some(item.ignored),
+    )
+    True, False -> #(
+      Some(wire_workspaces.WorkspaceDirectoryItemsItemKindDirectory),
+      Some(None),
+      Some(item.ignored),
+    )
   }
+  wire_workspaces.WorkspaceDirectoryItemsItem(
+    name: item.name,
+    location: item.location,
+    vcs: option.then(item.vcs, fn(kind) {
+      wire_workspaces.workspace_directory_items_item_vcs_from_string(kind)
+      |> option.from_result
+    }),
+    modified_at: Some(albedo_clock.format_rfc3339(item.modified * 1000)),
+    hidden: item.hidden,
+    kind:,
+    size:,
+    ignored:,
+  )
 }
 
 /// A session checkout's changes against a base, read on the machine the
@@ -769,13 +589,18 @@ pub fn changes(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(http_api.json_parameters(req, ["base"]))
-    use base <- result.try(case list.key_find(parameters, "base") {
-      Error(Nil) | Ok("uncommitted") -> Ok(changes.Uncommitted)
-      Ok("upstream") -> Ok(changes.Upstream)
-      Ok(_) ->
-        Error(sdk_http_api.invalid("base must be uncommitted or upstream"))
-    })
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_session_changes_query,
+    ))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_get_session_changes_headers,
+    ))
+    let base = case query.base {
+      "upstream" -> changes.Upstream
+      _ -> changes.Uncommitted
+    }
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -796,7 +621,7 @@ pub fn changes(
     let encoded = json.to_string(body)
     let etag = etag.strong(encoded)
     Ok(
-      case request.get_header(req, "if-none-match") == Ok(etag) {
+      case headers.if_none_match == Some(etag) {
         True ->
           response.new(304)
           |> response.set_header("cache-control", "no-store")
@@ -888,11 +713,11 @@ pub fn file(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(http_api.json_parameters(req, ["path"]))
-    use path <- result.try(
-      list.key_find(parameters, "path")
-      |> result.replace_error(sdk_http_api.invalid("path is required")),
-    )
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_session_file_query,
+    ))
+    let path = query.path
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -956,26 +781,15 @@ pub fn models(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, [
-        "view",
-        "extension",
-        "host",
-        "model",
-        "provider_profile",
-        "session",
-        "initial",
-        "provider",
-        "endpoint",
-        "limit",
-        "next",
-      ]),
+    use #(query, parameters) <- result.try(
+      sdk_http_api.decode_query_request_with_pairs(
+        req,
+        params.decode_list_models_query,
+      ),
     )
-    use limit <- result.try(http_api.limit_parameter(parameters, 50))
-    let view = list.key_find(parameters, "view") |> result.unwrap("catalogue")
-    case view {
-      "cache-policy" -> models_cache_policy(config, req, parameters, limit)
-      "catalogue" -> models_catalogue(config, registry, req, parameters, limit)
+    case query.view {
+      "cache-policy" -> models_cache_policy(config, req, parameters, query)
+      "catalogue" -> models_catalogue(config, registry, req, parameters, query)
       _ -> Error(sdk_http_api.invalid("unknown model view"))
     }
   }
@@ -986,13 +800,14 @@ fn models_cache_policy(
   config: Config,
   req: request.Request(BitArray),
   parameters: List(#(String, String)),
-  limit: Int,
+  query: params.ListModelsQuery,
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  let limit = query.limit
   use _ <- result.try(
     case
-      list.any(parameters, fn(pair) {
-        list.contains(["provider", "provider_profile", "endpoint"], pair.0)
-      })
+      query.provider != None
+      || query.provider_profile != None
+      || query.endpoint != None
     {
       True ->
         Error(sdk_http_api.invalid(
@@ -1024,9 +839,9 @@ fn models_cache_policy(
   }
   let matched =
     cache_ttl.lookup(
-      list.key_find(parameters, "extension") |> result.unwrap(""),
-      list.key_find(parameters, "host") |> result.unwrap(""),
-      list.key_find(parameters, "model") |> result.unwrap(""),
+      option.unwrap(query.extension, ""),
+      option.unwrap(query.host, ""),
+      option.unwrap(query.model, ""),
     )
   Ok(sdk_http_api.reply(
     200,
@@ -1107,28 +922,22 @@ fn models_catalogue(
   registry: Subject(Message),
   req: request.Request(BitArray),
   parameters: List(#(String, String)),
-  limit: Int,
+  query: params.ListModelsQuery,
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use _ <- result.try(
-    case
-      list.any(parameters, fn(pair) {
-        list.contains(["extension", "host"], pair.0)
-      })
-    {
-      True ->
-        Error(sdk_http_api.invalid("catalogue does not accept cache selectors"))
-      False -> Ok(Nil)
-    },
-  )
+  let limit = query.limit
+  use _ <- result.try(case query.extension != None || query.host != None {
+    True ->
+      Error(sdk_http_api.invalid("catalogue does not accept cache selectors"))
+    False -> Ok(Nil)
+  })
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
-  use provider <- result.try(catalogue_provider(config.home, parameters))
-  let profile =
-    list.key_find(parameters, "provider_profile") |> option.from_result
-  let listed = catalogue_models(host, config, provider, parameters, profile)
-  let session = list.key_find(parameters, "session") |> result.unwrap("")
-  let initial = list.key_find(parameters, "initial") |> result.unwrap("")
+  use provider <- result.try(catalogue_provider(config.home, query))
+  let profile = query.provider_profile
+  let listed = catalogue_models(host, config, provider, query.model, profile)
+  let session = option.unwrap(query.session, "")
+  let initial = option.unwrap(query.initial, "")
   use _ <- result.try(validate_catalogue_session(
     host,
     initial,
@@ -1191,10 +1000,9 @@ fn catalogue_models(
   host: runtime.Runtime,
   config: Config,
   provider: #(String, Option(String), Option(types.Protocol)),
-  parameters: List(#(String, String)),
+  asked: Option(String),
   profile: Option(String),
 ) -> List(runtime.ListedModel) {
-  let asked = list.key_find(parameters, "model") |> option.from_result
   let saved =
     option.then(profile, fn(name) {
       configuration.named(config.home, name) |> option.from_result
@@ -1282,17 +1090,13 @@ fn agent_models(
 
 fn catalogue_provider(
   home: String,
-  parameters: List(#(String, String)),
+  query: params.ListModelsQuery,
 ) -> Result(
   #(String, Option(String), Option(types.Protocol)),
   sdk_http_api.Failure,
 ) {
-  case
-    list.key_find(parameters, "provider_profile"),
-    list.key_find(parameters, "provider"),
-    list.key_find(parameters, "endpoint")
-  {
-    Ok(profile), Error(_), Error(_) ->
+  case query.provider_profile, query.provider, query.endpoint {
+    Some(profile), None, None ->
       configuration.named(home, profile)
       |> result.map(fn(profile) {
         #(
@@ -1304,8 +1108,7 @@ fn catalogue_provider(
       |> result.map_error(fn(why) {
         refusal.failure(refusal.ProviderUnconfigured(why))
       })
-    Error(_), Ok(provider), endpoint ->
-      Ok(#(provider, option.from_result(endpoint), None))
+    None, Some(provider), endpoint -> Ok(#(provider, endpoint, None))
     _, _, _ ->
       Error(sdk_http_api.invalid(
         "choose exactly one of provider_profile or provider; endpoint requires provider",
@@ -1377,7 +1180,7 @@ fn catalogue_model(
       },
     ),
     default_effort: option.then(model.info, fn(info) { info.default_effort })
-      |> option.map(types.effort_name),
+      |> option.map(fn(effort) { Some(types.effort_name(effort)) }),
     default_context_tokens: fact(fn(info) { info.context_tokens }),
     effective_context_tokens: selection.window(model.id, model.info),
     max_context_tokens: fact(fn(info) { info.max_context_tokens }),
@@ -1385,7 +1188,7 @@ fn catalogue_model(
     input_modalities: option.map(model.info, fn(info) { info.input_modalities })
       |> option.unwrap([]),
     raised: list.contains(selection.raised_caps(), model.id),
-    compact_at: selection.compact_at(model.id),
+    compact_at: option.map(selection.compact_at(model.id), Some),
     cache_policy: model_cache_policy(provider, endpoint, model),
     source: option.map(model.info, fn(info) { info.source })
       |> option.unwrap("unknown"),
@@ -1479,20 +1282,22 @@ pub fn storage(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["limit", "sessions_next", "files_next"]),
+    use #(query, parameters) <- result.try(
+      sdk_http_api.decode_query_request_with_pairs(
+        req,
+        params.decode_get_storage_query,
+      ),
     )
-    use limit <- result.try(http_api.limit_parameter(parameters, 50))
+    let limit = query.limit
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
-    use observed <- result.try(
+    use report <- result.try(
       storage_report.observe(runtime.ledger(host), config.home)
       |> result.map_error(refusal.unavailable),
     )
     let base = list.filter(parameters, fn(pair) { pair.0 == "limit" })
-    let session_parameters =
-      storage_page_parameters(parameters, base, "sessions_next")
+    let session_parameters = storage_page_parameters(base, query.sessions_next)
     // Sessions come ordered by id, so a page resumes after the last id shown:
     // a session written, added or deleted meanwhile cannot void the token.
     use after <- result.try(http_api.page_cursor(
@@ -1501,10 +1306,10 @@ pub fn storage(
       session_parameters,
       "sessions",
     ))
-    let db = observed.database
-    let files = observed.files
+    let sessions = report.sessions
+    let files = report.files
     let #(shown, more) =
-      page_after(db.sessions, fn(session) { session.id }, after, limit)
+      page_after(sessions.items, fn(session) { session.id }, after, limit)
     let next = case more, list.last(shown) {
       True, Ok(session) ->
         Some(sdk_http_api.page_token(
@@ -1514,13 +1319,9 @@ pub fn storage(
         ))
       _, _ -> None
     }
-    let total =
-      list.fold(db.sessions, 0, fn(sum, session) { sum + session.bytes })
-    let file_items = storage_file_items(files)
     let file_revision =
-      etag.strong_bytes(term_codec.encode_deterministic(file_items))
-    let file_parameters =
-      storage_page_parameters(parameters, base, "files_next")
+      etag.strong_bytes(term_codec.encode_deterministic(files.items))
+    let file_parameters = storage_page_parameters(base, query.files_next)
     use file_offset <- result.try(http_api.page_offset(
       config.token,
       req,
@@ -1528,9 +1329,9 @@ pub fn storage(
       "files" <> file_revision,
       0,
     ))
-    let file_shown = list.drop(file_items, file_offset) |> list.take(limit)
+    let file_shown = list.drop(files.items, file_offset) |> list.take(limit)
     let files_next = case
-      file_offset + list.length(file_shown) < list.length(file_items)
+      file_offset + list.length(file_shown) < list.length(files.items)
     {
       True ->
         Some(http_api.continuation_token(
@@ -1544,88 +1345,32 @@ pub fn storage(
     }
     Ok(sdk_http_api.reply(
       200,
-      wire_storage.encode_storage_report(wire_storage.StorageReport(
-        database: wire_storage.StorageReportDatabase(
-          main_file_bytes: files.database,
-          wal_bytes: files.wal,
-          page_size_bytes: db.page_size,
-          page_count: db.page_count,
-          free_page_count: db.free_pages,
-          used_bytes: { db.page_count - db.free_pages } * db.page_size,
-        ),
-        sessions: wire_storage.StorageSessionPage(
-          items: list.map(shown, fn(session) {
-            wire_storage.StorageSession(
-              id: session.id,
-              title: session.title,
-              workspace: session.workspace,
-              created_at: option.map(
-                session.created_at,
-                albedo_clock.format_rfc3339,
-              ),
-              activity_at: option.map(
-                session.activity_at,
-                albedo_clock.format_rfc3339,
-              ),
-              estimated_content_bytes: session.bytes,
-            )
-          }),
-          next:,
-          total_count: list.length(db.sessions),
-          total_estimated_content_bytes: total,
-        ),
-        images: wire_storage.StorageReportImages(
-          count: db.image_count,
-          bytes: db.images,
-        ),
-        files: wire_storage.StorageFilePage(
-          items: list.map(file_shown, fn(item) {
-            wire_storage.StorageFile(
-              path: item.0.path,
-              category: item.1,
-              bytes: item.0.bytes,
-              modified_at: None,
-              cleanup_candidate: True,
-              cleanup_reason: Some(item.2),
-            )
-          }),
-          next: files_next,
-          totals: wire_storage.StorageFilePageTotals(
-            kernel_bytes: files.kernels,
-            backup_bytes: files.backups,
-            other_bytes: files.other,
-            shell_output_bytes: files.shell_output,
-            recent_backup_bytes: files.recent_backups,
-            recent_backup_count: files.recent_backup_count,
+      wire_storage.encode_storage_report(
+        wire_storage.StorageReport(
+          ..report,
+          sessions: wire_storage.StorageSessionPage(
+            ..sessions,
+            items: shown,
+            next:,
+          ),
+          files: wire_storage.StorageFilePage(
+            ..files,
+            items: file_shown,
+            next: files_next,
           ),
         ),
-        measured_at: albedo_clock.format_rfc3339(albedo_clock.system_ms()),
-      )),
+      ),
     ))
   }
   http_api.answer(outcome)
 }
 
-fn storage_file_items(
-  files: storage_report.Filesystem,
-) -> List(#(storage_report.FileBytes, wire_storage.StorageFileCategory, String)) {
-  list.map(files.old_kernels, fn(file) {
-    #(file, wire_storage.StorageFileCategoryKernel, "old_kernel")
-  })
-  |> list.append(
-    list.map(files.old_backups, fn(file) {
-      #(file, wire_storage.StorageFileCategoryBackup, "old_backup")
-    }),
-  )
-}
-
 fn storage_page_parameters(
-  parameters: List(#(String, String)),
   base: List(#(String, String)),
-  key: String,
+  next: Option(String),
 ) -> List(#(String, String)) {
-  case list.key_find(parameters, key) {
-    Ok(token) -> [#("next", token), ..base]
-    Error(_) -> base
+  case next {
+    Some(token) -> [#("next", token), ..base]
+    None -> base
   }
 }

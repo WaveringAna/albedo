@@ -23,20 +23,20 @@ func pagesDoc() *PageDocument {
 		Summary: "2 open · 2 resolved",
 		Empty:   "no work items yet",
 		Rows: []PageRow{
-			{ID: "12", Text: "fix the webhook retry", Badge: "open", Tone: ToneWarning},
-			{ID: "13", Text: "ship the picker", Badge: "open", Tone: ToneActive},
-			{ID: "7", Text: "stale binary", Badge: "resolved", Tone: ToneMuted},
+			{ID: "12", Text: "fix the webhook retry", Badge: new("open"), Tone: ToneWarning},
+			{ID: "13", Text: "ship the picker", Badge: new("open"), Tone: ToneActive},
+			{ID: "7", Text: "stale binary", Badge: new("resolved"), Tone: ToneMuted},
 			{
-				ID: "3", Text: "ruff not on PATH", Badge: "resolved", Tone: ToneMuted,
-				Detail: "ruff is missing from PATH; the binary lives in pre-commit's env.\n\nsuggestion: document the canonical invocation",
+				ID: "3", Text: "ruff not on PATH", Badge: new("resolved"), Tone: ToneMuted,
+				Detail: new("ruff is missing from PATH; the binary lives in pre-commit's env.\n\nsuggestion: document the canonical invocation"),
 			},
 		},
 		Actions: []PageAction{
-			{ID: "add", Key: "ctrl+o", Label: "add", Fields: text},
-			{ID: "edit", Key: "ctrl+e", Label: "edit", Row: true, Fields: text},
-			{ID: "delete", Key: "ctrl+d", Label: "delete", Row: true, Confirm: true, Confirmation: "Remove this work item?"},
-			{ID: "toggle", Key: "ctrl+t", Label: "done", Row: true, Fields: []daemon.FormField{{Name: "done", Label: "done", Type: "boolean"}}},
-			{ID: "secret", Key: "ctrl+g", Label: "new secret", Row: true, Fields: []daemon.FormField{{Name: "secret", Label: "replacement", Type: "secret", Required: true}}},
+			{ID: "add", KeyboardHint: new("ctrl+o"), Label: "add", Fields: text},
+			{ID: "edit", KeyboardHint: new("ctrl+e"), Label: "edit", Row: true, Fields: text},
+			{ID: "delete", KeyboardHint: new("ctrl+d"), Label: "delete", Row: true, Confirmation: new("Remove this work item?")},
+			{ID: "toggle", KeyboardHint: new("ctrl+t"), Label: "done", Row: true, Fields: []daemon.FormField{{Name: "done", Label: "done", Type: "boolean"}}},
+			{ID: "secret", KeyboardHint: new("ctrl+g"), Label: "new secret", Row: true, Fields: []daemon.FormField{{Name: "secret", Label: "replacement", Type: "secret", Required: true}}},
 		},
 	}
 }
@@ -104,25 +104,25 @@ func init() {
 						ID:   "s/call-1",
 						Text: "watch CI pipelines for 22b97eb1 and 03d1d869 · 26 min",
 						Tone: ToneActive,
-						Detail: "running 26 min · cell\n↳ cargo test --release --locked · running 3 min\n\n" +
+						Detail: new("running 26 min · cell\n↳ cargo test --release --locked · running 3 min\n\n" +
 							"(・ω・)ﾉ waiting for output…\n\n" +
-							"```python\n# watch CI pipelines for 22b97eb1 and 03d1d869\nimport asyncio\nchild = run(\"cargo\", \"test\", \"--release\", \"--locked\")\nfor attempt in range(30):\n    await asyncio.sleep(20)\n```",
+							"```python\n# watch CI pipelines for 22b97eb1 and 03d1d869\nimport asyncio\nchild = run(\"cargo\", \"test\", \"--release\", \"--locked\")\nfor attempt in range(30):\n    await asyncio.sleep(20)\n```"),
 					},
 					{
 						ID:     "job-2",
 						Text:   "  └ cargo test --release --locked · pid 4201 · 3 min",
 						Tone:   ToneActive,
-						Detail: "running 3 min · command · pid 4201",
+						Detail: new("running 3 min · command · pid 4201"),
 					},
 					{
 						ID:     "job-3",
 						Text:   "nix develop -c npm --prefix web run check · pid 4188 · 4 min",
 						Tone:   ToneActive,
-						Detail: "running 4 min · command · pid 4188",
+						Detail: new("running 4 min · command · pid 4188"),
 					},
 				},
 				Actions: []PageAction{
-					{ID: "stop", Key: "ctrl+x", Label: "stop", Row: true, Confirm: true, Confirmation: "Stop this background job?"},
+					{ID: "stop", KeyboardHint: new("ctrl+x"), Label: "stop", Row: true, Confirmation: new("Stop this background job?")},
 				},
 			}
 			m := New(nil, "s", "/jobs")
@@ -154,7 +154,7 @@ func init() {
 			m.Error = "daemon refused the change"
 			return m.View()
 		}},
-		tuishots.State{Name: "no-detail", View: pagesDocShot(func(doc *PageDocument) { doc.Rows[3].Detail = "" })},
+		tuishots.State{Name: "no-detail", View: pagesDocShot(func(doc *PageDocument) { doc.Rows[3].Detail = nil })},
 		tuishots.State{Name: "second-field", View: pagesDocShot(func(doc *PageDocument) {
 			doc.Actions[0].Fields = append(doc.Actions[0].Fields, daemon.FormField{Name: "notes", Label: "notes", Type: "text", Description: "what done looks like"})
 		}, append(append([]tea.Msg{pagesChord('o')}, tuishots.Typed("write the release notes")...), enter)...)},

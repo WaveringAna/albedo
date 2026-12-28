@@ -65,7 +65,7 @@ func (m *CapabilityPage) startSignIn(item capabilityItem) (CapabilityPage, tea.C
 		if editor {
 			started, err = daemon.StartEditorServerSignIn(context.Background(), conn, sessionID, name)
 		} else {
-			started, err = daemon.StartMCPSignIn(context.Background(), conn, id)
+			started, err = daemon.StartProviderLogin(context.Background(), conn, "mcp:"+id, "browser", nil)
 		}
 		return mcpSignInStartedMsg{Server: id, Started: started, Err: err}
 	}
@@ -75,7 +75,7 @@ func (m *CapabilityPage) startSignIn(item capabilityItem) (CapabilityPage, tea.C
 // URL or the editor server's origin.
 func signInPlace(item capabilityItem) string {
 	if item.Editor != nil {
-		return valueOr(item.Editor.Origin)
+		return chrome.Text(item.Editor.Origin)
 	}
 	return item.Server.URL
 }
@@ -232,11 +232,11 @@ func (m *CapabilityPage) signInRows(item capabilityItem, width int) []string {
 		return nil
 	}
 	lines := widgets.FactRows("sign-in", text, width)
-	if item.Secrets.Auth.ClientIssuer != "" {
-		lines = append(lines, widgets.FactRows("issuer", item.Secrets.Auth.ClientIssuer, width)...)
+	if issuer := chrome.Text(item.Secrets.Auth.ClientIssuer); issuer != "" {
+		lines = append(lines, widgets.FactRows("issuer", issuer, width)...)
 	}
-	if item.Secrets.Auth.StepUp != "" {
-		lines = append(lines, widgets.FactRows("needs", "wider access: "+item.Secrets.Auth.StepUp, width)...)
+	if scope := chrome.Text(item.Secrets.Auth.StepUp); scope != "" {
+		lines = append(lines, widgets.FactRows("needs", "wider access: "+scope, width)...)
 	}
 	return lines
 }
@@ -266,17 +266,17 @@ func mcpSignInStatusText(secrets daemon.MCPSecretNames) (string, bool) {
 	switch auth.State {
 	case "signed_in":
 		text := "signed in"
-		if auth.Account != "" {
-			text += " as " + auth.Account
+		if account := chrome.Text(auth.Account); account != "" {
+			text += " as " + account
 		}
-		if !auth.ExpiresAt.IsZero() {
-			text += " · token renews " + auth.ExpiresAt.Local().Format("15:04")
+		if expires, err := time.Parse(time.RFC3339, chrome.Text(auth.ExpiresAt)); err == nil {
+			text += " · token renews " + expires.Local().Format("15:04")
 		}
 		return text, true
 	case "needs_sign_in":
 		text := "needs sign-in"
-		if auth.Reason != "" {
-			text += " · " + auth.Reason
+		if reason := chrome.Text(auth.Reason); reason != "" {
+			text += " · " + reason
 		}
 		return text, true
 	case "signed_out":
@@ -293,7 +293,7 @@ func (m *CapabilityPage) signInHints(item capabilityItem) []chrome.Hint {
 		return []chrome.Hint{{Key: "esc", Does: "cancel sign-in"}}
 	case !canSignIn(item):
 		return nil
-	case item.Secrets.Auth.State == "signed_in" && item.Secrets.Auth.StepUp == "":
+	case item.Secrets.Auth.State == "signed_in" && chrome.Text(item.Secrets.Auth.StepUp) == "":
 		return []chrome.Hint{{Key: "ctrl+l", Does: "sign in again"}, {Key: "ctrl+u", Does: "sign out"}}
 	case item.Secrets.Auth.State == "signed_in":
 		return []chrome.Hint{{Key: "ctrl+l", Does: "grant access"}, {Key: "ctrl+u", Does: "sign out"}}

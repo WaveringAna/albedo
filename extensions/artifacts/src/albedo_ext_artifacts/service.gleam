@@ -2,6 +2,7 @@
 //// `albedo web` forwards pages through (extensions/artifacts/README.md).
 
 import albedo_bytes/scalars
+import albedo_bytes/term
 import albedo_clock
 import albedo_ext_artifacts/frame
 import albedo_ext_artifacts/generated/sql/ledger_sql
@@ -9,18 +10,21 @@ import albedo_ext_artifacts/ledger
 import albedo_ext_artifacts/waiting
 import albedo_process/memo
 import albedo_sdk/extension
-import albedo_sdk/http_api.{Lit, Param, Rest} as api
+import albedo_sdk/http_api as api
 import albedo_sdk/priv
+import albedo_wire/artifacts as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree
 import gleam/dict
+import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/http.{Delete, Get, Head, Post}
+import gleam/http.{Get, Head}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -48,16 +52,36 @@ fn bridge() -> Result(String, String) {
 /// Longer than any daemon runs, so the bridge read stays for its lifetime.
 const daemon_lifetime_ms = 3_153_600_000_000
 
-/// What each operation may send: a page's whole storage, one failure, or
-/// nothing much.
+fn selected(
+  method: http.Method,
+  path: List(String),
+) -> Result(router.Route, router.Failure) {
+  // A frame serves HEAD with the same headers as GET. A nested file occupies
+  // one OpenAPI parameter. Try the exact control URLs before joining its tail.
+  let method = case method, path {
+    Head, ["frame", ..] -> Get
+    _, _ -> method
+  }
+  case api.route("artifacts", method, path), path {
+    Error(router.NotFound), ["frame", frame, version, ..rest] ->
+      api.route("artifacts", method, [
+        "frame",
+        frame,
+        version,
+        string.join(rest, "/"),
+      ])
+    result, _ -> result
+  }
+}
+
 pub fn admission(
   path: List(String),
   method: http.Method,
 ) -> extension.Admission {
-  let limit = case method, path {
-    Post, ["frame", _, _, ".albedo", "state"] -> ledger.state_limit + 4096
-    Post, ["frame", _, _, ".albedo", "errors"] -> 16_384
-    _, _ -> 65_536
+  let limit = case selected(method, path) {
+    Ok(router.SaveArtifactState(..)) -> ledger.state_limit + 4096
+    Ok(router.ReportArtifactError(..)) -> 16_384
+    _ -> 65_536
   }
   extension.Admission(extension.DaemonToken, limit)
 }
@@ -68,103 +92,60 @@ pub fn handle(
   req: request.Request(BitArray),
   _live: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
-  api.dispatch(routes(daemon), daemon, path, req)
+  dispatch(daemon, path, req)
 }
 
-pub fn routes(daemon: extension.Daemon) -> List(api.Route(extension.Daemon)) {
-  let _daemon = daemon
-  [
-    api.Route(
-      Get,
-      [Lit("items")],
-      api.JsonRepresentation,
-      api.Query(["limit", "next", "session"]),
-      api.EmptyBody,
-      gallery,
-    ),
-    api.Route(
-      Get,
-      [Lit("items"), Param],
-      api.JsonRepresentation,
-      api.Query([]),
-      api.EmptyBody,
-      handle_get_item,
-    ),
-    api.Route(
-      Delete,
-      [Lit("items"), Param],
-      api.JsonRepresentation,
-      api.Query([]),
-      api.EmptyBody,
-      handle_delete_item,
-    ),
-    api.Route(
-      Post,
-      [Lit("frame"), Param, Param, Lit(".albedo"), Lit("state")],
-      api.AnyRepresentation,
-      api.Query([]),
-      api.RawBody,
-      handle_save_state,
-    ),
-    api.Route(
-      Post,
-      [Lit("frame"), Param, Param, Lit(".albedo"), Lit("errors")],
-      api.AnyRepresentation,
-      api.Query([]),
-      api.RawBody,
-      handle_report_error,
-    ),
-    api.Route(
-      Get,
-      [Lit("frame"), Param, Param, Lit(".albedo"), Lit("version")],
-      api.AnyRepresentation,
-      api.Query(["after"]),
-      api.EmptyBody,
-      handle_frame_version,
-    ),
-    // A frame answers HEAD as it answers GET. The server drops the body and
-    // keeps the GET's headers, its content-length too.
-    api.Route(
-      Head,
-      [Lit("frame"), Param, Param, Lit(".albedo"), Lit("version")],
-      api.AnyRepresentation,
-      api.Query(["after"]),
-      api.EmptyBody,
-      handle_frame_version,
-    ),
-    api.Route(
-      Get,
-      [Lit("frame"), Param, Param, Lit(".albedo"), Lit("file")],
-      api.AnyRepresentation,
-      api.Query(["name"]),
-      api.EmptyBody,
-      handle_frame_file,
-    ),
-    api.Route(
-      Head,
-      [Lit("frame"), Param, Param, Lit(".albedo"), Lit("file")],
-      api.AnyRepresentation,
-      api.Query(["name"]),
-      api.EmptyBody,
-      handle_frame_file,
-    ),
-    api.Route(
-      Get,
-      [Lit("frame"), Param, Param, Rest],
-      api.AnyRepresentation,
-      api.IgnoredQuery,
-      api.EmptyBody,
-      handle_frame_asset,
-    ),
-    api.Route(
-      Head,
-      [Lit("frame"), Param, Param, Rest],
-      api.AnyRepresentation,
-      api.IgnoredQuery,
-      api.EmptyBody,
-      handle_frame_asset,
-    ),
-  ]
+pub fn dispatch(
+  daemon: extension.Daemon,
+  path: List(String),
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  let outcome = case selected(req.method, path) {
+    Error(router.NotFound) -> Error(api.not_found())
+    Error(router.MethodNotAllowed(methods)) -> {
+      let methods = case path, methods {
+        ["frame", ..], ["GET"] -> ["GET", "HEAD"]
+        _, _ -> methods
+      }
+      Ok(api.allow(methods, "method is not allowed for this resource"))
+    }
+    Ok(route) -> {
+      use _ <- result.try(case route {
+        router.ListArtifacts
+        | router.GetArtifact(_)
+        | router.DeleteArtifact(_) -> api.accepts_json(req)
+        _ -> Ok(Nil)
+      })
+      use query <- result.try(case route {
+        router.GetArtifactFile(..) -> Ok([])
+        _ -> api.route_query(req, route)
+      })
+      use _ <- result.try(case route {
+        router.SaveArtifactState(..) | router.ReportArtifactError(..) -> Ok(Nil)
+        _ -> api.empty_body(req)
+      })
+      case route {
+        router.ListArtifacts -> gallery(daemon, query)
+        router.GetArtifact(id) -> handle_get_item(daemon, id)
+        router.DeleteArtifact(id) -> handle_delete_item(daemon, id)
+        router.SaveArtifactState(key, version) ->
+          handle_save_state(daemon, req, key, version)
+        router.ReportArtifactError(key, version) ->
+          handle_report_error(daemon, req, key, version)
+        router.GetArtifactLatestVersion(key, version) ->
+          handle_frame_version(daemon, key, version, query)
+        router.GetArtifactFileByName(key, version) ->
+          handle_frame_file(daemon, req, key, version, query)
+        router.GetArtifactFile(key, version, tail) ->
+          handle_frame_asset(daemon, req, key, version, tail)
+        _ -> Error(api.not_found())
+      }
+    }
+  }
+  case outcome {
+    Ok(reply) -> reply
+    Error(failure) -> api.fail(failure)
+  }
 }
 
 fn failure(error: ledger.Error) -> api.Failure {
@@ -179,27 +160,23 @@ fn not_found() -> api.Failure {
   api.Failure(404, "not_found", "no such artifact")
 }
 
+pub fn item_urls(id: String) -> List(String) {
+  [router.path(router.GetArtifact(id)), router.path(router.ListArtifacts)]
+}
+
 fn emit_invalidation(
   daemon: extension.Daemon,
   id: String,
   session: String,
 ) -> Nil {
-  daemon.invalidate(
-    ["/extensions/artifacts/items/" <> id, "/extensions/artifacts/items"],
-    [session],
-    True,
-  )
+  daemon.invalidate(item_urls(id), [session], True)
 }
 
 fn handle_get_item(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
+  raw_id: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(case matched.params {
-    [id] -> identifier(id)
-    _ -> Error(not_found())
-  })
+  use id <- result.try(identifier(raw_id))
   use artifact <- result.try(
     ledger.get(daemon.storage, id) |> result.map_error(failure),
   )
@@ -210,25 +187,34 @@ fn handle_get_item(
     ledger.sessions(daemon.storage, [artifact.session])
     |> result.map_error(failure),
   )
+  let item = summary(artifact, labels)
   Ok(api.reply(
     200,
-    json.object(
-      list.append(fields(artifact, labels), [
-        #("history", json.array(history, version_json)),
-      ]),
-    ),
+    wire.encode_artifact_detail(wire.ArtifactDetail(
+      id: item.id,
+      key: item.key,
+      title: item.title,
+      version: item.version,
+      versions: item.versions,
+      entry: item.entry,
+      session_id: item.session_id,
+      session_name: item.session_name,
+      session_deleted: item.session_deleted,
+      workspace: item.workspace,
+      created_at: item.created_at,
+      updated_at: item.updated_at,
+      bytes: item.bytes,
+      history: list.map(history, wire_version),
+      extra_properties: item.extra_properties,
+    )),
   ))
 }
 
 fn handle_delete_item(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
+  raw_id: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(case matched.params {
-    [id] -> identifier(id)
-    _ -> Error(not_found())
-  })
+  use id <- result.try(identifier(raw_id))
   use artifact <- result.try(
     ledger.get(daemon.storage, id) |> result.map_error(failure),
   )
@@ -243,17 +229,14 @@ fn handle_delete_item(
 fn handle_save_state(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
-  matched: api.Matched,
+  capability: String,
+  version: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use #(capability, version) <- result.try(case matched.params {
-    [capability, version] -> Ok(#(capability, version))
-    _ -> Error(not_found())
-  })
   use #(artifact, _) <- result.try(framed(daemon, capability, version))
   use _ <- result.try(require_text_or_json_content_type(req))
   use raw <- result.try(api.strict_json_bytes(req.body))
   use state <- result.try(
-    decode.run(raw, decode.dict(decode.string, decode.string))
+    decode.run(raw, wire.artifact_state_decoder())
     |> result.replace_error(api.invalid("state is a JSON object of strings")),
   )
   use _ <- result.try(
@@ -267,25 +250,26 @@ fn handle_save_state(
 fn handle_report_error(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
-  matched: api.Matched,
+  capability: String,
+  version: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use #(capability, version) <- result.try(case matched.params {
-    [capability, version] -> Ok(#(capability, version))
-    _ -> Error(not_found())
-  })
   use #(artifact, found) <- result.try(framed(daemon, capability, version))
   use _ <- result.try(require_text_or_json_content_type(req))
   use raw <- result.try(api.strict_json_bytes(req.body))
-  use reported <- result.try(api.body_from(
-    raw,
-    ["message", "source", "line", "column", "stack"],
-    reported_decoder(found.version),
-  ))
+  use reported <- result.try(reported_error(raw))
   use _ <- result.try(
     ledger.record_failure(
       daemon.storage,
       artifact.id,
-      ledger_sql.FailuresRow(..reported, at: albedo_clock.system_ms()),
+      ledger_sql.FailuresRow(
+        version: found.version,
+        at: albedo_clock.system_ms(),
+        message: reported.message,
+        source: option.unwrap(reported.source, ""),
+        line: option.unwrap(reported.line, 0),
+        column: option.unwrap(reported.column, 0),
+        stack: option.unwrap(reported.stack, ""),
+      ),
     )
     |> result.map_error(failure),
   )
@@ -295,24 +279,34 @@ fn handle_report_error(
 
 fn handle_frame_version(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
+  capability: String,
+  version: String,
+  query: List(#(String, String)),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use #(capability, version) <- result.try(case matched.params {
-    [capability, version] -> Ok(#(capability, version))
-    _ -> Error(not_found())
-  })
   use #(artifact, _) <- result.try(framed(daemon, capability, version))
-  use after <- result.try(api.integer_parameter(
-    matched.query,
-    "after",
-    0,
-    1_000_000_000,
+  use query <- result.try(api.decode_query_fields(
+    query,
+    params.decode_get_artifact_latest_version_query,
   ))
+  let after = option.unwrap(query.after, 0)
+  use <- bool.guard(
+    after > 1_000_000_000,
+    Error(api.invalid("query integer is outside its allowed range")),
+  )
   use newest <- result.try(newer(daemon, artifact.id, artifact.version, after))
   Ok(
-    api.reply(200, json.object([#("version", json.int(newest))]))
-    |> response.set_header("cache-control", "no-store"),
+    api.reply(
+      200,
+      wire.encode_get_artifact_latest_version_response200(
+        wire.GetArtifactLatestVersionResponse200(newest),
+      ),
+    )
+    |> response.set_header(
+      "cache-control",
+      wire.get_artifact_latest_version_response200_headers_cache_control_to_string(
+        wire.GetArtifactLatestVersionResponse200HeadersCacheControlNoStore,
+      ),
+    ),
   )
 }
 
@@ -322,17 +316,21 @@ fn handle_frame_version(
 fn handle_frame_file(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
-  matched: api.Matched,
+  capability: String,
+  version: String,
+  query: List(#(String, String)),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use #(capability, version) <- result.try(case matched.params {
-    [capability, version] -> Ok(#(capability, version))
-    _ -> Error(not_found())
-  })
   use #(artifact, found) <- result.try(framed(daemon, capability, version))
-  use name <- result.try(case matched.query {
-    [#("name", name)] -> Ok(name)
-    _ -> Error(api.invalid("a file selector takes one name"))
-  })
+  // An invalid file path is hidden like a missing asset, including overlong names.
+  use params.GetArtifactFileByNameQuery(name) <- result.try(
+    params.decode_get_artifact_file_by_name_query(query)
+    |> result.map_error(fn(error) {
+      case error {
+        params.InvalidParameter("name", _) -> not_found()
+        _ -> api.invalid("a file selector takes one name")
+      }
+    }),
+  )
   use <- bool.lazy_guard(!ledger.valid_path(name), fn() { Error(no_file(name)) })
   file(daemon, req, artifact, found, version == "latest", name)
 }
@@ -340,12 +338,10 @@ fn handle_frame_file(
 fn handle_frame_asset(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
-  matched: api.Matched,
+  capability: String,
+  version: String,
+  raw_rest: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use #(capability, version, raw_rest) <- result.try(case matched.params {
-    [capability, version, raw_rest] -> Ok(#(capability, version, raw_rest))
-    _ -> Error(not_found())
-  })
   use #(artifact, found) <- result.try(framed(daemon, capability, version))
   let following = version == "latest"
   // A page asks for `my%20photo.png`; the manifest names `my photo.png`.
@@ -540,49 +536,71 @@ fn framed(
   }
 }
 
-fn reported_decoder(version: Int) -> decode.Decoder(ledger.Failure) {
-  use message <- decode.field("message", decode.string)
-  use source <- decode.optional_field("source", "", decode.string)
-  use line <- decode.optional_field("line", 0, decode.int)
-  use column <- decode.optional_field("column", 0, decode.int)
-  use stack <- decode.optional_field("stack", "", decode.string)
-  case string.trim(message) {
-    "" ->
-      decode.failure(
-        ledger_sql.FailuresRow(version, 0, "", "", 0, 0, ""),
-        "message",
+fn reported_error(
+  raw: dynamic.Dynamic,
+) -> Result(wire.ArtifactError, api.Failure) {
+  let invalid = api.invalid("request fields have invalid values")
+  use message <- result.try(
+    decode.run(raw, decode.at(["message"], decode.string))
+    |> result.replace_error(invalid),
+  )
+  use <- bool.guard(string.trim(message) == "", Error(invalid))
+  case decode.run(raw, wire.artifact_error_decoder()) {
+    Ok(report) -> Ok(report)
+    Error(_) -> {
+      // Older frames can report long diagnostics and negative positions.
+      // Normalize only those values, leaving all keys and types for the schema.
+      use fields <- result.try(
+        decode.run(raw, decode.dict(decode.string, decode.dynamic))
+        |> result.replace_error(invalid),
       )
-    _ ->
-      decode.success(ledger_sql.FailuresRow(
-        version:,
-        at: 0,
-        message: scalars.take(message, 4000),
-        source: scalars.take(source, 2000),
-        line: int.max(line, 0),
-        column: int.max(column, 0),
-        stack: scalars.take(stack, 8000),
-      ))
+      dict.map_values(fields, bound_diagnostic)
+      |> term.to_dynamic
+      |> decode.run(wire.artifact_error_decoder())
+      |> result.replace_error(invalid)
+    }
+  }
+}
+
+fn bound_diagnostic(key: String, value: dynamic.Dynamic) -> dynamic.Dynamic {
+  case key {
+    "message" | "source" | "stack" -> {
+      let limit = case key {
+        "message" -> 4000
+        "source" -> 2000
+        _ -> 8000
+      }
+      decode.run(value, decode.string)
+      |> result.map(fn(text) { dynamic.string(scalars.take(text, limit)) })
+      |> result.unwrap(value)
+    }
+    "line" | "column" ->
+      decode.run(value, decode.int)
+      |> result.map(fn(number) { dynamic.int(int.max(number, 0)) })
+      |> result.unwrap(value)
+    _ -> value
   }
 }
 
 fn gallery(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
+  query: List(#(String, String)),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use limit <- result.try(api.limit_parameter(matched.query, 50, 200))
-  use token <- result.try(api.page_cursor(
+  use query <- result.try(api.decode_query(
+    api.Matched(query, None),
+    params.decode_list_artifacts_query,
+  ))
+  use token <- result.try(api.page_continuation(
     daemon.home,
-    matched.query,
     "artifacts",
+    query.next,
   ))
   use after <- result.try(case token {
     None -> Ok(None)
     Some(state) -> cursor(state) |> result.map(Some)
   })
-  let session = list.key_find(matched.query, "session") |> option.from_result
   use items <- result.try(
-    ledger.page(daemon.storage, after, limit, session)
+    ledger.page(daemon.storage, after, query.limit, query.session)
     |> result.map_error(failure),
   )
   use labels <- result.try(
@@ -593,10 +611,10 @@ fn gallery(
     |> result.map_error(failure),
   )
   let next =
-    api.next_page(
+    api.next_page_token(
       daemon.home,
       "artifacts",
-      list.length(items) == limit,
+      list.length(items) == query.limit,
       list.last(items)
         |> result.map(fn(item) {
           int.to_string(item.updated_at) <> ":" <> item.id
@@ -604,13 +622,10 @@ fn gallery(
     )
   Ok(api.reply(
     200,
-    json.object([
-      #(
-        "items",
-        json.array(items, fn(item) { json.object(fields(item, labels)) }),
-      ),
-      #("next", next),
-    ]),
+    wire.encode_artifact_page(wire.ArtifactPage(
+      items: list.map(items, summary(_, labels)),
+      next:,
+    )),
   ))
 }
 
@@ -624,46 +639,41 @@ fn cursor(state: String) -> Result(#(Int, String), api.Failure) {
   }
 }
 
-fn fields(
+fn summary(
   artifact: ledger.Artifact,
   labels: dict.Dict(String, Option(String)),
-) -> List(#(String, json.Json)) {
+) -> wire.Artifact {
   let #(name, deleted) = case dict.get(labels, artifact.session) {
     Ok(label) -> #(label, False)
     Error(_) -> #(None, True)
   }
-  [
-    #("id", json.string(artifact.id)),
-    #("key", json.string(artifact.key)),
-    #("title", json.string(artifact.title)),
-    #("version", json.int(artifact.version)),
-    #("versions", json.int(artifact.versions)),
-    #("entry", json.string(artifact.entry)),
-    #("session_id", json.string(artifact.session)),
-    #("session_name", json.nullable(name, json.string)),
-    #("session_deleted", json.bool(deleted)),
-    #("workspace", json.string(artifact.workspace)),
-    #("created_at", json.int(artifact.created_at)),
-    #("updated_at", json.int(artifact.updated_at)),
-    #("bytes", json.int(artifact.bytes)),
-  ]
+  wire.Artifact(
+    id: artifact.id,
+    key: artifact.key,
+    title: artifact.title,
+    version: artifact.version,
+    versions: artifact.versions,
+    entry: artifact.entry,
+    session_id: artifact.session,
+    session_name: name,
+    session_deleted: deleted,
+    workspace: artifact.workspace,
+    created_at: artifact.created_at,
+    updated_at: artifact.updated_at,
+    bytes: artifact.bytes,
+    extra_properties: dict.new(),
+  )
 }
 
-fn version_json(version: ledger.Version) -> json.Json {
-  json.object([
-    #("version", json.int(version.version)),
-    #("entry", json.string(version.entry)),
-    #("created_at", json.int(version.created_at)),
-    #("cell_id", json.nullable(version.cell, json.string)),
-    #(
-      "files",
-      json.array(version.files, fn(file) {
-        json.object([
-          #("path", json.string(file.path)),
-          #("size", json.int(file.size)),
-        ])
-      }),
-    ),
-    #("bytes", json.int(version.bytes)),
-  ])
+fn wire_version(version: ledger.Version) -> wire.ArtifactVersion {
+  wire.ArtifactVersion(
+    version: version.version,
+    entry: version.entry,
+    created_at: version.created_at,
+    cell_id: version.cell,
+    files: list.map(version.files, fn(file) {
+      wire.ArtifactFile(file.path, file.size)
+    }),
+    bytes: version.bytes,
+  )
 }

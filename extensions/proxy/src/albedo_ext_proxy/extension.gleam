@@ -30,15 +30,17 @@ import albedo_sdk/network_context
 import albedo_sdk/profiles as configuration
 import albedo_sdk/projection
 import albedo_sdk/python_repair
+import albedo_wire/proxy as schema
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bool
 import gleam/bytes_tree
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/http.{type Method, Delete, Get, Post}
+import gleam/http.{type Method}
 import gleam/http/request
 import gleam/http/response
-import gleam/int
 import gleam/json.{type Json}
 import gleam/list
 import gleam/option
@@ -68,23 +70,41 @@ pub fn extension() -> extension.Extension {
   )
 }
 
+/// Some clients leave slashes in a provider/model ID unescaped. Treat the
+/// rest of a model lookup as the single identifier in the contract.
+fn proxy_route(
+  method: Method,
+  path: List(String),
+) -> Result(router.Route, router.Failure) {
+  let path = case path {
+    ["v1", "models", first, ..rest] -> [
+      "v1",
+      "models",
+      string.join([first, ..rest], "/"),
+    ]
+    _ -> path
+  }
+  http_api.route("proxy", method, path)
+}
+
 fn admission(path: List(String), method: Method) -> extension.Admission {
   let authorization = case allow_anonymous() {
     True -> extension.LocalAccess
     False -> extension.DaemonToken
   }
-  case method, path {
-    Get, ["v1", "models", ..]
-    | Get, ["v1", "files"]
-    | Get, ["v1", "files", _]
-    | Delete, ["v1", "files", _]
-    -> extension.RelayAdmission(authorization, 65_536)
-    Post, ["v1", "chat", "completions"]
-    | Post, ["v1", "messages"]
-    | Post, ["v1", "responses"]
-    | Post, ["v1", "files"]
-    -> extension.RelayAdmission(authorization, body_limit)
-    _, _ -> extension.Admission(extension.DaemonToken, 65_536)
+  case proxy_route(method, path) {
+    Ok(router.ListProxyModels)
+    | Ok(router.GetProxyModel(..))
+    | Ok(router.ListProxyFiles)
+    | Ok(router.GetProxyFile(..))
+    | Ok(router.DeleteProxyFile(..)) ->
+      extension.RelayAdmission(authorization, 65_536)
+    Ok(router.CreateProxyCompletion)
+    | Ok(router.CreateProxyMessage)
+    | Ok(router.CreateProxyResponse)
+    | Ok(router.UploadProxyFile) ->
+      extension.RelayAdmission(authorization, body_limit)
+    _ -> extension.Admission(extension.DaemonToken, 65_536)
   }
 }
 
@@ -103,67 +123,110 @@ fn handle(
   req: request.Request(BitArray),
   live: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
-  // Anthropic's SDKs add `beta=true` to the routes they call through `beta`.
-  let allowed = case path {
-    ["v1", "messages"] | ["v1", "files", _] -> ["beta"]
-    ["v1", "files"] -> ["beta", "limit"]
-    _ -> []
+  let selected = proxy_route(req.method, path)
+  // Anthropic SDKs send beta on these paths. Check queries before 405 and
+  // keep accepting the listing parameters on uploads as well.
+  let query = case path, selected {
+    ["v1", "files"], _ -> http_api.route_query(req, router.ListProxyFiles)
+    _, Ok(route) -> http_api.route_query(req, route)
+    ["v1", "messages"], _ ->
+      http_api.route_query(req, router.CreateProxyMessage)
+    ["v1", "files", id], _ -> http_api.route_query(req, router.GetProxyFile(id))
+    _, _ -> http_api.parameters(req, [])
   }
-  case http_api.parameters(req, allowed), path {
-    Error(failure), ["v1", "messages"] | Error(failure), ["v1", "files", ..] ->
-      respond(failure.status, messages.error(failure.status, failure.detail))
-    Error(failure), _ -> respond(failure.status, chat.error(failure.detail))
-    Ok(parameters), _ -> dispatch(daemon, path, req, live, parameters)
+  case query {
+    Error(failure) -> route_error(path, failure.status, failure.detail)
+    Ok(parameters) ->
+      case selected {
+        Ok(route) -> dispatch(daemon, route, req, live, parameters)
+        Error(router.MethodNotAllowed(methods)) ->
+          route_error(path, 405, "method not allowed")
+          |> response.set_header("allow", string.join(methods, ", "))
+        Error(router.NotFound) -> route_error(path, 404, "no such proxy route")
+      }
   }
 }
 
 fn dispatch(
   daemon: extension.Daemon,
-  path: List(String),
+  route: router.Route,
   req: request.Request(BitArray),
   live: request.Request(mist.Connection),
   parameters: List(#(String, String)),
 ) -> response.Response(mist.ResponseData) {
-  case req.method, path {
-    Get, ["v1", "models"] ->
-      case models(daemon) {
-        Ok(value) -> respond(200, value)
-        Error(message) -> respond(503, chat.error(message))
-      }
-    Get, ["v1", "models", first, ..rest] ->
-      case lookup(daemon, string.join([first, ..rest], "/")) {
-        Ok(value) -> respond(200, value)
-        Error(message) -> respond(404, chat.error(message))
-      }
-    Post, ["v1", "chat", "completions"] -> handle_completions(daemon, req, live)
-    Post, ["v1", "responses"] -> handle_responses(daemon, req, live)
-    _, ["v1", "messages"] | _, ["v1", "files", ..] ->
-      dispatch_anthropic(daemon, path, req, live, parameters)
-    _, ["v1", "responses"] ->
-      respond(405, responses.error(405, "method not allowed", option.None))
-    _, ["v1", "models", ..] | _, ["v1", "chat", "completions"] ->
-      respond(405, chat.error("method not allowed"))
-    _, _ -> respond(404, chat.error("no such proxy route"))
+  case route {
+    router.ListProxyModels -> model_response(models(daemon), 503)
+    router.GetProxyModel(id) -> model_response(lookup(daemon, id), 404)
+    router.CreateProxyCompletion -> handle_completions(daemon, req, live)
+    router.CreateProxyResponse -> handle_responses(daemon, req, live)
+    router.CreateProxyMessage -> {
+      use _ <- with_query(parameters, params.decode_create_proxy_message_query)
+      handle_messages(daemon, req, live)
+    }
+    router.UploadProxyFile -> {
+      // A limit on an upload has historically been accepted and ignored.
+      let query = list.filter(parameters, fn(pair) { pair.0 != "limit" })
+      use _ <- with_query(query, params.decode_upload_proxy_file_query)
+      upload(daemon, req)
+    }
+    router.ListProxyFiles -> {
+      use query <- with_query(parameters, params.decode_list_proxy_files_query)
+      list_files(daemon, option.unwrap(query.limit, 20))
+    }
+    router.GetProxyFile(id) -> {
+      use _ <- with_query(parameters, params.decode_get_proxy_file_query)
+      file(daemon, id)
+    }
+    router.DeleteProxyFile(id) -> {
+      use _ <- with_query(parameters, params.decode_delete_proxy_file_query)
+      delete_file(daemon, id)
+    }
+    _ -> respond(404, chat.error("no such proxy route"))
   }
 }
 
-/// The Messages and Files routes, which answer in Anthropic's shapes.
-fn dispatch_anthropic(
-  daemon: extension.Daemon,
-  path: List(String),
-  req: request.Request(BitArray),
-  live: request.Request(mist.Connection),
-  parameters: List(#(String, String)),
+fn with_query(
+  fields: List(#(String, String)),
+  decoder: fn(List(#(String, String))) -> Result(a, params.ParamError),
+  handle: fn(a) -> response.Response(mist.ResponseData),
 ) -> response.Response(mist.ResponseData) {
-  case req.method, path {
-    Post, ["v1", "messages"] -> handle_messages(daemon, req, live)
-    Post, ["v1", "files"] -> upload(daemon, req)
-    Get, ["v1", "files"] -> list_files(daemon, parameters)
-    Get, ["v1", "files", id] -> file(daemon, id)
-    Delete, ["v1", "files", id] -> delete_file(daemon, id)
-    _, ["v1", "messages"] | _, ["v1", "files"] | _, ["v1", "files", _] ->
-      respond(405, messages.error(405, "method not allowed"))
-    _, _ -> respond(404, messages.error(404, "no such proxy route"))
+  case decoder(fields) {
+    Ok(query) -> handle(query)
+    Error(params.InvalidParameter("limit", _)) ->
+      respond(400, messages.error(400, "limit must be between 1 and 1000"))
+    Error(params.InvalidParameter(name, _))
+    | Error(params.MissingParameter(name)) ->
+      respond(400, messages.error(400, "invalid " <> name))
+    Error(params.UnknownParameter(_)) | Error(params.DuplicateParameter(_)) ->
+      respond(
+        400,
+        messages.error(400, "query contains an unknown or repeated parameter"),
+      )
+  }
+}
+
+fn model_response(
+  found: Result(Json, String),
+  failure: Int,
+) -> response.Response(mist.ResponseData) {
+  case found {
+    Ok(value) -> respond(200, value)
+    Error(message) -> respond(failure, chat.error(message))
+  }
+}
+
+/// The caller expects the error envelope of the API it addressed.
+fn route_error(
+  path: List(String),
+  status: Int,
+  message: String,
+) -> response.Response(mist.ResponseData) {
+  case path {
+    ["v1", "messages"] | ["v1", "files", ..] ->
+      respond(status, messages.error(status, message))
+    ["v1", "responses"] ->
+      respond(status, responses.error(status, message, option.None))
+    _ -> respond(status, chat.error(message))
   }
 }
 
@@ -175,31 +238,20 @@ fn handle_completions(
   let decoded =
     http_api.json_body(req)
     |> result.try(fn(raw) {
-      decode.run(raw, chat.request_decoder())
-      |> result.map_error(fn(errors) {
-        let fields =
-          list.map(errors, fn(error) { string.join(error.path, ".") })
-        http_api.invalid(
-          "invalid request fields: " <> string.join(fields, ", "),
-        )
-      })
+      chat.from_json(raw) |> result.map_error(http_api.invalid)
     })
   case decoded {
     Error(failure) -> respond(failure.status, chat.error(failure.detail))
-    Ok(fields) ->
-      case chat.from_fields(fields) {
-        Error(message) -> respond(400, chat.error(message))
-        Ok(completion) -> {
-          let token = chat.token()
-          complete(
-            daemon,
-            live,
-            completion,
-            chat_wire(completion, token),
-            save_carried(daemon, token),
-          )
-        }
-      }
+    Ok(completion) -> {
+      let token = chat.token()
+      complete(
+        daemon,
+        live,
+        completion,
+        chat_wire(completion, token),
+        save_carried(daemon, token),
+      )
+    }
   }
 }
 
@@ -334,8 +386,12 @@ fn upload(
       |> files.upload(req.body)
       |> result.map_error(fn(message) { #(400, message) }),
     )
+    use headers <- result.try(
+      http_api.decode_headers(req, params.decode_upload_proxy_file_headers)
+      |> result.map_error(fn(failure) { #(failure.status, failure.detail) }),
+    )
     use #(profile, store) <- result.try(
-      files_profile(daemon, request.get_header(req, "x-albedo-profile"))
+      files_profile(daemon, headers.x_albedo_profile)
       |> result.map_error(fn(message) { #(400, message) }),
     )
     use id <- result.try(
@@ -357,7 +413,7 @@ fn upload(
   case uploaded {
     Ok(held) -> {
       sweep(daemon)
-      respond(200, files.metadata(held))
+      respond(200, schema.encode_proxy_file(files.metadata(held)))
     }
     Error(#(status, message)) ->
       respond(status, messages.error(status, message))
@@ -380,12 +436,12 @@ fn failed_file(failure: extension.FileFailure) -> #(Int, String) {
 /// only saved profile whose provider keeps files.
 fn files_profile(
   daemon: extension.Daemon,
-  named: Result(String, Nil),
+  named: option.Option(String),
 ) -> Result(#(String, extension.Files), String) {
   case named {
-    Ok(name) ->
+    option.Some(name) ->
       profile_files(daemon, name) |> result.map(fn(store) { #(name, store) })
-    Error(Nil) -> {
+    option.None -> {
       use profiles <- result.try(
         configuration.profiles(daemon.home)
         |> result.map_error(configuration.explain),
@@ -433,33 +489,23 @@ fn profile_files(
 
 fn list_files(
   daemon: extension.Daemon,
-  parameters: List(#(String, String)),
+  limit: Int,
 ) -> response.Response(mist.ResponseData) {
-  let limit =
-    list.key_find(parameters, "limit")
-    |> result.try(int.parse)
-    |> result.unwrap(20)
-  use <- bool.lazy_guard(limit < 1 || limit > 1000, fn() {
-    respond(400, messages.error(400, "limit must be between 1 and 1000"))
-  })
   case files.newest(daemon.storage, limit + 1) {
     Error(reason) -> respond(503, messages.error(503, reason))
     Ok(found) -> {
       let page = list.take(found, limit)
       let edge = fn(held: Result(files.Held, Nil)) {
-        json.nullable(
-          held |> option.from_result |> option.map(fn(held) { held.id }),
-          json.string,
-        )
+        held |> option.from_result |> option.map(fn(held) { held.id })
       }
       respond(
         200,
-        json.object([
-          #("data", json.array(page, files.metadata)),
-          #("first_id", edge(list.first(page))),
-          #("last_id", edge(list.last(page))),
-          #("has_more", json.bool(list.length(found) > limit)),
-        ]),
+        schema.encode_proxy_files(schema.ProxyFiles(
+          data: list.map(page, files.metadata),
+          first_id: edge(list.first(page)),
+          last_id: edge(list.last(page)),
+          has_more: list.length(found) > limit,
+        )),
       )
     }
   }
@@ -470,7 +516,7 @@ fn file(
   id: String,
 ) -> response.Response(mist.ResponseData) {
   case files.find(daemon.storage, id) {
-    Ok(held) -> respond(200, files.metadata(held))
+    Ok(held) -> respond(200, schema.encode_proxy_file(files.metadata(held)))
     Error(message) -> respond(404, messages.error(404, message))
   }
 }
@@ -493,10 +539,7 @@ fn delete_file(
     Ok(Nil) ->
       respond(
         200,
-        json.object([
-          #("id", json.string(id)),
-          #("type", json.string("file_deleted")),
-        ]),
+        schema.encode_proxy_file_deleted(schema.ProxyFileDeleted(id)),
       )
     Error(#(status, message)) ->
       respond(status, messages.error(status, message))
@@ -565,7 +608,7 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
   let efforts = daemon.efforts(option.Some(saved))
   let info = daemon.model_info(option.Some(saved))
   let limits = listed_limits(daemon)
-  let ids =
+  let entries =
     list.flat_map(profiles, fn(profile) {
       let endpoint =
         dict.get(saved, profile.name)
@@ -588,33 +631,19 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
       }
       |> list.map(entry(efforts, info, limits, profile, _))
     })
-  let fields = [
-    #("object", json.string("list")),
-    #("data", json.preprocessed_array(ids)),
-  ]
-  Ok(
-    json.object(case errors {
-      [] -> fields
-      errors ->
-        list.append(fields, [
-          #(
-            "errors",
-            json.array(errors, fn(pair) {
-              json.object([
-                #("profile", json.string(pair.0)),
-                #(
-                  "message",
-                  json.string(http_api.scalar_prefix(
-                    configuration.explain(pair.1),
-                    4096,
-                  )),
-                ),
-              ])
-            }),
-          ),
-        ])
-    }),
-  )
+  let errors = case errors {
+    [] -> option.None
+    errors ->
+      option.Some(
+        list.map(errors, fn(pair) {
+          schema.ProxyModelsErrorsItem(
+            profile: pair.0,
+            message: http_api.scalar_prefix(configuration.explain(pair.1), 4096),
+          )
+        }),
+      )
+  }
+  Ok(schema.encode_proxy_models(schema.ProxyModels(data: entries, errors:)))
 }
 
 /// The listing's entry for one `<profile>/<model>` id, or for a bare profile
@@ -636,6 +665,7 @@ fn lookup(daemon: extension.Daemon, id: String) -> Result(Json, String) {
       model -> model
     },
   )
+  |> schema.encode_proxy_model
 }
 
 /// Leaves out `architecture` for a model no catalog lists modalities for, or
@@ -646,61 +676,43 @@ fn entry(
   limits: fn(String, String) -> Result(types.ImageLimits, String),
   profile: configuration.Provider,
   model: String,
-) -> Json {
-  let fields = [
-    #("id", json.string(profile.name <> "/" <> model)),
-    #("object", json.string("model")),
-    #("created", json.int(0)),
-    #("owned_by", json.string(profile.extension)),
-    #(
-      "efforts",
-      json.array(efforts(profile.name, model), fn(effort) {
-        json.string(types.effort_name(effort))
-      }),
-    ),
-  ]
+) -> schema.ProxyModel {
   let inputs = case info(profile.name, model) {
     option.Some(extension.ModelInfo(input_modalities: [_, ..] as inputs, ..)) ->
       limits(profile.name, model)
       |> result.map(fn(limits) { #(inputs, limits) })
     _ -> Error("no catalog lists the model's inputs")
   }
-  json.object(case inputs {
-    Ok(#(inputs, limits)) ->
-      list.append(fields, [
-        #(
-          "architecture",
-          json.object([
-            #(
-              "input_modalities",
-              json.array(carried(inputs, limits, True), json.string),
-            ),
-            #("output_modalities", json.array(["text"], json.string)),
-          ]),
-        ),
-        #(
-          "routes",
-          json.object(
-            list.map(routes, fn(route) {
-              #(
-                route.0,
-                json.array(carried(inputs, limits, route.1), json.string),
-              )
-            }),
+  let #(architecture, routes) = case inputs {
+    Ok(#(inputs, limits)) -> {
+      let available = carried(inputs, limits, True)
+      #(
+        option.Some(
+          schema.ProxyModelArchitecture(
+            input_modalities: available,
+            output_modalities: [
+              schema.ProxyModelArchitectureOutputModalitiesItemText,
+            ],
           ),
         ),
-      ])
-    Error(_) -> fields
-  })
+        option.Some(schema.ProxyModelRoutes(
+          chat_completions: available,
+          messages: carried(inputs, limits, False),
+          responses: available,
+        )),
+      )
+    }
+    Error(_) -> #(option.None, option.None)
+  }
+  schema.ProxyModel(
+    id: profile.name <> "/" <> model,
+    created: 0,
+    owned_by: profile.extension,
+    efforts: list.map(efforts(profile.name, model), types.effort_name),
+    architecture:,
+    routes:,
+  )
 }
-
-/// The proxy's conversation routes under `/v1`, and whether each has a part
-/// for audio (`input_audio`).
-const routes = [
-  #("chat/completions", True),
-  #("messages", False),
-  #("responses", True),
-]
 
 /// What each `<profile>/<model>` route takes, as a completion resolves it.
 fn listed_limits(
@@ -769,7 +781,10 @@ fn unnamed(value: Json) -> Sse {
 }
 
 fn named(event: messages.Event) -> Sse {
-  Sse(option.Some(event.name), json.to_string_tree(event.data))
+  Sse(
+    option.Some(schema.get_proxy_message_event_tag(event)),
+    json.to_string_tree(schema.encode_proxy_message_event(event)),
+  )
 }
 
 fn chat_wire(completion: chat.Completion, token: String) -> Wire(chat.Calls) {
@@ -827,7 +842,10 @@ fn messages_wire(token: String) -> Wire(messages.Stream) {
 
 fn responses_wire(prepared: responses.Prepared) -> Wire(responses.Stream) {
   let named = fn(event: responses.Event) {
-    Sse(option.Some(event.name), json.to_string_tree(event.data))
+    Sse(
+      option.Some(schema.get_proxy_event_tag(event)),
+      json.to_string_tree(schema.encode_proxy_event(event)),
+    )
   }
   Wire(
     reply_id: fn() { prepared.kept.id },

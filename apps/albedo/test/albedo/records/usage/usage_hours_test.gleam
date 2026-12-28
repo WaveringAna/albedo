@@ -7,18 +7,17 @@
 //// Everything here is the query over `usage_hours`, so no daemon is needed.
 
 import albedo/generated/sql/records/usage/usage_hours_sql
-import albedo/records/usage/usage_hours.{
-  type Filter, type Line, type Scope, AllScopes, Day, Line, OfProvider, Scope,
-  Summary, Total,
-}
+import albedo/records/usage/usage_hours.{type Filter, AllScopes, OfProvider}
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
+import albedo_clock
 import albedo_property
 import albedo_sdk/store
+import albedo_wire/usage as wire
 import gleam/dict
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/order
 import gleam/string
 import gleeunit/should
@@ -45,7 +44,13 @@ type Row {
 }
 
 type Case {
-  Case(now_ms: Int, days: Int, offset_ms: Int, rows: List(Row), filter: Filter)
+  Case(
+    now_ms: Int,
+    days: Int,
+    offset_minutes: Int,
+    rows: List(Row),
+    filter: Filter,
+  )
 }
 
 fn pick(values: List(a)) -> qcheck.Generator(a) {
@@ -96,7 +101,6 @@ fn offset_generator() -> qcheck.Generator(Int) {
   qcheck.from_generators(pick([-720, -570, -480, -30, 0, 30, 330, 345, 840]), [
     qcheck.bounded_int(-720, 840),
   ])
-  |> qcheck.map(fn(minutes) { minutes * 60_000 })
 }
 
 fn case_generator(
@@ -108,14 +112,14 @@ fn case_generator(
   ))
   let now_hour = now_ms / hour_ms * hour_ms
   use days <- qcheck.bind(qcheck.bounded_int(1, 4))
-  use offset_ms <- qcheck.bind(offset_generator())
+  use offset_minutes <- qcheck.bind(offset_generator())
   use rows <- qcheck.bind(qcheck.generic_list(
     row_generator(now_hour),
     qcheck.bounded_int(0, 30),
   ))
   use more <- qcheck.bind(extra(now_hour))
   use filter <- qcheck.map(filter_generator())
-  Case(now_ms, days, offset_ms, list.append(rows, more), filter)
+  Case(now_ms, days, offset_minutes, list.append(rows, more), filter)
 }
 
 /// Enough lines or scopes within today to reach either cut, on either side
@@ -153,20 +157,27 @@ fn filtered(filter: Filter, row: Row) -> Bool {
   }
 }
 
-fn add(total: usage_hours.Total, row: Row) -> usage_hours.Total {
-  Total(
-    ..total,
-    calls: total.calls + row.calls,
-    input_tokens: total.input_tokens + row.input,
-    output_tokens: total.output_tokens + row.output,
-  )
+/// The calls, input and output of `rows`, the counts a row has.
+fn used(rows: List(Row)) -> #(Int, Int, Int) {
+  list.fold(rows, #(0, 0, 0), fn(total, row) {
+    #(total.0 + row.calls, total.1 + row.input, total.2 + row.output)
+  })
+}
+
+/// A provider without an account pool has no account.
+fn account(row: Row) -> Option(String) {
+  case row.account {
+    "" -> None
+    account -> Some(account)
+  }
 }
 
 /// The summary recomputed from the rows: the client's day of `now`, the days
 /// before it, every hour inside them, the filter on the days and lines, and the
 /// scopes from the whole window.
-fn model(case_: Case) -> usage_hours.Summary {
-  let Case(now_ms, days, offset_ms, rows, filter) = case_
+fn model(case_: Case) -> wire.UsageSummary {
+  let Case(now_ms, days, offset_minutes, rows, filter) = case_
+  let offset_ms = offset_minutes * 60_000
   let day_of = fn(ms) { int.floor_divide(ms + offset_ms, day_ms) |> unwrap }
   let today = day_of(now_ms)
   let first = today - days + 1
@@ -189,32 +200,50 @@ fn model(case_: Case) -> usage_hours.Summary {
   let day_list =
     list.map(int_range(days), fn(index) {
       let day = first + index
-      Day(
-        day * day_ms - offset_ms,
-        list.filter(counted, fn(row) { day_of(row.hour) == day })
-          |> list.fold(usage_hours.empty, add),
+      let #(calls, input_tokens, output_tokens) =
+        used(list.filter(counted, fn(row) { day_of(row.hour) == day }))
+      wire.UsageDay(
+        start: albedo_clock.format_rfc3339(day * day_ms - offset_ms),
+        calls:,
+        errors: 0,
+        input_tokens:,
+        cached_input_tokens: 0,
+        cache_creation_tokens: 0,
+        output_tokens:,
+        reasoning_tokens: 0,
       )
     })
   let lines =
-    list.fold(counted, dict.new(), fn(lines, row) {
-      dict.upsert(
-        lines,
-        #(row.profile, row.provider, row.account, row.model),
-        fn(total) { add(option.unwrap(total, usage_hours.empty), row) },
-      )
+    list.group(counted, fn(row) {
+      #(row.profile, row.provider, account(row), row.model)
     })
     |> dict.to_list
     |> list.map(fn(entry) {
-      let #(#(profile, provider, account, model), total) = entry
-      Line(profile, provider, account, model, total)
+      let #(#(profile, provider, account, model), rows) = entry
+      let #(calls, input_tokens, output_tokens) = used(rows)
+      wire.UsageLine(
+        profile:,
+        provider:,
+        account:,
+        model:,
+        calls:,
+        errors: 0,
+        input_tokens:,
+        cached_input_tokens: 0,
+        cache_creation_tokens: 0,
+        output_tokens:,
+        reasoning_tokens: 0,
+      )
     })
     |> list.sort(by_use)
   let scopes =
     window
-    |> list.map(fn(row) { Scope(row.provider, row.account) })
+    |> list.map(fn(row) { wire.UsageScope(row.provider, account(row)) })
     |> list.unique
     |> list.sort(by_scope)
-  Summary(
+  wire.UsageSummary(
+    generated_at: albedo_clock.format_rfc3339(now_ms),
+    utc_offset_minutes: offset_minutes,
     days: day_list,
     lines: list.take(lines, 100),
     scopes: list.take(scopes, 200),
@@ -228,20 +257,23 @@ fn unwrap(result: Result(Int, Nil)) -> Int {
   value
 }
 
-fn by_use(a: Line, b: Line) -> order.Order {
-  let used = fn(line: Line) {
-    line.total.input_tokens + line.total.output_tokens
-  }
+fn by_use(a: wire.UsageLine, b: wire.UsageLine) -> order.Order {
+  let used = fn(line: wire.UsageLine) { line.input_tokens + line.output_tokens }
   int.compare(used(b), used(a))
   |> order.break_tie(string.compare(a.profile, b.profile))
   |> order.break_tie(string.compare(a.provider, b.provider))
-  |> order.break_tie(string.compare(a.account, b.account))
+  |> order.break_tie(by_account(a.account, b.account))
   |> order.break_tie(string.compare(a.model, b.model))
 }
 
-fn by_scope(a: Scope, b: Scope) -> order.Order {
+/// No account sorts first, as the empty one the rows store does.
+fn by_account(a: Option(String), b: Option(String)) -> order.Order {
+  string.compare(option.unwrap(a, ""), option.unwrap(b, ""))
+}
+
+fn by_scope(a: wire.UsageScope, b: wire.UsageScope) -> order.Order {
   string.compare(a.provider, b.provider)
-  |> order.break_tie(string.compare(a.account, b.account))
+  |> order.break_tie(by_account(a.account, b.account))
 }
 
 // The property ----------------------------------------------------------------
@@ -281,7 +313,7 @@ fn check(ledger: store.Store, case_: Case) -> Nil {
     ledger,
     case_.now_ms,
     case_.days,
-    case_.offset_ms,
+    case_.offset_minutes,
     case_.filter,
   )
   |> should.equal(Ok(model(case_)))

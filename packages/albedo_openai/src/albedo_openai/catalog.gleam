@@ -1,5 +1,6 @@
 //// OpenAI-compatible /models lists. Providers retain their eligibility filters.
 
+import albedo_openai/generated/protocol as api
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/json
@@ -13,20 +14,16 @@ pub fn ids(
   body: BitArray,
   keep: fn(String) -> Bool,
 ) -> Result(List(String), String) {
-  use rows <- result.try(
-    case
-      json.parse_bits(body, decode.at(["data"], decode.list(decode.dynamic)))
-    {
-      Ok(rows) -> Ok(rows)
-      Error(json.UnableToDecode(_)) ->
-        Error("unexpected /models response shape")
-      Error(_) -> Error("invalid JSON from /models")
-    },
-  )
+  use rows <- result.try(case json.parse_bits(body, api.catalog_decoder()) {
+    Ok(catalog) -> Ok(catalog.data)
+    Error(json.UnableToDecode(_)) -> Error("unexpected /models response shape")
+    Error(_) -> Error("invalid JSON from /models")
+  })
   Ok(
     rows
     |> list.filter_map(fn(row) {
-      decode.run(row, decode.at(["id"], decode.string))
+      decode.run(row, api.model_id_decoder())
+      |> result.map(fn(model) { model.id })
     })
     |> list.filter(keep)
     |> list.sort(string.compare)
@@ -38,13 +35,17 @@ pub fn ids(
 /// OpenRouter and llama.cpp-style servers list them. Models without the field
 /// are left out, so an absent list never reads as text-only.
 pub fn input_modalities(body: BitArray) -> List(#(String, List(String))) {
-  modalities(body, "input_modalities")
+  rows(body, api.input_model_decoder(), fn(model) {
+    #(model.id, model.architecture.input_modalities)
+  })
 }
 
 /// What each model reports it produces under `architecture`; a chat model
 /// lists `text`. Models without the field are left out.
 pub fn output_modalities(body: BitArray) -> List(#(String, List(String))) {
-  modalities(body, "output_modalities")
+  rows(body, api.output_model_decoder(), fn(model) {
+    #(model.id, model.architecture.output_modalities)
+  })
 }
 
 /// The reasoning effort names each model reports at the row's top level, as
@@ -52,33 +53,23 @@ pub fn output_modalities(body: BitArray) -> List(#(String, List(String))) {
 /// without the field are left out, and entries that are not strings are
 /// skipped.
 pub fn efforts(body: BitArray) -> List(#(String, List(String))) {
-  let row = {
-    use id <- decode.field("id", decode.string)
-    use efforts <- decode.field("efforts", decode.list(decode.dynamic))
-    decode.success(#(
-      id,
-      list.filter_map(efforts, fn(value) {
-        decode.run(value, decode.string) |> result.replace_error(Nil)
-      }),
-    ))
-  }
-  json.parse_bits(body, decode.at(["data"], decode.list(decode.dynamic)))
-  |> result.unwrap([])
-  |> list.filter_map(fn(item) { decode.run(item, row) })
+  rows(body, api.efforts_decoder(), fn(model) {
+    #(model.id, list.filter_map(model.efforts, decode.run(_, decode.string)))
+  })
 }
 
-fn modalities(body: BitArray, field: String) -> List(#(String, List(String))) {
-  let row = {
-    use id <- decode.field("id", decode.string)
-    use modalities <- decode.subfield(
-      ["architecture", field],
-      decode.list(decode.string),
-    )
-    decode.success(#(id, modalities))
+fn rows(
+  body: BitArray,
+  decoder: decode.Decoder(a),
+  project: fn(a) -> b,
+) -> List(b) {
+  case json.parse_bits(body, api.catalog_decoder()) {
+    Error(_) -> []
+    Ok(catalog) ->
+      list.filter_map(catalog.data, fn(row) {
+        decode.run(row, decoder) |> result.map(project)
+      })
   }
-  json.parse_bits(body, decode.at(["data"], decode.list(decode.dynamic)))
-  |> result.unwrap([])
-  |> list.filter_map(fn(item) { decode.run(item, row) })
 }
 
 pub fn root(endpoint: String) -> String {

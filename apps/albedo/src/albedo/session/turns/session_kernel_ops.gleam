@@ -28,6 +28,7 @@ import albedo_protect
 import albedo_sdk/accounts as account_pools
 import albedo_sdk/family as families
 import albedo_sdk/storage
+import albedo_wire_router as router
 import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/list
@@ -398,10 +399,7 @@ pub fn upgraded_kernel(
   }
   let state =
     session_state.announce(state)
-    |> session_state.invalidate(
-      view.StaleSession,
-      "/sessions/" <> state.info.id,
-    )
+    |> session_state.invalidate(view.stale_session(state.info.id))
   list.each(parked, process.send(state.self, _))
   session_shared.answer(
     session_state.queue_start(state, signals.start_queued),
@@ -490,10 +488,7 @@ fn restart_now(
   actor.continue(
     session_state.kernel_stopped(state, None)
     |> session_state.announce
-    |> session_state.invalidate(
-      view.StaleSession,
-      "/sessions/" <> state.info.id,
-    ),
+    |> session_state.invalidate(view.stale_session(state.info.id)),
   )
 }
 
@@ -926,12 +921,12 @@ pub fn finish_rewind_history(
   {
     Error(error) -> session_shared.answer(state, reply, Error(error))
     Ok(rewound) -> {
-      let base = "/sessions/" <> state.info.id
+      let base = router.path(router.GetSession(state.info.id))
       bus.invalidate(
         [
-          "/sessions",
+          router.path(router.ListSessions),
           base,
-          base <> "/context",
+          router.path(router.GetContext(state.info.id)),
           base <> "/context-window",
         ],
         [state.info.id, archive_id],

@@ -281,22 +281,17 @@ func FuzzSessionResources(f *testing.F) {
 			switch b % 4 {
 			case 0:
 				u := urls[int(b/4)%len(urls)]
-				flags := (b / 4) % 8
-				ev := daemon.ResourceInvalidation{
-					URL:       u,
-					Session:   flags&1 != 0,
-					Catalog:   flags&2 != 0,
-					Extension: flags&4 != 0,
-				}
+				kinds := []string{"session", "catalog", "extension", "settings"}
+				ev := daemon.ResourceInvalidation{Kind: kinds[int(b/32)%len(kinds)], URL: u}
 				before := s.resources.pending
 				s.invalidateResources(ev)
 				want := before
 				switch {
-				case ev.Session && ev.URL == "/sessions/sess-1":
+				case ev.Kind == "session" && ev.URL == "/sessions/sess-1":
 					want |= titleResource
-				case ev.Catalog && ev.URL == "/sessions/sess-1/catalog":
+				case ev.Kind == "catalog" && ev.URL == "/sessions/sess-1/catalog":
 					want |= commandsResource
-				case ev.Extension && ev.URL == "/sessions/sess-1/acp-plan":
+				case ev.Kind == "extension" && ev.URL == "/sessions/sess-1/acp-plan":
 					want |= planResource
 				}
 				if s.resources.pending != want {

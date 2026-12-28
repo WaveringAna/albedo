@@ -813,7 +813,7 @@ func (m *Workspace) chatInput(msg tea.Msg) tea.Cmd {
 	if patch != nil && !m.UISaving {
 		m.UISaving = true
 		m.SettingsGen++
-		cmd = tea.Batch(cmd, m.patchUICmd("", *patch, m.SettingsGen))
+		cmd = tea.Batch(cmd, m.patchUICmd(*patch, m.SettingsGen))
 	}
 	return cmd
 }
@@ -1499,8 +1499,6 @@ func titleText(text string, limit int) string {
 }
 
 func pageTheme() terminalui.Chrome { return chrome.PageChrome() }
-
-type PageTone = daemon.PageTone
 
 const (
 	TonePlain   = daemon.TonePlain

@@ -9,16 +9,16 @@ import albedo_sdk/history
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/storage
 import albedo_wire/terminals as wire_terminals
+import albedo_wire/unreferenced as wire
+import albedo_wire_params as params
 import gleam/bit_array
 import gleam/bool
-import gleam/dynamic/decode
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/http/request
 import gleam/http/response
-import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{Some}
 import gleam/result
 import gleam/string
 import mist
@@ -41,14 +41,6 @@ type State {
   )
 }
 
-type Command {
-  Ping
-  Input(String)
-  Resize(Int, Int)
-  Signal(Int)
-  Restart(Int, Int)
-}
-
 fn valid_id(id: String) -> Result(String, sdk_http_api.Failure) {
   let size = string.code_unit_size(id)
   case size >= 1 && size <= 128 && !string.contains(id, "/") {
@@ -57,32 +49,15 @@ fn valid_id(id: String) -> Result(String, sdk_http_api.Failure) {
   }
 }
 
-fn int_param(
-  parameters: List(#(String, String)),
-  name: String,
-  default: Int,
-  low: Int,
-  high: Int,
-) -> Result(Int, sdk_http_api.Failure) {
-  case list.key_find(parameters, name) {
-    Error(_) -> Ok(default)
-    Ok(raw) ->
-      case int.parse(raw) {
-        Ok(value) if value >= low && value <= high -> Ok(value)
-        _ -> Error(sdk_http_api.invalid(name <> " is out of range"))
-      }
-  }
-}
-
 fn resolve_cwd(
   registry: Subject(Message),
-  parameters: List(#(String, String)),
+  query: params.AttachTerminalQuery,
 ) -> String {
-  case list.key_find(parameters, "cwd") {
-    Ok(cwd) if cwd != "" -> cwd
+  case query.cwd {
+    Some(cwd) if cwd != "" -> cwd
     _ ->
-      case list.key_find(parameters, "session_id") {
-        Ok(session_id) if session_id != "" ->
+      case query.session_id {
+        Some(session_id) ->
           case registry.host(registry) {
             Ok(host) ->
               case history.get(storage.host(runtime.ledger(host)), session_id) {
@@ -120,25 +95,24 @@ pub fn attach(
 ) -> response.Response(mist.ResponseData) {
   let prepared = {
     use id <- result.try(valid_id(id))
-    use parameters <- result.try(
-      sdk_http_api.parameters(req, [
-        "cwd",
-        "session_id",
-        "cols",
-        "rows",
-        "restart",
-        "shell",
-      ]),
+    use query <- result.try(
+      sdk_http_api.decode_query_request(req, fn(pairs) {
+        // Older clients also spell the restart flag as 1.
+        list.map(pairs, fn(pair) {
+          case pair {
+            #("restart", "1") -> #("restart", "true")
+            _ -> pair
+          }
+        })
+        |> params.decode_attach_terminal_query
+      }),
     )
-    use cols <- result.try(int_param(parameters, "cols", 80, 2, 500))
-    use rows <- result.try(int_param(parameters, "rows", 24, 1, 200))
     use _ <- result.try(require_websocket_upgrade(req))
-    let restart = case list.key_find(parameters, "restart") {
-      Ok("1") | Ok("true") -> True
-      _ -> False
-    }
-    let cwd = resolve_cwd(registry, parameters)
-    let shell = list.key_find(parameters, "shell") |> result.unwrap("")
+    let cols = option.unwrap(query.cols, 80)
+    let rows = option.unwrap(query.rows, 24)
+    let restart = option.unwrap(query.restart, False)
+    let cwd = resolve_cwd(registry, query)
+    let shell = option.unwrap(query.shell, "")
     Ok(#(id, cwd, shell, cols, rows, restart))
   }
   case prepared {
@@ -165,14 +139,9 @@ pub fn attach(
   }
 }
 
-pub fn delete(
-  id: String,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
+pub fn delete(id: String) -> response.Response(mist.ResponseData) {
   let outcome = {
     use id <- result.try(valid_id(id))
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.empty_body(req))
     terminals.close(id)
     Ok(sdk_http_api.reply(
       200,
@@ -233,60 +202,32 @@ fn send_ready(
   }
 }
 
-fn parse_signal(name: String) -> Option(Int) {
-  case name {
-    "SIGHUP" | "HUP" -> Some(1)
-    "SIGINT" | "INT" -> Some(2)
-    "SIGQUIT" | "QUIT" -> Some(3)
-    "SIGKILL" | "KILL" -> Some(9)
-    "SIGTERM" | "TERM" -> Some(15)
-    _ -> None
+fn signal_number(signal: wire.TerminalCommandSignalSignal) -> Int {
+  case signal {
+    wire.TerminalCommandSignalSignalSIGHUP
+    | wire.TerminalCommandSignalSignalHUP -> 1
+    wire.TerminalCommandSignalSignalSIGINT
+    | wire.TerminalCommandSignalSignalINT -> 2
+    wire.TerminalCommandSignalSignalSIGQUIT
+    | wire.TerminalCommandSignalSignalQUIT -> 3
+    wire.TerminalCommandSignalSignalSIGKILL
+    | wire.TerminalCommandSignalSignalKILL -> 9
+    wire.TerminalCommandSignalSignalSIGTERM
+    | wire.TerminalCommandSignalSignalTERM -> 15
   }
 }
 
-fn command_decoder() -> decode.Decoder(Command) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "ping" -> sdk_http_api.object(["type"], decode.success(Ping))
-    "input" ->
-      sdk_http_api.object(["type", "data"], {
-        use data <- decode.field("data", decode.string)
-        decode.success(Input(data))
-      })
-    "resize" ->
-      sdk_http_api.object(["type", "cols", "rows"], {
-        use cols <- decode.field("cols", decode.int)
-        use rows <- decode.field("rows", decode.int)
-        decode.success(Resize(cols, rows))
-      })
-    "signal" ->
-      sdk_http_api.object(["type", "signal"], {
-        use sig_name <- decode.field("signal", decode.string)
-        case parse_signal(sig_name) {
-          Some(sig) -> decode.success(Signal(sig))
-          None -> decode.failure(Ping, "supported signal")
-        }
-      })
-    "restart" ->
-      sdk_http_api.object(["type", "cols", "rows"], {
-        use cols <- decode.optional_field("cols", 80, decode.int)
-        use rows <- decode.optional_field("rows", 24, decode.int)
-        decode.success(Restart(cols, rows))
-      })
-    _ -> decode.failure(Ping, "terminal command")
-  }
-}
-
-fn parse_command(text: String) -> Result(Command, sdk_http_api.Failure) {
+/// The command a text frame names, or the refusal to send back for it.
+/// Internal: public for terminal_command_test.
+@internal
+pub fn parse_command(
+  text: String,
+) -> Result(wire.TerminalCommand, sdk_http_api.Failure) {
   use <- bool.guard(
     when: string.code_unit_size(text) > command_limit,
     return: Error(sdk_http_api.invalid("terminal command exceeds 64 KiB")),
   )
-  sdk_http_api.decode_json(
-    bit_array.from_string(text),
-    ["type", "data", "cols", "rows", "signal"],
-    command_decoder(),
-  )
+  sdk_http_api.json_value(text, wire.terminal_command_decoder())
 }
 
 fn handle(
@@ -388,26 +329,32 @@ fn handle_text(
   connection: mist.WebsocketConnection,
 ) -> mist.Next(State, Event) {
   case parse_command(text) {
-    Ok(Ping) ->
+    Ok(wire.TerminalCommandPing) ->
       case
         send_json(connection, json.object([#("type", json.string("pong"))]))
       {
         Ok(_) -> mist.continue(state)
         Error(_) -> mist.stop()
       }
-    Ok(Input(data)) -> {
+    Ok(wire.TerminalCommandInput(data:)) -> {
       terminals.input(state.id, bit_array.from_string(data))
       mist.continue(state)
     }
-    Ok(Resize(cols, rows)) -> {
+    Ok(wire.TerminalCommandResize(cols:, rows:)) -> {
       terminals.resize(state.id, cols, rows)
       mist.continue(state)
     }
-    Ok(Signal(sig)) -> {
-      terminals.signal(state.id, sig)
+    Ok(wire.TerminalCommandSignal(signal:)) -> {
+      terminals.signal(state.id, signal_number(signal))
       mist.continue(state)
     }
-    Ok(Restart(cols, rows)) -> handle_restart(state, cols, rows, connection)
+    Ok(wire.TerminalCommandRestart(cols:, rows:)) ->
+      handle_restart(
+        state,
+        option.unwrap(cols, 80),
+        option.unwrap(rows, 24),
+        connection,
+      )
     Error(failure) -> {
       let _sent =
         send_json(

@@ -6,14 +6,20 @@ import albedo/http/iroh/iroh_relay
 import albedo/http/iroh/pairing
 import albedo/platform/refusal
 import albedo/records/storage/iroh_grants
+import albedo_bytes/scalars
 import albedo_clock
 import albedo_sdk/http_api
+import albedo_wire
 import albedo_wire/server as wire_server
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
+import gleam/dict
+import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
-import gleam/http.{type Method, Delete, Get, Patch, Post}
+import gleam/http.{type Method}
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
 import gleam/list
@@ -60,22 +66,21 @@ pub opaque type Operation {
 }
 
 pub fn operation(method: Method, path: List(String)) -> Operation {
-  case method, path {
-    Post, ["server", "iroh", "invitations"] -> Invite
-    Get, ["server", "iroh", "browsers"] -> ListBrowsers
-    Patch, ["server", "iroh", "browsers", id] -> RenameBrowser(id)
-    Post, ["server", "iroh", "browsers", id, "connected"] ->
-      BrowserConnected(id)
-    Delete, ["server", "iroh", "browsers", id] -> RevokeBrowser(id)
-    Delete, ["server", "iroh"] -> Disable
-    Patch, ["server", "iroh"] -> Configure
-    Post, ["server", "iroh", "moves"] -> PrepareMove
-    Post, ["server", "iroh", "moves", token] -> ConfirmMove(token)
-    Post, ["server", "iroh", "ready"] -> CompanionReady
-    Post, ["server", "iroh", "redeem"] -> Redeem
-    Get, ["server", "iroh", "browsers", id] -> CheckBrowser(id)
-    Post, ["server", "iroh", "delivered", stream] -> Delivered(stream)
-    _, _ -> Unknown
+  case router.route(http.method_to_string(method), path) {
+    Ok(router.CreatePairingInvitation) -> Invite
+    Ok(router.ListPairedBrowsers) -> ListBrowsers
+    Ok(router.RenamePairedBrowser(id)) -> RenameBrowser(id)
+    Ok(router.RecordPairedBrowserConnection(id)) -> BrowserConnected(id)
+    Ok(router.RevokePairedBrowser(id)) -> RevokeBrowser(id)
+    Ok(router.DisablePairing) -> Disable
+    Ok(router.ConfigurePairing) -> Configure
+    Ok(router.PreparePairingRelayMove) -> PrepareMove
+    Ok(router.ConfirmPairingRelayMove(token)) -> ConfirmMove(token)
+    Ok(router.RegisterIrohCompanion) -> CompanionReady
+    Ok(router.RedeemPairingInvitation) -> Redeem
+    Ok(router.CheckPairedBrowser(id)) -> CheckBrowser(id)
+    Ok(router.ConfirmIrohDelivery(stream)) -> Delivered(stream)
+    _ -> Unknown
   }
 }
 
@@ -237,24 +242,36 @@ pub fn handle_measuring(
       Ok(http_api.no_content())
     }
     CompanionReady -> {
-      use endpoint <- result.try(http_api.body(
+      use submitted <- result.try(http_api.schema_body(
         req,
-        ["endpoint_id", "relay"],
-        endpoint_decoder(),
+        wire_server.iroh_endpoint_decoder(),
       ))
-      use _ <- result.try(validate_id(endpoint.id))
+      // The relay goes into invitations, whose reader accepts only an origin,
+      // in the spelling the pairing addresses use, which clients compare with.
+      use origin <- result.try(
+        pairing.relay_origin(submitted.relay)
+        |> result.replace_error(http_api.invalid(
+          "request fields have invalid values",
+        )),
+      )
+      let endpoint = pairing.Endpoint(submitted.endpoint_id, origin)
       use _ <- result.try(call(owner, iroh.Ready(bearer(req), endpoint, _)))
       Ok(http_api.no_content())
     }
     Redeem -> {
-      use #(code, signer, name) <- result.try(http_api.body(
+      use submitted <- result.try(http_api.schema_body(
         req,
-        ["code", "signer_id", "name"],
-        redeem_decoder(),
+        wire_server.iroh_redemption_decoder(),
       ))
-      use _ <- result.try(validate_id(signer))
+      use name <- result.try(require_browser_name(submitted.name))
       use _ <- result.try(
-        call(owner, iroh.Redeem(bearer(req), code, signer, name, _)),
+        call(owner, iroh.Redeem(
+          bearer(req),
+          submitted.code,
+          submitted.signer_id,
+          name,
+          _,
+        )),
       )
       Ok(http_api.no_content())
     }
@@ -281,27 +298,20 @@ fn invite_browser(
   // The invitation's deadline counts from here, so it covers the web
   // address check below.
   let started = albedo_clock.monotonic_ms()
-  use #(name, web_url) <- result.try(
-    http_api.body(req, ["name", "web_url"], {
-      use name <- decode.optional_field(
-        "name",
-        None,
-        decode.map(browser_name_decoder(), Some),
-      )
-      use web_url <- decode.optional_field(
-        "web_url",
-        None,
-        decode.map(http_api.bounded_string(address_chars, True), Some),
-      )
-      decode.success(#(name, web_url))
-    }),
-  )
+  use submitted <- result.try(http_api.schema_body(
+    req,
+    with_normalized_urls(["web_url"], wire_server.iroh_invite_request_decoder()),
+  ))
+  use name <- result.try(case submitted.name {
+    None -> Ok(None)
+    Some(raw) -> require_browser_name(raw) |> result.map(Some)
+  })
   // A web address for this invitation only. It is checked before the
   // invitation is made, because a new invitation replaces the open one.
-  use web_url <- result.try(case web_url {
+  use web_url <- result.try(case submitted.web_url {
     None -> Ok(None)
     Some(value) ->
-      web_policy(string.trim(value))
+      web_policy(value)
       |> result.try(helper_web_address)
       |> result.map(Some)
   })
@@ -362,13 +372,15 @@ fn configure_pairing(
   req: Request(BitArray),
   nearest: fn() -> option.Option(String),
 ) -> Result(Response(ResponseData), http_api.Failure) {
-  use #(web_url, relay) <- result.try(
-    http_api.body(req, ["web_url", "relay"], {
-      use web_url <- decode.optional_field("web_url", pairing.Keep, change())
-      use relay <- decode.optional_field("relay", pairing.Keep, change())
-      decode.success(#(web_url, relay))
-    }),
-  )
+  use submitted <- result.try(http_api.schema_body(
+    req,
+    with_normalized_urls(
+      ["web_url", "relay"],
+      wire_server.iroh_address_patch_decoder(),
+    ),
+  ))
+  let web_url = patch_change(submitted.web_url)
+  let relay = patch_change(submitted.relay)
   use web_url <- result.try(case web_url {
     pairing.Set(value) -> web_policy(value) |> result.map(pairing.Set)
     pairing.Keep | pairing.Reset | pairing.Remeasured(_) -> Ok(web_url)
@@ -376,7 +388,8 @@ fn configure_pairing(
   use #(observed, relay) <- result.try(relay_request(
     owner,
     caller,
-    req,
+    http_api.decode_headers(req, params.decode_configure_pairing_headers)
+      |> result.map(fn(headers) { headers.if_match }),
     relay,
     nearest,
   ))
@@ -397,16 +410,22 @@ fn prepare_relay_move(
   nearest: fn() -> option.Option(String),
 ) -> Result(Response(ResponseData), http_api.Failure) {
   use _ <- result.try(paired_only(caller))
-  use relay <- result.try(
-    http_api.body(req, ["relay"], {
-      use relay <- decode.field("relay", change())
-      decode.success(relay)
-    }),
-  )
+  use submitted <- result.try(http_api.schema_body(
+    req,
+    with_normalized_urls(["relay"], wire_server.iroh_move_request_decoder()),
+  ))
+  let relay = case submitted.relay {
+    Some(value) -> pairing.Set(value)
+    None -> pairing.Reset
+  }
   use #(observed, relay) <- result.try(relay_request(
     owner,
     caller,
-    req,
+    http_api.decode_headers(
+      req,
+      params.decode_prepare_pairing_relay_move_headers,
+    )
+      |> result.map(fn(headers) { headers.if_match }),
     relay,
     nearest,
   ))
@@ -435,12 +454,11 @@ fn rename_browser(
   id: String,
 ) -> Result(Response(ResponseData), http_api.Failure) {
   use _ <- result.try(validate_id(id))
-  use name <- result.try(
-    http_api.body(req, ["name"], {
-      use name <- decode.field("name", browser_name_decoder())
-      decode.success(name)
-    }),
-  )
+  use submitted <- result.try(http_api.schema_body(
+    req,
+    wire_server.iroh_rename_request_decoder(),
+  ))
+  use name <- result.try(require_browser_name(submitted.name))
   use found <- result.try(call(owner, iroh.Rename(caller, id, name, _)))
   case found {
     True -> Ok(http_api.no_content())
@@ -465,11 +483,6 @@ fn paired_only(caller: Caller) -> Result(Nil, http_api.Failure) {
         "Only a paired app moves the relay this way. Change it with PATCH /server/iroh.",
       ))
   }
-}
-
-fn if_match(req: Request(body)) -> Result(String, http_api.Failure) {
-  request.get_header(req, "if-match")
-  |> result.replace_error(refusal.failure(refusal.IrohPreconditionRequired))
 }
 
 fn ingress_failure(reason: refusal.Refusal) -> Response(ResponseData) {
@@ -521,14 +534,51 @@ fn wire_relay_source(
 }
 
 /// JSON null returns an address to its default.
-fn change() -> decode.Decoder(pairing.Change) {
-  decode.optional(http_api.bounded_string(address_chars, True))
-  |> decode.map(fn(value) {
-    case value {
-      Some(value) -> pairing.Set(string.trim(value))
-      None -> pairing.Reset
-    }
-  })
+fn patch_change(value: albedo_wire.Patch(String)) -> pairing.Change {
+  case value {
+    albedo_wire.Keep -> pairing.Keep
+    albedo_wire.Clear -> pairing.Reset
+    albedo_wire.Set(address) -> pairing.Set(address)
+  }
+}
+
+/// Clients may send mixed-case URL schemes or surrounding whitespace before
+/// `pairing.web_address` / `pairing.relay_origin` canonicalise them. Normalise
+/// only those spellings within the 512-character limit so the generated schema
+/// patterns (`^https?://`, `^https://`) accept the same valid inputs.
+fn with_normalized_urls(
+  keys: List(String),
+  decoder: decode.Decoder(a),
+) -> decode.Decoder(a) {
+  use raw <- decode.then(decode.dynamic)
+  let normalized = case
+    decode.run(raw, decode.dict(decode.string, decode.dynamic))
+  {
+    Ok(fields) ->
+      dict.map_values(fields, fn(key, value) {
+        case list.contains(keys, key), decode.run(value, decode.string) {
+          True, Ok(text) -> dynamic.string(normalize_url_prefix(text))
+          _, _ -> value
+        }
+      })
+      |> dict.to_list
+      |> list.map(fn(entry) { #(dynamic.string(entry.0), entry.1) })
+      |> dynamic.properties
+    Error(_) -> raw
+  }
+  case decode.run(normalized, decoder) {
+    Ok(value) -> decode.success(value)
+    Error(_) -> decoder
+  }
+}
+
+fn normalize_url_prefix(raw: String) -> String {
+  use <- bool.guard(scalars.length(raw) > address_chars, raw)
+  let trimmed = string.trim(raw)
+  case string.split_once(trimmed, "://") {
+    Ok(#(scheme, rest)) -> string.lowercase(scheme) <> "://" <> rest
+    Error(Nil) -> trimmed
+  }
 }
 
 /// The `If-Match` tag of a request that changes the relay, and the change
@@ -540,7 +590,7 @@ fn change() -> decode.Decoder(pairing.Change) {
 fn relay_request(
   owner: Subject(Message),
   caller: Caller,
-  req: Request(body),
+  validator: Result(String, http_api.Failure),
   relay: pairing.Change,
   nearest: fn() -> option.Option(String),
 ) -> Result(#(String, pairing.Change), http_api.Failure) {
@@ -553,7 +603,15 @@ fn relay_request(
       ))
     pairing.Keep | pairing.Reset | pairing.Remeasured(_) -> Ok(relay)
   })
-  use observed <- result.try(if_match(req))
+  use observed <- result.try(
+    validator
+    |> result.map_error(fn(failure) {
+      case failure.status {
+        428 -> refusal.failure(refusal.IrohPreconditionRequired)
+        _ -> failure
+      }
+    }),
+  )
   use listing <- result.try(call(owner, iroh.ListBrowsers(caller, _)))
   use <- bool.guard(
     observed != pairing.addresses_tag(listing.addresses),
@@ -633,21 +691,6 @@ fn helper_unavailable(checked: String) -> http_api.Failure {
   refusal.failure(refusal.IrohUnavailable(checked))
 }
 
-fn endpoint_decoder() -> decode.Decoder(pairing.Endpoint) {
-  use id <- decode.field("endpoint_id", http_api.bounded_string(64, True))
-  use relay <- decode.field(
-    "relay",
-    http_api.bounded_string(address_chars, True),
-  )
-  // The relay goes into invitations, whose reader accepts only an origin,
-  // in the spelling the pairing addresses use, which clients compare with.
-  case pairing.relay_origin(relay) {
-    Ok(origin) -> decode.success(pairing.Endpoint(id, origin))
-    Error(Nil) ->
-      decode.failure(pairing.Endpoint(id, relay), "HTTPS relay origin")
-  }
-}
-
 /// The name a paired app is shown under: `raw` without surrounding
 /// whitespace, accepted when that is 1 to `name_bytes` UTF-8 bytes with no
 /// C0 control, DEL, or C1 control character. Other characters, such as bidirectional
@@ -667,17 +710,7 @@ pub fn browser_name(raw: String) -> Result(String, Nil) {
   }
 }
 
-fn browser_name_decoder() -> decode.Decoder(String) {
-  use raw <- decode.then(decode.string)
-  case browser_name(raw) {
-    Ok(name) -> decode.success(name)
-    Error(Nil) -> decode.failure(raw, "browser name")
-  }
-}
-
-fn redeem_decoder() -> decode.Decoder(#(String, String, String)) {
-  use code <- decode.field("code", http_api.bounded_string(43, True))
-  use id <- decode.field("signer_id", http_api.bounded_string(64, True))
-  use name <- decode.field("name", browser_name_decoder())
-  decode.success(#(code, id, name))
+fn require_browser_name(raw: String) -> Result(String, http_api.Failure) {
+  browser_name(raw)
+  |> result.replace_error(http_api.invalid("request fields have invalid values"))
 }

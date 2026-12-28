@@ -146,8 +146,14 @@ checking every 500 ms, so a snapshot never holds partial counts. Then it counts
 the transcript rows, builds the report, and reads every transcript row in `seq`
 order, 256 at a time with a 2 ms pause between reads. It decodes the assistant
 text of rows of the year that are no older than their session. Tool results are
-skipped undecoded by their packed `tool_output` tag. A snapshot that no longer
-decodes reads as none and is computed again.
+skipped undecoded by their packed `tool_output` tag.
+
+[The snapshot owner](../apps/albedo/src/albedo/records/usage/wrapped.gleam)
+checks both the report and the tally with the generated `albedo_wire/usage`
+codecs ([wire generator](../packages/albedo_wire/generate.sh)) before saving
+them. Both must decode for a snapshot to be ready. Completed reports from before
+`progress` was added read with null progress. An unreadable pair follows the
+same claim and retry rules as a missing snapshot.
 
 While the status is `computing`, `progress` says what the job waits on:
 `gathering` with the backfill's rows while the backfill runs, then `counting`

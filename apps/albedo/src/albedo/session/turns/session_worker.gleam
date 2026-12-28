@@ -39,6 +39,7 @@ import albedo_sdk/extension
 import albedo_sdk/session_info
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_wire/sessions as wire
 import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/list
@@ -560,7 +561,12 @@ pub fn handle_admit_compaction(
           operations.admit_compaction_in(
             db,
             request,
-            compaction_action.receipt(id, state.info.id, "running", None),
+            compaction_action.receipt(
+              id,
+              state.info.id,
+              wire.CompactionReceiptStateRunning,
+              None,
+            ),
             family.open_in(_, request.target),
           )
         })
@@ -631,7 +637,7 @@ fn compact(
         session_state.composition(state),
         runtime.compaction_name,
       ),
-      state: "failed",
+      state: wire.CompactionResultStateFailed,
       observation: None,
       failure: None,
     )
@@ -755,18 +761,20 @@ fn apply_compaction_strategy(
       let state = case outcome {
         Error(_) -> state
         Ok(_) -> {
-          let base = "/sessions/" <> state.info.id
+          let configuration = view.stale_configuration(state.info.id)
+          let catalog = view.stale_catalog(state.info.id)
           bus.invalidate(
-            [base, base <> "/configuration", base <> "/catalog"],
+            [
+              view.stale_session(state.info.id).url,
+              configuration.url,
+              catalog.url,
+            ],
             [state.info.id],
             False,
           )
           state
-          |> session_state.invalidate(
-            view.StaleSettings,
-            base <> "/configuration",
-          )
-          |> session_state.invalidate(view.StaleCatalog, base <> "/catalog")
+          |> session_state.invalidate(configuration)
+          |> session_state.invalidate(catalog)
         }
       }
       #(state, result.replace(outcome, Nil))
@@ -807,9 +815,9 @@ pub fn report_finished_compaction(
           turn.CompactionReport(
             ..report,
             state: case failure, report.observation {
-              Some(_), _ -> "failed"
-              None, Some(_) -> "compacted"
-              None, None -> "unchanged"
+              Some(_), _ -> wire.CompactionResultStateFailed
+              None, Some(_) -> wire.CompactionResultStateCompacted
+              None, None -> wire.CompactionResultStateUnchanged
             },
             failure: failure,
           ),
@@ -835,23 +843,26 @@ pub fn finish_compaction(
       state
     }
     Some(id) -> {
-      let #(status, report) = case outcome {
-        Ok(report) -> #("completed", Some(report))
-        Error(error) -> #(
-          "completed",
-          Some(turn.CompactionReport(
+      let report = case outcome {
+        Ok(report) -> report
+        Error(error) ->
+          turn.CompactionReport(
             selection_applied: False,
             effective_strategy: None,
-            state: "failed",
+            state: wire.CompactionResultStateFailed,
             observation: None,
             failure: Some(refusal.explain(error)),
-          )),
-        )
+          )
       }
       persist_compaction(
         state,
         id,
-        compaction_action.receipt(id, state.info.id, status, report),
+        compaction_action.receipt(
+          id,
+          state.info.id,
+          wire.CompactionReceiptStateCompleted,
+          Some(report),
+        ),
         on_persist,
       )
     }
@@ -875,10 +886,7 @@ pub fn persist_compaction(
     Ok(_) ->
       session_state.emit(
         state,
-        view.Invalidate(
-          view.StaleCompaction,
-          "/sessions/" <> state.info.id <> "/compactions/" <> id,
-        ),
+        view.Invalidate(view.stale_compaction(state.info.id, id)),
       )
     Error(_) -> {
       let _timer =

@@ -5,6 +5,7 @@
 import albedo_anthropic/refusal
 import albedo_anthropic/request as messages
 import albedo_anthropic/stream as messages_stream
+import albedo_ext_bedrock/generated/unreferenced as sub
 import albedo_model.{type Error, type Request, InvalidRequest} as types
 import albedo_model/cost
 import albedo_openai
@@ -138,20 +139,14 @@ pub fn count_input(request: Request) -> Result(json.Json, Error) {
       #("max_tokens", json.int(max_tokens)),
       ..fields
     ])
-  json.object([
-    #(
-      "invokeModel",
-      json.object([
-        #(
-          "body",
-          json.string(bit_array.base64_encode(
-            bit_array.from_string(json.to_string(body)),
-            True,
-          )),
-        ),
-      ]),
+  sub.encode_invoke_model_count_input(
+    sub.InvokeModelCountInput(
+      invoke_model: sub.InvokeModelCountBody(body: bit_array.base64_encode(
+        bit_array.from_string(json.to_string(body)),
+        True,
+      )),
     ),
-  ])
+  )
 }
 
 /// `(host, region, service)` from a configured `baseUrl`. The SigV4

@@ -165,7 +165,7 @@ func (tail *agentTail) newest(trimNewlines bool) iter.Seq[tailLine] {
 // setCode replaces the preview window supplied by the daemon.
 func (tail *agentTail) setCode(code *daemon.ToolCodePreview) {
 	*tail = agentTail{}
-	if code != nil {
+	if code != nil && *code != (daemon.ToolCodePreview{}) {
 		tail.write(strings.ReplaceAll(code.Text, "\t", "    "), tailCode)
 	}
 }

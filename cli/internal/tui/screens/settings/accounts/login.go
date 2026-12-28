@@ -328,7 +328,7 @@ func (m *Model) applySignInsLoaded(msg signInsLoadedMsg) {
 			// cursor starts on the first account instead.
 			m.ChoosePicker = loginPick{}
 		}
-		m.SignIns = msg.Listed.Logins
+		m.SignIns = msg.Listed.Providers
 		m.Accounts = msg.Listed.Accounts
 		m.loaded = true
 	}

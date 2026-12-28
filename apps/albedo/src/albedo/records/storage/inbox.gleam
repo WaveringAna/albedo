@@ -332,7 +332,7 @@ fn item(row: mail.Waiting) -> queue.Item {
   let text = scalars.take(submission.display, preview_scalars)
   queue.Item(
     id: row.letter.id,
-    kind: mail_value.kind_name(row.letter.kind),
+    kind: queue.kind(row.letter.kind),
     source: submitted.source_name(submission.source),
     from: row.letter.sender_name,
     sender: row.letter.sender,

@@ -126,7 +126,7 @@ func (m *Picker) changeExtensionCmd(name, scope string, enabled bool, gen int) t
 		if conn == nil {
 			return extensionToggledMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
 		}
-		body := daemon.ExtensionSelectionRequest{Name: name, Scope: scope, ETag: etag}
+		body := daemon.CapabilitySelectionRequest{Name: name, Scope: scope, ETag: etag}
 		if scope != "inherit" {
 			body.Enabled = &enabled
 		}
@@ -156,7 +156,7 @@ func (m *Picker) extensionETag(name, scope string) string {
 }
 
 func reloadSessionExtensionNotice(ctx context.Context, conn *daemon.Connection, sessionID string) (string, bool) {
-	reloaded, reloadErr := daemon.ReloadSession(ctx, conn, sessionID, daemon.ReloadRequest{Target: "session"})
+	reloaded, reloadErr := daemon.ReloadSession(ctx, conn, sessionID, daemon.ReloadRequest{Target: new("session")})
 	switch {
 	case reloadErr != nil:
 		if _, uncertain := errors.AsType[*daemon.UncertainOutcomeError](reloadErr); uncertain {

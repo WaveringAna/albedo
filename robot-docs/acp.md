@@ -160,6 +160,13 @@ A compaction becomes one `compaction_update` (`completed` with the summary or
 and stream sequence so a restarted actor does not reuse a boundary, while a
 replayed row uses its durable entry.
 
+The daemon's [input reader](../apps/albedo/src/albedo/http/http_api.gleam) uses
+[generated decoders](../packages/albedo_wire/README.md) for ACP text, resource
+links and embedded resource contents. Preserve annotations and metadata as
+opaque JSON, including explicit nulls. They contribute to the stored input
+identity. Check image support after looking up the input ID so that retrying an
+unsupported image returns the original refusal.
+
 A leading skill slash command activates the skill with the remaining prompt as
 its arguments, and ordinary ACP text supports the same `$name` skill mentions as
 native chat. Resource link metadata does not trigger mentions. See
@@ -197,7 +204,12 @@ these local commands, since none has a durable user-message receipt.
 [`validation.go`](../cli/internal/acp/validation.go) translates editor block
 fields to the daemon request.
 [`http_api.gleam`](../apps/albedo/src/albedo/http/http_api.gleam) checks the
-request shape, and
+block shape, field sizes, image count, resource links and base64 resource blobs.
+[Input admission](../apps/albedo/src/albedo/http/sessions/http_session_inputs.gleam)
+checks for a [stored decision](operations.md#ownership-and-atomicity) before
+validating the images. Applying the full input schema before this lookup would
+prevent a retry from returning the original refusal.
+
 [`acp.gleam`](../apps/albedo/src/albedo/assembly/acp/acp.gleam) renders the
 model and display text separately. Resource links remain references. The daemon
 uses an embedded resource's supplied `text` or base64 `blob` as model context,

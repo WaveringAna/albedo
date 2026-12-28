@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/testutil"
 	"albedo/cli/internal/webui"
 
@@ -36,7 +37,7 @@ func proxyExtension(t *testing.T, session string, enabled bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := daemon.SelectExtension(context.Background(), conn(t), session, daemon.ExtensionSelectionRequest{Name: "proxy", Scope: "global", ETag: settings.ETags["extensions"], Enabled: &enabled}); err != nil {
+	if _, err := daemon.SelectExtension(context.Background(), conn(t), session, daemon.CapabilitySelectionRequest{Name: "proxy", Scope: "global", ETag: settings.ETags["extensions"], Enabled: &enabled}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -225,7 +226,7 @@ func TestProxySaveUsesOwnNetworksAndForgetsThem(t *testing.T) {
 		t.Fatal(err)
 	}
 	webNetworks := []string{"192.0.2.0/24"}
-	if err = daemon.SaveWebAllow(t.Context(), conn(t), settings.UI.ETag, webNetworks); err != nil {
+	if _, err = daemon.PatchUI(t.Context(), conn(t), settings.UI.ETag, protocol.UISettingsPatch{WebAllow: protocol.SetPatch(webNetworks)}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -235,14 +236,8 @@ func TestProxySaveUsesOwnNetworksAndForgetsThem(t *testing.T) {
 		if cleanupErr != nil {
 			t.Fatal(cleanupErr)
 		}
-		if cleanupErr = daemon.SaveProxyAllow(ctx, conn(t), current.UI.ETag, settings.UI.ProxyAllow); cleanupErr != nil {
-			t.Fatal(cleanupErr)
-		}
-		current, cleanupErr = daemon.GetSettings(ctx, conn(t))
-		if cleanupErr != nil {
-			t.Fatal(cleanupErr)
-		}
-		if cleanupErr = daemon.SaveWebAllow(ctx, conn(t), current.UI.ETag, settings.UI.WebAllow); cleanupErr != nil {
+		restore := protocol.UISettingsPatch{ProxyAllow: protocol.SetPatch(settings.UI.ProxyAllow), WebAllow: protocol.SetPatch(settings.UI.WebAllow)}
+		if _, cleanupErr = daemon.PatchUI(ctx, conn(t), current.UI.ETag, restore); cleanupErr != nil {
 			t.Fatal(cleanupErr)
 		}
 		proxyExtension(t, session, false)

@@ -8,7 +8,8 @@ import albedo_sdk/migration
 import albedo_sdk/page
 import albedo_sdk/service as http_service
 import albedo_sdk/storage
-import gleam/http
+import albedo_wire/common
+import albedo_wire_operations as ops
 import gleam/int
 import gleam/json
 import gleam/list
@@ -33,13 +34,8 @@ pub fn extension() -> extension.Extension {
           client_api.Read,
           [],
           client_api.Operation(
-            ..client_api.operation_defaults(
-              "listSchedule",
-              http.Get,
-              "/extensions/schedule/jobs",
-              200,
-            ),
-            query: [#("session_id", client_api.Session("/id"))],
+            ..client_api.operation(ops.op_list_schedule),
+            query: [#("session_id", common.BindingSession("/id"))],
           ),
         ),
       ]),
@@ -50,7 +46,7 @@ pub fn extension() -> extension.Extension {
         migration.Additive,
         revision_sql.add_schedule_columns,
       )),
-      extension.ServicePlugin(http_service.routes(65_536, service.routes)),
+      extension.ServicePlugin(http_service.routes(65_536, service.routes())),
       extension.SchedulePlugin(due),
       extension.CommandPlugin([command()]),
     ],
@@ -105,7 +101,7 @@ fn command() -> command.Command(command.Invocation) {
           use id <- result.try(parse_id(details))
           use deleted <- result.try(ledger.delete(db, session, id))
           case deleted {
-            True -> invalidate_job(context, session, id)
+            True -> service.invalidate_job(context.invalidate, session, id)
             False -> Nil
           }
           Ok(json.object([#("deleted", json.bool(deleted))]))
@@ -119,7 +115,7 @@ fn command() -> command.Command(command.Invocation) {
             ledger.save(db, session, None, kind, prompt, delay, every)
             |> result.map_error(ledger.error_text),
           )
-          invalidate_job(context, session, job.id)
+          service.invalidate_job(context.invalidate, session, job.id)
           Ok(ledger.to_json(job))
         }
         "edit" -> {
@@ -136,28 +132,13 @@ fn command() -> command.Command(command.Invocation) {
             ledger.save(db, session, Some(id), kind, prompt, delay, every)
             |> result.map_error(ledger.error_text),
           )
-          invalidate_job(context, session, job.id)
+          service.invalidate_job(context.invalidate, session, job.id)
           Ok(ledger.to_json(job))
         }
         _ -> Error("use list, add, heartbeat, edit, or delete")
       })
       Ok(Data(value))
     },
-  )
-}
-
-fn invalidate_job(
-  context: command.Invocation,
-  session: String,
-  id: Int,
-) -> Nil {
-  context.invalidate(
-    [
-      "/extensions/schedule/jobs/" <> int.to_string(id),
-      service.resource_url(session, ""),
-    ],
-    [session],
-    False,
   )
 }
 

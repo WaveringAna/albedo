@@ -91,7 +91,7 @@ func TestGetSettingsPropagatesMCPOAuth(t *testing.T) {
 	if settings.MCP["hosted"].OAuth == nil || !*settings.MCP["hosted"].OAuth {
 		t.Fatalf("expected hosted.OAuth=true, got %v", settings.MCP["hosted"].OAuth)
 	}
-	if got := settings.Credentials.MCP["hosted"].Auth.ClientIssuer; got != "https://auth.example" {
+	if got := value(settings.Credentials.MCP["hosted"].Auth.ClientIssuer); got != "https://auth.example" {
 		t.Fatalf("expected hosted client issuer, got %q", got)
 	}
 }
@@ -220,7 +220,7 @@ func TestBedrockAPISettingsRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := SaveProvider(t.Context(), conn, "aws", validated, got.ETag); err == nil {
+			if err := SaveProvider(t.Context(), conn, "aws", validated, got.ETag, false); err == nil {
 				t.Fatal("fixture refused save, adapter accepted it")
 			}
 		})
@@ -250,10 +250,10 @@ func TestBedrockAPISaveRequiresObservedValidatorAndDoesNotRetryConflict(t *testi
 		_, _ = io.WriteString(w, `{"type":"about:blank","title":"Changed","status":412,"code":"precondition_failed","detail":"fixture stale validator"}`)
 	})
 	settings := config.Settings{Extension: "bedrock", API: "converse", Model: "fixture", Protocol: "chat_completions"}
-	if err := SaveProvider(t.Context(), conn, "aws", settings, ""); err == nil || calls.Load() != 0 {
+	if err := SaveProvider(t.Context(), conn, "aws", settings, "", false); err == nil || calls.Load() != 0 {
 		t.Fatal("unobserved patch reached peer")
 	}
-	if err := SaveProvider(t.Context(), conn, "aws", settings, `"observed"`); err == nil || calls.Load() != 1 {
+	if err := SaveProvider(t.Context(), conn, "aws", settings, `"observed"`, false); err == nil || calls.Load() != 1 {
 		t.Fatalf("conditional patch retried: %v, %d calls", err, calls.Load())
 	}
 }
@@ -858,8 +858,8 @@ func TestShortcutTargetIsReadInTheSessionWorkspaceWithItsValidator(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		resource := row.wire.Resource
-		if row.ID != "77" || row.Text != "off page" || row.Badge != "blocked" || resource == nil || resource.ETag != `"rev-3"` {
+		resource := row.Resource
+		if row.ID != "77" || row.Text != "off page" || value(row.Badge) != "blocked" || resource == nil || resource.ETag != `"rev-3"` {
 			t.Fatalf("captured row %+v resource %+v", row, resource)
 		}
 	}
@@ -929,21 +929,21 @@ func TestDiscordChangesSendTheirContractShapes(t *testing.T) {
 		}
 	})
 	enabled := false
-	if bot, err := EditDiscordBot(t.Context(), conn, "b1", `"discord_bot-b1-4"`, DiscordBotPatch{Enabled: protocol.SetPatch(enabled)}); err != nil || bot.Username != "albedo-infra" || bot.Invite == "" || bot.ETag != `"discord_bot-b1-4"` {
+	if bot, err := EditDiscordBot(t.Context(), conn, "b1", `"discord_bot-b1-4"`, DiscordBotPatch{Enabled: protocol.SetPatch(enabled)}); err != nil || bot.User == nil || bot.User.Username != "albedo-infra" || value(bot.InviteURL) == "" || bot.ETag != `"discord_bot-b1-4"` {
 		t.Fatalf("edit = %+v, %v", bot, err)
 	}
 	if err := DeleteDiscordBot(t.Context(), conn, "b1", `"discord_bot-b1-4"`); err != nil {
 		t.Fatal(err)
 	}
 	change := DiscordChannelChange{GuildID: "g1", GuildName: "lab", ChannelID: "c1", ChannelName: "albedos", Delivery: "tool", MentionsOnly: true}
-	if channel, err := SetDiscordChannel(t.Context(), conn, "b1", change); err != nil || channel.Delivery != "tool" || !channel.MentionsOnly {
-		t.Fatalf("set channel = %+v, %v", channel, err)
+	if err := SetDiscordChannel(t.Context(), conn, "b1", change); err != nil {
+		t.Fatal(err)
 	}
-	if person, err := SetDiscordPerson(t.Context(), conn, "b1", "70351110224678914", "", DiscordAccess{}); err != nil || person.Name != "kestrel" {
-		t.Fatalf("allow = %+v, %v", person, err)
+	if err := SetDiscordPerson(t.Context(), conn, "b1", "70351110224678914", "", DiscordAccess{}); err != nil {
+		t.Fatal(err)
 	}
-	if person, err := SetDiscordPerson(t.Context(), conn, "b1", "70351110224678914", "kestrel", DiscordAccess{Instructions: new(true)}); err != nil || !person.DM || !person.Instructions {
-		t.Fatalf("instruct = %+v, %v", person, err)
+	if err := SetDiscordPerson(t.Context(), conn, "b1", "70351110224678914", "kestrel", DiscordAccess{Instructions: new(true)}); err != nil {
+		t.Fatal(err)
 	}
 	if err := DismissDiscordRequest(t.Context(), conn, "b1", "70351110224678914"); err != nil {
 		t.Fatal(err)
@@ -952,7 +952,7 @@ func TestDiscordChangesSendTheirContractShapes(t *testing.T) {
 		`PATCH /extensions/discord/bots/b1 application/merge-patch+json "discord_bot-b1-4" {"enabled":false}`,
 		`DELETE /extensions/discord/bots/b1 application/json "discord_bot-b1-4" `,
 		`PUT /extensions/discord/bots/b1/channels/c1 application/json  {"channel_name":"albedos","delivery":"tool","guild_id":"g1","guild_name":"lab","mentions_only":true}`,
-		`PUT /extensions/discord/bots/b1/dms/70351110224678914 application/json  {"name":null}`,
+		`PUT /extensions/discord/bots/b1/dms/70351110224678914 application/json  {}`,
 		`PUT /extensions/discord/bots/b1/dms/70351110224678914 application/json  {"instructions":true,"name":"kestrel"}`,
 		`DELETE /extensions/discord/bots/b1/requests/70351110224678914 application/json  `,
 	}
@@ -1061,7 +1061,7 @@ func TestAgentProfileSettingsRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := SaveProvider(t.Context(), conn, settings.ProfileName, validated, got.ETag); err == nil {
+		if err := SaveProvider(t.Context(), conn, settings.ProfileName, validated, got.ETag, false); err == nil {
 			t.Fatal("fixture refused save, adapter accepted it")
 		}
 	}

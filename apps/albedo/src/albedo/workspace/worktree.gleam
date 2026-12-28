@@ -27,6 +27,7 @@ import albedo_sdk/worktree.{
   Worktree,
 } as contract
 import albedo_sqlite
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -625,7 +626,7 @@ pub fn remove(
       })
     }),
   )
-  bus.invalidate(["/sessions"], [], True)
+  bus.invalidate([router.path(router.ListSessions)], [], True)
   Ok(True)
 }
 
@@ -767,7 +768,7 @@ fn record(
     })
   })
   |> result.map(fn(nil) {
-    bus.invalidate(["/sessions"], [], True)
+    bus.invalidate([router.path(router.ListSessions)], [], True)
     nil
   })
 }

@@ -17,7 +17,7 @@ import albedo_property
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{Some}
 import gleam/string
 import qcheck.{type Generator}
 
@@ -41,24 +41,6 @@ fn key() -> Generator(String) {
   ])
 }
 
-/// A count sent as a JSON integer.
-fn count(name: String) -> Generator(Option(#(Field, #(String, String)))) {
-  qcheck.option_from(
-    qcheck.map(qcheck.bounded_int(0, 300), fn(n) {
-      #(#(name, json.int(n)), #(name, int.to_string(n)))
-    }),
-  )
-}
-
-/// A replay generation, which is a string.
-fn generation() -> Generator(Option(#(Field, #(String, String)))) {
-  qcheck.option_from(
-    qcheck.map(qcheck.string(), fn(text) {
-      #(#("after_generation", json.string(text)), #("after_generation", text))
-    }),
-  )
-}
-
 fn valid() -> Generator(Valid) {
   qcheck.from_generators(
     qcheck.constant(Valid([#("type", json.string("ping"))], Ping)),
@@ -72,17 +54,24 @@ fn valid() -> Generator(Valid) {
       qcheck.map(key(), fn(key) {
         Valid(
           [#("type", json.string("sessions")), #("key", json.string(key))],
-          Subscribe(key, CollectionTarget, []),
+          Subscribe(key, CollectionTarget),
         )
       }),
       qcheck.map5(
         key(),
         qcheck.string(),
-        count("tail"),
-        generation(),
-        count("after_seq"),
+        qcheck.option_from(qcheck.bounded_int(0, 300)),
+        qcheck.option_from(qcheck.string()),
+        qcheck.option_from(qcheck.bounded_int(0, 300)),
         fn(key, id, tail, generation, sequence) {
-          let optional = option.values([tail, generation, sequence])
+          let optional =
+            option.values([
+              option.map(tail, fn(n) { #("tail", json.int(n)) }),
+              option.map(generation, fn(text) {
+                #("after_generation", json.string(text))
+              }),
+              option.map(sequence, fn(n) { #("after_seq", json.int(n)) }),
+            ])
           Valid(
             list.append(
               [
@@ -90,12 +79,11 @@ fn valid() -> Generator(Valid) {
                 #("key", json.string(key)),
                 #("session_id", json.string(id)),
               ],
-              list.map(optional, fn(pair) { pair.0 }),
+              optional,
             ),
             Subscribe(
               key,
-              SessionTarget(id),
-              list.map(optional, fn(pair) { pair.1 }),
+              SessionTarget(id, option.unwrap(tail, 100), generation, sequence),
             ),
           )
         },

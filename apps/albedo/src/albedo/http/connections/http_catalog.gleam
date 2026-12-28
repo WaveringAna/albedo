@@ -2,7 +2,9 @@
 
 import albedo/assembly/composition/capability_catalog
 import albedo/assembly/composition/shelves
+import albedo/http/http_api
 import albedo/kernel/commands/base
+import albedo/observation/events
 import albedo/runtime
 import albedo/runtime/catalog as session_catalog
 import albedo_bytes/scalars
@@ -11,122 +13,127 @@ import albedo_sdk/command
 import albedo_sdk/extension
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/skills/catalog as skills
+import albedo_wire/common
+import albedo_wire/sessions as wire
+import albedo_wire/settings
 import gleam/dict
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 
 /// Global extension switches, independent of any session or loaded kernel.
 pub fn global_extensions(
   host: runtime.Runtime,
   enabled: List(extension.Extension),
-) -> json.Json {
+) -> List(settings.GlobalExtension) {
   let active = dict.from_list(list.map(enabled, fn(item) { #(item.name, Nil) }))
   let installed =
     list.map(runtime.installed(host), fn(item) {
-      json.object([
-        #("id", json.string(item.name)),
-        #("title", json.string(shelves.title(item))),
-        #("description", json.string(item.description)),
-        #("requires", json.array(item.requires, json.string)),
-        #("enabled", json.bool(dict.has_key(active, item.name))),
-        #("quarantined", json.bool(False)),
-        #("diagnostic", json.null()),
-      ])
+      settings.GlobalExtension(
+        id: item.name,
+        title: Some(shelves.title(item)),
+        description: item.description,
+        requires: item.requires,
+        enabled: dict.has_key(active, item.name),
+        quarantined: False,
+        diagnostic: None,
+      )
     })
   let quarantined =
     list.map(runtime.quarantined(host), fn(item) {
-      json.object([
-        #("id", json.string(item.name)),
-        #("title", json.string(scalars.take(item.name, 256))),
-        #("description", json.string(item.description)),
-        #("requires", json.array([], json.string)),
-        #("enabled", json.bool(False)),
-        #("quarantined", json.bool(True)),
-        #("diagnostic", json.string(item.reason)),
-      ])
+      settings.GlobalExtension(
+        id: item.name,
+        title: Some(scalars.take(item.name, 256)),
+        description: item.description,
+        requires: [],
+        enabled: False,
+        quarantined: True,
+        diagnostic: Some(item.reason),
+      )
     })
-  json.array(list.append(installed, quarantined), fn(item) { item })
+  list.append(installed, quarantined)
 }
 
-pub fn encode(candidate: session_catalog.Candidate) -> json.Json {
-  json.object([
-    #("id", json.string(candidate.id)),
-    #("kind", json.string(capability_catalog.kind_name(candidate.kind))),
-    #("title", json.string(candidate.title)),
-    #("description", json.string(candidate.description)),
-    #("source", json.string(candidate.source)),
-    #("resolved_source", json.nullable(candidate.resolved_source, json.string)),
-    #("preference_key", json.nullable(candidate.preference_key, json.string)),
-    #("valid", json.bool(candidate.valid)),
-    #("eligible", json.bool(candidate.eligible)),
-    #("effective_enabled", json.bool(candidate.effective_enabled)),
-    #(
-      "global_preference",
-      json.nullable(candidate.global_preference, json.bool),
-    ),
-    #("session_override", json.nullable(candidate.session_override, json.bool)),
-    #("shadowed_by", json.nullable(candidate.shadowed_by, json.string)),
-    #("dependencies", json.array(candidate.dependencies, json.string)),
-    #(
-      "quarantined",
-      json.bool(
-        option.then(candidate.metadata, fn(metadata) { metadata.quarantined })
-        != None,
-      ),
-    ),
-    #(
-      "diagnostic",
-      json.nullable(candidate.diagnostic, sdk_http_api.reason(
-        "candidate_unavailable",
-        _,
-      )),
-    ),
-    #(
-      "extension",
-      json.nullable(candidate.metadata, fn(summary) {
-        json.object([
-          #("shelf", json.string(shelves.shelf(candidate.id, summary.plugins))),
-          #(
-            "summary",
-            json.nullable(shelves.summary(candidate.id), json.string),
-          ),
-          #("context", json.bool(summary.context)),
-          #("tools", json.array(summary.tools, json.string)),
-          #("python_modules", json.array(summary.python_modules, json.string)),
-          #("plugins", json.array(summary.plugins, json.string)),
-        ])
-      }),
-    ),
-  ])
-}
-
-fn argument(argument: command.Argument) -> json.Json {
-  client_api.field(client_api.Field(
-    argument.name,
-    argument.name,
-    case argument.choices {
-      [] -> client_api.Text
-      _ -> client_api.Choice
+pub fn candidate(
+  candidate: session_catalog.Candidate,
+) -> wire.CatalogCandidate {
+  wire.CatalogCandidate(
+    id: candidate.id,
+    kind: case candidate.kind {
+      capability_catalog.Extension -> wire.CatalogCandidateKindExtension
+      capability_catalog.Skill -> wire.CatalogCandidateKindSkill
+      capability_catalog.Instruction -> wire.CatalogCandidateKindInstruction
+      capability_catalog.Mcp -> wire.CatalogCandidateKindMcp
     },
-    argument.required,
-    json.null(),
-    list.map(argument.choices, fn(value) { #(json.string(value), value) }),
-    argument.description,
-    None,
-  ))
+    title: candidate.title,
+    description: candidate.description,
+    source: candidate.source,
+    resolved_source: candidate.resolved_source,
+    preference_key: candidate.preference_key,
+    valid: candidate.valid,
+    eligible: candidate.eligible,
+    effective_enabled: candidate.effective_enabled,
+    global_preference: candidate.global_preference,
+    session_override: candidate.session_override,
+    shadowed_by: candidate.shadowed_by,
+    dependencies: candidate.dependencies,
+    quarantined: option.then(candidate.metadata, fn(metadata) {
+      metadata.quarantined
+    })
+      != None,
+    diagnostic: option.map(candidate.diagnostic, events.reason(
+      "candidate_unavailable",
+      _,
+    )),
+    extension: option.map(candidate.metadata, fn(summary) {
+      wire.ExtensionMetadata(
+        shelf: wire.extension_metadata_shelf_from_string(shelves.shelf(
+          candidate.id,
+          summary.plugins,
+        ))
+          |> result.unwrap(wire.ExtensionMetadataShelfReach),
+        summary: shelves.summary(candidate.id),
+        context: summary.context,
+        tools: summary.tools,
+        python_modules: summary.python_modules,
+        plugins: summary.plugins,
+      )
+    }),
+  )
 }
 
-pub fn commands(observed: runtime.CatalogObservation) -> List(json.Json) {
+fn argument(argument: command.Argument) -> common.FormField {
+  common.FormField(
+    name: argument.name,
+    label: argument.name,
+    type_: case argument.choices {
+      [] -> common.FormFieldTypeText
+      _ -> common.FormFieldTypeChoice
+    },
+    required: argument.required,
+    default: json.null(),
+    default_binding: None,
+    choices: list.map(argument.choices, fn(value) {
+      common.FormFieldChoicesItem(json.string(value), value)
+    }),
+    minimum: None,
+    maximum: None,
+    description: argument.description,
+  )
+}
+
+/// Keep extension-owned JSON opaque until the command falls on this page.
+pub opaque type Descriptor {
+  Client(String, client_api.Command, String, Bool)
+  Input(wire.InputCommand)
+}
+
+pub fn commands(observed: runtime.CatalogObservation) -> List(Descriptor) {
   let declared =
     observed.client_commands
     |> list.map(fn(entry) {
-      client_command(
-        entry.0,
-        entry.1,
-        entry.2.description,
-        entry.2.model_callable,
-      )
+      Client(entry.0, entry.1, entry.2.description, entry.2.model_callable)
     })
   let inputs =
     observed.commands
@@ -151,29 +158,22 @@ fn input_command(
   arguments: List(command.Argument),
   model_callable: Bool,
   skill_name skill_name: Option(String),
-) -> json.Json {
-  json.object([
-    #("id", json.string(owner <> ":" <> name)),
-    #("slash_name", json.string(name)),
-    #("description", json.string(description)),
-    #("arguments", json.array(arguments, argument)),
-    #(
-      "caller_permissions",
-      json.array(
-        case model_callable {
-          True -> ["human", "model"]
-          False -> ["human"]
-        },
-        json.string,
-      ),
-    ),
-    #("delivery", json.string("input")),
-    #("command_id", json.string(name)),
-    ..case skill_name {
-      None -> []
-      Some(name) -> [#("skill_name", json.string(name))]
-    }
-  ])
+) -> Descriptor {
+  Input(wire.InputCommand(
+    id: owner <> ":" <> name,
+    slash_name: name,
+    description:,
+    arguments: list.map(arguments, argument),
+    caller_permissions: case model_callable {
+      True -> [
+        wire.InputCommandCallerPermissionsItemHuman,
+        wire.InputCommandCallerPermissionsItemModel,
+      ]
+      False -> [wire.InputCommandCallerPermissionsItemHuman]
+    },
+    command_id: name,
+    skill_name:,
+  ))
 }
 
 fn skill_name(selected: command.Command(context)) -> Option(String) {
@@ -187,48 +187,58 @@ fn skill_name(selected: command.Command(context)) -> Option(String) {
   }
 }
 
-fn client_command(
-  owner: String,
-  binding: client_api.Command,
-  description: String,
-  model_callable: Bool,
-) -> json.Json {
-  json.object([
-    #(
-      "id",
-      json.string(
-        owner <> ":" <> binding.slash_name <> ":" <> binding.operation.id,
-      ),
-    ),
-    #("slash_name", json.string(binding.slash_name)),
-    #("description", json.string(description)),
-    #("arguments", json.array(binding.arguments, client_api.field)),
-    #(
-      "caller_permissions",
-      json.array(
-        case model_callable {
-          True -> ["human", "model"]
-          False -> ["human"]
-        },
-        json.string,
-      ),
-    ),
-    #(
-      "delivery",
-      json.string(case binding.delivery {
-        client_api.Read -> "read"
-        client_api.Mutation -> "mutation"
-      }),
-    ),
-    #("operation", client_api.operation(binding.operation)),
-  ])
+pub fn command_record(
+  descriptor: Descriptor,
+) -> Result(wire.CatalogLoadedCommandsItem, sdk_http_api.Failure) {
+  case descriptor {
+    Input(input) -> Ok(wire.CatalogLoadedCommandsItemInputCommand(input))
+    Client(owner, binding, description, model_callable) -> {
+      let failure =
+        http_api.catalog_unavailable("invalid extension command descriptor")
+      use operation <- result.try(
+        client_api.wire_operation(binding.operation)
+        |> result.replace_error(failure),
+      )
+      Ok(
+        wire.CatalogLoadedCommandsItemHTTPCommand(wire.HTTPCommand(
+          id: owner <> ":" <> binding.slash_name <> ":" <> binding.operation.id,
+          slash_name: binding.slash_name,
+          description:,
+          arguments: binding.arguments,
+          caller_permissions: case model_callable {
+            True -> [
+              wire.HTTPCommandCallerPermissionsItemHuman,
+              wire.HTTPCommandCallerPermissionsItemModel,
+            ]
+            False -> [wire.HTTPCommandCallerPermissionsItemHuman]
+          },
+          delivery: case binding.delivery {
+            client_api.Read -> wire.HTTPCommandDeliveryRead
+            client_api.Mutation -> wire.HTTPCommandDeliveryMutation
+          },
+          operation:,
+        )),
+      )
+    }
+  }
+}
+
+pub fn as_native(
+  command: wire.CatalogLoadedCommandsItem,
+) -> wire.CatalogNativeCommandsItem {
+  case command {
+    wire.CatalogLoadedCommandsItemHTTPCommand(http) ->
+      wire.CatalogNativeCommandsItemHTTPCommand(http)
+    wire.CatalogLoadedCommandsItemInputCommand(input) ->
+      wire.CatalogNativeCommandsItemInputCommand(input)
+  }
 }
 
 /// Selected HTTP bindings and skill inputs, without preparing a composition.
 pub fn native_commands(
   installed: List(extension.Extension),
   discovery: session_catalog.Snapshot,
-) -> List(json.Json) {
+) -> List(Descriptor) {
   // The harness base is in every session, whatever its selection.
   let bindings =
     installed
@@ -248,7 +258,7 @@ pub fn native_commands(
         case plugin {
           extension.ClientPlugin(bindings) ->
             list.map(bindings, fn(binding) {
-              client_command(item.name, binding, item.description, False)
+              Client(item.name, binding, item.description, False)
             })
           _ -> []
         }

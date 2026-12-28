@@ -9,6 +9,7 @@ import (
 	"albedo/cli/internal/terminalclient/chrome"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"albedo/cli/internal/testutil/tuishots"
 
@@ -22,10 +23,10 @@ func contextSnapshot() *daemon.ContextSnapshot {
 		ContextWindowTokens: &window,
 		Compaction:          daemon.CompactionState{Strategy: "rolling", Status: daemon.CompactionNotNeeded},
 		Sections: []daemon.ContextSection{
-			{ID: "system", Label: "System instructions", Kind: "system", Source: "AGENTS.md + workspace", ItemCount: 3, ByteCount: 9120, Pages: 1, Preview: "You are albedo, a coding agent..."},
-			{ID: "tools", Label: "Tool definitions", Kind: "tools", Source: "extensions", ItemCount: 14, ByteCount: 22040, Pages: 2},
-			{ID: "history", Label: "Conversation history", Kind: "history", Source: "transcript", ItemCount: 58, ByteCount: 184320, Pages: 9, Preview: "user: add a retry to the webhook sender"},
-			{ID: "input", Label: "Current input", Kind: "input", Source: "this turn", ItemCount: 1, ByteCount: 212},
+			{ID: "system", Label: "System instructions", Kind: "system", Source: new("AGENTS.md + workspace"), ItemCount: 3, UTF8Bytes: 9120, PageCount: 1, Preview: protocol.Preview{Text: "You are albedo, a coding agent..."}},
+			{ID: "tools", Label: "Tool definitions", Kind: "tools", Source: new("extensions"), ItemCount: 14, UTF8Bytes: 22040, PageCount: 2},
+			{ID: "history", Label: "Conversation history", Kind: "history", Source: new("transcript"), ItemCount: 58, UTF8Bytes: 184320, PageCount: 9, Preview: protocol.Preview{Text: "user: add a retry to the webhook sender"}},
+			{ID: "input", Label: "Current input", Kind: "input", Source: new("this turn"), ItemCount: 1, UTF8Bytes: 212},
 		},
 	}
 }
@@ -61,7 +62,7 @@ func contextReader(width, height int, page daemon.ContextPage) Model {
 func historyPage() daemon.ContextPage {
 	content := "user: add a retry to the webhook sender\n" +
 		strings.Repeat("assistant: looked at internal/hooks/sender.go and the queue it drains into\n", 40)
-	return daemon.ContextPage{Content: content, Pages: 9}
+	return daemon.ContextPage{Text: content, PageCount: 9}
 }
 
 // sizedContext is the inspector with the request's size, as its strategy
@@ -115,7 +116,7 @@ func init() {
 		}},
 		tuishots.State{Name: "reader-omitted", View: func(width, height int) string {
 			page := historyPage()
-			page.Omitted = "earlier turns were dropped from this request"
+			page.Omitted = new("earlier turns were dropped from this request")
 			m := contextReader(width, height, page)
 			return m.View()
 		}},
@@ -126,7 +127,7 @@ func init() {
 			for turn := range 14 {
 				section := history
 				section.ID, section.Label = fmt.Sprintf("turn-%d", turn), fmt.Sprintf("Turn %d", turn+1)
-				section.ItemCount, section.ByteCount, section.Pages = 4, 13000, 1
+				section.ItemCount, section.UTF8Bytes, section.PageCount = 4, 13000, 1
 				snapshot.Sections = append(snapshot.Sections, section)
 			}
 			m := New(nil, "s")
@@ -145,25 +146,25 @@ func init() {
 			m, _ = m.Update(contextPageLoadedMsg{Gen: m.Generation, SectionID: "history", Page: 1, Data: &page})
 			return m.View()
 		}},
-		tuishots.State{Name: "size-counted", View: sizedContext(daemon.Size{Tokens: 48210, Measured: &daemon.MeasuredSize{Tokens: 48210, Counted: true}}, nil)},
+		tuishots.State{Name: "size-counted", View: sizedContext(daemon.Size{Tokens: 48210, Measured: &daemon.MeasuredSize{Tokens: 48210, Source: daemon.SizeCounted}}, nil)},
 		tuishots.State{Name: "size-counted-and-estimated", View: sizedContext(daemon.Size{
 			Tokens:    48410,
-			Measured:  &daemon.MeasuredSize{Tokens: 48210, Counted: true},
-			Estimated: &daemon.EstimatedSize{Tokens: 200, Correction: &daemon.SizeCorrection{PerMille: 1310, Calibrated: true}},
+			Measured:  &daemon.MeasuredSize{Tokens: 48210, Source: daemon.SizeCounted},
+			Estimated: &daemon.EstimatedSize{Tokens: 200, Correction: &daemon.SizeCorrection{PerMille: 1310, State: daemon.SizeCalibrated}},
 		}, nil)},
 		tuishots.State{Name: "size-reported-and-estimated", View: sizedContext(daemon.Size{
 			Tokens:    51240,
-			Measured:  &daemon.MeasuredSize{Tokens: 50000},
-			Estimated: &daemon.EstimatedSize{Tokens: 1240, Correction: &daemon.SizeCorrection{PerMille: 1500, Reports: 1}},
+			Measured:  &daemon.MeasuredSize{Tokens: 50000, Source: daemon.SizeReported},
+			Estimated: &daemon.EstimatedSize{Tokens: 1240, Correction: &daemon.SizeCorrection{PerMille: 1500, State: daemon.SizeProvisional, Reports: new(int64(1))}},
 		}, nil)},
 		tuishots.State{Name: "size-estimated-only", View: sizedContext(daemon.Size{
 			Tokens:    9800,
-			Estimated: &daemon.EstimatedSize{Tokens: 9800, Correction: &daemon.SizeCorrection{PerMille: 1500}},
+			Estimated: &daemon.EstimatedSize{Tokens: 9800, Correction: &daemon.SizeCorrection{PerMille: 1500, State: daemon.SizeProvisional}},
 		}, nil)},
 		tuishots.State{Name: "size-with-provider-input", View: sizedContext(daemon.Size{
 			Tokens:    48410,
-			Measured:  &daemon.MeasuredSize{Tokens: 48210, Counted: true},
-			Estimated: &daemon.EstimatedSize{Tokens: 200, Correction: &daemon.SizeCorrection{PerMille: 1310, Calibrated: true}},
+			Measured:  &daemon.MeasuredSize{Tokens: 48210, Source: daemon.SizeCounted},
+			Estimated: &daemon.EstimatedSize{Tokens: 200, Correction: &daemon.SizeCorrection{PerMille: 1310, State: daemon.SizeCalibrated}},
 		}, new(48390))},
 		tuishots.State{Name: "pending", View: func(width, height int) string {
 			m := New(nil, "s")

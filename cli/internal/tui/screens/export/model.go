@@ -50,8 +50,8 @@ type (
 
 	loadedMsg struct {
 		Err     error
-		Exports []daemon.TraceExport
 		Local   daemon.ExportModel
+		Exports []daemon.TraceExport
 		Gen     int
 	}
 	changedMsg struct {
@@ -322,7 +322,7 @@ func (m *Model) start(scope string) tea.Cmd {
 		m.Error = notRunnable
 		return nil
 	}
-	id, err := daemon.NewExportID()
+	id, err := daemon.NewID()
 	if err != nil {
 		m.Error = err.Error()
 		return nil
@@ -358,7 +358,7 @@ func (m *Model) askDrop(key string) {
 
 // removable reports model files that albedo itself downloaded.
 func (m *Model) removable() bool {
-	return m.Local.Owner != "hugging_face" && m.Local.Missing < m.Local.Total
+	return chrome.Text(m.Local.Owner) != "hugging_face" && m.Local.BytesMissing < m.Local.BytesTotal
 }
 
 // confirmed runs what the question asked about.

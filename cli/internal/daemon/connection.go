@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"maps"
 	"math"
 	"net"
@@ -200,7 +201,7 @@ const (
 )
 
 type operation struct {
-	BuildRequest func(string, io.Reader) (*http.Request, error)
+	BuildRequest protocol.RequestBuilder
 	Handle       *OperationHandle
 	Body         any
 	Name         string
@@ -211,6 +212,8 @@ type operation struct {
 	Validator    *string
 	Timeout      time.Duration
 	Capability   string
+	// Statuses are the accepted success statuses, only 200 when empty.
+	Statuses []int
 }
 
 func (b *endpointBinding) operationEndpoint(op operation) (ConnectionSnapshot, error) {
@@ -269,15 +272,11 @@ func isConnectionError(err error) bool {
 	return ok
 }
 
-// responseLimits preserves each endpoint's accepted status and bounded reads.
-// A zero successStatus accepts any 2xx response.
-type responseLimits struct {
-	status          *int
-	successStatuses []int
-	successStatus   int
-	bodyBytes       int64
-	errorBytes      int64
-}
+// The most of a success or an error body this client reads.
+const (
+	responseBytes      = 1 << 20
+	errorResponseBytes = 64 << 10
+)
 
 // operationRequest binds the address and credentials to one immutable snapshot.
 func operationRequest(ctx context.Context, snapshot ConnectionSnapshot, operation operation, payload []byte) (*http.Request, error) {
@@ -305,6 +304,9 @@ func operationRequest(ctx context.Context, snapshot ConnectionSnapshot, operatio
 	req.Header.Set("Accept", "application/json")
 	for name, values := range operation.Headers {
 		req.Header[name] = slices.Clone(values)
+	}
+	if observed, conditional := req.Header["If-Match"]; conditional && strings.TrimSpace(observed[0]) == "" {
+		return nil, errors.New("this change requires the resource's observed ETag; refresh it first")
 	}
 	if snapshot.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+snapshot.Token)
@@ -355,37 +357,38 @@ func uncertainOperation(operation operation, failure error) error {
 	return &UncertainOutcomeError{Operation: operation.Name, Cause: failure, Handle: operation.Handle}
 }
 
-// requestBytes owns every response until its bounded body has been read.
-func (b *endpointBinding) requestBytes(ctx context.Context, operation operation, limits responseLimits) ([]byte, error) {
-	payload, err := encodeOperation(operation)
+// requestBytes owns every response until its bounded body has been read. It
+// records the method of the request it built on operation.
+func (b *endpointBinding) requestBytes(ctx context.Context, operation *operation) ([]byte, error) {
+	payload, err := encodeOperation(*operation)
 	if err != nil {
 		return nil, err
 	}
 	for attempt := range 2 {
-		req, snapshot, err := b.prepareOperationRequest(ctx, operation, payload)
+		req, snapshot, err := b.prepareOperationRequest(ctx, *operation, payload)
 		if err != nil {
 			return nil, err
 		}
 		operation.Method = req.Method
 		res, err := b.client().Do(req)
 		if err != nil {
-			recovered, retryErr := b.retryOrJoinCanceled(ctx, operation, snapshot, err, attempt)
+			recovered, retryErr := b.retryOrJoinCanceled(ctx, *operation, snapshot, err, attempt)
 			if recovered {
 				continue
 			}
-			return nil, uncertainOperation(operation, retryErr)
+			return nil, uncertainOperation(*operation, retryErr)
 		}
-		body, success, err := readOperationResponse(res, operation, limits)
+		body, success, err := readOperationResponse(res, *operation)
 		_ = res.Body.Close()
 		if err == nil {
 			return body, nil
 		}
-		recovered, retryErr := b.retryOrJoinCanceled(ctx, operation, snapshot, err, attempt)
+		recovered, retryErr := b.retryOrJoinCanceled(ctx, *operation, snapshot, err, attempt)
 		if recovered {
 			continue
 		}
 		if success || res.StatusCode >= 500 {
-			return nil, uncertainOperation(operation, retryErr)
+			return nil, uncertainOperation(*operation, retryErr)
 		}
 		return nil, retryErr
 	}
@@ -431,23 +434,12 @@ func (b *endpointBinding) retryOrJoinCanceled(ctx context.Context, operation ope
 	return false, failure
 }
 
-func responseSucceeded(statusCode int, limits responseLimits) bool {
-	if len(limits.successStatuses) > 0 {
-		return slices.Contains(limits.successStatuses, statusCode)
-	}
-	return (limits.successStatus == 0 && statusCode >= 200 && statusCode < 300) || statusCode == limits.successStatus
-}
-
-func readOperationResponse(res *http.Response, operation operation, limits responseLimits) ([]byte, bool, error) {
-	if limits.status != nil {
-		*limits.status = res.StatusCode
-	}
-	success := responseSucceeded(res.StatusCode, limits)
-	if success {
+func readOperationResponse(res *http.Response, operation operation) ([]byte, bool, error) {
+	if res.StatusCode == http.StatusOK && len(operation.Statuses) == 0 || slices.Contains(operation.Statuses, res.StatusCode) {
 		if operation.Validator != nil {
 			*operation.Validator = res.Header.Get("ETag")
 		}
-		body, err := readBounded(res.Body, limits.bodyBytes)
+		body, err := readBounded(res.Body, responseBytes)
 		if err != nil && operation.Policy != readRecovery {
 			err = &ProtocolError{Code: "invalid_response", Operation: operation.Name, Cause: err}
 		}
@@ -456,11 +448,11 @@ func readOperationResponse(res *http.Response, operation operation, limits respo
 	if res.StatusCode >= 200 && res.StatusCode < 300 && operation.Policy != readRecovery {
 		return nil, false, invalidResponse(operation, "status", fmt.Errorf("unexpected HTTP status %d", res.StatusCode))
 	}
-	return nil, false, readHTTPError(res, limits.errorBytes)
+	return nil, false, readHTTPError(res)
 }
 
-func readHTTPError(res *http.Response, limit int64) error {
-	body, err := readBounded(res.Body, limit)
+func readHTTPError(res *http.Response) error {
+	body, err := readBounded(res.Body, errorResponseBytes)
 	if err != nil {
 		return &APIError{StatusCode: res.StatusCode, Cause: err}
 	}
@@ -478,46 +470,15 @@ func readBounded(r io.Reader, limit int64) ([]byte, error) {
 	return data, nil
 }
 
-// executeMutation validates after requestBytes finishes authentication recovery.
-// Covered operations apply receipt recovery around this single attempt.
-func executeMutation(ctx context.Context, conn *Connection, operation operation, statuses []int, decode func([]byte, int) error) error {
+// execute sends op and decodes its answer after requestBytes finishes recovery.
+// An answer that decode refuses leaves a mutation's outcome uncertain.
+func execute(ctx context.Context, conn *Connection, op operation, decode func([]byte) error) error {
 	if conn == nil {
 		return errors.New("not connected to Albedo")
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, operation.timeout())
+	ctx, cancel := context.WithTimeout(ctx, op.timeout())
 	defer cancel()
-	status := 0
-	body, err := conn.binding().requestBytes(reqCtx, operation, responseLimits{successStatuses: statuses, status: &status, bodyBytes: 1024 * 1024, errorBytes: 64 * 1024})
-	if err != nil {
-		return err
-	}
-	if err = decode(body, status); err != nil {
-		field := ""
-		if detail, ok := errors.AsType[*responseFieldError](err); ok {
-			field = detail.field
-		} else if detail, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
-			field = detail.Field
-		}
-		return invalidResponse(operation, field, err)
-	}
-	return nil
-}
-
-// timeout is how long one attempt may take: the operation's own, else 20 s.
-func (o operation) timeout() time.Duration {
-	if o.Timeout > 0 {
-		return o.Timeout
-	}
-	return 20 * time.Second
-}
-
-func executeRead(ctx context.Context, conn *Connection, operation operation, decode func([]byte) error) error {
-	if conn == nil {
-		return errors.New("not connected to Albedo")
-	}
-	requestCtx, cancel := context.WithTimeout(ctx, operation.timeout())
-	defer cancel()
-	body, err := conn.binding().requestBytes(requestCtx, operation, responseLimits{successStatus: http.StatusOK, bodyBytes: 1024 * 1024, errorBytes: 64 * 1024})
+	body, err := conn.binding().requestBytes(ctx, &op)
 	if err != nil {
 		return err
 	}
@@ -528,9 +489,77 @@ func executeRead(ctx context.Context, conn *Connection, operation operation, dec
 		} else if detail, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 			field = detail.Field
 		}
-		return &ProtocolError{Code: "invalid_response", Operation: operation.Name, Field: field, Cause: err}
+		return invalidResponse(op, field, err)
 	}
 	return nil
+}
+
+// requestJSON sends op and reads its answer as a generated type, whose required
+// fields decodeRequired checks before any check runs.
+func requestJSON[T any](ctx context.Context, conn *Connection, op operation, checks ...func(T) error) (T, error) {
+	var result, none T
+	err := execute(ctx, conn, op, func(data []byte) error {
+		if err := decodeRequired(data, &result); err != nil {
+			return err
+		}
+		for _, check := range checks {
+			if err := check(result); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return none, err
+	}
+	return result, nil
+}
+
+// requestAs is requestJSON for an answer the client keeps in its own type.
+func requestAs[Wire, T any](ctx context.Context, conn *Connection, op operation, convert func(Wire) (T, error)) (T, error) {
+	var result T
+	_, err := requestJSON(ctx, conn, op, func(wire Wire) error {
+		var err error
+		result, err = convert(wire)
+		return err
+	})
+	return result, err
+}
+
+// expect refuses an answer as invalid in field unless valid accepts it.
+func expect[T any](field string, valid func(T) bool) func(T) error {
+	return func(answer T) error {
+		if !valid(answer) {
+			return fieldError(field)
+		}
+		return nil
+	}
+}
+
+// requestPages sends op once for each page of its collection. The operation's
+// request builder reads cursor, and next is where a page names the one after it.
+func requestPages[Page any](ctx context.Context, conn *Connection, op operation, cursor **string, next func(Page) *string, checks ...func(Page) error) iter.Seq2[Page, error] {
+	return pages(func(token *string) (Page, *string, error) {
+		*cursor = token
+		page, err := requestJSON(ctx, conn, op, checks...)
+		return page, next(page), err
+	})
+}
+
+// requestDone sends op for its status alone, 204 unless op accepts others.
+func requestDone(ctx context.Context, conn *Connection, op operation) error {
+	if len(op.Statuses) == 0 {
+		op.Statuses = []int{http.StatusNoContent}
+	}
+	return execute(ctx, conn, op, func([]byte) error { return nil })
+}
+
+// timeout is how long one attempt may take: the operation's own, else 20 s.
+func (o operation) timeout() time.Duration {
+	if o.Timeout > 0 {
+		return o.Timeout
+	}
+	return 20 * time.Second
 }
 
 func object(data []byte) (map[string]json.RawMessage, error) {
@@ -813,7 +842,11 @@ func decodeServer(body []byte) (ServerInfo, error) {
 		}
 		pid = int(*server.Pid)
 	}
-	return ServerInfo{Pid: pid, State: server.State, Protocol: int(server.Protocol), InstanceID: server.InstanceID, Capabilities: server.Capabilities, Build: value(server.Build), Digest: value(server.Digest), APIDigest: value(server.APIDigest), Notices: noticeValues(server.Notices)}, nil
+	notices := make([]ServerNotice, len(server.Notices))
+	for i, notice := range server.Notices {
+		notices[i] = ServerNotice(notice)
+	}
+	return ServerInfo{Pid: pid, State: server.State, Protocol: int(server.Protocol), InstanceID: server.InstanceID, Capabilities: server.Capabilities, Build: value(server.Build), Digest: value(server.Digest), APIDigest: value(server.APIDigest), Notices: notices}, nil
 }
 
 type GlobalExtension = protocol.GlobalExtension
@@ -821,10 +854,7 @@ type GlobalExtension = protocol.GlobalExtension
 // GlobalExtensions lists installed extensions and their global enablement,
 // independently of any session override.
 func GlobalExtensions(ctx context.Context, conn *Connection) ([]GlobalExtension, error) {
-	var settings protocol.ExtensionSettingsRead
-	err := executeRead(ctx, conn, operation{Name: "read global extensions", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetExtensionSettingsRequest(base)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &settings) })
+	settings, err := requestJSON[protocol.ExtensionSettingsRead](ctx, conn, operation{Name: "read global extensions", BuildRequest: protocol.NewGetExtensionSettingsRequest(), Policy: readRecovery})
 	return settings.Inventory, err
 }
 
@@ -836,9 +866,7 @@ func ProbeServer(ctx context.Context, conn *Connection) (ServerInfo, error) {
 }
 
 func (b *endpointBinding) probeServer(ctx context.Context) (ServerInfo, error) {
-	body, err := b.requestBytes(ctx, operation{Name: "read server", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetServerRequest(base)
-	}, Policy: noRecovery}, responseLimits{successStatus: 200, bodyBytes: 1048576, errorBytes: 65536})
+	body, err := b.requestBytes(ctx, &operation{Name: "read server", BuildRequest: protocol.NewGetServerRequest(), Policy: noRecovery})
 	if err != nil {
 		return ServerInfo{}, err
 	}
@@ -941,18 +969,9 @@ func StopDaemon(ctx context.Context, conn *Connection, stopKernels bool) error {
 		longest := int64(30_000)
 		request.StopKernels, request.TimeoutMs = &stopKernels, &longest
 	}
-	return executeMutation(ctx, conn, operation{Name: "stop daemon", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewShutdownServerRequestWithBody(base, "application/json", body)
-	}, Body: request, Policy: noRecovery}, []int{202}, func(data []byte, _ int) error {
-		var reply protocol.Shutdown
-		if err := json.Unmarshal(data, &reply); err != nil {
-			return err
-		}
-		if reply.InstanceID != instanceID || reply.State != "draining" {
-			return fieldError("shutdown")
-		}
-		return nil
-	})
+	_, err := requestJSON(ctx, conn, operation{Name: "stop daemon", BuildRequest: protocol.NewShutdownServerRequest(), Body: request, Policy: noRecovery, Statuses: []int{http.StatusAccepted}},
+		expect("shutdown", func(reply protocol.Shutdown) bool { return reply.InstanceID == instanceID && reply.State == "draining" }))
+	return err
 }
 
 // WaitForExit waits up to 35 seconds for a local daemon process to exit.
@@ -983,37 +1002,6 @@ func WaitForExit(parent context.Context, pid int) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-func noticeValues(rows []struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Message string `json:"message"`
-},
-) []ServerNotice {
-	result := []ServerNotice{}
-	for _, row := range rows {
-		result = append(result, ServerNotice{ID: row.ID, Kind: row.Kind, Message: row.Message})
-	}
-	return result
-}
-
-func DismissServerNotices(ctx context.Context, conn *Connection, etag string, ids []string) error {
-	var change protocol.UISettingsChange
-	err := patchSettingsGroup(ctx, conn, "ui", etag, protocol.UISettingsPatch{DismissedNotices: protocol.SetPatch(nonNil(ids))}, &change)
-	return err
-}
-
-// SaveWebAllow keeps the networks `albedo web` serves to, for its next start.
-func SaveWebAllow(ctx context.Context, conn *Connection, etag string, networks []string) error {
-	var change protocol.UISettingsChange
-	return patchSettingsGroup(ctx, conn, "ui", etag, protocol.UISettingsPatch{WebAllow: protocol.SetPatch(nonNil(networks))}, &change)
-}
-
-// SaveProxyAllow keeps the networks `albedo proxy` serves to, for its next start.
-func SaveProxyAllow(ctx context.Context, conn *Connection, etag string, networks []string) error {
-	var change protocol.UISettingsChange
-	return patchSettingsGroup(ctx, conn, "ui", etag, protocol.UISettingsPatch{ProxyAllow: protocol.SetPatch(nonNil(networks))}, &change)
 }
 
 // BuildIdentity identifies daemon code by its label and content digest.
@@ -1450,7 +1438,7 @@ func upgradeEventSocket(raw net.Conn, snapshot ConnectionSnapshot) (*websocket.C
 	if err != nil {
 		return nil, err
 	}
-	req, err := protocol.NewGetEventsRequest(fmt.Sprintf("http://127.0.0.1:%d/", snapshot.Port))
+	req, err := protocol.NewGetEventsRequest()(fmt.Sprintf("http://127.0.0.1:%d/", snapshot.Port), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1518,8 +1506,7 @@ func timestampMilliseconds(value string) *int64 {
 	if err != nil {
 		return nil
 	}
-	ms := parsed.UnixMilli()
-	return &ms
+	return new(parsed.UnixMilli())
 }
 
 func timestampSeconds(value string) *int64 {
@@ -1527,30 +1514,14 @@ func timestampSeconds(value string) *int64 {
 	if err != nil {
 		return nil
 	}
-	seconds := parsed.Unix()
-	return &seconds
+	return new(parsed.Unix())
 }
 
 func intPointer(value *int64) *int {
 	if value == nil {
 		return nil
 	}
-	n := int(*value)
-	return &n
-}
-
-func requireObservedETag(etag string) error {
-	if etag == "" {
-		return errors.New("this change requires the resource's observed ETag; refresh it first")
-	}
-	return nil
-}
-
-func observedHeaders(etag string) (http.Header, error) {
-	if err := requireObservedETag(etag); err != nil {
-		return nil, err
-	}
-	return http.Header{"If-Match": {etag}, "Content-Type": {"application/merge-patch+json"}}, nil
+	return new(int(*value))
 }
 
 func decodeRequired(data []byte, target any, names ...string) error {
@@ -1684,46 +1655,44 @@ func optionalText(text string) *string {
 	return &text
 }
 
-// Walk pages without hiding endpoint-specific validation or accumulation.
-func walkPages[Page any](fetch func(*string) (Page, *string, error), consume func(Page) error, cursorField string) error {
-	var cursor *string
-	seen := map[string]bool{}
-	for {
-		page, next, err := fetch(cursor)
-		if err != nil {
-			return err
+// pages yields each page fetch returns until one names no next page. It ends
+// after yielding an error, which a page naming an earlier one is too.
+func pages[Page any](fetch func(next *string) (Page, *string, error)) iter.Seq2[Page, error] {
+	return func(yield func(Page, error) bool) {
+		var cursor *string
+		seen := map[string]bool{}
+		for {
+			page, next, err := fetch(cursor)
+			if err == nil && next != nil && seen[*next] {
+				err = fieldError("page cursor")
+			}
+			if !yield(page, err) || err != nil || next == nil {
+				return
+			}
+			seen[*next] = true
+			cursor = next
 		}
-		if err := consume(page); err != nil {
-			return err
-		}
-		if next == nil {
-			return nil
-		}
-		if seen[*next] {
-			return fieldError(cursorField)
-		}
-		seen[*next] = true
-		cursor = next
 	}
 }
 
-// TransferPreflight says whether a session can move to another daemon, and
-// why not when it cannot.
-type TransferPreflight struct {
-	Reason string
-	// Code is the stable code of the refusal behind Reason, such as
-	// TransferTargetOlder; empty when the move is available, the target was
-	// out of reach, or the daemon predates it.
-	Code string
-	// Host is the target daemon's host as it names itself; Home is its
-	// albedo home there, where its daemon.json is.
-	Host, Home string
-	Sessions   []string
-	// RunsThere says, for each of Sessions, whether it can run on the
-	// target; empty when the target was not reached.
-	RunsThere []RunsThere
-	Available bool
-}
+// The transfer types use the generated OpenAPI contract types.
+type (
+	// TransferPreflight says whether a session can move to another daemon,
+	// and why not when it cannot.
+	TransferPreflight = protocol.TransferPreflight
+	// RunsThere is whether one moving session can run on the target with its
+	// own profile and model.
+	RunsThere = protocol.TransferRunsThere
+	// Move is one session's transfer to another daemon, as the source daemon
+	// drives it.
+	Move = protocol.Move
+	// MoveBinding is one schedule, heartbeat, webhook or discord bot that a
+	// move in checklist disarms on the daemon it leaves.
+	MoveBinding = protocol.MoveBinding
+	// SessionMovePending marks a session whose move waits in checklist: the
+	// target is live and this copy still runs until the move is finished.
+	SessionMovePending = protocol.SessionMovePending
+)
 
 // The refusals of a target that can't take what the source sends; each
 // detail is the target's own words, naming the first thing it lacks.
@@ -1742,135 +1711,30 @@ const (
 	TransferExtensionUnavailable = "transfer_extension_unavailable"
 )
 
-// RunsThere is whether one moving session can run on the target with its
-// own profile and model. Alternatives are the target's other profiles that
-// list the same model; the move must name one of them for a session that
-// is not OK, or it fails.
-type RunsThere struct {
-	SessionID, Name, Profile, Model string
-	// Reason says why it can't run there, when it can't.
-	Reason       string
-	Alternatives []string
-	OK           bool
-}
-
-// Move is one session's transfer to another daemon, as the source daemon
-// drives it.
-type Move struct {
-	ID, SessionID, Target string
-	// State is checking, exporting, copying, activating, checklist, active
-	// or failed; Reason says why it waits, when it does.
-	State, Reason    string
-	ErrorCode, Error string
-	TargetSessionID  string
-	TargetHome       string
-	// Lost names what the target could not restore, e.g. "python namespace".
-	Lost []string
-	// Bindings are what still fires on this daemon for the moved sessions,
-	// which finishing the move disarms.
-	Bindings              []MoveBinding
-	BytesDone, BytesTotal int64
-}
-
-// MoveBinding is one schedule, heartbeat, webhook or discord bot that a move
-// in checklist disarms on the daemon it leaves.
-type MoveBinding struct {
-	// Kind is schedule, heartbeat, webhook or discord; Detail is the prompt
-	// and cadence, the webhook's name, or the bot and its channels.
-	Kind, ID, Label, Detail string
-	// OldURL and NewURL are a webhook's address here and the one to point
-	// its sender at instead.
-	OldURL, NewURL string
-	// Status is pending, disarmed or failed; Error says why it failed.
-	Status, Error string
-}
-
-// SessionMovePending marks a session whose move waits in checklist: the
-// target is live and this copy still runs until the move is finished.
-type SessionMovePending struct {
-	TransferID, Host string
-}
-
-func movePendingValue(w *protocol.SessionMovePending) *SessionMovePending {
-	if w == nil {
-		return nil
-	}
-	return &SessionMovePending{TransferID: w.TransferID, Host: w.Host}
-}
-
 // SessionMoved is the record a moved session keeps on the daemon it left.
-type SessionMoved struct {
-	At                          time.Time
-	Host, Workspace, TransferID string
-}
-
-func movedValue(w *protocol.SessionMoved) *SessionMoved {
-	if w == nil {
-		return nil
-	}
-	at, _ := time.Parse(time.RFC3339Nano, w.At)
-	return &SessionMoved{Host: w.Host, Workspace: w.Workspace, TransferID: w.TransferID, At: at}
-}
-
-func moveValue(w protocol.Move) Move {
-	m := Move{ID: w.ID, SessionID: w.SessionID, Target: w.Target, State: w.State, Reason: value(w.Reason), BytesDone: w.Progress.BytesDone, BytesTotal: w.Progress.BytesTotal, TargetSessionID: value(w.TargetSessionID), TargetHome: value(w.TargetHome), Lost: w.Lost}
-	if w.Error != nil {
-		m.ErrorCode, m.Error = w.Error.Code, w.Error.Detail
-	}
-	for _, b := range w.Bindings {
-		m.Bindings = append(m.Bindings, MoveBinding{Kind: b.Kind, ID: b.ID, Label: b.Label, Detail: b.Detail, OldURL: value(b.OldURL), NewURL: value(b.NewURL), Status: b.Status, Error: value(b.Error)})
-	}
-	return m
-}
+type SessionMoved = protocol.SessionMoved
 
 // PreflightTransfer asks whether session id can move to target
 // ([user@]host:/abs). The daemon answers within about ten seconds.
 func PreflightTransfer(ctx context.Context, conn *Connection, id, target string) (TransferPreflight, error) {
-	var w protocol.TransferPreflight
-	err := executeRead(ctx, conn, operation{Name: "check transfer", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetTransferPreflightRequest(base, &protocol.GetTransferPreflightParams{SessionID: id, Target: target})
-	}, Policy: noRecovery, Timeout: 15 * time.Second}, func(data []byte) error { return decodeRequired(data, &w) })
-	if err != nil {
-		return TransferPreflight{}, err
-	}
-	preflight := TransferPreflight{Available: w.Available, Reason: value(w.Reason), Code: value(w.Code), Host: w.TargetDaemon.Host, Home: value(w.TargetDaemon.Home), Sessions: w.Sessions}
-	for _, r := range w.RunsThere {
-		preflight.RunsThere = append(preflight.RunsThere, RunsThere{SessionID: r.SessionID, Name: r.Name, Profile: r.Profile, Model: r.Model, Reason: value(r.Reason), Alternatives: r.Alternatives, OK: r.Ok})
-	}
-	return preflight, nil
+	return requestJSON[TransferPreflight](ctx, conn, operation{Name: "check transfer", BuildRequest: protocol.NewGetTransferPreflightRequest(&protocol.GetTransferPreflightParams{SessionID: id, Target: target}), Policy: noRecovery, Timeout: 15 * time.Second})
 }
-
-// NewTransferID is the id a client picks for a move, so asking again with it
-// joins the same move.
-func NewTransferID() (string, error) { return operationID() }
 
 // MoveToDaemon starts moving session id and its descendants to the daemon on
 // target's host. profiles names the target profile, by session id, for each
 // session whose own profile the target lacks.
 func MoveToDaemon(ctx context.Context, conn *Connection, id, transferID, target string, profiles map[string]string) (Move, error) {
-	var w protocol.Move
-	err := executeMutation(ctx, conn, operation{Name: "move session", Body: protocol.MoveSessionToDaemonJSONRequestBody{TransferID: transferID, Target: target, Profiles: profiles}, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewMoveSessionToDaemonRequestWithBody(base, id, "application/json", body)
-	}, Policy: noRecovery}, []int{200, 202}, func(data []byte, _ int) error { return decodeRequired(data, &w) })
-	return moveValue(w), err
+	return requestJSON[Move](ctx, conn, operation{Name: "move session", Body: protocol.MoveSessionToDaemonJSONRequestBody{TransferID: transferID, Target: target, Profiles: profiles}, BuildRequest: protocol.NewMoveSessionToDaemonRequest(id), Policy: noRecovery, Statuses: []int{200, 202}})
 }
 
 // GetTransfer reads a move's state.
 func GetTransfer(ctx context.Context, conn *Connection, transferID string) (Move, error) {
-	var w protocol.Move
-	err := executeRead(ctx, conn, operation{Name: "read transfer", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetTransferRequest(base, transferID)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &w) })
-	return moveValue(w), err
+	return requestJSON[Move](ctx, conn, operation{Name: "read transfer", BuildRequest: protocol.NewGetTransferRequest(transferID), Policy: readRecovery})
 }
 
 // FinishTransfer disarms a move's bindings here and marks its sessions moved.
 // It returns the move after the attempt: active, or still in checklist with
 // each binding's status and the error when some could not be disarmed.
 func FinishTransfer(ctx context.Context, conn *Connection, transferID string) (Move, error) {
-	var w protocol.Move
-	err := executeMutation(ctx, conn, operation{Name: "finish move", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewFinishTransferRequest(base, transferID)
-	}, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error { return decodeRequired(data, &w) })
-	return moveValue(w), err
+	return requestJSON[Move](ctx, conn, operation{Name: "finish move", BuildRequest: protocol.NewFinishTransferRequest(transferID), Policy: noRecovery})
 }

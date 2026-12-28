@@ -32,6 +32,9 @@ import albedo_sdk/queue
 import albedo_sdk/session_info
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_wire/sessions as wire
+import albedo_wire/unreferenced as stream
+import albedo_wire_router as router
 import gleam/bool
 import gleam/dict
 import gleam/erlang/process.{type Subject}
@@ -685,7 +688,10 @@ pub fn announce(state: State(message)) -> State(message) {
 /// What waits in the session's inbox, or its order, changed: a client showing
 /// the queue reads it again (`queue.url`).
 pub fn queue_changed(state: State(message)) -> State(message) {
-  publish(state, view.Invalidate(view.StaleExtension, queue.url(state.info.id)))
+  publish(
+    state,
+    view.Invalidate(view.stale_extension(queue.url(state.info.id))),
+  )
 }
 
 fn announce_status(state: State(message)) -> State(message) {
@@ -946,31 +952,18 @@ fn publish(state: State(message), event: view.Event) -> State(message) {
     False -> observed
   }
   bus.activity(state.info.id, fn() {
-    json.object([
-      #("type", json.string("activity")),
-      #(
-        "data",
-        json.object([
-          #("session_id", json.string(state.info.id)),
-          #(
-            "cursor",
-            json.object([
-              #("generation", json.string(state.generation)),
-              #("sequence", json.int(seq)),
-            ]),
-          ),
-          #("status", view.status(current_status(state))),
-          #(
-            "current_progress",
-            json.array(
-              tool_progress.snapshots(state.tool_progress),
-              view.progress,
-            ),
-          ),
-          #("activity", view.activity(observed)),
-        ]),
-      ),
-    ])
+    stream.encode_activity_event(
+      stream.ActivityEvent(stream.ActivityEventData(
+        session_id: state.info.id,
+        cursor: wire.Cursor(generation: state.generation, sequence: seq),
+        status: view.status(current_status(state)),
+        current_progress: list.map(
+          tool_progress.snapshots(state.tool_progress),
+          view.progress,
+        ),
+        activity: view.activity(observed),
+      )),
+    )
     |> json.to_string
   })
   State(
@@ -984,10 +977,9 @@ fn publish(state: State(message), event: view.Event) -> State(message) {
 
 pub fn invalidate(
   state: State(message),
-  kind: view.InvalidateKind,
-  url: String,
+  data: stream.SessionInvalidateEventData,
 ) -> State(message) {
-  emit(state, view.Invalidate(kind, url))
+  emit(state, view.Invalidate(data))
 }
 
 pub fn record_context(
@@ -1119,9 +1111,13 @@ pub fn take_boot_work(
 
 pub fn publish_title(state: State(message), title: String) -> State(message) {
   let state = State(..state, info: session_info.Info(..state.info, title:))
-  let base = "/sessions/" <> state.info.id
-  bus.invalidate(["/sessions", base], [state.info.id], False)
-  invalidate(state, view.StaleSession, base)
+  let resource = view.stale_session(state.info.id)
+  bus.invalidate(
+    [router.path(router.ListSessions), resource.url],
+    [state.info.id],
+    False,
+  )
+  invalidate(state, resource)
 }
 
 /// Invalidate a title result still on its way from a worker.

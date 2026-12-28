@@ -272,6 +272,11 @@ the common envelope.
 | 429    | Admission or rate limit. Includes `Retry-After` where a later new intent can succeed |
 | 503    | Owner, storage, or upstream preparation is unavailable                               |
 
+An exact path takes precedence over a template even when the template would
+accept the method. For example, `GET /transfers/check` returns 405 with
+`Allow: POST` after admission. It never looks up a transfer named `check`. The
+daemon checks the caller before returning method details.
+
 Authenticated JSON responses use `Cache-Control: no-store`. Content-addressed
 media responses carry a strong `ETag`, honor `If-None-Match` (`304`) and
 `If-Range`, and send `Cache-Control: private, max-age=31536000, immutable` when

@@ -24,6 +24,7 @@ albedo_process = { path = "../../packages/albedo_process" }
 albedo_protect = { path = "../../packages/albedo_protect" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
 albedo_sse = { path = "../../packages/albedo_sse" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 gleam_otp = ">= 1.3.0 and < 2.0.0"
 
 [dev_dependencies]

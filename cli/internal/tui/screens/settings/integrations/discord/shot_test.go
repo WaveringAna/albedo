@@ -29,26 +29,26 @@ var discordSessions = []daemon.Session{
 // galleryBots are one online bot with a waiting request, one that failed to
 // sign in, and one turned off.
 var galleryBots = []daemon.DiscordBot{
-	{ID: "b1", SessionID: "s", Name: "albedo", OwnerID: "80351110224678912", State: "online", UserID: "1100", Username: "albedo-infra", ApplicationID: "1100", Invite: "https://discord.com/oauth2/authorize?client_id=1100&scope=bot&permissions=274878024768", ETag: `"discord_bot-b1-3"`, Channels: 2, Allowed: 1, Requests: 1, Enabled: true},
-	{ID: "b2", SessionID: "t", Name: "scribe", OwnerID: "80351110224678912", State: "failed", Detail: "Discord refused the token (4004 authentication failed). Reset it in the developer portal and paste the new one with ctrl+e.", ETag: `"discord_bot-b2-1"`, Enabled: true},
+	{ID: "b1", SessionID: "s", Name: "albedo", OwnerID: "80351110224678912", State: "online", User: &daemon.DiscordBotUser{ID: "1100", Username: "albedo-infra"}, ApplicationID: new("1100"), InviteURL: new("https://discord.com/oauth2/authorize?client_id=1100&scope=bot&permissions=274878024768"), ETag: `"discord_bot-b1-3"`, Channels: 2, Allowed: 1, Requests: 1, Enabled: true},
+	{ID: "b2", SessionID: "t", Name: "scribe", OwnerID: "80351110224678912", State: "failed", Detail: new("Discord refused the token (4004 authentication failed). Reset it in the developer portal and paste the new one with ctrl+e."), ETag: `"discord_bot-b2-1"`, Enabled: true},
 	{ID: "b3", SessionID: "u", Name: "gardener", OwnerID: "80351110224678912", State: "disabled", ETag: `"discord_bot-b3-2"`, Channels: 1},
 }
 
 var galleryGuilds = []daemon.DiscordGuild{{ID: "g1", Name: "albedo lab", Channels: []daemon.DiscordChannel{
 	{ID: "c0", Name: "welcome", Type: 0, Position: 0, Delivery: "off"},
 	{ID: "k1", Name: "Agents", Type: channelCategory, Position: 1, Delivery: "off"},
-	{ID: "c1", Name: "general", Type: 0, ParentID: "k1", Position: 2, Delivery: "turn"},
-	{ID: "c2", Name: "albedos", Type: 0, ParentID: "k1", Position: 3, Delivery: "tool", MentionsOnly: true},
-	{ID: "c3", Name: "ideas", Type: 15, ParentID: "k1", Position: 4, Delivery: "off"},
+	{ID: "c1", Name: "general", Type: 0, ParentID: new("k1"), Position: 2, Delivery: "turn"},
+	{ID: "c2", Name: "albedos", Type: 0, ParentID: new("k1"), Position: 3, Delivery: "tool", MentionsOnly: true},
+	{ID: "c3", Name: "ideas", Type: 15, ParentID: new("k1"), Position: 4, Delivery: "off"},
 	{ID: "k2", Name: "Voice", Type: channelCategory, Position: 5, Delivery: "off"},
-	{ID: "c4", Name: "lounge", Type: 2, ParentID: "k2", Position: 6, Delivery: "off"},
+	{ID: "c4", Name: "lounge", Type: 2, ParentID: new("k2"), Position: 6, Delivery: "off"},
 }}}
 
 var galleryDMs = daemon.DiscordDMs{
-	Owner: daemon.DiscordPerson{UserID: "80351110224678912", Name: "ana", DM: true, Instructions: true},
+	Owner: daemon.DiscordOwner{UserID: "80351110224678912", Name: new("ana")},
 	Allowed: []daemon.DiscordPerson{
-		{UserID: "90351110224678913", Name: "niri", AddedAt: galleryNow.Add(-50 * time.Hour).UnixMilli(), DM: true},
-		{UserID: "90351110224678915", Name: "dawn", AddedAt: galleryNow.Add(-3 * time.Hour).UnixMilli(), DM: true, Instructions: true},
+		{UserID: "90351110224678913", Name: new("niri"), AddedAt: galleryNow.Add(-50 * time.Hour).UnixMilli(), Dm: true},
+		{UserID: "90351110224678915", Name: new("dawn"), AddedAt: galleryNow.Add(-3 * time.Hour).UnixMilli(), Dm: true, Instructions: true},
 	},
 	Requests: []daemon.DiscordRequest{{UserID: "70351110224678914", Username: "kestrel", Preview: "hey! is this ana's albedo? mine wants to compare notes on the build", Count: 2, LastAt: galleryNow.Add(-7 * time.Minute).UnixMilli()}},
 }

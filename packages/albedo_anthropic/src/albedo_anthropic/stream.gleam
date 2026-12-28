@@ -1,6 +1,7 @@
 //// Anthropic Messages SSE into albedo events and chat-shaped portable replay.
 
 import albedo_anthropic/content
+import albedo_anthropic/generated/protocol as api
 import albedo_anthropic/refusal
 import albedo_anthropic/request
 import albedo_json/decoding
@@ -132,14 +133,14 @@ fn decode_step(
     }),
   )
   use kind <- result.try(
-    decode.run(value, decode.at(["type"], decode.string))
+    decode.run(value, api.kind_decoder())
     |> result.map_error(fn(error) {
       types.InvalidEvent(
         "Anthropic event has no type: " <> decoding.decode_errors(error),
       )
     }),
   )
-  apply(state, kind, value)
+  apply(state, kind.type_, value)
 }
 
 fn apply(
@@ -150,20 +151,17 @@ fn apply(
   case kind {
     "error" -> Error(refusal.event(value))
     "message_start" -> {
-      use id <- result.try(
-        decode.run(value, decode.at(["message", "id"], decode.string))
-        |> result.map_error(fn(error) {
-          types.InvalidEvent(
-            "invalid message_start: " <> decoding.decode_errors(error),
-          )
-        }),
-      )
-      let usage =
-        decode.run(value, decode.at(["message", "usage"], usage_decoder()))
-        |> option.from_result
+      use start <- result.try(run(
+        value,
+        api.message_start_decoder(),
+        "invalid message_start: ",
+      ))
+      let id = start.message.id
+      let usage = option.then(start.message.usage, read_usage)
       let served =
-        decode.run(value, decode.at(["message", "model"], decode.string))
-        |> option.from_result
+        option.then(start.message.model, fn(model) {
+          decode.run(model, decode.string) |> option.from_result
+        })
       // Metered and served first, so whoever hears the start knows what the
       // input cost and which model answers.
       let events =
@@ -177,20 +175,23 @@ fn apply(
     "content_block_start" -> start(state, value)
     "content_block_delta" -> delta(state, value)
     "message_delta" -> {
+      use event <- result.try(run(
+        value,
+        api.message_delta_decoder(),
+        "invalid message_delta: ",
+      ))
       let reason =
-        decode.run(
-          value,
-          decode.at(["delta", "stop_reason"], decode.optional(decode.string)),
-        )
-        |> result.unwrap(None)
+        option.then(event.delta, fn(delta) {
+          fields.string(delta, "stop_reason") |> option.from_result
+        })
       let output =
-        decode.run(value, decode.at(["usage", "output_tokens"], decode.int))
-        |> option.from_result
+        option.then(event.usage, fn(usage) {
+          fields.int(usage, "output_tokens") |> option.from_result
+        })
       let usage = case state.usage, output {
         // Albedo's proxy learns the input count last, so it opens with zeros.
         None, Some(_) | Some(types.Usage(input_tokens: 0, ..)), Some(_) ->
-          decode.run(value, decode.at(["usage"], usage_decoder()))
-          |> option.from_result
+          option.then(event.usage, read_usage)
         Some(old), Some(n) -> Some(types.Usage(..old, output_tokens: n))
         _, None -> state.usage
       }
@@ -220,22 +221,18 @@ fn start(
   state: State,
   value: Dynamic,
 ) -> Result(#(State, List(types.Event), Option(types.Turn)), types.Error) {
-  use index <- result.try(
-    decode.run(value, decode.at(["index"], decode.int))
-    |> result.map_error(fn(error) {
-      types.InvalidEvent(
-        "missing block index: " <> decoding.decode_errors(error),
-      )
-    }),
-  )
-  use kind <- result.try(
-    decode.run(value, decode.at(["content_block", "type"], decode.string))
-    |> result.map_error(fn(error) {
-      types.InvalidEvent(
-        "missing block type: " <> decoding.decode_errors(error),
-      )
-    }),
-  )
+  use position <- result.try(run(
+    value,
+    api.block_index_decoder(),
+    "missing block index: ",
+  ))
+  use start <- result.try(run(
+    value,
+    api.block_start_decoder(),
+    "missing block type: ",
+  ))
+  let index = position.index
+  let kind = start.content_block.type_
   let block = case kind {
     "text" -> Some(Text(index, [field(value, ["content_block", "text"])]))
     "thinking" -> {
@@ -280,13 +277,13 @@ fn delta(
   use index <- result.try(read(
     fields.int(value, "index"),
     value,
-    decode.at(["index"], decode.int),
+    decode.map(api.block_index_decoder(), fn(event) { event.index }),
     "missing delta index: ",
   ))
   use kind <- result.try(read(
     fields.string_at(value, ["delta", "type"]),
     value,
-    decode.at(["delta", "type"], decode.string),
+    decode.map(api.block_delta_decoder(), fn(event) { event.delta.type_ }),
     "missing delta type: ",
   ))
   let text = case kind {
@@ -309,12 +306,19 @@ fn read(
 ) -> Result(a, types.Error) {
   case fast {
     Ok(read) -> Ok(read)
-    Error(Nil) ->
-      decode.run(value, decoder)
-      |> result.map_error(fn(error) {
-        types.InvalidEvent(label <> decoding.decode_errors(error))
-      })
+    Error(Nil) -> run(value, decoder, label)
   }
+}
+
+fn run(
+  value: Dynamic,
+  decoder: decode.Decoder(a),
+  label: String,
+) -> Result(a, types.Error) {
+  decode.run(value, decoder)
+  |> result.map_error(fn(error) {
+    types.InvalidEvent(label <> decoding.decode_errors(error))
+  })
 }
 
 fn update(
@@ -390,11 +394,11 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
     native ->
       Some(
         json.preprocessed_array([
-          json.object([
-            #("type", json.string(state.detail_tag)),
-            #("model", json.string(state.model)),
-            #("blocks", json.preprocessed_array(native)),
-          ]),
+          api.encode_native_detail(api.NativeDetail(
+            state.detail_tag,
+            state.model,
+            native,
+          )),
         ]),
       )
   }
@@ -512,34 +516,20 @@ fn native_block(
   case block {
     Text(_, chunks) ->
       Ok(
-        json.object([
-          #("type", json.string("text")),
-          #("text", json.string(flat(chunks))),
-        ]),
+        json.object(
+          api.encode_text_fields(api.TextFields(flat(chunks), option.None)),
+        ),
       )
     Thinking(_, _, NoSignature) -> Error(Nil)
-    Thinking(_, chunks, signature) ->
-      Ok(
-        json.object([
-          #("type", json.string("thinking")),
-          #("thinking", json.string(flat(chunks))),
-          #(
-            "signature",
-            json.string(case signature {
-              InitialSignature(value) -> value
-              SignatureChunks(chunks) -> flat(chunks)
-              NoSignature -> ""
-            }),
-          ),
-        ]),
-      )
-    Redacted(_, data) ->
-      Ok(
-        json.object([
-          #("type", json.string("redacted_thinking")),
-          #("data", json.string(data)),
-        ]),
-      )
+    Thinking(_, chunks, signature) -> {
+      let value = case signature {
+        InitialSignature(value) -> value
+        SignatureChunks(chunks) -> flat(chunks)
+        NoSignature -> ""
+      }
+      Ok(api.encode_thinking(api.Thinking(flat(chunks), value)))
+    }
+    Redacted(_, data) -> Ok(api.encode_redaction(api.Redaction(data)))
     Tool(_, id, name, chunks) ->
       Ok(
         request.tool_use_block(id, wire_name(name), arguments(chunks))
@@ -548,54 +538,30 @@ fn native_block(
   }
 }
 
-fn usage_decoder() -> decode.Decoder(types.Usage) {
-  use input <- decode.optional_field("input_tokens", 0, decode.int)
-  use output <- decode.optional_field("output_tokens", 0, decode.int)
-  use cache <- decode.optional_field(
-    "cache_read_input_tokens",
-    None,
-    decode.optional(decode.int),
+fn read_usage(value: Dynamic) -> Option(types.Usage) {
+  use usage <- option.map(
+    decode.run(value, api.usage_decoder()) |> option.from_result,
   )
-  use creation <- decode.optional_field(
-    "cache_creation_input_tokens",
-    None,
-    decode.optional(decode.int),
-  )
-  // The same writes split by how long the entry lives.
-  use writes <- decode.optional_field(
-    "cache_creation",
-    None,
-    decode.optional(cache_creation_decoder()),
-  )
-  // Anthropic reports input_tokens without cached reads or writes; the
-  // harness counts the whole input context so cached is a subset of input.
-  decode.success(types.Usage(
-    input + option.unwrap(cache, 0) + option.unwrap(creation, 0),
-    output,
+  let cache = option.flatten(usage.cache_read_input_tokens)
+  let creation = option.flatten(usage.cache_creation_input_tokens)
+  let writes = option.flatten(usage.cache_creation)
+  // Anthropic omits cached reads and writes from input_tokens. Albedo counts
+  // the whole context and records the split by lease separately.
+  types.Usage(
+    option.unwrap(usage.input_tokens, 0)
+      + option.unwrap(cache, 0)
+      + option.unwrap(creation, 0),
+    option.unwrap(usage.output_tokens, 0),
     cache,
     creation,
-    option.then(writes, fn(split) { split.write_5m }),
-    option.then(writes, fn(split) { split.write_1h }),
+    option.then(writes, fn(split) {
+      option.flatten(split.ephemeral_5m_input_tokens)
+    }),
+    option.then(writes, fn(split) {
+      option.flatten(split.ephemeral_1h_input_tokens)
+    }),
     None,
-  ))
-}
-
-type CacheWrites {
-  CacheWrites(write_5m: Option(Int), write_1h: Option(Int))
-}
-
-fn cache_creation_decoder() -> decode.Decoder(CacheWrites) {
-  use write_5m <- decode.optional_field(
-    "ephemeral_5m_input_tokens",
-    None,
-    decode.optional(decode.int),
   )
-  use write_1h <- decode.optional_field(
-    "ephemeral_1h_input_tokens",
-    None,
-    decode.optional(decode.int),
-  )
-  decode.success(CacheWrites(write_5m, write_1h))
 }
 
 fn original_name(

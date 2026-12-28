@@ -52,6 +52,7 @@ check_uv_lock() {
 }
 check_gomod2nix_lock() {
   python3 test/checks/gomod2nix_lock.py cli
+  python3 test/checks/gomod2nix_lock.py cli/tools/apigen
 }
 check_gleam_lint() {
   test/checks/gleam-lint.sh
@@ -103,10 +104,15 @@ check_contracts_generated() {
   python3 test/checks/generate.py --check
 }
 check_api_generated() {
-  go -C cli/tools/apigen run . -check
+  if [[ -n ${ALBEDO_APIGEN_BIN:-} ]]; then
+    "$ALBEDO_APIGEN_BIN" -root "$PWD" -only docs -check
+  else
+    go -C cli/tools/apigen run . -only docs -check
+  fi
 }
 check_web_generated() {
   test -d web/node_modules || npm --prefix web ci --no-audit --no-fund
+  scripts/codegen.sh --web
   npm --prefix web run generate:check
 }
 
@@ -146,6 +152,7 @@ done
 ((${#selected[@]})) || selected=("${hygiene[@]}" "${compliance[@]}")
 
 source test/resources.sh
+scripts/codegen.sh --gleam --go
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 failed=()

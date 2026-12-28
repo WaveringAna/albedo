@@ -940,7 +940,7 @@ func (d *Dock) dockOptionRows(q daemon.QuestionItem, dr *questionDraft, width in
 			lead = chrome.DefaultStyles.Prompt.Render("› ")
 		}
 		recTag := ""
-		if slices.Contains(q.Recommended, i) {
+		if slices.Contains(q.Recommended, int64(i)) {
 			recTag = " " + chrome.DefaultStyles.Agent.Render("★")
 		}
 		label := opt.Label

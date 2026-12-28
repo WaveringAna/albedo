@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"iter"
 	"net/http"
 	"slices"
 	"strings"
@@ -84,12 +84,7 @@ type (
 	}
 )
 
-type Location struct {
-	Host  *string `json:"host"`
-	User  *string `json:"user"`
-	Path  string  `json:"path"`
-	Label *string `json:"label"`
-}
+type Location = protocol.SessionLocation
 
 // HasPromptSource marks a catalog entry only when the active prompt snapshot
 // retains the same source identity and revision.
@@ -139,7 +134,7 @@ func (s Session) EditorMCPServers() []protocol.ACPMCPServerState {
 // is nil for a session read from a list row, which carries no usage, and for
 // one that has made no call.
 func (s Session) LastUsage() *Usage {
-	usage := usageValue(s.wire.Usage)
+	usage := readableUsage(s.wire.Usage)
 	if usage.PromptTokens == nil && usage.CompletionTokens == nil {
 		return nil
 	}
@@ -147,41 +142,16 @@ func (s Session) LastUsage() *Usage {
 }
 
 func sessionValue(wire protocol.Session) Session {
-	location := &Location{Host: wire.Location.Host, User: wire.Location.User, Path: wire.Location.Path, Label: wire.Location.Label}
-	session := Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: location, Model: value(wire.Model), AssistantName: value(wire.AssistantName), Prompts: wire.Prompts, CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Tier: value(wire.Tier), Fast: wire.Fast, ContextWindow: wire.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationEtag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), wire: wire}
-	session.Glances = glancesValue(wire.Glances)
-	session.Moved = movedValue(wire.Moved)
-	session.Pending = pendingSwitchValue(wire.PendingSwitch)
-	session.MovePending = movePendingValue(wire.MovePending)
-	if wire.SideQuestion != nil {
-		question := *wire.SideQuestion
-		session.SideQuestion = &question
-	}
-	return session
+	return Session{ID: wire.ID, Title: wire.Name, AutomaticTitle: wire.AutomaticName, Cursor: wire.Cursor, LastAssistantAt: timestampSeconds(value(wire.ActivityAt)), CreatedAt: timestampMilliseconds(value(wire.CreatedAt)), ActivityAt: timestampMilliseconds(value(wire.ActivityAt)), TranscriptCount: int(wire.Preview.TranscriptCount), Workspace: wire.Workspace, Location: &wire.Location, Model: value(wire.Model), AssistantName: value(wire.AssistantName), Prompts: wire.Prompts, CyberAccess: value(wire.CyberAccess), Effort: value(wire.Effort), Tier: value(wire.Tier), Fast: wire.Fast, ContextWindow: wire.ContextWindow, Provider: value(wire.ProviderProfile), ETag: wire.ConfigurationEtag, FamilyRevision: wire.FamilyRevision, ParentID: wire.ParentID, RootID: wire.RootID, Depth: int(wire.Depth), Closed: wire.Closed, Pinned: wire.Preferences.Pinned, Archived: wire.Preferences.Archived, Opens: int(wire.Preferences.Opens), Status: capturedStatus(wire), Moved: wire.Moved, Pending: wire.PendingSwitch, MovePending: wire.MovePending, SideQuestion: wire.SideQuestion, Glances: sortedGlances(wire.Glances), wire: wire}
 }
 
-// PendingSwitch is what a session changes to at its next request. An empty
-// Model and a nil choice change nothing.
-type PendingSwitch struct {
-	Model        string
-	Effort, Tier *string
-}
+// PendingSwitch is what a session changes to at its next request. A nil choice
+// changes nothing.
+type PendingSwitch = protocol.PendingSwitch
 
-func pendingSwitchValue(wire *protocol.PendingSwitch) *PendingSwitch {
-	if wire == nil {
-		return nil
-	}
-	choice := func(wire *protocol.PendingChoice) *string {
-		if wire == nil {
-			return nil
-		}
-		return new(cmp.Or(value(wire.Value), "default"))
-	}
-	pending := &PendingSwitch{Effort: choice(wire.Effort), Tier: choice(wire.Tier)}
-	if wire.Model != nil {
-		pending.Model = wire.Model.Model
-	}
-	return pending
+// PendingValue names a queued choice, "default" when it clears the session's own.
+func PendingValue(choice protocol.PendingChoice) string {
+	return cmp.Or(value(choice.Value), "default")
 }
 
 // savedMessage says when a choice of effort or tier applies.
@@ -192,15 +162,23 @@ func savedMessage(name string, waits bool) string {
 	return name + " saved."
 }
 
-// glancesValue is what a session and a pushed glances event both say, in the
+// sortedGlances is what a session and a pushed glances event both say, in the
 // order the sidebar lists them.
-func glancesValue(glances []protocol.Glance) []PageGlance {
-	var values []PageGlance
-	for _, glance := range glances {
-		values = append(values, *glanceValue(glance))
-	}
-	slices.SortFunc(values, func(first, second PageGlance) int { return strings.Compare(first.Title, second.Title) })
-	return values
+func sortedGlances(glances []PageGlance) []PageGlance {
+	return slices.SortedFunc(slices.Values(glances), func(first, second PageGlance) int { return strings.Compare(first.Title, second.Title) })
+}
+
+// requestSession reads a full session snapshot, which must be of id.
+func requestSession(ctx context.Context, conn *Connection, id string, op operation) (Session, error) {
+	return requestAs(ctx, conn, op, func(wire protocol.Session) (Session, error) {
+		if err := validateSession(wire); err != nil {
+			return Session{}, err
+		}
+		if wire.ID != id {
+			return Session{}, fieldError("session ID")
+		}
+		return sessionValue(wire), nil
+	})
 }
 
 func decodeSession(data []byte) (Session, error) {
@@ -238,12 +216,8 @@ func CreateSession(ctx context.Context, conn *Connection, request CreateSessionR
 }
 
 func CreateSessionOperation(ctx context.Context, conn *Connection, handle *OperationHandle) (Session, error) {
-	return executeReceipt(ctx, conn, handle, []int{201}, func(body []byte, _ int) (Session, error) {
-		result, err := decodeSession(body)
-		if err == nil && result.ID != handle.ID() {
-			return result, fieldError("session ID")
-		}
-		return result, err
+	return executeReceipt(ctx, handle, func(ctx context.Context) (Session, error) {
+		return requestSession(ctx, conn, handle.id, handle.operation)
 	}, func(ctx context.Context) (Session, bool, error) {
 		result, err := ResolveCreation(ctx, conn, handle)
 		return result, err == nil, err
@@ -251,18 +225,7 @@ func CreateSessionOperation(ctx context.Context, conn *Connection, handle *Opera
 }
 
 func GetSession(ctx context.Context, conn *Connection, id string) (Session, error) {
-	var result Session
-	err := executeRead(ctx, conn, operation{Name: "read session", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSessionRequest(base, id, &protocol.GetSessionParams{Tail: new(int64(0))})
-	}, Policy: readRecovery}, func(data []byte) error {
-		var err error
-		result, err = decodeSession(data)
-		if err == nil && result.ID != id {
-			return fieldError("session ID")
-		}
-		return err
-	})
-	return result, err
+	return requestSession(ctx, conn, id, operation{Name: "read session", BuildRequest: protocol.NewGetSessionRequest(id, &protocol.GetSessionParams{Tail: new(int64(0))}), Policy: readRecovery})
 }
 
 type (
@@ -276,46 +239,35 @@ type (
 )
 
 func GetSessionConfiguration(ctx context.Context, conn *Connection, id string) (SessionConfiguration, error) {
-	var result SessionConfiguration
-	err := executeRead(ctx, conn, operation{Name: "read session configuration", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSessionConfigurationRequest(base, id)
-	}, Validator: &result.ETag, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &result.Value); err != nil {
-			return err
+	var etag string
+	return requestAs(ctx, conn, operation{Name: "read session configuration", BuildRequest: protocol.NewGetSessionConfigurationRequest(id), Validator: &etag, Policy: readRecovery}, func(wire protocol.SessionConfiguration) (SessionConfiguration, error) {
+		if etag == "" || wire.ID != id {
+			return SessionConfiguration{}, fieldError("configuration validator")
 		}
-		if result.ETag == "" || result.Value.ID != id {
-			return fieldError("configuration validator")
-		}
-		return nil
+		return SessionConfiguration{Value: wire, ETag: etag}, nil
 	})
-	return result, err
 }
 
-func patchSession(ctx context.Context, conn *Connection, id, etag string, body any) (SessionConfiguration, error) {
-	headers, err := observedHeaders(etag)
-	if err != nil {
-		return SessionConfiguration{}, err
-	}
-	return patchSessionWithHeaders(ctx, conn, id, headers, body)
-}
-
-func patchSessionWithHeaders(ctx context.Context, conn *Connection, id string, headers http.Header, body any) (SessionConfiguration, error) {
-	var result SessionConfiguration
-	err := executeMutation(ctx, conn, operation{Name: "edit session configuration", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPatchSessionRequestWithBody(base, id, &protocol.PatchSessionParams{IfMatch: headers.Get("If-Match")}, "application/merge-patch+json", body)
-	}, Headers: headers, Body: body, Policy: authRecovery}, []int{200}, func(data []byte, _ int) error {
-		var change protocol.SessionConfigurationChange
-		if err := decodeRequired(data, &change); err != nil {
-			return err
-		}
+func patchSession(ctx context.Context, conn *Connection, id string, params protocol.PatchSessionParams, body any) (SessionConfiguration, error) {
+	return requestAs(ctx, conn, operation{Name: "edit session configuration", BuildRequest: protocol.NewPatchSessionRequest(id, &params), Body: body, Policy: authRecovery}, func(change protocol.SessionConfigurationChange) (SessionConfiguration, error) {
 		if change.Resource.ETag == "" || change.Resource.Value.ID != id {
-			return fieldError("configuration change")
+			return SessionConfiguration{}, fieldError("configuration change")
 		}
-		result = SessionConfiguration{Value: change.Resource.Value, ETag: change.Resource.ETag, Application: &change.Application, Pending: pendingSwitchValue(change.PendingSwitch)}
-
-		return nil
+		return SessionConfiguration{Value: change.Resource.Value, ETag: change.Resource.ETag, Application: &change.Application, Pending: change.PendingSwitch}, nil
 	})
-	return result, err
+}
+
+// patchCurrentSession is patchSession for a caller that may not have observed
+// the session's ETag, as a list row does not: an empty one is read first.
+func patchCurrentSession(ctx context.Context, conn *Connection, id string, params protocol.PatchSessionParams, body any) (SessionConfiguration, error) {
+	if params.IfMatch == "" {
+		configuration, err := GetSessionConfiguration(ctx, conn, id)
+		if err != nil {
+			return SessionConfiguration{}, err
+		}
+		params.IfMatch = configuration.ETag
+	}
+	return patchSession(ctx, conn, id, params, body)
 }
 
 // DefaultLiveOutput is the live output mode while nothing chose one.
@@ -367,15 +319,7 @@ func SelectLiveOutput(ctx context.Context, conn *Connection, session Session, ra
 		}
 		mode = &choice
 	}
-	etag := session.ETag
-	if etag == "" {
-		configuration, err := GetSessionConfiguration(ctx, conn, session.ID)
-		if err != nil {
-			return LiveOutputResult{}, err
-		}
-		etag = configuration.ETag
-	}
-	saved, err := patchSession(ctx, conn, session.ID, etag, protocol.SessionPatch{LiveOutput: nullablePatch(mode)})
+	saved, err := patchCurrentSession(ctx, conn, session.ID, protocol.PatchSessionParams{IfMatch: session.ETag}, protocol.SessionPatch{LiveOutput: nullablePatch(mode)})
 	if err != nil {
 		return LiveOutputResult{}, err
 	}
@@ -393,20 +337,13 @@ func liveOutputResult(ctx context.Context, conn *Connection, configuration Sessi
 }
 
 func RenameSession(ctx context.Context, conn *Connection, id, name, etag string) (SessionConfiguration, error) {
-	return patchSession(ctx, conn, id, etag, protocol.SessionPatch{Name: protocol.SetNullablePatch(name)})
+	return patchSession(ctx, conn, id, protocol.PatchSessionParams{IfMatch: etag}, protocol.SessionPatch{Name: protocol.SetNullablePatch(name)})
 }
 
 // SetContextWindow sets the tokens a session compacts against, or restores the
 // model's window when tokens is nil. An empty etag reads the current one.
 func SetContextWindow(ctx context.Context, conn *Connection, id, etag string, tokens *int64) (SessionConfiguration, error) {
-	if etag == "" {
-		configuration, err := GetSessionConfiguration(ctx, conn, id)
-		if err != nil {
-			return SessionConfiguration{}, err
-		}
-		etag = configuration.ETag
-	}
-	return patchSession(ctx, conn, id, etag, protocol.SessionPatch{ContextWindow: nullablePatch(tokens)})
+	return patchCurrentSession(ctx, conn, id, protocol.PatchSessionParams{IfMatch: etag}, protocol.SessionPatch{ContextWindow: nullablePatch(tokens)})
 }
 
 func ForkSession(ctx context.Context, conn *Connection, id string, body ForkRequest) (Session, error) {
@@ -432,67 +369,39 @@ func RewindSession(ctx context.Context, conn *Connection, sessionID, checkpointI
 			Instructions *string `json:"instructions,omitempty" nullable:"true"`
 		}{}
 	}
-	var result RewindOutcome
-	op := operation{Capability: "history_rewind", Name: "rewind session", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewRewindSessionRequest(base, sessionID, body)
-	}, Body: body, Policy: authRecovery}
+	op := operation{Capability: "history_rewind", Name: "rewind session", BuildRequest: protocol.NewRewindSessionRequest(sessionID), Body: body, Policy: authRecovery}
 	if summarize {
 		op.Timeout = 5 * time.Minute
 	}
-	err := executeMutation(ctx, conn, op, []int{http.StatusOK}, func(data []byte, _ int) error {
-		var wire protocol.RewindResult
-		if err := decodeRequired(data, &wire); err != nil {
-			return err
-		}
+	return requestAs(ctx, conn, op, func(wire protocol.RewindResult) (RewindOutcome, error) {
 		if wire.ArchiveSessionID == "" {
-			return fieldError("archive_session_id")
+			return RewindOutcome{}, fieldError("archive_session_id")
 		}
-		result.ArchiveSessionID = wire.ArchiveSessionID
-		if wire.Input != nil {
-			result.Input, result.HasInput = *wire.Input, true
-		}
-		if wire.Summary != nil {
-			result.Summary = *wire.Summary
-		}
-		return nil
+		return RewindOutcome{ArchiveSessionID: wire.ArchiveSessionID, Input: value(wire.Input), HasInput: wire.Input != nil, Summary: value(wire.Summary)}, nil
 	})
-	return result, err
 }
 
 func DeleteSession(ctx context.Context, conn *Connection, id string, tree bool, condition SessionCondition) (DeletionResult, error) {
-	headers, err := observedHeaders(condition.ETag)
-	if err != nil {
-		return DeletionResult{}, err
-	}
 	params := protocol.DeleteSessionParams{Scope: new("leaf"), IfMatch: condition.ETag}
 	if tree {
 		if condition.FamilyRevision == "" {
 			return DeletionResult{}, errors.New("subtree deletion requires the observed family revision")
 		}
-		params.Scope = new("subtree")
-		params.FamilyRevision = &condition.FamilyRevision
+		params.Scope, params.FamilyRevision = new("subtree"), &condition.FamilyRevision
 	}
-	var result DeletionResult
-	err = executeMutation(ctx, conn, operation{Name: "delete session", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewDeleteSessionRequest(base, id, &params)
-	}, Headers: headers, Policy: authRecovery}, []int{200}, func(data []byte, _ int) error {
-		var wire protocol.SessionDeletion
-		if decodeErr := decodeRequired(data, &wire); decodeErr != nil {
-			return decodeErr
-		}
+	return requestAs(ctx, conn, operation{Name: "delete session", BuildRequest: protocol.NewDeleteSessionRequest(id, &params), Policy: authRecovery}, func(wire protocol.SessionDeletion) (DeletionResult, error) {
 		if wire.DeletedCount < 0 || wire.RemainingCount < 0 || wire.State != "complete" && wire.State != "partial" || wire.State == "complete" && wire.RemainingCount != 0 {
-			return fieldError("deletion counts")
+			return DeletionResult{}, fieldError("deletion counts")
 		}
-		result = DeletionResult{OK: wire.State == "complete", Deleted: int(wire.DeletedCount), Remaining: int(wire.RemainingCount), State: wire.State, DeletedIDs: wire.DeletedIDs, Truncated: wire.Truncated, Message: fmt.Sprintf("Deleted %d sessions; %d remain.", wire.DeletedCount, wire.RemainingCount)}
+		result := DeletionResult{OK: wire.State == "complete", Deleted: int(wire.DeletedCount), Remaining: int(wire.RemainingCount), State: wire.State, DeletedIDs: wire.DeletedIDs, Truncated: wire.Truncated, Message: fmt.Sprintf("Deleted %d sessions; %d remain.", wire.DeletedCount, wire.RemainingCount)}
 		for _, remaining := range wire.Remaining {
 			result.Message += " " + remaining.ID + ": " + remaining.Reason.Detail
 		}
 		if wire.Truncated {
 			result.Message += " Individual results are truncated; refresh the session list."
 		}
-		return nil
+		return result, nil
 	})
-	return result, err
 }
 
 func ListSessions(ctx context.Context, conn *Connection) ([]Session, error) {
@@ -501,41 +410,32 @@ func ListSessions(ctx context.Context, conn *Connection) ([]Session, error) {
 
 func listSessions(ctx context.Context, conn *Connection, query protocol.ListSessionsParams) ([]Session, error) {
 	result := []Session{}
-	query.Limit = new(int64(200))
-	err := walkPages(func(next *string) (protocol.SessionPage, *string, error) {
-		query.Next = next
-		page, pageErr := readSessionPage(ctx, conn, query)
-		return page, page.Next, pageErr
-	}, func(page protocol.SessionPage) error {
+	for page, err := range sessionPages(ctx, conn, &query) {
+		if err != nil {
+			return nil, err
+		}
 		for _, row := range page.Items {
 			result = append(result, summaryValue(row))
 		}
-		return nil
-	}, "repeated session page")
-	if err != nil {
-		return nil, err
 	}
 	return result, nil
 }
 
-// readSessionPage reads and checks one page of the session collection.
-func readSessionPage(ctx context.Context, conn *Connection, query protocol.ListSessionsParams) (protocol.SessionPage, error) {
-	var page protocol.SessionPage
-	err := executeRead(ctx, conn, operation{Name: "list sessions", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewListSessionsRequest(base, &query)
-	}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page) })
-	if err != nil {
-		return page, err
-	}
-	if page.Items == nil {
-		return page, fieldError("items")
-	}
-	for _, row := range page.Items {
-		if row.ID == "" || row.RootID == "" || row.Cursor != nil && (!validGeneration(row.Cursor.Generation) || row.Cursor.Sequence < 0) {
-			return page, fieldError("session ID")
-		}
-	}
-	return page, nil
+func listSessionsOperation(query *protocol.ListSessionsParams) operation {
+	return operation{Name: "list sessions", BuildRequest: protocol.NewListSessionsRequest(query), Policy: readRecovery}
+}
+
+var checkSessionPage = expect("session ID", func(page protocol.SessionPage) bool {
+	return !slices.ContainsFunc(page.Items, func(row protocol.SessionSummary) bool {
+		return row.ID == "" || row.RootID == "" || row.Cursor != nil && (!validGeneration(row.Cursor.Generation) || row.Cursor.Sequence < 0)
+	})
+})
+
+// sessionPages reads the whole collection query names, in the largest pages
+// the daemon serves.
+func sessionPages(ctx context.Context, conn *Connection, query *protocol.ListSessionsParams) iter.Seq2[protocol.SessionPage, error] {
+	query.Limit = new(int64(200))
+	return requestPages(ctx, conn, listSessionsOperation(query), &query.Next, func(page protocol.SessionPage) *string { return page.Next }, checkSessionPage)
 }
 
 func summaryValue(row protocol.SessionSummary) Session {
@@ -886,7 +786,7 @@ func SearchSessions(ctx context.Context, conn *Connection, search SessionSearch,
 	query.Search = &search.Text
 	query.Limit = new(int64(50))
 	query.Next = optionalText(next)
-	page, err := readSessionPage(ctx, conn, query)
+	page, err := requestJSON(ctx, conn, listSessionsOperation(&query), checkSessionPage)
 	if err != nil {
 		return SessionMatches{}, err
 	}
@@ -1035,6 +935,18 @@ func (consumer *agentStreamConsumer) validateBatchKinds(kinds []string) error {
 	return nil
 }
 
+var agentEventDecoders = map[string]func(json.RawMessage) (*AgentEvent, error){
+	"ready":      eventOf(func(protocol.CollectionReadyEvent) (*AgentEvent, error) { return &AgentEvent{}, nil }),
+	"reset":      eventOf(agentResetEvent),
+	"overflow":   eventOf(func(protocol.CollectionOverflowEvent) (*AgentEvent, error) { return &AgentEvent{}, nil }),
+	"activity":   eventOf(agentActivityEvent),
+	"mail":       eventOf(agentMailEvent),
+	"invalidate": eventOf(agentInvalidateEvent),
+	"failure": eventOf(func(event protocol.FailureEvent) (*AgentEvent, error) {
+		return nil, streamFailure(StreamTerminal, &APIError{Code: event.Data.Code, Message: event.Data.Detail})
+	}),
+}
+
 func decodeAgentEvent(raw json.RawMessage) (*AgentEvent, bool, error) {
 	var envelope struct {
 		Type string          `json:"type"`
@@ -1046,117 +958,57 @@ func decodeAgentEvent(raw json.RawMessage) (*AgentEvent, bool, error) {
 	if envelope.Type == "" || envelope.Data == nil || string(envelope.Data) == "null" {
 		return nil, false, fieldError("collection event")
 	}
-	event := &AgentEvent{Type: AgentEventType(envelope.Type)}
-	var err error
-	switch event.Type {
-	case AgentReady, AgentOverflow:
-	case AgentReset:
-		err = decodeAgentResetEvent(envelope.Data)
-	case AgentActivity:
-		err = decodeAgentActivityEvent(envelope.Data, event)
-	case AgentMail:
-		err = decodeAgentMailEvent(envelope.Data, event)
-	case AgentInvalidate:
-		err = decodeAgentInvalidateEvent(envelope.Data, event)
-	case "failure":
-		return nil, false, decodeAgentFailureEvent(envelope.Data)
-	default:
+	decode, ok := agentEventDecoders[envelope.Type]
+	if !ok {
 		return nil, false, nil
 	}
+	event, err := decode(raw)
 	if err != nil {
 		return nil, false, err
 	}
+	event.Type = AgentEventType(envelope.Type)
 	return event, true, nil
 }
 
-func decodeAgentResetEvent(data json.RawMessage) error {
-	var payload struct {
-		Reason ResetReason `json:"reason"`
+func agentResetEvent(event protocol.CollectionResetEvent) (*AgentEvent, error) {
+	if ResetReason(event.Data.Reason) != ResetInitial {
+		return nil, fieldError("collection reset")
 	}
-	if err := decodeRequired(data, &payload, "reason"); err != nil {
-		return err
-	}
-	if payload.Reason != ResetInitial {
-		return fieldError("collection reset")
-	}
-	return nil
+	return &AgentEvent{}, nil
 }
 
-func decodeAgentMailEvent(data json.RawMessage, event *AgentEvent) error {
-	var payload protocol.MailMetadata
-	if err := decodeRequired(data, &payload); err != nil {
-		return err
-	}
-	event.MailID = payload.MailID
-	event.From = value(payload.SenderSessionID)
-	event.To = payload.ReceiverSessionID
-	event.FromName = value(payload.SenderLabel)
-	event.Kind = payload.Kind
-	event.Bytes = int(payload.Bytes)
-	return nil
+func agentMailEvent(event protocol.CollectionMailEvent) (*AgentEvent, error) {
+	mail := event.Data
+	return &AgentEvent{MailID: mail.MailID, From: value(mail.SenderSessionID), To: mail.ReceiverSessionID, FromName: value(mail.SenderLabel), Kind: mail.Kind, Bytes: int(mail.Bytes)}, nil
 }
 
-func decodeAgentInvalidateEvent(data json.RawMessage, event *AgentEvent) error {
-	var payload struct {
-		SessionIDs []string `json:"session_ids"`
-		ScopeDirty bool     `json:"scope_dirty"`
-	}
-	if err := decodeRequired(data, &payload, "urls", "session_ids", "scope_dirty"); err != nil {
-		return err
-	}
-	event.SessionIDs = payload.SessionIDs
-	event.ScopeDirty = payload.ScopeDirty
-	return nil
+func agentInvalidateEvent(event protocol.CollectionInvalidateEvent) (*AgentEvent, error) {
+	return &AgentEvent{SessionIDs: event.Data.SessionIDs, ScopeDirty: event.Data.ScopeDirty}, nil
 }
 
-func decodeAgentFailureEvent(data json.RawMessage) error {
-	var payload protocol.SafeReason
-	if err := decodeRequired(data, &payload); err != nil {
-		return err
+func agentActivityEvent(event protocol.ActivityEvent) (*AgentEvent, error) {
+	data := event.Data
+	if data.SessionID == "" || !validGeneration(data.Cursor.Generation) || data.Cursor.Sequence < 0 || len(data.CurrentProgress) > maxActiveToolProgress {
+		return nil, fieldError("collection activity")
 	}
-	return streamFailure(StreamTerminal, &APIError{Code: payload.Code, Message: payload.Detail})
-}
-
-func decodeAgentActivityEvent(data json.RawMessage, event *AgentEvent) error {
-	var d struct {
-		SessionID string                  `json:"session_id"`
-		Cursor    Cursor                  `json:"cursor"`
-		Status    protocol.SessionStatus  `json:"status"`
-		Progress  []protocol.ToolProgress `json:"current_progress"`
-		Activity  Activity                `json:"activity"`
+	if err := validateSessionStatus(data.Status); err != nil {
+		return nil, err
 	}
-	if err := decodeRequired(data, &d, "session_id", "cursor", "status", "current_progress", "activity"); err != nil {
-		return err
+	if err := validateActivity(data.Activity); err != nil {
+		return nil, err
 	}
-	if d.SessionID == "" || !validGeneration(d.Cursor.Generation) || d.Cursor.Sequence < 0 || len(d.Progress) > maxActiveToolProgress {
-		return fieldError("collection activity")
-	}
-	if err := validateSessionStatus(d.Status); err != nil {
-		return err
-	}
-	if err := validateActivity(d.Activity); err != nil {
-		return err
-	}
-	event.Session = d.SessionID
-	event.Cursor = &d.Cursor
-	status := statusValue(d.Status, protocol.Kernel{})
-	event.Status = &status
-	event.Running = status.Running
-	event.Activity = &d.Activity
-	event.CurrentProgress = []ToolProgress{}
 	seen := map[string]bool{}
-	for _, p := range d.Progress {
-		if seen[p.CallID] {
-			return fieldError("duplicate collection progress")
+	for _, progress := range data.CurrentProgress {
+		if seen[progress.CallID] {
+			return nil, fieldError("duplicate collection progress")
 		}
-		seen[p.CallID] = true
-		progress, err := validateToolProgress(p)
-		if err != nil || progress == nil {
-			return fieldError("collection progress")
-		}
-		event.CurrentProgress = append(event.CurrentProgress, *progress)
+		seen[progress.CallID] = true
 	}
-	return nil
+	if err := checkProgress(data.CurrentProgress); err != nil {
+		return nil, fieldError("collection progress")
+	}
+	status := statusValue(data.Status, protocol.Kernel{})
+	return &AgentEvent{Session: data.SessionID, Cursor: &data.Cursor, Status: &status, Running: status.Running, Activity: &data.Activity, CurrentProgress: data.CurrentProgress}, nil
 }
 
 func GetAgents(ctx context.Context, conn *Connection, id string) (AgentsSnapshot, error) {
@@ -1166,35 +1018,24 @@ func GetAgents(ctx context.Context, conn *Connection, id string) (AgentsSnapshot
 	}
 	params := protocol.ListSessionsParams{FamilyID: &selected.RootID, Limit: new(int64(200))}
 	result := AgentsSnapshot{Root: selected.RootID, Nodes: []AgentNode{}}
-	err = walkPages(func(next *string) (protocol.SessionPage, *string, error) {
-		params.Next = next
-		var page protocol.SessionPage
-		pageErr := executeRead(ctx, conn, operation{Name: "read session family", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewListSessionsRequest(base, &params)
-		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page, "family") })
-		return page, page.Next, pageErr
-	}, func(page protocol.SessionPage) error {
+	op := operation{Name: "read session family", BuildRequest: protocol.NewListSessionsRequest(&params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.SessionPage) *string { return page.Next },
+		expect("family", func(page protocol.SessionPage) bool { return page.Family != nil })) {
+		if err != nil {
+			return result, err
+		}
 		if result.FamilyRevision != "" && page.Family.Revision != result.FamilyRevision {
-			return &APIError{StatusCode: 409, Code: "family_changed", Message: "family changed while paging; refresh it"}
+			return result, &APIError{StatusCode: 409, Code: "family_changed", Message: "family changed while paging; refresh it"}
 		}
 		result.FamilyRevision = page.Family.Revision
 		for _, row := range page.Items {
 			session := summaryValue(row)
 			session.FamilyRevision = result.FamilyRevision
-			node := AgentNode{Parent: row.ParentID, Address: row.Address, Session: session, Name: session.Title, Depth: session.Depth, Running: session.Status.Running, Closed: session.Closed, Cursor: row.Cursor, Activity: row.Activity, CurrentProgress: []ToolProgress{}}
-			for _, p := range row.CurrentProgress {
-				progress, progressErr := validateToolProgress(p)
-				if progressErr != nil || progress == nil {
-					return fieldError("family progress")
-				}
-				node.CurrentProgress = append(node.CurrentProgress, *progress)
+			if checkProgress(row.CurrentProgress) != nil {
+				return result, fieldError("family progress")
 			}
-			result.Nodes = append(result.Nodes, node)
+			result.Nodes = append(result.Nodes, AgentNode{Parent: row.ParentID, Address: row.Address, Session: session, Name: session.Title, Depth: session.Depth, Running: session.Status.Running, Closed: session.Closed, Cursor: row.Cursor, Activity: row.Activity, CurrentProgress: row.CurrentProgress})
 		}
-		return nil
-	}, "family cursor")
-	if err != nil {
-		return result, err
 	}
 	return result, nil
 }
@@ -1298,22 +1139,13 @@ func (c *ChatClient) GetSession(ctx context.Context) (Session, error) {
 // no composition. It is the safety read a watching client makes when pushed
 // events have gone quiet, not a poll.
 func (c *ChatClient) GetSessionStatus(ctx context.Context) (AgentStatus, []PageGlance, error) {
-	var read protocol.SessionStatusRead
-	err := executeRead(ctx, c.conn, operation{Name: "read session status", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSessionStatusRequest(base, c.agentID)
-	}, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &read); err != nil {
-			return err
-		}
-		if read.ID != c.agentID {
-			return fieldError("session ID")
-		}
-		return validateSessionStatus(read.Status)
-	})
+	read, err := requestJSON(ctx, c.conn, operation{Name: "read session status", BuildRequest: protocol.NewGetSessionStatusRequest(c.agentID), Policy: readRecovery},
+		expect("session ID", func(read protocol.SessionStatusRead) bool { return read.ID == c.agentID }),
+		func(read protocol.SessionStatusRead) error { return validateSessionStatus(read.Status) })
 	if err != nil {
 		return AgentStatus{}, nil, err
 	}
-	return statusValue(read.Status, read.Kernel), glancesValue(read.Glances), nil
+	return statusValue(read.Status, read.Kernel), sortedGlances(read.Glances), nil
 }
 
 // ChatClient retains the cursor and live progress keys for one subscription.
@@ -1343,10 +1175,6 @@ func NewChatClient(conn *Connection, agentID string) *ChatClient {
 	}
 }
 
-func (c *ChatClient) SessionInfo(ctx context.Context) (Session, error) {
-	return GetSession(ctx, c.conn, c.agentID)
-}
-
 // StartEditorServerSignIn starts the browser sign-in of the MCP server this
 // session's editor supplied as server, by its name.
 func (c *ChatClient) StartEditorServerSignIn(ctx context.Context, server string) (StartedSignIn, error) {
@@ -1364,142 +1192,73 @@ func (c *ChatClient) SessionCommands(ctx context.Context) ([]SessionCommand, err
 }
 
 func (c *ChatClient) ACPPlan(ctx context.Context) (protocol.ACPPlan, error) {
-	var plan protocol.ACPPlan
-	err := executeRead(ctx, c.conn, operation{Name: "read ACP plan", BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewGetACPPlanRequest(base, c.agentID)
-	}, Policy: readRecovery}, func(data []byte) error {
-		if err := json.Unmarshal(data, &plan); err != nil {
-			return err
-		}
-		if plan.Items == nil || len(plan.Items) > 100 {
-			return fieldError("ACP plan items")
-		}
-		return nil
-	})
-	return plan, err
+	return requestJSON(ctx, c.conn, operation{Name: "read ACP plan", BuildRequest: protocol.NewGetACPPlanRequest(c.agentID), Policy: readRecovery}, expect("ACP plan items", func(plan protocol.ACPPlan) bool { return len(plan.Items) <= 100 }))
 }
 
-type TreeCheckpoint struct {
-	Timestamp         *int64
-	Type, Preview, ID string
-	Position          int
-}
-type TreePage struct {
-	NextCursor *int
-	Items      []TreeCheckpoint
-	HasMore    bool
-}
-
-func GetSessionTree(ctx context.Context, conn *Connection, id string, after, limit int) (TreePage, error) {
-	params := protocol.GetHistoryParams{View: new("checkpoints"), Limit: new(int64(min(max(limit, 1), 200)))}
+// GetSessionTree reads a page of the checkpoints after a position, and the
+// position the next page starts after when there is one.
+func GetSessionTree(ctx context.Context, conn *Connection, id string, after, limit int64) ([]protocol.Checkpoint, *int64, error) {
+	params := protocol.GetHistoryParams{View: new("checkpoints"), Limit: new(min(max(limit, 1), 200))}
 	if after > 0 {
-		params.After = new(int64(after))
+		params.After = &after
 	}
-	var result TreePage
-	err := executeRead(ctx, conn, operation{Name: "read checkpoints", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetHistoryRequest(base, id, &params)
-	}, Policy: readRecovery}, func(data []byte) error {
-		var w protocol.CheckpointPage
-		if err := decodeRequired(data, &w); err != nil {
-			return err
-		}
-		result.Items = []TreeCheckpoint{}
+	page, err := requestJSON(ctx, conn, operation{Name: "read checkpoints", BuildRequest: protocol.NewGetHistoryRequest(id, &params), Policy: readRecovery}, expect("checkpoint", func(page protocol.CheckpointPage) bool {
 		previous := after
-		for _, row := range w.Items {
-			if row.CheckpointID == "" || row.Position <= int64(previous) {
-				return fieldError("checkpoint")
+		for _, row := range page.Items {
+			if row.CheckpointID == "" || row.Position <= previous {
+				return false
 			}
-			previous = int(row.Position)
-			result.Items = append(result.Items, TreeCheckpoint{ID: row.CheckpointID, Position: int(row.Position), Type: row.TurnType, Preview: row.Preview.Text})
+			previous = row.Position
 		}
-		result.HasMore = w.Newer != nil
-		if result.HasMore {
-			if len(w.Items) == 0 {
-				return fieldError("checkpoint page")
-			}
-			result.NextCursor = &previous
-		}
-		return nil
-	})
-	return result, err
+		return page.Newer == nil || len(page.Items) > 0
+	}))
+	if err != nil || page.Newer == nil {
+		return page.Items, nil, err
+	}
+	return page.Items, &page.Items[len(page.Items)-1].Position, nil
 }
 
 type FolderList struct {
-	Path      string        `json:"path"`
-	Home      string        `json:"home"`
-	Entries   []FolderEntry `json:"entries"`
-	Truncated bool          `json:"truncated"`
+	Path, Home string
+	Entries    []FolderEntry
 }
 
 type FolderEntry struct {
-	Name string `json:"name"`
+	Name string
 	// VCS is "jj", "git", or empty when the folder is no repository root.
-	VCS      string `json:"vcs"`
-	Modified int64  `json:"modified"` // Unix seconds; zero means unknown.
-	Hidden   bool   `json:"hidden"`
+	VCS      string
+	Modified int64 // Unix seconds; zero means unknown.
+	Hidden   bool
 }
 
 // Repo is the repository a folder is in. Fields whose command failed are
 // empty; Kind and Root are always there.
 type Repo struct {
-	Bookmark *Bookmark `json:"bookmark"`
-	Changed  *int      `json:"changed"`
-	Touched  *int64    `json:"touched"` // Unix seconds, when observed.
-	Kind     string    `json:"kind"`
-	Root     string    `json:"root"`
-	Branch   string    `json:"branch"`
-	Commit   string    `json:"commit"`
-	Change   string    `json:"change"`
+	Bookmark                           *Bookmark
+	Changed                            *int
+	Touched                            *int64 // Unix seconds, when observed.
+	Kind, Root, Branch, Commit, Change string
 }
 
 type Bookmark struct {
-	Name  string `json:"name"`
-	Ahead int    `json:"ahead"`
+	Name  string
+	Ahead int
 }
 
+// FolderPreview is what a folder holds, with its repository decoded.
 type FolderPreview struct {
-	Path      string          `json:"path"`
-	Repo      *Repo           `json:"repo"`
-	Languages []LanguageShare `json:"languages"`
-	Tree      []FolderNode    `json:"tree"`
-	More      int             `json:"more"`
-}
-
-type LanguageShare struct {
-	Color *string `json:"color"`
-	Name  string  `json:"name"`
-	Share float64 `json:"share"`
-}
-
-type FolderNode struct {
-	Name     string       `json:"name"`
-	Language string       `json:"language"`
-	Children []FolderNode `json:"children"`
-	Changed  int          `json:"changed"`
-	More     int          `json:"more"`
-	Dir      bool         `json:"dir"`
+	Repo     *Repo
+	Contents protocol.WorkspacePreview
 }
 
 type HostStatus struct {
-	Host        string `json:"host"`
-	State       string `json:"state"`
-	Detail      string `json:"detail"`
-	Step        string `json:"step"`
-	OS          string `json:"os"`
-	Arch        string `json:"arch"`
-	Home        string `json:"home"`
-	ControlPath string `json:"control_path"`
+	Host, State, Detail, Step, OS, Arch, Home, ControlPath string
 }
 
 // KnownHost is a host worth offering: one sessions worked on ("recent"), or
 // a Host entry of the daemon's ssh config ("config"). State is the cached
 // probe's, empty when there is none.
-type KnownHost struct {
-	Host   string `json:"host"`
-	Label  string `json:"label"`
-	Source string `json:"source"`
-	State  string `json:"state"`
-}
+type KnownHost struct{ Host, Label, Source, State string }
 
 func workspaceDirectory(ctx context.Context, conn *Connection, location string, preview bool) (protocol.WorkspaceDirectory, error) {
 	params := protocol.GetWorkspacesParams{Location: &location, Limit: new(int64(200))}
@@ -1507,31 +1266,18 @@ func workspaceDirectory(ctx context.Context, conn *Connection, location string, 
 		params.Include = new("preview")
 	}
 	var result protocol.WorkspaceDirectory
-	err := walkPages(func(next *string) (protocol.WorkspaceDirectory, *string, error) {
-		params.Next = next
-		var page protocol.WorkspaceDirectory
-		pageErr := executeRead(ctx, conn, operation{Capability: "workspace_browsing", Name: "browse workspace", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewGetWorkspacesRequest(base, &params)
-		}, Policy: readRecovery}, func(data []byte) error {
-			return decodeRequired(data, &page)
-		})
-		return page, page.Next, pageErr
-	}, func(page protocol.WorkspaceDirectory) error {
-		if page.Items == nil {
-			return fieldError("workspace entries")
-		}
-		if result.Directory == "" {
+	op := operation{Capability: "workspace_browsing", Name: "browse workspace", BuildRequest: protocol.NewGetWorkspacesRequest(&params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.WorkspaceDirectory) *string { return page.Next }) {
+		switch {
+		case err != nil:
+			return result, err
+		case result.Directory == "":
 			result = page
-		} else {
-			if result.Directory != page.Directory {
-				return fieldError("workspace page")
-			}
+		case result.Directory != page.Directory:
+			return result, fieldError("workspace page")
+		default:
 			result.Items = append(result.Items, page.Items...)
 		}
-		return nil
-	}, "workspace page cursor")
-	if err != nil {
-		return result, err
 	}
 	return result, nil
 }
@@ -1540,55 +1286,33 @@ func ListFolders(ctx context.Context, conn *Connection, path string) (FolderList
 	w, err := workspaceDirectory(ctx, conn, path, false)
 	result := FolderList{Path: w.Directory, Home: value(w.Home), Entries: []FolderEntry{}}
 	for _, row := range w.Items {
-		var modified int64
-		if t := timestampSeconds(value(row.ModifiedAt)); t != nil {
-			modified = *t
-		}
-		result.Entries = append(result.Entries, FolderEntry{Name: row.Name, VCS: value(row.Vcs), Modified: modified, Hidden: row.Hidden})
+		result.Entries = append(result.Entries, FolderEntry{Name: row.Name, VCS: value(row.Vcs), Modified: value(timestampSeconds(value(row.ModifiedAt))), Hidden: row.Hidden})
 	}
 	return result, err
 }
 
-func previewValue(w protocol.WorkspacePreview, path string) (FolderPreview, error) {
-	result := FolderPreview{Path: path, More: int(w.More), Languages: []LanguageShare{}, Tree: []FolderNode{}}
-	if len(w.Repository) > 0 && string(w.Repository) != "null" {
-		var kind struct {
-			Kind string `json:"kind"`
-		}
-		if err := json.Unmarshal(w.Repository, &kind); err != nil {
-			return result, err
-		}
-		switch kind.Kind {
-		case "git":
-			var r protocol.GitFacts
-			if err := decodeRequired(w.Repository, &r); err != nil {
-				return result, err
-			}
-			result.Repo = &Repo{Kind: r.Kind, Root: r.Root, Branch: value(r.Branch), Commit: value(r.Revision), Changed: intPointer(r.Changed), Touched: timestampSeconds(value(r.TouchedAt))}
-		case "jj":
-			var r protocol.JJFacts
-			if err := decodeRequired(w.Repository, &r); err != nil {
-				return result, err
-			}
-			result.Repo = &Repo{Kind: r.Kind, Root: r.Root, Change: value(r.ChangeID), Commit: value(r.Revision), Changed: intPointer(r.Changed), Touched: timestampSeconds(value(r.TouchedAt))}
-			if r.Bookmark != nil {
-				result.Repo.Bookmark = &Bookmark{Name: r.Bookmark.Name, Ahead: int(r.Bookmark.Ahead)}
-			}
-		default:
-			return result, fieldError("repository kind")
-		}
+func folderRepo(facts json.RawMessage) (*Repo, error) {
+	var kind struct {
+		Kind string `json:"kind"`
 	}
-	for _, row := range w.Languages {
-		result.Languages = append(result.Languages, LanguageShare{Name: row.Name, Color: row.Color, Share: row.Share})
+	if err := json.Unmarshal(facts, &kind); err != nil {
+		return nil, err
 	}
-	for _, row := range w.Tree {
-		node := FolderNode{Name: row.Name, Language: value(row.Language), Dir: row.Kind == "directory", Changed: int(row.Changed), More: int(row.More)}
-		for _, child := range row.Children {
-			node.Children = append(node.Children, FolderNode{Name: child.Name, Dir: child.Kind == "directory", Language: value(child.Language), Changed: int(child.Changed)})
+	switch kind.Kind {
+	case "git":
+		var r protocol.GitFacts
+		err := decodeRequired(facts, &r)
+		return &Repo{Kind: r.Kind, Root: r.Root, Branch: value(r.Branch), Commit: value(r.Revision), Changed: intPointer(r.Changed), Touched: timestampSeconds(value(r.TouchedAt))}, err
+	case "jj":
+		var r protocol.JJFacts
+		err := decodeRequired(facts, &r)
+		repo := &Repo{Kind: r.Kind, Root: r.Root, Change: value(r.ChangeID), Commit: value(r.Revision), Changed: intPointer(r.Changed), Touched: timestampSeconds(value(r.TouchedAt))}
+		if r.Bookmark != nil {
+			repo.Bookmark = &Bookmark{Name: r.Bookmark.Name, Ahead: int(r.Bookmark.Ahead)}
 		}
-		result.Tree = append(result.Tree, node)
+		return repo, err
 	}
-	return result, nil
+	return nil, fieldError("repository kind")
 }
 
 func PreviewFolder(ctx context.Context, conn *Connection, path string) (FolderPreview, error) {
@@ -1599,7 +1323,13 @@ func PreviewFolder(ctx context.Context, conn *Connection, path string) (FolderPr
 	if w.Preview == nil {
 		return FolderPreview{}, fieldError("workspace preview")
 	}
-	return previewValue(*w.Preview, w.Directory)
+	preview := FolderPreview{Contents: *w.Preview}
+	if facts := w.Preview.Repository; len(facts) > 0 && string(facts) != "null" {
+		if preview.Repo, err = folderRepo(facts); err != nil {
+			return FolderPreview{}, err
+		}
+	}
+	return preview, nil
 }
 
 func FolderRepo(ctx context.Context, conn *Connection, path string) (*Repo, error) {
@@ -1608,31 +1338,9 @@ func FolderRepo(ctx context.Context, conn *Connection, path string) (*Repo, erro
 }
 
 func MoveSession(ctx context.Context, conn *Connection, id, workspace string, condition SessionCondition) (Session, error) {
-	var result Session
-	headers, err := observedHeaders(condition.ETag)
-	if err != nil {
-		return result, err
-	}
-	headers.Set("Content-Type", "application/merge-patch+json")
-	body := protocol.SessionPatch{
-		Workspace:      protocol.SetPatch(workspace),
-		FamilyRevision: protocol.SetPatch(condition.FamilyRevision),
-	}
-	err = executeMutation(ctx, conn, operation{Name: "move session workspace", Headers: headers, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPatchSessionRequestWithBody(base, id, &protocol.PatchSessionParams{IfMatch: condition.ETag}, "application/merge-patch+json", body)
-	}, Body: body, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		var change protocol.SessionConfigurationChange
-		if decodeErr := decodeRequired(data, &change); decodeErr != nil {
-			return decodeErr
-		}
-		result = Session{
-			ID:        change.Resource.Value.ID,
-			ETag:      change.Resource.ETag,
-			Workspace: change.Resource.Value.Workspace,
-		}
-		return nil
-	})
-	return result, err
+	body := protocol.SessionPatch{Workspace: protocol.SetPatch(workspace), FamilyRevision: protocol.SetPatch(condition.FamilyRevision)}
+	change, err := requestJSON[protocol.SessionConfigurationChange](ctx, conn, operation{Name: "move session workspace", BuildRequest: protocol.NewPatchSessionRequest(id, &protocol.PatchSessionParams{IfMatch: condition.ETag}), Body: body, Policy: noRecovery})
+	return Session{ID: change.Resource.Value.ID, ETag: change.Resource.ETag, Workspace: change.Resource.Value.Workspace}, err
 }
 
 func hostValue(w protocol.Host) HostStatus {
@@ -1649,19 +1357,12 @@ func hostValue(w protocol.Host) HostStatus {
 func hosts(ctx context.Context, conn *Connection, target *string) ([]protocol.Host, error) {
 	result := []protocol.Host{}
 	params := protocol.ListHostsParams{Limit: new(int64(200)), Target: target}
-	err := walkPages(func(next *string) (protocol.HostPage, *string, error) {
-		params.Next = next
-		var page protocol.HostPage
-		pageErr := executeRead(ctx, conn, operation{Capability: "host_probes", Name: "list hosts", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewListHostsRequest(base, &params)
-		}, Policy: readRecovery}, func(data []byte) error { return decodeRequired(data, &page) })
-		return page, page.Next, pageErr
-	}, func(page protocol.HostPage) error {
+	op := operation{Capability: "host_probes", Name: "list hosts", BuildRequest: protocol.NewListHostsRequest(&params), Policy: readRecovery}
+	for page, err := range requestPages(ctx, conn, op, &params.Next, func(page protocol.HostPage) *string { return page.Next }) {
+		if err != nil {
+			return nil, err
+		}
 		result = append(result, page.Items...)
-		return nil
-	}, "host page cursor")
-	if err != nil {
-		return nil, err
 	}
 	return result, nil
 }
@@ -1688,24 +1389,18 @@ func GetHost(ctx context.Context, conn *Connection, host string) (HostStatus, er
 	return HostStatus{Host: host, State: "unknown"}, nil
 }
 
+// hostProbeTimeout covers a whole probe: starting it and following it.
+const hostProbeTimeout = 90 * time.Second
+
 func WarmHost(ctx context.Context, conn *Connection, host string) (HostStatus, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, hostProbeTimeout)
 	defer cancel()
-	var w protocol.Host
-	op := operation{Capability: "host_probes", Name: "probe host", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewProbeHostRequestWithBody(base, host, "application/json", body)
-	}, Body: struct{}{}, Policy: noRecovery}
-	body, err := conn.binding().requestBytes(ctx, op, responseLimits{successStatus: http.StatusAccepted, bodyBytes: 1024 * 1024, errorBytes: 64 * 1024})
+	probe, err := requestJSON(ctx, conn, operation{Capability: "host_probes", Name: "probe host", BuildRequest: protocol.NewProbeHostRequest(host), Body: struct{}{}, Policy: noRecovery, Timeout: hostProbeTimeout, Statuses: []int{http.StatusAccepted}},
+		expect("host probe target", func(probe protocol.Host) bool { return probe.Target == host }))
 	if err != nil {
 		return HostStatus{}, err
 	}
-	if err = decodeRequired(body, &w); err != nil {
-		return HostStatus{}, invalidResponse(op, "", err)
-	}
-	if w.Target != host {
-		return HostStatus{}, errors.New("host probe returned another host")
-	}
-	status := hostValue(w)
+	status := hostValue(probe)
 	for status.State == "probing" || status.State == "unknown" {
 		timer := time.NewTimer(200 * time.Millisecond)
 		select {
@@ -1729,10 +1424,11 @@ func (c *ChatClient) WarmHost(ctx context.Context, host string) (HostStatus, err
 func (c *ChatClient) Host(ctx context.Context, host string) (HostStatus, error) {
 	return GetHost(ctx, c.conn, host)
 }
+
 func (c *ChatClient) LocalDaemon() bool { return c.conn.Local() }
 
 func NewACPInput(session, token string, blocks []json.RawMessage, keySuffix string) (*OperationHandle, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return nil, err
 	}
@@ -1744,15 +1440,13 @@ func NewACPInput(session, token string, blocks []json.RawMessage, keySuffix stri
 		return nil, err
 	}
 	handle := &OperationHandle{id: id, kind: "acp_prompt", sessionID: session}
-	handle.operation = operation{Name: "admit ACP input", Body: json.RawMessage(payload), Headers: http.Header{"Albedo-Attachment-Token": {token}}, Policy: receiptRecovery, Handle: handle, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPutInputRequestWithBody(base, session, id, &protocol.PutInputParams{AlbedoAttachmentToken: &token}, "application/json", body)
-	}}
+	handle.operation = operation{Name: "admit ACP input", Body: json.RawMessage(payload), Policy: receiptRecovery, Handle: handle, Statuses: []int{http.StatusAccepted}, BuildRequest: protocol.NewPutInputRequest(session, id, &protocol.PutInputParams{AlbedoAttachmentToken: &token})}
 	return handle, nil
 }
 
 // CreateACPSession replays the exact creation request when its acknowledgement is lost.
 func CreateACPSession(ctx context.Context, conn *Connection, token string, request protocol.ACPSessionRequest) (string, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return "", err
 	}
@@ -1761,12 +1455,9 @@ func CreateACPSession(ctx context.Context, conn *Connection, token string, reque
 		return "", err
 	}
 	handle := &OperationHandle{id: id, kind: "creation", sessionID: id}
-	op := operation{Name: "create ACP session", Body: json.RawMessage(payload), Handle: handle, Headers: http.Header{"Albedo-Attachment-Token": {token}, "If-None-Match": {"*"}}, Policy: receiptRecovery, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewCreateSessionRequestWithBody(base, id, &protocol.CreateSessionParams{IfNoneMatch: "*", AlbedoAttachmentToken: &token}, "application/json", body)
-	}}
-	handle.operation = op
+	handle.operation = operation{Name: "create ACP session", Body: json.RawMessage(payload), Handle: handle, Policy: receiptRecovery, Statuses: []int{http.StatusOK, http.StatusCreated}, BuildRequest: protocol.NewCreateSessionRequest(id, &protocol.CreateSessionParams{IfNoneMatch: "*", AlbedoAttachmentToken: &token})}
 	for range 2 {
-		err = executeMutation(ctx, conn, op, []int{200, 201}, func(_ []byte, _ int) error { return nil })
+		err = requestDone(ctx, conn, handle.operation)
 		if err == nil {
 			return id, nil
 		}
@@ -1778,23 +1469,15 @@ func CreateACPSession(ctx context.Context, conn *Connection, token string, reque
 }
 
 func AttachACP(ctx context.Context, conn *Connection, id, token string, request protocol.ACPAttachRequest) (protocol.ACPAttachment, error) {
-	var result protocol.ACPAttachment
-	err := executeMutation(ctx, conn, operation{Name: "attach ACP", Body: request, Policy: noRecovery, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewAttachACPSessionRequestWithBody(base, id, &protocol.AttachACPSessionParams{AlbedoAttachmentToken: token}, "application/json", body)
-	}}, []int{200}, func(data []byte, _ int) error { return decodeRequired(data, &result) })
-	return result, err
+	return requestJSON[protocol.ACPAttachment](ctx, conn, operation{Name: "attach ACP", Body: request, Policy: noRecovery, BuildRequest: protocol.NewAttachACPSessionRequest(id, &protocol.AttachACPSessionParams{AlbedoAttachmentToken: token})})
 }
 
 func RenewACP(ctx context.Context, conn *Connection, id, token string) error {
-	return executeMutation(ctx, conn, operation{Name: "renew ACP", Body: struct{}{}, Policy: noRecovery, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewRenewACPSessionRequestWithBody(base, id, &protocol.RenewACPSessionParams{AlbedoAttachmentToken: token}, "application/json", body)
-	}}, []int{204}, func(_ []byte, _ int) error { return nil })
+	return requestDone(ctx, conn, operation{Name: "renew ACP", Body: struct{}{}, Policy: noRecovery, BuildRequest: protocol.NewRenewACPSessionRequest(id, &protocol.RenewACPSessionParams{AlbedoAttachmentToken: token})})
 }
 
 func ReleaseACP(ctx context.Context, conn *Connection, id, token string) error {
-	err := executeMutation(ctx, conn, operation{Name: "release ACP", Policy: noRecovery, BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewReleaseACPSessionRequest(base, id, &protocol.ReleaseACPSessionParams{AlbedoAttachmentToken: token})
-	}}, []int{204}, func(_ []byte, _ int) error { return nil })
+	err := requestDone(ctx, conn, operation{Name: "release ACP", Policy: noRecovery, BuildRequest: protocol.NewReleaseACPSessionRequest(id, &protocol.ReleaseACPSessionParams{AlbedoAttachmentToken: token})})
 	if err == nil {
 		conn.forgetAttachmentCompaction(id, token)
 	}
@@ -1809,17 +1492,8 @@ func (c *ChatClient) SeedCursor(cursor protocol.Cursor) {
 }
 
 func (c *ChatClient) CancelInput(ctx context.Context, id, token string) (protocol.InputCancellation, error) {
-	var result protocol.InputCancellation
-	params := &protocol.CancelInputParams{}
-	if token != "" {
-		params.AlbedoAttachmentToken = &token
-	}
-	err := executeMutation(ctx, c.conn, operation{Name: "cancel input", Body: struct{}{}, Policy: noRecovery, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewCancelInputRequestWithBody(base, c.agentID, id, params, "application/json", body)
-	}}, []int{200}, func(data []byte, _ int) error {
-		if err := decodeRequired(data, &result); err != nil {
-			return err
-		}
+	params := &protocol.CancelInputParams{AlbedoAttachmentToken: optionalText(token)}
+	return requestJSON(ctx, c.conn, operation{Name: "cancel input", Body: struct{}{}, Policy: noRecovery, BuildRequest: protocol.NewCancelInputRequest(c.agentID, id, params)}, func(result protocol.InputCancellation) error {
 		if result.Input.ID != id {
 			return fieldError("input identity")
 		}
@@ -1830,7 +1504,6 @@ func (c *ChatClient) CancelInput(ctx context.Context, id, token string) (protoco
 		}
 		return validInput(result.Input)
 	})
-	return result, err
 }
 
 // OutputBoundaries exposes byte counts for reset reconciliation, never content.
@@ -1845,11 +1518,7 @@ func (s Session) OutputBoundaries() []protocol.ACPOutputBoundary {
 // ListACPSessions reads one server-filtered page without acquiring attachments.
 func ListACPSessions(ctx context.Context, conn *Connection, cwd, cursor *string) (protocol.SessionPage, error) {
 	params := protocol.ListSessionsParams{Acp: new(true), Workspace: cwd, Children: new(false), Limit: new(int64(50)), Next: cursor}
-	var page protocol.SessionPage
-	err := executeRead(ctx, conn, operation{Name: "list ACP sessions", Policy: readRecovery, BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewListSessionsRequest(base, &params)
-	}}, func(data []byte) error { return decodeRequired(data, &page) })
-	return page, err
+	return requestJSON[protocol.SessionPage](ctx, conn, operation{Name: "list ACP sessions", Policy: readRecovery, BuildRequest: protocol.NewListSessionsRequest(&params)})
 }
 
 // ACPHistoryCursor retains the entry offset encoded in the daemon's token.
@@ -1865,16 +1534,11 @@ func ACPHistory(ctx context.Context, conn *Connection, session string, cursor AC
 	if err != nil {
 		return nil, cursor, err
 	}
-	entries, err := decodeHistoryEntries(rows)
+	events, err := readHistoryEvents(ctx, conn, session, rows)
 	if err != nil {
 		return nil, cursor, err
 	}
-	entries, err = hydrateHistory(ctx, conn, session, entries)
-	if err != nil {
-		return nil, cursor, err
-	}
-	events, err := historyEvents(entries)
-	return events, next, err
+	return events, next, nil
 }
 
 // ACPInputIDs reads retained user input identities without hydrating display
@@ -1937,7 +1601,7 @@ func acpHistoryRows(ctx context.Context, conn *Connection, session string, curso
 	return rows, next, nil
 }
 
-type TierOption struct{ ID, Label, Detail string }
+type TierOption = protocol.Tier
 
 type TierResult struct {
 	Session, Default, Source, Status, Detail, Message, ETag string
@@ -1946,26 +1610,19 @@ type TierResult struct {
 }
 
 func ReadTier(ctx context.Context, conn *Connection, session Session) (TierResult, error) {
-	var wire protocol.SessionTier
-	err := executeRead(ctx, conn, operation{Name: "read session tier", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetSessionTierRequest(base, session.ID)
-	}, Policy: readRecovery}, func(data []byte) error {
-		return decodeRequired(data, &wire)
-	})
+	wire, err := requestJSON[protocol.SessionTier](ctx, conn, operation{Name: "read session tier", BuildRequest: protocol.NewGetSessionTierRequest(session.ID), Policy: readRecovery})
 	if err != nil {
 		return TierResult{}, err
 	}
 	result := TierResult{
-		Session: value(wire.Tier),
-		Default: value(wire.Support.Default),
-		Source:  value(wire.Support.Source),
-		Status:  wire.Support.Status,
-		Detail:  value(wire.Support.Detail),
-		Message: wire.Message,
-		ETag:    session.ETag,
-	}
-	for _, tier := range wire.Support.List {
-		result.Available = append(result.Available, TierOption{ID: tier.ID, Label: tier.Label, Detail: value(tier.Detail)})
+		Session:   value(wire.Tier),
+		Default:   value(wire.Support.Default),
+		Source:    value(wire.Support.Source),
+		Status:    wire.Support.Status,
+		Detail:    value(wire.Support.Detail),
+		Message:   wire.Message,
+		Available: wire.Support.List,
+		ETag:      session.ETag,
 	}
 	return result, nil
 }
@@ -1978,15 +1635,7 @@ func SelectTier(ctx context.Context, conn *Connection, session Session, raw stri
 	default:
 		tier = &choice
 	}
-	etag := session.ETag
-	if etag == "" {
-		configuration, err := GetSessionConfiguration(ctx, conn, session.ID)
-		if err != nil {
-			return TierResult{}, err
-		}
-		etag = configuration.ETag
-	}
-	saved, err := patchSession(ctx, conn, session.ID, etag, protocol.SessionPatch{Tier: nullablePatch(tier)})
+	saved, err := patchCurrentSession(ctx, conn, session.ID, protocol.PatchSessionParams{IfMatch: session.ETag}, protocol.SessionPatch{Tier: nullablePatch(tier)})
 	if err != nil {
 		return TierResult{}, err
 	}

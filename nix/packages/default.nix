@@ -3,6 +3,7 @@
     config,
     pkgs,
     buildGoApplication,
+    albedoCodegen,
     ...
   }: let
     chrome-headless-shell = pkgs.callPackage ./chrome-headless-shell.nix {};
@@ -15,8 +16,14 @@
     usageCore = pkgs.callPackage ./usage-core.nix {src = inputs.usage-core;};
     tg = pkgs.callPackage "${inputs.tg}/nix/tg.nix" {};
     daemon = config.packages.albedo-daemon;
-    web = pkgs.callPackage ./web.nix {inherit irohWeb;};
-    tui = pkgs.callPackage ./tui.nix {inherit buildGoApplication;};
+    web = pkgs.callPackage ./web.nix {
+      inherit irohWeb;
+      inherit (albedoCodegen) webDigest;
+    };
+    tui = pkgs.callPackage ./tui.nix {
+      inherit buildGoApplication;
+      inherit (albedoCodegen) goProtocol;
+    };
     mkServer = daemon: tui:
       pkgs.symlinkJoin {
         name = "albedo-server-${daemon.version}";
@@ -38,6 +45,8 @@
       fileset = pkgs.lib.fileset.unions [
         ../../cli/go.mod
         ../../cli/gomod2nix.toml
+        ../../cli/tools/apigen/go.mod
+        ../../cli/tools/apigen/gomod2nix.toml
         ../../test/checks/gomod2nix_lock.py
         ../../test/subproc.py
       ];
@@ -47,6 +56,7 @@
         nativeBuildInputs = [pkgs.go_1_27 pkgs.python315];
       } ''
         python3 ${goModLockSrc}/test/checks/gomod2nix_lock.py ${goModLockSrc}/cli
+        python3 ${goModLockSrc}/test/checks/gomod2nix_lock.py ${goModLockSrc}/cli/tools/apigen
         touch "$out"
       '';
     goLintSrc = pkgs.lib.fileset.toSource {
@@ -77,6 +87,7 @@
         export GOFLAGS="-mod=vendor"
         cp -r ${goLintSrc}/cli src
         chmod -R u+w src
+        cp -R ${albedoCodegen.goProtocol}/. src/internal/daemon/protocol/
         ln -s ${tui.vendorEnv} src/vendor
         cd src
         python3 ${goLintSrc}/test/checks/go_gosec_codes.py .
@@ -96,6 +107,7 @@
         export GOFLAGS="-mod=vendor"
         cp -r ${goLintSrc}/cli src
         chmod -R u+w src
+        cp -R ${albedoCodegen.goProtocol}/. src/internal/daemon/protocol/
         ln -s ${tui.vendorEnv} src/vendor
         cd src
         # Every supported platform, so a helper only another one calls stays.
@@ -107,6 +119,8 @@
       {
         inherit chrome-headless-shell complexipy model onnxruntime render render-remote usageCore albedo tg daemon;
         deslop-please = pkgs.callPackage ./deslop-please.nix {};
+        inherit (albedoCodegen) gleam-openapi;
+        albedo-apigen = albedoCodegen.apigen;
         albedo-client = tui;
         albedo-server = mkServer daemon tui;
         albedo-web = web;

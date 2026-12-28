@@ -217,11 +217,11 @@ func TestCompactSessionRetainsUnresolvedAdmission(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"id": strings.TrimPrefix(path, "/sessions/s/compactions/"), "session_id": "s", "state": "completed", "result": map[string]any{"state": "unchanged", "selection_applied": false, "effective_strategy": nil, "observation": nil, "failure": nil}})
 	})
-	if _, err := CompactSessionWithToken(t.Context(), conn, "s", "rolling", testwire.AttachmentToken); err == nil {
+	if _, err := CompactSession(t.Context(), conn, "s", "rolling", testwire.AttachmentToken); err == nil {
 		t.Fatal("expected uncertain admission")
 	}
 	ready.Store(true)
-	if _, err := CompactSessionWithToken(t.Context(), conn, "s", "rolling", testwire.AttachmentToken); err != nil {
+	if _, err := CompactSession(t.Context(), conn, "s", "rolling", testwire.AttachmentToken); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -662,7 +662,7 @@ func TestCompletedActionsRetainTheirDeadlineAndCallerCancellation(t *testing.T) 
 		invoke           func(context.Context, *Connection) error
 	}{
 		{"reload", "/sessions/s/reload", `{"session":{"state":"applied","loaded_revision":"loaded-current","restart_required":false,"warnings":[],"failure":null},"models":[],"cache_policy":{"state":"refreshed","failure":null}}`, 200, true, func(ctx context.Context, conn *Connection) error {
-			_, err := ReloadSession(ctx, conn, "s", ReloadRequest{Target: "both"})
+			_, err := ReloadSession(ctx, conn, "s", ReloadRequest{Target: new("both")})
 			return err
 		}},
 		{"upgrade", "/sessions/s/kernel/upgrade", `{"old_build":null,"new_build":null,"state":"unchanged","stopped_jobs":[],"warnings":[],"failure":null,"old_kernel_id":null,"new_kernel_id":null}`, 200, true, func(ctx context.Context, conn *Connection) error { _, err := UpgradeKernel(ctx, conn, "s"); return err }},
@@ -733,7 +733,7 @@ func TestOperationsWithoutARequestBodySendNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(conn.HTTPClient().CloseIdleConnections)
-	_, _ = StopShellCommand(t.Context(), conn, "s", command)
+	_, _ = NewChatClient(conn, "s").StopShellCommand(t.Context(), command)
 	var action PageAction
 	if err := json.Unmarshal([]byte(`{"method":"DELETE","path_template":"/extensions/work/items/{id}","path":{"id":{"source":"literal","value":"8"}}}`), &action.Operation); err != nil {
 		t.Fatal(err)
@@ -794,7 +794,7 @@ func TestMessageAttachmentsTravelAsUploadsTheMessageNames(t *testing.T) {
 		t.Fatalf("the resend changed its requests: %+v", puts)
 	}
 	for index, want := range [][]byte{png, clip} {
-		if !strings.HasPrefix(puts[index].path, "/sessions/s/uploads/") || puts[index].mediaType != string(attachments[index].MimeType) || !bytes.Equal(puts[index].body, want) {
+		if !strings.HasPrefix(puts[index].path, "/sessions/s/uploads/") || puts[index].mediaType != attachments[index].MimeType || !bytes.Equal(puts[index].body, want) {
 			t.Fatalf("upload %d went up as %s %s", index, puts[index].path, puts[index].mediaType)
 		}
 	}
@@ -891,7 +891,7 @@ func TestShellCommandRoutesReachTheDocumentedOperations(t *testing.T) {
 const shellFixture = `{"id":"01a0fcea-2b00-7000-8000-000000000001","command":"echo hi","status":"completed","exit_code":0,"output":"hi\n","output_bytes":3,"truncated":false,"error":null,"history_seq":42}`
 
 func TestShellCommandStreamEventWireShape(t *testing.T) {
-	got, ok, err := decodeChatEvent(json.RawMessage(`{"type":"shell_command","sequence":8,"data":{"shell_command":` + shellFixture + `}}`))
+	got, ok, err := decodeChatEvent(json.RawMessage(`{"type":"shell_command","sequence":8,"data":{"shell_command":{"delivery":"included","model_text_bytes":0,` + shellFixture[1:] + `}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -911,6 +911,23 @@ func TestShellCommandCommittedHistoryPart(t *testing.T) {
 	}
 	if event.Type != EventShellCommand || event.ShellCommand == nil || event.Position != 42 {
 		t.Fatalf("history projection: %#v", event)
+	}
+}
+
+// An answer that echoes another question does not confirm this one was asked.
+func TestAskSideQuestionRefusesAnotherQuestion(t *testing.T) {
+	const id = "0198b2f0-0000-7000-8000-000000000001"
+	conn := controlledConnection(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"side_question":{"id":"` + id + `","question":"why?","status":"running","answer":null,"error":null,"asked_at":1,"continuation_session_id":null,"dismissed":false}}`))
+	})
+	client := NewChatClient(conn, "test")
+	if asked, err := client.AskSideQuestion(t.Context(), id, "why?"); err != nil || asked.ID != id {
+		t.Fatalf("matching question: %+v %v", asked, err)
+	}
+	_, err := client.AskSideQuestion(t.Context(), id, "how?")
+	if _, uncertain := errors.AsType[*UncertainOutcomeError](err); !uncertain {
+		t.Fatalf("another question: %v", err)
 	}
 }
 
@@ -1074,7 +1091,7 @@ func TestDeclaredActionHonorsSuccessStatusWithoutRouteGuessing(t *testing.T) {
 
 func TestDeclaredActionCapturesRowBindingsAndValidatesResult(t *testing.T) {
 	var row PageRow
-	if err := json.Unmarshal([]byte(`{"id":"row-a","text":"Task","badge":null,"tone":"plain","detail":null,"resource":{"url":"/extensions/custom/items/row-a","etag":"\"seen\"","value":{"title":"displayed title"}}}`), &row.wire); err != nil {
+	if err := json.Unmarshal([]byte(`{"id":"row-a","text":"Task","badge":null,"tone":"plain","detail":null,"resource":{"url":"/extensions/custom/items/row-a","etag":"\"seen\"","value":{"title":"displayed title"}}}`), &row); err != nil {
 		t.Fatal(err)
 	}
 	var field FormField
@@ -1189,12 +1206,12 @@ func TestDeclaredReadActionKeepsItsCapturedFilterOnRefresh(t *testing.T) {
 	action.Label = "Custom items"
 	form := map[string]json.RawMessage{"scope": json.RawMessage(`"all"`)}
 	result, err := ExecutePageAction(t.Context(), conn, PageActionRequest{Action: action, Form: form, Session: &Session{ID: "s"}})
-	if err != nil || result.Page == nil || !strings.Contains(result.Page.Rows[0].Detail, `"version": 1`) || !strings.Contains(result.Page.Rows[0].Detail, `9007199254740993`) {
+	if err != nil || result.Page == nil || !strings.Contains(value(result.Page.Rows[0].Detail), `"version": 1`) || !strings.Contains(value(result.Page.Rows[0].Detail), `9007199254740993`) {
 		t.Fatalf("read result was discarded: %#v %v", result, err)
 	}
 	form["scope"] = json.RawMessage(`"edited"`)
 	refreshed, err := RefreshPage(t.Context(), conn, "s", "/custom", result.Page)
-	if err != nil || reads != 2 || !strings.Contains(refreshed.Rows[0].Detail, `"version": 2`) {
+	if err != nil || reads != 2 || !strings.Contains(value(refreshed.Rows[0].Detail), `"version": 2`) {
 		t.Fatalf("read refresh changed its intent: %#v %v", refreshed, err)
 	}
 }

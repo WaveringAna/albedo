@@ -82,55 +82,6 @@ pub fn total(sizes: List(Size)) -> Total {
   })
 }
 
-/// A total as the wire shows it: the tokens, then the part providers
-/// measured and the part that was estimated, each null when it is nothing.
-pub fn total_json(total: Total) -> json.Json {
-  let measured = case total.measured > 0 || total.counted {
-    True ->
-      json.object([
-        #("tokens", json.int(int.max(0, total.measured))),
-        #(
-          "source",
-          json.string(case total.counted {
-            True -> "count_endpoint"
-            False -> "reported_usage"
-          }),
-        ),
-      ])
-    False -> json.null()
-  }
-  let estimated = case total.estimated > 0 {
-    True ->
-      json.object([
-        #("tokens", json.int(total.estimated)),
-        #("correction", json.nullable(total.correction, correction_json)),
-      ])
-    False -> json.null()
-  }
-  json.object([
-    #("tokens", json.int(int.max(0, total_tokens(total)))),
-    #("measured", measured),
-    #("estimated", estimated),
-  ])
-}
-
-fn correction_json(correction: Correction) -> json.Json {
-  case correction {
-    Provisional(per_mille, reports) ->
-      json.object([
-        #("state", json.string("provisional")),
-        #("per_mille", json.int(per_mille)),
-        #("reports", json.int(reports)),
-      ])
-    Calibrated(per_mille) ->
-      json.object([
-        #("state", json.string("calibrated")),
-        #("per_mille", json.int(per_mille)),
-        #("reports", json.null()),
-      ])
-  }
-}
-
 pub fn total_tokens(total: Total) -> Int {
   total.measured + total.estimated
 }

@@ -1,0 +1,334 @@
+openapi: 3.1.0
+info:
+  title: Anthropic Messages
+  version: '1'
+  description: >-
+    The ordered prompt fields and native replay blocks Albedo writes, and the
+    independent projections it reads from SSE frames and saved details. The
+    calling adapter supplies thread and thinking policy.
+paths:
+  /messages:
+    post:
+      tags: [protocol]
+      operationId: messages
+      requestBody: &prompt
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessagesFields' }
+      responses:
+        '200':
+          description: >-
+            Frame projections selected by event type. Optional metering and stop
+            details are read separately so a malformed hint cannot invalidate a
+            message. Native blocks also survive in replay.
+          content:
+            text/event-stream:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/Kind' }
+                  - { $ref: '#/components/schemas/MessageStart' }
+                  - { $ref: '#/components/schemas/MessageDelta' }
+                  - { $ref: '#/components/schemas/BlockIndex' }
+                  - { $ref: '#/components/schemas/BlockStart' }
+                  - { $ref: '#/components/schemas/BlockDelta' }
+        default:
+          description: Thread recovery error.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ThreadError' }
+  /messages/count_tokens:
+    post:
+      tags: [protocol]
+      operationId: count
+      requestBody: *prompt
+      responses:
+        '200': { description: Read by the calling adapter. }
+components:
+  schemas:
+    MessagesFields:
+      type: object
+      additionalProperties: false
+      required: [model, messages]
+      properties:
+        thinking:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { $ref: '#/components/schemas/Adaptive' }
+            - { $ref: '#/components/schemas/Budget' }
+        output_config: { $ref: '#/components/schemas/OutputConfig' }
+        thread: { $ref: '#/components/schemas/Thread' }
+        tool_choice: { $ref: '#/components/schemas/ToolChoice' }
+        tools: { type: array, items: { $ref: '#/components/schemas/Tool' } }
+        system:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { type: string }
+            - type: array
+              items: { $ref: '#/components/schemas/TextFields' }
+        model: { type: string }
+        messages:
+          { type: array, items: { $ref: '#/components/schemas/Message' } }
+        max_tokens: { type: integer }
+        stream: { type: boolean }
+    Adaptive:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: adaptive }
+        display: { type: string }
+    Budget:
+      type: object
+      additionalProperties: false
+      required: [type, budget_tokens]
+      properties:
+        type: { const: enabled }
+        budget_tokens: { type: integer }
+    OutputConfig:
+      type: object
+      additionalProperties: false
+      required: [effort]
+      properties:
+        effort: { type: string }
+    Thread:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { type: string }
+        previous_message_id: { type: string }
+    ToolChoice:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        name: { type: string }
+        type: { type: string }
+    Tool:
+      type: object
+      additionalProperties: false
+      required: [name, description, input_schema]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        input_schema:
+          x-gleam-encoded-json: true
+          type: object
+        cache_control: { $ref: '#/components/schemas/CacheControl' }
+    CacheControl:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: ephemeral }
+        ttl: { type: string }
+    Message:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: { type: string }
+        content:
+          type: array
+          items:
+            x-gleam-encoded-json: true
+            anyOf:
+              - { $ref: '#/components/schemas/TextFields' }
+              - { $ref: '#/components/schemas/ImageFields' }
+              - { $ref: '#/components/schemas/ToolUseFields' }
+              - { $ref: '#/components/schemas/ToolResultFields' }
+              - { $ref: '#/components/schemas/Thinking' }
+              - { $ref: '#/components/schemas/Redaction' }
+    TextFields:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: { const: text }
+        text: { type: string }
+        cache_control: { $ref: '#/components/schemas/CacheControl' }
+    ImageFields:
+      type: object
+      additionalProperties: false
+      required: [type, source]
+      properties:
+        type: { const: image }
+        source:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { $ref: '#/components/schemas/InlineSource' }
+            - { type: object, description: Source of an uploaded image. }
+        cache_control: { $ref: '#/components/schemas/CacheControl' }
+    InlineSource:
+      type: object
+      additionalProperties: false
+      required: [type, media_type, data]
+      properties:
+        type: { const: base64 }
+        media_type: { type: string }
+        data: { type: string, x-gleam-encoded-json: true }
+    ToolUseFields:
+      type: object
+      additionalProperties: false
+      required: [type, id, name, input]
+      properties:
+        type: { const: tool_use }
+        id: { type: string }
+        name: { type: string }
+        input: { type: object, x-gleam-encoded-json: true }
+        cache_control: { $ref: '#/components/schemas/CacheControl' }
+    ToolResultFields:
+      type: object
+      additionalProperties: false
+      required: [type, tool_use_id, content]
+      properties:
+        type: { const: tool_result }
+        tool_use_id: { type: string }
+        content:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { type: string }
+            - type: array
+              items:
+                anyOf:
+                  - { $ref: '#/components/schemas/TextFields' }
+                  - { $ref: '#/components/schemas/ImageFields' }
+        cache_control: { $ref: '#/components/schemas/CacheControl' }
+    Thinking:
+      type: object
+      additionalProperties: false
+      required: [type, thinking, signature]
+      properties:
+        type: { const: thinking }
+        thinking: { type: string }
+        signature: { type: string }
+    Redaction:
+      type: object
+      additionalProperties: false
+      required: [type, data]
+      properties:
+        type: { const: redacted_thinking }
+        data: { type: string }
+    Kind:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string }
+    MessageStart:
+      type: object
+      required: [message]
+      properties:
+        message: { $ref: '#/components/schemas/StartedMessage' }
+    StartedMessage:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        model: {}
+        usage: {}
+    MessageDelta:
+      type: object
+      properties:
+        delta: {}
+        usage: {}
+    # Metering and replay are read independently of the event envelope.
+    Usage:
+      type: object
+      properties:
+        input_tokens: { type: integer }
+        output_tokens: { type: integer }
+        cache_read_input_tokens: &nullableInt { type: [integer, 'null'] }
+        cache_creation_input_tokens: *nullableInt
+        cache_creation:
+          anyOf:
+            - { $ref: '#/components/schemas/CacheCreation' }
+            - { type: 'null' }
+    CacheCreation:
+      type: object
+      properties:
+        ephemeral_5m_input_tokens: *nullableInt
+        ephemeral_1h_input_tokens: *nullableInt
+    BlockIndex:
+      type: object
+      required: [index]
+      properties:
+        index: { type: integer }
+    BlockStart:
+      type: object
+      required: [content_block]
+      properties:
+        content_block: { $ref: '#/components/schemas/Kind' }
+    BlockDelta:
+      type: object
+      required: [delta]
+      properties:
+        delta: { $ref: '#/components/schemas/Kind' }
+    DetailTag:
+      type: object
+      properties:
+        type: { type: string }
+    RecordedDetail:
+      type: object
+      properties:
+        model: { type: string }
+        blocks: { type: array, items: {} }
+    NativeDetail:
+      type: object
+      additionalProperties: false
+      required: [type, model, blocks]
+      properties:
+        type: { type: string }
+        model: { type: string }
+        blocks: { type: array, items: { x-gleam-encoded-json: true } }
+    RecordedBlock:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string }
+        text: { type: string }
+    RecordedText:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+    RecordedTool:
+      type: object
+      required: [id, name, input]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        input: {}
+    RecordedThinking:
+      type: object
+      required: [thinking, signature]
+      properties:
+        thinking: { type: string }
+        signature: { type: string }
+    RecordedRedaction:
+      type: object
+      required: [data]
+      properties:
+        data: { type: string }
+    ThreadError:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ThreadFailure' }
+    ThreadFailure:
+      type: object
+      required: [details]
+      properties:
+        details: { $ref: '#/components/schemas/ThreadDetails' }
+    ThreadDetails:
+      type: object
+      required: [error_code]
+      properties:
+        error_code: { type: string }
+    EmptySchema:
+      type: object
+      additionalProperties: false
+      required: [type, properties]
+      properties:
+        type: { const: object }
+        properties: { type: object, x-gleam-encoded-json: true }

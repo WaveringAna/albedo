@@ -41,6 +41,7 @@ import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sqlite
+import albedo_wire/sessions as wire_sessions
 import gleam/bit_array
 import gleam/dict.{type Dict}
 import gleam/dynamic
@@ -195,9 +196,9 @@ pub fn a_session_lists_its_editor_servers_with_origins_and_sign_ins_test() -> Ni
     ),
   ]
   let listed = fn() {
-    let assert [#("acp", own)] =
-      http_acp.resource_field(installed, "session", "/work/a")
-    json.to_string(own)
+    http_acp.resource_state(installed, "session", "/work/a")
+    |> wire_sessions.encode_acp_state
+    |> json.to_string
   }
   let unknown = availability("unknown", json.null(), json.null())
   let none = auth("none", json.null(), json.null(), False)
@@ -331,7 +332,8 @@ pub fn a_session_lists_its_editor_servers_with_origins_and_sign_ins_test() -> Ni
   // A report for an earlier revision changes nothing.
   attachments.report("session", overlay.revision - 1, [])
   assert listed() == own
-  let assert [#("acp", listed)] = http_acp.state_field("session")
+  let listed =
+    http_acp.listed_state("session") |> wire_sessions.encode_acp_state
   assert json.to_string(listed) == "{\"attachment\":\"attached\"}"
 }
 

@@ -16,7 +16,7 @@
   dir = name: projects.${name};
   compiled = path: [
     (path + "/gleam.toml")
-    (path + "/src")
+    (lib.fileset.maybeMissing (path + "/src"))
     (lib.fileset.maybeMissing (path + "/priv"))
   ];
 in {

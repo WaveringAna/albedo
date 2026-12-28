@@ -3,6 +3,7 @@
 import albedo_ext_personas/parser
 import albedo_sdk/http_api as api
 import albedo_sdk/personas as ledger
+import albedo_wire/personas as wire
 import gleam/bool
 import gleam/json
 import gleam/result
@@ -18,10 +19,10 @@ pub fn validate(definition: ledger.Definition) -> Result(Nil, String) {
   )
   use _ <- result.try(budget(ledger.encode(definition)))
   budget(
-    json.object([
-      #("filename", json.string(definition.id <> ".md")),
-      #("content", json.string(exported)),
-    ]),
+    wire.encode_persona_export(wire.PersonaExport(
+      definition.id <> ".md",
+      exported,
+    )),
   )
 }
 

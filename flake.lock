@@ -36,6 +36,24 @@
         "type": "github"
       }
     },
+    "gleam-openapi": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798417196,
+        "narHash": "sha256-xj9jdVDhlRRsg+ew87+p5QtMnRy5dI24NQOvWGOQvvk=",
+        "ref": "main",
+        "rev": "172fc92d1ead129d6f631d21fd6f73b84d63335e",
+        "revCount": 10,
+        "type": "git",
+        "url": "https://tangled.org/albedo.sh/gleam-openapi"
+      },
+      "original": {
+        "ref": "main",
+        "rev": "172fc92d1ead129d6f631d21fd6f73b84d63335e",
+        "type": "git",
+        "url": "https://tangled.org/albedo.sh/gleam-openapi"
+      }
+    },
     "gomod2nix": {
       "inputs": {
         "flake-utils": "flake-utils",
@@ -172,6 +190,7 @@
     "root": {
       "inputs": {
         "flake-parts": "flake-parts",
+        "gleam-openapi": "gleam-openapi",
         "gomod2nix": "gomod2nix",
         "home-manager": "home-manager",
         "import-tree": "import-tree",

@@ -171,14 +171,8 @@ fn drop(
     Ok(#(rows, held_back, left)) -> {
       let state =
         session_state.media_removed(state, running, held_back)
-        |> session_state.invalidate(
-          view.StaleSession,
-          "/sessions/" <> state.info.id,
-        )
-        |> session_state.invalidate(
-          view.StaleContext,
-          "/sessions/" <> state.info.id <> "/context",
-        )
+        |> session_state.invalidate(view.stale_session(state.info.id))
+        |> session_state.invalidate(view.stale_context(state.info.id))
       let #(state, clips) = clips(state, left)
       let ids = ids(media)
       let gone =

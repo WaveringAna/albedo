@@ -152,14 +152,6 @@ pub fn priced(cost: types.Cost) -> Bool {
   }
 }
 
-pub fn basis_name(basis: Basis) -> String {
-  case basis {
-    Charged -> "charged"
-    Counted -> "counted"
-    Listed -> "listed"
-  }
-}
-
 fn decoder() -> decode.Decoder(types.Cost) {
   let usd = decode.optional(decode.float)
   use charged <- decode.optional_field("charged_usd", None, usd)

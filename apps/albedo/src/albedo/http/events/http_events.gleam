@@ -194,8 +194,8 @@ fn handle_text(
       }
     Ok(event_command.Ping) -> pong(state, connection)
     Ok(event_command.Stop(key)) -> finish(state, key, connection)
-    Ok(event_command.Subscribe(key, target, parameters)) ->
-      subscribe(state, key, target, parameters, connection)
+    Ok(event_command.Subscribe(key, target)) ->
+      subscribe(state, key, target, connection)
   }
 }
 
@@ -226,20 +226,17 @@ fn open(
   state: State,
   key: String,
   target: event_command.Target,
-  parameters: List(#(String, String)),
 ) -> Result(#(Follow, String), sdk_http_api.Failure) {
   let subject = state.subject
   let incarnation = state.next
   let notify = fn() { process.send(subject, Wake(key, incarnation)) }
   case target {
-    event_command.SessionTarget(id) -> {
-      use tail <- result.try(sdk_http_api.integer_parameter(
-        parameters,
-        "tail",
-        100,
-        200,
-      ))
-      use after <- result.try(stream.cursor(parameters))
+    event_command.SessionTarget(id, tail, generation, sequence) -> {
+      use <- bool.guard(
+        tail < 0 || tail > 200,
+        Error(sdk_http_api.invalid("tail is outside its allowed range")),
+      )
+      use after <- result.try(stream.cursor(generation, sequence))
       use worker <- result.try(
         registry.lookup(state.registry, id)
         |> result.map_error(refusal.failure),
@@ -267,7 +264,7 @@ fn open(
       use follow <- result.try(collection.open(
         state.config,
         state.host,
-        parameters,
+        [],
         notify,
       ))
       case collection.next(follow, True) {
@@ -289,7 +286,6 @@ fn subscribe(
   state: State,
   key: String,
   target: event_command.Target,
-  parameters: List(#(String, String)),
   connection: mist.WebsocketConnection,
 ) -> mist.Next(State, Wake) {
   let admission = case
@@ -304,7 +300,7 @@ fn subscribe(
   }
   let outcome = {
     use _ <- result.try(admission)
-    open(state, key, target, parameters)
+    open(state, key, target)
   }
   case outcome {
     Error(error) ->

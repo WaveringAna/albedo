@@ -305,6 +305,39 @@ fn package_layers_cases(root: String) -> Nil {
     0,
   )
 
+  // A generated root module belongs to its defining package even when
+  // the module name differs. The same import must still fail upward.
+  let runtime =
+    write_fixture(
+      root,
+      "packages/albedo_wire/src/albedo_wire_schema.gleam",
+      "pub fn accepts() { True }\n",
+    )
+  check(
+    root,
+    package_layers.rule,
+    "packages/albedo_sdk/src/albedo_sdk/client.gleam",
+    "import albedo_wire_schema\n",
+    0,
+  )
+  let source = "import albedo_wire_schema\n"
+  let importer =
+    write_fixture(
+      root,
+      "packages/albedo_json/src/albedo_json/leak.gleam",
+      source,
+    )
+  {
+    use indexed <- index.scoped_for_allowlists(root)
+    let assert Ok(module) = glance.module(source)
+    let assert [error] =
+      rule.run_on_module(package_layers.rule(indexed), module, source)
+    let assert True =
+      string.contains(rule.error_message(error), "(albedo_wire, tier 3)")
+  }
+  let assert Ok(_) = simplifile.delete(importer)
+  let assert Ok(_) = simplifile.delete(runtime)
+
   // Unclassified workspace packages participating in workspace imports are flagged.
   check(
     root,

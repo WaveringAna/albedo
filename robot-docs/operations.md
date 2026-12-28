@@ -12,6 +12,15 @@ response contract is in [`openapi.yaml`](../docs/openapi.yaml) and
 owns receipt lookup, duplicate checks, pending input, and operation outcomes.
 `check_in` returns an existing matching receipt before checking a new ID. A
 different fingerprint, kind, or target returns `id_conflict`.
+
+The [HTTP adapter](../apps/albedo/src/albedo/http/http_api.gleam) reads the
+transport fields needed to fingerprint an input. For messages, skills and ACP
+blocks it checks the envelope and bounds large fields without running the full
+admission schema. For example, a blank message has a durable refusal.
+[Input admission](../apps/albedo/src/albedo/http/sessions/http_session_inputs.gleam)
+looks up the original decision before checking message content or reading an
+upload. A retry returns that decision even if the upload has expired.
+
 `admit_pending_then` submits a transaction to the store writer.
 `admit_pending_in` records the receipt and stores the input in the session's
 [inbox](inbox.md) in that transaction. The inbox row carries the whole
@@ -24,6 +33,11 @@ commits identified session creation and its receipt together.
 the same transaction. The task is a single inbox row, which is a letter from the
 parent carrying the child's first input under its receipt's ID. The transaction
 fails if any part fails.
+[Session creation](../apps/albedo/src/albedo/http/sessions/http_sessions.gleam)
+accepts an older child request outside today's name, task or input ID limits
+only to recover an existing decision.
+[Stored receipts](../apps/albedo/src/albedo/http/sessions/http_session_resource.gleam)
+keep the original submitted and resolved values.
 
 ## Recovery
 

@@ -2,10 +2,15 @@
 //// messageStop precedes usage metadata. Only a clean EOF after both settles a
 //// turn; late exceptions therefore cannot be mistaken for completed output.
 
+import albedo_ext_bedrock/generated/common
+import albedo_ext_bedrock/generated/converse as cw
+import albedo_ext_bedrock/generated/stream as sw
+import albedo_ext_bedrock/generated/unreferenced as sub
 import albedo_model as types
 import albedo_model/refusal
 import albedo_model/replay
 import albedo_model_stream.{type Reducer}
+import albedo_wire as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -31,7 +36,7 @@ type Block {
     signatures: List(String),
     unknown_fields: Dict(String, Dynamic),
   )
-  Opaque(value: Dynamic)
+  Opaque(fields: Dict(String, Dynamic))
 }
 
 type Builder {
@@ -67,54 +72,30 @@ pub fn decode_response_for_model(
   model: String,
   body: String,
 ) -> Result(types.Turn, types.Error) {
-  use value <- result.try(
-    json.parse(body, decode.dynamic)
+  use response <- result.try(
+    json.parse(body, cw.converse_response_decoder())
     |> result.map_error(fn(error) {
       invalid("invalid response JSON " <> describe_json_error(error))
     }),
   )
-  use role <- result.try(read(
-    value,
-    decode.subfield(
-      ["output", "message", "role"],
-      decode.string,
-      decode.success,
-    ),
-  ))
   use <- bool.guard(
-    role != "assistant",
+    response.output.message.role != "assistant",
     Error(invalid("non-assistant response")),
   )
-  use content <- result.try(read(
-    value,
-    decode.subfield(
-      ["output", "message", "content"],
-      decode.list(decode.dynamic),
-      decode.success,
-    ),
-  ))
   use blocks <- result.try(
-    content
+    response.output.message.content
     |> list.index_map(fn(block, index) { #(index, block) })
     |> list.try_map(fn(pair) {
       use block <- result.map(complete_block(pair.1))
       #(pair.0, Builder(block, True))
     }),
   )
-  use stop <- result.try(read(
-    value,
-    decode.field("stopReason", decode.string, decode.success),
-  ))
-  use #(usage, _) <- result.try(read(value, usage_decoder()))
-  use <- bool.guard(
-    usage.input_tokens < 0 || usage.output_tokens < 0,
-    Error(invalid("negative usage")),
-  )
+  let #(usage, _) = to_usage(response.usage)
   finish(State(
     model,
     True,
     dict.from_list(blocks),
-    Some(finish_reason(stop)),
+    Some(finish_reason(response.stop_reason)),
     Some(usage),
   ))
 }
@@ -125,46 +106,20 @@ fn complete_block(value: Dynamic) -> Result(Block, types.Error) {
     [#("text", text)] ->
       read(text, decode.string) |> result.map(fn(t) { Text([t]) })
     [#("toolUse", tool)] -> {
-      use fields <- result.try(object(tool))
-      use _ <- result.try(client_tool(fields))
-      use id <- result.try(read(
-        tool,
-        decode.field("toolUseId", decode.string, decode.success),
-      ))
-      use name <- result.try(read(
-        tool,
-        decode.field("name", decode.string, decode.success),
-      ))
-      use <- bool.guard(
-        id == "" || name == "",
-        Error(invalid("empty tool identity")),
-      )
-      use input <- result.try(read(
-        tool,
-        decode.field(
-          "input",
-          decode.dict(decode.string, decode.dynamic),
-          decode.success,
-        ),
-      ))
+      use tool_fields <- result.try(object(tool))
+      use _ <- result.try(client_tool(tool_fields))
+      use parsed <- result.try(read(tool, cw.tool_use_content_decoder()))
       let arguments =
-        input
-        |> dict.to_list
-        |> list.map(fn(pair) { #(pair.0, types.encode_value(pair.1)) })
-        |> json.object
-        |> json.to_string
+        wire.encode_dict(parsed.input, wire.encode_dynamic) |> json.to_string
       Ok(Tool(
-        id,
-        name,
+        parsed.tool_use_id,
+        parsed.name,
         [arguments],
-        fields
-          |> dict.delete("toolUseId")
-          |> dict.delete("name")
-          |> dict.delete("input"),
+        parsed.extra_properties,
       ))
     }
     [#("reasoningContent", reasoning)] -> parse_reasoning_content(reasoning)
-    [_] -> Ok(Opaque(value))
+    [_] -> Ok(Opaque(fields))
     _ -> Error(invalid("invalid response content union"))
   }
 }
@@ -189,16 +144,12 @@ fn parse_reasoning_content(reasoning: Dynamic) -> Result(Block, types.Error) {
 fn parse_reasoning_text(
   value: Dynamic,
 ) -> Result(#(List(String), List(String)), types.Error) {
-  use text <- result.try(read(
-    value,
-    decode.field("text", decode.string, decode.success),
-  ))
-  use fields <- result.try(object(value))
-  use signature <- result.map(case dict.get(fields, "signature") {
-    Error(_) -> Ok([])
-    Ok(value) -> read(value, decode.string) |> result.map(fn(sig) { [sig] })
-  })
-  #([text], signature)
+  use parsed <- result.map(read(value, sub.reasoning_text_block_decoder()))
+  let signature = case parsed.signature {
+    Some(sig) -> [sig]
+    None -> []
+  }
+  #([parsed.text], signature)
 }
 
 // An absent type or Claude's exact client marker denotes a client tool.
@@ -310,15 +261,9 @@ pub fn exception(name: String, original: Option(Int)) -> types.Refusal {
 
 /// The `originalStatusCode` a model stream error carries, when it is HTTP's.
 pub fn payload_status(payload: Dynamic) -> Option(Int) {
-  case
-    decode.run(
-      payload,
-      decode.field("originalStatusCode", decode.int, decode.success),
-    )
-  {
-    Ok(status) if status >= 400 && status <= 599 -> Some(status)
-    _ -> None
-  }
+  decode.run(payload, sub.original_status_payload_decoder())
+  |> result.map(fn(parsed) { parsed.original_status_code })
+  |> option.from_result
 }
 
 fn event(
@@ -335,23 +280,17 @@ fn event(
     | "modelTimeoutException"
     | "accessDeniedException"
     | "resourceNotFoundException" -> {
-      use message <- result.try(read(
-        payload,
-        decode.field("message", decode.string, decode.success),
-      ))
+      use err <- result.try(read(payload, sw.stream_exception_payload_decoder()))
       Error(types.Refused(
         exception(kind, payload_status(payload)),
         None,
-        kind <> ": " <> message,
+        kind <> ": " <> err.message,
       ))
     }
     "messageStart" -> {
-      use role <- result.try(read(
-        payload,
-        decode.field("role", decode.string, decode.success),
-      ))
+      use start <- result.try(read(payload, sw.message_start_event_decoder()))
       use <- bool.guard(
-        state.started || role != "assistant",
+        state.started || start.role != "assistant",
         Error(invalid("duplicate start or non-assistant role")),
       )
       Ok(#(State(..state, started: True), []))
@@ -376,39 +315,24 @@ fn started_event(
       use <- bool.lazy_guard(when: state.finish != None, return: fn() {
         Error(invalid("content after messageStop"))
       })
-      use index <- result.try(read(
-        payload,
-        decode.field("contentBlockIndex", decode.int, decode.success),
-      ))
-      use <- bool.lazy_guard(when: index < 0, return: fn() {
-        Error(invalid("negative content block index"))
-      })
-      block_event(state, kind, index, payload)
+      block_event(state, kind, payload)
     }
     "messageStop" -> {
-      use reason <- result.try(read(
-        payload,
-        decode.field("stopReason", decode.string, decode.success),
-      ))
+      use stop <- result.try(read(payload, sw.message_stop_event_decoder()))
       use <- bool.guard(
         state.finish != None
           || list.any(dict.values(state.blocks), fn(builder) { !builder.closed }),
         Error(invalid("duplicate messageStop or open blocks")),
       )
-      Ok(#(State(..state, finish: Some(finish_reason(reason))), []))
+      Ok(#(State(..state, finish: Some(finish_reason(stop.stop_reason))), []))
     }
     "metadata" -> {
       use <- bool.guard(
         state.finish == None || state.usage != None,
         Error(invalid("metadata before messageStop or duplicate metadata")),
       )
-      use #(usage, total) <- result.try(read(payload, usage_decoder()))
-      use <- bool.guard(
-        usage.input_tokens < 0
-          || usage.output_tokens < 0
-          || option.unwrap(total, 0) < 0,
-        Error(invalid("negative usage")),
-      )
+      use meta <- result.try(read(payload, sw.metadata_event_decoder()))
+      let #(usage, total) = to_usage(meta.usage)
       Ok(#(State(..state, usage: Some(usage)), [types.Metered(usage, total)]))
     }
     _ -> Error(types.Unsupported("unknown Converse event " <> kind))
@@ -418,21 +342,20 @@ fn started_event(
 fn block_event(
   state: State,
   kind: String,
-  index: Int,
   payload: Dynamic,
 ) -> Result(#(State, List(types.Event)), types.Error) {
   case kind {
     "contentBlockStart" -> {
+      use event <- result.try(read(
+        payload,
+        sw.content_block_start_event_decoder(),
+      ))
+      let index = event.content_block_index
       use <- bool.guard(
         dict.has_key(state.blocks, index),
         Error(invalid("duplicate content block start")),
       )
-      use start <- result.try(read(
-        payload,
-        decode.field("start", decode.dynamic, decode.success),
-      ))
-      use values <- result.try(object(start))
-      use block <- result.try(case dict.to_list(values) {
+      use block <- result.try(case dict.to_list(event.start) {
         [#("toolUse", value)] -> {
           use fields <- result.try(object(value))
           use _ <- result.try(client_tool(fields))
@@ -440,28 +363,15 @@ fn block_event(
             dict.has_key(fields, "input"),
             Error(invalid("tool start must not contain input")),
           )
-          use id <- result.try(read(
+          use parsed <- result.try(read(
             value,
-            decode.field("toolUseId", decode.string, decode.success),
+            sub.tool_use_start_payload_decoder(),
           ))
-          use name <- result.try(read(
-            value,
-            decode.field("name", decode.string, decode.success),
-          ))
-          use <- bool.guard(
-            id == "" || name == "",
-            Error(invalid("empty tool identity")),
-          )
-          Ok(Tool(
-            id,
-            name,
-            [],
-            fields |> dict.delete("toolUseId") |> dict.delete("name"),
-          ))
+          Ok(Tool(parsed.tool_use_id, parsed.name, [], parsed.extra_properties))
         }
         // Unknown complete start unions remain unknown_fields for future replay. A
         // later delta for an unknown union must be refused, not dropped.
-        [_] -> Ok(Opaque(start))
+        [_] -> Ok(Opaque(event.start))
         _ -> Error(invalid("invalid content block start union"))
       })
       let events = case block {
@@ -477,6 +387,11 @@ fn block_event(
       ))
     }
     "contentBlockStop" -> {
+      use event <- result.try(read(
+        payload,
+        sw.content_block_stop_event_decoder(),
+      ))
+      let index = event.content_block_index
       use builder <- result.try(
         dict.get(state.blocks, index)
         |> result.replace_error(invalid("stop for missing block")),
@@ -497,12 +412,12 @@ fn block_event(
       )
     }
     _ -> {
-      use delta <- result.try(read(
+      use event <- result.try(read(
         payload,
-        decode.field("delta", decode.dynamic, decode.success),
+        sw.content_block_delta_event_decoder(),
       ))
-      use fields <- result.try(object(delta))
-      use #(kind, value) <- result.try(case dict.to_list(fields) {
+      let index = event.content_block_index
+      use #(delta_kind, value) <- result.try(case dict.to_list(event.delta) {
         [entry] -> Ok(entry)
         _ -> Error(invalid("invalid content block delta union"))
       })
@@ -516,7 +431,7 @@ fn block_event(
       )
       use #(block, events) <- result.try(delta_block(
         current,
-        kind,
+        delta_kind,
         value,
         index,
       ))
@@ -563,15 +478,12 @@ fn tool_delta(
     dict.keys(incoming) != ["input"],
     Error(types.Unsupported("unknown Converse tool argument delta field")),
   )
-  use fragment <- result.try(read(
-    value,
-    decode.field("input", decode.string, decode.success),
-  ))
+  use parsed <- result.try(read(value, sub.tool_use_delta_payload_decoder()))
   case current {
     Some(Builder(Tool(id, name, parts, extras), _)) ->
       Ok(
-        #(Tool(id, name, [fragment, ..parts], extras), [
-          types.ArgumentsDelta(index, name, fragment),
+        #(Tool(id, name, [parsed.input, ..parts], extras), [
+          types.ArgumentsDelta(index, name, parsed.input),
         ]),
       )
     _ -> Error(invalid("tool delta without tool start"))
@@ -722,48 +634,21 @@ fn merge_opaque(
   })
 }
 
-fn usage_decoder() -> decode.Decoder(#(types.Usage, Option(Int))) {
-  decode.field("usage", usage_fields_decoder(), decode.success)
-}
-
-fn usage_fields_decoder() -> decode.Decoder(#(types.Usage, Option(Int))) {
-  use input <- decode.field("inputTokens", decode.int)
-  use output <- decode.field("outputTokens", decode.int)
-  use total <- decode.optional_field(
-    "totalTokens",
-    None,
-    decode.optional(decode.int),
-  )
-  use cached <- decode.optional_field(
-    "cacheReadInputTokens",
-    None,
-    decode.optional(decode.int),
-  )
-  use written <- decode.optional_field(
-    "cacheWriteInputTokens",
-    None,
-    decode.optional(decode.int),
-  )
+fn to_usage(raw: common.TokenUsage) -> #(types.Usage, Option(Int)) {
+  let total = option.flatten(raw.total_tokens)
+  let cached = option.flatten(raw.cache_read_input_tokens)
+  let written = option.flatten(raw.cache_write_input_tokens)
   let usage =
     types.Usage(
-      input + option.unwrap(cached, 0) + option.unwrap(written, 0),
-      output,
+      raw.input_tokens + option.unwrap(cached, 0) + option.unwrap(written, 0),
+      raw.output_tokens,
       cached,
       written,
       None,
       None,
       None,
     )
-  case
-    input < 0
-    || output < 0
-    || option.unwrap(total, 0) < 0
-    || option.unwrap(cached, 0) < 0
-    || option.unwrap(written, 0) < 0
-  {
-    True -> decode.failure(#(usage, total), "nonnegative Converse usage")
-    False -> decode.success(#(usage, total))
-  }
+  #(usage, total)
 }
 
 fn finish_reason(reason: String) -> types.Finish {
@@ -787,7 +672,7 @@ fn block_json(
   case block {
     Text(parts) -> {
       let text = flatten(parts)
-      Ok(#(json.object([#("text", json.string(text))]), text, "", None))
+      Ok(#(cw.encode_text_block(cw.TextBlock(text)), text, "", None))
     }
     Tool(id, name, parts, extras) -> {
       // A tool without parameters may stream no input at all.
@@ -801,21 +686,15 @@ fn block_json(
           "tool arguments must be a valid JSON object",
         )),
       )
-      let input =
-        input
-        |> dict.to_list
-        |> list.map(fn(pair) { #(pair.0, types.encode_value(pair.1)) })
-        |> json.object
-      let fields = [
-        #("toolUseId", json.string(id)),
-        #("name", json.string(name)),
-        #("input", input),
-        ..list.map(dict.to_list(extras), fn(pair) {
-          #(pair.0, types.encode_value(pair.1))
-        })
-      ]
       Ok(#(
-        json.object([#("toolUse", json.object(fields))]),
+        cw.encode_tool_use_block(
+          cw.ToolUseBlock(cw.ToolUseContent(
+            tool_use_id: id,
+            name:,
+            input:,
+            extra_properties: extras,
+          )),
+        ),
         "",
         "",
         Some(types.ToolCall(id, name, arguments)),
@@ -823,38 +702,43 @@ fn block_json(
     }
     Reasoning(parts, signatures, unknown_fields) -> {
       let text = flatten(parts)
-      let fields =
-        list.map(dict.to_list(unknown_fields), fn(pair) {
-          #(pair.0, types.encode_value(pair.1))
-        })
-      let fields = case
-        dict.has_key(unknown_fields, "reasoningText"),
-        parts,
-        signatures
-      {
-        True, _, _ | False, [], [] -> fields
-        False, _, _ -> [
-          #(
-            "reasoningText",
-            json.object(case signatures {
-              [] -> [#("text", json.string(text))]
-              _ -> [
-                #("text", json.string(text)),
-                #("signature", json.string(flatten(signatures))),
-              ]
-            }),
-          ),
-          ..fields
-        ]
-      }
       Ok(#(
-        json.object([#("reasoningContent", json.object(fields))]),
+        encode_reasoning_block(text, parts, signatures, unknown_fields),
         "",
         text,
         None,
       ))
     }
-    Opaque(value) -> Ok(#(types.encode_value(value), "", "", None))
+    Opaque(fields) ->
+      Ok(#(wire.encode_dict(fields, wire.encode_dynamic), "", "", None))
+  }
+}
+
+fn encode_reasoning_block(
+  text: String,
+  parts: List(String),
+  signatures: List(String),
+  unknown_fields: Dict(String, Dynamic),
+) -> Json {
+  case dict.has_key(unknown_fields, "reasoningText"), parts, signatures {
+    True, _, _ | False, [], [] ->
+      sub.encode_reasoning_content_raw_block(sub.ReasoningContentRawBlock(
+        reasoning_content: unknown_fields,
+      ))
+    False, _, _ -> {
+      let signature = case signatures {
+        [] -> None
+        _ -> Some(flatten(signatures))
+      }
+      let reasoning_text =
+        sub.ReasoningTextBlock(text:, signature:, extra_properties: dict.new())
+      sub.encode_reasoning_content_block(
+        sub.ReasoningContentBlock(reasoning_content: sub.ReasoningContentObject(
+          reasoning_text: Some(reasoning_text),
+          extra_properties: unknown_fields,
+        )),
+      )
+    }
   }
 }
 
@@ -892,14 +776,10 @@ fn finish(state: State) -> Result(types.Turn, types.Error) {
   )
   let details =
     json.preprocessed_array([
-      json.object([
-        #("type", json.string("bedrock_converse")),
-        #("model", json.string(state.model)),
-        #(
-          "blocks",
-          json.preprocessed_array(list.map(completed, fn(pair) { pair.1.0 })),
-        ),
-      ]),
+      sw.encode_encoded_replay_detail(sw.EncodedReplayDetail(
+        model: state.model,
+        blocks: list.map(completed, fn(pair) { pair.1.0 }),
+      )),
     ])
   let message =
     replay.message(

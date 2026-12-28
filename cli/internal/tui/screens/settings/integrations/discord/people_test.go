@@ -14,7 +14,7 @@ func TestPersonSwitchesToggleFromTheirRow(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m, cmd := m.Update(tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl})
-	if niri := m.DMs.Allowed[0]; !niri.DM || !niri.Instructions || cmd == nil || !m.Saving {
+	if niri := m.DMs.Allowed[0]; !niri.Dm || !niri.Instructions || cmd == nil || !m.Saving {
 		t.Fatalf("ctrl+t: %+v saving=%v cmd=%v", niri, m.Saving, cmd != nil)
 	}
 	if galleryDMs.Allowed[0].Instructions {
@@ -25,7 +25,7 @@ func TestPersonSwitchesToggleFromTheirRow(t *testing.T) {
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
 	m, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeySpace, Text: " "})
-	if niri := m.DMs.Allowed[0]; !niri.DM || cmd != nil || m.Error == "" || m.Saving {
+	if niri := m.DMs.Allowed[0]; !niri.Dm || cmd != nil || m.Error == "" || m.Saving {
 		t.Fatalf("space on the last switch: %+v error=%q saving=%v", niri, m.Error, m.Saving)
 	}
 }

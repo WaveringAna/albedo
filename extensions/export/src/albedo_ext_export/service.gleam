@@ -18,11 +18,13 @@ import albedo_sdk/history
 import albedo_sdk/http_api as api
 import albedo_sdk/trace_source
 import albedo_wire/export as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree
 import gleam/erlang/process.{type Subject}
-import gleam/http.{Delete, Get, Post}
+import gleam/http
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -58,67 +60,66 @@ fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  case req.method, path {
-    _, ["model"] -> model_route(coordinator, daemon, req)
-    Post, ["sessions", session, "exports"] ->
-      create(coordinator, daemon, session, req)
-    Get, ["sessions", session, "exports"] ->
-      list_jobs(coordinator, daemon, session, req)
-    Get, ["exports", id] -> {
-      use _ <- result.try(api.parameters(req, []))
+  let missing = no_route()
+  use route <- result.try(
+    api.route("export", req.method, path) |> result.replace_error(missing),
+  )
+  // Deletes and cancellation have always ignored queries.
+  use fields <- result.try(case route {
+    router.DeleteExportModel
+    | router.DeleteExport(_)
+    | router.CancelExport(_) -> Ok([])
+    _ -> api.route_query(req, route)
+  })
+  case route {
+    router.CreateExport(session) -> create(coordinator, daemon, session, req)
+    router.ListExports(session) ->
+      list_jobs(coordinator, daemon, session, fields)
+    router.GetExportModel -> Ok(api.reply(200, model_state(daemon.home)))
+    router.DeleteExportModel -> delete_model(coordinator, daemon, req)
+    _ -> export_resource(coordinator, daemon, req, route, fields)
+  }
+}
+
+fn export_resource(
+  coordinator: Subject(coordinator.Message),
+  daemon: extension.Daemon,
+  req: request.Request(BitArray),
+  route: router.Route,
+  fields: List(#(String, String)),
+) -> Result(response.Response(mist.ResponseData), api.Failure) {
+  case route {
+    router.GetExport(id) -> {
       use found <- result.try(load(daemon, id))
       job_response(200, coordinator, found)
     }
-    Delete, ["exports", id] -> remove(coordinator, daemon, id)
-    _, ["exports", id, action] ->
-      action_route(coordinator, daemon, id, action, req)
-    _, _ -> Error(no_route())
-  }
-}
-
-fn action_route(
-  coordinator: Subject(coordinator.Message),
-  daemon: extension.Daemon,
-  id: String,
-  action: String,
-  req: request.Request(BitArray),
-) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  case req.method, action {
-    Get, "preview" -> preview(daemon, id, req)
-    Get, "findings" -> findings(daemon, id, req)
-    Get, "archive" -> archive(daemon, id, req)
-    Post, "approve" -> approve(coordinator, daemon, id, req)
-    Post, "cancel" -> cancel(coordinator, daemon, id, req)
-    _, _ -> Error(no_route())
-  }
-}
-
-fn model_route(
-  coordinator: Subject(coordinator.Message),
-  daemon: extension.Daemon,
-  req: request.Request(BitArray),
-) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  case req.method {
-    Get -> {
-      use _ <- result.map(api.parameters(req, []))
-      api.reply(200, model_state(daemon.home))
-    }
-    Delete -> {
-      use _ <- result.try(api.empty_body(req))
-      use answer <- result.try(ask(coordinator, coordinator.RemoveModel))
-      case answer {
-        Ok(Nil) -> Ok(api.reply(200, model_state(daemon.home)))
-        Error(coordinator.InUse) ->
-          Error(api.Failure(409, "model_in_use", "an export is using the model"))
-        Error(coordinator.Undeletable) ->
-          Error(api.Failure(
-            503,
-            "model_unwritable",
-            "the model folder could not be changed",
-          ))
-      }
-    }
+    router.DeleteExport(id) -> remove(coordinator, daemon, id)
+    router.PreviewExport(id) -> preview(daemon, id, fields)
+    router.ListExportFindings(id) -> findings(daemon, id, fields)
+    router.DownloadExport(id) -> archive(daemon, id, req)
+    router.ApproveExport(id) -> approve(coordinator, daemon, id, req)
+    router.CancelExport(id) -> cancel(coordinator, daemon, id, req)
     _ -> Error(no_route())
+  }
+}
+
+fn delete_model(
+  coordinator: Subject(coordinator.Message),
+  daemon: extension.Daemon,
+  req: request.Request(BitArray),
+) -> Result(response.Response(mist.ResponseData), api.Failure) {
+  use _ <- result.try(api.empty_body(req))
+  use answer <- result.try(ask(coordinator, coordinator.RemoveModel))
+  case answer {
+    Ok(Nil) -> Ok(api.reply(200, model_state(daemon.home)))
+    Error(coordinator.InUse) ->
+      Error(api.Failure(409, "model_in_use", "an export is using the model"))
+    Error(coordinator.Undeletable) ->
+      Error(api.Failure(
+        503,
+        "model_unwritable",
+        "the model folder could not be changed",
+      ))
   }
 }
 
@@ -345,10 +346,8 @@ fn create(
   session: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use _ <- result.try(api.parameters(req, []))
-  use wire.ExportCreate(id:, scope:) <- result.try(api.body(
+  use wire.ExportCreate(id:, scope:) <- result.try(api.schema_body(
     req,
-    ["id", "scope"],
     wire.export_create_decoder(),
   ))
   let scope = case scope {
@@ -404,30 +403,36 @@ fn list_jobs(
   coordinator: Subject(coordinator.Message),
   daemon: extension.Daemon,
   session: String,
-  req: request.Request(BitArray),
+  fields: List(#(String, String)),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use fields <- result.try(api.parameters(req, ["limit", "next"]))
-  use limit <- result.try(api.integer_parameter(fields, "limit", 50, 200))
-  let limit = int.max(1, limit)
-  use offset <- result.try(case list.key_find(fields, "next") {
-    Error(Nil) -> Ok(0)
-    Ok(token) ->
-      int.parse(token)
-      |> result.try(fn(offset) {
-        case offset > 0 {
-          True -> Ok(offset)
-          False -> Error(Nil)
-        }
-      })
-      |> result.replace_error(api.invalid("next is not a token for this list"))
+  // This list historically clamps zero to one, as preview and findings do.
+  // The shared Limit schema starts at one, so normalize before decoding.
+  let fields =
+    list.map(fields, fn(field) {
+      case field {
+        #("limit", "0") -> #("limit", "1")
+        _ -> field
+      }
+    })
+  use query <- result.try(api.decode_query_fields(
+    fields,
+    params.decode_list_exports_query,
+  ))
+  use offset <- result.try(case query.next {
+    None -> Ok(0)
+    Some(token) ->
+      case int.parse(token) {
+        Ok(offset) if offset > 0 -> Ok(offset)
+        _ -> Error(api.invalid("next is not a token for this list"))
+      }
   })
   use #(jobs, more) <- result.try(
-    ledger.list(daemon.storage, session, offset, limit)
+    ledger.list(daemon.storage, session, offset, query.limit)
     |> result.replace_error(storage_failed()),
   )
   use items <- result.map(list.try_map(jobs, job_record(coordinator, _)))
   let next = case more {
-    True -> Some(int.to_string(offset + limit))
+    True -> Some(int.to_string(offset + query.limit))
     False -> None
   }
   api.reply(200, wire.encode_export_job_page(wire.ExportJobPage(items:, next:)))
@@ -454,16 +459,18 @@ const page_bytes = 786_432
 fn preview(
   daemon: extension.Daemon,
   id: String,
-  req: request.Request(BitArray),
+  fields: List(#(String, String)),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use fields <- result.try(api.parameters(req, ["limit", "next"]))
-  use limit <- result.try(api.integer_parameter(fields, "limit", 50, 200))
-  let limit = int.max(1, limit)
+  use query <- result.try(api.decode_query_fields(
+    fields,
+    params.decode_preview_export_query,
+  ))
+  let limit = int.max(1, query.limit)
   use record <- result.try(load(daemon, id))
   use _ <- result.try(reviewable(record))
-  use #(line, offset) <- result.try(case list.key_find(fields, "next") {
-    Error(Nil) -> Ok(#(1, 0))
-    Ok(token) -> cursor(token)
+  use #(line, offset) <- result.try(case query.next {
+    None -> Ok(#(1, 0))
+    Some(token) -> cursor(token)
   })
   let trace = files.path(daemon.home, id, files.trace_name)
   use #(items, next) <- result.try(
@@ -574,25 +581,25 @@ fn lead_back(bytes: BitArray, at: Int, seen: Int) -> Result(#(Int, Int), Nil) {
 fn findings(
   daemon: extension.Daemon,
   id: String,
-  req: request.Request(BitArray),
+  fields: List(#(String, String)),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use fields <- result.try(api.parameters(req, ["limit", "next", "line_from"]))
-  use limit <- result.try(api.integer_parameter(fields, "limit", 200, 1000))
-  let limit = int.max(1, limit)
-  use line_from <- result.try(api.integer_parameter(
+  use query <- result.try(api.decode_query_fields(
     fields,
-    "line_from",
-    1,
-    9_007_199_254_740_991,
+    params.decode_list_export_findings_query,
   ))
-  use after <- result.try(case list.key_find(fields, "next") {
-    Error(Nil) -> Ok(#(0, -1))
-    Ok(token) -> cursor(token)
+  let limit = int.max(1, query.limit)
+  use <- bool.guard(
+    query.line_from > 9_007_199_254_740_991,
+    Error(api.invalid("query integer is outside its allowed range")),
+  )
+  use after <- result.try(case query.next {
+    None -> Ok(#(0, -1))
+    Some(token) -> cursor(token)
   })
   use record <- result.try(load(daemon, id))
   use _ <- result.try(reviewable(record))
   use #(page, more) <- result.try(
-    ledger.findings(daemon.storage, id, line_from, after, limit)
+    ledger.findings(daemon.storage, id, query.line_from, after, limit)
     |> result.replace_error(storage_failed()),
   )
   let next = case more, list.last(page) {
@@ -633,15 +640,17 @@ fn approve(
   id: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use _ <- result.try(api.parameters(req, []))
-  use wire.ExportApprove(reviewed:) <- result.try(api.body(
+  use wire.ExportApprove(reviewed:) <- result.try(api.schema_body(
     req,
-    ["reviewed"],
     wire.export_approve_decoder(),
   ))
   use <- bool.guard(!reviewed, Error(api.invalid("reviewed must be true")))
   use record <- result.try(load(daemon, id))
-  use _ <- result.try(api.require_match(req, etag(record)))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_approve_export_headers,
+  ))
+  use _ <- result.try(api.check_match(headers.if_match, etag(record)))
   use approval <- result.try(
     ledger.approve(daemon.storage, id, record.revision)
     |> result.replace_error(storage_failed()),
@@ -669,7 +678,6 @@ fn archive(
   id: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use _ <- result.try(api.parameters(req, []))
   use record <- result.try(load(daemon, id))
   use #(size, sha256) <- result.try(case record.state, record.archive {
     ledger.Ready, Some(archive) -> Ok(archive)
@@ -683,9 +691,13 @@ fn archive(
   let path = files.path(daemon.home, id, files.archive_name)
   use <- bool.guard(stream.size(path) != Ok(size), Error(storage_failed()))
   let tag = "\"sha256-" <> sha256 <> "\""
-  let ranged = case request.get_header(req, "if-range") {
-    Ok(value) if value != tag -> None
-    _ -> option.from_result(request.get_header(req, "range"))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_download_export_headers,
+  ))
+  let ranged = case headers.if_range {
+    Some(value) if value != tag -> None
+    _ -> headers.range
   }
   use #(status, from, length) <- result.try(case ranged {
     None -> Ok(#(200, 0, size))

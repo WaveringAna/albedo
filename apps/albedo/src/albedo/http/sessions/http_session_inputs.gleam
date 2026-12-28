@@ -29,6 +29,9 @@ import albedo_sdk/skills/mentions
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_web/etag
+import albedo_wire/common
+import albedo_wire/sessions as wire
+import albedo_wire_params as params
 import gleam/bytes_tree
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
@@ -49,7 +52,6 @@ pub fn input(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use input <- result.try(http_api.input(req))
     let #(kind, client) = case input {
       http_api.MessageInput(client_id: client, ..) -> #(
@@ -82,7 +84,13 @@ pub fn input(
         })
       }),
     )
-    use token <- result.try(http_api.attachment_token(req))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_put_input_headers,
+    ))
+    use token <- result.try(http_api.optional_attachment_digest(
+      headers.albedo_attachment_token,
+    ))
     use _ <- result.try(case prior {
       // a lost-answer retry re-uploads clips the first send already took.
       Some(operations.Receipt(status: operations.Accepted, ..)) ->
@@ -541,24 +549,16 @@ fn input_decision_response(
   case outcome.receipt.status {
     operations.Accepted ->
       sdk_http_api.reply(outcome.receipt.http_status, http_wire.input(outcome))
-    _ -> {
-      let fields =
-        sdk_http_api.problem_fields(rejection_failure(outcome.receipt))
-      sdk_http_api.reply(
+    _ ->
+      sdk_http_api.problem(
         outcome.receipt.http_status,
-        json.object([
-          #(
-            "decision",
-            json.object([
-              #("kind", json.string("input")),
-              #("input", http_wire.input(outcome)),
-            ]),
+        rejection_failure(outcome.receipt),
+        Some(
+          common.ProblemDecisionInput(
+            common.InputDecision(http_wire.input(outcome)),
           ),
-          ..fields
-        ]),
+        ),
       )
-      |> response.set_header("content-type", "application/problem+json")
-    }
   }
 }
 
@@ -578,10 +578,9 @@ pub fn input_read(
   registry: Subject(Message),
   id: String,
   input_id: String,
-  req: request.Request(BitArray),
+  _req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -598,12 +597,17 @@ pub fn cancel(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
-    use token <- result.try(http_api.attachment_token(req))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_cancel_input_headers,
+    ))
+    use token <- result.try(http_api.optional_attachment_digest(
+      headers.albedo_attachment_token,
+    ))
     use known <- result.try(input_outcome(runtime.ledger(host), id, input_id))
     let terminal =
       known.receipt.status == operations.Rejected
@@ -629,19 +633,20 @@ pub fn cancel(
         |> result.map_error(refusal.failure)
       }
     })
-    let result = case cancelled {
-      session.Cancelled -> "cancelled"
-      session.InterruptRequested -> "interrupt_requested"
-      session.SharedRunning -> "shared_running"
-      session.NotPending -> "not_pending"
+    let cancellation = case cancelled {
+      session.Cancelled -> wire.InputCancellationResultCancelled
+      session.InterruptRequested ->
+        wire.InputCancellationResultInterruptRequested
+      session.SharedRunning -> wire.InputCancellationResultSharedRunning
+      session.NotPending -> wire.InputCancellationResultNotPending
     }
     use input <- result.try(input_outcome(runtime.ledger(host), id, input_id))
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("result", json.string(result)),
-        #("input", http_wire.input(input)),
-      ]),
+      wire.encode_input_cancellation(wire.InputCancellation(
+        input: http_wire.input(input),
+        result: cancellation,
+      )),
     ))
   }
   http_api.answer(outcome)
@@ -658,13 +663,13 @@ pub fn hold(
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
     use _ <- result.try(sdk_http_api.empty_body(req))
-    use worker <- result.try(waiting_input(registry, id, input_id, req))
+    use worker <- result.try(waiting_input(registry, id, input_id))
     use _ <- result.try(
       session.hold_input(worker, input_id) |> result.map_error(refusal.failure),
     )
     Ok(sdk_http_api.reply(
       200,
-      json.object([#("lease_ms", json.int(session.hold_ms))]),
+      wire.encode_input_hold(wire.InputHold(lease_ms: session.hold_ms)),
     ))
   }
   http_api.answer(outcome)
@@ -676,10 +681,10 @@ pub fn release(
   registry: Subject(Message),
   id: String,
   input_id: String,
-  req: request.Request(BitArray),
+  _req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use worker <- result.try(waiting_input(registry, id, input_id, req))
+    use worker <- result.try(waiting_input(registry, id, input_id))
     use _ <- result.try(
       session.release_input(worker, input_id)
       |> result.map_error(refusal.unavailable),
@@ -705,7 +710,7 @@ pub fn edit(
       http_api.MessageInput(observed_answer: None, ..) -> Ok(Nil)
       _ -> Error(refusal.failure(refusal.InputNotEditable))
     })
-    use worker <- result.try(waiting_input(registry, id, input_id, req))
+    use worker <- result.try(waiting_input(registry, id, input_id))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -729,7 +734,7 @@ pub fn edit(
     use edited <- result.try(input_outcome(runtime.ledger(host), id, input_id))
     Ok(sdk_http_api.reply(
       200,
-      json.object([#("input", http_wire.input(edited))]),
+      wire.encode_input_edit(wire.InputEdit(http_wire.input(edited))),
     ))
   }
   http_api.answer(outcome)
@@ -741,9 +746,7 @@ fn waiting_input(
   registry: Subject(Message),
   id: String,
   input_id: String,
-  req: request.Request(BitArray),
 ) -> Result(session.Session, sdk_http_api.Failure) {
-  use _ <- result.try(http_api.json_parameters(req, []))
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
@@ -757,7 +760,6 @@ pub fn interrupt(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use captured <- result.try(http_api.interrupt(req))
     use worker <- result.try(
       registry.lookup(registry, id)
@@ -772,21 +774,17 @@ pub fn interrupt(
     )
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("run_id", json.nullable(result.run_id, json.string)),
-        #(
-          "state",
-          json.string(case result.requested {
-            True -> "requested"
-            False -> "already_ended"
-          }),
+      wire.encode_interruption(
+        wire.Interruption(
+          run_id: result.run_id,
+          state: case result.requested {
+            True -> wire.InterruptionStateRequested
+            False -> wire.InterruptionStateAlreadyEnded
+          },
+          cancelled_input_ids: result.cancelled_input_ids,
+          warnings: [],
         ),
-        #(
-          "cancelled_input_ids",
-          json.array(result.cancelled_input_ids, json.string),
-        ),
-        #("warnings", json.array([], fn(value) { value })),
-      ]),
+      ),
     ))
   }
   http_api.answer(outcome)

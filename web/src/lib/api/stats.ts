@@ -2,10 +2,7 @@ import type { components } from '../api.gen';
 import { apiClient, unwrap } from './client';
 
 export type StatsReport = components['schemas']['StatsReport'];
-export type StatsTotals = components['schemas']['StatsTotals'];
-export type StatsDay = components['schemas']['StatsDay'];
 export type WrappedState = components['schemas']['WrappedState'];
-export type WrappedKaomojiTally = components['schemas']['WrappedKaomojiTally'];
 
 /**
  * What the daemon remembers doing in `year` of the client's calendar, or all

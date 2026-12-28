@@ -6,6 +6,7 @@
 import albedo_ext_discord/actions/cards
 import albedo_ext_discord/actions/interactions
 import albedo_ext_discord/gateway/manager
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_ext_discord/generated/sql/messages/memory_sql
 import albedo_ext_discord/ledger
 import albedo_ext_discord/messages/ingest
@@ -13,7 +14,6 @@ import albedo_ext_discord/messages/media_refs
 import albedo_ext_discord/messages/outbound
 import albedo_ext_discord/messages/refs
 import albedo_ext_discord/service
-import albedo_json
 import albedo_questions/asking
 import albedo_questions/ledger as questions
 import albedo_questions/types as question_types
@@ -114,22 +114,25 @@ pub fn ask_owner(
       |> result.map_error(Asked),
     )
     let shown = {
-      use answer <- result.try(
-        ask(gateway, bot, [
-          #("op", json.string("card")),
-          #("user_id", json.string(bot.owner_id)),
-          #("components", cards.message(set, cards.new())),
-        ]),
-      )
-      use #(message, channel) <- result.try(
-        decode.run(answer, {
-          use message <- decode.field("id", decode.string)
-          use channel <- decode.field("channel_id", decode.string)
-          decode.success(#(message, channel))
-        })
+      use answer <- result.try(ask(
+        gateway,
+        bot,
+        bot_wire.card_request_fields(bot_wire.CardRequest(
+          bot.owner_id,
+          cards.message(set, cards.new()),
+        )),
+      ))
+      use posted <- result.try(
+        decode.run(answer, bot_wire.posted_card_decoder())
         |> result.replace_error(Refused("discord", unexpected)),
       )
-      interactions.record(context.storage, bot.id, set.id, channel, message)
+      interactions.record(
+        context.storage,
+        bot.id,
+        set.id,
+        posted.channel_id,
+        posted.id,
+      )
       |> result.map_error(Refused("storage", _))
     }
     case shown {
@@ -210,12 +213,15 @@ fn dispatch(
       )
       use channel <- result.try(visible_channel(db, bot, channel))
       use message <- result.try(message_id(db, bot, channel, message))
-      relay(gateway, bot, [
-        #("op", json.string("react")),
-        #("channel_id", json.string(channel)),
-        #("message_id", json.string(message)),
-        #("emoji", json.string(emoji)),
-      ])
+      ask(
+        gateway,
+        bot,
+        bot_wire.react_request_fields(bot_wire.ReactRequest(
+          channel_id: channel,
+          message_id: message,
+          emoji:,
+        )),
+      )
       |> result.replace(json.null())
     }
     "discord.channels" -> {
@@ -284,13 +290,13 @@ fn rpc_send(
     gateway,
     db,
     bot,
-    [
-      #("op", json.string("send")),
-      #("channel_id", json.string(channel)),
-      #("content", json.string(content)),
-      #("reply_to", json.nullable(reply_to, json.string)),
-      #("files", json.array(files, json.string)),
-    ],
+    bot_wire.send_request_fields(bot_wire.SendRequest(
+      channel_id: channel,
+      content:,
+      reply_to:,
+      require_reply: None,
+      files:,
+    )),
     content,
   )
 }
@@ -326,12 +332,11 @@ fn rpc_dm(
     gateway,
     db,
     bot,
-    [
-      #("op", json.string("dm")),
-      #("user_id", json.string(user)),
-      #("content", json.string(content)),
-      #("files", json.array(files, json.string)),
-    ],
+    bot_wire.dm_request_fields(bot_wire.DmRequest(
+      user_id: user,
+      content:,
+      files:,
+    )),
     content,
   )
 }
@@ -351,9 +356,7 @@ fn rpc_reveal(
   )
   use channel <- result.try(visible_channel(db, bot, channel))
   use id <- result.try(message_id(db, bot, channel, number))
-  use message <- result.try(
-    ask_message(gateway, bot, "reveal", channel, id, []),
-  )
+  use message <- result.try(reveal(gateway, bot, channel, id))
   use row <- result.try(
     storage.query(db, fn(connection) {
       storage.transaction(connection, fn() {
@@ -406,11 +409,17 @@ fn rpc_edit(
       "message " <> number <> " is a question card, which cannot be edited",
     )),
   )
-  use message <- result.try(
-    ask_message(gateway, bot, "edit", channel, id, [
-      #("content", json.string(content)),
-    ]),
-  )
+  use message <- result.try(ask_message(
+    gateway,
+    bot,
+    channel,
+    id,
+    bot_wire.edit_request_fields(bot_wire.EditRequest(
+      channel_id: channel,
+      message_id: id,
+      content:,
+    )),
+  ))
   storage.query(db, refs.message(
     _,
     bot.id,
@@ -444,13 +453,11 @@ fn rpc_delete(
     channel,
     number,
   ))
-  use _ <- result.try(
-    ask(gateway, bot, [
-      #("op", json.string("delete")),
-      #("channel_id", json.string(channel)),
-      #("message_id", json.string(id)),
-    ]),
-  )
+  use _ <- result.try(ask(
+    gateway,
+    bot,
+    bot_wire.delete_request_fields(bot_wire.DeleteRequest(channel, id)),
+  ))
   storage.query(db, refs.mark_deleted(_, bot.id, channel, id))
   |> stored_text
   |> result.replace(json.null())
@@ -472,7 +479,7 @@ fn own_message(
   use author <- result.try(case author {
     Some(author) -> Ok(author)
     None ->
-      ask_message(gateway, bot, "reveal", channel, id, [])
+      reveal(gateway, bot, channel, id)
       |> result.map(fn(message) { message.author.id })
   })
   let self = service.user(bot, manager.status(gateway, bot.id))
@@ -509,12 +516,17 @@ fn rpc_history(
       |> result.map(fn(found) { Some(found.0) })
     None -> Ok(None)
   })
-  history(gateway, db, bot, channel, [
-    #("op", json.string("history")),
-    #("channel_id", json.string(channel)),
-    #("limit", json.int(limit)),
-    #("before", json.nullable(before, json.string)),
-  ])
+  history(
+    gateway,
+    db,
+    bot,
+    channel,
+    bot_wire.history_request_fields(bot_wire.HistoryRequest(
+      channel_id: channel,
+      limit:,
+      before:,
+    )),
+  )
 }
 
 /// The snowflake of the channel `written` names, once the session may act
@@ -670,16 +682,6 @@ fn stored_text(outcome: Result(a, String)) -> Result(a, Error) {
   result.map_error(outcome, fn(message) { Stored(ledger.Storage(message)) })
 }
 
-/// The process's reply, passed through as the binding's value.
-fn relay(
-  gateway: manager.Manager,
-  bot: ledger.Bot,
-  request: List(#(String, json.Json)),
-) -> Result(json.Json, Error) {
-  use answer <- result.try(ask(gateway, bot, request))
-  Ok(albedo_json.to_json(answer))
-}
-
 fn ask(
   gateway: manager.Manager,
   bot: ledger.Bot,
@@ -689,23 +691,26 @@ fn ask(
   |> result.map_error(Refused("discord", _))
 }
 
-/// The one message `op` answers with, checked to be the one asked about.
+fn reveal(
+  gateway: manager.Manager,
+  bot: ledger.Bot,
+  channel: String,
+  id: String,
+) -> Result(ingest.Message, Error) {
+  bot_wire.RevealRequest(channel_id: channel, message_id: id)
+  |> bot_wire.reveal_request_fields
+  |> ask_message(gateway, bot, channel, id, _)
+}
+
+/// The one message `request` answers with, checked to be the one asked about.
 fn ask_message(
   gateway: manager.Manager,
   bot: ledger.Bot,
-  op: String,
   channel: String,
   id: String,
-  fields: List(#(String, json.Json)),
+  request: List(#(String, json.Json)),
 ) -> Result(ingest.Message, Error) {
-  use answer <- result.try(
-    ask(gateway, bot, [
-      #("op", json.string(op)),
-      #("channel_id", json.string(channel)),
-      #("message_id", json.string(id)),
-      ..fields
-    ]),
-  )
+  use answer <- result.try(ask(gateway, bot, request))
   use message <- result.try(
     decode.run(answer, ingest.decoder())
     |> result.replace_error(Refused("discord", unexpected)),
@@ -772,7 +777,7 @@ fn prepare_media(
   home: String,
   session: String,
   ref: String,
-) -> Result(#(ledger.Bot, List(#(String, json.Json))), Error) {
+) -> Result(#(ledger.Bot, bot_wire.MediaRequest), Error) {
   use bot <- result.try(stored(ledger.for_session_at(db, home, session)))
   use target <- result.try(
     media_refs.parse(ref, bot.id)
@@ -781,8 +786,8 @@ fn prepare_media(
       "use a media ref from a discord event or discord.history()",
     )),
   )
-  use fields <- result.map(media_fields(db, bot, target))
-  #(bot, fields)
+  use request <- result.map(media_request(db, bot, target))
+  #(bot, request)
 }
 
 fn fetch_media_chunk(
@@ -794,8 +799,8 @@ fn fetch_media_chunk(
   offset: Int,
 ) -> Result(#(BitArray, Option(Int)), Error) {
   use _ <- result.try(require_nonnegative(offset))
-  use #(bot, fields) <- result.try(prepare_media(db, home, session, ref))
-  fetch_chunk(gateway, bot, fields, offset)
+  use #(bot, request) <- result.try(prepare_media(db, home, session, ref))
+  fetch_chunk(gateway, bot, request, offset)
 }
 
 fn fetch_media(
@@ -805,25 +810,25 @@ fn fetch_media(
   session: String,
   ref: String,
 ) -> Result(BitArray, Error) {
-  use #(bot, fields) <- result.try(prepare_media(db, home, session, ref))
-  fetch_media_pages(gateway, bot, fields, 0, [], 0)
+  use #(bot, request) <- result.try(prepare_media(db, home, session, ref))
+  fetch_media_pages(gateway, bot, request, 0, [], 0)
 }
 
 fn fetch_media_pages(
   gateway: manager.Manager,
   bot: ledger.Bot,
-  fields: List(#(String, json.Json)),
+  request: bot_wire.MediaRequest,
   offset: Int,
   pages: List(BitArray),
   total: Int,
 ) -> Result(BitArray, Error) {
-  use #(page, next) <- result.try(fetch_chunk(gateway, bot, fields, offset))
+  use #(page, next) <- result.try(fetch_chunk(gateway, bot, request, offset))
   let total = total + bit_array.byte_size(page)
   use _ <- result.try(media_size(total, max_media_bytes))
   let pages = [page, ..pages]
   case next {
     Some(next_offset) ->
-      fetch_media_pages(gateway, bot, fields, next_offset, pages, total)
+      fetch_media_pages(gateway, bot, request, next_offset, pages, total)
     None -> Ok(bit_array.concat(list.reverse(pages)))
   }
 }
@@ -836,30 +841,20 @@ fn require_nonnegative(offset: Int) -> Result(Nil, Error) {
 fn fetch_chunk(
   gateway: manager.Manager,
   bot: ledger.Bot,
-  fields: List(#(String, json.Json)),
+  request: bot_wire.MediaRequest,
   offset: Int,
 ) -> Result(#(BitArray, Option(Int)), Error) {
   use _ <- result.try(require_nonnegative(offset))
-  use answer <- result.try(
-    ask(gateway, bot, [
-      #("op", json.string("media")),
-      #("offset", json.int(offset)),
-      #("max_bytes", json.int(media_page_bytes)),
-      ..fields
-    ]),
-  )
-  use #(data, next_offset) <- result.try(
-    decode.run(answer, {
-      use data <- decode.field("data", decode.string)
-      use next_offset <- decode.optional_field(
-        "next_offset",
-        None,
-        decode.optional(decode.int),
-      )
-      decode.success(#(data, next_offset))
-    })
+  use answer <- result.try(ask(
+    gateway,
+    bot,
+    bot_wire.media_request_fields(bot_wire.MediaRequest(..request, offset:)),
+  ))
+  use bot_wire.MediaPage(data:, next_offset:, ..) <- result.try(
+    decode.run(answer, bot_wire.media_page_decoder())
     |> result.replace_error(Refused("discord", unexpected)),
   )
+  let next_offset = option.flatten(next_offset)
   let max_b64 = 4 * { { media_page_bytes + 2 } / 3 }
   use _ <- result.try(case string.code_unit_size(data) <= max_b64 {
     True -> Ok(Nil)
@@ -891,34 +886,45 @@ fn media_size(size: Int, max: Int) -> Result(Nil, Error) {
   Error(Refused("invalid", "that discord file is bigger than 20 MiB"))
 }
 
-fn media_fields(
+/// The request for a file's first page.
+fn media_request(
   db: storage.Storage,
   bot: ledger.Bot,
   target: media_refs.Target,
-) -> Result(List(#(String, json.Json)), Error) {
-  let #(kind, id, fields) = case target {
-    media_refs.CustomEmote(id, animated) -> #(
-      "emote",
-      id,
-      Ok([#("animated", json.bool(animated))]),
-    )
-    media_refs.MessageAsset(location, kind, id) -> #(
-      media_refs.kind_name(kind),
-      id,
-      media_message_fields(db, bot, location),
+) -> Result(bot_wire.MediaRequest, Error) {
+  let request = fn(kind, asset_id) {
+    bot_wire.MediaRequest(
+      offset: 0,
+      max_bytes: media_page_bytes,
+      kind:,
+      asset_id:,
+      animated: None,
+      channel_id: None,
+      message_id: None,
     )
   }
-  fields
-  |> result.map(fn(fields) {
-    [#("kind", json.string(kind)), #("asset_id", json.string(id)), ..fields]
-  })
+  case target {
+    media_refs.CustomEmote(id, animated) ->
+      Ok(
+        bot_wire.MediaRequest(..request("emote", id), animated: Some(animated)),
+      )
+    media_refs.MessageAsset(location, kind, id) -> {
+      use #(channel, message) <- result.map(media_message(db, bot, location))
+      bot_wire.MediaRequest(
+        ..request(media_refs.kind_name(kind), id),
+        channel_id: Some(channel),
+        message_id: Some(message),
+      )
+    }
+  }
 }
 
-fn media_message_fields(
+/// The snowflakes of the channel and message a media ref names.
+fn media_message(
   db: storage.Storage,
   bot: ledger.Bot,
   location: media_refs.Location,
-) -> Result(List(#(String, json.Json)), Error) {
+) -> Result(#(String, String), Error) {
   use channel <- result.try(
     storage.snapshot(db, refs.resolve_handle(_, bot.id, location.channel))
     |> stored_text,
@@ -949,10 +955,7 @@ fn media_message_fields(
         "this bot doesn't know the message for that media ref",
       ))
   })
-  Ok([
-    #("channel_id", json.string(channel)),
-    #("message_id", json.string(message)),
-  ])
+  Ok(#(channel, message))
 }
 
 /// Recent messages, oldest first, each with its number in the channel.

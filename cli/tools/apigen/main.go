@@ -3,18 +3,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
-
-	"albedo/apigen/gleamgen"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/oapi-codegen/oapi-codegen/v2/pkg/codegen"
@@ -26,11 +27,32 @@ var requestsTemplate string
 
 func main() {
 	check := flag.Bool("check", false, "fail if generated code differs")
+	root := flag.String("root", repoRoot, "repository root directory")
+	specPath := flag.String("spec", "", "path to OpenAPI spec (defaults to <root>/docs/openapi.yaml)")
+	only := flag.String("only", "all", "target subset: all, go, gleam-digest, web-digest, docs")
+	outDir := flag.String("out", "", "output directory override when -only selects one target")
+	skipGleam := flag.Bool("skip-gleam", false, "skip invoking packages/albedo_wire/generate.sh")
 	flag.Parse()
-	if err := generate(*check); err != nil {
+	if err := generate(generateOptions{
+		check:     *check,
+		root:      *root,
+		specPath:  *specPath,
+		only:      *only,
+		outDir:    *outDir,
+		skipGleam: *skipGleam,
+	}); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+type generateOptions struct {
+	check     bool
+	root      string
+	specPath  string
+	only      string
+	outDir    string
+	skipGleam bool
 }
 
 type generatedOutput struct {
@@ -40,9 +62,14 @@ type generatedOutput struct {
 
 const oapiCodegenVersion = "v2.9.0"
 
-func generate(check bool) error {
-	const root = "../../.."
-	data, err := os.ReadFile(root + "/docs/openapi.yaml")
+const repoRoot = "../../.."
+
+func generate(opts generateOptions) error {
+	specPath := opts.specPath
+	if specPath == "" {
+		specPath = filepath.Join(opts.root, "docs", "openapi.yaml")
+	}
+	data, err := os.ReadFile(specPath) //nolint:gosec // G304: apigen is a build-time generator reading the configured OpenAPI spec path
 	if err != nil {
 		return err
 	}
@@ -54,46 +81,105 @@ func generate(check bool) error {
 	if err != nil {
 		return err
 	}
+	outputs, protocolDir, err := selectGeneratedOutputs(opts, digest, document)
+	if err != nil {
+		return err
+	}
+	runGleam := opts.only == "all" && !opts.skipGleam
+	pruneGo := protocolDir != ""
+	if opts.check {
+		var errs []error
+		if runGleam {
+			errs = append(errs, generateGleam(opts.root, true))
+		}
+		if pruneGo {
+			errs = append(errs, pruneProtocolFiles(protocolDir, outputs, true))
+		}
+		errs = append(errs, writeOrCheckOutputs(outputs, true))
+		return errors.Join(errs...)
+	}
+	if runGleam {
+		if err = generateGleam(opts.root, false); err != nil {
+			return err
+		}
+	}
+	if pruneGo {
+		if err = pruneProtocolFiles(protocolDir, outputs, false); err != nil {
+			return err
+		}
+	}
+	return writeOrCheckOutputs(outputs, false)
+}
+
+func selectGeneratedOutputs(opts generateOptions, digest string, document map[string]any) ([]generatedOutput, string, error) {
+	switch opts.only {
+	case "gleam-digest":
+		return []generatedOutput{{targetPath(opts.outDir, filepath.Join(opts.root, "apps", "albedo", "src", "albedo", "http"), "api_digest.gleam"), gleamDigestSource(digest)}}, "", nil
+	case "web-digest":
+		return []generatedOutput{{targetPath(opts.outDir, filepath.Join(opts.root, "web", "src", "lib"), "api-digest.gen.ts"), webDigestSource(digest)}}, "", nil
+	case "docs":
+		return selectDocOutputs(opts, document)
+	case "go", "all":
+		return selectProtocolOutputs(opts, digest, document)
+	default:
+		return nil, "", fmt.Errorf("apigen: unknown -only target %q", opts.only)
+	}
+}
+
+func targetPath(outDir, defaultDir, filename string) string {
+	if outDir != "" {
+		return filepath.Join(outDir, filename)
+	}
+	return filepath.Join(defaultDir, filename)
+}
+
+func selectDocOutputs(opts generateOptions, document map[string]any) ([]generatedOutput, string, error) {
+	metadata, err := contractMetadata(document)
+	if err != nil {
+		return nil, "", err
+	}
+	var outputs []generatedOutput
+	for path, content := range metadata {
+		if !strings.HasPrefix(path, "docs/") {
+			continue
+		}
+		dest := targetPath(opts.outDir, filepath.Join(opts.root, filepath.Dir(path)), filepath.Base(path))
+		outputs = append(outputs, generatedOutput{dest, content})
+	}
+	return outputs, "", nil
+}
+
+func selectProtocolOutputs(opts generateOptions, digest string, document map[string]any) ([]generatedOutput, string, error) {
 	sections := buildSectionIndex(document)
 	spec, excluded, err := loadProjectedSpec(document)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	source, patches, patchParents, err := generateProtocolCode(spec, excluded)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	outputs, err := buildGeneratedOutputs(root, digest, source, patches, sections.withPatchParents(patchParents), document)
-	if err != nil {
-		return err
+	protocolDir := filepath.Join(opts.root, "cli", "internal", "daemon", "protocol")
+	if opts.only == "go" && opts.outDir != "" {
+		protocolDir = opts.outDir
 	}
-	protocolDir := filepath.Join(root, "cli", "internal", "daemon", "protocol")
-	if err = pruneProtocolFiles(protocolDir, outputs, check); err != nil {
-		return err
-	}
-	gleam, generatedDirs, err := generateGleamCode(root, data)
-	if err != nil {
-		return err
-	}
-	if err = gleamgen.Prune(generatedDirs, gleam, check); err != nil {
-		return err
-	}
-	for _, out := range gleam {
-		outputs = append(outputs, generatedOutput{path: out.Path, content: out.Content})
-	}
-	return writeOrCheckOutputs(outputs, check)
+	outputs, err := buildGeneratedOutputs(opts.root, protocolDir, digest, source, patches, sections.withPatchParents(patchParents), document, opts.only == "go")
+	return outputs, protocolDir, err
 }
 
-func generateGleamCode(root string, data []byte) ([]gleamgen.Output, []string, error) {
-	return gleamgen.Generate(data, gleamgen.Config{
-		WirePackage:      "albedo_wire",
-		WireDir:          filepath.Join(root, "packages", "albedo_wire", "src", "albedo_wire"),
-		Mode:             gleamgen.CodecServer,
-		OmitUnreferenced: true,
-		SourceLabel:      "docs/openapi.yaml",
-		ToolLabel:        "cli/tools/apigen",
-		DocsHint:         "packages/albedo_wire/README.md states how schemas map to Gleam.",
-	})
+// Give the original 3.2 contract to the pinned Gleam generator before
+// publishing its digest. Its input includes operations omitted in Go.
+func generateGleam(root string, check bool) error {
+	script := filepath.Join(root, "packages", "albedo_wire", "generate.sh")
+	cmd := exec.CommandContext(context.Background(), script) //nolint:gosec // G204: invokes the repository's pinned Gleam wire generator script
+	if check {
+		cmd.Args = append(cmd.Args, "--check")
+	}
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("generate Gleam wire package: %w", err)
+	}
+	return nil
 }
 
 func loadProjectedSpec(document map[string]any) (*openapi3.T, []string, error) {
@@ -156,8 +242,15 @@ func generateProtocolCode(spec *openapi3.T, excluded []string) (string, string, 
 	return patchTypes(source)
 }
 
-func buildGeneratedOutputs(root, digest, source, patches string, sections sectionIndex, document map[string]any) ([]generatedOutput, error) {
-	protocolDir := filepath.Join(root, "cli", "internal", "daemon", "protocol")
+func gleamDigestSource(digest string) string {
+	return "//// Generated by cli/tools/apigen from docs/openapi.yaml. Do not edit.\n//// GET /server reports it so a client built from another contract can tell.\n\npub const digest =\n  \"" + digest + "\"\n"
+}
+
+func webDigestSource(digest string) string {
+	return "// Generated by cli/tools/apigen from docs/openapi.yaml. Do not edit.\n// A paired page compares it with the api_digest GET /server reports.\n\nexport const apiDigest =\n  '" + digest + "';\n"
+}
+
+func buildGeneratedOutputs(root, protocolDir, digest, source, patches string, sections sectionIndex, document map[string]any, goOnly bool) ([]generatedOutput, error) {
 	splitOutputs, err := splitProtocolSource(protocolDir, source, oapiCodegenVersion, sections)
 	if err != nil {
 		return nil, err
@@ -167,14 +260,25 @@ func buildGeneratedOutputs(root, digest, source, patches string, sections sectio
 	outputs = append(outputs,
 		generatedOutput{filepath.Join(protocolDir, "patches.gen.go"), patches},
 		generatedOutput{filepath.Join(protocolDir, "digest.gen.go"), "// Code generated by apigen. DO NOT EDIT.\n\npackage protocol\n\n// APIDigest identifies the wire contract these types were generated from.\n// The daemon reports its own in GET /server; a different value means this\n// client's decoders may reject what the daemon sends.\nconst APIDigest = \"" + digest + "\"\n"},
-		generatedOutput{filepath.Join(root, "apps", "albedo", "src", "albedo", "http", "api_digest.gleam"), "//// Generated by cli/tools/apigen from docs/openapi.yaml. Do not edit.\n//// GET /server reports it so a client built from another contract can tell.\n\npub const digest =\n  \"" + digest + "\"\n"},
-		generatedOutput{filepath.Join(root, "web", "src", "lib", "api-digest.gen.ts"), "// Generated by cli/tools/apigen from docs/openapi.yaml. Do not edit.\n// A paired page compares it with the api_digest GET /server reports.\n\nexport const apiDigest =\n  '" + digest + "';\n"},
 	)
+	if !goOnly {
+		outputs = append(outputs,
+			generatedOutput{filepath.Join(root, "apps", "albedo", "src", "albedo", "http", "api_digest.gleam"), gleamDigestSource(digest)},
+			generatedOutput{filepath.Join(root, "web", "src", "lib", "api-digest.gen.ts"), webDigestSource(digest)},
+		)
+	}
 	metadata, err := contractMetadata(document)
 	if err != nil {
 		return nil, err
 	}
 	for path, content := range metadata {
+		if goOnly {
+			if path != "cli/internal/daemon/protocol/recovery.gen.go" {
+				continue
+			}
+			outputs = append(outputs, generatedOutput{filepath.Join(protocolDir, "recovery.gen.go"), content})
+			continue
+		}
 		outputs = append(outputs, generatedOutput{filepath.Join(root, path), content})
 	}
 	return outputs, nil
@@ -188,11 +292,14 @@ func writeOrCheckOutputs(outputs []generatedOutput, check bool) error {
 				return err
 			}
 			if !bytes.Equal(current, []byte(output.content)) {
-				return fmt.Errorf("generated API is stale (%s); run go generate ./internal/daemon", output.path)
+				return fmt.Errorf("generated API is stale (%s); run scripts/codegen.sh", output.path)
 			}
 			continue
 		}
-		if err := os.WriteFile(output.path, []byte(output.content), 0o644); err != nil { //nolint:gosec // G306: generated source files are checked into git and must be readable
+		if err := os.MkdirAll(filepath.Dir(output.path), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(output.path, []byte(output.content), 0o644); err != nil { //nolint:gosec // G306: generated source files must be readable
 			return err
 		}
 	}

@@ -54,6 +54,19 @@ default, has no extension dependencies, and declares `Correspondence`, `Inbox`,
   with `ledger.sweep_tokens`, which removes tokens left by session deletions and
   interrupted writes. It runs under the settings lock, so it never removes a
   token that a create or patch is still committing.
+- [`discord.openapi.yaml`](discord.openapi.yaml) describes the JSON lines the
+  extension exchanges with
+  [`albedo_discord.py`](../../python/runtime/services/albedo_discord.py), which
+  holds the Gateway connection and makes the REST calls. It also covers the
+  Components V2 and interaction bodies that
+  [`cards.gleam`](src/albedo_ext_discord/actions/cards.gleam) builds. Run
+  `nix develop -c extensions/discord/generate.sh` from the repository root after
+  changing the spec, and pass `--check` to check for drift. The codecs use the
+  shared `albedo_wire` JSON helpers and accept additional fields. A request's
+  generated `*_request_fields` function returns its fields without the
+  surrounding object, because the helper port adds the request `id` in front.
+  [`ingest.gleam`](src/albedo_ext_discord/messages/ingest.gleam) fills in what a
+  message or reaction left out.
 
 ## Peer discovery
 

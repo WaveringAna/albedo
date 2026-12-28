@@ -4,6 +4,7 @@ import albedo/assembly/composition/capability_catalog
 import albedo/assembly/composition/selection
 import albedo/http/connections/http_catalog
 import albedo/http/http_api
+import albedo/observation/events
 import albedo/platform/bus/bus
 import albedo/platform/refusal
 import albedo/platform/settings/composition
@@ -13,9 +14,7 @@ import albedo/records/history/profile_names
 import albedo/runtime
 import albedo/runtime/catalog as session_catalog
 import albedo/session/registry.{type Config, type Message}
-import albedo_bytes/scalars
 import albedo_env/log
-import albedo_json
 import albedo_sdk/auth_accounts
 import albedo_sdk/editor_mcp
 import albedo_sdk/extension
@@ -23,6 +22,11 @@ import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/oauth
 import albedo_sdk/oauth_flows
 import albedo_web/etag
+import albedo_wire/auth as wire_auth
+import albedo_wire/common
+import albedo_wire/settings as wire_settings
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -46,16 +50,15 @@ pub fn settings(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(case group {
-      "" if req.method == Get -> Ok(Nil)
+    use selected <- result.try(case group {
+      "" if req.method == Get -> Ok(None)
       _ ->
         settings.parse_group(group)
-        |> result.replace(Nil)
+        |> result.map(Some)
         |> result.map_error(sdk_http_api.invalid)
     })
-    case req.method {
-      Get -> {
+    case req.method, selected {
+      Get, _ -> {
         use host <- result.try(
           registry.host(registry) |> result.map_error(refusal.failure),
         )
@@ -76,61 +79,200 @@ pub fn settings(
           )
           |> result.map_error(http_api.native_failure),
         )
-        use body <- result.try(case group {
-          "extensions" -> extension_settings(host, observed.value)
-          _ -> Ok(observed.value)
-        })
-        let response = sdk_http_api.raw(200, body)
+        use body <- result.try(settings_body(host, selected, observed.value))
+        let response = sdk_http_api.reply(200, body)
         Ok(case observed.etag {
           None -> response
           Some(etag) -> response |> response.set_header("etag", etag)
         })
       }
-      _ -> patch_settings_group(config, registry, group, req)
+      _, Some(parsed_group) ->
+        patch_settings_group(config, registry, group, parsed_group, req)
+      _, None -> Error(sdk_http_api.invalid("settings group is required"))
     }
   }
   http_api.answer(outcome)
 }
 
-/// The saved defaults beside the installed extensions they resolve to, so a
-/// client reads the rows and the validator for saving them in one answer.
-fn extension_settings(
+fn settings_body(
   host: runtime.Runtime,
-  value: String,
+  group: Option(settings.Group),
+  value: Dynamic,
+) -> Result(json.Json, sdk_http_api.Failure) {
+  case group {
+    None ->
+      read_setting(
+        value,
+        wire_settings.settings_decoder(),
+        wire_settings.encode_settings,
+      )
+    Some(settings.Providers) ->
+      read_setting(
+        value,
+        wire_settings.provider_settings_decoder(),
+        wire_settings.encode_provider_settings,
+      )
+    Some(settings.MCP) ->
+      read_setting(
+        value,
+        wire_settings.mcp_settings_decoder(),
+        wire_settings.encode_mcp_settings,
+      )
+    Some(settings.DeclaredSettings) ->
+      read_setting(
+        value,
+        wire_settings.declared_settings_decoder(),
+        wire_settings.encode_declared_settings,
+      )
+    Some(settings.Capabilities) ->
+      read_setting(
+        value,
+        wire_settings.capability_settings_decoder(),
+        wire_settings.encode_capability_settings,
+      )
+    Some(settings.Models) ->
+      read_setting(
+        value,
+        wire_settings.model_settings_decoder(),
+        wire_settings.encode_model_settings,
+      )
+    Some(settings.UI) ->
+      read_setting(
+        value,
+        wire_settings.ui_settings_decoder(),
+        wire_settings.encode_ui_settings,
+      )
+    Some(settings.Extensions) -> {
+      // Include the installed inventory only on the individual group read.
+      use enabled <- result.try(
+        runtime.global(host) |> result.map_error(refusal.unavailable),
+      )
+      read_setting(value, wire_settings.extension_settings_decoder(), fn(saved) {
+        wire_settings.encode_extension_settings_read(
+          wire_settings.ExtensionSettingsRead(
+            defaults: saved.defaults,
+            inventory: http_catalog.global_extensions(host, enabled),
+          ),
+        )
+      })
+    }
+  }
+}
+
+fn read_setting(
+  value: Dynamic,
+  decoder: decode.Decoder(a),
+  encode: fn(a) -> json.Json,
+) -> Result(json.Json, sdk_http_api.Failure) {
+  decode.run(value, decoder)
+  |> result.map(encode)
+  |> result.replace_error(
+    refusal.failure(refusal.SettingsUnavailable(
+      "saved settings could not be represented",
+    )),
+  )
+}
+
+type SettingsPatch {
+  ProviderPatch(wire_settings.ProviderSettingsPatch)
+  MCPPatch(wire_settings.MCPSettingsPatch)
+  ExtensionPatch(wire_settings.ExtensionSettingsPatch)
+  DeclaredPatch(wire_settings.DeclaredSettingsPatch)
+  CapabilityPatch(wire_settings.CapabilitySettingsPatch)
+  ModelPatch(wire_settings.ModelSettingsPatch)
+  UIPatch(wire_settings.UISettingsPatch)
+}
+
+fn settings_patch_decoder(
+  group: settings.Group,
+) -> decode.Decoder(SettingsPatch) {
+  case group {
+    settings.Providers ->
+      decode.map(wire_settings.provider_settings_patch_decoder(), ProviderPatch)
+    settings.MCP ->
+      decode.map(wire_settings.mcp_settings_patch_decoder(), MCPPatch)
+    settings.Extensions ->
+      decode.map(
+        wire_settings.extension_settings_patch_decoder(),
+        ExtensionPatch,
+      )
+    settings.DeclaredSettings ->
+      decode.map(wire_settings.declared_settings_patch_decoder(), DeclaredPatch)
+    settings.Capabilities ->
+      decode.map(
+        wire_settings.capability_settings_patch_decoder(),
+        CapabilityPatch,
+      )
+    settings.Models ->
+      decode.map(wire_settings.model_settings_patch_decoder(), ModelPatch)
+    settings.UI ->
+      decode.map(wire_settings.ui_settings_patch_decoder(), UIPatch)
+  }
+}
+
+fn encode_settings_patch(patch: SettingsPatch) -> json.Json {
+  case patch {
+    ProviderPatch(value) -> wire_settings.encode_provider_settings_patch(value)
+    MCPPatch(value) -> wire_settings.encode_mcp_settings_patch(value)
+    ExtensionPatch(value) ->
+      wire_settings.encode_extension_settings_patch(value)
+    DeclaredPatch(value) -> wire_settings.encode_declared_settings_patch(value)
+    CapabilityPatch(value) ->
+      wire_settings.encode_capability_settings_patch(value)
+    ModelPatch(value) -> wire_settings.encode_model_settings_patch(value)
+    UIPatch(value) -> wire_settings.encode_ui_settings_patch(value)
+  }
+}
+
+fn settings_validator(
+  req: request.Request(BitArray),
+  group: settings.Group,
 ) -> Result(String, sdk_http_api.Failure) {
-  use enabled <- result.try(
-    runtime.global(host) |> result.map_error(refusal.unavailable),
-  )
-  use defaults <- result.try(
-    json.parse(value, decode.at(["defaults"], decode.dynamic))
-    |> result.replace_error(refusal.unavailable("extension settings")),
-  )
-  Ok(
-    json.object([
-      #("defaults", albedo_json.to_json(defaults)),
-      #("inventory", http_catalog.global_extensions(host, enabled)),
-    ])
-    |> json.to_string,
-  )
+  sdk_http_api.decode_headers(req, fn(fields) {
+    case group {
+      settings.Providers ->
+        params.decode_patch_provider_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+      settings.MCP ->
+        params.decode_patch_mcp_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+      settings.Extensions ->
+        params.decode_patch_extension_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+      settings.DeclaredSettings ->
+        params.decode_patch_declared_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+      settings.Capabilities ->
+        params.decode_patch_capability_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+      settings.Models ->
+        params.decode_patch_model_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+      settings.UI ->
+        params.decode_patch_ui_settings_headers(fields)
+        |> result.map(fn(headers) { headers.if_match })
+    }
+  })
 }
 
 fn patch_settings_group(
   config: Config,
   registry: Subject(Message),
   group: String,
+  selected: settings.Group,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  let allowed = settings_patch_fields(group)
-  use patch <- result.try(sdk_http_api.body(req, allowed, decode.dynamic))
+  use patch <- result.try(sdk_http_api.schema_body(
+    req,
+    settings_patch_decoder(selected),
+  ))
+  use observed <- result.try(settings_validator(req, selected))
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
   let logins = runtime.logins(host)
   let providers = provider_extensions(host)
-  let composes =
-    settings.parse_group(group)
-    |> result.map(settings.composes)
-    |> result.unwrap(False)
+  let composes = settings.composes(selected)
   use before <- result.try(case composes {
     True ->
       composition.composition_revision(
@@ -142,12 +284,19 @@ fn patch_settings_group(
     False -> Ok(None)
   })
   use changed <- result.try(
-    apply_settings_patch(config, host, group, req, patch, providers, logins)
+    apply_settings_patch(
+      config,
+      host,
+      group,
+      observed,
+      encode_settings_patch(patch) |> json.to_string,
+      providers,
+      logins,
+    )
     |> result.map_error(http_api.native_failure),
   )
-  use fields <- result.try(sdk_http_api.fields(changed))
-  let warnings = case group {
-    "providers" -> follow_renames(registry, host, patch)
+  let warnings = case patch {
+    ProviderPatch(value) -> follow_renames(registry, host, value)
     _ -> []
   }
   use after <- result.try(case composes {
@@ -160,34 +309,62 @@ fn patch_settings_group(
       |> result.map_error(refusal.unavailable)
     False -> Ok(None)
   })
+  // GET /sessions?needs_reload=true observes which loaded sessions are behind.
   let application =
-    json.object([
-      // Which sessions are behind is asked separately, through
-      // GET /sessions?needs_reload=true: it observes every loaded one.
-      #("composition_changed", json.bool(composes && before != after)),
-      #(
-        "validation",
-        list.key_find(fields, "validation")
-          |> result.unwrap(json.string("not_applicable")),
-      ),
-      #("warnings", json.array(warnings, fn(value) { value })),
-    ])
-  let fields = list.filter(fields, fn(field) { field.0 != "validation" })
-  case
-    group,
-    decode.run(
-      patch,
-      decode.field("assistant_name", decode.string, decode.success),
+    wire_settings.SettingsApplication(
+      composition_changed: composes && before != after,
+      validation: changed.validation,
+      warnings:,
     )
-  {
-    "ui", Ok(_) -> registry.chat_name_changed(registry)
-    _, _ -> Nil
+  case patch {
+    UIPatch(wire_settings.UISettingsPatch(assistant_name: Some(_), ..)) ->
+      registry.chat_name_changed(registry)
+    _ -> Nil
   }
-  bus.invalidate(["/settings", "/sessions"], [], True)
-  Ok(sdk_http_api.reply(
-    200,
-    json.object([#("application", application), ..fields]),
-  ))
+  bus.invalidate(
+    [router.path(router.GetSettings), router.path(router.ListSessions)],
+    [],
+    True,
+  )
+  Ok(sdk_http_api.reply(200, settings_change(changed.resource, application)))
+}
+
+fn settings_change(
+  resource: settings.Resource,
+  application: wire_settings.SettingsApplication,
+) -> json.Json {
+  case resource {
+    settings.ProviderResource(value) ->
+      wire_settings.encode_provider_settings_change(
+        wire_settings.ProviderSettingsChange(resource: value, application:),
+      )
+    settings.MCPResource(value) ->
+      wire_settings.encode_mcp_settings_change(wire_settings.MCPSettingsChange(
+        resource: value,
+        application:,
+      ))
+    settings.ExtensionResource(value) ->
+      wire_settings.encode_extension_settings_change(
+        wire_settings.ExtensionSettingsChange(resource: value, application:),
+      )
+    settings.DeclaredResource(value) ->
+      wire_settings.encode_declared_settings_change(
+        wire_settings.DeclaredSettingsChange(resource: value, application:),
+      )
+    settings.CapabilityResource(value) ->
+      wire_settings.encode_capability_settings_change(
+        wire_settings.CapabilitySettingsChange(resource: value, application:),
+      )
+    settings.ModelResource(value) ->
+      wire_settings.encode_model_settings_change(
+        wire_settings.ModelSettingsChange(resource: value, application:),
+      )
+    settings.UIResource(value) ->
+      wire_settings.encode_ui_settings_change(wire_settings.UISettingsChange(
+        resource: value,
+        application:,
+      ))
+  }
 }
 
 fn provider_extensions(host: runtime.Runtime) -> List(String) {
@@ -203,41 +380,21 @@ fn provider_extensions(host: runtime.Runtime) -> List(String) {
   |> list.map(fn(item) { item.name })
 }
 
-fn settings_patch_fields(group: String) -> List(String) {
-  case group {
-    "providers" -> ["default_profile", "profiles", "renames"]
-    "mcp" -> ["definitions", "validate_connection"]
-    "extensions" -> ["defaults"]
-    "extension_settings" -> ["values"]
-    "capabilities" -> ["catalog_session_id", "catalog_revision", "choices"]
-    "models" -> ["raised_caps", "compact_at"]
-    _ -> [
-      "assistant_name",
-      "thinking",
-      "tools",
-      "dismissed_notices",
-      "web_allow",
-      "proxy_allow",
-      "live_output",
-    ]
-  }
-}
-
 fn apply_settings_patch(
   config: Config,
   host: runtime.Runtime,
   group: String,
-  req: request.Request(BitArray),
-  patch: Dynamic,
+  observed: String,
+  patch: String,
   providers: List(String),
   logins: List(oauth.Login),
-) -> Result(String, #(Int, String, String)) {
+) -> Result(settings.Publication, #(Int, String, String)) {
   let patch_group = fn(commit_defaults) {
     settings.patch_group(
       config.home,
       group,
-      request.get_header(req, "if-match") |> result.unwrap(""),
-      albedo_json.encode(patch),
+      observed,
+      patch,
       providers,
       logins,
       fn(patch) { resolve_global_capabilities(config.home, host, patch) },
@@ -303,33 +460,13 @@ fn selection_patch_error(
 fn follow_renames(
   registry: Subject(Message),
   host: runtime.Runtime,
-  patch: Dynamic,
-) -> List(json.Json) {
-  let renames =
-    decode.run(
-      patch,
-      decode.optional_field(
-        "renames",
-        dict.new(),
-        decode.dict(decode.string, decode.string),
-        decode.success,
-      ),
-    )
-    |> result.unwrap(dict.new())
-    |> dict.to_list
+  patch: wire_settings.ProviderSettingsPatch,
+) -> List(common.SafeReason) {
+  let renames = option.map(patch.renames, dict.to_list) |> option.unwrap([])
   // A profile a rename moved away is not deleted by a null under its old name.
   let deleted =
-    decode.run(
-      patch,
-      decode.optional_field(
-        "profiles",
-        dict.new(),
-        decode.dict(decode.string, decode.optional(decode.dynamic)),
-        decode.success,
-      ),
-    )
-    |> result.unwrap(dict.new())
-    |> dict.to_list
+    option.map(patch.profiles, dict.to_list)
+    |> option.unwrap([])
     |> list.filter_map(fn(change) {
       case change.1, list.key_find(renames, change.0) {
         None, Error(Nil) -> Ok(#(change.0, profile_names.retired))
@@ -354,15 +491,10 @@ fn follow_renames(
     _ -> registry.rename_profiles(registry, changes)
   }
   list.map(failed, fn(name) {
-    json.object([
-      #("code", json.string("sessions_not_renamed")),
-      #(
-        "detail",
-        json.string(
-          "sessions on " <> name <> " still name it; choose their profile again",
-        ),
-      ),
-    ])
+    events.reason(
+      "sessions_not_renamed",
+      "sessions on " <> name <> " still name it; choose their profile again",
+    )
   })
 }
 
@@ -372,19 +504,19 @@ pub fn keys(
   id: String,
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use submitted <- result.try(
-      sdk_http_api.body(req, ["provider", "endpoint", "api_key", "label"], {
-        use provider <- decode.field("provider", decode.string)
-        use endpoint <- decode.field("endpoint", decode.string)
-        use api_key <- decode.field("api_key", decode.string)
-        use label <- decode.optional_field("label", "", decode.string)
-        decode.success(#(provider, endpoint, api_key, label))
-      }),
-    )
-    let #(provider, endpoint, api_key, label) = submitted
+    use submitted <- result.try(sdk_http_api.schema_body(
+      req,
+      wire_auth.key_account_request_decoder(),
+    ))
     use value <- result.try(
-      auth_accounts.put_key(config.home, provider, id, endpoint, api_key, label)
+      auth_accounts.put_key(
+        config.home,
+        submitted.provider,
+        id,
+        submitted.endpoint,
+        submitted.api_key,
+        option.unwrap(submitted.label, ""),
+      )
       |> result.map_error(http_api.native_failure),
     )
     Ok(sdk_http_api.raw(
@@ -401,10 +533,8 @@ pub fn keys(
 pub fn auth(
   config: Config,
   registry: Subject(Message),
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -443,7 +573,6 @@ pub fn login(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use logins <- result.try(
       registry.logins(registry) |> result.map_error(refusal.unavailable),
     )
@@ -471,29 +600,25 @@ pub fn login(
         )
       }
       Patch -> {
-        use supplied <- result.try(sdk_http_api.body(
-          req,
-          ["response"],
-          decode.field("response", decode.string, decode.success),
-        ))
-        use _ <- result.try(
-          case
-            scalars.length(supplied) > 0
-            && bit_array.byte_size(bit_array.from_string(supplied)) <= 16_384
-          {
-            True -> Ok(Nil)
-            False ->
-              Error(sdk_http_api.invalid(
-                "response must contain at most 16384 bytes",
-              ))
-          },
+        use wire_auth.LoginPatch(response: supplied) <- result.try(
+          sdk_http_api.schema_body(req, wire_auth.login_patch_decoder()),
         )
+        use <- bool.guard(
+          bit_array.byte_size(bit_array.from_string(supplied)) > 16_384,
+          Error(sdk_http_api.invalid(
+            "response must contain at most 16384 bytes",
+          )),
+        )
+        use headers <- result.try(sdk_http_api.decode_headers(
+          req,
+          params.decode_answer_login_headers,
+        ))
         use value <- result.try(
           oauth_flows.input_identified(
             config.oauth,
             config.home,
             id,
-            request.get_header(req, "if-match") |> result.unwrap(""),
+            headers.if_match,
             supplied,
             logins,
           )
@@ -505,7 +630,6 @@ pub fn login(
         )
       }
       _ -> {
-        use _ <- result.try(sdk_http_api.empty_body(req))
         use _ <- result.try(
           oauth_flows.cancel_identified(config.oauth, config.home, id, logins)
           |> result.map_error(http_api.native_failure),
@@ -522,20 +646,20 @@ pub fn login(
 fn login_request(
   req: request.Request(BitArray),
 ) -> Result(#(String, String), sdk_http_api.Failure) {
-  use submitted <- result.try(
-    sdk_http_api.body(req, ["provider", "flow", "values"], {
-      use provider <- decode.field("provider", decode.string)
-      use flow <- decode.optional_field("flow", "browser", decode.string)
-      use values <- decode.field(
-        "values",
-        decode.dict(decode.string, decode.dynamic),
-      )
-      decode.success(#(provider, flow, values))
-    }),
-  )
-  let #(provider, flow, values) = submitted
-  case list.contains(["browser", "manual"], flow) && dict.size(values) == 0 {
-    True -> Ok(#(provider, flow))
+  use submitted <- result.try(sdk_http_api.schema_body(
+    req,
+    wire_auth.login_request_decoder(),
+  ))
+  let flow = option.unwrap(submitted.flow, wire_auth.LoginRequestFlowBrowser)
+  case
+    list.contains(
+      [wire_auth.LoginRequestFlowBrowser, wire_auth.LoginRequestFlowManual],
+      flow,
+    )
+    && dict.size(submitted.values) == 0
+  {
+    True ->
+      Ok(#(submitted.provider, wire_auth.login_request_flow_to_string(flow)))
     False ->
       Error(sdk_http_api.invalid(
         "provider supports browser and manual flows with no form values",
@@ -575,8 +699,9 @@ pub fn start_resolved(
   flow: String,
   resolve: fn() -> Result(#(oauth.Resolved, oauth.Keep), sdk_http_api.Failure),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
+  use requested <- result.try(intent(provider, flow))
   use existing <- result.try(
-    oauth_flows.has_started(config.home, id, intent(provider, flow))
+    oauth_flows.has_started(config.home, id, requested)
     |> result.map_error(http_api.native_failure),
   )
   case existing {
@@ -602,7 +727,7 @@ fn started(
   resolved: #(Option(oauth.Login), Option(oauth.Keep), String),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
   let #(login, keep, shown) = resolved
-  let intent = intent(provider, flow)
+  use intent <- result.try(intent(provider, flow))
   use _ <- result.try(case login {
     Some(login) ->
       case list.contains(oauth.flows(login), flow) {
@@ -645,18 +770,27 @@ fn started(
     )
     |> response.set_header("etag", etag.strong(created.1))
   Ok(case created.0 {
-    True -> response |> response.set_header("location", "/auth/logins/" <> id)
+    True ->
+      response
+      |> response.set_header("location", router.path(router.GetLogin(id)))
     False -> response
   })
 }
 
 /// The intent a sign-in of `provider` by `flow` is identified with.
-fn intent(provider: String, flow: String) -> String {
-  json.object([
-    #("provider", json.string(provider)),
-    #("flow", json.string(flow)),
-    #("values", json.object([])),
-  ])
+fn intent(
+  provider: String,
+  flow: String,
+) -> Result(String, sdk_http_api.Failure) {
+  use flow <- result.map(
+    wire_auth.login_request_flow_from_string(flow)
+    |> result.replace_error(sdk_http_api.invalid("unsupported sign-in flow")),
+  )
+  wire_auth.encode_login_request(wire_auth.LoginRequest(
+    provider:,
+    flow: Some(flow),
+    values: dict.new(),
+  ))
   |> json.to_string
 }
 
@@ -708,12 +842,9 @@ pub fn account(
 ) -> response.Response(mist.ResponseData) {
   let outcome = case req.method {
     Patch -> {
-      use submitted <- result.try(sdk_http_api.body(
-        req,
-        ["label"],
-        decode.field("label", decode.string, decode.success),
-      ))
-      use _ <- result.try(http_api.json_parameters(req, []))
+      use wire_auth.AccountPatch(label: submitted) <- result.try(
+        sdk_http_api.schema_body(req, wire_auth.account_patch_decoder()),
+      )
       use host <- result.try(
         registry.host(registry) |> result.map_error(refusal.failure),
       )
@@ -730,8 +861,6 @@ pub fn account(
       Ok(sdk_http_api.raw(200, value))
     }
     Delete -> {
-      use _ <- result.try(http_api.json_parameters(req, []))
-      use _ <- result.try(sdk_http_api.empty_body(req))
       use host <- result.try(
         registry.host(registry) |> result.map_error(refusal.failure),
       )
@@ -757,11 +886,8 @@ pub fn account_limit(
   config: Config,
   registry: Subject(Message),
   id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -783,17 +909,14 @@ fn resolve_global_capabilities(
   host: runtime.Runtime,
   submitted: Dynamic,
 ) -> Result(Dict(String, Dict(String, Option(Bool))), String) {
-  let decoder = {
-    use id <- decode.field("catalog_session_id", decode.string)
-    use revision <- decode.field("catalog_revision", decode.string)
-    use choices <- decode.field(
-      "choices",
-      decode.dict(decode.string, decode.optional(decode.bool)),
+  use
+    wire_settings.CapabilitySettingsPatch(
+      catalog_session_id: id,
+      catalog_revision: revision,
+      choices:,
     )
-    decode.success(#(id, revision, choices))
-  }
-  use #(id, revision, choices) <- result.try(
-    decode.run(submitted, decoder)
+  <- result.try(
+    decode.run(submitted, wire_settings.capability_settings_patch_decoder())
     |> result.replace_error("invalid capability choices"),
   )
   use catalog <- result.try(

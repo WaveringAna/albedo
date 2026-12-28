@@ -584,8 +584,7 @@ func (m *Model) personKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	}
 	bot := m.Open
 	return m.begin("They can DM the bot now.", true, func(ctx context.Context, conn *daemon.Connection) (*daemon.DiscordBot, error) {
-		_, err := daemon.SetDiscordPerson(ctx, conn, bot, user, name, daemon.DiscordAccess{DM: new(true)})
-		return done(err)
+		return done(daemon.SetDiscordPerson(ctx, conn, bot, user, name, daemon.DiscordAccess{DM: new(true)}))
 	})
 }
 
@@ -680,12 +679,12 @@ func (m *Model) toggleBot(bot daemon.DiscordBot) (Model, tea.Cmd) {
 }
 
 func (m *Model) copyInvite(bot daemon.DiscordBot) (Model, tea.Cmd) {
-	if bot.Invite == "" {
+	if chrome.Text(bot.InviteURL) == "" {
 		m.Error, m.Notice = "No invite link yet. It appears after the bot connects with a valid token.", ""
 		return *m, nil
 	}
 	m.Error, m.Notice = "", "Invite link copied. Open it in a browser and pick a server."
-	return *m, terminalclient.CopyText(bot.Invite)
+	return *m, terminalclient.CopyText(*bot.InviteURL)
 }
 
 func (m *Model) detailKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
@@ -735,8 +734,7 @@ func (m *Model) channelKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	change := daemon.DiscordChannelChange{GuildID: guild.ID, GuildName: guild.Name, ChannelID: channel.ID, ChannelName: channel.Name, Delivery: channel.Delivery, MentionsOnly: channel.MentionsOnly}
 	bot := m.Open
 	return m.begin("", false, func(ctx context.Context, conn *daemon.Connection) (*daemon.DiscordBot, error) {
-		_, err := daemon.SetDiscordChannel(ctx, conn, bot, change)
-		return done(err)
+		return done(daemon.SetDiscordChannel(ctx, conn, bot, change))
 	})
 }
 
@@ -752,8 +750,7 @@ func (m *Model) dmKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 	case "enter":
 		if selected && kind == "request" {
 			return m.begin("Allowed. Their next DM reaches the session.", true, func(ctx context.Context, conn *daemon.Connection) (*daemon.DiscordBot, error) {
-				_, err := daemon.SetDiscordPerson(ctx, conn, bot, user, "", daemon.DiscordAccess{DM: new(true)})
-				return done(err)
+				return done(daemon.SetDiscordPerson(ctx, conn, bot, user, "", daemon.DiscordAccess{DM: new(true)}))
 			})
 		}
 		return *m, nil
@@ -790,10 +787,10 @@ func (m *Model) toggle(user string, instructions bool) (Model, tea.Cmd) {
 		p.Instructions = !p.Instructions
 		access.Instructions = new(p.Instructions)
 	} else {
-		p.DM = !p.DM
-		access.DM = new(p.DM)
+		p.Dm = !p.Dm
+		access.DM = new(p.Dm)
 	}
-	if !p.DM && !p.Instructions {
+	if !p.Dm && !p.Instructions {
 		m.Error, m.Notice = "One of DMs and instructions stays on. ctrl+x removes them.", ""
 		return *m, nil
 	}
@@ -802,8 +799,7 @@ func (m *Model) toggle(user string, instructions bool) (Model, tea.Cmd) {
 	m.setInner()
 	bot := m.Open
 	return m.begin("", true, func(ctx context.Context, conn *daemon.Connection) (*daemon.DiscordBot, error) {
-		_, err := daemon.SetDiscordPerson(ctx, conn, bot, user, p.Name, access)
-		return done(err)
+		return done(daemon.SetDiscordPerson(ctx, conn, bot, user, chrome.Text(p.Name), access))
 	})
 }
 

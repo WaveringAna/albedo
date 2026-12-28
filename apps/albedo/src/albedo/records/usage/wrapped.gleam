@@ -22,6 +22,8 @@ import albedo_sdk/transcript_codec as codec
 import albedo_sqlite
 import albedo_wire/common
 import albedo_wire/usage as wire
+import gleam/dict
+import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -78,15 +80,30 @@ pub fn state(
   )
   use active <- result.try(stats.active_days(ledger, year, offset_minutes))
   use gathering <- result.try(store.reading(ledger, stats_hours.progress))
+  let snapshot = option.from_result(row)
+  let report =
+    option.then(snapshot, fn(row) { row.report }) |> option.then(read_report)
+  let kaomoji =
+    option.then(snapshot, fn(row) { row.kaomoji })
+    |> option.then(fn(text) {
+      json.parse(text, wire.wrapped_kaomoji_tally_decoder())
+      |> option.from_result
+    })
   let status = case row {
-    Ok(row) -> status(row, now_ms, year, offset_minutes)
+    Ok(row) ->
+      status(
+        row,
+        report != None && kaomoji != None,
+        now_ms,
+        year,
+        offset_minutes,
+      )
     Error(Nil) -> Stale
   }
   let status = case status {
     Stale -> start(ledger, contributions, now_ms, year, offset_minutes)
     status -> status
   }
-  let snapshot = option.from_result(row)
   Ok(
     wire.WrappedState(
       year:,
@@ -102,14 +119,8 @@ pub fn state(
         |> option.map(albedo_clock.format_rfc3339),
       computed_at: option.then(snapshot, fn(row) { row.computed_at })
         |> option.map(albedo_clock.format_rfc3339),
-      report: option.then(snapshot, fn(row) { row.report })
-        |> option.then(fn(text) {
-          json.parse(text, report_decoder()) |> option.from_result
-        }),
-      kaomoji: option.then(snapshot, fn(row) { row.kaomoji })
-        |> option.then(fn(text) {
-          json.parse(text, tally_decoder()) |> option.from_result
-        }),
+      report:,
+      kaomoji:,
       failure: case status {
         Failed(detail) ->
           Some(common.SafeReason(code: "wrapped_failed", detail: detail))
@@ -121,6 +132,21 @@ pub fn state(
       },
     ),
   )
+}
+
+// Only completed reports are stored. Snapshots from before the backfill
+// field was added omit it, which has the same meaning here as JSON null.
+fn read_report(text: String) -> option.Option(wire.StatsReport) {
+  use fields <- option.then(
+    json.parse(text, decode.dict(decode.dynamic, decode.dynamic))
+    |> option.from_result,
+  )
+  fields
+  |> dict.insert(dynamic.string("progress"), dynamic.nil())
+  |> dict.to_list
+  |> dynamic.properties
+  |> decode.run(wire.stats_report_decoder())
+  |> option.from_result
 }
 
 /// What a computing job waits on: the backfill while it runs, then its own
@@ -193,6 +219,7 @@ type Status {
 
 fn status(
   row: wrapped_sql.SnapshotRow,
+  decodable: Bool,
   now_ms: Int,
   year: Int,
   offset_minutes: Int,
@@ -201,8 +228,8 @@ fn status(
     Some(started) -> started > now_ms - job_expiry_ms
     None -> False
   }
-  let fresh = case row.report, row.computed_at {
-    Some(_), Some(at) ->
+  let fresh = case decodable, row.computed_at {
+    True, Some(at) ->
       row.utc_offset_minutes == offset_minutes
       && {
         at > now_ms - day_ms
@@ -299,12 +326,20 @@ fn compute(
         Some(year),
         offset_minutes,
       ))
-      use tally <- result.map(tally(
+      use tally <- result.try(tally(
         ledger,
         stats.window(Some(year), offset_minutes),
         record,
       ))
-      #(report, tally)
+      use encoded_report <- result.try(
+        wire.checked_encode_stats_report(report)
+        |> result.replace_error("invalid stats report"),
+      )
+      use encoded_tally <- result.map(
+        wire.checked_encode_wrapped_kaomoji_tally(tally)
+        |> result.replace_error("invalid kaomoji tally"),
+      )
+      #(json.to_string(encoded_report), json.to_string(encoded_tally))
     })
   let now = albedo_clock.system_ms()
   let recorded = case computed {
@@ -313,8 +348,8 @@ fn compute(
         db: _,
         offset: offset_minutes,
         now:,
-        report: wire.encode_stats_report(report) |> json.to_string,
-        kaomoji: wire.encode_wrapped_kaomoji_tally(tally) |> json.to_string,
+        report:,
+        kaomoji: tally,
         year:,
         started:,
       ))
@@ -430,170 +465,4 @@ fn scan(
 /// The client's 1 December of `year`, as a Unix time in milliseconds.
 fn december_first(year: Int, offset_minutes: Int) -> Int {
   stats.days_from_civil(year, 12, 1) * day_ms - offset_minutes * 60_000
-}
-
-// Snapshots are stored as the JSON the API sends. A snapshot that no longer
-// decodes, say after the schema gained a field, reads as none, and the next
-// read computes it again.
-
-fn report_decoder() -> decode.Decoder(wire.StatsReport) {
-  use generated_at <- decode.field("generated_at", decode.string)
-  use utc_offset_minutes <- decode.field("utc_offset_minutes", decode.int)
-  use year <- decode.field("year", decode.optional(decode.int))
-  use first_activity_at <- decode.field(
-    "first_activity_at",
-    decode.optional(decode.string),
-  )
-  use totals <- decode.field("totals", totals_decoder())
-  use longest_streak <- decode.field(
-    "longest_streak",
-    decode.optional({
-      use start <- decode.field("start", decode.string)
-      use end <- decode.field("end", decode.string)
-      decode.success(wire.StatsStreak(start:, end:))
-    }),
-  )
-  use busiest_day <- decode.field("busiest_day", decode.optional(day_decoder()))
-  use days <- decode.field("days", decode.list(day_decoder()))
-  use hours <- decode.field("hours", decode.list(decode.int))
-  use punchcard <- decode.field(
-    "punchcard",
-    decode.list(decode.list(decode.int)),
-  )
-  use models <- decode.field(
-    "models",
-    decode.list({
-      use model <- decode.field("model", decode.string)
-      use calls <- decode.field("calls", decode.int)
-      use output_tokens <- decode.field("output_tokens", decode.int)
-      decode.success(wire.StatsModel(model:, calls:, output_tokens:))
-    }),
-  )
-  use workspaces <- decode.field(
-    "workspaces",
-    decode.list({
-      use path <- decode.field("path", decode.string)
-      use sessions <- decode.field("sessions", decode.int)
-      decode.success(wire.StatsWorkspace(path:, sessions:))
-    }),
-  )
-  use tools <- decode.field(
-    "tools",
-    decode.list({
-      use name <- decode.field("name", decode.string)
-      use calls <- decode.field("calls", decode.int)
-      decode.success(wire.StatsTool(name:, calls:))
-    }),
-  )
-  use longest_sessions <- decode.field(
-    "longest_sessions",
-    decode.list({
-      use id <- decode.field("id", decode.string)
-      use title <- decode.field("title", decode.string)
-      use created_at <- decode.field(
-        "created_at",
-        decode.optional(decode.string),
-      )
-      use rows <- decode.field("rows", decode.int)
-      decode.success(wire.StatsSession(id:, title:, created_at:, rows:))
-    }),
-  )
-  use extension_facts <- decode.field(
-    "extension_facts",
-    decode.list({
-      use extension <- decode.field("extension", decode.string)
-      use id <- decode.field("id", decode.string)
-      use label <- decode.field("label", decode.string)
-      use value <- decode.field("value", decode.int)
-      decode.success(wire.StatsExtensionFact(extension:, id:, label:, value:))
-    }),
-  )
-  decode.success(wire.StatsReport(
-    generated_at:,
-    utc_offset_minutes:,
-    year:,
-    first_activity_at:,
-    totals:,
-    longest_streak:,
-    busiest_day:,
-    days:,
-    hours:,
-    punchcard:,
-    models:,
-    workspaces:,
-    tools:,
-    longest_sessions:,
-    extension_facts:,
-    // The job stores a report only once the backfill is done, and older
-    // builds stored none of this field.
-    progress: None,
-  ))
-}
-
-fn totals_decoder() -> decode.Decoder(wire.StatsTotals) {
-  use sessions <- decode.field("sessions", decode.int)
-  use typed_messages <- decode.field("typed_messages", decode.int)
-  use turns_completed <- decode.field("turns_completed", decode.int)
-  use turns_failed <- decode.field("turns_failed", decode.int)
-  use turns_interrupted <- decode.field("turns_interrupted", decode.int)
-  use turns_abandoned <- decode.field("turns_abandoned", decode.int)
-  use stops <- decode.field("stops", decode.int)
-  use cells <- decode.field("cells", decode.int)
-  use tool_calls <- decode.field("tool_calls", decode.int)
-  use subagents <- decode.field("subagents", decode.int)
-  use subagent_parents <- decode.field("subagent_parents", decode.int)
-  use max_agent_depth <- decode.field("max_agent_depth", decode.int)
-  use thought_ms <- decode.field("thought_ms", decode.int)
-  use active_days <- decode.field("active_days", decode.int)
-  use longest_streak_days <- decode.field("longest_streak_days", decode.int)
-  use provider_calls <- decode.field("provider_calls", decode.int)
-  use provider_errors <- decode.field("provider_errors", decode.int)
-  use input_tokens <- decode.field("input_tokens", decode.int)
-  use cached_input_tokens <- decode.field("cached_input_tokens", decode.int)
-  use output_tokens <- decode.field("output_tokens", decode.int)
-  use reasoning_tokens <- decode.field("reasoning_tokens", decode.int)
-  decode.success(wire.StatsTotals(
-    sessions:,
-    typed_messages:,
-    turns_completed:,
-    turns_failed:,
-    turns_interrupted:,
-    turns_abandoned:,
-    stops:,
-    cells:,
-    tool_calls:,
-    subagents:,
-    subagent_parents:,
-    max_agent_depth:,
-    thought_ms:,
-    active_days:,
-    longest_streak_days:,
-    provider_calls:,
-    provider_errors:,
-    input_tokens:,
-    cached_input_tokens:,
-    output_tokens:,
-    reasoning_tokens:,
-  ))
-}
-
-fn day_decoder() -> decode.Decoder(wire.StatsDay) {
-  use date <- decode.field("date", decode.string)
-  use turns <- decode.field("turns", decode.int)
-  use typed_messages <- decode.field("typed_messages", decode.int)
-  decode.success(wire.StatsDay(date:, turns:, typed_messages:))
-}
-
-fn tally_decoder() -> decode.Decoder(wire.WrappedKaomojiTally) {
-  use total <- decode.field("total", decode.int)
-  use distinct <- decode.field("distinct", decode.int)
-  use top <- decode.field(
-    "top",
-    decode.list({
-      use kaomoji <- decode.field("kaomoji", decode.string)
-      use count <- decode.field("count", decode.int)
-      decode.success(wire.WrappedKaomoji(kaomoji:, count:))
-    }),
-  )
-  decode.success(wire.WrappedKaomojiTally(total:, distinct:, top:))
 }

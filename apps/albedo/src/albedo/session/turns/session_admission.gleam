@@ -30,6 +30,7 @@ import albedo/session/work/session_submission
 import albedo_sdk/command
 import albedo_sdk/location
 import albedo_sdk/store
+import albedo_wire_router as router
 import gleam/bool
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -697,9 +698,13 @@ pub fn handle_rename_profiles(
     when: state.info.provider == previous,
     return: actor.continue(state),
   )
-  let base = "/sessions/" <> state.info.id
-  bus.invalidate(["/sessions", base], [state.info.id], False)
-  actor.continue(state |> session_state.invalidate(view.StaleSession, base))
+  let resource = view.stale_session(state.info.id)
+  bus.invalidate(
+    [router.path(router.ListSessions), resource.url],
+    [state.info.id],
+    False,
+  )
+  actor.continue(state |> session_state.invalidate(resource))
 }
 
 @internal
@@ -753,7 +758,7 @@ pub fn handle_apply_pending_switch(
 pub fn handle_catalog_loaded(
   state: State(message),
 ) -> actor.Next(State(message), message) {
-  let url = "/sessions/" <> state.info.id <> "/catalog"
-  bus.invalidate([url], [state.info.id], False)
-  actor.continue(session_state.invalidate(state, view.StaleCatalog, url))
+  let resource = view.stale_catalog(state.info.id)
+  bus.invalidate([resource.url], [state.info.id], False)
+  actor.continue(session_state.invalidate(state, resource))
 }

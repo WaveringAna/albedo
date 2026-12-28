@@ -2,11 +2,13 @@
 //// resets, and delivery acknowledgement.
 
 import albedo/http/sessions/http_session_resource
+import albedo/observation/events
 import albedo/platform/refusal
 import albedo/runtime
 import albedo/session
 import albedo_protect
 import albedo_sdk/http_api as sdk_http_api
+import albedo_wire/unreferenced as stream
 import gleam/erlang/process
 import gleam/json
 import gleam/list
@@ -21,43 +23,38 @@ fn session_batch(
   after: Option(session.Cursor),
   tail: Int,
 ) -> Result(String, sdk_http_api.Failure) {
-  let events = page.events
-  let fields = [
-    #("generation", json.string(page.cursor.generation)),
-    #("cursor", json.int(page.cursor.sequence)),
-  ]
   let batch = case page.snapshot {
     None ->
+      // Replay events are already encoded once for every subscriber.
       Ok(
-        json.object([
-          #("events", json.array(events, fn(value) { value })),
-          ..fields
-        ]),
+        stream.encode_replay_batch(stream.ReplayBatch(
+          generation: page.cursor.generation,
+          cursor: page.cursor.sequence,
+          events: page.events,
+        )),
       )
     Some(capture) -> {
-      use snapshot <- result.try(http_session_resource.encode(
+      use snapshot <- result.try(http_session_resource.snapshot(
         secret,
         host,
         capture,
         tail,
       ))
       let reason = case after {
-        None -> "initial"
+        None -> stream.ResetEventDataReasonInitial
         Some(cursor) if cursor.generation != page.cursor.generation ->
-          "generation_changed"
-        _ -> "replay_unavailable"
+          stream.ResetEventDataReasonGenerationChanged
+        _ -> stream.ResetEventDataReasonReplayUnavailable
       }
-      let reset =
-        json.object([
-          #("type", json.string("reset")),
-          #("data", json.object([#("reason", json.string(reason))])),
-        ])
+      // session.read captures the reset at its cursor, with no replay tail.
+      let reset = stream.ResetEvent(stream.ResetEventData(reason))
       Ok(
-        json.object([
-          #("snapshot", snapshot),
-          #("events", json.array([reset, ..events], fn(value) { value })),
-          ..fields
-        ]),
+        stream.encode_reset_batch(stream.ResetBatch(
+          generation: page.cursor.generation,
+          cursor: page.cursor.sequence,
+          events: #(reset, []),
+          snapshot:,
+        )),
       )
     }
   }
@@ -107,40 +104,25 @@ pub fn failure_batch(
   cursor: session.Cursor,
   failure: sdk_http_api.Failure,
 ) -> String {
-  json.object([
-    #("generation", json.string(cursor.generation)),
-    #("cursor", json.int(cursor.sequence)),
-    #(
-      "events",
-      json.array(
-        [
-          json.object([
-            #("type", json.string("failure")),
-            #("data", sdk_http_api.reason(failure.code, failure.detail)),
-          ]),
-        ],
-        fn(value) { value },
-      ),
+  stream.encode_failure_batch(
+    stream.FailureBatch(
+      generation: cursor.generation,
+      cursor: cursor.sequence,
+      events: [stream.FailureEvent(events.reason(failure.code, failure.detail))],
     ),
-  ])
+  )
   |> json.to_string
 }
 
 pub fn cursor(
-  parameters: List(#(String, String)),
+  generation: Option(String),
+  sequence: Option(Int),
 ) -> Result(Option(session.Cursor), sdk_http_api.Failure) {
-  case
-    list.key_find(parameters, "after_generation"),
-    list.key_find(parameters, "after_seq")
-  {
-    Error(_), Error(_) -> Ok(None)
-    Ok(generation), Ok(_) -> {
-      use sequence <- result.try(sdk_http_api.integer_parameter(
-        parameters,
-        "after_seq",
-        0,
-        9_007_199_254_740_991,
-      ))
+  case generation, sequence {
+    _, Some(n) if n < 0 || n > 9_007_199_254_740_991 ->
+      Error(sdk_http_api.invalid("after_seq is outside its allowed range"))
+    None, _ -> Ok(None)
+    Some(generation), Some(sequence) -> {
       use _ <- result.try(
         case
           string.code_unit_size(generation) == 22
@@ -157,16 +139,7 @@ pub fn cursor(
       )
       Ok(Some(session.Cursor(generation, sequence)))
     }
-    Error(_), Ok(_) -> {
-      use _ <- result.try(sdk_http_api.integer_parameter(
-        parameters,
-        "after_seq",
-        0,
-        9_007_199_254_740_991,
-      ))
-      Ok(None)
-    }
-    Ok(_), Error(_) ->
+    Some(_), None ->
       Error(sdk_http_api.invalid("after_generation requires after_seq"))
   }
 }

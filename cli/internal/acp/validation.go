@@ -446,7 +446,7 @@ func (s *session) startAccount(a *activity) {
 // name, so the adapter never sends its URL. It answers with the authorization
 // URL, or on failure a sentence of its own: an error's text may carry a URL.
 func (s *session) signInAnswer(ctx context.Context, name string) string {
-	info, err := s.client.SessionInfo(ctx)
+	info, err := s.client.GetSession(ctx)
 	if err != nil {
 		return "albedo could not read this session's MCP servers; try again."
 	}
@@ -470,7 +470,7 @@ func (s *session) signOutAnswer(ctx context.Context, name string) string {
 	if name == "" {
 		return "Name the MCP server to sign out of: " + mcpSignOutPrompt + " <server>."
 	}
-	info, err := s.client.SessionInfo(ctx)
+	info, err := s.client.GetSession(ctx)
 	if err != nil {
 		return "albedo could not read this session's MCP servers; try again."
 	}

@@ -4,9 +4,9 @@
 
 import albedo_ext_proxy/chains
 import albedo_ext_proxy/chat
+import albedo_ext_proxy/request
 import albedo_model as types
-import albedo_sdk/http_api as api
-import gleam/dynamic/decode
+import albedo_wire/proxy as wire
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -28,65 +28,45 @@ type Part {
 }
 
 /// The items of `input`; a string is one user message.
-pub fn items_decoder() -> decode.Decoder(List(Item)) {
-  decode.one_of(
-    decode.string |> decode.map(fn(text) { [Said("user", [Text(text)])] }),
-    [decode.list(decoder())],
-  )
+pub fn items(
+  input: Option(wire.ProxyResponsesRequestInput),
+) -> Result(List(Item), String) {
+  case input {
+    None -> Ok([])
+    Some(wire.ProxyResponsesRequestInputString(text)) ->
+      Ok([Said("user", [Text(text)])])
+    Some(wire.ProxyResponsesRequestInputList(rows)) ->
+      request.indexed(rows, "input", item)
+  }
 }
 
-fn decoder() -> decode.Decoder(Item) {
-  use kind <- decode.optional_field("type", "message", decode.string)
-  case kind {
-    "message" -> {
-      use role <- decode.field(
-        "role",
-        enum_string(["user", "assistant", "system", "developer"]),
-      )
-      use parts <- decode.field(
-        "content",
-        decode.one_of(decode.string |> decode.map(fn(text) { [Text(text)] }), [
-          decode.list(part_decoder()),
-        ]),
-      )
-      case role, list.any(parts, is_media) {
-        "user", _ | _, False -> decode.success(Said(role, parts))
+fn item(value: wire.ProxyInputItem, path: String) -> Result(Item, String) {
+  case value {
+    wire.ProxyInputItemProxyInputMessage(message) -> {
+      use parts <- result.try(parts(message.content, path <> ".content"))
+      case message.role, list.any(parts, is_media) {
+        wire.ProxyInputMessageRoleUser, _ | _, False ->
+          Ok(Said(wire.proxy_input_message_role_to_string(message.role), parts))
         _, True ->
-          decode.failure(
-            Reasoned(None),
-            "images and audio only in user messages",
-          )
+          Error(request.invalid(path, "images and audio only in user messages"))
       }
     }
-    "function_call" -> {
-      use call_id <- decode.field("call_id", api.bounded_string(270_000, True))
-      use name <- decode.field("name", api.bounded_string(256, True))
-      use arguments <- decode.field("arguments", decode.string)
-      decode.success(Called(types.ToolCall(call_id, name, arguments)))
+    wire.ProxyInputItemProxyFunctionCall(call) -> {
+      use _ <- result.try(request.nonblank(path <> ".call_id", call.call_id))
+      use _ <- result.try(request.nonblank(path <> ".name", call.name))
+      Ok(Called(types.ToolCall(call.call_id, call.name, call.arguments)))
     }
-    "function_call_output" -> {
-      use call_id <- decode.field("call_id", api.bounded_string(270_000, True))
-      use parts <- decode.field(
-        "output",
-        decode.one_of(decode.string |> decode.map(fn(text) { [Text(text)] }), [
-          decode.list(part_decoder()),
-        ]),
-      )
-      decode.success(Answered(call_id, text(parts), media(parts)))
+    wire.ProxyInputItemProxyFunctionOutput(output) -> {
+      use _ <- result.try(request.nonblank(path <> ".call_id", output.call_id))
+      use parts <- result.map(parts(output.output, path <> ".output"))
+      Answered(output.call_id, text(parts), media(parts))
     }
-    "reasoning" -> {
-      use carried <- decode.optional_field(
-        "encrypted_content",
-        None,
-        decode.optional(decode.string),
-      )
-      decode.success(Reasoned(option.then(carried, response_id)))
-    }
-    other ->
-      decode.failure(
-        Reasoned(None),
-        "message, function_call, function_call_output or reasoning item, got "
-          <> other,
+    wire.ProxyInputItemProxyInputReasoning(reasoning) ->
+      Ok(
+        Reasoned(option.then(
+          option.flatten(reasoning.encrypted_content),
+          response_id,
+        )),
       )
   }
 }
@@ -104,49 +84,28 @@ fn response_id(carried: String) -> Option(String) {
   }
 }
 
-fn part_decoder() -> decode.Decoder(Part) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "input_text" | "output_text" | "text" ->
-      decode.field("text", decode.string, fn(text) {
-        decode.success(Text(text))
-      })
-    "refusal" ->
-      decode.field("refusal", decode.string, fn(text) {
-        decode.success(Text(text))
-      })
-    "input_image" -> {
-      use url <- decode.optional_field(
-        "image_url",
-        None,
-        decode.optional(decode.string),
-      )
-      case url {
-        Some(url) ->
-          case chat.data_image(url) {
-            Ok(image) -> decode.success(Media(image))
-            Error(reason) -> decode.failure(Text(""), reason)
-          }
-        None ->
-          decode.failure(
-            Text(""),
-            "input_image with a base64 data url in image_url: the Responses route takes no file ids",
-          )
-      }
-    }
-    "input_audio" -> {
-      use url <- decode.field("audio_url", decode.string)
-      case chat.data_audio(url) {
-        Ok(clip) -> decode.success(Media(clip))
-        Error(reason) -> decode.failure(Text(""), reason)
-      }
-    }
-    other ->
-      decode.failure(
-        Text(""),
-        "input_text, input_image, input_audio, output_text or refusal part, got "
-          <> other,
-      )
+fn parts(
+  content: wire.ProxyInputContent,
+  path: String,
+) -> Result(List(Part), String) {
+  case content {
+    wire.ProxyInputContentString(text) -> Ok([Text(text)])
+    wire.ProxyInputContentList(parts) ->
+      list.try_map(parts, part)
+      |> result.replace_error(request.invalid(path, "String"))
+  }
+}
+
+fn part(value: wire.ProxyInputPart) -> Result(Part, String) {
+  case value {
+    wire.ProxyInputPartInputText(text, _)
+    | wire.ProxyInputPartOutputText(text, _)
+    | wire.ProxyInputPartText(text, _)
+    | wire.ProxyInputPartRefusal(text, _) -> Ok(Text(text))
+    wire.ProxyInputPartInputImage(url, _) ->
+      chat.data_image(url) |> result.map(Media)
+    wire.ProxyInputPartInputAudio(url, _) ->
+      chat.data_audio(url) |> result.map(Media)
   }
 }
 
@@ -346,13 +305,5 @@ fn calls(
     [Called(call), ..rest] -> calls(rest, [call, ..acc])
     [Reasoned(_), ..rest] -> calls(rest, acc)
     rest -> #(list.reverse(acc), rest)
-  }
-}
-
-fn enum_string(values: List(String)) -> decode.Decoder(String) {
-  use value <- decode.then(decode.string)
-  case list.contains(values, value) {
-    True -> decode.success(value)
-    False -> decode.failure(value, "supported value")
   }
 }

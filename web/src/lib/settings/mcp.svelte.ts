@@ -4,6 +4,7 @@
 // the same store, so its dot works with Settings closed.
 
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+import type { components } from '../api.gen';
 import {
   ApiError,
   patchSettingsGroup,
@@ -21,8 +22,8 @@ import {
 } from './mcp';
 import { SignInFlow } from './sign-in-flow.svelte';
 
-type Definitions = Record<string, Omit<McpServer, 'name'>>;
-type MCPSettings = { definitions: Definitions };
+type MCPSettings = components['schemas']['MCPSettings'];
+type Definitions = MCPSettings['definitions'];
 type Saved = SettingsSaved<MCPSettings>;
 
 // sessionStorage key for a sign-in this page started; it lets a reload pick

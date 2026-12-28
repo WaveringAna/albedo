@@ -14,6 +14,7 @@ import (
 	"albedo/cli/internal/tui/screens/screenstate"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/terminalui"
 
 	"albedo/cli/internal/terminalclient/chrome"
@@ -55,10 +56,9 @@ type ForkSuccessMsg struct {
 
 type treeLoadedMsg struct {
 	Err        error
-	NextCursor *int
-	Items      []daemon.TreeCheckpoint
+	NextCursor *int64
+	Items      []protocol.Checkpoint
 	Gen        int
-	HasMore    bool
 }
 
 type treeRewoundMsg struct {
@@ -79,15 +79,14 @@ type Model struct {
 	widgets.ListView
 	screenstate.PageStatus
 
-	NextCursor  *int
+	NextCursor  *int64
 	Conn        *daemon.Connection
 	SessionID   string
 	ForkError   string
 	confirm     chrome.Confirm
-	Cursors     []int
-	Checkpoints []daemon.TreeCheckpoint
+	Cursors     []int64
+	Checkpoints []protocol.Checkpoint
 	PageIndex   int
-	HasMore     bool
 	Forking     bool
 	Rewinding   bool
 	Summarizing bool
@@ -98,7 +97,7 @@ func New(conn *daemon.Connection, sessionID string) Model {
 	return Model{
 		Conn:       conn,
 		SessionID:  sessionID,
-		Cursors:    []int{0},
+		Cursors:    []int64{0},
 		PageStatus: screenstate.NewPageStatus(true),
 		ListView:   widgets.NewListView("find a checkpoint"),
 	}
@@ -123,29 +122,21 @@ func (m *Model) Init() tea.Cmd {
 	return m.loadTreeCmd(0, m.Generation)
 }
 
-func (m *Model) loadPage(after int) (Model, tea.Cmd) {
+func (m *Model) loadPage(after int64) (Model, tea.Cmd) {
 	m.Loading, m.Error = true, ""
 	m.Generation = screenstate.NextGeneration()
 	return *m, m.loadTreeCmd(after, m.Generation)
 }
 
-func (m *Model) loadTreeCmd(after, gen int) tea.Cmd {
+func (m *Model) loadTreeCmd(after int64, gen int) tea.Cmd {
 	conn, sessionID := m.Conn, m.SessionID
 	return func() tea.Msg {
 		if conn == nil {
 			return treeLoadedMsg{Err: errors.New("daemon connection unavailable"), Gen: gen}
 		}
 
-		resp, err := daemon.GetSessionTree(context.Background(), conn, sessionID, after, 50)
-		if err != nil {
-			return treeLoadedMsg{Err: err, Gen: gen}
-		}
-		return treeLoadedMsg{
-			Items:      resp.Items,
-			NextCursor: resp.NextCursor,
-			HasMore:    resp.HasMore,
-			Gen:        gen,
-		}
+		items, next, err := daemon.GetSessionTree(context.Background(), conn, sessionID, after, 50)
+		return treeLoadedMsg{Items: items, NextCursor: next, Err: err, Gen: gen}
 	}
 }
 
@@ -172,27 +163,27 @@ func (m *Model) forkCmd(checkpointID string, gen int) tea.Cmd {
 }
 
 // current is the checkpoint under the cursor.
-func (m *Model) current() (daemon.TreeCheckpoint, bool) {
+func (m *Model) current() (protocol.Checkpoint, bool) {
 	row, ok := m.HighlightedListRow()
 	if !ok {
-		return daemon.TreeCheckpoint{}, false
+		return protocol.Checkpoint{}, false
 	}
-	i := slices.IndexFunc(m.Checkpoints, func(cp daemon.TreeCheckpoint) bool { return cp.ID == row.Key })
+	i := slices.IndexFunc(m.Checkpoints, func(cp protocol.Checkpoint) bool { return cp.CheckpointID == row.Key })
 	if i < 0 {
-		return daemon.TreeCheckpoint{}, false
+		return protocol.Checkpoint{}, false
 	}
 	return m.Checkpoints[i], true
 }
 
-func (m *Model) setCheckpoints(items []daemon.TreeCheckpoint) {
+func (m *Model) setCheckpoints(items []protocol.Checkpoint) {
 	m.Checkpoints = items
 	rows := make([]widgets.ListRow, len(items))
 	for i, cp := range items {
 		rows[i] = widgets.ListRow{
-			Key:    cp.ID,
-			Lead:   chrome.DefaultStyles.Faint.Render(cp.Type),
-			Name:   previewText(cp.Preview),
-			Search: []string{cp.Type},
+			Key:    cp.CheckpointID,
+			Lead:   chrome.DefaultStyles.Faint.Render(cp.TurnType),
+			Name:   previewText(cp.Preview.Text),
+			Search: []string{cp.TurnType},
 			Detail: func(width int) []string { return checkpointDetails(cp, width, m.ForkOnly) },
 		}
 	}
@@ -201,9 +192,9 @@ func (m *Model) setCheckpoints(items []daemon.TreeCheckpoint) {
 
 // checkpointDetails is the pane: the checkpoint's type and whole preview,
 // and what rewinding or branching from it does.
-func checkpointDetails(cp daemon.TreeCheckpoint, width int, forkOnly bool) []string {
-	lines := widgets.PaneTitle(previewText(cp.Preview), "", width)
-	lines = append(lines, widgets.FactRows("type", cp.Type, width)...)
+func checkpointDetails(cp protocol.Checkpoint, width int, forkOnly bool) []string {
+	lines := widgets.PaneTitle(previewText(cp.Preview.Text), "", width)
+	lines = append(lines, widgets.FactRows("type", cp.TurnType, width)...)
 	lines = append(lines, "")
 	if forkOnly {
 		return append(lines, widgets.PaneNote("This creates a new session with a fresh Python namespace. Workspace files stay unchanged.", width)...)
@@ -214,24 +205,24 @@ func checkpointDetails(cp daemon.TreeCheckpoint, width int, forkOnly bool) []str
 // fork branches the session from the checkpoint the question named.
 func (m *Model) fork() tea.Cmd {
 	cp, ok := m.current()
-	if !ok || cp.ID != m.confirm.Target {
+	if !ok || cp.CheckpointID != m.confirm.Target {
 		m.confirm.Dismiss()
 		return nil
 	}
 	m.Forking, m.ForkError, m.Error = true, "", ""
 	m.Generation = screenstate.NextGeneration()
-	return m.forkCmd(cp.ID, m.Generation)
+	return m.forkCmd(cp.CheckpointID, m.Generation)
 }
 
 func (m *Model) rewind(summarize bool) tea.Cmd {
 	cp, ok := m.current()
-	if !ok || cp.ID != m.confirm.Target {
+	if !ok || cp.CheckpointID != m.confirm.Target {
 		m.confirm.Dismiss()
 		return nil
 	}
 	m.Rewinding, m.Summarizing = true, summarize
 	m.Generation = screenstate.NextGeneration()
-	return m.rewindCmd(cp.ID, summarize, m.Generation)
+	return m.rewindCmd(cp.CheckpointID, summarize, m.Generation)
 }
 
 func (m *Model) Update(msg tea.Msg) (Model, tea.Cmd) {
@@ -241,7 +232,7 @@ func (m *Model) Update(msg tea.Msg) (Model, tea.Cmd) {
 			return *m, nil
 		}
 		m.setCheckpoints(msg.Items)
-		m.NextCursor, m.HasMore = msg.NextCursor, msg.HasMore
+		m.NextCursor = msg.NextCursor
 		m.confirm.Dismiss()
 		m.ForkError, m.Error = "", ""
 		return *m, nil
@@ -298,7 +289,7 @@ func (m *Model) browseKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return m.loadPage(m.Cursors[m.PageIndex])
 	case "pgdown":
 		// Past the last row, paging moves on to the next server page.
-		if m.HasMore && m.NextCursor != nil && m.AtLastRow() {
+		if m.NextCursor != nil && m.AtLastRow() {
 			next := *m.NextCursor
 			m.Cursors = append(m.Cursors[:m.PageIndex+1], next)
 			m.PageIndex++
@@ -335,11 +326,11 @@ func (m *Model) askCheckpointAction(key string) {
 	m.ForkError = ""
 	switch {
 	case key == "ctrl+g" || m.ForkOnly:
-		m.confirm.Ask("branch", cp.ID, "branch", fmt.Sprintf("Branch after %s · %s?", cp.Type, readablePreview(cp.Preview)))
+		m.confirm.Ask("branch", cp.CheckpointID, "branch", fmt.Sprintf("Branch after %s · %s?", cp.TurnType, readablePreview(cp.Preview.Text)))
 	case key == "ctrl+s":
-		m.confirm.Ask("summary", cp.ID, "summary", fmt.Sprintf("Rewind to before %q and summarize what you leave?", readablePreview(cp.Preview)))
+		m.confirm.Ask("summary", cp.CheckpointID, "summary", fmt.Sprintf("Rewind to before %q and summarize what you leave?", readablePreview(cp.Preview.Text)))
 	default:
-		m.confirm.Ask("rewind", cp.ID, "rewind", fmt.Sprintf("Rewind to before %q? Everything after it moves to an archived session.", readablePreview(cp.Preview)))
+		m.confirm.Ask("rewind", cp.CheckpointID, "rewind", fmt.Sprintf("Rewind to before %q? Everything after it moves to an archived session.", readablePreview(cp.Preview.Text)))
 	}
 }
 

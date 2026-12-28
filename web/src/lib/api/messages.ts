@@ -292,7 +292,6 @@ export async function clearQueue(sessionId: string): Promise<QueueCollection> {
 
 export type QuestionOption = components['schemas']['QuestionOption'];
 export type QuestionItem = components['schemas']['QuestionItem'];
-export type QuestionAnswerEntry = components['schemas']['QuestionAnswerEntry'];
 export type QuestionSet = components['schemas']['QuestionSet'];
 export type QuestionSetList = components['schemas']['QuestionSetList'];
 

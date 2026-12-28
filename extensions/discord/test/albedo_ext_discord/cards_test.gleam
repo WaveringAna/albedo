@@ -7,6 +7,7 @@ import albedo_ext_discord/actions/cards.{
   type Action, type Draft, Choose, Decline, Dismiss, Go, Prompt, Redraw, Select,
   Send, Submit, Write, Wrote,
 }
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_property
 import albedo_questions/types.{
   type QuestionSet, Open, OptionItem, Question, QuestionSet,
@@ -164,7 +165,10 @@ pub fn a_card_stays_inside_discords_limits_and_its_own_ids_test() -> Nil {
   )
   let draft = settle(set, actions)
   let assert Ok(top) =
-    json.parse(json.to_string(cards.message(set, draft)), decode.list(node()))
+    cards.message(set, draft)
+    |> json.array(bot_wire.encode_component)
+    |> json.to_string
+    |> json.parse(decode.list(node()))
   let nodes = flatten(top)
   assert list.length(nodes) <= 40
   assert list.fold(nodes, 0, fn(sum, node) { sum + string.length(node.content) })

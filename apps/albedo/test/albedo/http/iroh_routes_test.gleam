@@ -30,6 +30,8 @@ const methods = [
 /// The pairing management shapes, below `/server/iroh`. `*` is one segment.
 const management = [
   #(Post, ["invitations"]),
+  #(Post, ["moves"]),
+  #(Post, ["moves", "*"]),
   #(Get, ["browsers"]),
   #(Patch, ["browsers", "*"]),
   #(Delete, ["browsers", "*"]),
@@ -72,7 +74,7 @@ fn method() -> qcheck.Generator(Method) {
 fn segment() -> qcheck.Generator(String) {
   let words = [
     "server", "iroh", "invitations", "browsers", "ready", "redeem", "connected",
-    "delivered", "sessions", "settings",
+    "delivered", "moves", "sessions", "settings",
   ]
   let assert [first, ..rest] = words
   qcheck.from_weighted_generators(

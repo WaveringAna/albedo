@@ -17,8 +17,8 @@ import (
 // target, the folder as the daemon named it.
 type cdPreflightMsg struct {
 	Err       error
-	Target    string
 	Preflight daemon.TransferPreflight
+	Target    string
 	Gen       int64
 }
 
@@ -196,11 +196,11 @@ func (q *Question) moveProgressed(move daemon.Move, err error) (tea.Cmd, tea.Msg
 	case "failed":
 		return nil, nil
 	case "active":
-		home := move.TargetHome
+		home := chrome.Text(move.TargetHome)
 		if home == "" && q.preflight != nil {
-			home = q.preflight.Home
+			home = chrome.Text(q.preflight.TargetDaemon.Home)
 		}
-		return nil, Arrival{Session: q.sessionID, Transfer: q.transferID, Target: q.target, Host: q.host(), Home: home, Destination: cmp.Or(move.TargetSessionID, q.sessionID), Retry: q.retry}
+		return nil, Arrival{Session: q.sessionID, Transfer: q.transferID, Target: q.target, Host: q.host(), Home: home, Destination: cmp.Or(chrome.Text(move.TargetSessionID), q.sessionID), Retry: q.retry}
 	}
 	gen := q.gen
 	return tea.Tick(500*time.Millisecond, func(time.Time) tea.Msg { return cdPollMsg{Gen: gen} }), nil

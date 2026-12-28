@@ -66,7 +66,9 @@ import albedo_sdk/profiles as configuration
 import albedo_sdk/startup
 import albedo_sdk/usage_feed
 import albedo_sqlite
+import albedo_wire/proxy as wire_proxy
 import albedo_wire/server as wire_server
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree
@@ -74,12 +76,11 @@ import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/process.{type Subject}
-import gleam/http.{Delete, Get, Options, Patch, Post, Put}
+import gleam/http.{Options}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
 import gleam/io
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
@@ -403,10 +404,11 @@ fn intake_route(
   boundary: HttpBoundary,
   req: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
-  case req.method, request.path_segments(req) {
-    Post, ["extensions", "webhooks", "hooks", _, "deliveries"] ->
-      route(config, registry, boundary, req)
-    _, _ ->
+  case
+    router.route(http.method_to_string(req.method), request.path_segments(req))
+  {
+    Ok(router.DeliverWebhook(..)) -> route(config, registry, boundary, req)
+    _ ->
       ingress_refusal(refusal.RouteNotFound(
         "route is not on the webhook intake",
       ))
@@ -557,12 +559,14 @@ fn route_trusted(
         registry,
         instance_id,
         req,
-        path,
         name,
         rest,
         bearer_valid,
       )
-    _ -> routed(config, registry, instance_id, req, path, bearer_valid)
+    _ -> {
+      let matched = router.route(http.method_to_string(req.method), path)
+      routed(config, registry, instance_id, req, matched, bearer_valid)
+    }
   }
 }
 
@@ -571,7 +575,6 @@ fn route_extension_service(
   registry: Subject(Message),
   instance_id: String,
   req: request.Request(mist.Connection),
-  path: List(String),
   name: String,
   rest: List(String),
   bearer_valid: Bool,
@@ -590,8 +593,16 @@ fn route_extension_service(
             service.handle(daemon(config, registry, host), rest, read, req)
           })
         }
+        // A documented extension can be absent from this daemon.
         Error(_) ->
-          routed(config, registry, instance_id, req, path, bearer_valid)
+          routed(
+            config,
+            registry,
+            instance_id,
+            req,
+            Error(router.NotFound),
+            bearer_valid,
+          )
       }
   }
 }
@@ -650,18 +661,17 @@ fn preflight(
   }
 }
 
-pub fn route_body_limit(method: http.Method, path: List(String)) -> Int {
-  case method, path {
-    Put, ["sessions", _] | Patch, ["sessions", _, "configuration"] ->
+pub fn route_body_limit(matched: Result(router.Route, router.Failure)) -> Int {
+  case matched {
+    Ok(router.CreateSession(..)) | Ok(router.PatchSession(..)) ->
       http_api.session_body_limit
-    Put, ["sessions", _, "inputs", _]
-    | Post, ["sessions", _, "inputs", _, "edit"]
-    -> http_api.input_body_limit
-    Put, ["transfers", _, "import"] | Post, ["transfers", "check"] ->
+    Ok(router.PutInput(..)) | Ok(router.EditInput(..)) ->
+      http_api.input_body_limit
+    Ok(router.StageTransfer(..)) | Ok(router.CheckTransferShape) ->
       http_transfers.manifest_limit
-    Put, ["transfers", _, "import", "segments", _] -> http_transfers.chunk_limit
-    Put, ["sessions", _, "uploads", _] -> http_uploads.body_limit
-    _, _ -> http_api.ordinary_body_limit
+    Ok(router.PutTransferSegment(..)) -> http_transfers.chunk_limit
+    Ok(router.PutUpload(..)) -> http_uploads.body_limit
+    _ -> http_api.ordinary_body_limit
   }
 }
 
@@ -670,15 +680,15 @@ fn routed(
   registry: Subject(Message),
   instance_id: String,
   req: request.Request(mist.Connection),
-  path: List(String),
+  matched: Result(router.Route, router.Failure),
   bearer_valid: Bool,
 ) -> response.Response(mist.ResponseData) {
-  let limit = route_body_limit(req.method, path)
+  let limit = route_body_limit(matched)
   admitted(
     bearer_valid,
     extension.Admission(extension.DaemonToken, limit),
     req,
-    fn(read) { daemon_route(config, registry, instance_id, read, req) },
+    fn(read) { daemon_route(config, registry, instance_id, matched, read, req) },
   )
 }
 
@@ -989,26 +999,16 @@ fn relay_error(
   code: String,
   detail: String,
 ) -> response.Response(mist.ResponseData) {
+  let kind = case status >= 500 {
+    True -> "server_error"
+    False -> "invalid_request_error"
+  }
   sdk_http_api.reply(
     status,
-    json.object([
-      #("type", json.string("error")),
-      #(
-        "error",
-        json.object([
-          #("message", json.string(detail)),
-          #(
-            "type",
-            json.string(case status >= 500 {
-              True -> "server_error"
-              False -> "invalid_request_error"
-            }),
-          ),
-          #("code", json.string(code)),
-          #("param", json.null()),
-        ]),
-      ),
-    ]),
+    wire_proxy.encode_proxy_error(wire_proxy.ProxyError(
+      type_: Some(wire_proxy.ProxyErrorTypeError),
+      error: wire_proxy.ProxyErrorError(detail, kind, Some(code), None),
+    )),
   )
   |> response.set_header("connection", "close")
 }
@@ -1089,147 +1089,22 @@ fn daemon_route(
   config: Config,
   registry: Subject(Message),
   instance_id: String,
+  matched: Result(router.Route, router.Failure),
   req: request.Request(BitArray),
   live: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
-  let path = request.path_segments(req)
-  case req.method, path {
-    Get, ["server"] -> protocol_server(config, registry, instance_id, req)
-    Post, ["server", "shutdown"] ->
-      protocol_shutdown(registry, instance_id, req)
-    Get, ["settings"] -> http_auth.settings(config, "", registry, req)
-    Get, ["settings", "providers"] | Patch, ["settings", "providers"] ->
-      http_auth.settings(config, "providers", registry, req)
-    Get, ["settings", "mcp"] | Patch, ["settings", "mcp"] ->
-      http_auth.settings(config, "mcp", registry, req)
-    Get, ["settings", "extensions"] | Patch, ["settings", "extensions"] ->
-      http_auth.settings(config, "extensions", registry, req)
-    Get, ["settings", "extension_settings"]
-    | Patch, ["settings", "extension_settings"]
-    -> http_auth.settings(config, "extension_settings", registry, req)
-    Get, ["settings", "capabilities"] | Patch, ["settings", "capabilities"] ->
-      http_auth.settings(config, "capabilities", registry, req)
-    Get, ["settings", "models"] | Patch, ["settings", "models"] ->
-      http_auth.settings(config, "models", registry, req)
-    Get, ["settings", "ui"] | Patch, ["settings", "ui"] ->
-      http_auth.settings(config, "ui", registry, req)
-
-    Get, ["storage"] -> http_resources.storage(config, registry, req)
-    Get, ["usage"] -> http_resources.usage_summary(registry, req)
-    Get, ["stats"] -> http_resources.stats_report(registry, req)
-    Get, ["wrapped"] -> http_resources.wrapped_state(registry, req)
-    Put, ["wrapped", year, "seen"] | Delete, ["wrapped", year, "seen"] ->
-      http_resources.wrapped_seen(registry, year, req)
-    Get, ["usage", "quota"] -> http_resources.quota_latest(registry, req)
-    Get, ["usage", "quota", "history"] ->
-      http_resources.quota_history(config, registry, req)
-    Get, ["models"] -> http_resources.models(config, registry, req)
-    Get, ["workspaces"] -> http_resources.workspaces(config, registry, req)
-    Get, ["hosts"] -> http_resources.hosts(config, registry, req)
-    Post, ["hosts", target, "probe"] -> http_resources.probe(target, req)
-    Put, ["agent-enquiries", profile]
-    | Get, ["agent-enquiries", profile]
-    | Delete, ["agent-enquiries", profile]
-    -> http_agent_enquiries.enquiry(config, registry, profile, req)
-    Get, ["events"] -> http_events.attach(config, registry, live)
-    Get, ["terminals", id] -> http_terminals.attach(registry, id, req, live)
-    Delete, ["terminals", id] -> http_terminals.delete(id, req)
-    Get, ["transfers", "protocol"] -> http_moves.protocol()
-    Get, ["transfers", "preflight"] ->
-      http_moves.preflight(config, registry, req)
-    Post, ["transfers", "check"] -> http_transfers.check(config, registry, req)
-    Get, ["transfers", id] -> http_moves.read(registry, id)
-    Post, ["transfers", id, "finish"] -> http_moves.finish(registry, id)
-    Post, ["mail", "forwarded"] -> http_forwarding.admit(registry, req)
-    Post, ["mail", "forwarded", "collect"] ->
-      http_forwarding.collect(registry, req)
-    Post, ["transfers", id, "import", "occurrences"] ->
-      http_moves.occurrences(registry, id, req)
-    Post, ["sessions", id, "move"] ->
-      http_moves.start(config, registry, id, req)
-    Put, ["transfers", id, "import"] ->
-      http_transfers.stage(config, registry, id, req)
-    Get, ["transfers", id, "import"] ->
-      http_transfers.staged(config, registry, id)
-    Put, ["transfers", id, "import", "segments", index] ->
-      http_transfers.receive(config, registry, id, index, req)
-    Post, ["transfers", id, "import", "activate"] ->
-      http_transfers.activate(config, registry, id, req)
-    Get, ["sessions"] -> http_session_collection.read(config, registry, req)
-    Put, ["sessions", id] -> http_sessions.create(config, registry, id, req)
-    Post, ["sessions", id, "title-generation"] ->
-      http_sessions.retitle(registry, id, req)
-    Patch, ["sessions", id, "fast-mode"] ->
-      http_sessions.fast_mode(registry, id, req)
-    Get, ["sessions", id, "tier"] -> http_sessions.tier(registry, id, req)
-    Get, ["sessions", id] ->
-      http_sessions.read(config, registry, id, req, http_sessions.Snapshot)
-    Patch, ["sessions", id, "configuration"] ->
-      http_sessions.patch(registry, id, req)
-    Get, ["sessions", id, "configuration"] ->
-      http_sessions.read(config, registry, id, req, http_sessions.Configuration)
-    Get, ["sessions", id, "status"] ->
-      http_sessions.read(config, registry, id, req, http_sessions.Status)
-
-    Delete, ["sessions", id] -> http_sessions.delete(config, registry, id, req)
-    Put, ["sessions", id, "side-questions", question_id] ->
-      http_side_questions.put(registry, id, question_id, req)
-    Patch, ["sessions", id, "side-questions", question_id] ->
-      http_side_questions.patch(registry, id, question_id, req)
-    Post, ["sessions", id, "side-questions", question_id, "cancel"] ->
-      http_side_questions.cancel(registry, id, question_id, req)
-    Put, ["sessions", id, "shell-commands", command_id] ->
-      http_shell_commands.put(registry, id, command_id, req)
-    Get, ["sessions", id, "shell-commands", command_id] ->
-      http_shell_commands.read(registry, id, command_id, req)
-    Post, ["sessions", id, "shell-commands", command_id, "stop"] ->
-      http_shell_commands.stop(registry, id, command_id, req)
-    Get, ["sessions", id, "shell-commands", command_id, "output"] ->
-      http_shell_commands.output(registry, id, command_id, req)
-    Put, ["sessions", id, "inputs", input_id] ->
-      http_sessions.input(config, registry, id, input_id, req)
-    Put, ["sessions", id, "uploads", upload_id] ->
-      http_uploads.put(config, registry, id, upload_id, req)
-    Get, ["sessions", id, "inputs", input_id] ->
-      http_sessions.input_read(registry, id, input_id, req)
-    Post, ["sessions", id, "inputs", input_id, "cancel"] ->
-      http_sessions.cancel(registry, id, input_id, req)
-    Post, ["sessions", id, "inputs", input_id, "hold"] ->
-      http_sessions.hold(registry, id, input_id, req)
-    Delete, ["sessions", id, "inputs", input_id, "hold"] ->
-      http_sessions.release(registry, id, input_id, req)
-    Post, ["sessions", id, "inputs", input_id, "edit"] ->
-      http_sessions.edit(config, registry, id, input_id, req)
-    Post, ["sessions", id, "interrupt"] ->
-      http_sessions.interrupt(registry, id, req)
-    Get, ["sessions", id, "acp-plan"] -> http_acp.plan(registry, id, req)
-    Put, ["sessions", id, "acp-attachment"] ->
-      http_acp.attach(config, registry, id, req)
-    Delete, ["sessions", id, "acp-attachment"] ->
-      http_acp.release(registry, id, req)
-    Post, ["sessions", id, "acp-attachment", "renew"] ->
-      http_acp.renew(registry, id, req)
-    Put, ["sessions", id, "acp-mcp-sign-ins", login_id] ->
-      http_acp.sign_in(config, registry, id, login_id, req)
-    Delete, ["sessions", id, "acp-mcp-servers", name, "sign-in"] ->
-      http_acp.sign_out(registry, id, name, req)
-    Put, ["sessions", id, "visits", visit_id] ->
-      http_sessions.visit(config, registry, id, visit_id, req)
-    Get, ["sessions", id, "history"] ->
-      http_transcript.history(
-        config.token,
-        registry.host(registry) |> result.map(runtime.ledger),
-        id,
-        req,
-      )
-    Get, ["sessions", id, "history", "content"] ->
-      http_transcript.contents(
-        config.token,
-        registry.host(registry) |> result.map(runtime.ledger),
-        id,
-        req,
-      )
-    Get, ["sessions", id, "history", entry_id, field] ->
+  case matched {
+    Error(router.MethodNotAllowed(methods)) ->
+      sdk_http_api.fail(refusal.failure(refusal.MethodNotAllowed))
+      |> response.set_header("allow", string.join(methods, ", "))
+    Error(router.NotFound) ->
+      sdk_http_api.fail(refusal.failure(refusal.ResourceNotFound))
+    // WebSocket upgrades and binary media reads negotiate their own framing
+    // and representation rather than application/json.
+    Ok(router.GetEvents) -> http_events.attach(config, registry, live)
+    Ok(router.AttachTerminal(id)) ->
+      http_terminals.attach(registry, id, req, live)
+    Ok(router.GetHistoryImage(id, entry_id, field)) ->
       http_transcript.image(
         registry.host(registry) |> result.map(runtime.ledger),
         id,
@@ -1237,7 +1112,174 @@ fn daemon_route(
         field,
         req,
       )
-    Get, ["sessions", id, "active-output", content_id] ->
+    Ok(route) ->
+      case is_daemon_path(router.operation(route).path) {
+        False -> sdk_http_api.fail(refusal.failure(refusal.ResourceNotFound))
+        True ->
+          case preflight_json_route(route, req) {
+            Error(failure) -> sdk_http_api.fail(failure)
+            Ok(Nil) ->
+              dispatch_json_route(config, registry, instance_id, route, req)
+          }
+      }
+  }
+}
+
+fn is_daemon_path(path: String) -> Bool {
+  !string.starts_with(path, "/extensions/")
+  && path != "/server/iroh"
+  && !string.starts_with(path, "/server/iroh/")
+}
+
+/// Common preflight checks for JSON daemon routes: `Accept` negotiation,
+/// empty-body enforcement on non-GET/HEAD operations with no request body, and
+/// empty-query enforcement on operations with no declared query parameters.
+pub fn preflight_json_route(
+  route: router.Route,
+  req: request.Request(BitArray),
+) -> Result(Nil, sdk_http_api.Failure) {
+  let operation = router.operation(route)
+  use _ <- result.try(sdk_http_api.accepts_json(req))
+  use _ <- result.try(case req.method, operation.request {
+    http.Get, _ | http.Head, _ -> Ok(Nil)
+    _, [] -> sdk_http_api.empty_body(req)
+    _, _ -> Ok(Nil)
+  })
+  let has_query =
+    list.any(operation.parameters, fn(param) { param.location == "query" })
+  use <- bool.guard(when: has_query, return: Ok(Nil))
+  sdk_http_api.parameters(req, []) |> result.replace(Nil)
+}
+
+fn dispatch_json_route(
+  config: Config,
+  registry: Subject(Message),
+  instance_id: String,
+  route: router.Route,
+  req: request.Request(BitArray),
+) -> response.Response(mist.ResponseData) {
+  case route {
+    router.GetServer -> protocol_server(config, registry, instance_id)
+    router.ShutdownServer -> protocol_shutdown(registry, instance_id, req)
+    router.GetSettings -> http_auth.settings(config, "", registry, req)
+    router.GetProviderSettings | router.PatchProviderSettings ->
+      http_auth.settings(config, "providers", registry, req)
+    router.GetMcpSettings | router.PatchMcpSettings ->
+      http_auth.settings(config, "mcp", registry, req)
+    router.GetExtensionSettings | router.PatchExtensionSettings ->
+      http_auth.settings(config, "extensions", registry, req)
+    router.GetDeclaredSettings | router.PatchDeclaredSettings ->
+      http_auth.settings(config, "extension_settings", registry, req)
+    router.GetCapabilitySettings | router.PatchCapabilitySettings ->
+      http_auth.settings(config, "capabilities", registry, req)
+    router.GetModelSettings | router.PatchModelSettings ->
+      http_auth.settings(config, "models", registry, req)
+    router.GetUiSettings | router.PatchUiSettings ->
+      http_auth.settings(config, "ui", registry, req)
+
+    router.GetStorage -> http_resources.storage(config, registry, req)
+    router.GetUsage -> http_resources.usage_summary(registry, req)
+    router.GetStats -> http_resources.stats_report(registry, req)
+    router.GetWrapped -> http_resources.wrapped_state(registry, req)
+    router.MarkWrappedSeen(year) | router.ClearWrappedSeen(year) ->
+      http_resources.wrapped_seen(registry, year, req)
+    router.GetQuota -> http_resources.quota_latest(registry)
+    router.GetQuotaHistory ->
+      http_resources.quota_history(config, registry, req)
+    router.ListModels -> http_resources.models(config, registry, req)
+    router.GetWorkspaces -> http_resources.workspaces(config, registry, req)
+    router.ListHosts -> http_resources.hosts(config, registry, req)
+    router.ProbeHost(target) -> http_resources.probe(target, req)
+    router.BeginAgentEnquiry(profile)
+    | router.GetAgentEnquiry(profile)
+    | router.CancelAgentEnquiry(profile) ->
+      http_agent_enquiries.enquiry(config, registry, profile, req)
+    router.CloseTerminal(id) -> http_terminals.delete(id)
+    router.GetTransferProtocol -> http_moves.protocol()
+    router.GetTransferPreflight -> http_moves.preflight(config, registry, req)
+    router.CheckTransferShape -> http_transfers.check(config, registry, req)
+    router.GetTransfer(id) -> http_moves.read(registry, id)
+    router.FinishTransfer(id) -> http_moves.finish(registry, id)
+    router.AdmitForwardedMail -> http_forwarding.admit(registry, req)
+    router.CollectForwardedMail -> http_forwarding.collect(registry, req)
+    router.RecordTransferOccurrences(id) ->
+      http_moves.occurrences(registry, id, req)
+    router.MoveSessionToDaemon(id) ->
+      http_moves.start(config, registry, id, req)
+    router.StageTransfer(id) -> http_transfers.stage(config, registry, id, req)
+    router.GetTransferImport(id) -> http_transfers.staged(config, registry, id)
+    router.PutTransferSegment(id, index) ->
+      http_transfers.receive(config, registry, id, index, req)
+    router.ActivateTransfer(id) ->
+      http_transfers.activate(config, registry, id, req)
+    router.ListSessions -> http_session_collection.read(config, registry, req)
+    router.CreateSession(id) -> http_sessions.create(config, registry, id, req)
+    router.GenerateSessionTitle(id) -> http_sessions.retitle(registry, id, req)
+    router.PatchFastMode(id) -> http_sessions.fast_mode(registry, id, req)
+    router.GetSessionTier(id) -> http_sessions.tier(registry, id, req)
+    router.GetSession(id) ->
+      http_sessions.read(config, registry, id, req, http_sessions.Snapshot)
+    router.PatchSession(id) -> http_sessions.patch(registry, id, req)
+    router.GetSessionConfiguration(id) ->
+      http_sessions.read(config, registry, id, req, http_sessions.Configuration)
+    router.GetSessionStatus(id) ->
+      http_sessions.read(config, registry, id, req, http_sessions.Status)
+
+    router.DeleteSession(id) -> http_sessions.delete(config, registry, id, req)
+    router.PutSideQuestion(id, question_id) ->
+      http_side_questions.put(registry, id, question_id, req)
+    router.PatchSideQuestion(id, question_id) ->
+      http_side_questions.patch(registry, id, question_id, req)
+    router.CancelSideQuestion(id, question_id) ->
+      http_side_questions.cancel(registry, id, question_id, req)
+    router.PutShellCommand(id, command_id) ->
+      http_shell_commands.put(registry, id, command_id, req)
+    router.GetShellCommand(id, command_id) ->
+      http_shell_commands.read(registry, id, command_id)
+    router.StopShellCommand(id, command_id) ->
+      http_shell_commands.stop(registry, id, command_id)
+    router.GetShellCommandOutput(id, command_id) ->
+      http_shell_commands.output(registry, id, command_id, req)
+    router.PutInput(id, input_id) ->
+      http_sessions.input(config, registry, id, input_id, req)
+    router.PutUpload(id, upload_id) ->
+      http_uploads.put(config, registry, id, upload_id, req)
+    router.GetInput(id, input_id) ->
+      http_sessions.input_read(registry, id, input_id, req)
+    router.CancelInput(id, input_id) ->
+      http_sessions.cancel(registry, id, input_id, req)
+    router.HoldInput(id, input_id) ->
+      http_sessions.hold(registry, id, input_id, req)
+    router.ReleaseInput(id, input_id) ->
+      http_sessions.release(registry, id, input_id, req)
+    router.EditInput(id, input_id) ->
+      http_sessions.edit(config, registry, id, input_id, req)
+    router.InterruptSession(id) -> http_sessions.interrupt(registry, id, req)
+    router.GetAcpPlan(id) -> http_acp.plan(registry, id)
+    router.AttachAcpSession(id) -> http_acp.attach(config, registry, id, req)
+    router.ReleaseAcpSession(id) -> http_acp.release(registry, id, req)
+    router.RenewAcpSession(id) -> http_acp.renew(registry, id, req)
+    router.StartAcpmcpSignIn(id, login_id) ->
+      http_acp.sign_in(config, registry, id, login_id, req)
+    router.SignOutAcpmcpServer(id, name) ->
+      http_acp.sign_out(registry, id, name)
+    router.RecordVisit(id, visit_id) ->
+      http_sessions.visit(config, registry, id, visit_id, req)
+    router.GetHistory(id) ->
+      http_transcript.history(
+        config.token,
+        registry.host(registry) |> result.map(runtime.ledger),
+        id,
+        req,
+      )
+    router.GetHistoryContentBatch(id) ->
+      http_transcript.contents(
+        config.token,
+        registry.host(registry) |> result.map(runtime.ledger),
+        id,
+        req,
+      )
+    router.GetActiveOutputContent(id, content_id) ->
       http_active_output.content(
         config,
         registry.host(registry) |> result.map(runtime.ledger),
@@ -1245,11 +1287,11 @@ fn daemon_route(
         content_id,
         req,
       )
-    Get, ["sessions", id, "context"] ->
+    router.GetContext(id) ->
       http_sessions.context(config, registry, id, req, http_sessions.Summary)
-    Get, ["sessions", id, "requests"] ->
+    router.GetSessionRequests(id) ->
       http_sessions.context(config, registry, id, req, http_sessions.Requests)
-    Get, ["sessions", id, "context", snapshot_id, "sections", section_id] ->
+    router.GetContextSection(id, snapshot_id, section_id) ->
       http_sessions.context(
         config,
         registry,
@@ -1257,36 +1299,29 @@ fn daemon_route(
         req,
         http_sessions.Section(snapshot_id, section_id),
       )
-    Get, ["sessions", id, "catalog"] ->
-      http_sessions.catalog(config, registry, id, req)
-    Get, ["sessions", id, "files"] -> http_resources.file(registry, id, req)
-    Get, ["sessions", id, "changes"] ->
-      http_resources.changes(registry, id, req)
-    Post, ["sessions", id, "reload"] -> http_sessions.reload(registry, id, req)
-    Post, ["sessions", id, "rewind"] -> http_sessions.rewind(registry, id, req)
-    Get, ["sessions", id, "media"] -> http_sessions.media(registry, id, req)
-    Post, ["sessions", id, "media", "shake"] ->
-      http_sessions.shake(registry, id, req)
-    Post, ["sessions", id, "kernel", "upgrade"] ->
-      http_sessions.upgrade(registry, id, req)
-    Post, ["sessions", id, "kernel", "restart"] ->
-      http_sessions.restart(registry, id, req)
-    Put, ["sessions", id, "compactions", action_id]
-    | Get, ["sessions", id, "compactions", action_id]
-    -> http_sessions.compaction(registry, id, action_id, req)
-    Get, ["auth"] -> http_auth.auth(config, registry, req)
-    Put, ["auth", "keys", id] -> http_auth.keys(config, req, id)
-    Put, ["auth", "logins", id] -> http_auth.login(config, registry, id, req)
-    Get, ["auth", "logins", id] -> http_auth.login(config, registry, id, req)
-    Patch, ["auth", "logins", id] -> http_auth.login(config, registry, id, req)
-    Delete, ["auth", "logins", id] -> http_auth.login(config, registry, id, req)
-    Delete, ["auth", "accounts", id] ->
+    router.GetCatalog(id) -> http_sessions.catalog(config, registry, id, req)
+    router.GetSessionFile(id) -> http_resources.file(registry, id, req)
+    router.GetSessionChanges(id) -> http_resources.changes(registry, id, req)
+    router.ReloadSession(id) -> http_sessions.reload(registry, id, req)
+    router.RewindSession(id) -> http_sessions.rewind(registry, id, req)
+    router.GetSessionMedia(id) -> http_sessions.media(registry, id, req)
+    router.ShakeSessionMedia(id) -> http_sessions.shake(registry, id, req)
+    router.UpgradeKernel(id) -> http_sessions.upgrade(registry, id, req)
+    router.RestartKernel(id) -> http_sessions.restart(registry, id, req)
+    router.PutCompaction(id, action_id) | router.GetCompaction(id, action_id) ->
+      http_sessions.compaction(registry, id, action_id, req)
+    router.GetAuth -> http_auth.auth(config, registry)
+    router.PutKeyAccount(id) -> http_auth.keys(config, req, id)
+    router.CreateLogin(id)
+    | router.GetLogin(id)
+    | router.AnswerLogin(id)
+    | router.CancelLogin(id) -> http_auth.login(config, registry, id, req)
+    router.DeleteAccount(id) | router.PatchAccount(id) ->
       http_auth.account(config, registry, id, req)
-    Patch, ["auth", "accounts", id] ->
-      http_auth.account(config, registry, id, req)
-    Delete, ["auth", "accounts", id, "limit"] ->
-      http_auth.account_limit(config, registry, id, req)
-    _, _ -> protocol_method(path)
+    router.ClearAccountLimit(id) ->
+      http_auth.account_limit(config, registry, id)
+    // Pairing and installed extension operations have their own admission.
+    _ -> sdk_http_api.fail(refusal.failure(refusal.ResourceNotFound))
   }
 }
 
@@ -1413,99 +1448,6 @@ fn watch_stalls() -> process.Pid {
   stalls.start(stalls.defaults())
 }
 
-fn protocol_method(path: List(String)) -> response.Response(mist.ResponseData) {
-  let methods = case path {
-    ["server"]
-    | ["storage"]
-    | ["usage"]
-    | ["stats"]
-    | ["wrapped"]
-    | ["usage", "quota"]
-    | ["usage", "quota", "history"]
-    | ["models"]
-    | ["workspaces"]
-    | ["hosts"]
-    | ["auth"]
-    | ["sessions"]
-    | ["events"] -> Some("GET")
-    ["terminals", _] -> Some("GET, DELETE")
-    ["wrapped", _, "seen"] -> Some("PUT, DELETE")
-    ["agent-enquiries", _] -> Some("GET, PUT, DELETE")
-    ["settings"] -> Some("GET")
-    ["settings", "providers"]
-    | ["settings", "mcp"]
-    | ["settings", "extensions"]
-    | ["settings", "extension_settings"]
-    | ["settings", "capabilities"]
-    | ["settings", "models"]
-    | ["settings", "ui"] -> Some("GET, PATCH")
-    ["sessions", _] -> Some("GET, PUT, DELETE")
-    ["sessions", _, "configuration"] -> Some("GET, PATCH")
-    ["sessions", _, "fast-mode"] -> Some("PATCH")
-    ["sessions", _, "tier"] -> Some("GET")
-    ["sessions", _, "compactions", _] -> Some("GET, PUT")
-    ["sessions", _, "status"]
-    | ["sessions", _, "requests"]
-    | ["sessions", _, "media"]
-    | ["sessions", _, "acp-plan"]
-    | ["sessions", _, "context", _, "sections", _] -> Some("GET")
-    ["sessions", _, "acp-attachment"] -> Some("PUT, DELETE")
-    ["sessions", _, "side-questions", _] -> Some("PUT, PATCH")
-    ["sessions", _, "side-questions", _, "cancel"] -> Some("POST")
-    ["sessions", _, "shell-commands", _] -> Some("GET, PUT")
-    ["sessions", _, "shell-commands", _, "output"] -> Some("GET")
-    ["sessions", _, "shell-commands", _, "stop"] -> Some("POST")
-    ["sessions", _, "inputs", _] -> Some("GET, PUT")
-    ["sessions", _, "uploads", _] | ["sessions", _, "acp-mcp-sign-ins", _] ->
-      Some("PUT")
-    ["sessions", _, "inputs", _, "hold"] -> Some("POST, DELETE")
-    ["sessions", _, "acp-mcp-servers", _, "sign-in"] -> Some("DELETE")
-    ["sessions", _, "visits", _] -> Some("PUT")
-    ["transfers", "check"]
-    | ["server", "shutdown"]
-    | ["hosts", _, "probe"]
-    | ["sessions", _, "interrupt"]
-    | ["sessions", _, "title-generation"]
-    | ["sessions", _, "media", "shake"]
-    | ["sessions", _, "rewind"]
-    | ["sessions", _, "move"]
-    | ["sessions", _, "acp-attachment", "renew"]
-    | ["sessions", _, "inputs", _, "cancel"]
-    | ["sessions", _, "inputs", _, "edit"]
-    | ["sessions", _, "reload"]
-    | ["sessions", _, "kernel", "upgrade"]
-    | ["sessions", _, "kernel", "restart"]
-    | ["transfers", _, "finish"]
-    | ["transfers", _, "import", "occurrences"]
-    | ["transfers", _, "import", "activate"]
-    | ["mail", "forwarded"]
-    | ["mail", "forwarded", "collect"] -> Some("POST")
-    ["sessions", _, "history"]
-    | ["sessions", _, "history", "content"]
-    | ["sessions", _, "history", _, _]
-    | ["sessions", _, "active-output", _]
-    | ["sessions", _, "context"]
-    | ["sessions", _, "files"]
-    | ["sessions", _, "changes"]
-    | ["sessions", _, "catalog"]
-    | ["transfers", "protocol"]
-    | ["transfers", "preflight"]
-    | ["transfers", _] -> Some("GET")
-    ["transfers", _, "import"] -> Some("GET, PUT")
-    ["transfers", _, "import", "segments", _] -> Some("PUT")
-    ["auth", "logins", _] -> Some("GET, PUT, PATCH, DELETE")
-    ["auth", "accounts", _] | ["auth", "keys", _] -> Some("DELETE")
-    ["auth", "accounts", _, "limit"] -> Some("DELETE")
-    _ -> None
-  }
-  case methods {
-    Some(methods) ->
-      sdk_http_api.fail(refusal.failure(refusal.MethodNotAllowed))
-      |> response.set_header("allow", methods)
-    None -> sdk_http_api.fail(refusal.failure(refusal.ResourceNotFound))
-  }
-}
-
 /// Notices as #(id, kind, message). A removed runtime is named per instance,
 /// so dismissing it for one daemon leaves it visible for the next one in the
 /// same state.
@@ -1545,7 +1487,7 @@ fn dismissed_notices(
     settings.observe_group(home, "ui", [], None, fn(_) { True })
     |> result.map_error(http_api.native_failure),
   )
-  json.parse(
+  decode.run(
     ui.value,
     decode.field(
       "dismissed_notices",
@@ -1564,10 +1506,8 @@ fn protocol_server(
   config: Config,
   registry: Subject(Message),
   instance_id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use host <- result.try(
       registry.host(registry)
       |> result.replace_error(refusal.failure(refusal.DaemonShuttingDown)),
@@ -1669,27 +1609,20 @@ fn protocol_shutdown(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use supplied <- result.try(
-      sdk_http_api.body(req, ["instance_id", "timeout_ms", "stop_kernels"], {
-        use instance <- decode.field("instance_id", decode.string)
-        use timeout <- decode.optional_field(
-          "timeout_ms",
-          ordinary_drain_ms,
-          decode.int,
-        )
-        use kernels <- decode.optional_field("stop_kernels", False, decode.bool)
-        decode.success(#(instance, timeout, kernels))
-      }),
+    use supplied <- result.try(sdk_http_api.schema_body(
+      req,
+      wire_server.shutdown_request_decoder(),
+    ))
+    use <- bool.guard(
+      supplied.instance_id != instance_id,
+      Error(refusal.failure(refusal.InstanceChanged)),
     )
-    use _ <- result.try(
-      case supplied.0 == instance_id && supplied.1 > 0 && supplied.1 <= 30_000 {
-        True -> Ok(Nil)
-        False -> Error(refusal.failure(refusal.InstanceChanged))
-      },
-    )
-    let _scheduled =
-      albedo_clock.send_after(registry, 100, Shutdown(supplied.2, supplied.1))
+    let shutdown =
+      Shutdown(
+        option.unwrap(supplied.stop_kernels, False),
+        option.unwrap(supplied.timeout_ms, ordinary_drain_ms),
+      )
+    let _scheduled = albedo_clock.send_after(registry, 100, shutdown)
     Ok(sdk_http_api.reply(
       202,
       wire_server.encode_shutdown(wire_server.Shutdown(instance_id:)),

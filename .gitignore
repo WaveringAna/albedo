@@ -40,6 +40,24 @@ scripts/prompts.txt
 /cli/**/*.test
 /cli/*.test
 
+# OpenAPI-generated code (built on demand by scripts/codegen.sh and Nix).
+/packages/albedo_wire/src/
+/apps/albedo/src/albedo/http/api_digest.gleam
+/apps/albedo/src/albedo/agent/acp_client/generated/wire/
+/extensions/bedrock/src/albedo_ext_bedrock/generated/
+/extensions/discord/src/albedo_ext_discord/generated/discord_api/
+/extensions/honcho/src/albedo_ext_honcho/generated/v3/
+/extensions/macos_messages/src/albedo_ext_macos_messages/generated/
+/extensions/mcp/src/albedo_ext_mcp/generated/protocol/
+/extensions/mistral/src/albedo_ext_mistral/generated/
+/packages/albedo_anthropic/src/albedo_anthropic/generated/
+/packages/albedo_gemini/src/albedo_gemini/generated/
+/packages/albedo_openai/src/albedo_openai/generated/
+/packages/albedo_questions/src/albedo_questions/generated/compat.gleam
+/cli/internal/daemon/protocol/*.gen.go
+/web/src/lib/api.gen.d.ts
+/web/src/lib/api-digest.gen.ts
+
 # the site is built into site/dist by astro
 /site/dist/
 /site/.astro/

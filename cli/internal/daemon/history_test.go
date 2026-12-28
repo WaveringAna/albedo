@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -167,6 +168,14 @@ func TestBatchedContentWalkReconstructsAWholePage(t *testing.T) {
 	}
 	if page.Events[0].Type != EventUser || page.Events[0].Text != "inspect this image" || len(page.Events[0].Images) != 1 || page.Events[0].Images[0].Bytes != 3 {
 		t.Fatalf("user entry lost its text or image metadata: %+v", page.Events[0])
+	}
+	// "albedo sessions read --json" prints these keys, whatever the wire calls them.
+	var printed []map[string]any
+	if encoded, err := json.Marshal(page.Events[0].Images); err != nil || json.Unmarshal(encoded, &printed) != nil {
+		t.Fatalf("image metadata did not encode: %s %v", encoded, err)
+	}
+	if keys := slices.Sorted(maps.Keys(printed[0])); !slices.Equal(keys, []string{"bytes", "height", "mime_type", "width"}) {
+		t.Fatalf("printed image keys = %q", keys)
 	}
 	if page.Events[1].Type != EventMessage || page.Events[1].Text != "雪月" {
 		t.Fatalf("a field split across pages did not rejoin: %+v", page.Events[1])
@@ -758,22 +767,22 @@ func TestGetUsageSendsTheChosenScopeAndReadsWhatWasCut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := time.Date(2026, 10, 25, 18, 0, 0, 0, time.UTC); !summary.GeneratedAt.Equal(want) {
+	if want := "2026-10-25T18:00:00Z"; summary.GeneratedAt != want {
 		t.Errorf("generated_at = %s, want %s", summary.GeneratedAt, want)
 	}
-	if summary.UTCOffsetMinutes != -360 {
-		t.Errorf("utc_offset_minutes = %d, want -360", summary.UTCOffsetMinutes)
+	if summary.UtcOffsetMinutes != -360 {
+		t.Errorf("utc_offset_minutes = %d, want -360", summary.UtcOffsetMinutes)
 	}
-	if len(summary.Days) != 1 || !summary.Days[0].Start.Equal(time.Date(2026, 10, 24, 6, 0, 0, 0, time.UTC)) {
+	if len(summary.Days) != 1 || summary.Days[0].Start != "2026-10-24T06:00:00Z" {
 		t.Fatalf("days = %+v, want the day read at its own start", summary.Days)
 	}
-	if day := summary.Days[0].UsageTotals; day.Calls != 2 || day.Errors != 1 || day.CachedInputTokens != 310_000 {
+	if day := summary.Days[0]; day.Calls != 2 || day.Errors != 1 || day.CachedInputTokens != 310_000 {
 		t.Errorf("day totals = %+v", day)
 	}
-	if len(summary.Lines) != 1 || summary.Lines[0].Account != "" || summary.Lines[0].Model != "example-large" {
+	if len(summary.Lines) != 1 || summary.Lines[0].Account != nil || summary.Lines[0].Model != "example-large" {
 		t.Fatalf("lines = %+v, want a null account read as none", summary.Lines)
 	}
-	if len(summary.Scopes) != 2 || summary.Scopes[0].Account != "" || summary.Scopes[1].Account != "dawn@example.com" {
+	if len(summary.Scopes) != 2 || summary.Scopes[0].Account != nil || value(summary.Scopes[1].Account) != "dawn@example.com" {
 		t.Fatalf("scopes = %+v", summary.Scopes)
 	}
 	if !summary.LinesTruncated || !summary.ScopesTruncated {
@@ -1033,10 +1042,10 @@ func TestExportRoutesSendTheirContractShapes(t *testing.T) {
 		}
 	})
 	ctx := t.Context()
-	if model, err := GetExportModel(ctx, conn); err != nil || model != (ExportModel{State: "partial", Missing: 100, Total: 305444457, Runnable: true}) {
+	if model, err := GetExportModel(ctx, conn); err != nil || model.State != "partial" || model.BytesMissing != 100 || model.BytesTotal != 305444457 || !model.Runnable || model.Owner != nil {
 		t.Fatalf("model = %+v, %v", model, err)
 	}
-	if model, err := RemoveExportModel(ctx, conn); err != nil || model.Total != 305444457 {
+	if model, err := RemoveExportModel(ctx, conn); err != nil || model.BytesTotal != 305444457 {
 		t.Fatalf("removed model = %+v, %v", model, err)
 	}
 	if export, err := CreateTraceExport(ctx, conn, "s", "e1", "session"); err != nil || export.State != "running" {
@@ -1046,7 +1055,7 @@ func TestExportRoutesSendTheirContractShapes(t *testing.T) {
 		t.Fatalf("list = %+v, %v", exports, err)
 	}
 	export, err := GetTraceExport(ctx, conn, "e1")
-	if err != nil || export.ETag != `"rev-5"` || export.ArchiveBytes != 10 || export.Omissions[0].Name != "image" {
+	if err != nil || export.ETag != `"rev-5"` || export.ArchiveBytes != 10 || export.Omissions[0].Kind != "image" {
 		t.Fatalf("get = %+v, %v", export, err)
 	}
 	if page, err := GetTraceExportPreview(ctx, conn, "e1", ""); err != nil || len(page.Lines) != 1 || !page.Lines[0].Complete || page.Next != "" {

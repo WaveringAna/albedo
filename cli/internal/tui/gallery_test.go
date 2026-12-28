@@ -53,28 +53,28 @@ func init() {
 	tuishots.Register("chat",
 		tuishots.State{Name: "generating-titled", View: func(w, h int) string {
 			return renderLiveChatShot(&daemon.ToolProgress{
-				CallID: "p1",
-				Name:   "python",
-				Phase:  "generating",
-				Title:  "find which go files label python cells",
-				Code:   &daemon.ToolCodePreview{Text: "# find which go files label python cells\nprint(1)"},
+				CallID:  "p1",
+				Name:    "python",
+				Phase:   "generating",
+				Title:   new("find which go files label python cells"),
+				Preview: &daemon.ToolCodePreview{Text: "# find which go files label python cells\nprint(1)"},
 			}, w, h)
 		}},
 		tuishots.State{Name: "generating-untitled", View: func(w, h int) string {
 			return renderLiveChatShot(&daemon.ToolProgress{
-				CallID: "p2",
-				Name:   "python",
-				Phase:  "generating",
-				Code:   &daemon.ToolCodePreview{Text: "import os\nprint(os.getcwd())"},
+				CallID:  "p2",
+				Name:    "python",
+				Phase:   "generating",
+				Preview: &daemon.ToolCodePreview{Text: "import os\nprint(os.getcwd())"},
 			}, w, h)
 		}},
 		tuishots.State{Name: "running-titled", View: func(w, h int) string {
 			return renderLiveChatShot(&daemon.ToolProgress{
-				CallID: "p3",
-				Name:   "python",
-				Phase:  "running",
-				Title:  "find which go files label python cells",
-				Code:   &daemon.ToolCodePreview{Text: "print(1)"},
+				CallID:  "p3",
+				Name:    "python",
+				Phase:   "running",
+				Title:   new("find which go files label python cells"),
+				Preview: &daemon.ToolCodePreview{Text: "print(1)"},
 			}, w, h)
 		}},
 		tuishots.State{Name: "running-cjk", View: func(w, h int) string {
@@ -82,7 +82,7 @@ func init() {
 				CallID: "p4",
 				Name:   "python",
 				Phase:  "running",
-				Title:  "東京e\u0301界のファイルを検索する",
+				Title:  new("東京e\u0301界のファイルを検索する"),
 			}, w, h)
 		}},
 		tuishots.State{Name: "settled-titled", View: func(w, h int) string {
@@ -124,57 +124,57 @@ func init() {
 		tuishots.State{Name: "compaction-legacy", View: func(w, h int) string { return renderCompactionChatShot(nil, w, h) }},
 		tuishots.State{Name: "usage-cost", View: func(w, h int) string {
 			return renderUsageChatShot(daemon.Usage{
-				Model:              "claude-haiku-5.5",
-				PromptTokens:       new(int(396_000)),
-				CachedPromptTokens: new(int(392_000)),
-				CompletionTokens:   new(int(1_100)),
+				Model:              new("claude-haiku-5.5"),
+				PromptTokens:       new(int64(396_000)),
+				CachedPromptTokens: new(int64(392_000)),
+				CompletionTokens:   new(int64(1_100)),
 				Spent:              &daemon.Cost{Usd: 0.4213, Basis: daemon.BasisCounted},
 			}, w, h)
 		}},
 		tuishots.State{Name: "usage-cost-below-a-cent", View: func(w, h int) string {
 			return renderUsageChatShot(daemon.Usage{
-				Model:              "claude-haiku-5.5",
-				PromptTokens:       new(int(1_200)),
-				CachedPromptTokens: new(int(0)),
+				Model:              new("claude-haiku-5.5"),
+				PromptTokens:       new(int64(1_200)),
+				CachedPromptTokens: new(int64(0)),
 				Spent:              &daemon.Cost{Usd: 0.0018, Basis: daemon.BasisCharged},
 			}, w, h)
 		}},
 		tuishots.State{Name: "usage-no-charge", View: func(w, h int) string {
 			return renderUsageChatShot(daemon.Usage{
-				Model:              "deepseek-v4.1-flash",
-				PromptTokens:       new(int(32_000)),
-				CachedPromptTokens: new(int(24_000)),
+				Model:              new("deepseek-v4.1-flash"),
+				PromptTokens:       new(int64(32_000)),
+				CachedPromptTokens: new(int64(24_000)),
 			}, w, h)
 		}},
 		tuishots.State{Name: "usage-size-after-compaction", View: func(w, h int) string {
 			// A compaction made no call: the footer shows the strategy's size.
 			return renderUsageChatShot(daemon.Usage{
-				Model:        "claude-haiku-5.5",
-				PromptTokens: new(int(12_400)),
-				TotalTokens:  new(int(12_400)),
+				Model:        new("claude-haiku-5.5"),
+				PromptTokens: new(int64(12_400)),
+				TotalTokens:  new(int64(12_400)),
 				Size: &daemon.Size{
 					Tokens:    12_400,
-					Measured:  &daemon.MeasuredSize{Tokens: 9_200, Counted: true},
-					Estimated: &daemon.EstimatedSize{Tokens: 3_200, Correction: &daemon.SizeCorrection{PerMille: 1_310, Calibrated: true}},
+					Measured:  &daemon.MeasuredSize{Tokens: 9_200, Source: daemon.SizeCounted},
+					Estimated: &daemon.EstimatedSize{Tokens: 3_200, Correction: &daemon.SizeCorrection{PerMille: 1_310, State: daemon.SizeCalibrated}},
 				},
 				Spent: &daemon.Cost{Usd: 0.4213, Basis: daemon.BasisCounted},
 			}, w, h)
 		}},
 		tuishots.State{Name: "usage-size-counted", View: func(w, h int) string {
 			return renderUsageChatShot(daemon.Usage{
-				Model:        "claude-haiku-5.5",
-				PromptTokens: new(int(12_400)),
-				TotalTokens:  new(int(12_400)),
-				Size:         &daemon.Size{Tokens: 12_400, Measured: &daemon.MeasuredSize{Tokens: 12_400}},
+				Model:        new("claude-haiku-5.5"),
+				PromptTokens: new(int64(12_400)),
+				TotalTokens:  new(int64(12_400)),
+				Size:         &daemon.Size{Tokens: 12_400, Measured: &daemon.MeasuredSize{Tokens: 12_400, Source: daemon.SizeReported}},
 			}, w, h)
 		}},
 		tuishots.State{Name: "usage-cost-after-model-switch", View: func(w, h int) string {
 			// The last call used the old model. The spend belongs to the session,
 			// so it still shows.
 			return renderUsageChatShotForModel(daemon.Usage{
-				Model:              "claude-haiku-5.5",
-				PromptTokens:       new(int(396_000)),
-				CachedPromptTokens: new(int(392_000)),
+				Model:              new("claude-haiku-5.5"),
+				PromptTokens:       new(int64(396_000)),
+				CachedPromptTokens: new(int64(392_000)),
 				Spent:              &daemon.Cost{Usd: 0.4213, Basis: daemon.BasisCounted},
 			}, "deepseek-v4.1-flash", w, h)
 		}},
@@ -309,7 +309,7 @@ func renderFastFaceShot(seed int64, tick, width, height int) string {
 // renderUsageChatShot renders a settled chat. Its footer shows the cache share
 // of the last call and the total spend of the session.
 func renderUsageChatShot(usage daemon.Usage, width, height int) string {
-	return renderUsageChatShotForModel(usage, usage.Model, width, height)
+	return renderUsageChatShotForModel(usage, *usage.Model, width, height)
 }
 
 // renderUsageChatShotForModel renders the same footer as renderUsageChatShot,
@@ -320,8 +320,8 @@ func renderUsageChatShotForModel(usage daemon.Usage, model string, width, height
 	m := NewChatModel(session, daemon.NewChatClient(conn, session.ID))
 	m.statusNow = chatShotTime
 	m.Usage = &usage
-	window, windowModel := 400_000, usage.Model
-	m.window, m.windowModel = &window, &windowModel
+	window := 400_000
+	m.window, m.windowModel = &window, usage.Model
 	m.SetSize(width, height)
 	return m.View()
 }
@@ -569,7 +569,7 @@ func cardShotEntry(sample string) transcript.Entry {
 		output = "FileNotFoundError: missing.txt"
 	case "file":
 		code = "# display the source file\ndisplay(source, title='main.go')"
-		trace.Activities = []daemon.ToolActivity{{Kind: "display", Target: "main.go", Detail: "**main.go**\n\npackage main\n\nfunc main() {\n    println(\"hello\")\n}"}}
+		trace.Activities = []daemon.ToolActivity{{Kind: "display", Target: "main.go", Detail: new("**main.go**\n\npackage main\n\nfunc main() {\n    println(\"hello\")\n}")}}
 		output = ""
 	}
 	status := "completed"
@@ -704,15 +704,15 @@ func init() {
 		}},
 		tuishots.State{Name: "transcript-skills", View: func(w, h int) string {
 			glances := append([]PageGlance{{Title: "skills", Rows: []PageRow{
-				{ID: "research", Text: "research", Badge: "built-in", Tone: ToneMuted},
-				{ID: "gleam-design", Text: "gleam-design", Badge: "workspace", Tone: ToneMuted},
+				{ID: "research", Text: "research", Badge: new("built-in"), Tone: ToneMuted},
+				{ID: "gleam-design", Text: "gleam-design", Badge: new("workspace"), Tone: ToneMuted},
 			}}}, shotGlances()[:1]...)
 			return renderTranscriptShot(w, h, glances, shotSkillConversation()...)
 		}},
 		tuishots.State{Name: "transcript-skill-only", View: func(w, h int) string {
 			return renderTranscriptShot(w, h, nil, shotSkillConversation()[0], transcript.Entry{
 				Kind: transcript.EntryTool, ToolName: "python", ToolTitle: "load the complexity review skill", ToolArgs: map[string]any{"code": "# load the complexity review skill\nprint(1)"}, ToolResult: `{"status":"ok","output":"ok"}`, Timestamp: 2,
-				ToolTrace: &daemon.ToolTrace{Activities: []daemon.ToolActivity{{Kind: "skill", Target: "complexity-review", Skill: &daemon.SkillActivity{Scope: "built-in", Source: "/nix/store/albedo/priv/skills/complexity-review/SKILL.md"}}}},
+				ToolTrace: &daemon.ToolTrace{Activities: []daemon.ToolActivity{shotSkill("complexity-review", "built-in", "/nix/store/albedo/priv/skills/complexity-review/SKILL.md")}},
 			})
 		}},
 		tuishots.State{Name: "agent-turn", View: func(w, h int) string {
@@ -785,8 +785,8 @@ func shotRunning(m *ChatModel) {
 	m.handleStreamEvent(daemon.StreamEvent{Type: daemon.EventUser, Text: "now make it tick once a minute", Timestamp: &at})
 	m.progressAt = 7007
 	m.handleStreamEvent(daemon.StreamEvent{Type: daemon.EventToolProgress, Progress: &daemon.ToolProgress{
-		CallID: "p1", Name: "python", Phase: "running", Title: "vet and test the tui package",
-		Code: &daemon.ToolCodePreview{Text: "# vet and test the tui package\nprint(1)"},
+		CallID: "p1", Name: "python", Phase: "running", Title: new("vet and test the tui package"),
+		Preview: &daemon.ToolCodePreview{Text: "# vet and test the tui package\nprint(1)"},
 	}})
 }
 
@@ -819,17 +819,28 @@ func shotConversation() []transcript.Entry {
 		{Kind: transcript.EntryUser, Speaker: "You", Text: "what should the quota footer say instead of the counts?", Timestamp: 1},
 		{Kind: transcript.EntryThinking, Text: "the counts repeat what the rows show; freshness is what you cannot see", ElapsedMs: 4200, Timestamp: 2},
 		{Kind: transcript.EntryTool, ToolName: "python", ToolTitle: "read the quota view's footer", ToolArgs: map[string]any{"code": "# read the quota view's footer\nprint(1)"}, ToolResult: `{"status":"ok","output":"done"}`, Timestamp: 3},
-		{Kind: transcript.EntryTool, ToolName: "python", ToolTitle: "vet and test the tui package", ToolArgs: map[string]any{"code": "# vet and test the tui package\nprint(1)"}, ToolResult: `{"status":"ok","output":"ok"}`, ToolTrace: &daemon.ToolTrace{Activities: []daemon.ToolActivity{{Kind: "artifact", Target: "quota footer mockup", Artifact: &daemon.ArtifactActivity{ID: "a1", Version: 1}}}}, Timestamp: 4},
+		{Kind: transcript.EntryTool, ToolName: "python", ToolTitle: "vet and test the tui package", ToolArgs: map[string]any{"code": "# vet and test the tui package\nprint(1)"}, ToolResult: `{"status":"ok","output":"ok"}`, ToolTrace: &daemon.ToolTrace{Activities: []daemon.ToolActivity{{Kind: "artifact", Target: "quota footer mockup", Artifact: &struct {
+			ID      string `json:"id"`
+			Version int64  `json:"version"`
+		}{ID: "a1", Version: 1}}}}, Timestamp: 4},
 		{Kind: transcript.EntryAssistant, Speaker: "albedo", Text: shotReply, Timestamp: 5},
 		{Kind: transcript.EntryTurnEnd, Mood: transcript.MoodDone, ElapsedMs: 48000, Tools: 2, TokensPerSecond: 61, Timestamp: 6},
 	}
+}
+
+// shotSkill is the activity of a cell that loaded a skill.
+func shotSkill(name, scope, source string) daemon.ToolActivity {
+	return daemon.ToolActivity{Kind: "skill", Target: name, Skill: &struct {
+		Scope  string `json:"scope"`
+		Source string `json:"source"`
+	}{Scope: scope, Source: source}}
 }
 
 // shotSkillConversation loads one skill by slash command and another from
 // a cell that also read a file.
 func shotSkillConversation() []transcript.Entry {
 	skill := func(name, scope string) daemon.ToolActivity {
-		return daemon.ToolActivity{Kind: "skill", Target: name, Skill: &daemon.SkillActivity{Scope: scope, Source: "/Users/dawn/proj/albedo/.agents/skills/" + name + "/SKILL.md"}}
+		return shotSkill(name, scope, "/Users/dawn/proj/albedo/.agents/skills/"+name+"/SKILL.md")
 	}
 	return []transcript.Entry{
 		{Kind: transcript.EntryUser, Speaker: "You", Text: "/research how other daemons stream zstd", Skill: &daemon.SkillLoad{Name: "research", Scope: "built-in", Source: "/nix/store/albedo/priv/skills/research/SKILL.md"}, Timestamp: 1},
@@ -926,7 +937,7 @@ func termsMessageShot(profile string, keys ...tea.Msg) func(width, height int) s
 		app.Chat.Status.Idle = true
 		for _, provider := range []string{"claude", "antigravity"} {
 			terms := tuishots.Terms(provider)
-			app.signIns = append(app.signIns, daemon.SignIn{Provider: provider, Terms: &terms})
+			app.signIns = append(app.signIns, daemon.SignIn{ID: provider, Terms: &terms})
 		}
 		var cmds []tea.Cmd
 		app.Chat.submitInput("refactor the upload retry loop so it backs off", &cmds)
@@ -961,7 +972,7 @@ func cdShotSession() daemon.Session {
 func movedChatShot(note string, failed bool) func(width, height int) string {
 	return func(width, height int) string {
 		session := cdShotSession()
-		session.Moved = &daemon.SessionMoved{Host: "vassago", Workspace: cdShotTarget, TransferID: "t", At: time.Unix(1_700_000_000, 0)}
+		session.Moved = &daemon.SessionMoved{Host: "vassago", Workspace: cdShotTarget, TransferID: "t", At: time.Unix(1_700_000_000, 0).Format(time.RFC3339)}
 		m := NewChatModel(&session, daemon.NewChatClient(daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil), session.ID))
 		defer m.Close()
 		m.Status.Idle = true
@@ -976,7 +987,7 @@ func movedChatShot(note string, failed bool) func(width, height int) string {
 
 func movedListShot(width, height int) string {
 	moved := cdShotSession()
-	moved.Moved = &daemon.SessionMoved{Host: "vassago", Workspace: cdShotTarget, TransferID: "t", At: time.Unix(1_700_000_000, 0)}
+	moved.Moved = &daemon.SessionMoved{Host: "vassago", Workspace: cdShotTarget, TransferID: "t", At: time.Unix(1_700_000_000, 0).Format(time.RFC3339)}
 	other := daemon.Session{ID: "b", Title: "nix shim carry fix", Workspace: shotHere, Model: "claude-opus-5-5"}
 	app := NewWorkspace(daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil), Bootstrap{Sessions: []daemon.Session{moved, other}}, nil, shotHere, false, nil)
 	app.Client.Update(tea.WindowSizeMsg{Width: width, Height: height})
@@ -1004,7 +1015,7 @@ func pendingListShot(down int) func(width, height int) string {
 		pending := cdShotSession()
 		pending.MovePending = &daemon.SessionMovePending{TransferID: "t", Host: "vassago"}
 		moved := daemon.Session{ID: "c", Title: "bonsai cache tuning", Workspace: shotHere, Model: "claude-opus-5-5"}
-		moved.Moved = &daemon.SessionMoved{Host: "vassago", Workspace: cdShotTarget, TransferID: "u", At: time.Unix(1_700_000_000, 0)}
+		moved.Moved = &daemon.SessionMoved{Host: "vassago", Workspace: cdShotTarget, TransferID: "u", At: time.Unix(1_700_000_000, 0).Format(time.RFC3339)}
 		app := NewWorkspace(daemon.NewConnection(daemon.ConnectionSnapshot{Port: 1}, nil), Bootstrap{Sessions: []daemon.Session{other, pending, moved}}, nil, shotHere, false, nil)
 		app.Client.Update(tea.WindowSizeMsg{Width: width, Height: height})
 		app.SessionPicker.Init()

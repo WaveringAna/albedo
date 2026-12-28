@@ -17,6 +17,7 @@ import albedo/support/turn_harness as h
 import albedo_ext_rolling
 import albedo_model as types
 import albedo_sdk/extension
+import albedo_wire/sessions as wire
 import gleam/dynamic/decode
 import gleam/int
 import gleam/list
@@ -86,7 +87,7 @@ fn folds_with(rewritten: String, reported: Int, words: Int) -> Bool {
   turn(harness, "two", h.text("an answer"))
   h.push(harness, [h.text("a summary")])
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   turn(harness, long("three", words), reporting(30_000))
   turn(harness, long("four", words), reporting(reported))
   let before = last_turn(harness)

@@ -13,14 +13,16 @@ import albedo_ext_proxy/generated/sql/files_sql
 import albedo_model as types
 import albedo_sdk/image
 import albedo_sdk/storage
+import albedo_wire/proxy as wire
+import albedo_wire_http as http
+import albedo_wire_media as media
+import albedo_wire_mime as mime
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/json.{type Json}
+import gleam/json
 import gleam/list
-import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 
 /// The tables this module keeps.
 pub const tables = ["proxy_files"]
@@ -186,117 +188,48 @@ pub fn picture(held: Held) -> Result(types.Image, String) {
 }
 
 /// A file's metadata as Anthropic's Files API describes one.
-pub fn metadata(held: Held) -> Json {
-  json.object([
-    #("id", json.string(held.id)),
-    #("type", json.string("file")),
-    #("filename", json.string(held.filename)),
-    #("mime_type", json.string(held.mime_type)),
-    #("size_bytes", json.int(held.bytes)),
-    #("created_at", json.string(albedo_clock.utc_iso(held.created * 1000))),
-    #("downloadable", json.bool(False)),
-  ])
+pub fn metadata(held: Held) -> wire.ProxyFile {
+  wire.ProxyFile(
+    id: held.id,
+    filename: held.filename,
+    mime_type: held.mime_type,
+    size_bytes: held.bytes,
+    created_at: albedo_clock.utc_iso(held.created * 1000),
+    downloadable: False,
+  )
 }
 
 /// The one `file` part of a multipart body under `content_type`.
 pub fn upload(content_type: String, body: BitArray) -> Result(Upload, String) {
-  use boundary <- result.try(boundary(content_type))
-  let delimiter = <<"--":utf8, boundary:utf8>>
-  use rest <- result.try(after(body, delimiter))
-  parts(rest, <<"\r\n":utf8, delimiter:bits>>)
-}
-
-/// The `boundary` parameter of a `multipart/form-data` content type.
-fn boundary(content_type: String) -> Result(String, String) {
-  let #(kind, parameters) = case string.split(content_type, ";") {
-    [kind, ..parameters] -> #(string.lowercase(string.trim(kind)), parameters)
-    [] -> #("", [])
-  }
   use <- bool.guard(
-    kind != "multipart/form-data",
+    mime.base_type(content_type) != "multipart/form-data",
     Error("files must be uploaded as multipart/form-data"),
   )
-  list.find_map(parameters, fn(parameter) {
-    use #(name, value) <- result.try(string.split_once(
-      string.trim(parameter),
-      "=",
-    ))
-    case string.lowercase(name) {
-      "boundary" -> Ok(unquote(value))
-      _ -> Error(Nil)
-    }
-  })
-  |> result.replace_error("multipart upload names no boundary")
+  use boundary <- result.try(
+    mime.parameter(content_type, "boundary")
+    |> result.replace_error("multipart upload names no boundary"),
+  )
+  use parts <- result.try(
+    media.parse_multipart_with(body, boundary, albedo_bytes.split_once)
+    |> result.replace_error("malformed multipart upload"),
+  )
+  list.find_map(parts, file_part)
+  |> result.replace_error("multipart upload has no file part")
 }
 
-/// The `file` part among the parts that follow the first delimiter.
-fn parts(rest: BitArray, delimiter: BitArray) -> Result(Upload, String) {
-  let missing = Error("multipart upload has no file part")
-  case rest {
-    <<"--":utf8, _:bits>> -> missing
-    <<"\r\n":utf8, rest:bits>> -> {
-      use #(head, rest) <- result.try(
-        albedo_bytes.split_once(rest, <<"\r\n\r\n":utf8>>)
-        |> result.replace_error("multipart part has no headers"),
-      )
-      use #(content, rest) <- result.try(
-        albedo_bytes.split_once(rest, delimiter)
-        |> result.replace_error("multipart upload is not closed"),
-      )
-      case part(head, content) {
-        Some(upload) -> Ok(upload)
-        None -> parts(rest, delimiter)
-      }
-    }
-    _ -> Error("malformed multipart upload")
-  }
-}
-
-/// The upload a part's `head` and `content` make, when it is named `file`.
-fn part(head: BitArray, content: BitArray) -> Option(Upload) {
-  let headers =
-    bit_array.to_string(head)
-    |> result.unwrap("")
-    |> string.split("\r\n")
-    |> list.filter_map(fn(line) {
-      string.split_once(line, ":")
-      |> result.map(fn(pair) {
-        #(string.lowercase(string.trim(pair.0)), string.trim(pair.1))
-      })
-    })
-  let disposition =
-    list.key_find(headers, "content-disposition")
-    |> result.unwrap("")
-    |> string.split(";")
-    |> list.filter_map(fn(field) {
-      string.split_once(string.trim(field), "=")
-      |> result.map(fn(pair) { #(string.lowercase(pair.0), unquote(pair.1)) })
-    })
-  case list.key_find(disposition, "name") {
+fn file_part(part: media.Part) -> Result(Upload, Nil) {
+  use disposition <- result.try(
+    http.header(part.headers, "content-disposition")
+    |> result.replace_error(Nil),
+  )
+  case mime.parameter(disposition, "name") {
     Ok("file") ->
-      Some(Upload(
-        list.key_find(disposition, "filename") |> result.unwrap("file"),
-        list.key_find(headers, "content-type")
+      Ok(Upload(
+        mime.parameter(disposition, "filename") |> result.unwrap("file"),
+        http.header(part.headers, "content-type")
           |> result.unwrap("application/octet-stream"),
-        content,
+        part.bytes,
       ))
-    _ -> None
+    _ -> Error(Nil)
   }
-}
-
-fn unquote(value: String) -> String {
-  case value {
-    "\"" <> rest ->
-      case string.ends_with(rest, "\"") {
-        True -> string.remove_suffix(rest, "\"")
-        False -> value
-      }
-    _ -> value
-  }
-}
-
-fn after(bytes: BitArray, separator: BitArray) -> Result(BitArray, String) {
-  albedo_bytes.split_once(bytes, separator)
-  |> result.map(fn(pair) { pair.1 })
-  |> result.replace_error("malformed multipart upload")
 }

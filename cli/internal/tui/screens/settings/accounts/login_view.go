@@ -478,7 +478,7 @@ func (m *Model) rowVerb(item loginItem) (string, bool) {
 func (m *Model) signInNames() []string {
 	names := make([]string, 0, len(m.SignIns))
 	for _, login := range m.SignIns {
-		names = append(names, login.Provider)
+		names = append(names, login.ID)
 	}
 	return names
 }

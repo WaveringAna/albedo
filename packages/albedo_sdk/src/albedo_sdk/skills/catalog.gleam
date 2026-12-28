@@ -4,6 +4,8 @@ import albedo_env
 
 import albedo_sdk/priv
 import albedo_sdk/skills/files
+import albedo_wire/common
+import albedo_wire/unreferenced
 import gleam/bit_array
 import gleam/bool
 import gleam/json
@@ -26,20 +28,24 @@ pub type SkillScope {
   User
 }
 
-pub fn scope_name(scope: SkillScope) -> String {
+pub fn wire_scope(scope: SkillScope) -> common.SkillScope {
   case scope {
-    BuiltIn -> "built-in"
-    Workspace -> "workspace"
-    User -> "user"
+    BuiltIn -> common.SkillScopeBuiltIn
+    Workspace -> common.SkillScopeWorkspace
+    User -> common.SkillScopeUser
   }
 }
 
+pub fn scope_name(scope: SkillScope) -> String {
+  common.skill_scope_to_string(wire_scope(scope))
+}
+
 pub fn parse_scope(name: String) -> Result(SkillScope, Nil) {
-  case name {
-    "built-in" -> Ok(BuiltIn)
-    "workspace" -> Ok(Workspace)
-    "user" -> Ok(User)
-    _ -> Error(Nil)
+  case common.skill_scope_from_string(name) {
+    Ok(common.SkillScopeBuiltIn) -> Ok(BuiltIn)
+    Ok(common.SkillScopeWorkspace) -> Ok(Workspace)
+    Ok(common.SkillScopeUser) -> Ok(User)
+    Ok(common.SkillScopeEmpty) | Error(Nil) -> Error(Nil)
   }
 }
 
@@ -334,11 +340,11 @@ pub type Load {
 }
 
 pub fn load_json(load: Load) -> json.Json {
-  json.object([
-    #("name", json.string(load.name)),
-    #("scope", json.string(scope_name(load.scope))),
-    #("source", json.string(load.source)),
-  ])
+  unreferenced.encode_skill_load(unreferenced.SkillLoad(
+    name: load.name,
+    scope: wire_scope(load.scope),
+    source: load.source,
+  ))
 }
 
 pub fn activation_loaded(activation: Activation) -> Load {

@@ -16,6 +16,7 @@ import (
 	"albedo/cli/internal/tui/screens/screenstate"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"albedo/cli/internal/terminalclient/chrome"
 
@@ -50,9 +51,8 @@ const (
 // another of its profiles lists them under yes, to pick one. ↑↓ moves
 // between the lines, enter does the highlighted one, esc changes nothing.
 type Question struct {
-	mouseHints []chrome.Hint
-	retry      *folder.Retry
-	preflight  *daemon.TransferPreflight
+	retry     *folder.Retry
+	preflight *daemon.TransferPreflight
 	// profiles is the target profile picked for each session that can't
 	// run there on its own, sent with the move.
 	profiles   map[string]string
@@ -60,11 +60,12 @@ type Question struct {
 	target     string
 	transferID string
 	// failure is why the move failed, or why the preflight could not say.
-	failure string
-	move    daemon.Move
-	gen     int64
-	frame   int
-	phase   cdPhase
+	failure    string
+	move       daemon.Move
+	mouseHints []chrome.Hint
+	gen        int64
+	frame      int
+	phase      cdPhase
 	// option, from 1, is a highlighted line of pickOptions; at 0 yes is the
 	// highlight, or no. touched says a key moved it before the preflight
 	// answered, so the answer leaves it where it is.
@@ -110,7 +111,7 @@ func (q *Question) accepts(gen int64, phase cdPhase) bool {
 
 func newChecklistQuestion(sessionID string, pending *daemon.SessionMovePending) *Question {
 	q := newCDQuestion(sessionID, "", nil)
-	q.preflight = &daemon.TransferPreflight{Host: pending.Host}
+	q.preflight = &daemon.TransferPreflight{TargetDaemon: protocol.TransferTargetDaemon{Host: pending.Host}}
 	q.transferID, q.phase, q.listed = pending.TransferID, cdMoving, true
 	return q
 }
@@ -130,8 +131,8 @@ func (q *Question) finishResult(err error) bool {
 
 // host is the target's host as the session's place shows it.
 func (q *Question) host() string {
-	if q.preflight != nil && q.preflight.Host != "" {
-		return q.preflight.Host
+	if q.preflight != nil && q.preflight.TargetDaemon.Host != "" {
+		return q.preflight.TargetDaemon.Host
 	}
 	host, _ := daemon.SplitLocation(q.target)
 	return host
@@ -147,13 +148,13 @@ func (q *Question) canMove() bool { return q.preflight != nil && q.preflight.Ava
 func (q *Question) unavailable() (why, words string) {
 	reason := q.failure
 	if q.preflight != nil {
-		reason = q.preflight.Reason
+		reason = chrome.Text(q.preflight.Reason)
 	}
 	if reason == "" {
 		return "no albedo daemon answered on " + q.host(), ""
 	}
 	if q.preflight != nil {
-		if read := cdRefusal(q.preflight.Code, q.host()); read != "" {
+		if read := cdRefusal(chrome.Text(q.preflight.Code), q.host()); read != "" {
 			return read, reason
 		}
 	}
@@ -163,12 +164,20 @@ func (q *Question) unavailable() (why, words string) {
 // failed is why the move failed, and the daemon's own words under it when
 // why is a reading of them.
 func (q *Question) failed() (why, words string) {
-	if q.move.State == "failed" {
-		if read := cdRefusal(q.move.ErrorCode, q.host()); read != "" {
-			return read, q.move.Error
+	if refusal := q.refusal(); q.move.State == "failed" {
+		if read := cdRefusal(refusal.Code, q.host()); read != "" {
+			return read, refusal.Detail
 		}
 	}
 	return q.failure, ""
+}
+
+// refusal is why the daemon says the move went wrong, empty when it did not.
+func (q *Question) refusal() protocol.SafeReason {
+	if q.move.Error == nil {
+		return protocol.SafeReason{}
+	}
+	return *q.move.Error
 }
 
 // cdRefusal reads a target's refusal of what this daemon sends for a
@@ -213,7 +222,7 @@ func (q *Question) start() (bool, error) {
 		return true, nil
 	}
 	if q.transferID == "" || q.move.State == "failed" {
-		id, err := daemon.NewTransferID()
+		id, err := daemon.NewID()
 		if err != nil {
 			q.phase, q.failure = cdFailed, err.Error()
 			return false, err
@@ -239,7 +248,7 @@ func (q *Question) progressed(move daemon.Move, err error) {
 		q.phase, q.hidden, q.listed = cdChecklist, false, true
 	case "failed":
 		q.phase, q.hidden = cdFailed, false
-		q.failure = cmp.Or(move.Error, move.ErrorCode, "the move failed")
+		q.failure = cmp.Or(q.refusal().Detail, q.refusal().Code, "the move failed")
 	case "active":
 		q.phase = cdAttaching
 	}
@@ -253,7 +262,7 @@ func (q *Question) picks() []daemon.RunsThere {
 	}
 	var picks []daemon.RunsThere
 	for _, r := range q.preflight.RunsThere {
-		if !r.OK && len(r.Alternatives) > 0 {
+		if !r.Ok && len(r.Alternatives) > 0 {
 			picks = append(picks, r)
 		}
 	}
@@ -533,7 +542,7 @@ func (q *Question) pickRows(inner int, gapless bool) []string {
 			rows = append(rows, "")
 		}
 		rows = append(rows, "    "+chrome.DefaultStyles.Muted.Render(chrome.SingleLine(r.Name)+" · "+chrome.SingleLine(r.Model)))
-		for l := range strings.SplitSeq(ansi.Wrap(transcript.PlainText(r.Reason)+"; run it there on", inner-4, " "), "\n") {
+		for l := range strings.SplitSeq(ansi.Wrap(transcript.PlainText(chrome.Text(r.Reason))+"; run it there on", inner-4, " "), "\n") {
 			rows = append(rows, "    "+chrome.DefaultStyles.Faint.Render(l))
 		}
 		for _, profile := range r.Alternatives {
@@ -564,8 +573,8 @@ func (q *Question) pickRows(inner int, gapless bool) []string {
 func (q *Question) waiting() string {
 	var reasons []string
 	for _, r := range q.preflight.RunsThere {
-		if !r.OK && len(r.Alternatives) == 0 && !slices.Contains(reasons, r.Reason) {
-			reasons = append(reasons, r.Reason)
+		if reason := chrome.Text(r.Reason); !r.Ok && len(r.Alternatives) == 0 && !slices.Contains(reasons, reason) {
+			reasons = append(reasons, reason)
 		}
 	}
 	if len(reasons) == 0 {
@@ -578,8 +587,8 @@ func (q *Question) waiting() string {
 func (q *Question) facts() string {
 	p := q.preflight
 	text := widgets.Counted(max(1, len(p.Sessions)), "session") + " with memory and work items move to " + q.host() + "'s daemon"
-	if p.Home != "" {
-		text += " (" + p.Home + ")"
+	if home := chrome.Text(p.TargetDaemon.Home); home != "" {
+		text += " (" + home + ")"
 	}
 	return text + "; this machine keeps a read-only record."
 }
@@ -591,12 +600,12 @@ func (q *Question) progress() string {
 	case "", "checking":
 		state = "checking"
 	case "copying":
-		if m.BytesTotal > 0 {
-			state = fmt.Sprintf("copying %s of %s", sizeText(m.BytesDone), sizeText(m.BytesTotal))
+		if m.Progress.BytesTotal > 0 {
+			state = fmt.Sprintf("copying %s of %s", sizeText(m.Progress.BytesDone), sizeText(m.Progress.BytesTotal))
 		}
 	}
-	if m.Reason != "" {
-		state += " · " + m.Reason
+	if reason := chrome.Text(m.Reason); reason != "" {
+		state += " · " + reason
 	}
 	return state
 }

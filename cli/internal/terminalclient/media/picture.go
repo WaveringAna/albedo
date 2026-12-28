@@ -29,7 +29,7 @@ type picture struct {
 	width, height int
 }
 
-func (p picture) mime() daemon.ImageMimeType {
+func (p picture) mime() string {
 	switch p.format {
 	case "jpeg":
 		return daemon.ImageJPEG

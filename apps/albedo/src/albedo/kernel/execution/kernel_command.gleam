@@ -4,8 +4,10 @@
 
 import albedo_sdk/client_api
 import albedo_sdk/command
+import albedo_wire/common
+import albedo_wire_operations as ops
 import gleam/dict
-import gleam/http.{Get, Post}
+import gleam/http.{Post}
 import gleam/json
 import gleam/option.{None}
 import gleam/result
@@ -20,26 +22,22 @@ pub fn bindings() -> List(client_api.Command) {
       client_api.Read,
       [],
       client_api.Operation(
-        ..client_api.operation_defaults(
-          "getSession",
-          Get,
-          "/sessions/{session_id}",
-          200,
-        ),
-        path: [#("session_id", client_api.Session("/id"))],
-        query: [#("tail", client_api.Literal(json.int(0)))],
+        ..client_api.operation(ops.op_get_session),
+        path: [#("session_id", common.BindingSession("/id"))],
+        query: [#("tail", common.BindingLiteral(json.int(0)))],
         result_schema: json.object([
           #("type", json.string("object")),
           #("required", json.array(["kernel", "cursor"], json.string)),
         ]),
       ),
     ),
-    // `{action}` names the route: kernel/upgrade or kernel/restart.
+    // A slash command has one mutation binding. Keep its stable kernelAction
+    // ID and let the form select the upgradeKernel or restartKernel endpoint.
     client_api.Command(
       "/kernel",
       client_api.Mutation,
       [
-        client_api.Field(
+        common.FormField(
           ..client_api.choice_field("action", True, kernel_actions),
           description: kernel_action_description,
         ),
@@ -52,8 +50,8 @@ pub fn bindings() -> List(client_api.Command) {
           200,
         ),
         path: [
-          #("session_id", client_api.Session("/id")),
-          #("action", client_api.Form("/action")),
+          #("session_id", common.BindingSession("/id")),
+          #("action", common.BindingForm("/action")),
         ],
         result_schema: json.object([
           #("type", json.string("object")),

@@ -40,6 +40,8 @@ type Facts {
     /// `packages/albedo_clock/src/albedo_clock.gleam`. glinter hands a module
     /// rule the source and not the path.
     paths: Dict(String, List(String)),
+    /// Package that defines each module under packages/*/src.
+    module_packages: Dict(String, String),
     /// First-party Gleam source files whose contents could not be read.
     source_read_errors: List(#(String, simplifile.FileError)),
     /// Workspace or package directories that could not be inspected while
@@ -195,6 +197,14 @@ fn build(root: String, collect_exports: Bool) -> Index {
             ..result.unwrap(dict.get(paths, file.1), [])
           ])
         }),
+        module_packages: list.filter_map(files, fn(file) {
+          let path = file.0
+          use <- bool.guard(!string.starts_with(path, "packages/"), Error(Nil))
+          use module <- result.try(layout.module_of(path))
+          use pair <- result.map(layout.package_of(path))
+          #(module, pair.1)
+        })
+          |> dict.from_list,
         source_read_errors:,
         discovery_errors:,
         table_owners: owned_tables(schemas),
@@ -633,6 +643,12 @@ fn declared_by_dict(
 /// Every path whose file has this source text.
 pub fn paths_of(index: Index, source: String) -> List(String) {
   dict.get(facts(index).paths, source) |> result.unwrap([])
+}
+
+/// Workspace package defining an imported module, including a top-level
+/// module whose name differs from the package's.
+pub fn defining_package(index: Index, module: String) -> Result(String, Nil) {
+  dict.get(facts(index).module_packages, module)
 }
 
 /// Every indexed Gleam file, as `#(path, source)` pairs.

@@ -1,0 +1,327 @@
+openapi: 3.1.0
+info:
+  title: Albedo macOS Messages bridge
+  version: '1'
+  description: JSON passed to the one-shot helper and returned to the kernel.
+paths: {}
+components:
+  schemas:
+    StatusRequest:
+      type: object
+      additionalProperties: false
+      required: [op, db_path, address_book_dir]
+      properties:
+        op: { const: status }
+        db_path: { type: string }
+        address_book_dir: { type: [string, 'null'] }
+    ContactsRequest:
+      type: object
+      additionalProperties: false
+      required: [op, address_book_dir, limit, query, scope]
+      properties:
+        op: { const: contacts }
+        address_book_dir: { type: [string, 'null'] }
+        limit: { type: integer }
+        query: { type: [string, 'null'] }
+        scope: { $ref: '#/components/schemas/ContactScope' }
+    ChatsRequest:
+      type: object
+      additionalProperties: false
+      required: [op, db_path, address_book_dir, limit, query, scope]
+      properties:
+        op: { const: chats }
+        db_path: { type: string }
+        address_book_dir: { type: [string, 'null'] }
+        limit: { type: integer }
+        query: { type: [string, 'null'] }
+        scope: { $ref: '#/components/schemas/ReadScope' }
+    ReadRequest:
+      type: object
+      additionalProperties: false
+      required: [op, db_path, address_book_dir, limit, before, after, scope]
+      properties:
+        op: { const: read }
+        db_path: { type: string }
+        address_book_dir: { type: [string, 'null'] }
+        limit: { type: integer }
+        before: { type: [string, 'null'] }
+        after: { type: [string, 'null'] }
+        scope: { $ref: '#/components/schemas/ReadScope' }
+        chat_guid: { type: string }
+        handle: { type: string }
+        group_id: { type: string }
+    SearchRequest:
+      type: object
+      additionalProperties: false
+      required: [op, db_path, address_book_dir, query, limit, scope]
+      properties:
+        op: { const: search }
+        db_path: { type: string }
+        address_book_dir: { type: [string, 'null'] }
+        query: { type: string }
+        limit: { type: integer }
+        scope: { $ref: '#/components/schemas/ReadScope' }
+        chat_guid: { type: string }
+        handle: { type: string }
+        group_id: { type: string }
+    SendRequest:
+      type: object
+      additionalProperties: false
+      required: [op, target_kind, target, service, text]
+      properties:
+        op: { const: send }
+        target_kind: { type: string }
+        target: { type: string }
+        service: { type: [string, 'null'] }
+        text: { type: string }
+    ReadScope:
+      type: object
+      additionalProperties: false
+      required: [mode, handles, guids, group_ids]
+      properties:
+        mode: { type: string }
+        handles: &strings { type: array, items: { type: string } }
+        guids: *strings
+        group_ids: *strings
+    ContactScope:
+      type: object
+      additionalProperties: false
+      required: [mode, handles]
+      properties:
+        mode: { type: string }
+        handles: *strings
+
+    # The bridge reads the boolean first and decodes only the selected branch.
+    EnvelopeStatus:
+      type: object
+      required: [ok]
+      properties:
+        ok: { type: boolean }
+    SuccessPayload:
+      type: object
+      required: [data]
+      properties:
+        data: {}
+    FailurePayload:
+      type: object
+      properties:
+        code: { type: string, default: helper_error }
+        message: { type: string, default: macOS Messages helper failed }
+
+    StatusPayload:
+      type: object
+      required: [db_path, db_readable, osascript_available]
+      properties:
+        db_path: { type: string }
+        db_readable: { type: boolean }
+        db_error: &nullable_text { type: [string, 'null'] }
+        contacts_readable: { type: boolean, default: false }
+        osascript_available: { type: boolean }
+    StatusResult:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          platform,
+          db_path,
+          db_readable,
+          db_error,
+          contacts_readable,
+          osascript_available,
+          read_scope,
+          send_scope,
+          allow_read_aliases,
+          allow_send_aliases,
+          max_messages,
+          max_sends_per_hour,
+        ]
+      properties:
+        platform: { type: string }
+        db_path: { type: string }
+        db_readable: { type: boolean }
+        db_error: *nullable_text
+        contacts_readable: { type: boolean }
+        osascript_available: { type: boolean }
+        read_scope: { type: string }
+        send_scope: { type: string }
+        allow_read_aliases: *strings
+        allow_send_aliases: *strings
+        max_messages: { type: integer }
+        max_sends_per_hour: { type: integer }
+    ContactsPayload:
+      type: object
+      required: [contacts]
+      properties:
+        contacts:
+          type: array
+          items: { $ref: '#/components/schemas/ContactPayload' }
+    ContactPayload:
+      type: object
+      required: [name]
+      properties: &contact_fields
+        name: { type: string }
+        nickname: { type: string, default: '' }
+        organization: { type: string, default: '' }
+        phones: *strings
+        emails: *strings
+    ContactResult:
+      type: object
+      additionalProperties: false
+      required: [name, nickname, organization, phones, emails]
+      properties: *contact_fields
+    ChatsPayload:
+      type: object
+      required: [chats]
+      properties:
+        chats:
+          type: array
+          items: { $ref: '#/components/schemas/ChatSummary' }
+    ChatHeader:
+      type: object
+      required:
+        [guid, identifier, display_name, service, is_group, participants]
+      properties:
+        guid: { type: string }
+        identifier: { type: string }
+        display_name: { type: string }
+        service: { type: string }
+        is_group: { type: boolean }
+        participants: *strings
+        participant_names: &names
+          type: object
+          additionalProperties: { type: string }
+    ChatSummary:
+      allOf:
+        - $ref: '#/components/schemas/ChatHeader'
+        - type: object
+          properties:
+            last_message_at: *nullable_text
+            last_message_preview: *nullable_text
+    ChatResult:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          guid,
+          identifier,
+          alias,
+          display_name,
+          service,
+          is_group,
+          participants,
+          participant_names,
+        ]
+      properties:
+        guid: { type: string }
+        identifier: { type: string }
+        alias: *nullable_text
+        display_name: { type: string }
+        service: { type: string }
+        is_group: { type: boolean }
+        participants: *strings
+        participant_names: *names
+        last_message_at: *nullable_text
+        last_message_preview: *nullable_text
+    ReadPayload:
+      type: object
+      required: [chat, messages]
+      properties:
+        chat: { $ref: '#/components/schemas/ChatHeader' }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/MessagePayload' }
+    SearchPayload:
+      type: object
+      required: [matches]
+      properties:
+        matches:
+          type: array
+          items: { $ref: '#/components/schemas/MessagePayload' }
+    ReadResult:
+      type: object
+      additionalProperties: false
+      required: [chat, messages]
+      properties:
+        chat: { $ref: '#/components/schemas/ChatResult' }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/MessageResult' }
+    MessagePayload:
+      type: object
+      required: [guid, chat_guid, sender, is_from_me, text]
+      properties:
+        guid: { type: string }
+        chat_guid: { type: string }
+        sender: { type: string }
+        sender_name: *nullable_text
+        is_from_me: { type: boolean }
+        timestamp: *nullable_text
+        text: { type: string }
+        attachments: &attachments
+          type: array
+          items: { $ref: '#/components/schemas/Attachment' }
+        reaction:
+          anyOf:
+            - { $ref: '#/components/schemas/ReactionPayload' }
+            - { type: 'null' }
+        reply_to_guid: *nullable_text
+    MessageResult:
+      type: object
+      additionalProperties: false
+      required:
+        [
+          guid,
+          chat_guid,
+          sender,
+          sender_name,
+          is_from_me,
+          timestamp,
+          text,
+          attachments,
+        ]
+      properties:
+        guid: { type: string }
+        chat_guid: { type: string }
+        sender: { type: string }
+        sender_name: *nullable_text
+        is_from_me: { type: boolean }
+        timestamp: *nullable_text
+        text: { type: string }
+        attachments: *attachments
+        reaction: { $ref: '#/components/schemas/ReactionResult' }
+        reply_to_guid: { type: string }
+    Attachment:
+      type: object
+      required: [name, mime_type, bytes]
+      properties:
+        name: { type: string }
+        mime_type: { type: string }
+        bytes: { type: integer }
+    ReactionPayload:
+      type: object
+      required: [action, kind]
+      properties: &reaction_fields
+        action: { type: string }
+        kind: { type: string }
+        target_guid: *nullable_text
+    ReactionResult:
+      type: object
+      additionalProperties: false
+      required: [action, kind, target_guid]
+      properties: *reaction_fields
+    SendPayload:
+      type: object
+      required: [target_kind, target, service]
+      properties:
+        target_kind: { type: string }
+        target: { type: string }
+        service: { type: string }
+    SendResult:
+      type: object
+      additionalProperties: false
+      required: [sent, target_kind, target, service]
+      properties:
+        sent: { type: boolean }
+        target_kind: { type: string }
+        target: { type: string }
+        service: { type: string }

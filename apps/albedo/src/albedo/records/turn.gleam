@@ -13,6 +13,7 @@ import albedo_sdk/compaction
 import albedo_sdk/letter as mail_value
 import albedo_sdk/session_info
 import albedo_sdk/transcript
+import albedo_wire/sessions as wire
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -35,7 +36,7 @@ pub type CompactionReport {
   CompactionReport(
     selection_applied: Bool,
     effective_strategy: Option(String),
-    state: String,
+    state: wire.CompactionResultState,
     observation: Option(CompactionObservation),
     failure: Option(String),
   )

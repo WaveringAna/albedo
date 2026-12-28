@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 )
 
 var (
@@ -33,7 +34,7 @@ func TestCDQuestionHighlightsYesOnlyWhenTheTargetCanTakeIt(t *testing.T) {
 	}
 
 	refused := newCDQuestion("a", cdShotTarget, nil)
-	refused.checked(daemon.TransferPreflight{Reason: "protocol mismatch"}, nil)
+	refused.checked(daemon.TransferPreflight{Reason: new("protocol mismatch")}, nil)
 	for _, key := range []tea.KeyPressMsg{keyUp, keyDown} {
 		if refused.key(key); refused.yes {
 			t.Fatal("↑↓ must skip an unavailable yes")
@@ -129,7 +130,7 @@ func TestCDQuestionWithPicksFitsAShortScreen(t *testing.T) {
 func TestCDQuestionWithoutAnAlternativeShowsWhyAndOffersOnlyNo(t *testing.T) {
 	q := newCDQuestion("a", cdShotTarget, nil)
 	reason := "vassago has no claude profile: sign in there first"
-	q.checked(daemon.TransferPreflight{Reason: reason, RunsThere: []daemon.RunsThere{{SessionID: "a", Profile: "claude", Reason: reason}}}, nil)
+	q.checked(daemon.TransferPreflight{Reason: new(reason), RunsThere: []daemon.RunsThere{{SessionID: "a", Profile: "claude", Reason: new(reason)}}}, nil)
 	if q.key(keyDown); q.yes || q.option != 0 || q.profiles != nil || q.key(keyEnter) != cdChooseNo {
 		t.Fatal("an unavailable move must offer only no")
 	}
@@ -142,9 +143,9 @@ func TestCDQuestionMovesASessionTheTargetCannotRunYet(t *testing.T) {
 	q := newCDQuestion("a", cdShotTarget, nil)
 	reason := "vassago has no claude profile"
 	unfit := func(id string) daemon.RunsThere {
-		return daemon.RunsThere{SessionID: id, Profile: "claude", Reason: reason}
+		return daemon.RunsThere{SessionID: id, Profile: "claude", Reason: new(reason)}
 	}
-	q.checked(daemon.TransferPreflight{Available: true, Host: "vassago", Sessions: []string{"a", "b"}, RunsThere: []daemon.RunsThere{unfit("a"), unfit("b")}}, nil)
+	q.checked(daemon.TransferPreflight{Available: true, TargetDaemon: protocol.TransferTargetDaemon{Host: "vassago"}, Sessions: []string{"a", "b"}, RunsThere: []daemon.RunsThere{unfit("a"), unfit("b")}}, nil)
 	if !q.yes || q.profiles != nil || q.key(keyEnter) != cdChooseYes {
 		t.Fatal("a move the target takes must be offered, with nothing to pick")
 	}
@@ -164,9 +165,9 @@ func TestCDAMissingExtensionDoesNotAlwaysMeanUpdate(t *testing.T) {
 		daemon.TransferUnsupported:          {"may be older", "failed to load there"},
 	} {
 		q := newCDQuestion("a", cdShotTarget, nil)
-		q.checked(daemon.TransferPreflight{Reason: words, Code: code, Host: "vassago"}, nil)
+		q.checked(daemon.TransferPreflight{Reason: new(words), Code: new(code), TargetDaemon: protocol.TransferTargetDaemon{Host: "vassago"}}, nil)
 		failed := newCDQuestion("a", cdShotTarget, nil)
-		failed.move = daemon.Move{State: "failed", ErrorCode: code, Error: words}
+		failed.move = daemon.Move{State: "failed", Error: &protocol.SafeReason{Code: code, Detail: words}}
 		failed.phase = cdFailed
 		for _, box := range []*Question{q, failed} {
 			text := strings.ReplaceAll(ansi.Strip(strings.Join(box.View(120, 40), "\n")), "│", "")

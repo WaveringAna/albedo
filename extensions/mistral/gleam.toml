@@ -20,6 +20,7 @@ albedo_models_dev = { path = "../../packages/albedo_models_dev" }
 albedo_openai = { path = "../../packages/albedo_openai" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
 albedo_sse = { path = "../../packages/albedo_sse" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

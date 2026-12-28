@@ -3,19 +3,14 @@
 // the page. The daemon relays frames from the kernel's browser helper
 // (extensions/browser); these are the parts that can be read without a DOM.
 //
-// Keep this module free of imports: web/scripts/browser-view.test.mjs loads it
-// on its own, with no bundle around it.
+// Keep this module free of runtime imports: its test loads it on its own, with
+// no bundle around it. Type imports are erased.
+import type { BrowserHandle } from '../api/extensions';
+
+export type { BrowserHandle };
 
 /** A tab the browser offered, as the view socket lists them. */
 export type Target = { id: string; url: string; title: string };
-
-/** A browser the session's kernel registered, without the endpoint it relays from. */
-export type BrowserHandle = {
-  id: string;
-  owned: boolean;
-  /** When the kernel registered it: ISO text, or seconds or milliseconds. */
-  registered_at: string | number;
-};
 
 /** A width and a height, in CSS pixels. */
 export type Box = { width: number; height: number };

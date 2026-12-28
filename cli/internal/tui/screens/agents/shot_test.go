@@ -151,7 +151,7 @@ func init() {
 			for id, written := range map[string]int{"lead": 48_000, "coder": 12_345, "tests": 880} {
 				m.nodes[id].outputBytes = written
 			}
-			m.nodes["coder"].usage = &daemon.Usage{PromptTokens: new(48_200), CompletionTokens: new(1_200)}
+			m.nodes["coder"].usage = &daemon.Usage{PromptTokens: new(int64(48_200)), CompletionTokens: new(int64(1_200))}
 			// Let the packets leave and one arrive, so their weights show.
 			m.last = time.Unix(1_700_000_000, 0)
 			for range 3 {

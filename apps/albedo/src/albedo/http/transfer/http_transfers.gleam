@@ -15,9 +15,11 @@ import albedo_model as types
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/profiles as configuration
 import albedo_sdk/transfer
+import albedo_wire/transfers as wire
+import albedo_wire_params as params
 import gleam/bit_array
 import gleam/bool
-import gleam/dynamic/decode
+import gleam/dict
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
 import gleam/http/response
@@ -102,20 +104,21 @@ fn answer(
 
 /// A refusal's body as a source reads it: the problem and the protocol.
 pub fn problem(failure: sdk_http_api.Failure) -> json.Json {
-  problem_with(failure, [])
+  problem_with(failure, None)
 }
 
 fn problem_with(
   failure: sdk_http_api.Failure,
-  fields: List(#(String, json.Json)),
+  sessions: Option(List(wire.TransferFit)),
 ) -> json.Json {
-  json.object(
-    list.flatten([
-      [#("protocol", json.int(transfer.protocol))],
-      fields,
-      sdk_http_api.problem_fields(failure),
-    ]),
-  )
+  wire.encode_transfer_problem(wire.TransferProblem(
+    title: failure.code,
+    status: failure.status,
+    detail: failure.detail,
+    code: failure.code,
+    protocol: transfer.protocol,
+    sessions:,
+  ))
 }
 
 fn reached(
@@ -137,11 +140,12 @@ pub fn check(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   answer({
-    use _ <- result.try(sdk_http_api.parameters(req, []))
-    use _ <- result.try(sdk_http_api.json_body(req))
-    use text <- result.try(utf8(req, "shape"))
+    use shape <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.transfer_shape_decoder(),
+    ))
     use target <- result.try(reached(config, registry))
-    check_shape(target, text)
+    check_decoded_shape(target, shape)
   })
 }
 
@@ -154,15 +158,14 @@ pub fn stage(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   answer({
-    use parameters <- result.try(sdk_http_api.parameters(req, ["workspace"]))
-    use workspace <- result.try(
-      list.key_find(parameters, "workspace")
-      |> result.replace_error(sdk_http_api.invalid("workspace is required")),
-    )
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_stage_transfer_query,
+    ))
     use _ <- result.try(sdk_http_api.json_body(req))
     use text <- result.try(utf8(req, "manifest"))
     use target <- result.try(reached(config, registry))
-    stage_import(target, id, workspace, text)
+    stage_import(target, id, query.workspace, text)
   })
 }
 
@@ -193,10 +196,6 @@ pub fn receive(
   })
 }
 
-/// The fields of an activation. A daemon refuses a body with any other, so a
-/// source can't add one here without breaking moves to an older target.
-pub const activation_fields = ["protocol", "sessions", "profiles", "family"]
-
 /// `POST /transfers/{id}/import/activate` with a `transfers.ActivateRequest`.
 pub fn activate(
   config: registry.Config,
@@ -205,9 +204,8 @@ pub fn activate(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   answer({
-    use request <- result.try(sdk_http_api.body(
+    use request <- result.try(sdk_http_api.schema_body(
       req,
-      activation_fields,
       transfers.activate_request_decoder(),
     ))
     use target <- result.try(reached(config, registry))
@@ -227,16 +225,13 @@ fn position(
   index: String,
   req: request.Request(BitArray),
 ) -> Result(#(Int, Int), sdk_http_api.Failure) {
-  use parameters <- result.try(sdk_http_api.parameters(req, ["offset"]))
-  use offset <- result.try(case list.key_find(parameters, "offset") {
-    Error(_) -> Ok(0)
-    Ok(text) ->
-      int.parse(text)
-      |> result.replace_error(sdk_http_api.invalid("offset must be an integer"))
-  })
+  use query <- result.try(sdk_http_api.decode_query_request(
+    req,
+    params.decode_put_transfer_segment_query,
+  ))
   case int.parse(index) {
-    Ok(index) if index >= 0 && offset >= 0 -> Ok(#(index, offset))
-    _ -> Error(sdk_http_api.invalid("segment and offset must be non-negative"))
+    Ok(index) if index >= 0 -> Ok(#(index, query.offset))
+    _ -> Error(sdk_http_api.invalid("segment must be non-negative"))
   }
 }
 
@@ -251,34 +246,40 @@ pub fn check_shape(
   target: Target,
   text: String,
 ) -> Result(Reply, sdk_http_api.Failure) {
-  use wants <- result.try(
-    json.parse(
-      text,
-      decode.optional_field(
-        "sessions",
-        [],
-        decode.list(transfers.want_decoder()),
-        decode.success,
-      ),
-    )
+  use shape <- result.try(
+    json.parse(text, wire.transfer_shape_decoder())
     |> result.replace_error(sdk_http_api.invalid("the shape does not parse")),
   )
+  check_decoded_shape(target, shape)
+}
+
+fn check_decoded_shape(
+  target: Target,
+  shape: wire.TransferShape,
+) -> Result(Reply, sdk_http_api.Failure) {
+  let wants =
+    option.unwrap(shape.sessions, [])
+    |> list.map(fn(session) {
+      #(session.session_id, session.profile, session.model)
+    })
   use _ <- result.try(
-    transfers.check(
+    transfers.check_shape(
       runtime.ledger(target.host),
       adapters(target.host),
       quarantined(target.host),
-      text,
+      shape,
     )
     |> result.map_error(failure),
   )
   Ok(#(
     200,
-    json.object([
-      #("protocol", json.int(transfer.protocol)),
-      #("sessions", json.array(target.fits(wants), fit_json)),
-      #("takes_unfit", json.bool(True)),
-    ]),
+    wire.encode_check_transfer_shape_response200(
+      wire.CheckTransferShapeResponse200(
+        protocol: transfer.protocol,
+        sessions: list.map(target.fits(wants), transfer_fit),
+        takes_unfit: Some(True),
+      ),
+    ),
   ))
 }
 
@@ -443,9 +444,10 @@ fn runnable(
   let unavailable = fn(detail) {
     #(
       422,
-      problem_with(failure(transfers.Refusal("profile_unavailable", detail)), [
-        #("sessions", json.array(fits, fit_json)),
-      ]),
+      problem_with(
+        failure(transfers.Refusal("profile_unavailable", detail)),
+        Some(list.map(fits, transfer_fit)),
+      ),
     )
   }
   let waits = fn(fit: child_models.Fit) {
@@ -491,49 +493,55 @@ fn quarantined(host: runtime.Runtime) -> List(String) {
   runtime.quarantined(host) |> list.map(fn(found) { found.name })
 }
 
-fn fit_json(fit: child_models.Fit) -> json.Json {
-  let problem = case fit.ok, fit.has_profile {
-    True, _ -> None
-    False, False -> Some("no_profile")
-    False, True -> Some("no_model")
-  }
-  json.object([
-    #("session_id", json.string(fit.session)),
-    #("ok", json.bool(fit.ok)),
-    #("profile", json.string(fit.profile)),
-    #("model", json.string(fit.model)),
-    #("problem", json.nullable(problem, json.string)),
-    #("alternatives", json.array(fit.alternatives, json.string)),
-  ])
+fn transfer_fit(fit: child_models.Fit) -> wire.TransferFit {
+  wire.TransferFit(
+    session_id: fit.session,
+    ok: fit.ok,
+    profile: fit.profile,
+    model: fit.model,
+    problem: case fit.ok, fit.has_profile {
+      True, _ -> None
+      False, False -> Some(wire.TransferFitProblemNoProfile)
+      False, True -> Some(wire.TransferFitProblemNoModel)
+    },
+    alternatives: fit.alternatives,
+  )
 }
 
 /// An import's status. `intake_url`, the origin of this daemon's intake
 /// listener, is there once the import is live, for the source to name each
 /// binding's url here.
 fn status_reply(target: Target, code: Int, status: transfers.Status) -> Reply {
-  let intake = case status.state {
-    transfers.Active -> target.intake()
-    _ -> None
-  }
-  #(
-    code,
-    json.object([
-      #("protocol", json.int(transfer.protocol)),
-      #("state", json.string(transfers.state_name(status.state))),
-      #("bytes", json.int(status.bytes)),
-      #("received", json.array(status.received, json.int)),
-      #("session_id", json.string(status.session)),
-      #("lost", json.array(status.lost, json.string)),
-      #(
-        "error",
-        json.nullable(status.error, fn(refusal) {
-          json.object([
-            #("code", json.string(refusal.code)),
-            #("detail", json.string(refusal.detail)),
-          ])
+  case
+    wire.transfer_status_state_from_string(transfers.state_name(status.state))
+  {
+    // An export is never an import status.
+    Error(Nil) -> {
+      let failed = failure(transfers.Refusal("transfer_state", "not an import"))
+      #(failed.status, problem(failed))
+    }
+    Ok(state) -> #(
+      code,
+      wire.encode_transfer_status(wire.TransferStatus(
+        protocol: transfer.protocol,
+        state:,
+        bytes: status.bytes,
+        received: status.received,
+        session_id: status.session,
+        lost: status.lost,
+        error: option.map(status.error, fn(error) {
+          wire.TransferStatusError(
+            code: error.code,
+            detail: error.detail,
+            extra_properties: dict.new(),
+          )
         }),
-      ),
-      #("intake_url", json.nullable(intake, json.string)),
-    ]),
-  )
+        intake_url: case status.state {
+          transfers.Active -> target.intake()
+          _ -> None
+        },
+        extra_properties: dict.new(),
+      )),
+    )
+  }
 }

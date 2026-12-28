@@ -18,6 +18,7 @@ import albedo_sdk/store
 import albedo_sdk/transcript
 import albedo_sdk/transcript_codec.{type SourceRow} as codec
 import albedo_sqlite
+import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/json
 import gleam/list
@@ -102,7 +103,7 @@ pub type SourcePage {
     has_newer: Bool,
     continuations: List(Continuation),
     more_continuations: Bool,
-    traces: List(#(String, json.Json)),
+    traces: List(#(String, Dynamic)),
     tools: List(ToolAssociation),
   )
 }

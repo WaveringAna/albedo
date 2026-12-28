@@ -142,7 +142,6 @@ export async function moveWorkspace(
 export type TransferPreflight = components['schemas']['TransferPreflight'];
 export type TransferRunsThere = components['schemas']['TransferRunsThere'];
 export type Move = components['schemas']['Move'];
-export type SessionMoved = components['schemas']['SessionMoved'];
 export type MoveBinding = components['schemas']['MoveBinding'];
 
 /** Whether the session could move to the daemon on target's host now; the daemon answers within about ten seconds. */

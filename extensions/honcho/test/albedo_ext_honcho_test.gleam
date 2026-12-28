@@ -7,6 +7,7 @@ import albedo_ext_honcho/generated/sql/discord_sql
 import albedo_ext_honcho/generated/sql/ledger_sql as sql
 import albedo_ext_honcho/ledger
 import albedo_ext_honcho/oauth
+import albedo_ext_honcho/operator
 import albedo_ext_honcho/sign_in
 import albedo_ext_honcho_runtime_test
 import albedo_file
@@ -19,6 +20,7 @@ import albedo_sdk/extension/grants
 import albedo_sdk/follow
 import albedo_sdk/generated/sql/extension_sql
 import albedo_sdk/host
+import albedo_sdk/http_api
 import albedo_sdk/input
 import albedo_sdk/kernel
 import albedo_sdk/mail
@@ -31,11 +33,14 @@ import albedo_sdk/store
 import albedo_sdk/transcript
 import albedo_sdk/worktree
 import albedo_sqlite
+import albedo_wire/honcho as wire
 import gleam/bit_array
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/erlang/process
+import gleam/http
+import gleam/http/request
 import gleam/int
 import gleam/json
 import gleam/list
@@ -115,6 +120,31 @@ pub fn oauth_granted_builds_a_refreshable_credential_test() -> Nil {
       "https://api.honcho.dev/oauth/token",
       5000,
     )
+  Nil
+}
+
+/// Only an otherwise well-formed request with an action this daemon does not
+/// know is told so. Any other malformed body is an invalid request.
+pub fn a_change_names_a_known_action_test() -> Nil {
+  let change = fn(body) {
+    request.new()
+    |> request.set_method(http.Post)
+    |> request.set_header("content-type", "application/json")
+    |> request.set_body(bit_array.from_string(body))
+    |> operator.requested_change
+  }
+  assert change("{\"action\":\"bind\"}")
+    == Ok(wire.ChangeHonchoSessionRequestActionBind)
+  let assert Error(http_api.Failure(400, "invalid_action", _)) =
+    change("{\"action\":\"nope\"}")
+  use body <- list.each([
+    "{}",
+    "[]",
+    "{\"action\":1}",
+    "{\"action\":\"nope\",\"extra\":1}",
+    "{\"action\":\"bind\",\"extra\":1}",
+  ])
+  let assert Error(http_api.Failure(400, "invalid_request", _)) = change(body)
   Nil
 }
 

@@ -2,7 +2,6 @@
 //// `{"ok": true, "value"}` or `{"ok": false, "code", "message"}` out.
 
 import albedo_sdk/host
-import albedo_sdk/http_api
 import albedo_sdk/settings
 import albedo_sdk/settings_documents
 import gleam/dict
@@ -47,7 +46,14 @@ pub fn fields(
   allowed: List(String),
   invalid: e,
 ) -> Result(Nil, e) {
-  http_api.object_fields(value, allowed) |> result.replace_error(invalid)
+  use fields <- result.try(
+    decode.run(value, decode.dict(decode.string, decode.dynamic))
+    |> result.replace_error(invalid),
+  )
+  case dict.keys(fields) |> list.all(list.contains(allowed, _)) {
+    True -> Ok(Nil)
+    False -> Error(invalid)
+  }
 }
 
 /// Serialize a host-call result to the kernel envelope: ok and value on

@@ -25,6 +25,7 @@ import albedo_sdk/core_tables
 import albedo_sdk/extension
 import albedo_sdk/store
 import albedo_sdk/transfer.{type Adapter, type Occurrence, type Segment}
+import albedo_wire/transfers as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -108,82 +109,24 @@ pub type ActivateRequest {
   )
 }
 
-pub fn encode_activate_request(request: ActivateRequest) -> String {
-  json.object([
-    #("protocol", json.int(request.protocol)),
-    // In the session, where a target from before the rule skips it: that one
-    // refuses a body with a field it does not know.
-    #(
-      "sessions",
-      json.array(request.sessions, fn(want) {
-        json.object([
-          #("allow_unfit", json.bool(list.contains(request.unfit, want.0))),
-          ..want_fields(want)
-        ])
-      }),
-    ),
-    #(
-      "profiles",
-      json.object(
-        list.map(request.profiles, fn(pair) { #(pair.0, json.string(pair.1)) }),
-      ),
-    ),
-    #("family", encode_family(request.family)),
-  ])
-  |> json.to_string
-}
-
 pub fn activate_request_decoder() -> decode.Decoder(ActivateRequest) {
-  use protocol <- decode.field("protocol", decode.int)
-  use sessions <- decode.field("sessions", decode.list(want_decoder()))
-  use unfit <- decode.field("sessions", decode.list(unfit_decoder()))
-  use profiles <- decode.optional_field(
-    "profiles",
-    [],
-    decode.dict(decode.string, decode.string) |> decode.map(dict.to_list),
-  )
-  use family <- decode.optional_field(
-    "family",
-    Family("", "", []),
-    family_decoder(),
-  )
-  decode.success(ActivateRequest(
-    protocol,
-    sessions,
-    profiles,
-    family,
-    option.values(unfit),
-  ))
-}
-
-/// One session's (id, profile, model) as a source names it.
-pub fn want_decoder() -> decode.Decoder(#(String, String, String)) {
-  use session <- decode.field("session_id", decode.string)
-  use profile <- decode.field("profile", decode.string)
-  use model <- decode.field("model", decode.string)
-  decode.success(#(session, profile, model))
-}
-
-/// The session's id when its entry allows it to be taken unfit.
-fn unfit_decoder() -> decode.Decoder(Option(String)) {
-  use session <- decode.field("session_id", decode.string)
-  use allowed <- decode.optional_field("allow_unfit", False, decode.bool)
-  decode.success(case allowed {
-    True -> Some(session)
-    False -> None
+  decode.map(wire.transfer_activation_decoder(), fn(request) {
+    ActivateRequest(
+      protocol: request.protocol,
+      sessions: list.map(request.sessions, fn(session) {
+        #(session.session_id, session.profile, session.model)
+      }),
+      profiles: option.map(request.profiles, dict.to_list) |> option.unwrap([]),
+      family: option.map(request.family, family_from_wire)
+        |> option.unwrap(Family("", "", [])),
+      unfit: list.filter_map(request.sessions, fn(session) {
+        case session.allow_unfit {
+          Some(True) -> Ok(session.session_id)
+          _ -> Error(Nil)
+        }
+      }),
+    )
   })
-}
-
-fn want_json(want: #(String, String, String)) -> json.Json {
-  json.object(want_fields(want))
-}
-
-fn want_fields(want: #(String, String, String)) -> List(#(String, json.Json)) {
-  [
-    #("session_id", json.string(want.0)),
-    #("profile", json.string(want.1)),
-    #("model", json.string(want.2)),
-  ]
 }
 
 /// Which side of a transfer this daemon holds: the export it made or the
@@ -431,73 +374,74 @@ fn file_name(file: transfer.File) -> String {
 pub fn encode_shape(
   entries: List(Entry),
   wants: List(#(String, String, String)),
-) -> String {
-  json.object([
-    #("protocol", json.int(transfer.protocol)),
-    #("sessions", json.array(wants, want_json)),
-    #(
-      "segments",
-      json.array(entries, fn(entry) {
-        let segment = entry.segment
-        json.object([
-          #(
-            "kind",
-            json.string(case entry.kind {
-              Rows -> "rows"
-              File -> "file"
-            }),
-          ),
-          #("owner", json.string(segment.owner)),
-          #("name", json.string(segment.name)),
-          #("version", json.int(segment.version)),
-          #("columns", json.array(segment.columns, json.string)),
-        ])
+) -> json.Json {
+  wire.encode_transfer_shape(wire.TransferShape(
+    protocol: transfer.protocol,
+    sessions: Some(
+      list.map(wants, fn(want) {
+        wire.TransferSessionProfile(
+          session_id: want.0,
+          profile: want.1,
+          model: want.2,
+          allow_unfit: None,
+        )
       }),
     ),
-  ])
-  |> json.to_string
+    segments: list.map(entries, fn(entry) {
+      let segment = entry.segment
+      wire.TransferShapeSegmentsItem(
+        kind: case entry.kind {
+          Rows -> wire.TransferShapeSegmentsItemKindRows
+          File -> wire.TransferShapeSegmentsItemKindFile
+        },
+        owner: segment.owner,
+        name: segment.name,
+        version: segment.version,
+        columns: segment.columns,
+      )
+    }),
+  ))
 }
 
-/// Whether this daemon would stage what `text` (`encode_shape`) describes,
+/// Whether this daemon would stage what `shape` (`encode_shape`) describes,
 /// refusing as `stage` would. It reads only table columns: no receipt,
 /// directory, expiry or space check.
-pub fn check(
+pub fn check_shape(
   ledger: store.Store,
   adapters: List(Adapter),
   quarantined: List(String),
-  text: String,
+  shape: wire.TransferShape,
 ) -> Result(Nil, Refusal) {
-  let entry = {
-    use kind <- decode.field("kind", decode.string)
-    use owner <- decode.field("owner", decode.string)
-    use name <- decode.field("name", decode.string)
-    use version <- decode.field("version", decode.int)
-    use columns <- decode.field("columns", decode.list(decode.string))
-    let segment = transfer.Segment(owner, name, version, columns, 0, 0, "")
-    case kind {
-      "rows" -> decode.success(Entry(Rows, segment))
-      "file" -> decode.success(Entry(File, segment))
-      _ -> decode.failure(Entry(File, segment), "kind")
-    }
-  }
-  let shape = {
-    use protocol <- decode.field("protocol", decode.int)
-    use entries <- decode.field("segments", decode.list(entry))
-    decode.success(#(protocol, entries))
-  }
-  case json.parse(text, shape) {
-    Ok(#(protocol, entries)) if protocol == transfer.protocol ->
-      admits(adapters, quarantined, columns(ledger), entries)
-    Ok(#(protocol, _)) ->
-      Error(Refusal(
-        "transfer_protocol",
-        "the source speaks transfer protocol "
-          <> int.to_string(protocol)
-          <> "; this daemon speaks "
-          <> int.to_string(transfer.protocol),
-      ))
-    Error(_) -> Error(Refusal("invalid_request", "the shape does not parse"))
-  }
+  use <- bool.guard(
+    shape.protocol != transfer.protocol,
+    Error(Refusal(
+      "transfer_protocol",
+      "the source speaks transfer protocol "
+        <> int.to_string(shape.protocol)
+        <> "; this daemon speaks "
+        <> int.to_string(transfer.protocol),
+    )),
+  )
+  let entries =
+    list.map(shape.segments, fn(item) {
+      let kind = case item.kind {
+        wire.TransferShapeSegmentsItemKindRows -> Rows
+        wire.TransferShapeSegmentsItemKindFile -> File
+      }
+      Entry(
+        kind,
+        transfer.Segment(
+          item.owner,
+          item.name,
+          item.version,
+          item.columns,
+          0,
+          0,
+          "",
+        ),
+      )
+    })
+  admits(adapters, quarantined, columns(ledger), entries)
 }
 
 /// Whether every entry's owner is this daemon's and, for rows, its table,
@@ -1696,39 +1640,44 @@ fn encode_activation(activation: Activation) -> String {
   |> json.to_string
 }
 
-/// The relatives as an activation stores them and a source sends them.
+/// The relatives stored with an activation, retained across restarts.
 fn encode_family(family: Family) -> json.Json {
-  json.object([
-    #("origin", json.string(family.origin)),
-    #("host", json.string(family.host)),
-    #(
-      "stubs",
-      json.array(family.stubs, fn(stub) {
-        json.object([
-          #("session_id", json.string(stub.session)),
-          #("member", json.string(stub.member)),
-          #("relation", json.string(stub.relation)),
-          #("name", json.string(stub.name)),
-        ])
-      }),
-    ),
-  ])
+  wire.encode_transfer_family(wire.TransferFamily(
+    origin: family.origin,
+    host: family.host,
+    stubs: list.map(family.stubs, fn(stub) {
+      wire.TransferFamilyStubsItem(
+        session_id: stub.session,
+        member: stub.member,
+        relation: wire.transfer_family_stubs_item_relation_from_string(
+          stub.relation,
+        )
+          |> result.unwrap(wire.TransferFamilyStubsItemRelationParent),
+        name: stub.name,
+      )
+    }),
+  ))
+}
+
+fn family_from_wire(family: wire.TransferFamily) -> Family {
+  Family(
+    origin: family.origin,
+    host: family.host,
+    stubs: list.map(family.stubs, fn(stub) {
+      Stub(
+        session: stub.session_id,
+        member: stub.member,
+        relation: wire.transfer_family_stubs_item_relation_to_string(
+          stub.relation,
+        ),
+        name: stub.name,
+      )
+    }),
+  )
 }
 
 fn family_decoder() -> decode.Decoder(Family) {
-  use origin <- decode.field("origin", decode.string)
-  use host <- decode.field("host", decode.string)
-  use stubs <- decode.field(
-    "stubs",
-    decode.list({
-      use session <- decode.field("session_id", decode.string)
-      use member <- decode.field("member", decode.string)
-      use relation <- decode.field("relation", decode.string)
-      use name <- decode.field("name", decode.string)
-      decode.success(Stub(session, member, relation, name))
-    }),
-  )
-  decode.success(Family(origin, host, stubs))
+  decode.map(wire.transfer_family_decoder(), family_from_wire)
 }
 
 fn activation_decoder() -> decode.Decoder(Activation) {
@@ -1886,79 +1835,78 @@ fn digest_text(text: String) -> String {
 }
 
 pub fn encode_manifest(manifest: Manifest) -> String {
-  json.object([
-    #("protocol", json.int(transfer.protocol)),
-    #("id", json.string(manifest.id)),
-    #("origin", json.string(manifest.origin)),
-    #("root", json.string(manifest.root)),
-    #("workspace", json.string(manifest.workspace)),
-    #("sessions", json.array(manifest.sessions, json.string)),
-    #("watermark", json.int(manifest.watermark)),
-    #(
-      "segments",
-      json.array(manifest.entries, fn(entry) {
-        let segment = entry.segment
-        json.object([
-          #(
-            "kind",
-            json.string(case entry.kind {
-              Rows -> "rows"
-              File -> "file"
-            }),
-          ),
-          #("owner", json.string(segment.owner)),
-          #("name", json.string(segment.name)),
-          #("version", json.int(segment.version)),
-          #("columns", json.array(segment.columns, json.string)),
-          #("rows", json.int(segment.rows)),
-          #("bytes", json.int(segment.bytes)),
-          #("digest", json.string(segment.digest)),
-        ])
-      }),
-    ),
-  ])
+  wire.encode_transfer_manifest(wire.TransferManifest(
+    protocol: transfer.protocol,
+    id: manifest.id,
+    origin: manifest.origin,
+    root: manifest.root,
+    workspace: manifest.workspace,
+    sessions: manifest.sessions,
+    watermark: manifest.watermark,
+    segments: list.map(manifest.entries, fn(entry) {
+      let segment = entry.segment
+      wire.TransferManifestSegmentsItem(
+        kind: case entry.kind {
+          Rows -> wire.TransferManifestSegmentsItemKindRows
+          File -> wire.TransferManifestSegmentsItemKindFile
+        },
+        owner: segment.owner,
+        name: segment.name,
+        version: segment.version,
+        columns: segment.columns,
+        rows: segment.rows,
+        bytes: segment.bytes,
+        digest: segment.digest,
+        extra_properties: dict.new(),
+      )
+    }),
+    extra_properties: dict.new(),
+  ))
   |> json.to_string
 }
 
 pub fn decode_manifest(text: String) -> Result(Manifest, Refusal) {
-  let entry = {
-    use kind <- decode.field("kind", decode.string)
-    use owner <- decode.field("owner", decode.string)
-    use name <- decode.field("name", decode.string)
-    use version <- decode.field("version", decode.int)
-    use columns <- decode.field("columns", decode.list(decode.string))
-    use rows <- decode.field("rows", decode.int)
-    use bytes <- decode.field("bytes", decode.int)
-    use digest <- decode.field("digest", decode.string)
-    let segment =
-      transfer.Segment(owner, name, version, columns, rows, bytes, digest)
-    case kind, bytes >= 0 {
-      "rows", True -> decode.success(Entry(Rows, segment))
-      "file", True -> decode.success(Entry(File, segment))
-      _, _ -> decode.failure(Entry(File, segment), "segment")
+  case json.parse(text, wire.transfer_manifest_decoder()) {
+    Ok(manifest) if manifest.protocol == transfer.protocol -> {
+      use entries <- result.try(
+        list.try_map(manifest.segments, fn(item) {
+          use <- bool.guard(
+            item.bytes < 0,
+            Error(Refusal("invalid_manifest", "the manifest does not parse")),
+          )
+          let kind = case item.kind {
+            wire.TransferManifestSegmentsItemKindRows -> Rows
+            wire.TransferManifestSegmentsItemKindFile -> File
+          }
+          Ok(Entry(
+            kind,
+            transfer.Segment(
+              item.owner,
+              item.name,
+              item.version,
+              item.columns,
+              item.rows,
+              item.bytes,
+              item.digest,
+            ),
+          ))
+        }),
+      )
+      Ok(Manifest(
+        manifest.id,
+        manifest.origin,
+        manifest.root,
+        manifest.workspace,
+        manifest.sessions,
+        manifest.watermark,
+        entries,
+      ))
     }
-  }
-  let manifest = {
-    use protocol <- decode.field("protocol", decode.int)
-    use id <- decode.field("id", decode.string)
-    use origin <- decode.field("origin", decode.string)
-    use root <- decode.field("root", decode.string)
-    use workspace <- decode.field("workspace", decode.string)
-    use sessions <- decode.field("sessions", decode.list(decode.string))
-    use watermark <- decode.field("watermark", decode.int)
-    use entries <- decode.field("segments", decode.list(entry))
-    decode.success(#(
-      protocol,
-      Manifest(id, origin, root, workspace, sessions, watermark, entries),
-    ))
-  }
-  case json.parse(text, manifest) {
-    Ok(#(protocol, manifest)) if protocol == transfer.protocol -> Ok(manifest)
-    Ok(#(protocol, _)) ->
+    Ok(manifest) ->
       Error(Refusal(
         "transfer_protocol",
         "the source speaks transfer protocol "
-          <> int.to_string(protocol)
+          <> int.to_string(manifest.protocol)
           <> "; this daemon speaks "
           <> int.to_string(transfer.protocol),
       ))

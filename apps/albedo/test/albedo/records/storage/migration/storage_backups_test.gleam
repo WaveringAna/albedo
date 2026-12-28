@@ -46,13 +46,13 @@ pub fn breaking_and_image_store_backups_are_both_reported_test() -> Nil {
   let assert Ok(_) = conversation.initialise(ledger)
   let assert Ok(report) = storage_report.observe(ledger, home)
   let files = report.files
-  assert list.map(files.old_backups, fn(file) {
+  assert list.map(files.items, fn(file) {
       string.replace(file.path, backups, "")
     })
     == old
-  assert files.recent_backup_count == 2
-  assert files.recent_backups == 8
-  assert files.backups == 24
+  assert files.totals.recent_backup_count == 2
+  assert files.totals.recent_backup_bytes == 8
+  assert files.totals.backup_bytes == 24
   let _ = delete_tree(home)
   Nil
 }

@@ -1,6 +1,7 @@
 //// Sends a message through the bot process and records it in the refs and
 //// cursors, as the bot's own sends do.
 
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_ext_discord/ledger
 import albedo_ext_discord/messages/ingest
 import albedo_ext_discord/messages/refs
@@ -41,12 +42,8 @@ pub fn send(
   ask: fn(List(#(String, json.Json))) -> Result(dynamic.Dynamic, String),
 ) -> Result(Sent, Error) {
   use answer <- result.try(ask(request) |> result.map_error(Refused))
-  use #(ids, channel) <- result.try(
-    decode.run(answer, {
-      use ids <- decode.field("ids", decode.list(decode.string))
-      use channel <- decode.field("channel_id", decode.string)
-      decode.success(#(ids, channel))
-    })
+  use bot_wire.SentMessages(ids:, channel_id: channel, ..) <- result.try(
+    decode.run(answer, bot_wire.sent_messages_decoder())
     |> result.replace_error(Refused("the bot process answered unexpectedly")),
   )
   use _ <- result.try(case list.last(ids) {

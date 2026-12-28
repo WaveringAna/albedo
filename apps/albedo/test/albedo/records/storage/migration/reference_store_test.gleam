@@ -26,6 +26,7 @@ import albedo_sdk/session_info
 import albedo_sdk/store
 import albedo_sdk/transcript
 import albedo_sqlite
+import albedo_wire/usage as wire
 import gleam/dynamic/decode
 import gleam/list
 import gleam/option.{None, Some}
@@ -48,7 +49,7 @@ fn reference_store(older: String) -> #(store.Store, String) {
   #(ledger, path)
 }
 
-fn turn_total(ledger: store.Store) -> usage_hours.Total {
+fn turn_total(ledger: store.Store) -> wire.UsageLine {
   let assert Ok(last) =
     store.query(ledger, fn(db) {
       store_fixture.one(
@@ -62,7 +63,7 @@ fn turn_total(ledger: store.Store) -> usage_hours.Total {
   let assert Ok(summary) =
     usage_hours.summary(ledger, last, 1, 0, usage_hours.AllScopes)
   let assert [line] = summary.lines
-  line.total
+  line
 }
 
 fn decode_int() -> decode.Decoder(Int) {

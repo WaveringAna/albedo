@@ -15,6 +15,7 @@ import albedo_sdk/input
 import albedo_sdk/letter
 import albedo_sdk/storage
 import albedo_sqlite
+import albedo_wire_router as router
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -89,7 +90,7 @@ pub type Error {
 }
 
 pub fn session_url(session: String) -> String {
-  "/extensions/questions/sessions/" <> session
+  router.path(router.ListSessionQuestions(session))
 }
 
 fn from_row(row: ledger_sql.SetRow) -> Result(QuestionSet, Error) {

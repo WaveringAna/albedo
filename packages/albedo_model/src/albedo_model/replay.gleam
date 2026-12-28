@@ -22,15 +22,9 @@ pub const portable_fields = [
   ..reasoning.text_fields
 ]
 
-/// A chat-completions tool call: id, type, and its function envelope.
-pub fn tool_call(call: types.ToolCall) -> Json {
-  json.object(tool_call_fields(call))
-}
-
-/// The fields of `tool_call`, for callers that add their own, such as an index.
-pub fn tool_call_fields(call: types.ToolCall) -> List(#(String, Json)) {
+fn tool_call(call: types.ToolCall) -> Json {
   let types.ToolCall(id, name, arguments) = call
-  [
+  json.object([
     #("id", json.string(id)),
     #("type", json.string("function")),
     #(
@@ -40,7 +34,7 @@ pub fn tool_call_fields(call: types.ToolCall) -> List(#(String, Json)) {
         #("arguments", json.string(arguments)),
       ]),
     ),
-  ]
+  ])
 }
 
 /// A chat-shaped assistant replay message: content, then reasoning text and

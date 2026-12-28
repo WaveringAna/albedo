@@ -13,7 +13,9 @@ import albedo_model.{
 import albedo_model/cost
 import albedo_model/replay
 import albedo_model_stream.{type Reducer}
+import albedo_openai/generated/protocol as api
 import albedo_openai/stream as reducer
+import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -66,12 +68,11 @@ fn detail_decoder() -> decode.Decoder(Option(Nil)) {
 
 fn call_item(call: types.ToolCall) -> Result(types.Input, types.Error) {
   let raw =
-    json.object([
-      #("type", json.string("function_call")),
-      #("call_id", json.string(call.id)),
-      #("name", json.string(call.name)),
-      #("arguments", json.string(call.arguments)),
-    ])
+    api.encode_function_call(api.FunctionCall(
+      call.id,
+      call.name,
+      call.arguments,
+    ))
     |> json.to_string
   json.parse(raw, types.replay_decoder(Responses))
   |> result.map(Replay)
@@ -157,39 +158,29 @@ fn turn_to_chat(
 }
 
 fn item_text(item: types.ReplayItem) -> String {
-  let part = decode.field("text", decode.string, decode.success)
-  types.inspect_item(
-    item,
-    decode.field(
-      "content",
-      decode.list(decode.one_of(part, [decode.success("")])),
-      decode.success,
-    ),
-  )
+  types.inspect_item(item, api.content_decoder())
+  |> result.map(fn(content) { list.filter_map(content.content, fragment) })
   |> result.unwrap([])
   |> string.concat
 }
 
+fn fragment(
+  value: dynamic.Dynamic,
+) -> Result(String, List(decode.DecodeError)) {
+  decode.run(value, api.fragment_decoder())
+  |> result.map(fn(part) { part.text })
+}
+
 fn item_thinking(item: types.ReplayItem) -> String {
-  let kind =
-    types.inspect_item(
-      item,
-      decode.field("type", decode.string, decode.success),
-    )
-    |> result.unwrap("")
-  case kind {
-    "reasoning" -> {
-      let part = decode.field("text", decode.string, decode.success)
-      let fragments = fn(name: String) {
-        types.inspect_item(
-          item,
-          decode.field(name, decode.list(part), decode.success),
-        )
-        |> result.unwrap([])
-      }
-      let parts = case fragments("summary") {
-        [] -> fragments("content")
-        summary -> summary
+  case types.inspect_item(item, api.kind_decoder()) {
+    Ok(api.Kind("reasoning")) -> {
+      let parts = case types.inspect_item(item, api.summary_decoder()) {
+        Ok(api.Summary([_, ..] as summary)) ->
+          list.map(summary, fn(part) { part.text })
+        _ ->
+          types.inspect_item(item, api.content_decoder())
+          |> result.try(fn(content) { list.try_map(content.content, fragment) })
+          |> result.unwrap([])
       }
       string.join(parts, "\n\n")
     }

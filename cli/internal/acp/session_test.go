@@ -345,7 +345,7 @@ func TestUsageUpdateCarriesTokensWindowAndCost(t *testing.T) {
 	s, backend := testSession(t)
 	s.usage.window.phase = windowKnown
 	s.usage.window.tokens = 200000
-	prompt, total := 53000, 55000
+	prompt, total := int64(53000), int64(55000)
 	s.usageLocked(&daemon.Usage{
 		PromptTokens: &prompt,
 		TotalTokens:  &total,

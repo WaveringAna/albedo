@@ -8,7 +8,6 @@ import {
 
 export type Artifact = components['schemas']['Artifact'];
 export type ArtifactDetail = components['schemas']['ArtifactDetail'];
-export type ArtifactVersion = components['schemas']['ArtifactVersion'];
 
 /** Every artifact, newest change first; with `session`, only that session's. */
 export async function listArtifacts(
@@ -75,7 +74,7 @@ export type SettingsSaved<T> = {
   warnings: string[];
   /** Whether loaded sessions need a reload to apply the change. */
   compositionChanged: boolean;
-  validation: 'passed' | 'skipped' | 'not_applicable';
+  validation: components['schemas']['SettingsApplication']['validation'];
 };
 export type ProviderSettings = components['schemas']['ProviderSettings'];
 export type ProviderSettingsPatch =
@@ -113,11 +112,7 @@ export async function patchSettingsGroup<T>(
 ): Promise<SettingsSaved<T>> {
   const { data: change } = await requestRaw<{
     resource: { etag: string; value: T };
-    application?: {
-      composition_changed?: boolean;
-      validation?: 'passed' | 'skipped' | 'not_applicable';
-      warnings?: { code: string; detail: string }[];
-    };
+    application?: components['schemas']['SettingsApplication'];
   }>('PATCH', `/settings/${encodeURIComponent(group)}`, {
     headers: { 'if-match': etag },
     body: patch,
@@ -161,9 +156,6 @@ export async function saveDefaultModel(
   }
 }
 
-export type UsageDay = components['schemas']['UsageDay'];
-export type UsageLine = components['schemas']['UsageLine'];
-export type UsageScope = components['schemas']['UsageScope'];
 export type UsageSummary = components['schemas']['UsageSummary'];
 
 /**

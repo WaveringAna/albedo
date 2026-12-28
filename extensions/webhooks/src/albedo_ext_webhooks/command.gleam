@@ -1,16 +1,19 @@
 import albedo_ext_webhooks/ledger as hooks
+import albedo_ext_webhooks/service
 import albedo_sdk/command.{
   type Command, Argument, Command, Data, ModelCall, UserCall,
 }
 import albedo_sdk/page
 import albedo_sdk/storage
 import albedo_sdk/webhook_address as webhook_intake
+import albedo_wire_router as router
 import gleam/bool
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
+import gleam/uri
 
 pub fn command() -> Command(command.Invocation) {
   Command(
@@ -52,7 +55,7 @@ pub fn command() -> Command(command.Invocation) {
           let on = action == "agent_on"
           use _ <- result.map(check(hooks.allow_agent(db, session, on)))
           invocation.invalidate(
-            ["/extensions/webhooks/permissions/" <> session],
+            [router.path(router.GetHookPermission(uri.percent_encode(session)))],
             [session],
             False,
           )
@@ -79,7 +82,7 @@ fn manage_hook(
     "create", _ | "create_with_secret", _ -> {
       let #(name, secret) = secret_args(action, details)
       use p <- result.map(check(hooks.create(db, actor, session, name, secret)))
-      changed(invocation, p.hook)
+      service.invalidate_hook(invocation.invalidate, p.hook)
       receipt(p, secret == None, intake_port())
     }
     "create_in", UserCall -> {
@@ -92,7 +95,7 @@ fn manage_hook(
       use p <- result.map(
         check(hooks.create(db, actor, target_session, name, secret)),
       )
-      changed(invocation, p.hook)
+      service.invalidate_hook(invocation.invalidate, p.hook)
       receipt(p, secret == None, intake_port())
     }
     "create_in", ModelCall ->
@@ -112,7 +115,7 @@ fn manage_hook(
           prefix,
         )),
       )
-      changed(invocation, updated)
+      service.invalidate_hook(invocation.invalidate, updated)
       Data(view(updated))
     }
     "rotate", _ | "rotate_with_secret", _ -> {
@@ -121,7 +124,7 @@ fn manage_hook(
       use p <- result.map(
         check(hooks.rotate(db, actor, hook.session, id, hook.revision, secret)),
       )
-      changed(invocation, p.hook)
+      service.invalidate_hook(invocation.invalidate, p.hook)
       receipt(p, secret == None, intake_port())
     }
     "enable", _ | "disable", _ | "delete", _ -> {
@@ -142,22 +145,11 @@ fn manage_hook(
         }
         |> check,
       )
-      changed(invocation, updated)
+      service.invalidate_hook(invocation.invalidate, updated)
       Data(view(updated))
     }
     _, _ -> Error("unknown webhook action")
   }
-}
-
-fn changed(invocation: command.Invocation, hook: hooks.Hook) -> Nil {
-  invocation.invalidate(
-    [
-      "/extensions/webhooks/hooks",
-      "/extensions/webhooks/hooks/" <> hook.id <> "?view=configuration",
-    ],
-    [hook.session],
-    False,
-  )
 }
 
 /// The hook an id names. A human may manage any session's hooks; an agent

@@ -8,6 +8,7 @@ import albedo_model/size
 import albedo_openai/request as provider_request
 import albedo_sdk/compaction as context_size
 import albedo_sdk/message_content as events
+import albedo_wire/sessions as wire_sessions
 import gleam/bit_array
 import gleam/crypto
 import gleam/int
@@ -577,19 +578,22 @@ pub fn summary(snapshot: Snapshot) -> json.Json {
             #("model", json.string(model)),
             #("compaction", compaction_json(compacted)),
             #("sections", json.array(sections, section_json)),
-            #("media_tokens", media_json(media)),
+            #(
+              "media_tokens",
+              wire_sessions.encode_context_media_tokens(media_tokens(media)),
+            ),
           ],
         ]),
       )
   }
 }
 
-pub fn media_json(media: Media) -> json.Json {
-  json.object([
-    #("images", json.int(media.images)),
-    #("audio", json.int(media.audio)),
-    #("video", json.int(media.video)),
-  ])
+pub fn media_tokens(media: Media) -> wire_sessions.ContextMediaTokens {
+  wire_sessions.ContextMediaTokens(
+    images: media.images,
+    audio: media.audio,
+    video: media.video,
+  )
 }
 
 pub type SectionPage {
@@ -663,7 +667,9 @@ fn compaction_json(value: Compaction) -> json.Json {
         json.int,
       ),
       events.opt("provider_input_tokens", value.provider_input_tokens, json.int),
-      events.opt("size", value.total, size.total_json),
+      events.opt("size", value.total, fn(total) {
+        wire_sessions.encode_size(usage.wire_size(total))
+      }),
       events.opt("input_limit_tokens", value.input_limit_tokens, json.int),
       events.opt("trigger_tokens", value.trigger_tokens, json.int),
       events.opt("source", compaction_source(value), json.string),

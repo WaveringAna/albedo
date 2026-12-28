@@ -9,6 +9,7 @@
 //// `custom_id` 100. One question shows at a time so the widest set fits.
 
 import albedo_bytes/scalars
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_questions/types.{
   type AnswerEntry, type Question, type QuestionSet, Answered, Dismissed, Open,
   Withdrawn,
@@ -22,12 +23,6 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-
-/// `IS_COMPONENTS_V2`: the message is built from components alone.
-const components_v2 = 32_768
-
-/// `EPHEMERAL`: only the person who clicked sees the reply.
-const ephemeral = 64
 
 const accent_open = 0x5B5BD6
 
@@ -341,52 +336,41 @@ fn heading(set: QuestionSet) -> String {
   }
 }
 
-fn text(content: String) -> Json {
-  json.object([#("type", json.int(10)), #("content", json.string(content))])
+fn text(content: String) -> bot_wire.Component {
+  bot_wire.ComponentTextDisplay(bot_wire.TextDisplay(content))
 }
 
-fn separator() -> Json {
-  json.object([#("type", json.int(14))])
+fn separator() -> bot_wire.Component {
+  bot_wire.ComponentSeparator(bot_wire.Separator)
 }
 
-fn button(id: String, label: String, primary: Bool, disabled: Bool) -> Json {
-  json.object([
-    #("type", json.int(2)),
-    #(
-      "style",
-      json.int(case primary {
-        True -> 1
-        False -> 2
-      }),
-    ),
-    #("label", json.string(clip(label, 80))),
-    #("custom_id", json.string(id)),
-    #("disabled", json.bool(disabled)),
-  ])
+fn button(
+  id: String,
+  label: String,
+  primary: Bool,
+  disabled: Bool,
+) -> bot_wire.Button {
+  let style = case primary {
+    True -> 1
+    False -> 2
+  }
+  bot_wire.Button(style:, label: clip(label, 80), custom_id: id, disabled:)
 }
 
-fn row(components: List(Json)) -> Json {
-  json.object([
-    #("type", json.int(1)),
-    #("components", json.preprocessed_array(components)),
-  ])
+fn row(components: List(bot_wire.Component)) -> bot_wire.Component {
+  bot_wire.ComponentActionRow(bot_wire.ActionRow(components))
 }
 
 /// Text with one button beside it.
-fn section(content: String, accessory: Json) -> Json {
-  json.object([
-    #("type", json.int(9)),
-    #("components", json.preprocessed_array([text(content)])),
-    #("accessory", accessory),
-  ])
+fn section(content: String, accessory: bot_wire.Button) -> bot_wire.Component {
+  bot_wire.ComponentSection(bot_wire.Section([text(content)], accessory))
 }
 
-fn container(accent: Int, components: List(Json)) -> Json {
-  json.object([
-    #("type", json.int(17)),
-    #("accent_color", json.int(accent)),
-    #("components", json.preprocessed_array(components)),
-  ])
+fn container(
+  accent: Int,
+  components: List(bot_wire.Component),
+) -> List(bot_wire.Component) {
+  [bot_wire.ComponentContainer(bot_wire.Container(accent, components))]
 }
 
 fn option_text(option: types.OptionItem, recommended: Bool) -> String {
@@ -422,7 +406,7 @@ fn body(
   draft: Draft,
   index: Int,
   question: Question,
-) -> List(Json) {
+) -> List(bot_wire.Component) {
   let pick = pick_of(draft, question)
   let at = int.to_string(index)
   let write = fn(label: String) {
@@ -480,24 +464,17 @@ fn body(
   }
 }
 
-fn menu_description(
-  description: String,
-  recommended: Bool,
-) -> List(#(String, Json)) {
+fn menu_description(description: String, recommended: Bool) -> Option(String) {
   case description, recommended {
-    "", False -> []
-    "", True -> [#("description", json.string("recommended"))]
-    description, False -> [
-      #("description", json.string(clip(description, 100))),
-    ]
-    description, True -> [
-      #("description", json.string(clip("recommended · " <> description, 100))),
-    ]
+    "", False -> None
+    "", True -> Some("recommended")
+    description, False -> Some(clip(description, 100))
+    description, True -> Some(clip("recommended · " <> description, 100))
   }
 }
 
 /// The open card: the message's top-level `components`.
-pub fn message(set: QuestionSet, draft: Draft) -> Json {
+pub fn message(set: QuestionSet, draft: Draft) -> List(bot_wire.Component) {
   let index = clamp(set, draft.index)
   let draft = Draft(..draft, index:)
   let count = list.length(set.questions)
@@ -536,14 +513,13 @@ pub fn message(set: QuestionSet, draft: Draft) -> Json {
       button(custom_id(set.id, ["dismiss"]), "Dismiss", False, False),
       button(custom_id(set.id, ["send"]), "Send", True, False),
     ])
-  json.preprocessed_array([
-    container(
-      accent_open,
-      [text(head), separator()]
-        |> list.append(question)
-        |> list.append([separator(), row(controls)]),
-    ),
-  ])
+    |> list.map(bot_wire.ComponentButton)
+  container(
+    accent_open,
+    [text(head), separator()]
+      |> list.append(question)
+      |> list.append([separator(), row(controls)]),
+  )
 }
 
 /// Where a settled set says it was settled, from this DM's side.
@@ -555,7 +531,7 @@ fn where(set: QuestionSet, verb: String) -> String {
 }
 
 /// A settled set's card: what was answered and where, with no controls.
-pub fn settled(set: QuestionSet) -> Json {
+pub fn settled(set: QuestionSet) -> List(bot_wire.Component) {
   let #(accent, status, lines) = case set.status {
     Answered -> {
       let answers = option.unwrap(set.answers, dict.new())
@@ -579,10 +555,8 @@ pub fn settled(set: QuestionSet) -> Json {
     Withdrawn -> #(accent_closed, "withdrawn", reason_lines(set))
     Open -> #(accent_open, "open", [])
   }
-  json.preprocessed_array([
-    container(accent, [
-      text(string.join(["### " <> heading(set), "-# " <> status, ..lines], "\n")),
-    ]),
+  container(accent, [
+    text(string.join(["### " <> heading(set), "-# " <> status, ..lines], "\n")),
   ])
 }
 
@@ -593,94 +567,42 @@ fn reason_lines(set: QuestionSet) -> List(String) {
   }
 }
 
-/// The text modal: the `data` of a `MODAL` interaction response.
-fn modal(modal: Modal) -> Json {
-  let optional = fn(name: String, value: String) -> Option(#(String, Json)) {
-    case value {
-      "" -> None
-      value -> Some(#(name, json.string(value)))
-    }
+/// Redraws the card the click came from.
+pub fn update(
+  components: List(bot_wire.Component),
+) -> bot_wire.InteractionResponse {
+  bot_wire.InteractionResponseUpdate(
+    bot_wire.Update(bot_wire.CardUpdate(components)),
+  )
+}
+
+/// Opens the text modal.
+pub fn open(modal: Modal) -> bot_wire.InteractionResponse {
+  let input =
+    bot_wire.TextInput(
+      required: False,
+      max_length: types.max_custom_answer,
+      value: written(modal.value),
+      placeholder: written(modal.placeholder),
+    )
+  let label = bot_wire.Label(modal.label, written(modal.description), input)
+  bot_wire.InteractionResponseOpenModal(
+    bot_wire.OpenModal(bot_wire.Modal(modal.custom_id, modal.title, [label])),
+  )
+}
+
+/// Empty text is left out of the modal.
+fn written(value: String) -> Option(String) {
+  case value {
+    "" -> None
+    _ -> Some(value)
   }
-  json.object([
-    #("custom_id", json.string(modal.custom_id)),
-    #("title", json.string(modal.title)),
-    #(
-      "components",
-      json.preprocessed_array([
-        json.object(
-          [
-            Some(#("type", json.int(18))),
-            Some(#("label", json.string(modal.label))),
-            optional("description", modal.description),
-            Some(#(
-              "component",
-              json.object(
-                [
-                  Some(#("type", json.int(4))),
-                  Some(#("custom_id", json.string("answer"))),
-                  Some(#("style", json.int(2))),
-                  Some(#("required", json.bool(False))),
-                  Some(#("max_length", json.int(types.max_custom_answer))),
-                  optional("value", modal.value),
-                  optional("placeholder", modal.placeholder),
-                ]
-                |> option.values,
-              ),
-            )),
-          ]
-          |> option.values,
-        ),
-      ]),
-    ),
-  ])
-}
-
-/// `UPDATE_MESSAGE`: redraw the card the click came from.
-pub fn update(components: Json) -> Json {
-  json.object([
-    #("type", json.int(7)),
-    #(
-      "data",
-      json.object([
-        #("flags", json.int(components_v2)),
-        #("components", components),
-      ]),
-    ),
-  ])
-}
-
-/// `MODAL`: open the text modal.
-pub fn open(shown: Modal) -> Json {
-  json.object([#("type", json.int(9)), #("data", modal(shown))])
 }
 
 /// A reply only the person who clicked sees.
-pub fn refuse(content: String) -> Json {
-  json.object([
-    #("type", json.int(4)),
-    #(
-      "data",
-      json.object([
-        #("content", json.string(content)),
-        #("flags", json.int(ephemeral)),
-      ]),
-    ),
-  ])
-}
-
-fn menu_option(
-  option: types.OptionItem,
-  i: Int,
-  pick: Pick,
-  recommended: Bool,
-) -> Json {
-  json.object(
-    [
-      #("label", json.string(clip(option.label, 100))),
-      #("value", json.string(int.to_string(i))),
-      #("default", json.bool(list.contains(pick.selected, i))),
-    ]
-    |> list.append(menu_description(option.description, recommended)),
+pub fn refuse(content: String) -> bot_wire.InteractionResponse {
+  bot_wire.InteractionResponseReply(
+    bot_wire.Reply(bot_wire.EphemeralReply(content)),
   )
 }
 
@@ -690,26 +612,28 @@ fn multi_select(
   recommended: List(Int),
   options: List(types.OptionItem),
   pick: Pick,
-  write: fn(String) -> Json,
-) -> List(Json) {
-  [
-    row([
-      json.object([
-        #("type", json.int(3)),
-        #("custom_id", json.string(custom_id(set_id, ["menu", at]))),
-        #("placeholder", json.string("Pick any that apply")),
-        #("min_values", json.int(0)),
-        #("max_values", json.int(list.length(options))),
-        #(
-          "options",
-          json.preprocessed_array(
-            list.index_map(options, fn(option, i) {
-              menu_option(option, i, pick, list.contains(recommended, i))
-            }),
+  write: fn(String) -> bot_wire.Button,
+) -> List(bot_wire.Component) {
+  let menu =
+    bot_wire.SelectMenu(
+      custom_id: custom_id(set_id, ["menu", at]),
+      placeholder: "Pick any that apply",
+      min_values: 0,
+      max_values: list.length(options),
+      options: list.index_map(options, fn(option, i) {
+        bot_wire.SelectOption(
+          label: clip(option.label, 100),
+          value: int.to_string(i),
+          default: list.contains(pick.selected, i),
+          description: menu_description(
+            option.description,
+            list.contains(recommended, i),
           ),
-        ),
-      ]),
-    ]),
+        )
+      }),
+    )
+  [
+    row([bot_wire.ComponentSelectMenu(menu)]),
     section(
       case pick.custom {
         "" -> "-# missing from the list?"

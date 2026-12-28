@@ -12,6 +12,7 @@ import albedo_property/poll
 import albedo_sdk/command
 import albedo_sdk/letter as mail_value
 import albedo_sdk/store
+import albedo_wire/sessions as wire
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
@@ -210,7 +211,7 @@ pub fn compaction_clears_safety_halt_and_drains_queued_mail_test_() -> albedo_pr
   assert_stays_halted(harness, 4)
   h.push(harness, [h.text("compacted summary"), h.text("resumed after compact")])
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   await_requests(harness, 6, 20_000)
   assert list.length(non_title_requests(harness)) == 6
   let assert Ok([]) = mail.queued(db, harness.id)

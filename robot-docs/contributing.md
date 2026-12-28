@@ -209,13 +209,13 @@ or a held lock can stretch. It runs the work in a helper process and kills that
 helper at the deadline. Killing the helper frees any lock it held, while the
 blocked system call still returns on its own.
 
-Serve extension HTTP routes through `service.routes` and `http_api.Route`, which
-settle `404`, `405`, content negotiation, query parameters, and body shape
-before a handler runs. Send validators in `ETag` and `If-Match` headers, refuse
-`limit` below 1, and call `invalidate` after every committed write, whether it
-came from a route, an RPC, or a command. Update `docs/openapi.yaml`, the CLI,
-and the web client in the same change as a route's shape. See
-[HTTP services](plugins.md#http-services).
+Serve buffered JSON routes through `service.routes` and `http_api.Routes`. The
+SDK uses the generated router and operation catalog for path and method
+selection, query names and body parsing. Send validators in `ETag` and
+`If-Match` headers, refuse `limit` below 1, and call `invalidate` after every
+committed write, whether it came from a route, an RPC, or a command. Update
+`docs/openapi.yaml`, the CLI, and the web client in the same change as a route's
+shape. See [HTTP services](plugins.md#http-services).
 
 A daemon route that clients use to find a live daemon must not wait unboundedly
 on such work. `GET /server` omits the dismissed-notice filter when it takes

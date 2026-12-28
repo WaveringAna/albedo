@@ -225,11 +225,11 @@ func mcpItems(settings daemon.Settings) []capabilityItem {
 func (m *CapabilityPage) enableExtensionCmd(gen int) tea.Cmd {
 	conn, sessionID, kind, sessionETag := m.Conn, m.SessionID, m.Kind, m.SessionETag
 	return func() tea.Msg {
-		_, err := daemon.SelectExtension(context.Background(), conn, sessionID, daemon.ExtensionSelectionRequest{Name: kind, Scope: scopeSession, ETag: sessionETag, Enabled: new(true)})
+		_, err := daemon.SelectExtension(context.Background(), conn, sessionID, daemon.CapabilitySelectionRequest{Name: kind, Scope: scopeSession, ETag: sessionETag, Enabled: new(true)})
 		if err != nil {
 			return capabilitySavedMsg{Gen: gen, Err: err}
 		}
-		reloaded, reloadErr := daemon.ReloadSession(context.Background(), conn, sessionID, daemon.ReloadRequest{Target: "session"})
+		reloaded, reloadErr := daemon.ReloadSession(context.Background(), conn, sessionID, daemon.ReloadRequest{Target: new("session")})
 		warning, warns := reloaded.Message(), true
 		switch {
 		case reloadErr != nil:
@@ -255,15 +255,9 @@ func (m *CapabilityPage) choiceCmd(item capabilityItem, scope string, enabled *b
 	if scope == scopeGlobal {
 		etag = m.GlobalETag
 	}
-	conn, sessionID, kind, revision := m.Conn, m.SessionID, m.Kind, m.Revision
+	conn, sessionID, kind, revision, name := m.Conn, m.SessionID, m.Kind, m.Revision, capabilityChoiceID(item, scope)
 	return func() tea.Msg {
-		var result daemon.ReloadResult
-		var err error
-		if kind == "mcp" {
-			result, err = daemon.SetCapability(context.Background(), conn, sessionID, daemon.CapabilitySelectionRequest{Kind: kind, Name: capabilityChoiceID(item, scope), Revision: revision, ETag: etag, Scope: scope, Enabled: enabled})
-		} else {
-			result, err = daemon.SetCatalogCapability(context.Background(), conn, sessionID, daemon.CatalogCapabilityRequest{Revision: revision, ID: item.ID, Kind: kind, ETag: etag, Scope: scope, Enabled: enabled})
-		}
+		result, err := daemon.SetCapability(context.Background(), conn, sessionID, daemon.CapabilitySelectionRequest{Kind: kind, Name: name, Revision: revision, ETag: etag, Scope: scope, Enabled: enabled})
 		return capabilitySavedMsg{Gen: gen, Err: err, Notice: strings.TrimSpace(result.Message + " " + result.Warning), Warns: result.Warning != ""}
 	}
 }
@@ -280,7 +274,7 @@ func (m *CapabilityPage) saveMCPCmd(sub mcpSubmission, gen int) tea.Cmd {
 func (m *CapabilityPage) deleteMCPCmd(name string, gen int) tea.Cmd {
 	conn, sessionID, mcpETag := m.Conn, m.SessionID, m.MCPETag
 	return func() tea.Msg {
-		result, err := daemon.SaveMCP(context.Background(), conn, sessionID, daemon.MCPUpdateRequest{Name: name, ETag: mcpETag, Server: nil, Secrets: daemon.MCPSecretsPatch{}})
+		result, err := daemon.SaveMCP(context.Background(), conn, sessionID, daemon.MCPUpdateRequest{Name: name, ETag: mcpETag})
 		return capabilitySavedMsg{Gen: gen, Err: err, Notice: strings.TrimSpace(result.Message + " " + result.Warning), Warns: result.Warning != ""}
 	}
 }
@@ -609,14 +603,6 @@ func (m *CapabilityPage) enabledIn(item capabilityItem, scope string) bool {
 	return item.Server.Enabled == nil || *item.Server.Enabled
 }
 
-// valueOr is the string a nullable field holds, or empty.
-func valueOr(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}
-
 // serverDisabled is whether extensions.json switches an MCP server off.
 func serverDisabled(item capabilityItem) bool {
 	return item.Server.Enabled != nil && !*item.Server.Enabled
@@ -643,7 +629,7 @@ func (m *CapabilityPage) entry(item capabilityItem) widgets.ListRow {
 		entry.Search = []string{item.Server.URL, item.Server.Command}
 	} else {
 		candidate := item.Candidate
-		entry.Desc = valueOr(candidate.Description)
+		entry.Desc = candidate.Description
 		entry.Search = []string{candidate.ID, candidate.Source}
 		switch {
 		case !candidate.Valid:
@@ -679,7 +665,7 @@ func (m *CapabilityPage) candidateDetails(item capabilityItem, asked string, wid
 		session = chrome.OnOff(*c.SessionOverride) + " (its own choice)"
 	}
 	scopes := scopeRows(global, session, asked, width)
-	lines := widgets.PaneTitle(item.Title, valueOr(c.Description), width)
+	lines := widgets.PaneTitle(item.Title, c.Description, width)
 	if asked != "" {
 		lines, scopes = append(lines, scopes...), nil
 	}
@@ -699,7 +685,7 @@ func (m *CapabilityPage) candidateDetails(item capabilityItem, asked string, wid
 	lines = append(lines, scopes...)
 	lines = append(lines, widgets.FactRows("enabled", chrome.OnOff(c.EffectiveEnabled)+" · eligible on reload: "+chrome.OnOff(c.Eligible), width)...)
 	if c.Diagnostic != nil {
-		lines = append(lines, widgets.FactRows("problem", *c.Diagnostic, width)...)
+		lines = append(lines, widgets.FactRows("problem", c.Diagnostic.Detail, width)...)
 	}
 	for _, diagnostic := range m.Diagnostics {
 		lines = append(lines, widgets.FactRows("discovery", diagnostic, width)...)

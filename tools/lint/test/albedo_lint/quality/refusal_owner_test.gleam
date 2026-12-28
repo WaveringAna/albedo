@@ -114,7 +114,7 @@ fn allowed_uses(root: String) -> Nil {
   let type_annotation_only =
     "import albedo_sdk/http_api as sdk_http_api\npub type Wrap {\n  Wrap(sdk_http_api.Failure)\n}\npub fn id(err: sdk_http_api.Failure) -> Result(Nil, sdk_http_api.Failure) {\n  Error(err)\n}\n"
   let helpers_only =
-    "import albedo_sdk/http_api as sdk_http_api\npub fn bad(msg: String) -> sdk_http_api.Failure {\n  sdk_http_api.invalid(msg)\n}\npub fn show(err: sdk_http_api.Failure) {\n  sdk_http_api.problem(err)\n}\n"
+    "import albedo_sdk/http_api as sdk_http_api\npub fn bad(msg: String) -> sdk_http_api.Failure {\n  sdk_http_api.invalid(msg)\n}\npub fn show(err: sdk_http_api.Failure) {\n  sdk_http_api.fail(err)\n}\n"
   let unrelated_module =
     "import albedo/observation/events as view\nimport other.{Failure}\npub fn make() {\n  #(view.Failure(None, view.SessionError, \"x\"), Failure(\"y\"))\n}\n"
   let unrelated_same_alias =

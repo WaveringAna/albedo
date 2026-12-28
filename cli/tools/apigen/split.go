@@ -23,6 +23,7 @@ const (
 	sectionSessionsHistory = "api_sessions_history.gen.go"
 	sectionTransfers       = "api_transfers.gen.go"
 	sectionProviders       = "api_providers.gen.go"
+	sectionProxyResponses  = "api_proxy_responses.gen.go"
 	sectionIntegrations    = "api_integrations.gen.go"
 	sectionWorkflow        = "api_workflow.gen.go"
 	sectionExtensions      = "api_extensions.gen.go"
@@ -36,6 +37,7 @@ var protocolSections = []string{
 	sectionSessionsHistory,
 	sectionTransfers,
 	sectionProviders,
+	sectionProxyResponses,
 	sectionIntegrations,
 	sectionWorkflow,
 	sectionExtensions,
@@ -216,7 +218,21 @@ func ownerSection(sections map[string]bool) string {
 	if onlySessionSections(sections) {
 		return sectionSessions
 	}
+	if onlyProxySections(sections) {
+		return sectionProviders
+	}
 	return sectionCore
+}
+
+func onlyProxySections(sections map[string]bool) bool {
+	for section := range sections {
+		switch section {
+		case sectionProviders, sectionProxyResponses:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func onlySessionSections(sections map[string]bool) bool {
@@ -233,6 +249,12 @@ func onlySessionSections(sections map[string]bool) bool {
 func operationSection(tag, path string) string {
 	if tag == "sessions" {
 		return sessionOperationSection(path)
+	}
+	if tag == "proxy" {
+		if strings.Contains(path, "/responses") || strings.Contains(path, "/messages") {
+			return sectionProxyResponses
+		}
+		return sectionProviders
 	}
 	if section, ok := tagSections[tag]; ok {
 		return section
@@ -316,12 +338,29 @@ func splitProtocolSource(protocolDir, source, version string, index sectionIndex
 func classifyDecl(decl ast.Decl, index sectionIndex) string {
 	switch node := decl.(type) {
 	case *ast.FuncDecl:
+		if recv := receiverTypeName(node); recv != "" {
+			return classifyTypeName(recv, index)
+		}
 		return classifyFuncDecl(node.Name.Name, index)
 	case *ast.GenDecl:
 		return classifyGenDecl(node, index)
 	default:
 		return sectionCore
 	}
+}
+
+func receiverTypeName(decl *ast.FuncDecl) string {
+	if decl.Recv == nil || len(decl.Recv.List) == 0 {
+		return ""
+	}
+	expr := decl.Recv.List[0].Type
+	if star, ok := expr.(*ast.StarExpr); ok {
+		expr = star.X
+	}
+	if ident, ok := expr.(*ast.Ident); ok {
+		return ident.Name
+	}
+	return ""
 }
 
 func classifyFuncDecl(name string, index sectionIndex) string {
@@ -343,13 +382,11 @@ func extractRequestOpName(funcName string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	if opName, found := strings.CutSuffix(rest, "Request"); found {
-		return opName, opName != ""
+	opName, ok := strings.CutSuffix(rest, "Request")
+	if !ok || opName == "" {
+		return "", false
 	}
-	if idx := strings.LastIndex(rest, "RequestWith"); idx > 0 && strings.HasSuffix(rest, "Body") {
-		return rest[:idx], true
-	}
-	return "", false
+	return opName, true
 }
 
 func classifyGenDecl(decl *ast.GenDecl, index sectionIndex) string {
@@ -360,9 +397,18 @@ func classifyGenDecl(decl *ast.GenDecl, index sectionIndex) string {
 	if !ok {
 		return sectionCore
 	}
-	normalized := normalizeSymbol(spec.Name.Name)
+	return classifyTypeName(spec.Name.Name, index)
+}
+
+func classifyTypeName(name string, index sectionIndex) string {
+	normalized := normalizeSymbol(name)
 	if section, found := index.typeSections[normalized]; found {
 		return section
+	}
+	if parent, _, ok := strings.Cut(name, "_"); ok {
+		if section, found := index.typeSections[normalizeSymbol(parent)]; found {
+			return section
+		}
 	}
 	for _, suffix := range requestBodyTypeSuffixes {
 		if base, trimmed := strings.CutSuffix(normalized, suffix); trimmed {
@@ -594,7 +640,7 @@ func pruneProtocolFiles(protocolDir string, outputs []generatedOutput, check boo
 		if check {
 			return fmt.Errorf("generated API is stale: %s is no longer generated", path)
 		}
-		if err := os.Remove(path); err != nil {
+		if err := os.Remove(path); err != nil { //nolint:gosec // G703: path came from Glob of api_*.gen.go inside protocolDir
 			return err
 		}
 	}

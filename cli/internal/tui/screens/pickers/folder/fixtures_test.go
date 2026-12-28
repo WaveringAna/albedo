@@ -29,8 +29,8 @@ func (f *fakeFolders) List(_ context.Context, p string) (daemon.FolderList, erro
 //nolint:nilnil // nil repo with nil error represents a folder outside any repository
 func (f *fakeFolders) Repo(_ context.Context, _ string) (*daemon.Repo, error) { return nil, nil }
 
-func (f *fakeFolders) Preview(_ context.Context, p string) (daemon.FolderPreview, error) {
-	return daemon.FolderPreview{Path: p}, nil
+func (f *fakeFolders) Preview(_ context.Context, _ string) (daemon.FolderPreview, error) {
+	return daemon.FolderPreview{}, nil
 }
 
 func (f *fakeFolders) Sessions(_ context.Context) ([]daemon.Session, error) {

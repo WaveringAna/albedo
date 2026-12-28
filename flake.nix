@@ -53,6 +53,12 @@
       flake = false;
     };
 
+    # Regenerates packages/albedo_wire from docs/openapi.yaml.
+    gleam-openapi = {
+      url = "git+https://tangled.org/albedo.sh/gleam-openapi?ref=main&rev=172fc92d1ead129d6f631d21fd6f73b84d63335e";
+      flake = false;
+    };
+
     # tg, the Tangled CLI, for the dev shell.
     # A source input built with its own nix/tg.nix: its flake would bring
     # its own development tooling into this lock for one Go binary. Pinned to a

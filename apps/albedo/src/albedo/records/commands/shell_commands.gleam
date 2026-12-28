@@ -18,6 +18,7 @@ import albedo_sdk/input
 import albedo_sdk/letter
 import albedo_sdk/store
 import albedo_sqlite/schema
+import albedo_wire/sessions as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
@@ -58,12 +59,16 @@ pub type Status {
 
 /// The spelling of `status` in storage, on the wire and in the helper's frames.
 pub fn status_name(status: Status) -> String {
+  wire.shell_command_status_to_string(wire_status(status))
+}
+
+fn wire_status(status: Status) -> wire.ShellCommandStatus {
   case status {
-    Running -> "running"
-    Completed -> "completed"
-    Cancelled -> "cancelled"
-    Failed -> "failed"
-    Interrupted -> "interrupted"
+    Running -> wire.ShellCommandStatusRunning
+    Completed -> wire.ShellCommandStatusCompleted
+    Cancelled -> wire.ShellCommandStatusCancelled
+    Failed -> wire.ShellCommandStatusFailed
+    Interrupted -> wire.ShellCommandStatusInterrupted
   }
 }
 
@@ -86,15 +91,6 @@ pub type Delivery {
   /// A rewind cut the transcript row it was attached to.
   Detached
   Unknown
-}
-
-fn delivery_name(delivery: Delivery) -> String {
-  case delivery {
-    Pending -> "pending"
-    Delivered -> "delivered"
-    Detached -> "detached"
-    Unknown -> "unknown"
-  }
 }
 
 fn delivery_decoder() -> decode.Decoder(Delivery) {
@@ -705,29 +701,29 @@ fn stored_chunks(
   Ok(#(bytes, start))
 }
 
-pub fn encode(c: Command) -> json.Json {
-  json.object([
-    #("id", json.string(c.id)),
-    #("command", json.string(c.command)),
-    #("status", json.string(status_name(c.status))),
-    #("exit_code", json.nullable(c.exit_code, json.int)),
-    #("output", json.string(prefix(c.output, wire_preview_limit))),
-    #("output_bytes", json.int(c.output_bytes)),
-    #("model_text_bytes", json.int(c.model_text_bytes)),
-    #("truncated", json.bool(c.truncated)),
-    #("error", json.nullable(c.error, json.string)),
-    #(
-      "history_seq",
-      json.nullable(
-        case c.history_seq {
-          Some(0) -> None
-          other -> other
-        },
-        json.int,
-      ),
-    ),
-    #("delivery", json.string(delivery_name(c.delivery))),
-  ])
+/// The bounded preview shared by responses, session events and history.
+pub fn to_wire(c: Command) -> wire.ShellCommand {
+  wire.ShellCommand(
+    id: c.id,
+    command: c.command,
+    status: wire_status(c.status),
+    exit_code: c.exit_code,
+    output: prefix(c.output, wire_preview_limit),
+    output_bytes: c.output_bytes,
+    model_text_bytes: c.model_text_bytes,
+    truncated: c.truncated,
+    error: c.error,
+    history_seq: case c.history_seq {
+      Some(0) -> None
+      other -> other
+    },
+    delivery: case c.delivery {
+      Unknown -> wire.ShellCommandDeliveryUnknown
+      Pending -> wire.ShellCommandDeliveryPending
+      Delivered -> wire.ShellCommandDeliveryDelivered
+      Detached -> wire.ShellCommandDeliveryDetached
+    },
+  )
 }
 
 /// A finished command's receipt as its session reads it: the person's own

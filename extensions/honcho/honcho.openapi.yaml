@@ -1,0 +1,293 @@
+openapi: 3.1.0
+info:
+  title: Honcho v3 messages and recall
+  version: '3'
+  description: >-
+    The request shapes Albedo sends and the response fields it consumes. Honcho
+    may return additional fields in any response.
+security:
+  - Bearer: []
+paths:
+  /v3/workspaces:
+    post:
+      operationId: ensureWorkspace
+      tags: [v3]
+      requestBody:
+        $ref: '#/components/requestBodies/ResourceIdentity'
+      responses:
+        '2XX':
+          $ref: '#/components/responses/ResourceIdentity'
+  /v3/workspaces/{workspace_id}/peers:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      operationId: ensurePeer
+      tags: [v3]
+      requestBody:
+        $ref: '#/components/requestBodies/ResourceIdentity'
+      responses:
+        '2XX':
+          $ref: '#/components/responses/ResourceIdentity'
+  /v3/workspaces/{workspace_id}/sessions:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+    post:
+      operationId: ensureSession
+      tags: [v3]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionRequest' }
+      responses:
+        '2XX':
+          $ref: '#/components/responses/ResourceIdentity'
+  /v3/workspaces/{workspace_id}/peers/{peer_id}/representation:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/PeerId'
+    post:
+      operationId: getRepresentation
+      tags: [v3]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RepresentationRequest' }
+      responses:
+        '2XX':
+          description: The human peer representation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Representation' }
+  /v3/workspaces/{workspace_id}/peers/{peer_id}/chat:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/PeerId'
+    post:
+      operationId: chat
+      tags: [v3]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatRequest' }
+      responses:
+        '2XX':
+          description: The chat answer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChatAnswer' }
+  /v3/workspaces/{workspace_id}/sessions/{session_id}/messages:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      operationId: createMessages
+      tags: [v3]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessageBatch' }
+      responses:
+        '2XX':
+          description: Receipts for the submitted messages.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Receipts' }
+  /v3/workspaces/{workspace_id}/sessions/{session_id}/messages/list:
+    parameters:
+      - $ref: '#/components/parameters/WorkspaceId'
+      - $ref: '#/components/parameters/SessionId'
+    post:
+      operationId: listMessages
+      tags: [v3]
+      parameters:
+        - name: size
+          in: query
+          required: true
+          description:
+            Albedo requests two items so it can detect conflicting receipts.
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MessageLookup' }
+      responses:
+        '2XX':
+          description: Matching messages, read as receipts for reconciliation.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReceiptPage' }
+components:
+  securitySchemes:
+    Bearer:
+      type: http
+      scheme: bearer
+  parameters:
+    WorkspaceId:
+      name: workspace_id
+      in: path
+      required: true
+      schema: { type: string }
+    PeerId:
+      name: peer_id
+      in: path
+      required: true
+      schema: { type: string }
+    SessionId:
+      name: session_id
+      in: path
+      required: true
+      schema: { type: string }
+  requestBodies:
+    ResourceIdentity:
+      required: true
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/IdentityRequest' }
+  responses:
+    ResourceIdentity:
+      description: The workspace, peer, or session identity.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Identity' }
+  schemas:
+    IdentityRequest:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id: { type: string }
+    Identity:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+    SessionRequest:
+      type: object
+      additionalProperties: false
+      required: [id, peers]
+      properties:
+        id: { type: string }
+        peers:
+          type: object
+          # The caller encodes memberships in human-then-assistant order.
+          x-gleam-encoded-json: true
+          additionalProperties: { $ref: '#/components/schemas/Membership' }
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [observe_me, joined_at]
+      properties:
+        observe_me: { type: boolean }
+        joined_at: { type: string }
+    RepresentationRequest:
+      type: object
+      additionalProperties: false
+      required: [search_query, max_conclusions]
+      properties:
+        search_query: { type: string }
+        max_conclusions: { type: integer }
+    Representation:
+      type: object
+      required: [representation]
+      properties:
+        representation: { type: string }
+    ChatRequest:
+      type: object
+      additionalProperties: false
+      required: [query, session_id]
+      properties:
+        query: { type: string }
+        session_id: { type: string }
+    ChatAnswer:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string }
+    MessageBatch:
+      type: object
+      additionalProperties: false
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/MessageRequest' }
+    MessageRequest:
+      type: object
+      additionalProperties: false
+      required: [peer_id, content, metadata]
+      properties:
+        created_at: { type: string }
+        configuration: { $ref: '#/components/schemas/MessageConfiguration' }
+        peer_id: { type: string }
+        content: { type: string }
+        metadata: { $ref: '#/components/schemas/SourceKey' }
+    MessageConfiguration:
+      type: object
+      additionalProperties: false
+      required: [reasoning]
+      properties:
+        reasoning: { $ref: '#/components/schemas/Reasoning' }
+    Reasoning:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+    SourceKey:
+      type: object
+      additionalProperties: false
+      required: [albedo_source]
+      properties:
+        albedo_source: { type: string }
+    Receipt:
+      type: object
+      required: [id, metadata]
+      properties:
+        id: { type: string }
+        metadata:
+          type: object
+          required: [albedo_source]
+          properties:
+            albedo_source: { type: string }
+    Receipts:
+      type: array
+      items: { $ref: '#/components/schemas/Receipt' }
+    MessageLookup:
+      type: object
+      additionalProperties: false
+      required: [filters]
+      properties:
+        filters:
+          type: object
+          additionalProperties: false
+          required: [metadata]
+          properties:
+            metadata: { $ref: '#/components/schemas/SourceKey' }
+    ReceiptPage:
+      type: object
+      required: [items]
+      properties:
+        items: { $ref: '#/components/schemas/Receipts' }
+    # Fork copying uses the same endpoint and requires the original message
+    # fields as well. Reconciliation only requires a receipt.
+    CopyPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/CopyMessage' }
+    CopyMessage:
+      allOf:
+        - $ref: '#/components/schemas/Receipt'
+        - type: object
+          required: [peer_id, content, created_at]
+          properties:
+            peer_id: { type: string }
+            content: { type: string }
+            created_at: { type: string }

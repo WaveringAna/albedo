@@ -125,7 +125,7 @@ func init() {
 		}},
 		tuishots.State{Name: "mcp-form-stdio", View: capsShot("mcp", servers, true, nil, stdio...)},
 		tuishots.State{Name: "mcp-form-socket", View: capsShot("mcp", servers, true, nil, socket...)},
-		tuishots.State{Name: "mcp-needs-sign-in", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "needs_sign_in", Reason: "the server asks you to sign in"}), true, nil)},
+		tuishots.State{Name: "mcp-needs-sign-in", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "needs_sign_in", Reason: new("the server asks you to sign in")}), true, nil)},
 		tuishots.State{Name: "mcp-signed-out", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_out"}), true, nil)},
 		tuishots.State{Name: "mcp-failure-text", View: func(w, h int) string {
 			m := capsModel("mcp", w, h, servers, true, nil)
@@ -133,14 +133,14 @@ func init() {
 			return m.View()
 		}},
 		tuishots.State{Name: "mcp-signing-in", View: func(w, h int) string {
-			m := capsModel("mcp", w, h, capsOAuthServers(daemon.MCPAuth{State: "needs_sign_in", Reason: "the server asks you to sign in"}), true, nil, chord('l'))
+			m := capsModel("mcp", w, h, capsOAuthServers(daemon.MCPAuth{State: "needs_sign_in", Reason: new("the server asks you to sign in")}), true, nil, chord('l'))
 			m, _ = m.Update(mcpSignInStartedMsg{Server: "docs", Started: daemon.StartedSignIn{ID: "login-1", URL: "https://auth.docs.example/authorize?response_type=code&client_id=client-1&resource=https%3A%2F%2Fdocs.example%2Fmcp"}})
 			return m.View()
 		}},
-		tuishots.State{Name: "mcp-signed-in", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_in", Account: "ana@example.com", Scope: "read offline_access", Client: "registered", ClientIssuer: "https://auth.docs.example", ExpiresAt: capsExpiry}), true, nil)},
+		tuishots.State{Name: "mcp-signed-in", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_in", Account: new("ana@example.com"), Scope: new("read offline_access"), Client: new("registered"), ClientIssuer: new("https://auth.docs.example"), ExpiresAt: new(capsExpiry.Format(time.RFC3339))}), true, nil)},
 		tuishots.State{Name: "mcp-oauth-off", View: capsShot("mcp", capsOAuthOffServers(), true, nil)},
-		tuishots.State{Name: "mcp-step-up", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_in", Account: "ana@example.com", StepUp: "read offline_access admin", ExpiresAt: capsExpiry}), true, nil)},
-		tuishots.State{Name: "mcp-confirm-sign-out", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_in", Account: "ana@example.com", ExpiresAt: capsExpiry}), true, nil, chord('u'))},
+		tuishots.State{Name: "mcp-step-up", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_in", Account: new("ana@example.com"), StepUp: new("read offline_access admin"), ExpiresAt: new(capsExpiry.Format(time.RFC3339))}), true, nil)},
+		tuishots.State{Name: "mcp-confirm-sign-out", View: capsShot("mcp", capsOAuthServers(daemon.MCPAuth{State: "signed_in", Account: new("ana@example.com"), ExpiresAt: new(capsExpiry.Format(time.RFC3339))}), true, nil, chord('u'))},
 		tuishots.State{Name: "mcp-editor-needs-sign-in", View: capsShot("mcp", editorServers, true, nil, slices.Repeat([]tea.Msg{down}, len(servers))...)},
 		tuishots.State{Name: "mcp-editor-credentials", View: capsShot("mcp", editorServers, true, nil, slices.Repeat([]tea.Msg{down}, len(servers)+1)...)},
 		tuishots.State{Name: "mcp-editor-stdio", View: capsShot("mcp", editorServers, true, nil, slices.Repeat([]tea.Msg{down}, len(servers)+2)...)},
@@ -199,11 +199,11 @@ func capsSkills() []capabilityItem {
 	key := "draft"
 	on, off := true, false
 	return []capabilityItem{
-		{ID: "enable-review", Title: "enable-review", Candidate: daemon.CatalogCandidate{ID: "enable-review", Source: "/work/.agents/skills/enable-review/SKILL.md", Description: new("verify enabling the skills extension"), PreferenceKey: &key, Valid: true, EffectiveEnabled: true, Eligible: true, GlobalPreference: &on}},
-		{ID: "lint-rules", Title: "lint-rules", Candidate: daemon.CatalogCandidate{ID: "lint-rules", Source: "/home/dawn/.agents/skills/lint-rules/SKILL.md", Description: new("house lint rules for go, kept quiet on generated code"), PreferenceKey: &key, Valid: true, GlobalPreference: &on, SessionOverride: &off, Eligible: false}},
-		{ID: "release-notes", Title: "release-notes", Candidate: daemon.CatalogCandidate{ID: "release-notes", Source: "/home/dawn/.agents/skills/release-notes/SKILL.md", Description: new("draft changelog entries from commits"), PreferenceKey: &key, Valid: true, GlobalPreference: &off, SessionOverride: &on, EffectiveEnabled: true, Eligible: true}},
-		{ID: "tangled", Title: "tangled", Candidate: daemon.CatalogCandidate{ID: "tangled", Source: "/home/dawn/.agents/skills/tangled/SKILL.md", Description: new("tg cli for tangled tasks"), PreferenceKey: &key, Valid: true, ShadowedBy: new("tangled-local"), GlobalPreference: &on}},
-		{ID: "broken", Title: "broken", Candidate: daemon.CatalogCandidate{ID: "broken", Source: "/work/.agents/skills/broken/SKILL.md", Description: new("missing frontmatter"), Valid: false, Diagnostic: new("frontmatter has no name")}},
+		{ID: "enable-review", Title: "enable-review", Candidate: daemon.CatalogCandidate{ID: "enable-review", Source: "/work/.agents/skills/enable-review/SKILL.md", Description: "verify enabling the skills extension", PreferenceKey: &key, Valid: true, EffectiveEnabled: true, Eligible: true, GlobalPreference: &on}},
+		{ID: "lint-rules", Title: "lint-rules", Candidate: daemon.CatalogCandidate{ID: "lint-rules", Source: "/home/dawn/.agents/skills/lint-rules/SKILL.md", Description: "house lint rules for go, kept quiet on generated code", PreferenceKey: &key, Valid: true, GlobalPreference: &on, SessionOverride: &off, Eligible: false}},
+		{ID: "release-notes", Title: "release-notes", Candidate: daemon.CatalogCandidate{ID: "release-notes", Source: "/home/dawn/.agents/skills/release-notes/SKILL.md", Description: "draft changelog entries from commits", PreferenceKey: &key, Valid: true, GlobalPreference: &off, SessionOverride: &on, EffectiveEnabled: true, Eligible: true}},
+		{ID: "tangled", Title: "tangled", Candidate: daemon.CatalogCandidate{ID: "tangled", Source: "/home/dawn/.agents/skills/tangled/SKILL.md", Description: "tg cli for tangled tasks", PreferenceKey: &key, Valid: true, ShadowedBy: new("tangled-local"), GlobalPreference: &on}},
+		{ID: "broken", Title: "broken", Candidate: daemon.CatalogCandidate{ID: "broken", Source: "/work/.agents/skills/broken/SKILL.md", Description: "missing frontmatter", Valid: false, Diagnostic: &protocol.SafeReason{Detail: "frontmatter has no name"}}},
 	}
 }
 
@@ -211,8 +211,8 @@ func capsInstructions() []capabilityItem {
 	key := "agents"
 	on := true
 	return []capabilityItem{
-		{ID: "AGENTS.md", Title: "AGENTS.md", Candidate: daemon.CatalogCandidate{ID: "AGENTS.md", Source: "/work/AGENTS.md", Description: new("workspace conventions"), PreferenceKey: &key, Valid: true, GlobalPreference: &on, EffectiveEnabled: true, Eligible: true}},
-		{ID: "CLAUDE.md", Title: "CLAUDE.md", Candidate: daemon.CatalogCandidate{ID: "CLAUDE.md", Source: "/home/dawn/.claude/CLAUDE.md", Description: new("personal notes, shadowed by AGENTS.md"), PreferenceKey: &key, Valid: true, ShadowedBy: new("AGENTS.md")}},
+		{ID: "AGENTS.md", Title: "AGENTS.md", Candidate: daemon.CatalogCandidate{ID: "AGENTS.md", Source: "/work/AGENTS.md", Description: "workspace conventions", PreferenceKey: &key, Valid: true, GlobalPreference: &on, EffectiveEnabled: true, Eligible: true}},
+		{ID: "CLAUDE.md", Title: "CLAUDE.md", Candidate: daemon.CatalogCandidate{ID: "CLAUDE.md", Source: "/home/dawn/.claude/CLAUDE.md", Description: "personal notes, shadowed by AGENTS.md", PreferenceKey: &key, Valid: true, ShadowedBy: new("AGENTS.md")}},
 	}
 }
 

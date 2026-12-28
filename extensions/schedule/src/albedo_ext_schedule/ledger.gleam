@@ -78,7 +78,7 @@ pub fn due(db: storage.Storage, time: Int) -> Result(List(Job), String) {
 }
 
 /// Validate text and repetition, plus a relative delay when supplied.
-pub fn validate(
+fn validate(
   kind: String,
   prompt: String,
   delay: Option(Int),

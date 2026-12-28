@@ -1,3 +1,4 @@
+import albedo_anthropic/generated/protocol as api
 import albedo_model as types
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
@@ -19,11 +20,7 @@ pub fn normalize(schema: Json) -> Json {
       decode.dict(decode.string, decode.dynamic),
     )
   {
-    Error(_) ->
-      json.object([
-        #("type", json.string("object")),
-        #("properties", json.object([])),
-      ])
+    Error(_) -> api.encode_empty_schema(api.EmptySchema(json.object([])))
     Ok(root) -> {
       let keys = ["allOf", "oneOf", "anyOf"]
       case list.any(keys, fn(key) { dict.has_key(root, key) }) {

@@ -10,6 +10,7 @@ import albedo_clock
 import albedo_sdk/store
 import albedo_sqlite
 import albedo_sqlite/generated/sql/schema_sql
+import albedo_wire/storage as wire
 import gleam/bool
 import gleam/dict
 import gleam/int
@@ -20,45 +21,19 @@ import gleam/set
 import gleam/string
 import sqlight
 
-pub type SessionBytes {
-  SessionBytes(
-    id: String,
-    bytes: Int,
-    title: String,
-    workspace: String,
-    created_at: Option(Int),
-    activity_at: Option(Int),
-  )
-}
-
+/// The database half of the report.
 pub type Database {
   Database(
-    sessions: List(SessionBytes),
-    images: Int,
-    free_pages: Int,
-    page_size: Int,
-    page_count: Int,
-    image_count: Int,
+    sessions: wire.StorageSessionPage,
+    images: wire.StorageReportImages,
+    pages: PageTotals,
   )
 }
 
-pub type FileBytes {
-  FileBytes(path: String, bytes: Int)
-}
-
-pub type Filesystem {
-  Filesystem(
-    old_kernels: List(FileBytes),
-    old_backups: List(FileBytes),
-    database: Int,
-    wal: Int,
-    kernels: Int,
-    backups: Int,
-    other: Int,
-    shell_output: Int,
-    recent_backups: Int,
-    recent_backup_count: Int,
-  )
+/// The filesystem half: the database's own files, then the page of files a
+/// cleanup may remove, with the totals of every kind.
+type Filesystem {
+  Filesystem(database: Int, wal: Int, files: wire.StorageFilePage)
 }
 
 /// Filesystem accounting only. This never opens SQLite or follows storage
@@ -103,16 +78,20 @@ fn inspect(home: String, sessions: List(String)) -> Result(Filesystem, String) {
     }),
   )
   Ok(Filesystem(
-    old_kernels: kernels.old,
-    old_backups: backups.old,
     database: database_bytes,
     wal: wal + shm,
-    kernels: kernels.total,
-    backups: backups.total,
-    other: other,
-    shell_output: shell_output,
-    recent_backups: backups.recent_bytes,
-    recent_backup_count: backups.recent_count,
+    files: wire.StorageFilePage(
+      items: list.append(kernels.old, backups.old),
+      next: None,
+      totals: wire.StorageFilePageTotals(
+        kernel_bytes: kernels.total,
+        backup_bytes: backups.total,
+        other_bytes: other,
+        shell_output_bytes: shell_output,
+        recent_backup_bytes: backups.recent_bytes,
+        recent_backup_count: backups.recent_count,
+      ),
+    ),
   ))
 }
 
@@ -124,7 +103,7 @@ type StorageKind {
 type StorageFiles {
   StorageFiles(
     total: Int,
-    old: List(FileBytes),
+    old: List(wire.StorageFile),
     recent_bytes: Int,
     recent_count: Int,
   )
@@ -157,7 +136,7 @@ fn storage_files(
             {
               True, True, _ ->
                 StorageFiles(..files, total:, old: [
-                  FileBytes(path, size),
+                  cleanup_candidate(kind, path, size),
                   ..files.old
                 ])
               True, False, Backup ->
@@ -184,6 +163,25 @@ fn storage_files(
     }),
   )
   StorageFiles(..files, old: list.reverse(files.old))
+}
+
+fn cleanup_candidate(
+  kind: StorageKind,
+  path: String,
+  bytes: Int,
+) -> wire.StorageFile {
+  let #(category, reason) = case kind {
+    Kernel -> #(wire.StorageFileCategoryKernel, "old_kernel")
+    Backup -> #(wire.StorageFileCategoryBackup, "old_backup")
+  }
+  wire.StorageFile(
+    path:,
+    category:,
+    bytes:,
+    modified_at: None,
+    cleanup_candidate: True,
+    cleanup_reason: Some(reason),
+  )
 }
 
 fn originals_bytes(path: String) -> Result(Int, String) {
@@ -295,17 +293,34 @@ fn fail(path: String, reason: String) -> Result(a, String) {
   Error(reason <> ": " <> path)
 }
 
-pub type Observation {
-  Observation(database: Database, files: Filesystem)
-}
-
-pub fn observe(db: store.Store, home: String) -> Result(Observation, String) {
-  use database <- result.try(store.snapshot(db, projection))
-  use files <- result.try(inspect(
-    home,
-    list.map(database.sessions, fn(session) { session.id }),
+/// The whole report, with every session and file on one page. The caller cuts
+/// the pages a client asked for.
+pub fn observe(
+  db: store.Store,
+  home: String,
+) -> Result(wire.StorageReport, String) {
+  use Database(sessions:, images:, pages:) <- result.try(store.snapshot(
+    db,
+    projection,
   ))
-  Ok(Observation(database, files))
+  use found <- result.map(inspect(
+    home,
+    list.map(sessions.items, fn(session) { session.id }),
+  ))
+  wire.StorageReport(
+    database: wire.StorageReportDatabase(
+      main_file_bytes: found.database,
+      wal_bytes: found.wal,
+      page_size_bytes: pages.page_size,
+      page_count: pages.page_count,
+      free_page_count: pages.free_pages,
+      used_bytes: { pages.page_count - pages.free_pages } * pages.page_size,
+    ),
+    sessions:,
+    images:,
+    files: found.files,
+    measured_at: albedo_clock.format_rfc3339(albedo_clock.system_ms()),
+  )
 }
 
 /// The database half of the report, read on `db` in one snapshot.
@@ -328,13 +343,13 @@ pub fn projection(db: sqlight.Connection) -> Result(Database, String) {
   use rows <- result.try(session_bytes_sql.visible_sessions(db:))
   let sessions =
     list.map(rows, fn(row) {
-      SessionBytes(
-        row.id,
-        dict.get(totals, row.id) |> result.unwrap(0),
-        row.title,
-        row.workspace,
-        row.created_at,
-        row.activity_at,
+      wire.StorageSession(
+        id: row.id,
+        title: row.title,
+        workspace: row.workspace,
+        created_at: option.map(row.created_at, albedo_clock.format_rfc3339),
+        activity_at: option.map(row.activity_at, albedo_clock.format_rfc3339),
+        estimated_content_bytes: dict.get(totals, row.id) |> result.unwrap(0),
       )
     })
   use #(images, pages) <- result.try(database_totals(
@@ -342,12 +357,19 @@ pub fn projection(db: sqlight.Connection) -> Result(Database, String) {
     list.contains(tables, "images"),
   ))
   Ok(Database(
-    sessions:,
-    images: images.bytes,
-    free_pages: pages.free_pages,
-    page_size: pages.page_size,
-    page_count: pages.page_count,
-    image_count: images.image_count,
+    sessions: wire.StorageSessionPage(
+      items: sessions,
+      next: None,
+      total_count: list.length(sessions),
+      total_estimated_content_bytes: list.fold(sessions, 0, fn(sum, session) {
+        sum + session.estimated_content_bytes
+      }),
+    ),
+    images: wire.StorageReportImages(
+      count: images.image_count,
+      bytes: images.bytes,
+    ),
+    pages:,
   ))
 }
 

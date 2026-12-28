@@ -3,6 +3,7 @@ import albedo_sdk/links
 import albedo_sdk/storage
 import albedo_sdk/worktree.{type Origins}
 import albedo_sqlite
+import albedo_wire/work as wire
 import gleam/bool
 import gleam/json
 import gleam/list
@@ -11,20 +12,12 @@ import gleam/result
 import gleam/string
 import sqlight
 
-pub type Status {
-  Open
-  Active
-  Blocked
-  Done
-  Cancelled
-}
-
 pub type Item {
   Item(
     id: Int,
     title: String,
     notes: String,
-    status: Status,
+    status: wire.WorkItemStatus,
     parent: Option(Int),
     session: Option(String),
     run: Option(String),
@@ -45,7 +38,7 @@ pub type Error {
 
 fn item_from_row(row: ledger_sql.ItemRow) -> Result(Item, String) {
   use status <- result.try(
-    parse_status(row.status)
+    wire.work_item_status_from_string(row.status)
     |> result.replace_error("invalid stored status"),
   )
   Ok(Item(
@@ -90,32 +83,6 @@ fn valid_cwd(cwd: String) -> Result(Nil, Error) {
     return: Error(Invalid("reserved or empty cwd")),
   )
   Ok(Nil)
-}
-
-pub fn status_name(status: Status) -> String {
-  case status {
-    Open -> "open"
-    Active -> "active"
-    Blocked -> "blocked"
-    Done -> "done"
-    Cancelled -> "cancelled"
-  }
-}
-
-pub fn parse_status(name: String) -> Result(Status, Error) {
-  case name {
-    "open" -> Ok(Open)
-    "active" -> Ok(Active)
-    "blocked" -> Ok(Blocked)
-    "done" -> Ok(Done)
-    "cancelled" -> Ok(Cancelled)
-    _ ->
-      Error(Invalid(
-        "unknown work status "
-        <> name
-        <> "; use open, active, blocked, done, or cancelled",
-      ))
-  }
 }
 
 fn encode_workspaces(workspaces: List(String)) -> String {
@@ -243,7 +210,7 @@ pub fn update(
           db: db,
           title: item.title,
           notes: item.notes,
-          status: status_name(item.status),
+          status: wire.work_item_status_to_string(item.status),
           session: item.session,
           run: item.run,
           workspace: current.workspace,
@@ -317,7 +284,7 @@ pub fn to_json(item: Item) -> json.Json {
     #("id", json.int(item.id)),
     #("title", json.string(item.title)),
     #("notes", json.string(item.notes)),
-    #("status", json.string(status_name(item.status))),
+    #("status", wire.encode_work_item_status(item.status)),
     #("parent", json.nullable(item.parent, json.int)),
     #("session", json.nullable(item.session, json.string)),
     #("run", json.nullable(item.run, json.string)),

@@ -16,6 +16,7 @@ import albedo_lint/ownership/runtime_ffi_owners_test
 import albedo_lint/ownership/runtime_primitives_owner_test
 import albedo_lint/quality/complexity_test
 import albedo_lint/quality/http_json_object_test
+import albedo_lint/quality/http_manual_decoder_test
 import albedo_lint/quality/nolint_reason_test
 import albedo_lint/quality/profile_parity_test
 import albedo_lint/quality/refusal_owner_test
@@ -54,6 +55,7 @@ pub fn main() -> Nil {
   token_estimates_test.run(root <> "/token_estimates_test")
   file_owner_test.run(root <> "/file_owner_test")
   http_json_object_test.run(root <> "/http_json_object_test")
+  http_manual_decoder_test.run(root <> "/http_manual_decoder_test")
   logging_owner_test.run(root <> "/logging_owner_test")
   os_base64_owner_test.run(root <> "/os_base64_owner_test")
   process_kill_test.run(root <> "/process_kill_test")

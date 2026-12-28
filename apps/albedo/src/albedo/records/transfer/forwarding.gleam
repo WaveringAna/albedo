@@ -34,7 +34,11 @@ import albedo_sdk/session_info
 import albedo_sdk/settings
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire/transfers as wire
+import albedo_wire_http as http
+import albedo_wire_operations as ops
 import gleam/bool
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -60,24 +64,6 @@ const collect_wait_ms = 300_000
 const batch = 50
 
 const relay_open_ms = 30_000
-
-/// A letter as it crosses between daemons.
-pub type Wire {
-  Wire(
-    id: String,
-    recipient: String,
-    sender: String,
-    sender_name: String,
-    kind: String,
-    body: String,
-  )
-}
-
-/// What the admitting daemon says of one letter: taken (`error` None), to
-/// send again later (`retry`, a full inbox), or refused for good.
-pub type Ack {
-  Ack(id: String, error: Option(String), retry: Bool)
-}
 
 // ---- sending ----------------------------------------------------------------
 
@@ -112,7 +98,7 @@ pub fn send(
             body,
           ))
           use _ <- result.try(settle(db, letter.id))
-          use _ <- result.try(queue(db, wire(letter, from), peer, host))
+          use _ <- result.try(queue(db, outgoing(letter, from), peer, host))
           wake(db, peer)
           receipt(db, letter.id, address)
         }
@@ -120,7 +106,7 @@ pub fn send(
     identity.There(address, peer, host) -> {
       use _ <- result.try(mail.check(body, Some(from), address.session))
       let letter =
-        Wire(
+        wire.ForwardedLetter(
           mail.new_id(),
           address.session,
           from,
@@ -160,7 +146,7 @@ pub fn forward(db: store.Store, letter: mail_value.Letter) -> Bool {
     True, Some(sender) ->
       case moved_to(db, sender), moved_to(db, letter.recipient) {
         None, Some(#(peer, host)) ->
-          case queue(db, wire(letter, sender), peer, host) {
+          case queue(db, outgoing(letter, sender), peer, host) {
             Ok(_) -> {
               wake(db, peer)
               True
@@ -176,8 +162,8 @@ pub fn forward(db: store.Store, letter: mail_value.Letter) -> Bool {
   }
 }
 
-fn wire(letter: mail_value.Letter, sender: String) -> Wire {
-  Wire(
+fn outgoing(letter: mail_value.Letter, sender: String) -> wire.ForwardedLetter {
+  wire.ForwardedLetter(
     letter.id,
     letter.recipient,
     sender,
@@ -218,7 +204,7 @@ fn settle(db: store.Store, id: String) -> Result(Nil, String) {
 
 fn queue(
   db: store.Store,
-  letter: Wire,
+  letter: wire.ForwardedLetter,
   peer: String,
   host: String,
 ) -> Result(Nil, String) {
@@ -284,23 +270,21 @@ fn pusher(
         })
         relays.call_json(
           relay,
-          "POST",
-          "/mail/forwarded",
-          json.to_string(
-            json.object([
-              #(
-                "origin",
-                json.string(
-                  transfer_files.identity(settings.home()) |> result.unwrap(""),
-                ),
-              ),
-              #("host", json.string(hostname())),
-              #("letters", json.array(letters, wire_json)),
-            ]),
-          ),
-          decode.field("acks", decode.list(ack_decoder()), decode.success),
+          ops.op_admit_forwarded_mail,
+          [],
+          wire.encode_admit_forwarded_mail_request(
+            wire.AdmitForwardedMailRequest(
+              origin: transfer_files.identity(settings.home())
+                |> result.unwrap(""),
+              host: hostname(),
+              letters:,
+            ),
+          )
+            |> http.json_body,
+          relays.call_ms,
+          with_legacy_acks(wire.admit_forwarded_mail_response200_decoder()),
         )
-        |> result.map(fn(acks) { #(relay, acks) })
+        |> result.map(fn(reply) { #(relay, reply.acks) })
         |> result.map_error(fn(trouble) {
           relays.close(relay)
           trouble
@@ -329,12 +313,40 @@ fn close(relay: Option(relays.Relay)) -> Nil {
   }
 }
 
+/// Older peers left out retry for a terminal acknowledgement. Repair only
+/// that omission and let the same schema check the rest of either envelope.
+pub fn with_legacy_acks(decoder: decode.Decoder(a)) -> decode.Decoder(a) {
+  let fields = decode.dict(decode.dynamic, decode.dynamic)
+  let previous = {
+    use envelope <- decode.then(fields)
+    use acks <- decode.field("acks", decode.list(fields))
+    let key = dynamic.string("retry")
+    let updated =
+      list.map(acks, fn(ack) {
+        let values = case dict.has_key(ack, key) {
+          True -> ack
+          False -> dict.insert(ack, key, dynamic.bool(False))
+        }
+        dynamic.properties(dict.to_list(values))
+      })
+    let raw =
+      dict.insert(envelope, dynamic.string("acks"), dynamic.list(updated))
+      |> dict.to_list
+      |> dynamic.properties
+    case decode.run(raw, decoder) {
+      Ok(value) -> decode.success(value)
+      Error(_) -> decoder
+    }
+  }
+  decode.one_of(decoder, [previous])
+}
+
 /// Settles what the other daemon said of each letter sent from here.
 fn settle_acks(
   db: store.Store,
   peer: String,
-  letters: List(Wire),
-  acks: List(Ack),
+  letters: List(wire.ForwardedLetter),
+  acks: List(wire.ForwardedAck),
 ) -> Nil {
   list.each(acks, fn(ack) {
     case ack.error, ack.retry {
@@ -351,7 +363,8 @@ fn settle_acks(
       Some(_), True -> Nil
       Some(reason), False ->
         case list.find(letters, fn(letter) { letter.id == ack.id }) {
-          Ok(letter) -> bounce(db, peer, letter, reason)
+          Ok(letter) ->
+            bounce(db, peer, letter.id, letter.sender, letter.recipient, reason)
           Error(_) -> Nil
         }
     }
@@ -363,24 +376,25 @@ fn waiting(
   db: store.Store,
   direction: String,
   peer: String,
-) -> Result(List(Wire), String) {
-  store.reading(db, fn(connection) {
-    forwarding_sql.waiting(
-      db: connection,
-      direction: direction,
+) -> Result(List(wire.ForwardedLetter), String) {
+  use rows <- result.map(
+    store.reading(db, forwarding_sql.waiting(
+      db: _,
+      direction:,
       param: peer,
       param_2: batch,
-    )
-    |> result.map(
-      list.map(_, fn(row) {
-        let id = row.id
-        let recipient = row.recipient
-        let sender = row.sender
-        let sender_name = row.sender_name
-        let kind = row.kind
-        let body = row.body
-        Wire(id, recipient, sender, sender_name, kind, body)
-      }),
+    )),
+  )
+  // Keep legacy and future names intact here. Admission on the peer
+  // answers each letter separately, so one unknown kind cannot stall a page.
+  list.map(rows, fn(row) {
+    wire.ForwardedLetter(
+      id: row.id,
+      recipient: row.recipient,
+      sender: row.sender,
+      sender_name: row.sender_name,
+      kind: row.kind,
+      body: row.body,
     )
   })
 }
@@ -430,15 +444,6 @@ pub fn bounce_expired(db: store.Store, now: Int) -> Nil {
     ))
     |> result.unwrap([])
   list.each(expired, fn(row) {
-    let letter =
-      Wire(
-        row.id,
-        row.recipient,
-        row.sender,
-        row.sender_name,
-        row.kind,
-        row.body,
-      )
     let peer = row.peer
     let host = row.host
     let direction = row.direction
@@ -446,40 +451,47 @@ pub fn bounce_expired(db: store.Store, now: Int) -> Nil {
       "push" -> host <> " was out of reach for a day"
       _ -> host <> " did not collect it for a day"
     }
-    bounce(db, peer, letter, reason)
+    bounce(db, peer, row.id, row.sender, row.recipient, reason)
   })
 }
 
 /// Writes back to a letter's sender that it was not delivered, from its
 /// recipient, and marks it bounced. Written after the letter, it answers an
 /// open request.
-fn bounce(db: store.Store, peer: String, letter: Wire, reason: String) -> Nil {
+fn bounce(
+  db: store.Store,
+  peer: String,
+  id: String,
+  sender: String,
+  recipient: String,
+  reason: String,
+) -> Nil {
   let marked =
     store.query(db, fn(connection) {
       forwarding_sql.bounce(
         db: connection,
         bounced_at: Some(albedo_clock.system_ms()),
         last_error: Some(reason),
-        id: letter.id,
+        id:,
       )
     })
   case marked {
     Ok([host]) -> {
-      let name = recipient_name(db, letter)
+      let name = recipient_name(db, sender, recipient)
       let body =
         "not delivered: "
         <> name
         <> " on "
         <> host
         <> " ("
-        <> letter.recipient
+        <> recipient
         <> "): "
         <> reason
       let back =
-        Wire(
+        wire.ForwardedLetter(
           mail.new_id(),
-          letter.sender,
-          letter.recipient,
+          sender,
+          recipient,
           name,
           mail_value.kind_name(mail_value.Message),
           body,
@@ -487,9 +499,7 @@ fn bounce(db: store.Store, peer: String, letter: Wire, reason: String) -> Nil {
       case admit_here(db, peer, host, back) {
         Ok(_) -> Nil
         Error(_) ->
-          env_log.warning(
-            "forwarding: bounce not written back to " <> letter.sender,
-          )
+          env_log.warning("forwarding: bounce not written back to " <> sender)
       }
     }
     Ok(_) -> Nil
@@ -499,17 +509,21 @@ fn bounce(db: store.Store, peer: String, letter: Wire, reason: String) -> Nil {
 }
 
 /// How the sender knows the recipient of a letter that bounced.
-fn recipient_name(db: store.Store, letter: Wire) -> String {
+fn recipient_name(
+  db: store.Store,
+  sender: String,
+  recipient: String,
+) -> String {
   case
     family.remote(
       storage.host(db),
-      letter.sender,
-      letter.recipient,
+      sender,
+      recipient,
       daemon_family.correspondents(db),
     )
   {
     Ok(Some(stub)) -> stub.name
-    _ -> family.name_of(storage.host(db), letter.recipient)
+    _ -> family.name_of(storage.host(db), recipient)
   }
 }
 
@@ -521,13 +535,15 @@ pub fn admit(
   db: store.Store,
   peer: String,
   host: String,
-  letters: List(Wire),
-) -> List(Ack) {
+  letters: List(wire.ForwardedLetter),
+) -> List(wire.ForwardedAck) {
   list.map(letters, fn(letter) {
     case admit_here(db, peer, host, letter) {
-      Ok(_) -> Ack(letter.id, None, False)
-      Error(Full) -> Ack(letter.id, Some("recipient's inbox is full"), True)
-      Error(Refused(reason)) -> Ack(letter.id, Some(reason), False)
+      Ok(_) -> wire.ForwardedAck(letter.id, None, False)
+      Error(Full) ->
+        wire.ForwardedAck(letter.id, Some("recipient's inbox is full"), True)
+      Error(Refused(reason)) ->
+        wire.ForwardedAck(letter.id, Some(reason), False)
     }
   })
 }
@@ -541,7 +557,7 @@ fn admit_here(
   db: store.Store,
   peer: String,
   host: String,
-  letter: Wire,
+  letter: wire.ForwardedLetter,
 ) -> Result(Nil, Admission) {
   use kind <- result.try(
     mail_value.parse_kind(letter.kind)
@@ -611,7 +627,7 @@ fn insert_forwarded_in(
   connection: sqlight.Connection,
   stored: mail_value.Letter,
   local: Bool,
-  letter: Wire,
+  letter: wire.ForwardedLetter,
   peer: String,
   host: String,
 ) -> Result(Bool, String) {
@@ -639,9 +655,9 @@ pub fn collect(
   db: store.Store,
   peer: String,
   host: String,
-  acks: List(Ack),
+  acks: List(wire.ForwardedAck),
   wait_ms: Int,
-) -> Result(List(Wire), String) {
+) -> Result(List(wire.ForwardedLetter), String) {
   use sent <- result.try(waiting(db, "pull", peer))
   settle_acks(db, peer, sent, acks)
   use _ <- result.try({
@@ -689,7 +705,7 @@ fn collector(
   peer: String,
   related: fn() -> Bool,
   relay: Option(relays.Relay),
-  acks: List(Ack),
+  acks: List(wire.ForwardedAck),
   attempt: Int,
 ) -> Nil {
   use <- guard_related(related, relay)
@@ -699,27 +715,23 @@ fn collector(
       Some(relay) -> Ok(relay)
       None -> relays.reach(peer, ssh.boot_wait_ms, relay_open_ms)
     })
-    relays.call_json_within(
+    relays.call_json(
       relay,
-      "POST",
-      "/mail/forwarded/collect",
-      json.to_string(
-        json.object([
-          #(
-            "origin",
-            json.string(
-              transfer_files.identity(settings.home()) |> result.unwrap(""),
-            ),
-          ),
-          #("host", json.string(hostname())),
-          #("acks", json.array(acks, ack_json)),
-          #("wait_ms", json.int(wait)),
-        ]),
-      ),
-      decode.field("letters", decode.list(wire_decoder()), decode.success),
+      ops.op_collect_forwarded_mail,
+      [],
+      wire.encode_collect_forwarded_mail_request(
+        wire.CollectForwardedMailRequest(
+          origin: transfer_files.identity(settings.home()) |> result.unwrap(""),
+          host: hostname(),
+          acks:,
+          wait_ms: wait,
+        ),
+      )
+        |> http.json_body,
       wait + 60_000,
+      wire.collect_forwarded_mail_response200_decoder(),
     )
-    |> result.map(fn(letters) { #(relay, letters) })
+    |> result.map(fn(reply) { #(relay, reply.letters) })
     |> result.map_error(fn(trouble) {
       relays.close(relay)
       trouble
@@ -746,48 +758,6 @@ fn guard_related(
     True -> next()
     False -> close(relay)
   }
-}
-
-// ---- wire -------------------------------------------------------------------
-
-fn wire_json(letter: Wire) -> json.Json {
-  json.object([
-    #("id", json.string(letter.id)),
-    #("recipient", json.string(letter.recipient)),
-    #("sender", json.string(letter.sender)),
-    #("sender_name", json.string(letter.sender_name)),
-    #("kind", json.string(letter.kind)),
-    #("body", json.string(letter.body)),
-  ])
-}
-
-pub fn wire_decoder() -> decode.Decoder(Wire) {
-  use id <- decode.field("id", decode.string)
-  use recipient <- decode.field("recipient", decode.string)
-  use sender <- decode.field("sender", decode.string)
-  use sender_name <- decode.field("sender_name", decode.string)
-  use kind <- decode.field("kind", decode.string)
-  use body <- decode.field("body", decode.string)
-  decode.success(Wire(id, recipient, sender, sender_name, kind, body))
-}
-
-pub fn ack_json(ack: Ack) -> json.Json {
-  json.object([
-    #("id", json.string(ack.id)),
-    #("error", json.nullable(ack.error, json.string)),
-    #("retry", json.bool(ack.retry)),
-  ])
-}
-
-pub fn ack_decoder() -> decode.Decoder(Ack) {
-  use id <- decode.field("id", decode.string)
-  use error <- decode.field("error", decode.optional(decode.string))
-  use retry <- decode.optional_field("retry", False, decode.bool)
-  decode.success(Ack(id, error, retry))
-}
-
-pub fn wires_json(letters: List(Wire)) -> json.Json {
-  json.array(letters, wire_json)
 }
 
 // ---- this daemon ------------------------------------------------------------

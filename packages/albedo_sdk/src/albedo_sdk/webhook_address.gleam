@@ -3,6 +3,7 @@
 //// `extension.Daemon.intake_port` and `extension.Preparation.intake_port`, a
 //// function that reads the current port, so a stopped intake shows no url.
 
+import albedo_wire_router as router
 import gleam/int
 
 /// The url a sender posts `hook`'s deliveries to on `port`.
@@ -26,5 +27,5 @@ pub fn address(port: Result(Int, Nil), hook: String) -> String {
 /// Build the intake path for an existing hook ID. This neither validates
 /// nor URL-encodes the ID and does not register a hook.
 pub fn delivery_path(hook: String) -> String {
-  "/extensions/webhooks/hooks/" <> hook <> "/deliveries"
+  router.path(router.DeliverWebhook(hook))
 }

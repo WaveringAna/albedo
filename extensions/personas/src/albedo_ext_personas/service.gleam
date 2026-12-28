@@ -4,19 +4,19 @@ import albedo_ext_personas/parser
 import albedo_ext_personas/reload
 import albedo_sdk/compaction_prompt
 import albedo_sdk/extension
-import albedo_sdk/http_api.{Lit, Param} as api
+import albedo_sdk/http_api as api
 import albedo_sdk/personas
 import albedo_sdk/storage as store
 import albedo_web/etag
-import gleam/dynamic/decode
-import gleam/http.{Delete, Get, Post, Put}
+import albedo_wire/personas as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/http/request
 import gleam/http/response
 import gleam/json
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{type Option, None, Some}
 import gleam/result
-import gleam/string
 import gleam/uri
 import mist
 
@@ -33,112 +33,49 @@ fn validator(d: personas.Definition) -> String {
 }
 
 fn detail(d: personas.Definition) -> response.Response(mist.ResponseData) {
-  api.reply(200, personas.encode(d))
-  |> response.set_header("etag", validator(d))
+  let encoded = json.to_string(personas.encode(d))
+  api.raw(200, encoded)
+  |> response.set_header("etag", etag.strong(encoded))
 }
 
-fn scope(query: List(#(String, String))) -> Result(String, api.Failure) {
-  use workspace <- result.try(
-    list.key_find(query, "workspace")
-    |> result.replace_error(api.invalid("workspace is required")),
-  )
-  case string.code_unit_size(workspace) <= 4096 {
-    True -> Ok(workspace)
-    False -> Error(api.invalid("workspace exceeds limit"))
-  }
+pub fn routes() -> api.Routes(extension.Daemon) {
+  api.Routes("personas", fn(daemon, req, route, matched) {
+    case route {
+      router.ReloadPersonas -> handle_reload(daemon, matched)
+      router.ListPersonas -> handle_list_items(daemon, matched)
+      router.GetPersona(id) -> {
+        use query <- result.try(api.decode_query(
+          matched,
+          params.decode_get_persona_query,
+        ))
+        read_item(daemon, id, query.workspace) |> result.map(detail)
+      }
+      router.ExportPersona(id) -> {
+        use query <- result.try(api.decode_query(
+          matched,
+          params.decode_export_persona_query,
+        ))
+        read_item(daemon, id, query.workspace) |> result.map(export_item)
+      }
+      router.ImportPersona -> handle_import(daemon, req, matched)
+      router.PreviewPersona(id) -> handle_preview_item(daemon, req, id, matched)
+      router.SavePersona(id) -> handle_put_item(daemon, req, id, matched)
+      router.DeletePersona(id) -> handle_delete_item(daemon, req, id, matched)
+      _ -> Error(api.not_found())
+    }
+  })
 }
 
-pub fn routes(daemon: extension.Daemon) -> List(api.Route(extension.Daemon)) {
-  let _daemon = daemon
-  [
-    api.Route(
-      Post,
-      [Lit("reload")],
-      api.JsonRepresentation,
-      api.Query([]),
-      api.JsonBody,
-      handle_reload,
-    ),
-    api.Route(
-      Get,
-      [Lit("items")],
-      api.JsonRepresentation,
-      api.Query(["workspace"]),
-      api.EmptyBody,
-      handle_list_items,
-    ),
-    api.Route(
-      Get,
-      [Lit("items"), Param],
-      api.JsonRepresentation,
-      api.Query(["workspace"]),
-      api.EmptyBody,
-      handle_get_item,
-    ),
-    api.Route(
-      Get,
-      [Lit("items"), Param, Lit("export")],
-      api.JsonRepresentation,
-      api.Query(["workspace"]),
-      api.EmptyBody,
-      handle_export_item,
-    ),
-    api.Route(
-      Post,
-      [Lit("import")],
-      api.JsonRepresentation,
-      api.Query([]),
-      api.JsonBody,
-      handle_import,
-    ),
-    api.Route(
-      Post,
-      [Lit("items"), Param, Lit("preview")],
-      api.JsonRepresentation,
-      api.Query([]),
-      api.JsonBody,
-      handle_preview_item,
-    ),
-    api.Route(
-      Put,
-      [Lit("items"), Param],
-      api.JsonRepresentation,
-      api.Query([]),
-      api.JsonBody,
-      handle_put_item,
-    ),
-    api.Route(
-      Delete,
-      [Lit("items"), Param],
-      api.JsonRepresentation,
-      api.Query(["workspace"]),
-      api.EmptyBody,
-      handle_delete_item,
-    ),
-  ]
-}
-
-fn single_param(matched: api.Matched) -> Result(String, api.Failure) {
-  case matched.params {
-    [id] -> Ok(id)
-    _ -> Error(api.Failure(404, "not_found", "persona resource not found"))
-  }
-}
-
-fn item_url(id: String, workspace: String) -> String {
-  let base = "/extensions/personas/items/" <> uri.percent_encode(id)
+fn scoped_url(route: router.Route, workspace: String) -> String {
+  let base = router.path(route)
   case workspace {
     "" -> base
     _ -> base <> "?workspace=" <> uri.percent_encode(workspace)
   }
 }
 
-fn list_url(workspace: String) -> String {
-  case workspace {
-    "" -> "/extensions/personas/items"
-    _ ->
-      "/extensions/personas/items?workspace=" <> uri.percent_encode(workspace)
-  }
+fn item_url(id: String, workspace: String) -> String {
+  scoped_url(router.GetPersona(uri.percent_encode(id)), workspace)
 }
 
 fn emit_item_invalidation(
@@ -149,9 +86,9 @@ fn emit_item_invalidation(
   daemon.invalidate(
     list.unique([
       item_url(id, workspace),
-      "/extensions/personas/items/" <> uri.percent_encode(id),
-      list_url(workspace),
-      "/extensions/personas/items",
+      item_url(id, ""),
+      scoped_url(router.ListPersonas, workspace),
+      router.path(router.ListPersonas),
     ]),
     [],
     True,
@@ -160,15 +97,13 @@ fn emit_item_invalidation(
 
 fn handle_reload(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use workspace <- result.try(
-    api.matched_body(matched, ["workspace"], {
-      use workspace <- decode.field("workspace", decode.string)
-      decode.success(workspace)
-    }),
-  )
+  use input <- result.try(api.matched_schema(
+    matched,
+    wire.persona_reload_request_decoder(),
+  ))
+  let workspace = input.workspace
   use outcome <- result.try(
     reload.run(daemon.storage, daemon.home, workspace)
     |> result.map_error(failure),
@@ -179,48 +114,43 @@ fn handle_reload(
       let urls =
         list.flatten([
           list.map(imported, fn(item) { item_url(item.id, item.workspace) }),
+          list.map(imported, fn(item) { item_url(item.id, "") }),
           list.map(imported, fn(item) {
-            "/extensions/personas/items/" <> uri.percent_encode(item.id)
+            scoped_url(router.ListPersonas, item.workspace)
           }),
-          list.map(imported, fn(item) { list_url(item.workspace) }),
-          [list_url(workspace), "/extensions/personas/items"],
+          [
+            scoped_url(router.ListPersonas, workspace),
+            router.path(router.ListPersonas),
+          ],
         ])
         |> list.unique
       daemon.invalidate(urls, [], True)
     }
   }
-  let conflicts =
-    json.array(outcome.conflicts, fn(item) {
-      json.object([
-        #("id", json.string(item.id)),
-        #("workspace", json.string(item.workspace)),
-        #("message", json.string(item.message)),
-      ])
-    })
-  let errors =
-    json.array(outcome.errors, fn(item) {
-      json.object([
-        #("path", json.string(item.path)),
-        #("message", json.string(item.message)),
-      ])
-    })
   Ok(api.reply(
     200,
-    json.object([
-      #("imported", json.array(outcome.imported, personas.encode_metadata)),
-      #("unchanged", json.array(outcome.unchanged, json.string)),
-      #("conflicts", conflicts),
-      #("errors", errors),
-    ]),
+    wire.encode_persona_reload_result(wire.PersonaReloadResult(
+      imported: list.map(outcome.imported, personas.wire_metadata),
+      unchanged: outcome.unchanged,
+      conflicts: list.map(outcome.conflicts, fn(item) {
+        wire.PersonaReloadConflict(item.id, item.workspace, item.message)
+      }),
+      errors: list.map(outcome.errors, fn(item) {
+        wire.PersonaReloadError(item.path, item.message)
+      }),
+    )),
   ))
 }
 
 fn handle_list_items(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use workspace <- result.try(scope(matched.query))
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_list_personas_query,
+  ))
+  use workspace <- result.try(api.workspace_key(query.workspace))
   use items <- result.try(
     store.snapshot(daemon.storage, fn(db) {
       ledger.list_metadata(db, workspace)
@@ -228,43 +158,31 @@ fn handle_list_items(
     |> result.map_error(failure),
   )
   let body =
-    json.object([#("items", json.array(items, personas.encode_metadata))])
+    wire.encode_persona_page(
+      wire.PersonaPage(list.map(items, personas.wire_metadata)),
+    )
   use _ <- result.try(catalog.budget(body) |> result.map_error(api.invalid))
   Ok(api.reply(200, body))
 }
 
-fn handle_get_item(
+fn read_item(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
-) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(single_param(matched))
-  use workspace <- result.try(scope(matched.query))
-  use d <- result.try(
-    store.snapshot(daemon.storage, fn(db) { ledger.get(db, workspace, id) })
-    |> result.map_error(failure),
-  )
-  Ok(detail(d))
+  id: String,
+  workspace: String,
+) -> Result(personas.Definition, api.Failure) {
+  use workspace <- result.try(api.workspace_key(workspace))
+  store.snapshot(daemon.storage, fn(db) { ledger.get(db, workspace, id) })
+  |> result.map_error(failure)
 }
 
-fn handle_export_item(
-  daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
-) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(single_param(matched))
-  use workspace <- result.try(scope(matched.query))
-  use d <- result.try(
-    store.snapshot(daemon.storage, fn(db) { ledger.get(db, workspace, id) })
-    |> result.map_error(failure),
-  )
-  Ok(api.reply(
+fn export_item(d: personas.Definition) -> response.Response(mist.ResponseData) {
+  api.reply(
     200,
-    json.object([
-      #("filename", json.string(d.id <> ".md")),
-      #("content", json.string(parser.export(d))),
-    ]),
-  ))
+    wire.encode_persona_export(wire.PersonaExport(
+      d.id <> ".md",
+      parser.export(d),
+    )),
+  )
 }
 
 fn handle_import(
@@ -272,21 +190,24 @@ fn handle_import(
   req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use input <- result.try(
-    api.matched_body(matched, ["workspace", "path"], {
-      use workspace <- decode.field("workspace", decode.string)
-      use path <- decode.field("path", decode.string)
-      decode.success(#(workspace, path))
-    }),
-  )
+  use input <- result.try(api.matched_schema(
+    matched,
+    wire.persona_import_decoder(),
+  ))
   use d <- result.try(
-    parser.load(daemon.home, input.0, input.1) |> result.map_error(api.invalid),
+    parser.load(daemon.home, input.workspace, input.path)
+    |> result.map_error(api.invalid),
   )
   use _ <- result.try(catalog.validate(d) |> result.map_error(api.invalid))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_import_persona_headers,
+  ))
   use saved <- result.try(
     store.query(daemon.storage, fn(db) {
       use _ <- result.try(import_precondition(
-        req,
+        headers.if_match,
+        headers.if_none_match,
         ledger.head(db, d.workspace, d.id),
       ))
       ledger.import_file(db, d)
@@ -300,13 +221,26 @@ fn handle_import(
 fn handle_preview_item(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
+  id: String,
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(single_param(matched))
   use #(workspace, input) <- result.try(author_input(matched))
   let previous =
     store.snapshot(daemon.storage, fn(db) { ledger.head(db, workspace, id) })
-  use _ <- result.try(preview_precondition(req, previous))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_preview_persona_headers,
+  ))
+  // Preview has no creation mode. Keep refusing conflicting conditionals.
+  let check = case headers.if_match {
+    None -> fn(_) { Ok(Nil) }
+    Some(_) -> {
+      let creation =
+        request.get_header(req, "if-none-match") |> option.from_result
+      import_precondition(headers.if_match, creation, _)
+    }
+  }
+  use _ <- result.try(check(previous))
   use definition <- result.try(resolve_author(
     daemon.home,
     workspace,
@@ -315,26 +249,32 @@ fn handle_preview_item(
     previous,
   ))
   // An observed validator also guards a source-base change during file reads.
-  use _ <- result.try(preview_precondition(
-    req,
-    store.snapshot(daemon.storage, fn(db) { ledger.head(db, workspace, id) }),
-  ))
+  use _ <- result.try(
+    check(
+      store.snapshot(daemon.storage, fn(db) { ledger.head(db, workspace, id) }),
+    ),
+  )
   Ok(api.reply(
     200,
-    json.object([#("instructions", json.string(definition.instructions))]),
+    wire.encode_persona_preview(wire.PersonaPreview(definition.instructions)),
   ))
 }
 
 fn handle_put_item(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
+  id: String,
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(single_param(matched))
   use #(workspace, input) <- result.try(author_input(matched))
   let previous =
     store.snapshot(daemon.storage, fn(db) { ledger.head(db, workspace, id) })
-  use _ <- result.try(import_precondition(req, previous))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_save_persona_headers,
+  ))
+  let check = import_precondition(headers.if_match, headers.if_none_match, _)
+  use _ <- result.try(check(previous))
   use definition <- result.try(resolve_author(
     daemon.home,
     workspace,
@@ -345,7 +285,7 @@ fn handle_put_item(
   use saved <- result.try(
     store.query(daemon.storage, fn(db) {
       let current = ledger.head(db, workspace, id)
-      use _ <- result.try(import_precondition(req, current))
+      use _ <- result.try(check(current))
       case current == previous {
         False ->
           Error(api.Failure(
@@ -364,16 +304,24 @@ fn handle_put_item(
 fn handle_delete_item(
   daemon: extension.Daemon,
   req: request.Request(BitArray),
+  id: String,
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(single_param(matched))
-  use workspace <- result.try(scope(matched.query))
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_delete_persona_query,
+  ))
+  use workspace <- result.try(api.workspace_key(query.workspace))
   use _ <- result.try(
     store.query(daemon.storage, fn(db) {
       use d <- result.try(
         ledger.get_exact(db, workspace, id) |> result.map_error(failure),
       )
-      use _ <- result.try(api.require_match(req, validator(d)))
+      use headers <- result.try(api.decode_headers(
+        req,
+        params.decode_delete_persona_headers,
+      ))
+      use _ <- result.try(api.check_match(headers.if_match, validator(d)))
       ledger.archive(db, workspace, id) |> result.map_error(failure)
     }),
   )
@@ -384,45 +332,30 @@ fn handle_delete_item(
 fn author_input(
   matched: api.Matched,
 ) -> Result(#(String, parser.Edit), api.Failure) {
-  api.matched_body(
+  use input <- result.try(api.matched_schema(
     matched,
-    [
-      "workspace",
-      "name",
-      "description",
-      "model",
-      "effort",
-      "body",
-      "includes",
-      "compaction",
-    ],
-    {
-      use workspace <- decode.field("workspace", decode.string)
-      use name <- decode.field("name", decode.string)
-      use description <- decode.field("description", decode.string)
-      use model <- decode.field("model", decode.optional(decode.string))
-      use effort <- decode.field("effort", decode.optional(decode.string))
-      use body <- decode.field("body", decode.string)
-      use includes <- decode.field("includes", decode.list(decode.string))
-      use compaction <- decode.optional_field(
-        "compaction",
-        None,
-        decode.optional(compaction_prompt.decoder()),
-      )
-      decode.success(#(
-        workspace,
-        parser.Edit(
-          name,
-          description,
-          model,
-          effort,
-          body,
-          includes,
-          compaction,
-        ),
-      ))
-    },
-  )
+    wire.persona_write_decoder(),
+  ))
+  let compaction =
+    option.flatten(input.compaction) |> option.map(compaction_prompt.from_wire)
+  use _ <- result.try(case compaction {
+    None -> Ok(Nil)
+    Some(policy) ->
+      compaction_prompt.validate(policy)
+      |> result.replace_error(api.invalid("request fields have invalid values"))
+  })
+  Ok(#(
+    input.workspace,
+    parser.Edit(
+      name: input.name,
+      description: input.description,
+      model: input.model,
+      effort: input.effort,
+      body: input.body,
+      includes: input.includes,
+      compaction:,
+    ),
+  ))
 }
 
 fn resolve_author(
@@ -447,33 +380,21 @@ fn resolve_author(
   Ok(definition)
 }
 
-fn preview_precondition(
-  req: request.Request(a),
-  current: Result(personas.Definition, personas.Error),
-) -> Result(Nil, api.Failure) {
-  case request.get_header(req, "if-match") {
-    Ok(_) -> import_precondition(req, current)
-    Error(_) -> Ok(Nil)
-  }
-}
-
 fn import_precondition(
-  req: request.Request(a),
+  if_match: Option(String),
+  if_none_match: Option(String),
   current: Result(personas.Definition, personas.Error),
 ) -> Result(Nil, api.Failure) {
-  case
-    request.get_header(req, "if-match"),
-    request.get_header(req, "if-none-match")
-  {
-    Ok(_), Ok(_) ->
+  case if_match, if_none_match {
+    Some(_), Some(_) ->
       Error(api.invalid("supply exactly one persona precondition"))
-    Error(_), Error(_) ->
+    None, None ->
       Error(api.Failure(
         428,
         "precondition_required",
         "If-Match or If-None-Match is required",
       ))
-    Ok(_), Error(_) -> {
+    Some(observed), None -> {
       use d <- result.try(
         current
         |> result.map_error(fn(e) {
@@ -484,10 +405,9 @@ fn import_precondition(
           }
         }),
       )
-      api.require_match(req, validator(d))
+      api.check_match(observed, validator(d))
     }
-    Error(_), Ok(_) -> {
-      use _ <- result.try(api.require_creation(req))
+    None, Some(_) -> {
       case current {
         Error(personas.NotFound) -> Ok(Nil)
         Ok(d) if d.archived -> Ok(Nil)

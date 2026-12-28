@@ -6,7 +6,8 @@ import albedo_bytes/scalars
 import albedo_sdk/letter
 import albedo_sdk/session_control
 import albedo_sdk/session_identity as identity
-
+import albedo_wire/unreferenced as stream
+import albedo_wire_router as router
 import gleam/bool
 import gleam/erlang/process
 import gleam/json
@@ -27,17 +28,13 @@ pub fn invalidate(
   let truncated = list.length(urls) > 200 || list.length(session_ids) > 200
   bus_queues.publish_invalidate(
     bus_queues.daemon(),
-    json.object([
-      #("type", json.string("invalidate")),
-      #(
-        "data",
-        json.object([
-          #("urls", json.array(list.take(urls, 200), json.string)),
-          #("session_ids", json.array(list.take(session_ids, 200), json.string)),
-          #("scope_dirty", json.bool(scope_dirty || truncated)),
-        ]),
-      ),
-    ])
+    stream.encode_collection_invalidate_event(
+      stream.CollectionInvalidateEvent(stream.CollectionInvalidateEventData(
+        urls: list.take(urls, 200),
+        session_ids: list.take(session_ids, 200),
+        scope_dirty: scope_dirty || truncated,
+      )),
+    )
       |> json.to_string,
     list.take(session_ids, 200),
   )
@@ -80,14 +77,17 @@ pub fn turn_status(
 
 pub fn spawned(member: identity.Member) -> Nil {
   invalidate(
-    ["/sessions/" <> member.session, "/sessions/" <> member.parent],
+    [
+      router.path(router.GetSession(member.session)),
+      router.path(router.GetSession(member.parent)),
+    ],
     [member.session, member.parent],
     True,
   )
 }
 
 pub fn closed(session: String) -> Nil {
-  invalidate(["/sessions/" <> session], [session], True)
+  invalidate([router.path(router.GetSession(session))], [session], True)
 }
 
 /// An agent's ephemeral note belongs to its session owner, so the actor's
@@ -122,37 +122,35 @@ pub fn mailed(
   kind: letter.Kind,
   bytes: Int,
 ) -> Nil {
-  let sender_label = case sender_name {
-    "" -> None
-    name -> Some(scalar_prefix(name, 100))
+  case stream.mail_metadata_kind_from_string(letter.kind_name(kind)) {
+    // Input, note and job rows share storage with letters but do not notify.
+    Error(Nil) -> Nil
+    Ok(mail_kind) -> {
+      let sender_label = case sender_name {
+        "" -> None
+        name -> Some(scalars.take(name, 100))
+      }
+      let metadata =
+        stream.MailMetadata(
+          mail_id: id,
+          sender_session_id: sender,
+          receiver_session_id: recipient,
+          kind: mail_kind,
+          external: letter.is_external(kind),
+          answer: letter.is_answer(kind),
+          notifies: letter.notifies(kind),
+          bytes:,
+          sender_label:,
+        )
+      bus_queues.publish_mail(
+        bus_queues.daemon(),
+        sender,
+        recipient,
+        stream.encode_collection_mail_event(stream.CollectionMailEvent(metadata))
+          |> json.to_string,
+      )
+    }
   }
-  bus_queues.publish_mail(
-    bus_queues.daemon(),
-    sender,
-    recipient,
-    json.object([
-      #("type", json.string("mail")),
-      #(
-        "data",
-        json.object([
-          #("mail_id", json.string(id)),
-          #("sender_session_id", json.nullable(sender, json.string)),
-          #("receiver_session_id", json.string(recipient)),
-          #("kind", json.string(letter.kind_name(kind))),
-          #("external", json.bool(letter.is_external(kind))),
-          #("answer", json.bool(letter.is_answer(kind))),
-          #("notifies", json.bool(letter.notifies(kind))),
-          #("bytes", json.int(bytes)),
-          #("sender_label", json.nullable(sender_label, json.string)),
-        ]),
-      ),
-    ])
-      |> json.to_string,
-  )
-}
-
-fn scalar_prefix(value: String, count: Int) -> String {
-  scalars.take(value, count)
 }
 
 /// One subscriber's bounded queue, removed when its stream process dies.

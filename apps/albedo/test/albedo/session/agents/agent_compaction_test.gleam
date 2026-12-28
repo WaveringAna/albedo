@@ -48,6 +48,7 @@ import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/session_info
 import albedo_sdk/store
+import albedo_wire/sessions as wire
 import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
@@ -585,7 +586,7 @@ pub fn isolated() -> Nil {
   // `/compact` folds now, whatever the size. The conversation that held
   // the folded turns is retired, and the next turn opens one from the fold.
   let assert Ok(report) = session.compact_session(a.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   assert report.effective_strategy == Some("folding")
   assert saved(ledger, "a", fn(id) { id == None }, 2000) == None
   assert summaries(ledger, "a") == 2
@@ -640,11 +641,7 @@ pub fn isolated() -> Nil {
   let assert Ok(ended) = session.prepared_context(c.session, None)
   let assert Some([_]) = context_snapshot.retained_tool_calls(ended)
   let assert Ok(window) = session.read_compact_at(c.session)
-  assert json.parse(
-      json.to_string(window),
-      decode.at(["model_context_tokens"], decode.int),
-    )
-    == Ok(200_000)
+  assert window.model_context_tokens == Some(200_000)
   // What a client shows after the answer is that size too. The answer's own
   // usage is not: it counts every request the prompt took.
   let assert Ok(session.Summary(

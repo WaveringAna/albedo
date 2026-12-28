@@ -44,18 +44,18 @@ func pageEntry(row PageRow) widgets.ListRow {
 	}
 	return widgets.ListRow{
 		Key:     row.ID,
-		Section: row.Badge,
+		Section: chrome.Text(row.Badge),
 		Lead:    toneGlyph(row.Tone),
 		Name:    row.Text,
 		Tag:     tag,
 		Faint:   row.Tone == ToneMuted,
-		Search:  []string{row.ID, row.Badge},
+		Search:  []string{row.ID, chrome.Text(row.Badge)},
 		Detail:  func(width int) []string { return pageDetail(row, width) },
 	}
 }
 
 // toneGlyph is the dot a row wears for its tone; plain rows get a quiet one.
-func toneGlyph(tone PageTone) string {
+func toneGlyph(tone string) string {
 	switch tone {
 	case ToneWarning, ToneActive:
 		return toneStyle(tone).Render("●")
@@ -70,14 +70,14 @@ func toneGlyph(tone PageTone) string {
 // the pane.
 func pageDetail(row PageRow, width int) []string {
 	var metaParts []string
-	if row.Badge != "" {
-		metaParts = append(metaParts, chrome.SingleLine(row.Badge))
+	if badge := chrome.Text(row.Badge); badge != "" {
+		metaParts = append(metaParts, chrome.SingleLine(badge))
 	}
 	if id := rowID(row); id != "" {
 		metaParts = append(metaParts, chrome.SingleLine(id))
 	}
 	lines := widgets.PaneTitle(chrome.SingleLine(row.Text), strings.Join(metaParts, " · "), width)
-	return append(lines, pageDetailBody(row.Detail, width)...)
+	return append(lines, pageDetailBody(chrome.Text(row.Detail), width)...)
 }
 
 func pageDetailBody(detail string, width int) []string {
@@ -115,7 +115,7 @@ func pageDetailBody(detail string, width int) []string {
 
 // hasDetail reports whether any row has a detail, the only case the pane shows.
 func (m *Model) hasDetail() bool {
-	return m.Doc != nil && slices.ContainsFunc(m.Doc.Rows, func(r PageRow) bool { return r.Detail != "" })
+	return m.Doc != nil && slices.ContainsFunc(m.Doc.Rows, func(r PageRow) bool { return chrome.Text(r.Detail) != "" })
 }
 
 // emptyText is what the list says when it has no rows.
@@ -130,7 +130,7 @@ func (m *Model) emptyText() string {
 }
 
 // toneStyle is the color a badge wears for its tone.
-func toneStyle(tone PageTone) lipgloss.Style {
+func toneStyle(tone string) lipgloss.Style {
 	switch tone {
 	case ToneActive:
 		return chrome.DefaultStyles.Success
@@ -293,8 +293,8 @@ func (m *Model) browseHints() []chrome.Hint {
 		hints = append(hints, chrome.Hint{Key: chrome.VerticalKeys, Does: "select"})
 	}
 	for _, act := range m.Doc.Actions {
-		if act.Key != "" && (!act.Row || m.currentRow() != nil) {
-			chords = append(chords, chrome.Hint{Key: act.Key, Does: act.Label})
+		if key := chrome.Text(act.KeyboardHint); key != "" && (!act.Row || m.currentRow() != nil) {
+			chords = append(chords, chrome.Hint{Key: key, Does: act.Label})
 		}
 	}
 	first := min(2, len(chords))

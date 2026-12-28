@@ -5,11 +5,16 @@ import albedo/http/http_api
 import albedo/platform/settings/live_output
 import albedo/records/history/queued_switch
 import albedo/records/storage/sessions/session_configuration
+import albedo_bytes/scalars
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/prompts
 import albedo_web/etag
+import albedo_wire
+import albedo_wire/common
+import albedo_wire/sessions as wire
+import albedo_wire_router as router
+import gleam/bool
 import gleam/dict
-import gleam/dynamic/decode
 import gleam/http/request
 import gleam/int
 import gleam/json
@@ -103,201 +108,161 @@ fn remaining(
   )
 }
 
-/// Keep absent and explicit null distinct: merge patch uses null to clear an
-/// override, while an omitted field preserves its current value.
-fn optional_edit(
-  key: String,
-  decoder: decode.Decoder(a),
-) -> decode.Decoder(Option(a)) {
-  decode.optional_field(key, None, decode.map(decoder, Some), decode.success)
+const empty_session_patch =
+  wire.SessionPatch(
+    name: albedo_wire.Keep,
+    provider_profile: None,
+    model: None,
+    effort: albedo_wire.Keep,
+    tier: albedo_wire.Keep,
+    fast: None,
+    cyber_access: albedo_wire.Keep,
+    context_window: albedo_wire.Keep,
+    live_output: albedo_wire.Keep,
+    preferences: None,
+    selection: None,
+    prompts: albedo_wire.Keep,
+    assistant_name: None,
+    catalog_revision: None,
+    workspace: None,
+    family_revision: None,
+  )
+
+fn invalid_configuration() -> sdk_http_api.Failure {
+  sdk_http_api.invalid(
+    "configuration fields have invalid values or unknown fields",
+  )
 }
 
-fn selection_patch() -> decode.Decoder(session_configuration.SelectionPatch) {
-  let choices =
-    decode.optional(decode.dict(
-      sdk_http_api.bounded_string(512, True),
-      decode.optional(decode.bool),
-    ))
-  sdk_http_api.object(["extensions", "skills", "instructions", "mcp"], {
-    use extensions <- decode.then(optional_edit("extensions", choices))
-    use skills <- decode.then(optional_edit("skills", choices))
-    use instructions <- decode.then(optional_edit("instructions", choices))
-    use mcp <- decode.then(optional_edit("mcp", choices))
-    decode.success(session_configuration.SelectionPatch(
-      extensions,
-      skills,
-      instructions,
-      mcp,
-    ))
-  })
+fn patch_option(value: albedo_wire.Patch(a)) -> Option(Option(a)) {
+  case value {
+    albedo_wire.Keep -> None
+    albedo_wire.Clear -> Some(None)
+    albedo_wire.Set(present) -> Some(Some(present))
+  }
+}
+
+fn patch_option_map(
+  value: albedo_wire.Patch(a),
+  transform: fn(a) -> b,
+) -> Option(Option(b)) {
+  case value {
+    albedo_wire.Keep -> None
+    albedo_wire.Clear -> Some(None)
+    albedo_wire.Set(present) -> Some(Some(transform(present)))
+  }
 }
 
 pub fn change(
   req: request.Request(BitArray),
 ) -> Result(Change, sdk_http_api.Failure) {
-  use raw <- result.try(sdk_http_api.body(
+  use patch <- result.try(sdk_http_api.schema_body(
     req,
-    [
-      "name",
-      "provider_profile",
-      "model",
-      "effort",
-      "tier",
-      "fast",
-      "cyber_access",
-      "context_window",
-      "preferences",
-      "selection",
-      "catalog_revision",
-      "workspace",
-      "family_revision",
-      "prompts",
-      "assistant_name",
-      "live_output",
-    ],
-    decode.dynamic,
+    http_api.with_prompt_shorthand(wire.session_patch_decoder()),
   ))
-  let moving =
-    decode.run(raw, decode.dict(decode.string, decode.dynamic))
-    |> result.map(fn(fields) {
-      dict.has_key(fields, "workspace")
-      || dict.has_key(fields, "family_revision")
-    })
-    |> result.unwrap(False)
-  let decoder = case moving {
-    True ->
-      sdk_http_api.object(["workspace", "family_revision"], {
-        use workspace <- decode.field(
-          "workspace",
-          sdk_http_api.bounded_string(4096, True),
-        )
-        use family_revision <- decode.field(
-          "family_revision",
-          sdk_http_api.bounded_string(512, True),
-        )
-        decode.success(Move(workspace, family_revision))
-      })
-    False ->
-      sdk_http_api.object(
-        [
-          "name",
-          "provider_profile",
-          "model",
-          "effort",
-          "tier",
-          "fast",
-          "cyber_access",
-          "context_window",
-          "preferences",
-          "selection",
-          "catalog_revision",
-          "prompts",
-          "assistant_name",
-          "live_output",
-        ],
-        {
-          use name <- decode.then(optional_edit(
-            "name",
-            decode.optional(sdk_http_api.bounded_string(4096, False)),
-          ))
-          use provider <- decode.then(optional_edit(
-            "provider_profile",
-            sdk_http_api.bounded_string(512, True),
-          ))
-          use model <- decode.then(optional_edit(
-            "model",
-            sdk_http_api.bounded_string(512, True),
-          ))
-          use effort <- decode.then(optional_edit(
-            "effort",
-            decode.optional(sdk_http_api.bounded_string(100, False)),
-          ))
-          use tier <- decode.then(optional_edit(
-            "tier",
-            decode.optional(sdk_http_api.bounded_string(100, False)),
-          ))
-          use fast <- decode.then(optional_edit("fast", decode.bool))
-          use cyber_access <- decode.then(optional_edit(
-            "cyber_access",
-            decode.optional(
-              decode.string
-              |> decode.then(fn(value) {
-                case value {
-                  "daybreak_blue" -> decode.success(value)
-                  _ ->
-                    decode.failure(
-                      value,
-                      "cyber_access must be daybreak_blue or null",
-                    )
-                }
-              }),
-            ),
-          ))
-          use context_window <- decode.then(optional_edit(
-            "context_window",
-            decode.optional(http_api.context_window()),
-          ))
-          use preferences <- decode.optional_field(
-            "preferences",
-            #(None, None, None),
-            sdk_http_api.object(["pinned", "archived", "pin_before"], {
-              use pinned <- decode.then(optional_edit("pinned", decode.bool))
-              use archived <- decode.then(optional_edit("archived", decode.bool))
-              use pin_before <- decode.then(optional_edit(
-                "pin_before",
-                decode.optional(sdk_http_api.bounded_string(512, True)),
-              ))
-              decode.success(#(pinned, archived, pin_before))
-            }),
-          )
-          use selection <- decode.optional_field(
-            "selection",
-            session_configuration.SelectionPatch(None, None, None, None),
-            selection_patch(),
-          )
-          use catalog_revision <- decode.then(optional_edit(
-            "catalog_revision",
-            sdk_http_api.bounded_string(512, True),
-          ))
-          use prompt_values <- decode.then(optional_edit(
-            "prompts",
-            decode.optional(prompts.decoder()),
-          ))
-          use assistant_name <- decode.then(optional_edit(
-            "assistant_name",
-            decode.optional(sdk_http_api.bounded_string(128, False)),
-          ))
-          use chosen_output <- decode.then(optional_edit(
-            "live_output",
-            decode.optional(live_output.decoder()),
-          ))
-          decode.success(
-            Edit(session_configuration.Patch(
-              name,
-              provider,
-              model,
-              effort,
-              tier,
-              fast,
-              cyber_access,
-              context_window,
-              preferences.0,
-              preferences.1,
-              preferences.2,
-              selection,
-              catalog_revision,
-              prompt_values,
-              assistant_name,
-              chosen_output,
-            )),
-          )
-        },
+  case patch.workspace, patch.family_revision {
+    Some(workspace), Some(family_revision) -> {
+      let only_move =
+        wire.SessionPatch(..patch, workspace: None, family_revision: None)
+        == empty_session_patch
+      use <- bool.guard(!only_move, Error(invalid_configuration()))
+      use _ <- result.try(
+        http_api.require_nonblank([workspace, family_revision]),
+      )
+      Ok(Move(workspace, family_revision))
+    }
+    Some(_), None | None, Some(_) -> Error(invalid_configuration())
+    None, None -> edit_patch(patch)
+  }
+}
+
+fn edit_patch(
+  patch: wire.SessionPatch,
+) -> Result(Change, sdk_http_api.Failure) {
+  let #(pinned, archived, pin_before) = case patch.preferences {
+    None -> #(None, None, None)
+    Some(preferences) -> #(
+      preferences.pinned,
+      preferences.archived,
+      patch_option(preferences.pin_before),
+    )
+  }
+  let selection = case patch.selection {
+    None -> session_configuration.SelectionPatch(None, None, None, None)
+    Some(selection) ->
+      session_configuration.SelectionPatch(
+        extensions: patch_option(selection.extensions),
+        skills: patch_option(selection.skills),
+        instructions: patch_option(selection.instructions),
+        mcp: patch_option(selection.mcp),
       )
   }
-  decode.run(raw, decoder)
-  |> result.replace_error(sdk_http_api.invalid(
-    "configuration fields have invalid values or unknown fields",
-  ))
+  use _ <- result.try(
+    http_api.require_nonblank(
+      option.values([
+        patch.provider_profile,
+        patch.model,
+        patch.catalog_revision,
+        option.flatten(pin_before),
+      ]),
+    ),
+  )
+  use _ <- result.try(validate_selection_keys(selection))
+  use prompt_values <- result.try(case patch.prompts {
+    albedo_wire.Keep -> Ok(None)
+    albedo_wire.Clear -> Ok(Some(None))
+    albedo_wire.Set(value) ->
+      http_api.prompt_set(Some(value)) |> result.map(Some)
+  })
+  Ok(
+    Edit(session_configuration.Patch(
+      name: patch_option(patch.name),
+      provider_profile: patch.provider_profile,
+      model: patch.model,
+      effort: patch_option(patch.effort),
+      tier: patch_option(patch.tier),
+      fast: patch.fast,
+      cyber_access: patch_option_map(
+        patch.cyber_access,
+        wire.session_patch_cyber_access_to_string,
+      ),
+      context_window: patch_option(patch.context_window),
+      pinned:,
+      archived:,
+      pin_before:,
+      selection:,
+      catalog_revision: patch.catalog_revision,
+      prompts: prompt_values,
+      assistant_name: patch.assistant_name,
+      live_output: patch_option_map(patch.live_output, from_wire_mode),
+    )),
+  )
+}
+
+fn validate_selection_keys(
+  selection: session_configuration.SelectionPatch,
+) -> Result(Nil, sdk_http_api.Failure) {
+  let keys =
+    option.values([
+      option.flatten(selection.extensions),
+      option.flatten(selection.skills),
+      option.flatten(selection.instructions),
+      option.flatten(selection.mcp),
+    ])
+    |> list.flat_map(dict.keys)
+  use _ <- result.try(http_api.require_nonblank(keys))
+  case list.all(keys, fn(key) { scalars.length(key) <= 512 }) {
+    True -> Ok(Nil)
+    False -> Error(invalid_configuration())
+  }
+}
+
+fn from_wire_mode(value: common.LiveOutput) -> live_output.Mode {
+  case value {
+    common.LiveOutputStream -> live_output.Stream
+    common.LiveOutputCapped -> live_output.Capped
+    common.LiveOutputOff -> live_output.Off
+  }
 }
 
 fn revision(value: session_configuration.Configuration) -> String {
@@ -312,38 +277,80 @@ pub fn family_revision(value: session_configuration.Configuration) -> String {
 }
 
 pub fn encode(value: session_configuration.Configuration) -> json.Json {
-  json.object([
-    #("prompts", json.nullable(value.prompts, prompts.encode_metadata)),
-    #("assistant_name", json.nullable(value.assistant_name, json.string)),
-    #("id", json.string(value.id)),
-    // Only the explicit name: the automatic title follows every prompt, and
+  wire.encode_session_configuration(configuration(value))
+}
+
+fn configuration(
+  value: session_configuration.Configuration,
+) -> wire.SessionConfiguration {
+  let selected = fn(values) {
+    dict.map_values(values, fn(_, enabled) { Some(enabled) })
+  }
+  wire.SessionConfiguration(
+    prompts: Some(option.map(value.prompts, prompt_metadata)),
+    assistant_name: Some(value.assistant_name),
+    id: value.id,
+    // Only the explicit name. The automatic title follows every prompt, and
     // folding it in would turn each prompt into a configuration conflict.
-    #("name", json.nullable(value.name, json.string)),
-    #("workspace", json.string(value.workspace)),
-    #("provider_profile", case value.provider_profile {
-      "" -> json.null()
-      profile -> json.string(profile)
-    }),
-    #("model", case value.model {
-      "" -> json.null()
-      model -> json.string(model)
-    }),
-    #("effort", json.nullable(value.effort, json.string)),
-    #("tier", json.nullable(value.tier, json.string)),
-    #("fast", json.bool(value.fast)),
-    #("cyber_access", json.nullable(value.cyber_access, json.string)),
-    #("context_window", json.nullable(value.context_window, json.int)),
-    #(
-      "live_output",
-      json.nullable(
-        option.map(value.live_output, live_output.name),
-        json.string,
-      ),
+    name: value.name,
+    workspace: value.workspace,
+    provider_profile: nonempty(value.provider_profile),
+    model: nonempty(value.model),
+    effort: value.effort,
+    tier: Some(value.tier),
+    fast: value.fast,
+    cyber_access: Some(
+      option.then(value.cyber_access, fn(access) {
+        wire.session_configuration_cyber_access_from_string(access)
+        |> option.from_result
+      }),
     ),
-    #("preferences", preferences(value.preferences, False)),
-    #("selection", selection(value.selection)),
-    #("revision", json.string(revision(value))),
-  ])
+    context_window: Some(value.context_window),
+    live_output: Some(option.map(value.live_output, mode)),
+    preferences: wire.SessionConfigurationPreferences(
+      pinned: value.preferences.pinned,
+      pin_order: value.preferences.pin_order,
+      archived: value.preferences.archived,
+    ),
+    selection: wire.SelectionOverrides(
+      extensions: selected(value.selection.extensions),
+      skills: selected(value.selection.skills),
+      instructions: selected(value.selection.instructions),
+      mcp: selected(value.selection.mcp),
+    ),
+    revision: revision(value),
+  )
+}
+
+fn nonempty(value: String) -> Option(String) {
+  case value {
+    "" -> None
+    _ -> Some(value)
+  }
+}
+
+fn mode(value: live_output.Mode) -> common.LiveOutput {
+  case value {
+    live_output.Stream -> common.LiveOutputStream
+    live_output.Capped -> common.LiveOutputCapped
+    live_output.Off -> common.LiveOutputOff
+  }
+}
+
+pub fn prompt_metadata(metadata: prompts.Metadata) -> wire.PromptMetadata {
+  wire.PromptMetadata(
+    has_system: metadata.has_system,
+    has_compaction: metadata.has_compaction,
+    sources: list.map(metadata.sources, fn(source) {
+      common.PromptSource(
+        name: source.name,
+        path: source.path,
+        workspace: Some(source.workspace),
+        id: Some(source.id),
+        revision: Some(source.revision),
+      )
+    }),
+  )
 }
 
 /// Family membership is not configuration, so it stays out of this
@@ -355,77 +362,55 @@ pub fn etag(value: session_configuration.Configuration) -> String {
   etag.strong(encode(value) |> json.to_string)
 }
 
-pub fn resource(value: session_configuration.Configuration) -> json.Json {
-  sdk_http_api.resource(
-    "/sessions/" <> value.id <> "/configuration",
-    etag(value),
-    encode(value),
+pub fn resource(
+  value: session_configuration.Configuration,
+) -> wire.SessionConfigurationResource {
+  let record = configuration(value)
+  wire.SessionConfigurationResource(
+    url: router.path(router.GetSessionConfiguration(value.id)),
+    etag: etag.strong(
+      wire.encode_session_configuration(record) |> json.to_string,
+    ),
+    value: record,
   )
 }
 
-/// What the session changes to at its next request, each field with who
-/// asked for it; null when nothing is queued.
+/// What the session changes to at its next request and who asked for each field.
 pub fn pending(
   queued: Option(queued_switch.PendingSwitch),
   session: String,
-) -> json.Json {
-  use queued <- json.nullable(queued)
-  let asked = fn(asked: Option(queued_switch.Asked(value)), fields) {
-    use asked <- json.nullable(asked)
-    json.object([
-      #(
-        "by",
-        json.string(case asked.by {
-          queued_switch.Person -> "user"
-          queued_switch.Agent(id) if id == session -> "model"
-          queued_switch.Agent(_) -> "parent"
-        }),
-      ),
-      ..fields(asked.value)
-    ])
+) -> Option(wire.PendingSwitch) {
+  use queued <- option.map(queued)
+  let by = fn(asker) {
+    case asker {
+      queued_switch.Person -> wire.PendingSwitchAskerUser
+      queued_switch.Agent(id) if id == session -> wire.PendingSwitchAskerModel
+      queued_switch.Agent(_) -> wire.PendingSwitchAskerParent
+    }
   }
-  let choice = fn(value) { [#("value", json.nullable(value, json.string))] }
-  json.object([
-    #(
-      "model",
-      asked(queued.model, fn(model) {
-        [
-          #("provider_profile", json.string(model.0)),
-          #("model", json.string(model.1)),
-        ]
-      }),
-    ),
-    #("effort", asked(queued.effort, choice)),
-    #("tier", asked(queued.tier, choice)),
-  ])
+  let choice = fn(asked: queued_switch.Asked(Option(String))) {
+    wire.PendingChoice(by: by(asked.by), value: asked.value)
+  }
+  wire.PendingSwitch(
+    model: option.map(queued.model, fn(model) {
+      wire.PendingSwitchModel(
+        by: by(model.by),
+        provider_profile: model.value.0,
+        model: model.value.1,
+      )
+    }),
+    effort: option.map(queued.effort, choice),
+    tier: option.map(queued.tier, choice),
+  )
 }
 
 pub fn preferences(
   value: session_configuration.Preferences,
-  include_opens: Bool,
-) -> json.Json {
-  let fields = [
-    #("pinned", json.bool(value.pinned)),
-    #("pin_order", json.nullable(value.pin_order, json.int)),
-    #("archived", json.bool(value.archived)),
-  ]
-  json.object(case include_opens {
-    True -> [#("opens", json.int(value.opens)), ..fields]
-    False -> fields
-  })
-}
-
-fn selection(value: session_configuration.Selection) -> json.Json {
-  let choices = fn(values) {
-    json.object(
-      dict.to_list(values)
-      |> list.map(fn(choice) { #(choice.0, json.bool(choice.1)) }),
-    )
-  }
-  json.object([
-    #("extensions", choices(value.extensions)),
-    #("skills", choices(value.skills)),
-    #("instructions", choices(value.instructions)),
-    #("mcp", choices(value.mcp)),
-  ])
+) -> wire.SessionPreferences {
+  wire.SessionPreferences(
+    pinned: value.pinned,
+    pin_order: value.pin_order,
+    archived: value.archived,
+    opens: value.opens,
+  )
 }

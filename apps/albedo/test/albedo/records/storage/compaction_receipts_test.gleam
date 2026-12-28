@@ -21,6 +21,7 @@ import albedo_property
 import albedo_sdk/session_info
 import albedo_sdk/store
 import albedo_sqlite
+import albedo_wire/sessions as wire
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
@@ -169,7 +170,12 @@ fn admit(
     operations.admit_compaction_in(
       db,
       request,
-      compaction_action.receipt(id, target, "running", None),
+      compaction_action.receipt(
+        id,
+        target,
+        wire.CompactionReceiptStateRunning,
+        None,
+      ),
       fn(_) { Ok(Nil) },
     )
   })
@@ -204,7 +210,12 @@ fn finish(
       operations.finish_compaction_in(
         db,
         id,
-        compaction_action.receipt(id, target, "completed", None),
+        compaction_action.receipt(
+          id,
+          target,
+          wire.CompactionReceiptStateCompleted,
+          None,
+        ),
       )
     })
   let assert Ok(_) = case refused {

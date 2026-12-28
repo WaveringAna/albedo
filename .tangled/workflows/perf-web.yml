@@ -51,4 +51,4 @@ steps:
         echo "no web or ux-perf changes; skipping"
         exit 0
       fi
-      nix develop .#ci-perf-web -c python3 test/manual/ux/perf.py check --seed --out /dev/shm/web-perf-check.json
+      nix develop .#ci-perf-web -c sh -c 'scripts/codegen.sh --all && python3 test/manual/ux/perf.py check --seed --out /dev/shm/web-perf-check.json'

@@ -6,6 +6,8 @@ import albedo_anthropic/refusal
 import albedo_ext_bedrock/converse_http
 import albedo_ext_bedrock/converse_stream
 import albedo_ext_bedrock/fast
+import albedo_ext_bedrock/generated/converse as cw
+import albedo_ext_bedrock/generated/unreferenced as sub
 import albedo_ext_bedrock/reasoning
 import albedo_ext_bedrock/wire
 import albedo_model as types
@@ -22,10 +24,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/string_tree.{type StringTree}
-
-type Message {
-  Message(role: String, blocks: List(Json))
-}
 
 /// Send Converse with binary framing and the model's matching reducer.
 pub fn stream_for_mode(
@@ -223,46 +221,34 @@ fn encode_body_for_mode(
   use _ <- result.try(controls(request))
   use reasoning_fields <- result.try(reasoning.additional_fields(request))
   use _ <- result.try(check_images(request))
-  use messages <- result.try(messages_json(request))
+  use messages <- result.try(request_messages(request))
+  use tool_config <- result.try(tools(request))
   // Bedrock's default is the model's maximum.
-  let inference = case request.max_output_tokens {
-    Some(tokens) -> [#("maxTokens", json.int(tokens))]
-    None -> []
+  let inference_config =
+    cw.InferenceConfiguration(
+      stop_sequences: case request.options.stop {
+        [] -> None
+        stops -> Some(stops)
+      },
+      top_p: request.options.top_p,
+      temperature: request.options.temperature,
+      max_tokens: request.max_output_tokens,
+    )
+  let performance_config = case fast_mode {
+    True -> Some(cw.PerformanceConfig(latency: "optimized"))
+    False -> None
   }
-  let inference = case request.options.temperature {
-    Some(value) -> [#("temperature", json.float(value)), ..inference]
-    None -> inference
-  }
-  let inference = case request.options.top_p {
-    Some(value) -> [#("topP", json.float(value)), ..inference]
-    None -> inference
-  }
-  let inference = case request.options.stop {
-    [] -> inference
-    stops -> [#("stopSequences", json.array(stops, json.string)), ..inference]
-  }
-  let fields = [
-    #("messages", messages),
-    #("inferenceConfig", json.object(inference)),
-  ]
-  let fields = list.append(system_field(request), fields)
-  use tool_config <- result.try(tool_config_field(request))
-  let fields = list.append(tool_config, fields)
-  let fields = case reasoning_fields {
-    Some(value) -> [#("additionalModelRequestFields", value), ..fields]
-    None -> fields
-  }
-  let fields = case fast_mode {
-    True -> [
-      #(
-        "performanceConfig",
-        json.object([#("latency", json.string("optimized"))]),
-      ),
-      ..fields
-    ]
-    False -> fields
-  }
-  Ok(json.to_string_tree(json.object(fields)))
+  cw.ConverseRequest(
+    performance_config:,
+    additional_model_request_fields: reasoning_fields,
+    tool_config:,
+    system: system_blocks(request),
+    messages:,
+    inference_config:,
+  )
+  |> cw.encode_converse_request
+  |> json.to_string_tree
+  |> Ok
 }
 
 fn check_images(request: types.Request) -> Result(Nil, types.Error) {
@@ -287,7 +273,9 @@ fn check_images(request: types.Request) -> Result(Nil, types.Error) {
 }
 
 /// The Converse `messages` of a request, which must have some.
-fn messages_json(request: types.Request) -> Result(Json, types.Error) {
+fn request_messages(
+  request: types.Request,
+) -> Result(List(cw.Message), types.Error) {
   use messages <- result.try(
     list.try_fold(request.input, [], fn(acc, input) {
       add(acc, input, request.model)
@@ -297,33 +285,15 @@ fn messages_json(request: types.Request) -> Result(Json, types.Error) {
     messages == [],
     Error(types.InvalidRequest("Converse requires messages")),
   )
-  messages
-  |> list.reverse
-  |> json.array(fn(m) {
-    json.object([
-      #("role", json.string(m.role)),
-      #("content", json.preprocessed_array(m.blocks)),
-    ])
-  })
-  |> Ok
+  Ok(list.reverse(messages))
 }
 
-fn system_field(request: types.Request) -> List(#(String, Json)) {
-  case request.instructions {
-    Some(text) if text != "" -> [
-      #("system", json.preprocessed_array([text_block(text)])),
-    ]
-    _ -> []
-  }
-}
-
-fn tool_config_field(
+fn system_blocks(
   request: types.Request,
-) -> Result(List(#(String, Json)), types.Error) {
-  use config <- result.map(tools(request))
-  case config {
-    Some(config) -> [#("toolConfig", config)]
-    None -> []
+) -> Option(List(cw.SystemContentBlock)) {
+  case request.instructions {
+    Some(text) if text != "" -> Some([cw.SystemContentBlock(text:)])
+    _ -> None
   }
 }
 
@@ -336,20 +306,15 @@ pub fn count_input(request: types.Request) -> Result(Json, types.Error) {
   )
   use _ <- result.try(controls(request))
   use _ <- result.try(check_images(request))
-  use messages <- result.try(messages_json(request))
-  use tool_config <- result.map(tool_config_field(request))
-  json.object([
-    #(
-      "converse",
-      json.object(
-        list.flatten([
-          [#("messages", messages)],
-          system_field(request),
-          tool_config,
-        ]),
-      ),
-    ),
-  ])
+  use messages <- result.try(request_messages(request))
+  use tool_config <- result.map(tools(request))
+  sub.encode_converse_count_input(
+    sub.ConverseCountInput(converse: sub.ConverseCountBody(
+      messages:,
+      system: system_blocks(request),
+      tool_config:,
+    )),
+  )
 }
 
 fn controls(request: types.Request) -> Result(Nil, types.Error) {
@@ -376,52 +341,58 @@ fn controls(request: types.Request) -> Result(Nil, types.Error) {
   }
 }
 
-fn tools(request: types.Request) -> Result(Option(Json), types.Error) {
+fn tools(
+  request: types.Request,
+) -> Result(Option(cw.ToolConfiguration), types.Error) {
   case request.options.tool_choice, request.tools {
     Some(types.NoTool), _ -> Ok(None)
     None, [] | Some(types.AutoTool), [] -> Ok(None)
     _, [] -> Error(types.InvalidRequest("Converse tool choice requires tools"))
     choice, tools -> {
       use specs <- result.try(list.try_map(tools, tool_block))
-      use selection <- result.try(tool_choice_fields(
+      use tool_choice <- result.try(tool_choice_value(
         request.model,
         choice,
         tools,
       ))
-      Ok(
-        Some(
-          json.object([#("tools", json.preprocessed_array(specs)), ..selection]),
+      Ok(Some(cw.ToolConfiguration(tools: specs, tool_choice:)))
+    }
+  }
+}
+
+fn tool_choice_value(
+  model: String,
+  choice: Option(types.ToolChoice),
+  tools: List(types.Tool),
+) -> Result(Option(cw.ToolChoice), types.Error) {
+  case choice {
+    None | Some(types.NoTool) -> Ok(None)
+    Some(types.AutoTool) ->
+      Ok(Some(cw.ToolChoiceAutoToolChoice(cw.AutoToolChoice(cw.EmptyObject))))
+    Some(types.AnyTool) ->
+      forced_choice(
+        model,
+        cw.ToolChoiceAnyToolChoice(cw.AnyToolChoice(cw.EmptyObject)),
+      )
+    Some(types.NamedTool(name)) -> {
+      use <- bool.guard(
+        !list.any(tools, fn(tool) { tool.name == name }),
+        Error(types.InvalidRequest("unknown named Converse tool")),
+      )
+      forced_choice(
+        model,
+        cw.ToolChoiceSpecificToolChoice(
+          cw.SpecificToolChoice(cw.SpecificToolName(name)),
         ),
       )
     }
   }
 }
 
-fn tool_choice_fields(
-  model: String,
-  choice: Option(types.ToolChoice),
-  tools: List(types.Tool),
-) -> Result(List(#(String, Json)), types.Error) {
-  case choice {
-    None | Some(types.NoTool) -> Ok([])
-    Some(types.AutoTool) ->
-      Ok([#("toolChoice", json.object([#("auto", json.object([]))]))])
-    Some(types.AnyTool) -> forced_choice(model, "any", json.object([]))
-    Some(types.NamedTool(name)) -> {
-      use <- bool.guard(
-        !list.any(tools, fn(tool) { tool.name == name }),
-        Error(types.InvalidRequest("unknown named Converse tool")),
-      )
-      forced_choice(model, "tool", json.object([#("name", json.string(name))]))
-    }
-  }
-}
-
 fn forced_choice(
   model: String,
-  kind: String,
-  value: Json,
-) -> Result(List(#(String, Json)), types.Error) {
+  choice: cw.ToolChoice,
+) -> Result(Option(cw.ToolChoice), types.Error) {
   use <- bool.guard(
     when: !string.contains(model, "anthropic.claude")
       && !string.contains(model, "amazon.nova"),
@@ -429,45 +400,37 @@ fn forced_choice(
       "forced Converse tool choice is supported here only for Claude and Nova",
     )),
   )
-  Ok([#("toolChoice", json.object([#(kind, value)]))])
+  Ok(Some(choice))
 }
 
 // As in the Claude/Messages adapter, strict is a provider-specific hint,
 // not a guarantee of Converse enforcement. Keep the input schema unchanged;
 // do not claim model-specific strict support or rewrite schema constraints.
-fn tool_block(tool: types.Tool) -> Result(Json, types.Error) {
-  use schema_type <- result.try(
-    json.parse(
-      json.to_string(tool.parameters),
-      decode.field("type", decode.string, decode.success),
-    )
+fn tool_block(tool: types.Tool) -> Result(cw.ToolEntry, types.Error) {
+  use root <- result.try(
+    json.parse(json.to_string(tool.parameters), sub.root_schema_type_decoder())
     |> result.replace_error(types.InvalidRequest(
       "Converse tool schema needs a root object type",
     )),
   )
   use <- bool.guard(
-    schema_type != "object",
+    root.type_ != "object",
     Error(types.InvalidRequest("Converse tool schema must have type object")),
   )
   Ok(
-    json.object([
-      #(
-        "toolSpec",
-        json.object([
-          #("name", json.string(tool.name)),
-          #("description", json.string(tool.description)),
-          #("inputSchema", json.object([#("json", tool.parameters)])),
-        ]),
-      ),
-    ]),
+    cw.ToolEntry(tool_spec: cw.ToolSpecification(
+      name: tool.name,
+      description: tool.description,
+      input_schema: cw.ToolInputSchema(json: tool.parameters),
+    )),
   )
 }
 
 fn add(
-  acc: List(Message),
+  acc: List(cw.Message),
   input: types.Input,
   model: String,
-) -> Result(List(Message), types.Error) {
+) -> Result(List(cw.Message), types.Error) {
   case input {
     types.User(text) -> Ok(push(acc, "user", [text_block(text)]))
     types.Assistant(text) -> Ok(push(acc, "assistant", [text_block(text)]))
@@ -480,27 +443,24 @@ fn add(
             "" -> []
             _ -> [text_block(text)]
           },
-          list.map(images, image_block),
+          list.map(images, fn(image) {
+            cw.ContentBlockImageBlock(image_block(image))
+          }),
         ),
       ))
     types.ToolOutput(id, output, images) ->
       Ok(
         push(acc, "user", [
-          json.object([
-            #(
-              "toolResult",
-              json.object([
-                #("toolUseId", json.string(id)),
-                #(
-                  "content",
-                  json.preprocessed_array([
-                    text_block(output),
-                    ..list.map(images, image_block)
-                  ]),
-                ),
+          cw.ContentBlockToolResultBlock(
+            cw.ToolResultBlock(
+              cw.ToolResultContent(tool_use_id: id, content: [
+                cw.ToolResultContentBlockTextBlock(cw.TextBlock(output)),
+                ..list.map(images, fn(image) {
+                  cw.ToolResultContentBlockImageBlock(image_block(image))
+                })
               ]),
             ),
-          ]),
+          ),
         ]),
       )
     types.Replay(item) -> {
@@ -513,7 +473,7 @@ fn add(
 fn replay_blocks(
   item: types.ReplayItem,
   model: String,
-) -> Result(List(Json), types.Error) {
+) -> Result(List(cw.ContentBlock), types.Error) {
   use <- bool.guard(
     types.replay_protocol(item) != types.ChatCompletions,
     Error(types.InvalidRequest("cannot replay output across protocols")),
@@ -535,7 +495,12 @@ fn replay_blocks(
         calls,
       )
     }
-    [blocks] -> Ok(list.map(blocks, types.encode_value))
+    [blocks] ->
+      Ok(
+        list.map(blocks, fn(block) {
+          cw.ContentBlockRawBlock(types.encode_value(block))
+        }),
+      )
     _ -> Error(types.InvalidRequest("multiple Converse replay block envelopes"))
   }
 }
@@ -551,8 +516,9 @@ fn detail_decoder(model: String) -> decode.Decoder(Option(List(Dynamic))) {
 fn converse_detail_decoder(
   model: String,
 ) -> decode.Decoder(Option(List(Dynamic))) {
-  use origin <- decode.optional_field("model", "", decode.string)
-  use blocks <- decode.field("blocks", decode.list(decode.dynamic))
+  use envelope <- decode.then(sub.replay_detail_envelope_decoder())
+  let origin = option.unwrap(envelope.model, "")
+  let blocks = envelope.blocks
   // A turn with no blocks replays as no message at all.
   use <- bool.guard(
     when: !list.all(blocks, valid_replay_block),
@@ -597,58 +563,42 @@ fn portable_block(block: Dynamic) -> Bool {
 // Reconstructing a portable tool call must not silently discard native
 // metadata. Only the validated client id/name/object-input shape is portable.
 fn portable_tool_use(tool: Dynamic) -> Bool {
-  case decode.run(tool, decode.dict(decode.string, decode.dynamic)) {
-    Ok(fields) ->
-      case dict.size(fields) == 3 {
-        False -> False
-        True -> result.is_ok(decode.run(tool, portable_tool_decoder()))
-      }
+  case decode.run(tool, cw.tool_use_content_decoder()) {
+    Ok(parsed) -> dict.is_empty(parsed.extra_properties)
     Error(_) -> False
   }
 }
 
-fn portable_tool_decoder() -> decode.Decoder(Nil) {
-  use id <- decode.field("toolUseId", decode.string)
-  use name <- decode.field("name", decode.string)
-  use _ <- decode.field("input", decode.dict(decode.string, decode.dynamic))
-  case id != "" && name != "" {
-    True -> decode.success(Nil)
-    False -> decode.failure(Nil, "nonempty Converse client tool identity")
-  }
-}
-
-fn push(acc: List(Message), role: String, blocks: List(Json)) -> List(Message) {
+fn push(
+  acc: List(cw.Message),
+  role: String,
+  blocks: List(cw.ContentBlock),
+) -> List(cw.Message) {
   case blocks, acc {
     [], _ -> acc
-    _, [Message(last, previous), ..rest] if last == role -> [
-      Message(role, list.append(previous, blocks)),
+    _, [cw.Message(last, previous), ..rest] if last == role -> [
+      cw.Message(role, list.append(previous, blocks)),
       ..rest
     ]
-    _, _ -> [Message(role, blocks), ..acc]
+    _, _ -> [cw.Message(role, blocks), ..acc]
   }
 }
 
-fn text_block(text: String) -> Json {
-  json.object([#("text", json.string(text))])
+fn text_block(text: String) -> cw.ContentBlock {
+  cw.ContentBlockTextBlock(cw.TextBlock(text))
 }
 
-fn image_block(image: types.Image) -> Json {
+fn image_block(image: types.Image) -> cw.ImageBlock {
   let #(mime, _, _, _) = types.image_meta(image)
-  json.object([
-    #(
-      "image",
-      json.object([
-        #("format", json.string(string.replace(mime, "image/", ""))),
-        #(
-          "source",
-          json.object([#("bytes", types.base64_string(types.image_data(image)))]),
-        ),
-      ]),
-    ),
-  ])
+  cw.ImageBlock(cw.ImageContent(
+    format: string.replace(mime, "image/", ""),
+    source: cw.ImageSource(bytes: types.base64_string(types.image_data(image))),
+  ))
 }
 
-fn tool_use_block(call: types.ToolCall) -> Result(Json, types.Error) {
+fn tool_use_block(
+  call: types.ToolCall,
+) -> Result(cw.ContentBlock, types.Error) {
   use <- bool.guard(
     call.id == "" || call.name == "",
     Error(types.InvalidRequest("Converse replay tool identity is empty")),
@@ -659,20 +609,15 @@ fn tool_use_block(call: types.ToolCall) -> Result(Json, types.Error) {
   let input =
     json.parse(call.arguments, decode.dict(decode.string, decode.dynamic))
     |> result.unwrap(dict.new())
-    |> dict.to_list
-    |> list.map(fn(pair) { #(pair.0, types.encode_value(pair.1)) })
-    |> json.object
   Ok(
-    json.object([
-      #(
-        "toolUse",
-        json.object([
-          #("toolUseId", json.string(call.id)),
-          #("name", json.string(call.name)),
-          #("input", input),
-        ]),
-      ),
-    ]),
+    cw.ContentBlockToolUseBlock(
+      cw.ToolUseBlock(cw.ToolUseContent(
+        tool_use_id: call.id,
+        name: call.name,
+        input:,
+        extra_properties: dict.new(),
+      )),
+    ),
   )
 }
 

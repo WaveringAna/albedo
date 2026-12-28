@@ -148,13 +148,13 @@ func (m *Model) innerEmpty(bot daemon.DiscordBot) string {
 // statusRows head the open bot's lists: its state, and its invite link.
 func (m *Model) statusRows(bot daemon.DiscordBot, width int) []string {
 	lead, state := botState(bot)
-	invite := chrome.DefaultStyles.Faint.Render("invite  ") + bot.Invite + chrome.DefaultStyles.Faint.Render("  ctrl+l copies")
-	if bot.Invite == "" {
-		invite = chrome.DefaultStyles.Faint.Render("invite  appears once the bot has connected")
+	invite := chrome.DefaultStyles.Faint.Render("invite  appears once the bot has connected")
+	if link := chrome.Text(bot.InviteURL); link != "" {
+		invite = chrome.DefaultStyles.Faint.Render("invite  ") + link + chrome.DefaultStyles.Faint.Render("  ctrl+l copies")
 	}
 	rows := []string{"  " + lead + " " + state}
-	if bot.State == "failed" && bot.Detail != "" {
-		for _, l := range widgets.WrapText(bot.Detail, max(1, width-6), 2) {
+	if detail := chrome.Text(bot.Detail); bot.State == "failed" && detail != "" {
+		for _, l := range widgets.WrapText(detail, max(1, width-6), 2) {
 			rows = append(rows, "    "+chrome.DefaultStyles.Error.Render(l))
 		}
 	}
@@ -167,21 +167,26 @@ func (m *Model) statusRows(bot daemon.DiscordBot, width int) []string {
 
 // botState is a bot's dot and what it is doing, in words.
 func botState(bot daemon.DiscordBot) (string, string) {
-	as := ""
-	if bot.Username != "" {
-		as = " as @" + bot.Username
-	}
+	as := prefixed(" as @", botUser(bot))
 	switch bot.State {
 	case "online":
 		return chrome.DefaultStyles.Success.Render("●"), "online" + as
 	case "connecting":
 		return chrome.DefaultStyles.Busy.Render("◌"), "connecting…"
 	case "reconnecting":
-		return chrome.DefaultStyles.Warning.Render("◌"), "reconnecting" + cmp.Or(prefixed(" · ", bot.Detail), "…")
+		return chrome.DefaultStyles.Warning.Render("◌"), "reconnecting" + cmp.Or(prefixed(" · ", chrome.Text(bot.Detail)), "…")
 	case "failed":
 		return chrome.DefaultStyles.Error.Render("●"), "failed"
 	}
 	return chrome.DefaultStyles.Faint.Render("○"), "off"
+}
+
+// botUser is the bot's Discord username, empty until it has connected.
+func botUser(bot daemon.DiscordBot) string {
+	if bot.User == nil {
+		return ""
+	}
+	return bot.User.Username
 }
 
 func prefixed(prefix, text string) string {
@@ -273,8 +278,8 @@ func (m *Model) formFooter(render chrome.FooterRenderer, width int, line string)
 func (m *Model) botEntry(bot daemon.DiscordBot) widgets.ListRow {
 	lead, _ := botState(bot)
 	desc := plural(bot.Channels, "channel") + " · " + dmReach(bot.Allowed)
-	if bot.Username != "" {
-		desc = "@" + bot.Username + " · " + desc
+	if user := botUser(bot); user != "" {
+		desc = "@" + user + " · " + desc
 	}
 	tag := ""
 	switch {
@@ -297,7 +302,7 @@ func (m *Model) botDetails(bot daemon.DiscordBot, width int) []string {
 	_, state := botState(bot)
 	lines := widgets.PaneTitle(bot.Name, state, width)
 	if bot.State == "failed" || bot.State == "reconnecting" {
-		for _, l := range widgets.WrapText(cmp.Or(bot.Detail, "no reason given"), width, 4) {
+		for _, l := range widgets.WrapText(cmp.Or(chrome.Text(bot.Detail), "no reason given"), width, 4) {
 			lines = append(lines, chrome.DefaultStyles.Error.Render(l))
 		}
 		lines = append(lines, "")
@@ -310,7 +315,7 @@ func (m *Model) botDetails(bot daemon.DiscordBot, width int) []string {
 		dms += " · " + plural(bot.Requests, "request") + " waiting"
 	}
 	lines = append(lines, widgets.FactRows("dms", dms, width)...)
-	lines = append(lines, widgets.FactRows("invite", ansi.Truncate(cmp.Or(bot.Invite, "once the bot connects"), max(1, width-widgets.FactLabelWidth), "…"), width)...)
+	lines = append(lines, widgets.FactRows("invite", ansi.Truncate(cmp.Or(chrome.Text(bot.InviteURL), "once the bot connects"), max(1, width-widgets.FactLabelWidth), "…"), width)...)
 	lines = append(lines, "")
 	return append(lines, widgets.PaneNote("Enter chooses its channels and who may DM it.", width)...)
 }
@@ -336,7 +341,7 @@ func (m *Model) guildChannelEntries(guild daemon.DiscordGuild) []widgets.ListRow
 	}
 	var rows []widgets.ListRow
 	for _, channel := range channels {
-		if channel.Type != channelCategory && !categories[channel.ParentID] {
+		if channel.Type != channelCategory && !categories[chrome.Text(channel.ParentID)] {
 			rows = append(rows, m.channelEntry(guild, guild.Name, "", channel))
 		}
 	}
@@ -352,7 +357,7 @@ func (m *Model) categoryChannelEntries(guild daemon.DiscordGuild, category daemo
 	var rows []widgets.ListRow
 	section := guild.Name + " › " + category.Name
 	for _, channel := range channels {
-		if channel.ParentID == category.ID && channel.Type != channelCategory {
+		if chrome.Text(channel.ParentID) == category.ID && channel.Type != channelCategory {
 			rows = append(rows, m.channelEntry(guild, section, category.Name, channel))
 		}
 	}
@@ -362,7 +367,7 @@ func (m *Model) categoryChannelEntries(guild daemon.DiscordGuild, category daemo
 const channelCategory = 4
 
 func (m *Model) channelEntry(g daemon.DiscordGuild, section, category string, c daemon.DiscordChannel) widgets.ListRow {
-	desc := map[int]string{2: "voice chat", 5: "announcements", 15: "forum"}[c.Type]
+	desc := map[int64]string{2: "voice chat", 5: "announcements", 15: "forum"}[c.Type]
 	tag := ""
 	if c.MentionsOnly && c.Delivery != "off" {
 		tag = chrome.DefaultStyles.Muted.Render("@mentions only")
@@ -411,13 +416,13 @@ func channelDetails(g daemon.DiscordGuild, category string, c daemon.DiscordChan
 func (m *Model) dmEntries() []widgets.ListRow {
 	owner := m.DMs.Owner
 	rows := []widgets.ListRow{{
-		Key: "owner:" + owner.UserID, Section: "you", Name: cmp.Or(owner.Name, "you"), Desc: owner.UserID,
-		Tag:    chrome.DefaultStyles.Faint.Render("always " + switches(owner)),
+		Key: "owner:" + owner.UserID, Section: "you", Name: cmp.Or(chrome.Text(owner.Name), "you"), Desc: owner.UserID,
+		Tag:    chrome.DefaultStyles.Faint.Render("always DMs · instructions"),
 		Detail: func(width int) []string { return m.personDetails("owner", owner.UserID, width) },
 	}}
 	for _, p := range m.DMs.Allowed {
 		rows = append(rows, widgets.ListRow{
-			Key: "allowed:" + p.UserID, Section: "people", Name: cmp.Or(p.Name, p.UserID), Desc: p.UserID,
+			Key: "allowed:" + p.UserID, Section: "people", Name: cmp.Or(chrome.Text(p.Name), p.UserID), Desc: p.UserID,
 			Tag:    chrome.DefaultStyles.Faint.Render(switches(p)),
 			Detail: func(width int) []string { return m.personDetails("allowed", p.UserID, width) },
 		})
@@ -439,7 +444,7 @@ func (m *Model) personDetails(kind, user string, width int) []string {
 	now := m.now()
 	switch kind {
 	case "owner":
-		lines := widgets.PaneTitle(cmp.Or(m.DMs.Owner.Name, "you"), "bot owner", width)
+		lines := widgets.PaneTitle(cmp.Or(chrome.Text(m.DMs.Owner.Name), "you"), "bot owner", width)
 		lines = append(lines, widgets.FactRows("user id", user, width)...)
 		lines = append(lines, widgets.FactRows("DMs", "always on", width)...)
 		return append(lines, widgets.FactRows("instructions", "always on", width)...)
@@ -449,10 +454,10 @@ func (m *Model) personDetails(kind, user string, width int) []string {
 			return nil
 		}
 		p := m.DMs.Allowed[i]
-		lines := widgets.PaneTitle(cmp.Or(p.Name, p.UserID), switches(p), width)
+		lines := widgets.PaneTitle(cmp.Or(chrome.Text(p.Name), p.UserID), switches(p), width)
 		lines = append(lines, widgets.FactRows("user id", p.UserID, width)...)
 		lines = append(lines, widgets.FactRows("added", ago(now, p.AddedAt), width)...)
-		lines = append(lines, widgets.FactRows("DMs", chrome.OnOff(p.DM), width)...)
+		lines = append(lines, widgets.FactRows("DMs", chrome.OnOff(p.Dm), width)...)
 		return append(lines, widgets.FactRows("instructions", chrome.OnOff(p.Instructions), width)...)
 	}
 	i := slices.IndexFunc(m.DMs.Requests, func(r daemon.DiscordRequest) bool { return r.UserID == user })
@@ -474,7 +479,7 @@ func (m *Model) personDetails(kind, user string, width int) []string {
 // both.
 func switches(p daemon.DiscordPerson) string {
 	switch {
-	case p.DM && p.Instructions:
+	case p.Dm && p.Instructions:
 		return "DMs · instructions"
 	case p.Instructions:
 		return "instructions"
@@ -483,7 +488,7 @@ func switches(p daemon.DiscordPerson) string {
 }
 
 // dmReach says who may DM a bot besides its owner.
-func dmReach(allowed int) string {
+func dmReach(allowed int64) string {
 	if allowed == 0 {
 		return "only you can DM"
 	}
@@ -505,7 +510,7 @@ func ago(now time.Time, ms int64) string {
 }
 
 // plural counts n of a thing.
-func plural(n int, one string) string {
+func plural(n int64, one string) string {
 	if n == 1 {
 		return "1 " + one
 	}

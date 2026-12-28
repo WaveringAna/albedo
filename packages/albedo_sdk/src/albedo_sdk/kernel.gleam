@@ -8,6 +8,8 @@
 //// bindings").
 
 import albedo_sdk/storage
+import albedo_wire/common
+import albedo_wire/run as wire
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Pid}
 import gleam/json
@@ -34,26 +36,30 @@ pub type Job {
   )
 }
 
-pub fn job_json(job: Job) -> json.Json {
-  json.object([
-    #("id", json.string(job.id)),
-    #("pid", json.nullable(job.pid, json.int)),
-    #("command", json.string(job.command)),
-    #("kind", json.string(job.kind)),
-    #("parent_id", json.nullable(job.parent_id, json.string)),
-    #("started_at", json.int(job.started_at)),
-  ])
+pub fn wire_job(job: Job) -> common.KernelJob {
+  common.KernelJob(
+    id: job.id,
+    pid: job.pid,
+    command: job.command,
+    kind: case job.kind {
+      "cell" -> common.KernelJobKindCell
+      _ -> common.KernelJobKindCommand
+    },
+    parent_id: job.parent_id,
+    started_at: job.started_at,
+  )
 }
 
-/// Wire fields shared by the `/jobs` command result and the run extension's
-/// jobs page: the live jobs and the count of top-level ones the kernel
-/// reported.
+/// The command response also permits an unavailable count.
 pub fn jobs_fields(
   jobs: List(Job),
   live_job_count: Option(Int),
 ) -> List(#(String, json.Json)) {
   [
-    #("items", json.array(jobs, job_json)),
+    #(
+      "items",
+      json.array(jobs, fn(job) { common.encode_kernel_job(wire_job(job)) }),
+    ),
     #("live_job_count", json.nullable(live_job_count, json.int)),
   ]
 }
@@ -61,13 +67,6 @@ pub fn jobs_fields(
 pub type JobState {
   Running
   Exited
-}
-
-fn state_name(state: JobState) -> String {
-  case state {
-    Running -> "running"
-    Exited -> "exited"
-  }
 }
 
 /// One job in a kernel's job book, finished jobs too. Times are wall-clock
@@ -112,30 +111,36 @@ pub type JobFailure {
   Unavailable(String)
 }
 
-pub fn record_json(job: JobRecord) -> json.Json {
-  json.object([
-    #("id", json.string(job.id)),
-    #("command", json.string(job.command)),
-    #("state", json.string(state_name(job.state))),
-    #("exit_code", json.nullable(job.exit_code, json.int)),
-    #("timed_out", json.bool(job.timed_out)),
-    #("service", json.bool(job.service)),
-    #("kind", json.string(job.kind)),
-    #("parent_id", json.nullable(job.parent_id, json.string)),
-    #("started_at", json.int(job.started_at)),
-    #("ended_at", json.nullable(job.ended_at, json.int)),
-    #("bytes", json.int(job.bytes)),
-  ])
+pub fn wire_record(job: JobRecord) -> wire.JobRecord {
+  wire.JobRecord(
+    id: job.id,
+    command: job.command,
+    state: case job.state {
+      Running -> wire.JobRecordStateRunning
+      Exited -> wire.JobRecordStateExited
+    },
+    exit_code: job.exit_code,
+    timed_out: job.timed_out,
+    service: job.service,
+    kind: case job.kind {
+      "cell" -> wire.JobRecordKindCell
+      _ -> wire.JobRecordKindCommand
+    },
+    parent_id: job.parent_id,
+    started_at: job.started_at,
+    ended_at: job.ended_at,
+    bytes: job.bytes,
+  )
 }
 
 pub fn page_json(page: JobPage) -> json.Json {
-  json.object([
-    #("job", record_json(page.job)),
-    #("offset", json.int(page.offset)),
-    #("next_offset", json.int(page.next_offset)),
-    #("text", json.string(page.text)),
-    #("source", json.nullable(page.source, json.string)),
-  ])
+  wire.encode_job_output_page(wire.JobOutputPage(
+    job: wire_record(page.job),
+    offset: page.offset,
+    next_offset: page.next_offset,
+    text: page.text,
+    source: page.source,
+  ))
 }
 
 /// The `kernel_jobs` capability: a session's job book, which the host reads

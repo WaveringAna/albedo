@@ -9,11 +9,13 @@ import albedo/session/registry
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire/sessions as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/dynamic/decode
 import gleam/http/request
 import gleam/http/response
 import gleam/json
-import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/uri
@@ -34,15 +36,14 @@ pub fn snapshot(
   session_id: String,
   generation: String,
   output: active_output.Snapshot,
-) -> json.Json {
-  let reference = case output.content_id {
-    None -> json.null()
-    Some(content_id) -> {
+) -> wire.ActiveOutput {
+  let reference =
+    option.map(output.content_id, fn(content_id) {
       let path =
-        "/sessions/"
-        <> uri.percent_encode(session_id)
-        <> "/active-output/"
-        <> uri.percent_encode(content_id)
+        router.path(router.GetActiveOutputContent(
+          uri.percent_encode(session_id),
+          uri.percent_encode(content_id),
+        ))
       let token =
         sdk_http_api.page_token(
           secret,
@@ -50,22 +51,24 @@ pub fn snapshot(
           boundary_json(Boundary(generation, output.kind, output.bytes))
             |> json.to_string,
         )
-      json.object([
-        #("url", json.string(path <> "?snapshot=" <> token)),
-        #("field", json.string(active_output_store.kind_name(output.kind))),
-        #("bytes", json.int(output.bytes)),
-      ])
-    }
-  }
-  json.object([
-    #("message_id", json.string(output.message_id)),
-    #("run_id", json.string(output.run_id)),
-    #("kind", json.string(active_output_store.kind_name(output.kind))),
-    #("bytes", json.int(output.bytes)),
-    #("elapsed_ms", json.nullable(output.elapsed_ms, json.int)),
-    #("text", json.nullable(output.text, json.string)),
-    #("reference", reference),
-  ])
+      wire.ContentReference(
+        url: path <> "?snapshot=" <> token,
+        field: active_output_store.kind_name(output.kind),
+        bytes: output.bytes,
+      )
+    })
+  wire.ActiveOutput(
+    message_id: output.message_id,
+    run_id: output.run_id,
+    kind: case output.kind {
+      active_output_store.Text -> wire.ActiveOutputKindText
+      active_output_store.Thinking -> wire.ActiveOutputKindThinking
+    },
+    bytes: output.bytes,
+    elapsed_ms: output.elapsed_ms,
+    text: output.text,
+    reference:,
+  )
 }
 
 fn boundary_json(boundary: Boundary) -> json.Json {
@@ -128,15 +131,11 @@ pub fn content(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["snapshot", "next"]),
-    )
-    use token <- result.try(
-      list.key_find(parameters, "snapshot")
-      |> result.replace_error(sdk_http_api.invalid(
-        "active output snapshot is required",
-      )),
-    )
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_active_output_content_query,
+    ))
+    let token = query.snapshot
     use boundary <- result.try(captured_boundary(config.token, req.path, token))
     use ledger <- result.try(storage |> result.map_error(refusal.failure))
     use _ <- result.try(
@@ -149,9 +148,9 @@ pub fn content(
       }),
     )
     let binding = req.path <> "?snapshot=" <> token
-    use offset <- result.try(case list.key_find(parameters, "next") {
-      Error(_) -> Ok(0)
-      Ok(next) -> {
+    use offset <- result.try(case query.next {
+      None -> Ok(0)
+      Some(next) -> {
         use state <- result.try(
           sdk_http_api.page_state(config.token, binding, next)
           |> result.replace_error(sdk_http_api.invalid(
@@ -192,9 +191,9 @@ pub fn content(
     )
     use page <- result.try(encoded_page(read, offset))
     let next = case page.2 {
-      True -> json.null()
+      True -> None
       False ->
-        json.string(sdk_http_api.page_token(
+        Some(sdk_http_api.page_token(
           config.token,
           binding,
           json.to_string(json.int(page.1)),
@@ -202,28 +201,19 @@ pub fn content(
     }
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("entry_id", json.string(content_id)),
-        #(
-          "parts",
-          json.array(
-            [
-              json.object([
-                #(
-                  "field",
-                  json.string(active_output_store.kind_name(boundary.field)),
-                ),
-                #("offset_bytes", json.int(offset)),
-                #("encoding", json.string("utf8")),
-                #("text", page.0),
-                #("complete", json.bool(page.2)),
-              ]),
-            ],
-            fn(value) { value },
+      wire.encode_entry_content_page(wire.EntryContentPage(
+        entry_id: content_id,
+        parts: [
+          wire.ContentPart(
+            field: active_output_store.kind_name(boundary.field),
+            offset_bytes: offset,
+            encoding: wire.ContentPartEncodingUtf8,
+            text: page.0,
+            complete: page.2,
           ),
-        ),
-        #("next", next),
-      ]),
+        ],
+        next:,
+      )),
     ))
   }
   http_api.answer(outcome)
@@ -232,14 +222,13 @@ pub fn content(
 fn encoded_page(
   read: #(String, Int, Bool),
   offset: Int,
-) -> Result(#(json.Json, Int, Bool), sdk_http_api.Failure) {
+) -> Result(#(String, Int, Bool), sdk_http_api.Failure) {
   use _ <- result.try(case read.1 > offset || read.2 {
     True -> Ok(Nil)
     False -> Error(refusal.failure(refusal.ActiveOutputStalled))
   })
-  let value = json.string(read.0)
-  case sdk_http_api.encoded_size(value) <= content_page_bytes {
-    True -> Ok(#(value, read.1, read.2))
+  case sdk_http_api.encoded_size(json.string(read.0)) <= content_page_bytes {
+    True -> Ok(read)
     False -> {
       // One scalar escapes to at most six ASCII bytes. This fallback bounds
       // escape-heavy pages without shrinking ordinary UTF-8 reads.
@@ -247,7 +236,7 @@ fn encoded_page(
         sdk_http_api.content_slice(read.0, 0, 43_000)
         |> result.replace_error(refusal.failure(refusal.ActiveOutputUnavailable)),
       )
-      Ok(#(json.string(slice.0), offset + slice.1, read.2 && slice.2))
+      Ok(#(slice.0, offset + slice.1, read.2 && slice.2))
     }
   }
 }

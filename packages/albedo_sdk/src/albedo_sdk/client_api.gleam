@@ -1,47 +1,22 @@
 //// Declarative client operations contributed by an extension. These values
 //// describe resource requests; they never invoke a model command.
 
+import albedo_wire/common
+import albedo_wire_operations as ops
 import gleam/bool
+import gleam/dict
 import gleam/dynamic/decode
 import gleam/http
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-pub type Binding {
-  Literal(json.Json)
-  Session(pointer: String)
-  Row(pointer: String)
-  Form(pointer: String)
-}
-
 pub type Delivery {
   Read
   Mutation
-}
-
-pub type FieldKind {
-  Text
-  Secret
-  Boolean
-  Choice
-  Integer
-  Hidden
-}
-
-pub type Field {
-  Field(
-    name: String,
-    label: String,
-    kind: FieldKind,
-    required: Bool,
-    default: json.Json,
-    choices: List(#(json.Json, String)),
-    description: String,
-    default_binding: Option(Binding),
-  )
 }
 
 pub type Operation {
@@ -49,10 +24,10 @@ pub type Operation {
     id: String,
     method: http.Method,
     path_template: String,
-    path: List(#(String, Binding)),
-    query: List(#(String, Binding)),
-    headers: List(#(String, Binding)),
-    body: List(#(String, Binding)),
+    path: List(#(String, common.Binding)),
+    query: List(#(String, common.Binding)),
+    headers: List(#(String, common.Binding)),
+    body: List(#(String, common.Binding)),
     result_schema: json.Json,
     success_status: Option(Int),
   )
@@ -62,7 +37,7 @@ pub type Command {
   Command(
     slash_name: String,
     delivery: Delivery,
-    arguments: List(Field),
+    arguments: List(common.FormField),
     operation: Operation,
   )
 }
@@ -77,187 +52,114 @@ pub type Action {
     // every list screen's search box takes those.
     keyboard_hint: String,
     confirmation: Option(String),
-    fields: List(Field),
+    fields: List(common.FormField),
     operation: Operation,
   )
 }
 
-fn action(value: Action) -> json.Json {
-  json.object([
-    #("id", json.string(value.id)),
-    #("label", json.string(value.label)),
-    #("keyboard_hint", json.string(value.keyboard_hint)),
-    #("confirmation", json.nullable(value.confirmation, json.string)),
-    #("fields", json.array(value.fields, field)),
-    #("operation", operation(value.operation)),
-  ])
+fn action(value: Action) -> Result(common.PageAction, String) {
+  use operation <- result.map(
+    validated_operation(value.fields, value.operation)
+    |> result.map_error(fn(error) { "action " <> value.id <> ": " <> error }),
+  )
+  common.PageAction(
+    id: value.id,
+    label: value.label,
+    keyboard_hint: Some(value.keyboard_hint),
+    confirmation: value.confirmation,
+    fields: value.fields,
+    operation:,
+  )
 }
 
 /// Bind each named form input to its matching request-body property.
-pub fn form_body(names: List(String)) -> List(#(String, Binding)) {
-  list.map(names, fn(name) { #("/" <> name, Form("/" <> name)) })
+pub fn form_body(names: List(String)) -> List(#(String, common.Binding)) {
+  list.map(names, fn(name) { #("/" <> name, common.BindingForm("/" <> name)) })
 }
 
-/// Encode a literal or a session, row, or form JSON-pointer binding for clients.
-fn binding(binding: Binding) -> json.Json {
-  case binding {
-    Literal(value) ->
-      json.object([#("source", json.string("literal")), #("value", value)])
-    Session(pointer) ->
-      json.object([
-        #("source", json.string("session")),
-        #("pointer", json.string(pointer)),
-      ])
-    Row(pointer) ->
-      json.object([
-        #("source", json.string("row")),
-        #("pointer", json.string(pointer)),
-      ])
-    Form(pointer) ->
-      json.object([
-        #("source", json.string("form")),
-        #("pointer", json.string(pointer)),
-      ])
-  }
-}
-
-/// Encode the request method, path, bindings, and result constraints.
-/// This describes an HTTP operation without executing it.
-pub fn operation(operation: Operation) -> json.Json {
-  let bindings = fn(items: List(#(String, Binding))) {
-    json.object(list.map(items, fn(item) { #(item.0, binding(item.1)) }))
-  }
-  json.object([
-    #("operation_id", json.string(operation.id)),
-    #("method", json.string(http.method_to_string(operation.method))),
-    #("path_template", json.string(operation.path_template)),
-    #("path", bindings(operation.path)),
-    #("query", bindings(operation.query)),
-    #("headers", bindings(operation.headers)),
-    #("body", bindings(operation.body)),
-    #("result_schema", operation.result_schema),
-    ..case operation.success_status {
-      None -> []
-      Some(status) -> [#("success_status", json.int(status))]
-    }
-  ])
-}
-
-/// Encode a form field, including its optional displayed default binding.
-pub fn field(field: Field) -> json.Json {
-  json.object([
-    #("name", json.string(field.name)),
-    #("label", json.string(field.label)),
-    #("type", json.string(kind_name(field.kind))),
-    #("required", json.bool(field.required)),
-    #("default", field.default),
-    #(
-      "choices",
-      json.array(field.choices, fn(choice) {
-        json.object([#("value", choice.0), #("label", json.string(choice.1))])
-      }),
-    ),
-    #("minimum", json.null()),
-    #("maximum", json.null()),
-    #("description", json.string(field.description)),
-    ..case field.default_binding {
-      None -> []
-      Some(value) -> [#("default_binding", binding(value))]
-    }
-  ])
-}
-
-/// A resource page keeps extension-specific resource bodies explicit.
-pub type PageRow {
-  PageRow(
-    id: String,
-    text: String,
-    badge: Option(String),
-    tone: String,
-    detail: Option(String),
-    resource: json.Json,
+/// Convert a declaration to its catalog representation. A method or status
+/// outside the contract is an installation error.
+pub fn wire_operation(
+  operation: Operation,
+) -> Result(common.ActionOperation, String) {
+  use method <- result.try(
+    common.action_operation_method_from_string(http.method_to_string(
+      operation.method,
+    ))
+    |> result.replace_error("unsupported action method"),
   )
+  use success_status <- result.try(case operation.success_status {
+    None -> Ok(None)
+    Some(code) ->
+      common.action_operation_success_status_from_int(code)
+      |> result.map(Some)
+      |> result.replace_error("unsupported action success status")
+  })
+  Ok(common.ActionOperation(
+    operation_id: operation.id,
+    method:,
+    path_template: operation.path_template,
+    path: dict.from_list(operation.path),
+    query: dict.from_list(operation.query),
+    headers: dict.from_list(operation.headers),
+    body: dict.from_list(operation.body),
+    success_status:,
+    result_schema: operation.result_schema,
+  ))
 }
 
-pub type Glance {
-  Glance(
-    extension: String,
-    title: String,
-    url: String,
-    rows: List(PageRow),
-    data: Option(json.Json),
+/// Publish only validated actions. Rows retain their encoded resource data.
+pub fn page(
+  title title: String,
+  summary summary: String,
+  empty_state empty_state: String,
+  glance glance: Option(common.Glance),
+  actions actions: Actions,
+  rows rows: List(common.PageRow),
+) -> common.PageDescriptor {
+  common.PageDescriptor(
+    title:,
+    summary:,
+    empty_state:,
+    glance: option.map(glance, fn(g) {
+      common.Glance(..g, rows: list.take(g.rows, 12))
+    }),
+    actions: actions.values,
+    rows:,
   )
-}
-
-pub type Page {
-  Page(
-    title: String,
-    summary: String,
-    empty_state: String,
-    glance: Option(Glance),
-    actions: Actions,
-    rows: List(PageRow),
-  )
-}
-
-fn page_row(row: PageRow) -> json.Json {
-  json.object([
-    #("id", json.string(row.id)),
-    #("text", json.string(row.text)),
-    #("badge", json.nullable(row.badge, json.string)),
-    #("tone", json.string(row.tone)),
-    #("detail", json.nullable(row.detail, json.string)),
-    #("resource", row.resource),
-  ])
-}
-
-/// Encode a glance summary, bounding rows to OpenAPI's 12-item ceiling.
-fn glance(value: Glance) -> json.Json {
-  json.object([
-    #("extension", json.string(value.extension)),
-    #("title", json.string(value.title)),
-    #("rows", json.array(list.take(value.rows, 12), page_row)),
-    #("url", json.string(value.url)),
-    ..case value.data {
-      None -> []
-      Some(data) -> [#("data", data)]
-    }
-  ])
-}
-
-/// Encode a whole collection: `value` and the resource of each of its rows.
-pub fn collection(value: Page) -> json.Json {
-  json.object([
-    #(
-      "items",
-      json.preprocessed_array(list.map(value.rows, fn(row) { row.resource })),
-    ),
-    #("next", json.null()),
-    #("page", page(value)),
-  ])
-}
-
-/// Encode a resource page with validated actions and extension-owned row data.
-pub fn page(value: Page) -> json.Json {
-  json.object([
-    #("title", json.string(value.title)),
-    #("summary", json.string(value.summary)),
-    #("empty_state", json.string(value.empty_state)),
-    #("glance", json.nullable(value.glance, glance)),
-    #("actions", json.array(value.actions.values, action)),
-    #("rows", json.array(value.rows, page_row)),
-  ])
 }
 
 /// Standard field defaults; callers can update labels, bindings, or choices.
-pub fn text_field(name: String, required: Bool) -> Field {
-  Field(name, name, Text, required, json.null(), [], "", None)
+pub fn text_field(name: String, required: Bool) -> common.FormField {
+  common.FormField(
+    name:,
+    label: name,
+    type_: common.FormFieldTypeText,
+    required:,
+    default: json.null(),
+    default_binding: None,
+    choices: [],
+    minimum: None,
+    maximum: None,
+    description: "",
+  )
+}
+
+/// Prefill a form from the selected resource row.
+pub fn row_default(pointer: String) -> common.FormFieldDefaultBinding {
+  common.FormFieldDefaultBinding(
+    common.FormFieldDefaultBindingSourceRow,
+    pointer,
+  )
 }
 
 /// Build an integer field with its name as its label and no preset value.
 /// `required` controls whether the client requires input.
-pub fn integer_field(name: String, required: Bool) -> Field {
-  Field(..text_field(name, required), kind: Integer)
+pub fn integer_field(name: String, required: Bool) -> common.FormField {
+  common.FormField(
+    ..text_field(name, required),
+    type_: common.FormFieldTypeInteger,
+  )
 }
 
 /// Build a choice field whose string choices are both labels and values.
@@ -266,11 +168,32 @@ pub fn choice_field(
   name: String,
   required: Bool,
   choices: List(String),
-) -> Field {
-  Field(
+) -> common.FormField {
+  common.FormField(
     ..text_field(name, required),
-    kind: Choice,
-    choices: list.map(choices, fn(value) { #(json.string(value), value) }),
+    type_: common.FormFieldTypeChoice,
+    choices: list.map(choices, fn(value) {
+      common.FormFieldChoicesItem(json.string(value), value)
+    }),
+  )
+}
+
+/// Start a client declaration from its documented method, path and success
+/// response. An operation with no concrete success code has no status constraint.
+pub fn operation(op: ops.Operation) -> Operation {
+  let success_status =
+    list.find_map(op.responses, fn(response) {
+      case response.status {
+        "2" <> _ -> int.parse(response.status)
+        _ -> Error(Nil)
+      }
+    })
+    |> option.from_result
+  unbound(
+    op.id,
+    http.parse_method(op.method) |> result.unwrap(http.Other(op.method)),
+    op.path,
+    success_status,
   )
 }
 
@@ -281,6 +204,15 @@ pub fn operation_defaults(
   path_template: String,
   success_status: Int,
 ) -> Operation {
+  unbound(id, method, path_template, Some(success_status))
+}
+
+fn unbound(
+  id: String,
+  method: http.Method,
+  path_template: String,
+  success_status: Option(Int),
+) -> Operation {
   Operation(
     id,
     method,
@@ -290,26 +222,20 @@ pub fn operation_defaults(
     [],
     [],
     json.object([]),
-    Some(success_status),
+    success_status,
   )
 }
 
 /// Only validated actions can be published in a resource page.
 pub opaque type Actions {
-  Actions(values: List(Action))
+  Actions(values: List(common.PageAction))
 }
 
 /// Validate unique, nonempty action IDs and each action's fields and bindings.
 /// Return publishable actions, or a diagnostic naming the invalid declaration.
 pub fn actions(values: List(Action)) -> Result(Actions, String) {
   use _ <- result.try(unique_names(list.map(values, fn(value) { value.id })))
-  use _ <- result.try(
-    list.try_each(values, fn(value) {
-      validate(value.fields, value.operation)
-      |> result.map_error(fn(error) { "action " <> value.id <> ": " <> error })
-    }),
-  )
-  Ok(Actions(values))
+  list.try_map(values, action) |> result.map(Actions)
 }
 
 /// Installation rejects malformed declarations before running the initializer.
@@ -326,22 +252,12 @@ pub fn validate_commands(commands: List(Command)) -> Result(Nil, String) {
       value.slash_name == "",
       Error("a command name must not be empty"),
     )
-    validate(value.arguments, value.operation)
+    validated_operation(value.arguments, value.operation)
+    |> result.replace(Nil)
     |> result.map_error(fn(error) {
       "command " <> value.slash_name <> ": " <> error
     })
   })
-}
-
-fn kind_name(kind: FieldKind) -> String {
-  case kind {
-    Text -> "text"
-    Secret -> "secret"
-    Boolean -> "boolean"
-    Choice -> "choice"
-    Integer -> "integer"
-    Hidden -> "hidden"
-  }
 }
 
 fn unique_names(names: List(String)) -> Result(Nil, String) {
@@ -353,7 +269,11 @@ fn unique_names(names: List(String)) -> Result(Nil, String) {
   Ok(Nil)
 }
 
-fn validate(fields: List(Field), operation: Operation) -> Result(Nil, String) {
+fn validated_operation(
+  fields: List(common.FormField),
+  operation: Operation,
+) -> Result(common.ActionOperation, String) {
+  use descriptor <- result.try(wire_operation(operation))
   let names = list.map(fields, fn(field) { field.name })
   use _ <- result.try(unique_names(names))
   use _ <- result.try(
@@ -389,40 +309,40 @@ fn validate(fields: List(Field), operation: Operation) -> Result(Nil, String) {
       list.try_each(bindings, fn(entry) { validate_binding(entry.1, names) })
     },
   )
+  |> result.replace(descriptor)
 }
 
-fn validate_field(field: Field) -> Result(Nil, String) {
+fn validate_field(field: common.FormField) -> Result(Nil, String) {
   use <- bool.guard(
-    field.kind == Choice && field.choices == [],
+    field.type_ == common.FormFieldTypeChoice && field.choices == [],
     Error("a choice field needs choices"),
   )
   use <- bool.guard(
-    field.kind != Choice && field.choices != [],
+    field.type_ != common.FormFieldTypeChoice && field.choices != [],
     Error("only choice fields have choices"),
   )
   use _ <- result.try(case field.default_binding {
     None -> Ok(Nil)
-    Some(Row(pointer)) | Some(Session(pointer)) ->
-      pointer_segments(pointer) |> result.map(fn(_) { Nil })
-    Some(_) -> Error("a displayed default must bind to a row or session")
+    Some(binding) -> pointer_segments(binding.pointer) |> result.replace(Nil)
   })
   // Null means no preset value, including on required fields.
-  case json.to_string(field.default) {
+  let default = json.to_string(field.default)
+  case default {
     "null" -> Ok(Nil)
     _ -> {
-      let valid = case field.kind {
-        Text | Secret ->
-          json.parse(json.to_string(field.default), decode.string)
+      let valid = case field.type_ {
+        common.FormFieldTypeText | common.FormFieldTypeSecret ->
+          json.parse(default, decode.string)
           |> result.is_ok
-        Boolean ->
-          json.parse(json.to_string(field.default), decode.bool) |> result.is_ok
-        Integer ->
-          json.parse(json.to_string(field.default), decode.int) |> result.is_ok
-        Hidden -> True
-        Choice ->
+        common.FormFieldTypeBoolean ->
+          json.parse(default, decode.bool) |> result.is_ok
+        common.FormFieldTypeInteger ->
+          json.parse(default, decode.int) |> result.is_ok
+        common.FormFieldTypeHidden -> True
+        common.FormFieldTypeChoice ->
           list.any(field.choices, fn(choice) {
-            json.parse(json.to_string(choice.0), decode.dynamic)
-            == json.parse(json.to_string(field.default), decode.dynamic)
+            json.parse(json.to_string(choice.value), decode.dynamic)
+            == json.parse(default, decode.dynamic)
           })
       }
       case valid {
@@ -434,14 +354,14 @@ fn validate_field(field: Field) -> Result(Nil, String) {
 }
 
 fn validate_binding(
-  binding: Binding,
+  binding: common.Binding,
   fields: List(String),
 ) -> Result(Nil, String) {
   case binding {
-    Literal(_) -> Ok(Nil)
-    Row(pointer) | Session(pointer) ->
+    common.BindingLiteral(_) -> Ok(Nil)
+    common.BindingRow(pointer) | common.BindingSession(pointer) ->
       pointer_segments(pointer) |> result.map(fn(_) { Nil })
-    Form(pointer) -> {
+    common.BindingForm(pointer) -> {
       use segments <- result.try(pointer_segments(pointer))
       case segments {
         [] -> Ok(Nil)

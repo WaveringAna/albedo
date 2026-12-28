@@ -9,14 +9,14 @@
 //// between clicks.
 
 import albedo_ext_discord/actions/cards
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_ext_discord/generated/sql/card_store_sql as sql
 import albedo_questions/ledger as questions
 import albedo_questions/types.{type QuestionSet, Open}
 import albedo_sdk/input
 import albedo_sdk/storage
 import gleam/bool
-import gleam/dynamic/decode
-import gleam/json.{type Json}
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -27,36 +27,13 @@ const via = "discord"
 /// The most open cards one sweep reads.
 const sweep_limit = 64
 
-pub type Interaction {
-  Interaction(
-    id: String,
-    token: String,
-    custom_id: String,
-    /// A select menu's chosen values.
-    values: List(String),
-    /// A text modal's answer.
-    text: String,
-    user: String,
-  )
-}
-
-pub fn decoder() -> decode.Decoder(Interaction) {
-  use id <- decode.field("id", decode.string)
-  use token <- decode.field("token", decode.string)
-  use custom_id <- decode.field("custom_id", decode.string)
-  use values <- decode.optional_field("values", [], decode.list(decode.string))
-  use text <- decode.optional_field("text", "", decode.string)
-  use user <- decode.field("user_id", decode.string)
-  decode.success(Interaction(id, token, custom_id, values, text, user))
-}
-
 /// What a click did: the callback body to send, and the session whose
 /// clients should read their question sets again.
 pub type Response {
-  Response(body: Json, changed: Option(String))
+  Response(body: bot_wire.InteractionResponse, changed: Option(String))
 }
 
-fn quiet(body: Json) -> Response {
+fn quiet(body: bot_wire.InteractionResponse) -> Response {
   Response(body, None)
 }
 
@@ -100,11 +77,15 @@ pub fn respond(
   db: storage.Storage,
   inbox: input.Inbox,
   bot: String,
-  interaction: Interaction,
+  interaction: bot_wire.Interaction,
 ) -> Response {
   let gone = quiet(cards.refuse("This card is no longer in use."))
   case
-    cards.parse(interaction.custom_id, interaction.values, interaction.text)
+    cards.parse(
+      interaction.custom_id,
+      option.unwrap(interaction.values, []),
+      option.unwrap(interaction.text, ""),
+    )
   {
     Error(Nil) -> gone
     Ok(#(set_id, action)) ->
@@ -115,7 +96,7 @@ pub fn respond(
             inbox,
             set_id,
             card,
-            interaction.user,
+            interaction.user_id,
             action,
             gone,
           )
@@ -225,7 +206,7 @@ pub type Stale {
     bot: String,
     channel: String,
     message: String,
-    components: Json,
+    components: List(bot_wire.Component),
   )
 }
 

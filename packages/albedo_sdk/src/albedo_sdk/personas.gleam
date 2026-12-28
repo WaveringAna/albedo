@@ -2,9 +2,9 @@
 
 import albedo_sdk/compaction_prompt
 import albedo_sdk/prompts
+import albedo_wire/personas as wire
 import gleam/dynamic/decode
 import gleam/json
-import gleam/list
 import gleam/option.{type Option, None, Some}
 
 pub type Definition {
@@ -57,47 +57,48 @@ pub fn metadata(d: Definition) -> Metadata {
   )
 }
 
+pub fn wire_metadata(d: Metadata) -> wire.PersonaMetadata {
+  wire.PersonaMetadata(
+    id: d.id,
+    revision: d.revision,
+    name: d.name,
+    description: d.description,
+    workspace: d.workspace,
+    model: d.model,
+    effort: d.effort,
+    source: d.source,
+  )
+}
+
 pub fn encode_metadata(d: Metadata) -> json.Json {
-  json.object([
-    #("id", json.string(d.id)),
-    #("revision", json.int(d.revision)),
-    #("name", json.string(d.name)),
-    #("description", json.string(d.description)),
-    #("workspace", json.string(d.workspace)),
-    #("model", json.nullable(d.model, json.string)),
-    #("effort", json.nullable(d.effort, json.string)),
-    #("source", json.string(d.source)),
-  ])
+  wire.encode_persona_metadata(wire_metadata(d))
 }
 
+/// The same bytes are stored in the catalog and hashed for the detail ETag.
 pub fn encode(d: Definition) -> json.Json {
-  let optional_fields =
-    list.append(
-      case d.body == d.instructions {
-        True -> []
-        False -> [#("body", json.string(d.body))]
-      },
-      case d.compaction {
-        None -> []
-        Some(policy) -> [#("compaction", compaction_prompt.encode(policy))]
-      },
-    )
-  json.object([
-    #("id", json.string(d.id)),
-    #("revision", json.int(d.revision)),
-    #("name", json.string(d.name)),
-    #("description", json.string(d.description)),
-    #("workspace", json.string(d.workspace)),
-    #("model", json.nullable(d.model, json.string)),
-    #("effort", json.nullable(d.effort, json.string)),
-    #("source", json.string(d.source)),
-    #("instructions", json.string(d.instructions)),
-    #("includes", json.array(d.includes, json.string)),
-    #("archived", json.bool(d.archived)),
-    ..optional_fields
-  ])
+  wire.encode_persona_definition(wire.PersonaDefinition(
+    id: d.id,
+    revision: d.revision,
+    name: d.name,
+    description: d.description,
+    workspace: d.workspace,
+    model: d.model,
+    effort: d.effort,
+    source: d.source,
+    instructions: d.instructions,
+    includes: d.includes,
+    archived: d.archived,
+    body: case d.body == d.instructions {
+      True -> None
+      False -> Some(d.body)
+    },
+    compaction: option.map(d.compaction, fn(policy) {
+      Some(compaction_prompt.to_wire(policy))
+    }),
+  ))
 }
 
+/// Older catalog revisions can omit includes and predate the current API limits.
 pub fn definition_decoder() -> decode.Decoder(Definition) {
   use id <- decode.field("id", decode.string)
   use revision <- decode.field("revision", decode.int)

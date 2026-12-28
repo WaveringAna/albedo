@@ -157,7 +157,7 @@ func TestOnlyAlbedosOwnModelCanBeRemoved(t *testing.T) {
 		t.Fatal("ctrl+d did not ask to remove albedo's model")
 	}
 	cached := localReady()
-	cached.Owner = "hugging_face"
+	cached.Owner = new("hugging_face")
 	if m = press(loaded(120, 30, cached), down, down, ctrlD); m.confirm.Asking() {
 		t.Fatal("offered to remove the Hugging Face cache's model")
 	}

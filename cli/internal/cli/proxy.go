@@ -19,6 +19,7 @@ import (
 
 	"albedo/cli/internal/app"
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/platform/loginservice"
 	"albedo/cli/internal/webui"
@@ -633,7 +634,7 @@ func saveProxyServiceConfig(ctx context.Context, conn *daemon.Connection, servic
 	if settingsErr != nil {
 		return settingsErr
 	}
-	if err := daemon.SaveProxyAllow(ctx, conn, settings.UI.ETag, allow); err != nil {
+	if _, err := daemon.PatchUI(ctx, conn, settings.UI.ETag, protocol.UISettingsPatch{ProxyAllow: protocol.SetPatch(slices.AppendSeq([]string{}, slices.Values(allow)))}); err != nil {
 		return fmt.Errorf("cannot save the allowed networks: %w", err)
 	}
 	if installed {

@@ -164,7 +164,7 @@ func bindingRank(status string) int {
 }
 
 // finishFailure is why the last finish did not complete, if it did not.
-func (q *Question) finishFailure() string { return cmp.Or(q.failure, q.move.Error) }
+func (q *Question) finishFailure() string { return cmp.Or(q.failure, q.refusal().Detail) }
 
 // checklistChoices adds the two lines, or what replaced them, to rows and
 // returns them with the keys under the box.
@@ -228,18 +228,19 @@ func (q *Question) bindingRows(b daemon.MoveBinding, inner int, compact bool) []
 	if b.Detail != "" && b.Detail != b.Label {
 		hang(pad, chrome.DefaultStyles.Faint.Render, b.Detail)
 	}
+	oldURL, newURL := chrome.Text(b.OldURL), chrome.Text(b.NewURL)
 	switch {
-	case b.NewURL != "":
+	case newURL != "":
 		hang(pad, chrome.DefaultStyles.Faint.Render, "re-point its sender")
-		if b.OldURL != "" {
-			hang(pad, chrome.DefaultStyles.Faint.Render, "from "+b.OldURL)
+		if oldURL != "" {
+			hang(pad, chrome.DefaultStyles.Faint.Render, "from "+oldURL)
 		}
-		hang(pad, unstyled, "to   "+b.NewURL)
-	case b.OldURL != "":
-		hang(pad, chrome.DefaultStyles.Faint.Render, "senders post to "+b.OldURL)
+		hang(pad, unstyled, "to   "+newURL)
+	case oldURL != "":
+		hang(pad, chrome.DefaultStyles.Faint.Render, "senders post to "+oldURL)
 	}
-	if b.Status == "failed" && b.Error != "" {
-		hang(pad, chrome.DefaultStyles.Error.Render, b.Error)
+	if failure := chrome.Text(b.Error); b.Status == "failed" && failure != "" {
+		hang(pad, chrome.DefaultStyles.Error.Render, failure)
 	}
 	return rows
 }

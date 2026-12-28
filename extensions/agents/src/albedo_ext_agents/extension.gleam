@@ -8,7 +8,6 @@ import albedo_bytes/scalars
 import albedo_ext_agents/resources
 import albedo_ext_agents/service
 import albedo_ext_agents/sessions
-import albedo_json
 import albedo_sdk/capability
 import albedo_sdk/extension
 import albedo_sdk/family
@@ -29,6 +28,8 @@ import albedo_sdk/session_prompts
 import albedo_sdk/sessions as session_facts
 import albedo_sdk/storage
 import albedo_sdk/worktree.{type Worktrees}
+import albedo_wire/transfers as wire
+import albedo_wire_router as router
 import gleam/bool
 import gleam/dict
 import gleam/dynamic
@@ -49,7 +50,7 @@ pub fn extension() -> extension.Extension {
     "Spawn child agents, watch your family, and close children you are done with.",
     ["mail"],
     [
-      extension.ServicePlugin(http_service.routes(65_536, service.routes)),
+      extension.ServicePlugin(http_service.routes(65_536, service.routes())),
       extension.ToolPlugin(
         extension.ToolContribution(
           ..extension.empty_tool_contribution,
@@ -1171,15 +1172,19 @@ fn moved_here(
   args: dynamic.Dynamic,
   here: fn() -> Result(json.Json, String),
 ) -> Result(json.Json, String) {
+  use body <- result.try(
+    decode.run(args, wire.run_moved_agent_call_request_decoder())
+    |> result.replace_error("invalid agents arguments"),
+  )
   case
     ask_moved(
       target,
-      "/extensions/agents/sessions/" <> target <> "/" <> op,
-      albedo_json.encode(args),
+      router.path(router.RunMovedAgentCall(target, op)),
+      json.to_string(wire.encode_run_moved_agent_call_request(body)),
     )
   {
     Ok(None) -> here()
-    Ok(Some(answer)) -> Ok(albedo_json.to_json(answer))
+    Ok(Some(answer)) -> Ok(wire.encode_run_moved_agent_call_response200(answer))
     Error(reason) -> Error(reason)
   }
 }

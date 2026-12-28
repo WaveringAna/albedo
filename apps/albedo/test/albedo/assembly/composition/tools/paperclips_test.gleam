@@ -14,7 +14,7 @@ import albedo/runtime/services/core_store
 import albedo/support/scratch
 import albedo/support/store_fixture
 import albedo_ext_paperclips/generated/sql/ledger_sql
-import albedo_ext_paperclips/ledger.{type Status, type Topic, type Vent}
+import albedo_ext_paperclips/ledger.{type Vent}
 import albedo_ext_paperclips/notifications
 import albedo_ext_paperclips/presentation
 import albedo_ext_paperclips/rpc
@@ -22,6 +22,7 @@ import albedo_property
 import albedo_sdk/input
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire/paperclips as wire
 import gleam/dict.{type Dict}
 import gleam/dynamic
 import gleam/erlang/process
@@ -34,11 +35,16 @@ import gleeunit/should
 import qcheck
 
 type Op {
-  Create(topic: Topic, title: String, message: String, session: Option(String))
+  Create(
+    topic: wire.PaperclipTopic,
+    title: String,
+    message: String,
+    session: Option(String),
+  )
   /// A model closes vent number `pick` (modulo the ids seen) with `note`.
   ModelResolve(pick: Int, note: String)
   /// The user triages vent `pick`; a stale edit names an older revision.
-  Triage(pick: Int, status: Status, reply: String, stale: Bool)
+  Triage(pick: Int, status: wire.PaperclipStatus, reply: String, stale: Bool)
   Delete(pick: Int, stale: Bool)
   List(limit: Int)
   Reopen
@@ -56,11 +62,11 @@ fn op_generator() -> qcheck.Generator(Op) {
     #(4, {
       use topic <- qcheck.bind(
         pick([
-          ledger.Harness,
-          ledger.Workflow,
-          ledger.Bug,
-          ledger.User,
-          ledger.Other,
+          wire.PaperclipTopicHarness,
+          wire.PaperclipTopicWorkflow,
+          wire.PaperclipTopicBug,
+          wire.PaperclipTopicUser,
+          wire.PaperclipTopicOther,
         ]),
       )
       use title <- qcheck.bind(pick(["", "  spaced title  ", "a title"]))
@@ -82,10 +88,10 @@ fn op_generator() -> qcheck.Generator(Op) {
         use pick_ <- qcheck.bind(index)
         use status <- qcheck.bind(
           pick([
-            ledger.Open,
-            ledger.Acknowledged,
-            ledger.Resolved,
-            ledger.Dismissed,
+            wire.PaperclipStatusOpen,
+            wire.PaperclipStatusAcknowledged,
+            wire.PaperclipStatusResolved,
+            wire.PaperclipStatusDismissed,
           ]),
         )
         use reply <- qcheck.bind(pick(["", "thanks"]))
@@ -107,10 +113,10 @@ fn op_generator() -> qcheck.Generator(Op) {
 type Kept {
   Kept(
     title: String,
-    topic: Topic,
+    topic: wire.PaperclipTopic,
     message: String,
     reply: String,
-    status: Status,
+    status: wire.PaperclipStatus,
     session: Option(String),
     resolution: String,
     resolved_by: Option(String),
@@ -213,7 +219,7 @@ fn create_step(
   opened: Open,
   model: Model,
   handle: storage.Storage,
-  topic: Topic,
+  topic: wire.PaperclipTopic,
   title: String,
   message: String,
   session: Option(String),
@@ -247,7 +253,7 @@ fn create_step(
           topic,
           message,
           "",
-          ledger.Open,
+          wire.PaperclipStatusOpen,
           session,
           "",
           None,
@@ -285,12 +291,12 @@ fn model_resolve_step(
     }
     _, Ok(vent) ->
       case vent.status {
-        ledger.Open | ledger.Acknowledged -> {
+        wire.PaperclipStatusOpen | wire.PaperclipStatusAcknowledged -> {
           outcome(result) |> should.equal(Done)
           let vent =
             Kept(
               ..vent,
-              status: ledger.Resolved,
+              status: wire.PaperclipStatusResolved,
               resolution: string.trim(note),
               resolved_by: Some("fixer"),
               revision: vent.revision + 1,
@@ -311,7 +317,7 @@ fn triage_step(
   model: Model,
   handle: storage.Storage,
   pick: Int,
-  status: Status,
+  status: wire.PaperclipStatus,
   reply: String,
   stale: Bool,
 ) -> #(Open, Model) {
@@ -407,25 +413,28 @@ pub fn the_ledger_keeps_what_each_vent_and_decision_says_test() -> Nil {
 pub fn a_model_resolution_leaves_the_users_decision_test() -> Nil {
   let path = scratch.database()
   let opened = open(path)
-  list.each([ledger.Resolved, ledger.Dismissed], fn(decided) {
-    let assert Ok(vent) =
-      ledger.create(
-        opened.handle,
-        "/work",
-        ledger.Bug,
-        "",
-        "it hangs",
-        "",
-        None,
-      )
-    let assert Ok(vent) =
-      ledger.patch(opened.handle, ledger.Vent(..vent, status: decided))
-    outcome(ledger.resolve(opened.handle, vent.id, "fixed", "fixer"))
-    |> should.equal(Refused)
-    let assert Ok(after) = ledger.get(opened.handle, vent.id)
-    #(after.status, after.resolution, after.resolved_by)
-    |> should.equal(#(decided, "", None))
-  })
+  list.each(
+    [wire.PaperclipStatusResolved, wire.PaperclipStatusDismissed],
+    fn(decided) {
+      let assert Ok(vent) =
+        ledger.create(
+          opened.handle,
+          "/work",
+          wire.PaperclipTopicBug,
+          "",
+          "it hangs",
+          "",
+          None,
+        )
+      let assert Ok(vent) =
+        ledger.patch(opened.handle, ledger.Vent(..vent, status: decided))
+      outcome(ledger.resolve(opened.handle, vent.id, "fixed", "fixer"))
+      |> should.equal(Refused)
+      let assert Ok(after) = ledger.get(opened.handle, vent.id)
+      #(after.status, after.resolution, after.resolved_by)
+      |> should.equal(#(decided, "", None))
+    },
+  )
   assert store.close(opened.db) == Ok(Nil)
   scratch.remove_database(path)
 }
@@ -475,7 +484,11 @@ pub fn the_tool_refuses_a_bad_vent_and_resolves_with_a_note_test() -> Nil {
   let assert Error(#("invalid", _)) = resolve("again")
   let assert Ok(closed) = ledger.get(opened.handle, filed.id)
   #(closed.status, closed.resolution, closed.resolved_by)
-  |> should.equal(#(ledger.Resolved, "fixed the job state", Some("s1")))
+  |> should.equal(#(
+    wire.PaperclipStatusResolved,
+    "fixed the job state",
+    Some("s1"),
+  ))
   assert store.close(opened.db) == Ok(Nil)
   scratch.remove_database(path)
 }
@@ -496,7 +509,7 @@ pub fn a_reply_reaches_only_the_session_that_vented_test() -> Nil {
       ledger.create(
         opened.handle,
         "/w",
-        ledger.Bug,
+        wire.PaperclipTopicBug,
         "",
         "it hangs",
         "",

@@ -141,11 +141,11 @@ func (m *Model) offeredModelServices() []accountService {
 	}
 	start := len(services)
 	for _, login := range m.SignIns {
-		if seen[login.Provider] || login.Kind == "service" || len(login.Flows) == 0 {
+		if seen[login.ID] || login.Kind == "service" || len(login.Flows) == 0 {
 			continue
 		}
-		services = append(services, accountService{Extension: login.Provider, Label: ProviderName(login.Provider, login.Label), Blurb: login.Detail})
-		seen[login.Provider] = true
+		services = append(services, accountService{Extension: login.ID, Label: ProviderName(login.ID, login.Label), Blurb: login.Detail})
+		seen[login.ID] = true
 	}
 	slices.SortStableFunc(services[start:], func(a, b accountService) int {
 		return strings.Compare(strings.ToLower(a.Label), strings.ToLower(b.Label))
@@ -208,7 +208,7 @@ func (m *Model) accountByID(id string) (daemon.Account, bool) {
 
 // limitedUntil is when an account's limit ends, if it is limited at now.
 func limitedUntil(a daemon.Account, now time.Time) (time.Time, bool) {
-	until, err := time.Parse(time.RFC3339, a.LimitedUntil)
+	until, err := time.Parse(time.RFC3339, chrome.Text(a.LimitedUntil))
 	if err != nil || !until.After(now) {
 		return time.Time{}, false
 	}
@@ -216,7 +216,7 @@ func limitedUntil(a daemon.Account, now time.Time) (time.Time, bool) {
 }
 
 func keyExpiry(a daemon.Account) (time.Time, bool) {
-	at, err := time.Parse(time.RFC3339, deref(a.ExpiresAt))
+	at, err := time.Parse(time.RFC3339, chrome.Text(a.ExpiresAt))
 	return at, err == nil
 }
 
@@ -281,7 +281,7 @@ func keyName(a daemon.Account) string {
 
 // sameKeyTarget reports two key accounts that reach the same models.
 func sameKeyTarget(a, b daemon.Account) bool {
-	return a.Provider == b.Provider && deref(a.Endpoint) == deref(b.Endpoint)
+	return a.Provider == b.Provider && chrome.Text(a.Endpoint) == chrome.Text(b.Endpoint)
 }
 
 // signOutConsequence says what keeps working, or stops, once the account
@@ -474,7 +474,7 @@ func (m *Model) toolRows() []widgets.ListRow {
 		}
 		row := widgets.ListRow{
 			Key: rowAccount + a.ID, Section: section, Name: service, Desc: a.Label,
-			Tag: chrome.DefaultStyles.Muted.Render(status), Search: []string{a.Provider, a.Email, detail},
+			Tag: chrome.DefaultStyles.Muted.Render(status), Search: []string{a.Provider, chrome.Text(a.Email), detail},
 			Detail: func(width int) []string {
 				lines := widgets.PaneTitle(service, detail, width)
 				lines = append(lines, widgets.FactRows("account", a.Label, width)...)
@@ -484,17 +484,17 @@ func (m *Model) toolRows() []widgets.ListRow {
 		rows = append(rows, row)
 	}
 	for _, login := range m.SignIns {
-		if login.Kind != "service" || (m.toolOwner != "" && login.Provider != m.toolOwner) {
+		if login.Kind != "service" || (m.toolOwner != "" && login.ID != m.toolOwner) {
 			continue
 		}
-		if _, pending := m.pendingIn(login.Provider); pending {
+		if _, pending := m.pendingIn(login.ID); pending {
 			rows = append(rows, m.pendingRow(section))
-		} else if !connected[login.Provider] {
+		} else if !connected[login.ID] {
 			rows = append(rows, widgets.ListRow{
-				Key: rowTool + login.Provider, Section: section, Name: ProviderName(login.Provider, login.Label),
-				Tag: chrome.DefaultStyles.Muted.Render("signed out"), Search: []string{login.Provider, login.Detail},
+				Key: rowTool + login.ID, Section: section, Name: ProviderName(login.ID, login.Label),
+				Tag: chrome.DefaultStyles.Muted.Render("signed out"), Search: []string{login.ID, login.Detail},
 				Detail: func(width int) []string {
-					return widgets.PaneTitle(ProviderName(login.Provider, login.Label), login.Detail, width)
+					return widgets.PaneTitle(ProviderName(login.ID, login.Label), login.Detail, width)
 				},
 			})
 		}
@@ -801,7 +801,7 @@ func accountPlan(a daemon.Account) string {
 	if a.Kind == "key" {
 		return keyName(a)
 	}
-	return a.Plan
+	return chrome.Text(a.Plan)
 }
 
 // accountRow is one account: its state, label, plan, status, and its place
@@ -813,7 +813,7 @@ func (m *Model) accountRow(a daemon.Account, section string, g serviceGroup, ind
 	}
 	plan := accountPlan(a)
 	return widgets.ListRow{
-		Key: rowAccount + a.ID, Section: section, Name: a.Label, Desc: plan, Search: []string{a.Email},
+		Key: rowAccount + a.ID, Section: section, Name: a.Label, Desc: plan, Search: []string{chrome.Text(a.Email)},
 		Draw: func(width int, hits []int) string {
 			lw, pw, sw := accountColumns(width)
 			dot, short, _ := accountState(a, m.now())
@@ -871,8 +871,8 @@ func (m *Model) accountPane(a daemon.Account, width int) []string {
 		mode, _ := rotationMode(g.Mode)
 		lines = append(lines, widgets.FactRows("rotation", fmt.Sprintf("#%d of %d · %s", place, len(g.Accounts), mode), width)...)
 	}
-	if a.Email != "" && a.Email != a.Label {
-		lines = append(lines, widgets.FactRows("email", a.Email, width)...)
+	if email := chrome.Text(a.Email); email != "" && email != a.Label {
+		lines = append(lines, widgets.FactRows("email", email, width)...)
 	}
 	if a.Source == "env" {
 		lines = append(lines, widgets.FactRows("source", "the daemon's environment", width)...)

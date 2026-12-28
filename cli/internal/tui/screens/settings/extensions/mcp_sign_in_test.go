@@ -34,7 +34,7 @@ func TestMCPOAuthDisabledDisablesSignIn(t *testing.T) {
 			OAuth: &off,
 		},
 		Secrets: daemon.MCPSecretNames{
-			Auth: daemon.MCPAuth{State: "signed_in", Account: "stale@example.com", ClientIssuer: "https://auth.example"},
+			Auth: daemon.MCPAuth{State: "signed_in", Account: new("stale@example.com"), ClientIssuer: new("https://auth.example")},
 		},
 	}
 	enabled := capabilityItem{
@@ -64,7 +64,7 @@ func TestMCPOAuthDisabledDisablesSignIn(t *testing.T) {
 		t.Fatal("oauth: true or omitted HTTP server must stay sign-in capable")
 	}
 
-	oauthRows := capabilityItem{ID: "oauth", Server: config.MCPServer{Type: "http", URL: "https://oauth.example/mcp", OAuth: &on}, Secrets: daemon.MCPSecretNames{Auth: daemon.MCPAuth{State: "signed_in", ClientIssuer: "https://auth.example"}}}
+	oauthRows := capabilityItem{ID: "oauth", Server: config.MCPServer{Type: "http", URL: "https://oauth.example/mcp", OAuth: &on}, Secrets: daemon.MCPSecretNames{Auth: daemon.MCPAuth{State: "signed_in", ClientIssuer: new("https://auth.example")}}}
 	issuerRows := strings.Join((&CapabilityPage{}).signInRows(oauthRows, 60), "\n")
 	if !strings.Contains(issuerRows, "issuer") || !strings.Contains(issuerRows, "https://auth.example") {
 		t.Fatalf("configured OAuth issuer missing from sign-in rows: %q", issuerRows)

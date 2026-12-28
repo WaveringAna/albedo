@@ -19,6 +19,7 @@
   callPackage,
   gleam,
   beamPackages,
+  gleamWire ? {},
   projects,
   python3,
 }: let
@@ -84,6 +85,7 @@
   libraryOf = dir: libraries.${relative dir};
   buildLibrary = dir: let
     config = readToml (dir + "/gleam.toml");
+    rel = relative dir;
     deps = map (d: {
       inherit (d) name;
       drv = libraryOf (dir + "/${d.spec.path}");
@@ -99,10 +101,16 @@
         root = workspace.repo;
         fileset = lib.fileset.unions (workspace.compiled dir);
       };
-      sourceRoot = "source/${relative dir}";
+      sourceRoot = "source/${rel}";
       inherit nativeBuildInputs;
       buildPhase = ''
         runHook preBuild
+        ${lib.optionalString (gleamWire ? ${rel}) ''
+          chmod -R u+w .
+          mkdir -p src
+          cp -R ${gleamWire.${rel}}/. .
+          chmod -R u+w src
+        ''}
         export HOME="$TMPDIR/home"
         mkdir -p "$HOME" "$TMPDIR/lib"
         for app in ${hex}/*/; do ln -s "$app" "$TMPDIR/lib/"; done
@@ -131,6 +139,7 @@
   build = dir: let
     config = readToml (dir + "/gleam.toml");
     inherit (config) name;
+    rel = relative dir;
     manifestFile = dir + "/manifest.toml";
     locked = (readToml manifestFile).packages;
     # The path dependencies its manifest locks, transitive ones included, by
@@ -139,6 +148,7 @@
     local = lib.filter (p: p.source == "local") locked;
     seededHex = lib.filter (p: p.source == "hex" && sameAsRoot p) locked;
     usesContainedReads = name == "albedo_file" || lib.any (p: p.name == "albedo_file") local;
+    wirePaths = lib.filter (p: gleamWire ? ${p}) ([rel] ++ map (p: relative (dir + "/${p.path}")) local);
   in
     stdenv.mkDerivation {
       pname = name;
@@ -154,12 +164,22 @@
           ]
           ++ lib.concatMap (p: workspace.compiled (dir + "/${p.path}")) local);
       };
-      sourceRoot = "source/${relative dir}";
+      sourceRoot = "source/${rel}";
       nativeBuildInputs = nativeBuildInputs ++ lib.optional usesContainedReads python3;
       # The sandbox starts with the C locale. File APIs still use UTF-8 paths.
       env = lib.optionalAttrs usesContainedReads {ERL_AFLAGS = "+fnu";};
       buildPhase = ''
         runHook preBuild
+        ${lib.optionalString (wirePaths != []) ''
+          repo_root="$(cd ../.. && pwd)"
+          ${lib.concatMapStrings (p: ''
+              chmod -R u+w "$repo_root/${p}"
+              mkdir -p "$repo_root/${p}/src"
+              cp -R ${gleamWire.${p}}/. "$repo_root/${p}/"
+              chmod -R u+w "$repo_root/${p}/src"
+            '')
+            wirePaths}
+        ''}
         export HOME="$TMPDIR/home"
         mkdir -p "$HOME" build/dev/erlang
         ${(gleamDeps (readToml manifestFile)).stage}

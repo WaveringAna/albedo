@@ -407,7 +407,7 @@ pub fn saved_trace(ledger: storage.Storage, id: String) -> Option(Dynamic) {
 pub fn traces_in(
   db: sqlight.Connection,
   ids: List(String),
-) -> Result(List(#(String, Json)), String) {
+) -> Result(List(#(String, Dynamic)), String) {
   use <- bool.guard(when: ids == [], return: Ok([]))
   use tables <- result.try(journal_sql.traces_in(db: db))
   use <- bool.guard(when: tables == [], return: Ok([]))
@@ -417,7 +417,7 @@ pub fn traces_in(
   ))
   list.try_map(rows, fn(row) {
     cell_codec.unpack_trace(row.payload)
-    |> result.map(fn(value) { #(row.id, types.encode_value(value)) })
+    |> result.map(fn(value) { #(row.id, value) })
     |> result.replace_error("invalid saved cell trace")
   })
 }

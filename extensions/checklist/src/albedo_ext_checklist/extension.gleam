@@ -4,8 +4,7 @@
 //// items still open it is reminded of them once. The items move with their
 //// session to another daemon and are deleted with it.
 ////
-//// This extension is the worked example of docs/extensions.md: it uses
-//// only the SDK, so read it beside that guide.
+//// This extension is the worked example in docs/extensions.md.
 
 import albedo_ext_checklist/generated/sql/ledger_sql
 import albedo_ext_checklist/ledger
@@ -19,6 +18,7 @@ import albedo_sdk/host
 import albedo_sdk/migration
 import albedo_sdk/rpc
 import albedo_sdk/storage
+import albedo_wire_router as router
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -95,17 +95,15 @@ fn route(
     "checklist.add" | "checklist.check" -> {
       let _notified =
         context.session_state.state(
-          command.ExtensionChanged(plan_url(context.session)),
+          command.ExtensionChanged(
+            router.path(router.GetAcpPlan(context.session)),
+          ),
         )
       Nil
     }
     _ -> Nil
   }
   answer
-}
-
-fn plan_url(session: String) -> String {
-  "/sessions/" <> session <> "/acp-plan"
 }
 
 fn dispatch(

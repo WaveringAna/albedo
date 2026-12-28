@@ -131,9 +131,9 @@ func mergeServiceAccountPanes(byOwner map[string]Pane, auth daemon.SignIns) {
 		pane.HasAccount = true
 		byOwner[id] = pane
 	}
-	for _, login := range auth.Logins {
+	for _, login := range auth.Providers {
 		if login.Kind == "service" {
-			addAccount(login.Provider, accounts.ProviderName(login.Provider, login.Label))
+			addAccount(login.ID, accounts.ProviderName(login.ID, login.Label))
 		}
 	}
 	for _, account := range auth.Accounts {

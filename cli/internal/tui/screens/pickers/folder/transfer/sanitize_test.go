@@ -23,8 +23,8 @@ func TestCDQuestionAndChecklistSanitizeDynamicText(t *testing.T) {
 		q := newCDQuestion("a", "\x1b]0;evil\x07peer\x1b[45m:/repo", nil)
 		q.checked(daemon.TransferPreflight{
 			Available: false,
-			Code:      daemon.TransferTargetOlder,
-			Reason:    "\x1b[2Jbad\x07\nreason",
+			Code:      new(daemon.TransferTargetOlder),
+			Reason:    new("\x1b[2Jbad\x07\nreason"),
 		}, nil)
 		raw := strings.Join(q.View(80, 30), "\n")
 		assertNoEscapes(t, "cdQuestion unavailable", raw, "\x1b]0;", "\x1b[2J", "\x1b[45m", "\x07")
@@ -42,7 +42,7 @@ func TestCDQuestionAndChecklistSanitizeDynamicText(t *testing.T) {
 				SessionID:    "a",
 				Name:         "\x1b[45mmain\x07",
 				Model:        "\x1b[2Jclaude",
-				Reason:       "\x1b]0;x\x07missing\nkey",
+				Reason:       new("\x1b]0;x\x07missing\nkey"),
 				Alternatives: []string{"\x1b[45mbedrock\x07"},
 			}},
 		}, nil)
@@ -63,10 +63,10 @@ func TestCDQuestionAndChecklistSanitizeDynamicText(t *testing.T) {
 			ID:     "h1",
 			Label:  "\x1b]0;spoof\x07alerts\nline2",
 			Detail: "\x1b[2Jdetail\x07",
-			OldURL: "https://old/\x1b[45ma",
-			NewURL: "https://new/\x1b[45mb",
+			OldURL: new("https://old/\x1b[45ma"),
+			NewURL: new("https://new/\x1b[45mb"),
 			Status: "failed",
-			Error:  "\x1b[45mdisarm\nfailed\x07",
+			Error:  new("\x1b[45mdisarm\nfailed\x07"),
 		}})
 		q.move.Lost = []string{"\x1b[45mrotate\nsecret\x07"}
 		q.failure = "\x1b[2Jretry\nlater\x07"

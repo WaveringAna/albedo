@@ -161,7 +161,7 @@ func (m *Model) applyActivityLines(n *agentNode, event daemon.AgentEvent) {
 		progress := event.CurrentProgress[i]
 		m.rememberProgress(n, &progress)
 		if progress.Phase == "generating" {
-			n.preview.setCode(progress.Code)
+			n.preview.setCode(progress.Preview)
 			n.previewCallID = progress.CallID
 			n.lineKind = tailCode
 		}

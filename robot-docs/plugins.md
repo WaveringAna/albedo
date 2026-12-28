@@ -222,7 +222,11 @@ plugins. The [runtime owns them](kernel.md#ownership).
 
 The installed `AcpPlanPlugin` reads a
 [retained ACP plan](acp.md#session-snapshots) through its own session-bound
-storage. Session selection controls writes and tool exposure separately.
+storage. It returns JSON rows in display order. The
+[HTTP handler](../apps/albedo/src/albedo/http/connections/http_acp.gleam) reads
+each row with the generated plan item decoder, including any extra properties,
+and encodes the plan. Session selection controls writes and tool exposure
+separately.
 
 ### FollowPlugin
 
@@ -445,6 +449,13 @@ An RPC or command that writes the same rows calls `host.Context.invalidate` or
 capability. Percent-encode a session ID or other path value in the URLs it
 names.
 
+For a service in [OpenAPI](../docs/openapi.yaml), use the
+[generated router](../packages/albedo_wire/README.md#route-and-send-requests) to
+match the same operations during admission and dispatch. The
+[proxy](../extensions/proxy/src/albedo_ext_proxy/extension.gleam) restores its
+service prefix before matching. Only its advertised operations can receive relay
+admission. The service still owns its error formats and body limits.
+
 A route that acts on a session named in its path, such as the
 [run jobs](../extensions/run/src/albedo_ext_run/service.gleam) and
 [mail queue](../extensions/mail/src/albedo_ext_mail/queue.gleam) routes, reaches
@@ -461,39 +472,42 @@ current port. Every `Daemon` field except `home`, `storage`, and `origins` is a
 [capability](extensions.md#extension-capabilities), and `extension.service`
 replaces each undeclared capability with a denying stand-in.
 
-[`service.routes(body_limit, build)`](../packages/albedo_sdk/src/albedo_sdk/service.gleam)
-supplies daemon-token authentication and a fixed body limit, and dispatches the
-buffered request against the `http_api.Route` list that `build` returns for the
-daemon. Each route names a method, a path pattern of `Lit`, `Param`, and a tail
-`Rest` segment, the representation it serves, its accepted query parameters, and
-its body kind.
+[`service.routes(body_limit, routes)`](../packages/albedo_sdk/src/albedo_sdk/service.gleam)
+registers a buffered JSON service with daemon-token authentication and a fixed
+body limit. Build `http_api.Routes(name, handle)` once. Use the extension name
+from the mount and match the generated `albedo_wire_router` route
+([wire generator](../packages/albedo_wire/generate.sh)) in
+`handle(daemon, request, route, matched)`. The route constructor carries the
+path captures. The
+[work service](../extensions/work/src/albedo_ext_work/service.gleam) shows how
+to dispatch a collection and its items.
+
 [`http_api.dispatch`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam)
-checks them in this order before the handler runs:
+restores the extension prefix and checks the request before the handler runs.
 
-1. An unmatched path returns `404`. A matched path with another method returns
-   `405` with an `Allow` header. When patterns of different shapes match one
-   path, only the most specific name the resource. A literal segment outranks a
-   `Param`, which outranks `Rest`, and a pattern that ends outranks a `Rest`
-   that matched nothing, so `/x` answers for `/x` even beside `/x/*`.
-2. The `Accept` header must allow the route's representation.
-   `JsonRepresentation` serves JSON whenever the client accepts it at any
-   quality, as core routes do, and refuses with `406` only a client that does
-   not accept JSON. `AnyRepresentation` skips the check.
-3. An unknown or repeated query parameter returns `400`.
-4. `JsonBody` decodes a strict JSON body, and `EmptyBody` refuses any body.
+1. The generated router selects the most specific path, then its method. An
+   unmatched path returns `404`. An unsupported method returns `405` with the
+   selected path's methods in `Allow`.
+2. The client must accept JSON at a positive quality. An invalid or incompatible
+   `Accept` header returns `406`.
+3. The generated `albedo_wire_operations` catalog supplies the query names.
+   Unknown or repeated parameters return `400`.
+4. The SDK parses strict JSON once. An operation without a request body accepts
+   an empty body or an empty JSON object. A wildcard body stays on the request
+   so a handler can check the original bytes.
 
-The handler receives the captured path parameters, the query, and the decoded
-body as `Matched`. Because routing finishes first, a handler never decodes
-parameters or reads SQLite for a request that would fail routing. Use
-`http_api.limit_parameter`, which refuses `limit` outside `1..maximum`, and
-`http_api.page_cursor`, which returns a `PageStateError` that
+Read `matched.query` and use `http_api.matched_schema` with the generated
+request decoder for `matched.body`. The handler owns domain validation and
+errors. Use `http_api.limit_parameter`, which refuses `limit` outside
+`1..maximum`, and `http_api.page_cursor`, which returns a `PageStateError` that
 `http_api.page_failure` maps to a problem response rather than silently
 restarting the page. A `204` response carries no body.
 
 [`service.json(body_limit, handle)`](../packages/albedo_sdk/src/albedo_sdk/service.gleam)
-remains for services that route by hand. Its handler receives the daemon, path
-segments below the mount, and a buffered `Request(BitArray)`, and it returns a
-response or `http_api.Failure`. New JSON services use `service.routes`.
+allows service-specific admission and error ordering. Its handler receives the
+daemon, path segments below the mount, and a buffered `Request(BitArray)`, and
+it returns a response or `http_api.Failure`. New JSON services use
+`service.routes`.
 
 [`sdk/http_api`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam) owns the
 HTTP contract that extension services share with the daemon. It defines
@@ -503,10 +517,14 @@ ranks `Accept` headers with
 [`albedo_web/accept`](../packages/albedo_web/src/albedo_web/accept.gleam). A
 content validator is `albedo_web/etag.strong`, and a timestamp is
 `albedo_clock.format_rfc3339`. The daemon's
-[HTTP adapter](../apps/albedo/src/albedo/http/http_api.gleam) imports these
-definitions and keeps session creation, input admission, ACP attachment, and
-daemon failure codes. Extensions import the SDK module, never the daemon
-adapter.
+[HTTP adapter](../apps/albedo/src/albedo/http/http_api.gleam) uses the
+[generated request decoders](../packages/albedo_wire/README.md) for session
+creation, ACP attachment, commands and continuations. It preserves
+[input decision replay](operations.md#ownership-and-atomicity) for other input
+forms. It maps the records to domain values and keeps admission checks and
+daemon failure codes. A legacy string in `prompts` becomes a prompt set with
+that system text before validation. Extensions import the SDK module, never the
+daemon adapter.
 
 Domain error mapping remains extension-owned. Services that stream, serve
 non-JSON content, or need different admission policies use
@@ -515,22 +533,28 @@ directly. See
 [Expose a JSON service](../docs/extensions.md#expose-a-json-service) for
 registration steps.
 
-[`http_api.resource(url, etag, value)`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam)
-encodes resource envelopes. `revision_etag(namespace, id, revision)` formats
-integer-ID validators, and `notification(status)` encodes `NotRequested`,
-`Queued`, or `Failed(detail)`. A mutable resource sends its validator as an
-`ETag` header (`http_api.reply_with_etag`, `created_with_etag`) and takes the
-client's copy back in `If-Match`, not in a body field. Callers retain URL and
-payload selection, fingerprint inputs, notification effects, invalidation,
-transactions, and precondition checks.
+Build typed resources with the
+[generated codecs](../packages/albedo_wire/README.md#use-a-codec).
+[`http_api.resource`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam)
+wraps an extension-specific page value that has no named resource schema.
+`revision_etag(namespace, id, revision)` formats integer-ID validators.
+`wire_notification(status)` maps `NotRequested`, `Queued` or `Failed(detail)` to
+a generated notification. A mutable resource sends its validator as an `ETag`
+header (`http_api.reply_with_etag`, `created_with_etag`) and takes the client's
+copy back in `If-Match`, not in a body field. Callers retain URL and payload
+selection, fingerprint inputs, notification effects, invalidation, transactions,
+and precondition checks.
 
 ## Client declarations
 
-[`client_api`](../packages/albedo_sdk/src/albedo_sdk/client_api.gleam) owns
-typed field kinds, declarative request bindings, and resource pages.
-`ClientPlugin` commands are validated during installation, before the extension
-initializer runs. A malformed command quarantines its extension with the command
-and field in the error. Installation behavior is owned by
+[`client_api`](../packages/albedo_sdk/src/albedo_sdk/client_api.gleam) validates
+client declarations. Use the generated `albedo_wire/common` form fields,
+bindings and page rows ([wire generator](../packages/albedo_wire/generate.sh)).
+Start each operation with `client_api.operation` and its generated
+`albedo_wire_operations` catalog entry. `ClientPlugin` commands are validated
+during installation, before the extension initializer runs. A malformed command
+quarantines its extension with the command and field in the error. Installation
+behavior is owned by
 [`extension.install`](../packages/albedo_sdk/src/albedo_sdk/extension.gleam).
 
 After preparation,
@@ -541,9 +565,9 @@ makes that extension inactive for the session, closes its prepared
 contributions, and reports the extension and command names.
 
 Build page actions with `client_api.actions`, which returns validated `Actions`
-or an error naming the action. `Page` requires this validated value. JSON
-services return declaration failures as `500 invalid_client_declaration` instead
-of sending malformed controls to clients.
+or an error naming the action. Pass the validated actions to `client_api.page`.
+JSON services return declaration failures as `500 invalid_client_declaration`
+instead of sending malformed controls to clients.
 
 Validation rejects repeated or empty field names, action names, and binding
 keys, choices on non-choice field kinds, empty choice lists, incompatible

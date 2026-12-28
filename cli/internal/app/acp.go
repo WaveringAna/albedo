@@ -291,7 +291,7 @@ func (a *ACPConnection) Cancel(ctx context.Context, session, id string) (protoco
 }
 
 func (a *ACPConnection) Compact(ctx context.Context, id string) (daemon.CompactionResult, error) {
-	return daemon.CompactSessionWithToken(ctx, a.connection, id, "", a.token)
+	return daemon.CompactSession(ctx, a.connection, id, "", a.token)
 }
 
 func (a *ACPConnection) Delete(ctx context.Context, id string) error {

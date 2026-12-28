@@ -312,7 +312,7 @@ export async function readShellOutput(
   offset: number,
   signal?: AbortSignal,
   limit = 65536,
-): Promise<{ text: string; next_offset: number | null }> {
+): Promise<components['schemas']['ShellCommandOutput']> {
   return unwrap(
     await apiClient.GET(
       '/sessions/{session_id}/shell-commands/{command_id}/output',
@@ -346,11 +346,7 @@ export async function listJobs(
 }
 
 /** One browser the session's kernel registered with the browser extension. */
-export type BrowserHandle = {
-  id: string;
-  owned: boolean;
-  registered_at: string | number;
-};
+export type BrowserHandle = components['schemas']['BrowserView'];
 
 /** The browsers the session's kernel registered with the browser extension, without their endpoints. */
 export async function listBrowsers(
@@ -431,7 +427,6 @@ export async function listSkillLoads(
 export type ExportModel = Schemas['ExportModel'];
 export type ExportJob = Schemas['ExportJob'];
 export type ExportScope = ExportJob['scope'];
-export type ExportJobError = Schemas['ExportJobError'];
 export type ExportCategory = Schemas['ExportCategory'];
 export type ExportOmissionKind = Schemas['ExportOmissionKind'];
 export type ExportFinding = Schemas['ExportFinding'];

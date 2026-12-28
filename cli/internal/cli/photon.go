@@ -161,7 +161,7 @@ func enablePhoton(ctx context.Context, prepared app.PreparedOpen) error {
 	var extensions []daemon.ExtensionSummary
 	var err error
 	if !settings.Extensions["photon"] {
-		extensions, err = daemon.SelectExtension(ctx, conn, id, daemon.ExtensionSelectionRequest{Name: "photon", Scope: "global", ETag: settings.ETags["extensions"], Enabled: new(true)})
+		extensions, err = daemon.SelectExtension(ctx, conn, id, daemon.CapabilitySelectionRequest{Name: "photon", Scope: "global", ETag: settings.ETags["extensions"], Enabled: new(true)})
 	} else {
 		extensions, err = daemon.ListExtensions(ctx, conn, id)
 	}
@@ -176,11 +176,11 @@ func enablePhoton(ctx context.Context, prepared app.PreparedOpen) error {
 			return errors.New(ext.Quarantined)
 		}
 		if ext.Overridden && !ext.Enabled {
-			if _, err = daemon.SelectExtension(ctx, conn, id, daemon.ExtensionSelectionRequest{Name: "photon", Scope: "session", ETag: ext.SessionETag, Enabled: new(true)}); err != nil {
+			if _, err = daemon.SelectExtension(ctx, conn, id, daemon.CapabilitySelectionRequest{Name: "photon", Scope: "session", ETag: ext.SessionETag, Enabled: new(true)}); err != nil {
 				return err
 			}
 		}
-		result, err := daemon.ReloadSession(ctx, conn, id, daemon.ReloadRequest{Target: "session"})
+		result, err := daemon.ReloadSession(ctx, conn, id, daemon.ReloadRequest{Target: new("session")})
 		if err != nil {
 			return err
 		}

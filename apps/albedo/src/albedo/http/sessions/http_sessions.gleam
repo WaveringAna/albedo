@@ -13,6 +13,7 @@ import albedo/http/sessions/http_session_inputs
 import albedo/http/sessions/http_session_resource
 import albedo/http/sessions/http_side_questions
 import albedo/observation/context_snapshot
+import albedo/observation/events
 import albedo/platform/bus/bus
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/history/conversation
@@ -37,6 +38,11 @@ import albedo_sdk/prompts
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire/common
+import albedo_wire/sessions as wire_sessions
+import albedo_wire_params as params
+import albedo_wire_router as router
+import gleam/bool
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
@@ -58,7 +64,7 @@ fn creation_failure(
     conversation.creation(ledger, id) |> result.map_error(refusal.unavailable),
   )
   use creation <- result.try(case record {
-    None -> Ok(json.null())
+    None -> Ok(None)
     Some(record) -> http_session_resource.creation(record)
   })
   let status =
@@ -68,40 +74,31 @@ fn creation_failure(
     option.map(receipt, fn(receipt) { receipt.status })
     |> option.unwrap(operations.Accepted)
   let decision =
-    json.object([
-      #("kind", json.string("creation")),
-      #("session_id", json.string(id)),
-      #("admission", json.string(operations.status_name(admission))),
-      #("http_status", json.int(status)),
-      #("creation", creation),
-      #(
-        "decided_at",
-        json.nullable(
-          case receipt {
-            Some(receipt) -> Some(receipt.created_at)
-            None -> option.then(record, fn(record) { record.decided_at })
-          },
-          http_wire.timestamp,
-        ),
+    common.CreationDecision(
+      session_id: id,
+      admission: case admission {
+        operations.Accepted -> common.CreationDecisionAdmissionAccepted
+        operations.Rejected -> common.CreationDecisionAdmissionRejected
+      },
+      http_status: status,
+      creation:,
+      decided_at: option.map(
+        case receipt {
+          Some(receipt) -> Some(receipt.created_at)
+          None -> option.then(record, fn(record) { record.decided_at })
+        },
+        albedo_clock.format_rfc3339,
       ),
-      #(
-        "deleted_at",
-        json.nullable(
-          option.then(record, fn(record) { record.deleted_at }),
-          http_wire.timestamp,
-        ),
+      deleted_at: option.map(
+        option.then(record, fn(record) { record.deleted_at }),
+        albedo_clock.format_rfc3339,
       ),
-    ])
-  Ok(
-    sdk_http_api.reply(
-      failure.status,
-      json.object([
-        #("decision", decision),
-        ..sdk_http_api.problem_fields(failure)
-      ]),
     )
-    |> response.set_header("content-type", "application/problem+json"),
-  )
+  Ok(sdk_http_api.problem(
+    failure.status,
+    failure,
+    Some(common.ProblemDecisionCreation(decision)),
+  ))
 }
 
 /// Network catalog verification happens in the HTTP caller, never the registry actor.
@@ -196,19 +193,33 @@ pub fn create(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.require_creation(req))
-    use submitted <- result.try(http_api.creation(req))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_create_session_headers,
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
     let ledger = runtime.ledger(host)
+    use submitted <- result.try(
+      http_api.creation(req)
+      |> result.try_recover(fn(failure) {
+        // The public child schema tightened after older decisions were
+        // recorded. Never let a legacy shape start a new operation.
+        use child <- result.try(
+          http_api.retained_child(req) |> result.replace_error(failure),
+        )
+        use _ <- result.try(require_retained_creation(ledger, id, failure))
+        Ok(child)
+      }),
+    )
     use #(submitted, attachment) <- result.try(acp_creation(
       config,
       runtime.installed(host),
       ledger,
       id,
       submitted,
+      headers.albedo_attachment_token,
       req,
     ))
     // Resolved here, not in the registry: listing models can wait on an
@@ -284,16 +295,20 @@ pub fn create(
         use captured <- result.try(
           session.capture(worker) |> result.map_error(refusal.failure),
         )
-        use value <- result.try(http_session_resource.encode(
+        use snapshot <- result.try(http_session_resource.snapshot(
           config.token,
           host,
           captured,
           100,
         ))
-        bus.invalidate(["/sessions", "/sessions/" <> id], [id], True)
+        bus.invalidate(
+          [router.path(router.ListSessions), router.path(router.GetSession(id))],
+          [id],
+          True,
+        )
         Ok(
-          sdk_http_api.reply(201, value)
-          |> response.set_header("location", "/sessions/" <> id),
+          sdk_http_api.reply(201, wire_sessions.encode_session(snapshot))
+          |> response.set_header("location", router.path(router.GetSession(id))),
         )
       }
     }
@@ -410,6 +425,7 @@ fn acp_creation(
   ledger: store.Store,
   id: String,
   submitted: session_creation.Intent,
+  attachment_token: Option(String),
   req: request.Request(BitArray),
 ) -> Result(
   #(session_creation.Intent, Option(#(acp.Digest, acp_attachments.Catalogues))),
@@ -417,7 +433,14 @@ fn acp_creation(
 ) {
   case submitted {
     session_creation.AcpSession(workspace, servers, _) -> {
-      use digest <- result.try(http_api.require_attachment_token(req))
+      use digest <- result.try(case attachment_token {
+        Some(token) ->
+          acp.digest(token)
+          |> result.replace_error(sdk_http_api.invalid(
+            "attachment token is malformed",
+          ))
+        None -> http_api.require_attachment_token(req)
+      })
       use servers <- result.try(http_acp.resolve_servers(installed, servers))
       use identities <- result.try(
         acp.identities(config.home, servers)
@@ -501,12 +524,12 @@ pub fn read(
   representation: Representation,
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    let allowed = case representation {
-      Snapshot -> ["tail"]
-      Configuration | Status -> []
-    }
-    use parameters <- result.try(sdk_http_api.parameters(req, allowed))
-    use _ <- result.try(sdk_http_api.accepts_json(req))
+    use tail <- result.try(case representation {
+      Snapshot ->
+        sdk_http_api.decode_query_request(req, params.decode_get_session_query)
+        |> result.map(fn(query) { query.tail })
+      Configuration | Status -> Ok(0)
+    })
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -530,7 +553,7 @@ pub fn read(
         }
       }
       Status -> get_status(config, registry, host, id)
-      Snapshot -> get_snapshot(config, registry, host, id, parameters)
+      Snapshot -> get_snapshot(config, registry, host, id, tail)
     }
   }
   http_api.answer(outcome)
@@ -570,16 +593,10 @@ fn get_snapshot(
   registry: Subject(Message),
   host: runtime.Runtime,
   id: String,
-  parameters: List(#(String, String)),
+  tail: Int,
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
   // A snapshot read is for its live state, so it carries history only when
   // asked; an `/events` follow replays the recent tail by default.
-  use tail <- result.try(sdk_http_api.integer_parameter(
-    parameters,
-    "tail",
-    0,
-    200,
-  ))
   case registry.lookup(registry, id) {
     Error(refusal.SessionNotFound) ->
       missing_session_decision(runtime.ledger(host), id)
@@ -588,13 +605,13 @@ fn get_snapshot(
       use captured <- result.try(
         session.capture(worker) |> result.map_error(refusal.failure),
       )
-      use value <- result.try(http_session_resource.encode(
+      use snapshot <- result.try(http_session_resource.snapshot(
         config.token,
         host,
         captured,
         tail,
       ))
-      Ok(sdk_http_api.reply(200, value))
+      Ok(sdk_http_api.reply(200, wire_sessions.encode_session(snapshot)))
     }
   }
 }
@@ -606,22 +623,13 @@ pub fn catalog(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["kind", "limit", "next"]),
+    use #(query, pairs) <- result.try(
+      sdk_http_api.decode_query_request_with_pairs(
+        req,
+        params.decode_get_catalog_query,
+      ),
     )
-    use limit <- result.try(http_api.limit_parameter(parameters, 50))
-    let kind = list.key_find(parameters, "kind") |> result.unwrap("")
-    use _ <- result.try(
-      case
-        list.contains(
-          ["", "extensions", "skills", "instructions", "mcp", "commands"],
-          kind,
-        )
-      {
-        True -> Ok(Nil)
-        False -> Error(sdk_http_api.invalid("unknown catalog kind"))
-      },
-    )
+    let kind = option.unwrap(query.kind, "")
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -634,84 +642,95 @@ pub fn catalog(
     let candidates = catalog_candidates(observed, kind)
     let #(commands, native_commands, command_revision) =
       catalog_commands(observed, host, kind)
-    let binding = http_api.page_binding(req, parameters)
+    let binding = http_api.page_binding(req, pairs)
     let discovery_revision =
       result.map(observed.discovery, fn(discovery) { discovery.revision })
       |> result.unwrap("")
     use cursor <- result.try(parse_catalog_cursor(
       config.token,
       binding,
-      parameters,
+      query.next,
       discovery_revision,
       command_revision,
     ))
     let offset = catalog_offset(cursor, _)
     use shown_candidates <- result.try(http_api.bounded_catalog(
       list.drop(candidates, offset("discovery"))
-        |> list.take(limit)
-        |> list.map(http_catalog.encode),
+        |> list.take(query.limit)
+        |> list.map(http_catalog.candidate),
       262_144,
+      wire_sessions.encode_catalog_candidate,
     ))
+    use page <- result.try(
+      list.drop(commands, offset("loaded"))
+      |> list.take(query.limit)
+      |> list.try_map(http_catalog.command_record),
+    )
     use shown_commands <- result.try(http_api.bounded_catalog(
-      list.drop(commands, offset("loaded")) |> list.take(limit),
+      page,
       262_144,
+      wire_sessions.encode_catalog_loaded_commands_item,
     ))
     let next = fn(section, position, total, revision) {
       catalog_next(config.token, binding, section, position, total, revision)
     }
+    let loaded =
+      wire_sessions.CatalogLoaded(
+        revision: observed.loaded_revision,
+        commands: case native_commands {
+          True -> []
+          False -> shown_commands
+        },
+        next: next(
+          "loaded",
+          offset("loaded") + list.length(shown_commands),
+          list.length(commands),
+          command_revision,
+        ),
+      )
+    let #(discovery, failure) = case observed.discovery {
+      Error(reason) -> #(
+        None,
+        Some(events.reason(
+          "discovery_unavailable",
+          session_catalog.failure_text(reason),
+        )),
+      )
+      Ok(discovery) -> #(
+        Some(wire_sessions.CatalogDiscovery(
+          revision: discovery.revision,
+          workspace: discovery.workspace,
+          candidates: shown_candidates,
+          diagnostics: list.map(
+            list.take(discovery.diagnostics, 200),
+            fn(detail) {
+              events.reason(
+                "discovery_diagnostic",
+                sdk_http_api.scalar_prefix(detail, 256),
+              )
+            },
+          ),
+          next: next(
+            "discovery",
+            offset("discovery") + list.length(shown_candidates),
+            list.length(candidates),
+            discovery.revision,
+          ),
+        )),
+        None,
+      )
+    }
     Ok(sdk_http_api.reply(
       200,
-      json.object(
-        list.append(
-          [
-            #(
-              "discovery",
-              catalog_discovery_json(
-                observed,
-                shown_candidates,
-                offset("discovery"),
-                next,
-                list.length(candidates),
-              ),
-            ),
-            #("discovery_failure", catalog_failure_json(observed)),
-            #(
-              "loaded",
-              json.object([
-                #(
-                  "revision",
-                  json.nullable(observed.loaded_revision, json.string),
-                ),
-                #(
-                  "commands",
-                  json.array(
-                    case native_commands {
-                      Some(_) -> []
-                      None -> shown_commands
-                    },
-                    fn(value) { value },
-                  ),
-                ),
-                #(
-                  "next",
-                  next(
-                    "loaded",
-                    offset("loaded") + list.length(shown_commands),
-                    list.length(commands),
-                    command_revision,
-                  ),
-                ),
-              ]),
-            ),
-          ],
-          case native_commands {
-            None -> []
-            Some(_) -> [
-              #(
-                "native_commands",
-                json.array(shown_commands, fn(value) { value }),
-              ),
-            ]
+      wire_sessions.encode_catalog(
+        wire_sessions.Catalog(
+          discovery:,
+          discovery_failure: failure,
+          loaded:,
+          pages: None,
+          native_commands: case native_commands {
+            False -> None
+            True -> Some(list.map(shown_commands, http_catalog.as_native))
           },
         ),
       ),
@@ -724,7 +743,7 @@ fn catalog_commands(
   observed: runtime.CatalogObservation,
   host: runtime.Runtime,
   kind: String,
-) -> #(List(json.Json), Option(List(json.Json)), String) {
+) -> #(List(http_catalog.Descriptor), Bool, String) {
   let loaded_commands = case kind {
     "" | "commands" -> http_catalog.commands(observed)
     _ -> []
@@ -740,7 +759,7 @@ fn catalog_commands(
       result.map(observed.discovery, fn(discovery) { discovery.revision })
       |> result.unwrap("unloaded")
     })
-  #(commands, native_commands, command_revision)
+  #(commands, option.is_some(native_commands), command_revision)
 }
 
 fn catalog_offset(cursor: #(String, Int), section: String) -> Int {
@@ -775,81 +794,31 @@ fn catalog_next(
   position: Int,
   total: Int,
   revision: String,
-) -> json.Json {
-  case position < total {
-    False -> json.null()
-    True ->
-      json.string(sdk_http_api.page_token(
-        token,
-        binding,
-        json.to_string(
-          json.object([
-            #("section", json.string(section)),
-            #("offset", json.int(position)),
-            #("revision", json.string(revision)),
-          ]),
-        ),
-      ))
-  }
-}
-
-fn catalog_discovery_json(
-  observed: runtime.CatalogObservation,
-  shown_candidates: List(json.Json),
-  offset: Int,
-  next: fn(String, Int, Int, String) -> json.Json,
-  total: Int,
-) -> json.Json {
-  case observed.discovery {
-    Error(_) -> json.null()
-    Ok(discovery) ->
+) -> Option(String) {
+  use <- bool.guard(position >= total, None)
+  Some(sdk_http_api.page_token(
+    token,
+    binding,
+    json.to_string(
       json.object([
-        #("revision", json.string(discovery.revision)),
-        #("workspace", json.string(discovery.workspace)),
-        #("candidates", json.array(shown_candidates, fn(value) { value })),
-        #(
-          "diagnostics",
-          json.array(list.take(discovery.diagnostics, 200), fn(detail) {
-            sdk_http_api.reason(
-              "discovery_diagnostic",
-              sdk_http_api.scalar_prefix(detail, 256),
-            )
-          }),
-        ),
-        #(
-          "next",
-          next(
-            "discovery",
-            offset + list.length(shown_candidates),
-            total,
-            discovery.revision,
-          ),
-        ),
-      ])
-  }
-}
-
-fn catalog_failure_json(observed: runtime.CatalogObservation) -> json.Json {
-  case observed.discovery {
-    Ok(_) -> json.null()
-    Error(reason) ->
-      sdk_http_api.reason(
-        "discovery_unavailable",
-        session_catalog.failure_text(reason),
-      )
-  }
+        #("section", json.string(section)),
+        #("offset", json.int(position)),
+        #("revision", json.string(revision)),
+      ]),
+    ),
+  ))
 }
 
 fn parse_catalog_cursor(
   token_secret: String,
   binding: String,
-  parameters: List(#(String, String)),
+  next: Option(String),
   discovery_revision: String,
   command_revision: String,
 ) -> Result(#(String, Int), sdk_http_api.Failure) {
-  case list.key_find(parameters, "next") {
-    Error(_) -> Ok(#("", 0))
-    Ok(token) -> {
+  case next {
+    None -> Ok(#("", 0))
+    Some(token) -> {
       use state <- result.try(
         sdk_http_api.page_state(token_secret, binding, token)
         |> result.replace_error(sdk_http_api.invalid(
@@ -978,72 +947,74 @@ pub fn context(
   req: request.Request(BitArray),
   representation: ContextRead,
 ) -> response.Response(mist.ResponseData) {
-  let outcome = {
-    let allowed = case representation {
-      Summary -> []
-      Section(..) -> ["page"]
-      Requests -> ["after", "since_ms", "limit", "next"]
-    }
-    use parameters <- result.try(http_api.json_parameters(req, allowed))
-    case representation {
-      Requests -> {
-        use _ <- result.try(
-          case
-            list.key_find(parameters, "after"),
-            list.key_find(parameters, "next")
-          {
-            Ok(_), Ok(_) ->
-              Error(sdk_http_api.invalid("choose after or next, not both"))
-            _, _ -> Ok(Nil)
-          },
-        )
-        use host <- result.try(
-          registry.host(registry) |> result.map_error(refusal.failure),
-        )
-        use _ <- result.try(
-          session_lookup.info(storage.host(runtime.ledger(host)), id)
-          |> result.map_error(refusal.failure),
-        )
-        use limit <- result.try(http_api.limit_parameter(parameters, 50))
-        use after <- result.try(sdk_http_api.integer_parameter(
-          parameters,
-          "after",
-          0,
-          9_007_199_254_740_991,
-        ))
-        use since_ms <- result.try(sdk_http_api.integer_parameter(
-          parameters,
-          "since_ms",
-          0,
-          9_007_199_254_740_991,
-        ))
-        use after <- result.try(http_api.page_offset(
-          config.token,
+  let outcome = case representation {
+    Requests -> {
+      use #(query, pairs) <- result.try(
+        sdk_http_api.decode_query_request_with_pairs(
           req,
-          parameters,
-          "",
+          params.decode_get_session_requests_query,
+        ),
+      )
+      use _ <- result.try(case query.after, query.next {
+        Some(_), Some(_) ->
+          Error(sdk_http_api.invalid("choose after or next, not both"))
+        _, _ -> Ok(Nil)
+      })
+      use host <- result.try(
+        registry.host(registry) |> result.map_error(refusal.failure),
+      )
+      use _ <- result.try(
+        session_lookup.info(storage.host(runtime.ledger(host)), id)
+        |> result.map_error(refusal.failure),
+      )
+      use after <- result.try(http_api.page_offset(
+        config.token,
+        req,
+        pairs,
+        "",
+        option.unwrap(query.after, 0),
+      ))
+      let since_ms = option.unwrap(query.since_ms, 0)
+      use page <- result.try(
+        requests.page(
+          runtime.ledger(host),
+          id,
           after,
-        ))
-        use page <- result.try(
-          requests.page(runtime.ledger(host), id, after, since_ms, limit + 1)
-          |> result.map_error(refusal.unavailable),
+          since_ms,
+          query.limit + 1,
         )
-        let shown = list.take(page.0, limit)
-        let next = case list.length(page.0) > limit, list.last(shown) {
-          True, Ok(last) ->
-            http_api.continuation(config.token, req, parameters, "", last.id)
-          _, _ -> json.null()
-        }
-        Ok(sdk_http_api.reply(
-          200,
-          json.object([
-            #("items", json.array(shown, http_wire.request)),
-            #("next", next),
-          ]),
-        ))
+        |> result.map_error(refusal.unavailable),
+      )
+      let shown = list.take(page.0, query.limit)
+      let next = case list.length(page.0) > query.limit, list.last(shown) {
+        True, Ok(last) ->
+          Some(http_api.continuation_token(
+            config.token,
+            req,
+            pairs,
+            "",
+            last.id,
+          ))
+        _, _ -> None
       }
-      Summary | Section(..) ->
-        context_summary_or_section(registry, id, representation, parameters)
+      use items <- result.try(
+        list.try_map(shown, http_wire.request)
+        |> result.map_error(refusal.unavailable),
+      )
+      Ok(sdk_http_api.reply(
+        200,
+        wire_sessions.encode_request_record_page(
+          wire_sessions.RequestRecordPage(items:, next:),
+        ),
+      ))
+    }
+    Summary -> context_summary_or_section(registry, id, Summary, 0)
+    Section(..) -> {
+      use query <- result.try(sdk_http_api.decode_query_request(
+        req,
+        params.decode_get_context_section_query,
+      ))
+      context_summary_or_section(registry, id, representation, query.page)
     }
   }
   http_api.answer(outcome)
@@ -1053,7 +1024,7 @@ fn context_summary_or_section(
   registry: Subject(Message),
   id: String,
   representation: ContextRead,
-  parameters: List(#(String, String)),
+  page: Int,
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
   use worker <- result.try(
     registry.lookup(registry, id) |> result.map_error(refusal.failure),
@@ -1062,10 +1033,6 @@ fn context_summary_or_section(
     Section(snapshot_id, _) -> Some(snapshot_id)
     _ -> None
   }
-  use _ <- result.try(case representation, list.key_find(parameters, "page") {
-    Section(..), Error(_) -> Error(sdk_http_api.invalid("page is required"))
-    _, _ -> Ok(Nil)
-  })
   use snapshot <- result.try(
     session.prepared_context(worker, expected)
     |> result.map_error(fn(reason) {
@@ -1077,12 +1044,6 @@ fn context_summary_or_section(
   )
   case representation {
     Section(_, section) -> {
-      use page <- result.try(sdk_http_api.integer_parameter(
-        parameters,
-        "page",
-        0,
-        9_007_199_254_740_991,
-      ))
       use section <- result.try(
         context_snapshot.page(snapshot, section, page)
         |> result.map_error(fn(reason) {

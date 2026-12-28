@@ -28,9 +28,11 @@ import albedo_sdk/mcp_check
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_wire/auth as wire_auth
+import albedo_wire/common
 import albedo_wire/sessions as wire_sessions
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/dict.{type Dict}
-import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
 import gleam/http/response
@@ -124,10 +126,8 @@ pub fn guard_input(
 pub fn plan(
   registry: Subject(Message),
   id: String,
-  req: request.Request(a),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(sdk_http_api.parameters(req, []))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -144,18 +144,22 @@ pub fn plan(
       extension.acp_plan(runtime.installed(host), ledger, id)
       |> result.map_error(refusal.unavailable),
     )
+    // Readers supply opaque JSON, including additional plugin properties.
     Ok(sdk_http_api.reply(
       200,
-      json.object([#("items", json.preprocessed_array(entries))]),
+      wire_sessions.encode_acp_plan(wire_sessions.ACPPlan(
+        items: entries,
+        extra_properties: dict.new(),
+      )),
     ))
   }
   http_api.answer(outcome)
 }
 
 /// The `acp` member of a session listing, present only for ACP sessions.
-pub fn state_field(id: String) -> List(#(String, json.Json)) {
+pub fn listed_state(id: String) -> wire_sessions.ACPState {
   let #(view, _) = acp_attachments.read(id)
-  [#("acp", state(view, None))]
+  state(view, None)
 }
 
 /// The `acp` member of a session's own representation, present only for ACP
@@ -163,11 +167,11 @@ pub fn state_field(id: String) -> List(#(String, json.Json)) {
 /// at the session's last preparation and, for an HTTP one the editor gave no
 /// `Authorization` header, where its sign-in for `workspace`, the session's,
 /// stands, which the installed `EditorMcpPlugin` reads.
-pub fn resource_field(
+pub fn resource_state(
   installed: List(extension.Extension),
   id: String,
   workspace: String,
-) -> List(#(String, json.Json)) {
+) -> wire_sessions.ACPState {
   let #(view, overlay) = acp_attachments.read(id)
   let sign_ins = extension.editor_sign_ins(installed)
   let servers = case overlay {
@@ -175,20 +179,20 @@ pub fn resource_field(
       list.map(overlay.servers, server_state(_, overlay, workspace, sign_ins))
     None -> []
   }
-  [#("acp", state(view, Some(servers)))]
+  state(view, Some(servers))
 }
 
 fn state(
   view: acp_attachments.View,
   servers: Option(List(wire_sessions.ACPMCPServerState)),
-) -> json.Json {
-  wire_sessions.encode_acp_state(wire_sessions.ACPState(
+) -> wire_sessions.ACPState {
+  wire_sessions.ACPState(
     attachment: case view.attached {
       True -> wire_sessions.ACPStateAttachmentAttached
       False -> wire_sessions.ACPStateAttachmentDetached
     },
     mcp_servers: servers,
-  ))
+  )
 }
 
 /// One editor server as clients see it: an HTTP server's origin without its
@@ -351,10 +355,8 @@ pub fn sign_in(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use asked <- result.try(sdk_http_api.body(
+    use asked <- result.try(sdk_http_api.schema_body(
       req,
-      ["server", "flow"],
       wire_auth.acpmcp_sign_in_request_decoder(),
     ))
     let flow =
@@ -394,11 +396,8 @@ pub fn sign_out(
   registry: Subject(Message),
   id: String,
   name: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -440,7 +439,7 @@ pub fn signed_out(
     True -> {
       let sessions = list.unique(list.map(sharing, fn(server) { server.0 }))
       bus.invalidate(
-        list.map(sessions, string.append("/sessions/", _)),
+        list.map(sessions, fn(id) { router.path(router.GetSession(id)) }),
         sessions,
         False,
       )
@@ -682,8 +681,13 @@ pub fn attach(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use digest <- result.try(http_api.require_attachment_token(req))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_attach_acp_session_headers,
+    ))
+    use digest <- result.try(http_api.attachment_digest(
+      headers.albedo_attachment_token,
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -869,9 +873,17 @@ pub fn renew(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use digest <- result.try(http_api.require_attachment_token(req))
-    use _ <- result.try(sdk_http_api.body(req, [], decode.success(Nil)))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_renew_acp_session_headers,
+    ))
+    use digest <- result.try(http_api.attachment_digest(
+      headers.albedo_attachment_token,
+    ))
+    use _ <- result.try(sdk_http_api.schema_body(
+      req,
+      common.empty_request_decoder(),
+    ))
     use ledger <- result.try(ledger(registry))
     use _ <- result.try(marked(ledger, id))
     case acp_attachments.renew(id, digest) {
@@ -889,7 +901,13 @@ pub fn release(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use digest <- result.try(http_api.require_attachment_token(req))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_release_acp_session_headers,
+    ))
+    use digest <- result.try(http_api.attachment_digest(
+      headers.albedo_attachment_token,
+    ))
     use ledger <- result.try(ledger(registry))
     use _ <- result.try(marked(ledger, id))
     use _ <- result.try(

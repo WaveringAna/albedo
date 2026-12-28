@@ -21,6 +21,7 @@ albedo_model = { path = "../../packages/albedo_model" }
 albedo_process = { path = "../../packages/albedo_process" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
 albedo_sqlite = { path = "../../packages/albedo_sqlite" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 sqlight = ">= 1.2.0 and < 2.0.0"
 
 [dev_dependencies]

@@ -4,6 +4,7 @@
 
 import albedo_model.{type Error, type Request, Responses} as types
 import albedo_openai/bridge
+import albedo_openai/generated/protocol as api
 import albedo_openai/request as encode
 import gleam/json.{type Json}
 import gleam/option.{None, Some}
@@ -21,32 +22,23 @@ pub fn responses_body(request: Request) -> Result(Json, Error) {
   use _ <- result.try(encode.validate(request))
   use input <- result.map(encode.inputs(Responses, request.input))
   let options = request.options
-  [
-    Some(#("model", json.string(request.model))),
-    Some(#("input", json.preprocessed_array(input))),
-    option.map(request.instructions, fn(text) {
-      #("instructions", json.string(text))
-    }),
-    case request.tools {
+  api.encode_count_request(api.CountRequest(
+    model: request.model,
+    input:,
+    instructions: request.instructions,
+    tools: case request.tools {
       [] -> None
-      tools -> Some(#("tools", encode.encode_tools(Responses, tools)))
+      tools -> Some(encode.encode_tools(Responses, tools))
     },
-    option.map(options.tool_choice, fn(choice) {
-      #("tool_choice", encode.tool_choice(Responses, choice))
+    tool_choice: option.map(options.tool_choice, encode.tool_choice(
+      Responses,
+      _,
+    )),
+    reasoning: option.map(options.effort, fn(effort) {
+      api.Reasoning(types.effort_name(effort))
     }),
-    option.map(options.effort, fn(effort) {
-      #(
-        "reasoning",
-        json.object([#("effort", json.string(types.effort_name(effort)))]),
-      )
+    text: option.map(options.format, fn(format) {
+      api.TextConfig(encode.response_format(Responses, format))
     }),
-    option.map(options.format, fn(format) {
-      #(
-        "text",
-        json.object([#("format", encode.response_format(Responses, format))]),
-      )
-    }),
-  ]
-  |> option.values
-  |> json.object
+  ))
 }

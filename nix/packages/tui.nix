@@ -3,6 +3,7 @@
   stdenv,
   go_1_27,
   buildGoApplication,
+  goProtocol,
   makeBinaryWrapper,
   wl-clipboard,
   xclip,
@@ -35,6 +36,9 @@ in
     disableGoCache = true;
     enableParallelBuilding = true;
     nativeBuildInputs = [makeBinaryWrapper];
+    postPatch = ''
+      cp -R ${goProtocol}/. cli/internal/daemon/protocol/
+    '';
     postInstall = ''
       # Keep the dispatcher's siblings together. The server package owns the
       # public albedo-server command when both packages share a profile.

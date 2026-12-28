@@ -3,6 +3,7 @@
 
 import albedo_bytes/scalars
 import albedo_env
+import albedo_ext_bedrock/generated/unreferenced as sub
 import albedo_file
 import albedo_http/route
 import albedo_ports/subprocess
@@ -11,7 +12,6 @@ import aws_sigv4
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
@@ -176,21 +176,17 @@ fn push_word(
 pub fn credentials_from_process_output(
   output: String,
 ) -> Result(aws_sigv4.Credentials, String) {
-  json.parse(output, process_decoder())
+  json.parse(output, sub.credential_process_output_decoder())
+  |> result.map(fn(creds) {
+    aws_sigv4.Credentials(
+      creds.access_key_id,
+      creds.secret_access_key,
+      option.flatten(creds.session_token),
+    )
+  })
   |> result.replace_error(
     "credential_process did not print the documented JSON",
   )
-}
-
-fn process_decoder() -> decode.Decoder(aws_sigv4.Credentials) {
-  use access <- decode.field("AccessKeyId", decode.string)
-  use secret <- decode.field("SecretAccessKey", decode.string)
-  use token <- decode.optional_field(
-    "SessionToken",
-    None,
-    decode.optional(decode.string),
-  )
-  decode.success(aws_sigv4.Credentials(access, secret, token))
 }
 
 /// Static credentials from one parsed profile section, without touching disk.

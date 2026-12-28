@@ -9,11 +9,11 @@ import (
 )
 
 func init() {
-	tool := daemon.SignIn{Provider: "honcho", Label: "Honcho", Kind: "service", Detail: "conversation memory", Flows: []string{"browser"}}
+	tool := daemon.SignIn{ID: "honcho", Label: "Honcho", Kind: "service", Detail: "conversation memory", Flows: []string{"browser"}}
 	index := func(query string) func(int, int) string {
 		return func(w, h int) string {
 			m := NewIndex(true)
-			m.panes = extensionPanes([]daemon.GlobalExtension{{ID: "honcho", Enabled: true}}, []daemon.ExtensionSettingsSection{{Name: "honcho", Label: "Honcho", Fields: []daemon.ExtensionSetting{{Key: "workspace"}}}}, daemon.SignIns{Logins: []daemon.SignIn{tool}}, true)
+			m.panes = extensionPanes([]daemon.GlobalExtension{{ID: "honcho", Enabled: true}}, []daemon.ExtensionSettingsSection{{Name: "honcho", Label: "Honcho", Fields: []daemon.ExtensionSetting{{Key: "workspace"}}}}, daemon.SignIns{Providers: []daemon.SignIn{tool}}, true)
 			m.setDestinations(true)
 			m.SetSize(w, h)
 			for _, key := range tuishots.TypedKeys(query) {

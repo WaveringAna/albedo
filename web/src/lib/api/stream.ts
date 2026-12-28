@@ -47,12 +47,20 @@ type Subscription =
       kind: 'session';
       sessionId: string;
       onBatch: (batch: SessionBatch) => void;
-      after?: { after_generation: string; after_seq: number };
+      after?: {
+        after_generation: Schema['Generation'];
+        after_seq: Schema['Counter'];
+      };
     }
   | { kind: 'list'; onEvents: (events: CollectionEvent[]) => void };
 type Follow = FollowState & Subscription;
 
-function record(value: unknown): value is Record<string, unknown> {
+/** A wire value as it arrives: the schema's field names, nothing checked yet. */
+type Unchecked<T> = { [Field in keyof T]?: unknown };
+
+function record<T = Record<string, unknown>>(
+  value: unknown,
+): value is Unchecked<T> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -80,7 +88,7 @@ function number(value: unknown) {
 
 function compaction(value: unknown) {
   return (
-    record(value) &&
+    record<Schema['CompactionProgress']>(value) &&
     string(value.strategy) &&
     string(value.stage) &&
     counter(value.completed) &&
@@ -90,35 +98,42 @@ function compaction(value: unknown) {
   );
 }
 
+function reason(value: unknown) {
+  return (
+    record<Schema['SafeReason']>(value) &&
+    string(value.code) &&
+    string(value.detail)
+  );
+}
+
 function status(value: unknown) {
   return (
-    record(value) &&
+    record<Schema['SessionStatus']>(value) &&
     optional(value.phase, string) &&
     optional(value.run_id, string) &&
     optional(value.interrupt_requested, boolean) &&
-    optional(
-      value.blocking_reason,
-      (reason) =>
-        record(reason) && string(reason.code) && string(reason.detail),
-    ) &&
+    optional(value.blocking_reason, reason) &&
     optional(value.compaction, compaction)
   );
 }
 
 function progress(value: unknown) {
   return (
-    record(value) &&
-    typeof value.call_id === 'string' &&
-    (value.tool_call_id == null || typeof value.tool_call_id === 'string') &&
-    typeof value.name === 'string' &&
-    (value.title == null || typeof value.title === 'string') &&
-    (value.preview == null ||
-      (record(value.preview) && typeof value.preview.text === 'string'))
+    record<Schema['ToolProgress']>(value) &&
+    string(value.call_id) &&
+    optional(value.tool_call_id, string) &&
+    string(value.name) &&
+    optional(value.title, string) &&
+    optional(
+      value.preview,
+      (preview) =>
+        record<Schema['ProgressPreview']>(preview) && string(preview.text),
+    )
   );
 }
 
 function usage(value: unknown) {
-  if (!record(value)) return false;
+  if (!record<Schema['Usage']>(value)) return false;
   const counters = [
     value.prompt_tokens,
     value.cached_prompt_tokens,
@@ -136,13 +151,14 @@ function usage(value: unknown) {
     optional(value.tokens_per_second, number) &&
     optional(
       value.spent,
-      (cost) => record(cost) && number(cost.usd) && string(cost.basis),
+      (cost) =>
+        record<Schema['Cost']>(cost) && number(cost.usd) && string(cost.basis),
     ) &&
     optional(value.size, record) &&
     Array.isArray(value.cache_fade) &&
     value.cache_fade.every(
       (step) =>
-        record(step) &&
+        record<Schema['Usage']['cache_fade'][number]>(step) &&
         string(step.at) &&
         optional(step.cached_tokens, counter),
     )
@@ -151,12 +167,14 @@ function usage(value: unknown) {
 
 function snapshotOf(value: unknown): Snapshot {
   if (
-    !record(value) ||
+    !record<Snapshot>(value) ||
     !optional(value.status, status) ||
     !optional(value.usage, usage) ||
     !optional(
       value.history,
-      (history) => record(history) && optional(history.high_water, counter),
+      (history) =>
+        record<Schema['HistoryPage']>(history) &&
+        optional(history.high_water, counter),
     ) ||
     !optional(
       value.active_output,
@@ -164,7 +182,7 @@ function snapshotOf(value: unknown): Snapshot {
         Array.isArray(outputs) &&
         outputs.every(
           (output) =>
-            record(output) &&
+            record<Schema['ActiveOutput']>(output) &&
             string(output.kind) &&
             string(output.message_id) &&
             optional(output.text, string),
@@ -182,42 +200,56 @@ function snapshotOf(value: unknown): Snapshot {
 
 function activity(value: unknown) {
   return (
-    record(value) &&
+    record<Schema['Activity']>(value) &&
     optional(value.observed_at, string) &&
     optional(
       value.lines,
       (lines) =>
         Array.isArray(lines) &&
         lines.every(
-          (line) => record(line) && string(line.kind) && string(line.text),
+          (line) =>
+            record<Schema['Activity']['lines'][number]>(line) &&
+            string(line.kind) &&
+            string(line.text),
         ),
     ) &&
     optional(
       value.latest_answer,
-      (answer) => record(answer) && string(answer.message_id),
+      (answer) =>
+        record<NonNullable<Schema['Activity']['latest_answer']>>(answer) &&
+        string(answer.message_id),
     ) &&
     optional(
       value.latest_input,
       (input) =>
-        record(input) && string(input.input_id) && string(input.source),
+        record<NonNullable<Schema['Activity']['latest_input']>>(input) &&
+        string(input.input_id) &&
+        string(input.source),
     ) &&
     optional(
       value.current_request,
       (request) =>
-        record(request) && string(request.input_id) && string(request.text),
+        record<Schema['AgentRequest']>(request) &&
+        string(request.input_id) &&
+        string(request.text),
     ) &&
     optional(value.latest_progress, string)
   );
 }
 
-type Payload = Record<string, unknown>;
-type PayloadCheck = (data: Payload) => boolean;
+type PayloadCheck = (data: Record<string, unknown>) => boolean;
+/** A check per event type, reading only fields that the event's schema has. */
+type PayloadChecks<Event extends { type: string; data: unknown }> = {
+  [Type in Event['type']]: (
+    data: Unchecked<Extract<Event, { type: Type }>['data']>,
+  ) => boolean;
+};
 
 function boolean(value: unknown) {
   return typeof value === 'boolean';
 }
 
-function delta(data: Payload) {
+function delta(data: Unchecked<Schema['SessionTextEvent']['data']>) {
   return string(data.message_id) && string(data.text);
 }
 
@@ -229,8 +261,8 @@ const sessionPayloads = {
   error: (data) => optional(data.run_id, string) && string(data.message),
   invalidate: (data) => string(data.kind) && string(data.url),
   // The consumers already validate the receipt and the exchange.
-  shell_command: (data) => 'shell_command' in data,
-  side_question: (data) => 'side_question' in data,
+  shell_command: (data) => data.shell_command !== undefined,
+  side_question: (data) => data.side_question !== undefined,
   tool_progress: (data) => optional(data.progress, progress),
   tool: (data) => string(data.progress_call_id),
   committed: (data) =>
@@ -239,13 +271,17 @@ const sessionPayloads = {
     optional(data.replaces_live_ids, strings),
   turn_completed: (data) =>
     string(data.run_id) &&
-    optional(data.outcome, (value) => record(value) && string(value.detail)),
+    optional(
+      data.outcome,
+      (outcome) =>
+        record<Schema['SafeReason']>(outcome) && string(outcome.detail),
+    ),
   note: (data) => string(data.origin) && string(data.text),
   // The transcript reads only that a message committed, then rereads history.
   message: () => true,
-} satisfies Partial<Record<Schema['SessionEvent']['type'], PayloadCheck>>;
+} satisfies Partial<PayloadChecks<Schema['SessionEvent']>>;
 
-const collectionPayloads: Record<CollectionEvent['type'], PayloadCheck> = {
+const collectionPayloads: PayloadChecks<CollectionEvent> = {
   ready: () => true,
   overflow: () => true,
   reset: (data) => optional(data.reason, string),
@@ -291,18 +327,20 @@ function decodeEvents<Event>(
 }
 
 function sessionBatchOf(
-  value: Record<string, unknown>,
+  value: Unchecked<Schema['ResetBatch']>,
   events: unknown[],
 ): SessionBatch {
   const { generation, cursor } = value;
   if (typeof generation !== 'string' || !generation || !counter(cursor))
     throw new Error('invalid session batch cursor');
   const first: unknown = events[0];
-  if (record(first) && first.type === 'reset') {
+  if (record<Schema['ResetEvent']>(first) && first.type === 'reset') {
     if (
       !optional(
         first.data,
-        (data) => record(data) && optional(data.reason, string),
+        (data) =>
+          record<Schema['ResetEvent']['data']>(data) &&
+          optional(data.reason, string),
       )
     )
       throw new Error('invalid stream reset');
@@ -455,7 +493,7 @@ function sendFollow(follow: Follow) {
 
 function consume(follow: Follow, value: unknown) {
   if (!follows.has(follow) || !active(follow)) return;
-  if (!record(value) || !Array.isArray(value.events))
+  if (!record<Schema['ResetBatch']>(value) || !Array.isArray(value.events))
     throw new Error('invalid stream batch');
   const first: unknown = value.events[0];
   if (record(first) && first.type === 'failure') return;

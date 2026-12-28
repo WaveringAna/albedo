@@ -914,14 +914,14 @@ difference and never blocks on one. Two checks run:
   connection succeeds or another failure kind replaces it. The gate shows the
   version explanation in place of the offline screen, and `pair()` reports it
   when an invitation hits a different protocol.
-- **API contract.** The page carries the contract digest in
-  [`api-digest.gen.ts`](../web/src/lib/api-digest.gen.ts), which
-  [apigen](../cli/tools/apigen/main.go) writes with the Go and Gleam digests
-  from `docs/openapi.yaml`. Two seconds after each connection, `Pairing.svelte`
-  reads `api_digest` from `GET /server` once so the read never competes with the
-  workspace's initial requests. A reconnect reads it again because the computer
-  may have updated while the tab stayed open. A daemon predating the field
-  counts as different, and a failed read shows nothing.
+- **API contract.** The page carries the contract digest in generated
+  `web/src/lib/api-digest.gen.ts`, which [apigen](../cli/tools/apigen/main.go)
+  writes with the Go and Gleam digests from `docs/openapi.yaml`. Two seconds
+  after each connection, `Pairing.svelte` reads `api_digest` from `GET /server`
+  once so the read never competes with the workspace's initial requests. A
+  reconnect reads it again because the computer may have updated while the tab
+  stayed open. A daemon predating the field counts as different, and a failed
+  read shows nothing.
 
 [`versions.ts`](../web/src/lib/pairing/versions.ts) decides what to show from
 the link state, both digests, and the pair the browser last dismissed.

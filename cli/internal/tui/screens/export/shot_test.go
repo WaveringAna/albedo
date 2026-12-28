@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/testutil/tuishots"
 )
@@ -25,22 +26,22 @@ var (
 )
 
 func localReady() daemon.ExportModel {
-	return daemon.ExportModel{State: "ready", Owner: "albedo", Total: modelBytes, Runnable: true}
+	return daemon.ExportModel{State: "ready", Owner: new("albedo"), BytesTotal: modelBytes, Runnable: true}
 }
 
 func localMissing(missing int64) daemon.ExportModel {
-	return daemon.ExportModel{State: "partial", Missing: missing, Total: modelBytes, Runnable: true}
+	return daemon.ExportModel{State: "partial", BytesMissing: missing, BytesTotal: modelBytes, Runnable: true}
 }
 
 func exportIn(state string) daemon.TraceExport {
 	e := daemon.TraceExport{
 		ID: "019a8f3c-2b00-7000-8000-000000000001", SessionID: "s", Scope: "session", State: state,
-		CreatedAt: time.Date(2026, 12, 26, 9, 30, 0, 0, time.Local), First: 1, Upper: 214,
+		CreatedAt: time.Date(2026, 12, 26, 9, 30, 0, 0, time.Local),
 	}
 	if state == "review" || state == "ready" {
 		e.ETag, e.ArchiveSHA256, e.ArchiveBytes, e.Lines, e.Findings = `"5"`, strings.Repeat("a", 64), 48_213, 132, 9
-		e.Categories = []daemon.ExportCount{{Name: "secret_token", Count: 3}, {Name: "email", Count: 4}, {Name: "person", Count: 2}}
-		e.Omissions = []daemon.ExportCount{{Name: "encrypted_reasoning", Count: 12}, {Name: "image", Count: 1}}
+		e.Categories = []protocol.ExportCategoryCount{{Category: "secret_token", Count: 3}, {Category: "email", Count: 4}, {Category: "person", Count: 2}}
+		e.Omissions = []protocol.ExportOmissionCount{{Kind: "encrypted_reasoning", Count: 12}, {Kind: "image", Count: 1}}
 	}
 	return e
 }
@@ -113,7 +114,7 @@ func init() {
 		past[i].ID = fmt.Sprint("e", i)
 	}
 	cached := localReady()
-	cached.Owner = "hugging_face"
+	cached.Owner = new("hugging_face")
 	off := localMissing(modelBytes)
 	off.Runnable = false
 	tuishots.Register("export",

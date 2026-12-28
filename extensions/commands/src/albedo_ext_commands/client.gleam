@@ -2,9 +2,10 @@
 //// implementations remain trusted calls through the session bridge.
 
 import albedo_sdk/client_api as client
-import gleam/http.{Get, Patch, Post, Put}
+import albedo_wire/common
+import albedo_wire_operations as ops
 import gleam/json
-import gleam/option.{None, Some}
+import gleam/option.{Some}
 
 fn object_schema(required: List(String)) -> json.Json {
   json.object([
@@ -19,12 +20,12 @@ fn field(
   required: Bool,
   choices: List(String),
   description: String,
-) -> client.Field {
+) -> common.FormField {
   let base = case choices {
     [] -> client.text_field(name, required)
     _ -> client.choice_field(name, required, choices)
   }
-  client.Field(..base, label: label, description: description)
+  common.FormField(..base, label: label, description: description)
 }
 
 fn configuration_read(slash_name: String) -> client.Command {
@@ -33,13 +34,8 @@ fn configuration_read(slash_name: String) -> client.Command {
     client.Read,
     [],
     client.Operation(
-      ..client.operation_defaults(
-        "getSessionConfiguration",
-        Get,
-        "/sessions/{session_id}/configuration",
-        200,
-      ),
-      path: [#("session_id", client.Session("/id"))],
+      ..client.operation(ops.op_get_session_configuration),
+      path: [#("session_id", common.BindingSession("/id"))],
       result_schema: object_schema(["id", "model", "effort", "revision"]),
     ),
   )
@@ -47,23 +43,19 @@ fn configuration_read(slash_name: String) -> client.Command {
 
 fn configuration_edit(
   slash_name: String,
-  fields: List(client.Field),
-  body: List(#(String, client.Binding)),
+  fields: List(common.FormField),
+  body: List(#(String, common.Binding)),
 ) -> client.Command {
   client.Command(
     slash_name,
     client.Mutation,
     fields,
     client.Operation(
-      "patchSession",
-      Patch,
-      "/sessions/{session_id}/configuration",
-      [#("session_id", client.Session("/id"))],
-      [],
-      [#("If-Match", client.Session("/configuration_etag"))],
-      body,
-      object_schema(["resource", "application"]),
-      Some(200),
+      ..client.operation(ops.op_patch_session),
+      path: [#("session_id", common.BindingSession("/id"))],
+      headers: [#("If-Match", common.BindingSession("/configuration_etag"))],
+      body:,
+      result_schema: object_schema(["resource", "application"]),
     ),
   )
 }
@@ -103,30 +95,26 @@ pub fn commands() -> List(client.Command) {
       client.Mutation,
       [],
       client.Operation(
-        "patchFastMode",
-        Patch,
-        "/sessions/{session_id}/fast-mode",
-        [#("session_id", client.Session("/id"))],
-        [],
-        [#("If-Match", client.Session("/configuration_etag"))],
-        [#("/state", client.Literal(json.string("toggle")))],
-        object_schema(["fast", "support", "message"]),
-        Some(200),
+        ..client.operation(ops.op_patch_fast_mode),
+        path: [#("session_id", common.BindingSession("/id"))],
+        headers: [#("If-Match", common.BindingSession("/configuration_etag"))],
+        body: [#("/state", common.BindingLiteral(json.string("toggle")))],
+        result_schema: object_schema(["fast", "support", "message"]),
       ),
     ),
     configuration_read("/live-output"),
     configuration_edit(
       "/live-output",
       [
-        client.Field(
+        common.FormField(
           ..client.text_field("live_output", True),
-          kind: client.Choice,
+          type_: common.FormFieldTypeChoice,
           label: "Live output",
           choices: [
-            #(json.string("stream"), "stream"),
-            #(json.string("capped"), "capped"),
-            #(json.string("off"), "off"),
-            #(json.null(), "default"),
+            common.FormFieldChoicesItem(json.string("stream"), "stream"),
+            common.FormFieldChoicesItem(json.string("capped"), "capped"),
+            common.FormFieldChoicesItem(json.string("off"), "off"),
+            common.FormFieldChoicesItem(json.null(), "default"),
           ],
           description: "How this session's replies stream: every frame, a slow preview past 200 tokens a second, or not until they commit. default follows the settings.",
         ),
@@ -152,13 +140,8 @@ pub fn commands() -> List(client.Command) {
       client.Read,
       [],
       client.Operation(
-        ..client.operation_defaults(
-          "getSessionTier",
-          Get,
-          "/sessions/{session_id}/tier",
-          200,
-        ),
-        path: [#("session_id", client.Session("/id"))],
+        ..client.operation(ops.op_get_session_tier),
+        path: [#("session_id", common.BindingSession("/id"))],
         result_schema: object_schema(["tier", "support", "message"]),
       ),
     ),
@@ -180,13 +163,8 @@ pub fn commands() -> List(client.Command) {
       client.Mutation,
       [],
       client.Operation(
-        ..client.operation_defaults(
-          "generateSessionTitle",
-          Post,
-          "/sessions/{session_id}/title-generation",
-          200,
-        ),
-        path: [#("session_id", client.Session("/id"))],
+        ..client.operation(ops.op_generate_session_title),
+        path: [#("session_id", common.BindingSession("/id"))],
         result_schema: object_schema(["message"]),
       ),
     ),
@@ -200,7 +178,7 @@ pub fn commands() -> List(client.Command) {
     configuration_edit(
       "/compact-at",
       [
-        client.Field(
+        common.FormField(
           ..client.integer_field("context_window", False),
           label: "Context window",
           description: "Tokens this session compacts against; omit to restore the model's window.",
@@ -213,13 +191,8 @@ pub fn commands() -> List(client.Command) {
       client.Read,
       [],
       client.Operation(
-        ..client.operation_defaults(
-          "getContext",
-          Get,
-          "/sessions/{session_id}/context",
-          200,
-        ),
-        path: [#("session_id", client.Session("/id"))],
+        ..client.operation(ops.op_get_context),
+        path: [#("session_id", common.BindingSession("/id"))],
         result_schema: object_schema(["state", "snapshot_id", "sections"]),
       ),
     ),
@@ -227,30 +200,28 @@ pub fn commands() -> List(client.Command) {
       "/reload",
       client.Mutation,
       [
-        client.Field(
-          "target",
-          "Reload",
-          client.Choice,
-          False,
-          json.string("both"),
-          [
-            #(json.string("session"), "Session composition"),
-            #(json.string("models"), "Model catalogs"),
-            #(json.string("both"), "Both"),
-            #(json.string("personas"), "Persona files"),
+        common.FormField(
+          ..client.choice_field("target", False, []),
+          label: "Reload",
+          default: json.string("both"),
+          choices: [
+            common.FormFieldChoicesItem(
+              json.string("session"),
+              "Session composition",
+            ),
+            common.FormFieldChoicesItem(json.string("models"), "Model catalogs"),
+            common.FormFieldChoicesItem(json.string("both"), "Both"),
+            common.FormFieldChoicesItem(
+              json.string("personas"),
+              "Persona files",
+            ),
           ],
-          "Apply saved session choices, refetch model catalogs, or import changed persona files.",
-          None,
+          description: "Apply saved session choices, refetch model catalogs, or import changed persona files.",
         ),
       ],
       client.Operation(
-        ..client.operation_defaults(
-          "reloadSession",
-          Post,
-          "/sessions/{session_id}/reload",
-          200,
-        ),
-        path: [#("session_id", client.Session("/id"))],
+        ..client.operation(ops.op_reload_session),
+        path: [#("session_id", common.BindingSession("/id"))],
         body: client.form_body(["target"]),
         result_schema: json.object([
           #(
@@ -274,22 +245,19 @@ pub fn commands() -> List(client.Command) {
           [],
           "Omit to use the selected strategy.",
         ),
-        client.Field(
+        common.FormField(
           ..client.text_field("action_id", False),
-          kind: client.Hidden,
+          type_: common.FormFieldTypeHidden,
           description: "Client-owned UUIDv7 retained through receipt recovery.",
         ),
       ],
       client.Operation(
-        ..client.operation_defaults(
-          "putCompaction",
-          Put,
-          "/sessions/{session_id}/compactions/{action_id}",
-          202,
-        ),
+        ..client.operation(ops.op_put_compaction),
+        // New submissions return 202. A replay can return a completed receipt.
+        success_status: Some(202),
         path: [
-          #("session_id", client.Session("/id")),
-          #("action_id", client.Form("/action_id")),
+          #("session_id", common.BindingSession("/id")),
+          #("action_id", common.BindingForm("/action_id")),
         ],
         body: client.form_body(["strategy"]),
         result_schema: object_schema(["id", "session_id", "state", "result"]),
@@ -300,13 +268,8 @@ pub fn commands() -> List(client.Command) {
       client.Read,
       [],
       client.Operation(
-        ..client.operation_defaults(
-          "getSessionMedia",
-          Get,
-          "/sessions/{session_id}/media",
-          200,
-        ),
-        path: [#("session_id", client.Session("/id"))],
+        ..client.operation(ops.op_get_session_media),
+        path: [#("session_id", common.BindingSession("/id"))],
         result_schema: object_schema(["media", "clip_budget", "message"]),
       ),
     ),
@@ -323,13 +286,8 @@ pub fn commands() -> List(client.Command) {
         ),
       ],
       client.Operation(
-        ..client.operation_defaults(
-          "shakeSessionMedia",
-          Post,
-          "/sessions/{session_id}/media/shake",
-          200,
-        ),
-        path: [#("session_id", client.Session("/id"))],
+        ..client.operation(ops.op_shake_session_media),
+        path: [#("session_id", common.BindingSession("/id"))],
         body: client.form_body(["media"]),
         result_schema: object_schema(["media", "clip_budget", "message"]),
       ),
@@ -339,8 +297,12 @@ pub fn commands() -> List(client.Command) {
       client.Read,
       [],
       client.Operation(
-        ..client.operation_defaults("getModels", Get, "/models", 200),
-        query: [#("provider_profile", client.Session("/provider_profile"))],
+        ..client.operation(ops.op_list_models),
+        // Keep the command's published catalog ID.
+        id: "getModels",
+        query: [
+          #("provider_profile", common.BindingSession("/provider_profile")),
+        ],
         result_schema: object_schema(["items", "next"]),
       ),
     ),

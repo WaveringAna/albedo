@@ -6,7 +6,7 @@ import (
 
 	"albedo/cli/internal/terminalclient/chrome"
 
-	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"albedo/cli/internal/testutil/tuishots"
 
@@ -17,12 +17,12 @@ import (
 func treeModel(width, height int) Model {
 	m := New(nil, "s")
 	m.SetSize(width, height)
-	m, _ = m.Update(treeLoadedMsg{Gen: m.Generation, Items: []daemon.TreeCheckpoint{
-		{ID: "a", Type: "user", Preview: "add a retry to the webhook sender"},
-		{ID: "b", Type: "assistant", Preview: "I'll look at the sender first, then the queue it drains into."},
-		{ID: "c", Type: "user", Preview: "also the tests"},
-		{ID: "d", Type: "assistant", Preview: "done: retry with backoff, three attempts, tests pass"},
-		{ID: "e", Type: "user", Preview: "ship it"},
+	m, _ = m.Update(treeLoadedMsg{Gen: m.Generation, Items: []protocol.Checkpoint{
+		{CheckpointID: "a", TurnType: "user", Preview: protocol.Preview{Text: "add a retry to the webhook sender"}},
+		{CheckpointID: "b", TurnType: "assistant", Preview: protocol.Preview{Text: "I'll look at the sender first, then the queue it drains into."}},
+		{CheckpointID: "c", TurnType: "user", Preview: protocol.Preview{Text: "also the tests"}},
+		{CheckpointID: "d", TurnType: "assistant", Preview: protocol.Preview{Text: "done: retry with backoff, three attempts, tests pass"}},
+		{CheckpointID: "e", TurnType: "user", Preview: protocol.Preview{Text: "ship it"}},
 	}})
 	return m
 }

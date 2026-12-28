@@ -15,6 +15,7 @@ import albedo/support/turn_harness as h
 import albedo_ext_lcm
 import albedo_ext_rolling
 import albedo_model as types
+import albedo_wire/sessions as wire
 import gleam/dict
 import gleam/list
 import gleam/option.{None, Some}
@@ -42,7 +43,7 @@ pub fn compaction_keeps_the_transcript_and_later_turns_share_a_prefix_test() -> 
   })
   let before = h.transcript(harness)
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   assert report.effective_strategy == Some("rolling")
   assert !report.selection_applied
   let assert Some(observation) = report.observation
@@ -126,7 +127,7 @@ pub fn compaction_applies_the_saved_strategy_and_keeps_the_kernel_test() -> Nil 
     session.compact_session(harness.session, Some("coding-lcm"))
   assert report.selection_applied
   assert report.effective_strategy == Some("coding-lcm")
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   assert kernel(harness).instance_id == Some(before)
   h.stop(harness)
 }
@@ -139,7 +140,7 @@ pub fn compacting_a_session_without_cells_opens_no_kernel_test() -> Nil {
   choose_coding_lcm(harness)
   let assert Ok(report) =
     session.compact_session(harness.session, Some("coding-lcm"))
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   assert kernel(harness).instance_id == None
   h.stop(harness)
 }

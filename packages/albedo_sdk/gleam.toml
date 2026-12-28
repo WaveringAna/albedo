@@ -34,6 +34,7 @@ albedo_process = { path = "../albedo_process" }
 albedo_protect = { path = "../albedo_protect" }
 albedo_sqlite = { path = "../albedo_sqlite" }
 albedo_web = { path = "../albedo_web" }
+albedo_wire = { path = "../albedo_wire" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

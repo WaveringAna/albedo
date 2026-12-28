@@ -13,7 +13,7 @@ exclude = [
   "packages/*/build/",
   "extensions/*/build/",
   "apps/albedo/build/",
-  "packages/albedo_wire/src/albedo_wire/",
+  "packages/albedo_wire/src/",
 ]
 stats = true
 
@@ -26,6 +26,7 @@ albedo_package_layers = "error"
 albedo_banned_stdlib = "error"
 albedo_logging_owner = "error"
 albedo_http_json_object = "error"
+albedo_http_manual_decoder = "error"
 albedo_os_owner = "error"
 albedo_process_kill = "error"
 albedo_process_local_owner = "error"
@@ -114,6 +115,7 @@ ffi_usage = "off"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -157,6 +159,7 @@ ffi_usage = "off"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -200,6 +203,7 @@ ffi_usage = "off"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",
@@ -243,6 +247,7 @@ ffi_usage = "off"
   "albedo_sqlite_close",
   "albedo_resolve_within",
   "albedo_http_json_object",
+  "albedo_http_manual_decoder",
   "albedo_http_options",
   "albedo_refusal_owner",
   "albedo_unused_exports",

@@ -5,6 +5,8 @@
 import albedo_bytes/scalars
 import albedo_clock
 import albedo_ext_honcho/config.{type Destination}
+import albedo_ext_honcho/generated/v3/unreferenced as copy
+import albedo_ext_honcho/generated/v3/v3 as wire
 import albedo_http
 import albedo_sdk/network
 import albedo_sdk/network_context
@@ -200,7 +202,7 @@ fn human(dest: Destination) -> String {
 }
 
 fn id_body(id: String) -> json.Json {
-  json.object([#("id", json.string(id))])
+  wire.encode_identity_request(wire.IdentityRequest(id))
 }
 
 fn identity(
@@ -214,11 +216,11 @@ fn identity(
     dest,
     path,
     body,
-    decode.at(["id"], decode.string),
+    wire.identity_decoder(),
     Query(check),
     normal,
   ))
-  case got == id {
+  case got.id == id {
     True -> Ok(Nil)
     False -> Error(Refused("Honcho returned a different resource ID"))
   }
@@ -257,10 +259,7 @@ pub fn ensure(
   ))
   // Queued and backfilled messages keep their original timestamps.
   let membership = fn(observe) {
-    json.object([
-      #("observe_me", json.bool(observe)),
-      #("joined_at", json.string("1970-01-01T00:00:00Z")),
-    ])
+    wire.encode_membership(wire.Membership(observe, "1970-01-01T00:00:00Z"))
   }
   let members =
     json.object([
@@ -270,10 +269,7 @@ pub fn ensure(
   identity(
     dest,
     workspace(dest) <> "/sessions",
-    json.object([
-      #("id", json.string(remote_session)),
-      #("peers", members),
-    ]),
+    wire.encode_session_request(wire.SessionRequest(remote_session, members)),
     remote_session,
     check,
   )
@@ -285,19 +281,19 @@ pub fn representation(
   check: fn() -> Result(Nil, String),
 ) -> Result(String, Failure) {
   let body =
-    json.object([
-      #("search_query", json.string(scalars.take(query, 10_000))),
-      #("max_conclusions", json.int(8)),
-    ])
+    wire.encode_representation_request(wire.RepresentationRequest(
+      scalars.take(query, 10_000),
+      8,
+    ))
   post(
     dest,
     human(dest) <> "/representation",
     body,
-    decode.at(["representation"], decode.string),
+    wire.representation_decoder(),
     Query(check),
     Budget(total_ms: 1500, header_ms: 1500),
   )
-  |> result.map(scalars.take(_, 4000))
+  |> result.map(fn(reply) { scalars.take(reply.representation, 4000) })
 }
 
 pub fn chat(
@@ -315,34 +311,37 @@ pub fn chat(
       Error(Refused("Honcho chat requires a query of 1 to 10000 characters"))
     False -> {
       let body =
-        json.object([
-          #("query", json.string(query)),
-          #("session_id", json.string(remote_session)),
-        ])
+        wire.encode_chat_request(wire.ChatRequest(query, remote_session))
       post(
         dest,
         human(dest) <> "/chat",
         body,
-        decode.at(["content"], decode.string),
+        wire.chat_answer_decoder(),
         Query(check),
         Budget(total_ms: 60_000, header_ms: 60_000),
       )
-      |> result.map(scalars.take(_, 16_000))
+      |> result.map(fn(reply) { scalars.take(reply.content, 16_000) })
     }
   }
 }
 
-fn source_metadata(key: String) -> json.Json {
-  json.object([#("albedo_source", json.string(key))])
-}
-
-fn receipt() -> decode.Decoder(#(String, String)) {
-  use id <- decode.field("id", decode.string)
-  use source <- decode.field(
-    "metadata",
-    decode.at(["albedo_source"], decode.string),
+fn lookup(
+  dest: Destination,
+  remote: String,
+  key: String,
+  decoder: decode.Decoder(a),
+  check: fn() -> Result(Nil, String),
+) -> Result(a, Failure) {
+  post(
+    dest,
+    session(dest, remote) <> "/messages/list?size=2",
+    wire.encode_message_lookup(
+      wire.MessageLookup(wire.MessageLookupFilters(wire.SourceKey(key))),
+    ),
+    decoder,
+    Query(check),
+    normal,
   )
-  decode.success(#(id, source))
 }
 
 pub fn find(
@@ -351,21 +350,18 @@ pub fn find(
   source_key: String,
   check: fn() -> Result(Nil, String),
 ) -> Result(Option(String), Failure) {
-  let body =
-    json.object([
-      #("filters", json.object([#("metadata", source_metadata(source_key))])),
-    ])
-  use matches <- result.try(post(
+  use matches <- result.try(lookup(
     dest,
-    session(dest, remote_session) <> "/messages/list?size=2",
-    body,
-    decode.at(["items"], decode.list(receipt())),
-    Query(check),
-    normal,
+    remote_session,
+    source_key,
+    wire.receipt_page_decoder(),
+    check,
   ))
-  case matches {
+  case matches.items {
     [] -> Ok(None)
-    [#(id, key)] if key == source_key && id != "" -> Ok(Some(id))
+    [receipt]
+      if receipt.metadata.albedo_source == source_key && receipt.id != ""
+    -> Ok(Some(receipt.id))
     _ -> Error(Refused("Honcho returned conflicting source receipts"))
   }
 }
@@ -378,29 +374,19 @@ pub fn copy_part(
   id: String,
   check: fn() -> Result(Nil, String),
 ) -> Result(#(String, String, Option(String)), Failure) {
-  let item = {
-    use receipt <- decode.then(receipt())
-    use peer <- decode.field("peer_id", decode.string)
-    use content <- decode.field("content", decode.string)
-    use stamp <- decode.field("created_at", decode.string)
-    decode.success(#(receipt, peer, content, stamp))
-  }
-  use matches <- result.try(post(
+  use matches <- result.try(lookup(
     dest,
-    session(dest, remote) <> "/messages/list?size=2",
-    json.object([
-      #("filters", json.object([#("metadata", source_metadata(key))])),
-    ]),
-    decode.at(["items"], decode.list(item)),
-    Query(check),
-    normal,
+    remote,
+    key,
+    copy.copy_page_decoder(),
+    check,
   ))
-  case matches {
-    [#(#(found, source), peer, content, stamp)]
-      if found == id
-      && source == key
-      && { peer == dest.human || peer == dest.assistant }
-    -> Ok(#(peer, content, Some(stamp)))
+  case matches.items {
+    [message]
+      if message.id == id
+      && message.metadata.albedo_source == key
+      && { message.peer_id == dest.human || message.peer_id == dest.assistant }
+    -> Ok(#(message.peer_id, message.content, Some(message.created_at)))
     [] -> Error(Retry("Honcho has not returned the fork source receipt yet"))
     _ -> Error(Refused("Honcho fork source message does not match its receipt"))
   }
@@ -416,40 +402,30 @@ pub fn create(
   copied: Bool,
   claim: fn() -> Result(Nil, String),
 ) -> Result(String, Failure) {
-  let fields = [
-    #("peer_id", json.string(peer)),
-    #("content", json.string(content)),
-    #("metadata", source_metadata(source_key)),
-  ]
-  let fields = case copied {
-    True -> [
-      #(
-        "configuration",
-        json.object([
-          #("reasoning", json.object([#("enabled", json.bool(False))])),
-        ]),
-      ),
-      ..fields
-    ]
-    False -> fields
+  let configuration = case copied {
+    True -> Some(wire.MessageConfiguration(wire.Reasoning(False)))
+    False -> None
   }
   let message =
-    json.object(case timestamp {
-      None -> fields
-      Some(stamp) -> [#("created_at", json.string(stamp)), ..fields]
-    })
+    wire.MessageRequest(
+      created_at: timestamp,
+      configuration:,
+      peer_id: peer,
+      content:,
+      metadata: wire.SourceKey(source_key),
+    )
   use receipts <- result.try(post(
     dest,
     session(dest, remote_session) <> "/messages",
-    json.object([
-      #("messages", json.array([message], fn(item) { item })),
-    ]),
-    decode.list(receipt()),
+    wire.encode_message_batch(wire.MessageBatch([message])),
+    wire.receipts_decoder(),
     CreateMessage(claim),
     normal,
   ))
   case receipts {
-    [#(id, key)] if id != "" && key == source_key -> Ok(id)
+    [receipt]
+      if receipt.metadata.albedo_source == source_key && receipt.id != ""
+    -> Ok(receipt.id)
     _ -> Error(Unknown("Honcho did not acknowledge the submitted source"))
   }
 }

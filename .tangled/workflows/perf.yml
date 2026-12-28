@@ -54,4 +54,4 @@ steps:
         echo "no runtime, CLI, or perf changes; skipping replay gate"
         exit 0
       fi
-      nix develop .#ci-perf -c python3 perf/report/ci.py
+      nix develop .#ci-perf -c sh -c 'scripts/codegen.sh --gleam --go && python3 perf/report/ci.py'

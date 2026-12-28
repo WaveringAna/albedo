@@ -585,8 +585,8 @@ func (r Renderer) renderTraceActivity(act daemon.ToolActivity, width int) []stri
 		return []string{chrome.DefaultStyles.Faint.Render(skillRow(act.Target, width))}
 	}
 	rows := []string{chrome.DefaultStyles.Faint.Render(r.traceLine(act.Kind, act.Target, isPath(act), width))}
-	if act.Kind == "display" && act.Detail != "" {
-		rows = append(rows, r.renderDisplayRows(act.Target, act.Title, act.Description, act.Detail, width)...)
+	if act.Kind == "display" && chrome.Text(act.Detail) != "" {
+		rows = append(rows, r.renderDisplayRows(act.Target, chrome.Text(act.Title), chrome.Text(act.Description), *act.Detail, width)...)
 	}
 	return rows
 }

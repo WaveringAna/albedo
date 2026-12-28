@@ -6,10 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -25,7 +23,7 @@ import (
 
 const completedActionTimeout = 200 * time.Second
 
-type ReloadRequest struct{ Target string }
+type ReloadRequest = protocol.ReloadRequest
 
 type SessionReloadResult struct {
 	protocol.ReloadResult
@@ -37,18 +35,10 @@ type (
 )
 
 func ReloadSession(ctx context.Context, conn *Connection, id string, request ReloadRequest) (SessionReloadResult, error) {
-	var w protocol.ReloadResult
-	err := executeMutation(ctx, conn, operation{Name: "reload session", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewReloadSessionRequestWithBody(base, id, "application/json", body)
-	}, Body: protocol.ReloadRequest{Target: optionalText(request.Target)}, Policy: noRecovery, Timeout: completedActionTimeout}, []int{200}, func(data []byte, _ int) error {
-		if err := decodeRequired(data, &w); err != nil {
-			return err
-		}
-		if w.CachePolicy != nil && (w.CachePolicy.State != "refreshed" && w.CachePolicy.State != "failed" || (w.CachePolicy.State == "failed") != (w.CachePolicy.Failure != nil)) {
-			return fieldError("cache policy reload outcome")
-		}
-		return nil
-	})
+	w, err := requestJSON(ctx, conn, operation{Name: "reload session", BuildRequest: protocol.NewReloadSessionRequest(id), Body: request, Policy: noRecovery, Timeout: completedActionTimeout}, expect("cache policy reload outcome", func(w protocol.ReloadResult) bool {
+		policy := w.CachePolicy
+		return policy == nil || policy.State == "refreshed" && policy.Failure == nil || policy.State == "failed" && policy.Failure != nil
+	}))
 	return SessionReloadResult{ReloadResult: w}, err
 }
 
@@ -87,12 +77,7 @@ func (r SessionReloadResult) Message() string {
 }
 
 func UpgradeKernel(ctx context.Context, conn *Connection, id string) (KernelUpgradeResult, error) {
-	var w protocol.KernelUpgradeResult
-	err := executeMutation(ctx, conn, operation{Name: "upgrade kernel", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewUpgradeKernelRequestWithBody(base, id, "application/json", body)
-	}, Body: struct{}{}, Policy: noRecovery, Timeout: completedActionTimeout}, []int{200}, func(data []byte, _ int) error {
-		return decodeRequired(data, &w)
-	})
+	w, err := requestJSON[protocol.KernelUpgradeResult](ctx, conn, operation{Name: "upgrade kernel", BuildRequest: protocol.NewUpgradeKernelRequest(id), Body: struct{}{}, Policy: noRecovery, Timeout: completedActionTimeout})
 	return KernelUpgradeResult(w), err
 }
 
@@ -111,21 +96,12 @@ func (r KernelUpgradeResult) Message() string {
 }
 
 func RestartKernel(ctx context.Context, conn *Connection, id string) (KernelRestartResult, error) {
-	var w protocol.KernelRestartResult
-	err := executeMutation(ctx, conn, operation{Name: "restart kernel", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewRestartKernelRequestWithBody(base, id, "application/json", body)
-	}, Body: struct{}{}, Policy: noRecovery, Timeout: completedActionTimeout}, []int{200}, func(data []byte, _ int) error {
-		return decodeRequired(data, &w)
-	})
+	w, err := requestJSON[protocol.KernelRestartResult](ctx, conn, operation{Name: "restart kernel", BuildRequest: protocol.NewRestartKernelRequest(id), Body: struct{}{}, Policy: noRecovery, Timeout: completedActionTimeout})
 	return KernelRestartResult(w), err
 }
 
 func (r KernelRestartResult) Message() string {
 	return fmt.Sprintf("Kernel restarted; %d background jobs stopped, %d cells ended.", len(r.StoppedJobs), len(r.EndedCells))
-}
-
-func CompactSession(ctx context.Context, conn *Connection, id, strategy string) (CompactionResult, error) {
-	return CompactSessionWithToken(ctx, conn, id, strategy, "")
 }
 
 type compactionClient struct{ session, token string }
@@ -136,8 +112,9 @@ type pendingCompaction struct {
 	strategy string
 }
 
-// CompactSessionWithToken lets an ACP attachment holder compact its own session.
-func CompactSessionWithToken(ctx context.Context, conn *Connection, id, strategy, token string) (CompactionResult, error) {
+// CompactSession compacts a session and waits for the outcome. The token lets
+// an ACP attachment holder compact its own session; others leave it empty.
+func CompactSession(ctx context.Context, conn *Connection, id, strategy, token string) (CompactionResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, completedActionTimeout)
 	defer cancel()
 	key := compactionClient{id, token}
@@ -315,37 +292,25 @@ func batchSignalsCompaction(raw []byte, targetURL string) bool {
 // NewCompaction freezes an identity and intent that can be retained across an
 // uncertain response. SubmitCompaction may repeat only this same handle.
 func NewCompaction(session, strategy, token string) (*OperationHandle, error) {
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return nil, err
 	}
-	params := &protocol.PutCompactionParams{}
-	if token != "" {
-		params.AlbedoAttachmentToken = &token
-	}
+	params := &protocol.PutCompactionParams{AlbedoAttachmentToken: optionalText(token)}
 	handle := &OperationHandle{id: id, sessionID: session, kind: "compaction", attachmentToken: token}
-	handle.operation = operation{Name: "compact session", Body: protocol.CompactionRequest{Strategy: optionalText(strategy)}, Policy: noRecovery, Handle: handle, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPutCompactionRequestWithBody(base, session, id, params, "application/json", body)
-	}}
+	handle.operation = operation{Name: "compact session", Body: protocol.CompactionRequest{Strategy: optionalText(strategy)}, Policy: noRecovery, Handle: handle, Statuses: []int{http.StatusOK, http.StatusAccepted}, BuildRequest: protocol.NewPutCompactionRequest(session, id, params)}
 	return handle, nil
 }
 
 func ReadCompaction(ctx context.Context, conn *Connection, handle *OperationHandle) (protocol.CompactionReceipt, error) {
-	var receipt protocol.CompactionReceipt
 	if handle == nil || handle.kind != "compaction" {
-		return receipt, errors.New("compaction handle required")
+		return protocol.CompactionReceipt{}, errors.New("compaction handle required")
 	}
-	err := executeRead(ctx, conn, operation{Name: "read compaction", Policy: readRecovery, BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		params := &protocol.GetCompactionParams{AlbedoAttachmentToken: optionalText(handle.attachmentToken)}
-		return protocol.NewGetCompactionRequest(base, handle.sessionID, handle.id, params)
-	}}, func(data []byte) error { return decodeCompaction(data, handle, &receipt) })
-	return receipt, err
+	params := &protocol.GetCompactionParams{AlbedoAttachmentToken: optionalText(handle.attachmentToken)}
+	return requestJSON(ctx, conn, operation{Name: "read compaction", Policy: readRecovery, BuildRequest: protocol.NewGetCompactionRequest(handle.sessionID, handle.id, params)}, handle.checkCompaction)
 }
 
-func decodeCompaction(data []byte, handle *OperationHandle, receipt *protocol.CompactionReceipt) error {
-	if err := decodeRequired(data, receipt); err != nil {
-		return err
-	}
+func (handle *OperationHandle) checkCompaction(receipt protocol.CompactionReceipt) error {
 	if receipt.ID != handle.id || receipt.SessionID != handle.sessionID {
 		return fieldError("compaction identity")
 	}
@@ -368,10 +333,8 @@ func SubmitCompaction(ctx context.Context, conn *Connection, handle *OperationHa
 	if handle == nil || handle.kind != "compaction" {
 		return protocol.CompactionReceipt{}, errors.New("compaction handle required")
 	}
-	return executeReceipt(ctx, conn, handle, []int{200, 202}, func(data []byte, _ int) (protocol.CompactionReceipt, error) {
-		var receipt protocol.CompactionReceipt
-		err := decodeCompaction(data, handle, &receipt)
-		return receipt, err
+	return executeReceipt(ctx, handle, func(ctx context.Context) (protocol.CompactionReceipt, error) {
+		return requestJSON(ctx, conn, handle.operation, handle.checkCompaction)
 	}, func(ctx context.Context) (protocol.CompactionReceipt, bool, error) {
 		receipt, err := ReadCompaction(ctx, conn, handle)
 		return receipt, err == nil, err
@@ -580,7 +543,9 @@ type upload struct {
 func (handle *OperationHandle) ID() string       { return handle.id }
 func (handle *OperationHandle) IsCreation() bool { return handle.kind == "creation" }
 
-func operationID() (string, error) {
+// NewID is a fresh id for a resource the client creates, so that sending the
+// request again with the same id cannot create it twice.
+func NewID() (string, error) {
 	id, err := uuid.NewV7()
 	if err != nil {
 		return "", fmt.Errorf("create resource ID: %w", err)
@@ -595,7 +560,7 @@ func messageUploads(images []ImageAttachment) ([]protocol.MessageImage, []upload
 	named := make([]protocol.MessageImage, len(images))
 	uploads := make([]upload, len(images))
 	for i, image := range images {
-		id, err := operationID()
+		id, err := NewID()
 		if err != nil {
 			return nil, nil, err
 		}
@@ -615,9 +580,7 @@ func putUploads(ctx context.Context, conn *Connection, session string, uploads [
 		if err != nil {
 			return fmt.Errorf("attachment is not base64: %w", err)
 		}
-		err = executeMutation(ctx, conn, operation{Name: "upload attachment", Body: rawBody(data), Policy: authRecovery, Timeout: uploadTimeout, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-			return protocol.NewPutUploadRequestWithBody(base, session, item.id, string(item.image.MimeType), body)
-		}}, []int{http.StatusOK}, func([]byte, int) error { return nil })
+		err = requestDone(ctx, conn, operation{Name: "upload attachment", Body: rawBody(data), Policy: authRecovery, Timeout: uploadTimeout, BuildRequest: protocol.NewPutUploadRequest(session, item.id, item.image.MimeType), Statuses: []int{200}})
 		// the message itself was never sent, its outcome is not in doubt.
 		if uncertain, ok := errors.AsType[*UncertainOutcomeError](err); ok {
 			err = uncertain.Cause
@@ -633,7 +596,7 @@ func NewSubmission(session string, fields SubmissionRequest) (*OperationHandle, 
 	id := fields.SubmissionID
 	if id == "" {
 		var err error
-		id, err = operationID()
+		id, err = NewID()
 		if err != nil {
 			return nil, err
 		}
@@ -669,9 +632,7 @@ func NewSubmission(session string, fields SubmissionRequest) (*OperationHandle, 
 		return nil, err
 	}
 	handle := &OperationHandle{id: id, kind: kind, sessionID: session, uploads: pending}
-	handle.operation = operation{Name: "admit input", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPutInputRequestWithBody(base, session, id, &protocol.PutInputParams{}, "application/json", body)
-	}, Body: json.RawMessage(payload), Policy: receiptRecovery, Handle: handle}
+	handle.operation = operation{Name: "admit input", BuildRequest: protocol.NewPutInputRequest(session, id, &protocol.PutInputParams{}), Body: json.RawMessage(payload), Policy: receiptRecovery, Handle: handle, Statuses: []int{http.StatusAccepted}}
 	return handle, nil
 }
 
@@ -693,7 +654,7 @@ func NewCreation(fields CreateSessionRequest) (*OperationHandle, error) {
 	case "side_question":
 		body = protocol.SideQuestionSessionRequest{Kind: kind, SourceSessionID: fields.SourceSessionID, SideQuestionID: fields.SideQuestionID, Name: optionalText(fields.Name)}
 	case "child":
-		inputID, err := operationID()
+		inputID, err := NewID()
 		if err != nil {
 			return nil, err
 		}
@@ -705,14 +666,12 @@ func NewCreation(fields CreateSessionRequest) (*OperationHandle, error) {
 	if err != nil {
 		return nil, err
 	}
-	id, err := operationID()
+	id, err := NewID()
 	if err != nil {
 		return nil, err
 	}
 	handle := &OperationHandle{id: id, kind: "creation", sessionID: id}
-	handle.operation = operation{Name: "create session", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewCreateSessionRequestWithBody(base, id, &protocol.CreateSessionParams{IfNoneMatch: "*"}, "application/json", body)
-	}, Body: json.RawMessage(payload), Headers: http.Header{"If-None-Match": {"*"}}, Policy: receiptRecovery, Handle: handle}
+	handle.operation = operation{Name: "create session", BuildRequest: protocol.NewCreateSessionRequest(id, &protocol.CreateSessionParams{IfNoneMatch: "*"}), Body: json.RawMessage(payload), Policy: receiptRecovery, Handle: handle, Statuses: []int{http.StatusCreated}}
 	if kind == "side_question" {
 		handle.operation.Capability = "side_questions"
 	}
@@ -751,22 +710,8 @@ func (receipt InputReceipt) BlockingDetail() string {
 }
 
 func GetInput(ctx context.Context, conn *Connection, session, id string) (InputReceipt, error) {
-	var input protocol.Input
-	err := executeRead(ctx, conn, operation{Name: "read input", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetInputRequest(base, session, id)
-	}, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &input); err != nil {
-			return err
-		}
-		if input.ID != id || input.SessionID != session {
-			return fieldError("input identity")
-		}
-		return validInput(input)
-	})
-	if err != nil {
-		return InputReceipt{}, err
-	}
-	return InputReceipt(input), nil
+	input, err := requestJSON(ctx, conn, operation{Name: "read input", BuildRequest: protocol.NewGetInputRequest(session, id), Policy: readRecovery}, validInput, expect("input identity", func(input protocol.Input) bool { return input.ID == id && input.SessionID == session }))
+	return InputReceipt(input), err
 }
 
 func validInput(input protocol.Input) error {
@@ -820,16 +765,11 @@ func ResolveOperation(ctx context.Context, conn *Connection, handle *OperationHa
 
 // A found outcome is authoritative even when it rejects the input. A failed
 // lookup leaves admission uncertain and may permit replay of the frozen request.
-func executeReceipt[T any](ctx context.Context, conn *Connection, handle *OperationHandle, statuses []int, decode func([]byte, int) (T, error), resolve func(context.Context) (T, bool, error)) (T, error) {
-	var result T
+func executeReceipt[T any](ctx context.Context, handle *OperationHandle, submit func(context.Context) (T, error), resolve func(context.Context) (T, bool, error)) (T, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	for attempt := range 2 {
-		err := executeMutation(ctx, conn, handle.operation, statuses, func(body []byte, status int) error {
-			var decodeErr error
-			result, decodeErr = decode(body, status)
-			return decodeErr
-		})
+		result, err := submit(ctx)
 		if err == nil {
 			return result, nil
 		}
@@ -984,12 +924,16 @@ func SubmitOperation(ctx context.Context, conn *Connection, handle *OperationHan
 	if err := putUploads(ctx, conn, handle.sessionID, handle.uploads); err != nil {
 		return SendResult{}, err
 	}
-	return executeReceipt(ctx, conn, handle, []int{http.StatusAccepted}, func(body []byte, status int) (SendResult, error) {
-		result, err := decodeSubmission(body, status)
-		if err == nil && result.OperationID != handle.ID() {
-			return result, fieldError("operationId")
-		}
-		return result, err
+	return executeReceipt(ctx, handle, func(ctx context.Context) (SendResult, error) {
+		return requestAs(ctx, conn, handle.operation, func(input protocol.Input) (SendResult, error) {
+			if err := validInput(input); err != nil {
+				return SendResult{}, err
+			}
+			if input.ID != handle.id {
+				return SendResult{}, fieldError("operationId")
+			}
+			return submissionResult(InputReceipt(input))
+		})
 	}, func(ctx context.Context) (SendResult, bool, error) {
 		receipt, err := ResolveOperation(ctx, conn, handle)
 		if err != nil {
@@ -1014,19 +958,10 @@ func interruptCaptured(ctx context.Context, conn *Connection, id string, runID *
 }
 
 func interrupt(ctx context.Context, conn *Connection, id string, request protocol.InterruptRequest) (bool, []string, error) {
-	var result protocol.Interruption
-	err := executeMutation(ctx, conn, operation{Name: "interrupt session", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewInterruptSessionRequestWithBody(base, id, "application/json", body)
-	}, Body: request, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		if err := decodeRequired(data, &result); err != nil {
-			return err
-		}
-		switch result.State {
-		case "requested", "already_ended":
-			return nil
-		}
-		return fieldError("interruption state")
-	})
+	result, err := requestJSON(ctx, conn, operation{Name: "interrupt session", BuildRequest: protocol.NewInterruptSessionRequest(id), Body: request, Policy: noRecovery},
+		expect("interruption state", func(result protocol.Interruption) bool {
+			return result.State == "requested" || result.State == "already_ended"
+		}))
 	return result.State == "requested", result.CancelledInputIDs, err
 }
 
@@ -1038,22 +973,18 @@ func (c *ChatClient) PrepareTurn(content string, images []ImageAttachment, paste
 	return NewSubmission(c.agentID, payload)
 }
 
-func (c *ChatClient) SubmitOperation(ctx context.Context, handle *OperationHandle) (*SendResult, error) {
-	result, err := SubmitOperation(ctx, c.conn, handle)
-	if err != nil {
-		return nil, err
-	}
-	return &result, nil
+func (c *ChatClient) SubmitOperation(ctx context.Context, handle *OperationHandle) (SendResult, error) {
+	return SubmitOperation(ctx, c.conn, handle)
 }
 
 func (c *ChatClient) ResolveOperation(ctx context.Context, handle *OperationHandle) (InputReceipt, error) {
 	return ResolveOperation(ctx, c.conn, handle)
 }
 
-func (c *ChatClient) Send(ctx context.Context, content string, images []ImageAttachment) (*SendResult, error) {
+func (c *ChatClient) Send(ctx context.Context, content string, images []ImageAttachment) (SendResult, error) {
 	handle, err := c.PrepareTurn(content, images, nil, false)
 	if err != nil {
-		return nil, err
+		return SendResult{}, err
 	}
 	return c.SubmitOperation(ctx, handle)
 }
@@ -1065,17 +996,6 @@ func (c *ChatClient) CancelSubmission(ctx context.Context, submissionID string) 
 		outcome = "cancelled_queued"
 	}
 	return outcome, err
-}
-
-func decodeSubmission(data []byte, _ int) (SendResult, error) {
-	var input protocol.Input
-	if err := decodeRequired(data, &input); err != nil {
-		return SendResult{}, err
-	}
-	if err := validInput(input); err != nil {
-		return SendResult{}, err
-	}
-	return submissionResult(InputReceipt(input))
 }
 
 func submissionResult(input InputReceipt) (SendResult, error) {
@@ -1100,28 +1020,13 @@ func (c *ChatClient) InterruptObserved(ctx context.Context, status AgentStatus) 
 // HoldQueuedInput holds one of your waiting messages while you edit it and
 // returns the lease in milliseconds. Renew the hold before it lapses.
 func (c *ChatClient) HoldQueuedInput(ctx context.Context, id string) (int64, error) {
-	var result struct {
-		LeaseMs int64 `json:"lease_ms"`
-	}
-	err := executeMutation(ctx, c.conn, operation{Name: "hold queued message", Body: struct{}{}, Policy: noRecovery, BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewHoldInputRequestWithBody(base, c.agentID, id, "application/json", body)
-	}}, []int{200}, func(data []byte, _ int) error {
-		if err := decodeRequired(data, &result); err != nil {
-			return err
-		}
-		if result.LeaseMs <= 0 {
-			return fieldError("lease_ms")
-		}
-		return nil
-	})
-	return result.LeaseMs, err
+	hold, err := requestJSON(ctx, c.conn, operation{Name: "hold queued message", Body: struct{}{}, Policy: noRecovery, BuildRequest: protocol.NewHoldInputRequest(c.agentID, id)}, expect("lease_ms", func(hold protocol.InputHold) bool { return hold.LeaseMs > 0 }))
+	return hold.LeaseMs, err
 }
 
 // ReleaseQueuedInput lets a held message be read as it was.
 func (c *ChatClient) ReleaseQueuedInput(ctx context.Context, id string) error {
-	return executeMutation(ctx, c.conn, operation{Name: "release queued message", Policy: noRecovery, BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewReleaseInputRequest(base, c.agentID, id)
-	}}, []int{204}, func(_ []byte, _ int) error { return nil })
+	return requestDone(ctx, c.conn, operation{Name: "release queued message", Policy: noRecovery, BuildRequest: protocol.NewReleaseInputRequest(c.agentID, id)})
 }
 
 // EditQueuedInput replaces a waiting message in place with the message sent.
@@ -1134,29 +1039,17 @@ func (c *ChatClient) EditQueuedInput(ctx context.Context, id, text string, image
 		return err
 	}
 	body := protocol.MessageInputRequest{Kind: "message", Text: text, Images: named, Pastes: pastes}
-	var result struct {
-		Input protocol.Input `json:"input"`
-	}
-	return executeMutation(ctx, c.conn, operation{Name: "edit queued message", Body: body, Policy: noRecovery, BuildRequest: func(base string, reader io.Reader) (*http.Request, error) {
-		return protocol.NewEditInputRequestWithBody(base, c.agentID, id, "application/json", reader)
-	}}, []int{200}, func(data []byte, _ int) error {
-		if err := decodeRequired(data, &result); err != nil {
-			return err
-		}
-		if result.Input.ID != id {
-			return fieldError("input identity")
-		}
-		return validInput(result.Input)
-	})
+	_, err = requestJSON(ctx, c.conn, operation{Name: "edit queued message", Body: body, Policy: noRecovery, BuildRequest: protocol.NewEditInputRequest(c.agentID, id)},
+		expect("input identity", func(edited protocol.InputEdit) bool { return edited.Input.ID == id }),
+		func(edited protocol.InputEdit) error { return validInput(edited.Input) })
+	return err
 }
 
 // CancelQueuedInput takes a waiting message out of the queue without touching
 // the running turn. A message the turn already read fails with
 // queue_item_not_found.
 func (c *ChatClient) CancelQueuedInput(ctx context.Context, id string) error {
-	return executeMutation(ctx, c.conn, operation{Name: "cancel queued message", Policy: noRecovery, BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-		return protocol.NewDropQueuedRequestWithBody(base, c.agentID, id, "application/json", strings.NewReader("{}"))
-	}}, []int{200}, func(_ []byte, _ int) error { return nil })
+	return requestDone(ctx, c.conn, operation{Name: "cancel queued message", Body: struct{}{}, Policy: noRecovery, BuildRequest: protocol.NewDropQueuedRequest(c.agentID, id), Statuses: []int{http.StatusOK}})
 }
 
 // IsAPICode reports whether err is a daemon refusal with the given code.
@@ -1180,8 +1073,6 @@ func ShellCommandErrorText(c ShellCommand) string {
 	return *c.Error
 }
 
-func NewShellCommandID() (string, error) { return operationID() }
-
 func validShellCommand(c ShellCommand) error {
 	if c.ID == "" || c.Command == "" || !utf8.ValidString(c.Output) || c.OutputBytes < int64(len(c.Output)) || c.OutputBytes > maxShellOutputBytes {
 		return fieldError("shell command")
@@ -1201,87 +1092,36 @@ func validShellCommand(c ShellCommand) error {
 	return nil
 }
 
-func decodeShellCommand(data []byte) (ShellCommand, error) {
-	var envelope protocol.ShellCommandResponse
-	if err := decodeRequired(data, &envelope, "shell_command"); err != nil {
-		return ShellCommand{}, err
-	}
-	return envelope.ShellCommand, validShellCommand(envelope.ShellCommand)
-}
-
 // PutShellCommand uses the stable client UUIDv7 supplied by the caller. The same
 // ID and command may safely be replayed after an uncertain transport failure.
-func PutShellCommand(ctx context.Context, conn *Connection, session, id, command string) (ShellCommand, error) {
-	var result ShellCommand
-	err := executeMutation(ctx, conn, operation{Name: "run shell command", Method: http.MethodPut, Path: fmt.Sprintf("/sessions/%s/shell-commands/%s", url.PathEscape(session), url.PathEscape(id)), Body: protocol.PutShellCommandJSONRequestBody{Command: command}, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		var err error
-		result, err = decodeShellCommand(data)
-		if err == nil && (result.ID != id || result.Command != command) {
-			return fieldError("shell command identity")
-		}
-		return err
-	})
-	return result, err
-}
-
-func GetShellCommand(ctx context.Context, conn *Connection, session, id string) (ShellCommand, error) {
-	var result ShellCommand
-	err := executeRead(ctx, conn, operation{Name: "read shell command", Method: http.MethodGet, Path: fmt.Sprintf("/sessions/%s/shell-commands/%s", url.PathEscape(session), url.PathEscape(id)), Policy: readRecovery}, func(data []byte) error {
-		var err error
-		result, err = decodeShellCommand(data)
-		if err == nil && result.ID != id {
-			return fieldError("shell command identity")
-		}
-		return err
-	})
-	return result, err
-}
-
-func StopShellCommand(ctx context.Context, conn *Connection, session, id string) (ShellCommand, error) {
-	var result ShellCommand
-	err := executeMutation(ctx, conn, operation{Name: "stop shell command", Method: http.MethodPost, Path: fmt.Sprintf("/sessions/%s/shell-commands/%s/stop", url.PathEscape(session), url.PathEscape(id)), Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		var err error
-		result, err = decodeShellCommand(data)
-		if err == nil && result.ID != id {
-			return fieldError("shell command identity")
-		}
-		return err
-	})
-	return result, err
-}
-
-func GetShellCommandOutput(ctx context.Context, conn *Connection, session, id string, offset int64, limit int) (ShellOutputPage, error) {
-	var result ShellOutputPage
-	if offset < 0 || offset > maxShellOutputBytes || limit < 4 || limit > 65536 {
-		return result, fieldError("shell output page")
-	}
-	path := fmt.Sprintf("/sessions/%s/shell-commands/%s/output?offset=%d&limit=%d", url.PathEscape(session), url.PathEscape(id), offset, limit)
-	err := executeRead(ctx, conn, operation{Name: "read shell output", Method: http.MethodGet, Path: path, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &result, "text", "next_offset"); err != nil {
-			return err
-		}
-		if !utf8.ValidString(result.Text) || len(result.Text) > limit || result.NextOffset != nil && *result.NextOffset != offset+int64(len(result.Text)) {
-			return fieldError("shell output page")
-		}
-		return nil
-	})
-	return result, err
-}
-
 func (c *ChatClient) PutShellCommand(ctx context.Context, id, command string) (ShellCommand, error) {
-	return PutShellCommand(ctx, c.conn, c.agentID, id, command)
+	return c.requestShellCommand(ctx, id, operation{Name: "run shell command", BuildRequest: protocol.NewPutShellCommandRequest(c.agentID, id), Body: protocol.PutShellCommandJSONRequestBody{Command: command}, Policy: noRecovery},
+		expect("shell command identity", func(answer protocol.ShellCommandResponse) bool { return answer.ShellCommand.Command == command }))
 }
 
 func (c *ChatClient) GetShellCommand(ctx context.Context, id string) (ShellCommand, error) {
-	return GetShellCommand(ctx, c.conn, c.agentID, id)
+	return c.requestShellCommand(ctx, id, operation{Name: "read shell command", BuildRequest: protocol.NewGetShellCommandRequest(c.agentID, id), Policy: readRecovery})
 }
 
 func (c *ChatClient) StopShellCommand(ctx context.Context, id string) (ShellCommand, error) {
-	return StopShellCommand(ctx, c.conn, c.agentID, id)
+	return c.requestShellCommand(ctx, id, operation{Name: "stop shell command", BuildRequest: protocol.NewStopShellCommandRequest(c.agentID, id), Policy: noRecovery})
+}
+
+func (c *ChatClient) requestShellCommand(ctx context.Context, id string, op operation, checks ...func(protocol.ShellCommandResponse) error) (ShellCommand, error) {
+	checks = append(checks, expect("shell command identity", func(answer protocol.ShellCommandResponse) bool { return answer.ShellCommand.ID == id }),
+		func(answer protocol.ShellCommandResponse) error { return validShellCommand(answer.ShellCommand) })
+	answer, err := requestJSON(ctx, c.conn, op, checks...)
+	return answer.ShellCommand, err
 }
 
 func (c *ChatClient) GetShellCommandOutput(ctx context.Context, id string, offset int64, limit int) (ShellOutputPage, error) {
-	return GetShellCommandOutput(ctx, c.conn, c.agentID, id, offset, limit)
+	if offset < 0 || offset > maxShellOutputBytes || limit < 4 || limit > 65536 {
+		return ShellOutputPage{}, fieldError("shell output page")
+	}
+	params := &protocol.GetShellCommandOutputParams{Offset: &offset, Limit: new(int64(limit))}
+	return requestJSON(ctx, c.conn, operation{Name: "read shell output", BuildRequest: protocol.NewGetShellCommandOutputRequest(c.agentID, id, params), Policy: readRecovery}, expect("shell output page", func(page ShellOutputPage) bool {
+		return utf8.ValidString(page.Text) && len(page.Text) <= limit && (page.NextOffset == nil || *page.NextOffset == offset+int64(len(page.Text)))
+	}))
 }
 
 // SideQuestion uses the generated OpenAPI contract type.
@@ -1292,19 +1132,7 @@ const (
 	maxSideAnswerBytes   = 65536
 )
 
-func NewSideQuestionID() (string, error) { return operationID() }
-
 func validSideQuestion(question SideQuestion) error {
-	if err := validSideQuestionHeader(question); err != nil {
-		return err
-	}
-	if question.ContinuationSessionID != nil && (*question.ContinuationSessionID == "" || question.Status != "answered") {
-		return fieldError("side question continuation")
-	}
-	return validSideQuestionStatus(question)
-}
-
-func validSideQuestionHeader(question SideQuestion) error {
 	invalid := question.ID == "" ||
 		question.Question == "" ||
 		len(question.Question) > maxSideQuestionBytes ||
@@ -1314,84 +1142,41 @@ func validSideQuestionHeader(question SideQuestion) error {
 	if invalid {
 		return fieldError("side question")
 	}
-	return nil
+	if question.ContinuationSessionID != nil && (*question.ContinuationSessionID == "" || question.Status != "answered") {
+		return fieldError("side question continuation")
+	}
+	return expect("side question status", validSideQuestionStatus)(question)
 }
 
-func validSideQuestionStatus(question SideQuestion) error {
+func validSideQuestionStatus(question SideQuestion) bool {
 	switch question.Status {
 	case "running", "cancelled":
-		if question.Answer != nil || question.Error != nil {
-			return fieldError("side question status")
-		}
-		return nil
+		return question.Answer == nil && question.Error == nil
 	case "answered":
-		if !validAnsweredSideQuestion(question) {
-			return fieldError("side question status")
-		}
-		return nil
+		return question.Answer != nil && question.Error == nil && utf8.ValidString(*question.Answer) && len(*question.Answer) <= maxSideAnswerBytes
 	case "failed":
-		if question.Answer != nil || question.Error == nil || *question.Error == "" {
-			return fieldError("side question status")
-		}
-		return nil
-	default:
-		return fieldError("side question status")
+		return question.Answer == nil && value(question.Error) != ""
 	}
+	return false
 }
 
-func validAnsweredSideQuestion(question SideQuestion) bool {
-	return question.Answer != nil &&
-		question.Error == nil &&
-		utf8.ValidString(*question.Answer) &&
-		len(*question.Answer) <= maxSideAnswerBytes
-}
-
-func decodeSideQuestion(data []byte) (SideQuestion, error) {
-	var envelope protocol.SideQuestionEnvelope
-	if err := decodeRequired(data, &envelope, "side_question"); err != nil {
-		return SideQuestion{}, err
-	}
-	return envelope.SideQuestion, validSideQuestion(envelope.SideQuestion)
+func (c *ChatClient) requestSideQuestion(ctx context.Context, id string, op operation, checks ...func(protocol.SideQuestionEnvelope) error) (SideQuestion, error) {
+	op.Capability = "side_questions"
+	checks = append(checks, expect("side question identity", func(answer protocol.SideQuestionEnvelope) bool { return answer.SideQuestion.ID == id }),
+		func(answer protocol.SideQuestionEnvelope) error { return validSideQuestion(answer.SideQuestion) })
+	answer, err := requestJSON(ctx, c.conn, op, checks...)
+	return answer.SideQuestion, err
 }
 
 // AskSideQuestion uses the stable client UUIDv7 supplied by the caller. The
 // same ID and question may safely be replayed after an uncertain failure.
-func AskSideQuestion(ctx context.Context, conn *Connection, session, id, question string) (SideQuestion, error) {
-	var result SideQuestion
-	err := executeMutation(ctx, conn, operation{Capability: "side_questions", Name: "ask side question", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewPutSideQuestionRequestWithBody(base, session, id, "application/json", body)
-	}, Body: protocol.SideQuestionRequest{Question: question}, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		var err error
-		result, err = decodeSideQuestion(data)
-		if err == nil && (result.ID != id || result.Question != question) {
-			return fieldError("side question identity")
-		}
-		return err
-	})
-	return result, err
-}
-
-func CancelSideQuestion(ctx context.Context, conn *Connection, session, id string) (SideQuestion, error) {
-	var result SideQuestion
-	err := executeMutation(ctx, conn, operation{Capability: "side_questions", Name: "cancel side question", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewCancelSideQuestionRequestWithBody(base, session, id, "application/json", body)
-	}, Body: protocol.EmptyRequest{}, Policy: noRecovery}, []int{200}, func(data []byte, _ int) error {
-		var err error
-		result, err = decodeSideQuestion(data)
-		if err == nil && result.ID != id {
-			return fieldError("side question identity")
-		}
-		return err
-	})
-	return result, err
-}
-
 func (c *ChatClient) AskSideQuestion(ctx context.Context, id, question string) (SideQuestion, error) {
-	return AskSideQuestion(ctx, c.conn, c.agentID, id, question)
+	return c.requestSideQuestion(ctx, id, operation{Name: "ask side question", BuildRequest: protocol.NewPutSideQuestionRequest(c.agentID, id), Body: protocol.SideQuestionRequest{Question: question}, Policy: noRecovery},
+		expect("side question identity", func(answer protocol.SideQuestionEnvelope) bool { return answer.SideQuestion.Question == question }))
 }
 
 func (c *ChatClient) CancelSideQuestion(ctx context.Context, id string) (SideQuestion, error) {
-	return CancelSideQuestion(ctx, c.conn, c.agentID, id)
+	return c.requestSideQuestion(ctx, id, operation{Name: "cancel side question", BuildRequest: protocol.NewCancelSideQuestionRequest(c.agentID, id), Body: protocol.EmptyRequest{}, Policy: noRecovery})
 }
 
 // SideQuestionsSupported reports whether the attached daemon advertises the
@@ -1418,17 +1203,10 @@ type linkConfiguration struct {
 func getLinkConfiguration(ctx context.Context, conn *Connection, workspace string) (linkConfiguration, error) {
 	result := linkConfiguration{}
 	params := protocol.GetLinkGroupParams{Workspace: workspace, View: new("configuration"), Limit: new(int64(200))}
-	err := executeRead(ctx, conn, operation{Name: "read linked workspace membership", BuildRequest: func(base string, body io.Reader) (*http.Request, error) {
-		return protocol.NewGetLinkGroupRequest(base, &params)
-	}, Validator: &result.ETag, Policy: readRecovery}, func(data []byte) error {
-		if err := decodeRequired(data, &result.Value); err != nil {
-			return err
-		}
-		if result.Value.Workspace == "" || result.Value.GroupID == "" || result.ETag == "" {
-			return fieldError("link configuration")
-		}
-		return nil
-	})
+	var err error
+	result.Value, err = requestJSON(ctx, conn, operation{Name: "read linked workspace membership", BuildRequest: protocol.NewGetLinkGroupRequest(&params), Validator: &result.ETag, Policy: readRecovery}, expect("link configuration", func(group protocol.LinkConfiguration) bool {
+		return group.Workspace != "" && group.GroupID != "" && result.ETag != ""
+	}))
 	return result, err
 }
 
@@ -1446,7 +1224,7 @@ func PrepareLinkMerge(ctx context.Context, conn *Connection, session Session, ot
 		return nil, errors.New("these workspaces already share a linked group")
 	}
 	params := protocol.MergeLinkGroupsParams{Workspace: current.Value.Workspace, IfMatch: current.ETag}
-	request, err := protocol.NewMergeLinkGroupsRequestWithBody("", &params, "application/json", nil)
+	request, err := protocol.NewMergeLinkGroupsRequest(&params)("", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1465,13 +1243,13 @@ func PrepareLinkMerge(ctx context.Context, conn *Connection, session Session, ot
 	if marshalErr != nil {
 		return nil, marshalErr
 	}
-	doc := &PageDocument{Title: "Link workspace groups", Summary: "The complete groups will share memory and work after you confirm.", Session: &session, Rows: []PageRow{}, Actions: []PageAction{{ID: "merge", Key: "enter", Label: "link these groups", Confirmation: "Link both displayed workspace groups?", Confirm: true, Operation: operation}}}
+	doc := &PageDocument{Title: "Link workspace groups", Summary: "The complete groups will share memory and work after you confirm.", Session: &session, Rows: []PageRow{}, Actions: []PageAction{{ID: "merge", KeyboardHint: new("enter"), Label: "link these groups", Confirmation: new("Link both displayed workspace groups?"), Operation: operation}}}
 	for _, group := range []linkConfiguration{current, other} {
 		detail := strings.Join(group.Value.Members, "\n")
 		if group.Value.Next != nil {
 			detail += "\nAdditional members are omitted from this preview."
 		}
-		doc.Rows = append(doc.Rows, PageRow{ID: group.Value.GroupID, Text: group.Value.Workspace, Badge: fmt.Sprintf("%d shown", len(group.Value.Members)), Detail: detail, Tone: TonePlain})
+		doc.Rows = append(doc.Rows, PageRow{ID: group.Value.GroupID, Text: group.Value.Workspace, Badge: new(fmt.Sprintf("%d shown", len(group.Value.Members))), Detail: &detail, Tone: TonePlain})
 	}
 	return doc, nil
 }
@@ -1480,198 +1258,48 @@ func PrepareLinkMerge(ctx context.Context, conn *Connection, session Session, ot
 // answer says where it was given.
 var questionsVia = "terminal"
 
-type QuestionOption struct {
-	Label       string
-	Description string
-	// Start is set when the option is a suggested session, named by Label.
-	Start *SuggestedStart
-}
-
-// SuggestedStart uses the generated OpenAPI contract type.
-type SuggestedStart = protocol.SuggestedStart
-
-type QuestionItem struct {
-	ID          string
-	Label       string
-	Question    string
-	Options     []QuestionOption
-	Multi       bool
-	Recommended []int
-	Placeholder string
-}
-
-type QuestionSet struct {
-	ID              string
-	SessionID       string
-	AskerName       string
-	TargetSessionID *string
-	TargetName      string
-	Title           string
-	Blocking        bool
-	Status          string
-	Questions       []QuestionItem
-	Reason          string
-	Revision        int64
-	CreatedAt       int64
-	UpdatedAt       int64
-	SettledAt       *int64
-}
-
-func questionSetValue(raw protocol.QuestionSet) QuestionSet {
-	qs := make([]QuestionItem, 0, len(raw.Questions))
-	for _, item := range raw.Questions {
-		opts := make([]QuestionOption, 0, len(item.Options))
-		for _, opt := range item.Options {
-			opts = append(opts, QuestionOption{
-				Label:       opt.Label,
-				Description: opt.Description,
-				Start:       opt.Start,
-			})
-		}
-		recs := make([]int, 0, len(item.Recommended))
-		for _, idx := range item.Recommended {
-			recs = append(recs, int(idx))
-		}
-		qs = append(qs, QuestionItem{
-			ID:          item.ID,
-			Label:       item.Label,
-			Question:    item.Question,
-			Options:     opts,
-			Multi:       item.Multi,
-			Recommended: recs,
-			Placeholder: item.Placeholder,
-		})
-	}
-	return QuestionSet{
-		ID:              raw.ID,
-		SessionID:       raw.SessionID,
-		AskerName:       raw.AskerName,
-		TargetSessionID: raw.TargetSessionID,
-		TargetName:      raw.TargetName,
-		Title:           raw.Title,
-		Blocking:        raw.Blocking,
-		Status:          raw.Status,
-		Questions:       qs,
-		Reason:          raw.Reason,
-		Revision:        raw.Revision,
-		CreatedAt:       raw.CreatedAt,
-		UpdatedAt:       raw.UpdatedAt,
-		SettledAt:       raw.SettledAt,
-	}
-}
+// The question types use the generated OpenAPI contract types.
+type (
+	QuestionSet    = protocol.QuestionSet
+	QuestionItem   = protocol.QuestionItem
+	QuestionOption = protocol.QuestionOption
+	SuggestedStart = protocol.SuggestedStart
+)
 
 // ListQuestions reads open user-facing question sets for this session.
 func (c *ChatClient) ListQuestions(ctx context.Context) ([]QuestionSet, error) {
 	if c == nil || c.conn == nil {
 		return nil, nil
 	}
-	var payload protocol.QuestionSetList
-	status := "open"
-	err := executeRead(ctx, c.conn, operation{
-		Name: "list session questions",
-		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewListSessionQuestionsRequest(base, c.agentID, &protocol.ListSessionQuestionsParams{Status: &status})
-		},
-		Policy: readRecovery,
-	}, func(data []byte) error {
-		return json.Unmarshal(data, &payload)
-	})
-	if err != nil {
-		return nil, err
-	}
-	sets := make([]QuestionSet, 0, len(payload.Sets))
-	for _, raw := range payload.Sets {
-		sets = append(sets, questionSetValue(raw))
-	}
-	return sets, nil
+	list, err := requestJSON[protocol.QuestionSetList](ctx, c.conn, operation{Name: "list session questions", BuildRequest: protocol.NewListSessionQuestionsRequest(c.agentID, &protocol.ListSessionQuestionsParams{Status: new("open")}), Policy: readRecovery})
+	return list.Sets, err
 }
 
 // AnswerQuestions submits answers to an open user-facing question set.
 func (c *ChatClient) AnswerQuestions(ctx context.Context, setID string, revision int64, answers map[string]any) (QuestionSet, error) {
-	var raw protocol.QuestionSet
-	body := protocol.QuestionAnswerRequest{
-		Answers:  answers,
-		Revision: &revision,
-		Via:      &questionsVia,
-	}
-	err := executeMutation(ctx, c.conn, operation{
-		Name: "answer question set",
-		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewAnswerQuestionSetRequest(base, setID, body)
-		},
-		Policy: noRecovery,
-	}, []int{http.StatusOK}, func(data []byte, _ int) error {
-		return json.Unmarshal(data, &raw)
-	})
-	if err != nil {
-		return QuestionSet{}, err
-	}
-	return questionSetValue(raw), nil
+	body := protocol.QuestionAnswerRequest{Answers: answers, Revision: &revision, Via: &questionsVia}
+	return requestJSON[QuestionSet](ctx, c.conn, operation{Name: "answer question set", BuildRequest: protocol.NewAnswerQuestionSetRequest(setID), Body: body, Policy: noRecovery})
 }
 
 // StartSuggestion starts one suggested session. When the daemon could not, the
 // returned set's option holds the reason.
 func (c *ChatClient) StartSuggestion(ctx context.Context, setID string, index int, note string) (QuestionSet, error) {
-	var raw protocol.QuestionSet
-	err := executeMutation(ctx, c.conn, operation{
-		Name: "start suggested session",
-		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewStartSuggestionRequest(base, setID, protocol.SuggestionStartRequest{Suggestion: int64(index), Note: &note, Via: &questionsVia})
-		},
-		Policy: noRecovery,
-		// A new worktree of a large repository can take a while to check out.
-		Timeout: 2 * time.Minute,
-	}, []int{http.StatusOK}, func(data []byte, _ int) error {
-		return json.Unmarshal(data, &raw)
-	})
-	if err != nil {
-		return QuestionSet{}, err
-	}
-	return questionSetValue(raw), nil
+	body := protocol.SuggestionStartRequest{Suggestion: int64(index), Note: &note, Via: &questionsVia}
+	// A new worktree of a large repository can take a while to check out.
+	return requestJSON[QuestionSet](ctx, c.conn, operation{Name: "start suggested session", BuildRequest: protocol.NewStartSuggestionRequest(setID), Body: body, Policy: noRecovery, Timeout: 2 * time.Minute})
 }
 
 // ReplyToSuggestion declines a suggested session, sends a note about it to the
 // session that suggested it, or both.
 func (c *ChatClient) ReplyToSuggestion(ctx context.Context, setID string, index int, note string, decline bool) (QuestionSet, error) {
-	var raw protocol.QuestionSet
-	err := executeMutation(ctx, c.conn, operation{
-		Name: "reply to suggested session",
-		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewReplyToSuggestionRequest(base, setID, protocol.SuggestionReplyRequest{Suggestion: int64(index), Note: &note, Decline: &decline, Via: &questionsVia})
-		},
-		Policy: noRecovery,
-	}, []int{http.StatusOK}, func(data []byte, _ int) error {
-		return json.Unmarshal(data, &raw)
-	})
-	if err != nil {
-		return QuestionSet{}, err
-	}
-	return questionSetValue(raw), nil
+	body := protocol.SuggestionReplyRequest{Suggestion: int64(index), Note: &note, Decline: &decline, Via: &questionsVia}
+	return requestJSON[QuestionSet](ctx, c.conn, operation{Name: "reply to suggested session", BuildRequest: protocol.NewReplyToSuggestionRequest(setID), Body: body, Policy: noRecovery})
 }
 
 // DismissQuestions dismisses an open user-facing question set without answering.
 func (c *ChatClient) DismissQuestions(ctx context.Context, setID string, revision int64, reason string) (QuestionSet, error) {
-	var raw protocol.QuestionSet
-	body := protocol.QuestionDismissRequest{
-		Revision: &revision,
-		Via:      &questionsVia,
-	}
-	if reason != "" {
-		body.Reason = &reason
-	}
-	err := executeMutation(ctx, c.conn, operation{
-		Name: "dismiss question set",
-		BuildRequest: func(base string, _ io.Reader) (*http.Request, error) {
-			return protocol.NewDismissQuestionSetRequest(base, setID, body)
-		},
-		Policy: noRecovery,
-	}, []int{http.StatusOK}, func(data []byte, _ int) error {
-		return json.Unmarshal(data, &raw)
-	})
-	if err != nil {
-		return QuestionSet{}, err
-	}
-	return questionSetValue(raw), nil
+	body := protocol.QuestionDismissRequest{Revision: &revision, Via: &questionsVia, Reason: optionalText(reason)}
+	return requestJSON[QuestionSet](ctx, c.conn, operation{Name: "dismiss question set", BuildRequest: protocol.NewDismissQuestionSetRequest(setID), Body: body, Policy: noRecovery})
 }
 
 type CommandResult struct {
@@ -1744,7 +1372,7 @@ func invokeCompactionCommand(ctx context.Context, conn *Connection, sessionID st
 			return CommandResult{}, err
 		}
 	}
-	result, err := CompactSession(ctx, conn, sessionID, strategy)
+	result, err := CompactSession(ctx, conn, sessionID, strategy, "")
 	if err != nil {
 		return CommandResult{}, err
 	}
@@ -1771,7 +1399,7 @@ func ParseCommandArguments(command SessionCommand, text string) (map[string]json
 		if word == "" && !argument.Required {
 			continue
 		}
-		value, err := actionFieldValue(argument.field, word)
+		value, err := ParseActionField(argument.field, word)
 		if err != nil {
 			return nil, err
 		}
@@ -1826,11 +1454,10 @@ type CommandArgument struct {
 	field                   protocol.FormField
 }
 type SessionCommand struct {
-	Page                                                          *bool
-	Name, Description, Method, ID, Delivery, CommandID, SkillName string
-	Arguments                                                     []CommandArgument
-	UserTurn                                                      bool
-	Operation                                                     protocol.ActionOperation
+	Page                                                  *bool
+	Name, Description, ID, Delivery, CommandID, SkillName string
+	Arguments                                             []CommandArgument
+	Operation                                             protocol.ActionOperation
 }
 
 func decodeSessionCommand(raw json.RawMessage) (SessionCommand, error) {
@@ -1841,59 +1468,38 @@ func decodeSessionCommand(raw json.RawMessage) (SessionCommand, error) {
 		return SessionCommand{}, err
 	}
 	var command protocol.HTTPCommand
-	var commandID, skillName string
+	var input protocol.InputCommand
 	if discriminator.Delivery == "input" {
-		var input protocol.InputCommand
 		if err := decodeRequired(raw, &input); err != nil {
 			return SessionCommand{}, err
 		}
-		command = protocol.HTTPCommand{ID: input.ID, SlashName: input.SlashName, Description: input.Description, Arguments: input.Arguments, CallerPermissions: input.CallerPermissions, Delivery: input.Delivery}
-		commandID = input.CommandID
-		skillName = value(input.SkillName)
+		command = protocol.HTTPCommand{ID: input.ID, SlashName: input.SlashName, Description: input.Description, Arguments: input.Arguments, Delivery: input.Delivery}
 	} else if err := decodeRequired(raw, &command); err != nil {
 		return SessionCommand{}, err
 	}
-	decoded, err := sessionCommandValue(command, commandID)
-	decoded.SkillName = skillName
-	return decoded, err
-}
-
-func sessionCommandValue(command protocol.HTTPCommand, commandID string) (SessionCommand, error) {
 	if command.ID == "" || !strings.HasPrefix(command.SlashName, "/") || command.Arguments == nil {
 		return SessionCommand{}, fieldError("command")
 	}
-	result := SessionCommand{
+	switch command.Delivery {
+	case "read", "mutation":
+	case "input":
+		if input.CommandID == "" {
+			return SessionCommand{}, fieldError("command ID")
+		}
+	default:
+		return SessionCommand{}, fieldError("command delivery")
+	}
+	return SessionCommand{
 		ID:          command.ID,
 		Name:        command.SlashName,
 		Description: command.Description,
 		Delivery:    command.Delivery,
 		Operation:   command.Operation,
-	}
-	if err := applyCommandDelivery(&result, command, commandID); err != nil {
-		return SessionCommand{}, err
-	}
-	page := isReadCommandPage(command)
-	result.Page = &page
-	result.Arguments = visibleCommandArguments(command.Arguments)
-	return result, nil
-}
-
-func applyCommandDelivery(result *SessionCommand, command protocol.HTTPCommand, commandID string) error {
-	switch command.Delivery {
-	case "input":
-		if commandID == "" {
-			return fieldError("command ID")
-		}
-		result.CommandID = commandID
-		result.Method = "PUT"
-		result.UserTurn = true
-		return nil
-	case "read", "mutation":
-		result.Method = command.Operation.Method
-		return nil
-	default:
-		return fieldError("command delivery")
-	}
+		CommandID:   input.CommandID,
+		SkillName:   value(input.SkillName),
+		Page:        new(isReadCommandPage(command)),
+		Arguments:   visibleCommandArguments(command.Arguments),
+	}, nil
 }
 
 func isReadCommandPage(command protocol.HTTPCommand) bool {

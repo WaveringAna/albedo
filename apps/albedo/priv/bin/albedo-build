@@ -29,6 +29,9 @@ duplicated() {
 }
 
 cd "$root"
+if [ -x "$root/../../scripts/codegen.sh" ]; then
+    "$root/../../scripts/codegen.sh" --gleam >&2
+fi
 rm -f "$app/.build-digest" "$app/.build-digest-v2" "$app/.extensions-key" "$app/.extensions.etf"
 gleam build </dev/null >&2
 module=$(duplicated)

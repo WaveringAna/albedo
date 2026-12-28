@@ -51,17 +51,6 @@ pub type Progress {
   )
 }
 
-pub fn progress_stage(stage: ProgressStage) -> String {
-  case stage {
-    Preparing -> "preparing"
-    PreCompactHook(..) -> "pre_compact_hook"
-    PostCompactHook(..) -> "post_compact_hook"
-    Summarizing -> "summarizing"
-    Merging -> "merging"
-    RewritingNotes -> "notes"
-  }
-}
-
 /// The job a summarizer call performs, independent of its progress stage.
 pub type SummaryPurpose {
   HistorySummary

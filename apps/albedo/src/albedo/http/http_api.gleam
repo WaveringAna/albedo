@@ -8,19 +8,24 @@ import albedo/platform/refusal
 import albedo/records/attachments/uploads
 import albedo/records/storage/operations
 import albedo/session/session/creation
+import albedo_bytes
 import albedo_bytes/scalars
 import albedo_clock
 import albedo_http
 import albedo_json
 import albedo_model
-import albedo_sdk/context_limits
+import albedo_sdk/compaction_prompt
 import albedo_sdk/editor_mcp
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/location
 import albedo_sdk/prompts
+import albedo_wire
+import albedo_wire/common
+import albedo_wire/sessions as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/http/request
@@ -97,21 +102,25 @@ pub fn instance_id() -> String {
   |> string.lowercase
 }
 
+pub fn catalog_unavailable(detail: String) -> sdk_http_api.Failure {
+  sdk_http_api.Failure(503, "catalog_item_unavailable", detail)
+}
+
 /// Catalog entries have an individual limit as well as the page budget.
 pub fn bounded_catalog(
-  values: List(json.Json),
+  values: List(item),
   budget: Int,
-) -> Result(List(json.Json), sdk_http_api.Failure) {
+  encode: fn(item) -> json.Json,
+) -> Result(List(item), sdk_http_api.Failure) {
   sdk_http_api.bounded_prefix(
     values,
     budget,
-    fn(value) {
+    fn(item) {
+      let value = encode(item)
       let bytes = sdk_http_api.encoded_size(value)
       case bytes > 65_536 {
         True ->
-          Error(sdk_http_api.Failure(
-            503,
-            "catalog_item_unavailable",
+          Error(catalog_unavailable(
             "catalog item exceeds its encoded size limit",
           ))
         False -> Ok(#(value, bytes + 1))
@@ -119,7 +128,7 @@ pub fn bounded_catalog(
     },
     [],
   )
-  |> result.map(fn(items) { list.map(items, fn(item) { item.1 }) })
+  |> result.map(fn(items) { list.map(items, fn(item) { item.0 }) })
 }
 
 /// A request body, and whether the client had already sent bytes past it.
@@ -230,7 +239,7 @@ fn chunks(
   pieces: List(BitArray),
 ) -> Result(#(BitArray, BitArray), ChunkError) {
   use #(line, rest) <- result.try(line(source, buffered, 8192))
-  let digits = case bit_array_split_once(line, <<";">>) {
+  let digits = case albedo_bytes.split_once(line, <<";">>) {
     Ok(#(digits, _)) -> digits
     Error(Nil) -> line
   }
@@ -277,7 +286,8 @@ fn trailers(
     <<>> -> Ok(rest)
     _ -> {
       use #(name, _) <- result.try(
-        bit_array_split_once(line, <<":">>) |> result.replace_error(Malformed),
+        albedo_bytes.split_once(line, <<":">>)
+        |> result.replace_error(Malformed),
       )
       use name <- result.try(
         bit_array.to_string(name) |> result.replace_error(Malformed),
@@ -325,7 +335,7 @@ fn line(
   limit: Int,
 ) -> Result(#(BitArray, BitArray), ChunkError) {
   use <- bool.guard(limit <= 0, Error(Malformed))
-  case bit_array_split_once(buffered, <<13, 10>>) {
+  case albedo_bytes.split_once(buffered, <<13, 10>>) {
     Ok(#(line, rest)) ->
       case bit_array.byte_size(line) <= limit {
         True -> Ok(#(line, rest))
@@ -369,34 +379,6 @@ fn receive(source: Source, amount: Int) -> Result(BitArray, ChunkError) {
   }
 }
 
-/// The parts of `bytes` before and after the first `separator`.
-fn bit_array_split_once(
-  bytes: BitArray,
-  separator: BitArray,
-) -> Result(#(BitArray, BitArray), Nil) {
-  use #(at, length) <- result.try(binary_match(bytes, separator))
-  case bytes {
-    <<before:bytes-size(at), _:bytes-size(length), after:bytes>> ->
-      Ok(#(before, after))
-    _ -> Error(Nil)
-  }
-}
-
-/// `binary:match`: the position and length of the first match.
-fn binary_match(
-  bytes: BitArray,
-  pattern: BitArray,
-) -> Result(#(Int, Int), Nil) {
-  let found = erlang_binary_match(bytes, pattern)
-  case decode.run(found, decode.at([0], decode.int)) {
-    Ok(at) -> Ok(#(at, bit_array.byte_size(pattern)))
-    Error(_) -> Error(Nil)
-  }
-}
-
-@external(erlang, "binary", "match")
-fn erlang_binary_match(bytes: BitArray, pattern: BitArray) -> Dynamic
-
 /// The bytes mist buffered past the request head and a reader for more, for
 /// a request whose body mist has not started reading.
 @external(erlang, "albedo_http_api", "body_source")
@@ -404,363 +386,289 @@ fn body_source(
   connection: mist.Connection,
 ) -> Result(#(BitArray, fn(Int, Int) -> Result(BitArray, Dynamic)), Nil)
 
-/// A session's compaction window: a positive token count.
-pub fn context_window() -> decode.Decoder(Int) {
-  use tokens <- decode.then(decode.int)
-  case context_limits.is_window(tokens) {
-    True -> decode.success(tokens)
-    False -> decode.failure(0, "a positive token count")
-  }
-}
-
-fn nullable_string(
-  key: String,
-  next: fn(Option(String)) -> decode.Decoder(a),
-) -> decode.Decoder(a) {
-  let #(maximum, nonempty) = case key {
-    "name" -> #(4096, False)
-    "effort" -> #(100, False)
-    "assistant_name" -> #(128, False)
-    "client_id" -> #(512, False)
-    _ -> #(512, True)
-  }
-  let value = case key {
-    "client_id" ->
-      decode.map(sdk_http_api.bounded_string(maximum, nonempty), option.Some)
-    _ -> decode.optional(sdk_http_api.bounded_string(maximum, nonempty))
-  }
-  decode.optional_field(key, None, value, next)
+/// OpenAPI minLength counts spaces. Identifiers and paths used to select
+/// a daemon resource also need at least one visible character.
+pub fn require_nonblank(
+  values: List(String),
+) -> Result(Nil, sdk_http_api.Failure) {
+  use <- bool.guard(
+    when: list.any(values, fn(value) { string.trim(value) == "" }),
+    return: Error(sdk_http_api.invalid("request fields have invalid values")),
+  )
+  Ok(Nil)
 }
 
 pub fn creation(
   req: request.Request(BitArray),
 ) -> Result(creation.Intent, sdk_http_api.Failure) {
-  use kind <- result.try(sdk_http_api.body(
+  use body <- result.try(sdk_http_api.schema_body(
     req,
-    [
-      "kind", "workspace", "name", "provider_profile", "model", "effort",
-      "context_window", "cyber_access", "prompts", "assistant_name",
-      "source_session_id", "checkpoint_id", "side_question_id", "parent_id",
-      "address", "initial_input_id", "task", "client_id", "mcp_servers",
-    ],
-    decode.field("kind", decode.string, decode.success),
+    with_prompt_shorthand(wire.session_creation_request_decoder()),
   ))
-  case kind {
-    "acp" ->
-      sdk_http_api.body(req, ["kind", "workspace", "mcp_servers"], {
-        use workspace <- decode.field(
-          "workspace",
-          sdk_http_api.bounded_string(4096, True),
-        )
-        use servers <- decode.field("mcp_servers", mcp_servers())
-        decode.success(creation.AcpSession(workspace, servers, []))
-      })
-    "new" ->
-      sdk_http_api.body(
-        req,
-        [
-          "kind", "workspace", "name", "provider_profile", "model", "effort",
-          "context_window", "cyber_access", "prompts", "assistant_name",
-        ],
-        {
-          use workspace <- decode.field(
-            "workspace",
-            sdk_http_api.bounded_string(4096, True),
-          )
-          use name <- nullable_string("name")
-          use provider <- nullable_string("provider_profile")
-          use model <- nullable_string("model")
-          use effort <- nullable_string("effort")
-          use window <- decode.optional_field(
-            "context_window",
-            None,
-            decode.optional(context_window()),
-          )
-          use prompt_values <- decode.optional_field(
-            "prompts",
-            None,
-            decode.optional(prompts.decoder()),
-          )
-          use assistant_name <- nullable_string("assistant_name")
-          use cyber_access <- decode.optional_field(
-            "cyber_access",
-            None,
-            decode.optional(
-              decode.string
-              |> decode.then(fn(value) {
-                case value {
-                  "daybreak_blue" -> decode.success(value)
-                  _ ->
-                    decode.failure(
-                      value,
-                      "cyber_access must be daybreak_blue or null",
-                    )
-                }
-              }),
-            ),
-          )
-          decode.success(creation.NewSession(
-            workspace,
-            name,
-            provider,
-            model,
-            effort,
-            window,
-            cyber_access,
-            prompt_values,
-            assistant_name,
-          ))
-        },
+  case body {
+    wire.SessionCreationRequestNew(value) -> {
+      let profile = option.flatten(value.provider_profile)
+      let model = option.flatten(value.model)
+      use _ <- result.try(
+        require_nonblank(option.values([Some(value.workspace), profile, model])),
       )
-    "side_question" ->
-      sdk_http_api.body(
-        req,
-        ["kind", "source_session_id", "side_question_id", "name"],
-        {
-          use source <- decode.field(
-            "source_session_id",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use question <- decode.field(
-            "side_question_id",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use name <- nullable_string("name")
-          decode.success(creation.SideQuestionSession(
-            source,
-            question,
-            name,
-            None,
-          ))
-        },
+      use prompt_values <- result.try(prompt_set(option.flatten(value.prompts)))
+      Ok(creation.NewSession(
+        workspace: value.workspace,
+        name: option.flatten(value.name),
+        provider_profile: profile,
+        model:,
+        effort: option.flatten(value.effort),
+        context_window: option.flatten(value.context_window),
+        cyber_access: option.map(
+          option.flatten(value.cyber_access),
+          wire.new_session_request_cyber_access_to_string,
+        ),
+        prompts: prompt_values,
+        assistant_name: option.flatten(value.assistant_name),
+      ))
+    }
+    wire.SessionCreationRequestFork(value) -> {
+      use _ <- result.try(
+        require_nonblank([value.source_session_id, value.checkpoint_id]),
       )
-    "fork" ->
-      sdk_http_api.body(
-        req,
-        ["kind", "source_session_id", "checkpoint_id", "name"],
-        {
-          use source <- decode.field(
-            "source_session_id",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use checkpoint <- decode.field(
-            "checkpoint_id",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use name <- nullable_string("name")
-          decode.success(creation.ForkSession(source, checkpoint, name))
-        },
-      )
-    "child" ->
-      sdk_http_api.body(
-        req,
-        [
-          "kind",
-          "parent_id",
-          "address",
-          "name",
-          "initial_input_id",
-          "task",
-          "model",
-          "effort",
+      Ok(creation.ForkSession(
+        value.source_session_id,
+        value.checkpoint_id,
+        option.flatten(value.name),
+      ))
+    }
+    wire.SessionCreationRequestSideQuestion(value) -> {
+      use _ <- result.try(require_nonblank([value.source_session_id]))
+      Ok(creation.SideQuestionSession(
+        value.source_session_id,
+        value.side_question_id,
+        option.flatten(value.name),
+        None,
+      ))
+    }
+    wire.SessionCreationRequestChild(value) -> {
+      use _ <- result.try(require_nonblank([value.name, value.task]))
+      child_intent(value)
+    }
+    wire.SessionCreationRequestAcp(value) -> {
+      use attach <- result.try(attachment(value.workspace, value.mcp_servers))
+      Ok(creation.AcpSession(attach.workspace, attach.servers, []))
+    }
+  }
+}
+
+fn child_intent(
+  value: wire.ChildSessionRequest,
+) -> Result(creation.Intent, sdk_http_api.Failure) {
+  let model = option.flatten(value.model)
+  use _ <- result.try(
+    require_nonblank([value.parent_id, value.address, ..option.values([model])]),
+  )
+  use prompt_values <- result.try(prompt_set(option.flatten(value.prompts)))
+  Ok(creation.ChildSession(
+    parent_id: value.parent_id,
+    address: value.address,
+    name: value.name,
+    initial_input_id: value.initial_input_id,
+    task: value.task,
+    model:,
+    effort: option.flatten(value.effort),
+    prompts: prompt_values,
+    assistant_name: option.flatten(value.assistant_name),
+  ))
+}
+
+/// Reconstruct exactly what the old transport accepted, including requests
+/// that never produced a child. The registry recorded refusals for malformed
+/// input IDs after fingerprinting the request. Only a saved decision or a
+/// creation record can authorize this fallback.
+pub fn retained_child(
+  req: request.Request(BitArray),
+) -> Result(creation.Intent, sdk_http_api.Failure) {
+  sdk_http_api.schema_body(
+    req,
+    albedo_wire.closed(
+      [
+        "kind", "parent_id", "address", "name", "initial_input_id", "task",
+        "model", "effort", "prompts", "assistant_name",
+      ],
+      {
+        use _ <- decode.field("kind", albedo_wire.constant_string("child"))
+        let id = bounded_string(512, True)
+        use parent <- decode.field("parent_id", id)
+        use address <- decode.field("address", id)
+        use name <- decode.field("name", bounded_string(4096, False))
+        use input_id <- decode.field("initial_input_id", id)
+        use task <- decode.field("task", decode.string)
+        use model <- decode.optional_field("model", None, decode.optional(id))
+        use effort <- optional_text("effort", 100)
+        use prompt_values <- decode.optional_field(
           "prompts",
-          "assistant_name",
-        ],
-        {
-          use parent <- decode.field(
-            "parent_id",
-            sdk_http_api.bounded_string(512, True),
+          None,
+          decode.optional(prompts.decoder()),
+        )
+        use assistant_name <- optional_text("assistant_name", 128)
+        decode.success(creation.ChildSession(
+          parent,
+          address,
+          name,
+          input_id,
+          task,
+          model,
+          effort,
+          prompt_values,
+          assistant_name,
+        ))
+      },
+    ),
+  )
+}
+
+// Earlier clients sent system instructions directly as a string. Expand
+// only that spelling, then validate the entire request with the same schema.
+pub fn with_prompt_shorthand(decoder: decode.Decoder(a)) -> decode.Decoder(a) {
+  let shorthand = {
+    use text <- decode.field("prompts", decode.string)
+    use fields <- decode.then(decode.dict(decode.dynamic, decode.dynamic))
+    let prompts =
+      dynamic.properties([#(dynamic.string("system"), dynamic.string(text))])
+    let value =
+      dict.insert(fields, dynamic.string("prompts"), prompts)
+      |> dict.to_list
+      |> dynamic.properties
+    case decode.run(value, decoder) {
+      Ok(request) -> decode.success(request)
+      Error(_) -> decoder
+    }
+  }
+  decode.one_of(decoder, [shorthand])
+}
+
+pub fn prompt_set(
+  value: Option(common.PromptSet),
+) -> Result(Option(prompts.PromptSet), sdk_http_api.Failure) {
+  case value {
+    None -> Ok(None)
+    Some(set) -> {
+      let policy =
+        option.map(option.flatten(set.compaction), compaction_prompt.from_wire)
+      let sources =
+        list.map(option.unwrap(set.sources, []), fn(source) {
+          prompts.Source(
+            source.name,
+            source.path,
+            option.flatten(source.workspace),
+            option.flatten(source.id),
+            option.flatten(source.revision),
           )
-          use address <- decode.field(
-            "address",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use name <- decode.field(
-            "name",
-            sdk_http_api.bounded_string(4096, False),
-          )
-          use input_id <- decode.field(
-            "initial_input_id",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use task <- decode.field("task", decode.string)
-          use model <- nullable_string("model")
-          use effort <- nullable_string("effort")
-          use prompt_values <- decode.optional_field(
-            "prompts",
-            None,
-            decode.optional(prompts.decoder()),
-          )
-          use assistant_name <- nullable_string("assistant_name")
-          decode.success(creation.ChildSession(
-            parent,
-            address,
-            name,
-            input_id,
-            task,
-            model,
-            effort,
-            prompt_values,
-            assistant_name,
-          ))
-        },
-      )
-    _ -> Error(sdk_http_api.invalid("unknown session creation kind"))
+        })
+      prompts.PromptSet(option.flatten(set.system), policy, sources)
+      |> prompts.validate
+      |> result.map(Some)
+      |> result.map_error(sdk_http_api.invalid)
+    }
   }
 }
 
 pub fn acp_attach(
   req: request.Request(BitArray),
 ) -> Result(AcpAttach, sdk_http_api.Failure) {
-  sdk_http_api.body(req, ["workspace", "mcp_servers"], {
-    use workspace <- decode.field(
-      "workspace",
-      sdk_http_api.bounded_string(4096, True),
-    )
-    use servers <- decode.field("mcp_servers", mcp_servers())
-    decode.success(AcpAttach(workspace, servers))
-  })
+  use body <- result.try(sdk_http_api.schema_body(
+    req,
+    wire.acp_attach_request_decoder(),
+  ))
+  attachment(body.workspace, body.mcp_servers)
+}
+
+fn attachment(
+  workspace: String,
+  servers: List(wire.ACPMCPServer),
+) -> Result(AcpAttach, sdk_http_api.Failure) {
+  use _ <- result.try(require_nonblank([workspace]))
+  use servers <- result.try(list.try_map(servers, mcp_server))
+  Ok(AcpAttach(workspace, servers))
+}
+
+fn mcp_server(
+  server: wire.ACPMCPServer,
+) -> Result(editor_mcp.McpServer, sdk_http_api.Failure) {
+  case
+    server.type_,
+    server.command,
+    server.args,
+    server.env,
+    server.url,
+    server.headers
+  {
+    None, Some(command), Some(args), Some(env), None, None -> {
+      use _ <- result.try(require_nonblank([command]))
+      let variables =
+        list.map(env, fn(item) { editor_mcp.EnvVariable(item.name, item.value) })
+      Ok(editor_mcp.McpServer(server.name, command, args, variables))
+    }
+    Some(wire.ACPMCPServerTypeHttp), None, None, None, Some(url), Some(headers)
+    -> {
+      use _ <- result.try(
+        require_nonblank([url, ..list.map(headers, fn(header) { header.name })]),
+      )
+      let headers =
+        list.map(headers, fn(item) { editor_mcp.Header(item.name, item.value) })
+      Ok(editor_mcp.HttpServer(server.name, url, headers))
+    }
+    _, _, _, _, _, _ -> Error(sdk_http_api.invalid("invalid editor MCP server"))
+  }
 }
 
 /// The ACP attachment token header, as the digest the daemon keeps.
 pub fn attachment_token(
   req: request.Request(a),
 ) -> Result(Option(acp.Digest), sdk_http_api.Failure) {
-  case request.get_header(req, "albedo-attachment-token") {
-    Error(_) -> Ok(None)
-    Ok(token) ->
-      acp.digest(token)
-      |> result.map(Some)
-      |> result.replace_error(sdk_http_api.invalid(
-        "attachment token is malformed",
-      ))
+  optional_attachment_digest(
+    request.get_header(req, "albedo-attachment-token") |> option.from_result,
+  )
+}
+
+/// Convert an already decoded optional attachment token header into its digest.
+pub fn optional_attachment_digest(
+  token: Option(String),
+) -> Result(Option(acp.Digest), sdk_http_api.Failure) {
+  case token {
+    None -> Ok(None)
+    Some(value) -> attachment_digest(value) |> result.map(Some)
   }
+}
+
+pub fn attachment_digest(
+  token: String,
+) -> Result(acp.Digest, sdk_http_api.Failure) {
+  acp.digest(token)
+  |> result.replace_error(sdk_http_api.invalid("attachment token is malformed"))
 }
 
 pub fn require_attachment_token(
   req: request.Request(a),
 ) -> Result(acp.Digest, sdk_http_api.Failure) {
   use token <- result.try(attachment_token(req))
-  option.to_result(
-    token,
-    sdk_http_api.Failure(
-      400,
-      "attachment_token_required",
-      "an attachment token is required",
-    ),
+  option.to_result(token, sdk_http_api.missing_attachment_token)
+}
+
+fn optional_client_id(
+  next: fn(Option(String)) -> decode.Decoder(a),
+) -> decode.Decoder(a) {
+  decode.optional_field(
+    "client_id",
+    None,
+    decode.map(albedo_wire.text_max(512), Some),
+    next,
   )
 }
 
-fn mcp_servers() -> decode.Decoder(List(editor_mcp.McpServer)) {
-  use servers <- decode.then(
-    decode.list(decode.one_of(mcp_stdio(), or: [mcp_http()])),
-  )
-  case list.length(servers) <= 32 {
-    True -> decode.success(servers)
-    False -> decode.failure(servers, "bounded MCP servers")
-  }
-}
-
-fn mcp_stdio() -> decode.Decoder(editor_mcp.McpServer) {
-  sdk_http_api.object(["name", "command", "args", "env"], {
-    use name <- decode.field("name", mcp_name())
-    use command <- decode.field(
-      "command",
-      sdk_http_api.bounded_string(4096, True),
-    )
-    use args <- decode.field(
-      "args",
-      decode.list(sdk_http_api.bounded_string(32_768, False)),
-    )
-    use env <- decode.field(
-      "env",
-      decode.list(
-        sdk_http_api.object(["name", "value"], {
-          use name <- decode.field("name", env_name())
-          use value <- decode.field(
-            "value",
-            sdk_http_api.bounded_string(32_768, False),
-          )
-          decode.success(editor_mcp.EnvVariable(name, value))
-        }),
-      ),
-    )
-    let server = editor_mcp.McpServer(name, command, args, env)
-    case list.length(args) <= 256 && list.length(env) <= 128 {
-      True -> decode.success(server)
-      False -> decode.failure(server, "bounded MCP stdio server")
-    }
-  })
-}
-
-fn mcp_http() -> decode.Decoder(editor_mcp.McpServer) {
-  sdk_http_api.object(["name", "type", "url", "headers"], {
-    use name <- decode.field("name", mcp_name())
-    use kind <- decode.field("type", decode.string)
-    use url <- decode.field(
-      "url",
-      sdk_http_api.bounded_string(editor_mcp.max_url_bytes, True),
-    )
-    use headers <- decode.field(
-      "headers",
-      decode.list(
-        sdk_http_api.object(["name", "value"], {
-          use name <- decode.field(
-            "name",
-            sdk_http_api.bounded_string(128, True),
-          )
-          use value <- decode.field(
-            "value",
-            sdk_http_api.bounded_string(32_768, False),
-          )
-          decode.success(editor_mcp.Header(name, value))
-        }),
-      ),
-    )
-    let server = editor_mcp.HttpServer(name, url, headers)
-    case kind == "http" && list.length(headers) <= 128 {
-      True -> decode.success(server)
-      False -> decode.failure(server, "bounded MCP HTTP server")
-    }
-  })
-}
-
-fn mcp_name() -> decode.Decoder(String) {
-  use name <- decode.then(decode.string)
-  let length = string.code_unit_size(name)
-  case
-    length >= 1
-    && length <= 64
-    && string.to_graphemes(name)
-    |> list.all(fn(char) {
-      string.contains(
-        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-",
-        char,
-      )
-    })
-  {
-    True -> decode.success(name)
-    False -> decode.failure(name, "MCP server name")
-  }
-}
-
-fn env_name() -> decode.Decoder(String) {
-  use name <- decode.then(decode.string)
-  let chars = string.to_graphemes(name)
-  let word = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
-  case chars {
-    [first, ..rest] ->
-      case
-        string.contains(word, first)
-        && list.length(chars) <= 128
-        && list.all(rest, fn(char) {
-          string.contains(word <> "0123456789", char)
-        })
-      {
-        True -> decode.success(name)
-        False -> decode.failure(name, "environment variable name")
-      }
-    [] -> decode.failure(name, "environment variable name")
+fn bounded_string(maximum: Int, nonempty: Bool) -> decode.Decoder(String) {
+  use value <- decode.then(albedo_wire.text_max(maximum))
+  case !nonempty || string.trim(value) != "" {
+    True -> decode.success(value)
+    False -> decode.failure(value, "non-blank string")
   }
 }
 
@@ -772,7 +680,7 @@ fn optional_text(
   decode.optional_field(
     key,
     None,
-    decode.optional(sdk_http_api.bounded_string(maximum, False)),
+    decode.optional(bounded_string(maximum, False)),
     next,
   )
 }
@@ -784,60 +692,97 @@ fn optional_dynamic(
   decode.optional_field(key, None, decode.map(decode.dynamic, Some), next)
 }
 
-fn acp_blocks() -> decode.Decoder(List(acp.Block)) {
-  use blocks <- decode.then(
-    decode.list({
-      use kind <- decode.field("type", decode.string)
-      case kind {
-        "text" ->
-          sdk_http_api.object(["type", "text", "annotations", "meta"], {
-            use text <- decode.field(
-              "text",
-              sdk_http_api.bounded_string(1_048_576, False),
-            )
-            use annotations <- optional_dynamic("annotations")
-            use meta <- optional_dynamic("meta")
-            decode.success(acp.TextBlock(text, annotations, meta))
-          })
-        "image" ->
-          sdk_http_api.object(
-            ["type", "mime_type", "data", "uri", "annotations", "meta"],
-            {
-              use mime_type <- decode.field(
-                "mime_type",
-                sdk_http_api.bounded_string(256, True),
-              )
-              use data <- decode.field(
-                "data",
-                sdk_http_api.bounded_string(
-                  albedo_model.max_image_encoded_bytes,
-                  True,
-                ),
-              )
-              use uri <- optional_text("uri", 8192)
-              use annotations <- optional_dynamic("annotations")
-              use meta <- optional_dynamic("meta")
-              decode.success(acp.ImageBlock(
-                mime_type,
-                data,
-                uri,
-                annotations,
-                meta,
-              ))
-            },
+// The JSON reader has already validated the syntax of opaque ACP metadata.
+// Keep those values intact without rebuilding arbitrary JSON trees in the
+// schema validator. All other fields, including unknown ones, reach it.
+fn acp_fields(
+  decoder: decode.Decoder(a),
+  metadata: List(String),
+  next: fn(a) -> decode.Decoder(acp.Block),
+) -> decode.Decoder(acp.Block) {
+  use fields <- decode.then(decode.dict(decode.dynamic, decode.dynamic))
+  let body =
+    fields
+    |> dict.drop(list.map(metadata, dynamic.string))
+    |> dict.to_list
+    |> dynamic.properties
+  case decode.run(body, decoder) {
+    Error(_) -> invalid_block()
+    Ok(block) -> next(block)
+  }
+}
+
+fn invalid_block() -> decode.Decoder(acp.Block) {
+  decode.failure(acp.TextBlock("", None, None), "ACP prompt block")
+}
+
+fn acp_block() -> decode.Decoder(acp.Block) {
+  use kind <- decode.field("type", decode.string)
+  use annotations <- optional_dynamic("annotations")
+  use meta <- optional_dynamic("meta")
+  let metadata = ["annotations", "meta"]
+  case kind {
+    "text" -> {
+      use block <- acp_fields(wire.acp_text_block_decoder(), metadata)
+      decode.success(acp.TextBlock(block.text, annotations, meta))
+    }
+    // Unsupported images must be able to recover their original refusal.
+    "image" ->
+      albedo_wire.closed(["type", "mime_type", "data", "uri", ..metadata], {
+        use mime_type <- decode.field("mime_type", bounded_string(256, True))
+        use data <- decode.field(
+          "data",
+          bounded_string(albedo_model.max_image_encoded_bytes, True),
+        )
+        use uri <- optional_text("uri", 8192)
+        decode.success(acp.ImageBlock(mime_type, data, uri, annotations, meta))
+      })
+    "resource" ->
+      albedo_wire.closed(
+        ["type", "resource", ..metadata],
+        decode.at(["resource"], {
+          use inner_meta <- optional_dynamic("meta")
+          use contents <- acp_fields(
+            wire.acp_embedded_resource_contents_decoder(),
+            ["meta"],
           )
-        "resource" ->
-          sdk_http_api.object(["type", "resource", "annotations", "meta"], {
-            use resource <- decode.field("resource", acp_resource())
-            use annotations <- optional_dynamic("annotations")
-            use meta <- optional_dynamic("meta")
-            decode.success(acp.EmbeddedResource(resource, annotations, meta))
-          })
-        "resource_link" -> acp_resource_link()
-        _ -> decode.failure(acp.TextBlock("", None, None), "ACP prompt block")
+          case acp_resource(contents, inner_meta) {
+            Error(_) -> invalid_block()
+            Ok(value) ->
+              decode.success(acp.EmbeddedResource(value, annotations, meta))
+          }
+        }),
+      )
+    "resource_link" -> {
+      // Preserve the input reader's integer check. JSON Schema accepts 1.0.
+      use size <- decode.optional_field(
+        "size",
+        None,
+        decode.optional(decode.int),
+      )
+      use link <- acp_fields(wire.acp_resource_link_block_decoder(), metadata)
+      case acp.file_path(link.uri) {
+        Error(_) -> invalid_block()
+        Ok(path) ->
+          decode.success(acp.ResourceLink(
+            link.uri,
+            link.name,
+            option.flatten(link.title),
+            option.flatten(link.description),
+            option.flatten(link.mime_type),
+            size,
+            path,
+            annotations,
+            meta,
+          ))
       }
-    }),
-  )
+    }
+    _ -> invalid_block()
+  }
+}
+
+fn acp_blocks() -> decode.Decoder(List(acp.Block)) {
+  use blocks <- decode.then(decode.list(acp_block()))
   let images =
     list.count(blocks, fn(block) {
       case block {
@@ -855,234 +800,179 @@ fn acp_blocks() -> decode.Decoder(List(acp.Block)) {
   }
 }
 
-fn acp_resource_link() -> decode.Decoder(acp.Block) {
-  sdk_http_api.object(
-    [
-      "type", "uri", "name", "title", "description", "mime_type", "size",
-      "annotations", "meta",
-    ],
-    {
-      use uri <- decode.field("uri", sdk_http_api.bounded_string(8192, True))
-      use name <- decode.field("name", sdk_http_api.bounded_string(4096, False))
-      use title <- optional_text("title", 4096)
-      use description <- optional_text("description", 16_384)
-      use mime_type <- optional_text("mime_type", 256)
-      use size <- decode.optional_field(
-        "size",
-        None,
-        decode.optional({
-          use size <- decode.then(decode.int)
-          case size >= 0 {
-            True -> decode.success(size)
-            False -> decode.failure(0, "nonnegative resource size")
-          }
-        }),
-      )
-      let path_decoder =
-        decode.then(decode.success(acp.file_path(uri)), fn(path) {
-          case path {
-            Ok(path) -> decode.success(path)
-            Error(_) -> decode.failure(None, "valid resource URI")
-          }
-        })
-      use path <- decode.then(path_decoder)
-      use annotations <- optional_dynamic("annotations")
-      use meta <- optional_dynamic("meta")
-      decode.success(acp.ResourceLink(
-        uri,
-        name,
-        title,
-        description,
-        mime_type,
-        size,
-        path,
-        annotations,
-        meta,
-      ))
-    },
-  )
-}
-
-fn acp_resource() -> decode.Decoder(acp.Resource) {
-  sdk_http_api.object(["uri", "mime_type", "text", "blob", "meta"], {
-    use uri <- decode.field("uri", sdk_http_api.bounded_string(8192, True))
-    use mime_type <- decode.optional_field(
-      "mime_type",
-      None,
-      decode.optional(sdk_http_api.bounded_string(256, False)),
-    )
-    let payload =
-      decode.map(sdk_http_api.bounded_string(1_048_576, False), Some)
-    use text <- decode.optional_field("text", None, payload)
-    use blob <- decode.optional_field("blob", None, payload)
-    use meta <- decode.optional_field(
-      "meta",
-      None,
-      decode.map(decode.dynamic, Some),
-    )
-    let invalid =
-      decode.failure(
-        acp.Resource(uri, mime_type, acp.ResourceText(""), meta),
-        "embedded resource with exactly one text or base64 blob payload",
-      )
-    case text, blob {
-      Some(text), None ->
-        decode.success(acp.Resource(
-          uri,
-          mime_type,
-          acp.ResourceText(text),
-          meta,
-        ))
-      None, Some(blob) ->
-        case bit_array.base64_decode(blob) {
-          Ok(bytes) ->
-            case
-              bit_array.base64_encode(bytes, True) == blob
-              || bit_array.base64_encode(bytes, False) == blob
-            {
-              True ->
-                decode.success(acp.Resource(
-                  uri,
-                  mime_type,
-                  acp.ResourceBlob(blob),
-                  meta,
-                ))
-              False -> invalid
-            }
-          Error(_) -> invalid
-        }
-      _, _ -> invalid
+fn acp_resource(
+  resource: wire.ACPEmbeddedResourceContents,
+  meta: Option(Dynamic),
+) -> Result(acp.Resource, Nil) {
+  use <- bool.guard(string.trim(resource.uri) == "", Error(Nil))
+  let payload = case resource {
+    wire.ACPEmbeddedResourceContentsText(text:, ..) ->
+      Ok(acp.ResourceText(text))
+    wire.ACPEmbeddedResourceContentsBlob(blob:, ..) -> {
+      use bytes <- result.try(bit_array.base64_decode(blob))
+      case
+        bit_array.base64_encode(bytes, True) == blob
+        || bit_array.base64_encode(bytes, False) == blob
+      {
+        True -> Ok(acp.ResourceBlob(blob))
+        False -> Error(Nil)
+      }
     }
+  }
+  result.map(payload, fn(value) {
+    acp.Resource(resource.uri, option.flatten(resource.mime_type), value, meta)
   })
 }
 
+/// Inspect the transport shape once, before looking up the durable decision.
+/// The public InputRequest schema includes admission rules (for example a
+/// nonempty message and supported media types). Applying those here would
+/// lose a stored refusal and allow the input ID to be reused. Check IDs
+/// with bounded readers and leave command arguments opaque so schema
+/// validation does not rebuild a large, arbitrary JSON tree.
 pub fn input(
   req: request.Request(BitArray),
 ) -> Result(Input, sdk_http_api.Failure) {
-  use kind <- result.try(sdk_http_api.body(
-    req,
-    [
-      "kind", "text", "images", "pastes", "files", "client_id", "candidate_id",
-      "catalog_revision", "arguments", "command_id", "blocks", "observed_answer",
-    ],
-    decode.field("kind", decode.string, decode.success),
-  ))
+  use raw <- result.try(sdk_http_api.json_body(req))
+  use kind <- result.try(
+    decode.run(raw, decode.field("kind", decode.string, decode.success))
+    |> result.replace_error(sdk_http_api.invalid("missing input kind")),
+  )
   case kind {
     "acp_prompt" ->
-      sdk_http_api.body(req, ["kind", "blocks"], {
-        use blocks <- decode.field("blocks", acp_blocks())
-        decode.success(AcpPromptInput(blocks))
-      })
-    "message" -> message_input(req)
-    "continue" ->
-      sdk_http_api.body(req, ["kind", "client_id"], {
-        use client_id <- nullable_string("client_id")
-        decode.success(ContinueInput(client_id))
-      })
-    "skill" ->
-      sdk_http_api.body(
-        req,
-        ["kind", "candidate_id", "catalog_revision", "arguments", "client_id"],
-        {
-          use candidate <- decode.field(
-            "candidate_id",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use revision <- decode.field(
-            "catalog_revision",
-            sdk_http_api.bounded_string(512, True),
-          )
-          use arguments <- decode.field("arguments", decode.string)
-          use client_id <- nullable_string("client_id")
-          decode.success(SkillInput(candidate, revision, arguments, client_id))
-        },
+      decode_wire(
+        raw,
+        albedo_wire.closed(["kind", "blocks"], {
+          use blocks <- decode.field("blocks", acp_blocks())
+          decode.success(AcpPromptInput(blocks))
+        }),
       )
-    "command" ->
-      sdk_http_api.body(req, ["kind", "command_id", "arguments", "client_id"], {
-        use command_id <- decode.field(
-          "command_id",
-          sdk_http_api.bounded_string(512, True),
-        )
-        use arguments <- decode.field("arguments", decode.dynamic)
-        use client_id <- nullable_string("client_id")
-        decode.success(CommandInput(command_id, arguments, client_id))
-      })
+    "message" -> message_input(raw)
+    "continue" ->
+      decode_wire(raw, wire.continue_input_request_decoder())
+      |> result.map(fn(body) { ContinueInput(body.client_id) })
+    "skill" -> {
+      use body <- result.try(decode_wire(
+        raw,
+        wire.skill_input_request_decoder(),
+      ))
+      use _ <- result.try(
+        require_nonblank([body.candidate_id, body.catalog_revision]),
+      )
+      Ok(SkillInput(
+        body.candidate_id,
+        body.catalog_revision,
+        body.arguments,
+        body.client_id,
+      ))
+    }
+    "command" -> command_input(raw)
     _ -> Error(sdk_http_api.invalid("unknown input kind"))
   }
 }
 
-fn message_input(
-  req: request.Request(BitArray),
-) -> Result(Input, sdk_http_api.Failure) {
-  sdk_http_api.body(
-    req,
-    [
-      "kind",
-      "text",
-      "images",
-      "pastes",
-      "files",
-      "client_id",
-      "observed_answer",
-    ],
-    {
-      use text <- decode.field("text", decode.string)
-      use images <- decode.optional_field(
+fn decode_wire(
+  raw: Dynamic,
+  decoder: decode.Decoder(value),
+) -> Result(value, sdk_http_api.Failure) {
+  decode.run(raw, decoder)
+  |> result.replace_error(sdk_http_api.invalid(
+    "request fields have invalid values",
+  ))
+}
+
+fn command_input(raw: Dynamic) -> Result(Input, sdk_http_api.Failure) {
+  use #(fields, arguments) <- result.try(
+    decode.run(raw, {
+      use fields <- decode.then(decode.dict(decode.dynamic, decode.dynamic))
+      use arguments <- decode.field("arguments", decode.dynamic)
+      decode.success(#(fields, arguments))
+    })
+    |> result.replace_error(sdk_http_api.invalid(
+      "request fields have invalid values",
+    )),
+  )
+  let stripped =
+    dict.insert(fields, dynamic.string("arguments"), dynamic.nil())
+    |> dict.to_list
+    |> dynamic.properties
+  use body <- result.try(decode_wire(
+    stripped,
+    wire.command_input_request_decoder(),
+  ))
+  use _ <- result.try(require_nonblank([body.command_id]))
+  Ok(CommandInput(body.command_id, arguments, body.client_id))
+}
+
+fn message_input(raw: Dynamic) -> Result(Input, sdk_http_api.Failure) {
+  decode_wire(
+    raw,
+    albedo_wire.closed(
+      [
+        "kind",
+        "text",
         "images",
-        [],
-        decode.list(
-          decode.one_of(
-            sdk_http_api.object(["mime_type", "data"], {
-              use mime_type <- decode.field(
-                "mime_type",
-                sdk_http_api.bounded_string(256, True),
-              )
-              use data <- decode.field("data", decode.string)
-              decode.success(ImageUpload(mime_type, data))
-            }),
-            [
-              sdk_http_api.object(["upload"], {
-                use id <- decode.field("upload", upload_id())
-                decode.success(UploadReference(id))
-              }),
-            ],
-          ),
-        ),
-      )
-      use pastes <- decode.optional_field(
         "pastes",
-        [],
-        decode.list(decode.string),
-      )
-      use client_id <- nullable_string("client_id")
-      use files <- decode.optional_field(
         "files",
-        [],
-        decode.list(
-          sdk_http_api.object(["name", "data"], {
-            use name <- decode.field(
-              "name",
-              sdk_http_api.bounded_string(255, True),
-            )
-            use data <- decode.field("data", decode.string)
-            decode.success(uploads.Upload(name, data))
-          }),
-        ),
-      )
-      use observed_answer <- decode.optional_field(
+        "client_id",
         "observed_answer",
-        None,
-        decode.map(sdk_http_api.bounded_string(512, True), Some),
-      )
-      decode.success(MessageInput(
-        text,
-        images,
-        pastes,
-        files,
-        client_id,
-        observed_answer,
-      ))
-    },
+      ],
+      {
+        use text <- decode.field("text", decode.string)
+        use images <- decode.optional_field(
+          "images",
+          [],
+          decode.list(
+            decode.one_of(
+              albedo_wire.closed(["mime_type", "data"], {
+                use mime_type <- decode.field(
+                  "mime_type",
+                  bounded_string(256, True),
+                )
+                use data <- decode.field("data", decode.string)
+                decode.success(ImageUpload(mime_type, data))
+              }),
+              [
+                albedo_wire.closed(["upload"], {
+                  use id <- decode.field("upload", upload_id())
+                  decode.success(UploadReference(id))
+                }),
+              ],
+            ),
+          ),
+        )
+        use pastes <- decode.optional_field(
+          "pastes",
+          [],
+          decode.list(decode.string),
+        )
+        use client_id <- optional_client_id
+        use files <- decode.optional_field(
+          "files",
+          [],
+          decode.list(
+            albedo_wire.closed(["name", "data"], {
+              use name <- decode.field("name", bounded_string(255, True))
+              use data <- decode.field("data", decode.string)
+              decode.success(uploads.Upload(name, data))
+            }),
+          ),
+        )
+        use observed_answer <- decode.optional_field(
+          "observed_answer",
+          None,
+          decode.map(bounded_string(512, True), Some),
+        )
+        decode.success(MessageInput(
+          text,
+          images,
+          pastes,
+          files,
+          client_id,
+          observed_answer,
+        ))
+      },
+    ),
   )
   |> result.try(fn(input) {
     case input {
@@ -1133,32 +1023,19 @@ fn at_most(limit: Int, what: String) -> sdk_http_api.Failure {
 pub fn interrupt(
   req: request.Request(BitArray),
 ) -> Result(Interrupt, sdk_http_api.Failure) {
-  sdk_http_api.body(req, ["run_id", "through_input_order"], {
-    use run_id <- decode.optional_field(
-      "run_id",
-      None,
-      decode.optional(sdk_http_api.bounded_string(512, True))
-        |> decode.map(Some),
-    )
-    use through <- decode.optional_field(
-      "through_input_order",
-      None,
-      decode.int |> decode.map(Some),
-    )
-    decode.success(#(run_id, through))
-  })
-  |> result.try(fn(fields) {
-    case fields {
-      #(None, None) -> Ok(Current)
-      // A run named alone is stopped; no waiting input is cancelled.
-      #(Some(run_id), None) -> Ok(Observed(run_id, 0))
-      #(run_id, Some(through))
-        if through >= 0 && through <= 9_007_199_254_740_991
-      -> Ok(Observed(option.flatten(run_id), through))
-      #(_, Some(_)) ->
-        Error(sdk_http_api.invalid("input order is outside its allowed range"))
-    }
-  })
+  use body <- result.try(sdk_http_api.schema_body(
+    req,
+    wire.interrupt_request_decoder(),
+  ))
+  use _ <- result.try(
+    require_nonblank(option.values([option.flatten(body.run_id)])),
+  )
+  case body.run_id, body.through_input_order {
+    None, None -> Ok(Current)
+    // A run named alone is stopped; no waiting input is cancelled.
+    Some(run_id), None -> Ok(Observed(run_id, 0))
+    run_id, Some(through) -> Ok(Observed(option.flatten(run_id), through))
+  }
 }
 
 pub fn input_intent(input: Input) -> json.Json {
@@ -1235,21 +1112,6 @@ pub fn answer(
   }
 }
 
-pub fn json_parameters(
-  req: request.Request(a),
-  allowed: List(String),
-) -> Result(List(#(String, String)), sdk_http_api.Failure) {
-  use _ <- result.try(sdk_http_api.accepts_json(req))
-  sdk_http_api.parameters(req, allowed)
-}
-
-pub fn limit_parameter(
-  parameters: List(#(String, String)),
-  default: Int,
-) -> Result(Int, sdk_http_api.Failure) {
-  sdk_http_api.limit_parameter(parameters, default, 200)
-}
-
 pub fn workspace_failure(failure: location.Failure) -> sdk_http_api.Failure {
   refusal.failure(refusal.workspace(failure))
 }
@@ -1314,18 +1176,7 @@ pub fn page_offset(
   }
 }
 
-pub fn continuation(
-  secret: String,
-  req: request.Request(a),
-  parameters: List(#(String, String)),
-  binding: String,
-  state: Int,
-) -> json.Json {
-  json.string(continuation_token(secret, req, parameters, binding, state))
-}
-
-/// The page token `continuation` encodes, for a response built from
-/// generated `albedo_wire` records.
+/// The page token to include in a generated response.
 pub fn continuation_token(
   secret: String,
   req: request.Request(a),
@@ -1338,18 +1189,6 @@ pub fn continuation_token(
     page_binding(req, parameters) <> binding,
     int.to_string(state),
   )
-}
-
-pub fn boolean_parameter(
-  parameters: List(#(String, String)),
-  name: String,
-) -> Result(Option(Bool), sdk_http_api.Failure) {
-  case list.key_find(parameters, name) {
-    Error(_) -> Ok(None)
-    Ok("true") -> Ok(Some(True))
-    Ok("false") -> Ok(Some(False))
-    Ok(_) -> Error(sdk_http_api.invalid(name <> " must be true or false"))
-  }
 }
 
 /// Translate native admission failures without changing their HTTP meaning.

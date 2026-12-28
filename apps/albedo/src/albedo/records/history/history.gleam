@@ -564,7 +564,7 @@ fn copy_prefix(
             db: db,
             session: branch_id,
             cell_id: trace.0,
-            payload: json.to_string(trace.1),
+            payload: json.to_string(types.encode_value(trace.1)),
           )
         })
       }

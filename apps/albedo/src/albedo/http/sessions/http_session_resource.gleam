@@ -15,14 +15,20 @@ import albedo/records/side_question
 import albedo/records/storage/operations
 import albedo/records/storage/submission
 import albedo/records/transfer/moves
+import albedo/records/usage/usage
 import albedo/runtime
 import albedo/session
+import albedo/session/history/session_namespace
+import albedo_clock
 import albedo_sdk/history
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/storage
+import albedo_wire/common
+import albedo_wire/sessions as wire_sessions
+import gleam/dict
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 
 /// ACP attachment state is read only for sessions with a durable ACP marker.
@@ -30,21 +36,21 @@ import gleam/result
 fn acp_field(
   host: runtime.Runtime,
   info: conversation.Info,
-) -> List(#(String, json.Json)) {
+) -> Option(wire_sessions.ACPState) {
   case history.acp_marker(storage.host(runtime.ledger(host)), info.id) {
     Ok(Some(_)) ->
-      http_acp.resource_field(runtime.installed(host), info.id, info.cwd)
-    _ -> []
+      Some(http_acp.resource_state(runtime.installed(host), info.id, info.cwd))
+    _ -> None
   }
 }
 
 pub fn creation(
   record: conversation.CreationRecord,
-) -> Result(json.Json, sdk_http_api.Failure) {
+) -> Result(Option(common.Creation), sdk_http_api.Failure) {
   case record.submitted, record.resolved {
     Some(submitted), Some(resolved) -> {
       use submitted <- result.try(
-        sdk_http_api.json_value(submitted)
+        sdk_http_api.json_value(submitted, common.creation_submitted_decoder())
         |> result.replace_error(
           refusal.failure(refusal.CreationUnavailable(
             "stored creation intent is unavailable",
@@ -52,16 +58,16 @@ pub fn creation(
         ),
       )
       use resolved <- result.try(
-        sdk_http_api.json_value(resolved)
+        sdk_http_api.json_value(resolved, common.creation_resolved_decoder())
         |> result.replace_error(
           refusal.failure(refusal.CreationUnavailable(
             "stored creation resolution is unavailable",
           )),
         ),
       )
-      Ok(json.object([#("submitted", submitted), #("resolved", resolved)]))
+      Ok(Some(common.Creation(submitted:, resolved:)))
     }
-    None, None -> Ok(json.null())
+    None, None -> Ok(None)
     _, _ ->
       Error(
         refusal.failure(refusal.CreationUnavailable(
@@ -71,186 +77,161 @@ pub fn creation(
   }
 }
 
-fn pending_input(input: operations.Pending) -> json.Json {
+fn pending_input(
+  input: operations.Pending,
+) -> Result(wire_sessions.PendingInput, sdk_http_api.Failure) {
+  use kind <- result.try(
+    wire_sessions.pending_input_kind_from_string(operations.kind_name(
+      input.kind,
+    ))
+    |> result.replace_error(refusal.unavailable("unknown pending input kind")),
+  )
   let submission = submission.decode(input.payload)
   let preview = sdk_http_api.scalar_prefix(submission.display, 256)
-  json.object([
-    #("id", json.string(input.id)),
-    #("kind", json.string(operations.kind_name(input.kind))),
-    #(
-      "preview",
-      json.object([
-        #("text", json.string(preview)),
-        #("transcript_count", json.int(0)),
-        #("truncated", json.bool(preview != submission.display)),
-      ]),
+  Ok(wire_sessions.PendingInput(
+    id: input.id,
+    kind:,
+    preview: wire_sessions.Preview(
+      text: preview,
+      transcript_count: 0,
+      truncated: preview != submission.display,
     ),
-    #("accepted_at", http_wire.timestamp(input.accepted_at)),
-    #("acceptance_order", json.int(input.acceptance_order)),
-    #("delivery", json.string(operations.delivery_name(operations.Awaiting))),
-    #(
-      "blocking_reason",
-      json.nullable(input.blocking_reason, sdk_http_api.reason(
-        "input_blocked",
-        _,
-      )),
-    ),
-  ])
+    accepted_at: albedo_clock.format_rfc3339(input.accepted_at),
+    acceptance_order: input.acceptance_order,
+    blocking_reason: option.map(input.blocking_reason, events.reason(
+      "input_blocked",
+      _,
+    )),
+  ))
 }
 
-/// The live facts alone: what a watching client's footer draws, without
+/// A lightweight status observation does not require reading the session's
 /// configuration or history.
 pub fn status(
   read: session.StatusRead,
   glances: List(selection.Glance),
 ) -> json.Json {
-  json.object([
-    #("id", json.string(read.id)),
-    #("cursor", http_wire.cursor(read.cursor)),
-    #("status", events.status(read.status)),
-    #("kernel", http_wire.kernel(read.kernel)),
-    #("usage", http_wire.usage(read.usage, read.spent)),
-    #("glances", events.glances(glances)),
-  ])
+  wire_sessions.encode_session_status_read(wire_sessions.SessionStatusRead(
+    id: read.id,
+    cursor: wire_sessions.Cursor(
+      generation: read.cursor.generation,
+      sequence: read.cursor.sequence,
+    ),
+    status: events.status(read.status),
+    kernel: events.kernel(session_namespace.kernel_facts(read.kernel)),
+    usage: usage.to_wire(read.usage, read.spent),
+    glances: events.glances(glances),
+  ))
 }
 
-pub fn encode(
+pub fn snapshot(
   secret: String,
   host: runtime.Runtime,
   capture: session.Capture,
   tail: Int,
-) -> Result(json.Json, sdk_http_api.Failure) {
+) -> Result(wire_sessions.Session, sdk_http_api.Failure) {
   let ledger = runtime.ledger(host)
   use provenance <- result.try(
     conversation.creation(ledger, capture.info.id)
     |> result.map_error(refusal.unavailable),
   )
   use creation <- result.try(case provenance {
-    None -> Ok(json.null())
+    None -> Ok(None)
     Some(record) -> creation(record)
   })
-  let boundary =
-    http_transcript.Cursor(
-      capture.history_high_water,
-      capture.continuation_high_water,
-      "before",
-      capture.history_high_water + 1,
-      0,
-      0,
-      False,
-      tail,
-      0,
-    )
-  use history <- result.try(case tail {
-    0 ->
-      Ok(
-        json.object([
-          #("items", json.array([], fn(value) { value })),
-          #("high_water", json.int(capture.history_high_water)),
-          #(
-            "older",
-            case
-              capture.history_high_water > 0
-              || capture.continuation_high_water > 0
-            {
-              True ->
-                http_transcript.token(
-                  secret,
-                  capture.info.id,
-                  "entries",
-                  100,
-                  http_transcript.Cursor(..boundary, rows: 100),
-                )
-              False -> json.null()
-            },
-          ),
-          #("newer", json.null()),
-          #("turn_outcomes", json.object([])),
-        ]),
-      )
-    _ ->
-      http_transcript.project(
-        secret,
-        ledger,
-        capture.info.id,
-        "entries",
-        tail,
-        boundary,
-      )
-  })
+  use history <- result.try(http_transcript.tail(
+    secret,
+    ledger,
+    capture.info.id,
+    capture.history_high_water,
+    capture.continuation_high_water,
+    tail,
+  ))
+  use pending_inputs <- result.try(list.try_map(
+    capture.pending_inputs,
+    pending_input,
+  ))
   let summary =
-    list.append(
-      http_wire.summary_fields(capture),
-      list.append(
-        acp_field(host, capture.info),
-        moves.moved_field(ledger, capture.info.id),
-      ),
+    http_wire.captured_summary(
+      capture,
+      acp_field(host, capture.info),
+      moves.moved_fields(ledger, capture.info.id),
     )
-  Ok(
-    json.object(
-      list.append(summary, [
-        #(
-          "active_output",
-          json.array(capture.active_output, fn(output) {
-            http_active_output.snapshot(
-              secret,
-              capture.info.id,
-              capture.cursor.generation,
-              output,
-            )
-          }),
-        ),
-        #("creation", creation),
-        #(
-          "family_revision",
-          json.string(http_configuration.family_revision(capture.configuration)),
-        ),
-        #(
-          "context_window",
-          json.nullable(capture.configuration.context_window, json.int),
-        ),
-        #(
-          "effective_selection",
-          json.object(
-            list.map(
-              [
-                #("extensions", "extension"),
-                #("skills", "skill"),
-                #("instructions", "instruction"),
-                #("mcp", "mcp"),
-              ],
-              fn(kind) {
-                #(
-                  kind.0,
-                  json.object(
-                    capture.composition.discovery.candidates
-                    |> list.filter(fn(candidate) {
-                      capability_catalog.kind_name(candidate.kind) == kind.1
-                    })
-                    |> list.map(fn(candidate) {
-                      #(candidate.id, json.bool(candidate.effective_enabled))
-                    }),
-                  ),
-                )
-              },
-            ),
-          ),
-        ),
-        #("kernel", http_wire.kernel(capture.kernel)),
-        #(
-          "side_question",
-          json.nullable(capture.side_question, side_question.encode),
-        ),
-        #(
-          "shell_commands",
-          json.array(capture.shell_commands, shell_commands.encode),
-        ),
-        #("pending_inputs", json.array(capture.pending_inputs, pending_input)),
-        #("input_order", json.int(capture.input_order)),
-        #("usage", http_wire.usage(capture.usage, capture.spent)),
-        #("history", history),
-        #("glances", events.glances(capture.composition.glances)),
-      ]),
+  let selected = fn(kind) {
+    capture.composition.discovery.candidates
+    |> list.filter_map(fn(candidate) {
+      case candidate.kind == kind {
+        True -> Ok(#(candidate.id, candidate.effective_enabled))
+        False -> Error(Nil)
+      }
+    })
+    |> dict.from_list
+  }
+  Ok(wire_sessions.Session(
+    search_match: summary.search_match,
+    configuration_etag: summary.configuration_etag,
+    prompts: summary.prompts,
+    assistant_name: summary.assistant_name,
+    id: summary.id,
+    name: summary.name,
+    automatic_name: summary.automatic_name,
+    location: summary.location,
+    workspace: summary.workspace,
+    parent_id: summary.parent_id,
+    root_id: summary.root_id,
+    role: summary.role,
+    address: summary.address,
+    depth: summary.depth,
+    closed: summary.closed,
+    created_at: summary.created_at,
+    activity_at: summary.activity_at,
+    provider_profile: summary.provider_profile,
+    model: summary.model,
+    effort: summary.effort,
+    tier: summary.tier,
+    fast: summary.fast,
+    cyber_access: Some(
+      option.then(capture.info.cyber_access, fn(access) {
+        wire_sessions.session_cyber_access_from_string(access)
+        |> option.from_result
+      }),
     ),
-  )
+    status: summary.status,
+    preview: summary.preview,
+    preferences: summary.preferences,
+    current_progress: summary.current_progress,
+    activity: summary.activity,
+    cursor: summary.cursor,
+    acp: summary.acp,
+    moved: summary.moved,
+    move_pending: summary.move_pending,
+    creation:,
+    family_revision: http_configuration.family_revision(capture.configuration),
+    context_window: capture.configuration.context_window,
+    effective_selection: wire_sessions.EffectiveSelection(
+      extensions: selected(capability_catalog.Extension),
+      skills: selected(capability_catalog.Skill),
+      instructions: selected(capability_catalog.Instruction),
+      mcp: selected(capability_catalog.Mcp),
+    ),
+    kernel: events.kernel(session_namespace.kernel_facts(capture.kernel)),
+    side_question: Some(option.map(capture.side_question, side_question.to_wire)),
+    shell_commands: list.map(capture.shell_commands, shell_commands.to_wire),
+    pending_inputs:,
+    input_order: capture.input_order,
+    usage: usage.to_wire(capture.usage, capture.spent),
+    active_output: list.map(capture.active_output, http_active_output.snapshot(
+      secret,
+      capture.info.id,
+      capture.cursor.generation,
+      _,
+    )),
+    history:,
+    glances: events.glances(capture.composition.glances),
+    pending_switch: Some(http_configuration.pending(
+      capture.pending_switch,
+      capture.info.id,
+    )),
+    extra_properties: summary.extra_properties,
+  ))
 }

@@ -17,6 +17,7 @@ import albedo/runtime
 import albedo/session
 import albedo_sdk/accounts as account_pools
 import albedo_sdk/store
+import albedo_wire_router as router
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -99,7 +100,11 @@ fn finish(
   let released = family.release_deletion(ledger, claim)
   use report <- result.try(outcome)
   use _ <- result.try(released)
-  bus.invalidate(["/sessions"], report.deleted_ids, report.truncated)
+  bus.invalidate(
+    [router.path(router.ListSessions)],
+    report.deleted_ids,
+    report.truncated,
+  )
   Ok(report)
 }
 

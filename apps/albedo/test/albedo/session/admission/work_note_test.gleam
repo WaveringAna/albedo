@@ -21,6 +21,7 @@ import albedo_ext_work/service
 import albedo_model as types
 import albedo_sdk/command
 import albedo_sdk/extension
+import albedo_sdk/http_api
 import albedo_sdk/session_control
 import gleam/bit_array
 import gleam/bytes_tree
@@ -77,7 +78,8 @@ fn add(harness: h.Harness, body: json.Json) -> String {
     |> request.set_query([#("workspace", harness.workspace)])
     |> request.set_header("content-type", "application/json")
     |> request.set_body(bit_array.from_string(json.to_string(body)))
-  let assert Ok(response) = service.dispatch(daemon(harness), ["items"], req)
+  let response =
+    http_api.dispatch(service.routes(), daemon(harness), ["items"], req)
   assert response.status == 201
   let assert mist.Bytes(tree) = response.body
   let assert Ok(body) = bytes_tree.to_bit_array(tree) |> bit_array.to_string

@@ -14,11 +14,10 @@ import albedo_clock
 import albedo_sdk/history
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/storage
-import gleam/dynamic/decode
+import albedo_wire/sessions as wire
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
 import gleam/http/response
-import gleam/json
 import gleam/option.{None, Some}
 import gleam/result
 import mist
@@ -42,7 +41,9 @@ fn envelope(
 ) -> response.Response(mist.ResponseData) {
   sdk_http_api.reply(
     200,
-    json.object([#("side_question", side_question.encode(exchange))]),
+    wire.encode_side_question_envelope(
+      wire.SideQuestionEnvelope(side_question.to_wire(exchange)),
+    ),
   )
 }
 
@@ -95,12 +96,9 @@ pub fn put(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use question <- result.try(sdk_http_api.body(
-      req,
-      ["question"],
-      decode.field("question", decode.string, decode.success),
-    ))
+    use wire.SideQuestionRequest(question:) <- result.try(
+      sdk_http_api.schema_body(req, wire.side_question_request_decoder()),
+    )
     use _ <- result.try(
       operations.validate_id(question_id, albedo_clock.system_ms())
       |> result.map_error(refusal.failure),
@@ -143,12 +141,9 @@ pub fn patch(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use dismissed <- result.try(sdk_http_api.body(
-      req,
-      ["dismissed"],
-      decode.field("dismissed", decode.bool, decode.success),
-    ))
+    use wire.SideQuestionPatchRequest(dismissed:) <- result.try(
+      sdk_http_api.schema_body(req, wire.side_question_patch_request_decoder()),
+    )
     use worker <- result.try(existing_worker(registry, id))
     session.dismiss_side_question(worker, question_id, dismissed)
     |> result.map(envelope)
@@ -163,7 +158,6 @@ pub fn cancel(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(sdk_http_api.empty_body(req))
     use worker <- result.try(existing_worker(registry, id))
     session.cancel_side_question(worker, question_id)

@@ -6,10 +6,10 @@ the project's glinter wrapper. The default profile in
 `apps/albedo/test/`, the [workspace packages](workspace-packages.md) under
 `packages/` and `extensions/`, and the Gleam tooling under `tools/lint/src/`,
 `tools/lint/test/`, and `tools/marmot/src/`, excluding each package's `build/`
-and the modules that [cli/tools/apigen](../cli/tools/apigen/README.md) generates
-under `packages/albedo_wire/src/albedo_wire/`, and promotes warnings to errors.
-The manual profiles exclude those same workspace `build/` directories and
-generated modules too. Fix generated code in the generator.
+and the generated [`albedo_wire` sources](../packages/albedo_wire/README.md)
+under `packages/albedo_wire/src/`. It promotes warnings to errors. The manual
+profiles exclude those same workspace `build/` directories and generated modules
+too. Fix generated code in the generator.
 [gleam.toml](../apps/albedo/gleam.toml) and the manual profiles
 ([glinter-review.toml](../test/manual/glinter-review.toml) and
 [glinter-all.toml](../test/manual/glinter-all.toml)) ignore the project's
@@ -758,10 +758,12 @@ over `index.paths_of`).
 - Encode daemon HTTP responses using generated
   [`albedo_wire`](../packages/albedo_wire/README.md) records and encoders as
   documented in [Change the HTTP API](../docs/contributing-api.md).
-- Audited legacy modules under `albedo/http/` are listed in `edges` while
-  migrating onto `albedo_wire`. `albedo-lint --check-allowlists` calls
-  `http_json_object.stale_edges` and fails if any listed module is unreadable,
-  cannot be parsed, is missing, or no longer references `json.object`.
+- The audited exceptions in `edges` cover signed cursors, input identity,
+  retained older input kinds, socket frames and replay of pre-encoded events.
+  Remove the entry when the module no longer needs it.
+  `albedo-lint --check-allowlists` calls `http_json_object.stale_edges` and
+  fails if any listed module is unreadable, cannot be parsed, is missing, or no
+  longer references `json.object`.
 - See
   [http_json_object_test.gleam](../tools/lint/test/albedo_lint/quality/http_json_object_test.gleam)
   for the rule tests.
@@ -997,6 +999,10 @@ enforces a strict downward DAG across workspace packages under `packages/*/src/`
 (`layout.is_source` and `layout.package_of` filtered to `packages/` over
 `index.paths_of`, excluding `apps/` and `extensions/`). It is an error in the
 default and review profiles and has zero exceptions.
+
+The rule looks up the package that defines each imported module. This keeps
+top-level modules such as `albedo_wire_schema` in `albedo_wire`'s tier. For an
+unresolved import, the first module path segment supplies the package name.
 
 Workspace packages are ordered into nine tiers (0 through 8). Same-package
 imports are allowed at every tier, and cross-package imports must go strictly

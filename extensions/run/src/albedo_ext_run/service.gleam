@@ -9,9 +9,14 @@ import albedo_sdk/extension
 import albedo_sdk/http_api as api
 import albedo_sdk/input
 import albedo_sdk/kernel
+import albedo_wire/common
+import albedo_wire/run as wire
+import albedo_wire_operations as ops
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bool
 import gleam/dict.{type Dict}
-import gleam/http.{Get, Post}
+import gleam/http.{Get}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -24,15 +29,9 @@ import gleam/uri
 import mist
 
 pub fn operation() -> client_api.Operation {
-  client_api.Operation(
-    ..client_api.operation_defaults(
-      "listJobs",
-      Get,
-      "/extensions/run/sessions/{session_id}/jobs",
-      200,
-    ),
-    path: [#("session_id", client_api.Session("/id"))],
-  )
+  client_api.Operation(..client_api.operation(ops.op_list_jobs), path: [
+    #("session_id", common.BindingSession("/id")),
+  ])
 }
 
 fn failure(error: command.StateError) -> api.Failure {
@@ -49,9 +48,6 @@ fn failure(error: command.StateError) -> api.Failure {
     command.Other(detail) -> api.Failure(503, "job_operation_failed", detail)
   }
 }
-
-/// The most output one page carries, the kernel's own preview bound.
-const page_limit = 65_536
 
 /// The longest quiet-cell code preview placed in a job page row's detail.
 const code_preview_limit = 400
@@ -72,15 +68,19 @@ pub fn dispatch(
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   let book = daemon.kernel_jobs
-  use parameters <- result.try(
-    api.parameters(req, case job_route(path) {
-      Ok(#(_, _, "output")) -> ["offset", "limit"]
-      _ -> []
-    }),
-  )
-  case req.method, path, job_route(path) {
-    Get, ["sessions", id, "jobs"], _ -> list_jobs(daemon, id)
-    Post, _, Ok(#(id, job, "stop")) -> {
+  let path = job_path(path)
+  let selected = api.route("run", req.method, path)
+  // Output query parameters were accepted even for a wrong verb, which
+  // gets a 405 after the query has been checked.
+  let query_route =
+    result.lazy_or(selected, fn() { api.route("run", Get, path) })
+  use parameters <- result.try(case query_route {
+    Ok(route) -> api.route_query(req, route)
+    Error(_) -> api.parameters(req, [])
+  })
+  case selected {
+    Ok(router.ListJobs(id)) -> list_jobs(daemon, id)
+    Ok(router.StopJob(id, job)) -> {
       use _ <- result.try(api.empty_body(req))
       use _ <- result.try(
         daemon.session_state(id).state(command.KernelStopJob(job))
@@ -98,9 +98,9 @@ pub fn dispatch(
               <> " was stopped</system-note>",
           ),
         )
-      Ok(api.reply(200, json.object([#("stopped", json.string(job))])))
+      Ok(api.reply(200, wire.encode_job_stop(wire.JobStop(job))))
     }
-    Get, ["sessions", id, "jobs", "recent"], _ -> {
+    Ok(router.ListRecentJobs(id)) -> {
       use attached <- result.try(attached_kernel(daemon, id))
       use jobs <- result.try(
         book.list(id, attached)
@@ -108,40 +108,30 @@ pub fn dispatch(
       )
       Ok(api.reply(
         200,
-        json.object([#("items", json.array(jobs, kernel.record_json))]),
+        wire.encode_job_record_collection(
+          wire.JobRecordCollection(list.map(jobs, kernel.wire_record)),
+        ),
       ))
     }
-    Get, _, Ok(#(id, job, "output")) -> {
-      use offset <- result.try(case list.key_find(parameters, "offset") {
-        Ok(_) ->
-          api.integer_parameter(parameters, "offset", 0, 9_007_199_254_740_991)
-          |> result.map(Some)
-        Error(_) -> Ok(None)
-      })
-      use limit <- result.try(api.integer_parameter(
+    Ok(router.ReadJobOutput(id, job)) -> {
+      use query <- result.try(api.decode_query_fields(
         parameters,
-        "limit",
-        16_384,
-        page_limit,
+        params.decode_read_job_output_query,
       ))
-      use _ <- result.try(case limit >= 4 {
-        True -> Ok(Nil)
-        False -> Error(api.invalid("a page holds at least four bytes"))
-      })
+      use <- bool.guard(
+        option.unwrap(query.offset, 0) > 9_007_199_254_740_991,
+        Error(api.invalid("query integer is outside its allowed range")),
+      )
       use attached <- result.try(attached_kernel(daemon, id))
       use page <- result.try(
-        book.read(id, attached, job, offset, limit)
+        book.read(id, attached, job, query.offset, query.limit)
         |> result.map_error(fn(error) { failure(refusal(error)) }),
       )
       Ok(api.reply(200, kernel.page_json(page)))
     }
-    _, ["sessions", _, "jobs"], _
-    | _, ["sessions", _, "jobs", "recent"], _
-    | _, _, Ok(#(_, _, "output"))
-    -> Ok(api.method_not_allowed([Get], "unsupported job method"))
-    _, _, Ok(#(_, _, "stop")) ->
-      Ok(api.method_not_allowed([Post], "unsupported job method"))
-    _, _, _ -> Error(api.Failure(404, "not_found", "job resource not found"))
+    Error(router.MethodNotAllowed(methods)) ->
+      Ok(api.allow(methods, "unsupported job method"))
+    _ -> Error(api.Failure(404, "not_found", "job resource not found"))
   }
 }
 
@@ -178,14 +168,16 @@ fn list_jobs(
         Error(_) -> dict.new()
       }
   }
+  let count =
+    option.lazy_unwrap(live_job_count, fn() {
+      list.count(jobs, fn(job) { job.parent_id == None })
+    })
   let observed =
-    json.object([
-      #(
-        "page",
-        descriptor(declared_actions, jobs, live_job_count, quiet_cells, now_ms),
-      ),
-      ..kernel.jobs_fields(jobs, live_job_count)
-    ])
+    wire.encode_job_collection(wire.JobCollection(
+      items: list.map(jobs, kernel.wire_job),
+      live_job_count: count,
+      page: descriptor(declared_actions, jobs, count, quiet_cells, now_ms),
+    ))
   Ok(api.reply(200, observed))
 }
 
@@ -263,16 +255,12 @@ fn code_preview(source: String) -> String {
 pub fn descriptor(
   declared_actions: client_api.Actions,
   jobs: List(kernel.Job),
-  live_job_count: Option(Int),
+  count: Int,
   quiet_cells: Dict(String, Option(String)),
   now_ms: Int,
-) -> json.Json {
-  let count =
-    option.lazy_unwrap(live_job_count, fn() {
-      list.count(jobs, fn(job) { job.parent_id == None })
-    })
+) -> common.PageDescriptor {
   let ordered = order_jobs(jobs)
-  client_api.page(client_api.Page(
+  client_api.page(
     title: "jobs",
     summary: case count {
       1 -> "1 background job running"
@@ -299,16 +287,16 @@ pub fn descriptor(
         "" -> ""
         s -> " · " <> s
       }
-      client_api.PageRow(
+      common.PageRow(
         id: job.id,
         text: api.scalar_prefix(prefix <> title <> pid <> elapsed_tag, 4096),
         badge: None,
-        tone: "active",
+        tone: common.PageRowToneActive,
         detail: Some(row_detail(job, pid, elapsed, ordered, quiet_cells, now_ms)),
         resource: json.null(),
       )
     }),
-  ))
+  )
 }
 
 fn row_detail(
@@ -395,35 +383,29 @@ fn actions(id: String) -> Result(client_api.Actions, String) {
       confirmation: Some("Stop this background job?"),
       fields: [],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "stopJob",
-          Post,
-          "/extensions/run/sessions/{session_id}/jobs/{job_id}/stop",
-          200,
-        ),
+        ..client_api.operation(ops.op_stop_job),
         path: [
-          #("session_id", client_api.Literal(json.string(id))),
-          #("job_id", client_api.Row("/id")),
+          #("session_id", common.BindingLiteral(json.string(id))),
+          #("job_id", common.BindingRow("/id")),
         ],
       ),
     ),
   ])
 }
 
-fn job_route(path: List(String)) -> Result(#(String, String, String), Nil) {
+/// Job ids may contain literal slashes. Decode each segment once, then
+/// present the whole id as one capture to the generated matcher.
+fn job_path(path: List(String)) -> List(String) {
   case path {
-    ["sessions", id, "jobs", ..rest] ->
-      case list.reverse(rest) {
-        [a, ..s] if { a == "stop" || a == "output" } && s != [] ->
-          Ok(#(
-            id,
-            list.reverse(s)
-              |> list.map(fn(x) { uri.percent_decode(x) |> result.unwrap(x) })
-              |> string.join("/"),
-            a,
-          ))
-        _ -> Error(Nil)
-      }
-    _ -> Error(Nil)
+    [root, id, collection, first, second, ..rest] -> {
+      let segments = [first, second, ..rest]
+      let #(parts, action) = list.split(segments, list.length(segments) - 1)
+      let job =
+        parts
+        |> list.map(fn(part) { uri.percent_decode(part) |> result.unwrap(part) })
+        |> string.join("/")
+      [root, id, collection, job, ..action]
+    }
+    _ -> path
   }
 }

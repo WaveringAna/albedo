@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalclient/clipboard"
@@ -1006,11 +1007,11 @@ func (m *ChatModel) openCommandTier(result *daemon.TierResult) {
 	}
 	m.tierOptions = []tierChoice{{Value: "default", Label: "default", Note: note}}
 	for _, tier := range result.Available {
-		m.tierOptions = append(m.tierOptions, tierChoice{Value: tier.ID, Label: tier.Label, Note: tier.Detail})
+		m.tierOptions = append(m.tierOptions, tierChoice{Value: tier.ID, Label: tier.Label, Note: chrome.Text(tier.Detail)})
 	}
 	chosen := result.Session
 	if m.Pending != nil && m.Pending.Tier != nil {
-		chosen = *m.Pending.Tier
+		chosen = daemon.PendingValue(*m.Pending.Tier)
 	}
 	if chosen == "" {
 		chosen = "default"
@@ -1052,7 +1053,7 @@ func (m *ChatModel) updateTransferStatus(question *transfer.Question) {
 
 // updateWorkspaceInput leaves shared display preferences unchanged until the
 // workspace saves them, while returning a patch for the requested changes.
-func (m *ChatModel) updateWorkspaceInput(msg tea.Msg) (tea.Cmd, bool, *daemon.UIPreferencesPatch) {
+func (m *ChatModel) updateWorkspaceInput(msg tea.Msg) (tea.Cmd, bool, *protocol.UISettingsPatch) {
 	beforePending, before := len(m.pendingUsers), m.Flags
 	next, cmd := m.Update(msg)
 	*m = next
@@ -1062,12 +1063,12 @@ func (m *ChatModel) updateWorkspaceInput(msg tea.Msg) (tea.Cmd, bool, *daemon.UI
 	}
 	draft := m.Flags
 	m.Flags = before
-	patch := daemon.UIPreferencesPatch{}
+	patch := protocol.UISettingsPatch{}
 	if draft.Thinking != before.Thinking {
-		patch.Thinking = &draft.Thinking
+		patch.Thinking = protocol.SetPatch(draft.Thinking)
 	}
 	if draft.Tools != before.Tools {
-		patch.Tools = &draft.Tools
+		patch.Tools = protocol.SetPatch(draft.Tools)
 	}
 	return cmd, submitted, &patch
 }
@@ -1535,7 +1536,7 @@ func (m *ChatModel) startSideQuestion(question, original string, cmds *[]tea.Cmd
 		m.AddError("A side question is still being sent.")
 		return
 	}
-	id, err := daemon.NewSideQuestionID()
+	id, err := daemon.NewID()
 	if err != nil {
 		m.TextArea.SetValue(original)
 		m.syncLayout()

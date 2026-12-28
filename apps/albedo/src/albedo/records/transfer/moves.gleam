@@ -34,6 +34,10 @@ import albedo_sdk/store
 import albedo_sdk/transfer.{type Occurrence, Occurrence}
 import albedo_sqlite/generated/sql/schema_sql
 import albedo_sqlite/schema
+import albedo_wire/sessions as wire_sessions
+import albedo_wire/transfers as wire_transfers
+import albedo_wire_http as http
+import albedo_wire_operations as ops
 import gleam/bit_array
 import gleam/bool
 import gleam/dict
@@ -48,7 +52,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
 import gleam/string
-import gleam/uri
 
 /// Where a move is: checking, exporting, copying and activating are driven
 /// here; at the checklist the target is live and finish is waited for.
@@ -204,21 +207,26 @@ pub fn moved(
   }
 }
 
-/// The `moved` and `move_pending` fields from already-fetched collection columns.
+/// The two parts of a session's transfer status.
+pub type MoveFields {
+  MoveFields(
+    moved: Option(wire_sessions.SessionMoved),
+    pending: Option(wire_sessions.SessionMovePending),
+  )
+}
+
+/// Use already-fetched collection columns for a session listing.
 pub fn moved_fields_from(
   moved_json: Option(String),
   pending: Option(#(String, String)),
-) -> List(#(String, json.Json)) {
+) -> MoveFields {
   let record =
     option.then(moved_json, fn(text) { parse_moved(text) |> option.from_result })
   encode_moved_fields(record, pending)
 }
 
 /// The `moved` and `move_pending` fields of a session's representation.
-pub fn moved_field(
-  ledger: store.Store,
-  session: String,
-) -> List(#(String, json.Json)) {
+pub fn moved_fields(ledger: store.Store, session: String) -> MoveFields {
   let record = moved(ledger, session) |> result.unwrap(None)
   let pending =
     store.reading(ledger, moves_sql.pending_checklist(
@@ -236,29 +244,23 @@ pub fn moved_field(
 fn encode_moved_fields(
   record: Option(Moved),
   pending: Option(#(String, String)),
-) -> List(#(String, json.Json)) {
-  [
-    #(
-      "moved",
-      json.nullable(record, fn(record) {
-        json.object([
-          #("host", json.string(record.host)),
-          #("workspace", json.string(record.workspace)),
-          #("transfer_id", json.string(record.transfer_id)),
-          #("at", json.string(albedo_clock.format_rfc3339(record.at))),
-        ])
-      }),
-    ),
-    #(
-      "move_pending",
-      json.nullable(pending, fn(pending) {
-        json.object([
-          #("transfer_id", json.string(pending.0)),
-          #("host", json.string(relays.target_host(pending.1))),
-        ])
-      }),
-    ),
-  ]
+) -> MoveFields {
+  MoveFields(
+    moved: option.map(record, fn(record) {
+      wire_sessions.SessionMoved(
+        host: record.host,
+        workspace: record.workspace,
+        transfer_id: record.transfer_id,
+        at: albedo_clock.format_rfc3339(record.at),
+      )
+    }),
+    pending: option.map(pending, fn(pending) {
+      wire_sessions.SessionMovePending(
+        transfer_id: pending.0,
+        host: relays.target_host(pending.1),
+      )
+    }),
+  )
 }
 
 /// What a moved session answers to new input.
@@ -351,67 +353,26 @@ fn binding_decoder() -> decode.Decoder(Binding) {
   decode.success(Binding(owner, found, status, error))
 }
 
-/// A binding as the API shows it; the ledger also keeps its owner, session
-/// and route on the target.
-fn binding_fields(binding: Binding) -> List(#(String, json.Json)) {
-  let found = binding.found
-  [
-    #("kind", json.string(transfer.kind_name(found.kind))),
-    #("id", json.string(found.id)),
-    #("label", json.string(found.label)),
-    #("detail", json.string(found.detail)),
-    #("old_url", json.nullable(found.old_url, json.string)),
-    #("new_url", json.nullable(found.new_url, json.string)),
-    #("status", json.string(binding_status_name(binding.status))),
-    #("error", json.nullable(binding.error, json.string)),
-  ]
-}
-
+/// The ledger retains the adapter owner, session and target route in
+/// addition to the fields that are visible on the checklist.
 fn stored_bindings(bindings: List(Binding)) -> String {
   json.array(bindings, fn(binding) {
+    let found = binding.found
     json.object([
       #("owner", json.string(binding.owner)),
-      #("session", json.string(binding.found.session)),
-      #("locate", json.nullable(binding.found.locate, json.string)),
-      ..binding_fields(binding)
+      #("session", json.string(found.session)),
+      #("locate", json.nullable(found.locate, json.string)),
+      #("kind", json.string(transfer.kind_name(found.kind))),
+      #("id", json.string(found.id)),
+      #("label", json.string(found.label)),
+      #("detail", json.string(found.detail)),
+      #("old_url", json.nullable(found.old_url, json.string)),
+      #("new_url", json.nullable(found.new_url, json.string)),
+      #("status", json.string(binding_status_name(binding.status))),
+      #("error", json.nullable(binding.error, json.string)),
     ])
   })
   |> json.to_string
-}
-
-pub fn encode(move: Move) -> json.Json {
-  json.object([
-    #("id", json.string(move.id)),
-    #("session_id", json.string(move.session)),
-    #("target", json.string(move.target)),
-    #("state", json.string(move_state_name(move.state))),
-    #("reason", json.nullable(move.reason, json.string)),
-    #(
-      "progress",
-      json.object([
-        #("bytes_done", json.int(move.bytes_done)),
-        #("bytes_total", json.int(move.bytes_total)),
-      ]),
-    ),
-    #(
-      "error",
-      json.nullable(move.error, fn(error) {
-        json.object([
-          #("code", json.string(error.code)),
-          #("detail", json.string(error.detail)),
-        ])
-      }),
-    ),
-    #("target_session_id", json.nullable(move.target_session, json.string)),
-    #("target_home", json.nullable(move.target_home, json.string)),
-    #("lost", json.array(move.lost, json.string)),
-    #(
-      "bindings",
-      json.array(move.bindings, fn(binding) {
-        json.object(binding_fields(binding))
-      }),
-    ),
-  ])
 }
 
 // ---- starting ---------------------------------------------------------------
@@ -977,11 +938,12 @@ fn stage(
   relays.ask(
     relay,
     relays.host_name(parsed),
-    "PUT",
-    imports(driver.id)
-      <> "?workspace="
-      <> uri.percent_encode(remote_path(parsed)),
-    manifest,
+    ops.op_stage_transfer,
+    [
+      transfer_id(driver.id),
+      http.Argument("query", "workspace", http.Scalar(remote_path(parsed))),
+    ],
+    http.Body("application/json", bit_array.from_string(manifest)),
     relays.call_ms,
     import_status(),
   )
@@ -1004,9 +966,9 @@ fn staged(
     relays.ask(
       relay,
       relays.target_host(move.target),
-      "GET",
-      imports(driver.id),
-      "",
+      ops.op_get_transfer_import,
+      [transfer_id(driver.id)],
+      http.Empty,
       relays.call_ms,
       import_status(),
     )
@@ -1065,20 +1027,19 @@ fn send(
       "segment " <> int.to_string(index) <> " ended early here",
     )),
   )
-  use answer <- result.try(relays.call(
+  use _ <- result.try(relays.ask(
     relay,
-    "PUT",
-    imports(driver.id)
-      <> "/segments/"
-      <> int.to_string(index)
-      <> "?offset="
-      <> int.to_string(offset),
-    "application/octet-stream",
-    chunk,
+    host,
+    ops.op_put_transfer_segment,
+    [
+      transfer_id(driver.id),
+      http.Argument("path", "index", http.Scalar(int.to_string(index))),
+      http.Argument("query", "offset", http.Scalar(int.to_string(offset))),
+    ],
+    http.Body("application/octet-stream", chunk),
     relays.call_ms,
+    import_status(),
   ))
-  use answer <- result.try(relays.speaking(host, answer))
-  use _ <- result.try(relays.answered(answer, import_status()))
   let done = done + size
   use _ <- result.try(
     store.writing(driver.ledger, moves_sql.send(
@@ -1109,23 +1070,31 @@ fn activate(
   )
   use family <- result.try(relatives(driver, sessions))
   let request =
-    transfers.ActivateRequest(
-      transfer.protocol,
-      wants,
-      move.profiles,
-      family,
-      unfit: sessions,
+    wire_transfers.TransferActivation(
+      protocol: transfer.protocol,
+      // Older targets skip this field inside the session but reject new
+      // top-level fields. Take every session even if its profile cannot run.
+      sessions: list.map(wants, fn(want) {
+        wire_transfers.TransferSessionProfile(
+          session_id: want.0,
+          profile: want.1,
+          model: want.2,
+          allow_unfit: Some(True),
+        )
+      }),
+      profiles: Some(dict.from_list(move.profiles)),
+      family: Some(family),
     )
-  use answer <- result.try(relays.call(
+  let op = ops.op_activate_transfer
+  use answer <- result.try(relays.exchange(
     relay,
-    "POST",
-    imports(driver.id) <> "/activate",
-    "application/json",
-    bit_array.from_string(transfers.encode_activate_request(request)),
+    host,
+    op,
+    [transfer_id(driver.id)],
+    http.json_body(wire_transfers.encode_transfer_activation(request)),
     relays.call_ms,
   ))
-  use answer <- result.try(relays.speaking(host, answer))
-  use status <- result.try(case relays.answered(answer, import_status()) {
+  use status <- result.try(case relays.answered(op, answer, import_status()) {
     // A segment that failed its check was dropped there: send it again.
     Error(relays.Refused(Refusal(code, detail)))
       if code == "segment_invalid" || code == "segment_incomplete"
@@ -1180,7 +1149,7 @@ fn activate(
 fn relatives(
   driver: Driver,
   sessions: List(String),
-) -> Result(transfers.Family, relays.Trouble) {
+) -> Result(wire_transfers.TransferFamily, relays.Trouble) {
   let moved = json.to_string(json.array(sessions, json.string))
   use found <- result.try(
     store.reading(driver.ledger, fn(connection) {
@@ -1189,18 +1158,30 @@ fn relatives(
     |> retried,
   )
   use origin <- result.try(transfer_files.identity(driver.home) |> retried)
-  let stubs =
-    list.map(found, fn(row) {
-      transfers.Stub(
-        row.session,
-        row.member,
-        row.relation,
-        option.lazy_unwrap(row.name, fn() {
+  use stubs <- result.map(
+    list.try_map(found, fn(row) {
+      use relation <- result.map(
+        wire_transfers.transfer_family_stubs_item_relation_from_string(
+          row.relation,
+        )
+        |> result.replace_error(
+          relays.Refused(Refusal(
+            "invalid_request",
+            "invalid stub relation: " <> row.relation,
+          )),
+        ),
+      )
+      wire_transfers.TransferFamilyStubsItem(
+        session_id: row.session,
+        member: row.member,
+        relation:,
+        name: option.lazy_unwrap(row.name, fn() {
           family.name_of(storage.host(driver.ledger), row.member)
         }),
       )
-    })
-  Ok(transfers.Family(origin, forwarding.hostname(), stubs))
+    }),
+  )
+  wire_transfers.TransferFamily(origin, forwarding.hostname(), stubs)
 }
 
 /// Keeps a collect call open to `target` while sessions here are related to
@@ -1243,9 +1224,9 @@ fn settled(
   use status <- result.try(relays.ask(
     relay,
     host,
-    "GET",
-    imports(driver.id),
-    "",
+    ops.op_get_transfer_import,
+    [transfer_id(driver.id)],
+    http.Empty,
     relays.call_ms,
     import_status(),
   ))
@@ -1319,8 +1300,8 @@ fn import_status() -> decode.Decoder(Status) {
   decode.success(Status(state, bytes, received, session, lost, error, intake))
 }
 
-fn imports(id: String) -> String {
-  "/transfers/" <> id <> "/import"
+fn transfer_id(id: String) -> http.Argument {
+  http.Argument("path", "transfer_id", http.Scalar(id))
 }
 
 fn set_state(driver: Driver, state: MoveState) -> Result(Step, relays.Trouble) {
@@ -1561,6 +1542,10 @@ fn report(
     occurrences(ledger, adapters, move.id, sessions) |> storage,
   )
   use <- bool.guard(found == [], Ok(Nil))
+  use records <- result.try(list.try_map(
+    list.take(found, 10_000),
+    wire_occurrence,
+  ))
   let unreachable = fn(why) {
     Refusal("target_unreachable", why <> "; finish again once it is back")
   }
@@ -1576,27 +1561,17 @@ fn report(
     }),
   )
   let body =
-    json.object([
-      #(
-        "occurrences",
-        json.array(list.take(found, 10_000), fn(occurrence) {
-          json.object([
-            #("kind", json.string(transfer.kind_name(occurrence.kind))),
-            #("origin", json.string(occurrence.origin)),
-            #("key", json.string(occurrence.key)),
-            #("detail", json.nullable(occurrence.detail, json.string)),
-          ])
-        }),
-      ),
-    ])
-    |> json.to_string
+    wire_transfers.TransferOccurrences(records)
+    |> wire_transfers.encode_transfer_occurrences
+    |> http.json_body
   let sent =
     relays.call_json(
       relay,
-      "POST",
-      imports(move.id) <> "/occurrences",
+      ops.op_record_transfer_occurrences,
+      [transfer_id(move.id)],
       body,
-      decode.field("recorded", decode.int, decode.success),
+      relays.call_ms,
+      wire_transfers.record_transfer_occurrences_response200_decoder(),
     )
   relays.close(relay)
   case sent {
@@ -1605,6 +1580,25 @@ fn report(
     Error(relays.Transport(why)) | Error(relays.Flaky(why)) ->
       Error(unreachable(why))
   }
+}
+
+fn wire_occurrence(
+  value: Occurrence,
+) -> Result(wire_transfers.TransferOccurrence, Refusal) {
+  let name = transfer.kind_name(value.kind)
+  use kind <- result.map(
+    wire_transfers.transfer_occurrence_kind_from_string(name)
+    |> result.replace_error(Refusal(
+      "invalid_request",
+      "invalid occurrence kind: " <> name,
+    )),
+  )
+  wire_transfers.TransferOccurrence(
+    kind:,
+    origin: value.origin,
+    key: value.key,
+    detail: Some(value.detail),
+  )
 }
 
 /// What the sessions ran here from their export on: schedules as they fired,
@@ -1722,7 +1716,7 @@ pub fn ask_moved(
         relays.reach(record.workspace, ssh.boot_wait_ms, relay_open_ms)
         |> result.map_error(relays.describe),
       )
-      let answer = relays.call_json(relay, "POST", path, body, decode.dynamic)
+      let answer = relays.post_extension(relay, path, body, decode.dynamic)
       relays.close(relay)
       answer |> result.map(Some) |> result.map_error(relays.describe)
     }

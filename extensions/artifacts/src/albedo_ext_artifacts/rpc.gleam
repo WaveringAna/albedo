@@ -4,6 +4,7 @@
 import albedo_ext_artifacts/frame
 import albedo_ext_artifacts/generated/sql/ledger_sql
 import albedo_ext_artifacts/ledger
+import albedo_ext_artifacts/service
 import albedo_ext_artifacts/waiting
 import albedo_sdk/host
 import albedo_sdk/rpc
@@ -176,14 +177,7 @@ fn rpc_save(
   })
   use #(artifact, created) <- result.try(ledger.save(store, save))
   waiting.changed(artifact.id)
-  context.invalidate(
-    [
-      "/extensions/artifacts/items/" <> artifact.id,
-      "/extensions/artifacts/items",
-    ],
-    [artifact.session],
-    True,
-  )
+  context.invalidate(service.item_urls(artifact.id), [artifact.session], True)
   Ok(
     json.object([
       #("artifact", summary(artifact)),

@@ -4,9 +4,9 @@
 
 import albedo_protect
 import albedo_sdk/host
-import albedo_sdk/http_api
 import albedo_sdk/rpc
 import albedo_sdk/storage
+import albedo_wire
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -192,7 +192,10 @@ pub fn route(hooks: List(Hook)) -> host.Route {
           args,
           ["call", "output", "started_ms", "finished_ms"],
           {
-            use call <- decode.field("call", http_api.object(call_keys, call))
+            use call <- decode.field(
+              "call",
+              albedo_wire.closed(call_keys, call),
+            )
             use output <- decode.field("output", decode.string)
             use started <- decode.field("started_ms", decode.int)
             use finished <- decode.field("finished_ms", decode.int)

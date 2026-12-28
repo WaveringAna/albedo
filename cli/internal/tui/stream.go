@@ -191,10 +191,10 @@ func (m *ChatModel) statusCmd() tea.Cmd {
 // has not been read yet. Only a usage event asks, so a failed read is tried
 // again at the next one rather than on every event.
 func (m *ChatModel) windowCmd() tea.Cmd {
-	if m.Usage == nil || m.windowModel != nil && *m.windowModel == m.Usage.Model {
+	if m.Usage == nil || m.windowModel != nil && *m.windowModel == chrome.Text(m.Usage.Model) {
 		return nil
 	}
-	client, ctx, id, generation, model := m.client, m.streamCtx, m.SessionID, m.Generation, m.Usage.Model
+	client, ctx, id, generation, model := m.client, m.streamCtx, m.SessionID, m.Generation, chrome.Text(m.Usage.Model)
 	return func() tea.Msg {
 		tokens, err := client.ContextWindow(ctx)
 		return ChatWindowMsg{SessionID: id, Generation: generation, Model: model, Tokens: tokens, Err: err}
@@ -206,11 +206,11 @@ func (m *ChatModel) cacheFadeCmd() tea.Cmd {
 	if m.Usage == nil {
 		return nil
 	}
-	now := time.Now().UnixMilli()
+	now := time.Now()
 	for _, step := range m.Usage.CacheFade {
-		if step.At > now {
+		if at, err := time.Parse(time.RFC3339, step.At); err == nil && at.After(now) {
 			id, generation, usage := m.SessionID, m.Generation, m.Usage
-			return tea.Tick(time.Duration(step.At-now)*time.Millisecond, func(time.Time) tea.Msg {
+			return tea.Tick(at.Sub(now), func(time.Time) tea.Msg {
 				return ChatCacheFadeMsg{SessionID: id, Generation: generation, Usage: usage}
 			})
 		}
@@ -1433,7 +1433,7 @@ func (m *ChatModel) sendCmd(handle *daemon.OperationHandle, prompt string, image
 		msg := ChatTurnSentMsg{SessionID: id, Generation: gen, Prompt: prompt, Images: images, Pastes: pastes, Continue: isCont, Handle: handle, OperationID: handle.ID()}
 		result, err := client.SubmitOperation(context.Background(), handle)
 		msg.Err = err
-		if err == nil && result != nil {
+		if err == nil {
 			msg.OK, msg.Queued, msg.AcceptanceOrder = result.OK, result.Queued, result.AcceptanceOrder
 		}
 		return msg

@@ -163,7 +163,7 @@ func formatUsage(u *daemon.Usage) string {
 	if u == nil {
 		return "—"
 	}
-	total := 0
+	total := int64(0)
 	if u.TotalTokens != nil {
 		total = *u.TotalTokens
 	}
@@ -171,7 +171,7 @@ func formatUsage(u *daemon.Usage) string {
 	if u.TokensPerSecond != nil && *u.TokensPerSecond > 0 {
 		rate = " · " + transcript.FormatRate(*u.TokensPerSecond)
 	}
-	return formatTokens(total) + " tokens" + rate
+	return formatTokens(int(total)) + " tokens" + rate
 }
 
 func formatTokens(val int) string {
@@ -207,10 +207,10 @@ func actionLabel(progress *daemon.ToolProgress, result *transcript.Entry) string
 	case progress.Phase == "generating":
 		return "generating " + progress.Name
 	case progress.Name == "python":
-		if progress.Title != "" {
-			return "running " + progress.Title
+		if title := chrome.Text(progress.Title); title != "" {
+			return "running " + title
 		}
-		if line := pythonSourceLine(progress.Code); line != "" {
+		if line := pythonSourceLine(progress.Preview); line != "" {
 			return "running " + line
 		}
 	}
@@ -231,10 +231,10 @@ func (m *ChatModel) renderProgress() string {
 	width := m.Renderer.TextWidth()
 	row := transcript.OneLine(m.toolLabel())
 	if progress := m.latestProgress(); progress != nil && progress.Phase == "generating" {
-		if progress.Title != "" {
-			row += " · " + transcript.OneLine(progress.Title)
-		} else if progress.Code != nil {
-			if text := transcript.OneLine(progress.Code.Text); text != "" {
+		if title := chrome.Text(progress.Title); title != "" {
+			row += " · " + transcript.OneLine(title)
+		} else if progress.Preview != nil {
+			if text := transcript.OneLine(progress.Preview.Text); text != "" {
 				row += " · "
 				if room := width - ansi.StringWidth(row); room >= 12 && ansi.StringWidth(text) > room {
 					text = ansi.TruncateLeft(text, ansi.StringWidth(text)-room+1, "…")
@@ -532,15 +532,15 @@ func (m *ChatModel) pendingLabel(names modelpicker.NameStyle, modelDefault, prof
 		return ""
 	}
 	var parts []string
-	if m.Pending.Model != "" {
-		parts = append(parts, m.Pending.Model)
+	if m.Pending.Model != nil {
+		parts = append(parts, m.Pending.Model.Model)
 		modelDefault, profile = "", ""
 	}
 	if m.Pending.Tier != nil {
-		parts = append(parts, *m.Pending.Tier)
+		parts = append(parts, daemon.PendingValue(*m.Pending.Tier))
 	}
 	if m.Pending.Effort != nil {
-		parts = append(parts, names.ReasoningValue(*m.Pending.Effort, modelDefault, profile))
+		parts = append(parts, names.ReasoningValue(daemon.PendingValue(*m.Pending.Effort), modelDefault, profile))
 	}
 	return " → " + strings.Join(parts, names.LevelJoin())
 }
@@ -1247,10 +1247,10 @@ func (m *ChatModel) contextStat() (full, short string) {
 	if usage != nil && usage.Spent != nil {
 		charge = chrome.DefaultStyles.Faint.Render(" · " + daemon.FormatCharge(usage.Spent.Usd))
 	}
-	if usage == nil || usage.Model != "" && m.Model != "" && usage.Model != m.Model {
+	if usage == nil || m.Model != "" && cmp.Or(chrome.Text(usage.Model), m.Model) != m.Model {
 		return chrome.DefaultStyles.Faint.Render("—/— cached") + charge, chrome.DefaultStyles.Faint.Render("—/—") + charge
 	}
-	count := func(n *int) string {
+	count := func(n *int64) string {
 		if n == nil || *n < 0 {
 			return "—"
 		}
@@ -1265,7 +1265,7 @@ func (m *ChatModel) contextStat() (full, short string) {
 		fullRatio, shortRatio = chrome.DefaultStyles.Muted.Render(sizeFull), chrome.DefaultStyles.Muted.Render(sizeShort)
 	}
 	share := ""
-	if total := contextTokens(usage); total != nil && m.window != nil && m.windowModel != nil && *m.windowModel == usage.Model {
+	if total := contextTokens(usage); total != nil && m.window != nil && m.windowModel != nil && *m.windowModel == chrome.Text(usage.Model) {
 		pct := int(math.Round(100 * float64(*total) / float64(*m.window)))
 		style := chrome.DefaultStyles.Faint
 		if pct >= 90 {
@@ -1284,7 +1284,7 @@ func sizeStat(size daemon.Size) (full, short string) {
 	var parts []string
 	if m := size.Measured; m != nil {
 		source := "reported"
-		if m.Counted {
+		if m.Source == daemon.SizeCounted {
 			source = "counted"
 		}
 		parts = append(parts, shortCount(m.Tokens)+" "+source)
@@ -1301,20 +1301,24 @@ func sizeStat(size daemon.Size) (full, short string) {
 
 // cachedNow is what a request would read from cache at now: the measured
 // count until the cache starts to fade, then each step it has reached.
-func cachedNow(u *daemon.Usage, now time.Time) *int {
+func cachedNow(u *daemon.Usage, now time.Time) *int64 {
 	cached := u.CachedPromptTokens
 	for _, step := range u.CacheFade {
-		if step.At > now.UnixMilli() {
+		at, err := time.Parse(time.RFC3339, step.At)
+		if err != nil {
+			continue
+		}
+		if at.After(now) {
 			break
 		}
-		cached = step.Cached
+		cached = step.CachedTokens
 	}
 	return cached
 }
 
 // contextTokens is what the context holds after a reply: the prompt and the
 // completion, when the provider did not report a total.
-func contextTokens(u *daemon.Usage) *int {
+func contextTokens(u *daemon.Usage) *int64 {
 	if u.TotalTokens != nil && *u.TotalTokens >= 0 {
 		return u.TotalTokens
 	}
@@ -1329,10 +1333,10 @@ func contextTokens(u *daemon.Usage) *int {
 }
 
 // shortCount keeps token counts to about three digits: 812, 4.2k, 392k, 1.2m.
-func shortCount(n int) string {
+func shortCount(n int64) string {
 	switch {
 	case n < 1_000:
-		return strconv.Itoa(n)
+		return strconv.FormatInt(n, 10)
 	case n < 10_000:
 		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/1_000), ".0") + "k"
 	case n < 999_500:

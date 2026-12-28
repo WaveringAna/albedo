@@ -9,6 +9,7 @@ import albedo_ext_paperclips/generated/sql/ledger_sql
 import albedo_sdk/sessions as session_facts
 import albedo_sdk/storage
 import albedo_sqlite
+import albedo_wire/paperclips as wire
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -19,30 +20,15 @@ import gleam/result
 import gleam/string
 import sqlight
 
-pub type Topic {
-  Harness
-  Workflow
-  Bug
-  User
-  Other
-}
-
-pub type Status {
-  Open
-  Acknowledged
-  Resolved
-  Dismissed
-}
-
 pub type Vent {
   Vent(
     id: Int,
     title: String,
-    topic: Topic,
+    topic: wire.PaperclipTopic,
     message: String,
     suggestion: String,
     reply: String,
-    status: Status,
+    status: wire.PaperclipStatus,
     session: Option(String),
     cwd: String,
     created_at: String,
@@ -66,13 +52,13 @@ pub type Store =
 /// The table the paperclips extension creates.
 pub const tables = ["paperclips"]
 
-/// Creates the table at install; the extension contributes its upgrades.
 fn vent_from_row(row: ledger_sql.VentRow) -> Result(Vent, String) {
   use topic <- result.try(
-    parse_topic(row.topic) |> result.replace_error("invalid stored topic"),
+    wire.paperclip_topic_from_string(row.topic)
+    |> result.replace_error("invalid stored topic"),
   )
   use status <- result.try(
-    parse_status(row.status)
+    wire.paperclip_status_from_string(row.status)
     |> result.replace_error("invalid stored status"),
   )
   Ok(Vent(
@@ -93,65 +79,15 @@ fn vent_from_row(row: ledger_sql.VentRow) -> Result(Vent, String) {
   ))
 }
 
-pub fn topic_name(topic: Topic) -> String {
-  case topic {
-    Harness -> "harness"
-    Workflow -> "workflow"
-    Bug -> "bug"
-    User -> "user"
-    Other -> "other"
-  }
-}
-
-pub fn parse_topic(name: String) -> Result(Topic, Error) {
-  case name {
-    "harness" -> Ok(Harness)
-    "workflow" -> Ok(Workflow)
-    "bug" -> Ok(Bug)
-    "user" -> Ok(User)
-    "other" -> Ok(Other)
-    _ ->
-      Error(Invalid(
-        "unknown vent topic "
-        <> name
-        <> "; use harness, workflow, bug, user, or other",
-      ))
-  }
-}
-
-pub fn status_name(status: Status) -> String {
-  case status {
-    Open -> "open"
-    Acknowledged -> "acknowledged"
-    Resolved -> "resolved"
-    Dismissed -> "dismissed"
-  }
-}
-
-fn parse_status(name: String) -> Result(Status, Error) {
-  case name {
-    "open" -> Ok(Open)
-    "acknowledged" -> Ok(Acknowledged)
-    "resolved" -> Ok(Resolved)
-    "dismissed" -> Ok(Dismissed)
-    _ ->
-      Error(Invalid(
-        "unknown vent status "
-        <> name
-        <> "; use open, acknowledged, resolved, or dismissed",
-      ))
-  }
-}
-
 pub fn to_json(vent: Vent) -> json.Json {
   json.object([
     #("id", json.int(vent.id)),
     #("title", json.string(vent.title)),
-    #("topic", json.string(topic_name(vent.topic))),
+    #("topic", wire.encode_paperclip_topic(vent.topic)),
     #("message", json.string(vent.message)),
     #("suggestion", json.string(vent.suggestion)),
     #("reply", json.string(vent.reply)),
-    #("status", json.string(status_name(vent.status))),
+    #("status", wire.encode_paperclip_status(vent.status)),
     #("session", json.nullable(vent.session, json.string)),
     #("cwd", json.string(vent.cwd)),
     #("created_at", json.string(vent.created_at)),
@@ -199,7 +135,7 @@ fn validate(
 pub fn create(
   store: Store,
   cwd: String,
-  topic: Topic,
+  topic: wire.PaperclipTopic,
   title: String,
   message: String,
   suggestion: String,
@@ -210,7 +146,7 @@ pub fn create(
     db: _,
     cwd: cwd,
     title: string.trim(title),
-    topic: topic_name(topic),
+    topic: wire.paperclip_topic_to_string(topic),
     message: message,
     suggestion: suggestion,
     session: session,
@@ -287,10 +223,13 @@ pub fn resolve(
   storage.query(store, fn(db) {
     use vent <- result.try(get_on(db, id))
     use _ <- result.try(case vent.status {
-      Open | Acknowledged -> Ok(Nil)
+      wire.PaperclipStatusOpen | wire.PaperclipStatusAcknowledged -> Ok(Nil)
       status ->
         Error(Invalid(
-          "vent #" <> int.to_string(id) <> " is already " <> status_name(status),
+          "vent #"
+          <> int.to_string(id)
+          <> " is already "
+          <> wire.paperclip_status_to_string(status),
         ))
     })
     ledger_sql.resolve(
@@ -339,7 +278,7 @@ pub fn patch(store: Store, candidate: Vent) -> Result(Vent, Error) {
       True ->
         ledger_sql.update_at_revision(
           db: db,
-          status: status_name(candidate.status),
+          status: wire.paperclip_status_to_string(candidate.status),
           reply: candidate.reply,
           resolution: candidate.resolution,
           id: candidate.id,

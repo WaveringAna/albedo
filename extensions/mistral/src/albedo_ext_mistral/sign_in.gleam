@@ -8,6 +8,7 @@
 
 import albedo_bytes/digest
 import albedo_clock
+import albedo_ext_mistral/generated/sign_in as wire
 import albedo_http/buffered
 import albedo_openai/catalog as model_catalog
 import albedo_sdk/http
@@ -55,52 +56,41 @@ pub fn device_start_at(
   let verifier = verifier(crypto.strong_random_bytes(64))
   use response <- result.try(post(
     api <> "/vibe/sign-in",
-    json.object([
-      #("code_challenge", json.string(challenge(verifier))),
-      #("code_challenge_method", json.string("S256")),
-    ]),
+    wire.encode_sign_in_request(
+      wire.SignInRequest(code_challenge: challenge(verifier)),
+    ),
     "Mistral sign-in",
   ))
-  let started = {
-    use process <- decode.field("process_id", nonempty_text())
-    use sign_in <- decode.field("sign_in_url", nonempty_text())
-    use poll <- decode.field("poll_url", nonempty_text())
-    use expires <- decode.optional_field("expires_at", "", lenient_text())
-    decode.success(#(process, sign_in, poll, expires))
-  }
-  use #(process, sign_in, poll_url, expires) <- result.try(
-    json.parse_bits(response, started)
+  use started <- result.try(
+    json.parse_bits(response, wire.sign_in_response_decoder())
     |> result.replace_error("Mistral sign-in returned an incomplete response."),
   )
   use <- bool.guard(
-    when: !under(sign_in, console) || !under(poll_url, api),
+    when: !under(started.sign_in_url, console) || !under(started.poll_url, api),
     return: Error("Mistral sign-in returned an unexpected URL."),
   )
   let deadline =
     expiry_deadline(
-      expires,
+      lenient_text(started.expires_at),
       albedo_clock.system_ms(),
       albedo_clock.monotonic_ms(),
     )
   Ok(
     #(
-      sign_in,
+      started.sign_in_url,
       "Sign in with your Mistral account and return here.",
       fn(progress) {
-        use token <- result.try(poll(poll_url, deadline, progress, 0))
+        use token <- result.try(poll(started.poll_url, deadline, progress, 0))
         use response <- result.try(post(
-          api <> "/vibe/sign-in/" <> process <> "/exchange",
-          json.object([
-            #("code_verifier", json.string(verifier)),
-            #("exchange_token", json.string(token)),
-          ]),
+          api <> "/vibe/sign-in/" <> started.process_id <> "/exchange",
+          wire.encode_sign_in_exchange_request(wire.SignInExchangeRequest(
+            code_verifier: verifier,
+            exchange_token: token,
+          )),
           "Mistral sign-in exchange",
         ))
-        json.parse_bits(response, {
-          use key <- decode.field("api_key", nonempty_text())
-          decode.success(key)
-        })
-        |> result.map(credential)
+        json.parse_bits(response, wire.sign_in_exchange_response_decoder())
+        |> result.map(fn(exchanged) { credential(exchanged.api_key) })
         |> result.replace_error("Mistral sign-in returned no API key.")
       },
     ),
@@ -123,14 +113,6 @@ fn post(
   case response {
     #(200, bytes) -> Ok(bytes)
     #(status, bytes) -> Error(http.failure(what, status, bytes))
-  }
-}
-
-fn nonempty_text() -> decode.Decoder(String) {
-  use text <- decode.then(decode.string)
-  case text {
-    "" -> decode.failure("nonempty string", "empty string")
-    _ -> decode.success(text)
   }
 }
 
@@ -177,25 +159,26 @@ fn poll(
 }
 
 fn parse_poll_status(bytes: BitArray) -> Result(Option(String), String) {
-  case json.parse_bits(bytes, status_decoder()) {
-    Ok(#("pending", _)) -> Ok(None)
-    Ok(#("completed", token)) if token != "" -> Ok(Some(token))
-    Ok(#("expired", _)) -> Error("Mistral sign-in expired.")
-    Ok(#("denied", _)) -> Error("Mistral sign-in was denied.")
-    Ok(#("error", "")) -> Error("Mistral sign-in failed.")
-    Ok(#("error", message)) -> Error("Mistral sign-in failed: " <> message)
-    _ -> Error("Mistral sign-in returned an unknown state.")
+  case json.parse_bits(bytes, wire.poll_status_response_decoder()) {
+    Ok(status) ->
+      case status.status {
+        "pending" -> Ok(None)
+        "completed" ->
+          case lenient_text(status.exchange_token) {
+            "" -> Error("Mistral sign-in returned an unknown state.")
+            token -> Ok(Some(token))
+          }
+        "expired" -> Error("Mistral sign-in expired.")
+        "denied" -> Error("Mistral sign-in was denied.")
+        "error" ->
+          case lenient_text(status.message) {
+            "" -> Error("Mistral sign-in failed.")
+            message -> Error("Mistral sign-in failed: " <> message)
+          }
+        _ -> Error("Mistral sign-in returned an unknown state.")
+      }
+    Error(_) -> Error("Mistral sign-in returned an unknown state.")
   }
-}
-
-fn status_decoder() -> decode.Decoder(#(String, String)) {
-  use status <- decode.field("status", decode.string)
-  let field = case status {
-    "completed" -> "exchange_token"
-    _ -> "message"
-  }
-  use detail <- decode.optional_field(field, "", lenient_text())
-  decode.success(#(status, detail))
 }
 
 /// The PKCE verifier for `bytes`: unpadded URL-safe base64.
@@ -243,8 +226,12 @@ pub fn credential(key: String) -> Dict(String, Dynamic) {
   ])
 }
 
-fn lenient_text() -> decode.Decoder(String) {
-  decode.one_of(decode.string, [decode.success("")])
+fn lenient_text(value: Option(Dynamic)) -> String {
+  value
+  |> option.then(fn(raw) {
+    decode.run(raw, decode.string) |> option.from_result
+  })
+  |> option.unwrap("")
 }
 
 fn unreachable(url: String) -> String {

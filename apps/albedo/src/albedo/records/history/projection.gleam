@@ -12,6 +12,9 @@ import albedo_sdk/letter as mail_value
 import albedo_sdk/message_content as events
 import albedo_sdk/skills/catalog as skills
 import albedo_sdk/transcript
+import albedo_wire/sessions as wire
+import albedo_wire_router as router
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -23,9 +26,9 @@ import gleam/string
 
 pub type Part {
   Text(field: String, text: String)
-  Value(field: String, value: json.Json)
+  Document(field: String, value: json.Json)
   Image(field: String, image: types.Image)
-  Trace(field: String, trace: json.Json)
+  Trace(field: String, trace: Dynamic)
   Reference(field: String, entry_id: String, bytes: Int)
 }
 
@@ -139,7 +142,12 @@ pub fn shell_entry(
     None,
     None,
     timestamp,
-    [Value("shell_command", shell_commands.encode(command))],
+    [
+      Document(
+        "shell_command",
+        wire.encode_shell_command(shell_commands.to_wire(command)),
+      ),
+    ],
     None,
     None,
     None,
@@ -158,7 +166,7 @@ fn project_row(
   source: transcript.SourcedEntry,
   ownership: source_pages.TranscriptOwnership,
   tools: List(source_pages.ToolAssociation),
-  traces: List(#(String, json.Json)),
+  traces: List(#(String, Dynamic)),
   answered: Set(String),
 ) -> List(Entry) {
   let item = source.entry
@@ -171,7 +179,7 @@ fn project_row(
         "image_fit",
         [
           Text("text", fit.note),
-          Value("source_image", json.string(fit.source)),
+          Document("source_image", json.string(fit.source)),
           Image("image", fit.image),
         ],
         None,
@@ -252,7 +260,7 @@ fn entry_builder(
   fn(suffix, kind, parts, checkpoint, tool) {
     let turn_type = turn_type(ownership)
     let parts = case kind == "assistant" && ownership.speaker != "albedo" {
-      True -> [Value("speaker", json.string(ownership.speaker)), ..parts]
+      True -> [Document("speaker", json.string(ownership.speaker)), ..parts]
       False -> parts
     }
     Entry(
@@ -290,7 +298,7 @@ fn entry_builder(
 fn project_tool_result(
   source: transcript.SourcedEntry,
   tools: List(source_pages.ToolAssociation),
-  traces: List(#(String, json.Json)),
+  traces: List(#(String, Dynamic)),
   call_id: String,
   text: String,
   images: List(types.Image),
@@ -316,7 +324,7 @@ fn project_tool_result(
     |> option.from_result
   let arguments = tool_argument_parts(association)
   let parts =
-    [Value("result", json.string(text)), ..arguments]
+    [Document("result", json.string(text)), ..arguments]
     |> list.append(
       list.index_map(images, fn(image, index) {
         Image("image-" <> int.to_string(index), image)
@@ -374,7 +382,12 @@ fn project_replay(
               ..entry(
                 "-call-" <> int.to_string(index),
                 "tool",
-                [Value("arguments", transcript.argument_json(call.arguments))],
+                [
+                  Document(
+                    "arguments",
+                    transcript.argument_json(call.arguments),
+                  ),
+                ],
                 Some(id),
                 Some(call),
               ),
@@ -408,14 +421,14 @@ fn project_user_row(
     None -> []
     Some(#(kind, shown, origin)) -> {
       let metadata = case origin {
-        Some(origin) -> [Value("origin", json.string(origin))]
+        Some(origin) -> [Document("origin", json.string(origin))]
         None -> []
       }
       // a user's slash activation reads as its command; the prompt
       // it submitted names the skill it loaded
       let metadata = case kind, ownership.kind {
         "user", Some(transcript.Activation(_, load)) -> [
-          Value("skill", skills.load_json(load)),
+          Document("skill", skills.load_json(load)),
           ..metadata
         ]
         _, _ -> metadata
@@ -444,7 +457,7 @@ fn tool_argument_parts(
     Some(tool) ->
       case tool.arguments {
         Some(arguments) -> [
-          Value("arguments", transcript.argument_json(arguments)),
+          Document("arguments", transcript.argument_json(arguments)),
         ]
         None -> [
           Reference(
@@ -506,83 +519,71 @@ fn user_view(
   }
 }
 
-pub fn encode(session_id: String, entry: Entry, byte_budget: Int) -> json.Json {
+pub fn to_wire(
+  session_id: String,
+  entry: Entry,
+  byte_budget: Int,
+) -> Result(wire.HistoryEntry, String) {
+  use kind <- result.try(
+    wire.history_entry_kind_from_string(entry.kind)
+    |> result.replace_error("unknown history entry kind"),
+  )
+  use turn_type <- result.try(
+    wire.history_entry_turn_type_from_string(entry.turn_type)
+    |> result.replace_error("unknown history turn type"),
+  )
   let content =
-    list.map(entry.parts, encode_part(
+    list.map(entry.parts, content_part(
       session_id,
       entry.id,
       _,
       byte_budget / int.max(1, list.length(entry.parts)),
     ))
-  let complete = list.all(content, fn(part) { part.1 })
-  json.object([
-    #("id", json.string(entry.id)),
-    #("position", json.int(entry.position)),
-    #("kind", json.string(entry.kind)),
-    #("turn_type", json.string(entry.turn_type)),
-    #("mail", json.nullable(entry.letter, mail_metadata)),
-    #("turn_id", json.nullable(entry.turn_id, json.string)),
-    #("input_id", json.nullable(entry.input_id, json.string)),
-    #(
-      "created_at",
-      json.nullable(entry.timestamp, fn(at) {
-        json.string(albedo_clock.format_rfc3339(at))
+  Ok(
+    wire.HistoryEntry(
+      id: entry.id,
+      position: entry.position,
+      kind:,
+      turn_type: Some(turn_type),
+      mail: Some(option.then(entry.letter, mail_metadata)),
+      turn_id: entry.turn_id,
+      input_id: entry.input_id,
+      created_at: option.map(entry.timestamp, albedo_clock.format_rfc3339),
+      content: list.map(content, fn(part) { part.0 }),
+      checkpoint_id: entry.checkpoint,
+      content_complete: list.all(content, fn(part) { part.1 }),
+      tool: option.map(entry.tool, fn(call) {
+        wire.HistoryEntryTool(
+          name: call.name,
+          status: case entry.tool_status {
+            ToolRunning -> wire.HistoryEntryToolStatusRunning
+            ToolCompleted -> wire.HistoryEntryToolStatusCompleted
+            ToolFailed -> wire.HistoryEntryToolStatusFailed
+          },
+          started_at: Some(option.map(
+            entry.tool_started_at,
+            albedo_clock.format_rfc3339,
+          )),
+          tool_call_id: call.id,
+          progress_call_id: entry.progress_call_id,
+          title: Some(option.or(entry.tool_title, progress.call_title(call))),
+        )
       }),
-    ),
-    #("content", json.array(content, fn(part) { part.0 })),
-    #("checkpoint_id", json.nullable(entry.checkpoint, json.string)),
-    #("content_complete", json.bool(complete)),
-    #(
-      "tool",
-      json.nullable(entry.tool, fn(call) {
-        json.object([
-          #("name", json.string(call.name)),
-          #(
-            "status",
-            json.string(case entry.tool_status {
-              ToolRunning -> "running"
-              ToolCompleted -> "completed"
-              ToolFailed -> "failed"
-            }),
-          ),
-          #(
-            "started_at",
-            json.nullable(entry.tool_started_at, fn(at) {
-              json.string(albedo_clock.format_rfc3339(at))
-            }),
-          ),
-          #("tool_call_id", json.string(call.id)),
-          #(
-            "progress_call_id",
-            json.nullable(entry.progress_call_id, json.string),
-          ),
-          #(
-            "title",
-            json.nullable(
-              option.or(entry.tool_title, progress.call_title(call)),
-              json.string,
-            ),
-          ),
-        ])
+      thinking_duration_ms: Some(entry.thinking_ms),
+      phase: option.then(entry.phase, fn(phase) {
+        wire.history_entry_phase_from_string(phase) |> option.from_result
       }),
+      files: case entry.files {
+        [] -> None
+        files ->
+          Some(
+            list.map(files, fn(file) {
+              wire.FileAttachment(name: file.name, size: file.bytes)
+            }),
+          )
+      },
     ),
-    #("thinking_duration_ms", json.nullable(entry.thinking_ms, json.int)),
-    #("phase", json.nullable(entry.phase, json.string)),
-    ..case entry.files {
-      [] -> []
-      files -> [
-        #(
-          "files",
-          json.array(files, fn(file) {
-            json.object([
-              #("name", json.string(file.name)),
-              #("size", json.int(file.bytes)),
-            ])
-          }),
-        ),
-      ]
-    }
-  ])
+  )
 }
 
 fn reference(
@@ -590,196 +591,148 @@ fn reference(
   id: String,
   field: String,
   bytes: Int,
-) -> json.Json {
-  json.object([
-    #(
-      "url",
-      json.string(
-        "/sessions/"
-        <> session
-        <> "/history/content?entries="
+) -> #(wire.HistoryEntryContentItem, Bool) {
+  let link =
+    wire.ContentReference(
+      url: router.path(router.GetHistoryContentBatch(session))
+        <> "?entries="
         <> id
         <> ":"
         <> field,
-      ),
-    ),
-    #("field", json.string(field)),
-    #("bytes", json.int(bytes)),
-  ])
+      field:,
+      bytes:,
+    )
+  #(wire.HistoryEntryContentItemReference(wire.ReferenceContent(link)), False)
 }
 
-fn encode_part(
+fn content_part(
   session: String,
   id: String,
   part: Part,
   budget: Int,
-) -> #(json.Json, Bool) {
+) -> #(wire.HistoryEntryContentItem, Bool) {
   case part {
-    Reference(field, _, bytes) -> #(
-      json.object([
-        #("kind", json.string("reference")),
-        #("reference", reference(session, id, field, bytes)),
-      ]),
-      False,
-    )
-    Text(field, text) -> encode_text_part(session, id, field, text, budget)
-    Value(field, value) -> {
+    Reference(field, _, bytes) -> reference(session, id, field, bytes)
+    Text(field, text) -> {
+      let bytes = string.code_unit_size(text)
+      // Escaping cannot shorten UTF-8. Avoid copying an oversized body
+      // merely to decide that the client must fetch its reference.
+      case
+        bytes > budget || sdk_http_api.encoded_size(json.string(text)) > budget
+      {
+        True -> reference(session, id, field, bytes)
+        False -> #(
+          wire.HistoryEntryContentItemText(wire.TextContent(text)),
+          True,
+        )
+      }
+    }
+    Document(field, value) -> {
+      // Count the exact JSON the content endpoint serves.
       let bytes = sdk_http_api.encoded_size(value)
       case bytes <= budget {
         True -> #(
-          json.object([
-            #("kind", json.string("json")),
-            #("field", json.string(field)),
-            #("value", value),
-          ]),
+          wire.HistoryEntryContentItemJson(wire.JSONContent(field, value)),
           True,
         )
-        False -> #(
-          json.object([
-            #("kind", json.string("reference")),
-            #("reference", reference(session, id, field, bytes)),
-          ]),
-          False,
-        )
+        False -> reference(session, id, field, bytes)
       }
     }
-    Trace(field, value) -> {
-      let bytes = sdk_http_api.encoded_size(value)
-      case bytes <= budget {
-        True -> #(
-          json.object([#("kind", json.string("trace")), #("trace", value)]),
-          True,
-        )
-        False -> #(
-          json.object([
-            #("kind", json.string("reference")),
-            #("reference", reference(session, id, field, bytes)),
-          ]),
-          False,
-        )
-      }
-    }
-    Image(field, image) -> {
-      let #(mime, width, height, bytes) = types.image_meta(image)
-      let version = case types.image_data(image) {
-        types.StoredData(hash:, ..) -> "?v=" <> hash
-        types.InlineData(_) | types.HeldData(_) -> ""
-      }
-      #(
-        json.object([
-          #("kind", json.string("image")),
-          #(
-            "image",
-            json.object([
-              #("mime_type", json.string(mime)),
-              #("width", json.int(width)),
-              #("height", json.int(height)),
-              #("original_bytes", json.int(bytes)),
-              #(
-                "reference",
-                json.object([
-                  #(
-                    "url",
-                    json.string(
-                      "/sessions/"
-                      <> session
-                      <> "/history/"
-                      <> id
-                      <> "/"
-                      <> field
-                      <> version,
-                    ),
-                  ),
-                  #("field", json.string(field)),
-                  #("bytes", json.int(bytes)),
-                ]),
-              ),
-            ]),
-          ),
-        ]),
-        False,
-      )
-    }
+    Trace(field, value) -> trace_part(session, id, field, value, budget)
+    Image(field, image) -> image_part(session, id, field, image)
   }
 }
 
-fn encode_text_part(
+fn trace_part(
   session: String,
   id: String,
   field: String,
-  text: String,
+  value: Dynamic,
   budget: Int,
-) -> #(json.Json, Bool) {
-  let bytes = string.code_unit_size(text)
-  // Escaping cannot shorten UTF-8. An oversized body needs no encoded
-  // copy merely to decide that the client must fetch its reference.
-  let value = case bytes > budget {
-    True -> None
-    False -> {
-      let value = json.string(text)
-      case sdk_http_api.encoded_size(value) <= budget {
-        True -> Some(value)
-        False -> None
+) -> #(wire.HistoryEntryContentItem, Bool) {
+  let bytes = sdk_http_api.encoded_size(types.encode_value(value))
+  case bytes <= budget {
+    False -> reference(session, id, field, bytes)
+    True ->
+      case decode.run(value, wire.tool_trace_decoder()) {
+        Ok(trace) -> #(
+          wire.HistoryEntryContentItemTrace(wire.TraceContent(trace)),
+          True,
+        )
+        // An older journal may lack fields required by today's trace.
+        // Its exact value is still available through the content read.
+        Error(_) -> reference(session, id, field, bytes)
       }
-    }
-  }
-  case value {
-    Some(value) -> #(
-      json.object([
-        #("kind", json.string("text")),
-        #("text", value),
-      ]),
-      True,
-    )
-    None -> #(
-      json.object([
-        #("kind", json.string("reference")),
-        #("reference", reference(session, id, field, bytes)),
-      ]),
-      False,
-    )
   }
 }
 
-pub fn checkpoint(entry: Entry) -> Option(json.Json) {
+fn image_part(
+  session: String,
+  id: String,
+  field: String,
+  image: types.Image,
+) -> #(wire.HistoryEntryContentItem, Bool) {
+  let #(mime, width, height, bytes) = types.image_meta(image)
+  let version = case types.image_data(image) {
+    types.StoredData(hash:, ..) -> "?v=" <> hash
+    types.InlineData(_) | types.HeldData(_) -> ""
+  }
+  let metadata =
+    wire.ImageMetadata(
+      mime_type: mime,
+      width:,
+      height:,
+      original_bytes: bytes,
+      reference: wire.ContentReference(
+        url: router.path(router.GetHistoryImage(session, id, field)) <> version,
+        field:,
+        bytes:,
+      ),
+    )
+  #(wire.HistoryEntryContentItemImage(wire.ImageContent(metadata)), False)
+}
+
+pub fn checkpoint(entry: Entry) -> Option(wire.Checkpoint) {
   use _ <- option.then(case entry.kind {
     "user" -> Some(Nil)
     _ -> None
   })
-  option.map(entry.checkpoint, fn(checkpoint) {
-    let text =
-      list.find_map(entry.parts, fn(part) {
-        case part {
-          Text(_, text) -> Ok(text)
-          _ -> Error(Nil)
-        }
-      })
-      |> result.unwrap("")
-    let title = sdk_http_api.scalar_prefix(text, 4096)
-    json.object([
-      #("position", json.int(entry.position)),
-      #("checkpoint_id", json.string(checkpoint)),
-      #("title", json.string(title)),
-      #("turn_type", json.string(entry.turn_type)),
-      #(
-        "preview",
-        json.object([
-          #("text", json.string(sdk_http_api.scalar_prefix(text, 256))),
-          #("transcript_count", json.int(1)),
-          #("truncated", json.bool(scalars.length(text) > 256)),
-        ]),
-      ),
-    ])
-  })
+  use turn_type <- option.then(
+    wire.checkpoint_turn_type_from_string(entry.turn_type) |> option.from_result,
+  )
+  use checkpoint <- option.map(entry.checkpoint)
+  let text =
+    list.find_map(entry.parts, fn(part) {
+      case part {
+        Text(_, text) -> Ok(text)
+        _ -> Error(Nil)
+      }
+    })
+    |> result.unwrap("")
+  wire.Checkpoint(
+    position: entry.position,
+    checkpoint_id: checkpoint,
+    title: sdk_http_api.scalar_prefix(text, 4096),
+    turn_type:,
+    preview: wire.Preview(
+      text: sdk_http_api.scalar_prefix(text, 256),
+      transcript_count: 1,
+      truncated: scalars.length(text) > 256,
+    ),
+  )
 }
 
-fn mail_metadata(letter: mail_value.Letter) -> json.Json {
-  json.object([
-    #("mail_id", json.string(letter.id)),
-    #("sender_session_id", json.nullable(letter.sender, json.string)),
-    #("sender_label", json.string(letter.sender_name)),
-    #("kind", json.string(mail_value.kind_name(letter.kind))),
-    #("external", json.bool(mail_value.is_external(letter.kind))),
-    #("answer", json.bool(mail_value.is_answer(letter.kind))),
-  ])
+fn mail_metadata(letter: mail_value.Letter) -> Option(wire.HistoryMail) {
+  use kind <- option.map(
+    wire.history_mail_kind_from_string(mail_value.kind_name(letter.kind))
+    |> option.from_result,
+  )
+  wire.HistoryMail(
+    mail_id: letter.id,
+    sender_session_id: letter.sender,
+    sender_label: letter.sender_name,
+    kind:,
+    external: mail_value.is_external(letter.kind),
+    answer: mail_value.is_answer(letter.kind),
+  )
 }

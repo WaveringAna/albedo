@@ -3,7 +3,6 @@ import {
   apiClient,
   observeSettingsRevisions,
   onCatalogInvalidated,
-  requestRaw,
   unwrap,
   type Page,
 } from './client';
@@ -219,26 +218,30 @@ export function defaultsForPersona(
 }
 
 export async function personas(workspace: string): Promise<Persona[]> {
-  const { data } = await requestRaw<{ items: Persona[] }>(
-    'GET',
-    '/extensions/personas/items',
-    { query: { workspace } },
-  );
-  return data.items;
+  return unwrap(
+    await apiClient.GET('/extensions/personas/items', {
+      params: { query: { workspace } },
+    }),
+  ).items;
 }
 
 export async function personaWithEtag(
   workspace: string,
   id: string,
 ): Promise<{ value: PersonaDetail; etag: string }> {
-  const { data, response } = await requestRaw<PersonaDetail>(
-    'GET',
-    `/extensions/personas/items/${encodeURIComponent(id)}`,
-    { query: { workspace } },
+  const result = await apiClient.GET(
+    '/extensions/personas/items/{persona_id}',
+    { params: { path: { persona_id: id }, query: { workspace } } },
   );
-  const etag = response.headers.get('etag');
+  const value = unwrap(result);
+  const etag = result.response.headers.get('etag');
   if (!etag) throw new Error('Persona response did not include an ETag');
-  return { value: data, etag };
+  return { value, etag };
+}
+
+/** Replaces the revision `etag` names, or creates when there is none. */
+function ifRevision(etag?: string) {
+  return etag ? { 'If-Match': etag } : { 'If-None-Match': '*' as const };
 }
 
 export async function savePersona(
@@ -247,15 +250,12 @@ export async function savePersona(
   payload: Omit<PersonaWrite, 'workspace'>,
   etag?: string,
 ): Promise<PersonaDetail> {
-  const { data } = await requestRaw<PersonaDetail>(
-    'PUT',
-    `/extensions/personas/items/${encodeURIComponent(id)}`,
-    {
+  return unwrap(
+    await apiClient.PUT('/extensions/personas/items/{persona_id}', {
+      params: { path: { persona_id: id }, header: ifRevision(etag) },
       body: { ...payload, workspace },
-      headers: etag ? { 'if-match': etag } : { 'if-none-match': '*' },
-    },
+    }),
   );
-  return data;
 }
 
 export async function previewPersona(
@@ -263,27 +263,26 @@ export async function previewPersona(
   id: string,
   payload: Omit<PersonaWrite, 'workspace'>,
   etag?: string,
-): Promise<{ instructions: string }> {
-  const { data } = await requestRaw<{ instructions: string }>(
-    'POST',
-    `/extensions/personas/items/${encodeURIComponent(id)}/preview`,
-    {
+): Promise<components['schemas']['PersonaPreview']> {
+  return unwrap(
+    await apiClient.POST('/extensions/personas/items/{persona_id}/preview', {
+      params: {
+        path: { persona_id: id },
+        header: etag ? { 'If-Match': etag } : {},
+      },
       body: { ...payload, workspace },
-      headers: etag ? { 'if-match': etag } : undefined,
-    },
+    }),
   );
-  return data;
 }
 
 export async function reloadPersonas(
   workspace: string,
 ): Promise<PersonaReloadResult> {
-  const { data } = await requestRaw<PersonaReloadResult>(
-    'POST',
-    '/extensions/personas/reload',
-    { body: { workspace } },
+  return unwrap(
+    await apiClient.POST('/extensions/personas/reload', {
+      body: { workspace },
+    }),
   );
-  return data;
 }
 
 export async function importPersona(
@@ -291,27 +290,23 @@ export async function importPersona(
   path: string,
   etag?: string,
 ): Promise<PersonaDetail> {
-  const { data } = await requestRaw<PersonaDetail>(
-    'POST',
-    '/extensions/personas/import',
-    {
+  return unwrap(
+    await apiClient.POST('/extensions/personas/import', {
+      params: { header: ifRevision(etag) },
       body: { workspace, path },
-      headers: etag ? { 'if-match': etag } : { 'if-none-match': '*' },
-    },
+    }),
   );
-  return data;
 }
 
 export async function exportPersona(
   workspace: string,
   id: string,
 ): Promise<components['schemas']['PersonaExport']> {
-  const { data } = await requestRaw<components['schemas']['PersonaExport']>(
-    'GET',
-    `/extensions/personas/items/${encodeURIComponent(id)}/export`,
-    { query: { workspace } },
+  return unwrap(
+    await apiClient.GET('/extensions/personas/items/{persona_id}/export', {
+      params: { path: { persona_id: id }, query: { workspace } },
+    }),
   );
-  return data;
 }
 
 export async function archivePersona(
@@ -319,12 +314,13 @@ export async function archivePersona(
   id: string,
   etag: string,
 ): Promise<void> {
-  await requestRaw<void>(
-    'DELETE',
-    `/extensions/personas/items/${encodeURIComponent(id)}`,
-    {
-      query: { workspace },
-      headers: { 'if-match': etag },
-    },
+  unwrap(
+    await apiClient.DELETE('/extensions/personas/items/{persona_id}', {
+      params: {
+        path: { persona_id: id },
+        query: { workspace },
+        header: { 'If-Match': etag },
+      },
+    }),
   );
 }

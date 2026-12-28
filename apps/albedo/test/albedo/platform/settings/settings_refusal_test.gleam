@@ -267,7 +267,7 @@ pub fn live_output_reads_capped_until_chosen_test() -> Nil {
     let assert Ok(settings.GroupSnapshot(value, _)) =
       settings.observe_group(home, "ui", [], None, fn(_) { True })
     let assert Ok(mode) =
-      json.parse(value, decode.at(["live_output"], decode.string))
+      decode.run(value, decode.at(["live_output"], decode.string))
     mode
   }
   mode() |> should.equal("capped")
@@ -290,14 +290,14 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
   created |> should.be_ok
   let assert Ok(settings.GroupSnapshot(value, Some(next_etag))) =
     settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
-  json.parse(
+  decode.run(
     value,
     decode.at(["definitions", "sock", "transport"], decode.string),
   )
   |> should.equal(Ok("socket"))
-  json.parse(value, decode.at(["definitions", "sock", "socket"], decode.string))
+  decode.run(value, decode.at(["definitions", "sock", "socket"], decode.string))
   |> should.equal(Ok("/tmp/mcp.sock"))
-  json.parse(value, decode.at(["definitions", "sock", "channel"], decode.bool))
+  decode.run(value, decode.at(["definitions", "sock", "channel"], decode.bool))
   |> should.equal(Ok(True))
 
   patch(
@@ -309,7 +309,7 @@ pub fn socket_servers_round_trip_and_switch_transports_test() -> Nil {
   |> should.be_ok
   let assert Ok(settings.GroupSnapshot(value, Some(next_etag))) =
     settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
-  json.parse(value, decode.at(["definitions", "sock", "enabled"], decode.bool))
+  decode.run(value, decode.at(["definitions", "sock", "enabled"], decode.bool))
   |> should.equal(Ok(False))
 
   let assert Ok(_) =
@@ -394,7 +394,7 @@ pub fn a_server_without_a_ceiling_keeps_none_through_an_edit_test() -> Nil {
   )
   let assert Ok(settings.GroupSnapshot(value, _)) =
     settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
-  json.parse(
+  decode.run(
     value,
     decode.at(
       ["definitions", "local", "max_call_timeout_ms"],
@@ -455,7 +455,7 @@ pub fn a_pinned_protocol_version_is_saved_shown_and_removed_test() -> Nil {
       settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) {
         True
       })
-    json.parse(
+    decode.run(
       value,
       decode.at(
         ["definitions", "web", "protocol_version"],
@@ -516,7 +516,7 @@ pub fn a_configured_client_keeps_its_shape_through_other_edits_test() -> Nil {
   assert client_field(web_secrets(home), "issuer") == Ok(issuer)
   let assert Ok(settings.GroupSnapshot(value, _)) =
     settings.observe_group(home, "mcp", [], Some(servers(home)), fn(_) { True })
-  assert json.parse(
+  assert decode.run(
       value,
       decode.at(["definitions", "web", "auth", "client_issuer"], decode.string),
     )
@@ -721,6 +721,53 @@ pub fn a_profile_of_a_missing_account_blocks_no_other_edit_test() -> Nil {
   |> should_equal(Ok(""))
 }
 
+/// A hand edit outside the current bounds must not block a change to a
+/// different key or be silently rewritten by that change.
+pub fn invalid_saved_overrides_do_not_block_other_settings_test() -> Nil {
+  use home <- with_home
+  write(
+    home,
+    "extensions.json",
+    "{\"compactAt\":{\"old\":0,\"current\":8192},\"raisedCaps\":{\"old\":\"true\"}}",
+  )
+  let assert Ok(tag) = etag(home, "models")
+  let assert Ok(_) =
+    patch(home, "models", tag, "{\"raised_caps\":{\"current\":true}}")
+  let assert Ok(settings.GroupSnapshot(models, _)) =
+    settings.observe_group(home, "models", [], None, fn(_) { True })
+  assert models
+    == parsed(
+      "{\"compact_at\":{\"current\":8192},\"raised_caps\":{\"current\":true}}",
+    )
+  assert saved(home, "extensions.json", ["compactAt", "old"]) == dynamic.int(0)
+  assert saved(home, "extensions.json", ["raisedCaps", "old"])
+    == dynamic.string("true")
+
+  write(
+    home,
+    "config.json",
+    string.replace(
+      config,
+      "\"b\": {",
+      "\"b\": {\"imageEdge\":0, \"effort\":false, ",
+    ),
+  )
+  let assert Ok(tag) = etag(home, "providers")
+  let assert Ok(_) =
+    patch(home, "providers", tag, "{\"profiles\":{\"a\":{\"model\":\"g\"}}}")
+  let assert Ok(settings.GroupSnapshot(providers, _)) =
+    settings.observe_group(home, "providers", [], None, fn(_) { True })
+  list.each(["image_edge", "effort"], fn(field) {
+    assert decode.run(
+        providers,
+        decode.at(["profiles", "b", field], decode.dynamic),
+      )
+      == Ok(parsed("null"))
+  })
+  assert saved(home, "config.json", ["providers", "b", "imageEdge"])
+    == dynamic.int(0)
+}
+
 /// A patch of a profile's other fields keeps the agent it holds.
 pub fn a_profile_patch_keeps_its_agent_test() -> Nil {
   use home <- with_home
@@ -904,7 +951,7 @@ fn projected_agent(home: String, profile: String) -> Dynamic {
       True
     })
   let assert Ok(agent) =
-    json.parse(value, decode.at(["profiles", profile, "agent"], decode.dynamic))
+    decode.run(value, decode.at(["profiles", profile, "agent"], decode.dynamic))
   agent
 }
 
@@ -965,7 +1012,7 @@ fn patch_with(
 
 /// A refusal, or `Ok("")` for any success, so cases compare refusals only.
 fn keep_refusal(
-  answer: Result(String, settings.Refusal),
+  answer: Result(a, settings.Refusal),
 ) -> Result(String, settings.Refusal) {
   case answer {
     Ok(_) -> Ok("")

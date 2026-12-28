@@ -19,6 +19,7 @@ import albedo_sdk/follow
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/peers
 import albedo_sdk/store
+import albedo_wire/sessions as wire
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
@@ -107,7 +108,7 @@ pub type Session {
 /// Facts captured before the upgrade and after runtime ownership has settled.
 pub type KernelUpgrade {
   KernelUpgrade(
-    state: String,
+    state: wire.KernelUpgradeResultState,
     old: Option(python.Observation),
     new: Option(python.Observation),
     session: Option(Session),

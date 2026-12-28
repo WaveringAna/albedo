@@ -18,9 +18,18 @@ pub fn the_file_part_reads_back_whole_test() -> Nil {
       qcheck.bool(),
     ),
   )
-  // Bytes may hold line breaks and dashes, but never the delimiter.
-  let bytes = bit_array.concat([<<"\r\n--x":utf8>>, bytes, <<"--\r\n":utf8>>])
+  // The delimiter prefix can occur in binary data without ending the part.
   let boundary = "albedo-boundary-7f3a"
+  let bytes =
+    bit_array.concat([
+      <<"\r\n--":utf8, boundary:utf8, "x":utf8>>,
+      bytes,
+      <<"--\r\n":utf8>>,
+    ])
+  let name = case quoted {
+    True -> name <> ";part"
+    False -> name
+  }
   let part = fn(field, filename, mime, content) {
     bit_array.concat([
       <<"--":utf8, boundary:utf8, "\r\n":utf8>>,
@@ -45,7 +54,7 @@ pub fn the_file_part_reads_back_whole_test() -> Nil {
         [<<"--":utf8, boundary:utf8, "--\r\n":utf8>>],
       ]),
     )
-  let content_type = "multipart/form-data; boundary=" <> boundary
+  let content_type = "multipart/form-data; boundary=\"" <> boundary <> "\""
   assert files.upload(content_type, body)
     == Ok(files.Upload(name <> ".png", "image/png", bytes))
   assert files.upload("application/json", body) |> is_error

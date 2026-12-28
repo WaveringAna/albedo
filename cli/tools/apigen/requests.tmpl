@@ -1,13 +1,9 @@
 // Request execution and response decoding are owned by the daemon adapter.
 // This template emits only the typed http.Request builders.
 
-func marshalJSONBody(body any) (io.Reader, error) {
-	buf, err := runtime.JSONMarshal(body)
-	if err != nil {
-		return nil, err
-	}
-	return bytes.NewReader(buf), nil
-}
+// RequestBuilder builds one operation's HTTP request once the daemon address is
+// known. A builder for an operation without a body ignores the reader.
+type RequestBuilder func(server string, body io.Reader) (*http.Request, error)
 
 func parseOperationURL(server, operationPath string) (*url.URL, error) {
 	serverURL, err := url.Parse(server)
@@ -43,63 +39,16 @@ func appendStyledQuery(fragments *[]string, style string, explode bool, name str
 
 {{/* Generate request builders */}}
 {{range .}}
-{{$hasParams := .RequiresParamObject -}}
-{{$pathParams := .PathParams -}}
-{{$bodyRequired := .BodyRequired -}}
-{{$opid := .OperationId -}}
-{{$generic := .GenericClientVariant -}}
+{{$anyContent := .HasBody -}}
+{{if eq (len .Bodies) 1}}{{$anyContent = hasPrefix (index .Bodies 0).ContentType "multipart/"}}{{end -}}
 
-{{range .Bodies}}
-{{if .IsSupportedByClient -}}
-// New{{$opid}}Request{{.Suffix}} calls the generic {{$opid}} builder with {{.ContentType}} body
-func New{{$opid}}Request{{.Suffix}}(server string{{genParamArgs $pathParams}}{{if $hasParams}}, params *{{$opid}}Params{{end}}, body {{$opid}}{{.NameTag}}RequestBody) (*http.Request, error) {
-{{- if .IsJSON}}
-	bodyReader, err := marshalJSONBody(body)
-	if err != nil {
-		return nil, err
-	}
-{{- else if .IsFormdata}}
-	var bodyReader io.Reader
-	{{- if .ExplodedFormArrays}}
-	// These arrays are encoded in the exploded form style: as repeated keys.
-	// The encodings are built in a scope of their own, so that nothing
-	// declared for them can collide with an argument of this function.
-	bodyStr, err := runtime.MarshalForm(body, func() map[string]runtime.RequestBodyEncoding {
-		explode := true
-		return map[string]runtime.RequestBodyEncoding{
-		{{- range .ExplodedFormArrays}}
-			{{printf "%q" .}}: {Style: "form", Explode: &explode},
-		{{- end}}
-		}
-	}())
-	{{- else}}
-	bodyStr, err := runtime.MarshalForm(body, nil)
-	{{- end}}
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = strings.NewReader(bodyStr.Encode())
-{{- else if .IsText}}
-	var bodyReader io.Reader
-	if stringer, ok := any(body).(fmt.Stringer); ok {
-		bodyReader = strings.NewReader(stringer.String())
-	} else {
-	{{- if .Schema.IsPrimitive}}
-		bodyReader = strings.NewReader(fmt.Sprint(body))
-	{{- else}}
-		return nil, fmt.Errorf("text/plain is not supported for complex types, define a String() method on {{.Schema.TypeDecl}} to marshal it as text")
-	{{- end}}
-	}
-{{- else}}
-	var bodyReader io.Reader
-{{- end}}
-	return New{{$opid}}RequestWithBody(server{{genParamNames $pathParams}}{{if $hasParams}}, params{{end}}, {{.ContentType | toGoString}}, bodyReader)
-}
-{{end -}}
-{{end}}
-
-// New{{$opid}}Request{{$generic.Suffix}} constructs an http.Request for the {{$opid}} method{{if .HasBody}}, with any body, and a specified content type{{end}}
-func New{{$opid}}Request{{$generic.Suffix}}(server string{{$generic.ArgsDecl}}) (*http.Request, error) {
+// New{{.OperationId}}Request builds the {{.OperationId}} request{{if $anyContent}} with a body of contentType{{end}}.
+func New{{.OperationId}}Request(
+{{- range $i, $param := .PathParams}}{{if $i}}, {{end}}{{.GoVariableName}} {{.TypeDef}}{{end}}
+{{- if .RequiresParamObject}}{{if .PathParams}}, {{end}}params *{{.OperationId}}Params{{end}}
+{{- if $anyContent}}{{if or .PathParams .RequiresParamObject}}, {{end}}contentType string{{end -}}
+) RequestBuilder {
+	return func(server string, {{if .HasBody}}body{{else}}_{{end}} io.Reader) (*http.Request, error) {
 {{- range $paramIdx, $param := .PathParams}}
 {{- if .IsPassThrough}}
 	pathParam{{$paramIdx}} := {{.GoVariableName}}
@@ -166,7 +115,7 @@ func New{{$opid}}Request{{$generic.Suffix}}(server string{{$generic.ArgsDecl}}) 
 		return nil, err
 	}
 	{{- if .HasBody}}
-	req.Header.Add("Content-Type", contentType)
+	req.Header.Add("Content-Type", {{if $anyContent}}contentType{{else}}{{(index .Bodies 0).ContentType | toGoString}}{{end}})
 	{{- end}}
 {{template "client.headerParams" .}}
 {{- if .CookieParams}}
@@ -207,6 +156,7 @@ func New{{$opid}}Request{{$generic.Suffix}}(server string{{$generic.ArgsDecl}}) 
 {{- else}}
 	return http.NewRequest({{.Method | httpMethodConstant}}, queryURL.String(), nil)
 {{- end}}
+	}
 }
 
 {{end}}{{/* Range */}}

@@ -1,5 +1,6 @@
 import albedo_ext_webhooks/generated/request
 import albedo_ext_webhooks/ledger as hooks
+import albedo_ext_webhooks/service
 import albedo_sdk/host
 import gleam/bit_array
 import gleam/dynamic
@@ -30,17 +31,6 @@ fn describe(error: hooks.Error) -> #(String, String) {
   }
 }
 
-fn changed(context: host.Context, hook: hooks.Hook) -> Nil {
-  context.invalidate(
-    [
-      "/extensions/webhooks/hooks",
-      "/extensions/webhooks/hooks/" <> hook.id <> "?view=configuration",
-    ],
-    [hook.session],
-    False,
-  )
-}
-
 fn dispatch(
   context: host.Context,
   call: request.Request,
@@ -50,7 +40,7 @@ fn dispatch(
   let actor = hooks.Agent(session)
   let view = fn(hook) { hooks.to_json(hook, context.intake_port()) }
   let updated = fn(hook) {
-    changed(context, hook)
+    service.invalidate_hook(context.invalidate, hook)
     view(hook)
   }
   case call {

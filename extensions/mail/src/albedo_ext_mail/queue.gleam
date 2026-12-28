@@ -10,9 +10,12 @@ import albedo_sdk/http_api as api
 import albedo_sdk/letter
 import albedo_sdk/mail
 import albedo_sdk/queue
+import albedo_wire/common
+import albedo_wire/mail as wire
+import albedo_wire_operations as ops
+import albedo_wire_router as router
 import gleam/bool
-import gleam/dynamic/decode
-import gleam/http.{Delete, Get, Post, Put}
+import gleam/http.{Delete}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -30,15 +33,9 @@ const shown = 200
 
 /// `/queue`: the page.
 pub fn operation() -> client_api.Operation {
-  client_api.Operation(
-    ..client_api.operation_defaults(
-      "readQueue",
-      Get,
-      "/extensions/mail/sessions/{session_id}/queue",
-      200,
-    ),
-    path: [#("session_id", client_api.Session("/id"))],
-  )
+  client_api.Operation(..client_api.operation(ops.op_read_queue), path: [
+    #("session_id", common.BindingSession("/id")),
+  ])
 }
 
 pub fn dispatch(
@@ -46,16 +43,26 @@ pub fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use _ <- result.try(api.parameters(req, []))
-  case req.method, path {
-    Get, ["sessions", id, "queue"] -> page(daemon, id)
-    Delete, ["sessions", id, "queue"] -> {
+  let selected = case req.method, path {
+    // The literal PUT path wins in OpenAPI, but DELETE can drop an item
+    // whose id happens to be "order".
+    Delete, ["sessions", id, "queue", "order"] ->
+      Ok(router.DropQueued(id, "order"))
+    _, _ -> api.route("mail", req.method, path)
+  }
+  use _ <- result.try(case selected {
+    Ok(route) -> api.route_query(req, route)
+    Error(_) -> api.parameters(req, [])
+  })
+  case selected {
+    Ok(router.ReadQueue(id)) -> page(daemon, id)
+    Ok(router.ClearQueue(id)) -> {
       use _ <- result.try(api.empty_body(req))
       use ids <- result.try(ids(daemon, id))
       use _ <- result.try(drop(daemon, id, ids))
       page(daemon, id)
     }
-    Delete, ["sessions", id, "queue", item] -> {
+    Ok(router.DropQueued(id, item)) -> {
       use _ <- result.try(api.empty_body(req))
       use item <- result.try(segment(item))
       use dropped <- result.try(drop(daemon, id, [item]))
@@ -64,21 +71,20 @@ pub fn dispatch(
         _ -> page(daemon, id)
       }
     }
-    Post, ["sessions", id, "queue", item, "first"] -> {
+    Ok(router.MoveQueuedFirst(id, item)) -> {
       use _ <- result.try(api.empty_body(req))
       use item <- result.try(segment(item))
       use _ <- result.try(arrange(daemon, id, [item]))
       page(daemon, id)
     }
-    Put, ["sessions", id, "queue", "order"] -> {
-      use ids <- result.try(
-        api.body(req, ["ids"], {
-          use ids <- decode.field(
-            "ids",
-            decode.list(api.bounded_string(512, True)),
-          )
-          decode.success(ids)
-        }),
+    Ok(router.ArrangeQueue(id)) -> {
+      use wire.QueueOrder(ids:) <- result.try(api.schema_body(
+        req,
+        wire.queue_order_decoder(),
+      ))
+      use <- bool.guard(
+        list.any(ids, fn(id) { string.trim(id) == "" }),
+        Error(api.invalid("queue item id is not valid")),
       )
       use <- bool.guard(
         list.length(ids) > mail.pending_limit,
@@ -87,9 +93,16 @@ pub fn dispatch(
       use _ <- result.try(arrange(daemon, id, ids))
       page(daemon, id)
     }
-    _, ["sessions", _, "queue", ..] ->
-      Error(api.Failure(405, "method_not_allowed", "unsupported queue method"))
-    _, _ -> Error(api.Failure(404, "not_found", "queue resource not found"))
+    _ ->
+      case path {
+        ["sessions", _, "queue", ..] ->
+          Error(api.Failure(
+            405,
+            "method_not_allowed",
+            "unsupported queue method",
+          ))
+        _ -> Error(api.Failure(404, "not_found", "queue resource not found"))
+      }
   }
 }
 
@@ -166,12 +179,12 @@ fn page(
     Ok(command.Queued(items, total)) ->
       Ok(api.reply(
         200,
-        json.object([
-          #("items", json.array(items, queue.item_json)),
-          #("total", json.int(total)),
-          #("limit", json.int(mail.pending_limit)),
-          #("page", descriptor(actions, items, total)),
-        ]),
+        wire.encode_queue_collection(wire.QueueCollection(
+          items: list.map(items, queue.wire_item),
+          total:,
+          limit: mail.pending_limit,
+          page: descriptor(actions, items, total),
+        )),
       ))
     Ok(_) -> Error(unreadable())
     Error(error) -> Error(failure(error))
@@ -182,8 +195,8 @@ fn descriptor(
   actions: client_api.Actions,
   items: List(queue.Item),
   total: Int,
-) -> json.Json {
-  client_api.page(client_api.Page(
+) -> common.PageDescriptor {
+  client_api.page(
     title: "queue",
     summary: case total {
       1 -> "1 input waiting"
@@ -197,23 +210,23 @@ fn descriptor(
     glance: None,
     actions: actions,
     rows: list.map(items, fn(item) {
-      client_api.PageRow(
+      common.PageRow(
         id: item.id,
         text: item.from <> " · " <> first_line(item.text),
         badge: Some(delivery_label(item.delivery)),
         tone: case item.last_error {
-          Some(_) -> "warning"
+          Some(_) -> common.PageRowToneWarning
           None ->
             case item.delivery {
-              letter.NextTurn -> "muted"
-              _ -> "plain"
+              letter.NextTurn -> common.PageRowToneMuted
+              _ -> common.PageRowTonePlain
             }
         },
         detail: Some(detail(item)),
         resource: json.null(),
       )
     }),
-  ))
+  )
 }
 
 fn first_line(text: String) -> String {
@@ -252,13 +265,18 @@ fn detail(item: queue.Item) -> String {
     Some(error) -> "\nlast hand-off failed: " <> error
     None -> ""
   }
-  item.kind <> " from " <> item.from <> "\n\n" <> item.text <> carried <> failed
+  wire.queue_item_kind_to_string(item.kind)
+  <> " from "
+  <> item.from
+  <> "\n\n"
+  <> item.text
+  <> carried
+  <> failed
 }
 
 fn actions(session: String) -> Result(client_api.Actions, String) {
-  let base = "/extensions/mail/sessions/{session_id}/queue"
-  let session = #("session_id", client_api.Literal(json.string(session)))
-  let item = #("item_id", client_api.Row("/id"))
+  let session = #("session_id", common.BindingLiteral(json.string(session)))
+  let item = #("item_id", common.BindingRow("/id"))
   client_api.actions([
     client_api.Action(
       id: "drop",
@@ -267,12 +285,7 @@ fn actions(session: String) -> Result(client_api.Actions, String) {
       confirmation: Some("Drop this queued item?"),
       fields: [],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "dropQueued",
-          Delete,
-          base <> "/{item_id}",
-          200,
-        ),
+        ..client_api.operation(ops.op_drop_queued),
         path: [session, item],
       ),
     ),
@@ -283,12 +296,7 @@ fn actions(session: String) -> Result(client_api.Actions, String) {
       confirmation: None,
       fields: [],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "moveQueuedFirst",
-          Post,
-          base <> "/{item_id}/first",
-          200,
-        ),
+        ..client_api.operation(ops.op_move_queued_first),
         path: [session, item],
       ),
     ),
@@ -299,7 +307,7 @@ fn actions(session: String) -> Result(client_api.Actions, String) {
       confirmation: Some("Clear the waiting queue?"),
       fields: [],
       operation: client_api.Operation(
-        ..client_api.operation_defaults("clearQueue", Delete, base, 200),
+        ..client_api.operation(ops.op_clear_queue),
         path: [session],
       ),
     ),

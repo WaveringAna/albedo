@@ -32,6 +32,7 @@ import albedo_sdk/settings/patch.{Null, Present}
 import albedo_sdk/settings/view
 import albedo_sdk/settings_store
 import albedo_web/etag
+import albedo_wire/settings as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/crypto
@@ -77,7 +78,7 @@ pub fn composes(group: Group) -> Bool {
 }
 
 pub type GroupSnapshot {
-  GroupSnapshot(value: String, etag: Option(String))
+  GroupSnapshot(value: Dynamic, etag: Option(String))
 }
 
 /// A refusal as the HTTP boundary reports it: status, code, detail.
@@ -117,12 +118,31 @@ type Inputs {
 /// A validated candidate: every document, changed or not, and the
 /// `validation` the response reports.
 type Candidate =
-  #(Object, String)
+  #(Object, wire.SettingsApplicationValidation)
+
+/// The projected, versioned resource that a settings patch published.
+/// The HTTP handler adds the effects observed after publication.
+pub type Publication {
+  Publication(
+    resource: Resource,
+    validation: wire.SettingsApplicationValidation,
+  )
+}
+
+pub type Resource {
+  ProviderResource(wire.ProviderSettingsResource)
+  MCPResource(wire.MCPSettingsResource)
+  ExtensionResource(wire.ExtensionSettingsResource)
+  DeclaredResource(wire.DeclaredSettingsResource)
+  CapabilityResource(wire.CapabilitySettingsResource)
+  ModelResource(wire.ModelSettingsResource)
+  UIResource(wire.UISettingsResource)
+}
 
 /// The outcome of the first locked pass of a patch.
 type Captured {
-  /// Published, with the response body.
-  Complete(String)
+  /// Published with a new resource validator.
+  Complete(Publication)
   /// An `mcp` patch whose changed servers must be probed outside the lock
   /// before it is checked and published again.
   Probe(patch: Object, checked: List(Checked))
@@ -185,12 +205,12 @@ pub fn observe_group(
           "group_resources",
           patch.dynamic_of(dict.from_list(resources)),
         )
-      Ok(GroupSnapshot(albedo_json.encode(patch.dynamic_of(value)), None))
+      Ok(GroupSnapshot(patch.dynamic_of(value), None))
     }
     _ -> {
       use value <- result.try(group_value(group, groups))
       use tag <- result.try(group_etag(group, value, revisions))
-      Ok(GroupSnapshot(albedo_json.encode(value), Some(tag)))
+      Ok(GroupSnapshot(value, Some(tag)))
     }
   }
 }
@@ -217,7 +237,7 @@ pub fn patch_group(
   mcp: Option(extension.McpServers),
   keys: KeyEnvironment,
   chats: fn(String) -> Bool,
-) -> Result(String, Refusal) {
+) -> Result(Publication, Refusal) {
   let inputs =
     Inputs(
       home:,
@@ -422,9 +442,9 @@ fn publish(
   inputs: Inputs,
   documents: Object,
   next: Object,
-  validation: String,
+  validation: wire.SettingsApplicationValidation,
   revisions: Object,
-) -> Result(String, Refusal) {
+) -> Result(Publication, Refusal) {
   let group = inputs.group
   use groups <- result.try(groups(
     next,
@@ -435,36 +455,63 @@ fn publish(
   use value <- result.try(group_value(group, groups))
   let changed =
     dict.filter(next, fn(file, value) { Ok(value) != dict.get(documents, file) })
-  use revisions <- result.try(case dict.is_empty(changed) {
-    // Nothing to save, but an `extensions` patch still publishes its
-    // defaults: SQLite may lag a file whose publication failed or that was
-    // edited by hand, and repeating the patch must bring it up to date.
-    True ->
-      with_defaults(inputs, value, fn() { Ok(Nil) })
-      |> result.replace(revisions)
+  let unchanged = dict.is_empty(changed)
+  use revisions <- result.try(case unchanged {
+    True -> Ok(revisions)
     False -> {
       use counter <- result.try(
         decode.run(patch.get_or(revisions, group, dynamic.int(0)), decode.int)
         |> result.replace_error(patch.invalid()),
       )
-      let updated = dict.insert(revisions, group, dynamic.int(counter + 1))
-      let commit = fn() { commit_changed(inputs.home, changed, updated) }
-      use _ <- result.try(with_defaults(inputs, value, commit))
-      Ok(updated)
+      Ok(dict.insert(revisions, group, dynamic.int(counter + 1)))
     }
   })
-  use resource <- result.try(validator(group, value, revisions))
-  Ok(
-    albedo_json.encode(
-      patch.dynamic_of(
-        dict.from_list([
-          #("group", dynamic.string(group)),
-          #("resource", patch.dynamic_of(dict.insert(resource, "value", value))),
-          #("validation", dynamic.string(validation)),
-        ]),
-      ),
-    ),
+  // Refuse an unrepresentable result before committing the documents.
+  use fields <- result.try(validator(group, value, revisions))
+  let projected = patch.dynamic_of(dict.insert(fields, "value", value))
+  use resource <- result.try(published_resource(group, projected))
+  // An unchanged extensions patch still publishes its defaults. SQLite may
+  // lag a hand edit or a file whose previous publication failed.
+  use _ <- result.try(
+    with_defaults(inputs, value, fn() {
+      case unchanged {
+        True -> Ok(Nil)
+        False -> commit_changed(inputs.home, changed, revisions)
+      }
+    }),
   )
+  Ok(Publication(resource:, validation:))
+}
+
+fn published_resource(
+  group: String,
+  value: Dynamic,
+) -> Result(Resource, Refusal) {
+  use group <- result.try(
+    parse_group(group) |> result.replace_error(patch.invalid()),
+  )
+  let decoder = case group {
+    Providers ->
+      decode.map(wire.provider_settings_resource_decoder(), ProviderResource)
+    MCP -> decode.map(wire.mcp_settings_resource_decoder(), MCPResource)
+    Extensions ->
+      decode.map(wire.extension_settings_resource_decoder(), ExtensionResource)
+    DeclaredSettings ->
+      decode.map(wire.declared_settings_resource_decoder(), DeclaredResource)
+    Capabilities ->
+      decode.map(
+        wire.capability_settings_resource_decoder(),
+        CapabilityResource,
+      )
+    Models -> decode.map(wire.model_settings_resource_decoder(), ModelResource)
+    UI -> decode.map(wire.ui_settings_resource_decoder(), UIResource)
+  }
+  decode.run(value, decoder)
+  |> result.replace_error(#(
+    503,
+    "settings_unavailable",
+    "updated settings could not be represented",
+  ))
 }
 
 fn commit_changed(
@@ -600,7 +647,7 @@ fn providers_candidate(
     documents
       |> dict.insert("config.json", patch.dynamic_of(config))
       |> dict.insert("creds.json", patch.dynamic_of(creds)),
-    "not_applicable",
+    wire.SettingsApplicationValidationNotApplicable,
   ))
 }
 
@@ -1304,7 +1351,7 @@ fn extensions_candidate(
         patch.dynamic_of(enabled),
       )),
     ),
-    "not_applicable",
+    wire.SettingsApplicationValidationNotApplicable,
   ))
 }
 
@@ -1327,7 +1374,10 @@ fn declared_candidate(
     |> result.replace_error(patch.invalid()),
   )
   use next <- result.try(declared.patch(inputs.declarations, extensions, values))
-  Ok(#(dict.insert(documents, "extensions.json", next), "not_applicable"))
+  Ok(#(
+    dict.insert(documents, "extensions.json", next),
+    wire.SettingsApplicationValidationNotApplicable,
+  ))
 }
 
 fn models_candidate(
@@ -1354,7 +1404,7 @@ fn models_candidate(
       "extensions.json",
       patch.dynamic_of(dict.insert(next, "raisedCaps", patch.dynamic_of(raised))),
     ),
-    "not_applicable",
+    wire.SettingsApplicationValidationNotApplicable,
   ))
 }
 
@@ -1395,7 +1445,7 @@ fn ui_candidate(
       "picker.json",
       patch.dynamic_of(dict.merge(picker, patch)),
     ),
-    "not_applicable",
+    wire.SettingsApplicationValidationNotApplicable,
   ))
 }
 
@@ -1437,7 +1487,7 @@ fn capabilities_candidate(
   )
   Ok(#(
     dict.insert(documents, "capabilities.json", patch.dynamic_of(updated)),
-    "not_applicable",
+    wire.SettingsApplicationValidationNotApplicable,
   ))
 }
 
@@ -1485,8 +1535,8 @@ fn mcp_candidate(
         |> dict.insert("extensions.json", patch.dynamic_of(extensions))
         |> dict.insert("creds.json", patch.dynamic_of(creds)),
       case probe {
-        True -> "passed"
-        False -> "skipped"
+        True -> wire.SettingsApplicationValidationPassed
+        False -> wire.SettingsApplicationValidationSkipped
       },
     ),
   )

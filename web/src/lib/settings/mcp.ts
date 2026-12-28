@@ -2,11 +2,10 @@
 // is, what its card says, and the exact PATCH bodies the form produces.
 // No runes and no fetches, so node:test can exercise every rule.
 
+import type { McpServer } from '../api/auth';
 import type { components } from '../api.gen';
 
-export type McpServer = components['schemas']['MCPDefinition'] & {
-  name: string;
-};
+export type { McpServer };
 export type McpDefinitionPatch = components['schemas']['MCPDefinitionPatch'];
 export type ValueSource = components['schemas']['ValueSource'];
 

@@ -1,0 +1,297 @@
+openapi: 3.1.0
+info:
+  title: Mistral API and Vibe sign-in wire
+  version: '1'
+  description: >-
+    The Mistral Chat Completions, Models, and Vibe console sign-in wire shapes
+    Albedo encodes and decodes. Mistral may return additional fields in any
+    response.
+paths:
+  /v1/chat/completions:
+    post:
+      operationId: createChatCompletion
+      tags: [chat]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReplayAssistantMessage' }
+      responses:
+        '200':
+          description: Streamed Chat Completions chunk.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StreamChunk' }
+        '4XX':
+          description: Mistral error response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /v1/models:
+    get:
+      operationId: listModels
+      tags: [models]
+      responses:
+        '200':
+          description: Model list response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ModelListResponse' }
+  /api/vibe/sign-in:
+    post:
+      operationId: startSignIn
+      tags: [sign_in]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignInRequest' }
+      responses:
+        '200':
+          description: Started sign-in process.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignInResponse' }
+  /api/vibe/poll/{process_id}:
+    parameters:
+      - $ref: '#/components/parameters/ProcessId'
+    get:
+      operationId: pollSignIn
+      tags: [sign_in]
+      responses:
+        '200':
+          description: Current sign-in status.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PollStatusResponse' }
+  /api/vibe/sign-in/{process_id}/exchange:
+    parameters:
+      - $ref: '#/components/parameters/ProcessId'
+    post:
+      operationId: exchangeSignIn
+      tags: [sign_in]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignInExchangeRequest' }
+      responses:
+        '200':
+          description: Minted Mistral API key.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignInExchangeResponse' }
+components:
+  parameters:
+    ProcessId:
+      name: process_id
+      in: path
+      required: true
+      schema: { type: string }
+  schemas:
+    # ---- Chat Completions replay, stream chunks, and errors ------------------
+    ReplayAssistantMessage:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: { type: string, const: assistant }
+        content:
+          oneOf:
+            - { type: 'null' }
+            - { type: string }
+            - type: array
+              items: { $ref: '#/components/schemas/ReplayContentChunk' }
+        tool_calls:
+          type: array
+          items: { $ref: '#/components/schemas/ReplayToolCall' }
+    ReplayContentChunk:
+      oneOf:
+        - $ref: '#/components/schemas/ReplayThinkingChunk'
+        - $ref: '#/components/schemas/ReplayTextChunk'
+    ReplayThinkingChunk:
+      type: object
+      additionalProperties: false
+      required: [type, thinking]
+      properties:
+        type: { type: string, const: thinking }
+        thinking:
+          type: array
+          items: { $ref: '#/components/schemas/ReplayTextChunk' }
+    ReplayTextChunk:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: { type: string, const: text }
+        text: { type: string }
+    ReplayToolCall:
+      type: object
+      additionalProperties: false
+      required: [id, type, function]
+      properties:
+        id: { type: string }
+        type: { type: string, const: function }
+        function: { $ref: '#/components/schemas/ReplayToolFunction' }
+    ReplayToolFunction:
+      type: object
+      additionalProperties: false
+      required: [name, arguments]
+      properties:
+        name: { type: string }
+        arguments:
+          x-gleam-encoded-json: true
+    StreamChunk:
+      type: object
+      x-gleam-codec: both
+      required: [choices]
+      properties:
+        choices:
+          type: array
+          items: { $ref: '#/components/schemas/StreamChoiceItem' }
+    StreamChoiceItem:
+      x-gleam-codec: both
+      oneOf:
+        - $ref: '#/components/schemas/StreamChoice'
+        - $ref: '#/components/schemas/RawJson'
+    RawJson:
+      x-gleam-codec: both
+      x-gleam-encoded-json: true
+    StreamChoice:
+      type: object
+      x-gleam-codec: both
+      required: [delta]
+      properties:
+        delta: { $ref: '#/components/schemas/StreamDelta' }
+    StreamDelta:
+      type: object
+      x-gleam-codec: both
+      properties:
+        role: {}
+        content: {}
+        tool_calls: {}
+        reasoning_content: {}
+    ErrorResponse:
+      type: object
+      properties:
+        message: {}
+        error: {}
+    # ---- Models --------------------------------------------------------------
+    ModelListResponse:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: {}
+    # ---- Vibe sign-in --------------------------------------------------------
+    SignInRequest:
+      type: object
+      additionalProperties: false
+      required: [code_challenge, code_challenge_method]
+      properties:
+        code_challenge: { type: string }
+        code_challenge_method: { type: string, const: S256 }
+    SignInResponse:
+      type: object
+      required: [process_id, sign_in_url, poll_url]
+      properties:
+        process_id: { type: string, minLength: 1 }
+        sign_in_url: { type: string, minLength: 1 }
+        poll_url: { type: string, minLength: 1 }
+        expires_at: {}
+    PollStatusResponse:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string }
+        exchange_token: {}
+        message: {}
+    SignInExchangeRequest:
+      type: object
+      additionalProperties: false
+      required: [code_verifier, exchange_token]
+      properties:
+        code_verifier: { type: string }
+        exchange_token: { type: string }
+    SignInExchangeResponse:
+      type: object
+      required: [api_key]
+      properties:
+        api_key: { type: string, minLength: 1 }
+    # ---- Sub-item decoders (used per element or fallback) --------------------
+    NestedError:
+      type: object
+      x-gleam-codec: decode
+      required: [message]
+      properties:
+        message: { type: string }
+    ModelCard:
+      type: object
+      x-gleam-codec: decode
+      required: [id, capabilities]
+      properties:
+        id: { type: string, minLength: 1 }
+        capabilities: { $ref: '#/components/schemas/ModelCapabilities' }
+    ModelCapabilities:
+      type: object
+      x-gleam-codec: decode
+      required: [completion_chat, function_calling]
+      properties:
+        completion_chat: { type: boolean }
+        function_calling: { type: boolean }
+    ContentPart:
+      x-gleam-codec: decode
+      oneOf:
+        - $ref: '#/components/schemas/StreamTextPart'
+        - $ref: '#/components/schemas/StreamThinkingPart'
+    StreamTextPart:
+      type: object
+      x-gleam-codec: decode
+      required: [type, text]
+      properties:
+        type: { type: string, const: text }
+        text: { type: string }
+    StreamThinkingPart:
+      type: object
+      x-gleam-codec: decode
+      required: [type, thinking]
+      properties:
+        type: { type: string, const: thinking }
+        thinking:
+          type: array
+          items: {}
+    ThinkingFragment:
+      x-gleam-codec: decode
+      oneOf:
+        - { type: string }
+        - $ref: '#/components/schemas/ThinkingTextObject'
+    ThinkingTextObject:
+      type: object
+      x-gleam-codec: decode
+      required: [text]
+      properties:
+        text: { type: string }
+    StoredReplayMessage:
+      type: object
+      x-gleam-codec: decode
+      properties:
+        content: {}
+        reasoning_content: {}
+        reasoning: {}
+        tool_calls: {}
+    StoredReplayToolCall:
+      type: object
+      x-gleam-codec: decode
+      required: [id, function]
+      properties:
+        id: { type: string, minLength: 1 }
+        function: { $ref: '#/components/schemas/StoredReplayToolFunction' }
+    StoredReplayToolFunction:
+      type: object
+      x-gleam-codec: decode
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1 }
+        arguments:
+          x-gleam-encoded-json: true

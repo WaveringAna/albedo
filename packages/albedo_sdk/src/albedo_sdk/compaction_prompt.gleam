@@ -1,6 +1,6 @@
 //// Compaction instruction policies shared across prompt-value boundaries.
 
-import albedo_sdk/http_api as api
+import albedo_wire/common
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/json
@@ -27,37 +27,35 @@ pub fn validate(policy: Policy) -> Result(Nil, String) {
   Ok(Nil)
 }
 
+pub fn to_wire(policy: Policy) -> common.PersonaCompactionPolicy {
+  common.PersonaCompactionPolicy(
+    mode: case policy.mode {
+      Augment -> common.PersonaCompactionPolicyModeAugment
+      ReplaceSystem -> common.PersonaCompactionPolicyModeReplaceSystem
+    },
+    instructions: policy.instructions,
+  )
+}
+
+pub fn from_wire(policy: common.PersonaCompactionPolicy) -> Policy {
+  Policy(
+    mode: case policy.mode {
+      common.PersonaCompactionPolicyModeAugment -> Augment
+      common.PersonaCompactionPolicyModeReplaceSystem -> ReplaceSystem
+    },
+    instructions: policy.instructions,
+  )
+}
+
 pub fn encode(policy: Policy) -> json.Json {
-  json.object([
-    #("mode", json.string(mode_name(policy.mode))),
-    #("instructions", json.string(policy.instructions)),
-  ])
+  common.encode_persona_compaction_policy(to_wire(policy))
 }
 
 pub fn decoder() -> decode.Decoder(Policy) {
-  api.object(["mode", "instructions"], {
-    use mode <- decode.field("mode", mode_decoder())
-    use instructions <- decode.field("instructions", decode.string)
-    let policy = Policy(mode, instructions)
-    case validate(policy) {
-      Ok(Nil) -> decode.success(policy)
-      Error(message) -> decode.failure(policy, message)
-    }
-  })
-}
-
-fn mode_decoder() -> decode.Decoder(Mode) {
-  use value <- decode.then(decode.string)
-  case value {
-    "augment" -> decode.success(Augment)
-    "replace_system" -> decode.success(ReplaceSystem)
-    _ -> decode.failure(Augment, "compaction mode (augment or replace_system)")
-  }
-}
-
-fn mode_name(mode: Mode) -> String {
-  case mode {
-    Augment -> "augment"
-    ReplaceSystem -> "replace_system"
+  use value <- decode.then(common.persona_compaction_policy_decoder())
+  let policy = from_wire(value)
+  case validate(policy) {
+    Ok(Nil) -> decode.success(policy)
+    Error(message) -> decode.failure(policy, message)
   }
 }

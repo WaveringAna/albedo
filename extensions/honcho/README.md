@@ -67,6 +67,14 @@ core configuration holds while it waits for the writer.
 
 ## Delivery, recall, and Python binding
 
+- [`client.gleam`](src/albedo_ext_honcho/client.gleam) owns Honcho v3 HTTP
+  requests, timeouts and failure classification. Its JSON codecs come from
+  [`honcho.openapi.yaml`](honcho.openapi.yaml). Run
+  `nix develop -c extensions/honcho/generate.sh` from the repository root after
+  changing the spec. Pass `--check` to check for drift. The codecs use the
+  shared `albedo_wire` JSON helpers and accept additional response fields.
+  Receipt reconciliation reads the ID and source key. Fork copying also requires
+  the original peer, content and timestamp.
 - [`worker.gleam`](src/albedo_ext_honcho/worker.gleam) runs bounded concurrent
   per-session delivery workers (`max_running = 8`, at most one in-flight task
   per `#(Kind, session)`), FIFO queueing, `dirty` wake coalescing, per-key retry

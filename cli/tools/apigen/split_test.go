@@ -22,9 +22,6 @@ func TestExtractRequestOpName(t *testing.T) {
 	}{
 		{"NewGetServerRequest", "GetServer", true},
 		{"NewGetSessionRequestsRequest", "GetSessionRequests", true},
-		{"NewPatchSessionRequestWithApplicationMergePatchPlusJSONBody", "PatchSession", true},
-		{"NewPutInputRequestWithBody", "PutInput", true},
-		{"NewReportArtifactErrorRequestWithTextBody", "ReportArtifactError", true},
 		{"parseOperationURL", "", false},
 		{"NewRequest", "", false},
 	}

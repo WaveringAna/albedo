@@ -128,11 +128,7 @@ fn cleared(
 fn changed(
   state: session_state.State(message),
 ) -> session_state.State(message) {
-  session_state.invalidate(
-    state,
-    view.StaleSession,
-    "/sessions/" <> state.info.id,
-  )
+  session_state.invalidate(state, view.stale_session(state.info.id))
 }
 
 /// Whether the queued change waits for the running turn to end before it

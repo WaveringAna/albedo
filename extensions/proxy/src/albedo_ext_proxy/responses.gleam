@@ -6,18 +6,22 @@
 
 import albedo_bytes/digest
 import albedo_bytes/ids
-import albedo_env/log
 import albedo_ext_proxy/chains
 import albedo_ext_proxy/chat
+import albedo_ext_proxy/request
 import albedo_ext_proxy/response_input
 import albedo_model as types
 import albedo_sdk/http_api as api
 import albedo_sdk/message_content as events
+import albedo_wire/proxy.{
+  ProxyOutputStatusCompleted as Completed,
+  ProxyOutputStatusInProgress as InProgress,
+  ProxyOutputStatusIncomplete as Incomplete,
+} as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
@@ -29,42 +33,60 @@ import gleam/string
 pub opaque type Request {
   Request(
     requested: String,
-    instructions: Option(String),
     input: List(response_input.Item),
-    previous: Option(String),
-    store: Bool,
     stream: Bool,
-    tools: List(types.Tool),
-    limit: Option(Int),
-    options: types.Options,
-    metadata: Json,
+    asked: Asked,
   )
 }
 
-const request_fields = [
-  "model", "input", "instructions", "previous_response_id", "store", "stream",
-  "tools", "tool_choice", "temperature", "top_p", "max_output_tokens",
-  "parallel_tool_calls", "reasoning", "text", "metadata", "include",
-  "truncation", "service_tier", "safety_identifier", "prompt_cache_key", "user",
-  "stream_options", "background", "top_logprobs", "max_tool_calls",
-  "presence_penalty", "frequency_penalty",
-]
-
 /// The request in `raw`, or why the proxy does not take it.
 pub fn parse(raw: Dynamic) -> Result(Request, String) {
-  case decode.run(raw, request_decoder()) {
-    Ok(request) -> validate(request)
-    Error(errors) ->
-      Error(
-        "invalid request fields: "
-        <> string.join(
-          list.map(errors, fn(error) {
-            string.join(error.path, ".") <> " (" <> error.expected <> ")"
-          }),
-          ", ",
-        ),
-      )
-  }
+  use req <- result.try(request.responses(raw))
+  let previous = option.flatten(req.previous_response_id)
+  let limit = option.flatten(req.max_output_tokens)
+  use _ <- result.try(request.nonblank("model", req.model))
+  use _ <- result.try(request.token_limit(raw, "max_output_tokens", limit))
+  use _ <- result.try(case previous {
+    None -> Ok(Nil)
+    Some(id) -> request.nonblank("previous_response_id", id)
+  })
+  use input <- result.try(response_input.items(req.input))
+  request.log_unknown(
+    "Responses",
+    dict.drop(req.extra_properties, [
+      "include", "truncation", "service_tier", "safety_identifier",
+      "prompt_cache_key", "user", "stream_options", "top_logprobs",
+      "max_tool_calls", "presence_penalty", "frequency_penalty",
+    ]),
+  )
+  use tools <- result.try(request.indexed(
+    option.unwrap(req.tools, []),
+    "tools",
+    tool,
+  ))
+  use options <- result.try(options(req))
+  use <- bool.guard(
+    req.background == Some(True),
+    Error(request.invalid(
+      "",
+      "background false: the proxy answers in the foreground",
+    )),
+  )
+  let metadata =
+    req.metadata
+    |> option.map(types.encode_value)
+    |> option.unwrap(json.object([]))
+  let asked =
+    Asked(
+      previous,
+      option.flatten(req.instructions),
+      tools,
+      limit,
+      options,
+      option.unwrap(req.store, True),
+      metadata,
+    )
+  Ok(Request(req.model, input, option.unwrap(req.stream, False), asked))
 }
 
 /// The responses whose output the request and the `chain` it continues send
@@ -75,251 +97,75 @@ pub fn echoes(request: Request, chain: List(chains.Response)) -> List(String) {
 
 /// The response the request continues, if it names one.
 pub fn previous(request: Request) -> Option(String) {
-  request.previous
+  request.asked.previous
 }
 
-fn validate(request: Request) -> Result(Request, String) {
-  let options = request.options
-  let within = fn(value, high) {
-    case value {
-      None -> True
-      Some(value) -> value >=. 0.0 && value <=. high
-    }
-  }
-  case
-    list.length(request.tools) <= 200
-    && within(options.temperature, 2.0)
-    && within(options.top_p, 1.0)
-  {
-    True -> Ok(request)
-    False -> Error("invalid tool count or sampling options")
-  }
+fn tool(tool: wire.ProxyInputTool, path: String) -> Result(types.Tool, String) {
+  use _ <- result.try(request.nonblank(path <> ".name", tool.name))
+  Ok(request.tool(
+    tool.name,
+    option.flatten(tool.description),
+    tool.parameters,
+    option.flatten(tool.strict),
+  ))
 }
 
-fn request_decoder() -> decode.Decoder(Request) {
-  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
-  case
-    dict.keys(fields)
-    |> list.filter(fn(name) { !list.contains(request_fields, name) })
-  {
-    [] -> Nil
-    unknown ->
-      log.debug(
-        "proxy ignored Responses fields: " <> string.join(unknown, ", "),
-      )
-  }
-  use requested <- decode.field("model", api.bounded_string(577, True))
-  use input <- decode.optional_field(
-    "input",
-    [],
-    response_input.items_decoder(),
-  )
-  use instructions <- decode.optional_field(
-    "instructions",
-    None,
-    decode.optional(decode.string),
-  )
-  use previous <- decode.optional_field(
-    "previous_response_id",
-    None,
-    decode.optional(api.bounded_string(256, True)),
-  )
-  use store <- decode.optional_field("store", True, decode.bool)
-  use stream <- decode.optional_field("stream", False, decode.bool)
-  use background <- decode.optional_field("background", False, decode.bool)
-  use tools <- decode.optional_field("tools", [], decode.list(tool_decoder()))
-  use limit <- decode.optional_field(
-    "max_output_tokens",
-    None,
-    decode.optional(token_limit()),
-  )
-  use metadata <- decode.optional_field(
-    "metadata",
-    json.object([]),
-    decode.dynamic |> decode.map(types.encode_value),
-  )
-  use options <- decode.then(options_decoder())
-  case background {
-    True ->
-      decode.failure(
-        Request(
-          requested,
-          None,
-          [],
-          None,
-          False,
-          False,
-          [],
-          None,
-          options,
-          metadata,
-        ),
-        "background false: the proxy answers in the foreground",
-      )
-    False ->
-      decode.success(Request(
-        requested,
-        instructions,
-        input,
-        previous,
-        store,
-        stream,
-        tools,
-        limit,
-        options,
-        metadata,
-      ))
-  }
-}
-
-fn tool_decoder() -> decode.Decoder(types.Tool) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "function" -> {
-      use name <- decode.field("name", api.bounded_string(256, True))
-      use description <- decode.optional_field(
-        "description",
-        "",
-        decode.optional(decode.string) |> decode.map(option.unwrap(_, "")),
-      )
-      use parameters <- decode.optional_field(
-        "parameters",
-        json.object([
-          #("type", json.string("object")),
-          #("properties", json.object([])),
-        ]),
-        decode.dynamic |> decode.map(types.encode_value),
-      )
-      use strict <- decode.optional_field(
-        "strict",
-        False,
-        decode.optional(decode.bool) |> decode.map(option.unwrap(_, False)),
-      )
-      decode.success(types.Tool(name, description, parameters, strict))
-    }
-    other ->
-      decode.failure(
-        types.Tool("", "", json.null(), False),
-        "function tool: the proxy runs no hosted tools, got " <> other,
-      )
-  }
-}
-
-fn options_decoder() -> decode.Decoder(types.Options) {
-  let number =
-    decode.one_of(decode.float, [decode.int |> decode.map(int.to_float)])
-  use temperature <- decode.then(maybe("temperature", number))
-  use top_p <- decode.then(maybe("top_p", number))
-  use tool_choice <- decode.then(maybe("tool_choice", tool_choice_decoder()))
-  use parallel <- decode.then(maybe("parallel_tool_calls", decode.bool))
-  use effort <- decode.optional_field(
-    "reasoning",
-    None,
-    decode.optional(decode.optional_field(
-      "effort",
-      None,
-      decode.optional(effort_decoder()),
-      decode.success,
-    ))
-      |> decode.map(option.flatten),
-  )
-  use format <- decode.optional_field(
-    "text",
-    None,
-    decode.optional(decode.optional_field(
-      "format",
-      None,
-      decode.optional(format_decoder()) |> decode.map(option.flatten),
-      decode.success,
-    ))
-      |> decode.map(option.flatten),
-  )
-  decode.success(
+fn options(req: wire.ProxyResponsesRequest) -> Result(types.Options, String) {
+  use choice <- result.try(tool_choice(option.flatten(req.tool_choice)))
+  use effort <- result.try(request.effort(
+    req.reasoning
+      |> option.flatten
+      |> option.then(fn(reasoning) { option.flatten(reasoning.effort) }),
+    "reasoning.effort (reasoning effort)",
+  ))
+  let format =
+    req.text
+    |> option.flatten
+    |> option.then(fn(text) { option.flatten(text.format) })
+  Ok(
     types.Options(
       ..types.defaults,
-      temperature:,
-      top_p:,
-      tool_choice:,
-      parallel_tool_calls: parallel,
+      temperature: option.flatten(req.temperature),
+      top_p: option.flatten(req.top_p),
+      tool_choice: choice,
+      parallel_tool_calls: option.flatten(req.parallel_tool_calls),
       effort:,
-      format:,
+      format: option.then(format, read_format),
     ),
   )
 }
 
-/// An optional field that may also be null.
-fn maybe(
-  name: String,
-  decoder: decode.Decoder(a),
-) -> decode.Decoder(Option(a)) {
-  decode.optional_field(name, None, decode.optional(decoder), decode.success)
-}
-
-fn effort_decoder() -> decode.Decoder(types.Effort) {
-  use name <- decode.then(api.bounded_string(100, False))
-  case types.parse_effort(name) {
-    Ok(effort) -> decode.success(effort)
-    Error(Nil) -> decode.failure(types.Medium, "reasoning effort")
+fn read_format(format: wire.ProxyInputFormat) -> Option(types.Format) {
+  case format {
+    wire.ProxyInputFormatText(..) -> None
+    wire.ProxyInputFormatJsonObject(..) -> Some(types.JsonObject)
+    wire.ProxyInputFormatJsonSchema(name:, schema:, strict:, ..) ->
+      Some(types.JsonSchema(
+        name,
+        types.encode_value(schema),
+        option.unwrap(option.flatten(strict), False),
+      ))
   }
 }
 
-/// `None` for plain text.
-fn format_decoder() -> decode.Decoder(Option(types.Format)) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "text" -> decode.success(None)
-    "json_object" -> decode.success(Some(types.JsonObject))
-    "json_schema" -> {
-      use name <- decode.field("name", api.bounded_string(256, False))
-      use schema <- decode.field(
-        "schema",
-        decode.dynamic |> decode.map(types.encode_value),
+fn tool_choice(
+  choice: Option(wire.ProxyInputToolChoice),
+) -> Result(Option(types.ToolChoice), String) {
+  case choice {
+    None -> Ok(None)
+    Some(wire.ProxyInputToolChoiceString(value)) ->
+      Ok(
+        Some(case value {
+          wire.ProxyInputToolChoiceStringValueAuto -> types.AutoTool
+          wire.ProxyInputToolChoiceStringValueNone -> types.NoTool
+          wire.ProxyInputToolChoiceStringValueRequired -> types.AnyTool
+        }),
       )
-      use strict <- decode.optional_field(
-        "strict",
-        False,
-        decode.optional(decode.bool) |> decode.map(option.unwrap(_, False)),
-      )
-      decode.success(Some(types.JsonSchema(name, schema, strict)))
-    }
-    _ -> decode.failure(None, "text, json_object or json_schema format")
-  }
-}
-
-fn tool_choice_decoder() -> decode.Decoder(types.ToolChoice) {
-  decode.one_of(
-    decode.string
-      |> decode.then(fn(choice) {
-        case choice {
-          "auto" -> decode.success(types.AutoTool)
-          "none" -> decode.success(types.NoTool)
-          "required" -> decode.success(types.AnyTool)
-          other -> decode.failure(types.AutoTool, "tool choice, got " <> other)
-        }
-      }),
-    [
-      {
-        use _ <- decode.field("type", literal("function"))
-        use name <- decode.field("name", api.bounded_string(256, True))
-        decode.success(types.NamedTool(name))
-      },
-    ],
-  )
-}
-
-fn literal(expected: String) -> decode.Decoder(String) {
-  use value <- decode.then(decode.string)
-  case value == expected {
-    True -> decode.success(value)
-    False -> decode.failure(value, "supported value")
-  }
-}
-
-fn token_limit() -> decode.Decoder(Int) {
-  use value <- decode.then(decode.int)
-  case value > 0 && value <= 9_007_199_254_740_991 {
-    True -> decode.success(value)
-    False -> decode.failure(value, "positive token limit")
+    Some(wire.ProxyInputToolChoiceFunction(name:, ..)) ->
+      case string.trim(name) {
+        "" -> Error(request.invalid("tool_choice", "String"))
+        _ -> Ok(Some(types.NamedTool(name)))
+      }
   }
 }
 
@@ -346,9 +192,8 @@ pub fn prepare(
   outputs: chains.Outputs,
   id: String,
 ) -> Result(Prepared, String) {
-  let #(profile, model) =
-    string.split_once(request.requested, "/")
-    |> result.unwrap(#(request.requested, ""))
+  let asked = request.asked
+  let #(profile, model) = request.route(request.requested)
   let #(system, input, root) = case chain {
     [] -> {
       let #(system, input) = response_input.leading_system(request.input)
@@ -358,7 +203,7 @@ pub fn prepare(
   }
   use reads <- result.try(response_input.reads(input))
   let instructions =
-    [request.instructions, system]
+    [asked.instructions, system]
     |> list.filter_map(option.to_result(_, Nil))
     |> list.filter(fn(text) { text != "" })
     |> response_input.joined
@@ -367,13 +212,13 @@ pub fn prepare(
       model,
       instructions,
       [],
-      request.tools,
-      request.limit,
-      request.options,
+      asked.tools,
+      asked.limit,
+      asked.options,
     )
   let fingerprint = fingerprint(profile, base)
   let sent =
-    types.for_conversation(base, request.store, fn() {
+    types.for_conversation(base, asked.store, fn() {
       previous_thread(list.last(chain), profile, fingerprint, input)
     })
   let history = [
@@ -391,18 +236,10 @@ pub fn prepare(
       True,
       profile <> "\n" <> root,
     ),
-    Asked(
-      request.previous,
-      instructions,
-      request.tools,
-      request.limit,
-      request.options,
-      request.store,
-      request.metadata,
-    ),
+    Asked(..asked, instructions:),
     chains.Response(
       id,
-      request.previous,
+      asked.previous,
       profile,
       case chain {
         [] -> system
@@ -413,7 +250,7 @@ pub fn prepare(
       list.flat_map(reads, response_input.added),
       [],
     ),
-    request.store,
+    asked.store,
   ))
 }
 
@@ -453,15 +290,32 @@ fn fingerprint(profile: String, request: types.Request) -> String {
     #("profile", json.string(profile)),
     #("model", json.string(request.model)),
     #("instructions", json.nullable(request.instructions, json.string)),
-    #("tools", json.array(request.tools, tool_json)),
-    #("tool_choice", json.nullable(options.tool_choice, tool_choice_json)),
+    #(
+      "tools",
+      json.array(request.tools, fn(tool) {
+        wire.encode_proxy_response_tools_item(wire_tool(tool))
+      }),
+    ),
+    #(
+      "tool_choice",
+      json.nullable(
+        option.map(options.tool_choice, wire_choice),
+        wire.encode_proxy_response_tool_choice,
+      ),
+    ),
     #(
       "effort",
       json.nullable(options.effort, fn(effort) {
         json.string(types.effort_name(effort))
       }),
     ),
-    #("format", json.nullable(options.format, format_json)),
+    #(
+      "format",
+      json.nullable(
+        option.map(options.format, wire_format),
+        wire.encode_proxy_response_text_format,
+      ),
+    ),
   ])
   |> json.to_string
   |> bit_array.from_string
@@ -500,7 +354,7 @@ pub fn response(reply: chat.Reply, asked: Asked, turn: types.Turn) -> Json {
   let text = string.concat(list.map(turn.output, events.output_text))
   let status = item_status(turn.finish)
   let refusal = case chat.blocked_text(turn.finish) {
-    Some(text) -> [refusal_part(text)]
+    Some(text) -> [wire.ProxyMessagePartRefusal(text)]
     None -> []
   }
   let output =
@@ -516,7 +370,7 @@ pub fn response(reply: chat.Reply, asked: Asked, turn: types.Turn) -> Json {
         parts -> [message_item(item_id("msg"), parts, status)]
       },
       list.map(turn.tool_calls, fn(call) {
-        call_item(item_id("fc"), call, call.arguments, "completed")
+        call_item(item_id("fc"), call, call.arguments, Completed)
       }),
     ])
   resource(reply, asked, Settled(turn), output)
@@ -546,95 +400,75 @@ fn resource(
 ) -> Json {
   let options = asked.options
   let #(status, incomplete, usage, error) = case stage {
-    Running -> #("in_progress", None, None, None)
-    Broke(message) -> #("failed", None, None, Some(message))
+    Running -> #(wire.ProxyResponseStatusInProgress, None, None, None)
+    Broke(message) -> #(
+      wire.ProxyResponseStatusFailed,
+      None,
+      None,
+      Some(wire.ProxyResponseError(
+        "server_error",
+        api.scalar_prefix(message, 4096),
+      )),
+    )
     Settled(turn) ->
       case incomplete_reason(turn.finish) {
-        Some(reason) -> #("incomplete", Some(reason), turn.usage, None)
-        None -> #("completed", None, turn.usage, None)
+        Some(reason) -> #(
+          wire.ProxyResponseStatusIncomplete,
+          Some(wire.ProxyResponseIncompleteDetails(reason)),
+          turn.usage,
+          None,
+        )
+        None -> #(wire.ProxyResponseStatusCompleted, None, turn.usage, None)
       }
   }
   let completed_at = case stage {
-    Settled(_) -> json.int(reply.created)
-    _ -> json.null()
+    Settled(_) -> Some(reply.created)
+    _ -> None
   }
-  json.object([
-    #("id", json.string(reply.id)),
-    #("object", json.string("response")),
-    #("created_at", json.int(reply.created)),
-    #("completed_at", completed_at),
-    #("status", json.string(status)),
-    #(
-      "incomplete_details",
-      json.nullable(incomplete, fn(reason) {
-        json.object([#("reason", json.string(reason))])
-      }),
+  let format = case options.format {
+    None -> wire.ProxyResponseTextFormatText
+    Some(format) -> wire_format(format)
+  }
+  // Clients expect a full snapshot, including explicit nulls for fields that
+  // do not yet have a value, even when the schema allows their omission.
+  wire.encode_proxy_response(wire.ProxyResponse(
+    id: reply.id,
+    created_at: reply.created,
+    completed_at: Some(completed_at),
+    status:,
+    incomplete_details: Some(incomplete),
+    model: reply.model,
+    previous_response_id: asked.previous,
+    instructions: Some(asked.instructions),
+    output:,
+    error: Some(error),
+    tools: Some(list.map(asked.tools, wire_tool)),
+    tool_choice: Some(
+      wire_choice(option.unwrap(options.tool_choice, types.AutoTool)),
     ),
-    #("model", json.string(reply.model)),
-    #("previous_response_id", json.nullable(asked.previous, json.string)),
-    #("instructions", json.nullable(asked.instructions, json.string)),
-    #("output", json.preprocessed_array(output)),
-    #(
-      "error",
-      json.nullable(error, fn(message) {
-        json.object([
-          #("code", json.string("server_error")),
-          #("message", json.string(api.scalar_prefix(message, 4096))),
-        ])
-      }),
-    ),
-    #("tools", json.array(asked.tools, tool_json)),
-    #(
-      "tool_choice",
-      tool_choice_json(option.unwrap(options.tool_choice, types.AutoTool)),
-    ),
-    #("truncation", json.string("disabled")),
-    #(
-      "parallel_tool_calls",
-      json.bool(option.unwrap(options.parallel_tool_calls, True)),
-    ),
-    #(
-      "text",
-      json.object([
-        #(
-          "format",
-          json.nullable(options.format, format_json)
-            |> fn(format) {
-              case options.format {
-                None -> json.object([#("type", json.string("text"))])
-                Some(_) -> format
-              }
-            },
-        ),
-      ]),
-    ),
-    #("top_p", json.float(option.unwrap(options.top_p, 1.0))),
-    #("presence_penalty", json.float(0.0)),
-    #("frequency_penalty", json.float(0.0)),
-    #("top_logprobs", json.int(0)),
-    #("temperature", json.float(option.unwrap(options.temperature, 1.0))),
-    #(
-      "reasoning",
-      json.object([
-        #(
-          "effort",
-          json.nullable(options.effort, fn(effort) {
-            json.string(types.effort_name(effort))
-          }),
-        ),
-        #("summary", json.null()),
-      ]),
-    ),
-    #("usage", json.nullable(usage, usage_json)),
-    #("max_output_tokens", json.nullable(asked.limit, json.int)),
-    #("max_tool_calls", json.null()),
-    #("store", json.bool(asked.store)),
-    #("background", json.bool(False)),
-    #("service_tier", json.string("default")),
-    #("metadata", asked.metadata),
-    #("safety_identifier", json.null()),
-    #("prompt_cache_key", json.null()),
-  ])
+    truncation: Some("disabled"),
+    parallel_tool_calls: Some(option.unwrap(options.parallel_tool_calls, True)),
+    text: Some(wire.ProxyResponseText(format)),
+    top_p: Some(option.unwrap(options.top_p, 1.0)),
+    presence_penalty: Some(0.0),
+    frequency_penalty: Some(0.0),
+    top_logprobs: Some(0),
+    temperature: Some(option.unwrap(options.temperature, 1.0)),
+    reasoning: Some(wire.ProxyResponseReasoning(
+      effort: option.map(options.effort, types.effort_name),
+      summary: None,
+    )),
+    usage: Some(option.map(usage, wire_usage)),
+    max_output_tokens: Some(asked.limit),
+    max_tool_calls: Some(None),
+    store: asked.store,
+    background: Some(False),
+    service_tier: Some("default"),
+    metadata: Some(asked.metadata),
+    safety_identifier: Some(None),
+    prompt_cache_key: Some(None),
+    extra_properties: dict.new(),
+  ))
 }
 
 /// Why a reply stopped before it finished. The specification leaves `reason`
@@ -648,151 +482,123 @@ fn incomplete_reason(finish: types.Finish) -> Option(String) {
   }
 }
 
-fn item_status(finish: types.Finish) -> String {
+fn item_status(finish: types.Finish) -> wire.ProxyOutputStatus {
   case incomplete_reason(finish) {
-    Some(_) -> "incomplete"
-    None -> "completed"
+    Some(_) -> Incomplete
+    None -> Completed
   }
 }
 
-fn message_item(id: String, parts: List(Json), status: String) -> Json {
-  json.object([
-    #("type", json.string("message")),
-    #("id", json.string(id)),
-    #("status", json.string(status)),
-    #("role", json.string("assistant")),
-    #("content", json.preprocessed_array(parts)),
-  ])
+fn message_item(
+  id: String,
+  parts: List(wire.ProxyMessagePart),
+  status: wire.ProxyOutputStatus,
+) -> Json {
+  wire.encode_proxy_output_item(wire.ProxyOutputItemMessage(id, status, parts))
 }
 
-fn text_parts(text: String) -> List(Json) {
+fn text_parts(text: String) -> List(wire.ProxyMessagePart) {
   case text {
     "" -> []
-    text -> [output_text(text)]
+    text -> [wire.ProxyMessagePartOutputText(text, [], [])]
   }
 }
 
-fn refusal_part(text: String) -> Json {
-  json.object([
-    #("type", json.string("refusal")),
-    #("refusal", json.string(text)),
-  ])
-}
-
-fn output_text(text: String) -> Json {
-  json.object([
-    #("type", json.string("output_text")),
-    #("text", json.string(text)),
-    #("annotations", json.preprocessed_array([])),
-    #("logprobs", json.preprocessed_array([])),
-  ])
+fn output_text(text: String) -> wire.ProxyOutputPart {
+  wire.ProxyOutputPartProxyMessagePart(
+    wire.ProxyMessagePartOutputText(text, [], []),
+  )
 }
 
 fn reasoning_item(
   id: String,
   text: String,
-  status: String,
+  status: wire.ProxyOutputStatus,
   carried: Option(String),
 ) -> Json {
-  json.object([
-    #("type", json.string("reasoning")),
-    #("id", json.string(id)),
-    #("status", json.string(status)),
-    #("summary", json.preprocessed_array([])),
-    #(
-      "content",
-      json.preprocessed_array(case text {
-        "" -> []
-        text -> [reasoning_text(text)]
-      }),
-    ),
-    #("encrypted_content", json.nullable(carried, json.string)),
-  ])
+  let content = case text {
+    "" -> []
+    text -> [wire.ProxyReasoningPart(text)]
+  }
+  wire.encode_proxy_output_item(wire.ProxyOutputItemReasoning(
+    id,
+    status,
+    [],
+    content,
+    carried,
+  ))
 }
 
-fn reasoning_text(text: String) -> Json {
-  json.object([
-    #("type", json.string("reasoning_text")),
-    #("text", json.string(text)),
-  ])
+fn reasoning_text(text: String) -> wire.ProxyOutputPart {
+  wire.ProxyOutputPartProxyReasoningPart(wire.ProxyReasoningPart(text))
 }
 
 fn call_item(
   id: String,
   call: types.ToolCall,
   arguments: String,
-  status: String,
+  status: wire.ProxyOutputStatus,
 ) -> Json {
-  json.object([
-    #("type", json.string("function_call")),
-    #("id", json.string(id)),
-    #("call_id", json.string(call.id)),
-    #("name", json.string(call.name)),
-    #("arguments", json.string(arguments)),
-    #("status", json.string(status)),
-  ])
+  wire.encode_proxy_output_item(wire.ProxyOutputItemFunctionCall(
+    id,
+    call.id,
+    call.name,
+    arguments,
+    status,
+  ))
 }
 
-fn tool_json(tool: types.Tool) -> Json {
-  json.object([
-    #("type", json.string("function")),
-    #("name", json.string(tool.name)),
-    #("description", json.string(tool.description)),
-    #("parameters", tool.parameters),
-    #("strict", json.bool(tool.strict)),
-  ])
+fn wire_tool(tool: types.Tool) -> wire.ProxyResponseToolsItem {
+  wire.ProxyResponseToolsItem(
+    name: tool.name,
+    description: tool.description,
+    parameters: tool.parameters,
+    strict: tool.strict,
+  )
 }
 
-fn tool_choice_json(choice: types.ToolChoice) -> Json {
+fn wire_choice(choice: types.ToolChoice) -> wire.ProxyResponseToolChoice {
   case choice {
-    types.AutoTool -> json.string("auto")
-    types.NoTool -> json.string("none")
-    types.AnyTool -> json.string("required")
-    types.NamedTool(name) ->
-      json.object([
-        #("type", json.string("function")),
-        #("name", json.string(name)),
-      ])
+    types.AutoTool ->
+      wire.ProxyResponseToolChoiceString(
+        wire.ProxyResponseToolChoiceStringValueAuto,
+      )
+    types.NoTool ->
+      wire.ProxyResponseToolChoiceString(
+        wire.ProxyResponseToolChoiceStringValueNone,
+      )
+    types.AnyTool ->
+      wire.ProxyResponseToolChoiceString(
+        wire.ProxyResponseToolChoiceStringValueRequired,
+      )
+    types.NamedTool(name) -> wire.ProxyResponseToolChoiceFunction(name)
   }
 }
 
-fn format_json(format: types.Format) -> Json {
+fn wire_format(format: types.Format) -> wire.ProxyResponseTextFormat {
   case format {
-    types.JsonObject -> json.object([#("type", json.string("json_object"))])
+    types.JsonObject -> wire.ProxyResponseTextFormatJsonObject
     types.JsonSchema(name, schema, strict) ->
-      json.object([
-        #("type", json.string("json_schema")),
-        #("name", json.string(name)),
-        #("schema", schema),
-        #("strict", json.bool(strict)),
-      ])
+      wire.ProxyResponseTextFormatJsonSchema(name, schema, strict)
   }
 }
 
 /// albedo's input count includes cache reads, as Responses' does.
-fn usage_json(usage: types.Usage) -> Json {
-  let types.Usage(
-    input_tokens: input,
-    output_tokens: output,
-    cached_input_tokens: cached,
-    reasoning_tokens: reasoning,
-    ..,
-  ) = usage
-  json.object([
-    #("input_tokens", json.int(input)),
-    #("output_tokens", json.int(output)),
-    #("total_tokens", json.int(input + output)),
-    #(
-      "input_tokens_details",
-      json.object([#("cached_tokens", json.int(option.unwrap(cached, 0)))]),
-    ),
-    #(
-      "output_tokens_details",
-      json.object([
-        #("reasoning_tokens", json.int(option.unwrap(reasoning, 0))),
-      ]),
-    ),
-  ])
+fn wire_usage(usage: types.Usage) -> wire.ProxyResponseUsage {
+  wire.ProxyResponseUsage(
+    input_tokens: Some(usage.input_tokens),
+    output_tokens: Some(usage.output_tokens),
+    total_tokens: Some(usage.input_tokens + usage.output_tokens),
+    input_tokens_details: Some(wire.ProxyResponseUsageInputTokensDetails(
+      cached_tokens: Some(option.unwrap(usage.cached_input_tokens, 0)),
+      extra_properties: dict.new(),
+    )),
+    output_tokens_details: Some(wire.ProxyResponseUsageOutputTokensDetails(
+      reasoning_tokens: Some(option.unwrap(usage.reasoning_tokens, 0)),
+      extra_properties: dict.new(),
+    )),
+    extra_properties: dict.new(),
+  )
 }
 
 /// An error body: Open Responses' error object, which OpenAI's clients
@@ -803,28 +609,19 @@ pub fn error(
   code: Option(#(String, String)),
 ) -> Json {
   let kind = case status {
-    404 -> "not_found"
-    429 -> "too_many_requests"
-    status if status >= 500 -> "server_error"
-    _ -> "invalid_request"
+    404 -> wire.ProxyResponsesErrorErrorTypeNotFound
+    429 -> wire.ProxyResponsesErrorErrorTypeTooManyRequests
+    status if status >= 500 -> wire.ProxyResponsesErrorErrorTypeServerError
+    _ -> wire.ProxyResponsesErrorErrorTypeInvalidRequest
   }
-  json.object([
-    #(
-      "error",
-      json.object([
-        #("message", json.string(api.scalar_prefix(message, 4096))),
-        #("type", json.string(kind)),
-        #(
-          "code",
-          json.nullable(option.map(code, fn(pair) { pair.0 }), json.string),
-        ),
-        #(
-          "param",
-          json.nullable(option.map(code, fn(pair) { pair.1 }), json.string),
-        ),
-      ]),
-    ),
-  ])
+  wire.encode_proxy_responses_error(
+    wire.ProxyResponsesError(error: wire.ProxyResponsesErrorError(
+      message: api.scalar_prefix(message, 4096),
+      type_: kind,
+      code: option.map(code, fn(pair) { pair.0 }),
+      param: option.map(code, fn(pair) { pair.1 }),
+    )),
+  )
 }
 
 /// The error for a `previous_response_id` the proxy cannot continue: the
@@ -845,10 +642,12 @@ pub fn previous_missing(missing: chains.Missing) -> #(Int, Json) {
 
 // ---- streaming -------------------------------------------------------------
 
-/// One server-sent event: its name, which is its `type`, and data.
-pub type Event {
-  Event(name: String, data: Json)
-}
+pub type Event =
+  wire.ProxyEvent
+
+// Assign the sequence only after the event order is settled.
+type Pending =
+  fn(Int) -> wire.ProxyEvent
 
 /// What a streamed reply has sent: the next sequence number and output
 /// index, the items already closed (newest first, by output index), the open
@@ -887,8 +686,8 @@ pub fn opening(stream: Stream, reply: chat.Reply) -> #(Stream, List(Event)) {
   let snapshot = resource(reply, stream.asked, Running, [])
   let stream = Stream(..stream, carried: carried(reply, stream.asked))
   emit(stream, [
-    #("response.created", [#("response", snapshot)]),
-    #("response.in_progress", [#("response", snapshot)]),
+    wire.ProxyEventResponseCreated(_, snapshot),
+    wire.ProxyEventResponseInProgress(_, snapshot),
   ])
 }
 
@@ -901,7 +700,7 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
           let stream =
             Stream(..stream, open: Writing(index, id, [text, ..sent]))
           emit(stream, [
-            #("response.output_text.delta", text_delta(index, id, text)),
+            wire.ProxyEventResponseOutputTextDelta(_, id, index, 0, text),
           ])
         }
         _ -> {
@@ -913,17 +712,19 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
             Stream(..stream, next: index + 1, open: Writing(index, id, [text]))
           let #(stream, opened) =
             emit(stream, [
-              #("response.output_item.added", [
-                #("output_index", json.int(index)),
-                #("item", message_item(id, [], "in_progress")),
-              ]),
-              #("response.content_part.added", [
-                #("item_id", json.string(id)),
-                #("output_index", json.int(index)),
-                #("content_index", json.int(0)),
-                #("part", output_text("")),
-              ]),
-              #("response.output_text.delta", text_delta(index, id, text)),
+              wire.ProxyEventResponseOutputItemAdded(
+                _,
+                index,
+                message_item(id, [], InProgress),
+              ),
+              wire.ProxyEventResponseContentPartAdded(
+                _,
+                id,
+                index,
+                0,
+                output_text(""),
+              ),
+              wire.ProxyEventResponseOutputTextDelta(_, id, index, 0, text),
             ])
           #(stream, list.flatten([closed, carrier, opened]))
         }
@@ -934,7 +735,7 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
           let stream =
             Stream(..stream, open: Thinking(index, id, [text, ..sent]))
           emit(stream, [
-            #("response.reasoning.delta", text_delta(index, id, text)),
+            wire.ProxyEventResponseReasoningDelta(_, id, index, 0, text),
           ])
         }
         _ -> {
@@ -945,17 +746,19 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
             Stream(..stream, next: index + 1, open: Thinking(index, id, [text]))
           let #(stream, opened) =
             emit(stream, [
-              #("response.output_item.added", [
-                #("output_index", json.int(index)),
-                #("item", reasoning_item(id, "", "in_progress", None)),
-              ]),
-              #("response.content_part.added", [
-                #("item_id", json.string(id)),
-                #("output_index", json.int(index)),
-                #("content_index", json.int(0)),
-                #("part", reasoning_text("")),
-              ]),
-              #("response.reasoning.delta", text_delta(index, id, text)),
+              wire.ProxyEventResponseOutputItemAdded(
+                _,
+                index,
+                reasoning_item(id, "", InProgress, None),
+              ),
+              wire.ProxyEventResponseContentPartAdded(
+                _,
+                id,
+                index,
+                0,
+                reasoning_text(""),
+              ),
+              wire.ProxyEventResponseReasoningDelta(_, id, index, 0, text),
             ])
           #(stream, list.append(closed, opened))
         }
@@ -984,11 +787,12 @@ pub fn delta(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
               ),
             )
           emit(stream, [
-            #("response.function_call_arguments.delta", [
-              #("item_id", json.string(id)),
-              #("output_index", json.int(index)),
-              #("delta", json.string(text)),
-            ]),
+            wire.ProxyEventResponseFunctionCallArgumentsDelta(
+              _,
+              id,
+              index,
+              text,
+            ),
           ])
         }
         _ -> #(stream, [])
@@ -1016,10 +820,11 @@ fn add_call(
       calls: dict.insert(stream.calls, key, Call(index, id, call, [])),
     )
   emit(stream, [
-    #("response.output_item.added", [
-      #("output_index", json.int(index)),
-      #("item", call_item(id, call, "", "in_progress")),
-    ]),
+    wire.ProxyEventResponseOutputItemAdded(
+      _,
+      index,
+      call_item(id, call, "", InProgress),
+    ),
   ])
 }
 
@@ -1079,14 +884,15 @@ pub fn closing(
             _ -> chat.unsent(id, streamed, call)
           }
           let arguments = streamed <> option.unwrap(rest, "")
-          let item = call_item(id, call, arguments, "completed")
+          let item = call_item(id, call, arguments, Completed)
           let deltas = case rest {
             Some(rest) if rest != "" -> [
-              #("response.function_call_arguments.delta", [
-                #("item_id", json.string(id)),
-                #("output_index", json.int(index)),
-                #("delta", json.string(rest)),
-              ]),
+              wire.ProxyEventResponseFunctionCallArgumentsDelta(
+                _,
+                id,
+                index,
+                rest,
+              ),
             ]
             _ -> []
           }
@@ -1094,12 +900,13 @@ pub fn closing(
             emit(
               Stream(..stream, closed: [#(index, item), ..stream.closed]),
               list.append(deltas, [
-                #("response.function_call_arguments.done", [
-                  #("item_id", json.string(id)),
-                  #("output_index", json.int(index)),
-                  #("arguments", json.string(arguments)),
-                ]),
-                item_done(index, item),
+                wire.ProxyEventResponseFunctionCallArgumentsDone(
+                  _,
+                  id,
+                  index,
+                  arguments,
+                ),
+                wire.ProxyEventResponseOutputItemDone(_, index, item),
               ]),
             )
           #(stream, list.append(events, sent_events))
@@ -1111,11 +918,11 @@ pub fn closing(
     |> list.sort(fn(a, b) { int.compare(a.0, b.0) })
     |> list.map(fn(pair) { pair.1 })
   let snapshot = resource(reply, stream.asked, Settled(turn), output)
-  let terminal = case item_status(turn.finish) {
-    "incomplete" -> "response.incomplete"
-    _ -> "response.completed"
+  let terminal = case incomplete_reason(turn.finish) {
+    Some(_) -> wire.ProxyEventResponseIncomplete(_, snapshot)
+    None -> wire.ProxyEventResponseCompleted(_, snapshot)
   }
-  let #(stream, ended) = emit(stream, [#(terminal, [#("response", snapshot)])])
+  let #(stream, ended) = emit(stream, [terminal])
   #(stream, list.flatten([carrier, closed, whole, settled, ended]))
 }
 
@@ -1125,18 +932,19 @@ fn carry(stream: Stream) -> #(Stream, List(Event)) {
   use <- bool.guard(stream.carried == None, #(stream, []))
   let index = stream.next
   let id = item_id("rs")
-  let item = reasoning_item(id, "", "completed", stream.carried)
+  let item = reasoning_item(id, "", Completed, stream.carried)
   let stream =
     Stream(..stream, carried: None, next: index + 1, closed: [
       #(index, item),
       ..stream.closed
     ])
   emit(stream, [
-    #("response.output_item.added", [
-      #("output_index", json.int(index)),
-      #("item", reasoning_item(id, "", "in_progress", None)),
-    ]),
-    item_done(index, item),
+    wire.ProxyEventResponseOutputItemAdded(
+      _,
+      index,
+      reasoning_item(id, "", InProgress, None),
+    ),
+    wire.ProxyEventResponseOutputItemDone(_, index, item),
   ])
 }
 
@@ -1150,18 +958,11 @@ pub fn failed(
 ) -> List(Event) {
   let snapshot = resource(reply, stream.asked, Broke(message), [])
   emit(stream, [
-    #("error", [
-      #(
-        "error",
-        json.object([
-          #("type", json.string("server_error")),
-          #("code", json.nullable(code, json.string)),
-          #("message", json.string(api.scalar_prefix(message, 4096))),
-          #("param", json.null()),
-        ]),
-      ),
-    ]),
-    #("response.failed", [#("response", snapshot)]),
+    wire.ProxyEventError(
+      _,
+      wire.ProxyStreamError(code, api.scalar_prefix(message, 4096)),
+    ),
+    wire.ProxyEventResponseFailed(_, snapshot),
   ]).1
 }
 
@@ -1171,36 +972,34 @@ fn close(stream: Stream) -> #(Stream, List(Event)) {
     Closed -> #(stream, [])
     Writing(index, id, sent) -> {
       let text = string.concat(list.reverse(sent))
-      let item = message_item(id, text_parts(text), "completed")
+      let item = message_item(id, text_parts(text), Completed)
       let stream =
         Stream(..stream, open: Closed, closed: [#(index, item), ..stream.closed])
       emit(
         stream,
-        list.append(text_done(index, id, text), [item_done(index, item)]),
+        list.append(text_done(index, id, text), [
+          wire.ProxyEventResponseOutputItemDone(_, index, item),
+        ]),
       )
     }
     Thinking(index, id, sent) -> {
       let text = string.concat(list.reverse(sent))
-      let item = reasoning_item(id, text, "completed", stream.carried)
+      let item = reasoning_item(id, text, Completed, stream.carried)
       let stream =
         Stream(..stream, carried: None, open: Closed, closed: [
           #(index, item),
           ..stream.closed
         ])
       emit(stream, [
-        #("response.reasoning.done", [
-          #("item_id", json.string(id)),
-          #("output_index", json.int(index)),
-          #("content_index", json.int(0)),
-          #("text", json.string(text)),
-        ]),
-        #("response.content_part.done", [
-          #("item_id", json.string(id)),
-          #("output_index", json.int(index)),
-          #("content_index", json.int(0)),
-          #("part", reasoning_text(text)),
-        ]),
-        item_done(index, item),
+        wire.ProxyEventResponseReasoningDone(_, id, index, 0, text),
+        wire.ProxyEventResponseContentPartDone(
+          _,
+          id,
+          index,
+          0,
+          reasoning_text(text),
+        ),
+        wire.ProxyEventResponseOutputItemDone(_, index, item),
       ])
     }
   }
@@ -1226,10 +1025,11 @@ fn close_blocked(
       let id = item_id("msg")
       let #(stream, added) =
         emit(Stream(..stream, next: index + 1), [
-          #("response.output_item.added", [
-            #("output_index", json.int(index)),
-            #("item", message_item(id, [], "in_progress")),
-          ]),
+          wire.ProxyEventResponseOutputItemAdded(
+            _,
+            index,
+            message_item(id, [], InProgress),
+          ),
         ])
       #(stream, list.append(closed, added), index, id, "")
     }
@@ -1238,86 +1038,43 @@ fn close_blocked(
     "" -> #(0, [])
     said -> #(1, text_done(index, id, said))
   }
-  let at = [
-    #("item_id", json.string(id)),
-    #("output_index", json.int(index)),
-    #("content_index", json.int(position)),
-  ]
-  let part = refusal_part(explanation)
-  let item =
-    message_item(id, list.append(text_parts(said), [part]), "incomplete")
+  let part = wire.ProxyMessagePartRefusal(explanation)
+  let item = message_item(id, list.append(text_parts(said), [part]), Incomplete)
   let #(stream, events) =
     emit(
       Stream(..stream, open: Closed, closed: [#(index, item), ..stream.closed]),
       list.append(ended, [
-        #("response.content_part.added", [#("part", refusal_part("")), ..at]),
-        #("response.refusal.delta", [#("delta", json.string(explanation)), ..at]),
-        #("response.refusal.done", [
-          #("refusal", json.string(explanation)),
-          ..at
-        ]),
-        #("response.content_part.done", [#("part", part), ..at]),
-        item_done(index, item),
+        wire.ProxyEventResponseContentPartAdded(
+          _,
+          id,
+          index,
+          position,
+          wire.ProxyOutputPartProxyMessagePart(wire.ProxyMessagePartRefusal("")),
+        ),
+        wire.ProxyEventResponseRefusalDelta(_, explanation, id, index, position),
+        wire.ProxyEventResponseRefusalDone(_, explanation, id, index, position),
+        wire.ProxyEventResponseContentPartDone(
+          _,
+          id,
+          index,
+          position,
+          wire.ProxyOutputPartProxyMessagePart(part),
+        ),
+        wire.ProxyEventResponseOutputItemDone(_, index, item),
       ]),
     )
   #(stream, list.append(closed, events))
 }
 
-fn text_done(
-  index: Int,
-  id: String,
-  text: String,
-) -> List(#(String, List(#(String, Json)))) {
+fn text_done(index: Int, id: String, text: String) -> List(Pending) {
   [
-    #("response.output_text.done", [
-      #("item_id", json.string(id)),
-      #("output_index", json.int(index)),
-      #("content_index", json.int(0)),
-      #("text", json.string(text)),
-      #("logprobs", json.preprocessed_array([])),
-    ]),
-    #("response.content_part.done", [
-      #("item_id", json.string(id)),
-      #("output_index", json.int(index)),
-      #("content_index", json.int(0)),
-      #("part", output_text(text)),
-    ]),
+    wire.ProxyEventResponseOutputTextDone(_, id, index, 0, text, []),
+    wire.ProxyEventResponseContentPartDone(_, id, index, 0, output_text(text)),
   ]
 }
 
-fn item_done(index: Int, item: Json) -> #(String, List(#(String, Json))) {
-  #("response.output_item.done", [
-    #("output_index", json.int(index)),
-    #("item", item),
-  ])
-}
-
-fn text_delta(index: Int, id: String, text: String) -> List(#(String, Json)) {
-  [
-    #("item_id", json.string(id)),
-    #("output_index", json.int(index)),
-    #("content_index", json.int(0)),
-    #("delta", json.string(text)),
-  ]
-}
-
-/// The events named, each with its type and the next sequence number.
-fn emit(
-  stream: Stream,
-  events: List(#(String, List(#(String, Json)))),
-) -> #(Stream, List(Event)) {
+fn emit(stream: Stream, events: List(Pending)) -> #(Stream, List(Event)) {
   list.map_fold(events, stream, fn(stream, event) {
-    let #(name, fields) = event
-    #(
-      Stream(..stream, sequence: stream.sequence + 1),
-      Event(
-        name,
-        json.object([
-          #("type", json.string(name)),
-          #("sequence_number", json.int(stream.sequence)),
-          ..fields
-        ]),
-      ),
-    )
+    #(Stream(..stream, sequence: stream.sequence + 1), event(stream.sequence))
   })
 }

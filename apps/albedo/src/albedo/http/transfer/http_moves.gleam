@@ -14,15 +14,15 @@ import albedo/runtime
 import albedo/session/registry
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/transfer
-import albedo_wire/transfers as wire_transfers
+import albedo_wire/common
+import albedo_wire/transfers as wire
+import albedo_wire_params as params
 import gleam/dict
-import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
 import gleam/http/response
-import gleam/json
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{Some}
 import gleam/result
 import mist
 
@@ -36,12 +36,77 @@ fn host(
   registry.host(registry) |> result.map_error(refusal.failure)
 }
 
+fn reply_move(
+  status: Int,
+  move: moves.Move,
+) -> Result(response.Response(mist.ResponseData), transfers.Refusal) {
+  use bindings <- result.try(list.try_map(move.bindings, binding))
+  let record =
+    wire.Move(
+      id: move.id,
+      session_id: move.session,
+      target: move.target,
+      state: case move.state {
+        moves.Checking -> wire.MoveStateChecking
+        moves.Exporting -> wire.MoveStateExporting
+        moves.Copying -> wire.MoveStateCopying
+        moves.Activating -> wire.MoveStateActivating
+        moves.Checklist -> wire.MoveStateChecklist
+        moves.Active -> wire.MoveStateActive
+        moves.Failed -> wire.MoveStateFailed
+      },
+      reason: move.reason,
+      progress: wire.MoveProgress(
+        bytes_done: move.bytes_done,
+        bytes_total: move.bytes_total,
+      ),
+      error: option.map(move.error, fn(error) {
+        common.SafeReason(code: error.code, detail: error.detail)
+      }),
+      target_session_id: move.target_session,
+      target_home: move.target_home,
+      lost: move.lost,
+      bindings:,
+    )
+  Ok(sdk_http_api.reply(status, wire.encode_move(record)))
+}
+
+fn binding(
+  value: moves.Binding,
+) -> Result(wire.MoveBinding, transfers.Refusal) {
+  let found = value.found
+  // Letters are transferable occurrences, never bindings to disarm.
+  use kind <- result.try(
+    wire.move_binding_kind_from_string(transfer.kind_name(found.kind))
+    |> result.replace_error(transfers.Refusal(
+      "transfer_state",
+      "unknown move binding",
+    )),
+  )
+  Ok(wire.MoveBinding(
+    kind:,
+    id: found.id,
+    label: found.label,
+    detail: found.detail,
+    old_url: found.old_url,
+    new_url: found.new_url,
+    status: case value.status {
+      moves.Pending -> wire.MoveBindingStatusPending
+      moves.Disarmed -> wire.MoveBindingStatusDisarmed
+      moves.DisarmFailed -> wire.MoveBindingStatusFailed
+    },
+    error: value.error,
+  ))
+}
+
 /// `GET /transfers/protocol`: the transfer protocol this daemon speaks, which
 /// a daemon forwarding mail here checks (`relays.reach`).
 pub fn protocol() -> response.Response(mist.ResponseData) {
   sdk_http_api.reply(
     200,
-    json.object([#("protocol", json.int(transfer.protocol))]),
+    wire.encode_get_transfer_protocol_response200(
+      wire.GetTransferProtocolResponse200(protocol: transfer.protocol),
+    ),
   )
 }
 
@@ -53,44 +118,35 @@ pub fn preflight(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use parameters <- result.try(
-      sdk_http_api.parameters(req, ["session_id", "target"]),
-    )
-    use #(session, target) <- result.try(
-      case
-        list.key_find(parameters, "session_id"),
-        list.key_find(parameters, "target")
-      {
-        Ok(session), Ok(target) -> Ok(#(session, target))
-        _, _ ->
-          Error(sdk_http_api.invalid("session_id and target are required"))
-      },
-    )
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_transfer_preflight_query,
+    ))
     use host <- result.try(host(registry))
     use found <- result.try(
       moves.preflight(
         runtime.ledger(host),
         config.home,
         http_transfers.adapters(host),
-        session,
-        target,
+        query.session_id,
+        query.target,
       )
       |> result.map_error(failure),
     )
     Ok(sdk_http_api.reply(
       200,
-      wire_transfers.encode_transfer_preflight(wire_transfers.TransferPreflight(
+      wire.encode_transfer_preflight(wire.TransferPreflight(
         available: found.available,
         reason: found.reason,
-        code: found.code,
-        target_daemon: wire_transfers.TransferTargetDaemon(
+        code: option.map(found.code, Some),
+        target_daemon: wire.TransferTargetDaemon(
           host: found.host,
           protocol: found.protocol,
           home: found.home,
         ),
         sessions: found.sessions,
         runs_there: list.map(found.runs_there, fn(run) {
-          wire_transfers.TransferRunsThere(
+          wire.TransferRunsThere(
             session_id: run.session,
             name: run.name,
             ok: run.ok,
@@ -118,29 +174,21 @@ pub fn start(
     // Moving an editor-owned session takes it from the editor, so only the
     // attachment holder may, as for its configuration.
     use _ <- result.try(http_acp.guard_unless_holder(registry, session, req))
-    use #(id, target, profiles) <- result.try(
-      sdk_http_api.body(req, ["transfer_id", "target", "profiles"], {
-        use id <- decode.field("transfer_id", decode.string)
-        use target <- decode.field("target", decode.string)
-        use profiles <- decode.optional_field(
-          "profiles",
-          [],
-          decode.dict(decode.string, decode.string) |> decode.map(dict.to_list),
-        )
-        decode.success(#(id, target, profiles))
-      }),
-    )
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.move_session_to_daemon_request_decoder(),
+    ))
     use host <- result.try(host(registry))
     moves.start(
       config.home,
       runtime.ledger(host),
       http_transfers.adapters(host),
-      id,
+      body.transfer_id,
       session,
-      target,
-      profiles,
+      body.target,
+      option.map(body.profiles, dict.to_list) |> option.unwrap([]),
     )
-    |> result.map(fn(move) { sdk_http_api.reply(202, moves.encode(move)) })
+    |> result.try(reply_move(202, _))
     |> result.map_error(failure)
   })
 }
@@ -153,7 +201,7 @@ pub fn read(
   http_api.answer({
     use host <- result.try(host(registry))
     moves.read(runtime.ledger(host), id)
-    |> result.map(fn(move) { sdk_http_api.reply(200, moves.encode(move)) })
+    |> result.try(reply_move(200, _))
     |> result.map_error(failure)
   })
 }
@@ -167,7 +215,7 @@ pub fn finish(
   http_api.answer({
     use host <- result.try(host(registry))
     moves.finish(runtime.ledger(host), http_transfers.adapters(host), id)
-    |> result.map(fn(move) { sdk_http_api.reply(200, moves.encode(move)) })
+    |> result.try(reply_move(200, _))
     |> result.map_error(failure)
   })
 }
@@ -180,39 +228,36 @@ pub fn occurrences(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use occurrences <- result.try(
-      sdk_http_api.body(req, ["occurrences"], {
-        use occurrences <- decode.field(
-          "occurrences",
-          decode.list({
-            use kind <- decode.field("kind", decode.string)
-            use origin <- decode.field("origin", decode.string)
-            use key <- decode.field("key", decode.string)
-            use detail <- decode.optional_field(
-              "detail",
-              None,
-              decode.optional(decode.string),
-            )
-            decode.success(transfer.Occurrence(
-              transfer.parse_kind(kind) |> result.unwrap(transfer.Schedule),
-              origin,
-              key,
-              detail,
-            ))
-          }),
-        )
-        decode.success(occurrences)
-      }),
-    )
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.transfer_occurrences_decoder(),
+    ))
     use host <- result.try(host(registry))
     transfers.record_occurrences(
       runtime.ledger(host),
       core_transfer.adapters(runtime.installed(host)),
       id,
-      occurrences,
+      list.map(body.occurrences, fn(item) {
+        let kind = case item.kind {
+          wire.TransferOccurrenceKindSchedule -> transfer.Schedule
+          wire.TransferOccurrenceKindWebhook -> transfer.Webhook
+          wire.TransferOccurrenceKindLetter -> transfer.Letter
+        }
+        transfer.Occurrence(
+          kind,
+          item.origin,
+          item.key,
+          option.flatten(item.detail),
+        )
+      }),
     )
     |> result.map(fn(recorded) {
-      sdk_http_api.reply(200, json.object([#("recorded", json.int(recorded))]))
+      sdk_http_api.reply(
+        200,
+        wire.encode_record_transfer_occurrences_response200(
+          wire.RecordTransferOccurrencesResponse200(recorded:),
+        ),
+      )
     })
     |> result.map_error(failure)
   })

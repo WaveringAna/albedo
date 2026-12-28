@@ -277,7 +277,7 @@ func TestPinnedSchema(t *testing.T) {
 		{Type: daemon.EventThinking, EntryID: "thought", Text: "thinking"},
 		{Type: daemon.EventTool, ProgressCallID: "call", ToolName: "run", ToolStatus: "completed", ToolResult: "done"},
 		{Type: daemon.EventTool, ProgressCallID: "failed", ToolName: "run", ToolStatus: "failed", ToolResult: "failed"},
-		{Type: daemon.EventUsage, Usage: &daemon.Usage{PromptTokens: new(1000), Spent: &daemon.Cost{Usd: 0.01, Basis: daemon.BasisCharged}}},
+		{Type: daemon.EventUsage, Usage: &daemon.Usage{PromptTokens: new(int64(1000)), Spent: &daemon.Cost{Usd: 0.01, Basis: daemon.BasisCharged}}},
 	} {
 		if err := s.replay(event); err != nil {
 			t.Fatal(err)

@@ -1,9 +1,9 @@
 //// Side-question exchange transitions; persistence lives in `conversation`.
 
 import albedo/records/turn
+import albedo_wire/sessions as wire
 import gleam/erlang/process
-import gleam/json
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -147,29 +147,29 @@ pub fn settle(
   }
 }
 
-pub fn encode(exchange: Exchange) -> json.Json {
+pub fn to_wire(exchange: Exchange) -> wire.SideQuestion {
   let #(status, answer, error, continuation) = case exchange.progress {
-    Running(..) -> #("running", json.null(), json.null(), json.null())
-    Cancelled -> #("cancelled", json.null(), json.null(), json.null())
-    Failed(reason) -> #("failed", json.null(), json.string(reason), json.null())
+    Running(..) -> #(wire.SideQuestionStatusRunning, None, None, None)
+    Cancelled -> #(wire.SideQuestionStatusCancelled, None, None, None)
+    Failed(reason) -> #(wire.SideQuestionStatusFailed, None, Some(reason), None)
     Answered(text, _, continued) -> #(
-      "answered",
-      json.string(text),
-      json.null(),
+      wire.SideQuestionStatusAnswered,
+      Some(text),
+      None,
       case continued {
-        Continued(id) -> json.string(id)
-        _ -> json.null()
+        Continued(id) -> Some(id)
+        _ -> None
       },
     )
   }
-  json.object([
-    #("id", json.string(exchange.id)),
-    #("question", json.string(exchange.question)),
-    #("asked_at", json.int(exchange.asked_at)),
-    #("status", json.string(status)),
-    #("answer", answer),
-    #("error", error),
-    #("continuation_session_id", continuation),
-    #("dismissed", json.bool(exchange.dismissed)),
-  ])
+  wire.SideQuestion(
+    id: exchange.id,
+    question: exchange.question,
+    asked_at: exchange.asked_at,
+    status:,
+    answer:,
+    error:,
+    continuation_session_id: continuation,
+    dismissed: exchange.dismissed,
+  )
 }

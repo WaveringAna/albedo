@@ -66,18 +66,29 @@ statuses, capability checks, response bounds, and recovery inside that adapter.
 Return typed results to application workflows and typed messages to UI models.
 Do not add public generic request helpers or forwarding-only wrappers.
 
-Regenerate the client contracts after editing OpenAPI:
+Regenerate all clients from the repository root inside `nix develop`.
 
 ```sh
 go -C cli generate ./internal/daemon
 npm --prefix web run generate
+test/quick.sh api-generated web-generated
 ```
 
-The Go generator also writes the directional Gleam wire codecs in
-[`albedo_wire`](../packages/albedo_wire/README.md), so run it inside
-`nix develop`, where `gleam` is on `PATH`. The [static gate](../test/quick.sh)
-also checks Go generation and the [web generator](../web/scripts/apigen.mjs).
-Include generated files when their output changes.
+The [daemon generation directive](../cli/internal/daemon/connection.go) runs
+[apigen](../cli/tools/apigen/README.md) for the Go client and shared API digest.
+It also invokes the pinned `gleam-openapi` for the
+[Gleam router, types and codecs](../packages/albedo_wire/README.md). Include the
+generated files when their output changes. Use
+[`schema_body`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam) with a
+generated decoder when the schema owns request field validation. Keep domain
+errors, replay decisions and admission ordering with their owners.
+
+Dispatch a new daemon operation by its generated `albedo_wire_router` route
+([wire generator](../packages/albedo_wire/generate.sh)) in
+[the server](../apps/albedo/src/albedo/lifecycle/server.gleam). If it needs a
+different body budget, use that same constructor in `route_body_limit`. For a
+service under `/extensions/`, keep admission and dispatch with the service. See
+[routing and outbound calls](../packages/albedo_wire/README.md#route-and-send-requests).
 
 Build a daemon response from the generated `albedo_wire` record and encode it
 with the generated encoder, as the `GET /models` and `GET /usage` handlers in
@@ -119,10 +130,9 @@ Put each check in the cheapest tier that can observe its defect
 ([test tiers](../robot-docs/testing.md)). Check identity, admission, and stream
 rules against the owning module in process. The
 [`openapi_encodings` contract](../robot-docs/testing.md#cross-language-contracts)
-validates generated values of every component schema against
-`docs/openapi.yaml`, through the generated `albedo_wire` encoders. When a
-hand-written session event encoder gains a variant or a field, add it to that
-contract's session event generator.
+round-trips session events through generated Gleam codecs and checks the
+daemon's output independently against `docs/openapi.yaml`. Extend the event
+generator when adding a variant or field.
 
 Use the shared real-daemon harness only for wiring that exists in the assembled
 daemon, and extend an existing scenario where possible. The Go end-to-end suite

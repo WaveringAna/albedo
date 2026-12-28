@@ -31,8 +31,8 @@ import (
 
 // usageAnswer is one answer of GET /usage: the days it was asked for, read at
 // the given time on a clock offset minutes ahead of UTC.
-func usageAnswer(at time.Time, offset int, days []daemon.UsageDay, lines []daemon.UsageLine) daemon.UsageSummary {
-	return daemon.UsageSummary{GeneratedAt: at, UTCOffsetMinutes: offset, Days: days, Lines: lines}
+func usageAnswer(at time.Time, offset int64, days []daemon.UsageDay, lines []daemon.UsageLine) daemon.UsageSummary {
+	return daemon.UsageSummary{GeneratedAt: at.Format(time.RFC3339), UtcOffsetMinutes: offset, Days: days, Lines: lines}
 }
 
 // usageScreen is a screen that has drawn these answers.
@@ -47,7 +47,7 @@ func usageScreen(t *testing.T, today, week daemon.UsageSummary) Model {
 // usageFrom is the day d of October 2026 in UTC, with what it used.
 func usageFrom(d int, calls, in, out int64) daemon.UsageDay {
 	return daemon.UsageDay{
-		Start:        time.Date(2026, 10, d, 0, 0, 0, 0, time.UTC),
+		Start:        time.Date(2026, 10, d, 0, 0, 0, 0, time.UTC).Format(time.RFC3339),
 		Calls:        calls,
 		InputTokens:  in,
 		OutputTokens: out,
@@ -62,9 +62,9 @@ func TestUsageDayNamesFollowTheOffsetTheDaemonAnsweredWith(t *testing.T) {
 	// 24th, so a day labelled by its UTC date reads a day early.
 	at := time.Date(2026, 10, 25, 2, 0, 0, 0, time.UTC)
 	week := []daemon.UsageDay{
-		{Start: time.Date(2026, 10, 22, 15, 0, 0, 0, time.UTC)},
-		{Start: time.Date(2026, 10, 23, 15, 0, 0, 0, time.UTC)},
-		{Start: time.Date(2026, 10, 24, 15, 0, 0, 0, time.UTC)},
+		{Start: time.Date(2026, 10, 22, 15, 0, 0, 0, time.UTC).Format(time.RFC3339)},
+		{Start: time.Date(2026, 10, 23, 15, 0, 0, 0, time.UTC).Format(time.RFC3339)},
+		{Start: time.Date(2026, 10, 24, 15, 0, 0, 0, time.UTC).Format(time.RFC3339)},
 	}
 	m := usageScreen(t, usageAnswer(at, 9*60, week[2:], nil), usageAnswer(at, 9*60, week, nil))
 	var names []string
@@ -217,7 +217,7 @@ func TestUsageWhoNamesAnAccountOnlyWhenItSaysSomething(t *testing.T) {
 		ollama = "chat_completions:https://ollama.com/v1"
 	)
 	line := func(profile, provider, account string) daemon.UsageLine {
-		return daemon.UsageLine{Profile: profile, Provider: provider, Account: account, Model: "example-large"}
+		return daemon.UsageLine{Profile: profile, Provider: provider, Account: new(account), Model: "example-large"}
 	}
 	none, named := line("ollama", ollama, ""), line("ollama", ollama, "ollama")
 	pool := []daemon.UsageLine{
@@ -270,10 +270,10 @@ func TestUsageRowsAndPaneNameTheAccountTheSameWay(t *testing.T) {
 	)
 	at := time.Date(2026, 10, 25, 18, 0, 0, 0, time.UTC)
 	lines := []daemon.UsageLine{
-		{Profile: "codex", Provider: codex, Account: uuid, Model: "example-large", Calls: 2, InputTokens: 20, OutputTokens: 2},
-		{Profile: "codex", Provider: codex, Account: other, Model: "example-large", Calls: 1, InputTokens: 10, OutputTokens: 1},
+		{Profile: "codex", Provider: codex, Account: new(uuid), Model: "example-large", Calls: 2, InputTokens: 20, OutputTokens: 2},
+		{Profile: "codex", Provider: codex, Account: new(other), Model: "example-large", Calls: 1, InputTokens: 10, OutputTokens: 1},
 		{Profile: "ollama", Provider: ollama, Model: "example-mini", Calls: 1, InputTokens: 10, OutputTokens: 1},
-		{Profile: "ollama", Provider: ollama, Account: "ollama", Model: "example-mini", Calls: 1, InputTokens: 10, OutputTokens: 1},
+		{Profile: "ollama", Provider: ollama, Account: new("ollama"), Model: "example-mini", Calls: 1, InputTokens: 10, OutputTokens: 1},
 	}
 	m := usageScreen(t, usageAnswer(at, 0, []daemon.UsageDay{usageFrom(25, 5, 50, 5)}, lines), usageAnswer(at, 0, []daemon.UsageDay{usageFrom(25, 5, 50, 5)}, nil))
 	want := []string{"codex · df3eba", "codex · 0a1b2c", "ollama · no account", "ollama"}

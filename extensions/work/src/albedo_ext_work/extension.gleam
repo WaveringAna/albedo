@@ -9,7 +9,8 @@ import albedo_sdk/follow
 import albedo_sdk/host
 import albedo_sdk/migration
 import albedo_sdk/service as http_service
-import gleam/http
+import albedo_wire/common
+import albedo_wire_operations as ops
 
 import albedo_ext_work/service
 import albedo_ext_work/transfer
@@ -33,21 +34,15 @@ pub fn extension() -> harness_extension.Extension {
           "/work",
           client_api.Read,
           [],
-          client_api.Operation(
-            ..client_api.operation_defaults(
-              "listWork",
-              http.Get,
-              "/extensions/work/items",
-              200,
-            ),
-            query: [#("workspace", client_api.Session("/workspace"))],
-          ),
+          client_api.Operation(..client_api.operation(ops.op_list_work), query: [
+            #("workspace", common.BindingSession("/workspace")),
+          ]),
         ),
       ]),
       harness_extension.GlancePlugin(service.sidebar, service.resource_url),
       harness_extension.ServicePlugin(http_service.routes(
         65_536,
-        service.routes,
+        service.routes(),
       )),
       // A defaulted column and an index: a build without them reads the
       // rows it knows.

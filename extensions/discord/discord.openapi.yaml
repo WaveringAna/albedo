@@ -1,0 +1,731 @@
+openapi: 3.1.0
+info:
+  title: Discord bot process
+  version: '1'
+  description: >-
+    The JSON lines the extension exchanges with albedo_discord.py, which holds
+    the Gateway connection and makes the REST calls, and the Discord component
+    and interaction bodies the extension builds for it to post. Each path is one
+    request line, named by its `op`. A reply's schema is its `result`. The
+    webhook is a line the process writes on its own. Lines may hold additional
+    fields, and only the fields the extension cannot do without are required.
+paths:
+  /send:
+    post:
+      operationId: send
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SendRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Sent'
+  /dm:
+    post:
+      operationId: dm
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DmRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Sent'
+  /edit:
+    post:
+      operationId: edit
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+  /reveal:
+    post:
+      operationId: reveal
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RevealRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+  /history:
+    post:
+      operationId: history
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/HistoryRequest' }
+      responses:
+        '200':
+          description: The messages, oldest first.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Messages' }
+  /delete:
+    post:
+      operationId: delete
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeleteRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Done'
+  /react:
+    post:
+      operationId: react
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReactRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Done'
+  /typing:
+    post:
+      operationId: typing
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TypingRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Done'
+  /media:
+    post:
+      operationId: media
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MediaRequest' }
+      responses:
+        '200':
+          description: One page of the file.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MediaPage' }
+  /guilds:
+    post:
+      operationId: guilds
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GuildsRequest' }
+      responses:
+        '200':
+          description: The servers the bot is in, with their channels.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Guilds' }
+  /user:
+    post:
+      operationId: user
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UserRequest' }
+      responses:
+        '200':
+          description: The names a person goes by.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserNames' }
+  /catch_up:
+    post:
+      operationId: catchUp
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CatchUpRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Done'
+  /card:
+    post:
+      operationId: card
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CardRequest' }
+      responses:
+        '200':
+          description: Where the card was posted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PostedCard' }
+  /edit_card:
+    post:
+      operationId: editCard
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EditCardRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Done'
+  /interaction_reply:
+    post:
+      operationId: interactionReply
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InteractionReplyRequest' }
+      responses:
+        '200':
+          $ref: '#/components/responses/Done'
+webhooks:
+  event:
+    post:
+      operationId: event
+      tags: [bot]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Event' }
+      responses:
+        '204':
+          description: Read.
+components:
+  responses:
+    Done:
+      description: The request succeeded. Its result is not read.
+    Sent:
+      description: The messages the text was split into.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/SentMessages' }
+    Message:
+      description: The message.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Message' }
+  schemas:
+    # Lines the process writes.
+    Event:
+      oneOf:
+        - type: object
+          required: [type, state]
+          properties:
+            type: { const: status }
+            state: { type: string }
+            detail: { type: [string, 'null'] }
+            user:
+              anyOf:
+                - $ref: '#/components/schemas/BotUser'
+                - type: 'null'
+            application_id: { type: [string, 'null'] }
+        - type: object
+          required: [type, detail]
+          properties:
+            type: { const: fatal }
+            detail: { type: string }
+        - type: object
+          required: [type, message]
+          properties:
+            type: { const: message }
+            message: { $ref: '#/components/schemas/Message' }
+        - type: object
+          required: [type, interaction]
+          properties:
+            type: { const: interaction }
+            interaction: { $ref: '#/components/schemas/Interaction' }
+        - type: object
+          required: [type, channel_id, user_id]
+          properties:
+            type: { const: typing }
+            channel_id: { type: string }
+            user_id: { type: string }
+        - type: object
+          required: [type, reaction]
+          properties:
+            type: { const: reaction }
+            reaction: { $ref: '#/components/schemas/Reaction' }
+        - type: object
+          description: Written by the port when the process exits.
+          required: [type, status]
+          properties:
+            type: { const: exited }
+            status: { type: integer }
+        - type: object
+          required: [type, every_ms]
+          properties:
+            type: { const: alive }
+            every_ms: { type: integer }
+    BotUser:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        username: { type: string }
+    Author:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        username: { type: string }
+        global_name: { type: [string, 'null'] }
+        bot: { type: boolean }
+    Attachment:
+      type: object
+      properties:
+        filename: { type: string }
+        id: { type: [string, 'null'] }
+    StickerItem:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        format_type: { type: integer }
+    Message:
+      type: object
+      required: [id, channel_id, author]
+      properties:
+        id: { type: string }
+        channel_id: { type: string }
+        guild_id: { type: [string, 'null'] }
+        guild_name: { type: [string, 'null'] }
+        channel_name: { type: [string, 'null'] }
+        parent_id: { type: [string, 'null'] }
+        is_dm: { type: boolean }
+        content: { type: string }
+        timestamp: { type: [string, 'null'] }
+        author: { $ref: '#/components/schemas/Author' }
+        nick: { type: [string, 'null'] }
+        mentions_me: { type: boolean }
+        reply_to: { type: [string, 'null'] }
+        attachments:
+          type: array
+          items: { $ref: '#/components/schemas/Attachment' }
+        sticker_items:
+          type: array
+          items: { $ref: '#/components/schemas/StickerItem' }
+    Messages:
+      type: array
+      items: { $ref: '#/components/schemas/Message' }
+    Reaction:
+      type: object
+      required: [id, message_id, channel_id, author, emoji]
+      properties:
+        id: { type: string }
+        message_id: { type: string }
+        channel_id: { type: string }
+        guild_id: { type: [string, 'null'] }
+        guild_name: { type: [string, 'null'] }
+        channel_name: { type: [string, 'null'] }
+        parent_id: { type: [string, 'null'] }
+        author: { $ref: '#/components/schemas/Author' }
+        nick: { type: [string, 'null'] }
+        emoji: { type: string }
+        message_author_id: { type: [string, 'null'] }
+    Interaction:
+      type: object
+      description: >-
+        A component click or modal submit. `values` holds a select menu's
+        choices and `text` a modal's answer.
+      required: [id, token, custom_id, user_id]
+      properties:
+        id: { type: string }
+        token: { type: string }
+        custom_id: { type: string }
+        values:
+          type: array
+          items: { type: string }
+        text: { type: string }
+        user_id: { type: string }
+
+    # Replies.
+    SentMessages:
+      type: object
+      required: [ids, channel_id]
+      properties:
+        ids:
+          type: array
+          items: { type: string }
+        channel_id: { type: string }
+    PostedCard:
+      type: object
+      required: [id, channel_id]
+      properties:
+        id: { type: string }
+        channel_id: { type: string }
+    MediaPage:
+      type: object
+      required: [data]
+      properties:
+        data: { type: string }
+        next_offset: { type: [integer, 'null'] }
+    UserNames:
+      type: object
+      properties:
+        username: { type: [string, 'null'] }
+        global_name: { type: [string, 'null'] }
+    Guilds:
+      type: array
+      items: { $ref: '#/components/schemas/Guild' }
+    Guild:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        channels:
+          type: array
+          items: { $ref: '#/components/schemas/Channel' }
+    Channel:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { type: integer }
+        parent_id: { type: [string, 'null'] }
+        position: { type: integer }
+
+    # Requests.
+    SendRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, content, reply_to, files]
+      properties:
+        op: { const: send }
+        channel_id: { type: string }
+        content: { type: string }
+        reply_to: { type: [string, 'null'] }
+        require_reply: { type: boolean }
+        files:
+          type: array
+          items: { type: string }
+    DmRequest:
+      type: object
+      additionalProperties: false
+      required: [op, user_id, content, files]
+      properties:
+        op: { const: dm }
+        user_id: { type: string }
+        content: { type: string }
+        files:
+          type: array
+          items: { type: string }
+    EditRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, message_id, content]
+      properties:
+        op: { const: edit }
+        channel_id: { type: string }
+        message_id: { type: string }
+        content: { type: string }
+    RevealRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, message_id]
+      properties:
+        op: { const: reveal }
+        channel_id: { type: string }
+        message_id: { type: string }
+    HistoryRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, limit, before]
+      properties:
+        op: { const: history }
+        channel_id: { type: string }
+        limit: { type: integer }
+        before: { type: [string, 'null'] }
+    DeleteRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, message_id]
+      properties:
+        op: { const: delete }
+        channel_id: { type: string }
+        message_id: { type: string }
+    ReactRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, message_id, emoji]
+      properties:
+        op: { const: react }
+        channel_id: { type: string }
+        message_id: { type: string }
+        emoji: { type: string }
+    TypingRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id]
+      properties:
+        op: { const: typing }
+        channel_id: { type: string }
+    MediaRequest:
+      type: object
+      description: >-
+        An `emote` is named by its id and `animated`. An `attachment` or
+        `sticker` is on a message of a channel.
+      additionalProperties: false
+      required: [op, offset, max_bytes, kind, asset_id]
+      properties:
+        op: { const: media }
+        offset: { type: integer }
+        max_bytes: { type: integer }
+        kind: { type: string }
+        asset_id: { type: string }
+        animated: { type: boolean }
+        channel_id: { type: string }
+        message_id: { type: string }
+    GuildsRequest:
+      type: object
+      additionalProperties: false
+      required: [op]
+      properties:
+        op: { const: guilds }
+    UserRequest:
+      type: object
+      additionalProperties: false
+      required: [op, user_id]
+      properties:
+        op: { const: user }
+        user_id: { type: string }
+    CatchUpRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channels]
+      properties:
+        op: { const: catch_up }
+        channels:
+          type: array
+          items: { $ref: '#/components/schemas/Cursor' }
+    Cursor:
+      type: object
+      additionalProperties: false
+      required: [channel_id, after]
+      properties:
+        channel_id: { type: string }
+        after: { type: string }
+    CardRequest:
+      type: object
+      additionalProperties: false
+      required: [op, user_id, components]
+      properties:
+        op: { const: card }
+        user_id: { type: string }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Component' }
+    EditCardRequest:
+      type: object
+      additionalProperties: false
+      required: [op, channel_id, message_id, components]
+      properties:
+        op: { const: edit_card }
+        channel_id: { type: string }
+        message_id: { type: string }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Component' }
+    InteractionReplyRequest:
+      type: object
+      additionalProperties: false
+      required: [op, interaction_id, token, response]
+      properties:
+        op: { const: interaction_reply }
+        interaction_id: { type: string }
+        token: { type: string }
+        response: { $ref: '#/components/schemas/InteractionResponse' }
+
+    # Discord's Components V2 and interaction responses.
+    Component:
+      oneOf:
+        - $ref: '#/components/schemas/ActionRow'
+        - $ref: '#/components/schemas/Button'
+        - $ref: '#/components/schemas/SelectMenu'
+        - $ref: '#/components/schemas/Section'
+        - $ref: '#/components/schemas/TextDisplay'
+        - $ref: '#/components/schemas/Separator'
+        - $ref: '#/components/schemas/Container'
+    ActionRow:
+      type: object
+      additionalProperties: false
+      required: [type, components]
+      properties:
+        type: { const: 1 }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Component' }
+    Button:
+      type: object
+      additionalProperties: false
+      required: [type, style, label, custom_id, disabled]
+      properties:
+        type: { const: 2 }
+        style:
+          type: integer
+          description: 1 is primary and 2 secondary.
+        label: { type: string }
+        custom_id: { type: string }
+        disabled: { type: boolean }
+    SelectMenu:
+      type: object
+      additionalProperties: false
+      required: [type, custom_id, placeholder, min_values, max_values, options]
+      properties:
+        type: { const: 3 }
+        custom_id: { type: string }
+        placeholder: { type: string }
+        min_values: { type: integer }
+        max_values: { type: integer }
+        options:
+          type: array
+          items: { $ref: '#/components/schemas/SelectOption' }
+    SelectOption:
+      type: object
+      additionalProperties: false
+      required: [label, value, default]
+      properties:
+        label: { type: string }
+        value: { type: string }
+        default: { type: boolean }
+        description: { type: string }
+    Section:
+      type: object
+      description: Text with one button beside it.
+      additionalProperties: false
+      required: [type, components, accessory]
+      properties:
+        type: { const: 9 }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Component' }
+        accessory: { $ref: '#/components/schemas/Button' }
+    TextDisplay:
+      type: object
+      additionalProperties: false
+      required: [type, content]
+      properties:
+        type: { const: 10 }
+        content: { type: string }
+    Separator:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: 14 }
+    Container:
+      type: object
+      additionalProperties: false
+      required: [type, accent_color, components]
+      properties:
+        type: { const: 17 }
+        accent_color: { type: integer }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Component' }
+    InteractionResponse:
+      oneOf:
+        - $ref: '#/components/schemas/Reply'
+        - $ref: '#/components/schemas/Update'
+        - $ref: '#/components/schemas/OpenModal'
+    Reply:
+      type: object
+      additionalProperties: false
+      required: [type, data]
+      properties:
+        type: { const: 4 }
+        data: { $ref: '#/components/schemas/EphemeralReply' }
+    Update:
+      type: object
+      additionalProperties: false
+      required: [type, data]
+      properties:
+        type: { const: 7 }
+        data: { $ref: '#/components/schemas/CardUpdate' }
+    OpenModal:
+      type: object
+      additionalProperties: false
+      required: [type, data]
+      properties:
+        type: { const: 9 }
+        data: { $ref: '#/components/schemas/Modal' }
+    EphemeralReply:
+      type: object
+      description: A reply only the person who clicked sees.
+      additionalProperties: false
+      required: [content, flags]
+      properties:
+        content: { type: string }
+        flags: { const: 64 }
+    CardUpdate:
+      type: object
+      description: Redraws the message the click came from, as components alone.
+      additionalProperties: false
+      required: [flags, components]
+      properties:
+        flags: { const: 32768 }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Component' }
+    Modal:
+      type: object
+      additionalProperties: false
+      required: [custom_id, title, components]
+      properties:
+        custom_id: { type: string }
+        title: { type: string }
+        components:
+          type: array
+          items: { $ref: '#/components/schemas/Label' }
+    Label:
+      type: object
+      additionalProperties: false
+      required: [type, label, component]
+      properties:
+        type: { const: 18 }
+        label: { type: string }
+        description: { type: string }
+        component: { $ref: '#/components/schemas/TextInput' }
+    TextInput:
+      type: object
+      description: A paragraph the person need not fill in.
+      additionalProperties: false
+      required: [type, custom_id, style, required, max_length]
+      properties:
+        type: { const: 4 }
+        custom_id: { const: answer }
+        style: { const: 2 }
+        required: { type: boolean }
+        max_length: { type: integer }
+        value: { type: string }
+        placeholder: { type: string }

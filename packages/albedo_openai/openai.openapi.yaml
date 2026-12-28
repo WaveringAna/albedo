@@ -1,0 +1,549 @@
+openapi: 3.1.0
+info:
+  title: OpenAI-compatible Chat Completions and Responses
+  version: '1'
+  description: >-
+    Albedo's outbound shapes in cache-key order and the independent projections
+    its stream reducers and catalog readers consume. Replay, usage, reasoning
+    metadata and provider decorations stay with their existing model readers.
+paths:
+  /chat/completions:
+    post:
+      tags: [protocol]
+      operationId: chat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatFields' }
+      responses:
+        '200':
+          description: Chat data frames before the DONE sentinel.
+          content:
+            text/event-stream:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/ChatChunk' }
+                  - { $ref: '#/components/schemas/ChatError' }
+  /responses:
+    post:
+      tags: [protocol]
+      operationId: respond
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResponsesFields' }
+      responses:
+        '200':
+          description: >-
+            Data frame projections selected by type. Output and content are also
+            read independently for portable replay and refusal handling.
+          content:
+            text/event-stream:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/Kind' }
+                  - { $ref: '#/components/schemas/Created' }
+                  - { $ref: '#/components/schemas/TextDelta' }
+                  - { $ref: '#/components/schemas/ArgumentsDelta' }
+                  - { $ref: '#/components/schemas/ReasoningDelta' }
+                  - { $ref: '#/components/schemas/SummaryPart' }
+                  - { $ref: '#/components/schemas/ItemAdded' }
+                  - { $ref: '#/components/schemas/ItemDone' }
+                  - { $ref: '#/components/schemas/Terminal' }
+                  - { $ref: '#/components/schemas/Failed' }
+  /responses/input_tokens:
+    post:
+      tags: [protocol]
+      operationId: count
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CountRequest' }
+      responses:
+        '200': { description: Read by the calling adapter. }
+  /models:
+    get:
+      tags: [protocol]
+      operationId: models
+      responses:
+        '200':
+          description: Catalog with independently readable row projections.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Catalog' }
+components:
+  schemas:
+    ChatFields:
+      type: object
+      additionalProperties: false
+      required: [messages, n, stream_options, model, stream]
+      properties:
+        service_tier: { type: string }
+        response_format:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { $ref: '#/components/schemas/ObjectFormat' }
+            - { $ref: '#/components/schemas/ChatFormat' }
+        reasoning_effort: { type: string }
+        stop: { type: array, items: { type: string } }
+        parallel_tool_calls: { type: boolean }
+        tool_choice:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { type: string }
+            - { $ref: '#/components/schemas/ChatChoice' }
+        top_p: { type: number }
+        temperature: { type: number }
+        tools:
+          x-gleam-encoded-json: true
+          type: array
+          items: { $ref: '#/components/schemas/ChatTool' }
+        max_completion_tokens: { type: integer }
+        messages:
+          type: array
+          items:
+            x-gleam-encoded-json: true
+            anyOf:
+              - { $ref: '#/components/schemas/Message' }
+              - { $ref: '#/components/schemas/ToolMessage' }
+              - { type: object, description: Opaque assistant replay. }
+        n: { type: integer, const: 1 }
+        stream_options: { $ref: '#/components/schemas/StreamOptions' }
+        model: { type: string }
+        stream: { type: boolean }
+    StreamOptions:
+      type: object
+      additionalProperties: false
+      required: [include_usage]
+      properties:
+        include_usage: { type: boolean }
+    ResponsesFields:
+      type: object
+      additionalProperties: false
+      required: [input, store, include, model, stream]
+      properties:
+        service_tier: { type: string }
+        text: { $ref: '#/components/schemas/TextConfig' }
+        reasoning: { $ref: '#/components/schemas/Reasoning' }
+        parallel_tool_calls: { type: boolean }
+        tool_choice: &choice
+          x-gleam-encoded-json: true
+          anyOf:
+            - { type: string }
+            - { $ref: '#/components/schemas/NamedChoice' }
+        top_p: { type: number }
+        temperature: { type: number }
+        tools: &tools
+          x-gleam-encoded-json: true
+          type: array
+          items: { $ref: '#/components/schemas/ResponseTool' }
+        max_output_tokens: { type: integer }
+        input: &input
+          type: array
+          items:
+            x-gleam-encoded-json: true
+            anyOf:
+              - { $ref: '#/components/schemas/Message' }
+              - { $ref: '#/components/schemas/FunctionOutput' }
+              - { $ref: '#/components/schemas/FunctionCall' }
+              - { type: object, description: Opaque Responses replay. }
+        store: { type: boolean }
+        include: { type: array, items: { type: string } }
+        model: { type: string }
+        stream: { type: boolean }
+    CountRequest:
+      type: object
+      additionalProperties: false
+      required: [model, input]
+      properties:
+        model: { type: string }
+        input: *input
+        instructions: { type: string }
+        tools: *tools
+        tool_choice: *choice
+        reasoning: { $ref: '#/components/schemas/Reasoning' }
+        text: { $ref: '#/components/schemas/TextConfig' }
+    Reasoning:
+      type: object
+      additionalProperties: false
+      required: [effort]
+      properties:
+        effort: { type: string }
+    TextConfig:
+      type: object
+      additionalProperties: false
+      required: [format]
+      properties:
+        format:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { $ref: '#/components/schemas/ObjectFormat' }
+            - { $ref: '#/components/schemas/ResponseFormat' }
+    Message:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: { type: string }
+        content: &content
+          x-gleam-encoded-json: true
+          anyOf:
+            - { type: string }
+            - type: array
+              items:
+                anyOf:
+                  - { $ref: '#/components/schemas/TextPart' }
+                  - { $ref: '#/components/schemas/ChatAudio' }
+                  - { $ref: '#/components/schemas/ChatImage' }
+                  - { $ref: '#/components/schemas/ResponseAudio' }
+                  - { $ref: '#/components/schemas/ResponseImage' }
+        reasoning_content: { type: string }
+    ToolMessage:
+      type: object
+      additionalProperties: false
+      required: [role, tool_call_id, content]
+      properties:
+        role: { const: tool }
+        tool_call_id: { type: string }
+        content: { type: string }
+    FunctionOutput:
+      type: object
+      additionalProperties: false
+      required: [type, call_id, output]
+      properties:
+        type: { const: function_call_output }
+        call_id: { type: string }
+        output: *content
+    FunctionCall:
+      type: object
+      additionalProperties: false
+      required: [type, call_id, name, arguments]
+      properties:
+        type: { const: function_call }
+        call_id: { type: string }
+        name: { type: string }
+        arguments: { type: string }
+    TextPart:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: { type: string }
+        text: { type: string }
+    ChatAudio:
+      type: object
+      additionalProperties: false
+      required: [type, input_audio]
+      properties:
+        type: { const: input_audio }
+        input_audio: { $ref: '#/components/schemas/Audio' }
+    Audio:
+      type: object
+      additionalProperties: false
+      required: [data, format]
+      properties:
+        data: &encodedString { type: string, x-gleam-encoded-json: true }
+        format: { type: string }
+    ResponseAudio:
+      type: object
+      additionalProperties: false
+      required: [type, audio_url]
+      properties:
+        type: { const: input_audio }
+        audio_url: *encodedString
+    ChatImage:
+      type: object
+      additionalProperties: false
+      required: [type, image_url]
+      properties:
+        type: { const: image_url }
+        image_url: { $ref: '#/components/schemas/ImageUrl' }
+    ImageUrl:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: *encodedString
+    ResponseImage:
+      type: object
+      additionalProperties: false
+      required: [type, detail, image_url]
+      properties:
+        type: { const: input_image }
+        detail: { const: auto }
+        image_url: *encodedString
+    Function:
+      type: object
+      additionalProperties: false
+      required: [name, description, parameters, strict]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        parameters: { x-gleam-encoded-json: true }
+        strict: { type: boolean }
+    ChatTool:
+      type: object
+      additionalProperties: false
+      required: [type, function]
+      properties:
+        type: { const: function }
+        function: { $ref: '#/components/schemas/Function' }
+    ResponseTool:
+      type: object
+      additionalProperties: false
+      required: [type, name, description, parameters, strict]
+      properties:
+        type: { const: function }
+        name: { type: string }
+        description: { type: string }
+        parameters: { x-gleam-encoded-json: true }
+        strict: { type: boolean }
+    NamedChoice:
+      type: object
+      additionalProperties: false
+      required: [type, name]
+      properties:
+        type: { const: function }
+        name: { type: string }
+    ChatChoice:
+      type: object
+      additionalProperties: false
+      required: [type, function]
+      properties:
+        type: { const: function }
+        function: { $ref: '#/components/schemas/FunctionName' }
+    FunctionName:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string }
+    ObjectFormat:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { const: json_object }
+    ChatFormat:
+      type: object
+      additionalProperties: false
+      required: [type, json_schema]
+      properties:
+        type: { const: json_schema }
+        json_schema: { $ref: '#/components/schemas/JsonSchema' }
+    JsonSchema:
+      type: object
+      additionalProperties: false
+      required: [name, schema, strict]
+      properties:
+        name: { type: string }
+        schema: { x-gleam-encoded-json: true }
+        strict: { type: boolean }
+    ResponseFormat:
+      type: object
+      additionalProperties: false
+      required: [type, name, schema, strict]
+      properties:
+        type: { const: json_schema }
+        name: { type: string }
+        schema: { x-gleam-encoded-json: true }
+        strict: { type: boolean }
+    ChatChunk:
+      type: object
+      required: [choices]
+      properties:
+        id: &nullableString { type: [string, 'null'] }
+        choices: { type: array, items: { $ref: '#/components/schemas/Choice' } }
+        usage: {}
+    Choice:
+      type: object
+      required: [index, delta]
+      properties:
+        index: { type: integer }
+        delta: { $ref: '#/components/schemas/ChatDelta' }
+        finish_reason: *nullableString
+    ChatDelta:
+      type: object
+      properties:
+        role: *nullableString
+        content: *nullableString
+        refusal: *nullableString
+        tool_calls:
+          type: [array, 'null']
+          items: { $ref: '#/components/schemas/ToolFragment' }
+    ToolFragment:
+      type: object
+      required: [index]
+      properties:
+        index: { type: integer }
+        id: *nullableString
+        type: *nullableString
+        function:
+          anyOf:
+            - { $ref: '#/components/schemas/FunctionFragment' }
+            - { type: 'null' }
+    FunctionFragment:
+      type: object
+      properties:
+        name: *nullableString
+        arguments: *nullableString
+    ChatError:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/ErrorMessage' }
+    ErrorMessage:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    Kind:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string }
+    Created:
+      type: object
+      required: [response]
+      properties:
+        response: { $ref: '#/components/schemas/Identity' }
+    Identity:
+      type: object
+      properties:
+        id: *nullableString
+    TextDelta:
+      type: object
+      required: [delta]
+      properties:
+        output_index: &index { type: [integer, 'null'] }
+        item_id: *nullableString
+        content_index: { type: integer }
+        delta: { type: string }
+    ArgumentsDelta:
+      type: object
+      required: [delta]
+      properties:
+        output_index: *index
+        item_id: *nullableString
+        delta: { type: string }
+    ReasoningDelta:
+      type: object
+      required: [delta]
+      properties:
+        delta: { type: string }
+    SummaryPart:
+      type: object
+      required: [summary_index]
+      properties:
+        summary_index: { type: integer }
+    ItemAdded:
+      type: object
+      required: [item]
+      properties:
+        output_index: *index
+        item: { $ref: '#/components/schemas/Item' }
+    Item:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string }
+        name: { type: string }
+        id: *nullableString
+        call_id: *nullableString
+    ItemDone:
+      type: object
+      required: [item]
+      properties:
+        output_index: *index
+        item: { $ref: '#/components/schemas/Identity' }
+    Terminal:
+      type: object
+      required: [response]
+      properties:
+        response: { $ref: '#/components/schemas/Response' }
+    Response:
+      type: object
+      required: [output]
+      properties:
+        id: *nullableString
+        model: *nullableString
+        output: { type: array, items: {} }
+        usage: {}
+        incomplete_details:
+          anyOf:
+            - { $ref: '#/components/schemas/IncompleteDetails' }
+            - { type: 'null' }
+    IncompleteDetails:
+      type: object
+      required: [reason]
+      properties:
+        reason: { type: string }
+    Failed:
+      type: object
+      required: [response]
+      properties:
+        response: {}
+    # Replay readers inspect individual items and skip malformed parts.
+    Content:
+      type: object
+      required: [content]
+      properties:
+        content: { type: array, items: {} }
+    Summary:
+      type: object
+      required: [summary]
+      properties:
+        summary:
+          { type: array, items: { $ref: '#/components/schemas/Fragment' } }
+    Fragment:
+      type: object
+      required: [text]
+      properties:
+        text: { type: string }
+    Refusal:
+      type: object
+      required: [refusal]
+      properties:
+        refusal: { type: string }
+    Catalog:
+      type: object
+      required: [data]
+      properties:
+        data: { type: array, items: {} }
+    # A malformed row or modality list does not invalidate other rows.
+    ModelId:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+    Efforts:
+      type: object
+      required: [id, efforts]
+      properties:
+        id: { type: string }
+        efforts: { type: array, items: {} }
+    InputModel:
+      type: object
+      required: [id, architecture]
+      properties:
+        id: { type: string }
+        architecture: { $ref: '#/components/schemas/InputArchitecture' }
+    OutputModel:
+      type: object
+      required: [id, architecture]
+      properties:
+        id: { type: string }
+        architecture: { $ref: '#/components/schemas/OutputArchitecture' }
+    InputArchitecture:
+      type: object
+      required: [input_modalities]
+      properties:
+        input_modalities: { type: array, items: { type: string } }
+    OutputArchitecture:
+      type: object
+      required: [output_modalities]
+      properties:
+        output_modalities: { type: array, items: { type: string } }

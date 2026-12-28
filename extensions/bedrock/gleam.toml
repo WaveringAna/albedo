@@ -22,6 +22,7 @@ albedo_openai = { path = "../../packages/albedo_openai" }
 albedo_ports = { path = "../../packages/albedo_ports" }
 albedo_process = { path = "../../packages/albedo_process" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 aws_event_stream = { path = "../../packages/aws_event_stream" }
 aws_sigv4 = { path = "../../packages/aws_sigv4" }
 

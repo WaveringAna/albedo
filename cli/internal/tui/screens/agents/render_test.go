@@ -47,7 +47,7 @@ func TestAgentsGraphWeighsBytesAndLabelsThem(t *testing.T) {
 	if got := m.nodes["coder"].outputBytes; got != 12_345 {
 		t.Fatalf("output bytes = %d, want the daemon's 12345", got)
 	}
-	m.nodes["coder"].usage = &daemon.Usage{PromptTokens: new(48_200), CompletionTokens: new(1_200)}
+	m.nodes["coder"].usage = &daemon.Usage{PromptTokens: new(int64(48_200)), CompletionTokens: new(int64(1_200))}
 	m.selected = "coder"
 	view := ansi.Strip(m.View())
 	for _, want := range []string{"12.3kB", "out", "last call 48.2k in · 1.2k out tok"} {

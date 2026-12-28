@@ -10,6 +10,7 @@ target = "erlang"
 albedo_bytes = { path = "../albedo_bytes" }
 albedo_clock = { path = "../albedo_clock" }
 albedo_sdk = { path = "../albedo_sdk" }
+albedo_wire = { path = "../albedo_wire" }
 albedo_sqlite = { path = "../albedo_sqlite" }
 gleam_json = ">= 3.1.0 and < 4.0.0"
 gleam_stdlib = ">= 1.0.0 and < 2.0.0"

@@ -1,6 +1,7 @@
 import albedo_ext_work/ledger
 import albedo_sdk/input
 import albedo_sdk/storage
+import albedo_wire/work as wire
 import gleam/int
 
 /// Tells `session` the user changed one of its work items.
@@ -24,7 +25,7 @@ pub fn queue(
         <> " · "
         <> item.title
         <> " (status "
-        <> ledger.status_name(item.status)
+        <> wire.work_item_status_to_string(item.status)
         <> ") in the shared work ledger.</system-note>",
     ),
   )

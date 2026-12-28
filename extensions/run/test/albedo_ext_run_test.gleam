@@ -1,6 +1,7 @@
 import albedo_ext_run/service
 import albedo_sdk/client_api
 import albedo_sdk/kernel
+import albedo_wire/common
 import gleam/dict
 import gleam/json
 import gleam/option.{None, Some}
@@ -52,7 +53,8 @@ pub fn descriptor_includes_elapsed_children_and_quiet_code_test() -> Nil {
       ),
     ])
   let encoded =
-    service.descriptor(actions, [cell, child], Some(1), quiet, now)
+    service.descriptor(actions, [cell, child], 1, quiet, now)
+    |> common.encode_page_descriptor
     |> json.to_string
   string.contains(encoded, "watch remote host · 26 min") |> should.be_true
   string.contains(encoded, "running 26 min · cell") |> should.be_true

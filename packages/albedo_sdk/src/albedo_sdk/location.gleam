@@ -10,7 +10,6 @@
 //// it picks for a host are the host's (core's `locations`, and the `hosts`
 //// capability it builds).
 
-import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -157,7 +156,7 @@ pub fn to_string(location: Location) -> String {
 /// from the user ssh would pick for it anyway, which `configured_user`
 /// answers for a host (`Error(Nil)` when it cannot tell, and then the user
 /// stays).
-fn label(
+pub fn label(
   location: Location,
   configured_user: fn(String) -> Result(String, Nil),
 ) -> Option(String) {
@@ -170,22 +169,4 @@ fn label(
         _ -> Some(user <> "@" <> host)
       }
   }
-}
-
-/// The session info wire: `{host, user, path, label}`, nulls when local.
-/// `configured_user` is as `label` takes it.
-pub fn to_json(
-  location: Location,
-  configured_user: fn(String) -> Result(String, Nil),
-) -> Json {
-  let #(user, host, path) = case location {
-    Local(path) -> #(None, None, path)
-    Remote(user, host, path) -> #(user, Some(host), path)
-  }
-  json.object([
-    #("host", json.nullable(host, json.string)),
-    #("user", json.nullable(user, json.string)),
-    #("path", json.string(path)),
-    #("label", json.nullable(label(location, configured_user), json.string)),
-  ])
 }

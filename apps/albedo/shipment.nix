@@ -5,6 +5,8 @@
   gleam,
   beamPackages,
   workspaceLibraries,
+  acpWire,
+  gleamDigest,
   hex,
   kernelPython,
   iroh,
@@ -142,6 +144,10 @@ in
       nativeBuildInputs = [gleam erlang makeWrapper];
       buildPhase = ''
         runHook preBuild
+        chmod -R u+w src
+        cp -R ${acpWire}/. .
+        cp ${gleamDigest}/api_digest.gleam src/albedo/http/api_digest.gleam
+        chmod -R u+w src
         export HOME="$TMPDIR/home"
         mkdir -p "$HOME"
         rm priv/python

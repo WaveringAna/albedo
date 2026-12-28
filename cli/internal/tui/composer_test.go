@@ -40,6 +40,7 @@ import (
 	"pgregory.net/rapid"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/terminalclient/clipboard"
 	"albedo/cli/internal/terminalclient/media"
@@ -960,9 +961,9 @@ func TestAChoiceInABusySessionShowsAsPendingUntilItApplies(t *testing.T) {
 	}
 	app.Chat.tierOptions = nil
 
-	pending := &daemon.PendingSwitch{Tier: new("slow")}
+	pending := &daemon.PendingSwitch{Tier: &protocol.PendingChoice{Value: new("slow")}}
 	app.handleCommandExecutedMsg(buildCommandExecutedMsg("/tier", "slow", "s", 0, daemon.CommandResult{Tier: &daemon.TierResult{Session: "fast", Pending: pending}}, ""))
-	pending = &daemon.PendingSwitch{Tier: new("slow"), Effort: new("high")}
+	pending = &daemon.PendingSwitch{Tier: &protocol.PendingChoice{Value: new("slow")}, Effort: &protocol.PendingChoice{Value: new("high")}}
 	app.handleCommandExecutedMsg(buildCommandExecutedMsg("/effort", "high", "s", 0, daemon.CommandResult{Effort: &daemon.EffortResult{Effort: "low", Pending: pending}}, ""))
 	if header := ansi.Strip(app.Chat.header(100)); !strings.Contains(header, "fast") || !strings.Contains(strings.ToLower(header), "low → slow") || !strings.Contains(strings.ToLower(header), "high") {
 		t.Fatalf("header %q", header)

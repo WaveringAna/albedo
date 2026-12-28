@@ -14,9 +14,12 @@ import albedo/observation/events
 import albedo/observation/session_activity
 import albedo/records/commands/shell_commands
 import albedo/records/history/projection as history_projection
+import albedo/records/side_question
 import albedo/records/storage/operations
+import albedo/runtime/state as runtime_state
 import albedo_model as types
 import albedo_property
+import albedo_wire/unreferenced as stream
 import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/json
@@ -139,16 +142,16 @@ fn event() -> Generator(events.Event) {
         text(),
         events.Failure,
       ),
-      qcheck.map2(
+      qcheck.map(
         pick([
-          events.StaleSession,
-          events.StaleContext,
-          events.StaleSettings,
-          events.StaleCatalog,
-          events.StaleExtension,
-          events.StaleCompaction,
+          events.stale_session("s"),
+          events.stale_context("s"),
+          events.stale_configuration("s"),
+          events.stale_ui_settings(),
+          events.stale_catalog("s"),
+          events.stale_extension("/extensions/work/items"),
+          events.stale_compaction("s", "c"),
         ]),
-        pick(["/sessions/s", "/sessions/s/context", "/settings/ui"]),
         events.Invalidate,
       ),
       qcheck.return(events.ToolProgress(None)),
@@ -159,7 +162,79 @@ fn event() -> Generator(events.Event) {
       message(),
       tool_event(),
       shell_command(),
+      side_question_event(),
+      input_event(),
+      qcheck.map(option(id()), fn(instance_id) {
+        events.Kernel(events.KernelFacts(
+          instance_id:,
+          build: None,
+          state: runtime_state.KernelAttached,
+          stage: None,
+          stale: None,
+          live_job_count: Some(0),
+          running_jobs: Some([]),
+        ))
+      }),
     ],
+  )
+}
+
+fn side_question_event() -> Generator(events.Event) {
+  qcheck.map3(text(), qcheck.bool(), count(), fn(answer, dismissed, asked_at) {
+    events.SideQuestion(side_question.Exchange(
+      id: "01a0fcea-2b00-7000-8000-000000000001",
+      question: "why?",
+      asked_at:,
+      dismissed:,
+      progress: side_question.Answered(answer, 1, side_question.NotContinued),
+    ))
+  })
+}
+
+fn input_event() -> Generator(events.Event) {
+  qcheck.map3(
+    id(),
+    qcheck.bool(),
+    option(text()),
+    fn(target, accepted, blocked) {
+      let #(status, http_status, delivery, blocking_reason, rejection) = case
+        accepted
+      {
+        True -> #(
+          operations.Accepted,
+          202,
+          Some(operations.Awaiting),
+          blocked,
+          None,
+        )
+        False -> #(
+          operations.Rejected,
+          409,
+          None,
+          None,
+          Some(operations.Rejection(409, "session_busy", "busy")),
+        )
+      }
+      let receipt =
+        operations.Receipt(
+          operation: operations.Request(
+            id: "01a0fcea-2b00-7000-8000-000000000001",
+            fingerprint: "",
+            kind: operations.Message,
+            target:,
+            client_id: None,
+          ),
+          status:,
+          http_status:,
+          response: "",
+          created_at: 0,
+          delivery:,
+          blocking_reason:,
+          committed_seq: None,
+          rejection:,
+        )
+      events.Input(operations.InputOutcome(receipt, 1, None), None)
+    },
   )
 }
 
@@ -277,7 +352,11 @@ pub fn session_events_match_their_schema(peer: Peer) -> Nil {
   let encoded =
     list.map(batch, fn(item) {
       let #(event, sequence) = item
-      events.encode(sequence, event)
+      let value = events.encode(sequence, event)
+      let text = json.to_string(value)
+      let assert Ok(decoded) = json.parse(text, stream.session_event_decoder())
+      assert json.to_string(stream.encode_session_event(decoded)) == text
+      value
     })
   let results =
     peer.call(

@@ -1,7 +1,9 @@
 //// Pure MCP client protocol framing, version negotiation decoding,
 //// capability inspection, HTTP header/auth helpers, and byte-channel line
-//// buffering used by `albedo_ext_mcp/client`.
+//// buffering used by `albedo_ext_mcp/client`. The message shapes are
+//// `mcp_client.openapi.yaml`'s, whose codecs `generate.sh` writes.
 
+import albedo_ext_mcp/generated/protocol/protocol as codec
 import albedo_ext_mcp/protocol/http
 import albedo_ext_mcp/protocol/jsonrpc.{type Incoming, type Rejection}
 import albedo_ports
@@ -50,9 +52,6 @@ pub const skills_extension = "io.modelcontextprotocol/skills"
 /// Lines longer than this arrive in pieces the client joins, over a port or
 /// a socket.
 pub const line_bytes = 1_048_576
-
-/// The `_meta` key that holds the `Identity`.
-const session_meta_key = "sh.albedo/session"
 
 /// The albedo session a client works for, which every message it sends names
 /// in `_meta` so a session-aware server can tell sessions apart.
@@ -176,11 +175,7 @@ pub fn description(opened: Dynamic) -> String {
 }
 
 pub fn page_params(cursor: Option(String)) -> String {
-  case cursor {
-    None -> "{}"
-    Some(cursor) ->
-      json.to_string(json.object([#("cursor", json.string(cursor))]))
-  }
+  codec.PageParams(cursor:) |> codec.encode_page_params |> json.to_string
 }
 
 pub fn decode_page(
@@ -248,52 +243,40 @@ fn meta(
   session: Option(Identity),
   token: Option(Int),
 ) -> json.Json {
-  let capabilities = case extensions {
-    [] -> json.object([])
+  codec.encode_request_meta(codec.RequestMeta(
+    io_modelcontextprotocol_protocol_version: version,
+    io_modelcontextprotocol_client_info: codec.Implementation,
+    io_modelcontextprotocol_client_capabilities: capabilities(extensions),
+    sh_albedo_session: option.map(session, named_session),
+    progress_token: token,
+  ))
+}
+
+/// The client's capabilities: the extensions it understands, when any.
+fn capabilities(extensions: List(String)) -> codec.ClientCapabilities {
+  case extensions {
+    [] -> codec.ClientCapabilities(None)
     _ ->
-      json.object([
-        #(
-          "extensions",
-          json.object(
-            list.map(extensions, fn(identifier) {
-              #(identifier, json.object([]))
-            }),
-          ),
-        ),
-      ])
-  }
-  json.object([
-    #("io.modelcontextprotocol/protocolVersion", json.string(version)),
-    #(
-      "io.modelcontextprotocol/clientInfo",
-      json.object([
-        #("name", json.string("albedo")),
-        #("version", json.string("1")),
-      ]),
-    ),
-    #("io.modelcontextprotocol/clientCapabilities", capabilities),
-    ..list.append(session_entries(session), token_entries(token))
-  ])
-}
-
-/// The `_meta` member asking for progress under `token`, none without one.
-fn token_entries(token: Option(Int)) -> List(#(String, json.Json)) {
-  case token {
-    None -> []
-    Some(token) -> [#("progressToken", json.int(token))]
+      list.map(extensions, fn(identifier) { #(identifier, codec.NoSettings) })
+      |> dict.from_list
+      |> Some
+      |> codec.ClientCapabilities
   }
 }
 
-/// The `_meta` member naming the session, none for a client with no session.
-fn session_entries(session: Option(Identity)) -> List(#(String, json.Json)) {
-  case session {
-    None -> []
-    Some(Identity(id, name)) -> [
-      #(
-        session_meta_key,
-        json.object([#("id", json.string(id)), #("name", json.string(name))]),
-      ),
-    ]
+fn named_session(identity: Identity) -> codec.Session {
+  codec.Session(identity.id, identity.name)
+}
+
+/// The `_meta` naming the session and asking for progress under `token`,
+/// none when there is neither.
+fn session_meta(
+  session: Option(Identity),
+  token: Option(Int),
+) -> Option(codec.SessionMeta) {
+  case session, token {
+    None, None -> None
+    _, _ -> Some(codec.SessionMeta(option.map(session, named_session), token))
   }
 }
 
@@ -303,15 +286,16 @@ pub fn notification_params(
   fields: List(#(String, json.Json)),
   session: Option(Identity),
 ) -> json.Json {
-  case session_entries(session) {
-    [] -> json.object(fields)
-    entries -> json.object([#("_meta", json.object(entries)), ..fields])
+  case session_meta(session, None) {
+    None -> json.object(fields)
+    Some(meta) ->
+      json.object([#("_meta", codec.encode_session_meta(meta)), ..fields])
   }
 }
 
 /// An empty result, carrying the session's `_meta` when there is one.
 pub fn result_meta(session: Option(Identity)) -> json.Json {
-  notification_params([], session)
+  codec.encode_ping_result(codec.PingResult(session_meta(session, None)))
 }
 
 /// `params` (a JSON object's text) with the session's `_meta` added, and a
@@ -321,9 +305,9 @@ fn with_session(
   session: Option(Identity),
   token: Option(Int),
 ) -> String {
-  case list.append(session_entries(session), token_entries(token)) {
-    [] -> params
-    entries -> jsonrpc.with_meta(params, json.object(entries))
+  case session_meta(session, token) {
+    None -> params
+    Some(meta) -> jsonrpc.with_meta(params, codec.encode_session_meta(meta))
   }
 }
 
@@ -510,21 +494,15 @@ pub fn evaluate_discover(
   outcome: Result(Dynamic, Rejection),
 ) -> DiscoverAction {
   let versions = case outcome {
-    Ok(value) -> {
-      let decoder = {
-        use versions <- decode.field(
-          "supportedVersions",
-          decode.list(decode.string),
-        )
-        decode.success(#(versions, value))
-      }
-      decode.run(value, decoder) |> option.from_result
-    }
+    Ok(value) ->
+      decode.run(value, codec.discover_result_decoder())
+      |> result.map(fn(found) { #(found.supported_versions, value) })
+      |> option.from_result
     Error(jsonrpc.Rejection(code:, data:, ..))
       if code == jsonrpc.unsupported_protocol_version
     ->
-      decode.run(data, decode.at(["supported"], decode.list(decode.string)))
-      |> result.map(fn(versions) { #(versions, dynamic.properties([])) })
+      decode.run(data, codec.unsupported_version_decoder())
+      |> result.map(fn(found) { #(found.supported, dynamic.properties([])) })
       |> option.from_result
     Error(_) -> None
   }
@@ -586,22 +564,12 @@ fn listed(versions: List(String)) -> String {
 }
 
 pub fn initialize_params() -> String {
-  json.object([
-    #("protocolVersion", json.string(offered_legacy_version)),
-    #(
-      "capabilities",
-      json.object([
-        #("extensions", json.object([#(skills_extension, json.object([]))])),
-      ]),
-    ),
-    #(
-      "clientInfo",
-      json.object([
-        #("name", json.string("albedo")),
-        #("version", json.string("1")),
-      ]),
-    ),
-  ])
+  codec.InitializeParams(
+    protocol_version: offered_legacy_version,
+    capabilities: capabilities([skills_extension]),
+    client_info: codec.Implementation,
+  )
+  |> codec.encode_initialize_params
   |> json.to_string
 }
 
@@ -610,10 +578,6 @@ pub fn initialize_params() -> String {
 pub fn evaluate_initialize(
   outcome: Result(Dynamic, Rejection),
 ) -> Result(#(String, Dynamic), #(String, Kind)) {
-  let decoder = {
-    use version <- decode.field("protocolVersion", decode.string)
-    decode.success(version)
-  }
   case outcome {
     Error(rejection) ->
       Error(#(
@@ -621,13 +585,13 @@ pub fn evaluate_initialize(
         mcp_check.Refused,
       ))
     Ok(value) ->
-      case decode.run(value, decoder) {
+      case decode.run(value, codec.initialize_result_decoder()) {
         Error(_) ->
           Error(#(
             "the MCP server answered initialize without a protocol version",
             mcp_check.Malformed,
           ))
-        Ok(version) ->
+        Ok(codec.InitializeResult(protocol_version: version, ..)) ->
           case list.contains(legacy, version) {
             True -> Ok(#(version, value))
             False ->

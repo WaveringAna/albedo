@@ -4,6 +4,7 @@ import albedo_json/fields
 import albedo_model as types
 import albedo_model/cost
 import albedo_model/reasoning
+import albedo_openai/generated/protocol as api
 import albedo_openai/refusal
 import gleam/dict.{type Dict}
 import gleam/dynamic
@@ -109,21 +110,49 @@ pub fn feed(
 }
 
 fn decode_chunk(value: dynamic.Dynamic) -> Result(Chunk, types.Error) {
-  let error_decoder =
-    decode.optionally_at(
-      ["error", "message"],
-      None,
-      decode.map(decode.string, Some),
-    )
-  case decode.run(value, error_decoder) {
-    Ok(Some(message)) -> Error(refusal.event(value, message))
-    _ ->
-      decode.run(value, chunk_decoder())
-      |> result.map_error(fn(error) {
-        types.InvalidEvent(
-          "invalid chat completion chunk: " <> decoding.decode_errors(error),
+  case decode.run(value, api.chat_error_decoder()) {
+    Ok(error) -> Error(refusal.event(value, error.error.message))
+    Error(_) -> {
+      let usage =
+        types.usage_decoder(
+          "prompt_tokens",
+          "completion_tokens",
+          "prompt_tokens_details",
+          "completion_tokens_details",
         )
-      })
+      let tool =
+        api.tool_fragment_decoder(fn(fragment) {
+          case option.flatten(fragment.type_) {
+            Some(kind) if kind != "function" ->
+              decode.failure(fragment, "function tool call")
+            _ -> decode.success(fragment)
+          }
+        })
+      let delta =
+        api.chat_delta_decoder(tool, fn(delta) {
+          case option.flatten(delta.role) {
+            Some(role) if role != "assistant" ->
+              decode.failure(delta, "assistant role")
+            _ -> decode.success(delta)
+          }
+        })
+      use chunk <- result.map(
+        decode.run(
+          value,
+          api.chat_chunk_decoder(usage, api.choice_decoder(delta)),
+        )
+        |> result.map_error(fn(errors) {
+          types.InvalidEvent(
+            "invalid chat completion chunk: " <> decoding.decode_errors(errors),
+          )
+        }),
+      )
+      Chunk(
+        option.flatten(chunk.id),
+        list.map(chunk.choices, choice),
+        chunk.usage,
+      )
+    }
   }
 }
 
@@ -171,7 +200,7 @@ const delta_fields = [
   ..reasoning.text_fields
 ]
 
-/// What `tool_fragment_decoder` reads from a fragment of the usual shape.
+/// What `api.tool_fragment_decoder` reads from a fragment of the usual shape.
 fn fragment(value: dynamic.Dynamic) -> Result(ToolFragment, Nil) {
   use index <- result.try(fields.int(value, "index"))
   use id <- result.try(fields.optional_string(value, "id"))
@@ -196,94 +225,36 @@ fn non_empty(value: Option(String)) -> Option(String) {
   }
 }
 
-fn chunk_decoder() -> decode.Decoder(Chunk) {
-  use id <- decode.optional_field("id", None, decode.optional(decode.string))
-  use choices <- decode.field("choices", decode.list(choice_decoder()))
-  use usage <- decode.optional_field(
-    "usage",
-    None,
-    decode.optional(types.usage_decoder(
-      "prompt_tokens",
-      "completion_tokens",
-      "prompt_tokens_details",
-      "completion_tokens_details",
-    )),
+fn choice(choice: api.Choice) -> Choice {
+  let delta = choice.delta
+  let tools =
+    option.flatten(delta.tool_calls)
+    |> option.unwrap([])
+    |> list.map(tool_fragment)
+  Choice(
+    choice.index,
+    Delta(
+      option.flatten(delta.role),
+      non_empty(option.flatten(delta.content)),
+      non_empty(option.flatten(delta.refusal)),
+      delta.reasoning,
+      tools,
+    ),
+    option.flatten(choice.finish_reason),
   )
-  decode.success(Chunk(id, choices, usage))
 }
 
-fn choice_decoder() -> decode.Decoder(Choice) {
-  use index <- decode.field("index", decode.int)
-  use delta <- decode.field("delta", delta_decoder())
-  use finish <- decode.optional_field(
-    "finish_reason",
-    None,
-    decode.optional(decode.string),
-  )
-  decode.success(Choice(index, delta, finish))
-}
-
-/// A delta field this decoder does not read is ignored, whatever it carries,
-/// as the chunk's own top-level fields already are. A provider's decoration
-/// must not fail a turn that has already streamed: GitHub Copilot's chat route
-/// adds an encrypted `reasoning_opaque` blob, and MiniMax M4 (OpenCode Go's
-/// chat route) names the model in every delta.
-fn delta_decoder() -> decode.Decoder(Delta) {
-  use role <- decode.optional_field(
-    "role",
-    None,
-    decode.optional(decode.string),
-  )
-  use content <- decode.optional_field("content", None, non_empty_string())
-  use refusal <- decode.optional_field("refusal", None, non_empty_string())
-  use reasoning <- decode.then(reasoning.decoder())
-  use tools <- decode.optional_field(
-    "tool_calls",
-    [],
-    decode.optional(decode.list(tool_fragment_decoder()))
-      |> decode.map(option.unwrap(_, [])),
-  )
-  case role {
-    Some(role) if role != "assistant" ->
-      decode.failure(
-        Delta(Some(role), content, refusal, reasoning, tools),
-        "assistant role",
-      )
-    _ -> decode.success(Delta(role, content, refusal, reasoning, tools))
+fn tool_fragment(tool: api.ToolFragment) -> ToolFragment {
+  let #(name, arguments) = case option.flatten(tool.function) {
+    Some(f) -> #(option.flatten(f.name), option.flatten(f.arguments))
+    None -> #(None, None)
   }
-}
-
-fn non_empty_string() -> decode.Decoder(Option(String)) {
-  decode.optional(decode.string) |> decode.map(non_empty)
-}
-
-fn tool_fragment_decoder() -> decode.Decoder(ToolFragment) {
-  use index <- decode.field("index", decode.int)
-  use id <- decode.optional_field("id", None, non_empty_string())
-  use kind <- decode.optional_field(
-    "type",
-    None,
-    decode.optional(decode.string),
+  ToolFragment(
+    tool.index,
+    non_empty(option.flatten(tool.id)),
+    non_empty(name),
+    non_empty(arguments),
   )
-  use function <- decode.optional_field(
-    "function",
-    None,
-    decode.optional(function_fragment_decoder()),
-  )
-  let #(name, arguments) = option.unwrap(function, #(None, None))
-  case kind {
-    Some(kind) if kind != "function" ->
-      decode.failure(ToolFragment(index, id, None, None), "function tool call")
-    _ -> decode.success(ToolFragment(index, id, name, arguments))
-  }
-}
-
-fn function_fragment_decoder() -> decode.Decoder(
-  #(Option(String), Option(String)),
-) {
-  use name <- decode.optional_field("name", None, non_empty_string())
-  use arguments <- decode.optional_field("arguments", None, non_empty_string())
-  decode.success(#(name, arguments))
 }
 
 fn apply_chunk(

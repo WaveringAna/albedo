@@ -466,17 +466,17 @@ func TestMetadataDatesProduceCorrectAges(t *testing.T) {
 			t.Errorf("%s date produced %q", name, age)
 		}
 	}
-	var recordedAt *int64
+	var observedAt *string
 	if err := NewChatClient(conn, "s").Stream(t.Context(), 0, func(event StreamEvent) error {
 		if event.Type == EventUsage {
-			recordedAt = event.Usage.RecordedAt
+			observedAt = event.Usage.ObservedAt
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if recordedAt == nil || *recordedAt != activity.UnixMilli() {
-		t.Fatalf("usage lost its millisecond timestamp: %v", recordedAt)
+	if stamp := timestampMilliseconds(value(observedAt)); stamp == nil || *stamp != activity.UnixMilli() {
+		t.Fatalf("usage lost its millisecond timestamp: %q", value(observedAt))
 	}
 }
 
@@ -560,7 +560,7 @@ func TestPersonaReloadRejectsMalformedWireOutcomes(t *testing.T) {
 			if _, err := ReloadPersonas(t.Context(), conn, "/work/a"); err == nil {
 				t.Fatal("catalog reload accepted malformed outcome")
 			}
-			if _, err := ReloadSession(t.Context(), conn, "session", ReloadRequest{Target: "personas"}); err == nil {
+			if _, err := ReloadSession(t.Context(), conn, "session", ReloadRequest{Target: new("personas")}); err == nil {
 				t.Fatal("session reload accepted malformed persona outcome")
 			}
 		})
@@ -1033,7 +1033,7 @@ func TestReadTierReportsWhatTheProviderOffers(t *testing.T) {
 	if !slices.Equal(*requests, []string{"GET /sessions/s/tier "}) || result.Session != "ultrafast" || result.Default != "standard" || result.Status != "supported" || result.Source != "the endpoint's /models list" {
 		t.Fatalf("requests=%q result=%+v", *requests, result)
 	}
-	if len(result.Available) != 2 || result.Available[1] != (TierOption{ID: "ultrafast", Label: "ultrafast", Detail: "fastest"}) {
+	if len(result.Available) != 2 || !reflect.DeepEqual(result.Available[1], TierOption{ID: "ultrafast", Label: "ultrafast", Detail: new("fastest")}) {
 		t.Fatalf("tiers=%+v", result.Available)
 	}
 }
@@ -1081,7 +1081,7 @@ func TestChoicesQueuedDuringATurnComeBackAsPending(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tier.Session != "fast" || tier.Message != "Tier changes at the next request." || tier.Pending == nil || *tier.Pending.Tier != "default" || *tier.Pending.Effort != "high" {
+	if tier.Session != "fast" || tier.Message != "Tier changes at the next request." || tier.Pending == nil || PendingValue(*tier.Pending.Tier) != "default" || PendingValue(*tier.Pending.Effort) != "high" {
 		t.Fatalf("tier=%+v pending=%+v", tier, tier.Pending)
 	}
 	effort, err := SelectEffort(t.Context(), conn, session, "high")
@@ -1092,8 +1092,7 @@ func TestChoicesQueuedDuringATurnComeBackAsPending(t *testing.T) {
 
 func TestPatchUISavesTheSharedLiveOutput(t *testing.T) {
 	conn, requests := liveOutputDaemon(t, nil, "capped")
-	mode := "off"
-	saved, err := PatchUI(t.Context(), conn, UIPreferencesPatch{LiveOutput: &mode, ETag: `"ui-a"`})
+	saved, err := PatchUI(t.Context(), conn, `"ui-a"`, protocol.UISettingsPatch{LiveOutput: protocol.SetPatch("off")})
 	if err != nil {
 		t.Fatal(err)
 	}

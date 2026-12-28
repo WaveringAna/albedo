@@ -1,15 +1,17 @@
-//// The bounded decoders refuse exactly what docs/openapi.yaml forbids:
-//// an unknown property of a closed object, and strings, integers, and lists
-//// outside their bounds.
+//// Check the Albedo fields whose representation affects updates, prompt
+//// limits, stored sessions and the inputs a client sees during a turn.
 
 import albedo_property
-import albedo_wire
+import albedo_wire.{Clear, Keep, Set}
+import albedo_wire/common
+import albedo_wire/sessions
 import gleam/bit_array
-import gleam/dynamic
 import gleam/dynamic/decode
+import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, None, Some}
+import gleam/option.{None, Some}
+import gleam/result
 import gleam/string
 import gleeunit
 import qcheck.{type Generator}
@@ -18,152 +20,128 @@ pub fn main() -> Nil {
   gleeunit.main()
 }
 
-fn limit() -> Generator(Option(Int)) {
-  qcheck.option_from(qcheck.bounded_int(0, 6))
+fn unicode() -> Generator(String) {
+  qcheck.generic_string(
+    qcheck.codepoint_from_strings("a", ["é", "€", "𝄞"]),
+    qcheck.bounded_int(1, 12),
+  )
 }
 
-fn within(count: Int, minimum: Int, maximum: Option(Int)) -> Bool {
-  count >= minimum
-  && case maximum {
-    None -> True
-    Some(maximum) -> count <= maximum
+// These three requests leave a session in place, move it to the end, or
+// move it before a particular session. A round trip alone could swap two.
+pub fn pin_placement_distinguishes_missing_null_and_id_test() -> Nil {
+  use target <- albedo_property.run(40, unicode())
+  let decoder = sessions.preference_patch_decoder()
+  list.each(
+    [
+      #([], Keep),
+      #([#("pin_before", json.null())], Clear),
+      #([#("pin_before", json.string(target))], Set(target)),
+    ],
+    fn(pair) {
+      let #(fields, placement) = pair
+      let body = json.to_string(json.object(fields))
+      let patch = sessions.PreferencePatch(None, None, placement)
+      assert json.parse(body, decoder) == Ok(patch)
+      let assert Ok(encoded) = sessions.checked_encode_preference_patch(patch)
+      assert json.to_string(encoded) == body
+      let extra = json.object([#(target, json.bool(True)), ..fields])
+      assert result.is_error(json.parse(json.to_string(extra), decoder))
+    },
+  )
+}
+
+pub fn prompt_source_limits_count_utf8_bytes_and_entries_test() -> Nil {
+  use #(suffix, pad, count) <- albedo_property.run(
+    80,
+    qcheck.tuple3(
+      unicode(),
+      qcheck.bounded_int(92, 128),
+      qcheck.bounded_int(30, 34),
+    ),
+  )
+  let name = string.repeat("x", pad) <> suffix
+  let source =
+    common.PromptSource(name, "/prompt", None, Some(None), Some(Some(1)))
+  let sources = list.repeat(source, count)
+  let prompt = common.PromptSet(None, None, Some(sources))
+  let text = json.to_string(common.encode_prompt_set(prompt))
+  let decoded = json.parse(text, common.prompt_set_decoder())
+  let fits = bit_array.byte_size(<<name:utf8>>) <= 128 && count <= 32
+  assert { decoded == Ok(prompt) } == fits
+  assert result.is_ok(decoded) == fits
+}
+
+pub fn pending_acp_prompts_require_pending_delivery_test() -> Nil {
+  use #(display, order) <- albedo_property.run(
+    60,
+    qcheck.tuple2(unicode(), qcheck.bounded_int(-1, 4)),
+  )
+  let input =
+    sessions.PendingInput(
+      id: int.to_string(order),
+      kind: sessions.PendingInputKindAcpPrompt,
+      preview: sessions.Preview(display, 0, False),
+      accepted_at: "2026-10-09T04:02:55Z",
+      acceptance_order: order,
+      blocking_reason: None,
+    )
+  let checked = sessions.checked_encode_pending_input(input)
+  assert result.is_ok(checked) == { order >= 0 }
+  case checked {
+    Error(_) -> Nil
+    Ok(encoded) -> {
+      let text = json.to_string(encoded)
+      let decoder = sessions.pending_input_decoder()
+      assert json.parse(text, decoder) == Ok(input)
+      assert json.parse(
+          text,
+          decode.field("kind", decode.string, decode.success),
+        )
+        == Ok("acp_prompt")
+      let delivered = string.replace(text, "\"pending\"", "\"delivered\"")
+      assert result.is_error(json.parse(delivered, decoder))
+    }
   }
 }
 
-pub fn text_bounds_count_scalars_and_bytes_test() -> Nil {
-  let text =
-    qcheck.generic_string(
-      qcheck.codepoint_from_strings("a", ["é", "€", "𝄞"]),
-      qcheck.bounded_int(0, 6),
-    )
-  use #(value, #(min_length, max_length), #(min_bytes, max_bytes)) <- albedo_property.run(
-    300,
-    qcheck.tuple3(
-      text,
-      qcheck.tuple2(qcheck.bounded_int(0, 6), limit()),
-      qcheck.tuple2(
-        qcheck.bounded_int(0, 12),
-        qcheck.option_from(qcheck.bounded_int(0, 24)),
-      ),
-    ),
+// A creation receipt is historical evidence. Tightening today's request
+// must not make a session that already exists unreadable.
+pub fn stored_child_intents_remain_readable_after_admission_changes_test() -> Nil {
+  use #(suffix, padding) <- albedo_property.run(
+    20,
+    qcheck.tuple2(unicode(), qcheck.bounded_int(32_760, 32_768)),
   )
-  let scalars = list.length(string.to_utf_codepoints(value))
-  let bytes = bit_array.byte_size(bit_array.from_string(value))
-  let decoded =
-    decode.run(
-      dynamic.string(value),
-      albedo_wire.text(min_length:, max_length:, min_bytes:, max_bytes:),
-    )
-  assert { decoded == Ok(value) }
-    == {
-      within(scalars, min_length, max_length)
-      && within(bytes, min_bytes, max_bytes)
-    }
-  let shorthand = option.unwrap(max_length, 0)
-  assert {
-      decode.run(dynamic.string(value), albedo_wire.text_max(shorthand))
-      == Ok(value)
-    }
-    == { scalars <= shorthand }
-}
-
-pub fn integer_and_list_bounds_test() -> Nil {
-  use #(count, minimum, maximum) <- albedo_property.run(
-    300,
-    qcheck.tuple3(qcheck.bounded_int(0, 6), qcheck.bounded_int(0, 6), limit()),
-  )
-  let ints =
-    decode.run(
-      dynamic.int(count),
-      albedo_wire.integer(minimum: Some(minimum), maximum:),
-    )
-  assert { ints == Ok(count) } == within(count, minimum, maximum)
-  let items = list.repeat(dynamic.int(0), count)
-  let decoded =
-    decode.run(
-      dynamic.list(items),
-      albedo_wire.list_of(decode.int, min_items: minimum, max_items: maximum),
-    )
-  assert { decoded == Ok(list.repeat(0, count)) }
-    == within(count, minimum, maximum)
-}
-
-pub fn closed_objects_refuse_unknown_properties_test() -> Nil {
-  let names = qcheck.generic_list(albedo_key(), qcheck.bounded_int(0, 4))
-  use #(known, sent) <- albedo_property.run(300, qcheck.tuple2(names, names))
-  let object =
-    dynamic.properties(
-      list.map(sent, fn(key) { #(dynamic.string(key), dynamic.int(1)) }),
-    )
-  let decoded =
-    decode.run(object, albedo_wire.closed(known, decode.success(Nil)))
-  assert { decoded == Ok(Nil) }
-    == list.all(sent, fn(key) { list.contains(known, key) })
-}
-
-fn albedo_key() -> Generator(String) {
-  qcheck.from_generators(qcheck.return("a"), [
-    qcheck.return("b"),
-    qcheck.return("c"),
-    qcheck.return("é"),
+  let task = string.repeat("x", padding) <> suffix
+  let fields = [
+    #("kind", json.string("child")),
+    #("parent_id", json.string("parent")),
+    #("address", json.string("child")),
+    #("initial_input_id", json.string("01912345-6789-7abc-8000-0123456789ab")),
+    #("model", json.null()),
+    #("effort", json.null()),
+  ]
+  let legacy = [#("persona", json.string("old-profile"))]
+  use #(name, task, extra, allowed) <- list.each([
+    #(suffix, task, [], padding + string.length(suffix) <= 32_768),
+    #("", suffix, [], False),
+    #(suffix, "", [], False),
+    #(suffix, suffix, legacy, False),
   ])
-}
-
-pub fn tuple_decoders_check_shape_and_bounds_test() -> Nil {
-  use #(count, max_rest) <- albedo_property.run(
-    200,
-    qcheck.tuple2(qcheck.bounded_int(0, 6), limit()),
-  )
-  let values = list.repeat(1, count)
-  let raw = dynamic.list(list.map(values, dynamic.int))
-  let pair = decode.run(raw, albedo_wire.pair(decode.int, decode.int))
-  assert { pair == Ok(#(1, 1)) } == { count == 2 }
-  let head_rest =
-    decode.run(
-      raw,
-      albedo_wire.head_and_rest(decode.int, decode.int, max_rest:),
+  let text =
+    json.to_string(
+      json.object([
+        #("name", json.string(name)),
+        #("task", json.string(task)),
+        ..list.append(fields, extra)
+      ]),
     )
-  let expected_ok =
-    count >= 1
-    && case max_rest {
-      None -> True
-      Some(cap) -> count - 1 <= cap
-    }
-  assert { head_rest == Ok(#(1, list.drop(values, 1))) } == expected_ok
-}
-
-pub fn patch_and_constant_codecs_match_wire_contract_test() -> Nil {
-  let patch_gen =
-    qcheck.from_generators(qcheck.return(albedo_wire.Keep), [
-      qcheck.return(albedo_wire.Clear),
-      qcheck.map(qcheck.bounded_int(-10, 10), albedo_wire.Set),
-    ])
-  use #(field, expected, actual) <- albedo_property.run(
-    200,
-    qcheck.tuple3(
-      patch_gen,
-      qcheck.bounded_int(-3, 3),
-      qcheck.bounded_int(-3, 3),
-    ),
-  )
-  let encoded =
-    albedo_wire.object([albedo_wire.patch("v", field, json.int)])
-    |> json.to_string
-  let patch_decoder = {
-    use parsed <- decode.optional_field(
-      "v",
-      albedo_wire.Keep,
-      albedo_wire.patch_decoder(decode.int),
-    )
-    decode.success(parsed)
-  }
-  assert json.parse(encoded, patch_decoder) == Ok(field)
-  let const_ok =
-    decode.run(dynamic.int(actual), albedo_wire.constant_int(expected))
-  assert { const_ok == Ok(Nil) } == { actual == expected }
-  assert json.parse(
-      json.to_string(albedo_wire.encode_null(Nil)),
-      albedo_wire.null(),
-    )
-    == Ok(Nil)
+  let assert Ok(intent) = json.parse(text, common.creation_submitted_decoder())
+  let saved = json.to_string(common.encode_creation_submitted(intent))
+  assert json.parse(saved, decode.dynamic) == json.parse(text, decode.dynamic)
+  assert result.is_ok(json.parse(
+      text,
+      sessions.session_creation_request_decoder(),
+    ))
+    == allowed
 }

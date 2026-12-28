@@ -24,7 +24,7 @@ import (
 
 // signInFor finds the daemon sign-in a profile extension or provider name uses.
 func (m *Model) signInFor(provider string) (daemon.SignIn, bool) {
-	i := slices.IndexFunc(m.SignIns, func(login daemon.SignIn) bool { return login.Provider == provider })
+	i := slices.IndexFunc(m.SignIns, func(login daemon.SignIn) bool { return login.ID == provider })
 	if i < 0 {
 		return daemon.SignIn{}, false
 	}
@@ -108,14 +108,14 @@ func (m *Model) buildAdvancedPicker() {
 	}
 	var services []loginItem
 	for _, login := range m.SignIns {
-		accounts := m.accountsFor(login.Provider)
+		accounts := m.accountsFor(login.ID)
 		if login.Kind == "service" {
 			detail := login.Detail
 			if len(accounts) > 0 {
 				detail = joinDetail(detail, "signed in")
 			}
 			services = append(services, loginItem{
-				ID: "signin:" + login.Provider, Label: ProviderName(login.Provider, login.Label), Detail: detail, section: sectionSignIn,
+				ID: "signin:" + login.ID, Label: ProviderName(login.ID, login.Label), Detail: detail, section: sectionSignIn,
 				facts: signInFacts(login, accounts),
 				note:  "service sign-in for tools",
 			})
@@ -123,7 +123,7 @@ func (m *Model) buildAdvancedPicker() {
 		}
 		detail := cmp.Or(login.Detail, "sign in")
 		items = append(items, loginItem{
-			ID: "signin:" + login.Provider, Label: ProviderName(login.Provider, login.Label), Detail: detail, section: sectionNew,
+			ID: "signin:" + login.ID, Label: ProviderName(login.ID, login.Label), Detail: detail, section: sectionNew,
 			lead:  chrome.DefaultStyles.Muted.Render("+"),
 			facts: append(signInFacts(login, accounts), loginFact{"auth", "one signed-in account, or a rotation of them"}),
 			note:  "enter names a new setup, then picks the account it signs in with",
@@ -297,7 +297,7 @@ func signInFacts(login daemon.SignIn, accounts []daemon.Account) []loginFact {
 		labels[i] = account.Label
 	}
 	return []loginFact{
-		{"provider", ProviderName(login.Provider, login.Label)},
+		{"provider", ProviderName(login.ID, login.Label)},
 		{"accounts", chrome.JoinOr(labels, ", ", "none yet")},
 	}
 }
@@ -509,7 +509,7 @@ func (m *Model) termsKey(msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (m *Model) beginSignIn(login daemon.SignIn) tea.Cmd {
-	m.Provider = login.Provider
+	m.Provider = login.ID
 	m.Generation = screenstate.NextGeneration()
 	m.LoginFields = slices.Clone(login.Fields)
 	m.LoginValues = map[string]json.RawMessage{}

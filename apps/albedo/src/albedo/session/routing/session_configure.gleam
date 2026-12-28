@@ -25,6 +25,7 @@ import albedo_sdk/profiles as configuration
 import albedo_sdk/settings_store
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_wire_router as router
 import gleam/bool
 import gleam/list
 import gleam/option.{None, Some}
@@ -489,22 +490,24 @@ fn apply_saved_configuration(
       model_changed,
       context_changed,
     )
-  let base = "/sessions/" <> state.info.id
+  let resource = view.stale_session(state.info.id)
   bus.invalidate(
     [
-      "/sessions",
-      base,
-      ..list.map(renumbered, fn(session) { "/sessions/" <> session })
+      router.path(router.ListSessions),
+      resource.url,
+      ..list.map(renumbered, fn(session) {
+        router.path(router.GetSession(session))
+      })
     ],
     [state.info.id, ..renumbered],
     False,
   )
   let state = maybe_refresh_prompts(state, request)
-  let state = state |> session_state.invalidate(view.StaleSession, base)
+  let state = state |> session_state.invalidate(resource)
   let state = case model_changed || context_changed {
     True ->
       state
-      |> session_state.invalidate(view.StaleContext, base <> "/context")
+      |> session_state.invalidate(view.stale_context(state.info.id))
     False -> state
   }
   #(state, Ok(#(saved, note)))

@@ -1,12 +1,12 @@
 //// Immutable prompt snapshots belong to sessions, not live catalogs.
 
 import albedo/generated/sql/records/storage/sessions/session_personas_sql
-import albedo_sdk/http_api as api
 import albedo_sdk/personas
 import albedo_sdk/prompts
 import albedo_sdk/session_info.{type PromptSnapshot, PromptSnapshot}
 import albedo_sdk/store
 import albedo_sqlite
+import albedo_wire
 import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option, None, Some}
@@ -46,7 +46,7 @@ fn decode_snapshot(raw: String) -> Result(PromptSnapshot, String) {
 }
 
 fn snapshot_decoder() -> decode.Decoder(PromptSnapshot) {
-  api.object(["prompts", "assistant_name"], {
+  albedo_wire.closed(["prompts", "assistant_name"], {
     use prompt_value <- decode.optional_field(
       "prompts",
       None,
@@ -173,7 +173,7 @@ fn decode_metadata(
 }
 
 fn metadata_decoder() -> decode.Decoder(MetadataRecord) {
-  api.object(["prompts", "assistant_name"], {
+  albedo_wire.closed(["prompts", "assistant_name"], {
     use prompt_value <- decode.optional_field(
       "prompts",
       None,

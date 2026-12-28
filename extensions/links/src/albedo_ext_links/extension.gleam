@@ -3,15 +3,13 @@
 //// other's memory and work items; each keeps writing its own, so a member
 //// whose folder is gone loses nothing and unlinking undoes nothing.
 
-import albedo_sdk/client_api
-import gleam/http
-
 import albedo_ext_links/ledger
 import albedo_ext_links/legacy
 import albedo_ext_links/presence.{type Presence, Gone}
 import albedo_ext_links/service
 import albedo_ext_links/transfer
 import albedo_sdk/capability
+import albedo_sdk/client_api
 import albedo_sdk/command
 import albedo_sdk/extension
 import albedo_sdk/follow
@@ -19,6 +17,8 @@ import albedo_sdk/hosts.{type Hosts}
 import albedo_sdk/links
 import albedo_sdk/migration
 import albedo_sdk/service as http_service
+import albedo_wire/common
+import albedo_wire_operations as ops
 import gleam/list
 import gleam/result
 import gleam/string
@@ -57,17 +57,14 @@ pub fn extension() -> extension.Extension {
           client_api.Read,
           [],
           client_api.Operation(
-            ..client_api.operation_defaults(
-              "listLinks",
-              http.Get,
-              "/extensions/links/groups",
-              200,
-            ),
-            query: [#("workspace", client_api.Session("/workspace"))],
+            ..client_api.operation(ops.op_get_link_group),
+            // Keep the command's published catalog ID.
+            id: "listLinks",
+            query: [#("workspace", common.BindingSession("/workspace"))],
           ),
         ),
       ]),
-      extension.ServicePlugin(http_service.routes(65_536, service.routes)),
+      extension.ServicePlugin(http_service.routes(65_536, service.routes())),
       extension.ManagedPlugin(fn(preparation) {
         Ok(
           extension.Managed(

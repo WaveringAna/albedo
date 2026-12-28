@@ -16,12 +16,13 @@ import albedo_ports
 import albedo_sdk/extension
 import albedo_sdk/helper
 import albedo_sdk/http_api as api
+import albedo_wire/browser as wire
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/erlang/port.{type Port}
 import gleam/erlang/process.{type Subject}
-import gleam/http.{Get}
 import gleam/http/request
 import gleam/http/response
 import gleam/json
@@ -68,13 +69,6 @@ const client_commands = [
   "reload", "ping",
 ]
 
-fn admission_ok(method: http.Method) -> Bool {
-  case method {
-    Get -> True
-    _ -> False
-  }
-}
-
 fn handle(
   registry: registry.Registry,
   _daemon: extension.Daemon,
@@ -82,13 +76,14 @@ fn handle(
   req: request.Request(BitArray),
   live: request.Request(mist.Connection),
 ) -> response.Response(mist.ResponseData) {
-  case admission_ok(req.method), path {
-    True, ["sessions"] -> list_sessions(registry)
-    True, ["sessions", session] -> list_browsers(registry, session)
-    True, ["view", session, browser] -> view(registry, session, browser, live)
-    False, ["sessions"] | False, ["sessions", _] | False, ["view", _, _] ->
-      method_refused()
-    _, _ -> not_found()
+  case api.route("browser", req.method, path) {
+    Ok(router.ListBrowserSessions) -> list_sessions(registry)
+    Ok(router.ListBrowserViews(session)) -> list_browsers(registry, session)
+    Ok(router.OpenBrowserView(session, browser)) ->
+      view(registry, session, browser, live)
+    Error(router.MethodNotAllowed(methods)) ->
+      api.allow(methods, "method not allowed")
+    _ -> not_found()
   }
 }
 
@@ -96,18 +91,14 @@ fn not_found() -> response.Response(mist.ResponseData) {
   api.fail(api.Failure(404, "not_found", "no such browser view"))
 }
 
-fn method_refused() -> response.Response(mist.ResponseData) {
-  api.method_not_allowed([Get], "method not allowed")
-}
-
 fn list_sessions(
   registry: registry.Registry,
 ) -> response.Response(mist.ResponseData) {
   api.reply(
     200,
-    json.object([
-      #("sessions", json.array(registry.sessions(registry), json.string)),
-    ]),
+    wire.encode_browser_session_page(
+      wire.BrowserSessionPage(sessions: registry.sessions(registry)),
+    ),
   )
 }
 
@@ -117,22 +108,20 @@ fn list_browsers(
 ) -> response.Response(mist.ResponseData) {
   case rpc.safe_identifier(session) {
     False -> not_found()
-    True ->
+    True -> {
+      let browsers =
+        list.map(registry.browsers(registry, session), fn(item) {
+          wire.BrowserView(
+            id: item.id,
+            owned: item.owned,
+            registered_at: item.registered_at,
+          )
+        })
       api.reply(
         200,
-        json.object([
-          #(
-            "browsers",
-            json.array(registry.browsers(registry, session), fn(item) {
-              json.object([
-                #("id", json.string(item.id)),
-                #("owned", json.bool(item.owned)),
-                #("registered_at", json.int(item.registered_at)),
-              ])
-            }),
-          ),
-        ]),
+        wire.encode_browser_view_page(wire.BrowserViewPage(browsers)),
       )
+    }
   }
 }
 

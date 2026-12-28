@@ -13,16 +13,13 @@ import type { SessionFilter } from './session-filter';
 export type Phase = components['schemas']['SessionStatus']['phase'];
 export type CompactionProgress = components['schemas']['CompactionProgress'];
 
-export type PromptSource = components['schemas']['PromptSource'];
 export type PromptSet = components['schemas']['PromptSet'];
-export type PromptMetadata = components['schemas']['PromptMetadata'];
 export type SessionConfiguration =
   components['schemas']['SessionConfiguration'];
 export type SessionConfigurationResource =
   components['schemas']['SessionConfigurationResource'];
 export type Session = components['schemas']['SessionSummary'];
 export type PreferencePatch = components['schemas']['PreferencePatch'];
-export type SelectionPatch = components['schemas']['SelectionPatch'];
 export type CompactionResult = components['schemas']['CompactionResult'];
 
 export type Choice = Pick<
@@ -55,7 +52,7 @@ export async function listSessions(
       },
       signal,
     }),
-  ) as Page<Session>;
+  );
   return {
     next: page.next,
     items: page.items.map((session) => ({
@@ -306,7 +303,7 @@ export async function reloadSession(
       params: { path: { session_id: sessionId } },
       body: { target },
     }),
-  ) as components['schemas']['ReloadResult'];
+  );
 }
 
 /** The sessions a session started: its child agents, with their own status. */
@@ -533,7 +530,7 @@ export async function configureSession(
           path: { session_id: sessionId },
           header: { 'If-Match': etag },
         },
-        body: change as components['schemas']['SessionPatch'],
+        body: change,
       }),
     );
     return result.resource;

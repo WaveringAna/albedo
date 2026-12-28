@@ -29,6 +29,7 @@ import albedo_lint/rules/ownership/unicode_owner
 import albedo_lint/rules/ownership/unique_integer_owner
 import albedo_lint/rules/quality/complexity
 import albedo_lint/rules/quality/http_json_object
+import albedo_lint/rules/quality/http_manual_decoder
 import albedo_lint/rules/quality/http_options
 import albedo_lint/rules/quality/nolint_reason
 import albedo_lint/rules/quality/refusal_owner
@@ -149,6 +150,7 @@ fn base_rules(indexed: index.Index) -> List(rule.Rule) {
     sqlite_close.rule(indexed),
     resolve_within.rule(indexed),
     http_json_object.rule(indexed),
+    http_manual_decoder.rule(indexed),
     http_options.rule(indexed),
     refusal_owner.rule(indexed),
   ]
@@ -292,6 +294,8 @@ fn check_allowlists_main(root: String) -> Nil {
         |> list.map(file_owner.describe_stale),
       http_json_object.stale_edges(index, http_json_object.edges)
         |> list.map(http_json_object.describe_stale),
+      http_manual_decoder.stale_edges(index, http_manual_decoder.edges)
+        |> list.map(http_manual_decoder.describe_stale),
       logging_owner.stale_edges(index, logging_owner.edges)
         |> list.map(logging_owner.describe_stale),
       os_owner.stale_edges(index, os_owner.edges)

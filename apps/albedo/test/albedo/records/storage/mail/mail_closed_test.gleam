@@ -25,9 +25,11 @@ import albedo_sdk/letter as mail_value
 import albedo_sdk/session_info
 import albedo_sdk/settings
 import albedo_sdk/store
+import albedo_wire/transfers as wire
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -557,17 +559,36 @@ pub fn send_to_closed_child_and_peer_fails_naming_session_test() -> Nil {
   string.contains(peer_err, "peer-id") |> should.be_true
   string.contains(peer_err, "closed") |> should.be_true
 
-  let assert [ack] =
-    forwarding.admit(ledger, "remote-peer", "remote-host", [
-      forwarding.Wire(
-        "fwd-1",
-        "child-id",
-        "remote-sender",
-        "remote",
-        "message",
-        "forwarded ping",
-      ),
+  // A peer can queue other SDK kinds or one we don't know yet. Decode
+  // the batch once and let each letter reach its own admission decision.
+  let letter =
+    wire.ForwardedLetter(
+      "fwd-1",
+      "child-id",
+      "remote-sender",
+      "remote",
+      "message",
+      "forwarded ping",
+    )
+  let before = count_mail(ledger, "root")
+  let note =
+    wire.ForwardedLetter(..letter, id: "fwd-2", recipient: "root", kind: "note")
+  let assert Ok(request) =
+    wire.AdmitForwardedMailRequest("remote-peer", "remote-host", [
+      wire.ForwardedLetter(..note, id: "fwd-3", kind: "future"),
+      letter,
+      note,
     ])
+    |> wire.encode_admit_forwarded_mail_request
+    |> json.to_string
+    |> json.parse(wire.admit_forwarded_mail_request_decoder())
+  let assert [unknown, ack, note] =
+    forwarding.admit(ledger, request.origin, request.host, request.letters)
+  let assert Some(kind_err) = unknown.error
+  string.contains(kind_err, "future") |> should.be_true
+  unknown.retry |> should.be_false
+  assert note == wire.ForwardedAck("fwd-2", None, False)
+  assert count_mail(ledger, "root") == before + 1
   ack.retry |> should.be_false
   let assert Some(ack_err) = ack.error
   string.contains(ack_err, "scout") |> should.be_true

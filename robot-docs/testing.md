@@ -240,13 +240,15 @@ depends on that ratio.
 The `openapi_encodings` contract checks the daemon's wire encoders against
 [`docs/openapi.yaml`](../docs/openapi.yaml). Its Gleam side,
 [`openapi_encodings.gleam`](../apps/albedo/test/albedo/contract/openapi_encodings.gleam),
-generates session events across their variants and sends each batch with the
-component schema it claims. The Python side hands each batch to one Go process,
+generates session events across their variants, decodes and re-encodes them with
+the [generated Gleam codecs](../packages/albedo_wire/README.md), and sends the
+original encodings with the component schema they claim. The Python side hands
+each batch to one Go process,
 [`wirecheck`](../cli/internal/testutil/testwire/wirecheck/main.go), which
 validates with the same
 [`testwire.Contract`](../cli/internal/testutil/testwire/openapi.go) the Go
 end-to-end suite uses for live responses. Extend the session event generators
-when a hand-written event encoder gains a variant or a field.
+when a variant or field changes.
 
 ### `skill_mentions`
 

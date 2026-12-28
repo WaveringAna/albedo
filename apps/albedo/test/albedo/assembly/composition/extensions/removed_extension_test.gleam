@@ -31,7 +31,6 @@ import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
-import gleam/json
 import gleam/list
 import gleam/option.{None}
 import gleam/string
@@ -151,7 +150,7 @@ pub fn isolated() -> Nil {
   let assert Ok(settings.GroupSnapshot(shown, _)) =
     settings.observe_group(home, "providers", [], None, fn(_) { True })
   let assert Ok(listed) =
-    json.parse(
+    decode.run(
       shown,
       decode.at(["profiles"], decode.dict(decode.string, decode.dynamic)),
     )

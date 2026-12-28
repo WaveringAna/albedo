@@ -119,6 +119,34 @@ the contract core implements, and `storage.core` is for the host and the SDK
 only. Call the SDK functions, not those records. See
 [core table operations](../robot-docs/extensions.md#core-table-operations).
 
+## Update an extension for the generated HTTP API
+
+Pass a decoder to `http_api.json_value(encoded, decoder)` when reading stored
+JSON. To replace `http_api.fields`, pass
+`decode.dict(decode.string, decode.dynamic)` and read the resulting dictionary.
+To send a decoded `Dynamic` as JSON, convert it with `albedo_json.to_json`. For
+raw request bytes, use `http_api.strict_json_bytes`. Return an HTTP failure with
+`http_api.fail(failure)`. For a stored decision, pass its HTTP status, failure
+and generated decision to `http_api.problem`.
+
+For a buffered JSON service, replace manual route lists with
+[`http_api.Routes`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam). Match
+the generated route and pass `matched` and a generated request decoder to
+`http_api.matched_schema`. See
+[Expose a JSON service](extensions.md#expose-a-json-service).
+
+Start a command or action with `client_api.operation(op)` using a generated
+`albedo_wire_operations` constant
+([wire generator](../packages/albedo_wire/generate.sh)). It supplies the method,
+path template, operation ID and first explicit success code. Use the generated
+`albedo_wire/common` types for form fields, binding sources, page rows and
+glances. The
+[SDK helpers](../packages/albedo_sdk/src/albedo_sdk/client_api.gleam) build
+common fields and validate binding keys before turning them into maps. Commands
+are checked at installation. Pass the result of `client_api.actions` to
+`client_api.page`. Use GET, PUT, POST, PATCH or DELETE. Omit the success status
+or choose 200, 201 or 202.
+
 ## Maintain the reference
 
 When adding a public SDK function, document its purpose, argument meanings that

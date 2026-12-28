@@ -5,10 +5,11 @@ import albedo_sdk/extension
 import albedo_sdk/http_api as api
 import albedo_sdk/page
 import albedo_sdk/skills/catalog
-import gleam/http.{Get}
+import albedo_wire/skills as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/http/request
 import gleam/http/response
-import gleam/json
 import gleam/list
 import gleam/result
 import gleam/uri
@@ -19,26 +20,39 @@ pub fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  case req.method, path {
-    Get, ["loads"] -> {
-      use query <- result.try(api.parameters(req, ["session_id"]))
-      use session <- result.try(
-        list.key_find(query, "session_id")
-        |> result.replace_error(api.invalid("session_id is required")),
-      )
+  case api.route("skills", req.method, path) {
+    Ok(router.ListSkillLoads as route) -> {
+      use query <- result.try(api.route_query(req, route))
+      use filter <- result.try(api.decode_query_fields(
+        query,
+        params.decode_list_skill_loads_query,
+      ))
       use items <- result.try(
-        loads.list(daemon.storage, session)
+        loads.list(daemon.storage, filter.session_id)
         |> result.map_error(api.Failure(503, "storage_failed", _)),
       )
       Ok(api.reply(
         200,
-        json.object([#("items", json.array(items, loads.to_json))]),
+        wire.encode_skill_load_list(
+          wire.SkillLoadList(list.map(items, summary)),
+        ),
       ))
     }
-    _, ["loads"] ->
-      Ok(api.method_not_allowed([Get], "skill loads are read-only"))
-    _, _ -> Error(api.Failure(404, "not_found", "skills resource not found"))
+    Error(router.MethodNotAllowed(methods)) ->
+      Ok(api.allow(methods, "skill loads are read-only"))
+    _ -> Error(api.Failure(404, "not_found", "skills resource not found"))
   }
+}
+
+fn summary(item: loads.Loaded) -> wire.SkillLoadSummary {
+  wire.SkillLoadSummary(
+    name: item.load.name,
+    scope: catalog.wire_scope(item.load.scope),
+    source: item.load.source,
+    count: item.count,
+    first_loaded_at: item.first_at,
+    last_loaded_at: item.last_at,
+  )
 }
 
 /// The skills the session loaded, first loaded first, each with where it
@@ -60,5 +74,7 @@ pub fn sidebar(sidebar: extension.Sidebar) -> Result(page.Glance, String) {
 }
 
 pub fn resource_url(session: String, _workspace: String) -> String {
-  "/extensions/skills/loads?session_id=" <> uri.percent_encode(session)
+  router.path(router.ListSkillLoads)
+  <> "?session_id="
+  <> uri.percent_encode(session)
 }

@@ -4,9 +4,12 @@ import albedo_ext_paperclips/presentation
 import albedo_sdk/client_api
 import albedo_sdk/extension
 import albedo_sdk/http_api as api
+import albedo_wire/common
+import albedo_wire/paperclips as wire
+import albedo_wire_operations as ops
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/dict
-import gleam/dynamic/decode
-import gleam/http.{Delete, Get, Patch, Post}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -26,84 +29,36 @@ fn failure(error: ledger.Error) -> api.Failure {
   }
 }
 
-const max_int64 = 9_223_372_036_854_775_807
-
-fn identifier(text: String) -> Result(Int, api.Failure) {
-  case int.parse(text) {
-    Ok(id) if id > 0 && id <= max_int64 -> Ok(id)
-    _ -> Error(api.invalid("invalid paperclip id"))
-  }
-}
-
-pub fn routes(_daemon: extension.Daemon) -> List(api.Route(extension.Daemon)) {
-  [
-    api.Route(
-      method: Get,
-      path: [api.Lit("items")],
-      representation: api.JsonRepresentation,
-      query: api.Query(["limit", "next"]),
-      body: api.EmptyBody,
-      handle: list_items,
-    ),
-    api.Route(
-      method: Post,
-      path: [api.Lit("items")],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.JsonBody,
-      handle: create_item,
-    ),
-    api.Route(
-      method: Get,
-      path: [api.Lit("items"), api.Param],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.EmptyBody,
-      handle: get_item,
-    ),
-    api.Route(
-      method: Patch,
-      path: [api.Lit("items"), api.Param],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.JsonBody,
-      handle: patch_item,
-    ),
-    api.Route(
-      method: Delete,
-      path: [api.Lit("items"), api.Param],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.EmptyBody,
-      handle: delete_item,
-    ),
-  ]
-}
-
-fn param_id(params: List(String)) -> Result(Int, api.Failure) {
-  case params {
-    [id] -> identifier(id)
-    _ -> Error(api.invalid("invalid paperclip id"))
-  }
+pub fn routes() -> api.Routes(extension.Daemon) {
+  api.Routes("paperclips", fn(daemon, req, route, matched) {
+    case route {
+      router.ListPaperclips -> list_items(daemon, matched)
+      router.CreatePaperclips -> create_item(daemon, matched)
+      router.GetPaperclips(id) -> get_item(daemon, id)
+      router.PatchPaperclips(id) -> patch_item(daemon, id, req, matched)
+      router.DeletePaperclips(id) -> delete_item(daemon, id, req)
+      _ -> Error(api.not_found())
+    }
+  })
 }
 
 fn list_items(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use limit <- result.try(api.limit_parameter(matched.query, 50, 200))
-  use cursor <- result.try(api.page_cursor(
-    daemon.home,
-    matched.query,
-    "paperclips",
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_list_paperclips_query,
   ))
-  use before <- result.try(case cursor {
-    None -> Ok(0)
-    Some(token) -> identifier(token)
-  })
+  use before <- result.try(
+    api.page_start(daemon.home, "paperclips", query.next, api.resource_id(
+      _,
+      "paperclip",
+    )),
+  )
   use items <- result.try(
-    ledger.page(daemon.storage, before, limit) |> result.map_error(failure),
+    ledger.page(daemon.storage, before, query.limit)
+    |> result.map_error(failure),
   )
   use labels <- result.try(
     ledger.session_labels(
@@ -116,15 +71,15 @@ fn list_items(
     )
     |> result.map_error(failure),
   )
-  let supplied = list.length(items)
-  let encoded = api.bounded_items(items, 350_000, 0, resource)
-  let items = list.map(encoded, fn(item) { item.0 })
-  let next =
-    api.next_page(
+  let #(resources, encoded, next) =
+    api.resource_page(
+      items,
+      query.limit,
       daemon.home,
       "paperclips",
-      supplied == limit || list.length(items) < supplied,
-      list.last(items) |> result.map(fn(item) { int.to_string(item.id) }),
+      resource,
+      wire.encode_paperclip_resource,
+      fn(item) { item.value.id },
     )
   use client_page <- result.try(
     descriptor(encoded, labels)
@@ -132,61 +87,32 @@ fn list_items(
   )
   Ok(api.reply(
     200,
-    json.object([
-      #("items", json.array(encoded, fn(item) { item.1 })),
-      #("next", next),
-      #("page", client_page),
-    ]),
+    wire.encode_paperclip_page(wire.PaperclipPage(
+      items: resources,
+      next:,
+      page: Some(client_page),
+      glance: None,
+    )),
   ))
 }
 
 fn create_item(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use raw <- result.try(option.to_result(
-    matched.body,
-    api.invalid("request body is required"),
+  use fields <- result.try(api.matched_schema(
+    matched,
+    wire.paperclip_create_decoder(),
   ))
-  use fields <- result.try(
-    api.body_from(
-      raw,
-      ["topic", "title", "message", "suggestion", "session_id", "workspace"],
-      {
-        use topic <- decode.optional_field("topic", "other", decode.string)
-        use title <- decode.optional_field("title", "", decode.string)
-        use message <- decode.field("message", decode.string)
-        use suggestion <- decode.optional_field("suggestion", "", decode.string)
-        use session <- decode.optional_field(
-          "session_id",
-          None,
-          decode.optional(decode.string),
-        )
-        use workspace <- decode.optional_field(
-          "workspace",
-          None,
-          decode.optional(decode.string),
-        )
-        decode.success(#(topic, title, message, suggestion, session, workspace))
-      },
-    ),
-  )
-  use topic <- result.try(
-    ledger.parse_topic(fields.0) |> result.map_error(failure),
-  )
   use item <- result.try(
     ledger.create(
       daemon.storage,
-      case fields.5 {
-        None -> ""
-        Some(value) -> value
-      },
-      topic,
-      fields.1,
-      fields.2,
-      fields.3,
-      fields.4,
+      option.unwrap(option.flatten(fields.workspace), ""),
+      option.unwrap(fields.topic, wire.PaperclipTopicOther),
+      option.unwrap(fields.title, ""),
+      fields.message,
+      option.unwrap(fields.suggestion, ""),
+      option.flatten(fields.session_id),
     )
     |> result.map_error(failure),
   )
@@ -195,70 +121,58 @@ fn create_item(
 
 fn get_item(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
+  id: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(param_id(matched.params))
+  use id <- result.try(api.resource_id(id, "paperclip"))
   use item <- result.try(
     ledger.get(daemon.storage, id) |> result.map_error(failure),
   )
-  Ok(api.reply_with_etag(200, etag(item), value(item)))
+  Ok(api.reply_with_etag(200, etag(item), wire.encode_paperclip(value(item))))
 }
 
 fn patch_item(
   daemon: extension.Daemon,
+  id: String,
   req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(param_id(matched.params))
+  use id <- result.try(api.resource_id(id, "paperclip"))
   use current <- result.try(
     ledger.get(daemon.storage, id) |> result.map_error(failure),
   )
-  use _ <- result.try(api.require_match(req, etag(current)))
-  use raw <- result.try(option.to_result(
-    matched.body,
-    api.invalid("request body is required"),
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_patch_paperclips_headers,
   ))
-  use fields <- result.try(
-    api.body_from(raw, ["status", "reply", "resolution"], {
-      use status <- decode.optional_field(
-        "status",
-        None,
-        decode.map(decode.string, Some),
-      )
-      use reply <- decode.optional_field(
-        "reply",
-        None,
-        decode.map(decode.string, Some),
-      )
-      use resolution <- decode.optional_field(
-        "resolution",
-        current.resolution,
-        decode.string,
-      )
-      decode.success(#(status, reply, resolution))
-    }),
-  )
-  use status <- result.try(case fields.0, fields.1 {
-    Some("resolved"), None -> Ok(ledger.Resolved)
-    Some("dismissed"), None -> Ok(ledger.Dismissed)
-    Some("acknowledged"), _ | None, Some(_) -> Ok(ledger.Acknowledged)
+  use _ <- result.try(api.check_match(headers.if_match, etag(current)))
+  use fields <- result.try(api.matched_schema(
+    matched,
+    wire.paperclip_patch_decoder(),
+  ))
+  use status <- result.try(case fields.status, fields.reply {
+    Some(wire.PaperclipPatchStatusResolved), None ->
+      Ok(wire.PaperclipStatusResolved)
+    Some(wire.PaperclipPatchStatusDismissed), None ->
+      Ok(wire.PaperclipStatusDismissed)
+    Some(wire.PaperclipPatchStatusAcknowledged), _ | None, Some(_) ->
+      Ok(wire.PaperclipStatusAcknowledged)
     None, None -> Ok(current.status)
     _, _ ->
       Error(api.invalid("reply cannot accompany resolved or dismissed status"))
   })
-  let reply = case fields.1 {
-    None -> current.reply
-    Some(reply) -> reply
-  }
   use changed <- result.try(
     ledger.patch(
       daemon.storage,
-      ledger.Vent(..current, status: status, reply: reply, resolution: fields.2),
+      ledger.Vent(
+        ..current,
+        status:,
+        reply: option.unwrap(fields.reply, current.reply),
+        resolution: option.unwrap(fields.resolution, current.resolution),
+      ),
     )
     |> result.map_error(failure),
   )
-  let notification = case fields.1, current.session {
+  let notification = case fields.reply, current.session {
     None, _ -> api.NotRequested
     Some(reply), Some(_) ->
       case notifications.reply(daemon.storage, daemon.inbox, current, reply) {
@@ -272,66 +186,65 @@ fn patch_item(
 
 fn delete_item(
   daemon: extension.Daemon,
+  id: String,
   req: request.Request(BitArray),
-  matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(param_id(matched.params))
+  use id <- result.try(api.resource_id(id, "paperclip"))
   use current <- result.try(
     ledger.get(daemon.storage, id) |> result.map_error(failure),
   )
-  use _ <- result.try(api.require_match(req, etag(current)))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_delete_paperclips_headers,
+  ))
+  use _ <- result.try(api.check_match(headers.if_match, etag(current)))
   use _ <- result.try(
     ledger.delete_observed(daemon.storage, id, current.revision)
     |> result.map_error(failure),
   )
-  daemon.invalidate([url(id), "/extensions/paperclips/items"], [], True)
-  Ok(api.reply(
-    200,
-    json.object([
-      #("id", json.string(int.to_string(id))),
-      #("notification", api.notification(api.NotRequested)),
-    ]),
-  ))
+  daemon.invalidate(item_urls(id), [], True)
+  Ok(api.deletion(int.to_string(id), api.NotRequested))
 }
 
 fn url(id: Int) -> String {
-  "/extensions/paperclips/items/" <> int.to_string(id)
+  router.path(router.GetPaperclips(int.to_string(id)))
+}
+
+pub fn item_urls(id: Int) -> List(String) {
+  [url(id), router.path(router.ListPaperclips)]
 }
 
 fn etag(item: ledger.Vent) -> String {
   api.revision_etag("paperclip", item.id, item.revision)
 }
 
-fn value(item: ledger.Vent) -> json.Json {
-  json.object([
-    #("id", json.string(int.to_string(item.id))),
-    #("topic", json.string(ledger.topic_name(item.topic))),
-    #(
-      "title",
-      json.string(case item.title {
-        "" -> api.content_preview(presentation.title(item), 1000)
-        title -> title
-      }),
-    ),
-    #("message", json.string(item.message)),
-    #("suggestion", json.string(item.suggestion)),
-    #("reply", json.string(item.reply)),
-    #("status", json.string(ledger.status_name(item.status))),
-    #("session_id", json.nullable(item.session, json.string)),
-    #("workspace", case item.cwd {
-      "" -> json.null()
-      cwd -> json.string(cwd)
-    }),
-    #("created_at", json.string(item.created_at)),
-    #("resolution", json.string(item.resolution)),
-    #("resolving_session_id", json.nullable(item.resolved_by, json.string)),
-    #("revision", json.string(int.to_string(item.revision))),
-    #("updated_at", json.string(item.updated_at)),
-  ])
+fn value(item: ledger.Vent) -> wire.Paperclip {
+  wire.Paperclip(
+    id: int.to_string(item.id),
+    topic: item.topic,
+    title: case item.title {
+      "" -> api.content_preview(presentation.title(item), 1000)
+      title -> title
+    },
+    message: item.message,
+    suggestion: item.suggestion,
+    reply: item.reply,
+    status: item.status,
+    session_id: item.session,
+    workspace: case item.cwd {
+      "" -> None
+      cwd -> Some(cwd)
+    },
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+    resolution: item.resolution,
+    resolving_session_id: item.resolved_by,
+    revision: int.to_string(item.revision),
+  )
 }
 
-fn resource(item: ledger.Vent) -> json.Json {
-  api.resource(url(item.id), etag(item), value(item))
+fn resource(item: ledger.Vent) -> wire.PaperclipResource {
+  wire.PaperclipResource(url(item.id), etag(item), value(item))
 }
 
 fn change(
@@ -339,51 +252,74 @@ fn change(
   item: ledger.Vent,
   notification: api.Notification,
 ) -> json.Json {
-  daemon.invalidate([url(item.id), "/extensions/paperclips/items"], [], True)
-  json.object([
-    #("resource", resource(item)),
-    #("notification", api.notification(notification)),
-  ])
+  daemon.invalidate(item_urls(item.id), [], True)
+  wire.encode_paperclip_change(wire.PaperclipChange(
+    resource: resource(item),
+    notification: api.wire_notification(notification),
+  ))
 }
 
 fn descriptor(
   encoded: List(#(ledger.Vent, json.Json)),
   labels: dict.Dict(String, String),
-) -> Result(json.Json, String) {
+) -> Result(common.PageDescriptor, String) {
   let items = list.map(encoded, fn(item) { item.0 })
   use declared_actions <- result.try(client_api.actions(actions()))
-  Ok(
-    client_api.page(client_api.Page(
-      title: "paperclips",
-      summary: int.to_string(list.length(items)) <> " items",
-      empty_state: "no paperclips",
-      glance: Some(glance(items)),
-      actions: declared_actions,
-      rows: list.map(encoded, fn(entry) {
-        let item = entry.0
-        client_api.PageRow(
-          id: int.to_string(item.id),
-          text: api.content_preview(
-            case item.title {
-              "" -> item.message
-              title -> title
-            },
-            1000,
-          ),
-          badge: Some(ledger.status_name(item.status)),
-          tone: "plain",
-          detail: Some(api.content_preview(
-            presentation.detail(labels, item),
-            4000,
-          )),
-          resource: entry.1,
-        )
-      }),
-    )),
-  )
+  Ok(client_api.page(
+    title: "paperclips",
+    summary: int.to_string(list.length(items)) <> " items",
+    empty_state: "no paperclips",
+    glance: Some(glance(items)),
+    actions: declared_actions,
+    rows: list.map(encoded, fn(entry) {
+      let item = entry.0
+      common.PageRow(
+        id: int.to_string(item.id),
+        text: api.content_preview(
+          case item.title {
+            "" -> item.message
+            title -> title
+          },
+          1000,
+        ),
+        badge: Some(wire.paperclip_status_to_string(item.status)),
+        tone: common.PageRowTonePlain,
+        detail: Some(api.content_preview(
+          presentation.detail(labels, item),
+          4000,
+        )),
+        resource: entry.1,
+      )
+    }),
+  ))
 }
 
 fn actions() -> List(client_api.Action) {
+  let topics =
+    list.map(
+      [
+        wire.PaperclipTopicHarness,
+        wire.PaperclipTopicWorkflow,
+        wire.PaperclipTopicBug,
+        wire.PaperclipTopicUser,
+        wire.PaperclipTopicOther,
+      ],
+      wire.paperclip_topic_to_string,
+    )
+  let status = fn(value) {
+    #(
+      "/status",
+      common.BindingLiteral(wire.encode_paperclip_patch_status(value)),
+    )
+  }
+  let path = [#("item_id", common.BindingRow("/resource/value/id"))]
+  let headers = [#("If-Match", common.BindingRow("/resource/etag"))]
+  let patch =
+    client_api.Operation(
+      ..client_api.operation(ops.op_patch_paperclips),
+      path:,
+      headers:,
+    )
   [
     client_api.Action(
       id: "create",
@@ -391,20 +327,13 @@ fn actions() -> List(client_api.Action) {
       keyboard_hint: "ctrl+o",
       confirmation: None,
       fields: [
-        client_api.choice_field("topic", False, [
-          "harness", "workflow", "bug", "user", "other",
-        ]),
+        client_api.choice_field("topic", False, topics),
         client_api.text_field("title", False),
         client_api.text_field("message", True),
         client_api.text_field("suggestion", False),
       ],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "createPaperclips",
-          Post,
-          "/extensions/paperclips/items",
-          201,
-        ),
+        ..client_api.operation(ops.op_create_paperclips),
         body: client_api.form_body(["topic", "title", "message", "suggestion"]),
       ),
     ),
@@ -414,20 +343,13 @@ fn actions() -> List(client_api.Action) {
       keyboard_hint: "ctrl+t",
       confirmation: None,
       fields: [
-        client_api.Field(
+        common.FormField(
           ..client_api.text_field("reply", True),
-          default_binding: Some(client_api.Row("/resource/value/reply")),
+          default_binding: Some(client_api.row_default("/resource/value/reply")),
         ),
       ],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "patchPaperclips",
-          Patch,
-          "/extensions/paperclips/items/{item_id}",
-          200,
-        ),
-        path: [#("item_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
+        ..patch,
         body: client_api.form_body(["reply"]),
       ),
     ),
@@ -437,17 +359,9 @@ fn actions() -> List(client_api.Action) {
       keyboard_hint: "ctrl+g",
       confirmation: None,
       fields: [],
-      operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "patchPaperclips",
-          Patch,
-          "/extensions/paperclips/items/{item_id}",
-          200,
-        ),
-        path: [#("item_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
-        body: [#("/status", client_api.Literal(json.string("acknowledged")))],
-      ),
+      operation: client_api.Operation(..patch, body: [
+        status(wire.PaperclipPatchStatusAcknowledged),
+      ]),
     ),
     client_api.Action(
       id: "resolve",
@@ -455,25 +369,17 @@ fn actions() -> List(client_api.Action) {
       keyboard_hint: "ctrl+y",
       confirmation: None,
       fields: [
-        client_api.Field(
+        common.FormField(
           ..client_api.text_field("resolution", False),
-          default_binding: Some(client_api.Row("/resource/value/resolution")),
+          default_binding: Some(client_api.row_default(
+            "/resource/value/resolution",
+          )),
         ),
       ],
-      operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "patchPaperclips",
-          Patch,
-          "/extensions/paperclips/items/{item_id}",
-          200,
-        ),
-        path: [#("item_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
-        body: [
-          #("/status", client_api.Literal(json.string("resolved"))),
-          ..client_api.form_body(["resolution"])
-        ],
-      ),
+      operation: client_api.Operation(..patch, body: [
+        status(wire.PaperclipPatchStatusResolved),
+        ..client_api.form_body(["resolution"])
+      ]),
     ),
     client_api.Action(
       id: "dismiss",
@@ -481,17 +387,9 @@ fn actions() -> List(client_api.Action) {
       keyboard_hint: "ctrl+x",
       confirmation: None,
       fields: [],
-      operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "patchPaperclips",
-          Patch,
-          "/extensions/paperclips/items/{item_id}",
-          200,
-        ),
-        path: [#("item_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
-        body: [#("/status", client_api.Literal(json.string("dismissed")))],
-      ),
+      operation: client_api.Operation(..patch, body: [
+        status(wire.PaperclipPatchStatusDismissed),
+      ]),
     ),
     client_api.Action(
       id: "delete",
@@ -500,26 +398,21 @@ fn actions() -> List(client_api.Action) {
       confirmation: Some("Delete this paperclip?"),
       fields: [],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "deletePaperclips",
-          Delete,
-          "/extensions/paperclips/items/{item_id}",
-          200,
-        ),
-        path: [#("item_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
+        ..client_api.operation(ops.op_delete_paperclips),
+        path:,
+        headers:,
       ),
     ),
   ]
 }
 
-fn glance(items: List(ledger.Vent)) -> client_api.Glance {
+fn glance(items: List(ledger.Vent)) -> common.Glance {
   let rows =
     items
-    |> list.filter(fn(item) { item.status == ledger.Open })
+    |> list.filter(fn(item) { item.status == wire.PaperclipStatusOpen })
     |> list.take(12)
     |> list.map(fn(item) {
-      client_api.PageRow(
+      common.PageRow(
         id: int.to_string(item.id),
         text: api.content_preview(
           case item.title {
@@ -528,16 +421,16 @@ fn glance(items: List(ledger.Vent)) -> client_api.Glance {
           },
           64,
         ),
-        badge: Some(ledger.status_name(item.status)),
-        tone: "plain",
+        badge: Some(wire.paperclip_status_to_string(item.status)),
+        tone: common.PageRowTonePlain,
         detail: None,
         resource: json.null(),
       )
     })
-  client_api.Glance(
+  common.Glance(
     extension: "paperclips",
     title: "paperclips",
-    url: "/extensions/paperclips/items",
+    url: router.path(router.ListPaperclips),
     rows: rows,
     data: None,
   )

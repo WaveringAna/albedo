@@ -5,6 +5,7 @@
 
 import albedo_bytes/scalars
 import albedo_clock
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_ext_discord/generated/sql/ledger_sql
 import albedo_ext_discord/generated/sql/messages/ingest_sql
 import albedo_ext_discord/generated/sql/messages/memory_sql
@@ -81,98 +82,63 @@ pub type Message {
   )
 }
 
-fn optional_text(
-  name: String,
-  next: fn(Option(String)) -> decode.Decoder(a),
-) -> decode.Decoder(a) {
-  decode.optional_field(name, None, decode.optional(decode.string), next)
+fn author(sent: bot_wire.Author) -> Author {
+  Author(
+    id: sent.id,
+    username: option.unwrap(sent.username, ""),
+    global_name: option.flatten(sent.global_name),
+    bot: option.unwrap(sent.bot, False),
+  )
 }
 
-fn author_decoder() -> decode.Decoder(Author) {
-  use id <- decode.field("id", decode.string)
-  use username <- decode.optional_field("username", "", decode.string)
-  use global_name <- optional_text("global_name")
-  use bot <- decode.optional_field("bot", False, decode.bool)
-  decode.success(Author(id, username, global_name, bot))
+/// A reaction as the bot process sent it, with what it left out filled in.
+pub fn reaction(sent: bot_wire.Reaction) -> Reaction {
+  Reaction(
+    id: sent.id,
+    message_id: sent.message_id,
+    channel_id: sent.channel_id,
+    guild_id: option.flatten(sent.guild_id),
+    guild_name: option.flatten(sent.guild_name),
+    channel_name: option.flatten(sent.channel_name),
+    parent_id: option.flatten(sent.parent_id),
+    author: author(sent.author),
+    nick: option.flatten(sent.nick),
+    emoji: sent.emoji,
+    message_author_id: option.flatten(sent.message_author_id),
+  )
 }
 
-pub fn reaction_decoder() -> decode.Decoder(Reaction) {
-  use id <- decode.field("id", decode.string)
-  use message_id <- decode.field("message_id", decode.string)
-  use channel_id <- decode.field("channel_id", decode.string)
-  use guild_id <- optional_text("guild_id")
-  use guild_name <- optional_text("guild_name")
-  use channel_name <- optional_text("channel_name")
-  use parent_id <- optional_text("parent_id")
-  use author <- decode.field("author", author_decoder())
-  use nick <- optional_text("nick")
-  use emoji <- decode.field("emoji", decode.string)
-  use message_author_id <- optional_text("message_author_id")
-  decode.success(Reaction(
-    id,
-    message_id,
-    channel_id,
-    guild_id,
-    guild_name,
-    channel_name,
-    parent_id,
-    author,
-    nick,
-    emoji,
-    message_author_id,
-  ))
+/// A message as the bot process sent it, with what it left out filled in.
+pub fn message(sent: bot_wire.Message) -> Message {
+  Message(
+    id: sent.id,
+    channel_id: sent.channel_id,
+    guild_id: option.flatten(sent.guild_id),
+    guild_name: option.flatten(sent.guild_name),
+    channel_name: option.flatten(sent.channel_name),
+    parent_id: option.flatten(sent.parent_id),
+    is_dm: option.unwrap(sent.is_dm, False),
+    content: option.unwrap(sent.content, ""),
+    timestamp: option.flatten(sent.timestamp),
+    author: author(sent.author),
+    nick: option.flatten(sent.nick),
+    mentions_me: option.unwrap(sent.mentions_me, False),
+    reply_to: option.flatten(sent.reply_to),
+    attachments: list.map(option.unwrap(sent.attachments, []), fn(item) {
+      Attachment(option.unwrap(item.filename, "file"), option.flatten(item.id))
+    }),
+    sticker_items: list.map(option.unwrap(sent.sticker_items, []), fn(item) {
+      StickerItem(
+        item.id,
+        option.unwrap(item.name, ""),
+        option.unwrap(item.format_type, 0),
+      )
+    }),
+  )
 }
 
 pub fn decoder() -> decode.Decoder(Message) {
-  use id <- decode.field("id", decode.string)
-  use channel <- decode.field("channel_id", decode.string)
-  use guild <- optional_text("guild_id")
-  use guild_name <- optional_text("guild_name")
-  use channel_name <- optional_text("channel_name")
-  use parent <- optional_text("parent_id")
-  use is_dm <- decode.optional_field("is_dm", False, decode.bool)
-  use content <- decode.optional_field("content", "", decode.string)
-  use timestamp <- optional_text("timestamp")
-  use author <- decode.field("author", author_decoder())
-  use nick <- optional_text("nick")
-  use mentions_me <- decode.optional_field("mentions_me", False, decode.bool)
-  use reply_to <- optional_text("reply_to")
-  use attachments <- decode.optional_field(
-    "attachments",
-    [],
-    decode.list({
-      use filename <- decode.optional_field("filename", "file", decode.string)
-      use id <- optional_text("id")
-      decode.success(Attachment(filename, id))
-    }),
-  )
-  use sticker_items <- decode.optional_field(
-    "sticker_items",
-    [],
-    decode.list({
-      use id <- decode.field("id", decode.string)
-      use name <- decode.optional_field("name", "", decode.string)
-      use format_type <- decode.optional_field("format_type", 0, decode.int)
-      decode.success(StickerItem(id, name, format_type))
-    }),
-  )
-  decode.success(Message(
-    id,
-    channel,
-    guild,
-    guild_name,
-    channel_name,
-    parent,
-    is_dm,
-    content,
-    timestamp,
-    author,
-    nick,
-    mentions_me,
-    reply_to,
-    attachments,
-    sticker_items,
-  ))
+  decode.map(bot_wire.message_decoder(), message)
 }
 
 pub fn letter_id(bot: String, message: String) -> String {

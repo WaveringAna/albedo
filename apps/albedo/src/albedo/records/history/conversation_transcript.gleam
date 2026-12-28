@@ -18,6 +18,7 @@ import albedo_sdk/store
 import albedo_sdk/transcript.{type FoldStep, Continue, Stop}
 import albedo_sdk/transcript_codec.{type SourceRow} as codec
 import gleam/bool
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -568,7 +569,7 @@ pub fn traces_in(
   db: sqlight.Connection,
   session: String,
   ids: List(String),
-) -> Result(List(#(String, json.Json)), String) {
+) -> Result(List(#(String, Dynamic)), String) {
   case ids {
     [] -> Ok([])
     _ -> {
@@ -581,7 +582,7 @@ pub fn traces_in(
       use captured <- result.try(
         list.try_map(snapshots, fn(row) {
           json.parse(row.payload, decode.dynamic)
-          |> result.map(fn(value) { #(row.cell_id, types.encode_value(value)) })
+          |> result.map(fn(value) { #(row.cell_id, value) })
           |> result.replace_error("invalid saved transcript trace")
         }),
       )

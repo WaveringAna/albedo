@@ -11,6 +11,10 @@ import albedo_clock
 import albedo_json
 import albedo_sdk/hosts
 import albedo_web/accept
+import albedo_wire/common
+import albedo_wire_operations as ops
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree
@@ -25,7 +29,6 @@ import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/order
 import gleam/result
 import gleam/string
 import gleam/string_tree
@@ -33,49 +36,34 @@ import gleam/uri
 import mist
 
 /// Canonical cached host facts, shared by core and extension resources.
-pub fn host(observation: hosts.Observation) -> json.Json {
-  json.object([
-    #("target", json.string(observation.target)),
-    #("state", json.string(observation.state)),
-    #("step", json.nullable(observation.step, json.string)),
-    #("detail", json.nullable(observation.detail, reason(observation.state, _))),
-    #("observed_at", json.null()),
-    #(
-      "os",
-      json.nullable(
-        option.map(observation.host, fn(host) { host.os }),
-        json.string,
-      ),
+pub fn wire_host(observation: hosts.Observation) -> common.Host {
+  common.Host(
+    step: Some(
+      option.then(observation.step, fn(step) {
+        common.host_step_from_string(step) |> option.from_result
+      }),
     ),
-    #(
-      "architecture",
-      json.nullable(
-        option.map(observation.host, fn(host) { host.arch }),
-        json.string,
-      ),
-    ),
-    #(
-      "home",
-      json.nullable(
-        option.map(observation.host, fn(host) { host.home }),
-        json.string,
-      ),
-    ),
-    #("authentication", case observation.control {
-      Some(control) ->
-        json.object([
-          #(
-            "instructions",
-            json.string(
-              "Authenticate this SSH target in a terminal, then start a new probe.",
-            ),
-          ),
-          #("ssh_target", json.string(observation.target)),
-          #("control_path", json.string(control)),
-        ])
-      None -> json.null()
+    target: observation.target,
+    state: common.host_state_from_string(observation.state)
+      |> result.unwrap(common.HostStateUnknown),
+    detail: option.map(observation.detail, fn(detail) {
+      common.SafeReason(
+        code: observation.state,
+        detail: scalars.take(detail, 4096),
+      )
     }),
-  ])
+    observed_at: None,
+    os: option.map(observation.host, fn(host) { host.os }),
+    architecture: option.map(observation.host, fn(host) { host.arch }),
+    home: option.map(observation.host, fn(host) { host.home }),
+    authentication: option.map(observation.control, fn(control) {
+      common.HostAuthentication(
+        instructions: "Authenticate this SSH target in a terminal, then start a new probe.",
+        ssh_target: observation.target,
+        control_path: Some(control),
+      )
+    }),
+  )
 }
 
 pub const response_limit = 1_048_576
@@ -84,23 +72,26 @@ pub type Failure {
   Failure(status: Int, code: String, detail: String)
 }
 
-pub fn problem(failure: Failure) -> json.Json {
-  json.object(problem_fields(failure))
-}
-
-/// The problem members, for a decision body that extends them.
-pub fn problem_fields(failure: Failure) -> List(#(String, json.Json)) {
-  [
-    #("type", json.string("about:blank")),
-    #("title", json.string(failure.code)),
-    #("status", json.int(failure.status)),
-    #("detail", json.string(failure.detail)),
-    #("code", json.string(failure.code)),
-  ]
-}
-
 pub fn fail(failure: Failure) -> response.Response(mist.ResponseData) {
-  reply(failure.status, problem(failure))
+  problem(failure.status, failure, None)
+}
+
+/// A stored decision can carry an original HTTP status separately from its detail.
+pub fn problem(
+  status: Int,
+  failure: Failure,
+  decision: Option(common.ProblemDecision),
+) -> response.Response(mist.ResponseData) {
+  let body =
+    common.Problem(
+      title: failure.code,
+      status: failure.status,
+      detail: failure.detail,
+      code: failure.code,
+      fields: None,
+      decision:,
+    )
+  reply(status, common.encode_problem(body))
   |> response.set_header("content-type", "application/problem+json")
 }
 
@@ -164,10 +155,7 @@ pub fn invalid(detail: String) -> Failure {
 }
 
 pub fn reason(code: String, detail: String) -> json.Json {
-  json.object([
-    #("code", json.string(code)),
-    #("detail", json.string(scalar_prefix(detail, 4096))),
-  ])
+  common.encode_safe_reason(common.SafeReason(code, scalar_prefix(detail, 4096)))
 }
 
 /// The one JSON value in `bytes`, refusing duplicate keys and trailing
@@ -306,21 +294,31 @@ pub type Notification {
   Failed(detail: String)
 }
 
-pub fn notification(status: Notification) -> json.Json {
-  let #(state, code, detail) = case status {
-    NotRequested -> #("not_requested", json.null(), json.null())
-    Queued -> #("queued", json.null(), json.null())
-    Failed(detail) -> #(
-      "failed",
-      json.string("notification_failed"),
-      json.string(detail),
-    )
+pub fn wire_notification(status: Notification) -> common.Notification {
+  case status {
+    NotRequested ->
+      common.Notification(common.NotificationStateNotRequested, None, None)
+    Queued -> common.Notification(common.NotificationStateQueued, None, None)
+    Failed(detail) ->
+      common.Notification(
+        common.NotificationStateFailed,
+        Some("notification_failed"),
+        Some(detail),
+      )
   }
-  json.object([
-    #("state", json.string(state)),
-    #("code", code),
-    #("detail", detail),
-  ])
+}
+
+pub fn deletion(
+  id: String,
+  notification: Notification,
+) -> response.Response(mist.ResponseData) {
+  reply(
+    200,
+    common.encode_extension_deletion(common.ExtensionDeletion(
+      id:,
+      notification: wire_notification(notification),
+    )),
+  )
 }
 
 /// A continuation token carrying only bounded projection state,
@@ -371,12 +369,39 @@ pub fn page_cursor(
   query: List(#(String, String)),
   binding: String,
 ) -> Result(Option(String), Failure) {
-  case list.key_find(query, "next") {
-    Error(_) -> Ok(None)
-    Ok(token) ->
+  page_continuation(
+    secret,
+    binding,
+    list.key_find(query, "next") |> option.from_result,
+  )
+}
+
+/// Authenticate a generated query's optional continuation before using its state.
+pub fn page_continuation(
+  secret: String,
+  binding: String,
+  next: Option(String),
+) -> Result(Option(String), Failure) {
+  case next {
+    None -> Ok(None)
+    Some(token) ->
       page_state(secret, binding, token)
       |> result.map(Some)
       |> result.map_error(page_failure)
+  }
+}
+
+/// Integer-keyed collections start at zero and resume at the last returned ID.
+pub fn page_start(
+  secret: String,
+  binding: String,
+  next: Option(String),
+  identifier: fn(String) -> Result(Int, Failure),
+) -> Result(Int, Failure) {
+  use cursor <- result.try(page_continuation(secret, binding, next))
+  case cursor {
+    None -> Ok(0)
+    Some(state) -> identifier(state)
   }
 }
 
@@ -499,14 +524,61 @@ pub fn bounded_items(
   |> result.unwrap([])
 }
 
+/// Build each resource once and retain its encoded row for the page descriptor.
+pub fn bounded_resources(
+  items: List(item),
+  budget: Int,
+  overhead: Int,
+  resource: fn(item) -> value,
+  encode: fn(value) -> json.Json,
+) -> #(List(value), List(#(item, json.Json))) {
+  bounded_prefix(
+    items,
+    budget,
+    fn(item) {
+      let value = resource(item)
+      let encoded = encode(value)
+      Ok(#(#(value, encoded), encoded_size(encoded) + overhead))
+    },
+    [],
+  )
+  |> result.unwrap([])
+  |> list.map(fn(entry) { #(entry.1.0, #(entry.0, entry.1.1)) })
+  |> list.unzip
+}
+
+/// A client page includes both resources and rows embedding those resources.
+/// Reserve space for the rows, and resume after the last resource that fit.
+pub fn resource_page(
+  items: List(item),
+  limit: Int,
+  home: String,
+  binding: String,
+  resource: fn(item) -> value,
+  encode: fn(value) -> json.Json,
+  id: fn(value) -> String,
+) -> #(List(value), List(#(item, json.Json)), Option(String)) {
+  let #(resources, rows) =
+    bounded_resources(items, 350_000, 0, resource, encode)
+  let supplied = list.length(items)
+  let next =
+    next_page_token(
+      home,
+      binding,
+      supplied == limit || list.length(resources) < supplied,
+      list.last(resources) |> result.map(id),
+    )
+  #(resources, rows, next)
+}
+
 /// Keep the longest prefix whose measured sizes fit `budget`. A measurement
 /// error stops traversal and becomes the result.
 pub fn bounded_prefix(
   items: List(item),
   budget: Int,
-  measure: fn(item) -> Result(#(json.Json, Int), Failure),
-  kept: List(#(item, json.Json)),
-) -> Result(List(#(item, json.Json)), Failure) {
+  measure: fn(item) -> Result(#(encoded, Int), Failure),
+  kept: List(#(item, encoded)),
+) -> Result(List(#(item, encoded)), Failure) {
   case items {
     [] -> Ok(list.reverse(kept))
     [item, ..rest] -> {
@@ -523,75 +595,29 @@ pub fn bounded_prefix(
   }
 }
 
-pub fn next_page(
+pub fn next_page_token(
   home: String,
   binding: String,
   has_more: Bool,
   last_state: Result(String, Nil),
-) -> json.Json {
+) -> Option(String) {
   case has_more, last_state {
-    True, Ok(state) -> json.string(page_token(home, binding, state))
-    _, _ -> json.null()
+    True, Ok(state) -> Some(page_token(home, binding, state))
+    _, _ -> None
   }
 }
 
-pub fn json_value(encoded: String) -> Result(json.Json, Failure) {
+/// Decode a stored JSON document with the same syntax and duplicate-key
+/// checks as a request body.
+pub fn json_value(
+  encoded: String,
+  decoder: decode.Decoder(a),
+) -> Result(a, Failure) {
   use value <- result.try(
     strict_json(bit_array.from_string(encoded))
     |> result.map_error(invalid),
   )
-  Ok(albedo_json.to_json(value))
-}
-
-pub fn fields(encoded: String) -> Result(List(#(String, json.Json)), Failure) {
-  use value <- result.try(
-    strict_json(bit_array.from_string(encoded)) |> result.map_error(invalid),
-  )
-  decode.run(value, decode.dict(decode.string, decode.dynamic))
-  |> result.replace_error(invalid("expected a JSON object"))
-  |> result.map(fn(fields) {
-    dict.to_list(fields)
-    |> list.map(fn(field) { #(field.0, albedo_json.to_json(field.1)) })
-  })
-}
-
-pub fn object_fields(
-  value: Dynamic,
-  allowed: List(String),
-) -> Result(Nil, Failure) {
-  use fields <- result.try(
-    decode.run(value, decode.dict(decode.string, decode.dynamic))
-    |> result.replace_error(invalid("request must be a JSON object")),
-  )
-  case dict.keys(fields) |> list.all(list.contains(allowed, _)) {
-    True -> Ok(Nil)
-    False -> Error(invalid("request contains an unknown field"))
-  }
-}
-
-pub fn object(
-  allowed: List(String),
-  decoder: decode.Decoder(a),
-) -> decode.Decoder(a) {
-  use raw <- decode.then(decode.dynamic)
-  case object_fields(raw, allowed) {
-    Ok(_) -> decoder
-    Error(_) ->
-      decode.then(decoder, fn(value) {
-        decode.failure(value, "object without unknown fields")
-      })
-  }
-}
-
-pub fn bounded_string(maximum: Int, nonempty: Bool) -> decode.Decoder(String) {
-  use value <- decode.then(decode.string)
-  case
-    scalar_prefix(value, maximum) == value
-    && { !nonempty || string.trim(value) != "" }
-  {
-    True -> decode.success(value)
-    False -> decode.failure(value, "bounded string")
-  }
+  decode_fields(value, decoder)
 }
 
 /// Decode a strict JSON payload from `bytes`, refusing duplicate keys and
@@ -600,36 +626,34 @@ pub fn strict_json_bytes(bytes: BitArray) -> Result(Dynamic, Failure) {
   strict_json(bytes) |> result.map_error(invalid)
 }
 
-/// Validate allowed object keys on a parsed JSON value and decode it.
-pub fn body_from(
+fn decode_fields(
   raw: Dynamic,
-  allowed: List(String),
   decoder: decode.Decoder(value),
 ) -> Result(value, Failure) {
-  use _ <- result.try(object_fields(raw, allowed))
   decode.run(raw, decoder)
   |> result.replace_error(invalid("request fields have invalid values"))
 }
 
-/// Decode a required JSON body already parsed by the route matcher.
-pub fn matched_body(
+/// The generated decoder owns the schema of an already parsed route body.
+pub fn matched_schema(
   matched: Matched,
-  allowed: List(String),
   decoder: decode.Decoder(value),
 ) -> Result(value, Failure) {
-  case matched.body {
-    Some(raw) -> body_from(raw, allowed, decoder)
-    None -> Error(invalid("request body is required"))
-  }
+  use raw <- result.try(option.to_result(
+    matched.body,
+    invalid("request body is required"),
+  ))
+  decode_fields(raw, decoder)
 }
 
-pub fn body(
+/// Read a body whose generated decoder checks the full schema, including
+/// unknown fields. Keep media type, syntax and duplicate-key checks here.
+pub fn schema_body(
   req: request.Request(BitArray),
-  allowed: List(String),
   decoder: decode.Decoder(value),
 ) -> Result(value, Failure) {
   use value <- result.try(json_body(req))
-  body_from(value, allowed, decoder)
+  decode_fields(value, decoder)
 }
 
 /// Read JSON with strict syntax and duplicate-key checks, leaving field policy to the caller.
@@ -663,20 +687,10 @@ pub fn json_body(req: request.Request(BitArray)) -> Result(Dynamic, Failure) {
   strict_json_bytes(req.body)
 }
 
-/// Decode a request object, rejecting duplicate and unknown fields.
-pub fn decode_json(
-  bytes: BitArray,
-  allowed: List(String),
-  decoder: decode.Decoder(value),
-) -> Result(value, Failure) {
-  use value <- result.try(strict_json_bytes(bytes))
-  body_from(value, allowed, decoder)
-}
-
 pub fn empty_body(req: request.Request(BitArray)) -> Result(Nil, Failure) {
   case bit_array.byte_size(req.body) {
     0 -> Ok(Nil)
-    _ -> body(req, [], decode.success(Nil))
+    _ -> schema_body(req, common.empty_request_decoder()) |> result.replace(Nil)
   }
 }
 
@@ -698,56 +712,109 @@ pub fn parameters(
   }
 }
 
-pub fn integer_parameter(
-  fields: List(#(String, String)),
-  key: String,
-  default: Int,
-  maximum: Int,
-) -> Result(Int, Failure) {
-  case list.key_find(fields, key) {
-    Error(_) -> Ok(default)
-    Ok(value) ->
-      case int.parse(value) {
-        Ok(number) if number >= 0 && number <= maximum -> Ok(number)
-        _ -> Error(invalid("query integer is outside its allowed range"))
-      }
-  }
+/// Decode the parameters of a buffered route. A malformed page token has
+/// the same problem code as a token that fails authentication.
+pub fn decode_query(
+  matched: Matched,
+  decoder: fn(List(#(String, String))) -> Result(value, params.ParamError),
+) -> Result(value, Failure) {
+  decoder(matched.query)
+  |> result.map_error(fn(error) {
+    case error {
+      params.InvalidParameter("next", _) -> page_failure(ContinuationInvalid)
+      _ -> parameter_failure(error)
+    }
+  })
 }
 
-/// Parse an optional `limit` query parameter within `1..maximum`, returning
-/// `default` when omitted.
-pub fn limit_parameter(
+/// Services with their own admission order can decode the output of route_query.
+pub fn decode_query_fields(
   fields: List(#(String, String)),
-  default: Int,
-  maximum: Int,
-) -> Result(Int, Failure) {
-  case list.key_find(fields, "limit") {
-    Error(_) -> Ok(default)
-    Ok(value) ->
-      case int.parse(value) {
-        Ok(number) if number >= 1 && number <= maximum -> Ok(number)
-        _ ->
-          Error(invalid(
-            "limit must be between 1 and " <> int.to_string(maximum),
-          ))
-      }
-  }
+  decoder: fn(List(#(String, String))) -> Result(value, params.ParamError),
+) -> Result(value, Failure) {
+  decoder(fields) |> result.map_error(parameter_failure)
 }
 
-pub fn require_match(
+/// Parse and decode a request's query string with a generated parameter decoder.
+pub fn decode_query_request(
   req: request.Request(a),
-  current: String,
-) -> Result(Nil, Failure) {
-  use observed <- result.try(if_match(req))
-  case observed == current {
-    True -> Ok(Nil)
-    False ->
-      Error(Failure(
-        412,
-        "precondition_failed",
-        "the observed resource has changed",
-      ))
+  decoder: fn(List(#(String, String))) -> Result(value, params.ParamError),
+) -> Result(value, Failure) {
+  decode_query_request_with_pairs(req, decoder)
+  |> result.map(fn(parsed) { parsed.0 })
+}
+
+/// Parse and decode a request's query string, keeping the raw pairs for page bindings.
+pub fn decode_query_request_with_pairs(
+  req: request.Request(a),
+  decoder: fn(List(#(String, String))) -> Result(value, params.ParamError),
+) -> Result(#(value, List(#(String, String))), Failure) {
+  use pairs <- result.try(
+    uri.parse_query(option.unwrap(req.query, ""))
+    |> result.replace_error(invalid("query is malformed")),
+  )
+  decoder(pairs)
+  |> result.map(fn(query) { #(query, pairs) })
+  |> result.map_error(parameter_failure)
+}
+
+/// Required conditional headers distinguish missing validators (428) from
+/// malformed values (400). Compare a valid validator at the point of use.
+pub fn decode_headers(
+  req: request.Request(a),
+  decoder: fn(List(#(String, String))) -> Result(value, params.ParamError),
+) -> Result(value, Failure) {
+  decoder(req.headers)
+  |> result.map_error(fn(error) {
+    case error {
+      params.MissingParameter("Albedo-Attachment-Token") ->
+        missing_attachment_token
+      params.MissingParameter("If-Match") -> missing_match
+      params.MissingParameter("If-None-Match") -> missing_creation
+      _ -> parameter_failure(error)
+    }
+  })
+}
+
+fn parameter_failure(error: params.ParamError) -> Failure {
+  case error {
+    params.MissingParameter(name) -> invalid(name <> " is required")
+    params.InvalidParameter("Albedo-Attachment-Token", _) ->
+      invalid("attachment token is malformed")
+    params.InvalidParameter(name, _) -> invalid("invalid " <> name)
+    params.UnknownParameter(_) | params.DuplicateParameter(_) ->
+      invalid("unknown or repeated parameter")
   }
+}
+
+/// Query schemas count Unicode scalars. Workspace keys also have a byte limit.
+pub fn workspace_key(workspace: String) -> Result(String, Failure) {
+  use <- bool.guard(
+    string.code_unit_size(workspace) > 4096,
+    Error(invalid("workspace exceeds its byte limit")),
+  )
+  Ok(workspace)
+}
+
+/// Positive signed 64-bit keys used in paths and page state.
+pub fn resource_id(text: String, kind: String) -> Result(Int, Failure) {
+  case int.parse(text) {
+    Ok(id) if id > 0 && id <= 9_223_372_036_854_775_807 -> Ok(id)
+    _ -> Error(invalid("invalid " <> kind <> " id"))
+  }
+}
+
+/// Compare an already decoded If-Match with the current representation.
+pub fn check_match(observed: String, current: String) -> Result(Nil, Failure) {
+  use <- bool.guard(
+    observed != current,
+    Error(Failure(
+      412,
+      "precondition_failed",
+      "the observed resource has changed",
+    )),
+  )
+  Ok(Nil)
 }
 
 /// The credentials of the request's `Authorization: Bearer` header. The
@@ -770,29 +837,14 @@ fn drop_spaces(text: String) -> String {
   }
 }
 
-/// The ETag a write observed, for a handler that compares it where it reads
-/// the resource, as inside the write's transaction; 428 without one.
-pub fn if_match(req: request.Request(a)) -> Result(String, Failure) {
-  request.get_header(req, "if-match")
-  |> result.replace_error(Failure(
-    428,
-    "precondition_required",
-    "If-Match is required",
-  ))
-}
+pub const missing_attachment_token =
+  Failure(400, "attachment_token_required", "an attachment token is required")
 
-pub fn require_creation(req: request.Request(a)) -> Result(Nil, Failure) {
-  case request.get_header(req, "if-none-match") {
-    Ok("*") -> Ok(Nil)
-    Error(_) ->
-      Error(Failure(
-        428,
-        "precondition_required",
-        "If-None-Match: * is required",
-      ))
-    Ok(_) -> Error(invalid("creation requires If-None-Match: *"))
-  }
-}
+const missing_match =
+  Failure(428, "precondition_required", "If-Match is required")
+
+const missing_creation =
+  Failure(428, "precondition_required", "If-None-Match: * is required")
 
 @external(erlang, "binary", "part")
 fn binary_part(text: String, start: Int, length: Int) -> String
@@ -837,218 +889,98 @@ pub fn scalar_prefix(text: String, limit: Int) -> String {
   scalars.take(text, limit)
 }
 
-/// One segment in a declarative route pattern.
-pub type Segment {
-  /// Matches an exact literal path segment.
-  Lit(String)
-  /// Captures a single path segment.
-  Param
-  /// Matches zero or more trailing segments in tail position, capturing
-  /// them joined with `"/"` (or `""` when empty). Non-tail `Rest` fails closed.
-  Rest
-}
-
-/// Which response media types a declarative route serves.
-pub type Representation {
-  JsonRepresentation
-  AnyRepresentation
-}
-
-/// What request body validation `dispatch` runs before calling a route handler.
-pub type BodyKind {
-  JsonBody
-  EmptyBody
-  RawBody
-}
-
-/// Which query parameters a declarative route accepts.
-pub type Query {
-  /// Only these names, each at most once. Anything else is a `400`.
-  Query(List(String))
-  /// Any query, unread, as a static file server ignores a cache-busting
-  /// `?v=2`. `Matched.query` is empty.
-  IgnoredQuery
-}
-
-/// Request parts extracted and validated by `dispatch`.
-pub type Matched {
-  Matched(
-    params: List(String),
-    query: List(#(String, String)),
-    body: Option(Dynamic),
-  )
-}
-
-/// A declarative HTTP route handled by `dispatch`.
-pub type Route(ctx) {
-  Route(
-    method: http.Method,
-    path: List(Segment),
-    representation: Representation,
-    query: Query,
-    body: BodyKind,
-    handle: fn(ctx, request.Request(BitArray), Matched) ->
+/// A service selects its business handler by generated route. The captures
+/// stay on the variant that declares them.
+pub type Routes(ctx) {
+  Routes(
+    name: String,
+    handle: fn(ctx, request.Request(BitArray), router.Route, Matched) ->
       Result(response.Response(mist.ResponseData), Failure),
   )
 }
 
-/// Match `path` against `pattern`, returning captured `Param` and trailing
-/// `Rest` strings in pattern order. `Rest` matches only in tail position and
-/// appends the remaining segments joined with `"/"` (or `""` when empty);
-/// non-tail `Rest` fails closed.
-pub fn match_segments(
-  pattern: List(Segment),
-  path: List(String),
-) -> Option(List(String)) {
-  match_segments_acc(pattern, path, [])
+pub type Matched {
+  Matched(query: List(#(String, String)), body: Option(Dynamic))
 }
 
-fn match_segments_acc(
-  pattern: List(Segment),
+/// Restore the extension mount for the generated matcher. The server has
+/// already split the path, so escaped delimiters stay in their own segment.
+pub fn route(
+  name: String,
+  method: http.Method,
   path: List(String),
-  acc: List(String),
-) -> Option(List(String)) {
-  case pattern, path {
-    [], [] -> Some(list.reverse(acc))
-    [Rest], rest -> Some(list.reverse([string.join(rest, "/"), ..acc]))
-    [Rest, ..], _ -> None
-    [Lit(expected), ..pat_rest], [actual, ..path_rest] if expected == actual ->
-      match_segments_acc(pat_rest, path_rest, acc)
-    [Param, ..pat_rest], [actual, ..path_rest] ->
-      match_segments_acc(pat_rest, path_rest, [actual, ..acc])
-    _, _ -> None
-  }
+) -> Result(router.Route, router.Failure) {
+  router.route(http.method_to_string(method), ["extensions", name, ..path])
 }
 
-/// Return a `405 Method Not Allowed` problem response with an `Allow` header
-/// listing the distinct uppercase `allowed` methods in order.
-pub fn method_not_allowed(
-  allowed: List(http.Method),
+pub fn not_found() -> Failure {
+  Failure(404, "not_found", "resource not found")
+}
+
+/// Use the methods of the most specific matching OpenAPI path.
+pub fn allow(
+  methods: List(String),
   detail: String,
 ) -> response.Response(mist.ResponseData) {
-  let allow =
-    allowed
-    |> list.unique
-    |> list.map(fn(method) { string.uppercase(http.method_to_string(method)) })
-    |> string.join(", ")
   fail(Failure(405, "method_not_allowed", detail))
-  |> response.set_header("allow", allow)
+  |> response.set_header(
+    "allow",
+    methods |> list.map(string.uppercase) |> list.unique |> string.join(", "),
+  )
 }
 
-/// Match `req` against `routes` for `path`, validating method, `Accept`,
-/// query parameters, and request body before invoking the matching handler.
-/// When patterns of different shapes match one path, only the most specific
-/// ones name the resource: a literal segment outranks a `Param`, which
-/// outranks `Rest`, and a pattern that ends outranks a `Rest` that matched
-/// nothing. So a literal route's methods alone decide `405` and
-/// `Allow`, even where a wildcard would also match.
+pub fn route_query(
+  req: request.Request(a),
+  route: router.Route,
+) -> Result(List(#(String, String)), Failure) {
+  operation_query(req, router.operation(route))
+}
+
+fn operation_query(
+  req: request.Request(a),
+  operation: ops.Operation,
+) -> Result(List(#(String, String)), Failure) {
+  let names =
+    list.filter_map(operation.parameters, fn(param) {
+      case param.location {
+        "query" -> Ok(param.name)
+        _ -> Error(Nil)
+      }
+    })
+  parameters(req, names)
+}
+
+/// Resolve the path and method before checking Accept, query or body. Leave
+/// opaque bodies intact so the owner can verify signatures on the exact bytes.
 pub fn dispatch(
-  routes: List(Route(ctx)),
+  routes: Routes(ctx),
   ctx: ctx,
   path: List(String),
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
-  let path_matches =
-    list.filter_map(routes, fn(route) {
-      match_segments(route.path, path)
-      |> option.map(fn(params) { #(route, params) })
-      |> option.to_result(Nil)
-    })
-    |> most_specific
-  case path_matches {
-    [] -> fail(Failure(404, "not_found", "resource not found"))
-    _ -> dispatch_matched(path_matches, ctx, req)
-  }
-}
-
-fn dispatch_matched(
-  path_matches: List(#(Route(ctx), List(String))),
-  ctx: ctx,
-  req: request.Request(BitArray),
-) -> response.Response(mist.ResponseData) {
-  case list.find(path_matches, fn(entry) { { entry.0 }.method == req.method }) {
-    Error(Nil) -> {
-      let allowed =
-        list.map(path_matches, fn(entry) { { entry.0 }.method })
-        |> list.unique
-      method_not_allowed(allowed, "method is not allowed for this resource")
-    }
-    Ok(#(route, params)) ->
-      case run_route(route, ctx, req, params) {
+  case route(routes.name, req.method, path) {
+    Error(router.NotFound) -> fail(not_found())
+    Error(router.MethodNotAllowed(methods)) ->
+      allow(methods, "method is not allowed for this resource")
+    Ok(selected) -> {
+      let operation = router.operation(selected)
+      let outcome = {
+        use _ <- result.try(accepts_json(req))
+        use query <- result.try(operation_query(req, operation))
+        use body <- result.try(
+          case operation.request, operation.body_required, req.body {
+            [], _, _ -> empty_body(req) |> result.replace(None)
+            [ops.Media(content_type: "*/*", ..)], _, _ | _, False, <<>> ->
+              Ok(None)
+            _, _, _ -> json_body(req) |> result.map(Some)
+          },
+        )
+        routes.handle(ctx, req, selected, Matched(query, body))
+      }
+      case outcome {
         Ok(reply) -> reply
         Error(failure) -> fail(failure)
       }
-  }
-}
-
-fn run_route(
-  route: Route(ctx),
-  ctx: ctx,
-  req: request.Request(BitArray),
-  params: List(String),
-) -> Result(response.Response(mist.ResponseData), Failure) {
-  use _ <- result.try(case route.representation {
-    JsonRepresentation -> accepts_json(req)
-    AnyRepresentation -> Ok(Nil)
-  })
-  use query <- result.try(case route.query {
-    Query(allowed) -> parameters(req, allowed)
-    IgnoredQuery -> Ok([])
-  })
-  use body <- result.try(case route.body {
-    JsonBody -> json_body(req) |> result.map(Some)
-    EmptyBody -> empty_body(req) |> result.replace(None)
-    RawBody -> Ok(None)
-  })
-  route.handle(ctx, req, Matched(params, query, body))
-}
-
-/// The matches whose patterns rank highest, in their declared order.
-fn most_specific(
-  matches: List(#(Route(ctx), List(String))),
-) -> List(#(Route(ctx), List(String))) {
-  let ranked =
-    list.map(matches, fn(entry) { #(specificity({ entry.0 }.path), entry) })
-  let best =
-    list.fold(ranked, [], fn(best, item) {
-      case compare_ranks(item.0, best) {
-        order.Gt -> item.0
-        _ -> best
-      }
-    })
-  list.filter_map(ranked, fn(item) {
-    case item.0 == best {
-      True -> Ok(item.1)
-      False -> Error(Nil)
     }
-  })
-}
-
-/// Each segment's rank, then the pattern's end, which ranks above `Rest`: a
-/// trailing `Rest` also matches the path that stops before it, and there the
-/// pattern that ends names the resource, so `/x` outranks `/x/*` for `/x`.
-fn specificity(pattern: List(Segment)) -> List(Int) {
-  list.map(pattern, fn(segment) {
-    case segment {
-      Lit(_) -> 3
-      Param -> 2
-      Rest -> 0
-    }
-  })
-  |> list.append([1])
-}
-
-/// Segment by segment. Two patterns that match one path differ in length only
-/// by a `Rest` that matched nothing, which the end marker outranks.
-fn compare_ranks(left: List(Int), right: List(Int)) -> order.Order {
-  case left, right {
-    [], [] -> order.Eq
-    [], _ -> order.Lt
-    _, [] -> order.Gt
-    [l, ..left], [r, ..right] ->
-      case int.compare(l, r) {
-        order.Eq -> compare_ranks(left, right)
-        other -> other
-      }
   }
 }

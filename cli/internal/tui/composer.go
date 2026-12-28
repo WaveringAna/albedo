@@ -1372,7 +1372,7 @@ func (m *ChatModel) startShellCommand(input string, cmds *[]tea.Cmd) {
 	id := m.shellIDsByCommand[command]
 	if id == "" {
 		var err error
-		id, err = daemon.NewShellCommandID()
+		id, err = daemon.NewID()
 		if err != nil {
 			m.TextArea.SetValue(input)
 			m.AddError(err.Error())
@@ -1624,7 +1624,7 @@ func (m *ChatModel) openEffortSelector(levels []string) {
 	m.effortLevels = slices.Clone(levels)
 	chosen := m.Effort
 	if m.Pending != nil && m.Pending.Effort != nil {
-		chosen = *m.Pending.Effort
+		chosen = daemon.PendingValue(*m.Pending.Effort)
 	}
 	m.effortDefaultChoice = "inherit"
 	if chosen == "default" {

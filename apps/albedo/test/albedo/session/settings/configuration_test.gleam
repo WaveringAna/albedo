@@ -7,6 +7,7 @@ import albedo_model as types
 import albedo_sdk/key_environment
 import albedo_sdk/profiles as configuration
 import albedo_sdk/settings_store
+import albedo_wire/settings as wire
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -89,12 +90,10 @@ pub fn http_profile_patch_roundtrip_and_cas_test() -> Nil {
   aws(before, "account_ids") |> should.equal(settings_store.null())
   let assert Ok(changed) =
     patch(home, tag0, [#("api", json.string("converse"))])
-  let assert Ok(tag1) =
-    json.parse(changed, decode.at(["resource", "etag"], decode.string))
+  let tag1 = changed.etag
   tag1 |> should.not_equal(tag0)
-  let assert Ok(changed_value) =
-    json.parse(changed, decode.at(["resource", "value"], decode.dynamic))
-  aws(changed_value, "api") |> should.equal(dynamic.string("converse"))
+  let assert Ok(aws_profile) = dict.get(changed.value.profiles, "aws")
+  aws_profile.api |> should.equal(Some(Some(wire.ProviderProfileApiConverse)))
   let #(observed1, observed_tag1) = observe(home)
   observed_tag1 |> should.equal(tag1)
   let assert Ok(converse_provider) = configuration.named(home, "aws")
@@ -105,8 +104,7 @@ pub fn http_profile_patch_roundtrip_and_cas_test() -> Nil {
   let assert Ok(model_changed) =
     patch(home, tag1, [#("model", json.string("changed"))])
   let #(observed2, tag2) = observe(home)
-  json.parse(model_changed, decode.at(["resource", "etag"], decode.string))
-  |> should.equal(Ok(tag2))
+  model_changed.etag |> should.equal(tag2)
   aws(observed2, "api") |> should.equal(dynamic.string("converse"))
   aws(observed2, "protocol") |> should.equal(dynamic.string("chat_completions"))
   aws(observed2, "model") |> should.equal(dynamic.string("changed"))
@@ -256,32 +254,37 @@ fn aws(group: Dynamic, field: String) -> Dynamic {
 fn observe(home: String) -> #(Dynamic, String) {
   let assert Ok(settings.GroupSnapshot(value, Some(tag))) =
     settings.observe_group(home, "providers", [], None, fn(_) { True })
-  let assert Ok(group) = json.parse(value, decode.dynamic)
-  #(group, tag)
+  #(value, tag)
 }
 
 fn patch(
   home: String,
   tag: String,
   change: List(#(String, json.Json)),
-) -> Result(String, settings.Refusal) {
-  settings.patch_group(
-    home,
-    "providers",
-    tag,
-    json.to_string(
-      json.object([#("profiles", json.object([#("aws", json.object(change))]))]),
+) -> Result(wire.ProviderSettingsResource, settings.Refusal) {
+  use publication <- result.map(
+    settings.patch_group(
+      home,
+      "providers",
+      tag,
+      json.to_string(
+        json.object([
+          #("profiles", json.object([#("aws", json.object(change))])),
+        ]),
+      ),
+      ["bedrock", "openai"],
+      [],
+      fn(_) { panic as "unused resolver" },
+      fn(_, _) { panic as "unused defaults" },
+      fn(_, publish) { publish() },
+      [],
+      None,
+      key_environment.empty(),
+      fn(_) { True },
     ),
-    ["bedrock", "openai"],
-    [],
-    fn(_) { panic as "unused resolver" },
-    fn(_, _) { panic as "unused defaults" },
-    fn(_, publish) { publish() },
-    [],
-    None,
-    key_environment.empty(),
-    fn(_) { True },
   )
+  let assert settings.ProviderResource(resource) = publication.resource
+  resource
 }
 
 /// A saved document as the store reads it.

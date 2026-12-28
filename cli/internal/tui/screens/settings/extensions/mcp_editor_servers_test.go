@@ -12,6 +12,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/testutil/property"
 
 	tea "charm.land/bubbletea/v2"
@@ -107,7 +108,7 @@ func TestAnEditorServerRowSignsInAndOut(t *testing.T) {
 		if has := strings.Contains(flat, "workspace "+shown); has != here {
 			t.Fatalf("the pane names the workspace %q: %v, want %v:\n%s", shown, has, here, pane)
 		}
-		if reason := valueOr(server.Availability.Reason); reason != "" && !strings.Contains(flat, reason) {
+		if reason := chrome.Text(server.Availability.Reason); reason != "" && !strings.Contains(flat, reason) {
 			t.Fatalf("the pane lacks the reason %q verbatim:\n%s", reason, pane)
 		}
 		key := rapid.SampledFrom([]tea.KeyPressMsg{

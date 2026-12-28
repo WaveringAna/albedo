@@ -23,6 +23,15 @@ See also the [MCP user guide](guide.md).
   directory, and it tells `mcp`'s listeners through `peers.mcp_listeners()` of
   each session it prepares.
 
+## Wire codecs
+
+The JSON-RPC frames and the client's handshake, `_meta` and page shapes come
+from [`mcp_client.openapi.yaml`](mcp_client.openapi.yaml), generated into
+[`generated/protocol`](src/albedo_ext_mcp/generated/protocol). Run
+`nix develop -c extensions/mcp/generate.sh` from the repository root after
+changing the spec, or pass `--check` to check for drift. A server may send
+fields beyond the spec's.
+
 ## Configure servers
 
 The `mcp` settings section in

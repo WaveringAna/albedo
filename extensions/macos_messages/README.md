@@ -51,6 +51,12 @@ through [`sdk/helper`](../../packages/albedo_sdk/src/albedo_sdk/helper.gleam)
 with a 15-second timeout and cancellation cleanup via
 [`albedo_helper_lifetime.py`](../../python/runtime/process/albedo_helper_lifetime.py).
 
+[`bridge.openapi.yaml`](bridge.openapi.yaml) describes the helper's requests and
+replies and the results returned to the kernel. The bridge ignores unmodeled
+helper fields and supplies the existing defaults before encoding a kernel
+result. Run `./generate.sh` inside `nix develop` after changing the schema. Add
+`--check` to compare the schema with the checked-in codecs.
+
 - **Read-only database access**: the helper opens `chat.db` with SQLite URI
   `?mode=ro` and sets `PRAGMA query_only = ON`. It decodes `message.text` and
   Apple's `typedstream` `message.attributedBody` blobs, converts CoreData

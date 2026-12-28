@@ -23,7 +23,7 @@ func TestPageShortcutConfirmsWhatThePageConfirms(t *testing.T) {
 		row := doc.Rows[rapid.IntRange(0, len(doc.Rows)-1).Draw(t, "row")]
 		prepared := &daemon.PreparedPageAction{Page: pagesDoc(), Request: daemon.PageActionRequest{Action: action, Row: &row}}
 		m, cmd := m.Update(pageShortcutPreparedMsg{Prepared: prepared, Gen: m.Generation})
-		if !action.Confirm {
+		if action.Confirmation == nil {
 			if cmd == nil || !m.Busy {
 				t.Fatalf("%s did not run at once", action.ID)
 			}

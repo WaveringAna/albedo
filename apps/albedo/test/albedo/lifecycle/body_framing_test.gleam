@@ -7,7 +7,7 @@ import albedo/http/http_api
 import albedo/lifecycle/server
 import albedo_property
 import albedo_sdk/http_api as sdk_http_api
-import gleam/http.{Get, Patch, Post, Put}
+import albedo_wire_router as router
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -140,11 +140,11 @@ pub fn session_prompt_routes_admit_full_prompt_plus_envelope_test() -> Nil {
     >= sdk_http_api.response_limit + http_api.ordinary_body_limit
   list.each(
     [
-      #(Put, ["sessions", "sess-1"]),
-      #(Patch, ["sessions", "sess-1", "configuration"]),
+      router.route("PUT", ["sessions", "sess-1"]),
+      router.route("PATCH", ["sessions", "sess-1", "configuration"]),
     ],
     fn(route) {
-      let route_limit = server.route_body_limit(route.0, route.1)
+      let route_limit = server.route_body_limit(route)
       assert route_limit == http_api.session_body_limit
       assert server.body_length(
           [#("content-length", int.to_string(80_000))],
@@ -166,12 +166,14 @@ pub fn session_prompt_routes_admit_full_prompt_plus_envelope_test() -> Nil {
         == Error(#(413, "request_body_too_large"))
     },
   )
-  assert server.route_body_limit(Get, ["sessions", "sess-1"])
+  assert server.route_body_limit(router.route("GET", ["sessions", "sess-1"]))
     == http_api.ordinary_body_limit
-  assert server.route_body_limit(Post, [
-      "sessions",
-      "sess-1",
-      "title-generation",
-    ])
+  assert server.route_body_limit(
+      router.route("POST", [
+        "sessions",
+        "sess-1",
+        "title-generation",
+      ]),
+    )
     == http_api.ordinary_body_limit
 }

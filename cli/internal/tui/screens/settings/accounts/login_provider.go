@@ -395,13 +395,13 @@ func (m *Model) askAPIKey() tea.Cmd {
 func (m *Model) askProject() tea.Cmd {
 	m.Step = StepProject
 	m.TextInput.Placeholder = "blank: GOOGLE_VERTEX_PROJECT"
-	return m.promptInput(deref(m.Draft.Project), false)
+	return m.promptInput(chrome.Text(m.Draft.Project), false)
 }
 
 func (m *Model) askLocation() tea.Cmd {
 	m.Step = StepLocation
 	m.TextInput.Placeholder = "blank: GOOGLE_VERTEX_LOCATION"
-	return m.promptInput(deref(m.Draft.Location), false)
+	return m.promptInput(chrome.Text(m.Draft.Location), false)
 }
 
 // optionalText is the pointer a profile stores for a field left blank or set.
@@ -410,13 +410,6 @@ func optionalText(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-func deref(value *string) string {
-	if value == nil {
-		return ""
-	}
-	return *value
 }
 
 func (m *Model) advanceToModels() tea.Cmd {
@@ -531,7 +524,7 @@ func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
 			if err != nil {
 				return err
 			}
-			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag))
+			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag), false)
 		})
 	}
 	if settings.NoChat {
@@ -540,7 +533,7 @@ func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
 			if err != nil {
 				return err
 			}
-			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag))
+			return daemon.SaveProvider(ctx, conn, name, validated, resolveProvidersETag(ctx, conn, stale, etag), false)
 		})
 	}
 	return func() tea.Msg {
@@ -548,7 +541,7 @@ func (m *Model) saveProviderCmd(name string, settings config.Settings) tea.Cmd {
 		if err != nil {
 			return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 		}
-		err = daemon.SaveAndSelectProvider(context.Background(), conn, name, validated, resolveProvidersETag(context.Background(), conn, stale, etag))
+		err = daemon.SaveProvider(context.Background(), conn, name, validated, resolveProvidersETag(context.Background(), conn, stale, etag), true)
 		return providerSavedMsg{Gen: gen, Name: name, Settings: validated, Err: err}
 	}
 }
@@ -913,11 +906,11 @@ func (m *Model) handleAgentEnquiry(msg agentEnquiryMsg) (Model, tea.Cmd) {
 	case msg.Err != nil:
 		return m.agentUnasked(msg.Err.Error())
 	case enquiry.Running():
-		m.AgentWaiting = enquiry.Message
+		m.AgentWaiting = chrome.Text(enquiry.Message)
 		gen := msg.Gen
 		return *m, tea.Tick(signInPollInterval, func(time.Time) tea.Msg { return agentEnquiryPollMsg{Gen: gen} })
 	case enquiry.State != "answered":
-		return m.agentUnasked(cmp.Or(enquiry.Message, "the agent was not asked"))
+		return m.agentUnasked(cmp.Or(chrome.Text(enquiry.Message), "the agent was not asked"))
 	}
 	ids := make([]string, len(enquiry.Models))
 	m.CatalogNames = make(map[string]string, len(enquiry.Models))

@@ -10,6 +10,7 @@ import albedo_ext_rolling
 import albedo_ext_rolling/extension as rolling_extension
 import albedo_model as types
 import albedo_rolling as rolling
+import albedo_wire/sessions as wire
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -90,7 +91,7 @@ pub fn a_fold_starts_a_new_chain_and_its_summary_joins_none_test() -> Nil {
     ])
   list.each(["first", "second", "third"], turn(harness, _))
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   list.each(["fourth", "fifth"], turn(harness, _))
   assert list.drop(asked(harness), 3)
     == [None, Some(types.StartThread), Some(types.ContinueThread("r4"))]

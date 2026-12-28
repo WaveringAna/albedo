@@ -367,3 +367,21 @@ pub fn a_reply_takes_the_name_of_the_model_that_answers_test() -> Nil {
   assert named(types.Served(None, Some("trace"))) == "p/m"
   assert named(types.Started("msg_far")) == "p/m"
 }
+
+/// Both token fields and both effort fields must be valid even when the
+/// higher-priority field is present. The schema alone permits 1.0 and blanks.
+pub fn shadowed_options_and_blank_tool_ids_are_rejected_test() -> Nil {
+  let assert Error(_) =
+    parse(
+      "{\"model\":\"p\",\"messages\":[],\"max_completion_tokens\":8,\"max_tokens\":1.0}",
+    )
+  let assert Error(_) =
+    parse(
+      "{\"model\":\"p\",\"messages\":[],\"reasoning_effort\":\"low\",\"reasoning\":{\"effort\":\"unknown\"}}",
+    )
+  let assert Error(_) =
+    parse(
+      "{\"model\":\"p\",\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\" \"}]}",
+    )
+  Nil
+}

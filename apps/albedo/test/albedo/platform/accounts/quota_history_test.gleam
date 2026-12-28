@@ -9,9 +9,11 @@
 import albedo/platform/accounts/quota
 import albedo/runtime
 import albedo/support/store_fixture
+import albedo_clock
 import albedo_property
 import albedo_sdk/store
 import albedo_sdk/usage_feed
+import albedo_wire/usage as wire
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
@@ -72,7 +74,9 @@ pub fn history_and_latest_match_a_scan_of_what_was_recorded_test_() -> albedo_pr
   let expected = list.reverse(rows) |> list.filter(matches(_, filter))
   let paged = pages(database, filter, page, 0, [], list.length(rows) + 1)
   assert list.map(paged, row_of) == expected
-  assert list.all(list.window_by_2(paged), fn(pair) { pair.0.id > pair.1.id })
+  assert list.all(list.window_by_2(paged), fn(pair) {
+    pair.0.sequence > pair.1.sequence
+  })
   let assert Ok(latest) = quota.latest(database)
   assert list.sort(list.map(latest, row_of), compare_rows)
     == list.sort(latest_of(rows), compare_rows)
@@ -130,16 +134,23 @@ fn pages(
   filter: quota.Filter,
   size: Int,
   before: Int,
-  seen: List(quota.Sample),
+  seen: List(wire.QuotaObservation),
   left: Int,
-) -> List(quota.Sample) {
+) -> List(wire.QuotaObservation) {
   assert left > 0 as "paging never ended"
   let assert Ok(page) = quota.history(database, filter, before, size)
   assert list.length(page) <= size
   case list.last(page) {
     Error(Nil) -> seen
     Ok(last) ->
-      pages(database, filter, size, last.id, list.append(seen, page), left - 1)
+      pages(
+        database,
+        filter,
+        size,
+        last.sequence,
+        list.append(seen, page),
+        left - 1,
+      )
   }
 }
 
@@ -180,8 +191,9 @@ fn latest_of(rows: List(Row)) -> List(Row) {
   })
 }
 
-fn row_of(sample: quota.Sample) -> Row {
-  Row(sample.provider, sample.account, sample.limit_id, sample.observed_at)
+fn row_of(sample: wire.QuotaObservation) -> Row {
+  let assert Ok(observed_at) = albedo_clock.parse_rfc3339(sample.observed_at)
+  Row(sample.provider, sample.account_id, sample.limit_id, observed_at)
 }
 
 fn compare_rows(a: Row, b: Row) -> order.Order {

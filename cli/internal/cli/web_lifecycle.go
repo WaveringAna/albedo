@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/platform/config"
 	"albedo/cli/internal/platform/loginservice"
 	"albedo/cli/internal/webui"
@@ -421,7 +423,7 @@ func saveManagedWebAllow(ctx context.Context, conn *daemon.Connection, service l
 	if settingsErr != nil {
 		return false, settingsErr
 	}
-	if err := daemon.SaveWebAllow(ctx, conn, settings.UI.ETag, allow); err != nil {
+	if _, err := daemon.PatchUI(ctx, conn, settings.UI.ETag, protocol.UISettingsPatch{WebAllow: protocol.SetPatch(slices.AppendSeq([]string{}, slices.Values(allow)))}); err != nil {
 		return false, fmt.Errorf("cannot save the allowed networks: %w", err)
 	}
 	if installed && len(allow) == 0 {

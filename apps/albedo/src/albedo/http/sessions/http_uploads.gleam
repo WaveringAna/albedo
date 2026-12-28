@@ -29,7 +29,6 @@ pub fn put(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(
       operations.validate_id(upload_id, albedo_clock.system_ms())
       |> result.map_error(refusal.failure),

@@ -7,6 +7,8 @@ import albedo/records/transfer/transfers.{type Refusal, Refusal}
 import albedo_sdk/family
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire_http as http
+import albedo_wire_operations as ops
 import gleam/bit_array
 import gleam/bool
 import gleam/dynamic/decode
@@ -64,9 +66,9 @@ pub fn check(
     relays.ask(
       relay,
       host,
-      "POST",
-      "/transfers/check",
-      transfers.encode_shape(segments, wants),
+      ops.op_check_transfer_shape,
+      [],
+      http.json_body(transfers.encode_shape(segments, wants)),
       preflight_check_ms,
       {
         use fits <- decode.field("sessions", decode.list(fit_decoder()))

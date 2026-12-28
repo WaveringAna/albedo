@@ -2,6 +2,7 @@
 
 import albedo_sdk/compaction_prompt
 import albedo_sdk/http_api as api
+import albedo_wire
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/json
@@ -162,7 +163,7 @@ pub fn stored_decoder() -> decode.Decoder(PromptSet) {
 }
 
 fn object_decoder() -> decode.Decoder(PromptSet) {
-  api.object(["system", "compaction", "sources"], {
+  albedo_wire.closed(["system", "compaction", "sources"], {
     use system <- decode.optional_field(
       "system",
       None,
@@ -183,7 +184,7 @@ fn object_decoder() -> decode.Decoder(PromptSet) {
 }
 
 fn source_decoder() -> decode.Decoder(Source) {
-  api.object(["name", "path", "workspace", "id", "revision"], {
+  albedo_wire.closed(["name", "path", "workspace", "id", "revision"], {
     use name <- decode.field("name", decode.string)
     use path <- decode.field("path", decode.string)
     use workspace <- decode.optional_field(
@@ -219,7 +220,7 @@ pub fn validate_stored_metadata(value: Metadata) -> Result(Metadata, String) {
 fn metadata_decoder_with_legacy(
   allow_legacy_single_source: Bool,
 ) -> decode.Decoder(Metadata) {
-  api.object(["has_system", "has_compaction", "sources"], {
+  albedo_wire.closed(["has_system", "has_compaction", "sources"], {
     use has_system <- decode.field("has_system", decode.bool)
     use has_compaction <- decode.field("has_compaction", decode.bool)
     use sources <- decode.optional_field(

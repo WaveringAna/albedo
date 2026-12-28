@@ -78,9 +78,10 @@ pub fn with_worker_home(home: fn() -> String) -> extension.Extension {
 fn plugins(gateway: manager.Manager) -> List(extension.Started) {
   [
     extension.StartedTransfer(transfer.adapter(gateway)),
-    extension.StartedService(
-      http_service.routes(16_384, service.routes(gateway, _)),
-    ),
+    extension.StartedService(http_service.routes(
+      16_384,
+      service.routes(gateway),
+    )),
     extension.StartedTool(
       extension.ToolContribution(
         ..extension.empty_tool_contribution,

@@ -184,7 +184,7 @@ func (s *session) finishV2LoadLocked(ctx context.Context) error {
 	if s.replayV2 {
 		s.update(map[string]any{"sessionUpdate": "replay_complete"})
 	}
-	info, err := s.client.SessionInfo(ctx)
+	info, err := s.client.GetSession(ctx)
 	if err != nil {
 		return err
 	}

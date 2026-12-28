@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/url"
@@ -38,7 +39,26 @@ const (
 // usageDisplayDay is one day of the list: when it began, and what it used.
 type usageDisplayDay struct {
 	start  time.Time
-	totals daemon.UsageTotals
+	totals daemon.UsageDay
+}
+
+// displayDay reads the start GetUsage already checked.
+func displayDay(day daemon.UsageDay) usageDisplayDay {
+	return usageDisplayDay{start: usageTime(day.Start), totals: day}
+}
+
+// usageTime is a time GetUsage already checked, zero for an answer not read yet.
+func usageTime(stamp string) time.Time {
+	at, _ := time.Parse(time.RFC3339, stamp)
+	return at
+}
+
+// lineTotals is a line's counts as a day has them, so both sections draw alike.
+func lineTotals(line daemon.UsageLine) daemon.UsageDay {
+	return daemon.UsageDay{
+		Calls: line.Calls, Errors: line.Errors, InputTokens: line.InputTokens, CachedInputTokens: line.CachedInputTokens,
+		CacheCreationTokens: line.CacheCreationTokens, OutputTokens: line.OutputTokens, ReasoningTokens: line.ReasoningTokens,
+	}
 }
 
 // rows are today's models, then each of the days, today first and newest
@@ -76,8 +96,8 @@ func (m *Model) days() []usageDisplayDay {
 	}
 	days := []usageDisplayDay{today}
 	for i := len(m.week.Days) - 1; i >= 0 && len(days) < usageDays; i-- {
-		if day := m.week.Days[i]; day.Start.Before(today.start) {
-			days = append(days, usageDisplayDay{start: day.Start, totals: day.UsageTotals})
+		if day := displayDay(m.week.Days[i]); day.start.Before(today.start) {
+			days = append(days, day)
 		}
 	}
 	return days
@@ -89,34 +109,31 @@ func (m *Model) days() []usageDisplayDay {
 func (m *Model) todayDay() (usageDisplayDay, bool) {
 	for _, days := range [][]daemon.UsageDay{m.today.Days, m.week.Days} {
 		if n := len(days); n > 0 {
-			return usageDisplayDay{start: days[n-1].Start, totals: days[n-1].UsageTotals}, true
+			return displayDay(days[n-1]), true
 		}
 	}
 	return usageDisplayDay{}, false
 }
 
 // usageSize is what a row's bar measures: what went in and came out.
-func usageSize(t daemon.UsageTotals) int64 { return t.InputTokens + t.OutputTokens }
+func usageSize(t daemon.UsageDay) int64 { return t.InputTokens + t.OutputTokens }
 
 // zone is the clock the days were counted on: the offset the daemon answered
 // with, so a label matches the day it summed even if this terminal's zone
 // changed since.
 func (m *Model) zone() *time.Location {
-	offset := m.today.UTCOffsetMinutes
+	offset := m.today.UtcOffsetMinutes
 	if len(m.today.Days) == 0 {
-		offset = m.week.UTCOffsetMinutes
+		offset = m.week.UtcOffsetMinutes
 	}
-	return time.FixedZone("local", offset*60)
+	return time.FixedZone("local", int(offset)*60)
 }
 
 // readAt is when the answers on screen were read: the day answer's stamp, the
 // later of the two, which names a day where the clock the requests left on
 // would misdate a slow one.
 func (m *Model) readAt() time.Time {
-	if !m.today.GeneratedAt.IsZero() {
-		return m.today.GeneratedAt
-	}
-	return m.week.GeneratedAt
+	return usageTime(cmp.Or(m.today.GeneratedAt, m.week.GeneratedAt))
 }
 
 // dayName is a day against the clock the totals were read on: today,
@@ -144,7 +161,7 @@ func usageDayKey(start time.Time) string { return "day:" + start.Format(time.RFC
 
 // usageLineKey names a model's row across reloads.
 func usageLineKey(line daemon.UsageLine) string {
-	return "line:" + line.Profile + "|" + line.Provider + "|" + line.Account + "|" + line.Model
+	return "line:" + line.Profile + "|" + line.Provider + "|" + chrome.Text(line.Account) + "|" + line.Model
 }
 
 // usageOpaqueAccount is an account label that names nobody: the id or hash a
@@ -177,7 +194,7 @@ func usageAccounts(profile string, lines []daemon.UsageLine) int {
 	accounts := make(map[string]struct{}, len(lines))
 	for _, line := range lines {
 		if line.Profile == profile {
-			accounts[line.Account] = struct{}{}
+			accounts[chrome.Text(line.Account)] = struct{}{}
 		}
 	}
 	return len(accounts)
@@ -191,11 +208,11 @@ func usageAccounts(profile string, lines []daemon.UsageLine) int {
 // `web/src/lib/usage.ts`).
 func usageWho(line daemon.UsageLine, lines []daemon.UsageLine) string {
 	several := usageAccounts(line.Profile, lines) > 1
-	account := usageAccountText(line.Account, several)
+	account := usageAccountText(chrome.Text(line.Account), several)
 	if account != "" && account != line.Profile {
 		return line.Profile + " · " + account
 	}
-	if several && line.Account == "" {
+	if several && chrome.Text(line.Account) == "" {
 		return line.Profile + " · no account"
 	}
 	return line.Profile
@@ -223,10 +240,10 @@ func (m *Model) lineEntry(line daemon.UsageLine, scale int64) widgets.ListRow {
 		Section: usageTodaySection,
 		Name:    name,
 		Desc:    who,
-		Tag:     usageTag(line.UsageTotals, scale),
-		Search:  []string{line.Model, line.Profile, line.Account, line.Provider, provider},
+		Tag:     usageTag(lineTotals(line), scale),
+		Search:  []string{line.Model, line.Profile, chrome.Text(line.Account), line.Provider, provider},
 		Detail: func(width int) []string {
-			return usageDetails(name, who+" · "+provider, line.UsageTotals, width)
+			return usageDetails(name, who+" · "+provider, lineTotals(line), width)
 		},
 	}
 }
@@ -327,7 +344,7 @@ func usageBar(value, scale int64) string {
 }
 
 // usageTag is the right edge of a row: the bar, then what went in and out.
-func usageTag(t daemon.UsageTotals, scale int64) string {
+func usageTag(t daemon.UsageDay, scale int64) string {
 	if t.Calls == 0 {
 		return chrome.DefaultStyles.Faint.Render("no use")
 	}
@@ -364,7 +381,7 @@ func usageCount(n int64, label string, w int) string {
 // only then who made them. The pane is cut from the bottom in a short terminal
 // and the numbers are what a row is for; the account is in the row beside it,
 // and the line about cache is a footnote to the numbers above.
-func usageDetails(name, who string, t daemon.UsageTotals, width int) []string {
+func usageDetails(name, who string, t daemon.UsageDay, width int) []string {
 	lines := widgets.PaneTitle(name, "", width)
 	if t.Calls == 0 {
 		return append(lines, chrome.DefaultStyles.Faint.Render("nothing used"))
@@ -424,10 +441,10 @@ func (m *Model) summary() string {
 }
 
 // rowTotals is what the row a key names used, from whichever section it is in.
-func (m *Model) rowTotals(key string) daemon.UsageTotals {
+func (m *Model) rowTotals(key string) daemon.UsageDay {
 	for _, line := range m.today.Lines {
 		if usageLineKey(line) == key {
-			return line.UsageTotals
+			return lineTotals(line)
 		}
 	}
 	for _, day := range m.days() {
@@ -435,11 +452,11 @@ func (m *Model) rowTotals(key string) daemon.UsageTotals {
 			return day.totals
 		}
 	}
-	return daemon.UsageTotals{}
+	return daemon.UsageDay{}
 }
 
 // usageTotalsText is a row's counts on one line: "12 calls · 48k in · 2.1k out".
-func usageTotalsText(t daemon.UsageTotals) string {
+func usageTotalsText(t daemon.UsageDay) string {
 	if t.Calls == 0 {
 		return ""
 	}

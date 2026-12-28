@@ -169,8 +169,12 @@ fn classify_import(
           <> source_package,
         details: "Workspace packages under packages/ must not import extension modules (albedo_ext_*). Coordinate through an albedo_sdk plugin contract instead.",
       )
-    False, Error(Nil) ->
-      classify_workspace_import(index, source_package, target_package)
+    False, Error(Nil) -> {
+      let owner =
+        index.defining_package(index, imported)
+        |> result.unwrap(target_package)
+      classify_workspace_import(index, source_package, owner)
+    }
   }
 }
 

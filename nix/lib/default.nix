@@ -4,12 +4,14 @@
     pkgs,
     gleam,
     beamPackages,
+    albedoCodegen,
     ...
   }: let
     workspace = import ./workspace.nix {
       inherit (pkgs) lib stdenv callPackage;
       python3 = pkgs.python315;
       inherit gleam beamPackages;
+      inherit (albedoCodegen) gleamWire;
       projects = config.gleamProjects;
     };
   in {

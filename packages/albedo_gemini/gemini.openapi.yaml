@@ -1,0 +1,285 @@
+openapi: 3.1.0
+info:
+  title: Google Gemini generateContent
+  version: '1'
+  description: >-
+    Ordered request fields shared by Gemini routes, and the projections read
+    from each response or SSE frame. Routes supply model paths and credentials.
+paths:
+  /models/{model}:generateContent:
+    post:
+      tags: [protocol]
+      operationId: generate
+      parameters: &model
+        - name: model
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody: &prompt
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/GenerateRequest' }
+      responses:
+        '200':
+          description: Generated candidates and token usage.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Chunk' }
+        default: &failure
+          description: Google API failure.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorEnvelope' }
+  /models/{model}:streamGenerateContent:
+    post:
+      tags: [protocol]
+      operationId: stream
+      parameters: *model
+      requestBody: *prompt
+      responses:
+        '200':
+          description: Check for an error before reading the candidates.
+          content:
+            text/event-stream:
+              schema:
+                anyOf:
+                  - { $ref: '#/components/schemas/Chunk' }
+                  - { $ref: '#/components/schemas/ErrorEnvelope' }
+        default: *failure
+  /models/{model}:countTokens:
+    post:
+      tags: [protocol]
+      operationId: count
+      parameters: *model
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CountFields' }
+      responses:
+        '200': { description: Read by the calling adapter. }
+components:
+  schemas:
+    GenerateRequest:
+      type: object
+      additionalProperties: false
+      required: [contents, generationConfig]
+      properties:
+        tools:
+          &tools { type: array, items: { $ref: '#/components/schemas/Tool' } }
+        toolConfig: { $ref: '#/components/schemas/ToolConfig' }
+        systemInstruction: &instruction { $ref: '#/components/schemas/Content' }
+        contents: &contents
+          type: array
+          items: { $ref: '#/components/schemas/Content' }
+        generationConfig: { $ref: '#/components/schemas/GenerationConfig' }
+        safetySettings:
+          type: array
+          items: { $ref: '#/components/schemas/SafetySetting' }
+        cachedContent: { type: string }
+    CountFields:
+      type: object
+      additionalProperties: false
+      required: [contents]
+      properties:
+        contents: *contents
+        systemInstruction: *instruction
+        tools: *tools
+    Content:
+      type: object
+      additionalProperties: false
+      required: [role, parts]
+      properties:
+        role: { type: string }
+        parts:
+          type: array
+          items:
+            x-gleam-encoded-json: true
+            anyOf:
+              - { $ref: '#/components/schemas/TextPart' }
+              - { $ref: '#/components/schemas/MediaPart' }
+              - { $ref: '#/components/schemas/CallPart' }
+              - { $ref: '#/components/schemas/ResultPart' }
+    TextPart:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string }
+        thought: { type: boolean }
+    MediaPart:
+      type: object
+      additionalProperties: false
+      required: [inlineData]
+      properties:
+        inlineData: { $ref: '#/components/schemas/InlineData' }
+        videoMetadata: { $ref: '#/components/schemas/VideoMetadata' }
+    InlineData:
+      type: object
+      additionalProperties: false
+      required: [mimeType, data]
+      properties:
+        mimeType: { type: string }
+        data: { type: string, x-gleam-encoded-json: true }
+    VideoMetadata:
+      type: object
+      additionalProperties: false
+      required: [fps]
+      properties:
+        fps: { type: number }
+    CallPart:
+      type: object
+      additionalProperties: false
+      required: [functionCall, thoughtSignature]
+      properties:
+        functionCall: { $ref: '#/components/schemas/FunctionCall' }
+        thoughtSignature: { type: string }
+    FunctionCall:
+      type: object
+      additionalProperties: false
+      required: [name, args]
+      properties:
+        name: { type: string }
+        args:
+          x-gleam-encoded-json: true
+          anyOf:
+            - { type: object }
+            - { $ref: '#/components/schemas/WrappedArgument' }
+    # Non-object replay values are wrapped. Invalid JSON becomes {}.
+    WrappedArgument:
+      type: object
+      additionalProperties: false
+      properties:
+        value: { x-gleam-encoded-json: true }
+    ResultPart:
+      type: object
+      additionalProperties: false
+      required: [functionResponse]
+      properties:
+        functionResponse: { $ref: '#/components/schemas/FunctionResponse' }
+    FunctionResponse:
+      type: object
+      additionalProperties: false
+      required: [name, response]
+      properties:
+        name: { type: string }
+        response: { $ref: '#/components/schemas/Output' }
+    Output:
+      type: object
+      additionalProperties: false
+      required: [output]
+      properties:
+        output: { type: string }
+    Tool:
+      type: object
+      additionalProperties: false
+      required: [functionDeclarations]
+      properties:
+        functionDeclarations:
+          type: array
+          items: { $ref: '#/components/schemas/FunctionDeclaration' }
+    FunctionDeclaration:
+      type: object
+      additionalProperties: false
+      required: [name, description, parametersJsonSchema]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        parametersJsonSchema: { type: object, x-gleam-encoded-json: true }
+    ToolConfig:
+      type: object
+      additionalProperties: false
+      required: [functionCallingConfig]
+      properties:
+        functionCallingConfig:
+          { $ref: '#/components/schemas/FunctionCallingConfig' }
+    FunctionCallingConfig:
+      type: object
+      additionalProperties: false
+      required: [mode]
+      properties:
+        allowedFunctionNames: { type: array, items: { type: string } }
+        mode: { type: string }
+    GenerationConfig:
+      type: object
+      additionalProperties: false
+      properties:
+        stopSequences: { type: array, items: { type: string } }
+        topP: { type: number }
+        temperature: { type: number }
+        maxOutputTokens: { type: integer }
+        thinkingConfig: { $ref: '#/components/schemas/ThinkingConfig' }
+        responseMimeType: { type: string }
+        responseJsonSchema: { type: object, x-gleam-encoded-json: true }
+    ThinkingConfig:
+      type: object
+      additionalProperties: false
+      required: [includeThoughts]
+      properties:
+        thinkingBudget: { type: integer }
+        thinkingLevel: { type: string }
+        includeThoughts: { type: boolean }
+    SafetySetting:
+      type: object
+      additionalProperties: false
+      required: [category, threshold]
+      properties:
+        category: { type: string }
+        threshold: { type: string }
+    Chunk:
+      type: object
+      properties:
+        candidates:
+          type: array
+          items: { $ref: '#/components/schemas/Candidate' }
+        usageMetadata: { $ref: '#/components/schemas/UsageMetadata' }
+        promptFeedback: { $ref: '#/components/schemas/PromptFeedback' }
+    Candidate:
+      type: object
+      properties:
+        content: { $ref: '#/components/schemas/Reply' }
+        finishReason: { type: string }
+        finishMessage: { type: [string, 'null'] }
+    Reply:
+      type: object
+      properties:
+        parts: { type: array, items: { $ref: '#/components/schemas/Part' } }
+    Part:
+      type: object
+      properties:
+        text: { type: string }
+        thought: { type: boolean }
+        functionCall: { $ref: '#/components/schemas/Call' }
+        thoughtSignature: {}
+    Call:
+      type: object
+      required: [name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        args: { type: object }
+    UsageMetadata:
+      type: object
+      properties:
+        promptTokenCount: { type: integer }
+        candidatesTokenCount: { type: integer }
+        cachedContentTokenCount: { type: integer }
+        thoughtsTokenCount: { type: integer }
+    PromptFeedback:
+      type: object
+      properties:
+        blockReason: { type: string }
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/GoogleError' }
+    GoogleError:
+      type: object
+      properties:
+        type: {}
+        code: {}
+        status: { type: string }
+        message: { type: string }
+        details: {}

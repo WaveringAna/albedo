@@ -49,6 +49,7 @@ import albedo_sdk/transcript_codec as codec
 import albedo_sqlite
 import albedo_sqlite/generated/sql/schema_sql
 import gleam/bool
+import gleam/dynamic.{type Dynamic}
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -1906,6 +1907,6 @@ pub fn traces_in(
   db: sqlight.Connection,
   session: String,
   ids: List(String),
-) -> Result(List(#(String, json.Json)), String) {
+) -> Result(List(#(String, Dynamic)), String) {
   conversation_transcript.traces_in(db, session, ids)
 }

@@ -646,11 +646,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
         boot_messages(),
       )
     session.ChatNameChanged ->
-      actor.continue(session_state.invalidate(
-        state,
-        view.StaleSettings,
-        "/settings/ui",
-      ))
+      actor.continue(session_state.invalidate(state, view.stale_ui_settings()))
     session.RenameProfiles(renames) ->
       session_admission.handle_rename_profiles(state, renames)
     session.KernelOpened(token, result) ->
@@ -903,7 +899,7 @@ fn handle(state: State, message: Message) -> actor.Next(State, Message) {
       )
     session.ExtensionChanged(url, reply) ->
       session_shared.answer(
-        session_state.invalidate(state, view.StaleExtension, url),
+        session_state.invalidate(state, view.stale_extension(url)),
         reply,
         Nil,
       )

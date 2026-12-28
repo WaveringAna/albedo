@@ -76,14 +76,14 @@ func editorSignInText(server protocol.ACPMCPServerState) string {
 		return "none · the editor gives its credentials"
 	case server.Auth.State == "needs_sign_in":
 		text := "needs sign-in"
-		if reason := valueOr(server.Auth.Reason); reason != "" {
+		if reason := chrome.Text(server.Auth.Reason); reason != "" {
 			text += " · " + reason
 		}
 		return text
 	case server.Auth.State == "signed_in":
 		return "signed in"
 	case server.Auth.State == "unavailable":
-		return "none · " + cmp.Or(valueOr(server.Auth.Reason), "unavailable")
+		return "none · " + cmp.Or(chrome.Text(server.Auth.Reason), "unavailable")
 	}
 	return "not asked for yet"
 }
@@ -93,7 +93,7 @@ func (m *CapabilityPage) editorEntry(item capabilityItem) widgets.ListRow {
 	if item.Editor.Availability.State == "unavailable" {
 		lead = chrome.DefaultStyles.Warning.Render("unavailable")
 	}
-	return widgets.ListRow{Key: item.ID, Lead: lead, Name: item.Title, Desc: item.Detail, Search: []string{valueOr(item.Editor.Origin), "editor"}, Detail: func(width int) []string { return m.editorDetails(item, width) }}
+	return widgets.ListRow{Key: item.ID, Lead: lead, Name: item.Title, Desc: item.Detail, Search: []string{chrome.Text(item.Editor.Origin), "editor"}, Detail: func(width int) []string { return m.editorDetails(item, width) }}
 }
 
 // editorDetails is the pane of an editor server: its kind, origin, sign-in
@@ -107,8 +107,8 @@ func (m *CapabilityPage) editorDetails(item capabilityItem, width int) []string 
 		lines = append(lines, m.activeMCPSignInRows(signIn, width)...)
 	}
 	// A server waiting for its sign-in says so on its sign-in fact.
-	waits := valueOr(server.Availability.Kind) == "sign_in" && server.Auth != nil
-	if reason := cmp.Or(valueOr(server.Availability.Reason), valueOr(server.Availability.Kind)); server.Availability.State == "unavailable" && reason != "" && !waits {
+	waits := chrome.Text(server.Availability.Kind) == "sign_in" && server.Auth != nil
+	if reason := cmp.Or(chrome.Text(server.Availability.Reason), chrome.Text(server.Availability.Kind)); server.Availability.State == "unavailable" && reason != "" && !waits {
 		lines = append(lines, widgets.WholeFactRows("unavailable", reason, width)...)
 	}
 	lines = append(lines, widgets.FactRows("transport", server.Kind, width)...)

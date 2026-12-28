@@ -493,9 +493,6 @@ pub fn handle_record_context(
       True -> session_history.elide_compacted_images(state)
       False -> state
     }
-    |> session_state.invalidate(
-      view.StaleContext,
-      "/sessions/" <> state.info.id <> "/context",
-    )
+    |> session_state.invalidate(view.stale_context(state.info.id))
   session_shared.answer(state, reply, Nil)
 }

@@ -2,16 +2,23 @@
 //// "details"}}`, read once into `types.Refused`. Vertex and Cloud Code Assist
 //// share them; Antigravity reads its own account details on top.
 
+import albedo_gemini/generated/protocol
 import albedo_model.{type Error, type Refusal} as types
 import albedo_model/refusal
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam/string
 
 /// An HTTP failure with a Google error body.
 pub fn http(status: Int, body: String) -> Error {
-  let said = refusal.parse_said(body)
+  let said =
+    json.parse(body, decode.dynamic)
+    |> result.map(read_error)
+    |> result.unwrap(refusal.Said([], None))
   let reason = case oversized(said.message) {
     True -> Some(types.ContextTooLong)
     False -> reason(said.names)
@@ -45,6 +52,36 @@ pub fn event(value: Dynamic, fallback: String) -> Error {
     None,
     option.unwrap(said.message, fallback),
   )
+}
+
+// HTTP also accepts top-level errors and loose gateway shapes.
+fn read_error(value: Dynamic) -> refusal.Said {
+  case decode.run(value, protocol.error_envelope_decoder()) {
+    Ok(envelope) -> said(envelope.error)
+    Error(_) -> refusal.event_said(value)
+  }
+}
+
+fn said(error: protocol.GoogleError) -> refusal.Said {
+  // Only string names can match a Google refusal. Gateways sometimes put
+  // the name in type or code, which take precedence over status.
+  let name = fn(value) {
+    decode.run(value, decode.string) |> option.from_result
+  }
+  let names =
+    option.values([
+      option.then(error.type_, name),
+      option.then(error.code, name),
+      error.status,
+    ])
+  let message =
+    option.then(error.message, fn(text) {
+      case string.trim(text) {
+        "" -> None
+        _ -> Some(text)
+      }
+    })
+  refusal.Said(names, message)
 }
 
 /// A response Google blocked for its content, naming the policy.

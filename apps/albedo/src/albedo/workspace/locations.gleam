@@ -13,9 +13,11 @@ import albedo_sdk/local_command
 import albedo_sdk/location.{
   type Failure, type Location, Invalid, Local, Remote, Unavailable,
 }
+import albedo_wire/sessions as wire
 import gleam/dynamic/decode
-import gleam/json.{type Json}
+import gleam/json
 import gleam/list
+import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 
@@ -72,8 +74,12 @@ fn remote_home(text: String) -> Result(String, Failure) {
 }
 
 /// The session info wire, labelled with the user ssh config picks for it.
-pub fn to_json(at: Location) -> Json {
-  location.to_json(at, ssh_user)
+pub fn to_wire(at: Location) -> wire.SessionLocation {
+  let #(user, host, path) = case at {
+    Local(path) -> #(None, None, path)
+    Remote(user, host, path) -> #(user, Some(host), path)
+  }
+  wire.SessionLocation(host:, user:, path:, label: location.label(at, ssh_user))
 }
 
 fn is_directory(path: String) -> Bool {

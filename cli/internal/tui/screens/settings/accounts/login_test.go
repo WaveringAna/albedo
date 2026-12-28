@@ -169,7 +169,7 @@ func TestAccountsCtrlLClearsALimitTheProviderLiftedEarly(t *testing.T) {
 	})
 	m := accountsModel(120, 40)
 	m.Conn = conn
-	m.Accounts[1].LimitedUntil = until
+	m.Accounts[1].LimitedUntil = new(until)
 	m.buildChoosePicker()
 
 	// An account with room has no limit to clear.
@@ -186,7 +186,7 @@ func TestAccountsCtrlLClearsALimitTheProviderLiftedEarly(t *testing.T) {
 	if !reflect.DeepEqual(cleared, []string{"work"}) {
 		t.Fatalf("ctrl+l cleared %v, want [work]", cleared)
 	}
-	if a, ok := m.accountByID("work"); !ok || a.LimitedUntil != "" || m.Step != StepChoose {
+	if a, ok := m.accountByID("work"); !ok || a.LimitedUntil != nil || m.Step != StepChoose {
 		t.Fatalf("the list still shows the limit: %+v step %v", a, m.Step)
 	}
 }
@@ -253,8 +253,8 @@ func TestFirstRunOffersContributedModelSignIn(t *testing.T) {
 	m.Accounts, m.Profiles.Providers = nil, nil
 	m.destination = Providers
 	m.SignIns = []daemon.SignIn{
-		{Provider: "keys", Label: "Garden AI", Kind: "model", Flows: []string{"manual"}},
-		{Provider: "bot", Label: "Garden Bot", Kind: "service", Flows: []string{"browser"}},
+		{ID: "keys", Label: "Garden AI", Kind: "model", Flows: []string{"manual"}},
+		{ID: "bot", Label: "Garden Bot", Kind: "service", Flows: []string{"browser"}},
 	}
 	m.buildChoosePicker()
 	view := plainView(m)
@@ -288,7 +288,7 @@ func TestAccountsInlineSignInAsksNothingAndEscGoesBack(t *testing.T) {
 func TestLoginSignInDraftKeepsEndpointlessKeys(t *testing.T) {
 	m := loginModel(120, 40)
 	none, other := "", "https://elsewhere.example/v1"
-	m.SignIns = append(m.SignIns, daemon.SignIn{Provider: "mistral", Label: "sign in to mistral"})
+	m.SignIns = append(m.SignIns, daemon.SignIn{ID: "mistral", Label: "sign in to mistral"})
 	m.Accounts = []daemon.Account{
 		{Provider: "mistral", ID: "signed-in", Label: "Mistral sign-in", Kind: "key", Source: "saved", Endpoint: &none},
 		{Provider: "mistral", ID: "elsewhere", Label: "other endpoint", Kind: "key", Source: "saved", Endpoint: &other},
@@ -324,7 +324,7 @@ func TestLoginFailedReadKeepsTheRows(t *testing.T) {
 // input as a callback sent it to /input and replaced the active poll generation.
 func TestDeviceSignInKeepsPollingWhenCodeIsTypedInTerminal(t *testing.T) {
 	m := accountsModel(70, 20)
-	m.SignIns = append(m.SignIns, daemon.SignIn{Provider: "honcho", Kind: "service", Flows: []string{"browser"}})
+	m.SignIns = append(m.SignIns, daemon.SignIn{ID: "honcho", Kind: "service", Flows: []string{"browser"}})
 	m.signInInline("honcho", "")
 	m, _ = m.Update(signInStartedMsg{Gen: m.Generation, ID: "device"})
 	gen := m.Generation

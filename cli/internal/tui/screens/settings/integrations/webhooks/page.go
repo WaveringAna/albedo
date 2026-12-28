@@ -129,12 +129,12 @@ func (m *Model) loadCmd(gen int) tea.Cmd {
 		if err != nil {
 			return webhooksLoadedMsg{Gen: gen, Err: err}
 		}
-		permission, err := daemon.GetWebhookPermission(ctx, conn, sessionID)
+		allowed, etag, err := daemon.GetWebhookPermission(ctx, conn, sessionID)
 		if err != nil {
 			return webhooksLoadedMsg{Gen: gen, Err: err}
 		}
 		hooks := buildWebhookEntries(rows, sessions)
-		return webhooksLoadedMsg{Sessions: sessions, Hooks: hooks, Agent: permission.AgentManagement, Mounted: mounted, PermissionETag: permission.ETag, Gen: gen}
+		return webhooksLoadedMsg{Sessions: sessions, Hooks: hooks, Agent: allowed, Mounted: mounted, PermissionETag: etag, Gen: gen}
 	}
 }
 
@@ -169,18 +169,19 @@ func fetchWebhookSessions(ctx context.Context, conn *daemon.Connection, currentS
 	return sessions, nil
 }
 
-func buildWebhookEntries(rows []daemon.WebhookEntry, sessions []daemon.Session) []webhookEntry {
+func buildWebhookEntries(rows []protocol.Hook, sessions []daemon.Session) []webhookEntry {
 	hooks := make([]webhookEntry, len(rows))
-	for i, entry := range rows {
-		hook := entry.Hook
-		deferred := ""
-		if entry.Deferred != nil {
-			deferred = *entry.Deferred
-		}
+	for i, row := range rows {
+		hook := row.ConfigurationResource.Value
 		hooks[i] = webhookEntry{
-			ETag: hook.ETag, ID: hook.ID, Session: hook.Session, Name: hook.Name, URL: hook.URL, Address: hook.Address,
-			Header: hook.Header, Prefix: hook.Prefix, Enabled: hook.Enabled,
-			Queued: entry.Queued, Deferred: deferred,
+			ETag: row.ConfigurationResource.ETag, ID: hook.ID, Session: hook.SessionID, Name: hook.Name,
+			Header: hook.SignatureHeader, Prefix: hook.SignaturePrefix, Enabled: hook.Enabled, Queued: int(row.PendingCount),
+		}
+		if row.DeliveryURL != nil {
+			hooks[i].URL, hooks[i].Address = *row.DeliveryURL, *row.DeliveryURL
+		}
+		if row.DeferralReason != nil {
+			hooks[i].Deferred = row.DeferralReason.Detail
 		}
 	}
 	// Group by session in the order they are offered, current first.
@@ -227,9 +228,9 @@ func runWebhookSteps(ctx context.Context, conn *daemon.Connection, sessionID, no
 		if res.Hook == nil {
 			continue
 		}
-		created, etag = res.Hook.ID, res.Hook.ETag
+		created, etag = res.Hook.Value.ID, res.Hook.ETag
 		if res.Secret != "" {
-			reveal = &webhookSecret{Hook: res.Hook.Name, Session: res.Hook.Session, Secret: res.Secret}
+			reveal = &webhookSecret{Hook: res.Hook.Value.Name, Session: res.Hook.Value.SessionID, Secret: res.Secret}
 		}
 	}
 	return webhooksSavedMsg{Notice: notice, Reveal: reveal}

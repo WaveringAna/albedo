@@ -20,4 +20,17 @@ step:
   expands a profile's custom HTTP headers with `{session_id}` and
   `{session_name}` placeholders, for every extension that sends them.
 
+## Generate the wire codecs
+
+Edit [openai.openapi.yaml](openai.openapi.yaml) and run
+`packages/albedo_openai/generate.sh` from the repository root in `nix develop`.
+Commit the [generated sources](src/albedo_openai/generated) with the schema. Add
+`--check` to compare without writing.
+
+The generator keeps field order for prompt caching. Records ending in `Fields`
+expose ordered pairs so adapters can extend the request before serialization.
+The reducers select the projection for each SSE event and keep the original
+frame for replay and provider-specific metadata. The package uses only the
+generated runtime's JSON property builders.
+
 See [the workspace packages reference](../../robot-docs/workspace-packages.md).

@@ -8,12 +8,13 @@
 // refusal the form that saved moves onto the bot, keeps what was typed, and
 // names the fields that collided.
 
-export interface DiscordEditBot {
-  id: string;
-  name: string;
-  owner_id: string;
-  etag: string;
-}
+import type { components } from '../api.gen';
+
+type Schemas = components['schemas'];
+export type DiscordEditBot = Pick<
+  Schemas['DiscordBot'],
+  'id' | 'name' | 'owner_id' | 'etag'
+>;
 
 type StoredField = 'name' | 'owner';
 export type DiscordEditField = StoredField | 'token';
@@ -33,11 +34,10 @@ export interface DiscordEdit {
   rebase: boolean;
 }
 
-export interface DiscordEditPatch {
-  name?: string;
-  owner_id?: string;
-  token?: string;
-}
+export type DiscordEditPatch = Pick<
+  Schemas['DiscordBotPatch'],
+  'name' | 'owner_id' | 'token'
+>;
 
 const fields: StoredField[] = ['name', 'owner'];
 let forms = 0;

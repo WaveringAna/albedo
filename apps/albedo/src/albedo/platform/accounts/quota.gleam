@@ -15,6 +15,7 @@
 
 import albedo/generated/sql/platform/accounts/quota_sql
 import albedo/platform/accounts/quota_schedule as schedule
+import albedo_bytes/scalars
 import albedo_clock
 import albedo_env/log
 import albedo_process
@@ -25,6 +26,8 @@ import albedo_sdk/profiles as configuration
 import albedo_sdk/settings
 import albedo_sdk/store
 import albedo_sdk/usage_feed.{type Limit, type Report, type Target}
+import albedo_wire/common
+import albedo_wire/usage as wire
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/atom
@@ -370,10 +373,6 @@ fn is_busy(report: Report, now: Int) -> Bool {
 
 // ---- the readings -------------------------------------------------------
 
-/// One stored reading, exactly as the feed reported it.
-pub type Sample =
-  quota_sql.SampleRow
-
 /// The table, before any session or poller starts.
 pub fn initialise(database: store.Store) -> Result(Nil, String) {
   store.query(database, fn(db) {
@@ -479,8 +478,38 @@ fn insert(db: sqlight.Connection, row: Row) -> Result(Nil, String) {
 /// with no limits is filed under the empty limit id, where nothing but another
 /// such failure ever replaces it, so one is dropped once a later reading of any
 /// real limit of the same account shows the account is answering again.
-pub fn latest(database: store.Store) -> Result(List(Sample), String) {
+pub fn latest(
+  database: store.Store,
+) -> Result(List(wire.QuotaObservation), String) {
   store.reading(database, quota_sql.latest)
+  |> result.map(list.map(_, observation))
+}
+
+/// A stored reading as clients read it: what the feed reported, with a long
+/// error cut to what the contract allows.
+fn observation(row: quota_sql.SampleRow) -> wire.QuotaObservation {
+  wire.QuotaObservation(
+    sequence: row.id,
+    provider: row.provider,
+    account_id: row.account,
+    limit_id: row.limit_id,
+    label: row.label,
+    plan: row.plan,
+    used_percent: row.used_percent,
+    window_label: row.window_label,
+    window_seconds: row.window_seconds,
+    resets_at: option.map(row.resets_at, albedo_clock.format_rfc3339),
+    scope: row.scope,
+    status: row.status,
+    source: row.source,
+    error: option.map(row.error, fn(detail) {
+      common.SafeReason(
+        code: "quota_failed",
+        detail: scalars.take(detail, 4096),
+      )
+    }),
+    observed_at: albedo_clock.format_rfc3339(row.observed_at),
+  )
 }
 
 pub type Filter {
@@ -520,13 +549,13 @@ pub fn filter_from(
 }
 
 /// Readings newest-first with id keyset paging: `before` 0 starts at the
-/// newest, any other value continues after that row id.
+/// newest, any other value continues after that sequence.
 pub fn history(
   database: store.Store,
   filter: Filter,
   before: Int,
   limit: Int,
-) -> Result(List(Sample), String) {
+) -> Result(List(wire.QuotaObservation), String) {
   let predicates = case filter {
     Everything -> []
     Trail(provider, account, limit_id, since) -> {
@@ -550,6 +579,7 @@ pub fn history(
     predicates:,
     page_size: limit,
   ))
+  |> result.map(list.map(_, observation))
 }
 
 fn key_of(target: Target) -> String {

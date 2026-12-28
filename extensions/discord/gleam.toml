@@ -19,12 +19,12 @@ sqlight = ">= 1.2.0 and < 2.0.0"
 albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_clock = { path = "../../packages/albedo_clock" }
 albedo_http = { path = "../../packages/albedo_http" }
-albedo_json = { path = "../../packages/albedo_json" }
 albedo_ports = { path = "../../packages/albedo_ports" }
 albedo_questions = { path = "../../packages/albedo_questions" }
 albedo_process = { path = "../../packages/albedo_process" }
 albedo_protect = { path = "../../packages/albedo_protect" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

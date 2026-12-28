@@ -120,20 +120,10 @@ pub fn handle_apply_workspace(
 }
 
 fn workspace_changed(state: State(message)) -> State(message) {
-  bus.invalidate(
-    [
-      "/sessions/" <> state.info.id,
-      "/sessions/" <> state.info.id <> "/configuration",
-    ],
-    [state.info.id],
-    False,
-  )
-  state
-  |> session_state.invalidate(view.StaleSession, "/sessions/" <> state.info.id)
-  |> session_state.invalidate(
-    view.StaleSettings,
-    "/sessions/" <> state.info.id <> "/configuration",
-  )
+  let session = view.stale_session(state.info.id)
+  let config = view.stale_configuration(state.info.id)
+  bus.invalidate([session.url, config.url], [state.info.id], False)
+  state |> session_state.invalidate(session) |> session_state.invalidate(config)
 }
 
 @internal

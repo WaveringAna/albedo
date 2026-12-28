@@ -30,7 +30,7 @@ pub fn extension() -> extension.Extension {
           ],
         ),
       ),
-      extension.ServicePlugin(http_service.routes(1_200_000, service.routes)),
+      extension.ServicePlugin(http_service.routes(1_200_000, service.routes())),
     ],
     extension.schema_initialise(ledger_sql.initialise_schema),
     tables: ledger.tables,

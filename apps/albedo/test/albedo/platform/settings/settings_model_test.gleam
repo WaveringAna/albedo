@@ -19,6 +19,7 @@
 
 import albedo/platform/settings/settings
 import albedo/support/scratch
+import albedo_json
 import albedo_property
 import albedo_sdk/key_environment
 import gleam/dict
@@ -173,7 +174,7 @@ fn etag(home: String, group: String) -> Result(String, Nil) {
   case settings.observe_group(home, group, [], None, fn(_) { True }) {
     Ok(settings.GroupSnapshot(value, Some(etag))) -> {
       list.each(secrets, fn(secret) {
-        assert !string.contains(value, secret)
+        assert !string.contains(albedo_json.encode(value), secret)
           as { group <> " projects a secret" }
       })
       Ok(etag)
@@ -187,7 +188,7 @@ fn patch(
   group: String,
   etag: String,
   body: String,
-) -> Result(String, settings.Refusal) {
+) -> Result(settings.Publication, settings.Refusal) {
   settings.patch_group(
     home,
     group,
@@ -224,7 +225,7 @@ fn judged(
   group: String,
   sent: Etag,
   current: Result(String, Nil),
-  answer: Result(String, settings.Refusal),
+  answer: Result(settings.Publication, settings.Refusal),
   before: List(#(String, Result(BitArray, Dynamic))),
   revisions_before: dict.Dict(String, Int),
   others_before: List(#(String, Result(String, Nil))),
@@ -446,7 +447,7 @@ fn keys(home: String, model: Model, described: String) -> Nil {
       let assert Ok(settings.GroupSnapshot(value, _)) =
         settings.observe_group(home, "providers", [], None, fn(_) { True })
       let projected =
-        json.parse(value, decode.at(["profiles", "z", "has_key"], decode.bool))
+        decode.run(value, decode.at(["profiles", "z", "has_key"], decode.bool))
         |> option.from_result
       assert projected == model.z
         as {
@@ -693,9 +694,9 @@ pub fn a_legacy_flat_provider_survives_a_save_test() -> Nil {
   let has_key = fn() {
     let assert Ok(settings.GroupSnapshot(value, Some(etag))) =
       settings.observe_group(home, "providers", [], None, fn(_) { True })
-    assert !string.contains(value, "legacy-secret")
+    assert !string.contains(albedo_json.encode(value), "legacy-secret")
     #(
-      json.parse(
+      decode.run(
         value,
         decode.at(["profiles", "default", "has_key"], decode.bool),
       ),

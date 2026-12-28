@@ -424,6 +424,7 @@ paths:
   /transfers/protocol:
     get:
       operationId: getTransferProtocol
+      x-gleam-client: true
       summary: The session transfer protocol this daemon speaks
       tags:
         - transfers
@@ -627,6 +628,7 @@ paths:
   /transfers/{transfer_id}/import:
     put:
       operationId: stageTransfer
+      x-gleam-client: true
       summary: Stage a source's manifest, inactive
       tags:
         - transfers
@@ -682,6 +684,7 @@ paths:
       x-albedo-recovery: no-automatic-replay
     get:
       operationId: getTransferImport
+      x-gleam-client: true
       summary: Read a staged transfer's progress
       tags:
         - transfers
@@ -711,6 +714,7 @@ paths:
   /transfers/{transfer_id}/import/segments/{index}:
     put:
       operationId: putTransferSegment
+      x-gleam-client: true
       summary: Write one chunk of a staged segment
       tags:
         - transfers
@@ -765,6 +769,7 @@ paths:
   /transfers/{transfer_id}/import/occurrences:
     post:
       operationId: recordTransferOccurrences
+      x-gleam-client: true
       summary:
         Record what the source delivered after its export, so this daemon skips
         it
@@ -816,6 +821,7 @@ paths:
   /transfers/check:
     post:
       operationId: checkTransferShape
+      x-gleam-client: true
       summary:
         Whether this daemon would stage rows of these shapes, and run these
         sessions
@@ -880,6 +886,7 @@ paths:
   /mail/forwarded:
     post:
       operationId: admitForwardedMail
+      x-gleam-client: true
       summary: Admit letters from a daemon this one's sessions moved from
       tags:
         - transfers
@@ -934,6 +941,7 @@ paths:
   /mail/forwarded/collect:
     post:
       operationId: collectForwardedMail
+      x-gleam-client: true
       summary: Collect the letters waiting here for the calling daemon
       tags:
         - transfers
@@ -994,6 +1002,7 @@ paths:
   /extensions/agents/sessions/{session_id}/{op}:
     post:
       operationId: runMovedAgentCall
+      x-gleam-client: true
       summary: Run a handle call on a session that moved here
       tags:
         - transfers
@@ -1043,6 +1052,7 @@ paths:
   /transfers/{transfer_id}/import/activate:
     post:
       operationId: activateTransfer
+      x-gleam-client: true
       summary: Verify a staged import and make it live, in bounded batches
       tags:
         - transfers
@@ -1115,7 +1125,7 @@ paths:
         routes.
 
         Binary frames carry raw terminal PTY bytes. Text frames are JSON objects
-        for control commands:
+        for control commands (TerminalCommand):
 
         {type:"ping"}, {type:"input",data:...},
         {type:"resize",cols:...,rows:...},
@@ -1241,7 +1251,7 @@ paths:
 
         sessions and the session collection here. A socket owns at most 64 keyed
 
-        follows. Client text frames are JSON objects:
+        follows. Client text frames are JSON objects (EventCommand):
 
         {key,type:"session",session_id,tail?,after_generation?,after_seq?},
 
@@ -8121,6 +8131,7 @@ paths:
               properties:
                 action:
                   type: string
+                  x-gleam-codec: encode
                   enum: [bind, backfill, clone, cancel-clone, retry, resend]
               required: [action]
               additionalProperties: false
@@ -9939,41 +9950,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProxyModels'
         '400':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '401':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '403':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '405':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '406':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
+        '413':
+          $ref: '#/components/responses/ProxyError'
+        '415':
+          $ref: '#/components/responses/ProxyError'
         '503':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
       description:
         External OpenAI envelope. Bearer required unless operator explicitly
         configured anonymous loopback access.
@@ -9993,47 +9984,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProxyModel'
         '400':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '401':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '403':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '404':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '405':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '406':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
+        '413':
+          $ref: '#/components/responses/ProxyError'
+        '415':
+          $ref: '#/components/responses/ProxyError'
         '503':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
       parameters:
         - name: id
           in: path
@@ -10083,53 +10050,23 @@ paths:
               itemSchema:
                 $ref: '#/components/schemas/ProxySSE'
         '400':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '401':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '403':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '405':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '406':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
+        '502':
+          $ref: '#/components/responses/ProxyError'
         '503':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '413':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
         '415':
-          description: OpenAI proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyError'
+          $ref: '#/components/responses/ProxyError'
       description:
         Caller supplies full history. Tool IDs carry opaque provider state and
         must be echoed exactly. Bearer required unless anonymous loopback policy
@@ -10178,59 +10115,23 @@ paths:
               itemSchema:
                 $ref: '#/components/schemas/ProxyMessagesSSE'
         '400':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '401':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '403':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '405':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '406':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '413':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '415':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '502':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '503':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
       description:
         Caller supplies full history, as for chat completions; the first
         tool_use id carries opaque provider state and must be echoed exactly. An
@@ -10264,59 +10165,25 @@ paths:
               itemSchema:
                 $ref: '#/components/schemas/ProxyResponsesSSE'
         '400':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesRequestError'
         '401':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesRequestError'
         '403':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesError'
         '405':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesError'
         '406':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesError'
         '413':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesRequestError'
         '415':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesRequestError'
+        '500':
+          $ref: '#/components/responses/ProxyResponsesError'
         '502':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesError'
         '503':
-          description: Open Responses proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyResponsesError'
+          $ref: '#/components/responses/ProxyResponsesError'
       description:
         Caller supplies only new input when it names previous_response_id; the
         proxy reads the chain it kept (store, the default) and sends the whole
@@ -10362,35 +10229,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProxyFiles'
         '400':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '401':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '403':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '405':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
+        '413':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
+        '415':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '503':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
       description:
         Anthropic Files API listing of the proxy's records; the bytes live only
         with the provider.
@@ -10426,47 +10277,21 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProxyFile'
         '400':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '401':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '403':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '405':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '413':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
+        '415':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '500':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '502':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
       description:
         Passes the multipart `file` part to the provider and records the id it
         answers; the proxy keeps no copy. A file unused for 30 days is deleted
@@ -10515,35 +10340,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProxyFile'
         '400':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '401':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '403':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '404':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '405':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
+        '413':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
+        '415':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
       description: Anthropic file metadata from the proxy's record.
       x-albedo-audience: extension
       x-albedo-recovery: safe-read
@@ -10568,47 +10377,23 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProxyFileDeleted'
         '400':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '401':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '403':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '404':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '405':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
+        '413':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
+        '415':
+          $ref: '#/components/responses/ProxyMessagesRequestError'
         '502':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
         '503':
-          description: Anthropic proxy error.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProxyMessagesError'
+          $ref: '#/components/responses/ProxyMessagesError'
       description:
         A file the provider no longer has counts as deleted, so repeating the
         request is safe.
@@ -12145,6 +11930,37 @@ components:
       schema:
         type: string
   responses:
+    ProxyError:
+      description: OpenAI proxy error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProxyError'
+    ProxyMessagesError:
+      description: Anthropic proxy error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProxyMessagesError'
+    ProxyResponsesError:
+      description: Open Responses proxy error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProxyResponsesError'
+    ProxyMessagesRequestError:
+      description:
+        Messages or Files request rejected by the daemon or the proxy.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProxyMessagesRequestError'
+    ProxyResponsesRequestError:
+      description: Responses request rejected by the daemon or the proxy.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ProxyResponsesRequestError'
     Problem400:
       description: Invalid request
       content:
@@ -12958,21 +12774,6 @@ components:
         instructions:
           type: string
           maxLength: 1048576
-        archived:
-          type: boolean
-        compaction:
-          anyOf:
-            - $ref: '#/components/schemas/PersonaCompactionPolicy'
-            - type: 'null'
-          description:
-            Persona-specific compaction instructions, separate from main persona
-            instructions.
-        body:
-          type: string
-          x-max-utf8-bytes: 1048576
-          description: >-
-            Authored Markdown before composition. Omitted when identical to
-            instructions; clients use instructions as the lossless fallback.
         includes:
           type: array
           maxItems: 32
@@ -12981,6 +12782,21 @@ components:
             maxLength: 4096
           description:
             Ordered relative Markdown includes, resolved at save/import time.
+        archived:
+          type: boolean
+        body:
+          type: string
+          x-max-utf8-bytes: 1048576
+          description: >-
+            Authored Markdown before composition. Omitted when identical to
+            instructions; clients use instructions as the lossless fallback.
+        compaction:
+          anyOf:
+            - $ref: '#/components/schemas/PersonaCompactionPolicy'
+            - type: 'null'
+          description:
+            Persona-specific compaction instructions, separate from main persona
+            instructions.
       required:
         - id
         - revision
@@ -13140,6 +12956,7 @@ components:
           type: string
           x-max-utf8-bytes: 1048576
     PersonaImport:
+      x-gleam-codec: encode
       type: object
       properties:
         workspace:
@@ -13222,7 +13039,10 @@ components:
         sender_name: { type: string }
         kind:
           type: string
-          enum: [task, request, message, result, unreviewed]
+          description:
+            The sender's stored letter kind. Admit each letter independently.
+            Return an error in its acknowledgement for an unknown kind so other
+            letters in the batch can still be delivered.
         body: { type: string }
     ForwardedAck:
       type: object
@@ -13656,6 +13476,72 @@ components:
       description:
         The interactive terminal session was closed and its process group ended.
       additionalProperties: false
+    TerminalCommand:
+      x-gleam-codec: decode
+      description:
+        A client text frame on the terminal socket, at most 65536 UTF-8 bytes.
+      oneOf:
+        - type: object
+          properties:
+            type:
+              const: ping
+          required: [type]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: input
+            data:
+              type: string
+              description: Text written to the terminal as UTF-8.
+          required: [type, data]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: resize
+            cols:
+              type: integer
+              description: Clamped to 2 through 500.
+            rows:
+              type: integer
+              description: Clamped to 1 through 200.
+          required: [type, cols, rows]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: signal
+            signal:
+              type: string
+              enum:
+                - SIGHUP
+                - HUP
+                - SIGINT
+                - INT
+                - SIGQUIT
+                - QUIT
+                - SIGKILL
+                - KILL
+                - SIGTERM
+                - TERM
+          required: [type, signal]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: restart
+            cols:
+              type: integer
+              default: 80
+              description: Clamped to 2 through 500.
+            rows:
+              type: integer
+              default: 24
+              description: Clamped to 1 through 200.
+          required: [type]
+          additionalProperties: false
+      x-max-encoded-bytes: 65536
     ID:
       type: string
       minLength: 1
@@ -14503,6 +14389,7 @@ components:
       required: [default_profile, profiles]
       additionalProperties: false
     ProviderSettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         default_profile:
@@ -14966,6 +14853,7 @@ components:
       required: [definitions]
       additionalProperties: false
     MCPSettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         definitions:
@@ -15021,6 +14909,7 @@ components:
       required: [defaults, inventory]
       additionalProperties: false
     ExtensionSettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         defaults:
@@ -15040,6 +14929,7 @@ components:
       required: [preferences]
       additionalProperties: false
     CapabilitySettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         catalog_session_id:
@@ -15073,6 +14963,7 @@ components:
       required: [raised_caps]
       additionalProperties: false
     ModelSettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         raised_caps:
@@ -15156,6 +15047,7 @@ components:
       required: [thinking, tools, dismissed_notices]
       additionalProperties: false
     UISettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         assistant_name:
@@ -15368,6 +15260,7 @@ components:
       required: [sections]
       additionalProperties: false
     DeclaredSettingsPatch:
+      x-gleam-codec: encode
       type: object
       properties:
         values:
@@ -15392,6 +15285,7 @@ components:
       required: [values]
       additionalProperties: false
     ProviderSettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15403,6 +15297,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     MCPSettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15414,6 +15309,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     ExtensionSettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15425,6 +15321,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     DeclaredSettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15436,6 +15333,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     CapabilitySettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15447,6 +15345,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     ModelSettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15458,6 +15357,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     UISettingsResource:
+      x-gleam-codec: decode
       type: object
       properties:
         url:
@@ -15469,6 +15369,7 @@ components:
       required: [url, etag, value]
       additionalProperties: false
     Settings:
+      x-gleam-codec: decode
       type: object
       properties:
         providers:
@@ -15981,6 +15882,8 @@ components:
       required: [extension, id, label, value]
       additionalProperties: false
     StatsReport:
+      x-gleam-codec: decode
+      x-gleam-checked-encode: true
       type: object
       properties:
         generated_at:
@@ -16109,6 +16012,8 @@ components:
       required: [kaomoji, count]
       additionalProperties: false
     WrappedKaomojiTally:
+      x-gleam-codec: decode
+      x-gleam-checked-encode: true
       type: object
       properties:
         total:
@@ -16483,6 +16388,7 @@ components:
       required: [pinned, pin_order, archived, opens]
       additionalProperties: false
     PreferencePatch:
+      x-gleam-checked-encode: true
       type: object
       properties:
         pinned:
@@ -17385,6 +17291,12 @@ components:
     NewSessionIntent:
       type: object
       properties:
+        persona:
+          $ref: '#/components/schemas/PersonaID'
+          deprecated: true
+          description:
+            Persona selected by the original request before prompt sets.
+            Retained for replay of existing sessions.
         prompts:
           anyOf:
             - $ref: '#/components/schemas/PromptSet'
@@ -17516,6 +17428,12 @@ components:
     ChildSessionIntent:
       type: object
       properties:
+        persona:
+          $ref: '#/components/schemas/PersonaID'
+          deprecated: true
+          description:
+            Persona selected by the original request before prompt sets.
+            Retained for replay of existing sessions.
         prompts:
           anyOf:
             - $ref: '#/components/schemas/PromptSet'
@@ -17535,14 +17453,19 @@ components:
           maxLength: 512
         name:
           type: string
-          minLength: 1
           maxLength: 4096
+          description: Older daemons accepted an empty child name.
         initial_input_id:
-          $ref: '#/components/schemas/UUIDv7'
+          type: string
+          description:
+            Original UUIDv7. Earlier validators also accepted a single trailing
+            newline. Preserve that spelling in the saved identity.
+          pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\n?$
         task:
           type: string
-          minLength: 1
-          maxLength: 32768
+          description:
+            The original task. Older daemons stored tasks outside the bounds of
+            the current child creation request.
         model:
           anyOf:
             - $ref: '#/components/schemas/ID'
@@ -17578,22 +17501,22 @@ components:
             - $ref: '#/components/schemas/ACPSessionIntent'
         resolved:
           type: object
+          description:
+            Values resolved at creation. Expanding a remote home directory or
+            selecting defaults from a saved profile can produce longer values
+            than a client can submit.
           properties:
             workspace:
-              $ref: '#/components/schemas/Workspace'
+              type: string
+              minLength: 1
             provider_profile:
-              anyOf:
-                - $ref: '#/components/schemas/ID'
-                - type: 'null'
+              type: [string, 'null']
+              minLength: 1
             model:
-              anyOf:
-                - $ref: '#/components/schemas/ID'
-                - type: 'null'
+              type: [string, 'null']
+              minLength: 1
             effort:
-              anyOf:
-                - type: string
-                  maxLength: 100
-                - type: 'null'
+              type: [string, 'null']
           required: [workspace, provider_profile, model, effort]
           additionalProperties: false
       required: [submitted, resolved]
@@ -18155,13 +18078,15 @@ components:
         ]
       additionalProperties: false
     PendingInput:
+      x-gleam-codec: decode
+      x-gleam-checked-encode: true
       type: object
       properties:
         id:
           $ref: '#/components/schemas/ID'
         kind:
           type: string
-          enum: [message, continue, skill, command]
+          enum: [message, continue, skill, command, acp_prompt]
         preview:
           $ref: '#/components/schemas/Preview'
         accepted_at:
@@ -18201,6 +18126,7 @@ components:
         url:
           $ref: '#/components/schemas/ResourceURL'
         data:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/DynamicJSON'
       x-max-encoded-bytes: 8192
       required: [extension, title, rows, url]
@@ -18794,6 +18720,7 @@ components:
           type: array
           maxItems: 100
           items:
+            x-gleam-encoded-json: true
             type: object
             required: [id, text, done, created_at]
             properties:
@@ -19250,6 +19177,7 @@ components:
       type: object
       properties:
         input:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/Input'
       required: [input]
       additionalProperties: false
@@ -19405,6 +19333,7 @@ components:
         kind:
           const: input
         input:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/Input'
       required: [kind, input]
       additionalProperties: false
@@ -19412,6 +19341,7 @@ components:
       type: object
       properties:
         input:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/Input'
         result:
           type: string
@@ -19601,6 +19531,7 @@ components:
                 $ref: '#/components/schemas/ArtifactVersion'
           required: [history]
     ArtifactState:
+      x-gleam-codec: encode
       type: object
       description: The page's localStorage.
       additionalProperties:
@@ -19790,6 +19721,7 @@ components:
       required: [path, kind, reason]
       additionalProperties: false
     ToolTrace:
+      x-gleam-codec: decode
       type: object
       properties:
         activities:
@@ -19905,6 +19837,7 @@ components:
             What the value is. A user entry's `skill` value is the SkillLoad its
             slash activation loaded.
         value:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/DynamicJSON'
       required: [kind, field, value]
       additionalProperties: false
@@ -20769,6 +20702,7 @@ components:
         required:
           type: boolean
         default:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/DynamicJSON'
         default_binding:
           description:
@@ -20780,9 +20714,7 @@ components:
               type: string
               enum: [row, session]
             pointer:
-              type: string
-              pattern: ^(|/.*)$
-              maxLength: 4096
+              $ref: '#/components/schemas/BindingPointer'
           required: [source, pointer]
           additionalProperties: false
         choices:
@@ -20791,6 +20723,7 @@ components:
             type: object
             properties:
               value:
+                x-gleam-encoded-json: true
                 $ref: '#/components/schemas/DynamicJSON'
               label:
                 type: string
@@ -20822,6 +20755,10 @@ components:
           description,
         ]
       additionalProperties: false
+    BindingPointer:
+      type: string
+      pattern: ^(|/.*)$
+      maxLength: 4096
     Binding:
       oneOf:
         - type: object
@@ -20829,18 +20766,32 @@ components:
             source:
               const: literal
             value:
+              x-gleam-encoded-json: true
               $ref: '#/components/schemas/DynamicJSON'
           required: [source, value]
           additionalProperties: false
         - type: object
           properties:
             source:
-              type: string
-              enum: [row, form, session]
+              const: row
             pointer:
-              type: string
-              pattern: ^(|/.*)$
-              maxLength: 4096
+              $ref: '#/components/schemas/BindingPointer'
+          required: [source, pointer]
+          additionalProperties: false
+        - type: object
+          properties:
+            source:
+              const: form
+            pointer:
+              $ref: '#/components/schemas/BindingPointer'
+          required: [source, pointer]
+          additionalProperties: false
+        - type: object
+          properties:
+            source:
+              const: session
+            pointer:
+              $ref: '#/components/schemas/BindingPointer'
           required: [source, pointer]
           additionalProperties: false
       description:
@@ -20887,6 +20838,7 @@ components:
             Omitted operations accept 200 or 201 for mutations and 200 for
             reads.
         result_schema:
+          x-gleam-encoded-json: true
           $ref: '#/components/schemas/DynamicJSON'
       description:
         Operation must be declared in this contract, or the installed extension
@@ -20956,6 +20908,7 @@ components:
               maxLength: 16384
             - type: 'null'
         resource:
+          x-gleam-encoded-json: true
           anyOf:
             - type: object
               properties:
@@ -21534,7 +21487,9 @@ components:
       type: object
       properties:
         strategy:
-          $ref: '#/components/schemas/ID'
+          type: string
+          minLength: 1
+          maxLength: 256
       additionalProperties: false
     CompactionObservation:
       type: object
@@ -22475,6 +22430,7 @@ components:
       required: [providers, accounts]
       additionalProperties: false
     LoginRequest:
+      x-gleam-codec: encode
       type: object
       properties:
         provider:
@@ -22740,6 +22696,7 @@ components:
           $ref: '#/components/schemas/UUIDv7'
         name:
           type: [string, 'null']
+          maxLength: 4096
       required: [kind, source_session_id, side_question_id]
       additionalProperties: false
     ShellCommandRequest:
@@ -23164,6 +23121,7 @@ components:
       required: [type, sequence, data]
       additionalProperties: false
     SessionEvent:
+      x-gleam-codec: decode
       oneOf:
         - $ref: '#/components/schemas/SessionStatusEvent'
         - $ref: '#/components/schemas/SessionInputEvent'
@@ -23218,6 +23176,7 @@ components:
         events:
           type: array
           items:
+            x-gleam-encoded-json: true
             $ref: '#/components/schemas/SessionEvent'
           maxItems: 256
       description:
@@ -23515,6 +23474,59 @@ components:
             - type: reset
               data:
                 reason: initial
+    EventKey:
+      type: string
+      minLength: 1
+      x-max-utf8-bytes: 128
+      description: Names one follow on an event socket.
+    EventCommand:
+      x-gleam-codec: decode
+      description:
+        A client text frame on the event socket, at most 4096 UTF-8 bytes.
+      oneOf:
+        - type: object
+          properties:
+            type:
+              const: ping
+          required: [type]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: stop
+            key:
+              $ref: '#/components/schemas/EventKey'
+          required: [type, key]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: sessions
+            key:
+              $ref: '#/components/schemas/EventKey'
+          required: [type, key]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: session
+            key:
+              $ref: '#/components/schemas/EventKey'
+            session_id:
+              type: string
+            tail:
+              type: integer
+              default: 100
+              description: A value outside 0 through 200 is refused.
+            after_generation:
+              type: string
+              description: Sent together with after_seq to resume.
+            after_seq:
+              type: integer
+              description: Sent together with after_generation to resume.
+          required: [type, key, session_id]
+          additionalProperties: false
+      x-max-encoded-bytes: 4096
     CollectionBatch:
       oneOf:
         - $ref: '#/components/schemas/CollectionReadyBatch'
@@ -23562,6 +23574,9 @@ components:
                   observed_at: '2026-10-02T14:00:00Z'
                   latest_input: null
                   latest_answer: null
+    WorkItemStatus:
+      type: string
+      enum: [open, active, blocked, done, cancelled]
     WorkItem:
       type: object
       properties:
@@ -23590,8 +23605,7 @@ components:
             - $ref: '#/components/schemas/ID'
             - type: 'null'
         status:
-          type: string
-          enum: [open, active, blocked, done, cancelled]
+          $ref: '#/components/schemas/WorkItemStatus'
         revision:
           $ref: '#/components/schemas/ID'
         created_at:
@@ -23637,7 +23651,9 @@ components:
             - $ref: '#/components/schemas/ID'
             - type: 'null'
         notify_session_id:
-          $ref: '#/components/schemas/ID'
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
       required: [title]
       additionalProperties: false
       examples:
@@ -23662,19 +23678,22 @@ components:
             - $ref: '#/components/schemas/ID'
             - type: 'null'
         status:
-          type: string
-          enum: [open, active, blocked, done, cancelled]
+          $ref: '#/components/schemas/WorkItemStatus'
         notify_session_id:
-          $ref: '#/components/schemas/ID'
+          anyOf:
+            - $ref: '#/components/schemas/ID'
+            - type: 'null'
       additionalProperties: false
+    PaperclipTopic:
+      type: string
+      enum: [harness, workflow, bug, user, other]
     Paperclip:
       type: object
       properties:
         id:
           $ref: '#/components/schemas/ID'
         topic:
-          type: string
-          enum: [harness, workflow, bug, user, other]
+          $ref: '#/components/schemas/PaperclipTopic'
         title:
           type: string
           x-max-utf8-bytes: 4096
@@ -23740,8 +23759,7 @@ components:
       type: object
       properties:
         topic:
-          type: string
-          enum: [harness, workflow, bug, user, other]
+          $ref: '#/components/schemas/PaperclipTopic'
         title:
           type: string
           x-max-utf8-bytes: 4096
@@ -23771,6 +23789,7 @@ components:
       properties:
         status:
           type: string
+          x-gleam-codec: encode
           enum: [acknowledged, resolved, dismissed]
         reply:
           type: string
@@ -23784,6 +23803,9 @@ components:
         Reply cannot accompany resolved or dismissed status. It acknowledges the
         item.
       additionalProperties: false
+    ScheduleJobKind:
+      type: string
+      enum: [once, recurring, heartbeat]
     ScheduleJob:
       type: object
       properties:
@@ -23792,8 +23814,7 @@ components:
         session_id:
           $ref: '#/components/schemas/ID'
         kind:
-          type: string
-          enum: [once, recurring, heartbeat]
+          $ref: '#/components/schemas/ScheduleJobKind'
         prompt:
           type: string
           minLength: 1
@@ -23839,8 +23860,7 @@ components:
         session_id:
           $ref: '#/components/schemas/ID'
         kind:
-          type: string
-          enum: [once, recurring, heartbeat]
+          $ref: '#/components/schemas/ScheduleJobKind'
         prompt:
           type: string
           minLength: 1
@@ -23879,8 +23899,7 @@ components:
       type: object
       properties:
         kind:
-          type: string
-          enum: [once, recurring, heartbeat]
+          $ref: '#/components/schemas/ScheduleJobKind'
         prompt:
           type: string
           minLength: 1
@@ -23999,12 +24018,12 @@ components:
       properties:
         id:
           $ref: '#/components/schemas/ID'
+        session_id:
+          $ref: '#/components/schemas/ID'
         name:
           type: string
           pattern: ^[A-Za-z0-9_-]{1,64}$
           maxLength: 64
-        session_id:
-          $ref: '#/components/schemas/ID'
         enabled:
           type: boolean
         signature_header:
@@ -24021,8 +24040,8 @@ components:
       required:
         [
           id,
-          name,
           session_id,
+          name,
           enabled,
           signature_header,
           signature_prefix,
@@ -24411,15 +24430,18 @@ components:
           $ref: '#/components/schemas/DiscordDelivery'
         mentions_only:
           type: boolean
+          default: false
         guild_id:
-          $ref: '#/components/schemas/DiscordID'
+          anyOf:
+            - $ref: '#/components/schemas/DiscordID'
+            - type: 'null'
         guild_name:
-          type: string
+          type: [string, 'null']
           maxLength: 256
         channel_name:
-          type: string
+          type: [string, 'null']
           maxLength: 256
-      required: [delivery, mentions_only]
+      required: [delivery]
       additionalProperties: false
     DiscordChannelState:
       type: object
@@ -24522,7 +24544,6 @@ components:
           type: boolean
         instructions:
           type: boolean
-      required: [name]
       additionalProperties: false
     Delivery:
       type: object
@@ -24953,6 +24974,13 @@ components:
           anyOf:
             - type: string
             - type: 'null'
+        reasoning:
+          description:
+            Alternative reasoning text when reasoning_content is absent or null.
+          type: [string, 'null']
+        refusal:
+          description: Accepted in replayed chat history.
+          type: [string, 'null']
       description:
         Tool messages require tool_call_id. Only assistant messages carry
         tool_calls. Images are accepted only as user data URLs.
@@ -25049,8 +25077,7 @@ components:
             effort:
               type: string
               maxLength: 100
-          required: [effort]
-          additionalProperties: false
+          additionalProperties: true
         response_format:
           oneOf:
             - type: object
@@ -25089,7 +25116,9 @@ components:
               type: boolean
           additionalProperties: false
       required: [model, messages]
-      additionalProperties: false
+      description:
+        Unknown provider options at the top level and in reasoning are ignored.
+      additionalProperties: true
       examples:
         - model: personal/example-model
           messages:
@@ -25121,6 +25150,16 @@ components:
           $ref: '#/components/schemas/Counter'
       required: [prompt_tokens, completion_tokens, total_tokens]
       additionalProperties: false
+    ProxyMessagesRequestError:
+      anyOf:
+        - $ref: '#/components/schemas/ProxyMessagesError'
+        - $ref: '#/components/schemas/ProxyError'
+          required: [type]
+    ProxyResponsesRequestError:
+      anyOf:
+        - $ref: '#/components/schemas/ProxyResponsesError'
+        - $ref: '#/components/schemas/ProxyError'
+          required: [type]
     ProxyMessagesError:
       type: object
       properties:
@@ -25139,6 +25178,138 @@ components:
           additionalProperties: false
       required: [type, error]
       additionalProperties: false
+    ProxyInputPart:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: input_text }
+            text: { type: string }
+          required: [type, text]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: output_text }
+            text: { type: string }
+          required: [type, text]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: text }
+            text: { type: string }
+          required: [type, text]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: refusal }
+            refusal: { type: string }
+          required: [type, refusal]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: input_image }
+            image_url: { type: string }
+          required: [type, image_url]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: input_audio }
+            audio_url: { type: string }
+          required: [type, audio_url]
+          additionalProperties: true
+    ProxyInputContent:
+      oneOf:
+        - type: string
+        - type: array
+          items: { $ref: '#/components/schemas/ProxyInputPart' }
+    ProxyInputItem:
+      description:
+        Messages may omit type. Replayed items can include provider fields. Only
+        user messages and function outputs can carry images or audio.
+      discriminator:
+        propertyName: type
+        defaultMapping: '#/components/schemas/ProxyInputMessage'
+        mapping:
+          message: '#/components/schemas/ProxyInputMessage'
+          function_call: '#/components/schemas/ProxyFunctionCall'
+          function_call_output: '#/components/schemas/ProxyFunctionOutput'
+          reasoning: '#/components/schemas/ProxyInputReasoning'
+      anyOf:
+        - $ref: '#/components/schemas/ProxyInputMessage'
+        - $ref: '#/components/schemas/ProxyFunctionCall'
+        - $ref: '#/components/schemas/ProxyFunctionOutput'
+        - $ref: '#/components/schemas/ProxyInputReasoning'
+    ProxyInputMessage:
+      type: object
+      properties:
+        type: { const: message }
+        role: { enum: [user, assistant, system, developer] }
+        content: { $ref: '#/components/schemas/ProxyInputContent' }
+      required: [role, content]
+      additionalProperties: true
+    ProxyFunctionCall:
+      type: object
+      properties:
+        type: { const: function_call }
+        call_id: { type: string, minLength: 1, maxLength: 270000 }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        arguments: { type: string }
+      required: [type, call_id, name, arguments]
+      additionalProperties: true
+    ProxyFunctionOutput:
+      type: object
+      properties:
+        type: { const: function_call_output }
+        call_id: { type: string, minLength: 1, maxLength: 270000 }
+        output: { $ref: '#/components/schemas/ProxyInputContent' }
+      required: [type, call_id, output]
+      additionalProperties: true
+    ProxyInputReasoning:
+      type: object
+      properties:
+        type: { const: reasoning }
+        encrypted_content: { type: [string, 'null'] }
+      required: [type]
+      additionalProperties: true
+    ProxyInputTool:
+      type: object
+      properties:
+        type: { const: function }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        description: { type: [string, 'null'] }
+        parameters: { $ref: '#/components/schemas/DynamicJSON' }
+        strict: { type: [boolean, 'null'] }
+      required: [type, name]
+      additionalProperties: true
+    ProxyInputToolChoice:
+      oneOf:
+        - type: string
+          enum: [auto, none, required]
+        - type: object
+          properties:
+            type: { const: function }
+            name: { type: string, minLength: 1, maxLength: 256 }
+          required: [type, name]
+          additionalProperties: true
+    ProxyInputFormat:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: text }
+          required: [type]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: json_object }
+          required: [type]
+          additionalProperties: true
+        - type: object
+          properties:
+            type: { const: json_schema }
+            name: { type: string, maxLength: 256 }
+            schema: { $ref: '#/components/schemas/DynamicJSON' }
+            strict: { type: [boolean, 'null'] }
+          required: [type, name, schema]
+          additionalProperties: true
     ProxyResponsesRequest:
       type: object
       properties:
@@ -25147,11 +25318,10 @@ components:
           minLength: 1
           maxLength: 577
         input:
-          anyOf:
-            - type: string
+          oneOf:
             - type: array
-              items:
-                type: object
+              items: { $ref: '#/components/schemas/ProxyInputItem' }
+            - type: string
         instructions:
           type: [string, 'null']
         previous_response_id:
@@ -25166,7 +25336,98 @@ components:
         max_output_tokens:
           type: [integer, 'null']
           minimum: 1
+        background: { type: boolean }
+        tools:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/ProxyInputTool' }
+        metadata: { $ref: '#/components/schemas/DynamicJSON' }
+        temperature: { type: [number, 'null'], minimum: 0, maximum: 2 }
+        top_p: { type: [number, 'null'], minimum: 0, maximum: 1 }
+        tool_choice:
+          anyOf:
+            - $ref: '#/components/schemas/ProxyInputToolChoice'
+            - type: 'null'
+        parallel_tool_calls: { type: [boolean, 'null'] }
+        reasoning:
+          type: [object, 'null']
+          additionalProperties: true
+          properties:
+            effort: { type: [string, 'null'], maxLength: 100 }
+        text:
+          type: [object, 'null']
+          additionalProperties: true
+          properties:
+            format:
+              anyOf:
+                - $ref: '#/components/schemas/ProxyInputFormat'
+                - type: 'null'
       required: [model]
+      additionalProperties: true
+    ProxyOutputStatus:
+      enum: [in_progress, completed, incomplete]
+    ProxyMessagePart:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: output_text }
+            text: { type: string }
+            annotations: { type: array, maxItems: 0, items: {} }
+            logprobs: { type: array, maxItems: 0, items: {} }
+          required: [type, text, annotations, logprobs]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: refusal }
+            refusal: { type: string }
+          required: [type, refusal]
+          additionalProperties: false
+    ProxyReasoningPart:
+      type: object
+      properties:
+        type: { const: reasoning_text }
+        text: { type: string }
+      required: [type, text]
+      additionalProperties: false
+    ProxyOutputItem:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: message }
+            id: { type: string }
+            status: { $ref: '#/components/schemas/ProxyOutputStatus' }
+            role: { const: assistant }
+            content:
+              {
+                type: array,
+                items: { $ref: '#/components/schemas/ProxyMessagePart' },
+              }
+          required: [type, id, status, role, content]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: reasoning }
+            id: { type: string }
+            status: { $ref: '#/components/schemas/ProxyOutputStatus' }
+            summary: { type: array, maxItems: 0, items: {} }
+            content:
+              {
+                type: array,
+                items: { $ref: '#/components/schemas/ProxyReasoningPart' },
+              }
+            encrypted_content: { type: [string, 'null'] }
+          required: [type, id, status, summary, content, encrypted_content]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: function_call }
+            id: { type: string }
+            call_id: { type: string }
+            name: { type: string }
+            arguments: { type: string }
+            status: { $ref: '#/components/schemas/ProxyOutputStatus' }
+          required: [type, id, call_id, name, arguments, status]
+          additionalProperties: false
     ProxyResponse:
       type: object
       properties:
@@ -25176,27 +25437,174 @@ components:
           const: response
         created_at:
           type: integer
+        completed_at:
+          type: [integer, 'null']
         status:
           enum: [completed, incomplete, failed, in_progress]
+        incomplete_details:
+          anyOf:
+            - type: object
+              properties:
+                reason:
+                  type: string
+              required: [reason]
+              additionalProperties: false
+            - type: 'null'
         model:
           type: string
           maxLength: 577
         previous_response_id:
           type: [string, 'null']
+        instructions:
+          type: [string, 'null']
         output:
+          type: array
+          items:
+            description:
+              The proxy emits complete output items. Readers also accept earlier
+              items with only a type, an ID and provider fields.
+            x-gleam-encoded-json: true
+            anyOf:
+              - $ref: '#/components/schemas/ProxyOutputItem'
+              - type: object
+                properties:
+                  type:
+                    enum: [message, reasoning, function_call]
+                  id:
+                    type: string
+                required: [type, id]
+        error:
+          anyOf:
+            - type: object
+              properties:
+                code:
+                  type: string
+                message:
+                  type: string
+              required: [code, message]
+              additionalProperties: false
+            - type: 'null'
+        tools:
           type: array
           items:
             type: object
             properties:
               type:
-                enum: [message, reasoning, function_call]
-              id:
+                const: function
+              name:
                 type: string
-            required: [type, id]
+              description:
+                type: string
+              parameters:
+                x-gleam-encoded-json: true
+                $ref: '#/components/schemas/DynamicJSON'
+              strict:
+                type: boolean
+            required: [type, name, description, parameters, strict]
+            additionalProperties: false
+        tool_choice:
+          oneOf:
+            - type: string
+              enum: [auto, none, required]
+            - type: object
+              properties:
+                type:
+                  const: function
+                name:
+                  type: string
+              required: [type, name]
+              additionalProperties: false
+        truncation:
+          type: string
+        parallel_tool_calls:
+          type: boolean
+        text:
+          type: object
+          properties:
+            format:
+              oneOf:
+                - type: object
+                  properties:
+                    type:
+                      const: text
+                  required: [type]
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    type:
+                      const: json_object
+                  required: [type]
+                  additionalProperties: false
+                - type: object
+                  properties:
+                    type:
+                      const: json_schema
+                    name:
+                      type: string
+                    schema:
+                      x-gleam-encoded-json: true
+                      $ref: '#/components/schemas/DynamicJSON'
+                    strict:
+                      type: boolean
+                  required: [type, name, schema, strict]
+                  additionalProperties: false
+          required: [format]
+          additionalProperties: false
+        top_p:
+          type: number
+        presence_penalty:
+          type: number
+        frequency_penalty:
+          type: number
+        top_logprobs:
+          type: integer
+        temperature:
+          type: number
+        reasoning:
+          type: object
+          properties:
+            effort:
+              type: [string, 'null']
+            summary:
+              type: [string, 'null']
+          required: [effort, summary]
+          additionalProperties: false
         usage:
           type: [object, 'null']
+          properties:
+            input_tokens:
+              type: integer
+            output_tokens:
+              type: integer
+            total_tokens:
+              type: integer
+            input_tokens_details:
+              type: object
+              properties:
+                cached_tokens:
+                  type: integer
+            output_tokens_details:
+              type: object
+              properties:
+                reasoning_tokens:
+                  type: integer
+        max_output_tokens:
+          type: [integer, 'null']
+        max_tool_calls:
+          type: [integer, 'null']
         store:
           type: boolean
+        background:
+          type: boolean
+        service_tier:
+          type: string
+        metadata:
+          x-gleam-encoded-json: true
+          $ref: '#/components/schemas/DynamicJSON'
+        safety_identifier:
+          type: [string, 'null']
+        prompt_cache_key:
+          type: [string, 'null']
       required:
         [
           id,
@@ -25208,6 +25616,229 @@ components:
           output,
           store,
         ]
+    ProxyStreamError:
+      type: object
+      properties:
+        type: { const: server_error }
+        code: { type: [string, 'null'] }
+        message: { type: string, maxLength: 4096 }
+        param: { type: 'null' }
+      required: [type, code, message, param]
+      additionalProperties: false
+    ProxyOutputPart:
+      oneOf:
+        - $ref: '#/components/schemas/ProxyMessagePart'
+        - $ref: '#/components/schemas/ProxyReasoningPart'
+    ProxyEvent:
+      oneOf:
+        - type: object
+          properties:
+            type: { const: response.created }
+            sequence_number: { type: integer, minimum: 0 }
+            response:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyResponse',
+              }
+          required: [type, sequence_number, response]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.in_progress }
+            sequence_number: { type: integer, minimum: 0 }
+            response:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyResponse',
+              }
+          required: [type, sequence_number, response]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.output_item.added }
+            sequence_number: { type: integer, minimum: 0 }
+            output_index: { type: integer, minimum: 0 }
+            item:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyOutputItem',
+              }
+          required: [type, sequence_number, output_index, item]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.content_part.added }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+            part: { $ref: '#/components/schemas/ProxyOutputPart' }
+          required:
+            [type, sequence_number, item_id, output_index, content_index, part]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.output_text.delta }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+            delta: { type: string }
+          required:
+            [type, sequence_number, item_id, output_index, content_index, delta]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.output_text.done }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+            text: { type: string }
+            logprobs: { type: array, maxItems: 0, items: {} }
+          required:
+            [
+              type,
+              sequence_number,
+              item_id,
+              output_index,
+              content_index,
+              text,
+              logprobs,
+            ]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.refusal.delta }
+            sequence_number: { type: integer, minimum: 0 }
+            delta: { type: string }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+          required:
+            [type, sequence_number, delta, item_id, output_index, content_index]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.refusal.done }
+            sequence_number: { type: integer, minimum: 0 }
+            refusal: { type: string }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+          required:
+            [
+              type,
+              sequence_number,
+              refusal,
+              item_id,
+              output_index,
+              content_index,
+            ]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.reasoning.delta }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+            delta: { type: string }
+          required:
+            [type, sequence_number, item_id, output_index, content_index, delta]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.reasoning.done }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+            text: { type: string }
+          required:
+            [type, sequence_number, item_id, output_index, content_index, text]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.function_call_arguments.delta }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            delta: { type: string }
+          required: [type, sequence_number, item_id, output_index, delta]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.function_call_arguments.done }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            arguments: { type: string }
+          required: [type, sequence_number, item_id, output_index, arguments]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.content_part.done }
+            sequence_number: { type: integer, minimum: 0 }
+            item_id: { type: string }
+            output_index: { type: integer, minimum: 0 }
+            content_index: { type: integer, minimum: 0 }
+            part: { $ref: '#/components/schemas/ProxyOutputPart' }
+          required:
+            [type, sequence_number, item_id, output_index, content_index, part]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.output_item.done }
+            sequence_number: { type: integer, minimum: 0 }
+            output_index: { type: integer, minimum: 0 }
+            item:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyOutputItem',
+              }
+          required: [type, sequence_number, output_index, item]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.completed }
+            sequence_number: { type: integer, minimum: 0 }
+            response:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyResponse',
+              }
+          required: [type, sequence_number, response]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.incomplete }
+            sequence_number: { type: integer, minimum: 0 }
+            response:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyResponse',
+              }
+          required: [type, sequence_number, response]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: response.failed }
+            sequence_number: { type: integer, minimum: 0 }
+            response:
+              {
+                x-gleam-encoded-json: true,
+                $ref: '#/components/schemas/ProxyResponse',
+              }
+          required: [type, sequence_number, response]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: error }
+            sequence_number: { type: integer, minimum: 0 }
+            error: { $ref: '#/components/schemas/ProxyStreamError' }
+          required: [type, sequence_number, error]
+          additionalProperties: false
     ProxyResponsesSSE:
       type: object
       properties:
@@ -25219,6 +25850,8 @@ components:
             - response.content_part.added
             - response.output_text.delta
             - response.output_text.done
+            - response.refusal.delta
+            - response.refusal.done
             - response.reasoning.delta
             - response.reasoning.done
             - response.function_call_arguments.delta
@@ -25232,6 +25865,8 @@ components:
         data:
           type: string
           contentMediaType: application/json
+          contentSchema:
+            $ref: '#/components/schemas/ProxyEvent'
       required: [event, data]
       description:
         Open Responses semantic events; each data object's `type` repeats its
@@ -25256,6 +25891,126 @@ components:
           additionalProperties: false
       required: [error]
       additionalProperties: false
+    ProxyMessagesText:
+      type: object
+      properties:
+        type: { const: text }
+        text: { type: string }
+        cache_control: { $ref: '#/components/schemas/DynamicJSON' }
+        citations: { $ref: '#/components/schemas/DynamicJSON' }
+      required: [type, text]
+      additionalProperties: false
+    ProxyMessagesImage:
+      type: object
+      properties:
+        type: { const: image }
+        source:
+          oneOf:
+            - type: object
+              properties:
+                type: { const: base64 }
+                media_type: { type: string }
+                data: { type: string }
+              required: [type, media_type, data]
+              additionalProperties: false
+            - type: object
+              properties:
+                type: { const: file }
+                file_id: { type: string, minLength: 1, maxLength: 256 }
+              required: [type, file_id]
+              additionalProperties: false
+        cache_control: { $ref: '#/components/schemas/DynamicJSON' }
+      required: [type, source]
+      additionalProperties: false
+    ProxyMessagesResult:
+      type: object
+      properties:
+        type: { const: tool_result }
+        tool_use_id: { type: string, minLength: 1, maxLength: 270000 }
+        content:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                oneOf:
+                  - $ref: '#/components/schemas/ProxyMessagesText'
+                  - $ref: '#/components/schemas/ProxyMessagesImage'
+        is_error: { type: boolean }
+        cache_control: { $ref: '#/components/schemas/DynamicJSON' }
+      required: [type, tool_use_id]
+      additionalProperties: false
+    ProxyUserBlock:
+      oneOf:
+        - $ref: '#/components/schemas/ProxyMessagesText'
+        - $ref: '#/components/schemas/ProxyMessagesImage'
+        - $ref: '#/components/schemas/ProxyMessagesResult'
+    ProxyAssistantBlock:
+      oneOf:
+        - $ref: '#/components/schemas/ProxyMessagesText'
+        - type: object
+          properties:
+            type: { const: thinking }
+            thinking: { type: string }
+            signature: { $ref: '#/components/schemas/DynamicJSON' }
+            cache_control: { $ref: '#/components/schemas/DynamicJSON' }
+          required: [type, thinking]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: redacted_thinking }
+            data: { $ref: '#/components/schemas/DynamicJSON' }
+          required: [type]
+          additionalProperties: false
+        - type: object
+          properties:
+            type: { const: tool_use }
+            id: { type: string, minLength: 1, maxLength: 270000 }
+            name: { type: string, minLength: 1, maxLength: 256 }
+            input: { $ref: '#/components/schemas/DynamicJSON' }
+            cache_control: { $ref: '#/components/schemas/DynamicJSON' }
+            caller: { $ref: '#/components/schemas/DynamicJSON' }
+          required: [type, id, name, input]
+          additionalProperties: false
+    ProxyMessagesItem:
+      oneOf:
+        - type: object
+          properties:
+            role: { const: user }
+            content:
+              oneOf:
+                - type: array
+                  items: { $ref: '#/components/schemas/ProxyUserBlock' }
+                - type: string
+          required: [role, content]
+          additionalProperties: false
+        - type: object
+          properties:
+            role: { const: assistant }
+            content:
+              oneOf:
+                - type: array
+                  items: { $ref: '#/components/schemas/ProxyAssistantBlock' }
+                - type: string
+          required: [role, content]
+          additionalProperties: false
+    ProxyMessagesTool:
+      type: object
+      properties:
+        type: { const: custom }
+        name: { type: string, minLength: 1, maxLength: 256 }
+        description: { type: string }
+        input_schema: { $ref: '#/components/schemas/DynamicJSON' }
+        strict: { type: boolean }
+        cache_control: { $ref: '#/components/schemas/DynamicJSON' }
+        eager_input_streaming: { $ref: '#/components/schemas/DynamicJSON' }
+      required: [name, input_schema]
+      additionalProperties: false
+    ProxyMessagesThinking:
+      type: object
+      properties:
+        type: { type: string }
+        budget_tokens: { type: integer }
+      additionalProperties: true
     ProxyMessagesRequest:
       type: object
       properties:
@@ -25265,24 +26020,113 @@ components:
           maxLength: 577
         messages:
           type: array
-          items:
-            type: object
-            properties:
-              role:
-                enum: [user, assistant]
-              content:
-                anyOf:
-                  - type: string
-                  - type: array
-                    items:
-                      type: object
-            required: [role, content]
+          items: { $ref: '#/components/schemas/ProxyMessagesItem' }
         max_tokens:
           type: integer
           minimum: 1
         stream:
           type: boolean
+        system:
+          oneOf:
+            - type: string
+            - type: array
+              items: { $ref: '#/components/schemas/ProxyMessagesText' }
+        tools:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/ProxyMessagesTool' }
+        temperature: { type: number, minimum: 0, maximum: 1 }
+        top_p: { type: number, minimum: 0, maximum: 1 }
+        stop_sequences:
+          type: array
+          items: { type: string }
+          maxItems: 4
+        tool_choice:
+          type: object
+          properties:
+            type: { enum: [auto, any, tool, none] }
+            name: { type: string, maxLength: 256 }
+            disable_parallel_tool_use: { type: boolean }
+          required: [type]
+          additionalProperties: false
+        thinking:
+          description:
+            The proxy reads effort from output_config. It accepts the standard
+            thinking object and ignores other provider-specific hints.
+          anyOf:
+            - $ref: '#/components/schemas/ProxyMessagesThinking'
+            - $ref: '#/components/schemas/DynamicJSON'
+        output_config:
+          type: object
+          additionalProperties: true
+          properties:
+            effort: { type: string, maxLength: 100 }
       required: [model, messages]
+      additionalProperties: true
+    ProxyAnthropicBlock:
+      oneOf:
+        - type: object
+          properties:
+            type:
+              const: text
+            text:
+              type: string
+          required: [type, text]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: thinking
+            signature:
+              type: string
+            thinking:
+              type: string
+          required: [type, signature, thinking]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: tool_use
+            input:
+              x-gleam-encoded-json: true
+              type: object
+              additionalProperties: true
+            id:
+              type: string
+            name:
+              type: string
+          required: [type, input, id, name]
+          additionalProperties: false
+    ProxyAnthropicMessageStopReason:
+      enum: [end_turn, tool_use, max_tokens, refusal]
+    ProxyAnthropicMessageStopDetails:
+      description: Why the provider's filter blocked the reply.
+      type: object
+      properties:
+        type:
+          const: refusal
+        category:
+          type: [string, 'null']
+        explanation:
+          type: [string, 'null']
+      required: [type, category, explanation]
+      additionalProperties: false
+    ProxyAnthropicMessageUsage:
+      type: object
+      properties:
+        input_tokens:
+          $ref: '#/components/schemas/Counter'
+        output_tokens:
+          $ref: '#/components/schemas/Counter'
+        cache_read_input_tokens:
+          $ref: '#/components/schemas/Counter'
+        cache_creation_input_tokens:
+          $ref: '#/components/schemas/Counter'
+      required:
+        - input_tokens
+        - output_tokens
+        - cache_read_input_tokens
+        - cache_creation_input_tokens
     ProxyAnthropicMessage:
       type: object
       properties:
@@ -25298,13 +26142,22 @@ components:
         content:
           type: array
           items:
-            type: object
-            properties:
-              type:
-                enum: [text, thinking, tool_use]
-            required: [type]
+            description:
+              The proxy writes complete blocks. Readers also accept earlier
+              blocks with only a type and provider fields.
+            x-gleam-encoded-json: true
+            anyOf:
+              - $ref: '#/components/schemas/ProxyAnthropicBlock'
+              - type: object
+                properties:
+                  type:
+                    enum: [text, thinking, tool_use]
+                  input:
+                    type: object
+                    additionalProperties: true
+                required: [type]
         stop_reason:
-          enum: [end_turn, tool_use, max_tokens, refusal]
+          $ref: '#/components/schemas/ProxyAnthropicMessageStopReason'
         stop_sequence:
           type: 'null'
         stop_details:
@@ -25312,37 +26165,10 @@ components:
             Why the provider's filter blocked the reply, with stop_reason
             refusal; null for every other stop reason.
           anyOf:
-            - type: object
-              properties:
-                type:
-                  const: refusal
-                category:
-                  anyOf:
-                    - type: string
-                    - type: 'null'
-                explanation:
-                  anyOf:
-                    - type: string
-                    - type: 'null'
-              required: [type, category, explanation]
-              additionalProperties: false
+            - $ref: '#/components/schemas/ProxyAnthropicMessageStopDetails'
             - type: 'null'
         usage:
-          type: object
-          properties:
-            input_tokens:
-              $ref: '#/components/schemas/Counter'
-            output_tokens:
-              $ref: '#/components/schemas/Counter'
-            cache_read_input_tokens:
-              $ref: '#/components/schemas/Counter'
-            cache_creation_input_tokens:
-              $ref: '#/components/schemas/Counter'
-          required:
-            - input_tokens
-            - output_tokens
-            - cache_read_input_tokens
-            - cache_creation_input_tokens
+          $ref: '#/components/schemas/ProxyAnthropicMessageUsage'
       required:
         - id
         - type
@@ -25431,6 +26257,9 @@ components:
           additionalProperties: false
       required: [error]
       additionalProperties: false
+    ProxyFinishReason:
+      type: string
+      enum: [stop, length, tool_calls, content_filter]
     ProxyCompletion:
       type: object
       properties:
@@ -25476,8 +26305,7 @@ components:
                 required: [role, content]
                 additionalProperties: false
               finish_reason:
-                type: string
-                enum: [stop, length, tool_calls, content_filter]
+                $ref: '#/components/schemas/ProxyFinishReason'
             required: [index, message, finish_reason]
             additionalProperties: false
           minItems: 1
@@ -25518,11 +26346,14 @@ components:
           type: object
           properties:
             name:
+              description:
+                Sent when a tool call starts. Later fragments carry only
+                arguments.
               type: string
               maxLength: 256
             arguments:
               type: string
-          required: [name, arguments]
+          required: [arguments]
           additionalProperties: false
       required: [index]
       additionalProperties: false
@@ -25567,8 +26398,7 @@ components:
                 additionalProperties: false
               finish_reason:
                 anyOf:
-                  - type: string
-                    enum: [stop, length, tool_calls, content_filter]
+                  - $ref: '#/components/schemas/ProxyFinishReason'
                   - type: 'null'
             required: [index, delta, finish_reason]
             additionalProperties: false
@@ -25579,6 +26409,131 @@ components:
             - type: 'null'
       required: [id, object, created, model, choices]
       additionalProperties: false
+    ProxyMessageStart:
+      type: object
+      properties:
+        type:
+          const: message_start
+        message:
+          type: object
+          properties:
+            id:
+              type: string
+            type:
+              const: message
+            role:
+              const: assistant
+            model:
+              type: string
+            content:
+              type: array
+              items:
+                $ref: '#/components/schemas/ProxyAnthropicBlock'
+              maxItems: 0
+            stop_reason:
+              type: 'null'
+            stop_sequence:
+              type: 'null'
+            usage:
+              $ref: '#/components/schemas/ProxyAnthropicMessageUsage'
+          required:
+            [id, type, role, model, content, stop_reason, stop_sequence, usage]
+          additionalProperties: false
+      required: [type, message]
+      additionalProperties: false
+    ProxyContentBlockStart:
+      type: object
+      properties:
+        type:
+          const: content_block_start
+        index:
+          type: integer
+        content_block:
+          $ref: '#/components/schemas/ProxyAnthropicBlock'
+      required: [type, index, content_block]
+      additionalProperties: false
+    ProxyContentBlockDelta:
+      type: object
+      properties:
+        type:
+          const: content_block_delta
+        index:
+          type: integer
+        delta:
+          oneOf:
+            - type: object
+              properties:
+                type:
+                  const: text_delta
+                text:
+                  type: string
+              required: [type, text]
+              additionalProperties: false
+            - type: object
+              properties:
+                type:
+                  const: thinking_delta
+                thinking:
+                  type: string
+              required: [type, thinking]
+              additionalProperties: false
+            - type: object
+              properties:
+                type:
+                  const: input_json_delta
+                partial_json:
+                  type: string
+              required: [type, partial_json]
+              additionalProperties: false
+      required: [type, index, delta]
+      additionalProperties: false
+    ProxyContentBlockStop:
+      type: object
+      properties:
+        type:
+          const: content_block_stop
+        index:
+          type: integer
+      required: [type, index]
+      additionalProperties: false
+    ProxyMessageDelta:
+      type: object
+      properties:
+        type:
+          const: message_delta
+        delta:
+          type: object
+          properties:
+            stop_reason:
+              $ref: '#/components/schemas/ProxyAnthropicMessageStopReason'
+            stop_sequence:
+              type: 'null'
+            stop_details:
+              anyOf:
+                - $ref: '#/components/schemas/ProxyAnthropicMessageStopDetails'
+                - type: 'null'
+          required: [stop_reason, stop_sequence, stop_details]
+          additionalProperties: false
+        usage:
+          $ref: '#/components/schemas/ProxyAnthropicMessageUsage'
+      required: [type, delta, usage]
+      additionalProperties: false
+    ProxyMessageStop:
+      type: object
+      properties:
+        type:
+          const: message_stop
+      required: [type]
+      additionalProperties: false
+    ProxyMessageEvent:
+      oneOf:
+        - $ref: '#/components/schemas/ProxyMessageStart'
+        - $ref: '#/components/schemas/ProxyContentBlockStart'
+        - $ref: '#/components/schemas/ProxyContentBlockDelta'
+        - $ref: '#/components/schemas/ProxyContentBlockStop'
+        - $ref: '#/components/schemas/ProxyMessageDelta'
+        - $ref: '#/components/schemas/ProxyMessageStop'
+        - $ref: '#/components/schemas/ProxyMessagesError'
     ProxyMessagesSSE:
       type: object
       properties:
@@ -25594,6 +26549,8 @@ components:
         data:
           type: string
           contentMediaType: application/json
+          contentSchema:
+            $ref: '#/components/schemas/ProxyMessageEvent'
       required: [event, data]
       description:
         Anthropic Messages stream events; each data object's `type` repeats its
@@ -25662,13 +26619,13 @@ components:
             type: string
         architecture:
           description:
-            What the model reads and writes, as OpenRouter lists it. Present
-            only when a catalog lists the model's input modalities.
+            What the proxy can carry to this model. Present when a catalog lists
+            the model's input modalities and the upstream resolves.
           type: object
           properties:
             input_modalities:
+              description: Empty if the proxy cannot carry any listed input.
               type: array
-              minItems: 1
               items:
                 type: string
             output_modalities:
@@ -25676,6 +26633,26 @@ components:
               items:
                 const: text
           required: [input_modalities, output_modalities]
+          additionalProperties: false
+        routes:
+          description:
+            Input modalities by conversation route under /v1. Present with
+            architecture. Messages has no audio input part.
+          type: object
+          properties:
+            chat/completions:
+              type: array
+              items:
+                type: string
+            messages:
+              type: array
+              items:
+                type: string
+            responses:
+              type: array
+              items:
+                type: string
+          required: [chat/completions, messages, responses]
           additionalProperties: false
       required: [id, object, created, owned_by, efforts]
       additionalProperties: false
@@ -26210,7 +27187,7 @@ components:
       type: object
       properties:
         reason:
-          type: string
+          type: [string, 'null']
         revision:
           type: integer
         via:

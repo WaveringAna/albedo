@@ -8,50 +8,14 @@
 import albedo/generated/sql/records/usage/usage_hours/daily_sql
 import albedo/generated/sql/records/usage/usage_hours/model_sql
 import albedo/generated/sql/records/usage/usage_hours_sql
+import albedo_clock
 import albedo_sdk/store
+import albedo_wire/usage as wire
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import sqlight
-
-/// Counts as the providers reported them; one that left a count out adds
-/// nothing to it. Cached input is part of `input_tokens`, as every provider's
-/// reducer records it, so it is kept beside the input rather than added to it.
-pub type Total {
-  Total(
-    calls: Int,
-    errors: Int,
-    input_tokens: Int,
-    cached_input_tokens: Int,
-    cache_creation_tokens: Int,
-    output_tokens: Int,
-    reasoning_tokens: Int,
-  )
-}
-
-/// One day of the client's, `start_ms` being its midnight as a Unix time.
-pub type Day {
-  Day(start_ms: Int, total: Total)
-}
-
-/// What one profile, account and model used over the whole window. An empty
-/// account is a provider without an account pool.
-pub type Line {
-  Line(
-    profile: String,
-    provider: String,
-    account: String,
-    model: String,
-    total: Total,
-  )
-}
-
-/// A provider and account that used the window, spelled as `Line` spells them:
-/// an empty account is a provider without an account pool.
-pub type Scope {
-  Scope(provider: String, account: String)
-}
 
 /// Which rows of the window a summary counts. `scopes` is read before it is
 /// applied, so it always lists the whole window.
@@ -63,19 +27,6 @@ pub type Filter {
   OfProvider(provider: String, account: Option(String))
 }
 
-pub type Summary {
-  Summary(
-    days: List(Day),
-    lines: List(Line),
-    /// Every provider and account with use in the window, before `filter`
-    /// narrowed the totals.
-    scopes: List(Scope),
-    /// Whether `lines` or `scopes` holds less than the window matched.
-    lines_truncated: Bool,
-    scopes_truncated: Bool,
-  )
-}
-
 const day_ms = 86_400_000
 
 /// The lines kept, most used first.
@@ -85,10 +36,8 @@ const most_lines = 100
 /// client is ever likely to have.
 const most_scopes = 200
 
-pub const empty = Total(0, 0, 0, 0, 0, 0, 0)
-
 /// The last `days` days, the one `now_ms` falls in included, for a client whose
-/// clock is `offset_ms` ahead of UTC. A day without use is an empty total.
+/// clock is `offset_minutes` ahead of UTC. A day without use is an empty total.
 /// Hours are UTC, so a half-hour zone puts the hour that straddles its midnight
 /// in the earlier day.
 ///
@@ -98,13 +47,18 @@ pub const empty = Total(0, 0, 0, 0, 0, 0, 0)
 /// is what says whether it was cut short, and the days come from one aggregate
 /// over every matching hour, never from the lines: a window with more models
 /// than lines still totals all of them.
+///
+/// Counts are as the providers reported them; one that left a count out adds
+/// nothing to it. Cached input is part of `input_tokens`, as every provider's
+/// reducer records it, so it is kept beside the input rather than added to it.
 pub fn summary(
   ledger: store.Store,
   now_ms: Int,
   days: Int,
-  offset_ms: Int,
+  offset_minutes: Int,
   filter: Filter,
-) -> Result(Summary, String) {
+) -> Result(wire.UsageSummary, String) {
+  let offset_ms = offset_minutes * 60_000
   store.snapshot(ledger, fn(db) {
     let today = { now_ms + offset_ms } / day_ms
     let first = today - days + 1
@@ -114,17 +68,23 @@ pub fn summary(
     use lines <- result.try(model_totals(db, since, until, filter))
     use scopes <- result.try(
       usage_hours_sql.scopes(db:, since:, until:, page_size: most_scopes + 1)
-      |> result.map(list.map(_, fn(row) { Scope(row.provider, row.account) })),
+      |> result.map(
+        list.map(_, fn(row) {
+          wire.UsageScope(row.provider, pool_account(row.account))
+        }),
+      ),
     )
     let used = dict.from_list(daily)
-    Ok(Summary(
+    Ok(wire.UsageSummary(
+      generated_at: albedo_clock.format_rfc3339(now_ms),
+      utc_offset_minutes: offset_minutes,
       days: list.repeat(Nil, days)
         |> list.index_map(fn(_, offset) {
           let day = first + offset
-          Day(
-            start_ms: day * day_ms - offset_ms,
-            total: dict.get(used, day) |> result.unwrap(empty),
-          )
+          dict.get(used, day)
+          |> result.lazy_unwrap(fn() {
+            wire.UsageDay(day_start(day, offset_ms), 0, 0, 0, 0, 0, 0, 0)
+          })
         }),
       lines: list.take(lines, most_lines),
       scopes: list.take(scopes, most_scopes),
@@ -134,13 +94,26 @@ pub fn summary(
   })
 }
 
+/// The midnight a day of the client's begins at.
+fn day_start(day: Int, offset_ms: Int) -> String {
+  albedo_clock.format_rfc3339(day * day_ms - offset_ms)
+}
+
+/// The rows spell a provider without an account pool as an empty account.
+fn pool_account(account: String) -> Option(String) {
+  case account {
+    "" -> None
+    account -> Some(account)
+  }
+}
+
 fn daily_totals(
   db: sqlight.Connection,
   since: Int,
   until: Int,
   offset_ms: Int,
   filter: Filter,
-) -> Result(List(#(Int, Total)), String) {
+) -> Result(List(#(Int, wire.UsageDay)), String) {
   let rows = case filter {
     AllScopes -> daily_sql.window(db:, since:, until:, offset_ms:)
     OfProvider(provider, None) ->
@@ -160,14 +133,15 @@ fn daily_totals(
     list.map(_, fn(row) {
       #(
         row.day,
-        Total(
-          row.calls,
-          row.errors,
-          row.input_tokens,
-          row.cached_input_tokens,
-          row.cache_creation_tokens,
-          row.output_tokens,
-          row.reasoning_tokens,
+        wire.UsageDay(
+          start: day_start(row.day, offset_ms),
+          calls: row.calls,
+          errors: row.errors,
+          input_tokens: row.input_tokens,
+          cached_input_tokens: row.cached_input_tokens,
+          cache_creation_tokens: row.cache_creation_tokens,
+          output_tokens: row.output_tokens,
+          reasoning_tokens: row.reasoning_tokens,
         ),
       )
     }),
@@ -179,7 +153,7 @@ fn model_totals(
   since: Int,
   until: Int,
   filter: Filter,
-) -> Result(List(Line), String) {
+) -> Result(List(wire.UsageLine), String) {
   let page_size = most_lines + 1
   let rows = case filter {
     AllScopes -> model_sql.window(db:, since:, until:, page_size:)
@@ -198,20 +172,18 @@ fn model_totals(
   rows
   |> result.map(
     list.map(_, fn(row) {
-      Line(
-        row.profile,
-        row.provider,
-        row.account,
-        row.model,
-        Total(
-          row.calls,
-          row.errors,
-          row.input_tokens,
-          row.cached_input_tokens,
-          row.cache_creation_tokens,
-          row.output_tokens,
-          row.reasoning_tokens,
-        ),
+      wire.UsageLine(
+        profile: row.profile,
+        provider: row.provider,
+        account: pool_account(row.account),
+        model: row.model,
+        calls: row.calls,
+        errors: row.errors,
+        input_tokens: row.input_tokens,
+        cached_input_tokens: row.cached_input_tokens,
+        cache_creation_tokens: row.cache_creation_tokens,
+        output_tokens: row.output_tokens,
+        reasoning_tokens: row.reasoning_tokens,
       )
     }),
   )

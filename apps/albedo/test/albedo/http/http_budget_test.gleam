@@ -81,7 +81,7 @@ pub fn a_catalog_counts_separators_and_refuses_an_oversized_item_test() -> Nil {
     }
     None -> #(values, list.map(items, size))
   }
-  let outcome = api.bounded_catalog(values, budget)
+  let outcome = api.bounded_catalog(values, budget, fn(value) { value })
   // Walk as the contract reads: an oversized item reached fails the page.
   let expected =
     list.try_fold(sizes, #(0, budget, False), fn(state, size) {

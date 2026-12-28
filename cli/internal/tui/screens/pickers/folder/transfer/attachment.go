@@ -8,6 +8,7 @@ import (
 
 	"albedo/cli/internal/attach"
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
 
 	tea "charm.land/bubbletea/v2"
 )
@@ -46,7 +47,7 @@ func Attach(conn *daemon.Connection, open func(context.Context, string, string) 
 		defer cancel()
 		if home == "" && transferID != "" {
 			if move, err := daemon.GetTransfer(ctx, conn, transferID); err == nil {
-				home, sessionID = move.TargetHome, cmp.Or(move.TargetSessionID, sessionID)
+				home, sessionID = chrome.Text(move.TargetHome), cmp.Or(chrome.Text(move.TargetSessionID), sessionID)
 			}
 		}
 		result := AttachmentResult{Host: host, Home: home, Draft: target.Draft}

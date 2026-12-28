@@ -13,9 +13,9 @@ import albedo_sdk/rpc
 import albedo_sdk/service as http_service
 import albedo_sdk/storage
 import albedo_sdk/web_search
+import albedo_wire_operations as ops
 import gleam/bool
 import gleam/dynamic/decode
-import gleam/http
 import gleam/json
 import gleam/list
 import gleam/result
@@ -56,12 +56,7 @@ pub fn extension() -> extension.Extension {
           "/web-search",
           client_api.Read,
           [],
-          client_api.operation_defaults(
-            "listWebSearchProviders",
-            http.Get,
-            service.collection,
-            200,
-          ),
+          client_api.operation(ops.op_list_web_search_providers),
         ),
       ]),
       extension.ServicePlugin(http_service.json(4096, service.dispatch)),

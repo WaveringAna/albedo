@@ -26,6 +26,7 @@ import albedo_file
 import albedo_model as types
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_wire/sessions as wire
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -112,7 +113,7 @@ pub fn the_sent_system_prompt_stays_until_compaction_test() -> Nil {
 
   h.push(harness, list.repeat(h.text("older conversation summary"), 4))
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   let released = turn(harness, "after compaction")
   let assert Some(instructions) = released.instructions
   assert string.contains(instructions, "edited while stopped")
@@ -506,7 +507,7 @@ pub fn compaction_adopts_a_prompt_whose_note_was_refused_test() -> Nil {
   let assert Ok(_) = store_fixture.write(ledger, "DROP TRIGGER refuse_note", [])
   h.push(harness, list.repeat(h.text("older conversation summary"), 4))
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
 
   let compacted = turn(harness, "after compaction")
   let assert Some(instructions) = compacted.instructions
@@ -536,7 +537,7 @@ pub fn a_change_after_compaction_keeps_the_prompt_sent_since_test() -> Nil {
   let assert Ok(_) = session.reload(harness.session)
   h.push(harness, [h.text("older conversation summary")])
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
 
   // A side question sends the prompt compaction adopted, before any turn does.
   let reached = process.new_subject()
@@ -651,7 +652,7 @@ pub fn workspace_system_files_replace_the_base_and_append_before_instructions_te
 
   h.push(harness, list.repeat(h.text("older conversation summary"), 4))
   let assert Ok(report) = session.compact_session(harness.session, None)
-  assert report.state == "compacted"
+  assert report.state == wire.CompactionResultStateCompacted
   let released = turn(harness, "after compaction")
   let assert Some(current) = released.instructions
   assert string.starts_with(current, "NEW_BASE_ONLY\n")

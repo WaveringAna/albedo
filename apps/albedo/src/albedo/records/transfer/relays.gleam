@@ -12,6 +12,8 @@ import albedo_ports
 import albedo_sdk/hosts
 import albedo_sdk/location
 import albedo_sdk/transfer
+import albedo_wire_http as http
+import albedo_wire_operations as ops
 import gleam/bit_array
 import gleam/bytes_tree
 import gleam/dynamic/decode
@@ -189,16 +191,30 @@ pub fn connect(
   }
 }
 
-/// One HTTP call on the target: its status and body.
-pub fn call(
+/// The target's Python relay supplies its loopback bearer after the SSH
+/// hop. Only method, relative URL, content type and bytes cross the port.
+fn call(
   relay: Relay,
-  method: String,
-  path: String,
-  content_type: String,
-  body: BitArray,
+  op: ops.Operation,
+  args: List(http.Argument),
+  body: http.Body,
   timeout_ms: Int,
 ) -> Result(#(Int, BitArray), Trouble) {
-  relay.send(method, path, content_type, body, timeout_ms)
+  let local = ops.Operation(..op, security: [])
+  use request <- result.try(
+    http.request(local, "", args, body, [])
+    |> result.replace_error(
+      Refused(Refusal(
+        "invalid_request",
+        "could not encode the request for " <> op.id,
+      )),
+    ),
+  )
+  let #(content_type, bytes) = case request.body {
+    http.Empty -> #("", <<>>)
+    http.Body(content_type, bytes) -> #(content_type, bytes)
+  }
+  relay.send(request.method, request.url, content_type, bytes, timeout_ms)
 }
 
 /// One HTTP call over a relay's port.
@@ -240,76 +256,92 @@ fn send(
   }
 }
 
-/// A call answering JSON: decoded on 2xx, a refusal on 4xx, and a 5xx (the
-/// target stopping, its storage busy) is tried again.
 pub fn call_json(
   relay: Relay,
-  method: String,
-  path: String,
-  body: String,
-  decoder: decode.Decoder(a),
-) -> Result(a, Trouble) {
-  call_json_within(relay, method, path, body, decoder, call_ms)
-}
-
-pub fn call_json_within(
-  relay: Relay,
-  method: String,
-  path: String,
-  body: String,
-  decoder: decode.Decoder(a),
+  op: ops.Operation,
+  args: List(http.Argument),
+  body: http.Body,
   timeout_ms: Int,
+  decoder: decode.Decoder(a),
 ) -> Result(a, Trouble) {
-  use answer <- result.try(send_json(relay, method, path, body, timeout_ms))
-  answered(answer, decoder)
+  use answer <- result.try(call(relay, op, args, body, timeout_ms))
+  answered(op, answer, decoder)
 }
 
-/// Unlike forwarding, a move checks the target's protocol on every reply.
+/// Moves check the protocol before decoding even a refusal. This preserves
+/// the advice about which host to update when the other daemon is older.
 pub fn ask(
   relay: Relay,
   host: String,
-  method: String,
-  path: String,
-  body: String,
+  op: ops.Operation,
+  args: List(http.Argument),
+  body: http.Body,
   timeout_ms: Int,
   decoder: decode.Decoder(a),
 ) -> Result(a, Trouble) {
-  use answer <- result.try(send_json(relay, method, path, body, timeout_ms))
-  use answer <- result.try(speaking(host, answer))
-  answered(answer, decoder)
+  use answer <- result.try(exchange(relay, host, op, args, body, timeout_ms))
+  answered(op, answer, decoder)
 }
 
-fn send_json(
+/// Some activation refusals carry profile choices that the source needs.
+pub fn exchange(
   relay: Relay,
-  method: String,
-  path: String,
-  body: String,
+  host: String,
+  op: ops.Operation,
+  args: List(http.Argument),
+  body: http.Body,
   timeout_ms: Int,
 ) -> Result(#(Int, BitArray), Trouble) {
-  let content_type = case body {
-    "" -> ""
-    _ -> "application/json"
-  }
-  call(
-    relay,
-    method,
-    path,
-    content_type,
-    bit_array.from_string(body),
-    timeout_ms,
-  )
+  call(relay, op, args, body, timeout_ms) |> result.try(speaking(host, _))
 }
 
+/// The target's installed extension owns the path and its reply shape.
+pub fn post_extension(
+  relay: Relay,
+  path: String,
+  body: String,
+  decoder: decode.Decoder(a),
+) -> Result(a, Trouble) {
+  use answer <- result.try(relay.send(
+    "POST",
+    path,
+    "application/json",
+    bit_array.from_string(body),
+    call_ms,
+  ))
+  use bytes <- result.try(success(answer))
+  decode_reply(bytes, decoder)
+}
+
+/// The relay protocol carries JSON replies without HTTP headers. Check the
+/// declared status and media, then let the caller's decoder handle older
+/// peers that omit fields such as retry or takes_unfit.
 pub fn answered(
+  op: ops.Operation,
   answer: #(Int, BitArray),
   decoder: decode.Decoder(a),
 ) -> Result(a, Trouble) {
+  use bytes <- result.try(success(answer))
+  use _ <- result.try(
+    ops.response_for(op, answer.0)
+    |> result.try(fn(spec) { ops.media_for(spec.content, "application/json") })
+    |> result.replace_error(Flaky("unexpected response to " <> op.id)),
+  )
+  decode_reply(bytes, decoder)
+}
+
+fn decode_reply(
+  bytes: BitArray,
+  decoder: decode.Decoder(a),
+) -> Result(a, Trouble) {
+  http.json_value(http.Body("application/json", bytes), decoder)
+  |> result.replace_error(Flaky("the target answered badly"))
+}
+
+fn success(answer: #(Int, BitArray)) -> Result(BitArray, Trouble) {
   let #(status, bytes) = answer
-  let text = bit_array.to_string(bytes) |> result.unwrap("")
   case status >= 200 && status < 300 {
-    True ->
-      json.parse(text, decoder)
-      |> result.replace_error(Flaky("the target answered badly"))
+    True -> Ok(bytes)
     False -> {
       let refusal = refusal_of(answer)
       case status >= 500 {
@@ -361,17 +393,12 @@ pub fn checked(refusal: Refusal) -> Refusal {
 /// before moves, which has no such route. Forwarding checks it as it
 /// reaches a daemon; a move reads it from each answer (`speaking`).
 fn target_protocol(relay: Relay, timeout_ms: Int) -> Result(Int, Trouble) {
-  use answer <- result.try(call(
-    relay,
-    "GET",
-    "/transfers/protocol",
-    "",
-    <<>>,
-    timeout_ms,
-  ))
+  let op = ops.op_get_transfer_protocol
+  use answer <- result.try(call(relay, op, [], http.Empty, timeout_ms))
   case answer.0 {
     404 -> Ok(0)
-    _ -> answered(answer, decode.field("protocol", decode.int, decode.success))
+    _ ->
+      answered(op, answer, decode.field("protocol", decode.int, decode.success))
   }
 }
 
@@ -403,7 +430,7 @@ fn compatible(host: String, theirs: Int) -> Result(Nil, Refusal) {
 /// protocol 3 on names its protocol, so one that names none, success or
 /// refusal, is from an older daemon. A 5xx and a 413, which the daemon's
 /// listener may answer before any route, are left to the caller.
-pub fn speaking(
+fn speaking(
   host: String,
   answer: #(Int, BitArray),
 ) -> Result(#(Int, BitArray), Trouble) {

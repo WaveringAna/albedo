@@ -2,6 +2,7 @@
 //// not name heuristics. See robot-docs/auth.md for the provider documentation.
 
 import albedo_anthropic/request as messages
+import albedo_ext_bedrock/generated/unreferenced as sub
 import albedo_model as types
 import gleam/bool
 import gleam/json.{type Json}
@@ -62,29 +63,25 @@ pub fn additional_fields(
       Ok(
         Some(case info.control {
           Adaptive(_) ->
-            json.object([
-              messages.adaptive_thinking(None),
-              effort,
-            ])
+            sub.encode_adaptive_reasoning_fields(sub.AdaptiveReasoningFields(
+              thinking: messages.adaptive_thinking(None).1,
+              output_config: effort.1,
+            ))
           Opus45 ->
-            json.object([
-              #(
-                "anthropic_beta",
-                json.array(["effort-2025-11-24"], json.string),
-              ),
-              effort,
-            ])
+            sub.encode_opus45_reasoning_fields(sub.Opus45ReasoningFields(
+              anthropic_beta: ["effort-2025-11-24"],
+              output_config: effort.1,
+            ))
           Nova ->
-            json.object([
-              #(
-                "reasoningConfig",
-                json.object([
-                  #("type", json.string("enabled")),
-                  #("maxReasoningEffort", json.string(name)),
-                ]),
-              ),
-            ])
-          OpenAI -> json.object([#("reasoning_effort", json.string(name))])
+            sub.encode_nova_reasoning_fields(
+              sub.NovaReasoningFields(reasoning_config: sub.NovaReasoningConfig(
+                max_reasoning_effort: name,
+              )),
+            )
+          OpenAI ->
+            sub.encode_open_ai_reasoning_fields(sub.OpenAiReasoningFields(
+              reasoning_effort: name,
+            ))
         }),
       )
     }

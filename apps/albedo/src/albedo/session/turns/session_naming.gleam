@@ -315,11 +315,7 @@ pub fn finish(
           session_state.emit(sync_spend(state), view.note("retitle", e))
         _, _ -> sync_spend(state)
       }
-      session_state.invalidate(
-        state,
-        view.StaleSession,
-        "/sessions/" <> state.info.id,
-      )
+      session_state.invalidate(state, view.stale_session(state.info.id))
     }
     _ -> state
   }

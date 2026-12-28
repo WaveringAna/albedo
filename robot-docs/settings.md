@@ -70,7 +70,13 @@ fall into these classes:
 ## Provider and extension settings
 
 [`settings.projection`](../apps/albedo/src/albedo/platform/settings/projection.gleam)
-builds read projections, including secret-presence information.
+builds read projections, including secret-presence information. Both reads and
+patch responses use the generated `albedo_wire/settings` codecs
+([wire generator](../packages/albedo_wire/generate.sh)). The projection skips
+malformed saved model overrides and shows out-of-bounds optional profile values
+as null. Editing another setting leaves those saved values intact. New overrides
+must pass the patch checks. The publisher checks the response against the schema
+before committing changed documents.
 [`settings.declared`](../packages/albedo_sdk/src/albedo_sdk/settings/declared.gleam)
 handles declared extension settings across the seven `settings.Kind` variants in
 [`settings.gleam`](../packages/albedo_sdk/src/albedo_sdk/settings.gleam):

@@ -1,6 +1,6 @@
 name = "albedo_wire"
 version = "0.1.0"
-description = "Gleam types, encoders and decoders for every component schema of albedo's HTTP API, generated from docs/openapi.yaml, with the Patch type and bounded decoders they share"
+description = "Generated types, codecs and HTTP operations for Albedo's OpenAPI contract"
 # The albedo repository's licence; see robot-docs/workspace-packages.md.
 licences = ["AGPL-3.0-only"]
 gleam = ">= 1.19.0"
@@ -9,8 +9,8 @@ target = "erlang"
 [dependencies]
 gleam_stdlib = ">= 1.0.0 and < 2.0.0"
 gleam_json = ">= 3.1.0 and < 4.0.0"
-albedo_bytes = { path = "../albedo_bytes" }
-albedo_json = { path = "../albedo_json" }
+bigi = ">= 4.1.1 and < 5.0.0"
+gleam_regexp = ">= 1.1.1 and < 2.0.0"
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

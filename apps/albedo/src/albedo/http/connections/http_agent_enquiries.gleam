@@ -14,12 +14,14 @@ import albedo_bytes/scalars
 import albedo_sdk/extension
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/profiles
+import albedo_wire/common
 import albedo_wire/models
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/http.{Get, Put}
 import gleam/http/request
 import gleam/http/response
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -32,7 +34,6 @@ pub fn enquiry(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     case req.method {
       Put -> begin(config, registry, profile, req)
       Get -> {
@@ -48,9 +49,8 @@ pub fn enquiry(
         )
       }
       _ -> {
-        use _ <- result.map(sdk_http_api.empty_body(req))
         enquiry.cancel(config.home, profile)
-        sdk_http_api.no_content()
+        Ok(sdk_http_api.no_content())
       }
     }
   }
@@ -63,25 +63,21 @@ fn begin(
   name: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use #(extension, change) <- result.try(
-    sdk_http_api.body(req, ["extension", "agent"], {
-      use extension <- decode.optional_field(
-        "extension",
-        None,
-        decode.map(decode.string, Some),
-      )
-      use agent <- decode.optional_field(
-        "agent",
-        None,
-        decode.map(decode.dynamic, Some),
-      )
-      decode.success(#(extension, agent))
-    }),
-  )
+  use submitted <- result.try(sdk_http_api.schema_body(
+    req,
+    models.agent_enquiry_request_decoder(),
+  ))
+  let change =
+    option.then(submitted.agent, fn(agent) {
+      common.encode_provider_agent_patch(agent)
+      |> json.to_string
+      |> json.parse(decode.dynamic)
+      |> option.from_result
+    })
   use host <- result.try(
     registry.host(registry) |> result.map_error(refusal.failure),
   )
-  begun(config.home, host, name, extension, change)
+  begun(config.home, host, name, submitted.extension, change)
   |> result.map(answer(name, _))
 }
 

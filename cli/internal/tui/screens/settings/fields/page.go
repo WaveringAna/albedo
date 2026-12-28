@@ -436,8 +436,7 @@ func (m *Model) save(section, key string, value json.RawMessage) (Model, tea.Cmd
 				if err != nil {
 					return configSavedMsg{Err: err, Gen: gen}
 				}
-				patch.ETag = uiETag
-				saved, err := daemon.PatchUI(context.Background(), conn, patch)
+				saved, err := daemon.PatchUI(context.Background(), conn, uiETag, patch)
 				return configSavedMsg{Settings: daemon.ExtensionSettings{Sections: sections, ETag: etag}, UI: &saved, Err: err, Gen: gen}
 			}
 			saved, err := saveTerminalPref(key, value)
@@ -512,25 +511,25 @@ func (m *Model) chatDisplaySection() daemon.ExtensionSettingsSection {
 
 // chatDisplayPatch is the ui settings change one chat display value makes; a
 // nil value restores the field's default.
-func chatDisplayPatch(key string, value json.RawMessage) (daemon.UIPreferencesPatch, error) {
+func chatDisplayPatch(key string, value json.RawMessage) (protocol.UISettingsPatch, error) {
 	if key == liveOutputKey {
 		var picks map[string]string
 		if len(value) > 0 {
 			if err := json.Unmarshal(value, &picks); err != nil {
-				return daemon.UIPreferencesPatch{}, err
+				return protocol.UISettingsPatch{}, err
 			}
 		}
 		mode := cmp.Or(picks[liveOutputRow], daemon.DefaultLiveOutput)
-		return daemon.UIPreferencesPatch{LiveOutput: &mode}, nil
+		return protocol.UISettingsPatch{LiveOutput: protocol.SetPatch(mode)}, nil
 	}
 	var name string
 	if len(value) > 0 {
 		if err := json.Unmarshal(value, &name); err != nil {
-			return daemon.UIPreferencesPatch{}, err
+			return protocol.UISettingsPatch{}, err
 		}
 	}
 	name = strings.TrimSpace(name)
-	return daemon.UIPreferencesPatch{AssistantName: &name}, nil
+	return protocol.UISettingsPatch{AssistantName: protocol.SetPatch(name)}, nil
 }
 
 func (m *Model) paneLeadingRows() []widgets.ListRow {

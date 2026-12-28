@@ -4,6 +4,7 @@
 import albedo_ext_macos_messages/config.{
   type Config, type ReadTarget, type SendDestination,
 }
+import albedo_ext_macos_messages/generated/unreferenced as codec
 import albedo_ext_macos_messages/target
 import albedo_sdk/helper
 import albedo_sdk/platform
@@ -33,33 +34,30 @@ pub type BridgeError {
 /// Runs a `status` probe and augments it with configured scope metadata.
 pub fn status(cfg: Config) -> Result(Json, BridgeError) {
   use db_path <- result.try(database_path(cfg))
-  let payload =
-    json.object([
-      #("op", json.string("status")),
-      #("db_path", json.string(db_path)),
-      #(
-        "address_book_dir",
-        json.nullable(config.effective_address_book_path(cfg), json.string),
-      ),
-    ])
-  use raw <- result.try(call_helper(payload))
-  use #(path, db_readable, db_error, contacts_ok, osascript_ok) <- result.map(
-    decode_status(raw),
-  )
-  json.object([
-    #("platform", json.string(platform.name(platform.MacOS))),
-    #("db_path", json.string(path)),
-    #("db_readable", json.bool(db_readable)),
-    #("db_error", json.nullable(db_error, json.string)),
-    #("contacts_readable", json.bool(contacts_ok)),
-    #("osascript_available", json.bool(osascript_ok)),
-    #("read_scope", json.string(config.read_scope_name(cfg.read_scope))),
-    #("send_scope", json.string(config.send_scope_name(cfg.send_scope))),
-    #("allow_read_aliases", json.array(dict.keys(cfg.allow_read), json.string)),
-    #("allow_send_aliases", json.array(dict.keys(cfg.allow_send), json.string)),
-    #("max_messages", json.int(cfg.max_messages)),
-    #("max_sends_per_hour", json.int(cfg.max_sends_per_hour)),
-  ])
+  let request =
+    codec.StatusRequest(
+      db_path:,
+      address_book_dir: config.effective_address_book_path(cfg),
+    )
+  use reply <- result.map(call_helper(
+    codec.encode_status_request(request),
+    codec.status_payload_decoder(),
+    "status",
+  ))
+  codec.encode_status_result(codec.StatusResult(
+    platform: platform.name(platform.MacOS),
+    db_path: reply.db_path,
+    db_readable: reply.db_readable,
+    db_error: option.flatten(reply.db_error),
+    contacts_readable: option.unwrap(reply.contacts_readable, False),
+    osascript_available: reply.osascript_available,
+    read_scope: config.read_scope_name(cfg.read_scope),
+    send_scope: config.send_scope_name(cfg.send_scope),
+    allow_read_aliases: dict.keys(cfg.allow_read),
+    allow_send_aliases: dict.keys(cfg.allow_send),
+    max_messages: cfg.max_messages,
+    max_sends_per_hour: cfg.max_sends_per_hour,
+  ))
 }
 
 /// Lists in-scope Apple Contacts entries and re-verifies every handle against `cfg`.
@@ -68,25 +66,23 @@ pub fn contacts(
   limit: Int,
   query: Option(String),
 ) -> Result(Json, BridgeError) {
-  let payload =
-    json.object([
-      #("op", json.string("contacts")),
-      #(
-        "address_book_dir",
-        json.nullable(config.effective_address_book_path(cfg), json.string),
-      ),
-      #("limit", json.int(limit)),
-      #("query", json.nullable(query, json.string)),
-      #("scope", encode_contact_scope(cfg)),
-    ])
-  use raw <- result.try(call_helper(payload))
-  use items <- result.map(decode_contacts(raw))
+  let request =
+    codec.ContactsRequest(
+      address_book_dir: config.effective_address_book_path(cfg),
+      limit:,
+      query:,
+      scope: contact_scope(cfg),
+    )
+  use reply <- result.map(call_helper(
+    codec.encode_contacts_request(request),
+    codec.contacts_payload_decoder(),
+    "contacts",
+  ))
   let filtered =
-    items
+    reply.contacts
     |> list.filter_map(filter_contact(cfg, _))
     |> list.take(limit)
-    |> list.map(encode_contact)
-  json.array(filtered, fn(item) { item })
+  json.array(filtered, codec.encode_contact_result)
 }
 
 /// Lists in-scope chats and re-verifies every returned row against `cfg`.
@@ -96,28 +92,45 @@ pub fn chats(
   query: Option(String),
 ) -> Result(Json, BridgeError) {
   use db_path <- result.try(database_path(cfg))
-  let payload =
-    json.object([
-      #("op", json.string("chats")),
-      #("db_path", json.string(db_path)),
-      #(
-        "address_book_dir",
-        json.nullable(config.effective_address_book_path(cfg), json.string),
-      ),
-      #("limit", json.int(limit)),
-      #("query", json.nullable(query, json.string)),
-      #("scope", encode_read_scope(cfg)),
-    ])
-  use raw <- result.try(call_helper(payload))
-  use items <- result.map(decode_chats(raw))
+  let request =
+    codec.ChatsRequest(
+      db_path:,
+      address_book_dir: config.effective_address_book_path(cfg),
+      limit:,
+      query:,
+      scope: read_scope(cfg),
+    )
+  use reply <- result.map(call_helper(
+    codec.encode_chats_request(request),
+    codec.chats_payload_decoder(),
+    "chats",
+  ))
   let filtered =
-    items
+    reply.chats
     |> list.filter(fn(chat) {
       config.chat_readable(cfg, chat.guid, chat.identifier, chat.is_group)
     })
     |> list.take(limit)
-    |> list.map(encode_chat(cfg, _))
-  json.array(filtered, fn(item) { item })
+  json.array(filtered, fn(chat) {
+    let header =
+      chat_result(
+        cfg,
+        chat.guid,
+        chat.identifier,
+        chat.display_name,
+        chat.service,
+        chat.is_group,
+        chat.participants,
+        chat.participant_names,
+      )
+    codec.encode_chat_result(
+      codec.ChatResult(
+        ..header,
+        last_message_at: Some(option.flatten(chat.last_message_at)),
+        last_message_preview: Some(option.flatten(chat.last_message_preview)),
+      ),
+    )
+  })
 }
 
 /// Reads messages from one authorized target and re-verifies chat scope.
@@ -129,39 +142,50 @@ pub fn read(
   after: Option(String),
 ) -> Result(Json, BridgeError) {
   use db_path <- result.try(database_path(cfg))
-  let payload =
-    json.object(
-      list.flatten([
-        [
-          #("op", json.string("read")),
-          #("db_path", json.string(db_path)),
-          #(
-            "address_book_dir",
-            json.nullable(config.effective_address_book_path(cfg), json.string),
-          ),
-          #("limit", json.int(limit)),
-          #("before", json.nullable(before, json.string)),
-          #("after", json.nullable(after, json.string)),
-          #("scope", encode_read_scope(cfg)),
-        ],
-        target_fields(read_target),
-      ]),
+  let #(chat_guid, handle, group_id) = target_fields(Some(read_target))
+  let request =
+    codec.ReadRequest(
+      db_path:,
+      address_book_dir: config.effective_address_book_path(cfg),
+      limit:,
+      before:,
+      after:,
+      scope: read_scope(cfg),
+      chat_guid:,
+      handle:,
+      group_id:,
     )
-  use raw <- result.try(call_helper(payload))
-  use #(chat, messages) <- result.try(decode_read(raw))
+  use reply <- result.try(call_helper(
+    codec.encode_read_request(request),
+    codec.read_payload_decoder(),
+    "read",
+  ))
+  let chat = reply.chat
   case config.chat_readable(cfg, chat.guid, chat.identifier, chat.is_group) {
     False ->
       Error(Definite(
         "denied",
         "chat is outside the configured macos-messages readScope",
       ))
-    True ->
+    True -> {
+      let header =
+        chat_result(
+          cfg,
+          chat.guid,
+          chat.identifier,
+          chat.display_name,
+          chat.service,
+          chat.is_group,
+          chat.participants,
+          chat.participant_names,
+        )
       Ok(
-        json.object([
-          #("chat", encode_chat_header(cfg, chat)),
-          #("messages", json.array(messages, encode_message)),
-        ]),
+        codec.encode_read_result(codec.ReadResult(
+          chat: header,
+          messages: list.map(reply.messages, message_result),
+        )),
       )
+    }
   }
 }
 
@@ -173,37 +197,33 @@ pub fn search(
   limit: Int,
 ) -> Result(Json, BridgeError) {
   use db_path <- result.try(database_path(cfg))
-  let extra = case read_target {
-    Some(value) -> target_fields(value)
-    None -> []
-  }
-  let payload =
-    json.object(
-      list.flatten([
-        [
-          #("op", json.string("search")),
-          #("db_path", json.string(db_path)),
-          #(
-            "address_book_dir",
-            json.nullable(config.effective_address_book_path(cfg), json.string),
-          ),
-          #("query", json.string(query)),
-          #("limit", json.int(limit)),
-          #("scope", encode_read_scope(cfg)),
-        ],
-        extra,
-      ]),
+  let #(chat_guid, handle, group_id) = target_fields(read_target)
+  let request =
+    codec.SearchRequest(
+      db_path:,
+      address_book_dir: config.effective_address_book_path(cfg),
+      query:,
+      limit:,
+      scope: read_scope(cfg),
+      chat_guid:,
+      handle:,
+      group_id:,
     )
-  use raw <- result.try(call_helper(payload))
-  use matches <- result.map(decode_matches(raw))
+  use reply <- result.map(call_helper(
+    codec.encode_search_request(request),
+    codec.search_payload_decoder(),
+    "search",
+  ))
   let filtered =
-    matches
+    reply.matches
     |> list.filter(fn(item) {
       let #(identifier, is_group) = parse_guid_parts(item.chat_guid)
       config.chat_readable(cfg, item.chat_guid, identifier, is_group)
     })
     |> list.take(limit)
-  json.array(filtered, encode_message)
+  json.array(filtered, fn(item) {
+    codec.encode_message_result(message_result(item))
+  })
 }
 
 /// Sends one message via `Messages.app` AppleScript.
@@ -215,22 +235,19 @@ pub fn send(
     config.ToChat(guid) -> #("chat", guid, None)
     config.ToHandle(handle, svc) -> #("handle", handle, svc)
   }
-  let payload =
-    json.object([
-      #("op", json.string("send")),
-      #("target_kind", json.string(target_kind)),
-      #("target", json.string(target_value)),
-      #("service", json.nullable(service, json.string)),
-      #("text", json.string(text)),
-    ])
-  use raw <- result.try(call_helper(payload))
-  use #(sent_kind, sent_target, sent_service) <- result.map(decode_send(raw))
-  json.object([
-    #("sent", json.bool(True)),
-    #("target_kind", json.string(sent_kind)),
-    #("target", json.string(sent_target)),
-    #("service", json.string(sent_service)),
-  ])
+  let request =
+    codec.SendRequest(target_kind:, target: target_value, service:, text:)
+  use reply <- result.map(call_helper(
+    codec.encode_send_request(request),
+    codec.send_payload_decoder(),
+    "send",
+  ))
+  codec.encode_send_result(codec.SendResult(
+    sent: True,
+    target_kind: reply.target_kind,
+    target: reply.target,
+    service: reply.service,
+  ))
 }
 
 fn database_path(cfg: Config) -> Result(String, BridgeError) {
@@ -238,15 +255,18 @@ fn database_path(cfg: Config) -> Result(String, BridgeError) {
   |> result.map_error(Definite("unavailable", _))
 }
 
-fn target_fields(read_target: ReadTarget) -> List(#(String, Json)) {
+fn target_fields(
+  read_target: Option(ReadTarget),
+) -> #(Option(String), Option(String), Option(String)) {
   case read_target {
-    config.ByChatGuid(guid) -> [#("chat_guid", json.string(guid))]
-    config.ByHandle(handle) -> [#("handle", json.string(handle))]
-    config.ByGroupId(id) -> [#("group_id", json.string(id))]
+    Some(config.ByChatGuid(guid)) -> #(Some(guid), None, None)
+    Some(config.ByHandle(handle)) -> #(None, Some(handle), None)
+    Some(config.ByGroupId(id)) -> #(None, None, Some(id))
+    None -> #(None, None, None)
   }
 }
 
-fn encode_read_scope(cfg: Config) -> Json {
+fn read_scope(cfg: Config) -> codec.ReadScope {
   let #(handles, guids, group_ids) =
     dict.values(cfg.allow_read)
     |> list.fold(#([], [], []), fn(acc, entry) {
@@ -260,21 +280,17 @@ fn encode_read_scope(cfg: Config) -> Json {
         target.GroupChatId(id) -> #(acc.0, acc.1, [id, ..acc.2])
       }
     })
-  json.object([
-    #("mode", json.string(config.read_scope_name(cfg.read_scope))),
-    #("handles", json.array(handles, json.string)),
-    #("guids", json.array(guids, json.string)),
-    #("group_ids", json.array(group_ids, json.string)),
-  ])
+  codec.ReadScope(
+    mode: config.read_scope_name(cfg.read_scope),
+    handles:,
+    guids:,
+    group_ids:,
+  )
 }
 
-fn encode_contact_scope(cfg: Config) -> Json {
+fn contact_scope(cfg: Config) -> codec.ContactScope {
   case config.contact_scope_open(cfg) {
-    True ->
-      json.object([
-        #("mode", json.string("open")),
-        #("handles", json.array([], json.string)),
-      ])
+    True -> codec.ContactScope(mode: "open", handles: [])
     False -> {
       let handles =
         list.append(dict.values(cfg.allow_read), dict.values(cfg.allow_send))
@@ -284,15 +300,25 @@ fn encode_contact_scope(cfg: Config) -> Json {
             _ -> Error(Nil)
           }
         })
-      json.object([
-        #("mode", json.string("allowlist")),
-        #("handles", json.array(handles, json.string)),
-      ])
+      codec.ContactScope(mode: "allowlist", handles:)
     }
   }
 }
 
-fn call_helper(payload: Json) -> Result(Dynamic, BridgeError) {
+fn call_helper(
+  payload: Json,
+  decoder: decode.Decoder(a),
+  operation: String,
+) -> Result(a, BridgeError) {
+  use raw <- result.try(run_helper(payload))
+  decode.run(raw, decoder)
+  |> result.replace_error(Uncertain(
+    "failed",
+    "unexpected " <> operation <> " payload from helper",
+  ))
+}
+
+fn run_helper(payload: Json) -> Result(Dynamic, BridgeError) {
   let request = json.to_string(payload)
   case helper.run(helper_script, helper_label, request, helper_timeout_ms) {
     helper.Exited(0, output) -> parse_envelope(output)
@@ -318,21 +344,17 @@ fn call_helper(payload: Json) -> Result(Dynamic, BridgeError) {
 
 fn parse_envelope(output: String) -> Result(Dynamic, BridgeError) {
   let decoder = {
-    use ok <- decode.field("ok", decode.bool)
-    case ok {
-      True -> {
-        use data <- decode.field("data", decode.dynamic)
-        decode.success(Ok(data))
-      }
-      False -> {
-        use code <- decode.optional_field("code", "helper_error", decode.string)
-        use message <- decode.optional_field(
-          "message",
-          "macOS Messages helper failed",
-          decode.string,
-        )
-        decode.success(Error(classify_helper_error(code, message)))
-      }
+    use status <- decode.then(codec.envelope_status_decoder())
+    case status.ok {
+      True ->
+        decode.map(codec.success_payload_decoder(), fn(reply) { Ok(reply.data) })
+      False ->
+        decode.map(codec.failure_payload_decoder(), fn(reply) {
+          Error(classify_helper_error(
+            option.unwrap(reply.code, "helper_error"),
+            option.unwrap(reply.message, "macOS Messages helper failed"),
+          ))
+        })
     }
   }
   case json.parse(output, decoder) {
@@ -359,356 +381,73 @@ fn classify_helper_error(code: String, message: String) -> BridgeError {
   }
 }
 
-// ---- Decoders and encoders for helper payloads ------------------------------
-
-type ChatSummary {
-  ChatSummary(
-    guid: String,
-    identifier: String,
-    display_name: String,
-    service: String,
-    is_group: Bool,
-    participants: List(String),
-    participant_names: dict.Dict(String, String),
-    last_message_at: Option(String),
-    last_message_preview: Option(String),
-  )
-}
-
-type ContactEntry {
-  ContactEntry(
-    name: String,
-    nickname: String,
-    organization: String,
-    phones: List(String),
-    emails: List(String),
-  )
-}
-
-type Attachment {
-  Attachment(name: String, mime_type: String, bytes: Int)
-}
-
-type Reaction {
-  Reaction(action: String, kind: String, target_guid: Option(String))
-}
-
-type MessageEntry {
-  MessageEntry(
-    guid: String,
-    chat_guid: String,
-    sender: String,
-    sender_name: Option(String),
-    is_from_me: Bool,
-    timestamp: Option(String),
-    text: String,
-    attachments: List(Attachment),
-    reaction: Option(Reaction),
-    reply_to_guid: Option(String),
-  )
-}
-
-fn decode_status(
-  raw: Dynamic,
-) -> Result(#(String, Bool, Option(String), Bool, Bool), BridgeError) {
-  let decoder = {
-    use path <- decode.field("db_path", decode.string)
-    use readable <- decode.field("db_readable", decode.bool)
-    use err <- decode.optional_field(
-      "db_error",
-      None,
-      decode.optional(decode.string),
-    )
-    use contacts_ok <- decode.optional_field(
-      "contacts_readable",
-      False,
-      decode.bool,
-    )
-    use osascript <- decode.field("osascript_available", decode.bool)
-    decode.success(#(path, readable, err, contacts_ok, osascript))
+fn filter_contact(
+  cfg: Config,
+  entry: codec.ContactPayload,
+) -> Result(codec.ContactResult, Nil) {
+  let phones =
+    option.unwrap(entry.phones, [])
+    |> list.filter(config.handle_in_contact_scope(cfg, _))
+  let emails =
+    option.unwrap(entry.emails, [])
+    |> list.filter(config.handle_in_contact_scope(cfg, _))
+  case phones, emails {
+    [], [] -> Error(Nil)
+    _, _ ->
+      Ok(codec.ContactResult(
+        name: entry.name,
+        nickname: option.unwrap(entry.nickname, ""),
+        organization: option.unwrap(entry.organization, ""),
+        phones:,
+        emails:,
+      ))
   }
-  decode.run(raw, decoder)
-  |> result.replace_error(Uncertain(
-    "failed",
-    "unexpected status payload from helper",
-  ))
 }
 
-fn decode_contacts(raw: Dynamic) -> Result(List(ContactEntry), BridgeError) {
-  let decoder = decode.at(["contacts"], decode.list(contact_decoder()))
-  decode.run(raw, decoder)
-  |> result.replace_error(Uncertain(
-    "failed",
-    "unexpected contacts payload from helper",
-  ))
-}
-
-fn contact_decoder() -> decode.Decoder(ContactEntry) {
-  use name <- decode.field("name", decode.string)
-  use nickname <- decode.optional_field("nickname", "", decode.string)
-  use organization <- decode.optional_field("organization", "", decode.string)
-  use phones <- decode.optional_field("phones", [], decode.list(decode.string))
-  use emails <- decode.optional_field("emails", [], decode.list(decode.string))
-  decode.success(ContactEntry(name:, nickname:, organization:, phones:, emails:))
-}
-
-fn decode_chats(raw: Dynamic) -> Result(List(ChatSummary), BridgeError) {
-  let decoder = decode.at(["chats"], decode.list(chat_summary_decoder()))
-  decode.run(raw, decoder)
-  |> result.replace_error(Uncertain(
-    "failed",
-    "unexpected chats payload from helper",
-  ))
-}
-
-fn decode_read(
-  raw: Dynamic,
-) -> Result(#(ChatSummary, List(MessageEntry)), BridgeError) {
-  let decoder = {
-    use chat <- decode.field("chat", chat_header_decoder())
-    use messages <- decode.field("messages", decode.list(message_decoder()))
-    decode.success(#(chat, messages))
-  }
-  decode.run(raw, decoder)
-  |> result.replace_error(Uncertain(
-    "failed",
-    "unexpected read payload from helper",
-  ))
-}
-
-fn decode_matches(raw: Dynamic) -> Result(List(MessageEntry), BridgeError) {
-  let decoder = decode.at(["matches"], decode.list(message_decoder()))
-  decode.run(raw, decoder)
-  |> result.replace_error(Uncertain(
-    "failed",
-    "unexpected search payload from helper",
-  ))
-}
-
-fn decode_send(raw: Dynamic) -> Result(#(String, String, String), BridgeError) {
-  let decoder = {
-    use kind <- decode.field("target_kind", decode.string)
-    use target_value <- decode.field("target", decode.string)
-    use service <- decode.field("service", decode.string)
-    decode.success(#(kind, target_value, service))
-  }
-  decode.run(raw, decoder)
-  |> result.replace_error(Uncertain(
-    "failed",
-    "unexpected send payload from helper",
-  ))
-}
-
-fn chat_header_decoder() -> decode.Decoder(ChatSummary) {
-  use guid <- decode.field("guid", decode.string)
-  use identifier <- decode.field("identifier", decode.string)
-  use display_name <- decode.field("display_name", decode.string)
-  use service <- decode.field("service", decode.string)
-  use is_group <- decode.field("is_group", decode.bool)
-  use participants <- decode.field("participants", decode.list(decode.string))
-  use participant_names <- decode.optional_field(
-    "participant_names",
-    dict.new(),
-    decode.dict(decode.string, decode.string),
-  )
-  decode.success(ChatSummary(
+fn chat_result(
+  cfg: Config,
+  guid: String,
+  identifier: String,
+  display_name: String,
+  service: String,
+  is_group: Bool,
+  participants: List(String),
+  participant_names: Option(dict.Dict(String, String)),
+) -> codec.ChatResult {
+  codec.ChatResult(
     guid:,
     identifier:,
+    alias: config.alias_for_chat(cfg, guid, identifier, is_group),
     display_name:,
     service:,
     is_group:,
     participants:,
-    participant_names:,
+    participant_names: option.unwrap(participant_names, dict.new()),
     last_message_at: None,
     last_message_preview: None,
-  ))
-}
-
-fn chat_summary_decoder() -> decode.Decoder(ChatSummary) {
-  use header <- decode.then(chat_header_decoder())
-  use last_message_at <- decode.optional_field(
-    "last_message_at",
-    None,
-    decode.optional(decode.string),
   )
-  use last_message_preview <- decode.optional_field(
-    "last_message_preview",
-    None,
-    decode.optional(decode.string),
+}
+
+fn message_result(entry: codec.MessagePayload) -> codec.MessageResult {
+  codec.MessageResult(
+    guid: entry.guid,
+    chat_guid: entry.chat_guid,
+    sender: entry.sender,
+    sender_name: option.flatten(entry.sender_name),
+    is_from_me: entry.is_from_me,
+    timestamp: option.flatten(entry.timestamp),
+    text: entry.text,
+    attachments: option.unwrap(entry.attachments, []),
+    reaction: option.flatten(entry.reaction)
+      |> option.map(fn(reaction) {
+        codec.ReactionResult(
+          action: reaction.action,
+          kind: reaction.kind,
+          target_guid: option.flatten(reaction.target_guid),
+        )
+      }),
+    reply_to_guid: option.flatten(entry.reply_to_guid),
   )
-  decode.success(ChatSummary(..header, last_message_at:, last_message_preview:))
-}
-
-fn attachment_decoder() -> decode.Decoder(Attachment) {
-  use name <- decode.field("name", decode.string)
-  use mime_type <- decode.field("mime_type", decode.string)
-  use bytes <- decode.field("bytes", decode.int)
-  decode.success(Attachment(name:, mime_type:, bytes:))
-}
-
-fn reaction_decoder() -> decode.Decoder(Reaction) {
-  use action <- decode.field("action", decode.string)
-  use kind <- decode.field("kind", decode.string)
-  use target_guid <- decode.optional_field(
-    "target_guid",
-    None,
-    decode.optional(decode.string),
-  )
-  decode.success(Reaction(action:, kind:, target_guid:))
-}
-
-fn message_decoder() -> decode.Decoder(MessageEntry) {
-  use guid <- decode.field("guid", decode.string)
-  use chat_guid <- decode.field("chat_guid", decode.string)
-  use sender <- decode.field("sender", decode.string)
-  use sender_name <- decode.optional_field(
-    "sender_name",
-    None,
-    decode.optional(decode.string),
-  )
-  use is_from_me <- decode.field("is_from_me", decode.bool)
-  use timestamp <- decode.optional_field(
-    "timestamp",
-    None,
-    decode.optional(decode.string),
-  )
-  use text <- decode.field("text", decode.string)
-  use attachments <- decode.optional_field(
-    "attachments",
-    [],
-    decode.list(attachment_decoder()),
-  )
-  use reaction <- decode.optional_field(
-    "reaction",
-    None,
-    decode.optional(reaction_decoder()),
-  )
-  use reply_to_guid <- decode.optional_field(
-    "reply_to_guid",
-    None,
-    decode.optional(decode.string),
-  )
-  decode.success(MessageEntry(
-    guid:,
-    chat_guid:,
-    sender:,
-    sender_name:,
-    is_from_me:,
-    timestamp:,
-    text:,
-    attachments:,
-    reaction:,
-    reply_to_guid:,
-  ))
-}
-
-fn filter_contact(
-  cfg: Config,
-  entry: ContactEntry,
-) -> Result(ContactEntry, Nil) {
-  let phones = list.filter(entry.phones, config.handle_in_contact_scope(cfg, _))
-  let emails = list.filter(entry.emails, config.handle_in_contact_scope(cfg, _))
-  case phones, emails {
-    [], [] -> Error(Nil)
-    _, _ -> Ok(ContactEntry(..entry, phones:, emails:))
-  }
-}
-
-fn encode_contact(entry: ContactEntry) -> Json {
-  json.object([
-    #("name", json.string(entry.name)),
-    #("nickname", json.string(entry.nickname)),
-    #("organization", json.string(entry.organization)),
-    #("phones", json.array(entry.phones, json.string)),
-    #("emails", json.array(entry.emails, json.string)),
-  ])
-}
-
-fn encode_participant_names(names: dict.Dict(String, String)) -> Json {
-  json.dict(names, fn(handle) { handle }, json.string)
-}
-
-fn encode_chat(cfg: Config, chat: ChatSummary) -> Json {
-  json.object([
-    #("guid", json.string(chat.guid)),
-    #("identifier", json.string(chat.identifier)),
-    #(
-      "alias",
-      json.nullable(
-        config.alias_for_chat(cfg, chat.guid, chat.identifier, chat.is_group),
-        json.string,
-      ),
-    ),
-    #("display_name", json.string(chat.display_name)),
-    #("service", json.string(chat.service)),
-    #("is_group", json.bool(chat.is_group)),
-    #("participants", json.array(chat.participants, json.string)),
-    #("participant_names", encode_participant_names(chat.participant_names)),
-    #("last_message_at", json.nullable(chat.last_message_at, json.string)),
-    #(
-      "last_message_preview",
-      json.nullable(chat.last_message_preview, json.string),
-    ),
-  ])
-}
-
-fn encode_chat_header(cfg: Config, chat: ChatSummary) -> Json {
-  json.object([
-    #("guid", json.string(chat.guid)),
-    #("identifier", json.string(chat.identifier)),
-    #(
-      "alias",
-      json.nullable(
-        config.alias_for_chat(cfg, chat.guid, chat.identifier, chat.is_group),
-        json.string,
-      ),
-    ),
-    #("display_name", json.string(chat.display_name)),
-    #("service", json.string(chat.service)),
-    #("is_group", json.bool(chat.is_group)),
-    #("participants", json.array(chat.participants, json.string)),
-    #("participant_names", encode_participant_names(chat.participant_names)),
-  ])
-}
-
-fn encode_message(entry: MessageEntry) -> Json {
-  let base = [
-    #("guid", json.string(entry.guid)),
-    #("chat_guid", json.string(entry.chat_guid)),
-    #("sender", json.string(entry.sender)),
-    #("sender_name", json.nullable(entry.sender_name, json.string)),
-    #("is_from_me", json.bool(entry.is_from_me)),
-    #("timestamp", json.nullable(entry.timestamp, json.string)),
-    #("text", json.string(entry.text)),
-    #("attachments", json.array(entry.attachments, encode_attachment)),
-  ]
-  let with_reaction = case entry.reaction {
-    None -> base
-    Some(reaction) ->
-      list.append(base, [#("reaction", encode_reaction(reaction))])
-  }
-  let with_reply = case entry.reply_to_guid {
-    None -> with_reaction
-    Some(guid) ->
-      list.append(with_reaction, [#("reply_to_guid", json.string(guid))])
-  }
-  json.object(with_reply)
-}
-
-fn encode_attachment(attachment: Attachment) -> Json {
-  json.object([
-    #("name", json.string(attachment.name)),
-    #("mime_type", json.string(attachment.mime_type)),
-    #("bytes", json.int(attachment.bytes)),
-  ])
-}
-
-fn encode_reaction(reaction: Reaction) -> Json {
-  json.object([
-    #("action", json.string(reaction.action)),
-    #("kind", json.string(reaction.kind)),
-    #("target_guid", json.nullable(reaction.target_guid, json.string)),
-  ])
 }
 
 fn parse_guid_parts(guid: String) -> #(String, Bool) {

@@ -7,6 +7,7 @@ import albedo_sdk/provider_order as order
 import albedo_sdk/provider_order/service
 import albedo_sdk/retrieval
 import albedo_sdk/settings
+import albedo_wire_router as router
 import gleam/http/request
 import gleam/http/response
 import gleam/list
@@ -14,8 +15,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import mist
-
-pub const collection = "/extensions/ask/attention"
 
 /// The user's order, in the `ask` section of extensions.json.
 fn preferred() -> order.Order(retrieval.Attender) {
@@ -55,22 +54,22 @@ fn first(
 
 pub fn dispatch(
   daemon: extension.Daemon,
-  path: List(String),
+  selected: Result(router.Route, router.Failure),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   let attenders =
     result.map(daemon.finders(), fn(finders) { finders.attenders })
-  service.dispatch(listing(), daemon.invalidate, attenders, path, req)
+  service.dispatch(listing(), daemon.invalidate, attenders, selected, req)
 }
 
 fn listing() -> service.Listing(retrieval.Attender) {
   service.Listing(
     order: preferred(),
-    collection:,
+    collection: router.ListAttentionProviders,
     label: fn(attender: retrieval.Attender) { attender.profile },
     summary: "the top profile picks the lines that answer a question; each one below is a fallback for when those above fail",
     empty_state: "no saved profile can score lines, so they are matched by words",
     kind: "attention",
-    change_operation: "changeAttentionProvider",
+    change: router.ChangeAttentionProvider,
   )
 }

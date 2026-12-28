@@ -171,7 +171,7 @@ func perfTurn(turn int, position *int64) []daemon.StreamEvent {
 	if turn%3 != 2 {
 		ms, ok := int64(120+turn%900), true
 		trace := &daemon.ToolTrace{Activities: []daemon.ToolActivity{
-			{Kind: "run", Target: "go -C cli test ./internal/tui -count=1", MS: &ms, OK: &ok},
+			{Kind: "run", Target: "go -C cli test ./internal/tui -count=1", Ms: &ms, Ok: &ok},
 			{Kind: "read", Target: "/Users/dawn/proj/albedo/cli/internal/tui/chat_view.go"},
 		}}
 		if turn%4 == 0 {

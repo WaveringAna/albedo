@@ -1,0 +1,271 @@
+openapi: 3.1.0
+info:
+  title: Model Context Protocol messages albedo's client sends and reads
+  version: '2026-07-28'
+  description: >-
+    JSON-RPC shapes of the 2025-11-25 and 2026-07-28 revisions, and only the
+    members Albedo writes or reads. A path is a method the client calls; a
+    webhook is a message a server sends, so its request body is decoded and its
+    response is encoded. A server may send members beyond these.
+paths:
+  /frames/notification:
+    post:
+      operationId: sendNotification
+      tags: [rpc]
+      description: >-
+        A request's frame is spliced by the client instead, so a tool's
+        arguments reach the wire as the model wrote them.
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationFrame' }
+      responses:
+        '204': { description: A notification has no answer. }
+  /server/discover:
+    post:
+      operationId: discover
+      tags: [protocol]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RequestParams' }
+      responses:
+        '200':
+          description: The versions a modern server speaks.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DiscoverResult' }
+        '400':
+          description: >-
+            The `data` of an UnsupportedProtocolVersionError, which names the
+            versions a modern server speaks.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UnsupportedVersion' }
+  /initialize:
+    post:
+      operationId: initialize
+      tags: [protocol]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InitializeParams' }
+      responses:
+        '200':
+          description: The version the server opened.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InitializeResult' }
+  /tools/list:
+    post:
+      operationId: listPage
+      tags: [protocol]
+      description: >-
+        Every paginated list takes these params. Its result names its items by
+        the list, so the client reads that one itself.
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PageParams' }
+      responses:
+        '204': { description: Read by the client. }
+webhooks:
+  message:
+    post:
+      operationId: receiveMessage
+      tags: [rpc]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Envelope' }
+      responses:
+        '200':
+          description: The client's answer to a server's request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResultFrame' }
+        '400':
+          description: The client's refusal of a server's request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorFrame' }
+  ping:
+    post:
+      operationId: ping
+      tags: [protocol]
+      responses:
+        '200':
+          description: Empty, but for the session the client works for.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PingResult' }
+  answer:
+    post:
+      operationId: receiveAnswer
+      tags: [rpc]
+      description: A message with an integer id and no method.
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResponseEnvelope' }
+      responses:
+        '204': { description: An answer has no answer. }
+components:
+  schemas:
+    # JSON-RPC 2.0.
+    Json:
+      description: JSON the caller already encoded.
+      x-gleam-encoded-json: true
+    RequestId:
+      anyOf: [{ type: integer }, { type: string }]
+    NotificationFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, method, params]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        method: { type: string }
+        params: { $ref: '#/components/schemas/Json' }
+    ResultFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, id, result]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        id: { $ref: '#/components/schemas/Json' }
+        result: { $ref: '#/components/schemas/Json' }
+    ErrorFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, id, error]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        id: { $ref: '#/components/schemas/Json' }
+        error: { $ref: '#/components/schemas/ErrorObject' }
+    ErrorObject:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+    Envelope:
+      description: What any message says before it is read as one kind.
+      type: object
+      properties:
+        method: { type: [string, 'null'] }
+        id:
+          anyOf:
+            - $ref: '#/components/schemas/RequestId'
+            - type: 'null'
+        params: {}
+    ResponseEnvelope:
+      type: object
+      properties:
+        error:
+          anyOf:
+            - $ref: '#/components/schemas/RpcError'
+            - type: 'null'
+        result: {}
+    RpcError:
+      type: object
+      required: [code]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        data: {}
+
+    # What the client sends. Members of `_meta` are written in this order.
+    RequestParams:
+      description: >-
+        The `_meta` of a request: on every 2026-07-28 request all of these, the
+        session and progress token when there is one; on an older revision's
+        only those two.
+      type: object
+      additionalProperties: false
+      properties:
+        _meta: { $ref: '#/components/schemas/RequestMeta' }
+    RequestMeta:
+      type: object
+      additionalProperties: false
+      required:
+        - io.modelcontextprotocol/protocolVersion
+        - io.modelcontextprotocol/clientInfo
+        - io.modelcontextprotocol/clientCapabilities
+      properties:
+        io.modelcontextprotocol/protocolVersion: { type: string }
+        io.modelcontextprotocol/clientInfo:
+          $ref: '#/components/schemas/Implementation'
+        io.modelcontextprotocol/clientCapabilities:
+          $ref: '#/components/schemas/ClientCapabilities'
+        sh.albedo/session: { $ref: '#/components/schemas/Session' }
+        progressToken: { type: integer }
+    PingResult:
+      type: object
+      additionalProperties: false
+      properties:
+        _meta: { $ref: '#/components/schemas/SessionMeta' }
+    SessionMeta:
+      description: The `_meta` of a message of no particular revision.
+      type: object
+      additionalProperties: false
+      properties:
+        sh.albedo/session: { $ref: '#/components/schemas/Session' }
+        progressToken: { type: integer }
+    Session:
+      description: The albedo session a client works for.
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: { type: string }
+        name: { type: string }
+    Implementation:
+      type: object
+      additionalProperties: false
+      required: [name, version]
+      properties:
+        name: { type: string, const: albedo }
+        version: { type: string, const: '1' }
+    ClientCapabilities:
+      type: object
+      additionalProperties: false
+      properties:
+        extensions:
+          description: Each extension the client understands, with no settings.
+          type: object
+          additionalProperties: { $ref: '#/components/schemas/NoSettings' }
+    NoSettings:
+      type: object
+      additionalProperties: false
+      properties: {}
+    InitializeParams:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, capabilities, clientInfo]
+      properties:
+        protocolVersion: { type: string }
+        capabilities: { $ref: '#/components/schemas/ClientCapabilities' }
+        clientInfo: { $ref: '#/components/schemas/Implementation' }
+    PageParams:
+      type: object
+      additionalProperties: false
+      properties:
+        cursor: { type: string }
+
+    # What the client reads.
+    DiscoverResult:
+      type: object
+      required: [supportedVersions]
+      properties:
+        supportedVersions: { type: array, items: { type: string } }
+    UnsupportedVersion:
+      type: object
+      required: [supported]
+      properties:
+        supported: { type: array, items: { type: string } }
+    InitializeResult:
+      type: object
+      required: [protocolVersion]
+      properties:
+        protocolVersion: { type: string }

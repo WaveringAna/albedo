@@ -4,9 +4,9 @@
 import albedo_sdk/client_api
 import albedo_sdk/http_api as api
 import albedo_sdk/provider_order as order
+import albedo_wire/common as wire
+import albedo_wire_router as router
 import gleam/bool
-import gleam/dynamic/decode
-import gleam/http.{Get, Post}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -20,31 +20,28 @@ import mist
 pub type Listing(provider) {
   Listing(
     order: order.Order(provider),
-    /// The path of the list. One provider's is below it, by name.
-    collection: String,
+    collection: router.Route,
     label: fn(provider) -> String,
     summary: String,
     empty_state: String,
     /// What the providers do, as the page's title and in refusals.
     kind: String,
-    /// The `operationId` of a change.
-    change_operation: String,
+    change: fn(String) -> router.Route,
   )
 }
 
-/// Answer a request whose path below the collection is `path`, telling the
-/// clients of a change through `invalidate`.
+/// Both lists use the same provider resources, actions and ordering rules.
 pub fn dispatch(
   listing: Listing(provider),
   invalidate: fn(List(String), List(String), Bool) -> Nil,
   providers: Result(List(provider), String),
-  path: List(String),
+  selected: Result(router.Route, router.Failure),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   use providers <- result.try(providers |> result.map_error(unavailable))
   let unsupported = "unsupported " <> listing.kind <> " method"
-  case req.method, path {
-    Get, [] -> {
+  case selected {
+    Ok(router.ListAttentionProviders) | Ok(router.ListWebSearchProviders) -> {
       use preference <- result.try(
         order.load(listing.order) |> result.map_error(unavailable),
       )
@@ -52,43 +49,51 @@ pub fn dispatch(
         actions(listing)
         |> result.map_error(api.Failure(500, "invalid_client_declaration", _)),
       )
-      api.reply(
-        200,
-        client_api.collection(client_api.Page(
+      let items =
+        resources(listing, order.ranked(listing.order, providers, preference))
+      let page =
+        client_api.page(
           title: listing.kind,
           summary: listing.summary,
           empty_state: listing.empty_state,
           glance: None,
           actions:,
-          rows: rows(
-            listing,
-            order.ranked(listing.order, providers, preference),
-          ),
-        )),
+          rows: list.map(items, row),
+        )
+      api.reply(
+        200,
+        wire.encode_ranked_provider_page(wire.RankedProviderPage(items, page)),
       )
     }
-    Post, [name] -> {
-      use change <- result.try(
-        api.body(req, ["change"], {
-          use change <- decode.field("change", decode.string)
-          change_decoder(change)
-        }),
-      )
+    Ok(router.ChangeAttentionProvider(name))
+    | Ok(router.ChangeWebSearchProvider(name)) -> {
+      use body <- result.try(api.schema_body(
+        req,
+        wire.ranked_provider_change_request_decoder(),
+      ))
+      let change = case body.change {
+        wire.RankedProviderChangeRequestChangeUp -> order.Up
+        wire.RankedProviderChangeRequestChangeDown -> order.Down
+        wire.RankedProviderChangeRequestChangeToggle -> order.Toggle
+      }
       use changed <- result.try(
         order.apply(listing.order, providers, name, change)
         |> result.map_error(change_failure(listing, _, name)),
       )
-      invalidate([listing.collection], [], True)
-      rows(listing, changed)
-      |> list.find(fn(row) { row.id == name })
-      |> result.map(fn(row) {
-        api.reply(200, json.object([#("resource", row.resource)]))
+      invalidate([router.path(listing.collection)], [], True)
+      resources(listing, changed)
+      |> list.find(fn(item) { item.value.name == name })
+      |> result.map(fn(item) {
+        api.reply(
+          200,
+          wire.encode_ranked_provider_change(wire.RankedProviderChange(item)),
+        )
       })
       |> result.replace_error(api.Failure(404, "not_found", name))
     }
-    _, [] -> Ok(api.method_not_allowed([Get], unsupported))
-    _, [_] -> Ok(api.method_not_allowed([Post], unsupported))
-    _, _ ->
+    Error(router.MethodNotAllowed(methods)) ->
+      Ok(api.allow(methods, unsupported))
+    _ ->
       Error(api.Failure(404, "not_found", listing.kind <> " resource not found"))
   }
 }
@@ -113,81 +118,88 @@ fn change_failure(
   }
 }
 
-fn change_decoder(change: String) -> decode.Decoder(order.Change) {
-  case change {
-    "up" -> decode.success(order.Up)
-    "down" -> decode.success(order.Down)
-    "toggle" -> decode.success(order.Toggle)
-    _ -> decode.failure(order.Toggle, "change")
-  }
-}
-
-fn rows(
+fn resources(
   listing: Listing(provider),
   ranked: List(order.Ranked(provider)),
-) -> List(client_api.PageRow) {
+) -> List(wire.RankedProviderResource) {
   use entry, index <- list.index_map(ranked)
   let name = listing.order.name(entry.provider)
-  let label = listing.label(entry.provider)
-  let position = int.to_string(index + 1)
-  let #(badge, tone) = case entry.on {
-    True -> #(position, "active")
-    False -> #("off", "muted")
-  }
+  let position = index + 1
   let etag =
-    [listing.order.section, name, position, bool.to_string(entry.on)]
+    [
+      listing.order.section,
+      name,
+      int.to_string(position),
+      bool.to_string(entry.on),
+    ]
     |> string.join("-")
-  client_api.PageRow(
-    id: name,
-    text: label,
+  wire.RankedProviderResource(
+    url: router.path(listing.change(name)),
+    etag: "\"" <> etag <> "\"",
+    value: wire.RankedProvider(
+      name,
+      listing.label(entry.provider),
+      position,
+      entry.on,
+    ),
+  )
+}
+
+fn row(item: wire.RankedProviderResource) -> wire.PageRow {
+  let #(badge, tone) = case item.value.enabled {
+    True -> #(int.to_string(item.value.position), wire.PageRowToneActive)
+    False -> #("off", wire.PageRowToneMuted)
+  }
+  wire.PageRow(
+    id: item.value.name,
+    text: item.value.label,
     badge: Some(badge),
     tone:,
     detail: None,
-    resource: json.object([
-      #("url", json.string(listing.collection <> "/" <> name)),
-      #("etag", json.string("\"" <> etag <> "\"")),
-      #(
-        "value",
-        json.object([
-          #("name", json.string(name)),
-          #("label", json.string(label)),
-          #("position", json.int(index + 1)),
-          #("enabled", json.bool(entry.on)),
-        ]),
-      ),
-    ]),
+    resource: wire.encode_ranked_provider_resource(item),
   )
 }
 
 fn actions(listing: Listing(provider)) -> Result(client_api.Actions, String) {
   client_api.actions([
-    change(listing, "up", "move up", "alt+up"),
-    change(listing, "down", "move down", "alt+down"),
-    change(listing, "toggle", "turn on or off", "ctrl+t"),
+    change(
+      listing,
+      wire.RankedProviderChangeRequestChangeUp,
+      "move up",
+      "alt+up",
+    ),
+    change(
+      listing,
+      wire.RankedProviderChangeRequestChangeDown,
+      "move down",
+      "alt+down",
+    ),
+    change(
+      listing,
+      wire.RankedProviderChangeRequestChangeToggle,
+      "turn on or off",
+      "ctrl+t",
+    ),
   ])
 }
 
 fn change(
   listing: Listing(provider),
-  id: String,
+  change: wire.RankedProviderChangeRequestChange,
   label: String,
   key: String,
 ) -> client_api.Action {
+  let id = wire.ranked_provider_change_request_change_to_string(change)
   client_api.Action(
-    id: id,
+    id:,
     label: label,
     keyboard_hint: key,
     confirmation: None,
     fields: [],
     operation: client_api.Operation(
-      ..client_api.operation_defaults(
-        listing.change_operation,
-        Post,
-        listing.collection <> "/{name}",
-        200,
-      ),
-      path: [#("name", client_api.Row("/resource/value/name"))],
-      body: [#("/change", client_api.Literal(json.string(id)))],
+      ..client_api.operation(router.operation(listing.change(""))),
+      path: [#("name", wire.BindingRow("/resource/value/name"))],
+      body: [#("/change", wire.BindingLiteral(json.string(id)))],
     ),
   )
 }

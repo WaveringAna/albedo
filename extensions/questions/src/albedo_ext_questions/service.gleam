@@ -7,12 +7,12 @@ import albedo_sdk/command
 import albedo_sdk/extension
 import albedo_sdk/http_api as api
 import albedo_sdk/page
-import gleam/dynamic/decode
-import gleam/http.{Get, Post}
+import albedo_wire/questions as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/http/request
 import gleam/http/response
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{None}
 import gleam/result
@@ -30,62 +30,52 @@ fn failure(error: ledger.Error) -> api.Failure {
   }
 }
 
-fn user_sets(
-  daemon: extension.Daemon,
-  session_id: String,
-  status: String,
-) -> Result(List(types.QuestionSet), api.Failure) {
-  case status {
-    "open" ->
-      ledger.list_open_user_sets(daemon.storage, session_id)
-      |> result.map_error(failure)
-    "all" ->
-      ledger.list_all_user_sets(daemon.storage, session_id)
-      |> result.map_error(failure)
-    _ -> Error(api.invalid("status must be 'open' or 'all'"))
-  }
-}
-
 pub fn dispatch(
   daemon: extension.Daemon,
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use query <- result.try(
-    api.parameters(req, case req.method, path {
-      Get, ["sessions", _] -> ["status"]
-      _, _ -> []
-    }),
-  )
-  case req.method, path {
-    Get, ["sessions", session_id] -> {
-      let status = list.key_find(query, "status") |> result.unwrap("open")
-      use sets <- result.try(user_sets(daemon, session_id, status))
+  let selected = api.route("questions", req.method, path)
+  use query <- result.try(case selected {
+    Ok(route) -> api.route_query(req, route)
+    Error(_) -> api.parameters(req, [])
+  })
+  case selected {
+    Ok(router.ListSessionQuestions(session_id)) -> {
+      use filter <- result.try(api.decode_query_fields(
+        query,
+        params.decode_list_session_questions_query,
+      ))
+      let read = case filter.status {
+        option.Some("all") -> ledger.list_all_user_sets
+        _ -> ledger.list_open_user_sets
+      }
+      use sets <- result.try(
+        read(daemon.storage, session_id) |> result.map_error(failure),
+      )
       Ok(api.reply(
         200,
-        json.object([#("sets", json.array(sets, types.set_to_json))]),
+        wire.encode_question_set_list(
+          wire.QuestionSetList(list.map(sets, types.wire_set)),
+        ),
       ))
     }
-    Get, ["sets", set_id] -> {
+    Ok(router.GetQuestionSet(set_id)) -> {
       use set <- result.try(
         ledger.get(daemon.storage, set_id) |> result.map_error(failure),
       )
       Ok(api.reply(200, types.set_to_json(set)))
     }
-    Post, ["sets", set_id, "answer"] -> {
-      use #(raw_answers, revision, via) <- result.try(
-        api.body(req, ["answers", "revision", "via"], {
-          use answers <- decode.field("answers", decode.dynamic)
-          use revision <- decode.optional_field("revision", 0, decode.int)
-          use via <- decode.optional_field("via", "", decode.string)
-          decode.success(#(answers, revision, via))
-        }),
-      )
+    Ok(router.AnswerQuestionSet(set_id)) -> {
+      use body <- result.try(api.schema_body(
+        req,
+        wire.question_answer_request_decoder(),
+      ))
       use existing <- result.try(
         ledger.get(daemon.storage, set_id) |> result.map_error(failure),
       )
       use normalized <- result.try(
-        types.normalize_answers(existing.questions, raw_answers)
+        types.normalize_answer_fields(existing.questions, body.answers)
         |> result.map_error(api.invalid),
       )
       use settled <- result.try(
@@ -94,29 +84,31 @@ pub fn dispatch(
           daemon.inbox,
           set_id,
           None,
-          revision,
+          option.unwrap(body.revision, 0),
           normalized,
-          via,
+          option.unwrap(body.via, ""),
         )
         |> result.map_error(failure),
       )
       notify(daemon, settled.session)
       Ok(api.reply(200, types.set_to_json(settled)))
     }
-    Post, ["sets", set_id, "start"] -> {
-      use #(index, note, via) <- result.try(
-        api.body(req, ["suggestion", "note", "via"], {
-          use index <- decode.field("suggestion", decode.int)
-          use note <- decode.optional_field("note", "", decode.string)
-          use via <- decode.optional_field("via", "", decode.string)
-          decode.success(#(index, note, via))
-        }),
-      )
+    Ok(router.StartSuggestion(set_id)) -> {
+      use body <- result.try(api.schema_body(
+        req,
+        wire.suggestion_start_request_decoder(),
+      ))
       use via <- result.try(
-        types.validate_via(via) |> result.map_error(api.invalid),
+        types.validate_via(option.unwrap(body.via, ""))
+        |> result.map_error(api.invalid),
       )
       use #(claimed, item, start) <- result.try(
-        ledger.claim_start(daemon.storage, set_id, index, note)
+        ledger.claim_start(
+          daemon.storage,
+          set_id,
+          body.suggestion,
+          option.unwrap(body.note, ""),
+        )
         |> result.map_error(failure),
       )
       notify(daemon, claimed.session)
@@ -126,7 +118,7 @@ pub fn dispatch(
           daemon.storage,
           daemon.inbox,
           set_id,
-          index,
+          body.suggestion,
           outcome,
           via,
         )
@@ -135,67 +127,49 @@ pub fn dispatch(
       notify(daemon, finished.session)
       Ok(api.reply(200, types.set_to_json(finished)))
     }
-    Post, ["sets", set_id, "reply"] -> {
-      use #(index, decline, note, via) <- result.try(
-        api.body(req, ["suggestion", "decline", "note", "via"], {
-          use index <- decode.field("suggestion", decode.int)
-          use decline <- decode.optional_field("decline", False, decode.bool)
-          use note <- decode.optional_field("note", "", decode.string)
-          use via <- decode.optional_field("via", "", decode.string)
-          decode.success(#(index, decline, note, via))
-        }),
-      )
+    Ok(router.ReplyToSuggestion(set_id)) -> {
+      use body <- result.try(api.schema_body(
+        req,
+        wire.suggestion_reply_request_decoder(),
+      ))
       use replied <- result.try(
         ledger.reply(
           daemon.storage,
           daemon.inbox,
           set_id,
-          index,
-          decline,
-          note,
-          via,
+          body.suggestion,
+          option.unwrap(body.decline, False),
+          option.unwrap(body.note, ""),
+          option.unwrap(body.via, ""),
         )
         |> result.map_error(failure),
       )
       notify(daemon, replied.session)
       Ok(api.reply(200, types.set_to_json(replied)))
     }
-    Post, ["sets", set_id, "dismiss"] -> {
-      use #(reason, revision, via) <- result.try(
-        api.body(req, ["reason", "revision", "via"], {
-          use reason <- decode.optional_field(
-            "reason",
-            "",
-            decode.optional(decode.string) |> decode.map(option.unwrap(_, "")),
-          )
-          use revision <- decode.optional_field("revision", 0, decode.int)
-          use via <- decode.optional_field("via", "", decode.string)
-          decode.success(#(reason, revision, via))
-        }),
-      )
+    Ok(router.DismissQuestionSet(set_id)) -> {
+      use body <- result.try(api.schema_body(
+        req,
+        wire.question_dismiss_request_decoder(),
+      ))
       use settled <- result.try(
         ledger.dismiss(
           daemon.storage,
           daemon.inbox,
           set_id,
           None,
-          revision,
-          reason,
-          via,
+          option.unwrap(body.revision, 0),
+          option.unwrap(option.flatten(body.reason), ""),
+          option.unwrap(body.via, ""),
         )
         |> result.map_error(failure),
       )
       notify(daemon, settled.session)
       Ok(api.reply(200, types.set_to_json(settled)))
     }
-    _, ["sessions", _] | _, ["sets", _] ->
-      Ok(api.method_not_allowed([Get], "unsupported questions method"))
-    _, ["sets", _, "answer"]
-    | _, ["sets", _, "dismiss"]
-    | _, ["sets", _, "start"]
-    | _, ["sets", _, "reply"]
-    -> Ok(api.method_not_allowed([Post], "unsupported questions method"))
-    _, _ -> Error(api.Failure(404, "not_found", "unknown questions endpoint"))
+    Error(router.MethodNotAllowed(methods)) ->
+      Ok(api.allow(methods, "unsupported questions method"))
+    _ -> Error(api.Failure(404, "not_found", "unknown questions endpoint"))
   }
 }
 

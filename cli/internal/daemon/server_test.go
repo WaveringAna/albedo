@@ -349,7 +349,7 @@ func TestRefreshGateCancellationAndSuccessfulAttachment(t *testing.T) {
 	if endpoint.Version != ProtocolVersion || endpoint.Build != "verified-build" || endpoint.Digest != "verified-digest" {
 		t.Fatalf("attachment trusted unverified discovery: %+v", endpoint)
 	}
-	if _, err := conn.binding().requestBytes(t.Context(), operation{Name: "read", Method: http.MethodGet, Path: "/read", Policy: readRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024}); err != nil {
+	if _, err := conn.binding().requestBytes(t.Context(), &operation{Name: "read", Method: http.MethodGet, Path: "/read", Policy: readRecovery}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -376,7 +376,7 @@ func TestOperationSurfacesRefreshFailureWithoutReplaying(t *testing.T) {
 				}
 				return ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port, Token: "new"}, nil
 			})
-			_, err := conn.binding().requestBytes(t.Context(), operation{Name: "change", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Policy: authRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+			_, err := conn.binding().requestBytes(t.Context(), &operation{Name: "change", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Policy: authRecovery})
 			if malformed {
 				if _, ok := errors.AsType[*ProtocolError](err); !ok {
 					t.Fatalf("server failure hidden: %v", err)
@@ -745,7 +745,7 @@ func TestHTTPFailuresRetainIdentity(t *testing.T) {
 			defer server.Close()
 			// This fixed peer has no discovery directory; authentication errors stay local.
 			conn := NewConnection(ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port}, nil)
-			_, requestErr := conn.binding().requestBytes(context.Background(), operation{Name: "read failure", Method: http.MethodGet, Path: "/failure", Policy: readRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+			_, requestErr := conn.binding().requestBytes(context.Background(), &operation{Name: "read failure", Method: http.MethodGet, Path: "/failure", Policy: readRecovery})
 			client := NewChatClient(conn, "session")
 			_, _, chatErr := client.GetSessionStatus(context.Background())
 			for _, err := range []error{requestErr, chatErr} {
@@ -791,7 +791,7 @@ func TestOperationUsesCapturedAddressAndToken(t *testing.T) {
 	conn.HTTPClient().Transport = transport
 	finished := make(chan error, 1)
 	go func() {
-		_, err := conn.binding().requestBytes(context.Background(), operation{Name: "submit", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Body: map[string]string{"text": "hello"}, Policy: authRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+		_, err := conn.binding().requestBytes(context.Background(), &operation{Name: "submit", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Body: map[string]string{"text": "hello"}, Policy: authRecovery})
 		finished <- err
 	}()
 	request := <-transport.entered
@@ -841,10 +841,10 @@ func TestPooledMutationAcknowledgementLossIsNotReplayed(t *testing.T) {
 			conn := NewConnection(ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port}, nil)
 			defer conn.HTTPClient().CloseIdleConnections()
 			op := operation{Name: "submit", Method: test.method, Path: "/sessions/s/inputs/i", Body: test.body, Policy: authRecovery}
-			if _, err := conn.binding().requestBytes(context.Background(), op, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024}); err != nil {
+			if _, err := conn.binding().requestBytes(context.Background(), &op); err != nil {
 				t.Fatal(err)
 			}
-			_, err := conn.binding().requestBytes(context.Background(), op, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+			_, err := conn.binding().requestBytes(context.Background(), &op)
 			if _, ok := errors.AsType[*UncertainOutcomeError](err); !ok {
 				t.Fatalf("lost response returned %v", err)
 			}
@@ -876,7 +876,7 @@ func TestConcurrentOperationsNeverMixConnectionSnapshots(t *testing.T) {
 	for range 4 {
 		readers.Go(func() {
 			for range 50 {
-				_, err := conn.binding().requestBytes(context.Background(), operation{Name: "read", Method: http.MethodGet, Path: "/server", Policy: readRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+				_, err := conn.binding().requestBytes(context.Background(), &operation{Name: "read", Method: http.MethodGet, Path: "/server", Policy: readRecovery})
 				if err != nil {
 					t.Error(err)
 				}
@@ -944,7 +944,7 @@ func TestMutationAuthRecoveryBudget(t *testing.T) {
 			}
 			conn := NewConnection(ConnectionSnapshot{Port: port, Token: "old", Version: ProtocolVersion}, rediscover)
 			defer conn.HTTPClient().CloseIdleConnections()
-			_, err := conn.binding().requestBytes(context.Background(), operation{Name: "mutate", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Policy: authRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+			_, err := conn.binding().requestBytes(context.Background(), &operation{Name: "mutate", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Policy: authRecovery})
 			if calls.Load() != test.expected {
 				t.Fatalf("got %d dispatches, expected %d", calls.Load(), test.expected)
 			}
@@ -991,11 +991,11 @@ func TestMalformedMutationAcknowledgementIsUncertain(t *testing.T) {
 	defer server.Close()
 	conn := NewConnection(ConnectionSnapshot{Port: server.Listener.Addr().(*net.TCPAddr).Port}, nil)
 	defer conn.HTTPClient().CloseIdleConnections()
-	err := executeMutation(context.Background(), conn, operation{Name: "interrupt session", Method: http.MethodPost, Path: "/sessions/s/interrupt", Body: struct{}{}, Policy: noRecovery}, []int{200}, func(body []byte, _ int) error { var result protocol.Interruption; return json.Unmarshal(body, &result) })
+	_, err := requestJSON[protocol.Interruption](context.Background(), conn, operation{Name: "interrupt session", Method: http.MethodPost, Path: "/sessions/s/interrupt", Body: struct{}{}, Policy: noRecovery})
 	if _, ok := errors.AsType[*UncertainOutcomeError](err); !ok {
 		t.Fatalf("invalid acknowledgement returned %v", err)
 	}
-	if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Fatalf("decode cause lost: %v", err)
 	}
 	if calls.Load() != 1 {
@@ -1048,15 +1048,15 @@ func TestOperationClosesResponsesAndBoundsReads(t *testing.T) {
 		success bool
 	}{
 		{name: "success", status: 200, content: "ok", success: true},
-		{name: "oversized success", status: 200, content: "123456"},
-		{name: "rejection", status: 403, content: `{"detail":"no"}`},
+		{name: "oversized success", status: 200, content: strings.Repeat("x", responseBytes+1)},
+		{name: "rejection", status: 403, content: strings.Repeat("x", errorResponseBytes+1)},
 		{name: "server failure", status: 503, content: "bad"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			body := &trackedResponseBody{Reader: strings.NewReader(test.content)}
 			conn := NewConnection(ConnectionSnapshot{Port: 12345}, nil)
 			conn.HTTPClient().Transport = responseTransport{response: &http.Response{StatusCode: test.status, Body: body, Header: make(http.Header)}}
-			_, err := conn.binding().requestBytes(context.Background(), operation{Name: "mutate", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Policy: authRecovery}, responseLimits{bodyBytes: 4, errorBytes: 4})
+			_, err := conn.binding().requestBytes(context.Background(), &operation{Name: "mutate", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Policy: authRecovery})
 			if !body.closed {
 				t.Fatal("operation leaked response body")
 			}
@@ -1085,7 +1085,7 @@ func TestMutationRedirectIsNotFollowed(t *testing.T) {
 	defer source.Close()
 	conn := NewConnection(ConnectionSnapshot{Port: source.Listener.Addr().(*net.TCPAddr).Port}, nil)
 	defer conn.HTTPClient().CloseIdleConnections()
-	_, err := conn.binding().requestBytes(context.Background(), operation{Name: "mutate", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Body: map[string]string{"text": "hello"}, Policy: authRecovery}, responseLimits{bodyBytes: 50 * 1024 * 1024, errorBytes: 64 * 1024})
+	_, err := conn.binding().requestBytes(context.Background(), &operation{Name: "mutate", Method: http.MethodPost, Path: "/sessions/s/inputs/i", Body: map[string]string{"text": "hello"}, Policy: authRecovery})
 	failure, ok := errors.AsType[*APIError](err)
 	if !ok || failure.StatusCode != http.StatusTemporaryRedirect || admissions.Load() != 0 {
 		t.Fatalf("redirect policy changed: %v admissions=%d", err, admissions.Load())

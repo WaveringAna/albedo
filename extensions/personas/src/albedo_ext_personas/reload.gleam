@@ -7,8 +7,8 @@ import albedo_ext_personas/parser
 import albedo_sdk/http_api as api
 import albedo_sdk/personas
 import albedo_sdk/storage as store
+import albedo_wire/personas as wire
 import gleam/bool
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -64,10 +64,7 @@ pub fn run(
       size
       + 4096
       + api.encoded_size(
-        json.object([
-          #("workspace", json.string(scope)),
-          #("path", json.string(path)),
-        ]),
+        wire.encode_persona_import(wire.PersonaImport(scope, path)),
       )
     })
   use <- bool.guard(

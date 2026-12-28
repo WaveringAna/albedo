@@ -34,17 +34,17 @@ pub fn json(
 }
 
 /// A buffered service authenticated with the daemon token and dispatched
-/// against declarative `http_api.Route` definitions.
+/// by generated OpenAPI route.
 pub fn routes(
   body_limit: Int,
-  build: fn(extension.Daemon) -> List(http_api.Route(extension.Daemon)),
+  routes: http_api.Routes(extension.Daemon),
 ) -> extension.Service {
   extension.Service(
     admission: fn(_, _) {
       extension.Admission(extension.DaemonToken, body_limit)
     },
     handle: fn(daemon, path, req, _live) {
-      http_api.dispatch(build(daemon), daemon, path, req)
+      http_api.dispatch(routes, daemon, path, req)
     },
   )
 }

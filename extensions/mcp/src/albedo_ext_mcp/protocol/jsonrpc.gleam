@@ -1,8 +1,9 @@
 //// JSON-RPC 2.0 as MCP uses it: the frames albedo sends, and what each
 //// message a server sends means. Params and results stay JSON text going out
 //// and decoded terms coming in, so a tool's arguments reach the wire as the
-//// model wrote them.
+//// model wrote them. The other frame shapes are `mcp_client.openapi.yaml`'s.
 
+import albedo_ext_mcp/generated/protocol/rpc
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
@@ -72,35 +73,20 @@ pub fn with_meta(params: String, meta: Json) -> String {
 }
 
 pub fn notification(method: String, params: Json) -> StringTree {
-  json.object([
-    #("jsonrpc", json.string("2.0")),
-    #("method", json.string(method)),
-    #("params", params),
-  ])
+  rpc.NotificationFrame(method:, params:)
+  |> rpc.encode_notification_frame
   |> json.to_string_tree
 }
 
 pub fn result(id: Id, value: Json) -> StringTree {
-  json.object([
-    #("jsonrpc", json.string("2.0")),
-    #("id", encode_id(id)),
-    #("result", value),
-  ])
+  rpc.ResultFrame(id: encode_id(id), result: value)
+  |> rpc.encode_result_frame
   |> json.to_string_tree
 }
 
 pub fn error(id: Id, code: Int, message: String) -> StringTree {
-  json.object([
-    #("jsonrpc", json.string("2.0")),
-    #("id", encode_id(id)),
-    #(
-      "error",
-      json.object([
-        #("code", json.int(code)),
-        #("message", json.string(message)),
-      ]),
-    ),
-  ])
+  rpc.ErrorFrame(id: encode_id(id), error: rpc.ErrorObject(code:, message:))
+  |> rpc.encode_error_frame
   |> json.to_string_tree
 }
 
@@ -133,51 +119,34 @@ pub fn decode(text: String) -> Result(List(Incoming), Nil) {
 }
 
 fn incoming() -> decode.Decoder(Option(Incoming)) {
-  use method <- decode.optional_field(
-    "method",
-    None,
-    decode.optional(decode.string),
-  )
-  use id <- decode.optional_field("id", None, decode.optional(id_decoder()))
-  case method, id {
-    Some(method), Some(id) -> decode.success(Some(Request(id, method)))
+  use envelope <- decode.then(rpc.envelope_decoder())
+  case option.flatten(envelope.method), option.flatten(envelope.id) {
+    Some(method), Some(rpc.RequestIdInt(id)) ->
+      decode.success(Some(Request(NumberId(id), method)))
+    Some(method), Some(rpc.RequestIdString(id)) ->
+      decode.success(Some(Request(TextId(id), method)))
     Some(method), None -> {
-      use params <- decode.optional_field(
-        "params",
-        dynamic.nil(),
-        decode.dynamic,
-      )
+      let params = option.unwrap(envelope.params, dynamic.nil())
       decode.success(Some(Notification(method, params)))
     }
-    None, Some(NumberId(id)) -> response(id)
+    None, Some(rpc.RequestIdInt(id)) -> response(id)
     None, _ -> decode.success(None)
   }
 }
 
 fn response(id: Int) -> decode.Decoder(Option(Incoming)) {
-  use rejection <- decode.optional_field(
-    "error",
-    None,
-    decode.optional(rejection()),
-  )
-  case rejection {
-    Some(rejection) -> decode.success(Some(Response(id, Error(rejection))))
-    None -> {
-      use value <- decode.field("result", decode.dynamic)
-      decode.success(Some(Response(id, Ok(value))))
+  use answer <- decode.then(rpc.response_envelope_decoder())
+  case option.flatten(answer.error), answer.result {
+    Some(error), _ -> {
+      let rejection =
+        Rejection(
+          error.code,
+          option.unwrap(error.message, ""),
+          option.unwrap(error.data, dynamic.nil()),
+        )
+      decode.success(Some(Response(id, Error(rejection))))
     }
+    None, Some(value) -> decode.success(Some(Response(id, Ok(value))))
+    None, None -> decode.failure(None, "a result or an error")
   }
-}
-
-fn rejection() -> decode.Decoder(Rejection) {
-  use code <- decode.field("code", decode.int)
-  use message <- decode.optional_field("message", "", decode.string)
-  use data <- decode.optional_field("data", dynamic.nil(), decode.dynamic)
-  decode.success(Rejection(code, message, data))
-}
-
-fn id_decoder() -> decode.Decoder(Id) {
-  decode.one_of(decode.int |> decode.map(NumberId), [
-    decode.string |> decode.map(TextId),
-  ])
 }

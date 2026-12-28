@@ -96,7 +96,7 @@ func (m *Model) acceptProfileName() (Model, tea.Cmd) {
 		m.Draft.AccountID = &m.SelectedAccount.ID
 		m.Draft.AccountIDs = nil
 		if m.SelectedAccount.Kind == "key" {
-			m.Draft.BaseURL = cmp.Or(deref(m.SelectedAccount.Endpoint), m.Draft.BaseURL)
+			m.Draft.BaseURL = cmp.Or(chrome.Text(m.SelectedAccount.Endpoint), m.Draft.BaseURL)
 		}
 		return *m, m.credentialChosen()
 	}

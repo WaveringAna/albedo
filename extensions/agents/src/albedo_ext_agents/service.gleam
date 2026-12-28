@@ -2,55 +2,50 @@
 //// that daemon authorized a handle call there and asks it here, through its
 //// relay. `act` is the call itself, shared with the tool.
 
+import albedo_bytes/term
 import albedo_sdk/extension
 import albedo_sdk/family
-import albedo_sdk/http_api
+import albedo_sdk/http_api as api
 import albedo_sdk/rpc
 import albedo_sdk/search
 import albedo_sdk/session_control as agents
 import albedo_sdk/storage
 import albedo_sdk/tool
+import albedo_wire/transfers as wire
+import albedo_wire_router as router
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/http.{Post}
-import gleam/http/request
-import gleam/http/response
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import mist
 
 /// `POST /sessions/{id}/{op}` with a handle call's own arguments.
-pub fn routes(
-  _daemon: extension.Daemon,
-) -> List(http_api.Route(extension.Daemon)) {
-  [
-    http_api.Route(
-      method: Post,
-      path: [http_api.Lit("sessions"), http_api.Param, http_api.Param],
-      representation: http_api.JsonRepresentation,
-      query: http_api.Query([]),
-      body: http_api.JsonBody,
-      handle: session_action,
-    ),
-  ]
-}
-
-fn session_action(
-  daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: http_api.Matched,
-) -> Result(response.Response(mist.ResponseData), http_api.Failure) {
-  case matched.params, matched.body {
-    [target, op], Some(args) ->
-      act(daemon.storage, daemon.control, "", target, op, args)
-      |> result.map(http_api.reply(200, _))
-      |> result.map_error(http_api.Failure(422, "agents_refused", _))
-    _, None -> Error(http_api.invalid("the body must be JSON"))
-    _, _ -> Error(http_api.Failure(404, "not_found", "no such agents route"))
-  }
+pub fn routes() -> api.Routes(extension.Daemon) {
+  api.Routes("agents", fn(daemon: extension.Daemon, _req, route, matched) {
+    case route {
+      router.RunMovedAgentCall(target, op) -> {
+        // The RPC owns each operation's arguments and returns its JSON result
+        // unchanged to both local and moved callers.
+        use args <- result.try(api.matched_schema(
+          matched,
+          wire.run_moved_agent_call_request_decoder(),
+        ))
+        act(
+          daemon.storage,
+          daemon.control,
+          "",
+          target,
+          op,
+          term.to_dynamic(args),
+        )
+        |> result.map(api.reply(200, _))
+        |> result.map_error(api.Failure(422, "agents_refused", _))
+      }
+      _ -> Error(api.not_found())
+    }
+  })
 }
 
 /// One handle call on `target` for `caller`, once authorized: here by
@@ -64,8 +59,8 @@ pub fn act(
   op: String,
   args: dynamic.Dynamic,
 ) -> Result(json.Json, String) {
-  case op {
-    "switch" -> {
+  case wire.run_moved_agent_call_parameter_op_from_string(op) {
+    Ok(wire.RunMovedAgentCallParameterOpSwitch) -> {
       use model <- result.try(text(args, "model"))
       use tier <- result.try(optional_text(args, "tier"))
       use #(model, pending) <- result.map(agents.switch(
@@ -80,14 +75,14 @@ pub fn act(
         #("pending", json.bool(pending)),
       ])
     }
-    "close" ->
+    Ok(wire.RunMovedAgentCallParameterOpClose) ->
       agents.close(control, target)
       |> result.replace(json.bool(True))
-    "cancel" -> {
+    Ok(wire.RunMovedAgentCallParameterOpCancel) -> {
       use tree <- result.try(tree_flag(args))
       stop_all(db, control, [target], tree)
     }
-    "messages" -> {
+    Ok(wire.RunMovedAgentCallParameterOpMessages) -> {
       use #(seq, through, offset, limit) <- result.try(rpc.args(
         args,
         ["id", "seq", "through", "offset", "limit"],
@@ -102,7 +97,7 @@ pub fn act(
       ))
       tool.transcript_read(db, target, seq, through, offset, limit)
     }
-    "search_messages" -> {
+    Ok(wire.RunMovedAgentCallParameterOpSearchMessages) -> {
       use #(pattern, limit, offset, after, before) <- result.try(rpc.args(
         args,
         ["id", "pattern", "limit", "offset", "after_seq", "before_seq"],
@@ -127,7 +122,7 @@ pub fn act(
         target == caller,
       )
     }
-    _ -> Error("unknown agents call " <> op)
+    Error(Nil) -> Error("unknown agents call " <> op)
   }
 }
 

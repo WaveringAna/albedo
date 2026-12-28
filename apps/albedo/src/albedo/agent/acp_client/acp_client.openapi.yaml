@@ -1,0 +1,640 @@
+openapi: 3.1.0
+info:
+  title: Agent Client Protocol v1 as albedo's client uses it
+  version: '1'
+  description: >-
+    The JSON-RPC shapes Albedo sends and the fields it reads. A path is a method
+    the client calls; a webhook is a message the agent sends, so its request
+    body is decoded and its response is encoded. An agent may send fields beyond
+    these.
+paths:
+  /frames/request:
+    post:
+      operationId: sendRequest
+      tags: [rpc]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RequestFrame' }
+      responses:
+        '200':
+          description: >-
+            The answer, read once a message with an integer id and no method
+            arrives.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResponseEnvelope' }
+  /frames/notification:
+    post:
+      operationId: sendNotification
+      tags: [rpc]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NotificationFrame' }
+      responses:
+        '204': { description: A notification has no answer. }
+  /initialize:
+    post:
+      operationId: initialize
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InitializeParams' }
+      responses:
+        '200':
+          description: What the agent says about itself.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InitializeResult' }
+  /authenticate:
+    post:
+      operationId: authenticate
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AuthenticateParams' }
+      responses:
+        '204': { description: The person signed in. }
+  /session/new:
+    post:
+      operationId: newSession
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionParams' }
+      responses:
+        '200':
+          description: The conversation and the settings it offers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OpenedResult' }
+  /session/resume:
+    post:
+      operationId: resumeSession
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionParams' }
+      responses:
+        '200':
+          description: The settings the kept conversation offers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OptionsResult' }
+  /session/prompt:
+    post:
+      operationId: prompt
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PromptParams' }
+      responses:
+        '200':
+          description: Why the turn stopped and what it used.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PromptResult' }
+  /_session/steering:
+    post:
+      operationId: steer
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PromptParams' }
+      responses:
+        '200':
+          description: Whether the words joined a running turn.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SteeringResult' }
+  /session/set_config_option:
+    post:
+      operationId: setConfigOption
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetOptionParams' }
+      responses:
+        '200':
+          description: The settings as they are now.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OptionsResult' }
+  /session/close:
+    post:
+      operationId: closeSession
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionRef' }
+      responses:
+        '204': { description: The agent freed the conversation. }
+  /session/cancel:
+    post:
+      operationId: cancel
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionRef' }
+      responses:
+        '204': { description: A notification has no answer. }
+webhooks:
+  message:
+    post:
+      operationId: receiveMessage
+      tags: [rpc]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Envelope' }
+      responses:
+        '200':
+          description: The client's answer to an agent's request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ResultFrame' }
+        '400':
+          description: The client's refusal of an agent's request.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorFrame' }
+  # `session/update` params name a `sessionId` and an `update` whose
+  # `sessionUpdate` picks one of these bodies; an unknown kind is kept by name,
+  # so the client dispatches. `config_option_update` is an `OptionsResult`.
+  chunkUpdate:
+    post:
+      operationId: chunkUpdate
+      tags: [acp]
+      description: '`agent_message_chunk` and `agent_thought_chunk`.'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContentChunk' }
+      responses:
+        '204': { description: A notification has no answer. }
+  toolCallUpdate:
+    post:
+      operationId: toolCallUpdate
+      tags: [acp]
+      description: '`tool_call` and `tool_call_update`.'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ToolCallFields' }
+      responses:
+        '204': { description: A notification has no answer. }
+  usageUpdate:
+    post:
+      operationId: usageUpdate
+      tags: [acp]
+      description: '`usage_update`.'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ContextUsage' }
+      responses:
+        '204': { description: A notification has no answer. }
+  sessionInfoUpdate:
+    post:
+      operationId: sessionInfoUpdate
+      tags: [acp]
+      description: '`session_info_update`.'
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SessionInfo' }
+      responses:
+        '204': { description: A notification has no answer. }
+  requestPermission:
+    post:
+      operationId: requestPermission
+      tags: [acp]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PermissionRequest' }
+      responses:
+        '200':
+          description: The option picked, or that the turn was cancelled.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PermissionAnswer' }
+components:
+  schemas:
+    # JSON-RPC 2.0, one message per line.
+    Json:
+      description: JSON the caller already encoded.
+      x-gleam-encoded-json: true
+    RequestId:
+      anyOf: [{ type: integer }, { type: string }]
+    RequestFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, id, method, params]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        id: { type: integer }
+        method: { type: string }
+        params: { $ref: '#/components/schemas/Json' }
+    NotificationFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, method, params]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        method: { type: string }
+        params: { $ref: '#/components/schemas/Json' }
+    ResultFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, id, result]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        id: { $ref: '#/components/schemas/Json' }
+        result: { $ref: '#/components/schemas/Json' }
+    ErrorFrame:
+      type: object
+      additionalProperties: false
+      required: [jsonrpc, id, error]
+      properties:
+        jsonrpc: { type: string, const: '2.0' }
+        id: { $ref: '#/components/schemas/Json' }
+        error: { $ref: '#/components/schemas/ErrorObject' }
+    ErrorObject:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+    Envelope:
+      description: What any line says before it is read as one kind of message.
+      type: object
+      properties:
+        method: { type: [string, 'null'] }
+        id:
+          anyOf:
+            - $ref: '#/components/schemas/RequestId'
+            - type: 'null'
+        params: {}
+    ResponseEnvelope:
+      type: object
+      properties:
+        error:
+          anyOf:
+            - $ref: '#/components/schemas/RpcError'
+            - type: 'null'
+        result: {}
+    RpcError:
+      type: object
+      required: [code]
+      properties:
+        code: { type: integer }
+        message: { type: string }
+        data: {}
+
+    # Requests the client sends.
+    InitializeParams:
+      type: object
+      additionalProperties: false
+      required: [protocolVersion, clientCapabilities, clientInfo]
+      properties:
+        protocolVersion: { type: integer }
+        clientCapabilities: { $ref: '#/components/schemas/ClientCapabilities' }
+        clientInfo: { $ref: '#/components/schemas/ClientInfo' }
+    ClientCapabilities:
+      type: object
+      additionalProperties: false
+      required: [fs, terminal]
+      properties:
+        fs: { $ref: '#/components/schemas/FileCapabilities' }
+        terminal: { type: boolean }
+    FileCapabilities:
+      type: object
+      additionalProperties: false
+      required: [readTextFile, writeTextFile]
+      properties:
+        readTextFile: { type: boolean }
+        writeTextFile: { type: boolean }
+    ClientInfo:
+      type: object
+      additionalProperties: false
+      required: [name, title, version]
+      properties:
+        name: { type: string, const: albedo }
+        title: { type: string, const: Albedo }
+        version: { type: string }
+    AuthenticateParams:
+      type: object
+      additionalProperties: false
+      required: [methodId]
+      properties:
+        methodId: { type: string }
+    SessionParams:
+      description: >-
+        `session/new` params, and `session/resume` params when `sessionId` names
+        the kept conversation.
+      type: object
+      additionalProperties: false
+      required: [cwd, mcpServers]
+      properties:
+        sessionId: { type: string }
+        cwd: { type: string }
+        mcpServers:
+          type: array
+          items: { $ref: '#/components/schemas/McpServerParams' }
+        _meta: { $ref: '#/components/schemas/SessionMeta' }
+    SessionMeta:
+      type: object
+      additionalProperties: false
+      required: [antigravity]
+      properties:
+        antigravity: { $ref: '#/components/schemas/AntigravityMeta' }
+    AntigravityMeta:
+      type: object
+      additionalProperties: false
+      required: [systemPrompt]
+      properties:
+        systemPrompt: { $ref: '#/components/schemas/SystemPromptAppend' }
+    SystemPromptAppend:
+      type: object
+      additionalProperties: false
+      required: [append]
+      properties:
+        append: { type: string }
+    McpServerParams:
+      type: object
+      additionalProperties: false
+      required: [type, name, url, headers]
+      properties:
+        type: { type: string, const: http }
+        name: { type: string }
+        url: { type: string }
+        headers:
+          type: array
+          items: { $ref: '#/components/schemas/HttpHeader' }
+    HttpHeader:
+      type: object
+      additionalProperties: false
+      required: [name, value]
+      properties:
+        name: { type: string }
+        value: { type: string }
+    PromptParams:
+      type: object
+      additionalProperties: false
+      required: [sessionId, prompt]
+      properties:
+        sessionId: { type: string }
+        prompt:
+          type: array
+          items: { $ref: '#/components/schemas/PromptBlock' }
+    PromptBlock:
+      oneOf:
+        - $ref: '#/components/schemas/TextBlock'
+        - $ref: '#/components/schemas/ImageBlock'
+        - $ref: '#/components/schemas/AudioBlock'
+        - $ref: '#/components/schemas/ResourceBlock'
+    TextBlock:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: { type: string, const: text }
+        text: { type: string }
+    ImageBlock:
+      type: object
+      additionalProperties: false
+      required: [type, mimeType, data]
+      properties:
+        type: { type: string, const: image }
+        mimeType: { type: string }
+        data: { type: string }
+    AudioBlock:
+      type: object
+      additionalProperties: false
+      required: [type, mimeType, data]
+      properties:
+        type: { type: string, const: audio }
+        mimeType: { type: string }
+        data: { type: string }
+    ResourceBlock:
+      type: object
+      additionalProperties: false
+      required: [type, resource]
+      properties:
+        type: { type: string, const: resource }
+        resource: { $ref: '#/components/schemas/BlobResource' }
+    BlobResource:
+      type: object
+      additionalProperties: false
+      required: [uri, mimeType, blob]
+      properties:
+        uri: { type: string }
+        mimeType: { type: string }
+        blob: { type: string }
+    SetOptionParams:
+      type: object
+      additionalProperties: false
+      required: [sessionId, configId, value]
+      properties:
+        sessionId: { type: string }
+        configId: { type: string }
+        value: { type: string }
+    SessionRef:
+      type: object
+      additionalProperties: false
+      required: [sessionId]
+      properties:
+        sessionId: { type: string }
+    PermissionAnswer:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome: { $ref: '#/components/schemas/PermissionOutcome' }
+    PermissionOutcome:
+      type: object
+      additionalProperties: false
+      required: [outcome]
+      properties:
+        outcome: { type: string }
+        optionId: { type: string }
+
+    # What the client reads. A property typed `{}` is read by the client,
+    # which takes any value an agent puts there.
+    InitializeResult:
+      type: object
+      required: [protocolVersion]
+      properties:
+        protocolVersion: { type: integer }
+        agentInfo: { $ref: '#/components/schemas/AgentInfo' }
+        agentCapabilities: { $ref: '#/components/schemas/AgentCapabilities' }
+        authMethods:
+          type: array
+          items: { $ref: '#/components/schemas/AuthMethod' }
+        _meta: { $ref: '#/components/schemas/AgentMeta' }
+    AgentInfo:
+      type: object
+      properties:
+        name: { type: string }
+        version: { type: string }
+    AgentCapabilities:
+      type: object
+      properties:
+        mcpCapabilities: { $ref: '#/components/schemas/McpSupport' }
+        _meta: { $ref: '#/components/schemas/CapabilityMeta' }
+        sessionCapabilities: { $ref: '#/components/schemas/SessionSupport' }
+        promptCapabilities: { $ref: '#/components/schemas/PromptSupport' }
+    McpSupport:
+      type: object
+      properties:
+        http: {}
+    CapabilityMeta:
+      type: object
+      properties:
+        antigravity: { $ref: '#/components/schemas/AntigravitySupport' }
+    AntigravitySupport:
+      type: object
+      properties:
+        systemPrompt: { $ref: '#/components/schemas/SystemPromptSupport' }
+    SystemPromptSupport:
+      type: object
+      properties:
+        append: {}
+    SessionSupport:
+      type: object
+      properties:
+        resume: {}
+        close: {}
+        fork: {}
+    PromptSupport:
+      type: object
+      properties:
+        image: {}
+        audio: {}
+        embeddedContext: {}
+    AuthMethod:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+    AgentMeta:
+      type: object
+      properties:
+        steering: { $ref: '#/components/schemas/SteeringSupport' }
+    SteeringSupport:
+      type: object
+      properties:
+        supported: {}
+    OpenedResult:
+      type: object
+      required: [sessionId]
+      properties:
+        sessionId: { type: string }
+        configOptions:
+          type: array
+          items: { $ref: '#/components/schemas/ConfigOption' }
+    OptionsResult:
+      type: object
+      properties:
+        configOptions:
+          type: array
+          items: { $ref: '#/components/schemas/ConfigOption' }
+    ConfigOption:
+      type: object
+      required: [id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        category: { type: string }
+        currentValue: { type: string }
+        options:
+          type: array
+          items: { $ref: '#/components/schemas/ConfigChoice' }
+    ConfigChoice:
+      type: object
+      required: [value]
+      properties:
+        value: { type: string }
+        name: { type: string }
+    SteeringResult:
+      type: object
+      properties:
+        outcome: { type: string }
+    PromptResult:
+      type: object
+      required: [stopReason]
+      properties:
+        stopReason: { type: string }
+        usage:
+          anyOf:
+            - $ref: '#/components/schemas/TokenUsage'
+            - type: 'null'
+    TokenUsage:
+      type: object
+      properties:
+        inputTokens: { type: integer }
+        outputTokens: { type: integer }
+        cachedReadTokens: { type: integer }
+        cachedWriteTokens: { type: integer }
+        thoughtTokens: { type: integer }
+    ContentChunk:
+      description:
+        A message or thought chunk, or one block of a tool call's content.
+      type: object
+      properties:
+        content: { $ref: '#/components/schemas/TextContent' }
+    TextContent:
+      type: object
+      properties:
+        text: { type: string }
+    ToolCallFields:
+      type: object
+      required: [toolCallId]
+      properties:
+        toolCallId: { type: string }
+        name: { type: [string, 'null'] }
+        title: { type: [string, 'null'] }
+        kind: { type: [string, 'null'] }
+        status: { type: [string, 'null'] }
+        rawInput: {}
+        rawOutput: {}
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/ContentChunk' }
+    ContextUsage:
+      type: object
+      properties:
+        used: { type: integer }
+        size: { type: integer }
+    SessionInfo:
+      type: object
+      properties:
+        title: { type: string }
+    PermissionRequest:
+      type: object
+      required: [sessionId, toolCall]
+      properties:
+        sessionId: { type: string }
+        toolCall: { $ref: '#/components/schemas/ToolCallFields' }
+        options:
+          type: array
+          items: { $ref: '#/components/schemas/PermissionChoice' }
+    PermissionChoice:
+      type: object
+      required: [optionId]
+      properties:
+        optionId: { type: string }
+        name: { type: string }
+        kind: { type: string }

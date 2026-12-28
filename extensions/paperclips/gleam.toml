@@ -16,6 +16,7 @@ mist = { path = "../../vendor/mist" }
 sqlight = ">= 1.2.0 and < 2.0.0"
 albedo_bytes = { path = "../../packages/albedo_bytes" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

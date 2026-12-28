@@ -6,7 +6,6 @@ import albedo_clock
 import albedo_ext_skills/generated/sql/loads_sql
 import albedo_sdk/skills/catalog
 import albedo_sdk/storage
-import gleam/json
 import gleam/list
 import gleam/option
 import gleam/result
@@ -58,15 +57,4 @@ pub fn list(
       )
     }),
   )
-}
-
-pub fn to_json(loaded: Loaded) -> json.Json {
-  json.object([
-    #("name", json.string(loaded.load.name)),
-    #("scope", json.string(catalog.scope_name(loaded.load.scope))),
-    #("source", json.string(loaded.load.source)),
-    #("count", json.int(loaded.count)),
-    #("first_loaded_at", json.int(loaded.first_at)),
-    #("last_loaded_at", json.int(loaded.last_at)),
-  ])
 }

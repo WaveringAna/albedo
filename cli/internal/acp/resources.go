@@ -35,11 +35,11 @@ type sessionResources struct {
 func (s *session) invalidateResources(event daemon.ResourceInvalidation) {
 	base := "/sessions/" + s.id
 	switch {
-	case event.Session && event.URL == base:
+	case event.Kind == "session" && event.URL == base:
 		s.refreshResources(titleResource)
-	case event.Catalog && event.URL == base+"/catalog":
+	case event.Kind == "catalog" && event.URL == base+"/catalog":
 		s.refreshResources(commandsResource)
-	case event.Extension && event.URL == base+"/acp-plan":
+	case event.Kind == "extension" && event.URL == base+"/acp-plan":
 		s.refreshResources(planResource)
 	}
 }
@@ -85,7 +85,7 @@ func (s *session) readResource(resource resourceMask) {
 	switch resource {
 	case titleResource:
 		var info daemon.Session
-		info, err = s.client.SessionInfo(ctx)
+		info, err = s.client.GetSession(ctx)
 		apply = func() { s.publishTitle(info.Title) }
 	case commandsResource:
 		var commands []daemon.SessionCommand

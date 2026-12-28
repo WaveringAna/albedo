@@ -34,7 +34,7 @@ func ReadFile(path string) (*daemon.ImageAttachment, error) {
 	}
 	if mime := clipType(data); mime != "" {
 		return &daemon.ImageAttachment{
-			MimeType: daemon.ImageMimeType(mime),
+			MimeType: mime,
 			Bytes:    len(data),
 			Data:     base64.StdEncoding.EncodeToString(data),
 		}, nil

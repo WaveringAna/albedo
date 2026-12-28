@@ -5,8 +5,12 @@ import albedo_sdk/client_api
 import albedo_sdk/extension
 import albedo_sdk/http_api as api
 import albedo_sdk/page
-import gleam/dynamic/decode
-import gleam/http.{Delete, Get, Patch, Post}
+import albedo_wire.{Clear, Keep, Set}
+import albedo_wire/common
+import albedo_wire/schedule as wire
+import albedo_wire_operations as ops
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -28,97 +32,49 @@ fn failure(error: ledger.Error) -> api.Failure {
   }
 }
 
-const max_int64 = 9_223_372_036_854_775_807
-
-fn identifier(text: String) -> Result(Int, api.Failure) {
-  case int.parse(text) {
-    Ok(id) if id > 0 && id <= max_int64 -> Ok(id)
-    _ -> Error(api.invalid("invalid schedule id"))
-  }
-}
-
-fn param_id(params: List(String)) -> Result(Int, api.Failure) {
-  case params {
-    [id] -> identifier(id)
-    _ -> Error(api.invalid("invalid schedule id"))
-  }
-}
-
-pub fn routes(_daemon: extension.Daemon) -> List(api.Route(extension.Daemon)) {
-  [
-    api.Route(
-      method: Get,
-      path: [api.Lit("jobs")],
-      representation: api.JsonRepresentation,
-      query: api.Query(["session_id", "limit", "next"]),
-      body: api.EmptyBody,
-      handle: list_jobs,
-    ),
-    api.Route(
-      method: Post,
-      path: [api.Lit("jobs")],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.JsonBody,
-      handle: create_job,
-    ),
-    api.Route(
-      method: Get,
-      path: [api.Lit("jobs"), api.Param],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.EmptyBody,
-      handle: get_job,
-    ),
-    api.Route(
-      method: Patch,
-      path: [api.Lit("jobs"), api.Param],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.JsonBody,
-      handle: patch_job,
-    ),
-    api.Route(
-      method: Delete,
-      path: [api.Lit("jobs"), api.Param],
-      representation: api.JsonRepresentation,
-      query: api.Query([]),
-      body: api.EmptyBody,
-      handle: delete_job,
-    ),
-  ]
+pub fn routes() -> api.Routes(extension.Daemon) {
+  api.Routes("schedule", fn(daemon, req, route, matched) {
+    case route {
+      router.ListSchedule -> list_jobs(daemon, matched)
+      router.CreateSchedule -> create_job(daemon, matched)
+      router.GetSchedule(id) -> get_job(daemon, id)
+      router.PatchSchedule(id) -> patch_job(daemon, id, req, matched)
+      router.DeleteSchedule(id) -> delete_job(daemon, id, req)
+      _ -> Error(api.not_found())
+    }
+  })
 }
 
 fn list_jobs(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  let query = matched.query
-  use session <- result.try(
-    list.key_find(query, "session_id")
-    |> result.replace_error(api.invalid("session_id is required")),
-  )
-  use limit <- result.try(api.limit_parameter(query, 50, 200))
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_list_schedule_query,
+  ))
+  let session = query.session_id
   let binding = "schedule:" <> session
-  use cursor <- result.try(api.page_cursor(daemon.home, query, binding))
-  use after <- result.try(case cursor {
-    None -> Ok(0)
-    Some(token) -> identifier(token)
-  })
+  use after <- result.try(
+    api.page_start(daemon.home, binding, query.next, api.resource_id(
+      _,
+      "schedule",
+    )),
+  )
   use items <- result.try(
-    ledger.page(daemon.storage, session, after, limit)
+    ledger.page(daemon.storage, session, after, query.limit)
     |> result.map_error(fn(message) { failure(ledger.Storage(message)) }),
   )
-  let supplied = list.length(items)
-  let encoded = api.bounded_items(items, 350_000, 0, resource)
-  let items = list.map(encoded, fn(item) { item.0 })
-  let next =
-    api.next_page(
+  use resources <- result.try(list.try_map(items, resource))
+  let #(items, encoded, next) =
+    api.resource_page(
+      resources,
+      query.limit,
       daemon.home,
       binding,
-      supplied == limit || list.length(items) < supplied,
-      list.last(items) |> result.map(fn(item) { int.to_string(item.id) }),
+      fn(item) { item },
+      wire.encode_schedule_resource,
+      fn(item) { item.value.id },
     )
   use client_page <- result.try(
     descriptor(encoded, session)
@@ -126,199 +82,169 @@ fn list_jobs(
   )
   Ok(api.reply(
     200,
-    json.object([
-      #("items", json.array(encoded, fn(item) { item.1 })),
-      #("next", next),
-      #("page", client_page),
-    ]),
+    wire.encode_schedule_page(wire.SchedulePage(
+      items:,
+      next:,
+      page: Some(client_page),
+      glance: None,
+    )),
   ))
 }
 
 fn create_job(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use raw <- result.try(option.to_result(
-    matched.body,
-    api.invalid("request body is required"),
+  use fields <- result.try(api.matched_schema(
+    matched,
+    wire.schedule_create_decoder(),
   ))
-  use fields <- result.try(
-    api.body_from(
-      raw,
-      ["session_id", "kind", "prompt", "delay_seconds", "every_seconds"],
-      {
-        use session <- decode.field("session_id", decode.string)
-        use kind <- decode.field("kind", decode.string)
-        use prompt <- decode.field("prompt", decode.string)
-        use delay <- decode.optional_field(
-          "delay_seconds",
-          None,
-          decode.optional(decode.int),
-        )
-        use every <- decode.optional_field(
-          "every_seconds",
-          None,
-          decode.optional(decode.int),
-        )
-        decode.success(#(session, kind, prompt, option.unwrap(delay, 0), every))
-      },
-    ),
-  )
-  use _ <- result.try(
-    ledger.validate(fields.1, fields.2, Some(fields.3), fields.4)
-    |> result.replace_error(api.invalid("invalid schedule candidate")),
-  )
   use item <- result.try(
     ledger.save(
       daemon.storage,
-      fields.0,
+      fields.session_id,
       None,
-      fields.1,
-      fields.2,
-      fields.3,
-      fields.4,
+      wire.schedule_job_kind_to_string(fields.kind),
+      fields.prompt,
+      option.unwrap(option.flatten(fields.delay_seconds), 0),
+      option.flatten(fields.every_seconds),
     )
     |> result.map_error(failure),
   )
-  Ok(api.created(url(item.id), change(daemon, item)))
+  use body <- result.map(change(daemon, item))
+  api.created(url(item.id), body)
 }
 
 fn get_job(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
-  matched: api.Matched,
+  id: String,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(param_id(matched.params))
+  use id <- result.try(api.resource_id(id, "schedule"))
   use item <- result.try(
     ledger.find(daemon.storage, id) |> result.map_error(failure),
   )
-  Ok(api.reply_with_etag(200, etag(item), value(item)))
+  use value <- result.map(value(item))
+  api.reply_with_etag(200, etag(item), wire.encode_schedule_job(value))
 }
 
 fn patch_job(
   daemon: extension.Daemon,
+  id: String,
   req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(param_id(matched.params))
+  use id <- result.try(api.resource_id(id, "schedule"))
   use current <- result.try(
     ledger.find(daemon.storage, id) |> result.map_error(failure),
   )
-  use _ <- result.try(api.require_match(req, etag(current)))
-  use raw <- result.try(option.to_result(
-    matched.body,
-    api.invalid("request body is required"),
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_patch_schedule_headers,
   ))
-  use fields <- result.try(
-    api.body_from(raw, ["kind", "prompt", "delay_seconds", "every_seconds"], {
-      use kind <- decode.optional_field("kind", current.kind, decode.string)
-      use prompt <- decode.optional_field(
-        "prompt",
-        current.prompt,
-        decode.string,
-      )
-      use delay <- decode.optional_field(
-        "delay_seconds",
-        None,
-        decode.optional(decode.int),
-      )
-      use every <- decode.optional_field(
-        "every_seconds",
-        current.every,
-        decode.optional(decode.int),
-      )
-      decode.success(#(kind, prompt, delay, every))
-    }),
-  )
-  use _ <- result.try(
-    ledger.validate(fields.0, fields.1, fields.2, fields.3)
-    |> result.replace_error(api.invalid("invalid schedule candidate")),
-  )
-  let next_at = case fields.2 {
-    None -> current.next_at
-    Some(delay) -> albedo_clock.system_seconds() + delay
+  use _ <- result.try(api.check_match(headers.if_match, etag(current)))
+  use fields <- result.try(api.matched_schema(
+    matched,
+    wire.schedule_patch_decoder(),
+  ))
+  let next_at = case fields.delay_seconds {
+    Keep | Clear -> current.next_at
+    Set(delay) -> albedo_clock.system_seconds() + delay
+  }
+  let every = case fields.every_seconds {
+    Keep -> current.every
+    Clear -> None
+    Set(seconds) -> Some(seconds)
   }
   use changed <- result.try(
     ledger.update_observed(
       daemon.storage,
       ledger_sql.JobRow(
         ..current,
-        kind: fields.0,
-        prompt: fields.1,
-        next_at: next_at,
-        every: fields.3,
+        kind: option.map(fields.kind, wire.schedule_job_kind_to_string)
+          |> option.unwrap(current.kind),
+        prompt: option.unwrap(fields.prompt, current.prompt),
+        next_at:,
+        every:,
       ),
     )
     |> result.map_error(failure),
   )
-  Ok(api.reply(200, change(daemon, changed)))
+  change(daemon, changed) |> result.map(api.reply(200, _))
 }
 
 fn delete_job(
   daemon: extension.Daemon,
+  id: String,
   req: request.Request(BitArray),
-  matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use id <- result.try(param_id(matched.params))
+  use id <- result.try(api.resource_id(id, "schedule"))
   use current <- result.try(
     ledger.find(daemon.storage, id) |> result.map_error(failure),
   )
-  use _ <- result.try(api.require_match(req, etag(current)))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_delete_schedule_headers,
+  ))
+  use _ <- result.try(api.check_match(headers.if_match, etag(current)))
   use _ <- result.try(
     ledger.delete_observed(daemon.storage, id, current.revision)
     |> result.map_error(failure),
   )
-  daemon.invalidate(
-    [url(id), resource_url(current.session, "")],
-    [current.session],
-    False,
-  )
-  Ok(api.reply(
-    200,
-    json.object([
-      #("id", json.string(int.to_string(id))),
-      #("notification", api.notification(api.NotRequested)),
-    ]),
-  ))
+  invalidate_job(daemon.invalidate, current.session, id)
+  Ok(api.deletion(int.to_string(id), api.NotRequested))
 }
 
 fn url(id: Int) -> String {
-  "/extensions/schedule/jobs/" <> int.to_string(id)
+  router.path(router.GetSchedule(int.to_string(id)))
+}
+
+pub fn invalidate_job(
+  invalidate: fn(List(String), List(String), Bool) -> Nil,
+  session: String,
+  id: Int,
+) -> Nil {
+  invalidate([url(id), resource_url(session, "")], [session], False)
 }
 
 fn etag(item: ledger.Job) -> String {
   api.revision_etag("schedule", item.id, item.revision)
 }
 
-fn value(item: ledger.Job) -> json.Json {
-  json.object([
-    #("id", json.string(int.to_string(item.id))),
-    #("session_id", json.string(item.session)),
-    #("kind", json.string(item.kind)),
-    #("prompt", json.string(item.prompt)),
-    #("next_at", json.string(albedo_clock.format_rfc3339(item.next_at * 1000))),
-    #("every_seconds", json.nullable(item.every, json.int)),
-    #("revision", json.string(int.to_string(item.revision))),
-    #("created_at", json.nullable(item.created_at, json.string)),
-    #("updated_at", json.nullable(item.updated_at, json.string)),
-  ])
-}
-
-fn resource(item: ledger.Job) -> json.Json {
-  api.resource(url(item.id), etag(item), value(item))
-}
-
-fn change(daemon: extension.Daemon, item: ledger.Job) -> json.Json {
-  daemon.invalidate(
-    [url(item.id), resource_url(item.session, "")],
-    [item.session],
-    False,
+fn value(item: ledger.Job) -> Result(wire.ScheduleJob, api.Failure) {
+  use kind <- result.map(
+    wire.schedule_job_kind_from_string(item.kind)
+    |> result.replace_error(
+      failure(ledger.Storage("invalid stored schedule kind")),
+    ),
   )
-  json.object([
-    #("resource", resource(item)),
-    #("notification", api.notification(api.NotRequested)),
-  ])
+  wire.ScheduleJob(
+    id: int.to_string(item.id),
+    session_id: item.session,
+    kind:,
+    prompt: item.prompt,
+    next_at: albedo_clock.format_rfc3339(item.next_at * 1000),
+    every_seconds: item.every,
+    revision: int.to_string(item.revision),
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  )
+}
+
+fn resource(item: ledger.Job) -> Result(wire.ScheduleResource, api.Failure) {
+  use value <- result.map(value(item))
+  wire.ScheduleResource(url(item.id), etag(item), value)
+}
+
+fn change(
+  daemon: extension.Daemon,
+  item: ledger.Job,
+) -> Result(json.Json, api.Failure) {
+  invalidate_job(daemon.invalidate, item.session, item.id)
+  use resource <- result.map(resource(item))
+  wire.encode_schedule_change(wire.ScheduleChange(
+    resource:,
+    notification: api.wire_notification(api.NotRequested),
+  ))
 }
 
 /// The session's next 12 jobs for the chat sidebar, soonest first, each led
@@ -347,7 +273,9 @@ pub fn sidebar(sidebar: extension.Sidebar) -> Result(page.Glance, String) {
 
 /// Canonical resource addressed by this extension sidebar.
 pub fn resource_url(session: String, _workspace: String) -> String {
-  "/extensions/schedule/jobs?session_id=" <> uri.percent_encode(session)
+  router.path(router.ListSchedule)
+  <> "?session_id="
+  <> uri.percent_encode(session)
 }
 
 /// Whole seconds in their largest whole unit, rounded down: 90 is `1m`.
@@ -361,39 +289,55 @@ fn span(seconds: Int) -> String {
 }
 
 fn descriptor(
-  items: List(#(ledger.Job, json.Json)),
+  items: List(#(wire.ScheduleResource, json.Json)),
   session: String,
-) -> Result(json.Json, String) {
+) -> Result(common.PageDescriptor, String) {
   use declared_actions <- result.try(client_api.actions(actions(session)))
-  Ok(
-    client_api.page(client_api.Page(
-      title: "schedule",
-      summary: int.to_string(list.length(items)) <> " jobs",
-      empty_state: "no scheduled prompts",
-      glance: None,
-      actions: declared_actions,
-      rows: list.map(items, fn(entry) {
-        let item = entry.0
-        client_api.PageRow(
-          id: int.to_string(item.id),
-          text: api.content_preview(item.prompt, 1000),
-          badge: Some(item.kind),
-          tone: "plain",
-          detail: None,
-          resource: entry.1,
-        )
-      }),
-    )),
-  )
+  Ok(client_api.page(
+    title: "schedule",
+    summary: int.to_string(list.length(items)) <> " jobs",
+    empty_state: "no scheduled prompts",
+    glance: None,
+    actions: declared_actions,
+    rows: list.map(items, fn(entry) {
+      let item = entry.0.value
+      common.PageRow(
+        id: item.id,
+        text: api.content_preview(item.prompt, 1000),
+        badge: Some(wire.schedule_job_kind_to_string(item.kind)),
+        tone: common.PageRowTonePlain,
+        detail: None,
+        resource: entry.1,
+      )
+    }),
+  ))
 }
 
 fn actions(session: String) -> List(client_api.Action) {
+  let kinds =
+    list.map(
+      [
+        wire.ScheduleJobKindOnce,
+        wire.ScheduleJobKindRecurring,
+        wire.ScheduleJobKindHeartbeat,
+      ],
+      wire.schedule_job_kind_to_string,
+    )
   let fields = [
-    client_api.choice_field("kind", True, ["once", "recurring", "heartbeat"]),
+    client_api.choice_field("kind", True, kinds),
     client_api.text_field("prompt", True),
     client_api.integer_field("delay_seconds", False),
     client_api.integer_field("every_seconds", False),
   ]
+  let body = client_api.form_body(list.map(fields, fn(field) { field.name }))
+  let path = [#("job_id", common.BindingRow("/resource/value/id"))]
+  let headers = [#("If-Match", common.BindingRow("/resource/etag"))]
+  let patch =
+    client_api.Operation(
+      ..client_api.operation(ops.op_patch_schedule),
+      path:,
+      headers:,
+    )
   [
     client_api.Action(
       id: "create",
@@ -402,20 +346,10 @@ fn actions(session: String) -> List(client_api.Action) {
       confirmation: None,
       fields: fields,
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "createSchedule",
-          Post,
-          "/extensions/schedule/jobs",
-          201,
-        ),
+        ..client_api.operation(ops.op_create_schedule),
         body: [
-          #("/session_id", client_api.Literal(json.string(session))),
-          ..client_api.form_body([
-            "kind",
-            "prompt",
-            "delay_seconds",
-            "every_seconds",
-          ])
+          #("/session_id", common.BindingLiteral(common.encode_id(session))),
+          ..body
         ],
       ),
     ),
@@ -425,40 +359,23 @@ fn actions(session: String) -> List(client_api.Action) {
       keyboard_hint: "ctrl+e",
       confirmation: None,
       fields: [
-        client_api.Field(
-          ..client_api.choice_field("kind", False, [
-            "once",
-            "recurring",
-            "heartbeat",
-          ]),
-          default_binding: Some(client_api.Row("/resource/value/kind")),
+        common.FormField(
+          ..client_api.choice_field("kind", False, kinds),
+          default_binding: Some(client_api.row_default("/resource/value/kind")),
         ),
-        client_api.Field(
+        common.FormField(
           ..client_api.text_field("prompt", False),
-          default_binding: Some(client_api.Row("/resource/value/prompt")),
+          default_binding: Some(client_api.row_default("/resource/value/prompt")),
         ),
         client_api.integer_field("delay_seconds", False),
-        client_api.Field(
+        common.FormField(
           ..client_api.integer_field("every_seconds", False),
-          default_binding: Some(client_api.Row("/resource/value/every_seconds")),
+          default_binding: Some(client_api.row_default(
+            "/resource/value/every_seconds",
+          )),
         ),
       ],
-      operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "patchSchedule",
-          Patch,
-          "/extensions/schedule/jobs/{job_id}",
-          200,
-        ),
-        path: [#("job_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
-        body: client_api.form_body([
-          "kind",
-          "prompt",
-          "delay_seconds",
-          "every_seconds",
-        ]),
-      ),
+      operation: client_api.Operation(..patch, body:),
     ),
     client_api.Action(
       id: "once",
@@ -468,21 +385,16 @@ fn actions(session: String) -> List(client_api.Action) {
       fields: [
         client_api.integer_field("delay_seconds", False),
       ],
-      operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "patchSchedule",
-          Patch,
-          "/extensions/schedule/jobs/{job_id}",
-          200,
+      operation: client_api.Operation(..patch, body: [
+        #(
+          "/kind",
+          common.BindingLiteral(wire.encode_schedule_job_kind(
+            wire.ScheduleJobKindOnce,
+          )),
         ),
-        path: [#("job_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
-        body: [
-          #("/kind", client_api.Literal(json.string("once"))),
-          #("/every_seconds", client_api.Literal(json.null())),
-          ..client_api.form_body(["delay_seconds"])
-        ],
-      ),
+        #("/every_seconds", common.BindingLiteral(json.null())),
+        ..client_api.form_body(["delay_seconds"])
+      ]),
     ),
     client_api.Action(
       id: "delete",
@@ -491,14 +403,9 @@ fn actions(session: String) -> List(client_api.Action) {
       confirmation: Some("Delete this scheduled prompt?"),
       fields: [],
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "deleteSchedule",
-          Delete,
-          "/extensions/schedule/jobs/{job_id}",
-          200,
-        ),
-        path: [#("job_id", client_api.Row("/resource/value/id"))],
-        headers: [#("If-Match", client_api.Row("/resource/etag"))],
+        ..client_api.operation(ops.op_delete_schedule),
+        path:,
+        headers:,
       ),
     ),
   ]

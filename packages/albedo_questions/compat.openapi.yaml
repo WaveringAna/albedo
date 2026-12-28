@@ -1,0 +1,145 @@
+openapi: 3.1.0
+info:
+  title: Albedo question input and storage formats
+  version: '1'
+  description: >-
+    Model input accepts shorthand and defaults. Ledger readers accept earlier
+    rows with missing fields. Current resource and ledger writes use Albedo's
+    main OpenAPI contract.
+paths: {}
+components:
+  schemas:
+    InputQuestions:
+      type: array
+      items: { $ref: '#/components/schemas/InputQuestion' }
+    InputQuestion:
+      type: object
+      required: [question]
+      properties:
+        id: &text { type: string }
+        label: *text
+        question: *text
+        options:
+          type: array
+          items: { $ref: '#/components/schemas/InputOption' }
+        multi: &boolean { type: boolean }
+        recommended: { $ref: '#/components/schemas/Recommendation' }
+        placeholder: *text
+    InputOption:
+      anyOf:
+        - $ref: '#/components/schemas/InputOptionObject'
+        - type: string
+    InputOptionObject:
+      type: object
+      required: [label]
+      properties:
+        label: *text
+        description: *text
+    Recommendation:
+      anyOf:
+        - &integers { type: array, items: { type: integer } }
+        - type: integer
+        - type: 'null'
+    InputSuggestions:
+      type: array
+      items: { $ref: '#/components/schemas/InputSuggestion' }
+    InputSuggestion:
+      type: object
+      required: [name, task, model]
+      properties:
+        name: *text
+        task: *text
+        model: *text
+        description: *text
+        effort: &nullable_text { type: [string, 'null'] }
+        tier: *nullable_text
+        role: *text
+        cwd: *text
+        worktree: *boolean
+    InputAnswers:
+      type: object
+      additionalProperties: {}
+    InputAnswer:
+      anyOf:
+        - type: string
+        - type: 'null'
+        - type: integer
+        - $ref: '#/components/schemas/InputSelections'
+        - $ref: '#/components/schemas/InputAnswerObject'
+    InputSelections:
+      type: array
+      items: { $ref: '#/components/schemas/InputSelection' }
+    InputSelection:
+      anyOf:
+        - type: string
+        - type: integer
+    InputAnswerObject:
+      type: object
+      properties:
+        selected: { $ref: '#/components/schemas/InputSelections' }
+        custom: *nullable_text
+        note: *nullable_text
+    StoredQuestions:
+      type: array
+      items: { $ref: '#/components/schemas/StoredQuestion' }
+    StoredQuestion:
+      type: object
+      required: [id, label, question]
+      properties:
+        id: *text
+        label: *text
+        question: *text
+        options:
+          type: array
+          items: { $ref: '#/components/schemas/StoredOption' }
+        multi: *boolean
+        recommended: *integers
+        placeholder: *text
+    StoredOption:
+      type: object
+      required: [label]
+      properties:
+        label: *text
+        description: *text
+        start: { $ref: '#/components/schemas/StoredStart' }
+    StoredStart:
+      type: object
+      required:
+        [
+          task,
+          model,
+          effort,
+          tier,
+          role,
+          cwd,
+          worktree,
+          state,
+          starting_at,
+          session_id,
+          error,
+          note,
+        ]
+      properties:
+        task: *text
+        model: *text
+        effort: *nullable_text
+        tier: *nullable_text
+        role: *text
+        cwd: *text
+        worktree: *boolean
+        state: *text
+        starting_at: { type: [integer, 'null'] }
+        session_id: *nullable_text
+        error: *text
+        note: *text
+    StoredAnswers:
+      type: object
+      additionalProperties: { $ref: '#/components/schemas/StoredAnswer' }
+    StoredAnswer:
+      type: object
+      properties:
+        selected: { type: array, items: { type: string } }
+        indices: *integers
+        custom: *text
+        skipped: *boolean
+        note: *text

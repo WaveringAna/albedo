@@ -6,6 +6,7 @@
 //// Cache read-modify-write is unlocked; concurrent saves can lose an entry.
 
 import albedo_ext_bedrock/converse_wire
+import albedo_ext_bedrock/generated/control
 import albedo_ext_bedrock/wire
 import albedo_file
 import albedo_http/buffered
@@ -156,15 +157,12 @@ fn ask(
   )
   use <- bool.guard(status != 200, Error(Nil))
   use text <- result.try(bit_array.to_string(body))
-  use arns <- result.try(
-    json.parse(
-      text,
-      decode.at(["models"], decode.list(decode.at(["modelArn"], decode.string))),
-    )
+  use profile <- result.try(
+    json.parse(text, control.inference_profile_response_decoder())
     |> result.replace_error(Nil),
   )
-  use first <- result.try(list.first(arns))
-  case arn(first) {
+  use first <- result.try(list.first(profile.models))
+  case arn(first.model_arn) {
     Ok(Arn(resource: "foundation-model", id:, ..)) -> Ok(id)
     _ -> Error(Nil)
   }

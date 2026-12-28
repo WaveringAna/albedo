@@ -404,7 +404,7 @@ func sampleQuestionSet(blocking bool) daemon.QuestionSet {
 				ID:          "auth",
 				Label:       "Auth",
 				Question:    "Which auth flow should we use for the CLI?",
-				Recommended: []int{0},
+				Recommended: []int64{0},
 				Options: []daemon.QuestionOption{
 					{Label: "Device code", Description: "Works headless over SSH; polls token endpoint"},
 					{Label: "Local callback", Description: "One-click browser redirect on localhost"},
@@ -416,7 +416,7 @@ func sampleQuestionSet(blocking bool) daemon.QuestionSet {
 				Label:       "Scopes",
 				Question:    "Which optional capabilities should this grant include?",
 				Multi:       true,
-				Recommended: []int{0, 1},
+				Recommended: []int64{0, 1},
 				Options: []daemon.QuestionOption{
 					{Label: "Read sessions", Description: "List and attach to existing sessions"},
 					{Label: "Manage webhooks", Description: "Create and rotate session webhooks"},
@@ -1254,8 +1254,8 @@ func TestCachedFrameMatchesFromScratch(t *testing.T) {
 	m.CopyStatus = "copied 12 rows"
 	check("copy status")
 	m.CopyStatus = ""
-	prompt, cached := 120000, 100000
-	m.Usage = &daemon.Usage{PromptTokens: &prompt, CachedPromptTokens: &cached, Model: "claude-opus-5-5"}
+	prompt, cached := int64(120000), int64(100000)
+	m.Usage = &daemon.Usage{PromptTokens: &prompt, CachedPromptTokens: &cached, Model: new("claude-opus-5-5")}
 	check("usage")
 
 	// verbose flags re-render transcript rows

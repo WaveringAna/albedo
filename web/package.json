@@ -7,11 +7,11 @@
     "dev:design": "vite --mode design",
     "build": "vite build",
     "build:design": "vite build --mode design",
-    "check": "node -e \"require('fs').rmSync('.svelte-check', {recursive: true, force: true})\" && svelte-check --tsgo --tsconfig ./tsconfig.json && ./node_modules/.bin/tsc -p tsconfig.check.json && node scripts/lint.mjs && vite build --mode design --logLevel error",
+    "check": "node scripts/apigen.mjs && node -e \"require('fs').rmSync('.svelte-check', {recursive: true, force: true})\" && svelte-check --tsgo --tsconfig ./tsconfig.json && ./node_modules/.bin/tsc -p tsconfig.check.json && node scripts/lint.mjs && vite build --mode design --logLevel error",
     "lint": "node scripts/lint.mjs",
     "preview": "vite preview",
     "generate": "node scripts/apigen.mjs && node scripts/icons.mjs",
-    "generate:check": "node scripts/apigen.mjs --check && node scripts/icons.mjs --check"
+    "generate:check": "node scripts/icons.mjs --check"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7.3.3",

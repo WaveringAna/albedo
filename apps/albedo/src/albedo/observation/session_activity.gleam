@@ -23,17 +23,6 @@ pub type Phase {
   Running
 }
 
-pub fn phase_name(phase: Phase) -> String {
-  case phase {
-    Idle -> "idle"
-    Preparing -> "preparing"
-    Interrupting -> "interrupting"
-    Compacting -> "compacting"
-    Generating -> "generating"
-    Running -> "running"
-  }
-}
-
 pub type Status {
   Status(
     phase: Phase,
@@ -54,17 +43,6 @@ pub type LineKind {
   ErrorLine
 }
 
-pub fn line_kind_name(kind: LineKind) -> String {
-  case kind {
-    AssistantLine -> "assistant"
-    ThinkingLine -> "thinking"
-    InputLine -> "input"
-    NoteLine -> "note"
-    ToolLine -> "tool"
-    ErrorLine -> "error"
-  }
-}
-
 pub type Line {
   Line(kind: LineKind, text: String)
 }
@@ -74,14 +52,6 @@ pub type InputSource {
   Chat
   Agent
   System
-}
-
-pub fn input_source_name(source: InputSource) -> String {
-  case source {
-    Chat -> "chat"
-    Agent -> "agent"
-    System -> "system"
-  }
 }
 
 pub type Input {

@@ -9,11 +9,10 @@ import albedo/runtime
 import albedo/session/registry
 import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/store
-import gleam/dynamic/decode
+import albedo_wire/transfers as wire
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
 import gleam/http/response
-import gleam/json
 import gleam/result
 import mist
 
@@ -32,22 +31,17 @@ pub fn admit(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use #(origin, host, letters) <- result.try(
-      sdk_http_api.body(req, ["origin", "host", "letters"], {
-        use origin <- decode.field("origin", decode.string)
-        use host <- decode.field("host", decode.string)
-        use letters <- decode.field(
-          "letters",
-          decode.list(forwarding.wire_decoder()),
-        )
-        decode.success(#(origin, host, letters))
-      }),
-    )
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.admit_forwarded_mail_request_decoder(),
+    ))
     use db <- result.try(ledger(registry))
-    let acks = forwarding.admit(db, origin, host, letters)
+    let acks = forwarding.admit(db, body.origin, body.host, body.letters)
     Ok(sdk_http_api.reply(
       200,
-      json.object([#("acks", json.array(acks, forwarding.ack_json))]),
+      wire.encode_admit_forwarded_mail_response200(
+        wire.AdmitForwardedMailResponse200(acks:),
+      ),
     ))
   })
 }
@@ -59,21 +53,18 @@ pub fn collect(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use #(origin, host, acks, wait) <- result.try(
-      sdk_http_api.body(req, ["origin", "host", "acks", "wait_ms"], {
-        use origin <- decode.field("origin", decode.string)
-        use host <- decode.field("host", decode.string)
-        use acks <- decode.field("acks", decode.list(forwarding.ack_decoder()))
-        use wait <- decode.field("wait_ms", decode.int)
-        decode.success(#(origin, host, acks, wait))
-      }),
-    )
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      forwarding.with_legacy_acks(wire.collect_forwarded_mail_request_decoder()),
+    ))
     use db <- result.try(ledger(registry))
-    forwarding.collect(db, origin, host, acks, wait)
+    forwarding.collect(db, body.origin, body.host, body.acks, body.wait_ms)
     |> result.map(fn(letters) {
       sdk_http_api.reply(
         200,
-        json.object([#("letters", forwarding.wires_json(letters))]),
+        wire.encode_collect_forwarded_mail_response200(
+          wire.CollectForwardedMailResponse200(letters:),
+        ),
       )
     })
     |> result.map_error(fn(reason) {

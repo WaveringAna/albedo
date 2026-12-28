@@ -7,15 +7,23 @@ import albedo_bytes/digest
 import albedo_bytes/ids
 import albedo_bytes/zlib
 import albedo_env/log
+import albedo_ext_proxy/request
 import albedo_model as types
 import albedo_model/replay
 import albedo_sdk/http_api as api
 import albedo_sdk/image
 import albedo_sdk/message_content as events
 import albedo_sdk/transcript
+import albedo_wire/proxy.{
+  type ProxyMessageContentListValueItem as Part,
+  ProxyMessageContentListValueItemImageUrl as ImageUrl,
+  ProxyMessageContentListValueItemInputAudio as InputAudio,
+  ProxyMessageContentListValueItemText as Text,
+} as wire
 import gleam/bit_array
 import gleam/bool
 import gleam/dict.{type Dict}
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
@@ -45,36 +53,14 @@ pub type Completion {
   )
 }
 
-pub opaque type Part {
-  Text(String)
-  ImageUrl(String)
-  InputAudio(format: AudioFormat, data: String)
-}
-
-/// The two containers Chat Completions `input_audio` names.
-type AudioFormat {
-  Wav
-  Mp3
-}
-
-pub opaque type Message {
-  Message(
-    role: String,
-    parts: List(Part),
-    calls: List(types.ToolCall),
-    call_id: String,
-    thinking: String,
-  )
-}
-
 pub fn parse(body: BitArray) -> Result(Completion, String) {
-  use fields <- result.try(
-    json.parse_bits(body, request_decoder())
+  use raw <- result.try(
+    json.parse_bits(body, decode.dynamic)
     |> result.map_error(fn(error) {
       "invalid chat completion request: " <> describe_json_error(error)
     }),
   )
-  from_fields(fields)
+  from_json(raw)
 }
 
 fn describe_json_error(error: json.DecodeError) -> String {
@@ -82,472 +68,254 @@ fn describe_json_error(error: json.DecodeError) -> String {
     json.UnexpectedEndOfInput -> "unexpected end of JSON"
     json.UnexpectedByte(_) -> "unexpected JSON byte"
     json.UnexpectedSequence(_) -> "unexpected JSON sequence"
-    json.UnableToDecode(errors) ->
-      errors
-      |> list.map(fn(err) {
-        let path = case err.path {
-          [] -> "$"
-          fields -> "$." <> string.join(fields, ".")
-        }
-        path <> ": expected " <> err.expected <> ", found " <> err.found
-      })
-      |> string.join("; ")
+    json.UnableToDecode(_) -> "invalid JSON"
   }
 }
 
-pub fn from_fields(
-  fields: #(
-    String,
-    List(Message),
-    List(types.Tool),
-    Bool,
-    Bool,
-    Option(Int),
-    types.Options,
-  ),
-) -> Result(Completion, String) {
-  let #(requested, messages, tools, stream, include_usage, limit, options) =
-    fields
-  use _ <- result.try(
-    case
-      list.length(tools) <= 200
-      && option.unwrap(limit, 1) > 0
-      && option.unwrap(limit, 1) <= 9_007_199_254_740_991
-    {
-      True -> Ok(Nil)
-      False -> Error("invalid tool count or token limit")
-    },
+pub fn from_json(raw: Dynamic) -> Result(Completion, String) {
+  use req <- result.try(
+    decode.run(raw, wire.proxy_completion_request_decoder())
+    |> result.map_error(invalid_fields(raw, _)),
   )
-  use _ <- result.try(validate_options(options))
-  let #(profile, model) = case string.split_once(requested, "/") {
-    Ok(#(profile, model)) -> #(profile, model)
-    Error(_) -> #(requested, "")
-  }
-  use #(instructions, history, seed) <- result.try(inputs(messages))
+  request.log_unknown("request", req.extra_properties)
+  use _ <- result.try(
+    request.nonblank("model", req.model)
+    |> result.replace_error("invalid request fields: model"),
+  )
+  use _ <- result.try(
+    request.token_limit(raw, "max_tokens", req.max_tokens)
+    |> result.replace_error("invalid request fields: max_tokens"),
+  )
+  use _ <- result.try(
+    request.token_limit(raw, "max_completion_tokens", req.max_completion_tokens)
+    |> result.replace_error("invalid request fields: max_completion_tokens"),
+  )
+  use tools <- result.try(
+    option.unwrap(req.tools, []) |> list.index_map(tool) |> result.all,
+  )
+  use _ <- result.try(
+    req.messages |> list.index_map(validate_message) |> result.all,
+  )
+  use options <- result.try(options(req))
+  let #(profile, model) = request.route(req.model)
+  use #(instructions, history, seed) <- result.try(inputs(req.messages))
+  let limit = option.or(req.max_completion_tokens, req.max_tokens)
+  let include_usage = option.then(req.stream_options, fn(o) { o.include_usage })
   Ok(Completion(
-    requested,
+    req.model,
     profile,
     model,
     types.Request(model, instructions, [], tools, limit, options),
     history,
-    stream,
-    include_usage,
+    option.unwrap(req.stream, False),
+    option.unwrap(include_usage, False),
     profile <> "\n" <> seed,
   ))
 }
 
-fn request_fields() -> List(String) {
-  [
-    "model",
-    "messages",
-    "tools",
-    "max_tokens",
-    "max_completion_tokens",
-    "temperature",
-    "top_p",
-    "stop",
-    "tool_choice",
-    "parallel_tool_calls",
-    "reasoning_effort",
-    "reasoning",
-    "response_format",
-    "stream",
-    "stream_options",
-  ]
-}
-
-pub fn request_decoder() -> decode.Decoder(
-  #(
-    String,
-    List(Message),
-    List(types.Tool),
-    Bool,
-    Bool,
-    Option(Int),
-    types.Options,
-  ),
-) {
-  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
-  let unknown =
-    dict.keys(fields)
-    |> list.filter(fn(name) { !list.contains(request_fields(), name) })
-  log_unknown_fields(unknown)
-  decode_request()
-}
-
-fn log_unknown_fields(fields: List(String)) -> Nil {
-  case fields {
-    [] -> Nil
-    _ ->
-      log.debug("proxy ignored request fields: " <> string.join(fields, ", "))
+fn invalid_fields(raw: Dynamic, errors: List(decode.DecodeError)) -> String {
+  case errors {
+    [decode.DecodeError(path: ["stop"], found: "List", ..)] ->
+      case decode.run(raw, decode.at(["stop"], decode.list(decode.string))) {
+        Ok(_) -> "invalid sampling options"
+        Error(_) -> "invalid request fields: stop"
+      }
+    [decode.DecodeError(path: ["tools"], found: "List", ..)] ->
+      "invalid tool count or token limit"
+    [decode.DecodeError(path: [field], found: found, ..)]
+      if { field == "temperature" || field == "top_p" }
+      && { found == "Int" || found == "Float" }
+    -> "invalid sampling options"
+    [
+      decode.DecodeError(
+        path: ["messages", index, "content"],
+        found: "List",
+        ..,
+      ),
+    ] ->
+      image_error(raw, index)
+      |> result.unwrap(
+        "invalid request fields: messages." <> index <> ".content",
+      )
+    _ -> {
+      let fields = list.map(errors, fn(error) { string.join(error.path, ".") })
+      "invalid request fields: " <> string.join(fields, ", ")
+    }
   }
 }
 
-fn decode_request() -> decode.Decoder(
-  #(
-    String,
-    List(Message),
-    List(types.Tool),
-    Bool,
-    Bool,
-    Option(Int),
-    types.Options,
-  ),
-) {
-  let tool =
-    api.object(["type", "function"], {
-      use _ <- decode.field("type", literal("function"))
-      decode.field(
-        "function",
-        api.object(["name", "description", "parameters", "strict"], {
-          use name <- decode.field("name", api.bounded_string(256, True))
-          use description <- decode.optional_field(
-            "description",
-            "",
-            decode.string,
-          )
-          use parameters <- decode.optional_field(
-            "parameters",
-            json.object([
-              #("type", json.string("object")),
-              #("properties", json.object([])),
-            ]),
-            decode.dynamic |> decode.map(types.encode_value),
-          )
-          use strict <- decode.optional_field("strict", False, decode.bool)
-          decode.success(types.Tool(name, description, parameters, strict))
-        }),
-        decode.success,
+// The generated content union reports the first alternative (String) when
+// an image URL fails its pattern. Recover the actionable data URL diagnostic
+// only for a rejected list, without weakening the decoder on the success path.
+fn image_error(raw: Dynamic, index: String) -> Result(String, Nil) {
+  use index <- result.try(int.parse(index))
+  use messages <- result.try(
+    decode.run(raw, decode.at(["messages"], decode.list(decode.dynamic)))
+    |> result.replace_error(Nil),
+  )
+  use message <- result.try(list.first(list.drop(messages, index)))
+  use parts <- result.try(
+    decode.run(message, decode.at(["content"], decode.list(decode.dynamic)))
+    |> result.replace_error(Nil),
+  )
+  list.find_map(parts, fn(part) {
+    case decode.run(part, wire.proxy_image_part_decoder()) {
+      Error([decode.DecodeError(expected: "request:ProxyImagePart", ..)]) ->
+        case decode.run(part, decode.at(["image_url", "url"], decode.string)) {
+          Ok(url) ->
+            case data_image(url) {
+              Error(reason) -> Ok(reason)
+              Ok(_) -> Error(Nil)
+            }
+          Error(_) -> Error(Nil)
+        }
+      _ -> Error(Nil)
+    }
+  })
+}
+
+fn tool(
+  tool: wire.ProxyToolDefinition,
+  index: Int,
+) -> Result(types.Tool, String) {
+  let function = tool.function
+  case string.trim(function.name) {
+    "" ->
+      Error(
+        "invalid request fields: tools."
+        <> int.to_string(index)
+        <> ".function.name",
       )
+    _ ->
+      Ok(request.tool(
+        function.name,
+        function.description,
+        function.parameters,
+        function.strict,
+      ))
+  }
+}
+
+fn options(req: wire.ProxyCompletionRequest) -> Result(types.Options, String) {
+  use direct <- result.try(request.effort(
+    req.reasoning_effort,
+    "reasoning_effort",
+  ))
+  use nested <- result.try(request.effort(
+    option.then(req.reasoning, fn(r) { r.effort }),
+    "reasoning.effort",
+  ))
+  use choice <- result.try(tool_choice(req.tool_choice))
+  let stop = case req.stop {
+    None -> []
+    Some(wire.ProxyCompletionRequestStopString(text)) -> [text]
+    Some(wire.ProxyCompletionRequestStopList(texts)) -> texts
+  }
+  let format =
+    option.map(req.response_format, fn(format) {
+      case format {
+        wire.ProxyCompletionRequestResponseFormatJsonObject -> types.JsonObject
+        wire.ProxyCompletionRequestResponseFormatJsonSchema(spec) ->
+          types.JsonSchema(
+            spec.name,
+            types.encode_value(spec.schema),
+            option.unwrap(spec.strict, False),
+          )
+      }
     })
-  use model <- decode.field("model", api.bounded_string(577, True))
-  use messages <- decode.field("messages", decode.list(message_decoder()))
-  use tools <- decode.optional_field("tools", [], decode.list(tool))
-  use stream <- decode.optional_field("stream", False, decode.bool)
-  use include_usage <- decode.optional_field(
-    "stream_options",
-    False,
-    api.object(
-      ["include_usage"],
-      decode.optional_field("include_usage", False, decode.bool, decode.success),
+  Ok(
+    types.Options(
+      ..types.defaults,
+      temperature: req.temperature,
+      top_p: req.top_p,
+      stop:,
+      tool_choice: choice,
+      parallel_tool_calls: req.parallel_tool_calls,
+      effort: option.or(direct, nested),
+      format:,
     ),
   )
-  use completion <- decode.optional_field(
-    "max_completion_tokens",
-    None,
-    token_limit() |> decode.map(Some),
-  )
-  use tokens <- decode.optional_field(
-    "max_tokens",
-    None,
-    token_limit() |> decode.map(Some),
-  )
-  use options <- decode.then(options_decoder())
-  decode.success(#(
-    model,
-    messages,
-    tools,
-    stream,
-    include_usage,
-    option.or(completion, tokens),
-    options,
-  ))
 }
 
-fn maybe(
-  name: String,
-  decoder: decode.Decoder(a),
-) -> decode.Decoder(Option(a)) {
-  decode.optional_field(name, None, decoder |> decode.map(Some), decode.success)
-}
-
-fn options_decoder() -> decode.Decoder(types.Options) {
-  let number =
-    decode.one_of(decode.float, [decode.int |> decode.map(int.to_float)])
-  let choice = tool_choice_decoder()
-  let format = {
-    use kind <- decode.field("type", decode.string)
-    case kind {
-      "json_object" ->
-        api.object(["type"], decode.success(Some(types.JsonObject)))
-      "json_schema" -> {
-        api.object(
-          ["type", "json_schema"],
-          decode.field(
-            "json_schema",
-            api.object(["name", "description", "schema", "strict"], {
-              use name <- decode.field("name", api.bounded_string(256, False))
-              use _ <- decode.optional_field("description", "", decode.string)
-              use schema <- decode.field(
-                "schema",
-                decode.dynamic |> decode.map(types.encode_value),
-              )
-              use strict <- decode.optional_field("strict", False, decode.bool)
-              decode.success(Some(types.JsonSchema(name, schema, strict)))
-            }),
-            decode.success,
-          ),
-        )
-      }
-      _ -> decode.failure(None, "supported response format")
-    }
-  }
-  use temperature <- decode.then(maybe("temperature", number))
-  use top_p <- decode.then(maybe("top_p", number))
-  use stop <- decode.optional_field(
-    "stop",
-    [],
-    decode.one_of(decode.list(decode.string), [
-      decode.string |> decode.map(fn(stop) { [stop] }),
-    ]),
-  )
-  use tool_choice <- decode.then(maybe("tool_choice", choice))
-  use parallel <- decode.then(maybe("parallel_tool_calls", decode.bool))
-  let effort_name = {
-    use name <- decode.then(api.bounded_string(100, False))
-    case types.parse_effort(name) {
-      Ok(effort) -> decode.success(effort)
-      Error(Nil) -> decode.failure(types.Medium, "reasoning effort")
-    }
-  }
-  use effort <- decode.then(maybe("reasoning_effort", effort_name))
-  use nested_effort <- decode.optional_field("reasoning", None, {
-    use _ <- decode.then(decode.dict(decode.string, decode.dynamic))
-    maybe("effort", effort_name)
-  })
-  use format <- decode.optional_field("response_format", None, format)
-  decode.success(types.Options(
-    temperature,
-    top_p,
-    stop,
-    tool_choice,
-    parallel,
-    option.or(effort, nested_effort),
-    None,
-    None,
-    format,
-    True,
-    True,
-    None,
-    0,
-    types.GeneralRequest,
-    None,
-  ))
-}
-
-fn tool_choice_decoder() -> decode.Decoder(types.ToolChoice) {
-  decode.one_of(
-    decode.string
-      |> decode.then(fn(choice) {
-        case choice {
-          "auto" -> decode.success(types.AutoTool)
-          "none" -> decode.success(types.NoTool)
-          "required" -> decode.success(types.AnyTool)
-          other -> decode.failure(types.AutoTool, "tool choice, got " <> other)
-        }
-      }),
-    [
-      api.object(["type", "function"], {
-        use _ <- decode.field("type", literal("function"))
-        decode.field(
-          "function",
-          api.object(
-            ["name"],
-            decode.field("name", api.bounded_string(256, True), decode.success),
-          ),
-          decode.success,
-        )
-      })
-      |> decode.map(types.NamedTool),
-    ],
-  )
-}
-
-fn message_decoder() -> decode.Decoder(Message) {
-  let part = part_decoder()
-  let content =
-    decode.one_of(decode.string |> decode.map(fn(text) { [Text(text)] }), [
-      decode.list(part),
-      decode.optional(decode.string) |> decode.map(fn(_) { [] }),
-    ])
-  let call =
-    api.object(["id", "type", "function"], {
-      use id <- decode.field("id", api.bounded_string(270_000, True))
-      use _ <- decode.field("type", literal("function"))
-      use fields <- decode.field(
-        "function",
-        api.object(["name", "arguments"], {
-          use name <- decode.field("name", api.bounded_string(256, True))
-          use arguments <- decode.field("arguments", decode.string)
-          decode.success(#(name, arguments))
+fn tool_choice(
+  choice: Option(wire.ProxyCompletionRequestToolChoice),
+) -> Result(Option(types.ToolChoice), String) {
+  case choice {
+    None -> Ok(None)
+    Some(wire.ProxyCompletionRequestToolChoiceString(value)) ->
+      Ok(
+        Some(case value {
+          wire.ProxyCompletionRequestToolChoiceStringValueAuto -> types.AutoTool
+          wire.ProxyCompletionRequestToolChoiceStringValueNone -> types.NoTool
+          wire.ProxyCompletionRequestToolChoiceStringValueRequired ->
+            types.AnyTool
         }),
       )
-      decode.success(types.ToolCall(id, fields.0, fields.1))
-    })
-  api.object(
-    [
-      "role",
-      "content",
-      "name",
-      "tool_call_id",
-      "tool_calls",
-      "reasoning_content",
-      "reasoning",
-      "refusal",
-    ],
-    {
-      use role <- decode.field(
-        "role",
-        enum_string(["system", "developer", "user", "assistant", "tool"]),
-      )
-      use parts <- decode.optional_field("content", [], content)
-      use _ <- decode.optional_field("name", "", api.bounded_string(256, False))
-      use calls <- decode.optional_field("tool_calls", [], decode.list(call))
-      use call_id <- decode.optional_field(
-        "tool_call_id",
-        "",
-        api.bounded_string(270_000, True),
-      )
-      use thinking <- decode.optional_field(
-        "reasoning_content",
-        None,
-        decode.optional(decode.string),
-      )
-      use reasoning <- decode.optional_field(
-        "reasoning",
-        None,
-        decode.optional(decode.string),
-      )
-      use _ <- decode.optional_field(
-        "refusal",
-        None,
-        decode.optional(decode.string),
-      )
-      let message =
-        Message(
-          role,
-          parts,
-          calls,
-          call_id,
-          option.unwrap(option.or(thinking, reasoning), ""),
-        )
-      validate_message(message)
-    },
-  )
-}
-
-fn part_decoder() -> decode.Decoder(Part) {
-  api.object(["type", "text", "image_url", "input_audio"], {
-    use kind <- decode.field("type", decode.string)
-    case kind {
-      "text" ->
-        api.object(
-          ["type", "text"],
-          decode.at(["text"], decode.string) |> decode.map(Text),
-        )
-      "image_url" -> {
-        api.object(
-          ["type", "image_url"],
-          decode.field(
-            "image_url",
-            api.object(["url", "detail"], {
-              use url <- decode.field("url", decode.string)
-              use _ <- decode.optional_field(
-                "detail",
-                "auto",
-                enum_string(["auto", "low", "high"]),
-              )
-              decode.success(ImageUrl(url))
-            }),
-            decode.success,
-          ),
-        )
+    Some(wire.ProxyCompletionRequestToolChoiceFunction(function)) ->
+      case string.trim(function.name) {
+        "" -> Error("invalid request fields: tool_choice.function.name")
+        _ -> Ok(Some(types.NamedTool(function.name)))
       }
-      "input_audio" ->
-        api.object(
-          ["type", "input_audio"],
-          decode.field(
-            "input_audio",
-            api.object(["data", "format"], {
-              use data <- decode.field("data", decode.string)
-              use format <- decode.field("format", audio_format())
-              decode.success(InputAudio(format, data))
-            }),
-            decode.success,
-          ),
-        )
-      other ->
-        decode.failure(
-          Text(""),
-          "text, image_url or input_audio part, got " <> other,
-        )
-    }
-  })
+  }
 }
 
-fn validate_message(message: Message) -> decode.Decoder(Message) {
-  let Message(role:, parts:, calls:, call_id:, ..) = message
+fn parts(message: wire.ProxyMessage) -> List(Part) {
+  case option.flatten(message.content) {
+    None -> []
+    Some(wire.ProxyMessageContentString(text)) -> [
+      Text(wire.ProxyTextPart(text)),
+    ]
+    Some(wire.ProxyMessageContentList(parts)) -> parts
+  }
+}
+
+fn validate_message(
+  message: wire.ProxyMessage,
+  index: Int,
+) -> Result(Nil, String) {
+  let calls = option.unwrap(message.tool_calls, [])
+  let path = "invalid request fields: messages." <> int.to_string(index)
   let has_media =
-    list.any(parts, fn(part) {
+    list.any(parts(message), fn(part) {
       case part {
-        ImageUrl(_) | InputAudio(..) -> True
+        ImageUrl(_) | InputAudio(_) -> True
         Text(_) -> False
       }
     })
-  case
-    list.length(calls) <= 200
-    && { !has_media || role == "user" }
-    && { calls == [] || role == "assistant" }
-    && { role != "tool" || call_id != "" }
-  {
-    True -> decode.success(message)
-    False -> decode.failure(message, "message fields appropriate for role")
-  }
-}
 
-fn literal(expected: String) -> decode.Decoder(String) {
-  enum_string([expected])
-}
-
-fn token_limit() -> decode.Decoder(Int) {
-  use value <- decode.then(decode.int)
-  case value > 0 && value <= 9_007_199_254_740_991 {
-    True -> decode.success(value)
-    False -> decode.failure(value, "positive token limit")
-  }
-}
-
-fn enum_string(values: List(String)) -> decode.Decoder(String) {
-  use value <- decode.then(decode.string)
-  case list.contains(values, value) {
-    True -> decode.success(value)
-    False -> decode.failure(value, "supported value")
-  }
-}
-
-fn validate_options(options: types.Options) -> Result(Nil, String) {
-  let valid_temperature = case options.temperature {
-    None -> True
-    Some(value) -> value >=. 0.0 && value <=. 2.0
-  }
-  let valid_top_p = case options.top_p {
-    None -> True
-    Some(value) -> value >=. 0.0 && value <=. 1.0
-  }
-  case valid_temperature && valid_top_p && list.length(options.stop) <= 4 {
-    True -> Ok(Nil)
-    False -> Error("invalid sampling options")
-  }
+  use <- bool.guard(
+    option.map(message.tool_call_id, string.trim) == Some(""),
+    Error(path <> ".tool_call_id"),
+  )
+  use <- bool.guard(
+    { has_media && message.role != wire.ProxyMessageRoleUser }
+      || { calls != [] && message.role != wire.ProxyMessageRoleAssistant }
+      || {
+      message.role == wire.ProxyMessageRoleTool && message.tool_call_id == None
+    },
+    Error(path),
+  )
+  calls
+  |> list.index_map(fn(call, i) {
+    let path = path <> ".tool_calls." <> int.to_string(i)
+    case string.trim(call.id), string.trim(call.function.name) {
+      "", _ -> Error(path <> ".id")
+      _, "" -> Error(path <> ".function.name")
+      _, _ -> Ok(Nil)
+    }
+  })
+  |> result.all
+  |> result.map(fn(_) { Nil })
 }
 
 /// Leading system and developer messages are the instructions. A later one
 /// stays where the client put it, as a note the model reads in order.
 fn inputs(
-  messages: List(Message),
+  messages: List(wire.ProxyMessage),
 ) -> Result(#(Option(String), List(Read), String), String) {
   let #(leading, rest) =
     list.split_while(messages, fn(message) { system(message.role) })
-  let instructions = case list.map(leading, fn(m) { text(m.parts) }) {
+  let instructions = case list.map(leading, fn(m) { text(parts(m)) }) {
     [] -> None
     texts -> Some(string.join(texts, "\n\n"))
   }
@@ -559,7 +327,7 @@ fn inputs(
   let seed =
     list.find_map(groups, fn(group) {
       case group {
-        #("user", read) -> seed(read)
+        #(wire.ProxyMessageRoleUser, read) -> seed(read)
         _ -> Error(Nil)
       }
     })
@@ -567,19 +335,38 @@ fn inputs(
   #(instructions, list.map(groups, fn(group) { group.1 }), seed)
 }
 
-fn system(role: String) -> Bool {
-  role == "system" || role == "developer"
+fn system(role: wire.ProxyMessageRole) -> Bool {
+  role == wire.ProxyMessageRoleSystem || role == wire.ProxyMessageRoleDeveloper
 }
 
-fn input(message: Message) -> Result(Read, String) {
-  let Message(role, parts, calls, call_id, thinking) = message
-  case role {
-    "user" -> user(parts) |> result.map(portable)
-    "system" | "developer" -> Ok(system_note(text(parts)))
-    "tool" ->
-      Ok(portable([types.ToolOutput(original(call_id), text(parts), [])]))
-    "assistant" -> assistant_read(text(parts), thinking, calls)
-    other -> Error("unsupported message role " <> other)
+fn input(message: wire.ProxyMessage) -> Result(Read, String) {
+  let parts = parts(message)
+  case message.role {
+    wire.ProxyMessageRoleUser -> user(parts) |> result.map(portable)
+    wire.ProxyMessageRoleSystem | wire.ProxyMessageRoleDeveloper ->
+      Ok(system_note(text(parts)))
+    wire.ProxyMessageRoleTool ->
+      Ok(
+        portable([
+          types.ToolOutput(
+            original(option.unwrap(message.tool_call_id, "")),
+            text(parts),
+            [],
+          ),
+        ]),
+      )
+    wire.ProxyMessageRoleAssistant -> {
+      let thinking =
+        option.or(
+          option.flatten(message.reasoning_content),
+          option.flatten(message.reasoning),
+        )
+      let calls =
+        list.map(option.unwrap(message.tool_calls, []), fn(call) {
+          types.ToolCall(call.id, call.function.name, call.function.arguments)
+        })
+      assistant_read(text(parts), option.unwrap(thinking, ""), calls)
+    }
   }
 }
 
@@ -848,8 +635,8 @@ fn user(parts: List(Part)) -> Result(List(types.Input), String) {
   use images <- result.map(
     list.filter_map(parts, fn(part) {
       case part {
-        ImageUrl(url) -> Ok(data_image(url))
-        InputAudio(format, data) -> Ok(audio_clip(format, data))
+        ImageUrl(part) -> Ok(data_image(part.image_url.url))
+        InputAudio(part) -> Ok(audio_clip(part.input_audio))
         Text(_) -> Error(Nil)
       }
     })
@@ -890,14 +677,17 @@ pub fn data_audio(url: String) -> Result(types.Image, String) {
 /// Chat Completions audio arrives inline as wav or mp3; the clip must be the
 /// type its `format` names, read from its own container.
 fn audio_clip(
-  format: AudioFormat,
-  data: String,
+  audio: wire.ProxyAudioPartInputAudio,
 ) -> Result(types.Image, String) {
-  let #(name, mime) = case format {
-    Wav -> #("wav", "audio/wav")
-    Mp3 -> #("mp3", "audio/mpeg")
+  let mime = case audio.format {
+    wire.ProxyAudioPartInputAudioFormatWav -> "audio/wav"
+    wire.ProxyAudioPartInputAudioFormatMp3 -> "audio/mpeg"
   }
-  clip_of(name, mime, data)
+  clip_of(
+    wire.proxy_audio_part_input_audio_format_to_string(audio.format),
+    mime,
+    audio.data,
+  )
 }
 
 fn clip_of(
@@ -912,19 +702,11 @@ fn clip_of(
   }
 }
 
-fn audio_format() -> decode.Decoder(AudioFormat) {
-  use name <- decode.then(enum_string(["wav", "mp3"]))
-  case name {
-    "wav" -> decode.success(Wav)
-    _ -> decode.success(Mp3)
-  }
-}
-
 /// OpenAI writes empty assistant content as JSON null, not "".
-fn content_json(content: String) -> Json {
+fn content_value(content: String) -> Option(String) {
   case content {
-    "" -> json.null()
-    _ -> json.string(content)
+    "" -> None
+    _ -> Some(content)
   }
 }
 
@@ -933,7 +715,12 @@ fn assistant(
   thinking: String,
   calls: List(types.ToolCall),
 ) -> Result(types.Input, String) {
-  replay.message(content_json(content), thinking, None, calls)
+  replay.message(
+    json.nullable(content_value(content), json.string),
+    thinking,
+    None,
+    calls,
+  )
   |> types.replay_from_json(types.ChatCompletions, _)
   |> result.map(types.Replay)
   |> result.replace_error("invalid assistant tool calls")
@@ -943,7 +730,7 @@ fn text(parts: List(Part)) -> String {
   parts
   |> list.filter_map(fn(part) {
     case part {
-      Text(text) -> Ok(text)
+      Text(part) -> Ok(part.text)
       ImageUrl(_) | InputAudio(..) -> Error(Nil)
     }
   })
@@ -994,36 +781,50 @@ pub fn completion(reply: Reply, turn: types.Turn) -> Json {
   let content = string.concat(list.map(turn.output, events.output_text))
   let thinking = string.concat(list.map(turn.output, events.thinking_text))
   let message =
-    [
-      #("role", json.string("assistant")),
-      #("content", content_json(content)),
-    ]
-    |> when(thinking != "", #("reasoning_content", json.string(thinking)))
-    |> when(turn.tool_calls != [], #(
-      "tool_calls",
-      json.array(turn.tool_calls, call_json(None, _)),
-    ))
-    |> list.append(refusal(turn.finish))
-  envelope(reply, "chat.completion", [
-    #(
-      "choices",
-      json.preprocessed_array([
-        json.object([
-          #("index", json.int(0)),
-          #("message", json.object(message)),
-          #("finish_reason", json.string(finish(turn.finish))),
-        ]),
-      ]),
-    ),
-    #("usage", json.nullable(turn.usage, usage)),
-  ])
+    wire.ProxyCompletionChoicesItemMessage(
+      content: content_value(content),
+      refusal: blocked_text(turn.finish),
+      reasoning_content: option.map(content_value(thinking), Some),
+      tool_calls: case turn.tool_calls {
+        [] -> None
+        calls ->
+          Some(
+            list.map(calls, fn(call) {
+              wire.ProxyToolCall(
+                call.id,
+                wire.ProxyToolCallFunction(call.name, call.arguments),
+              )
+            }),
+          )
+      },
+    )
+  wire.encode_proxy_completion(wire.ProxyCompletion(
+    id: reply.id,
+    created: reply.created,
+    model: reply.model,
+    choices: [wire.ProxyCompletionChoicesItem(0, message, finish(turn.finish))],
+    usage: option.map(turn.usage, usage),
+  ))
 }
+
+const empty_delta =
+  wire.ProxyChunkChoicesItemDelta(
+    role: None,
+    content: None,
+    refusal: None,
+    reasoning_content: None,
+    tool_calls: None,
+  )
 
 /// The chunk announcing the assistant's turn.
 pub fn opening(reply: Reply) -> Json {
   chunk(
     reply,
-    [#("role", json.string("assistant")), #("content", json.string(""))],
+    wire.ProxyChunkChoicesItemDelta(
+      ..empty_delta,
+      role: Some(wire.ProxyChunkChoicesItemDeltaRoleAssistant),
+      content: Some(""),
+    ),
     None,
   )
 }
@@ -1062,11 +863,22 @@ pub fn delta(
   case event {
     types.TextDelta(_, _, text) -> #(
       calls,
-      Some(chunk(reply, [#("content", json.string(text))], None)),
+      Some(chunk(
+        reply,
+        wire.ProxyChunkChoicesItemDelta(..empty_delta, content: Some(text)),
+        None,
+      )),
     )
     types.ThinkingDelta(text) -> #(
       calls,
-      Some(chunk(reply, [#("reasoning_content", json.string(text))], None)),
+      Some(chunk(
+        reply,
+        wire.ProxyChunkChoicesItemDelta(
+          ..empty_delta,
+          reasoning_content: Some(text),
+        ),
+        None,
+      )),
     )
     types.CallStarted(output_index, id, name) ->
       case dict.has_key(calls.sent, output_index) {
@@ -1082,7 +894,7 @@ pub fn delta(
             ),
             Some(
               tool_calls(reply, [
-                call_json(Some(index), types.ToolCall(id, name, "")),
+                call_delta(index, id, name, ""),
               ]),
             ),
           )
@@ -1099,7 +911,7 @@ pub fn delta(
               Sent(index, id, [text, ..arguments]),
             ),
           ),
-          Some(tool_calls(reply, [arguments_json(index, text)])),
+          Some(tool_calls(reply, [arguments_delta(index, text)])),
         )
         _ -> #(calls, None)
       }
@@ -1132,7 +944,7 @@ pub fn closing(
         Error(Nil) -> {
           let id = sent_id(calls, call.id)
           #(Calls(..calls, count: calls.count + 1), [
-            call_json(Some(calls.count), types.ToolCall(..call, id: id)),
+            call_delta(calls.count, id, call.name, call.arguments),
             ..fragments
           ])
         }
@@ -1142,25 +954,35 @@ pub fn closing(
     [] -> []
     fragments -> [tool_calls(reply, list.reverse(fragments))]
   }
-  let usage = case include_usage {
+  let refusal = case blocked_text(turn.finish) {
+    None -> []
+    Some(text) -> [
+      chunk(
+        reply,
+        wire.ProxyChunkChoicesItemDelta(..empty_delta, refusal: Some(text)),
+        None,
+      ),
+    ]
+  }
+  let metering = case include_usage {
     False -> []
     True -> [
-      envelope(reply, "chat.completion.chunk", [
-        #("choices", json.preprocessed_array([])),
-        #("usage", json.nullable(turn.usage, usage)),
-      ]),
+      wire.encode_proxy_chunk(wire.ProxyChunk(
+        id: reply.id,
+        created: reply.created,
+        model: reply.model,
+        choices: [],
+        usage: Some(option.map(turn.usage, usage)),
+      )),
     ]
   }
   #(
     calls,
     list.flatten([
       fragments,
-      case refusal(turn.finish) {
-        [] -> []
-        refusal -> [chunk(reply, refusal, None)]
-      },
-      [chunk(reply, [], Some(finish(turn.finish)))],
-      usage,
+      refusal,
+      [chunk(reply, empty_delta, Some(finish(turn.finish)))],
+      metering,
     ]),
   )
 }
@@ -1178,9 +1000,9 @@ pub fn carried_id(id: String, token: String) -> String {
   id <> marker <> token
 }
 
-fn remainder(sent: Sent, call: types.ToolCall) -> List(Json) {
+fn remainder(sent: Sent, call: types.ToolCall) -> List(wire.ProxyToolDelta) {
   case unsent(sent.id, string.concat(list.reverse(sent.arguments)), call) {
-    Some(rest) -> [arguments_json(sent.index, rest)]
+    Some(rest) -> [arguments_delta(sent.index, rest)]
     None -> []
   }
 }
@@ -1213,15 +1035,35 @@ pub fn unsent(
   }
 }
 
-fn tool_calls(reply: Reply, fragments: List(Json)) -> Json {
-  chunk(reply, [#("tool_calls", json.preprocessed_array(fragments))], None)
+fn tool_calls(reply: Reply, fragments: List(wire.ProxyToolDelta)) -> Json {
+  chunk(
+    reply,
+    wire.ProxyChunkChoicesItemDelta(..empty_delta, tool_calls: Some(fragments)),
+    None,
+  )
 }
 
-fn arguments_json(index: Int, text: String) -> Json {
-  json.object([
-    #("index", json.int(index)),
-    #("function", json.object([#("arguments", json.string(text))])),
-  ])
+fn call_delta(
+  index: Int,
+  id: String,
+  name: String,
+  arguments: String,
+) -> wire.ProxyToolDelta {
+  wire.ProxyToolDelta(
+    index:,
+    id: Some(id),
+    type_: Some(wire.ProxyToolDeltaTypeFunction),
+    function: Some(wire.ProxyToolDeltaFunction(Some(name), arguments)),
+  )
+}
+
+fn arguments_delta(index: Int, text: String) -> wire.ProxyToolDelta {
+  wire.ProxyToolDelta(
+    index:,
+    id: None,
+    type_: None,
+    function: Some(wire.ProxyToolDeltaFunction(None, text)),
+  )
 }
 
 /// Ok when the model takes the requested effort or none was named; otherwise
@@ -1252,74 +1094,37 @@ pub fn check_effort(
 }
 
 pub fn error(message: String) -> Json {
-  json.object([
-    #(
-      "error",
-      json.object([
-        #("message", json.string(api.scalar_prefix(message, 4096))),
-        #("type", json.string("albedo_proxy_error")),
-        #("code", json.null()),
-        #("param", json.null()),
-      ]),
+  wire.encode_proxy_error(wire.ProxyError(
+    type_: None,
+    error: wire.ProxyErrorError(
+      message: api.scalar_prefix(message, 4096),
+      type_: "albedo_proxy_error",
+      code: None,
+      param: None,
     ),
-  ])
-}
-
-fn envelope(
-  reply: Reply,
-  object: String,
-  fields: List(#(String, Json)),
-) -> Json {
-  json.object([
-    #("id", json.string(reply.id)),
-    #("object", json.string(object)),
-    #("created", json.int(reply.created)),
-    #("model", json.string(reply.model)),
-    ..fields
-  ])
+  ))
 }
 
 fn chunk(
   reply: Reply,
-  delta: List(#(String, Json)),
-  finish: Option(String),
+  delta: wire.ProxyChunkChoicesItemDelta,
+  finish: Option(wire.ProxyFinishReason),
 ) -> Json {
-  envelope(reply, "chat.completion.chunk", [
-    #(
-      "choices",
-      json.preprocessed_array([
-        json.object([
-          #("index", json.int(0)),
-          #("delta", json.object(delta)),
-          #("finish_reason", json.nullable(finish, json.string)),
-        ]),
-      ]),
-    ),
-  ])
+  wire.encode_proxy_chunk(wire.ProxyChunk(
+    id: reply.id,
+    created: reply.created,
+    model: reply.model,
+    choices: [wire.ProxyChunkChoicesItem(0, delta, finish)],
+    usage: None,
+  ))
 }
 
-fn call_json(index: Option(Int), call: types.ToolCall) -> Json {
-  case index {
-    Some(index) ->
-      json.object([#("index", json.int(index)), ..replay.tool_call_fields(call)])
-    None -> replay.tool_call(call)
-  }
-}
-
-fn finish(finish: types.Finish) -> String {
+fn finish(finish: types.Finish) -> wire.ProxyFinishReason {
   case finish {
-    types.Complete | types.OtherFinish(_) -> "stop"
-    types.ToolCalls -> "tool_calls"
-    types.LengthLimit -> "length"
-    types.ContentFiltered(..) -> "content_filter"
-  }
-}
-
-/// The `refusal` field of a blocked reply, when its provider said why.
-fn refusal(finish: types.Finish) -> List(#(String, Json)) {
-  case blocked_text(finish) {
-    Some(text) -> [#("refusal", json.string(text))]
-    None -> []
+    types.Complete | types.OtherFinish(_) -> wire.ProxyFinishReasonStop
+    types.ToolCalls -> wire.ProxyFinishReasonToolCalls
+    types.LengthLimit -> wire.ProxyFinishReasonLength
+    types.ContentFiltered(..) -> wire.ProxyFinishReasonContentFilter
   }
 }
 
@@ -1335,48 +1140,20 @@ pub fn blocked_text(finish: types.Finish) -> Option(String) {
   }
 }
 
-fn usage(usage: types.Usage) -> Json {
-  let types.Usage(
-    input_tokens: input,
-    output_tokens: output,
-    cached_input_tokens: cached,
-    reasoning_tokens: reasoning,
-    ..,
-  ) = usage
-  let fields = [
-    #("prompt_tokens", json.int(input)),
-    #("completion_tokens", json.int(output)),
-    #("total_tokens", json.int(input + output)),
-  ]
-  let fields = case cached {
-    None -> fields
-    Some(value) -> [
-      #(
-        "prompt_tokens_details",
-        json.object([#("cached_tokens", json.int(value))]),
-      ),
-      ..fields
-    ]
-  }
-  json.object(case reasoning {
-    None -> fields
-    Some(value) -> [
-      #(
-        "completion_tokens_details",
-        json.object([#("reasoning_tokens", json.int(value))]),
-      ),
-      ..fields
-    ]
-  })
-}
-
-fn when(
-  fields: List(#(String, Json)),
-  condition: Bool,
-  field: #(String, Json),
-) -> List(#(String, Json)) {
-  use <- bool.guard(when: !condition, return: fields)
-  list.append(fields, [field])
+fn usage(usage: types.Usage) -> wire.ProxyUsage {
+  wire.ProxyUsage(
+    prompt_tokens_details: option.map(
+      usage.cached_input_tokens,
+      wire.ProxyUsagePromptTokensDetails,
+    ),
+    completion_tokens_details: option.map(
+      usage.reasoning_tokens,
+      wire.ProxyUsageCompletionTokensDetails,
+    ),
+    prompt_tokens: usage.input_tokens,
+    completion_tokens: usage.output_tokens,
+    total_tokens: usage.input_tokens + usage.output_tokens,
+  )
 }
 
 pub fn id(seed: Int) -> String {

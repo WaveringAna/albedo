@@ -12,6 +12,7 @@ import albedo_ext_proxy/chat
 import albedo_ext_proxy/generated/sql/chains_sql
 import albedo_ext_proxy/responses
 import albedo_model as types
+import albedo_wire/proxy as wire
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -262,7 +263,7 @@ pub fn a_stored_reply_carries_its_id_once_test() -> Nil {
     let #(_, events) = responses.closing(stream, reply, turn)
     let assert Ok(last) = list.last(events)
     field(
-      decoded(last.data),
+      decoded(wire.encode_proxy_event(last)),
       ["response", "output"],
       decode.list(decode.optional_field(
         "encrypted_content",
@@ -287,13 +288,20 @@ pub fn the_proxy_refuses_what_it_cannot_carry_test() -> Nil {
       Error(_) -> True
     }
   }
-  assert refused(
-    "{\"model\":\"p/m\",\"input\":\"hi\",\"tools\":[{\"type\":\"web_search\"}]}",
-  )
+  let assert Ok(hosted) =
+    json.parse(
+      "{\"model\":\"p/m\",\"input\":\"hi\",\"tools\":[{\"type\":\"web_search\"}]}",
+      decode.dynamic,
+    )
+  let assert Error(reason) = responses.parse(hosted)
+  assert reason
+    == "invalid request fields: tools.0 (function tool: the proxy runs no hosted tools, got web_search)"
   assert refused(
     "{\"model\":\"p/m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"file_id\":\"file_1\"}]}]}",
   )
   assert refused("{\"model\":\"p/m\",\"input\":\"hi\",\"background\":true}")
+  assert refused("{\"model\":\"p\",\"max_output_tokens\":9007199254740992}")
+  assert refused("{\"model\":\"p\",\"previous_response_id\":\" \"}")
   assert !refused(
     "{\"model\":\"p/m\",\"input\":\"hi\",\"metadata\":{\"a\":\"b\"}}",
   )
@@ -365,14 +373,16 @@ pub fn a_stream_numbers_its_events_and_settles_what_it_streamed_test() -> Nil {
     )
   let #(_, settled) = responses.closing(stream, reply, turn)
   let events = list.flatten([opened, streamed, settled])
-  let decoded = list.map(events, fn(event) { decoded(event.data) })
+  let decoded =
+    list.map(events, fn(event) { decoded(wire.encode_proxy_event(event)) })
   // Every event is named for its type and numbered from 0 without gaps.
   list.index_map(list.zip(events, decoded), fn(pair, index) {
     let #(event, data) = pair
-    assert field(data, ["type"], decode.string) == event.name
+    assert field(data, ["type"], decode.string)
+      == wire.get_proxy_event_tag(event)
     assert field(data, ["sequence_number"], decode.int) == index
   })
-  let names = list.map(events, fn(event) { event.name })
+  let names = list.map(events, wire.get_proxy_event_tag)
   assert list.first(names) == Ok("response.created")
   assert list.last(names) == Ok("response.completed")
   // The final snapshot lists the items as they were streamed, by id.

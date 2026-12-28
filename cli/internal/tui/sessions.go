@@ -694,16 +694,16 @@ func (m *Workspace) afterChatStreamEvent(event ChatStreamEventMsg) tea.Cmd {
 			m.afterReset = ""
 		}
 	}
-	if !event.Event.Replayed && event.Event.Invalidation != nil {
-		if event.Event.Invalidation.Catalog {
+	if changed := event.Event.Invalidation; !event.Event.Replayed && changed != nil {
+		if changed.Kind == "catalog" {
 			m.CatalogGen++
 			cmd = tea.Batch(cmd, m.loadCommandCatalogCmd(m.CatalogGen))
 		}
-		if event.Event.Invalidation.Settings {
+		if changed.Kind == "settings" {
 			cmd = tea.Batch(cmd, m.refreshSettingsCmd())
 		}
 		// The configuration resource is what a change is conditional on.
-		if event.Event.Invalidation.Settings || event.Event.Invalidation.Session {
+		if changed.Kind == "settings" || changed.Kind == "session" {
 			cmd = tea.Batch(cmd, m.refreshSessionFactsCmd())
 		}
 	}
@@ -781,7 +781,7 @@ func (m *Workspace) handleCD(msg tea.Msg) (tea.Cmd, bool) {
 
 func (m *Workspace) movedAway(move transfer.Arrival) tea.Cmd {
 	host, _ := daemon.SplitLocation(move.Target)
-	m.markMove(move.Session, &daemon.SessionMoved{Host: move.Host, Workspace: move.Target, TransferID: move.Transfer, At: time.Now()}, nil)
+	m.markMove(move.Session, &daemon.SessionMoved{Host: move.Host, Workspace: move.Target, TransferID: move.Transfer, At: time.Now().UTC().Format(time.RFC3339Nano)}, nil)
 	draft := m.Chat.currentDraft().text
 	if draft == "" && move.Retry != nil {
 		draft = move.Retry.Prompt

@@ -1,147 +1,141 @@
 # albedo_wire
 
-`albedo_wire` holds Gleam types and directional JSON codecs for every
-operation-referenced component schema in
-[`docs/openapi.yaml`](../../docs/openapi.yaml): response schemas get encoders,
-request and parameter schemas get decoders, and schemas used in both get both.
-The daemon's HTTP handlers build these records and encode them, so the shape of
-a response comes from the contract instead of hand-written `json.object` calls.
+[gleam-openapi](https://tangled.org/albedo.sh/gleam-openapi) generates this
+package's Gleam sources from [Albedo's contract](../../docs/openapi.yaml). The
+daemon, [SDK](../albedo_sdk/gleam.toml) and
+[extension services](../../robot-docs/plugins.md#http-services) use the
+checked-in sources. Rust builds the generator. The generated package runs with
+the Gleam dependencies in [gleam.toml](gleam.toml).
 
-[`cli/tools/apigen`](../../cli/tools/apigen/README.md) generates every module
-under `src/albedo_wire/`. Do not edit those modules. Change the contract or the
-generator, then regenerate from the repository root:
+## Generate and check
+
+Run the following from the repository root. Use the first two commands after
+editing the contract so the Go client, shared digest, Gleam package and web
+client change together.
 
 ```sh
-go -C cli/tools/apigen run .
+nix develop
+go -C cli generate ./internal/daemon
+npm --prefix web run generate
+test/quick.sh api-generated web-generated
+test/packages.sh test albedo_wire
+./test.sh contracts
 ```
 
-The generator runs `gleam format`, so `gleam` must be on `PATH`. Use
-`nix develop` to get it. `go -C cli/tools/apigen run . -check`, which
-`test/quick.sh api-generated` runs, fails when a checked-in module differs from
-what the generator would write, and when a module the generator no longer writes
-is still present.
+For Gleam alone, run `packages/albedo_wire/generate.sh`. Add `--check` to detect
+missing, changed or obsolete generated files without rewriting them.
+[The script](generate.sh) generates server-mode codecs (`--mode server`), omits
+per-operation HTTP wrappers (`--omit-operation-helpers`), omits unused checked
+encoders, response catalog entries, and runtime modules
+(`--omit-checked-encoders`, `--omit-response-catalog`,
+`--slim-server-operations`, `--omit-unused-runtime`), and emits typed query and
+header decoders in [`albedo_wire_params.gleam`](src/albedo_wire_params.gleam).
+Stored responses, patch re-encoders, and outbound daemon-to-daemon relay
+operations opt into extra codec directions and response metadata via
+`x-gleam-codec: both`, `x-gleam-checked-encode: true`, and
+`x-gleam-client: true` in `docs/openapi.yaml`.
 
-## Hand-written code
+The generator owns all of [src/](src/), including the validation runtime and
+HTTP helpers. `--sources-only` leaves the workspace manifest and tests here
+under Albedo's control. Keep generated files in the change and edit the contract
+or generator to fix them. The [lint profiles](../../robot-docs/gleam-lint.md)
+exclude generated sources and still check this package's tests.
 
-Only [`src/albedo_wire.gleam`](src/albedo_wire.gleam) is hand-written. It holds:
+## Route and send requests
 
-- `Patch(a)`, the tri-state field of a PATCH body: `Keep` (absent), `Clear`
-  (null), or `Set(a)`.
-- the object builders the encoders call: `object`, `required`, `optional`, and
-  `patch`. `optional` leaves an absent value out of the object, and `patch`
-  writes `Clear` as null.
-- the bounded decoders the generated decoders call, such as `text`, `integer`,
-  `list_of`, `closed`, `constant_string`, `tag`, and `null`.
+Pass the HTTP method and the server's path segments to
+[`router.route`](src/albedo_wire_router.gleam). Match the returned constructor
+to get the captured path fields. Keep decoding with the field's owner so an
+encoded slash stays in one segment. The router selects a path before checking
+its method. Handle `MethodNotAllowed(methods)` with a 405 and an `Allow` header
+after admission. Keep missing routes distinct from unsupported methods.
 
-## Module layout
+The [daemon](../../apps/albedo/src/albedo/lifecycle/server.gleam) reuses that
+match for its body limit and handler. Pairing has its own authorization rules.
+The daemon looks up extension services in the registry first. A service can use
+the same router for its documented paths, as the
+[proxy](../../extensions/proxy/src/albedo_ext_proxy/extension.gleam) does.
 
-Each referenced schema lives in the module of the operations that use it. The
-generator follows `$ref`s from each operation (including path-level parameters,
-operation parameters, request bodies, and responses) and collects the
-operation's tags:
+The
+[proxy upload handler](../../extensions/proxy/src/albedo_ext_proxy/files.gleam)
+passes `albedo_bytes.split_once` to
+[`media.parse_multipart_with`](src/albedo_wire_media.gleam). The generated code
+validates boundaries and headers while the application searches binary files
+with the Erlang runtime.
 
-- A schema that operations with one tag use goes in `albedo_wire/<tag>`, lower
-  case, with hyphens and other separators turned into underscores (`web-search`
-  becomes `web_search`).
-- A schema that operations with several tags use goes in `albedo_wire/common`.
-- Schemas that no operation references are omitted (`OmitUnreferenced: true`).
+For an outbound call, select its constant from the
+[operation catalog](src/albedo_wire_operations.gleam) and pass raw arguments to
+[`http.request`](src/albedo_wire_http.gleam). It encodes the path and query and
+checks the body against the operation. The
+[transfer relay](../../apps/albedo/src/albedo/records/transfer/relays.gleam)
+sends the relative URL and body over SSH. The target supplies its own daemon
+token. Keep protocol negotiation ahead of response decoding so older peers still
+receive the right upgrade advice.
 
-A schema refers only to schemas that the same operations reach, so a tagged
-module imports at most `common`, and `common` imports no other generated module.
-The modules have no import cycles. Moving a schema between modules only changes
-its import path.
+## Use a codec
 
-## Mapping rules
+- Look in the operation tag's module for its models. Shared types live in
+  [common](src/albedo_wire/common.gleam). The
+  [unreferenced module](src/albedo_wire/unreferenced.gleam) includes session and
+  collection events. [albedo_wire_http](src/albedo_wire_http.gleam) looks up
+  operations by ID or JSON Pointer and provides transport-independent request
+  and response helpers.
+- Choose `model_page_decoder()` to read a `ModelPage`, `encode_model_page` to
+  write one, or `checked_encode_model_page` when the caller must reject output
+  that violates the schema. See [models](src/albedo_wire/models.gleam). For a
+  closed JSON request, pass its generated decoder to
+  [`schema_body`](../albedo_sdk/src/albedo_sdk/http_api.gleam). That helper
+  checks the media type, duplicate keys and trailing input before decoding.
+- Keep the distinction between missing and null. For a required nullable
+  property, `None` writes null. For an optional nullable property, `None` omits
+  it, `Some(None)` writes null and `Some(Some(value))` writes the value. For a
+  merge-patch field typed as [`Patch(a)`](src/albedo_wire.gleam), use `Keep`,
+  `Clear` or `Set(value)`. Check the generated field type because an alias can
+  itself be nullable.
+- Build the generated record for an object and the matching constructor for a
+  tagged union. The encoder supplies constant discriminators. A flattened
+  `allOf` combines properties in one record. Maps use `Dict`, arrays use lists,
+  and a fixed prefix and rest can form a tuple. Open objects preserve additional
+  fields in `extra_properties`. Use `dict.new()` for none.
+- For a stream event, derive the event name from the payload's constructor. The
+  [proxy](../../extensions/proxy/src/albedo_ext_proxy/extension.gleam) pairs
+  `get_proxy_event_tag` with `encode_proxy_event` for Responses and
+  `get_proxy_message_event_tag` with `encode_proxy_message_event` for Messages.
+  Both use the same `type` value for the SSE name and JSON data.
+- Use `x-gleam-encoded-json: true` for a value the application already encodes,
+  such as a
+  [replay event](../../apps/albedo/src/albedo/http/sessions/http_session_stream.gleam).
+  The field accepts `json.Json` directly. For an optional field, `None` omits it
+  and `Some(json.null())` writes null. The schema still governs validation.
+- Keep tool arguments and extension data as `DynamicJSON` only where the schema
+  permits arbitrary JSON. Prefer typed records for their envelopes. A general
+  schema can have a dynamic representation even when its decoder enforces
+  constraints.
 
-Names follow the schema: a response schema like `ModelPage` becomes the type
-`ModelPage` with `encode_model_page`; a request schema gets `<name>_decoder()`,
-and a schema used in both directions gets both. A schema nested inside another
-one takes its owner's name plus its field name in UpperCamelCase:
-`Model.cache_policy` becomes `ModelCachePolicy`.
+## Check the boundary
 
-| Schema                                     | Gleam                                                                                                                                                            |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| object with `properties`                   | record with one labelled field per property, in contract order                                                                                                   |
-| `allOf`                                    | the members' properties and `required` lists merged into one record                                                                                              |
-| `allOf` of one `$ref` plus annotations     | the referenced type (the contract uses this form to describe a property)                                                                                         |
-| required property                          | field of the property's type                                                                                                                                     |
-| required and nullable property             | `Option(a)`, written as null when `None`                                                                                                                         |
-| optional property                          | `Option(a)`, left out of the object when `None`                                                                                                                  |
-| optional and nullable property in a PATCH  | `Patch(a)`                                                                                                                                                       |
-| property with `const`                      | no field; the encoder writes the constant and the decoder checks it                                                                                              |
-| required property of `type: 'null'`        | no field; the encoder writes null and the decoder checks it                                                                                                      |
-| optional property of `type: 'null'`        | `Option(Nil)`: `Some(Nil)` writes null and `None` leaves the property out                                                                                        |
-| string or integer `enum`                   | custom type with one constructor per value, prefixed by the type name, plus `<name>_to_string` and `<name>_from_string` (`_to_int` and `_from_int` for integers) |
-| `const` outside a property                 | enumeration of one value                                                                                                                                         |
-| `oneOf` or `anyOf` with a discriminator    | custom type with one constructor per member                                                                                                                      |
-| `oneOf` or `anyOf` without a discriminator | custom type with one constructor per member, decoded by trying the members in order                                                                              |
-| `oneOf` of `required` sets on one object   | custom type with one record constructor per set                                                                                                                  |
-| `type: [a, b]`                             | custom type with one constructor per JSON type                                                                                                                   |
-| object with only `additionalProperties`    | `Dict(String, a)`                                                                                                                                                |
-| schema with no type (`DynamicJSON`)        | `dynamic.Dynamic`, encoded through `albedo_json.to_json`                                                                                                         |
-| array                                      | `List(a)`                                                                                                                                                        |
-| `prefixItems` `[first]` plus `items`       | `#(first, List(rest))`                                                                                                                                           |
-| `prefixItems` `[first, second]`            | `#(first, second)`                                                                                                                                               |
+Generated decoders check the schema and distinguish requests from responses.
+They check properties, alternatives, patterns and bounds. `maxLength` counts
+Unicode scalars. A generated text decoder with `x-max-utf8-bytes` also checks
+the UTF-8 byte count. Keep route-specific rules, `x-albedo-validation`, total
+encoded response budgets and admission checks with the owning handler. Ordinary
+encoders do not truncate values or check every constraint. Bound text before
+constructing the record and measure the encoded size for paged output.
 
-A schema is a PATCH body when its name ends in `Patch`, or when a `PATCH`
-operation's request body refers to it. Its nested inline schemas are PATCH
-bodies too. A PATCH field distinguishes an absent property from null only when
-the property is nullable; a non-nullable optional PATCH property stays an
-`Option`.
+[Package properties](test/albedo_wire_test.gleam) check merge patches, prompt
+limits, pending inputs and historical creation receipts. Keep the input schemas
+separate from the stored intents. For example, an old child with a blank name
+must still load even though a new child needs a name.
+[Cross-language contracts](../../robot-docs/testing.md#cross-language-contracts)
+check generated events with an independent Go validator. Go end-to-end tests use
+the same validator on live responses.
 
-A union is discriminated when every member is an object that requires a string
-`const` property, and the members' values for it differ. The generator prefers
-`type`, then `kind`, then the first other candidate in alphabetical order. Each
-constructor is named after its tag value. The decoder reads the tag first and
-decodes only the matching member.
+## Update the generator
 
-An undiscriminated union's decoder tries the members in contract order and takes
-the first that accepts the JSON. That rule matches how the contract lists its
-members, most specific first, but two members can accept the same JSON. Such a
-value encodes the same way after a round trip, but it can decode as a different
-constructor. Prefer adding a `const` discriminator to the contract over
-depending on the member order.
-
-An inline member without a `$ref` is named after a string constant it sets, or
-else the first property it requires. Members whose names would collide are
-numbered `Object1`, `Object2`, and so on.
-
-## What decoders check
-
-Decoders check:
-
-- every required property, and every property's type
-- no unknown property, when the schema has `additionalProperties: false` or
-  `unevaluatedProperties: false`
-- enumeration values, constants, and union tags
-- `minLength` and `maxLength` in Unicode scalars, and `x-min-utf8-bytes` and
-  `x-max-utf8-bytes` in UTF-8 bytes
-- `minItems`, `maxItems`, and `maxProperties`
-- integer and number `minimum` and `maximum`
-
-Decoders do not check `pattern`, `format`, `propertyNames`, `if`/`then`/`else`,
-`anyOf` constraints that narrow an object's required properties,
-`x-max-encoded-bytes`, or `x-albedo-validation`. A handler that accepts a
-request body checks those itself. Decoders do not fill in `default` values,
-because an absent property decodes as `None`.
-
-## What encoders do not do
-
-Encoders do not truncate or check bounds. A handler builds a record from values
-that already meet the contract, such as text shortened with
-`albedo_bytes/scalars.take`.
-
-## Lint
-
-The [Gleam lint](../../robot-docs/gleam-lint.md) excludes the generated modules,
-so fix generated code in the generator. It still checks `src/albedo_wire.gleam`
-and the tests.
-
-## Tests
-
-- [`test/albedo_wire_test.gleam`](test/albedo_wire_test.gleam) checks the
-  hand-written bounded decoders against models of their bounds.
-- [`cli/tools/apigen/gleamgen/gleamgen_test.go`](../../cli/tools/apigen/gleamgen/gleamgen_test.go)
-  checks directional codec generation, error handling, and module pruning.
-- Live responses built with `albedo_wire` are validated against
-  `docs/openapi.yaml` by the Go end-to-end suite (`testwire`).
+Pin a published commit in [flake.nix](../../flake.nix), run `nix flake lock` and
+inspect the [lock change](../../flake.lock). Build
+`nix build --no-link .#gleam-openapi`, enter a fresh development shell and
+repeat the generation and checks above. Compare upstream's runtime requirements
+with [gleam.toml](gleam.toml) and follow the
+[workspace dependency rules](../../robot-docs/workspace-packages.md) for any
+changes. Preserve the upstream MIT notice on generated runtime code.

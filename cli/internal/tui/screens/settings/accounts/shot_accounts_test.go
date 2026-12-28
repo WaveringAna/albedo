@@ -16,7 +16,7 @@ import (
 func init() {
 	tuishots.Register("accounts",
 		tuishots.State{Name: "today", View: accountsShot(func(m *Model) {
-			m.Accounts = []daemon.Account{{Provider: "claude", ID: "real", Label: "Claude Pro/Max", Plan: "Max", Kind: "model", Source: "saved"}}
+			m.Accounts = []daemon.Account{{Provider: "claude", ID: "real", Label: "Claude Pro/Max", Plan: new("Max"), Kind: "model", Source: "saved"}}
 			m.Profiles.Providers = map[string]config.Settings{"claude": {Extension: "claude", Model: "claude-opus-4-5", Protocol: "chat_completions"}}
 		})},
 		tuishots.State{Name: "rotating", View: accountsShot(nil)},
@@ -35,7 +35,7 @@ func init() {
 		})},
 		tuishots.State{Name: "signed-in", View: accountsShot(func(m *Model) {
 			startInline(m, "claude", "")
-			added := daemon.Account{Provider: "claude", ID: "new", Label: "ana@valefar.dev", Plan: "Pro", Kind: "model", Source: "saved"}
+			added := daemon.Account{Provider: "claude", ID: "new", Label: "ana@valefar.dev", Plan: new("Pro"), Kind: "model", Source: "saved"}
 			*m, _ = m.Update(signInStatusMsg{ID: "login-1", Gen: m.Generation, State: "complete", Accounts: []daemon.Account{added}})
 		})},
 		tuishots.State{Name: "sign-out-confirm", View: accountsShot(func(m *Model) { focusLoginRow(m, "acct:work") }, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})},
@@ -51,7 +51,7 @@ func init() {
 			m.Step, m.listBusy = StepSaving, "signing out work@studio.io…"
 		})},
 		tuishots.State{Name: "all-limited", View: accountsShot(func(m *Model) {
-			m.Accounts[0].LimitedUntil = soon(40 * time.Minute)
+			m.Accounts[0].LimitedUntil = new(soon(40 * time.Minute))
 		})},
 		tuishots.State{Name: "needs-sign-in", View: accountsShot(func(m *Model) { m.Accounts[0].NeedsSignIn = true })},
 		tuishots.State{Name: "sign-in-again", View: accountsShot(func(m *Model) {
@@ -108,7 +108,7 @@ func init() {
 		tuishots.State{Name: "advanced-row", View: accountsShot(func(m *Model) { focusLoginRow(m, "advanced") })},
 		tuishots.State{Name: "advanced-open", View: accountsShot(func(m *Model) { *m, _ = m.Update(pickSelectMsg{ID: rowAdvanced}) })},
 		tuishots.State{Name: "tool-sign-ins", View: accountsShot(func(m *Model) {
-			m.SignIns = append(m.SignIns, daemon.SignIn{Provider: "colab", Label: "Google Colab", Detail: "notebooks for tools", Kind: "service"})
+			m.SignIns = append(m.SignIns, daemon.SignIn{ID: "colab", Label: "Google Colab", Detail: "notebooks for tools", Kind: "service"})
 			m.Accounts = append(m.Accounts, daemon.Account{Provider: "colab", ID: "colab-1", Label: "ana@valefar", Kind: "service", Source: "saved"})
 			m.buildChoosePicker()
 			focusLoginRow(m, "acct:colab-1")
@@ -140,14 +140,14 @@ func soon(d time.Duration) string { return shotNow.Add(d).Format(time.RFC3339) }
 // ChatGPT account.
 func accountsFixture() []daemon.Account {
 	return []daemon.Account{
-		{Provider: "claude", ID: "me", Label: "mayer@chernobog", Email: "mayer@chernobog", Plan: "Max", Kind: "model", Source: "saved", RotatedByProfiles: []string{"claude"}},
-		{Provider: "claude", ID: "work", Label: "work@studio.io", Email: "work@studio.io", Plan: "Pro", Kind: "model", Source: "saved", LimitedUntil: soon(2 * time.Hour), RotatedByProfiles: []string{"claude"}},
-		{Provider: "codex", ID: "gpt", Label: "regent@hey.com", Plan: "Pro", Kind: "model", Source: "saved"},
+		{Provider: "claude", ID: "me", Label: "mayer@chernobog", Email: new("mayer@chernobog"), Plan: new("Max"), Kind: "model", Source: "saved", RotatedByProfiles: []string{"claude"}},
+		{Provider: "claude", ID: "work", Label: "work@studio.io", Email: new("work@studio.io"), Plan: new("Pro"), Kind: "model", Source: "saved", LimitedUntil: new(soon(2 * time.Hour)), RotatedByProfiles: []string{"claude"}},
+		{Provider: "codex", ID: "gpt", Label: "regent@hey.com", Plan: new("Pro"), Kind: "model", Source: "saved"},
 	}
 }
 
 func nexusAccount(m *Model, expires string) {
-	m.SignIns = append(m.SignIns, daemon.SignIn{Provider: "nexus", Label: "Fireworks", Kind: "model", Flows: []string{"manual"}})
+	m.SignIns = append(m.SignIns, daemon.SignIn{ID: "nexus", Label: "Fireworks", Kind: "model", Flows: []string{"manual"}})
 	m.Accounts = append(m.Accounts, daemon.Account{Provider: "nexus", ID: "cli:ana", Label: "ana@example.com", Kind: "model", Source: "saved", Endpoint: new("https://api.fireworks.ai/inference/v1"), ExpiresAt: &expires})
 	m.buildChoosePicker()
 	focusLoginRow(m, rowAccount+"cli:ana")
@@ -156,9 +156,9 @@ func nexusAccount(m *Model, expires string) {
 // accountsSignIns are the sign-ins the daemon offers in the fixtures.
 func accountsSignIns() []daemon.SignIn {
 	return []daemon.SignIn{
-		{Provider: "claude", Label: "Claude", Detail: "console billing or your subscription", Flows: []string{"browser", "manual"}},
-		{Provider: "codex", Label: "ChatGPT", Detail: "ChatGPT Plus or Pro", Flows: []string{"browser"}},
-		{Provider: "kimi", Label: "Kimi", Detail: "Kimi Code subscription", Flows: []string{"browser"}},
+		{ID: "claude", Label: "Claude", Detail: "console billing or your subscription", Flows: []string{"browser", "manual"}},
+		{ID: "codex", Label: "ChatGPT", Detail: "ChatGPT Plus or Pro", Flows: []string{"browser"}},
+		{ID: "kimi", Label: "Kimi", Detail: "Kimi Code subscription", Flows: []string{"browser"}},
 	}
 }
 
@@ -171,7 +171,7 @@ func accountsModel(width, height int) Model {
 		"claude": {Extension: "claude", Model: "claude-opus-4-5", Protocol: "chat_completions", AccountIDs: []string{"me", "work"}, Rotation: "failover"},
 		"codex":  {Extension: "codex", Model: "gpt-5-codex", Protocol: "responses"},
 	}}
-	listed := daemon.SignIns{Logins: accountsSignIns(), Accounts: accountsFixture()}
+	listed := daemon.SignIns{Providers: accountsSignIns(), Accounts: accountsFixture()}
 	m, _ = m.Update(signInsLoadedMsg{Gen: m.Generation, Loaded: true, Listed: listed, Profiles: &profiles})
 	return m
 }
@@ -204,7 +204,7 @@ func accountsFirstRun(setup func(*Model)) func(width, height int) string {
 	return func(width, height int) string {
 		m := New(&daemon.Connection{}, "", nil)
 		m.SetSize(width, height)
-		m, _ = m.Update(signInsLoadedMsg{Gen: m.Generation, Loaded: true, Listed: daemon.SignIns{Logins: append(accountsSignIns(), daemon.SignIn{Provider: "github-copilot", Label: "GitHub Copilot", Detail: "GitHub Copilot subscription", Kind: "model", Flows: []string{"browser"}}), Accounts: []daemon.Account{}}, Profiles: &config.Profiles{Providers: map[string]config.Settings{}}})
+		m, _ = m.Update(signInsLoadedMsg{Gen: m.Generation, Loaded: true, Listed: daemon.SignIns{Providers: append(accountsSignIns(), daemon.SignIn{ID: "github-copilot", Label: "GitHub Copilot", Detail: "GitHub Copilot subscription", Kind: "model", Flows: []string{"browser"}}), Accounts: []daemon.Account{}}, Profiles: &config.Profiles{Providers: map[string]config.Settings{}}})
 		if setup != nil {
 			setup(&m)
 		}

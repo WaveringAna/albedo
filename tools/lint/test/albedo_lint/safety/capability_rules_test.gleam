@@ -180,8 +180,7 @@ fn check_table_callbacks(
         ),
         #("albedo_sdk/extension", "Service", "extension.Daemon"),
         #("albedo_sdk/service", "json", "extension.Daemon"),
-        #("albedo_sdk/service", "routes", "extension.Daemon"),
-        #("albedo_sdk/http_api", "Route", "extension.Daemon"),
+        #("albedo_sdk/http_api", "Routes", "extension.Daemon"),
         #("albedo_sdk/extension", "Extension", "extension.Setup"),
         #("albedo_sdk/transfer", "Adapter", "transfer.BindingsContext"),
         #("albedo_sdk/extension", "HookPlugin", "hook.Context"),
@@ -1034,7 +1033,7 @@ fn check_callback_contexts(root: String) -> Nil {
   check(
     root,
     "alpha/extension.gleam",
-    "import albedo_sdk/service\nimport albedo_sdk/http_api\nimport gleam/http\npub fn plugin() { service.routes(1024, fn(daemon) { [http_api.Route(http.Get, [], http_api.JsonRepresentation, http_api.Query([]), http_api.EmptyBody, fn(d, _, _) { d.sessions() })] }) }",
+    "import albedo_sdk/service\nimport albedo_sdk/http_api\npub fn plugin() { service.routes(1024, http_api.Routes(\"alpha\", fn(d, _, _, _) { d.sessions() })) }",
     1,
   )
   check(

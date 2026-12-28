@@ -149,6 +149,15 @@ pub fn the_snapshot_counts_the_years_assistant_faces_test() -> Nil {
   assert report.totals.active_days == 20
   assert report.extension_facts
     == [wire.StatsExtensionFact("fake", "fake.window", "window", 365 * day_ms)]
+  // Completed reports saved before the backfill had no progress field.
+  write(
+    ledger,
+    "UPDATE wrapped_snapshots SET report = json_remove(report, '$.progress') WHERE year = 2026",
+    [],
+  )
+  let assert Ok(previous) = wrapped.state(ledger, sources, now, 2026, offset)
+  assert previous.status == wire.WrappedStateStatusReady
+  assert previous.report == Some(report)
   // Another clock's snapshot is stale: it is recomputed, and the old one is
   // answered meanwhile.
   let assert Ok(other) = wrapped.state(ledger, sources, now, 2026, 0)
@@ -157,6 +166,16 @@ pub fn the_snapshot_counts_the_years_assistant_faces_test() -> Nil {
   let again = ready(ledger, sources, now, 0)
   let assert Some(again_report) = again.report
   assert again_report.utc_offset_minutes == 0
+  // A current timestamp alone cannot make an unreadable snapshot ready.
+  write(
+    ledger,
+    "UPDATE wrapped_snapshots SET kaomoji = '{}' WHERE year = 2026",
+    [],
+  )
+  let assert Ok(repair) = wrapped.state(ledger, sources, now, 2026, 0)
+  assert repair.status == wire.WrappedStateStatusComputing
+  assert repair.kaomoji == None
+  assert ready(ledger, sources, now, 0).kaomoji == again.kaomoji
 }
 
 pub fn a_year_is_offered_from_december_with_enough_active_days_test() -> Nil {

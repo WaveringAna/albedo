@@ -17,8 +17,9 @@ import albedo_sdk/extension
 import albedo_sdk/network_context
 import albedo_sdk/settings
 import albedo_sdk/storage
+import albedo_wire/common
+import albedo_wire_operations as ops
 import gleam/erlang/process
-import gleam/http
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
@@ -43,13 +44,8 @@ pub fn extension() -> extension.Extension {
           client_api.Read,
           [],
           client_api.Operation(
-            ..client_api.operation_defaults(
-              "listExports",
-              http.Get,
-              "/extensions/export/sessions/{session_id}/exports",
-              200,
-            ),
-            path: [#("session_id", client_api.Session("/id"))],
+            ..client_api.operation(ops.op_list_exports),
+            path: [#("session_id", common.BindingSession("/id"))],
           ),
         ),
       ]),

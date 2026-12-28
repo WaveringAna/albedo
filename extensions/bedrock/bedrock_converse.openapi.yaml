@@ -1,0 +1,524 @@
+openapi: 3.1.0
+info:
+  title: Amazon Bedrock Converse, CountTokens, and Control Plane wire
+  version: '1'
+  description: >-
+    The Amazon Bedrock Converse, ConverseStream, CountTokens,
+    GetInferenceProfile, and AWS credential_process JSON wire shapes Albedo
+    encodes and decodes. AWS may return additional fields in any response.
+paths:
+  /model/{modelId}/converse:
+    parameters:
+      - $ref: '#/components/parameters/ModelId'
+    post:
+      operationId: converse
+      tags: [converse]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConverseRequest' }
+      responses:
+        '200':
+          description: Non-streaming Converse response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConverseResponse' }
+  /model/{modelId}/converse-stream:
+    parameters:
+      - $ref: '#/components/parameters/ModelId'
+    post:
+      operationId: converseStream
+      tags: [stream]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/EncodedReplayDetail' }
+      responses:
+        '200':
+          description: ConverseStream event payload union.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StreamEventPayload' }
+  /model/{modelId}/count-tokens:
+    parameters:
+      - $ref: '#/components/parameters/ModelId'
+    post:
+      operationId: countTokens
+      tags: [count]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CountTokensRequest' }
+      responses:
+        '200':
+          description: CountTokens response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CountTokensResponse' }
+  /inference-profiles/{inferenceProfileIdentifier}:
+    parameters:
+      - $ref: '#/components/parameters/InferenceProfileId'
+    get:
+      operationId: getInferenceProfile
+      tags: [control]
+      responses:
+        '200':
+          description: Application or system inference profile details.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InferenceProfileResponse' }
+components:
+  parameters:
+    ModelId:
+      name: modelId
+      in: path
+      required: true
+      schema: { type: string }
+    InferenceProfileId:
+      name: inferenceProfileIdentifier
+      in: path
+      required: true
+      schema: { type: string }
+  schemas:
+    # ---- Converse request and non-streaming response -------------------------
+    ConverseRequest:
+      type: object
+      additionalProperties: false
+      required: [messages, inferenceConfig]
+      # Field order matches SigV4 signing vectors and Converse request tests.
+      properties:
+        performanceConfig: { $ref: '#/components/schemas/PerformanceConfig' }
+        additionalModelRequestFields:
+          x-gleam-encoded-json: true
+        toolConfig: { $ref: '#/components/schemas/ToolConfiguration' }
+        system:
+          type: array
+          items: { $ref: '#/components/schemas/SystemContentBlock' }
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/Message' }
+        inferenceConfig: { $ref: '#/components/schemas/InferenceConfiguration' }
+    PerformanceConfig:
+      type: object
+      additionalProperties: false
+      required: [latency]
+      properties:
+        latency: { type: string }
+    InferenceConfiguration:
+      type: object
+      additionalProperties: false
+      # Field order matches Converse request tests.
+      properties:
+        stopSequences:
+          type: array
+          items: { type: string }
+        topP: { type: number }
+        temperature: { type: number }
+        maxTokens: { type: integer }
+    SystemContentBlock:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string }
+    Message:
+      type: object
+      additionalProperties: false
+      required: [role, content]
+      properties:
+        role: { type: string }
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/ContentBlock' }
+    ContentBlock:
+      oneOf:
+        - $ref: '#/components/schemas/TextBlock'
+        - $ref: '#/components/schemas/ImageBlock'
+        - $ref: '#/components/schemas/ToolResultBlock'
+        - $ref: '#/components/schemas/ToolUseBlock'
+        - $ref: '#/components/schemas/RawBlock'
+    RawBlock:
+      x-gleam-encoded-json: true
+    TextBlock:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { type: string }
+    ImageBlock:
+      type: object
+      additionalProperties: false
+      required: [image]
+      properties:
+        image: { $ref: '#/components/schemas/ImageContent' }
+    ImageContent:
+      type: object
+      additionalProperties: false
+      required: [format, source]
+      properties:
+        format: { type: string }
+        source: { $ref: '#/components/schemas/ImageSource' }
+    ImageSource:
+      type: object
+      additionalProperties: false
+      required: [bytes]
+      properties:
+        bytes:
+          # Preserves deferred/lazy stored image payloads via types.base64_string.
+          x-gleam-encoded-json: true
+    ToolResultBlock:
+      type: object
+      additionalProperties: false
+      required: [toolResult]
+      properties:
+        toolResult: { $ref: '#/components/schemas/ToolResultContent' }
+    ToolResultContent:
+      type: object
+      additionalProperties: false
+      required: [toolUseId, content]
+      properties:
+        toolUseId: { type: string }
+        content:
+          type: array
+          items: { $ref: '#/components/schemas/ToolResultContentBlock' }
+    ToolResultContentBlock:
+      oneOf:
+        - $ref: '#/components/schemas/TextBlock'
+        - $ref: '#/components/schemas/ImageBlock'
+    ToolUseBlock:
+      type: object
+      x-gleam-codec: both
+      additionalProperties: false
+      required: [toolUse]
+      properties:
+        toolUse: { $ref: '#/components/schemas/ToolUseContent' }
+    ToolUseContent:
+      type: object
+      x-gleam-codec: both
+      required: [toolUseId, name, input]
+      properties:
+        toolUseId: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1 }
+        input:
+          type: object
+          additionalProperties: {}
+    ToolConfiguration:
+      type: object
+      additionalProperties: false
+      required: [tools]
+      properties:
+        tools:
+          type: array
+          items: { $ref: '#/components/schemas/ToolEntry' }
+        toolChoice: { $ref: '#/components/schemas/ToolChoice' }
+    ToolEntry:
+      type: object
+      additionalProperties: false
+      required: [toolSpec]
+      properties:
+        toolSpec: { $ref: '#/components/schemas/ToolSpecification' }
+    ToolSpecification:
+      type: object
+      additionalProperties: false
+      required: [name, description, inputSchema]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        inputSchema: { $ref: '#/components/schemas/ToolInputSchema' }
+    ToolInputSchema:
+      type: object
+      additionalProperties: false
+      required: [json]
+      properties:
+        json:
+          x-gleam-encoded-json: true
+    ToolChoice:
+      oneOf:
+        - $ref: '#/components/schemas/AutoToolChoice'
+        - $ref: '#/components/schemas/AnyToolChoice'
+        - $ref: '#/components/schemas/SpecificToolChoice'
+    EmptyObject:
+      type: object
+      additionalProperties: false
+    AutoToolChoice:
+      type: object
+      additionalProperties: false
+      required: [auto]
+      properties:
+        auto: { $ref: '#/components/schemas/EmptyObject' }
+    AnyToolChoice:
+      type: object
+      additionalProperties: false
+      required: [any]
+      properties:
+        any: { $ref: '#/components/schemas/EmptyObject' }
+    SpecificToolChoice:
+      type: object
+      additionalProperties: false
+      required: [tool]
+      properties:
+        tool: { $ref: '#/components/schemas/SpecificToolName' }
+    SpecificToolName:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name: { type: string }
+    ConverseResponse:
+      type: object
+      required: [output, stopReason, usage]
+      properties:
+        output: { $ref: '#/components/schemas/ConverseOutput' }
+        stopReason: { type: string }
+        usage: { $ref: '#/components/schemas/TokenUsage' }
+    ConverseOutput:
+      type: object
+      required: [message]
+      properties:
+        message: { $ref: '#/components/schemas/ConverseOutputMessage' }
+    ConverseOutputMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role: { type: string }
+        content:
+          type: array
+          items: {}
+    TokenUsage:
+      type: object
+      required: [inputTokens, outputTokens]
+      properties:
+        inputTokens: { type: integer, minimum: 0 }
+        outputTokens: { type: integer, minimum: 0 }
+        totalTokens: { type: [integer, 'null'], minimum: 0 }
+        cacheReadInputTokens: { type: [integer, 'null'], minimum: 0 }
+        cacheWriteInputTokens: { type: [integer, 'null'], minimum: 0 }
+    # ---- CountTokens ---------------------------------------------------------
+    CountTokensRequest:
+      type: object
+      additionalProperties: false
+      required: [input]
+      properties:
+        input:
+          x-gleam-encoded-json: true
+    CountTokensInput:
+      x-gleam-codec: both
+      oneOf:
+        - $ref: '#/components/schemas/ConverseCountInput'
+        - $ref: '#/components/schemas/InvokeModelCountInput'
+    ConverseCountInput:
+      type: object
+      additionalProperties: false
+      required: [converse]
+      properties:
+        converse: { $ref: '#/components/schemas/ConverseCountBody' }
+    ConverseCountBody:
+      type: object
+      additionalProperties: false
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          items: { $ref: '#/components/schemas/Message' }
+        system:
+          type: array
+          items: { $ref: '#/components/schemas/SystemContentBlock' }
+        toolConfig: { $ref: '#/components/schemas/ToolConfiguration' }
+    InvokeModelCountInput:
+      type: object
+      additionalProperties: false
+      required: [invokeModel]
+      properties:
+        invokeModel: { $ref: '#/components/schemas/InvokeModelCountBody' }
+    InvokeModelCountBody:
+      type: object
+      additionalProperties: false
+      required: [body]
+      properties:
+        body: { type: string }
+    CountTokensResponse:
+      type: object
+      required: [inputTokens]
+      properties:
+        inputTokens: { type: integer, minimum: 0 }
+    # ---- ConverseStream events & durable replay ------------------------------
+    StreamEventPayload:
+      oneOf:
+        - $ref: '#/components/schemas/MessageStartEvent'
+        - $ref: '#/components/schemas/ContentBlockStartEvent'
+        - $ref: '#/components/schemas/ContentBlockDeltaEvent'
+        - $ref: '#/components/schemas/ContentBlockStopEvent'
+        - $ref: '#/components/schemas/MessageStopEvent'
+        - $ref: '#/components/schemas/MetadataEvent'
+        - $ref: '#/components/schemas/StreamExceptionPayload'
+    MessageStartEvent:
+      type: object
+      required: [role]
+      properties:
+        role: { type: string }
+    ContentBlockStartEvent:
+      type: object
+      required: [contentBlockIndex, start]
+      properties:
+        contentBlockIndex: { type: integer, minimum: 0 }
+        start:
+          type: object
+          additionalProperties: {}
+    ContentBlockDeltaEvent:
+      type: object
+      required: [contentBlockIndex, delta]
+      properties:
+        contentBlockIndex: { type: integer, minimum: 0 }
+        delta:
+          type: object
+          additionalProperties: {}
+    ContentBlockStopEvent:
+      type: object
+      required: [contentBlockIndex]
+      properties:
+        contentBlockIndex: { type: integer, minimum: 0 }
+    MessageStopEvent:
+      type: object
+      required: [stopReason]
+      properties:
+        stopReason: { type: string }
+    MetadataEvent:
+      type: object
+      required: [usage]
+      properties:
+        usage: { $ref: '#/components/schemas/TokenUsage' }
+    StreamExceptionPayload:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+        originalStatusCode: {}
+    EncodedReplayDetail:
+      type: object
+      additionalProperties: false
+      required: [type, model, blocks]
+      properties:
+        type: { type: string, const: bedrock_converse }
+        model: { type: string }
+        blocks:
+          type: array
+          items:
+            x-gleam-encoded-json: true
+    # ---- Control plane -------------------------------------------------------
+    InferenceProfileResponse:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          items: { $ref: '#/components/schemas/InferenceProfileModel' }
+    InferenceProfileModel:
+      type: object
+      required: [modelArn]
+      properties:
+        modelArn: { type: string }
+    # ---- Additional codecs (reasoning, stream sub-payloads, replay, CLI) -----
+    AdaptiveReasoningFields:
+      type: object
+      additionalProperties: false
+      required: [thinking, output_config]
+      properties:
+        thinking:
+          x-gleam-encoded-json: true
+        output_config:
+          x-gleam-encoded-json: true
+    Opus45ReasoningFields:
+      type: object
+      additionalProperties: false
+      required: [anthropic_beta, output_config]
+      properties:
+        anthropic_beta:
+          type: array
+          items: { type: string }
+        output_config:
+          x-gleam-encoded-json: true
+    NovaReasoningFields:
+      type: object
+      additionalProperties: false
+      required: [reasoningConfig]
+      properties:
+        reasoningConfig: { $ref: '#/components/schemas/NovaReasoningConfig' }
+    NovaReasoningConfig:
+      type: object
+      additionalProperties: false
+      required: [type, maxReasoningEffort]
+      properties:
+        type: { type: string, const: enabled }
+        maxReasoningEffort: { type: string }
+    OpenAiReasoningFields:
+      type: object
+      additionalProperties: false
+      required: [reasoning_effort]
+      properties:
+        reasoning_effort: { type: string }
+    OriginalStatusPayload:
+      type: object
+      required: [originalStatusCode]
+      properties:
+        originalStatusCode: { type: integer, minimum: 400, maximum: 599 }
+    ToolUseStartPayload:
+      type: object
+      required: [toolUseId, name]
+      properties:
+        toolUseId: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1 }
+    ToolUseDeltaPayload:
+      type: object
+      required: [input]
+      properties:
+        input: { type: string }
+    ReasoningTextBlock:
+      type: object
+      x-gleam-codec: both
+      required: [text]
+      properties:
+        text: { type: string }
+        signature: { type: string }
+    ReasoningContentBlock:
+      type: object
+      additionalProperties: false
+      required: [reasoningContent]
+      properties:
+        reasoningContent:
+          { $ref: '#/components/schemas/ReasoningContentObject' }
+    ReasoningContentRawBlock:
+      type: object
+      additionalProperties: false
+      required: [reasoningContent]
+      properties:
+        reasoningContent:
+          type: object
+          additionalProperties: {}
+    ReasoningContentObject:
+      type: object
+      properties:
+        reasoningText: { $ref: '#/components/schemas/ReasoningTextBlock' }
+    ReplayDetailEnvelope:
+      type: object
+      required: [type, blocks]
+      properties:
+        type: { type: string, const: bedrock_converse }
+        model: { type: string }
+        blocks:
+          type: array
+          items: {}
+    RootSchemaType:
+      type: object
+      required: [type]
+      properties:
+        type: { type: string }
+    CredentialProcessOutput:
+      type: object
+      required: [AccessKeyId, SecretAccessKey]
+      properties:
+        AccessKeyId: { type: string }
+        SecretAccessKey: { type: string }
+        SessionToken: { type: [string, 'null'] }

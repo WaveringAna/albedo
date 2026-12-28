@@ -693,7 +693,7 @@ func saveAndSelectProvider(ctx context.Context, connection *daemon.Connection, n
 	if err != nil {
 		return err
 	}
-	return daemon.SaveAndSelectProvider(ctx, connection, name, profile, settings.ETags["providers"])
+	return daemon.SaveProvider(ctx, connection, name, profile, settings.ETags["providers"], true)
 }
 
 // Auxiliary title requests never consume a scripted main-turn response.

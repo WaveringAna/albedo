@@ -4,7 +4,6 @@ import { apiClient, unwrap } from './client';
 // Webhooks (the TUI's /webhooks), served while the webhooks extension is on;
 // a 404 from the list means it is off.
 export type Hook = components['schemas']['Hook'];
-export type HookConfiguration = components['schemas']['HookConfiguration'];
 export type HookChange = components['schemas']['HookChange'];
 export type HookCreate = components['schemas']['HookCreate'];
 export type HookPatch = components['schemas']['HookPatch'];

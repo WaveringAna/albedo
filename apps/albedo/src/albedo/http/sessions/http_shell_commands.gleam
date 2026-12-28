@@ -8,18 +8,20 @@ import albedo/runtime
 import albedo/session
 import albedo/session/registry
 import albedo_sdk/http_api as sdk_http_api
-import gleam/dynamic/decode
+import albedo_wire/sessions as wire
+import albedo_wire_params as params
 import gleam/erlang/process.{type Subject}
 import gleam/http/request
 import gleam/http/response
-import gleam/json
 import gleam/result
 import mist
 
 fn envelope(c: shell_commands.Command) -> response.Response(mist.ResponseData) {
   sdk_http_api.reply(
     200,
-    json.object([#("shell_command", shell_commands.encode(c))]),
+    wire.encode_shell_command_response(
+      wire.ShellCommandResponse(shell_commands.to_wire(c)),
+    ),
   )
 }
 
@@ -30,12 +32,9 @@ pub fn put(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use command <- result.try(sdk_http_api.body(
-      req,
-      ["command"],
-      decode.field("command", decode.string, decode.success),
-    ))
+    use wire.ShellCommandRequest(command:) <- result.try(
+      sdk_http_api.schema_body(req, wire.shell_command_request_decoder()),
+    )
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -62,10 +61,8 @@ pub fn read(
   registry: Subject(registry.Message),
   id: String,
   command_id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -80,11 +77,8 @@ pub fn stop(
   registry: Subject(registry.Message),
   id: String,
   command_id: String,
-  req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -114,34 +108,29 @@ pub fn output(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["offset", "limit"]),
-    )
-    use offset <- result.try(sdk_http_api.integer_parameter(
-      parameters,
-      "offset",
-      0,
-      shell_commands.output_limit,
-    ))
-    use limit <- result.try(sdk_http_api.integer_parameter(
-      parameters,
-      "limit",
-      4000,
-      shell_commands.page_limit,
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_get_shell_command_output_query,
     ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
     use page <- result.try(
-      shell_commands.output(runtime.ledger(host), id, command_id, offset, limit)
+      shell_commands.output(
+        runtime.ledger(host),
+        id,
+        command_id,
+        query.offset,
+        query.limit,
+      )
       |> result.map_error(refusal.failure),
     )
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("text", json.string(page.0)),
-        #("next_offset", json.nullable(page.1, json.int)),
-      ]),
+      wire.encode_shell_command_output(wire.ShellCommandOutput(
+        text: page.0,
+        next_offset: page.1,
+      )),
     ))
   }
   http_api.answer(outcome)

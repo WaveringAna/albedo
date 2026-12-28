@@ -20,6 +20,7 @@ import (
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/platform/config"
+	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/testutil/testwire"
 
 	tea "charm.land/bubbletea/v2"
@@ -242,7 +243,7 @@ func newWizardRun(t *testing.T, conn *daemon.Connection, hint string, extra ...m
 	for _, more := range extra {
 		maps.Copy(profiles.Providers, more)
 	}
-	listed := daemon.SignIns{Logins: []daemon.SignIn{{Provider: "claude", Label: "Claude", Protocol: "chat_completions", Flows: []string{"browser"}}}}
+	listed := daemon.SignIns{Providers: []daemon.SignIn{{ID: "claude", Label: "Claude", Flows: []string{"browser"}}}}
 	run.step(signInsLoadedMsg{Gen: m.Generation, Loaded: true, Listed: listed, Profiles: &profiles})
 	return run
 }
@@ -289,7 +290,7 @@ func TestLoginWizardCloudRowsSaveWithoutAKey(t *testing.T) {
 	run.answer(StepLocation, "europe-west4")
 	run.manualModel("gemini-fixture")
 	if got := run.result(); got.Extension != "vertex" || got.Model != "gemini-fixture" || hasKey(got) || got.AccountID != nil ||
-		deref(got.Project) != "fixture-project" || deref(got.Location) != "europe-west4" {
+		chrome.Text(got.Project) != "fixture-project" || chrome.Text(got.Location) != "europe-west4" {
 		t.Fatalf("vertex saved %+v", got)
 	}
 

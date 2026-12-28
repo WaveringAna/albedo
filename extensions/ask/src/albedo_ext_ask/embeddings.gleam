@@ -8,9 +8,12 @@ import albedo_sdk/extension
 import albedo_sdk/http_api as api
 import albedo_sdk/retrieval
 import albedo_sdk/settings
+import albedo_wire/ask as wire
+import albedo_wire/common
+import albedo_wire_operations as ops
+import albedo_wire_router as router
 import gleam/bool
 import gleam/dynamic/decode
-import gleam/http.{Get, Post}
 import gleam/http/request
 import gleam/http/response
 import gleam/json
@@ -19,8 +22,6 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import mist
-
-pub const collection = "/extensions/ask/embeddings"
 
 pub type Embed =
   fn(retrieval.Texts) -> Result(List(retrieval.Vector), String)
@@ -80,19 +81,18 @@ fn encode(pick: Option(Model)) -> List(settings.Edit) {
 pub fn dispatch(
   daemon: extension.Daemon,
   changed: fn() -> Nil,
-  path: List(String),
+  selected: Result(router.Route, router.Failure),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
   use finders <- result.try(daemon.finders() |> result.map_error(unavailable))
   let embedders = finders.embedders
-  case req.method, path {
-    Get, [] -> show(embedders)
-    Post, [profile] -> choose(daemon, changed, embedders, profile, req)
-    _, [] -> Ok(api.method_not_allowed([Get], "unsupported embeddings method"))
-    _, [_] ->
-      Ok(api.method_not_allowed([Post], "unsupported embeddings method"))
-    _, _ ->
-      Error(api.Failure(404, "not_found", "embeddings resource not found"))
+  case selected {
+    Ok(router.ListEmbeddingProviders) -> show(embedders)
+    Ok(router.ChooseEmbeddings(profile)) ->
+      choose(daemon, changed, embedders, profile, req)
+    Error(router.MethodNotAllowed(methods)) ->
+      Ok(api.allow(methods, "unsupported embeddings method"))
+    _ -> Error(api.Failure(404, "not_found", "embeddings resource not found"))
   }
 }
 
@@ -114,15 +114,21 @@ fn show(
     Some(Model(profile, _)) -> list.unique([profile, ..names])
     None -> names
   }
-  api.reply(
-    200,
-    client_api.collection(client_api.Page(
+  let items = list.map(profiles, resource(_, pick))
+  let page =
+    client_api.page(
       title: "embeddings",
       summary: "one profile and model embeds text; when it is away, text is matched by words. Asking about a whole transcript sends all of its text there",
       empty_state: "no saved profile can embed text",
       glance: None,
       actions:,
-      rows: list.map(profiles, row(_, pick)),
+      rows: list.map(items, row),
+    )
+  api.reply(
+    200,
+    wire.encode_embedding_provider_page(wire.EmbeddingProviderPage(
+      items:,
+      page:,
     )),
   )
 }
@@ -134,12 +140,11 @@ fn choose(
   profile: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  use model <- result.try(
-    api.body(req, ["model"], {
-      use model <- decode.field("model", decode.optional(decode.string))
-      decode.success(option.map(model, string.trim))
-    }),
-  )
+  use body <- result.try(api.schema_body(
+    req,
+    wire.embedding_choice_request_decoder(),
+  ))
+  let model = option.map(body.model, string.trim)
   use change <- result.try(case model {
     None ->
       Ok(fn(prior) {
@@ -157,8 +162,11 @@ fn choose(
     |> result.map_error(unavailable),
   )
   changed()
-  daemon.invalidate([collection], [], True)
-  api.reply(200, json.object([#("resource", row(profile, pick).resource)]))
+  daemon.invalidate([router.path(router.ListEmbeddingProviders)], [], True)
+  api.reply(
+    200,
+    wire.encode_embedding_choice(wire.EmbeddingChoice(resource(profile, pick))),
+  )
 }
 
 /// `pick` once it has embedded a word, so a model the profile does not serve
@@ -193,28 +201,30 @@ fn chosen(profile: String, pick: Option(Model)) -> Option(String) {
   }
 }
 
-fn row(profile: String, pick: Option(Model)) -> client_api.PageRow {
+fn resource(
+  profile: String,
+  pick: Option(Model),
+) -> wire.EmbeddingProviderResource {
   let model = chosen(profile, pick)
-  client_api.PageRow(
-    id: profile,
-    text: profile,
+  wire.EmbeddingProviderResource(
+    url: router.path(router.ChooseEmbeddings(profile)),
+    etag: "\"" <> option.unwrap(model, "off") <> "\"",
+    value: wire.EmbeddingProvider(profile, model),
+  )
+}
+
+fn row(item: wire.EmbeddingProviderResource) -> common.PageRow {
+  let model = item.value.model
+  common.PageRow(
+    id: item.value.name,
+    text: item.value.name,
     badge: option.map(model, fn(_) { "on" }),
     tone: case model {
-      Some(_) -> "active"
-      None -> "muted"
+      Some(_) -> common.PageRowToneActive
+      None -> common.PageRowToneMuted
     },
     detail: model,
-    resource: json.object([
-      #("url", json.string(collection <> "/" <> profile)),
-      #("etag", json.string("\"" <> option.unwrap(model, "off") <> "\"")),
-      #(
-        "value",
-        json.object([
-          #("name", json.string(profile)),
-          #("model", json.nullable(model, json.string)),
-        ]),
-      ),
-    ]),
+    resource: wire.encode_embedding_provider_resource(item),
   )
 }
 
@@ -227,22 +237,17 @@ fn actions() -> Result(client_api.Actions, String) {
       confirmation: None,
       fields:,
       operation: client_api.Operation(
-        ..client_api.operation_defaults(
-          "chooseEmbeddings",
-          Post,
-          collection <> "/{name}",
-          200,
-        ),
-        path: [#("name", client_api.Row("/resource/value/name"))],
+        ..client_api.operation(ops.op_choose_embeddings),
+        path: [#("name", common.BindingRow("/resource/value/name"))],
         body: [#("/model", model)],
       ),
     )
   }
   let model =
-    client_api.Field(
+    common.FormField(
       ..client_api.text_field("model", True),
       description: "The embedding model, as the endpoint names it.",
-      default_binding: Some(client_api.Row("/resource/value/model")),
+      default_binding: Some(client_api.row_default("/resource/value/model")),
     )
   client_api.actions([
     choose(
@@ -250,14 +255,14 @@ fn actions() -> Result(client_api.Actions, String) {
       "embed with this profile",
       "ctrl+t",
       [model],
-      client_api.Form("/model"),
+      common.BindingForm("/model"),
     ),
     choose(
       "clear",
       "match by words instead",
       "ctrl+x",
       [],
-      client_api.Literal(json.null()),
+      common.BindingLiteral(json.null()),
     ),
   ])
 }

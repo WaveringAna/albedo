@@ -150,8 +150,8 @@ func TestClientsFollowTheSessionAcrossADaemonRestart(t *testing.T) {
 	}
 	prompt2 := "turn after the restart"
 	sent, err := client.Send(context.Background(), prompt2, nil)
-	if err != nil || sent == nil || !sent.OK {
-		t.Fatalf("second send through the same client after the restart: ok=%v err=%v", sent != nil && sent.OK, err)
+	if err != nil || !sent.OK {
+		t.Fatalf("second send through the same client after the restart: ok=%v err=%v", sent.OK, err)
 	}
 	pump(func(event daemon.StreamEvent) bool {
 		return event.Type == daemon.EventMessage && strings.Contains(event.Text, "echo: "+prompt2)

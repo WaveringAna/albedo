@@ -142,10 +142,10 @@ func providerCall(usage *daemon.Usage) string {
 	}
 	var parts []string
 	if usage.PromptTokens != nil {
-		parts = append(parts, compactCount(*usage.PromptTokens)+" in")
+		parts = append(parts, compactCount(int(*usage.PromptTokens))+" in")
 	}
 	if usage.CompletionTokens != nil {
-		parts = append(parts, compactCount(*usage.CompletionTokens)+" out")
+		parts = append(parts, compactCount(int(*usage.CompletionTokens))+" out")
 	}
 	return "last call " + strings.Join(parts, " · ") + " tok"
 }

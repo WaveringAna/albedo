@@ -15,6 +15,7 @@ import albedo_property
 import albedo_sdk/session_info
 import albedo_sdk/store
 import albedo_sqlite
+import albedo_wire/storage as wire
 import gleam/bit_array
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -89,9 +90,8 @@ pub fn reports_count_every_stored_byte_test() -> Nil {
       }
     })
   let assert Ok(online) = storage_report.projection(db)
-  assert list.map(online.sessions, fn(s) { #(s.id, s.bytes) })
-    == expected_sessions
-  assert online.images == expected_images
+  assert session_bytes(online.sessions) == expected_sessions
+  assert online.images.bytes == expected_images
   assert offline(db) == #(expected_sessions, expected_images)
 }
 
@@ -181,10 +181,9 @@ pub fn text_values_count_their_utf8_bytes_test() -> Nil {
       db,
     )
   let assert Ok(online) = storage_report.projection(db)
-  let assert [session] = online.sessions
   // 'é🐈' is 6 bytes and 'ü' is 2.
-  assert session.bytes == 8
-  assert online.images == 6
+  assert session_bytes(online.sessions) == [#("s", 8)]
+  assert online.images.bytes == 6
   assert offline(db) == #([#("s", 8)], 6)
 
   // Offline reports must still include a legacy prompt saved on the session.
@@ -199,6 +198,13 @@ pub fn text_values_count_their_utf8_bytes_test() -> Nil {
   let assert Ok(_) =
     sqlight.exec("DROP TABLE session_prompts; DROP TABLE images;", db)
   assert offline(db) == #([#("s", 9)], 0)
+}
+
+/// The daemon report's sessions, with their bytes.
+fn session_bytes(page: wire.StorageSessionPage) -> List(#(String, Int)) {
+  list.map(page.items, fn(session) {
+    #(session.id, session.estimated_content_bytes)
+  })
 }
 
 /// The offline report's sessions and image bytes.
@@ -275,7 +281,7 @@ pub fn a_report_reads_one_snapshot_while_the_store_changes_test() -> Nil {
   let reports =
     list.map(list.repeat(Nil, 40), fn(_) {
       let assert Ok(observed) = storage_report.observe(ledger, home)
-      list.map(observed.database.sessions, fn(s) { #(s.id, s.bytes) })
+      session_bytes(observed.sessions)
     })
   process.send(stop, Nil)
   let assert Ok(commits) = process.receive(done, 10_000)

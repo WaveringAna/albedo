@@ -6,4 +6,5 @@
 #   sync   re-lock refused manifests from the root manifest
 # Name packages after the mode to run only those. test/packages.py has the rest.
 set -euo pipefail
+"$(dirname "$0")/../scripts/codegen.sh" --gleam
 exec python3 "$(dirname "$0")/packages.py" "$@"

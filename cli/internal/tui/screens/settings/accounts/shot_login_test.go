@@ -95,7 +95,7 @@ func init() {
 		}), tea.KeyPressMsg{Code: tea.KeyRight})},
 		tuishots.State{Name: "agent-form-error", View: loginShot(agentShot("add-acp", nil), tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})},
 		tuishots.State{Name: "agent-asking", View: agentEnquiryShot(daemon.AgentEnquiry{State: "asking"})},
-		tuishots.State{Name: "agent-signing-in", View: agentEnquiryShot(daemon.AgentEnquiry{State: "signing_in", Message: "the agent is not signed in and has opened its sign-in in a browser on the daemon's machine. Finish there. If no browser opened: Run `agy login` in a terminal on the daemon's machine, or `agy login --no-browser` when that machine has no browser."})},
+		tuishots.State{Name: "agent-signing-in", View: agentEnquiryShot(daemon.AgentEnquiry{State: "signing_in", Message: new("the agent is not signed in and has opened its sign-in in a browser on the daemon's machine. Finish there. If no browser opened: Run `agy login` in a terminal on the daemon's machine, or `agy login --no-browser` when that machine has no browser.")})},
 		tuishots.State{Name: "agent-model", View: agentEnquiryShot(daemon.AgentEnquiry{State: "answered", Models: []daemon.AgentModel{
 			{ID: "gemini-4-neon", Name: "Gemini 4 Neon"},
 			{ID: "gemini-4-carbon", Name: "Gemini 4 Carbon"},
@@ -104,7 +104,7 @@ func init() {
 			{ID: "claude-opus-5-5", Name: "Claude Opus 5.5"},
 			{ID: "claude-sonnet-5-5", Name: "Claude Sonnet 5.5"},
 		}})},
-		tuishots.State{Name: "agent-unasked", View: agentEnquiryShot(daemon.AgentEnquiry{State: "failed", Message: "the agent's sign-in failed. Run `agy login` in a terminal on the daemon's machine, or `agy login --no-browser` when that machine has no browser. The agent said: Sign-in was cancelled."})},
+		tuishots.State{Name: "agent-unasked", View: agentEnquiryShot(daemon.AgentEnquiry{State: "failed", Message: new("the agent's sign-in failed. Run `agy login` in a terminal on the daemon's machine, or `agy login --no-browser` when that machine has no browser. The agent said: Sign-in was cancelled.")})},
 		tuishots.State{Name: "agent-profile-pane", View: loginShot(func(m *Model) {
 			agentProfile(m)
 			m.buildChoosePicker()
@@ -198,7 +198,7 @@ func init() {
 		})},
 		tuishots.State{Name: "limited-key", View: loginShot(func(m *Model) {
 			loginKeyAccounts(m)
-			m.Accounts[1].LimitedUntil = soon(time.Hour)
+			m.Accounts[1].LimitedUntil = new(soon(time.Hour))
 			m.buildChoosePicker()
 			focusLoginRow(m, "account:1")
 		})},
@@ -234,7 +234,7 @@ func init() {
 		tuishots.State{Name: "remove-refused", View: loginShot(func(m *Model) {
 			loginKeyAccounts(m)
 			m.Accounts[1].SelectedByProfiles = []string{"work"}
-			listed := daemon.SignIns{Logins: m.SignIns, Accounts: m.Accounts}
+			listed := daemon.SignIns{Providers: m.SignIns, Accounts: m.Accounts}
 			m.Removing = removal{Kind: "account", Provider: "openai", ID: "key-1", Label: "team"}
 			m.enterStep(StepSaving)
 			refused := &daemon.APIError{StatusCode: 409, Code: "account_in_use", Message: "Provider account is referenced by a saved profile."}
@@ -281,9 +281,9 @@ func loginModel(width, height int) Model {
 		"claude-team": {Extension: "claude", Model: "claude-opus-4", Protocol: "chat_completions"},
 	}}
 	listed := daemon.SignIns{
-		Logins: []daemon.SignIn{
-			{Provider: "claude", Label: "Claude", Detail: "console billing or your subscription", Protocol: "chat_completions", Flows: []string{"browser", "manual"}},
-			{Provider: "kimi", Label: "Kimi", Detail: "Kimi Code subscription", Flows: []string{"browser"}},
+		Providers: []daemon.SignIn{
+			{ID: "claude", Label: "Claude", Detail: "console billing or your subscription", Flows: []string{"browser", "manual"}},
+			{ID: "kimi", Label: "Kimi", Detail: "Kimi Code subscription", Flows: []string{"browser"}},
 		},
 		Accounts: []daemon.Account{{Provider: "claude", ID: "acc-1", Label: "mayer@chernobog", Detail: "Max plan"}},
 	}

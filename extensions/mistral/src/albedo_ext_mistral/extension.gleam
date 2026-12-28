@@ -8,6 +8,8 @@
 //// API itself publishes.
 
 import albedo_ext_mistral/accounts
+import albedo_ext_mistral/generated/models as models_wire
+import albedo_ext_mistral/generated/unreferenced as sub_wire
 import albedo_ext_mistral/sign_in
 import albedo_ext_mistral/wire
 import albedo_model as types
@@ -249,12 +251,14 @@ fn models(
 /// The ids that chat and call tools, sorted and deduplicated. Invalid JSON and
 /// a body without a `data` list are both refused as the wrong shape.
 pub fn chat_model_ids(body: BitArray) -> Result(List(String), String) {
-  use rows <- result.try(
-    json.parse_bits(body, decode.at(["data"], decode.list(decode.dynamic)))
+  use response <- result.try(
+    json.parse_bits(body, models_wire.model_list_response_decoder())
     |> result.replace_error("unexpected /models response shape"),
   )
   case
-    list.filter_map(rows, model_id) |> list.sort(string.compare) |> list.unique
+    list.filter_map(response.data, model_id)
+    |> list.sort(string.compare)
+    |> list.unique
   {
     [] -> Error("endpoint listed no chat models")
     ids -> Ok(ids)
@@ -263,22 +267,13 @@ pub fn chat_model_ids(body: BitArray) -> Result(List(String), String) {
 
 fn model_id(row: Dynamic) -> Result(String, Nil) {
   // Embedding, OCR, moderation and audio models cannot run a session.
-  let chats =
-    decode.run(row, decode.at(["capabilities", "completion_chat"], decode.bool))
-    == Ok(True)
-  let calls_tools =
-    decode.run(
-      row,
-      decode.at(["capabilities", "function_calling"], decode.bool),
-    )
-    == Ok(True)
-  use <- bool.guard(!chats || !calls_tools, Error(Nil))
-  use id <- result.try(
-    decode.run(row, decode.at(["id"], decode.string))
+  use card <- result.try(
+    decode.run(row, sub_wire.model_card_decoder())
     |> result.replace_error(Nil),
   )
-  case id {
-    "" -> Error(Nil)
-    _ -> Ok(id)
-  }
+  use <- bool.guard(
+    !card.capabilities.completion_chat || !card.capabilities.function_calling,
+    Error(Nil),
+  )
+  Ok(card.id)
 }

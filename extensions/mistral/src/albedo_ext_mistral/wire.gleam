@@ -4,6 +4,8 @@
 //// fields and the tool call ids Mistral accepts.
 
 import albedo_bytes/scalars
+import albedo_ext_mistral/generated/chat
+import albedo_ext_mistral/generated/unreferenced as sub
 import albedo_model.{
   type Control, type Error, type Event, type Input, type Request, type Turn,
   Assistant, ChatCompletions, InvalidRequest, Replay, ToolOutput, User,
@@ -20,10 +22,11 @@ import gleam/bit_array
 import gleam/bool
 import gleam/crypto
 import gleam/dict
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/string_tree.{type StringTree}
@@ -87,15 +90,27 @@ pub fn refusal(status: Int, body: String) -> types.Error {
 /// Mistral's errors carry `message` at the top level: a string, or for a
 /// refused field the validation detail, which is passed on as JSON.
 fn detail(body: String) -> String {
-  let message =
-    decode.one_of(decode.at(["message"], decode.string), [
-      decode.at(["message"], decode.dynamic)
-        |> decode.map(fn(value) { json.to_string(types.encode_value(value)) }),
-      decode.at(["error", "message"], decode.string),
-    ])
-  json.parse(body, message)
+  json.parse(body, chat.error_response_decoder())
+  |> result.replace_error(Nil)
+  |> result.try(extract_error_message)
   |> result.unwrap(body)
   |> string.trim
+}
+
+fn extract_error_message(error: chat.ErrorResponse) -> Result(String, Nil) {
+  case error.message {
+    Some(value) ->
+      Ok(
+        decode.run(value, decode.string)
+        |> result.unwrap(json.to_string(types.encode_value(value))),
+      )
+    None -> {
+      use nested <- result.try(option.to_result(error.error, Nil))
+      decode.run(nested, sub.nested_error_decoder())
+      |> result.map(fn(parsed) { parsed.message })
+      |> result.replace_error(Nil)
+    }
+  }
 }
 
 /// Mistral takes no user message straight after tool results, so one of these
@@ -175,28 +190,28 @@ fn replay_chat_completions(
   item: types.ReplayItem,
   thinking: Bool,
 ) -> Result(List(Input), Error) {
-  use message <- result.try(
-    types.inspect_item(item, replay_decoder())
+  use raw <- result.try(
+    types.inspect_item(item, sub.stored_replay_message_decoder())
     |> result.replace_error(InvalidRequest(
       "replayed assistant message is not portable to Mistral",
     )),
   )
-  let content = replay_content(message, thinking)
-  case content, message.calls {
+  let text = lenient_string(raw.content)
+  let reasoning = case lenient_string(raw.reasoning_content) {
+    "" -> lenient_string(raw.reasoning)
+    value -> value
+  }
+  let calls = replay_calls(raw.tool_calls)
+  let content = replay_content(text, reasoning, thinking)
+  case content, calls {
     None, [] -> Ok([])
-    _, calls -> {
-      let fields = [
-        #("role", json.string("assistant")),
-        #("content", option.unwrap(content, json.null())),
-      ]
-      let fields = case calls {
-        [] -> fields
-        _ ->
-          list.append(fields, [
-            #("tool_calls", json.array(calls, encode_call)),
-          ])
+    _, _ -> {
+      let tool_calls = case calls {
+        [] -> None
+        _ -> Some(calls)
       }
-      json.object(fields)
+      chat.ReplayAssistantMessage(content:, tool_calls:)
+      |> chat.encode_replay_assistant_message
       |> types.replay_from_json(ChatCompletions, _)
       |> result.map(fn(item) { [Replay(item)] })
       |> result.replace_error(InvalidRequest(
@@ -223,222 +238,144 @@ pub fn reducer() -> Reducer {
   )
 }
 
-fn json_value() -> decode.Decoder(json.Json) {
-  decode.map(decode.dynamic, types.encode_value)
-}
-
-fn object(
-  fields: dict.Dict(String, decode.Dynamic),
-) -> dict.Dict(String, json.Json) {
-  dict.map_values(fields, fn(_, value) { types.encode_value(value) })
-}
-
 fn chunk(data: String) -> String {
-  case json.parse(data, chunk_decoder()) {
-    Ok(#(value, True)) -> json.to_string(value)
-    _ -> data
+  case json.parse(data, chat.stream_chunk_decoder()) {
+    Ok(parsed) -> {
+      let #(changed, choices) =
+        list.map_fold(parsed.choices, False, fn(changed, item) {
+          let #(next, item_changed) = normalize_choice(item)
+          #(changed || item_changed, next)
+        })
+      case changed {
+        True ->
+          chat.StreamChunk(..parsed, choices:)
+          |> chat.encode_stream_chunk
+          |> json.to_string
+        False -> data
+      }
+    }
+    Error(_) -> data
   }
 }
 
-fn chunk_decoder() -> decode.Decoder(#(json.Json, Bool)) {
-  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
-  use choices <- decode.field("choices", decode.list(choice_decoder()))
-  decode.success(#(
-    object(fields)
-      |> dict.insert("choices", json.array(choices, fn(choice) { choice.0 }))
-      |> dict.to_list
-      |> json.object,
-    list.any(choices, fn(choice) { choice.1 }),
-  ))
-}
-
-fn choice_decoder() -> decode.Decoder(#(json.Json, Bool)) {
-  decode.one_of(
-    {
-      use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
-      use delta <- decode.field("delta", delta_decoder())
-      decode.success(#(
-        object(fields)
-          |> dict.insert("delta", delta.0)
-          |> dict.to_list
-          |> json.object,
-        delta.1,
-      ))
-    },
-    [decode.map(json_value(), fn(value) { #(value, False) })],
-  )
-}
-
-fn delta_decoder() -> decode.Decoder(#(json.Json, Bool)) {
-  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
-  let kept =
-    object(fields)
-    |> dict.filter(fn(key, _) {
-      list.contains(["role", "content", "tool_calls", "reasoning_content"], key)
-    })
-  let parts =
-    dict.get(fields, "content")
-    |> result.try(fn(value) {
-      decode.run(value, decode.list(content_part_decoder()))
-      |> result.replace_error(Nil)
-    })
-  let #(kept, changed) = case parts {
-    Error(_) -> #(kept, dict.size(kept) != dict.size(fields))
-    Ok(parts) -> {
-      let text = parts |> list.map(fn(part) { part.0 }) |> string.concat
-      let thinking = parts |> list.map(fn(part) { part.1 }) |> string.concat
-      let kept = case text {
-        "" -> dict.delete(kept, "content")
-        _ -> dict.insert(kept, "content", json.string(text))
-      }
-      let kept = case thinking {
-        "" -> kept
-        _ -> dict.insert(kept, "reasoning_content", json.string(thinking))
-      }
-      #(kept, True)
+fn normalize_choice(
+  item: chat.StreamChoiceItem,
+) -> #(chat.StreamChoiceItem, Bool) {
+  case item {
+    chat.StreamChoiceItemRawJson(_) -> #(item, False)
+    chat.StreamChoiceItemStreamChoice(choice) -> {
+      let #(delta, changed) = normalize_delta(choice.delta)
+      #(
+        chat.StreamChoiceItemStreamChoice(chat.StreamChoice(..choice, delta:)),
+        changed,
+      )
     }
   }
-  decode.success(#(kept |> dict.to_list |> json.object, changed))
 }
 
-fn content_part_decoder() -> decode.Decoder(#(String, String)) {
-  decode.one_of(
-    {
-      use kind <- decode.field("type", decode.string)
-      case kind {
-        "text" -> {
-          use text <- decode.field("text", decode.string)
-          decode.success(#(text, ""))
-        }
-        "thinking" -> {
-          use parts <- decode.field(
-            "thinking",
-            decode.list(thinking_text_decoder()),
-          )
-          decode.success(#("", string.concat(parts)))
-        }
-        _ -> decode.success(#("", ""))
+fn normalize_delta(delta: chat.StreamDelta) -> #(chat.StreamDelta, Bool) {
+  let dropped_extra = !dict.is_empty(delta.extra_properties)
+  let base = chat.StreamDelta(..delta, extra_properties: dict.new())
+  let parts =
+    delta.content
+    |> option.to_result(Nil)
+    |> result.try(fn(raw) {
+      decode.run(raw, decode.list(decode.dynamic))
+      |> result.replace_error(Nil)
+    })
+  case parts {
+    Error(Nil) -> #(base, dropped_extra)
+    Ok(items) -> {
+      let #(text, thinking) = collect_parts(items)
+      let content = case text {
+        "" -> None
+        _ -> Some(dynamic.string(text))
       }
-    },
-    [decode.success(#("", ""))],
-  )
-}
-
-fn thinking_text_decoder() -> decode.Decoder(String) {
-  decode.one_of(decode.string, [
-    decode.field("text", decode.string, decode.success),
-    decode.success(""),
-  ])
-}
-
-type ReplayCall {
-  ReplayCall(id: String, name: String, arguments: json.Json)
-}
-
-type ReplayMessage {
-  ReplayMessage(text: String, reasoning: String, calls: List(ReplayCall))
-}
-
-fn text_decoder() -> decode.Decoder(String) {
-  decode.one_of(decode.string, [decode.success("")])
-}
-
-fn replay_decoder() -> decode.Decoder(ReplayMessage) {
-  use text <- decode.optional_field("content", "", text_decoder())
-  use reasoning_content <- decode.optional_field(
-    "reasoning_content",
-    "",
-    text_decoder(),
-  )
-  use reasoning <- decode.optional_field("reasoning", "", text_decoder())
-  use calls <- decode.optional_field(
-    "tool_calls",
-    [],
-    decode.one_of(decode.list(replay_call_decoder()), [decode.success([])]),
-  )
-  let reasoning = case reasoning_content {
-    "" -> reasoning
-    value -> value
+      let reasoning_content = case thinking {
+        "" -> base.reasoning_content
+        _ -> Some(dynamic.string(thinking))
+      }
+      #(chat.StreamDelta(..base, content:, reasoning_content:), True)
+    }
   }
-  decode.success(ReplayMessage(
-    text,
-    reasoning,
-    list.filter_map(calls, option.to_result(_, Nil)),
-  ))
 }
 
-fn replay_call_decoder() -> decode.Decoder(option.Option(ReplayCall)) {
-  decode.one_of(
-    {
-      use id <- decode.field("id", decode.string)
-      use call <- decode.field("function", {
-        use name <- decode.field("name", decode.string)
-        use arguments <- decode.optional_field(
-          "arguments",
-          json.string("{}"),
-          json_value(),
+fn collect_parts(items: List(Dynamic)) -> #(String, String) {
+  let pairs =
+    list.map(items, fn(item) {
+      case decode.run(item, sub.content_part_decoder()) {
+        Ok(sub.ContentPartText(part)) -> #(part.text, "")
+        Ok(sub.ContentPartThinking(part)) -> #(
+          "",
+          part.thinking |> list.filter_map(thinking_text) |> string.concat,
         )
-        decode.success(ReplayCall(id, name, arguments))
-      })
-      decode.success(case id != "" && call.name != "" {
-        True -> Some(call)
-        False -> None
-      })
-    },
-    [decode.success(None)],
+        Error(_) -> #("", "")
+      }
+    })
+  #(
+    pairs |> list.map(fn(pair) { pair.0 }) |> string.concat,
+    pairs |> list.map(fn(pair) { pair.1 }) |> string.concat,
   )
+}
+
+fn thinking_text(item: Dynamic) -> Result(String, Nil) {
+  case decode.run(item, sub.thinking_fragment_decoder()) {
+    Ok(sub.ThinkingFragmentString(text)) -> Ok(text)
+    Ok(sub.ThinkingFragmentThinkingTextObject(obj)) -> Ok(obj.text)
+    Error(_) -> Error(Nil)
+  }
+}
+
+fn lenient_string(value: Option(Dynamic)) -> String {
+  value
+  |> option.then(fn(raw) {
+    decode.run(raw, decode.string) |> option.from_result
+  })
+  |> option.unwrap("")
+}
+
+fn replay_calls(raw: Option(Dynamic)) -> List(chat.ReplayToolCall) {
+  raw
+  |> option.map(fn(value) {
+    decode.run(value, decode.list(decode.dynamic))
+    |> result.unwrap([])
+    |> list.filter_map(fn(entry) {
+      use call <- result.map(
+        decode.run(entry, sub.stored_replay_tool_call_decoder())
+        |> result.replace_error(Nil),
+      )
+      chat.ReplayToolCall(
+        id: tool_id(call.id),
+        function: chat.ReplayToolFunction(
+          name: call.function.name,
+          arguments: option.unwrap(call.function.arguments, json.string("{}")),
+        ),
+      )
+    })
+  })
+  |> option.unwrap([])
 }
 
 fn replay_content(
-  message: ReplayMessage,
+  text: String,
+  reasoning: String,
   thinking: Bool,
-) -> option.Option(json.Json) {
-  case thinking, message.reasoning, message.text {
+) -> Option(chat.ReplayAssistantMessageContent) {
+  case thinking, reasoning, text {
     True, reasoning, text if reasoning != "" -> {
       let head =
-        json.object([
-          #("type", json.string("thinking")),
-          #(
-            "thinking",
-            json.array(
-              [
-                json.object([
-                  #("type", json.string("text")),
-                  #("text", json.string(reasoning)),
-                ]),
-              ],
-              fn(value) { value },
-            ),
-          ),
-        ])
+        chat.ReplayContentChunkThinking(
+          chat.ReplayThinkingChunk([chat.ReplayTextChunk(reasoning)]),
+        )
       let tail = case text {
         "" -> []
-        _ -> [
-          json.object([
-            #("type", json.string("text")),
-            #("text", json.string(text)),
-          ]),
-        ]
+        _ -> [chat.ReplayContentChunkText(chat.ReplayTextChunk(text))]
       }
-      Some(json.array([head, ..tail], fn(value) { value }))
+      Some(chat.ReplayAssistantMessageContentList([head, ..tail]))
     }
     _, _, "" -> None
-    _, _, text -> Some(json.string(text))
+    _, _, text -> Some(chat.ReplayAssistantMessageContentString(text))
   }
-}
-
-fn encode_call(call: ReplayCall) -> json.Json {
-  json.object([
-    #("id", json.string(tool_id(call.id))),
-    #("type", json.string("function")),
-    #(
-      "function",
-      json.object([
-        #("name", json.string(call.name)),
-        #("arguments", call.arguments),
-      ]),
-    ),
-  ])
 }
 
 fn tool_id(id: String) -> String {

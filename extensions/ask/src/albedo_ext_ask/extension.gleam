@@ -17,9 +17,10 @@ import albedo_sdk/http_api as api
 import albedo_sdk/retrieval
 import albedo_sdk/rpc
 import albedo_sdk/service
+import albedo_wire_operations as ops
+import albedo_wire_router as router
 import gleam/dynamic
 import gleam/dynamic/decode
-import gleam/http
 import gleam/http/request
 import gleam/http/response
 import gleam/json
@@ -44,8 +45,8 @@ pub fn extension() -> extension.Extension {
         ),
       ]),
       extension.ClientPlugin([
-        page("/attention", "listAttentionProviders", attention.collection),
-        page("/embeddings", "listEmbeddingProviders", embeddings.collection),
+        page("/attention", ops.op_list_attention_providers),
+        page("/embeddings", ops.op_list_embedding_providers),
       ]),
       extension.FollowPlugin(vectors.follow),
       extension.TransferPlugin(transfer.adapter()),
@@ -92,13 +93,8 @@ fn start(host: extension.Startup) -> Result(List(extension.Started), String) {
   ]
 }
 
-fn page(name: String, operation: String, path: String) -> client_api.Command {
-  client_api.Command(
-    name,
-    client_api.Read,
-    [],
-    client_api.operation_defaults(operation, http.Get, path, 200),
-  )
+fn page(name: String, operation: ops.Operation) -> client_api.Command {
+  client_api.Command(name, client_api.Read, [], client_api.operation(operation))
 }
 
 fn dispatch(
@@ -107,11 +103,23 @@ fn dispatch(
   path: List(String),
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  case path {
-    ["attention", ..rest] -> attention.dispatch(daemon, rest, req)
-    ["embeddings", ..rest] ->
-      embeddings.dispatch(daemon, fn() { filler.changed(filler) }, rest, req)
-    _ -> Error(api.Failure(404, "not_found", "ask resource not found"))
+  let selected = api.route("ask", req.method, path)
+  case selected, path {
+    Ok(router.ListAttentionProviders), _
+    | Ok(router.ChangeAttentionProvider(_)), _
+    | Error(_), ["attention", ..]
+    -> attention.dispatch(daemon, selected, req)
+    Ok(router.ListEmbeddingProviders), _
+    | Ok(router.ChooseEmbeddings(_)), _
+    | Error(_), ["embeddings", ..]
+    ->
+      embeddings.dispatch(
+        daemon,
+        fn() { filler.changed(filler) },
+        selected,
+        req,
+      )
+    _, _ -> Error(api.Failure(404, "not_found", "ask resource not found"))
   }
 }
 

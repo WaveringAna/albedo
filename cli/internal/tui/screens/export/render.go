@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalclient/widgets"
 	"albedo/cli/internal/terminalui"
@@ -79,10 +80,10 @@ func (m *Model) setRows() {
 	switch {
 	case !m.Local.Runnable:
 		state = "can't run on this build"
-	case m.Local.Missing == 0:
-		state = size(m.Local.Total)
-	case m.Local.Missing < m.Local.Total:
-		state = size(m.Local.Total-m.Local.Missing) + " of " + size(m.Local.Total)
+	case m.Local.BytesMissing == 0:
+		state = size(m.Local.BytesTotal)
+	case m.Local.BytesMissing < m.Local.BytesTotal:
+		state = size(m.Local.BytesTotal-m.Local.BytesMissing) + " of " + size(m.Local.BytesTotal)
 	}
 	m.SetRows(append(rows, widgets.ListRow{
 		Key: localModel, Section: "local model", Name: "secrets model", Desc: state, Detail: m.modelDetails,
@@ -128,12 +129,12 @@ func tag(e daemon.TraceExport) string {
 
 // startVerb is what enter does on a new export, with what it downloads.
 func (m *Model) startVerb() string {
-	switch missing := m.Local.Missing; {
+	switch missing := m.Local.BytesMissing; {
 	case slices.ContainsFunc(m.Exports, running):
 		return "open the running export"
 	case missing == 0:
 		return "redact and preview"
-	case missing < m.Local.Total:
+	case missing < m.Local.BytesTotal:
 		return "finish download and redact · " + size(missing)
 	default:
 		return "download model and redact · " + size(missing)
@@ -148,11 +149,11 @@ func (m *Model) newDetails(scope string, width int) []string {
 	lines = append(lines, widgets.PaneNote("A small model finds secrets and personal details on "+machine+". Your session is not sent anywhere.", width)...)
 	lines = append(lines, "")
 	switch local := m.Local; {
-	case local.Missing == local.Total:
-		lines = append(lines, widgets.PaneNote("The model downloads once, from Hugging Face: "+size(local.Total)+".", width)...)
-	case local.Missing > 0:
-		lines = append(lines, widgets.PaneNote(size(local.Total-local.Missing)+" of the model's "+size(local.Total)+" is already here; the download goes on from there.", width)...)
-	case local.Owner == "hugging_face":
+	case local.BytesMissing == local.BytesTotal:
+		lines = append(lines, widgets.PaneNote("The model downloads once, from Hugging Face: "+size(local.BytesTotal)+".", width)...)
+	case local.BytesMissing > 0:
+		lines = append(lines, widgets.PaneNote(size(local.BytesTotal-local.BytesMissing)+" of the model's "+size(local.BytesTotal)+" is already here; the download goes on from there.", width)...)
+	case chrome.Text(local.Owner) == "hugging_face":
 		lines = append(lines, widgets.PaneNote("It uses the model already in your Hugging Face cache.", width)...)
 	}
 	return append(lines, widgets.PaneNote("You check the redacted copy before anything is saved.", width)...)
@@ -161,14 +162,14 @@ func (m *Model) newDetails(scope string, width int) []string {
 func (m *Model) modelDetails(width int) []string {
 	lines := widgets.PaneTitle("secrets model", "finds secrets and personal details", width)
 	lines = append(lines, widgets.FactRows("runs on", machine, width)...)
-	lines = append(lines, widgets.FactRows("size", size(m.Local.Total), width)...)
+	lines = append(lines, widgets.FactRows("size", size(m.Local.BytesTotal), width)...)
 	where := "not downloaded; the first export gets it"
 	switch {
-	case m.Local.Owner == "hugging_face":
+	case chrome.Text(m.Local.Owner) == "hugging_face":
 		where = "in your Hugging Face cache"
-	case m.Local.Missing == 0:
+	case m.Local.BytesMissing == 0:
 		where = "downloaded by albedo"
-	case m.Local.Missing < m.Local.Total:
+	case m.Local.BytesMissing < m.Local.BytesTotal:
 		where = "partly downloaded; the next export finishes it"
 	}
 	return append(lines, widgets.FactRows("files", where, width)...)
@@ -195,16 +196,16 @@ func exportDetails(e daemon.TraceExport, width int) []string {
 func leftOut(e daemon.TraceExport) string {
 	parts := make([]string, len(e.Omissions))
 	for i, c := range e.Omissions {
-		parts[i] = widgets.Counted(int(c.Count), cmp.Or(omissions[c.Name], c.Name))
+		parts[i] = widgets.Counted(int(c.Count), cmp.Or(omissions[c.Kind], c.Kind))
 	}
 	return strings.Join(parts, ", ")
 }
 
 // found is "email 2, name 1".
-func found(all []daemon.ExportCount) string {
+func found(all []protocol.ExportCategoryCount) string {
 	parts := make([]string, len(all))
 	for i, c := range all {
-		parts[i] = fmt.Sprintf("%s %d", cmp.Or(categories[c.Name], strings.ReplaceAll(c.Name, "_", " ")), c.Count)
+		parts[i] = fmt.Sprintf("%s %d", cmp.Or(categories[c.Category], strings.ReplaceAll(c.Category, "_", " ")), c.Count)
 	}
 	return strings.Join(parts, ", ")
 }

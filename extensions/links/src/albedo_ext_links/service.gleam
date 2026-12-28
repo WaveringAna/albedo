@@ -7,15 +7,18 @@ import albedo_sdk/input
 import albedo_sdk/location
 import albedo_sdk/sessions
 import albedo_web/etag
+import albedo_wire/common
+import albedo_wire/links as wire
+import albedo_wire_operations as ops
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/dict
-import gleam/dynamic/decode
-import gleam/http.{Delete, Get, Post}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/uri
@@ -42,53 +45,28 @@ fn failure(error: ledger.Failure) -> api.Failure {
 }
 
 fn workspace(text: String) -> Result(String, api.Failure) {
-  use _ <- result.try(case string.code_unit_size(text) <= 4096 {
-    True -> Ok(Nil)
-    False -> Error(api.invalid("workspace exceeds its byte limit"))
-  })
+  use text <- result.try(api.workspace_key(text))
   location.parse(text)
   |> result.map(location.to_string)
   |> result.map_error(api.invalid)
 }
 
-pub fn routes(_daemon: extension.Daemon) -> List(api.Route(extension.Daemon)) {
-  [
-    api.Route(
-      method: Get,
-      path: [api.Lit("groups")],
-      representation: api.JsonRepresentation,
-      query: api.Query(["workspace", "view", "limit", "next"]),
-      body: api.EmptyBody,
-      handle: get_group,
-    ),
-    api.Route(
-      method: Post,
-      path: [api.Lit("groups")],
-      representation: api.JsonRepresentation,
-      query: api.Query(["workspace", "view"]),
-      body: api.JsonBody,
-      handle: merge_groups,
-    ),
-    api.Route(
-      method: Delete,
-      path: [api.Lit("groups")],
-      representation: api.JsonRepresentation,
-      query: api.Query(["workspace", "view", "member"]),
-      body: api.EmptyBody,
-      handle: unlink_member,
-    ),
-  ]
+pub fn routes() -> api.Routes(extension.Daemon) {
+  api.Routes("links", fn(daemon, req, route, matched) {
+    case route {
+      router.GetLinkGroup -> get_group(daemon, matched)
+      router.MergeLinkGroups -> merge_groups(daemon, req, matched)
+      router.UnlinkWorkspace -> unlink_member(daemon, req, matched)
+      _ -> Error(api.not_found())
+    }
+  })
 }
 
 fn read_group(
   daemon: extension.Daemon,
-  query: List(#(String, String)),
+  location: String,
 ) -> Result(#(String, ledger.Group), api.Failure) {
-  use own <- result.try(
-    list.key_find(query, "workspace")
-    |> result.replace_error(api.invalid("workspace is required"))
-    |> result.try(workspace),
-  )
+  use own <- result.try(workspace(location))
   use group <- result.try(
     ledger.read(daemon.storage, daemon.origins, own)
     |> result.map_error(failure),
@@ -98,45 +76,45 @@ fn read_group(
 
 fn get_group(
   daemon: extension.Daemon,
-  _req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  let query = matched.query
-  use #(own, group) <- result.try(read_group(daemon, query))
-  use limit <- result.try(api.limit_parameter(query, 50, 200))
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_get_link_group_query,
+  ))
+  use #(own, group) <- result.try(read_group(daemon, query.workspace))
   let binding =
     "links:" <> group.workspace <> ":" <> int.to_string(group.revision)
-  use cursor <- result.try(api.page_cursor(daemon.home, query, binding))
-  use offset <- result.try(case cursor {
-    None -> Ok(0)
-    Some(text) ->
+  use offset <- result.try(
+    api.page_start(daemon.home, binding, query.next, fn(text) {
       int.parse(text)
       |> result.replace_error(api.page_failure(api.ContinuationInvalid))
-  })
+    }),
+  )
   use group <- result.try(
-    ledger.page(daemon.storage, daemon.origins, own, group, offset, limit)
+    ledger.page(daemon.storage, daemon.origins, own, group, offset, query.limit)
     |> result.map_error(failure),
   )
   let members =
     api.bounded_items(group.members, 100_000, 0, json.string)
     |> list.map(fn(item) { item.0 })
-  let next = case group.total > offset + list.length(members) {
-    True ->
-      json.string(api.page_token(
-        daemon.home,
-        binding,
-        int.to_string(offset + list.length(members)),
-      ))
-    False -> json.null()
-  }
-  case list.key_find(query, "view") {
-    Ok("configuration") ->
+  let end = offset + list.length(members)
+  let next =
+    api.next_page_token(
+      daemon.home,
+      binding,
+      group.total > end,
+      Ok(int.to_string(end)),
+    )
+  case query.view {
+    Some(_) -> {
       Ok(api.reply_with_etag(
         200,
         ledger.etag(group),
-        configuration(group, members, next),
+        wire.encode_link_configuration(configuration(group, members, next)),
       ))
-    Error(_) -> {
+    }
+    None -> {
       let observations = presence.presences(daemon.hosts, members, 5000)
       use session_counts <- result.try(
         sessions.counts_by_cwd(daemon.storage, members)
@@ -149,40 +127,33 @@ fn get_group(
             |> result.replace_error(Nil)
             |> result.try(location.ssh_target)
             |> option.from_result
-          json.object([
-            #("workspace", json.string(member)),
-            #(
-              "session_count",
-              json.int(dict.get(session_counts, member) |> result.unwrap(0)),
-            ),
-            #(
-              "host",
-              json.nullable(host, fn(target) {
-                api.host(daemon.hosts.observe(target, False))
-              }),
-            ),
-            #("exists", case observation {
-              presence.Here -> json.bool(True)
-              presence.Gone -> json.bool(False)
-              presence.Unknown(..) -> json.null()
+          wire.LinkGroupPresenceItem(
+            workspace: member,
+            session_count: dict.get(session_counts, member) |> result.unwrap(0),
+            host: option.map(host, fn(target) {
+              api.wire_host(daemon.hosts.observe(target, False))
             }),
-          ])
+            exists: case observation {
+              presence.Here -> Some(True)
+              presence.Gone -> Some(False)
+              presence.Unknown(..) -> None
+            },
+          )
         })
       use client_page <- result.try(
-        descriptor(group, members)
+        page(group, members)
         |> result.map_error(api.Failure(500, "invalid_client_declaration", _)),
       )
       Ok(api.reply(
         200,
-        json.object([
-          #("configuration_resource", resource(group, members, next)),
-          #("page", client_page),
-          #("presence", json.array(rows, fn(row) { row })),
-          #("next", next),
-        ]),
+        wire.encode_link_group(wire.LinkGroup(
+          page: Some(client_page),
+          configuration_resource: resource(group, members, next),
+          presence: rows,
+          next:,
+        )),
       ))
     }
-    _ -> Error(api.invalid("unsupported links view"))
   }
 }
 
@@ -191,22 +162,21 @@ fn merge_groups(
   req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  let query = matched.query
-  use #(own, group) <- result.try(read_group(daemon, query))
-  use _ <- result.try(configuration_view(query))
-  use _ <- result.try(api.require_match(req, ledger.etag(group)))
-  use raw <- result.try(option.to_result(
-    matched.body,
-    api.invalid("request body is required"),
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_merge_link_groups_query,
   ))
-  use fields <- result.try(
-    api.body_from(raw, ["other_workspace", "other_etag"], {
-      use other <- decode.field("other_workspace", decode.string)
-      use etag <- decode.field("other_etag", decode.string)
-      decode.success(#(other, etag))
-    }),
-  )
-  use other <- result.try(workspace(fields.0))
+  use #(own, group) <- result.try(read_group(daemon, query.workspace))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_merge_link_groups_headers,
+  ))
+  use _ <- result.try(api.check_match(headers.if_match, ledger.etag(group)))
+  use fields <- result.try(api.matched_schema(
+    matched,
+    wire.link_merge_decoder(),
+  ))
+  use other <- result.try(workspace(fields.other_workspace))
   use _ <- result.try(
     daemon.hosts.workspace(other)
     |> result.map_error(fn(failure) { api.invalid(failure.detail) }),
@@ -218,7 +188,7 @@ fn merge_groups(
       own,
       ledger.etag(group),
       other,
-      fields.1,
+      fields.other_etag,
     )
     |> result.map_error(failure),
   )
@@ -233,15 +203,17 @@ fn unlink_member(
   req: request.Request(BitArray),
   matched: api.Matched,
 ) -> Result(response.Response(mist.ResponseData), api.Failure) {
-  let query = matched.query
-  use #(own, group) <- result.try(read_group(daemon, query))
-  use _ <- result.try(configuration_view(query))
-  use _ <- result.try(api.require_match(req, ledger.etag(group)))
-  use member <- result.try(
-    list.key_find(query, "member")
-    |> result.replace_error(api.invalid("member is required"))
-    |> result.try(workspace),
-  )
+  use query <- result.try(api.decode_query(
+    matched,
+    params.decode_unlink_workspace_query,
+  ))
+  use #(own, group) <- result.try(read_group(daemon, query.workspace))
+  use headers <- result.try(api.decode_headers(
+    req,
+    params.decode_unlink_workspace_headers,
+  ))
+  use _ <- result.try(api.check_match(headers.if_match, ledger.etag(group)))
+  use member <- result.try(workspace(query.member))
   use changed <- result.try(
     ledger.unlink(
       daemon.storage,
@@ -275,17 +247,9 @@ fn unlink_member(
   Ok(api.reply(200, change(daemon, changed.1, notes)))
 }
 
-fn configuration_view(
-  query: List(#(String, String)),
-) -> Result(Nil, api.Failure) {
-  case list.key_find(query, "view") {
-    Ok("configuration") -> Ok(Nil)
-    _ -> Error(api.invalid("membership writes require view=configuration"))
-  }
-}
-
 fn url(workspace: String) -> String {
-  "/extensions/links/groups?workspace="
+  router.path(router.GetLinkGroup)
+  <> "?workspace="
   <> uri.percent_encode(workspace)
   <> "&view=configuration"
 }
@@ -293,26 +257,26 @@ fn url(workspace: String) -> String {
 fn configuration(
   group: ledger.Group,
   members: List(String),
-  next: json.Json,
-) -> json.Json {
-  json.object([
-    #("workspace", json.string(group.workspace)),
-    #("group_id", json.string(ledger.group_id(group))),
-    #("members", json.array(members, json.string)),
-    #("revision", json.string(int.to_string(group.revision))),
-    #("next", next),
-  ])
+  next: Option(String),
+) -> wire.LinkConfiguration {
+  wire.LinkConfiguration(
+    workspace: group.workspace,
+    group_id: ledger.group_id(group),
+    members:,
+    revision: int.to_string(group.revision),
+    next:,
+  )
 }
 
 fn resource(
   group: ledger.Group,
   members: List(String),
-  next: json.Json,
-) -> json.Json {
-  api.resource(
-    url(group.workspace),
-    ledger.etag(group),
-    configuration(group, members, next),
+  next: Option(String),
+) -> wire.LinkConfigurationResource {
+  wire.LinkConfigurationResource(
+    url: url(group.workspace),
+    etag: ledger.etag(group),
+    value: configuration(group, members, next),
   )
 }
 
@@ -387,42 +351,33 @@ fn change(
           ),
         )
       let outcome =
-        json.object([
-          #("session_id", json.string(target.0)),
-          #(
-            "notification",
-            api.notification(case outcome {
-              Ok(_) -> api.Queued
-              Error(_) ->
-                api.Failed("the session could not accept the links note")
-            }),
-          ),
-        ])
+        wire.TargetNotification(
+          session_id: target.0,
+          notification: api.wire_notification(case outcome {
+            Ok(_) -> api.Queued
+            Error(_) ->
+              api.Failed("the session could not accept the links note")
+          }),
+        )
       case state.1 < 200 {
         True -> #([outcome, ..state.0], state.1 + 1)
         False -> state
       }
     })
-  json.object([
-    #(
-      "resource",
-      resource(group, members, case group.total > list.length(members) {
-        True ->
-          json.string(api.page_token(
-            daemon.home,
-            "links:" <> group.workspace <> ":" <> int.to_string(group.revision),
-            int.to_string(list.length(members)),
-          ))
-        False -> json.null()
-      }),
-    ),
-    #(
-      "notifications",
-      json.array(list.reverse(outcomes), fn(outcome) { outcome }),
-    ),
-    #("notification_count", json.int(list.length(targets))),
-    #("truncated", json.bool(list.length(targets) > 200)),
-  ])
+  let next =
+    api.next_page_token(
+      daemon.home,
+      "links:" <> group.workspace <> ":" <> int.to_string(group.revision),
+      group.total > list.length(members),
+      Ok(int.to_string(list.length(members))),
+    )
+  let count = list.length(targets)
+  wire.encode_link_change(wire.LinkChange(
+    resource: resource(group, members, next),
+    notifications: list.reverse(outcomes),
+    notification_count: count,
+    truncated: count > 200,
+  ))
 }
 
 fn linked_summaries(
@@ -444,21 +399,14 @@ fn linked_summaries(
   }
 }
 
-fn descriptor(
-  group: ledger.Group,
-  members: List(String),
-) -> Result(json.Json, String) {
-  page(group, members) |> result.map(client_api.page)
-}
-
 fn page(
   group: ledger.Group,
   members: List(String),
-) -> Result(client_api.Page, String) {
+) -> Result(common.PageDescriptor, String) {
   let etag = ledger.etag(group)
   let query = [
-    #("workspace", client_api.Literal(json.string(group.workspace))),
-    #("view", client_api.Literal(json.string("configuration"))),
+    #("workspace", common.BindingLiteral(json.string(group.workspace))),
+    #("view", common.BindingLiteral(json.string("configuration"))),
   ]
   use declared_actions <- result.try(
     client_api.actions([
@@ -468,22 +416,17 @@ fn page(
         keyboard_hint: "ctrl+o",
         confirmation: None,
         fields: [
-          client_api.Field(
+          common.FormField(
             ..client_api.text_field("other_workspace", True),
             label: "workspace",
             description: "path or host:/path",
           ),
         ],
         operation: client_api.Operation(
-          ..client_api.operation_defaults(
-            "mergeLinkGroups",
-            Post,
-            "/extensions/links/groups",
-            200,
-          ),
+          ..client_api.operation(ops.op_merge_link_groups),
           query: query,
           headers: [
-            #("If-Match", client_api.Literal(json.string(etag))),
+            #("If-Match", common.BindingLiteral(json.string(etag))),
           ],
           body: client_api.form_body(["other_workspace"]),
         ),
@@ -497,33 +440,28 @@ fn page(
         ),
         fields: [],
         operation: client_api.Operation(
-          ..client_api.operation_defaults(
-            "unlinkWorkspace",
-            Delete,
-            "/extensions/links/groups",
-            200,
-          ),
+          ..client_api.operation(ops.op_unlink_workspace),
           query: [
-            #("member", client_api.Row("/resource/value/member")),
+            #("member", common.BindingRow("/resource/value/member")),
             ..query
           ],
-          headers: [#("If-Match", client_api.Row("/resource/etag"))],
+          headers: [#("If-Match", common.BindingRow("/resource/etag"))],
         ),
       ),
     ]),
   )
-  Ok(client_api.Page(
+  Ok(client_api.page(
     title: "links",
     summary: int.to_string(group.total - 1) <> " linked",
     empty_state: "not linked",
     glance: None,
     actions: declared_actions,
     rows: list.map(members, fn(member) {
-      client_api.PageRow(
+      common.PageRow(
         id: etag.strong(member) |> string.replace("\"", ""),
         text: member,
         badge: None,
-        tone: "plain",
+        tone: common.PageRowTonePlain,
         detail: None,
         resource: api.resource(
           url(group.workspace),

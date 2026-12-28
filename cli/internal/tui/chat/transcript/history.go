@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/terminalclient/chrome"
 )
 
 type EntryKind string
@@ -118,7 +119,7 @@ func (entry *Entry) ComputeSize() int64 {
 	}
 	if entry.ToolTrace != nil {
 		for _, act := range entry.ToolTrace.Activities {
-			size += int64(len(act.Kind) + len(act.Target) + len(act.Detail) + 16)
+			size += int64(len(act.Kind) + len(act.Target) + len(chrome.Text(act.Detail)) + 16)
 		}
 		for _, ch := range entry.ToolTrace.Changes {
 			size += int64(len(ch.Path) + len(ch.Kind) + len(ch.Diff) + len(ch.Reason) + 32)

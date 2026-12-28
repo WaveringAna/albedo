@@ -8,16 +8,17 @@
 //// is refused before anything is sent upstream.
 
 import albedo_bytes/ids
-import albedo_env/log
 import albedo_ext_proxy/chat
+import albedo_ext_proxy/request
 import albedo_model as types
 import albedo_sdk/http_api as api
 import albedo_sdk/image
 import albedo_sdk/message_content as events
+import albedo_wire
+import albedo_wire/proxy as wire
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/int
 import gleam/json.{type Json}
 import gleam/list
@@ -55,39 +56,40 @@ type Picture {
   File(id: String)
 }
 
-const request_fields = [
-  "model", "messages", "system", "max_tokens", "tools", "tool_choice", "stream",
-  "temperature", "top_p", "top_k", "stop_sequences", "thinking", "output_config",
-  "metadata", "service_tier",
-]
-
 /// The request in `raw`, or why it is not one the proxy takes.
 pub fn parse(raw: Dynamic) -> Result(Request, String) {
-  case decode.run(raw, request_decoder()) {
-    Ok(request) -> validate(request)
-    Error(errors) ->
-      Error(
-        "invalid request fields: "
-        <> string.join(
-          list.map(errors, fn(error) {
-            string.join(error.path, ".") <> " (" <> error.expected <> ")"
-          }),
-          ", ",
-        ),
-      )
-  }
+  use req <- result.try(request.messages(raw))
+  use _ <- result.try(request.nonblank("model", req.model))
+  use _ <- result.try(request.token_limit(raw, "max_tokens", req.max_tokens))
+  use messages <- result.try(request.indexed(
+    req.messages,
+    "messages",
+    read_message,
+  ))
+  request.log_unknown(
+    "Messages",
+    dict.drop(req.extra_properties, ["top_k", "metadata", "service_tier"]),
+  )
+  use tools <- result.try(request.indexed(
+    option.unwrap(req.tools, []),
+    "tools",
+    tool,
+  ))
+  use options <- result.try(options(req))
+  Ok(Request(
+    req.model,
+    system(req.system),
+    messages,
+    tools,
+    option.unwrap(req.stream, False),
+    req.max_tokens,
+    options,
+  ))
 }
 
 /// The profile the request goes to: the model id up to its first slash.
 pub fn profile(request: Request) -> String {
-  route(request).0
-}
-
-/// The requested model id split into its profile and model, which is empty
-/// when the id names only a profile.
-fn route(request: Request) -> #(String, String) {
-  string.split_once(request.requested, "/")
-  |> result.unwrap(#(request.requested, ""))
+  request.route(request.requested).0
 }
 
 /// The ids of the uploaded files the request names, each once.
@@ -122,7 +124,7 @@ pub fn completion(
   request: Request,
   held: Dict(String, types.Image),
 ) -> Result(chat.Completion, String) {
-  let #(profile, model) = route(request)
+  let #(profile, model) = request.route(request.requested)
   use history <- result.try(list.try_map(request.messages, read(_, held)))
   let seed = list.find_map(history, chat.seed) |> result.unwrap("")
   Ok(chat.Completion(
@@ -202,390 +204,209 @@ fn read(
   }
 }
 
-fn validate(request: Request) -> Result(Request, String) {
-  let options = request.options
-  let within = fn(value, high) {
-    case value {
-      None -> True
-      Some(value) -> value >=. 0.0 && value <=. high
-    }
+fn system(value: Option(wire.ProxyMessagesRequestSystem)) -> Option(String) {
+  let text = case value {
+    None -> ""
+    Some(wire.ProxyMessagesRequestSystemString(text)) -> text
+    Some(wire.ProxyMessagesRequestSystemList(blocks)) ->
+      list.map(blocks, fn(block) { block.text }) |> string.join("\n\n")
   }
-  case
-    list.length(request.tools) <= 200
-    && within(options.temperature, 1.0)
-    && within(options.top_p, 1.0)
-    && list.length(options.stop) <= 4
-  {
-    True -> Ok(request)
-    False -> Error("invalid tool count or sampling options")
+  case text {
+    "" -> None
+    _ -> Some(text)
   }
 }
 
-fn request_decoder() -> decode.Decoder(Request) {
-  use fields <- decode.then(decode.dict(decode.string, decode.dynamic))
-  case
-    dict.keys(fields)
-    |> list.filter(fn(name) { !list.contains(request_fields, name) })
-  {
-    [] -> Nil
-    unknown ->
-      log.debug("proxy ignored Messages fields: " <> string.join(unknown, ", "))
-  }
-  use requested <- decode.field("model", api.bounded_string(577, True))
-  use messages <- decode.field("messages", decode.list(message_decoder()))
-  use system <- decode.optional_field("system", None, system_decoder())
-  use limit <- decode.optional_field(
-    "max_tokens",
-    None,
-    token_limit() |> decode.map(Some),
-  )
-  use tools <- decode.optional_field("tools", [], decode.list(tool_decoder()))
-  use stream <- decode.optional_field("stream", False, decode.bool)
-  use options <- decode.then(options_decoder())
-  decode.success(Request(
-    requested,
-    system,
-    messages,
-    tools,
-    stream,
-    limit,
-    options,
+fn tool(
+  tool: wire.ProxyMessagesTool,
+  path: String,
+) -> Result(types.Tool, String) {
+  use _ <- result.try(request.nonblank(path <> ".name", tool.name))
+  Ok(request.tool(
+    tool.name,
+    tool.description,
+    Some(tool.input_schema),
+    tool.strict,
   ))
 }
 
-fn system_decoder() -> decode.Decoder(Option(String)) {
-  let block =
-    api.object(["type", "text", "cache_control", "citations"], {
-      use _ <- decode.field("type", literal("text"))
-      decode.field("text", decode.string, decode.success)
-    })
-  decode.one_of(decode.string, [
-    decode.list(block) |> decode.map(string.join(_, "\n\n")),
-  ])
-  |> decode.map(fn(text) {
-    case text {
-      "" -> None
-      text -> Some(text)
-    }
-  })
-}
-
-fn tool_decoder() -> decode.Decoder(types.Tool) {
-  api.object(
-    [
-      "type", "name", "description", "input_schema", "cache_control", "strict",
-      "eager_input_streaming",
-    ],
-    {
-      use _ <- decode.optional_field("type", "custom", literal("custom"))
-      use name <- decode.field("name", api.bounded_string(256, True))
-      use description <- decode.optional_field("description", "", decode.string)
-      use schema <- decode.field(
-        "input_schema",
-        decode.dynamic |> decode.map(types.encode_value),
-      )
-      use strict <- decode.optional_field("strict", False, decode.bool)
-      decode.success(types.Tool(name, description, schema, strict))
-    },
-  )
-}
-
-fn options_decoder() -> decode.Decoder(types.Options) {
-  let number =
-    decode.one_of(decode.float, [decode.int |> decode.map(int.to_float)])
-  let maybe = fn(name, decoder) {
-    decode.optional_field(
-      name,
-      None,
-      decoder |> decode.map(Some),
-      decode.success,
-    )
+fn options(req: wire.ProxyMessagesRequest) -> Result(types.Options, String) {
+  use effort <- result.try(request.effort(
+    option.then(req.output_config, fn(config) { config.effort }),
+    "output_config.effort (reasoning effort)",
+  ))
+  let parallel = case req.tool_choice {
+    Some(wire.ProxyMessagesRequestToolChoice(
+      disable_parallel_tool_use: Some(True),
+      ..,
+    )) -> Some(False)
+    _ -> None
   }
-  use temperature <- decode.then(maybe("temperature", number))
-  use top_p <- decode.then(maybe("top_p", number))
-  use stop <- decode.optional_field(
-    "stop_sequences",
-    [],
-    decode.list(decode.string),
-  )
-  use choice <- decode.optional_field(
-    "tool_choice",
-    #(None, None),
-    tool_choice_decoder(),
-  )
-  use effort <- decode.optional_field(
-    "output_config",
-    None,
-    decode.optional_field("effort", None, effort_decoder(), decode.success),
-  )
-  let #(tool_choice, parallel) = choice
-  decode.success(
+  use choice <- result.try(case req.tool_choice {
+    None -> Ok(None)
+    Some(choice) ->
+      case choice.type_ {
+        wire.ProxyMessagesRequestToolChoiceTypeAuto -> Ok(Some(types.AutoTool))
+        wire.ProxyMessagesRequestToolChoiceTypeAny -> Ok(Some(types.AnyTool))
+        wire.ProxyMessagesRequestToolChoiceTypeNone -> Ok(Some(types.NoTool))
+        wire.ProxyMessagesRequestToolChoiceTypeTool ->
+          case choice.name {
+            None | Some("") ->
+              Error(request.invalid("tool_choice", "tool choice with a name"))
+            Some(name) -> Ok(Some(types.NamedTool(name)))
+          }
+      }
+  })
+  Ok(
     types.Options(
       ..types.defaults,
-      temperature:,
-      top_p:,
-      stop:,
-      tool_choice:,
+      temperature: req.temperature,
+      top_p: req.top_p,
+      stop: option.unwrap(req.stop_sequences, []),
+      tool_choice: choice,
       parallel_tool_calls: parallel,
       effort:,
     ),
   )
 }
 
-fn effort_decoder() -> decode.Decoder(Option(types.Effort)) {
-  use name <- decode.then(api.bounded_string(100, False))
-  case types.parse_effort(name) {
-    Ok(effort) -> decode.success(Some(effort))
-    Error(Nil) -> decode.failure(None, "reasoning effort")
+fn read_message(
+  item: wire.ProxyMessagesItem,
+  path: String,
+) -> Result(Message, String) {
+  case item {
+    wire.ProxyMessagesItemUser(wire.ProxyMessagesItemUserContentString(text)) ->
+      Ok(User([Text(text)]))
+    wire.ProxyMessagesItemAssistant(wire.ProxyMessagesItemAssistantContentString(
+      text,
+    )) -> Ok(Assistant(text, "", []))
+    wire.ProxyMessagesItemUser(wire.ProxyMessagesItemUserContentList(blocks)) ->
+      request.indexed(blocks, path <> ".content", user_block)
+      |> result.map(User)
+    wire.ProxyMessagesItemAssistant(wire.ProxyMessagesItemAssistantContentList(
+      blocks,
+    )) -> assistant(blocks, path <> ".content")
   }
 }
 
-/// The choice, and `Some(False)` when the client disables parallel calls.
-fn tool_choice_decoder() -> decode.Decoder(
-  #(Option(types.ToolChoice), Option(Bool)),
-) {
-  api.object(["type", "name", "disable_parallel_tool_use"], {
-    use kind <- decode.field(
-      "type",
-      enum_string(["auto", "any", "tool", "none"]),
-    )
-    use name <- decode.optional_field(
-      "name",
-      "",
-      api.bounded_string(256, False),
-    )
-    use serial <- decode.optional_field(
-      "disable_parallel_tool_use",
-      False,
-      decode.bool,
-    )
-    let parallel = case serial {
-      True -> Some(False)
-      False -> None
-    }
-    case kind, name {
-      "auto", _ -> decode.success(#(Some(types.AutoTool), parallel))
-      "any", _ -> decode.success(#(Some(types.AnyTool), parallel))
-      "none", _ -> decode.success(#(Some(types.NoTool), parallel))
-      _, "" -> decode.failure(#(None, None), "tool choice with a name")
-      _, name -> decode.success(#(Some(types.NamedTool(name)), parallel))
-    }
-  })
-}
-
-fn message_decoder() -> decode.Decoder(Message) {
-  api.object(["role", "content"], {
-    use role <- decode.field("role", enum_string(["user", "assistant"]))
-    case role {
-      "user" ->
-        decode.field("content", content(user_block_decoder(), Text), fn(blocks) {
-          decode.success(User(blocks))
-        })
-      _ ->
-        decode.field(
-          "content",
-          content(assistant_block_decoder(), Said),
-          fn(blocks) { decode.success(assistant(blocks)) },
-        )
-    }
-  })
-}
-
-/// Message content: a string is one text block.
-fn content(
-  block: decode.Decoder(a),
-  text: fn(String) -> a,
-) -> decode.Decoder(List(a)) {
-  decode.one_of(decode.string |> decode.map(fn(value) { [text(value)] }), [
-    decode.list(block),
-  ])
-}
-
-/// What an assistant message carries back: its text, thinking and calls.
-type AssistantBlock {
-  Said(String)
-  Thought(String)
-  Called(types.ToolCall)
-  /// Redacted thinking, which a carried turn replays natively and a
-  /// portable one drops.
-  Hidden
-}
-
-fn assistant(blocks: List(AssistantBlock)) -> Message {
-  let text = fn(pick) { list.filter_map(blocks, pick) |> string.join("\n") }
-  Assistant(
-    text(fn(block) {
-      case block {
-        Said(text) -> Ok(text)
-        _ -> Error(Nil)
-      }
-    }),
-    text(fn(block) {
-      case block {
-        Thought(text) -> Ok(text)
-        _ -> Error(Nil)
-      }
-    }),
+/// A carried turn replays redacted thinking natively. A portable one drops it.
+fn assistant(
+  blocks: List(wire.ProxyAssistantBlock),
+  path: String,
+) -> Result(Message, String) {
+  let text =
     list.filter_map(blocks, fn(block) {
       case block {
-        Called(call) -> Ok(call)
+        wire.ProxyAssistantBlockText(value) -> Ok(value.text)
         _ -> Error(Nil)
+      }
+    })
+  let thinking =
+    list.filter_map(blocks, fn(block) {
+      case block {
+        wire.ProxyAssistantBlockThinking(thinking:, ..) -> Ok(thinking)
+        _ -> Error(Nil)
+      }
+    })
+  use calls <- result.map(
+    request.indexed(blocks, path, fn(block, path) {
+      case block {
+        wire.ProxyAssistantBlockToolUse(id:, name:, input:, ..) -> {
+          use _ <- result.try(request.nonblank(path <> ".id", id))
+          use _ <- result.try(request.nonblank(path <> ".name", name))
+          Ok(
+            Some(types.ToolCall(
+              id,
+              name,
+              json.to_string(types.encode_value(input)),
+            )),
+          )
+        }
+        _ -> Ok(None)
       }
     }),
   )
+  Assistant(
+    string.join(text, "\n"),
+    string.join(thinking, "\n"),
+    option.values(calls),
+  )
 }
 
-fn assistant_block_decoder() -> decode.Decoder(AssistantBlock) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "text" ->
-      api.object(["type", "text", "citations", "cache_control"], {
-        decode.field("text", decode.string, fn(text) {
-          decode.success(Said(text))
-        })
-      })
-    "thinking" ->
-      api.object(["type", "thinking", "signature", "cache_control"], {
-        decode.field("thinking", decode.string, fn(text) {
-          decode.success(Thought(text))
-        })
-      })
-    "redacted_thinking" -> api.object(["type", "data"], decode.success(Hidden))
-    "tool_use" ->
-      api.object(["type", "id", "name", "input", "cache_control", "caller"], {
-        use id <- decode.field("id", api.bounded_string(270_000, True))
-        use name <- decode.field("name", api.bounded_string(256, True))
-        use input <- decode.field("input", decode.dynamic)
-        decode.success(
-          Called(types.ToolCall(
-            id,
-            name,
-            json.to_string(types.encode_value(input)),
-          )),
-        )
-      })
-    other ->
-      decode.failure(Hidden, "text, thinking or tool_use block, got " <> other)
-  }
-}
-
-fn user_block_decoder() -> decode.Decoder(UserBlock) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "text" ->
-      api.object(["type", "text", "citations", "cache_control"], {
-        decode.field("text", decode.string, fn(text) {
-          decode.success(Text(text))
-        })
-      })
-    "image" ->
-      api.object(["type", "source", "cache_control"], {
-        decode.field("source", picture_decoder(), fn(picture) {
-          decode.success(Picture(picture))
-        })
-      })
-    "tool_result" ->
-      api.object(
-        ["type", "tool_use_id", "content", "is_error", "cache_control"],
-        {
-          use call_id <- decode.field(
-            "tool_use_id",
-            api.bounded_string(270_000, True),
-          )
-          use parts <- decode.optional_field(
-            "content",
-            [],
-            content(result_part_decoder(), Text),
-          )
-          use failed <- decode.optional_field("is_error", False, decode.bool)
-          let text =
-            list.filter_map(parts, fn(part) {
-              case part {
-                Text(text) -> Ok(text)
-                _ -> Error(Nil)
-              }
-            })
-            |> string.join("\n")
-          let pictures =
-            list.filter_map(parts, fn(part) {
-              case part {
-                Picture(picture) -> Ok(picture)
-                _ -> Error(Nil)
-              }
-            })
-          let text = case failed {
-            True -> "[tool error] " <> text
-            False -> text
-          }
-          decode.success(Result(call_id, text, pictures))
-        },
+fn user_block(
+  block: wire.ProxyUserBlock,
+  path: String,
+) -> Result(UserBlock, String) {
+  case block {
+    wire.ProxyUserBlockText(value) -> Ok(Text(value.text))
+    wire.ProxyUserBlockImage(value) ->
+      picture(value.source, path <> ".source") |> result.map(Picture)
+    wire.ProxyUserBlockToolResult(value) -> {
+      use _ <- result.try(request.nonblank(
+        path <> ".tool_use_id",
+        value.tool_use_id,
+      ))
+      use #(text, pictures) <- result.map(
+        result_content(value.content)
+        |> result.replace_error(request.invalid(path <> ".content", "String")),
       )
-    "document" ->
-      decode.failure(
-        Text(""),
-        "text, image or tool_result block: the proxy carries no documents",
+      let prefix = case value.is_error {
+        Some(True) -> "[tool error] "
+        _ -> ""
+      }
+      Result(value.tool_use_id, prefix <> text, pictures)
+    }
+  }
+}
+
+fn result_content(
+  content: Option(wire.ProxyMessagesResultContent),
+) -> Result(#(String, List(Picture)), String) {
+  case content {
+    None -> Ok(#("", []))
+    Some(wire.ProxyMessagesResultContentString(text)) -> Ok(#(text, []))
+    Some(wire.ProxyMessagesResultContentList(parts)) -> {
+      use #(texts, pictures) <- result.map(list.try_fold(
+        parts,
+        #([], []),
+        result_part,
+      ))
+      #(string.join(list.reverse(texts), "\n"), list.reverse(pictures))
+    }
+  }
+}
+
+fn result_part(
+  acc: #(List(String), List(Picture)),
+  part: wire.ProxyMessagesResultContentListValueItem,
+) -> Result(#(List(String), List(Picture)), String) {
+  let #(texts, pictures) = acc
+  case part {
+    wire.ProxyMessagesResultContentListValueItemText(block) ->
+      Ok(#([block.text, ..texts], pictures))
+    wire.ProxyMessagesResultContentListValueItemImage(block) -> {
+      use image <- result.map(picture(block.source, "source"))
+      #(texts, [image, ..pictures])
+    }
+  }
+}
+
+fn picture(
+  source: wire.ProxyMessagesImageSource,
+  path: String,
+) -> Result(Picture, String) {
+  case source {
+    wire.ProxyMessagesImageSourceBase64(media_type:, data:) -> {
+      use image <- result.try(
+        image.from_base64(data) |> result.map_error(request.invalid(path, _)),
       )
-    other ->
-      decode.failure(
-        Text(""),
-        "text, image or tool_result block, got " <> other,
-      )
-  }
-}
-
-/// A tool result holds text and images only.
-fn result_part_decoder() -> decode.Decoder(UserBlock) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "text" | "image" -> user_block_decoder()
-    other -> decode.failure(Text(""), "text or image, got " <> other)
-  }
-}
-
-/// Inline base64 or an uploaded file. The proxy never fetches a url.
-fn picture_decoder() -> decode.Decoder(Picture) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "base64" ->
-      api.object(["type", "media_type", "data"], {
-        use media_type <- decode.field("media_type", decode.string)
-        use data <- decode.field("data", decode.string)
-        case image.from_base64(data) {
-          Ok(image) ->
-            case types.image_meta(image).0 == media_type {
-              True -> decode.success(Inline(image))
-              False -> decode.failure(File(""), "image data of its media_type")
-            }
-          Error(reason) -> decode.failure(File(""), reason)
-        }
-      })
-    "file" ->
-      api.object(["type", "file_id"], {
-        decode.field("file_id", api.bounded_string(256, True), fn(id) {
-          decode.success(File(id))
-        })
-      })
-    _ -> decode.failure(File(""), "base64 or file image source")
-  }
-}
-
-fn literal(expected: String) -> decode.Decoder(String) {
-  enum_string([expected])
-}
-
-fn enum_string(values: List(String)) -> decode.Decoder(String) {
-  use value <- decode.then(decode.string)
-  case list.contains(values, value) {
-    True -> decode.success(value)
-    False -> decode.failure(value, "supported value")
-  }
-}
-
-fn token_limit() -> decode.Decoder(Int) {
-  use value <- decode.then(decode.int)
-  case value > 0 && value <= 9_007_199_254_740_991 {
-    True -> decode.success(value)
-    False -> decode.failure(value, "positive token limit")
+      case types.image_meta(image).0 == media_type {
+        True -> Ok(Inline(image))
+        False -> Error(request.invalid(path, "image data of its media_type"))
+      }
+    }
+    wire.ProxyMessagesImageSourceFile(id) ->
+      request.nonblank(path <> ".file_id", id) |> result.replace(File(id))
   }
 }
 
@@ -604,85 +425,62 @@ pub fn message(reply: chat.Reply, turn: types.Turn) -> Json {
     list.flatten([
       case thinking {
         "" -> []
-        thinking -> [thinking_block(thinking)]
+        thinking -> [wire.ProxyAnthropicBlockThinking("", thinking)]
       },
       case text {
         "" -> []
-        text -> [text_block(text)]
+        text -> [wire.ProxyAnthropicBlockText(text)]
       },
-      list.map(turn.tool_calls, fn(call) { tool_block(call, call.arguments) }),
+      list.map(turn.tool_calls, fn(call) {
+        wire.ProxyAnthropicBlockToolUse(
+          input(call.arguments),
+          call.id,
+          call.name,
+        )
+      }),
     ])
-  json.object([
-    #("id", json.string(reply.id)),
-    #("type", json.string("message")),
-    #("role", json.string("assistant")),
-    #("model", json.string(reply.model)),
-    #("content", json.preprocessed_array(blocks)),
-    #("stop_reason", json.string(stop_reason(turn.finish))),
-    #("stop_sequence", json.null()),
-    #("stop_details", stop_details(turn.finish)),
-    #("usage", usage(turn.usage)),
-  ])
+  wire.encode_proxy_anthropic_message(wire.ProxyAnthropicMessage(
+    id: reply.id,
+    model: reply.model,
+    content: list.map(blocks, wire.encode_proxy_anthropic_block),
+    stop_reason: stop_reason(turn.finish),
+    stop_details: stop_details(turn.finish),
+    usage: usage(turn.usage),
+    extra_properties: dict.new(),
+  ))
 }
 
-fn thinking_block(text: String) -> Json {
-  json.object([
-    #("type", json.string("thinking")),
-    #("thinking", json.string(text)),
-    #("signature", json.string("")),
-  ])
-}
-
-fn text_block(text: String) -> Json {
-  json.object([#("type", json.string("text")), #("text", json.string(text))])
-}
-
-/// A tool_use block with `arguments` as its input, or an empty input when
-/// they are not a JSON object.
-fn tool_block(call: types.ToolCall, arguments: String) -> Json {
-  json.object([
-    #("type", json.string("tool_use")),
-    #("id", json.string(call.id)),
-    #("name", json.string(call.name)),
-    #("input", input(arguments)),
-  ])
-}
-
+/// Anthropic requires the input to be an object, even for a malformed call.
 fn input(arguments: String) -> Json {
-  case json.parse(arguments, decode.dict(decode.string, decode.dynamic)) {
-    Ok(_) ->
-      json.parse(arguments, decode.dynamic)
-      |> result.map(types.encode_value)
-      |> result.unwrap(json.object([]))
-    Error(_) -> json.object([])
-  }
+  json.parse(arguments, albedo_wire.extras([]))
+  |> result.map(albedo_wire.encode_dict(_, types.encode_value))
+  |> result.unwrap(json.object([]))
 }
 
-fn stop_reason(finish: types.Finish) -> String {
+fn stop_reason(finish: types.Finish) -> wire.ProxyAnthropicMessageStopReason {
   case finish {
-    types.Complete | types.OtherFinish(_) -> "end_turn"
-    types.ToolCalls -> "tool_use"
-    types.LengthLimit -> "max_tokens"
-    types.ContentFiltered(..) -> "refusal"
+    types.Complete | types.OtherFinish(_) ->
+      wire.ProxyAnthropicMessageStopReasonEndTurn
+    types.ToolCalls -> wire.ProxyAnthropicMessageStopReasonToolUse
+    types.LengthLimit -> wire.ProxyAnthropicMessageStopReasonMaxTokens
+    types.ContentFiltered(..) -> wire.ProxyAnthropicMessageStopReasonRefusal
   }
 }
 
 /// Why a filter blocked the reply; null for every other stop reason.
-fn stop_details(finish: types.Finish) -> Json {
+fn stop_details(
+  finish: types.Finish,
+) -> Option(wire.ProxyAnthropicMessageStopDetails) {
   case finish {
     types.ContentFiltered(category, explanation) ->
-      json.object([
-        #("type", json.string("refusal")),
-        #("category", json.nullable(category, json.string)),
-        #("explanation", json.nullable(explanation, json.string)),
-      ])
-    _ -> json.null()
+      Some(wire.ProxyAnthropicMessageStopDetails(category, explanation))
+    _ -> None
   }
 }
 
 /// Anthropic counts cache reads and writes apart from `input_tokens`;
 /// albedo's input count includes them.
-fn usage(usage: Option(types.Usage)) -> Json {
+fn usage(usage: Option(types.Usage)) -> wire.ProxyAnthropicMessageUsage {
   let types.Usage(
     input_tokens: input,
     output_tokens: output,
@@ -692,18 +490,23 @@ fn usage(usage: Option(types.Usage)) -> Json {
   ) = option.unwrap(usage, empty_usage)
   let cached = option.unwrap(cached, 0)
   let created = option.unwrap(created, 0)
-  json.object([
-    #("input_tokens", json.int(int.max(0, input - cached - created))),
-    #("output_tokens", json.int(output)),
-    #("cache_read_input_tokens", json.int(cached)),
-    #("cache_creation_input_tokens", json.int(created)),
-  ])
+  wire.ProxyAnthropicMessageUsage(
+    input_tokens: int.max(0, input - cached - created),
+    output_tokens: output,
+    cache_read_input_tokens: cached,
+    cache_creation_input_tokens: created,
+    extra_properties: dict.new(),
+  )
 }
 
 const empty_usage = types.Usage(0, 0, None, None, None, None, None)
 
 /// An error body in Anthropic's shape, typed by its HTTP status.
 pub fn error(status: Int, message: String) -> Json {
+  wire.encode_proxy_messages_error(message_error(status, message))
+}
+
+fn message_error(status: Int, message: String) -> wire.ProxyMessagesError {
   let kind = case status {
     401 -> "authentication_error"
     403 -> "permission_error"
@@ -714,24 +517,16 @@ pub fn error(status: Int, message: String) -> Json {
     status if status >= 500 -> "api_error"
     _ -> "invalid_request_error"
   }
-  json.object([
-    #("type", json.string("error")),
-    #(
-      "error",
-      json.object([
-        #("type", json.string(kind)),
-        #("message", json.string(api.scalar_prefix(message, 4096))),
-      ]),
-    ),
-  ])
+  wire.ProxyMessagesError(error: wire.ProxyMessagesErrorError(
+    type_: kind,
+    message: api.scalar_prefix(message, 4096),
+  ))
 }
 
 // ---- streaming -------------------------------------------------------------
 
-/// One server-sent event: its name and data.
-pub type Event {
-  Event(name: String, data: Json)
-}
+pub type Event =
+  wire.ProxyMessageEvent
 
 /// What a streamed reply has sent: whether it opened, the next block index,
 /// the open text or thinking block, and its tool_use blocks by the provider's
@@ -779,24 +574,13 @@ fn opening(stream: Stream, reply: chat.Reply) -> #(Stream, List(Event)) {
 }
 
 fn message_start(reply: chat.Reply, metered: Option(types.Usage)) -> Event {
-  Event(
-    "message_start",
-    json.object([
-      #("type", json.string("message_start")),
-      #(
-        "message",
-        json.object([
-          #("id", json.string(reply.id)),
-          #("type", json.string("message")),
-          #("role", json.string("assistant")),
-          #("model", json.string(reply.model)),
-          #("content", json.preprocessed_array([])),
-          #("stop_reason", json.null()),
-          #("stop_sequence", json.null()),
-          #("usage", usage(metered)),
-        ]),
-      ),
-    ]),
+  wire.ProxyMessageEventMessageStart(
+    wire.ProxyMessageStart(wire.ProxyMessageStartMessage(
+      id: reply.id,
+      model: reply.model,
+      content: [],
+      usage: usage(metered),
+    )),
   )
 }
 
@@ -833,7 +617,7 @@ fn blocks(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
             Stream(..stream, next: index + 1, open: OpenText(index)),
             [
               stopped,
-              [start(index, text_block(""))],
+              [start(index, wire.ProxyAnthropicBlockText(""))],
               [text_delta(index, text)],
             ]
               |> list.flatten,
@@ -850,7 +634,7 @@ fn blocks(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
             Stream(..stream, next: index + 1, open: OpenThinking(index)),
             list.flatten([
               stopped,
-              [start(index, thinking_block(""))],
+              [start(index, wire.ProxyAnthropicBlockThinking("", ""))],
               [thinking_delta(index, text)],
             ]),
           )
@@ -874,7 +658,10 @@ fn blocks(stream: Stream, event: types.Event) -> #(Stream, List(Event)) {
               ),
             ),
             list.append(stopped, [
-              start(index, tool_block(types.ToolCall(id, name, ""), "{}")),
+              start(
+                index,
+                wire.ProxyAnthropicBlockToolUse(json.object([]), id, name),
+              ),
             ]),
           )
         }
@@ -951,7 +738,10 @@ pub fn closing(
           calls: dict.insert(stream.calls, -1 - index, Call(index, id, [])),
         ),
         [
-          start(index, tool_block(types.ToolCall(..call, id:), "{}")),
+          start(
+            index,
+            wire.ProxyAnthropicBlockToolUse(json.object([]), id, call.name),
+          ),
           arguments_delta(index, call.arguments),
           stop(index),
         ],
@@ -966,25 +756,14 @@ pub fn closing(
       cut,
       list.flatten(whole),
       [
-        Event(
-          "message_delta",
-          json.object([
-            #("type", json.string("message_delta")),
-            #(
-              "delta",
-              json.object([
-                #("stop_reason", json.string(stop_reason(turn.finish))),
-                #("stop_sequence", json.null()),
-                #("stop_details", stop_details(turn.finish)),
-              ]),
-            ),
-            #("usage", usage(turn.usage)),
-          ]),
-        ),
-        Event(
-          "message_stop",
-          json.object([#("type", json.string("message_stop"))]),
-        ),
+        wire.ProxyMessageEventMessageDelta(wire.ProxyMessageDelta(
+          delta: wire.ProxyMessageDeltaDelta(
+            stop_reason: stop_reason(turn.finish),
+            stop_details: stop_details(turn.finish),
+          ),
+          usage: usage(turn.usage),
+        )),
+        wire.ProxyMessageEventMessageStop(wire.ProxyMessageStop),
       ],
     ]),
   )
@@ -996,7 +775,9 @@ pub fn failed(
   reply: chat.Reply,
   message: String,
 ) -> List(Event) {
-  list.append(opening(stream, reply).1, [Event("error", error(502, message))])
+  list.append(opening(stream, reply).1, [
+    wire.ProxyMessageEventError(message_error(502, message)),
+  ])
 }
 
 /// The first call to go out carries the reply's token.
@@ -1017,55 +798,32 @@ fn close(stream: Stream) -> #(Stream, List(Event)) {
   }
 }
 
-fn start(index: Int, block: Json) -> Event {
-  Event(
-    "content_block_start",
-    json.object([
-      #("type", json.string("content_block_start")),
-      #("index", json.int(index)),
-      #("content_block", block),
-    ]),
-  )
+fn start(index: Int, block: wire.ProxyAnthropicBlock) -> Event {
+  wire.ProxyMessageEventContentBlockStart(wire.ProxyContentBlockStart(
+    index,
+    block,
+  ))
 }
 
 fn stop(index: Int) -> Event {
-  Event(
-    "content_block_stop",
-    json.object([
-      #("type", json.string("content_block_stop")),
-      #("index", json.int(index)),
-    ]),
-  )
+  wire.ProxyMessageEventContentBlockStop(wire.ProxyContentBlockStop(index))
 }
 
-fn block_delta(index: Int, delta: List(#(String, Json))) -> Event {
-  Event(
-    "content_block_delta",
-    json.object([
-      #("type", json.string("content_block_delta")),
-      #("index", json.int(index)),
-      #("delta", json.object(delta)),
-    ]),
-  )
+fn block_delta(index: Int, delta: wire.ProxyContentBlockDeltaDelta) -> Event {
+  wire.ProxyMessageEventContentBlockDelta(wire.ProxyContentBlockDelta(
+    index,
+    delta,
+  ))
 }
 
 fn text_delta(index: Int, text: String) -> Event {
-  block_delta(index, [
-    #("type", json.string("text_delta")),
-    #("text", json.string(text)),
-  ])
+  block_delta(index, wire.ProxyContentBlockDeltaDeltaTextDelta(text))
 }
 
 fn thinking_delta(index: Int, text: String) -> Event {
-  block_delta(index, [
-    #("type", json.string("thinking_delta")),
-    #("thinking", json.string(text)),
-  ])
+  block_delta(index, wire.ProxyContentBlockDeltaDeltaThinkingDelta(text))
 }
 
 fn arguments_delta(index: Int, text: String) -> Event {
-  block_delta(index, [
-    #("type", json.string("input_json_delta")),
-    #("partial_json", json.string(text)),
-  ])
+  block_delta(index, wire.ProxyContentBlockDeltaDeltaInputJsonDelta(text))
 }

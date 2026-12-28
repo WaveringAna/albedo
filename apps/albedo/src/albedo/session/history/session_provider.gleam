@@ -18,6 +18,7 @@ import albedo_model as albedo_types
 import albedo_process/within
 import albedo_sdk/extension
 import albedo_sdk/profiles as configuration
+import albedo_wire/sessions as wire_sessions
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/int
@@ -743,7 +744,7 @@ pub fn read_effort(
 
 pub fn read_compact_at(
   state: session_state.State(message),
-) -> Result(json.Json, String) {
+) -> Result(wire_sessions.ContextWindow, String) {
   use session_window <- result.try(session_configuration.context_window(
     runtime.ledger(state.host),
     state.info.id,
@@ -772,7 +773,7 @@ pub fn read_compact_at(
   let effective = option.or(session_window, model_window)
   let #(source, message) = case session_window, model_window {
     option.Some(tokens), option.Some(default_tokens) -> #(
-      "session",
+      wire_sessions.ContextWindowSourceSession,
       "This session compacts against a "
         <> int.to_string(tokens)
         <> "-token window (model default: "
@@ -780,7 +781,7 @@ pub fn read_compact_at(
         <> "); /compact-at default restores the model's window.",
     )
     option.Some(tokens), option.None -> #(
-      "session",
+      wire_sessions.ContextWindowSourceSession,
       "This session compacts against a "
         <> int.to_string(tokens)
         <> "-token window.",
@@ -792,7 +793,7 @@ pub fn read_compact_at(
         _ -> ""
       }
       #(
-        "model",
+        wire_sessions.ContextWindowSourceModel,
         "This session uses "
           <> state.info.model
           <> "'s "
@@ -803,21 +804,19 @@ pub fn read_compact_at(
       )
     }
     option.None, option.None -> #(
-      "unknown",
+      wire_sessions.ContextWindowSourceUnknown,
       "No context window is configured or catalogued for "
         <> state.info.model
         <> "; /compact-at <tokens> sets one for this session.",
     )
   }
-  Ok(
-    json.object([
-      #("context_window", json.nullable(session_window, json.int)),
-      #("effective_context_tokens", json.nullable(effective, json.int)),
-      #("model_context_tokens", json.nullable(model_window, json.int)),
-      #("source", json.string(source)),
-      #("message", json.string(message)),
-    ]),
-  )
+  Ok(wire_sessions.ContextWindow(
+    context_window: session_window,
+    effective_context_tokens: effective,
+    model_context_tokens: model_window,
+    source:,
+    message:,
+  ))
 }
 
 /// Whether `level`, as a session or profile saves it, names one of `efforts`.

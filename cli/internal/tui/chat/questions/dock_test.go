@@ -24,7 +24,7 @@ func sampleQuestionSet(blocking bool) daemon.QuestionSet {
 				ID:          "auth",
 				Label:       "Auth",
 				Question:    "Which auth flow should we use for the CLI?",
-				Recommended: []int{0},
+				Recommended: []int64{0},
 				Options: []daemon.QuestionOption{
 					{Label: "Device code", Description: "Works headless over SSH; polls token endpoint"},
 					{Label: "Local callback", Description: "One-click browser redirect on localhost"},
@@ -36,7 +36,7 @@ func sampleQuestionSet(blocking bool) daemon.QuestionSet {
 				Label:       "Scopes",
 				Question:    "Which optional capabilities should this grant include?",
 				Multi:       true,
-				Recommended: []int{0, 1},
+				Recommended: []int64{0, 1},
 				Options: []daemon.QuestionOption{
 					{Label: "Read sessions", Description: "List and attach to existing sessions"},
 					{Label: "Manage webhooks", Description: "Create and rotate session webhooks"},

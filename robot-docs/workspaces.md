@@ -48,11 +48,13 @@ less time to start than its SSH probe (`moves.preflight_relay_open_ms`). With
 less time, a reachable target that a move would reach is reported out of reach,
 and the user gets the wrong remedy. The move's own steps allow 30 seconds.
 
-`location.to_json` shows a remote host's alias, including `user@` only when it
-differs from the user SSH config picks for that host. The SDK formats labels
-without reading SSH configuration itself, because the caller passes that lookup.
-`locations.to_json` passes core's `ssh -G` reading, which the daemon caches for
-its life.
+[`locations.to_wire`](../apps/albedo/src/albedo/workspace/locations.gleam)
+builds the session's location record. It passes the daemon's cached `ssh -G`
+lookup to
+[`location.label`](../packages/albedo_sdk/src/albedo_sdk/location.gleam). The
+SDK shows a remote host's alias and keeps an explicit `user@` unless SSH would
+select the same user. The daemon caches the lookup for its lifetime, including
+failures. Local paths have no host label.
 
 Extensions reach these checks through the `hosts`
 [capability](extensions.md#extension-capabilities)

@@ -171,10 +171,10 @@ func addTraceActivity(facts *entryFacts, timestamp int64, activity daemon.ToolAc
 		facts.searched = append(facts.searched, OneLine(activity.Target))
 	case "web":
 		key := fmt.Sprintf("%x-%x", timestamp, presentation.HashString(presentation.HashSeed, facts.key+"\x00"+activity.Target))
-		facts.looked = append(facts.looked, lookup{key, activity.Target, activity.Title, activity.Description, activity.Detail})
+		facts.looked = append(facts.looked, lookup{key, activity.Target, chrome.Text(activity.Title), chrome.Text(activity.Description), chrome.Text(activity.Detail)})
 	case "display":
 		key := fmt.Sprintf("%x-%x", timestamp, presentation.HashString(presentation.HashSeed, fmt.Sprintf("%s\x00display:%d\x00%s", facts.key, len(facts.displayed), activity.Target)))
-		facts.displayed = append(facts.displayed, lookup{key, activity.Target, activity.Title, activity.Description, activity.Detail})
+		facts.displayed = append(facts.displayed, lookup{key, activity.Target, chrome.Text(activity.Title), chrome.Text(activity.Description), chrome.Text(activity.Detail)})
 	case "run":
 		facts.ran = append(facts.ran, commandName(activity.Target))
 	case "artifact":

@@ -8,7 +8,7 @@ import (
 )
 
 func init() {
-	tool := daemon.SignIn{Provider: "honcho", Label: "Honcho", Kind: "service", Detail: "conversation memory", Flows: []string{"browser"}}
+	tool := daemon.SignIn{ID: "honcho", Label: "Honcho", Kind: "service", Detail: "conversation memory", Flows: []string{"browser"}}
 	tools := func(m *Model) {
 		m.destination = ToolSignIns
 		m.SignIns = append(m.SignIns, tool)
@@ -23,13 +23,13 @@ func init() {
 		})},
 		tuishots.State{Name: "device-code", View: accountsShot(func(m *Model) {
 			tools(m)
-			m.signInInline(tool.Provider, "")
+			m.signInInline(tool.ID, "")
 			*m, _ = m.Update(signInStartedMsg{Gen: m.Generation, ID: "device", URL: "https://app.honcho.dev/device"})
 			*m, _ = m.Update(signInStatusMsg{Gen: m.Generation, ID: "device", State: "waiting", Instructions: "enter code DEMO-2468 at https://app.honcho.dev/device"})
 		})},
 		tuishots.State{Name: "sign-out", View: accountsShot(func(m *Model) {
 			tools(m)
-			m.Accounts = append(m.Accounts, daemon.Account{Provider: tool.Provider, ID: "demo", Label: "demo account", Kind: "service", Source: "saved"})
+			m.Accounts = append(m.Accounts, daemon.Account{Provider: tool.ID, ID: "demo", Label: "demo account", Kind: "service", Source: "saved"})
 		}, pickSelectMsg{ID: rowAccount + "demo"})},
 	)
 }

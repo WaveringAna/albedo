@@ -24,8 +24,6 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-type PageTone = daemon.PageTone
-
 const (
 	TonePlain   = daemon.TonePlain
 	ToneActive  = daemon.ToneActive
@@ -242,7 +240,7 @@ func (m *Model) ask(act PageAction) {
 	m.Notice, m.Error = "", ""
 	m.CurrentAction, m.Mode = &act, modeConfirm
 	target := m.target(act)
-	m.confirm.Ask(act.ID, target, act.Label, cmp.Or(act.Confirmation, act.Label+target+"?"))
+	m.confirm.Ask(act.ID, target, act.Label, cmp.Or(chrome.Text(act.Confirmation), act.Label+target+"?"))
 }
 
 // cancelPrompt drops whatever a prompt or question was collecting.
@@ -366,7 +364,7 @@ func (m *Model) handleShortcutPrepared(msg pageShortcutPreparedMsg) (Model, tea.
 		m.focusRow(prepared.Request.Row.ID)
 	}
 	act := prepared.Request.Action
-	if act.Confirm {
+	if act.Confirmation != nil {
 		m.ask(act)
 		return *m, nil
 	}
@@ -469,7 +467,7 @@ func (m *Model) browseKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 		return *m, nil
 	}
 	if act, ok := m.chord(key); ok {
-		if act.Confirm {
+		if act.Confirmation != nil {
 			m.ask(act)
 			return *m, nil
 		}
@@ -483,7 +481,7 @@ func (m *Model) browseKey(msg tea.KeyPressMsg) (Model, tea.Cmd) {
 // chord is the action bound to key that applies to the row under the cursor.
 func (m *Model) chord(key string) (PageAction, bool) {
 	for _, act := range m.Doc.Actions {
-		if act.Key == key && (!act.Row || m.currentRow() != nil) {
+		if chrome.Text(act.KeyboardHint) == key && (!act.Row || m.currentRow() != nil) {
 			return act, true
 		}
 	}
@@ -504,7 +502,7 @@ func (m *Model) actionsKey(key string) (Model, tea.Cmd) {
 			return *m, nil
 		}
 		m.Mode = modeBrowse
-		if act.Confirm {
+		if act.Confirmation != nil {
 			m.ask(act)
 			return *m, nil
 		}

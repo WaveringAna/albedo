@@ -21,14 +21,28 @@ import (
 // carry: the screen labels its days by them, never by the clock it is drawn on.
 var usageNow = time.Date(2026, 10, 25, 18, 0, 0, 0, time.UTC)
 
-func usageTotals(calls, errs, in, cached, writes, out, reasoning int64) daemon.UsageTotals {
-	return daemon.UsageTotals{Calls: calls, Errors: errs, InputTokens: in, CachedInputTokens: cached, CacheCreationTokens: writes, OutputTokens: out, ReasoningTokens: reasoning}
+func usageTotals(calls, errs, in, cached, writes, out, reasoning int64) daemon.UsageDay {
+	return daemon.UsageDay{Calls: calls, Errors: errs, InputTokens: in, CachedInputTokens: cached, CacheCreationTokens: writes, OutputTokens: out, ReasoningTokens: reasoning}
+}
+
+// usageOn is the day that starts then, with these totals.
+func usageOn(start time.Time, day daemon.UsageDay) daemon.UsageDay {
+	day.Start = start.Format(time.RFC3339)
+	return day
+}
+
+// usageLine is line with these totals.
+func usageLine(line daemon.UsageLine, totals daemon.UsageDay) daemon.UsageLine {
+	line.Calls, line.Errors = totals.Calls, totals.Errors
+	line.InputTokens, line.CachedInputTokens, line.CacheCreationTokens = totals.InputTokens, totals.CachedInputTokens, totals.CacheCreationTokens
+	line.OutputTokens, line.ReasoningTokens = totals.OutputTokens, totals.ReasoningTokens
+	return line
 }
 
 // usageWeek is seven days ending with usageNow's, the earlier ones lighter and
 // one of them idle.
 func usageWeek() daemon.UsageSummary {
-	totals := []daemon.UsageTotals{
+	totals := []daemon.UsageDay{
 		usageTotals(14, 0, 210_000, 160_000, 0, 9_400, 1_200),
 		usageTotals(0, 0, 0, 0, 0, 0, 0),
 		usageTotals(31, 2, 640_000, 520_000, 18_000, 22_000, 4_100),
@@ -39,24 +53,23 @@ func usageWeek() daemon.UsageSummary {
 	}
 	var days []daemon.UsageDay
 	for i, t := range totals {
-		start := time.Date(2026, 10, 19+i, 0, 0, 0, 0, time.UTC)
-		days = append(days, daemon.UsageDay{Start: start, UsageTotals: t})
+		days = append(days, usageOn(time.Date(2026, 10, 19+i, 0, 0, 0, 0, time.UTC), t))
 	}
-	return daemon.UsageSummary{GeneratedAt: usageNow, Days: days}
+	return daemon.UsageSummary{GeneratedAt: usageNow.Format(time.RFC3339), Days: days}
 }
 
 // usageToday is the day alone, for its total and its models, and the scopes the
 // window saw.
 func usageToday() daemon.UsageSummary {
 	return daemon.UsageSummary{
-		GeneratedAt: usageNow,
-		Days:        []daemon.UsageDay{{Start: time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), UsageTotals: usageTotals(22, 1, 410_000, 330_000, 0, 15_800, 2_600)}},
+		GeneratedAt: usageNow.Format(time.RFC3339),
+		Days:        []daemon.UsageDay{usageOn(time.Date(2026, 10, 25, 0, 0, 0, 0, time.UTC), usageTotals(22, 1, 410_000, 330_000, 0, 15_800, 2_600))},
 		Lines: []daemon.UsageLine{
-			{Profile: "work", Provider: "claude", Account: "dawn@example.com", Model: "example-large", UsageTotals: usageTotals(15, 0, 380_000, 310_000, 0, 12_000, 2_000)},
-			{Profile: "home", Provider: "responses:https://chatgpt.com/backend-api", Model: "example-mini", UsageTotals: usageTotals(7, 1, 30_000, 20_000, 0, 3_800, 600)},
+			usageLine(daemon.UsageLine{Profile: "work", Provider: "claude", Account: new("dawn@example.com"), Model: "example-large"}, usageTotals(15, 0, 380_000, 310_000, 0, 12_000, 2_000)),
+			usageLine(daemon.UsageLine{Profile: "home", Provider: "responses:https://chatgpt.com/backend-api", Model: "example-mini"}, usageTotals(7, 1, 30_000, 20_000, 0, 3_800, 600)),
 		},
 		Scopes: []daemon.UsageScope{
-			{Provider: "claude", Account: "dawn@example.com"},
+			{Provider: "claude", Account: new("dawn@example.com")},
 			{Provider: "responses:https://chatgpt.com/backend-api"},
 		},
 	}
@@ -66,13 +79,13 @@ func usageToday() daemon.UsageSummary {
 // cache-heavy day, and names longer than any column.
 func usageHeavy() (daemon.UsageSummary, daemon.UsageSummary) {
 	week := usageWeek()
-	week.Days[len(week.Days)-1].UsageTotals = usageTotals(1_204, 3, 2_345_700_000, 2_100_000_000, 0, 41_000_000, 6_000_000)
-	week.Days[len(week.Days)-2].UsageTotals = usageTotals(980, 0, 1_120_000_000, 990_000_000, 0, 22_000_000, 3_000_000)
+	week.Days[len(week.Days)-1] = usageOn(usageNow.Truncate(24*time.Hour).AddDate(0, 0, 0), usageTotals(1_204, 3, 2_345_700_000, 2_100_000_000, 0, 41_000_000, 6_000_000))
+	week.Days[len(week.Days)-2] = usageOn(usageNow.Truncate(24*time.Hour).AddDate(0, 0, -1), usageTotals(980, 0, 1_120_000_000, 990_000_000, 0, 22_000_000, 3_000_000))
 	today := usageToday()
-	today.Days[0].UsageTotals = week.Days[len(week.Days)-1].UsageTotals
+	today.Days[0] = week.Days[len(week.Days)-1]
 	today.Lines = []daemon.UsageLine{
-		{Profile: "work", Provider: "chat_completions:https://api.anthropic.com", Account: "dawn.marchetti@example-corporation.com", Model: "example-opus-4-5-extended-thinking-preview", UsageTotals: usageTotals(1_180, 3, 2_310_000_000, 2_080_000_000, 0, 39_000_000, 5_800_000)},
-		{Profile: "home", Provider: "chat_completions:http://127.0.0.1:57188/t/1", Model: "example-mini", UsageTotals: usageTotals(24, 0, 35_700_000, 20_000_000, 0, 2_000_000, 200_000)},
+		usageLine(daemon.UsageLine{Profile: "work", Provider: "chat_completions:https://api.anthropic.com", Account: new("dawn.marchetti@example-corporation.com"), Model: "example-opus-4-5-extended-thinking-preview"}, usageTotals(1_180, 3, 2_310_000_000, 2_080_000_000, 0, 39_000_000, 5_800_000)),
+		usageLine(daemon.UsageLine{Profile: "home", Provider: "chat_completions:http://127.0.0.1:57188/t/1", Model: "example-mini"}, usageTotals(24, 0, 35_700_000, 20_000_000, 0, 2_000_000, 200_000)),
 	}
 	return today, week
 }
@@ -83,10 +96,10 @@ func usageHeavy() (daemon.UsageSummary, daemon.UsageSummary) {
 func usagePools() (daemon.UsageSummary, daemon.UsageSummary) {
 	today := usageToday()
 	today.Lines = []daemon.UsageLine{
-		{Profile: "codex", Provider: "responses:https://chatgpt.com/backend-api", Account: "df3eba1d-874a-4762-8d64-7e2feb475634", Model: "example-large", UsageTotals: usageTotals(12, 0, 340_000, 290_000, 0, 11_000, 1_800)},
-		{Profile: "codex", Provider: "responses:https://chatgpt.com/backend-api", Account: "b7e889d5-3c41-4f0a-9a6e-2d1f5b8c7a10", Model: "example-large", UsageTotals: usageTotals(6, 0, 120_000, 98_000, 0, 4_200, 700)},
-		{Profile: "ollama", Provider: "chat_completions:https://ollama.com/v1", Model: "example-mini", UsageTotals: usageTotals(3, 0, 24_000, 0, 0, 2_600, 0)},
-		{Profile: "ollama", Provider: "chat_completions:https://ollama.com/v1", Account: "ollama", Model: "example-mini", UsageTotals: usageTotals(1, 0, 6_000, 0, 0, 800, 0)},
+		usageLine(daemon.UsageLine{Profile: "codex", Provider: "responses:https://chatgpt.com/backend-api", Account: new("df3eba1d-874a-4762-8d64-7e2feb475634"), Model: "example-large"}, usageTotals(12, 0, 340_000, 290_000, 0, 11_000, 1_800)),
+		usageLine(daemon.UsageLine{Profile: "codex", Provider: "responses:https://chatgpt.com/backend-api", Account: new("b7e889d5-3c41-4f0a-9a6e-2d1f5b8c7a10"), Model: "example-large"}, usageTotals(6, 0, 120_000, 98_000, 0, 4_200, 700)),
+		usageLine(daemon.UsageLine{Profile: "ollama", Provider: "chat_completions:https://ollama.com/v1", Model: "example-mini"}, usageTotals(3, 0, 24_000, 0, 0, 2_600, 0)),
+		usageLine(daemon.UsageLine{Profile: "ollama", Provider: "chat_completions:https://ollama.com/v1", Account: new("ollama"), Model: "example-mini"}, usageTotals(1, 0, 6_000, 0, 0, 800, 0)),
 	}
 	return today, usageWeek()
 }
@@ -137,7 +150,7 @@ func init() {
 		tuishots.State{Name: "first-day", View: func(width, height int) string {
 			m := New(nil)
 			m.SetSize(width, height)
-			one := daemon.UsageSummary{GeneratedAt: usageNow, Days: usageToday().Days}
+			one := daemon.UsageSummary{GeneratedAt: usageNow.Format(time.RFC3339), Days: usageToday().Days}
 			m, _ = m.Update(usageLoadedMsg{Gen: m.Generation, Today: one, Week: one})
 			return m.View()
 		}},

@@ -4,9 +4,9 @@
 import albedo/assembly/acp/acp
 import albedo/assembly/acp/acp_attachments
 import albedo/http/configuration/http_configuration
-import albedo/http/configuration/http_wire
 import albedo/http/connections/http_acp
 import albedo/http/http_api
+import albedo/observation/events
 import albedo/platform/bus/bus
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/history/conversation
@@ -28,14 +28,16 @@ import albedo_sdk/http_api as sdk_http_api
 import albedo_sdk/prompts
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire/common
+import albedo_wire/sessions as wire
+import albedo_wire_params as params
+import albedo_wire_router as router
 import gleam/dict
-import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/http.{Get, Patch}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
-import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -69,7 +71,6 @@ pub fn visit(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(sdk_http_api.empty_body(req))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
@@ -79,16 +80,21 @@ pub fn visit(
       |> result.map_error(refusal.failure),
     )
     case visit.1 {
-      True -> bus.invalidate(["/sessions", "/sessions/" <> id], [id], True)
+      True ->
+        bus.invalidate(
+          [router.path(router.ListSessions), router.path(router.GetSession(id))],
+          [id],
+          True,
+        )
       False -> Nil
     }
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("visit_id", json.string(visit.0.visit_id)),
-        #("session_id", json.string(visit.0.session_id)),
-        #("opens", json.int(visit.0.opens)),
-      ]),
+      wire.encode_visit(wire.Visit(
+        visit_id: visit.0.visit_id,
+        session_id: visit.0.session_id,
+        opens: visit.0.opens,
+      )),
     ))
   }
   http_api.answer(outcome)
@@ -132,9 +138,14 @@ pub fn patch(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use change <- result.try(http_configuration.change(req))
-    use token <- result.try(http_api.attachment_token(req))
+    use headers <- result.try(sdk_http_api.decode_headers(
+      req,
+      params.decode_patch_session_headers,
+    ))
+    use token <- result.try(http_api.optional_attachment_digest(
+      headers.albedo_attachment_token,
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -155,8 +166,8 @@ pub fn patch(
       conversation.capture(runtime.ledger(host), id)
       |> result.map_error(refusal.failure),
     )
-    use _ <- result.try(sdk_http_api.require_match(
-      req,
+    use _ <- result.try(sdk_http_api.check_match(
+      headers.if_match,
       http_configuration.etag(observed.configuration),
     ))
     let version =
@@ -178,37 +189,28 @@ pub fn patch(
       change,
       attachment,
     ))
-    let base = [
-      #("resource", http_configuration.resource(changed.0.configuration)),
-      #(
-        "application",
-        json.object([
-          #(
-            "desired_revision",
-            json.string(changed.0.composition.desired_revision),
-          ),
-          #(
-            "loaded_revision",
-            json.nullable(changed.0.composition.loaded_revision, json.string),
-          ),
-          #("needs_reload", json.bool(changed.0.composition.needs_reload)),
-        ]),
-      ),
-      #(
-        "pending_switch",
-        http_configuration.pending(changed.0.pending_switch, id),
-      ),
-    ]
-    let fields = case change {
-      http_configuration.Move(..) -> list.append(base, [#("move", changed.1)])
-      http_configuration.Edit(..) -> base
-    }
+    let resource = http_configuration.resource(changed.0.configuration)
+    let composition = changed.0.composition
+    let response =
+      wire.SessionConfigurationChange(
+        resource:,
+        application: wire.ConfigurationApplication(
+          desired_revision: composition.desired_revision,
+          loaded_revision: composition.loaded_revision,
+          needs_reload: composition.needs_reload,
+        ),
+        pending_switch: Some(http_configuration.pending(
+          changed.0.pending_switch,
+          id,
+        )),
+        move: option.map(changed.1, Some),
+      )
     Ok(
-      sdk_http_api.reply(200, json.object(fields))
-      |> response.set_header(
-        "etag",
-        http_configuration.etag(changed.0.configuration),
-      ),
+      sdk_http_api.reply(
+        200,
+        wire.encode_session_configuration_change(response),
+      )
+      |> response.set_header("etag", resource.etag),
     )
   }
   http_api.answer(outcome)
@@ -220,7 +222,6 @@ pub fn fast_mode(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use worker <- result.try(
       registry.lookup(registry, id) |> result.map_error(refusal.failure),
     )
@@ -229,19 +230,10 @@ pub fn fast_mode(
         // Fast mode changes how turns run and what they cost, so an ACP
         // session's editor owns it, as it owns the model.
         use _ <- result.try(http_acp.guard_unless_holder(registry, id, req))
-        use state <- result.try(
-          sdk_http_api.body(req, ["state"], {
-            use state <- decode.field("state", decode.string)
-            decode.success(state)
-          })
-          |> result.replace_error(sdk_http_api.invalid(
-            "state must be on, off, or toggle",
-          )),
-        )
-        use _ <- result.try(case state {
-          "on" | "off" | "toggle" -> Ok(Nil)
-          _ -> Error(sdk_http_api.invalid("state must be on, off, or toggle"))
-        })
+        use body <- result.try(sdk_http_api.schema_body(
+          req,
+          wire.patch_fast_mode_request_application_merge_patch_json_decoder(),
+        ))
         use host <- result.try(
           registry.host(registry) |> result.map_error(refusal.failure),
         )
@@ -249,16 +241,21 @@ pub fn fast_mode(
           conversation.capture(runtime.ledger(host), id)
           |> result.map_error(refusal.failure),
         )
-        use _ <- result.try(sdk_http_api.require_match(
+        use headers <- result.try(sdk_http_api.decode_headers(
           req,
+          params.decode_patch_fast_mode_headers,
+        ))
+        use _ <- result.try(sdk_http_api.check_match(
+          headers.if_match,
           http_configuration.etag(observed.configuration),
         ))
         // Invert the configuration protected by If-Match, not a client-side
         // snapshot. The session owner checks this version again before saving.
-        let enabled = case state {
-          "on" -> True
-          "off" -> False
-          _ -> !observed.configuration.fast
+        let enabled = case body.state {
+          wire.PatchFastModeRequestApplicationMergePatchJsonStateOn -> True
+          wire.PatchFastModeRequestApplicationMergePatchJsonStateOff -> False
+          wire.PatchFastModeRequestApplicationMergePatchJsonStateToggle ->
+            !observed.configuration.fast
         }
         let version =
           session_configuration.Version(
@@ -298,7 +295,6 @@ pub fn tier(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use worker <- result.try(
       registry.lookup(registry, id) |> result.map_error(refusal.failure),
     )
@@ -326,14 +322,10 @@ pub fn delete(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use parameters <- result.try(
-      http_api.json_parameters(req, ["scope", "family_revision"]),
-    )
-    let scope = list.key_find(parameters, "scope") |> result.unwrap("leaf")
-    use _ <- result.try(case scope {
-      "leaf" | "subtree" -> Ok(Nil)
-      _ -> Error(sdk_http_api.invalid("scope must be leaf or subtree"))
-    })
+    use query <- result.try(sdk_http_api.decode_query_request(
+      req,
+      params.decode_delete_session_query,
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -341,27 +333,26 @@ pub fn delete(
       conversation.capture(runtime.ledger(host), id)
       |> result.map_error(refusal.failure),
     )
-    use _ <- result.try(sdk_http_api.require_match(
+    use headers <- result.try(sdk_http_api.decode_headers(
       req,
+      params.decode_delete_session_headers,
+    ))
+    use _ <- result.try(sdk_http_api.check_match(
+      headers.if_match,
       http_configuration.etag(observed.configuration),
     ))
-    use _ <- result.try(
-      case scope, list.key_find(parameters, "family_revision") {
-        "subtree", Error(_) ->
-          Error(sdk_http_api.invalid(
-            "subtree deletion requires family_revision",
-          ))
-        _, Ok(revision) ->
-          case
-            revision
-            == http_configuration.family_revision(observed.configuration)
-          {
-            True -> Ok(Nil)
-            False -> Error(refusal.failure(refusal.FamilyChanged))
-          }
-        _, _ -> Ok(Nil)
-      },
-    )
+    use _ <- result.try(case query.scope, query.family_revision {
+      "subtree", None ->
+        Error(sdk_http_api.invalid("subtree deletion requires family_revision"))
+      _, Some(revision) ->
+        case
+          revision == http_configuration.family_revision(observed.configuration)
+        {
+          True -> Ok(Nil)
+          False -> Error(refusal.failure(refusal.FamilyChanged))
+        }
+      _, _ -> Ok(Nil)
+    })
     use deleted <- result.try(
       session_deletion.execute(
         host,
@@ -370,7 +361,7 @@ pub fn delete(
           id,
           observed.configuration.revision,
           observed.family.revision,
-          scope == "subtree",
+          query.scope == "subtree",
         ),
         fn(deleted) { process.send(registry, SessionDeleted(deleted)) },
       )
@@ -379,28 +370,22 @@ pub fn delete(
     list.each(deleted.deleted_ids, acp_attachments.forget)
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #(
-          "state",
-          json.string(case deleted.remaining_count {
-            0 -> "complete"
-            _ -> "partial"
-          }),
-        ),
-        #("deleted_count", json.int(deleted.deleted_count)),
-        #("remaining_count", json.int(deleted.remaining_count)),
-        #("deleted_ids", json.array(deleted.deleted_ids, json.string)),
-        #(
-          "remaining",
-          json.array(deleted.remaining, fn(item) {
-            json.object([
-              #("id", json.string(item.0)),
-              #("reason", sdk_http_api.reason("deletion_failed", item.1)),
-            ])
-          }),
-        ),
-        #("truncated", json.bool(deleted.truncated)),
-      ]),
+      wire.encode_session_deletion(wire.SessionDeletion(
+        state: case deleted.remaining_count {
+          0 -> wire.SessionDeletionStateComplete
+          _ -> wire.SessionDeletionStatePartial
+        },
+        deleted_count: deleted.deleted_count,
+        remaining_count: deleted.remaining_count,
+        deleted_ids: deleted.deleted_ids,
+        remaining: list.map(deleted.remaining, fn(item) {
+          wire.SessionDeletionRemainingItem(
+            id: item.0,
+            reason: events.reason("deletion_failed", item.1),
+          )
+        }),
+        truncated: deleted.truncated,
+      )),
     ))
   }
   http_api.answer(outcome)
@@ -410,12 +395,9 @@ pub fn delete(
 pub fn media(
   registry: Subject(Message),
   id: String,
-  req: request.Request(BitArray),
+  _req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
-  http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
-    shaken(registry, id, [])
-  })
+  http_api.answer(shaken(registry, id, []))
 }
 
 pub fn shake(
@@ -424,21 +406,16 @@ pub fn shake(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   http_api.answer({
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(http_acp.guard(registry, id))
-    use media <- result.try(
-      sdk_http_api.body(req, ["media"], {
-        use media <- decode.field(
-          "media",
-          sdk_http_api.bounded_string(4096, True),
-        )
-        decode.success(media)
-      }),
-    )
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.shake_request_decoder(),
+    ))
+    use _ <- result.try(http_api.require_nonblank([body.media]))
     shaken(
       registry,
       id,
-      media
+      body.media
         |> string.replace(",", " ")
         |> string.split(" ")
         |> list.filter(fn(word) { word != "" }),
@@ -476,33 +453,15 @@ pub fn rewind(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(http_acp.guard(registry, id))
-    use #(checkpoint, wanted) <- result.try(
-      sdk_http_api.body(req, ["checkpoint_id", "summary"], {
-        use checkpoint <- decode.field(
-          "checkpoint_id",
-          sdk_http_api.bounded_string(512, True),
-        )
-        use wanted <- decode.optional_field(
-          "summary",
-          None,
-          decode.optional(
-            sdk_http_api.object(["instructions"], {
-              decode.optional_field(
-                "instructions",
-                None,
-                decode.optional(sdk_http_api.bounded_string(4096, False)),
-                decode.success,
-              )
-            }),
-          ),
-        )
-        decode.success(#(checkpoint, wanted))
-      }),
-    )
+    use body <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.rewind_request_decoder(),
+    ))
+    use _ <- result.try(http_api.require_nonblank([body.checkpoint_id]))
+    let wanted = option.flatten(body.summary)
     use checkpoint <- result.try(
-      int.parse(checkpoint)
+      int.parse(body.checkpoint_id)
       |> result.replace_error(refusal.failure(refusal.CheckpointNotFound)),
     )
     use host <- result.try(
@@ -518,8 +477,12 @@ pub fn rewind(
     )
     use summary <- result.try(case wanted {
       None -> Ok(None)
-      Some(instructions) ->
-        session.summarize_tail(worker, checkpoint, instructions)
+      Some(requested) ->
+        session.summarize_tail(
+          worker,
+          checkpoint,
+          option.flatten(requested.instructions),
+        )
         |> result.map(Some)
         |> result.map_error(summary_failure)
     })
@@ -530,11 +493,11 @@ pub fn rewind(
     registry.adopt(registry, rewound.archive_id)
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #("archive_session_id", json.string(rewound.archive_id)),
-        #("input", json.nullable(rewound.input, json.string)),
-        #("summary", json.nullable(summary, fn(done) { json.string(done.0) })),
-      ]),
+      wire.encode_rewind_result(wire.RewindResult(
+        archive_session_id: rewound.archive_id,
+        input: rewound.input,
+        summary: option.map(summary, fn(done) { done.0 }),
+      )),
     ))
   }
   http_api.answer(outcome)
@@ -555,9 +518,11 @@ pub fn upgrade(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(http_acp.guard(registry, id))
-    use _ <- result.try(sdk_http_api.body(req, [], decode.success(Nil)))
+    use _ <- result.try(sdk_http_api.schema_body(
+      req,
+      common.empty_request_decoder(),
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -574,66 +539,30 @@ pub fn upgrade(
     )
     Ok(sdk_http_api.reply(
       200,
-      json.object([
-        #(
-          "old_build",
-          json.nullable(
-            option.then(report.old, fn(value) { value.build }),
-            json.string,
-          ),
-        ),
-        #(
-          "new_build",
-          json.nullable(
-            option.then(report.new, fn(value) { value.build }),
-            json.string,
-          ),
-        ),
-        #("state", json.string(report.state)),
-        #(
-          "old_kernel_id",
-          json.nullable(
-            option.map(report.old, fn(value) { value.instance_id }),
-            json.string,
-          ),
-        ),
-        #(
-          "new_kernel_id",
-          json.nullable(
-            option.map(report.new, fn(value) { value.instance_id }),
-            json.string,
-          ),
-        ),
-        #(
-          "stopped_jobs",
-          json.array(report.stopped_jobs, fn(id) {
-            json.object([
-              #("id", json.string(id)),
-              #(
-                "reason",
-                sdk_http_api.reason(
-                  "kernel_upgrade",
-                  "the previous kernel was stopped during upgrade",
-                ),
-              ),
-            ])
-          }),
-        ),
-        #(
-          "warnings",
-          json.array(list.take(report.warnings, 200), sdk_http_api.reason(
-            "kernel_upgrade_warning",
-            _,
-          )),
-        ),
-        #(
-          "failure",
-          json.nullable(report.failure, sdk_http_api.reason(
-            "kernel_upgrade_failed",
-            _,
-          )),
-        ),
-      ]),
+      wire.encode_kernel_upgrade_result(wire.KernelUpgradeResult(
+        old_build: option.then(report.old, fn(value) { value.build }),
+        new_build: option.then(report.new, fn(value) { value.build }),
+        state: report.state,
+        old_kernel_id: option.map(report.old, fn(value) { value.instance_id }),
+        new_kernel_id: option.map(report.new, fn(value) { value.instance_id }),
+        stopped_jobs: list.map(report.stopped_jobs, fn(id) {
+          wire.KernelUpgradeResultStoppedJobsItem(
+            id:,
+            reason: events.reason(
+              "kernel_upgrade",
+              "the previous kernel was stopped during upgrade",
+            ),
+          )
+        }),
+        warnings: list.map(list.take(report.warnings, 200), events.reason(
+          "kernel_upgrade_warning",
+          _,
+        )),
+        failure: option.map(report.failure, events.reason(
+          "kernel_upgrade_failed",
+          _,
+        )),
+      )),
     ))
   }
   http_api.answer(outcome)
@@ -647,9 +576,11 @@ pub fn restart(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(http_acp.guard(registry, id))
-    use _ <- result.try(sdk_http_api.body(req, [], decode.success(Nil)))
+    use _ <- result.try(sdk_http_api.schema_body(
+      req,
+      common.empty_request_decoder(),
+    ))
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -679,7 +610,14 @@ pub fn compaction(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
+    use _ <- result.try(case req.method {
+      http.Get ->
+        sdk_http_api.decode_headers(req, params.decode_get_compaction_headers)
+        |> result.replace(Nil)
+      _ ->
+        sdk_http_api.decode_headers(req, params.decode_put_compaction_headers)
+        |> result.replace(Nil)
+    })
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -723,16 +661,12 @@ fn put_compaction(
   action_id: String,
   req: request.Request(BitArray),
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
-  use strategy <- result.try(
-    sdk_http_api.body(req, ["strategy"], {
-      decode.optional_field(
-        "strategy",
-        None,
-        decode.map(sdk_http_api.bounded_string(256, True), Some),
-        decode.success,
-      )
-    }),
-  )
+  use body <- result.try(sdk_http_api.schema_body(
+    req,
+    wire.compaction_request_decoder(),
+  ))
+  let strategy = body.strategy
+  use _ <- result.try(http_api.require_nonblank(option.values([strategy])))
   // Check retained identity before mutable admission, including deletion.
   let intent = compaction_action.request(action_id, id, strategy)
   use previous <- result.try(
@@ -758,22 +692,12 @@ pub fn reload(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
     use _ <- result.try(http_acp.guard(registry, id))
-    use target <- result.try(sdk_http_api.body(
+    use body <- result.try(sdk_http_api.schema_body(
       req,
-      ["target"],
-      decode.optional_field("target", "both", decode.string, decode.success),
+      wire.reload_request_decoder(),
     ))
-    use _ <- result.try(
-      case list.contains(["session", "models", "both"], target) {
-        True -> Ok(Nil)
-        False ->
-          Error(sdk_http_api.invalid(
-            "reload target must be session, models or both",
-          ))
-      },
-    )
+    let target = option.unwrap(body.target, wire.ReloadRequestTargetBoth)
     use host <- result.try(
       registry.host(registry) |> result.map_error(refusal.failure),
     )
@@ -786,29 +710,29 @@ fn reload_session_and_models(
   registry: Subject(Message),
   host: runtime.Runtime,
   id: String,
-  target: String,
+  target: wire.ReloadRequestTarget,
 ) -> Result(response.Response(mist.ResponseData), sdk_http_api.Failure) {
   use session_result <- result.try(case target {
-    "models" -> Ok(json.null())
-    _ -> reload_session_part(registry, host, id)
+    wire.ReloadRequestTargetModels -> Ok(None)
+    _ -> reload_session_part(registry, host, id) |> result.map(Some)
   })
   use models <- result.try(case target {
-    "session" -> Ok([])
+    wire.ReloadRequestTargetSession -> Ok([])
     _ ->
       runtime.reload_catalogs(host, id)
       |> result.map_error(refusal.unavailable)
   })
   let cache_policy = case target {
-    "session" -> json.null()
-    _ -> reload_cache_policy_json()
+    wire.ReloadRequestTargetSession -> None
+    _ -> Some(reload_cache_policy())
   }
   Ok(sdk_http_api.reply(
     200,
-    json.object([
-      #("session", session_result),
-      #("cache_policy", cache_policy),
-      #("models", json.array(list.take(models, 200), model_reload_json)),
-    ]),
+    wire.encode_reload_result(wire.ReloadResult(
+      session: session_result,
+      cache_policy:,
+      models: list.map(list.take(models, 200), model_reload),
+    )),
   ))
 }
 
@@ -816,7 +740,7 @@ fn reload_session_part(
   registry: Subject(Message),
   host: runtime.Runtime,
   id: String,
-) -> Result(json.Json, sdk_http_api.Failure) {
+) -> Result(wire.SessionReloadOutcome, sdk_http_api.Failure) {
   use worker <- result.try(
     registry.lookup(registry, id) |> result.map_error(refusal.failure),
   )
@@ -843,75 +767,60 @@ fn reload_session_part(
       })
     Error(_) -> []
   }
-  Ok(
-    json.object([
-      #(
-        "state",
-        json.string(case changed {
-          Ok(_) -> "applied"
-          Error(_) -> "failed"
-        }),
-      ),
-      #("loaded_revision", json.nullable(loaded_revision, json.string)),
-      #(
-        "restart_required",
-        json.bool(
-          option.map(kernel, fn(kernel) { kernel.stale != None })
-          |> option.unwrap(False),
-        ),
-      ),
-      #(
-        "warnings",
-        json.array(list.take(warnings, 100), sdk_http_api.reason(
-          "reload_warning",
-          _,
-        )),
-      ),
-      #("failure", case changed {
-        Ok(_) -> json.null()
-        Error(reason) -> sdk_http_api.reason("session_reload_failed", reason)
-      }),
-    ]),
-  )
-}
-
-fn reload_cache_policy_json() -> json.Json {
-  let reloaded = cache_ttl.reload()
-  json.object([
-    #(
-      "state",
-      json.string(case reloaded {
-        Ok(_) -> "refreshed"
-        Error(_) -> "failed"
-      }),
-    ),
-    #("failure", case reloaded {
-      Ok(_) -> json.null()
-      Error(reason) -> sdk_http_api.reason("cache_policy_reload_failed", reason)
-    }),
-  ])
-}
-
-fn model_reload_json(model: #(String, Result(Nil, String))) -> json.Json {
-  let #(provider, result) = model
-  let #(state, observed_at, failure) = case result {
-    Ok(_) -> #(
-      "refreshed",
-      http_wire.timestamp(albedo_clock.system_ms()),
-      json.null(),
-    )
+  let #(state, failure) = case changed {
+    Ok(_) -> #(wire.SessionReloadOutcomeStateApplied, None)
     Error(reason) -> #(
-      "failed",
-      json.null(),
-      sdk_http_api.reason("model_reload_failed", reason),
+      wire.SessionReloadOutcomeStateFailed,
+      Some(events.reason("session_reload_failed", reason)),
     )
   }
-  json.object([
-    #("provider", json.string(provider)),
-    #("state", json.string(state)),
-    #("observed_at", observed_at),
-    #("failure", failure),
-  ])
+  Ok(wire.SessionReloadOutcome(
+    state:,
+    loaded_revision:,
+    restart_required: option.map(kernel, fn(kernel) { kernel.stale != None })
+      |> option.unwrap(False),
+    warnings: list.map(list.take(warnings, 100), events.reason(
+      "reload_warning",
+      _,
+    )),
+    failure:,
+  ))
+}
+
+fn reload_cache_policy() -> wire.CachePolicyReloadOutcome {
+  case cache_ttl.reload() {
+    Ok(_) ->
+      wire.CachePolicyReloadOutcome(
+        wire.CachePolicyReloadOutcomeStateRefreshed,
+        None,
+      )
+    Error(reason) ->
+      wire.CachePolicyReloadOutcome(
+        wire.CachePolicyReloadOutcomeStateFailed,
+        Some(events.reason("cache_policy_reload_failed", reason)),
+      )
+  }
+}
+
+fn model_reload(
+  model: #(String, Result(Nil, String)),
+) -> wire.ModelReloadOutcome {
+  case model.1 {
+    Ok(_) ->
+      wire.ModelReloadOutcome(
+        provider: model.0,
+        state: wire.ModelReloadOutcomeStateRefreshed,
+        observed_at: Some(albedo_clock.format_rfc3339(albedo_clock.system_ms())),
+        failure: None,
+      )
+    Error(reason) ->
+      wire.ModelReloadOutcome(
+        provider: model.0,
+        state: wire.ModelReloadOutcomeStateFailed,
+        observed_at: None,
+        failure: Some(events.reason("model_reload_failed", reason)),
+      )
+  }
 }
 
 fn apply_patch_change(
@@ -923,7 +832,10 @@ fn apply_patch_change(
   worker: session.Session,
   change: http_configuration.Change,
   attachment: Option(acp.Digest),
-) -> Result(#(session.Capture, json.Json), sdk_http_api.Failure) {
+) -> Result(
+  #(session.Capture, Option(wire.SessionConfigurationChangeMove)),
+  sdk_http_api.Failure,
+) {
   case change {
     http_configuration.Edit(patch) ->
       apply_configuration_edit(worker, version, patch, attachment)
@@ -961,7 +873,7 @@ fn apply_patch_change(
       let warnings = case report.superseded_count {
         0 -> warnings
         _ -> [
-          sdk_http_api.reason(
+          events.reason(
             "workspace_superseded",
             int.to_string(report.superseded_count)
               <> " affected sessions were moved again or deleted",
@@ -974,17 +886,14 @@ fn apply_patch_change(
       )
       Ok(#(
         capture,
-        json.object([
-          #("applied_count", json.int(report.applied_count)),
-          #("deferred_count", json.int(report.deferred_count)),
-          #("applied_ids", json.array(report.applied_ids, json.string)),
-          #("deferred_ids", json.array(report.deferred_ids, json.string)),
-          #("truncated", json.bool(report.truncated)),
-          #(
-            "warnings",
-            json.array(list.take(warnings, 100), fn(value) { value }),
-          ),
-        ]),
+        Some(wire.SessionConfigurationChangeMove(
+          applied_count: report.applied_count,
+          deferred_count: report.deferred_count,
+          applied_ids: report.applied_ids,
+          deferred_ids: report.deferred_ids,
+          truncated: report.truncated,
+          warnings: list.take(warnings, 100),
+        )),
       ))
     }
   }
@@ -995,7 +904,10 @@ fn apply_configuration_edit(
   version: session_configuration.Version,
   patch: session_configuration.Patch,
   attachment: Option(acp.Digest),
-) -> Result(#(session.Capture, json.Json), sdk_http_api.Failure) {
+) -> Result(
+  #(session.Capture, Option(wire.SessionConfigurationChangeMove)),
+  sdk_http_api.Failure,
+) {
   use _ <- result.try(case patch.prompts {
     Some(Some(value)) ->
       prompts.validate(value)
@@ -1010,7 +922,7 @@ fn apply_configuration_edit(
     |> result.map_error(refusal.failure),
   )
   session.change_configuration(worker, version, patch, attachment)
-  |> result.map(fn(capture) { #(capture, json.null()) })
+  |> result.map(fn(capture) { #(capture, None) })
   |> result.map_error(refusal.failure)
 }
 
@@ -1019,8 +931,8 @@ fn apply_move_members(
   ledger: store.Store,
   move_id: String,
   after: Option(String),
-  warnings: List(json.Json),
-) -> Result(List(json.Json), sdk_http_api.Failure) {
+  warnings: List(common.SafeReason),
+) -> Result(List(common.SafeReason), sdk_http_api.Failure) {
   use members <- result.try(
     session_workspace.pending_members(ledger, move_id, after, 200)
     |> result.map_error(refusal.unavailable),
@@ -1039,7 +951,7 @@ fn apply_move_members(
       case applied {
         Error(reason) ->
           list.take(
-            [sdk_http_api.reason("workspace_deferred", reason), ..warnings],
+            [events.reason("workspace_deferred", reason), ..warnings],
             100,
           )
         _ -> warnings
@@ -1064,8 +976,10 @@ pub fn retitle(
   req: request.Request(BitArray),
 ) -> response.Response(mist.ResponseData) {
   let outcome = {
-    use _ <- result.try(http_api.json_parameters(req, []))
-    use _ <- result.try(sdk_http_api.body(req, [], decode.success(Nil)))
+    use _ <- result.try(sdk_http_api.schema_body(
+      req,
+      wire.generate_session_title_request_decoder(),
+    ))
     use worker <- result.try(
       registry.lookup(registry, id) |> result.map_error(refusal.failure),
     )
@@ -1074,7 +988,12 @@ pub fn retitle(
     )
     Ok(sdk_http_api.reply(
       200,
-      json.object([#("message", json.string("Generating a session name."))]),
+      wire.encode_generate_session_title_response200(
+        wire.GenerateSessionTitleResponse200(
+          message: "Generating a session name.",
+          extra_properties: dict.new(),
+        ),
+      ),
     ))
   }
   http_api.answer(outcome)

@@ -1,9 +1,9 @@
 //// Optional server-side Messages state. The caller still owns the full history.
 
+import albedo_anthropic/generated/protocol as api
 import albedo_env/log
 import albedo_model as types
 import albedo_model/thread
-import gleam/dynamic/decode
 import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -17,20 +17,18 @@ pub fn betas(thread: Option(types.Thread)) -> List(String) {
 }
 
 pub fn fields(thread: Option(types.Thread)) -> List(#(String, Json)) {
-  case thread {
+  case control(thread) {
     None -> []
-    Some(types.StartThread) -> [
-      #("thread", json.object([#("type", json.string("create"))])),
-    ]
-    Some(types.ContinueThread(previous)) -> [
-      #(
-        "thread",
-        json.object([
-          #("type", json.string("continue")),
-          #("previous_message_id", json.string(previous)),
-        ]),
-      ),
-    ]
+    Some(value) -> [#("thread", api.encode_thread(value))]
+  }
+}
+
+pub fn control(thread: Option(types.Thread)) -> Option(api.Thread) {
+  case thread {
+    None -> None
+    Some(types.StartThread) -> Some(api.Thread("create", None))
+    Some(types.ContinueThread(previous)) ->
+      Some(api.Thread("continue", Some(previous)))
   }
 }
 
@@ -58,7 +56,9 @@ fn refused(thread: types.Thread) -> Nil {
 }
 
 fn recoverable(_status: Int, body: String) -> Bool {
-  json.parse(body, decode.at(["error", "details", "error_code"], decode.string))
-  |> result.map(string.starts_with(_, "thread_"))
+  json.parse(body, api.thread_error_decoder())
+  |> result.map(fn(value) {
+    string.starts_with(value.error.details.error_code, "thread_")
+  })
   |> result.unwrap(False)
 }

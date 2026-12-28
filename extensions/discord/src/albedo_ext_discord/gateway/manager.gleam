@@ -16,6 +16,7 @@ import albedo_ext_discord/actions/interactions
 import albedo_ext_discord/gateway/config
 import albedo_ext_discord/gateway/port
 import albedo_ext_discord/gateway/typing
+import albedo_ext_discord/generated/discord_api/bot as bot_wire
 import albedo_ext_discord/ledger
 import albedo_ext_discord/messages/ingest
 import albedo_ext_discord/messages/memory
@@ -34,10 +35,10 @@ import albedo_sdk/peers
 import albedo_sdk/session_info
 import albedo_sdk/settings
 import albedo_sdk/storage
+import albedo_wire_router as router
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
-import gleam/dynamic/decode
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/json
@@ -372,14 +373,15 @@ pub fn memory_reply(
     )
     port.call(
       helper,
-      [
-        #("op", json.string("send")),
-        #("channel_id", json.string(channel)),
-        #("content", json.string(part)),
-        #("reply_to", json.string(message)),
-        #("require_reply", json.bool(True)),
-        #("files", json.array([], json.string)),
-      ],
+      bot_wire.send_request_fields(
+        bot_wire.SendRequest(
+          channel_id: channel,
+          content: part,
+          reply_to: Some(message),
+          require_reply: Some(True),
+          files: [],
+        ),
+      ),
       request_timeout,
     )
     |> result.replace(Nil)
@@ -696,13 +698,15 @@ fn send_failure(
       deliver_failure(
         state,
         bot,
-        [
-          #("op", json.string("send")),
-          #("channel_id", json.string(channel)),
-          #("content", json.string(text)),
-          #("reply_to", json.null()),
-          #("files", json.array([], json.string)),
-        ],
+        bot_wire.send_request_fields(
+          bot_wire.SendRequest(
+            channel_id: channel,
+            content: text,
+            reply_to: None,
+            require_reply: None,
+            files: [],
+          ),
+        ),
         text,
       )
     }
@@ -711,12 +715,7 @@ fn send_failure(
       deliver_failure(
         state,
         bot,
-        [
-          #("op", json.string("dm")),
-          #("user_id", json.string(user)),
-          #("content", json.string(text)),
-          #("files", json.array([], json.string)),
-        ],
+        bot_wire.dm_request_fields(bot_wire.DmRequest(user, text, files: [])),
         text,
       )
     }
@@ -872,7 +871,7 @@ fn ask_typing(helper: port.Bot, channel: String) -> Nil {
     let asked =
       port.call(
         helper,
-        [#("op", json.string("typing")), #("channel_id", json.string(channel))],
+        bot_wire.typing_request_fields(bot_wire.TypingRequest(channel)),
         request_timeout,
       )
     case asked {
@@ -895,7 +894,10 @@ fn put(state: State, bot: String, live: Live) -> State {
 /// commits.
 pub fn changed(invalidate: Invalidate, bot: String) -> Nil {
   invalidate(
-    ["/extensions/discord/bots", "/extensions/discord/bots/" <> bot],
+    [
+      router.path(router.ListDiscordBots),
+      router.path(router.GetDiscordBot(bot)),
+    ],
     [],
     False,
   )
@@ -1172,81 +1174,31 @@ fn failed(live: Live, reason: String) -> Live {
   )
 }
 
-type Event {
-  Reported(Status)
-  Interacted(interactions.Interaction)
-  Fatal(String)
-  Seen(ingest.Message)
-  Typing(channel: String, author: String)
-  Reacted(ingest.Reaction)
-  Exited(Int)
-  Alive(every_ms: Int)
-}
-
-fn event_decoder() -> decode.Decoder(Event) {
-  use kind <- decode.field("type", decode.string)
-  case kind {
-    "status" -> {
-      use state <- decode.field("state", decode.string)
-      use detail <- decode.optional_field(
-        "detail",
-        None,
-        decode.optional(decode.string),
-      )
-      use user <- decode.optional_field(
-        "user",
-        None,
-        decode.optional({
-          use id <- decode.field("id", decode.string)
-          use username <- decode.optional_field("username", "", decode.string)
-          decode.success(User(id, username))
-        }),
-      )
-      use application <- decode.optional_field(
-        "application_id",
-        None,
-        decode.optional(decode.string),
-      )
-      decode.success(Reported(Status(state, detail, user, application)))
-    }
-    "fatal" -> {
-      use detail <- decode.field("detail", decode.string)
-      decode.success(Fatal(detail))
-    }
-    "message" -> {
-      use message <- decode.field("message", ingest.decoder())
-      decode.success(Seen(message))
-    }
-    "interaction" -> {
-      use interaction <- decode.field("interaction", interactions.decoder())
-      decode.success(Interacted(interaction))
-    }
-    "typing" -> {
-      use channel <- decode.field("channel_id", decode.string)
-      use author <- decode.field("user_id", decode.string)
-      decode.success(Typing(channel, author))
-    }
-    "reaction" -> {
-      use reaction <- decode.field("reaction", ingest.reaction_decoder())
-      decode.success(Reacted(reaction))
-    }
-    "exited" -> {
-      use status <- decode.field("status", decode.int)
-      decode.success(Exited(status))
-    }
-    "alive" -> {
-      use every <- decode.field("every_ms", decode.int)
-      decode.success(Alive(every))
-    }
-    _ -> decode.failure(Exited(-1), "event")
-  }
-}
-
 fn line_from(state: State, bot: String, live: Live, line: String) -> State {
-  case json.parse(line, event_decoder()) {
+  case json.parse(line, bot_wire.event_decoder()) {
     Error(_) -> state
-    Ok(Reported(reported)) -> reported_status(state, bot, live, reported)
-    Ok(Fatal(detail)) ->
+    Ok(bot_wire.EventStatus(
+      state: reported,
+      detail:,
+      user:,
+      application_id:,
+      ..,
+    )) ->
+      reported_status(
+        state,
+        bot,
+        live,
+        Status(
+          state: reported,
+          detail: option.flatten(detail),
+          user: option.flatten(user)
+            |> option.map(fn(user) {
+              User(user.id, option.unwrap(user.username, ""))
+            }),
+          application_id: option.flatten(application_id),
+        ),
+      )
+    Ok(bot_wire.EventFatal(detail:, ..)) ->
       put(
         state,
         bot,
@@ -1256,19 +1208,23 @@ fn line_from(state: State, bot: String, live: Live, line: String) -> State {
           status: Status(..live.status, state: "failed", detail: Some(detail)),
         ),
       )
-    Ok(Exited(code)) -> put(state, bot, exited(live, code))
-    Ok(Seen(message)) -> ingest_message(state, bot, live, message)
-    Ok(Interacted(interaction)) -> {
+    Ok(bot_wire.EventExited(status: code, ..)) ->
+      put(state, bot, exited(live, code))
+    Ok(bot_wire.EventMessage(message:, ..)) ->
+      ingest_message(state, bot, live, ingest.message(message))
+    Ok(bot_wire.EventInteraction(interaction:, ..)) -> {
       case live.bot {
         Some(helper) -> interacted(state, bot, helper, interaction)
         None -> Nil
       }
       state
     }
-    Ok(Typing(channel, author)) ->
-      ingest_typing(state, bot, live, channel, author)
-    Ok(Reacted(reaction)) -> record_reaction(state, bot, live, reaction)
-    Ok(Alive(every)) -> put(state, bot, Live(..live, alive_every: Some(every)))
+    Ok(bot_wire.EventTyping(channel_id:, user_id:, ..)) ->
+      ingest_typing(state, bot, live, channel_id, user_id)
+    Ok(bot_wire.EventReaction(reaction:, ..)) ->
+      record_reaction(state, bot, live, ingest.reaction(reaction))
+    Ok(bot_wire.EventAlive(every_ms:, ..)) ->
+      put(state, bot, Live(..live, alive_every: Some(every_ms)))
   }
 }
 
@@ -1387,7 +1343,7 @@ fn interacted(
   state: State,
   bot: String,
   helper: port.Bot,
-  interaction: interactions.Interaction,
+  interaction: bot_wire.Interaction,
 ) -> Nil {
   let State(db:, inbox:, invalidate:, ..) = state
   network_context.spawn_unlinked(fn() {
@@ -1401,12 +1357,13 @@ fn interacted(
     case
       port.call(
         helper,
-        [
-          #("op", json.string("interaction_reply")),
-          #("interaction_id", json.string(interaction.id)),
-          #("token", json.string(interaction.token)),
-          #("response", body),
-        ],
+        bot_wire.interaction_reply_request_fields(
+          bot_wire.InteractionReplyRequest(
+            interaction_id: interaction.id,
+            token: interaction.token,
+            response: body,
+          ),
+        ),
         request_timeout,
       )
     {
@@ -1429,12 +1386,11 @@ fn sweep_cards(state: State) -> Nil {
         case
           port.call(
             helper,
-            [
-              #("op", json.string("edit_card")),
-              #("channel_id", json.string(stale.channel)),
-              #("message_id", json.string(stale.message)),
-              #("components", stale.components),
-            ],
+            bot_wire.edit_card_request_fields(bot_wire.EditCardRequest(
+              channel_id: stale.channel,
+              message_id: stale.message,
+              components: stale.components,
+            )),
             request_timeout,
           )
         {
@@ -1483,18 +1439,10 @@ fn online(db: storage.Storage, bot: String, live: Live, status: Status) -> Nil {
 
 /// Asks the bot for each channel's messages after its saved cursor.
 fn catch_up(helper: port.Bot, cursors: List(#(String, String))) -> Nil {
-  let request = [
-    #("op", json.string("catch_up")),
-    #(
-      "channels",
-      json.array(cursors, fn(cursor) {
-        json.object([
-          #("channel_id", json.string(cursor.0)),
-          #("after", json.string(cursor.1)),
-        ])
-      }),
-    ),
-  ]
+  let request =
+    list.map(cursors, fn(cursor) { bot_wire.Cursor(cursor.0, cursor.1) })
+    |> bot_wire.CatchUpRequest
+    |> bot_wire.catch_up_request_fields
   let _caught_up = port.call(helper, request, catch_up_timeout)
   Nil
 }

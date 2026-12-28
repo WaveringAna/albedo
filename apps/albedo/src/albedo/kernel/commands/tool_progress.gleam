@@ -18,14 +18,6 @@ pub type Phase {
   Running
 }
 
-/// The spelling of `phase` on the wire.
-pub fn phase_name(phase: Phase) -> String {
-  case phase {
-    Generating -> "generating"
-    Running -> "running"
-  }
-}
-
 pub type Snapshot {
   Snapshot(
     call_id: String,

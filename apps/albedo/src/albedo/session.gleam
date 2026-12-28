@@ -56,6 +56,7 @@ import albedo_sdk/session_control as agents
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transcript
+import albedo_wire/sessions as wire_sessions
 import gleam/bool
 import gleam/erlang/atom
 import gleam/erlang/process.{type Subject}
@@ -294,7 +295,7 @@ pub type Message {
   )
   ChangeEffort(String, command.Caller, Subject(Result(json.Json, String)))
   ChangeTier(Option(String), command.Caller, Subject(Result(json.Json, String)))
-  ReadCompactAt(Subject(Result(json.Json, String)))
+  ReadCompactAt(Subject(Result(wire_sessions.ContextWindow, String)))
   ChangeCompactAt(Option(Int), Subject(Result(json.Json, String)))
   ExtensionChanged(String, Subject(Nil))
   ReadName(Subject(Result(json.Json, String)))
@@ -653,7 +654,9 @@ pub fn read_tier_resource(
 }
 
 /// The window this session compacts against and where it comes from.
-pub fn read_compact_at(session: Session) -> Result(json.Json, String) {
+pub fn read_compact_at(
+  session: Session,
+) -> Result(wire_sessions.ContextWindow, String) {
   actor_call.try_call(session, 5000, ReadCompactAt)
   |> result.replace_error("context window unavailable")
   |> result.flatten
@@ -1354,6 +1357,7 @@ fn command_op(
     command.NameSuggest(name) -> call_json_state(session, SuggestName(name, _))
     command.CompactAtGet ->
       read_compact_at(session)
+      |> result.map(wire_sessions.encode_context_window)
       |> result.map(command.JsonState)
       |> result.map_error(command.Other)
     command.CompactAtSet(tokens) ->
@@ -1366,16 +1370,15 @@ fn command_op(
       compact_session(session, strategy)
       |> result.map_error(refusal.explain)
       |> result.map(fn(report) {
+        let state =
+          wire_sessions.compaction_result_state_to_string(report.state)
         command.JsonState(
           json.object([
-            #("state", json.string(report.state)),
+            #("state", json.string(state)),
             #("strategy", json.nullable(report.effective_strategy, json.string)),
             #(
               "message",
-              json.string(option.unwrap(
-                report.failure,
-                "Compaction " <> report.state,
-              )),
+              json.string(option.unwrap(report.failure, "Compaction " <> state)),
             ),
           ]),
         )
@@ -1466,7 +1469,10 @@ fn command_op(
       |> result.map(fn(report) {
         command.JsonState(
           json.object([
-            #("state", json.string(report.state)),
+            #(
+              "state",
+              wire_sessions.encode_kernel_upgrade_result_state(report.state),
+            ),
             #("warnings", json.array(report.warnings, json.string)),
             #("failure", json.nullable(report.failure, json.string)),
           ]),

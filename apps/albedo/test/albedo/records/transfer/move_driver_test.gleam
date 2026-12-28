@@ -21,6 +21,7 @@ import albedo/session/registry/child_models
 import albedo/support/store_fixture
 import albedo_file
 import albedo_sdk/transfer
+import albedo_wire/transfers as wire
 import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
@@ -229,10 +230,17 @@ pub fn a_session_that_cannot_run_there_fails_the_move_test() -> Nil {
 
 /// An activation's body as an older source sends it.
 fn without_allowance(body: BitArray) -> BitArray {
-  let assert Ok(text) = bit_array.to_string(body)
-  let allowance = "\"allow_unfit\":true,"
-  assert string.contains(text, allowance)
-  bit_array.from_string(string.replace(text, allowance, ""))
+  let assert Ok(request) =
+    json.parse_bits(body, wire.transfer_activation_decoder())
+  let sessions =
+    list.map(request.sessions, fn(session) {
+      assert session.allow_unfit == Some(True)
+      wire.TransferSessionProfile(..session, allow_unfit: None)
+    })
+  wire.TransferActivation(..request, sessions:)
+  |> wire.encode_transfer_activation
+  |> json.to_string
+  |> bit_array.from_string
 }
 
 /// A session that names no profile would run on whatever is active there. The

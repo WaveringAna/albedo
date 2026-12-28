@@ -10,6 +10,7 @@ import albedo/runtime/state as runtime_state
 import albedo_env/log
 import albedo_protect
 import albedo_sdk/store
+import albedo_wire/sessions as wire
 import gleam/bool
 import gleam/dict
 import gleam/erlang/reference.{type Reference}
@@ -104,7 +105,7 @@ pub fn start_kernel_upgrade(
     Ok(None) -> {
       answer(
         Ok(runtime_state.KernelUpgrade(
-          state: "unchanged",
+          state: wire.KernelUpgradeResultStateUnchanged,
           old: None,
           new: None,
           session: None,
@@ -185,7 +186,7 @@ pub fn upgrade_value(
   case python.observation(current.kernel) {
     Error(_) ->
       Ok(runtime_state.KernelUpgrade(
-        state: "failed",
+        state: wire.KernelUpgradeResultStateFailed,
         old: None,
         new: None,
         session: Some(current),
@@ -197,7 +198,7 @@ pub fn upgrade_value(
       case old.stale {
         None ->
           Ok(runtime_state.KernelUpgrade(
-            state: "unchanged",
+            state: wire.KernelUpgradeResultStateUnchanged,
             old: Some(old),
             new: Some(old),
             session: Some(current),
@@ -254,8 +255,8 @@ fn apply_stale_upgrade(
     )
   runtime_state.KernelUpgrade(
     state: case failure, observed {
-      None, Some(_) -> "upgraded"
-      _, _ -> "failed"
+      None, Some(_) -> wire.KernelUpgradeResultStateUpgraded
+      _, _ -> wire.KernelUpgradeResultStateFailed
     },
     old: Some(old),
     new: observed,

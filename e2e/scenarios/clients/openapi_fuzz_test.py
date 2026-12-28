@@ -183,9 +183,14 @@ def _clamp_long_poll(case: Any) -> None:
         case.operation.method.upper() == "POST"
         and case.operation.path == "/mail/forwarded/collect"
         and isinstance(case.body, dict)
-        and isinstance(case.body.get("wait_ms"), int)
     ):
-        case.body = {**case.body, "wait_ms": 0}
+        # JSON Schema integers include 60000.0. Only shorten actual waits,
+        # leaving invalid delays in the cases that exercise rejection.
+        wait = case.body.get("wait_ms")
+        if isinstance(wait, bool) or not isinstance(wait, (int, float)):
+            return
+        if wait > 0 and (isinstance(wait, int) or wait.is_integer()):
+            case.body = {**case.body, "wait_ms": 0}
 
 
 @contextmanager
@@ -238,6 +243,24 @@ def _check_named_regressions(
     auth_headers: dict[str, str],
     checks: list[str],
 ) -> None:
+    # A concrete path wins even if a template would accept the method.
+    # Exercise the full Allow set through the daemon and an installed service.
+    for method, template in (
+        ("GET", "/transfers/check"),
+        ("GET", "/auth/keys/{account_id}"),
+        ("POST", "/auth/logins/{login_id}"),
+        ("GET", "/auth/accounts/{account_id}"),
+        ("PUT", "/extensions/proxy/v1/files"),
+    ):
+        path = template.format(account_id="sample", login_id="sample")
+        with checked(checks, f"{method} {path}"):
+            response = http_session.request(
+                method, app.base + path, headers=auth_headers, timeout=5
+            )
+            assert response.status_code == 405
+            allowed = {m.strip() for m in response.headers["Allow"].split(",")}
+            assert allowed == {m.upper() for m in schema[template]}
+
     regressions: list[tuple[str, str, str, dict[str, Any], int]] = [
         (
             "terminal_non_websocket_problem400",

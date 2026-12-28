@@ -13,6 +13,7 @@ albedo_env = { path = "../../packages/albedo_env" }
 albedo_file = { path = "../../packages/albedo_file" }
 albedo_process = { path = "../../packages/albedo_process" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 gleam_erlang = ">= 1.3.0 and < 2.0.0"
 gleam_json = ">= 3.1.0 and < 4.0.0"
 gleam_otp = ">= 1.3.0 and < 2.0.0"

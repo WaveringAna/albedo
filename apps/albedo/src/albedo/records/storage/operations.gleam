@@ -119,7 +119,7 @@ pub type Delivery {
   Cancelled
 }
 
-pub fn delivery_name(delivery: Delivery) -> String {
+fn delivery_name(delivery: Delivery) -> String {
   case delivery {
     Awaiting -> "pending"
     Committed -> "committed"

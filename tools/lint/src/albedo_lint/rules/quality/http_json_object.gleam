@@ -27,97 +27,34 @@ const default_qualifier = "json"
 
 const target_member = "object"
 
-/// Audited legacy daemon HTTP modules under `albedo/http/` still using
-/// `json.object` pending migration to `albedo_wire` codecs, verified by
-/// `albedo-lint --check-allowlists`.
+/// Private tokens and transport frames need JSON outside the generated
+/// model. Remove an edge when its last
+/// such use goes away. The allowlist check rejects stale entries.
 pub const edges = [
   #(
-    "albedo/http/connections/http_acp",
-    "legacy ACP plan response wrapper pending albedo_wire migration",
-  ),
-  #(
     "albedo/http/sessions/http_active_output",
-    "legacy active-output response encoding pending albedo_wire migration",
+    "signed cursor for a captured output boundary",
   ),
   #(
     "albedo/http/http_api",
-    "legacy HTTP input/wire JSON helpers pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/connections/http_auth",
-    "legacy auth response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/connections/http_catalog",
-    "legacy catalog response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/configuration/http_configuration",
-    "legacy configuration response encoding pending albedo_wire migration",
+    "stable intent bytes for input replay and conflict detection",
   ),
   #(
     "albedo/http/events/http_events",
-    "legacy SSE event envelope encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/transport/http_forwarding",
-    "legacy mail forwarding envelope encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/transfer/http_moves",
-    "legacy transfer protocol/occurrences response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/configuration/http_resources",
-    "legacy workspace directory response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/sessions/http_session_actions",
-    "legacy session action response encoding pending albedo_wire migration",
+    "WebSocket subscription failure and end frames",
   ),
   #(
     "albedo/http/sessions/http_session_collection",
-    "legacy session collection and SSE encoding pending albedo_wire migration",
+    "signed collection ordering cursor",
   ),
-  #(
-    "albedo/http/sessions/http_session_inputs",
-    "legacy session input response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/sessions/http_session_resource",
-    "legacy session resource response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/sessions/http_session_stream",
-    "legacy session stream SSE encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/sessions/http_sessions",
-    "legacy session handler response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/sessions/http_shell_commands",
-    "legacy shell command response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/sessions/http_side_questions",
-    "legacy side question envelope encoding pending albedo_wire migration",
-  ),
+  #("albedo/http/sessions/http_sessions", "signed per-section catalog cursor"),
   #(
     "albedo/http/connections/http_terminals",
-    "legacy terminal HTTP and WebSocket frame encoding pending albedo_wire migration",
+    "terminal WebSocket control frames",
   ),
   #(
     "albedo/http/sessions/http_transcript",
-    "legacy transcript response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/transfer/http_transfers",
-    "legacy transfer response encoding pending albedo_wire migration",
-  ),
-  #(
-    "albedo/http/configuration/http_wire",
-    "legacy shared HTTP JSON encoders pending albedo_wire migration",
+    "signed history and content continuation cursors",
   ),
 ]
 

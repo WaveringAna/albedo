@@ -9,7 +9,6 @@ target = "erlang"
 [dependencies]
 albedo_sqlite = { path = "../../packages/albedo_sqlite" }
 albedo_file = { path = "../../packages/albedo_file" }
-gleam_http = ">= 4.4.0 and < 5.0.0"
 gleam_stdlib = ">= 1.0.0 and < 2.0.0"
 gleam_erlang = ">= 1.3.0 and < 2.0.0"
 gleam_json = ">= 3.1.0 and < 4.0.0"
@@ -23,6 +22,7 @@ albedo_ports = { path = "../../packages/albedo_ports" }
 albedo_process = { path = "../../packages/albedo_process" }
 albedo_protect = { path = "../../packages/albedo_protect" }
 albedo_sdk = { path = "../../packages/albedo_sdk" }
+albedo_wire = { path = "../../packages/albedo_wire" }
 
 [dev_dependencies]
 gleeunit = ">= 1.0.0 and < 2.0.0"

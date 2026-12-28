@@ -178,7 +178,7 @@ pub fn routes_dispatch_404_and_405_before_body_test() -> Nil {
   let assert Ok(ledger_store) =
     store.start(":memory:", initialise_db, dummy_tables())
   let daemon = test_daemon(ledger_store)
-  let routes = service.routes(manager.new(), daemon)
+  let routes = service.routes(manager.new())
 
   let not_found =
     http_api.dispatch(routes, daemon, ["unknown"], empty_request(http.Get))
@@ -202,7 +202,7 @@ pub fn bot_lifecycle_uses_etag_and_if_match_test() -> Nil {
   let assert Ok(ledger_store) =
     store.start(":memory:", initialise_db, dummy_tables())
   let daemon = test_daemon(ledger_store)
-  let routes = service.routes(manager.new(), daemon)
+  let routes = service.routes(manager.new())
 
   let created =
     http_api.dispatch(
@@ -424,7 +424,7 @@ pub fn bot_lifecycle_uses_etag_and_if_match_test() -> Nil {
 
 /// A bot made through the routes: its ID and first ETag.
 fn created_bot(
-  routes: List(http_api.Route(sdk_extension.Daemon)),
+  routes: http_api.Routes(sdk_extension.Daemon),
   daemon: sdk_extension.Daemon,
 ) -> #(String, String) {
   let created =
@@ -452,7 +452,7 @@ fn created_bot(
 }
 
 fn patch_bot(
-  routes: List(http_api.Route(sdk_extension.Daemon)),
+  routes: http_api.Routes(sdk_extension.Daemon),
   daemon: sdk_extension.Daemon,
   id: String,
   etag: String,
@@ -474,7 +474,7 @@ pub fn a_persons_switches_change_independently_test() -> Nil {
   let assert Ok(ledger_store) =
     store.start(":memory:", initialise_db, dummy_tables())
   let daemon = test_daemon(ledger_store)
-  let routes = service.routes(manager.new(), daemon)
+  let routes = service.routes(manager.new())
   let #(id, _) = created_bot(routes, daemon)
   let put = fn(body) {
     let reply =
@@ -544,7 +544,7 @@ pub fn a_token_change_is_a_new_revision_test() -> Nil {
   let assert Ok(ledger_store) =
     store.start(":memory:", initialise_db, dummy_tables())
   let daemon = test_daemon(ledger_store)
-  let routes = service.routes(manager.new(), daemon)
+  let routes = service.routes(manager.new())
   let #(id, etag) = created_bot(routes, daemon)
   let token = fn(token) { "{\"token\":\"" <> token <> "\"}" }
 
@@ -579,7 +579,7 @@ pub fn competing_writers_land_once_test() -> Nil {
   let assert Ok(ledger_store) =
     store.start(":memory:", initialise_db, dummy_tables())
   let daemon = test_daemon(ledger_store)
-  let routes = service.routes(manager.new(), daemon)
+  let routes = service.routes(manager.new())
   let #(id, etag) = created_bot(routes, daemon)
 
   let replies = process.new_subject()
@@ -620,7 +620,7 @@ pub fn a_gateway_transition_keeps_the_etag_test() -> Nil {
     store.start(":memory:", initialise_db, dummy_tables())
   let daemon = test_daemon(ledger_store)
   let gateway = manager.new()
-  let routes = service.routes(gateway, daemon)
+  let routes = service.routes(gateway)
   let #(id, etag) = created_bot(routes, daemon)
   let state = fn() {
     let fetched =

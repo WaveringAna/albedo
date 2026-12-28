@@ -9,6 +9,7 @@ import albedo_ext_proxy/messages
 import albedo_ext_proxy/responses
 import albedo_model as types
 import albedo_model/replay
+import albedo_wire/proxy as wire
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -73,7 +74,7 @@ pub fn messages_says_refusal_with_its_details_test() -> Nil {
   let #(_, events) =
     messages.closing(messages.stream(token), reply, turn(text, finish))
   let assert [_start, delta, _stop] =
-    list.map(events, fn(event) { read(event.data) })
+    list.map(events, fn(event) { read(wire.encode_proxy_message_event(event)) })
   assert field(delta, "delta", decode.at(["stop_reason"], decode.string))
     == "refusal"
   assert field(delta, "delta", decode.at(["stop_details"], details_decoder()))
@@ -95,7 +96,7 @@ pub fn messages_stops_a_call_the_block_overrode_test() -> Nil {
       types.CallStarted(3, "toolu_1", "bash"),
     )
   let #(_, events) = messages.closing(stream, reply, turn("", why))
-  assert list.map(events, fn(event) { event.name })
+  assert list.map(events, wire.get_proxy_message_event_tag)
     == ["content_block_stop", "message_delta", "message_stop"]
 }
 
@@ -116,11 +117,16 @@ pub fn responses_is_incomplete_with_a_refusal_part_test() -> Nil {
   let #(_, closing) = responses.closing(stream, reply, turn(text, why))
   let events = list.append(streamed, closing)
   let assert Ok(last) = list.last(events)
-  assert last.name == "response.incomplete"
-  check_blocked(field(read(last.data), "response", decode.dynamic), text)
+  assert wire.get_proxy_event_tag(last) == "response.incomplete"
+  check_blocked(
+    field(read(wire.encode_proxy_event(last)), "response", decode.dynamic),
+    text,
+  )
   // The reasoning item that names the stored reply, then one message item,
   // each opened once and closed once. The message's last part is the refusal.
-  let named = fn(name) { list.count(events, fn(event) { event.name == name }) }
+  let named = fn(name) {
+    list.count(events, fn(event) { wire.get_proxy_event_tag(event) == name })
+  }
   assert named("response.output_item.added") == 2
   assert named("response.output_item.done") == 2
   let position = case text {
@@ -129,10 +135,13 @@ pub fn responses_is_incomplete_with_a_refusal_part_test() -> Nil {
   }
   let refusals =
     list.filter(events, fn(event) {
-      string.starts_with(event.name, "response.refusal.")
+      string.starts_with(wire.get_proxy_event_tag(event), "response.refusal.")
     })
   assert list.map(refusals, fn(event) {
-      #(event.name, field(read(event.data), "content_index", decode.int))
+      #(
+        wire.get_proxy_event_tag(event),
+        field(read(wire.encode_proxy_event(event)), "content_index", decode.int),
+      )
     })
     == [
       #("response.refusal.delta", position),

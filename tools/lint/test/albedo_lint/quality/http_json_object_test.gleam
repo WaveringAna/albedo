@@ -15,7 +15,8 @@ const new_handler = "apps/albedo/src/albedo/http/http_new_endpoint.gleam"
 
 const nested_handler = "apps/albedo/src/albedo/http/sub/handler.gleam"
 
-const allowlisted = "apps/albedo/src/albedo/http/transfer/http_moves.gleam"
+const allowlisted =
+  "apps/albedo/src/albedo/http/connections/http_terminals.gleam"
 
 const non_http_daemon = "apps/albedo/src/albedo/session/fixture.gleam"
 
@@ -76,7 +77,7 @@ pub fn run(root: String) -> Nil {
   check(root, new_handler, safe, 0)
   check(root, new_handler, other_module, 0)
 
-  // Audited allowlisted legacy HTTP module is exempt.
+  // A WebSocket control frame may use a direct object.
   check(root, allowlisted, direct, 0)
 
   // Modules outside `albedo/http/` and test files are outside scope.
@@ -100,7 +101,7 @@ fn stale_edge_checks(root: String, direct: String, safe: String) -> Nil {
   let active_problems = {
     use indexed <- index.scoped_for_allowlists(root)
     http_json_object.stale_edges(indexed, [
-      #("albedo/http/transfer/http_moves", "live legacy handler"),
+      #("albedo/http/connections/http_terminals", "terminal control frame"),
     ])
   }
   assert_problems("active edge", active_problems, [])
@@ -109,18 +110,18 @@ fn stale_edge_checks(root: String, direct: String, safe: String) -> Nil {
   let stale_problems = {
     use indexed <- index.scoped_for_allowlists(root)
     http_json_object.stale_edges(indexed, [
-      #("albedo/http/transfer/http_moves", "migrated handler"),
+      #("albedo/http/connections/http_terminals", "migrated handler"),
     ])
   }
   assert_problems("stale edge", stale_problems, [
-    http_json_object.StaleEdge("albedo/http/transfer/http_moves"),
+    http_json_object.StaleEdge("albedo/http/connections/http_terminals"),
   ])
 
   write_file(root, allowlisted, "pub fn broken( {\n")
   let parse_problems = {
     use indexed <- index.scoped_for_allowlists(root)
     http_json_object.stale_edges(indexed, [
-      #("albedo/http/transfer/http_moves", "broken handler"),
+      #("albedo/http/connections/http_terminals", "broken handler"),
     ])
   }
   assert_problems("parse error edge", parse_problems, [
