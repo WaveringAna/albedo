@@ -24,10 +24,10 @@ import albedo_cells
 import hypothesis_profiles
 import scratch
 import subproc
-from albedo_api import PythonApi
 from albedo_capture import Capture
 from albedo_plugins import remote
 from albedo_plugins import run as local_run
+from fixtures.python_api import plugin_api
 from fixtures.remote_host.remote_host_support import (
     FAKE_SSH,
     FakeHostError,
@@ -144,7 +144,7 @@ class Hosts:
             previous = albedo_capture.STATE.spill_dir
             albedo_capture.prune_spills(tempfile.mkdtemp(prefix="albedo-spills-"))
             self.stack.callback(setattr, albedo_capture.STATE, "spill_dir", previous)
-            api = PythonApi(
+            api = plugin_api(
                 self.loop,
                 daemon_host,
                 FakeHostError,

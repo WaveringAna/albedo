@@ -8,7 +8,7 @@ asks Rex which pane holds that record. See extensions/rex/README.md.
 
 import contextlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from albedo_api import HostNow, PythonApi, reply_as
 from albedo_plugins import run
@@ -50,7 +50,7 @@ exec rex "$@"
 
 @dataclass
 class _State:
-    host: HostNow | None = None
+    host: HostNow = field(init=False)
     failure: type[Exception] = Exception
     session: str | None = None
 
@@ -78,7 +78,7 @@ def setup(api: PythonApi) -> dict[str, object]:
 def name_session() -> dict[str, str]:
     """Tell the wrapper which session this is, asking the daemon once. A daemon
     that does not answer leaves rex without a pane rather than failing the job."""
-    if _STATE.session is None and _STATE.host is not None:
+    if _STATE.session is None:
         with contextlib.suppress(_STATE.failure):
             answer = _STATE.host("rex.session", {})
             _STATE.session = reply_as(str, answer, "rex.session")

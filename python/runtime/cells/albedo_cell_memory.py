@@ -249,6 +249,6 @@ class MemoryGuard:
             try:
                 if not self._check_memory_sample():
                     return
-            except Exception:  # noqa: BLE001 -- retry sampling if memory probe fails under pressure
+            except MemoryError:
                 # An allocation failed at the limit: sample again.
                 self._stopping, self._told = stopping, told

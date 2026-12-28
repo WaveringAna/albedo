@@ -11,6 +11,7 @@ import ctypes
 import gc
 import itertools
 import os
+import pickle
 import sys
 import types
 from collections.abc import Iterator, Sized
@@ -240,10 +241,14 @@ def move(name: str, value: object) -> Paged | None:
     try:
         _write_paged(file, value, lines)
         return Paged(path, kind, Path(path).stat().st_size, length, container)
-    except BaseException:  # noqa: BLE001 -- unlink partial spill file and keep value in memory
+    except OSError, pickle.PicklingError, TypeError, AttributeError:
         with contextlib.suppress(OSError):
             Path(path).unlink()
         return None
+    except BaseException:
+        with contextlib.suppress(OSError):
+            Path(path).unlink()
+        raise
 
 
 def trim() -> None:

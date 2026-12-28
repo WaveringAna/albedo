@@ -5,19 +5,17 @@ source after a kernel restart, and deciding a batch.
 filters and in-flight nonces and supplies the execution deadline.
 """
 
-import asyncio
 import inspect
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 
 from albedo_api import Bounded, Host, Record, rebuilt
+from albedo_protocol import Event
 
 NO_FILTER = "no filter installed in this kernel (lost after a kernel restart?)"
 
 
-def _batch(message: dict[str, object]) -> tuple[str, str, str, list[object]]:
+def _batch(message: Event) -> tuple[str, str, str, list[object]]:
     payload = message["payload"]
-    if not isinstance(payload, dict):
-        raise TypeError(f"expected payload dict, got {type(payload).__name__}")
     id, nonce, events = payload["id"], payload["nonce"], payload["events"]
     if (
         not isinstance(id, str)
@@ -49,14 +47,12 @@ async def _kept(fn: Callable[[object], object], events: list[object]) -> list[st
 
 
 async def _reinstall(
-    host: Host, route: str, id: str, namespace: dict[str, object] | None
+    host: Host, route: str, id: str, namespace: dict[str, object]
 ) -> Callable[[object], object] | None:
     """The subscription's filter rebuilt from the source the daemon saved, as
     after a kernel restart; None when it saved none. The source is what this
     session's own set_filter sent, never occurrence data, so it runs in the
     session's namespace, where the names it uses live."""
-    if namespace is None:
-        return None
     subs = await host(f"{route}.subscriptions", {})
     if not isinstance(subs, list):
         return None
@@ -71,12 +67,12 @@ async def _reinstall(
 
 async def decide(
     host: Host,
-    message: dict[str, object],
+    message: Event,
     *,
     registry: dict[str, Callable[[object], object]],
     inflight: set[str],
-    namespace: dict[str, object] | None,
-    bounded: Bounded | None,
+    namespace: dict[str, object],
+    bounded: Bounded,
     timeout: float,
 ) -> None:
     """Run one `mcp_event_batch` frame's occurrences through its subscription's
@@ -94,12 +90,6 @@ async def decide(
         await host(f"{route}.filter_lost", {"id": id, "reason": reason[:500]})
         registry.pop(id, None)
 
-    async def within[K](call: Callable[[], Awaitable[K]]) -> K:
-        # The kernel can also interrupt synchronous filters that hold the loop.
-        if bounded is not None:
-            return await bounded(call, timeout)
-        return await asyncio.wait_for(call(), timeout)
-
     if nonce in inflight:
         return
     inflight.add(nonce)
@@ -107,7 +97,9 @@ async def decide(
         fn = registry.get(id)
         if fn is None:
             try:
-                fn = await within(lambda: _reinstall(host, route, id, namespace))
+                fn = await bounded(
+                    lambda: _reinstall(host, route, id, namespace), timeout
+                )
                 if fn is not None:
                     registry[id] = fn
             except Exception as error:  # noqa: BLE001 -- user filter rebuild boundary reports lost filter
@@ -119,7 +111,7 @@ async def decide(
             await lost(NO_FILTER)
             return
         try:
-            keep = await within(lambda: _kept(fn, events))
+            keep = await bounded(lambda: _kept(fn, events), timeout)
         except Exception as error:  # noqa: BLE001 -- user filter execution boundary reports lost filter
             reason = f"filter failed: {str(error) or type(error).__name__}"
             await lost(reason)

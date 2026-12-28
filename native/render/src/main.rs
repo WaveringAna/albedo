@@ -173,9 +173,10 @@ fn run_snapcompact_dir(request: &Request) -> Result<String, String> {
     }
     let mut names: Vec<PathBuf> = std::fs::read_dir(&request.file)
         .map_err(|e| format!("{}: {e}", request.file.display()))?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|path| path.extension().is_some_and(|e| e == "txt"))
-        .collect();
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("{}: {e}", request.file.display()))?;
+    names.retain(|path| path.extension().is_some_and(|e| e == "txt"));
     names.sort();
     if names.is_empty() {
         return Err(format!("{}: no .txt chunks", request.file.display()));

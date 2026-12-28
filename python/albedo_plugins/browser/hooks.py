@@ -63,7 +63,7 @@ async def register(browser: _Viewable, *, owned: bool, headless: bool | None) ->
     nothing about the browser API changes.
     """
     call = host
-    view_id = getattr(browser, "view_id", None)
+    view_id = browser.view_id
     if call is None or view_id is not None or not streamable(browser.endpoint):
         return
     view_id = uuid.uuid4().hex
@@ -131,7 +131,7 @@ async def input_age(browser: _Watched) -> float:
 
 async def unregister(browser: _Viewable) -> None:
     """Withdraw a browser's view registration; safe to repeat."""
-    view_id = getattr(browser, "view_id", None)
+    view_id = browser.view_id
     browser.view_id = None
     if view_id is None:
         return

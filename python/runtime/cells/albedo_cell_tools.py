@@ -3,7 +3,6 @@
 import ast
 import asyncio
 import codecs
-import contextlib
 import contextvars
 import dataclasses
 import inspect
@@ -87,8 +86,7 @@ def notify_output_read(
     if isinstance(notify, weakref.WeakMethod):
         notify = notify()
     if notify is not None:
-        with contextlib.suppress(Exception):  # noqa: AL010 -- plugin read-watcher failure must not fail the read
-            notify()
+        notify()
 
 
 def drain_native(

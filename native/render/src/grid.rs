@@ -4,7 +4,6 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const FONT: &[u8] = include_bytes!("../fonts/8x13.bdf");
-const MARGIN: usize = 0;
 
 /// The 8x13 font box's 11px ascent; extra pitch leading sits below it.
 const BASELINE: usize = 11;
@@ -65,9 +64,8 @@ fn parse_bdf(bytes: &[u8]) -> Result<Bdf, String> {
                 };
             }
             Some("BITMAP") => {
-                let (w, h, x, y) = box_.ok_or("BITMAP without a BBX")?;
+                let (_, h, _, _) = box_.ok_or("BITMAP without a BBX")?;
                 bitmap = Some(Vec::with_capacity(h));
-                let _ = (w, x, y);
             }
             Some("ENDCHAR") => {
                 if let (Some(code), Some((w, h, x, y)), Some(rows)) =
@@ -88,9 +86,9 @@ fn parse_bdf(bytes: &[u8]) -> Result<Bdf, String> {
                 encoding = None;
                 box_ = None;
             }
-            Some(hex) if bitmap.is_some() && !hex.is_empty() => {
+            Some(hex) => {
                 if let Some(row) = bitmap.as_mut() {
-                    row.push(parse_hex_row(hex));
+                    row.push(parse_hex_row(hex)?);
                 }
             }
             _ => {}
@@ -105,15 +103,11 @@ fn parse_bdf(bytes: &[u8]) -> Result<Bdf, String> {
 /// Hex bitmap bytes packed big-endian into one bit row (fonts here are
 /// <= 16 wide). Column c of a glyph of BBX width w is bit
 /// `(w + 7) / 8 * 8 - 1 - c` of the row.
-fn parse_hex_row(hex: &str) -> u16 {
-    let mut row = 0u16;
-    for i in 0..hex.len() / 2 {
-        match u16::from_str_radix(&hex[2 * i..2 * i + 2], 16) {
-            Ok(byte) => row = (row << 8) | byte,
-            Err(_) => return row,
-        }
+fn parse_hex_row(hex: &str) -> Result<u16, String> {
+    if !matches!(hex.len(), 2 | 4) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("invalid BDF bitmap row {hex:?}"));
     }
-    row
+    u16::from_str_radix(hex, 16).map_err(|e| e.to_string())
 }
 
 pub fn render(text: &str, advance: usize, pitch: usize, width: usize) -> Result<Frame, String> {
@@ -133,10 +127,10 @@ fn paint(
     if !(10..=64).contains(&pitch) {
         return Err(format!("pitch must be 10 to 64, not {pitch}"));
     }
-    if !(256..=4096).contains(&width) || width < 2 * MARGIN + advance {
+    if !(256..=4096).contains(&width) {
         return Err(format!("width must be 256 to 4096, not {width}"));
     }
-    let columns = (width - 2 * MARGIN) / advance;
+    let columns = width / advance;
     let font = &bdf().glyphs;
     let question = font.get(&u32::from(b'?')).ok_or("the font lacks '?'")?;
 
@@ -151,10 +145,7 @@ fn paint(
             rows.push(chunk.to_vec());
         }
     }
-    if rows.is_empty() {
-        rows.push(Vec::new());
-    }
-    let height = 2 * MARGIN + rows.len() * pitch;
+    let height = rows.len() * pitch;
     if height > MAX_EDGE {
         return Err(format!(
             "{height}px exceeds the {MAX_EDGE}px image edge; chunk the text into smaller frames"
@@ -162,17 +153,14 @@ fn paint(
     }
     let mut pixels = vec![255u8; width * height];
     for (index, row) in rows.iter().enumerate() {
-        let top = MARGIN + index * pitch;
+        let top = index * pitch;
         for (column, ch) in row.iter().enumerate() {
-            let cell = MARGIN + column * advance;
+            let cell = column * advance;
             // U+2588 marks a newline: fill the whole cell box with ink.
             if *ch as u32 == 0x2588 {
                 for py in top..top + pitch {
-                    for px in cell..cell + advance {
-                        if px < width && py < height {
-                            pixels[py * width + px] = 0;
-                        }
-                    }
+                    let start = py * width + cell;
+                    pixels[start..start + advance].fill(0);
                 }
                 continue;
             }
@@ -233,6 +221,12 @@ mod tests {
     fn ink(text: &str) -> usize {
         let (_, _, pixels) = paint(text, 11, 16, 1568).unwrap();
         pixels.iter().filter(|&&p| p < 128).count()
+    }
+
+    #[test]
+    fn malformed_bitmap_rows_fail_font_loading() {
+        let bytes = b"ENCODING 65\nBBX 16 1 0 0\nBITMAP\nFFG0\nENDCHAR";
+        assert!(matches!(parse_bdf(bytes), Err(e) if e.contains("FFG0")));
     }
 
     #[test]

@@ -116,7 +116,13 @@ def test_cua_and_remote_use_only_host_settings(
         return value
 
     with (
-        patch.object(plugin._STATE, "settings_call", host),
+        (
+            patch.object(
+                remote._STATE, "api", SimpleNamespace(host_now=host), create=True
+            )
+            if plugin is remote
+            else patch.object(plugin._STATE, "settings_call", host)
+        ),
         patch(
             "builtins.open",
             side_effect=AssertionError("kernel opened a settings file"),

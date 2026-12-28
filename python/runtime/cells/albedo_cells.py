@@ -21,10 +21,10 @@ import threading
 import time
 import traceback
 import weakref
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from time import monotonic_ns
 from types import CodeType, FrameType, ModuleType
-from typing import NamedTuple, override
+from typing import NamedTuple, TypedDict, override
 lazy import shutil
 lazy import tempfile
 
@@ -86,7 +86,18 @@ HOST_SLOTS = asyncio.Semaphore(32)
 BACKGROUND_SECONDS = max(
     0.01, float(os.environ.get("ALBEDO_CELL_BACKGROUND_SECONDS", "60"))
 )
-CELL_TASKS: dict[str, asyncio.Task[dict[str, object]]] = {}
+
+
+class CellResult(TypedDict, extra_items=object):
+    id: str
+    status: str
+    output: str
+    value: str
+    truncated: bool
+    images: list[object]
+
+
+CELL_TASKS: dict[str, asyncio.Task[CellResult]] = {}
 CELL_CAPTURES: dict[str, Capture] = {}
 CELL_INTERRUPTIONS: dict[str, str] = {}
 CELL_STARTS: dict[
@@ -95,15 +106,15 @@ CELL_STARTS: dict[
 BACKGROUNDED = albedo_cell_jobs.Backgrounded(LIMITS)
 BACKGROUND_RESULTS: dict[str, dict[str, object]] = {}
 # Running cells by id, each with how to claim it after a daemon restart: its
-# done frame, after backgrounding it if it still runs (`claim_reply`).
-CLAIMS: dict[str, Callable[[], dict[str, object]]] = {}
+# done frame, after backgrounding it if it still runs (`CellTimers.claim`).
+CLAIMS: dict[str, Callable[[], CellResult]] = {}
 READ_CELLS: set[str] = set()
 CELL_NOTICES = albedo_notices.Notices("cells")
 NOTICED: set[str] = set()  # cells a stored notice names whose result is unread
 ARCHIVES: collections.OrderedDict[str, Capture] = collections.OrderedDict()
 # Finished executions by cell id: a replayed execute answers with its result
 # instead of running the cell twice. Queued or running ones are in EXECUTING.
-FINISHED: collections.OrderedDict[str, dict[str, object]] = collections.OrderedDict()
+FINISHED: collections.OrderedDict[str, CellResult] = collections.OrderedDict()
 FINISHED_LIMIT = 16
 # Base64 image text kept across finished results; older results drop theirs first.
 FINISHED_IMAGE_BYTES = 8 * 1024 * 1024
@@ -168,15 +179,10 @@ DEFINITIONS: collections.OrderedDict[str, str] = collections.OrderedDict()
 DEFINITION_ALIASES: dict[str, set[str]] = {}
 CLEANUP: list[albedo_api.Cleanup] = []
 STOP_HANDLERS: list[Callable[[str], Awaitable[dict[str, object] | None]]] = []
-JOB_VIEWS: list[
-    Callable[
-        [dict[str, object]],
-        dict[str, object] | None | Awaitable[dict[str, object] | None],
-    ]
-] = []
+JOB_VIEWS: list[albedo_api.JobViewHandler] = []
 BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
 # Plugins' handlers for daemon events, by the event name they registered for.
-EVENT_HANDLERS: dict[str, list[Callable[[dict[str, object]], Awaitable[None]]]] = {}
+EVENT_HANDLERS: dict[str, list[albedo_api.EventHandler]] = {}
 HANDLES: list[type[object]] = [asyncio.Task]
 # Plugins' coroutines for each attach of a daemon (api.on_attach).
 ATTACH_HOOKS: list[Callable[[], Awaitable[None]]] = []
@@ -202,7 +208,7 @@ def forget_output(id: str) -> None:
     BACKGROUNDED.forget(id)
 
 
-def send(value: dict[str, object]) -> None:
+def send(value: Mapping[str, object]) -> None:
     if value.get("type") in ("job_start", "job", "jobs"):
         STATE.changes += 1
     with albedo_trace.undiffed():
@@ -340,23 +346,14 @@ def receive(frame: object) -> None:
 
 
 def answer_claim(message: albedo_protocol.CellClaim) -> None:
-    reply = claim_reply(message)
-    done = reply.get("done")
-    if isinstance(done, dict):
-        resend_clips(done)
-    send(reply)
-
-
-def claim_reply(message: albedo_protocol.CellClaim) -> dict[str, object]:
-    """A restarted daemon's question about a cell whose call it lost: its
-    result, or a backgrounded one that wakes the session when it ends."""
     reply: dict[str, object] = {"type": "cell_claim", "id": message["id"], "ok": True}
     # The claim first: a cell leaves CLAIMS only once FINISHED has it.
     claim = CLAIMS.get(message["cell"])
     done = claim() if claim is not None else FINISHED.get(message["cell"])
     if done is not None:
         reply["done"] = done
-    return reply
+        resend_clips(done)
+    send(reply)
 
 
 def reader() -> None:
@@ -390,8 +387,10 @@ def attached() -> None:
     """Starts the plugins' attach hooks on the loop; called on the link's thread."""
 
     async def run(hook: Callable[[], Awaitable[None]]) -> None:
-        with contextlib.suppress(Exception):  # noqa: AL010 -- isolate failing attach hooks
+        try:
             await hook()
+        except Exception:  # noqa: BLE001 -- isolate plugin attach failures
+            traceback.print_exc(file=sys.stderr)
 
     def start() -> None:
         for hook in list(ATTACH_HOOKS):
@@ -475,10 +474,10 @@ def deliver(message: albedo_protocol.Incoming) -> None:
         _invoker().release(message["handle"])
     elif message["type"] == "job_stop":
         _spawn_task(serve_job_stop(message["id"]))
-    elif message["type"] in ("job_list", "job_read"):
-        _spawn_task(serve_job_view(dict(message)))
+    elif message["type"] == "job_list" or message["type"] == "job_read":
+        _spawn_task(serve_job_view(message))
     elif message["type"] == "event":
-        serve_event(dict(message))
+        serve_event(message)
     else:
         _deliver_queued(message)
 
@@ -544,9 +543,8 @@ _DELIVERY_METHODS = frozenset(
 def _delivery_start(method: str) -> int | None:
     if albedo_cell_metrics.current.get() is None:
         return None
-    if type(method) is str and method in _DELIVERY_METHODS:
-        with contextlib.suppress(Exception):  # noqa: AL010 -- timing must not prevent a host call
-            return monotonic_ns()
+    if method in _DELIVERY_METHODS:
+        return monotonic_ns()
     return None
 
 
@@ -560,10 +558,10 @@ async def _host(method: str, args: dict[str, object]) -> object:
         send({"type": "call", "id": key, "method": method, "args": args})
         answer = await future
         if started is not None:
-            with contextlib.suppress(Exception):  # noqa: AL010 -- observation cannot replace a result or error
-                kernel_us = (monotonic_ns() - started) // 1000
-                capture = CELL.get()
-                if capture is not None:
+            kernel_us = (monotonic_ns() - started) // 1000
+            capture = CELL.get()
+            if capture is not None:
+                with contextlib.suppress(MemoryError):
                     capture.trace.delivered(
                         method, kernel_us, answer.get("delivery_v1"), ok=answer["ok"]
                     )
@@ -607,18 +605,15 @@ def result_images(capture: Capture) -> list[object]:
         return capture.encoded_images(ship)
 
 
-def resend_clips(done: dict[str, object]) -> None:
+def resend_clips(done: CellResult) -> None:
     """Send again the parts of the clips a kept result names, which the
     owner may have lost since they first went out."""
     link = STATE.link
     if not isinstance(link, albedo_link.SocketLink):
         return
-    images = done.get("images")
-    if not isinstance(images, list):
-        return
-    for image in images:
+    for image in done["images"]:
         if isinstance(image, dict) and isinstance(digest := image.get("clip"), str):
-            link.resend_blob(str(done["id"]), digest)
+            link.resend_blob(done["id"], digest)
 
 
 def attach_media(data: bytes, fps: float | None = None) -> str:
@@ -1140,26 +1135,26 @@ async def serve_job_stop(job_id: str) -> None:
     send(answer)
 
 
-async def serve_job_view(message: dict[str, object]) -> None:
+async def serve_job_view(
+    message: albedo_protocol.JobList | albedo_protocol.JobRead,
+) -> None:
     answer = await albedo_cell_jobs.collect_job_view(
         message, backgrounded=BACKGROUNDED, job_views=JOB_VIEWS
     )
     send({**answer, "type": message["type"], "id": message["id"]})
 
 
-def serve_event(message: dict[str, object]) -> None:
+def serve_event(message: albedo_protocol.Event) -> None:
     """Run every handler a plugin registered for one daemon event, each in its
     own task: a handler that fails or hangs never holds up another, and the
     daemon gets no answer at all, since a handler reports back by host route."""
-    name = message.get("name")
-    if isinstance(name, str):
-        for handler in list(EVENT_HANDLERS.get(name, ())):
-            _spawn_task(serve_event_handler(handler, message))
+    for handler in list(EVENT_HANDLERS.get(message["name"], ())):
+        _spawn_task(serve_event_handler(handler, message))
 
 
 async def serve_event_handler(
-    handler: Callable[[dict[str, object]], Awaitable[None]],
-    message: dict[str, object],
+    handler: albedo_api.EventHandler,
+    message: albedo_protocol.Event,
 ) -> None:
     """One event handler; its failure is logged here, off the loop and off the
     other handlers, which keeps an event frame's mistake from ending a cell."""
@@ -1180,11 +1175,10 @@ def deliver_trace(capture: Capture, source: str | None = None) -> None:
         payload["calls"] = albedo_cell_compile.called_bindings(source, INJECTED)
     frame: dict[str, object] = {"type": "trace", "id": capture.id, "trace": payload}
     # Older drivers persist `trace` verbatim but ignore unknown siblings.
-    with contextlib.suppress(Exception):  # noqa: AL010 -- optional timings must not lose the trace
-        if report := capture.trace.delivery_report():
-            encoded = albedo_link.encode(report)
-            if len(encoded) <= DELIVERY_BYTES:
-                frame["delivery_json_v1"] = encoded.decode()
+    if report := capture.trace.delivery_report():
+        encoded = albedo_link.encode(report)
+        if len(encoded) <= DELIVERY_BYTES:
+            frame["delivery_json_v1"] = encoded.decode()
     send(frame)
     capture.release_trace()
 
@@ -1263,7 +1257,7 @@ async def execute_cell(
     message: albedo_protocol.Execute,
     capture: Capture,
     on_started: Callable[[], None] | None = None,
-) -> dict[str, object]:
+) -> CellResult:
     observation = (
         albedo_cell_metrics.Observation()
         if message.get("cell_metrics_v1") is True
@@ -1313,7 +1307,7 @@ async def execute_cell(
         _bookkeep_after_cell(capture, message["code"], stuck=stuck)
         # A notice this cell made old news is withdrawn before its result goes.
         await albedo_notices.settle()
-        result = {
+        done: CellResult = {
             "type": "done",
             "id": capture.id,
             "status": status,
@@ -1329,12 +1323,10 @@ async def execute_cell(
     except BaseException as error:  # noqa: BLE001 -- fall back to failed_outcome if result assembly fails
         return failed_outcome(capture, error)
     else:
-        return result
+        return done
 
 
-def _append_background_notes(
-    cell_id: str, done: dict[str, object], capture: Capture
-) -> None:
+def _append_background_notes(cell_id: str, done: CellResult, capture: Capture) -> None:
     if done["value"]:
         capture.write("\n[result]\n" + str(done["value"]) + "\n")
         reread_output(done, capture)
@@ -1342,13 +1334,13 @@ def _append_background_notes(
         reread_output(done, capture)
 
 
-def _note_formatting_failed(done: dict[str, object], error: BaseException) -> None:
+def _note_formatting_failed(done: CellResult, error: BaseException) -> None:
     note = "\n[background result formatting failed: " + fault_description(error)
     done["output"] = str(done.get("output", "")) + (note + "]\n")
 
 
 async def finish_background(
-    message: albedo_protocol.Execute, task: asyncio.Task[dict[str, object]]
+    message: albedo_protocol.Execute, task: asyncio.Task[CellResult]
 ) -> None:
     _ = await asyncio.wait({task})
     capture = ARCHIVES[message["id"]]
@@ -1390,7 +1382,7 @@ async def finish_background(
         STATE.cell_announcer = LOOP.create_task(announce_cells())
 
 
-async def journal_result(id: str, done: dict[str, object]) -> str | None:
+async def journal_result(id: str, done: CellResult) -> str | None:
     """Record a durable cell's result through `cells.finish`: None once the
     journal holds an outcome for the cell, this one or one recorded earlier,
     else why it does not. A call the daemon restarted under may or may not
@@ -1412,7 +1404,7 @@ async def journal_result(id: str, done: dict[str, object]) -> str | None:
             return None
 
 
-def reread_output(done: dict[str, object], capture: Capture) -> None:
+def reread_output(done: CellResult, capture: Capture) -> None:
     """Refresh a finished result's output after more was written to its capture."""
     done["output"] = capture.preview(str(done["status"])) + capture.spill_note()
     done["truncated"] = capture.seen > CELL_PREVIEW
@@ -1460,9 +1452,7 @@ def refresh_work() -> None:
     LOOP.call_later(1.0, refresh_work)
 
 
-def cell_outcome(
-    task: asyncio.Task[dict[str, object]], capture: Capture
-) -> dict[str, object]:
+def cell_outcome(task: asyncio.Task[CellResult], capture: Capture) -> CellResult:
     """The finished cell task's done frame. A task that raised anyway still
     ends its cell, as an error naming the fault, so the cell's bookkeeping
     clears and the kernel goes on serving."""
@@ -1472,7 +1462,7 @@ def cell_outcome(
         return failed_outcome(capture, error)
 
 
-def failed_outcome(capture: Capture, error: BaseException) -> dict[str, object]:
+def failed_outcome(capture: Capture, error: BaseException) -> CellResult:
     started = CELL_STARTS.get(capture.id)
     return {
         "type": "done",
@@ -1494,8 +1484,7 @@ def failed_outcome(capture: Capture, error: BaseException) -> dict[str, object]:
 def _trim_finished_images() -> None:
     budget = FINISHED_IMAGE_BYTES
     for result in reversed(FINISHED.values()):
-        raw_images = result.get("images")
-        images = raw_images if isinstance(raw_images, list) else []
+        images = result["images"]
         budget -= sum(len(image) for image in images if isinstance(image, str))
         if budget < 0 and images:
             result["images"] = []
@@ -1505,7 +1494,7 @@ def _trim_finished_images() -> None:
             )
 
 
-def retain_cell_result(id: str, done: dict[str, object]) -> None:
+def retain_cell_result(id: str, done: CellResult) -> None:
     FINISHED[id] = done
     _ = CLAIMS.pop(id, None)
     while len(FINISHED) > FINISHED_LIMIT:
@@ -1535,7 +1524,7 @@ class CellTimers:
         self,
         capture: Capture,
         code: str,
-        task: asyncio.Task[dict[str, object]],
+        task: asyncio.Task[CellResult],
         timeout_ms: int,
     ) -> None:
         self.capture, self.code, self.task = capture, code, task
@@ -1571,7 +1560,7 @@ class CellTimers:
             send(background_reply(self.capture))
         self._release()
 
-    def claim(self) -> dict[str, object]:
+    def claim(self) -> CellResult:
         """The cell's done frame for a daemon that lost its call; one still
         running goes on in the background, as if past BACKGROUND_SECONDS."""
         ran = time.monotonic() - self.began
@@ -1598,7 +1587,7 @@ class CellTimers:
             return self.detached.is_set()
 
 
-def _cell_limit_reply(cell_id: str) -> dict[str, object]:
+def _cell_limit_reply(cell_id: str) -> CellResult:
     return {
         "type": "done",
         "id": cell_id,
@@ -1616,7 +1605,7 @@ def _cell_limit_reply(cell_id: str) -> dict[str, object]:
 
 
 async def _finish_foreground_cell(
-    capture: Capture, task: asyncio.Task[dict[str, object]]
+    capture: Capture, task: asyncio.Task[CellResult]
 ) -> None:
     done = cell_outcome(task, capture)
     if await MEMORY_GUARD.prepare_restart(capture):
@@ -1676,9 +1665,7 @@ async def serve() -> None:
         await _serve_execute(message)
 
 
-def background_reply(
-    capture: Capture, ran: float = BACKGROUND_SECONDS
-) -> dict[str, object]:
+def background_reply(capture: Capture, ran: float = BACKGROUND_SECONDS) -> CellResult:
     return {
         "type": "done",
         "id": capture.id,

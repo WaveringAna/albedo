@@ -85,7 +85,7 @@ pub async fn measure(candidates: Vec<RelayUrl>) -> Result<String> {
         deadline,
     )
     .await;
-    let endpoints = bound.into_inner().unwrap_or_else(|e| e.into_inner());
+    let endpoints = bound.into_inner().expect("bound endpoints mutex poisoned");
     let closing = endpoints.iter().map(Endpoint::close);
     let _ = time::timeout(CLOSE_TIMEOUT, futures_util::future::join_all(closing)).await;
     winner
@@ -105,7 +105,7 @@ async fn attempt<'a>(relay: &'a RelayUrl, bound: &Mutex<Vec<Endpoint>>) -> Optio
     let mut status = endpoint.home_relay_status();
     bound
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .expect("bound endpoints mutex poisoned")
         .push(endpoint);
     let mut value = status.get();
     while !connected(

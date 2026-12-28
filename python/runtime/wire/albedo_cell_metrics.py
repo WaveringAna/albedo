@@ -1,11 +1,16 @@
 """Optional per-execute facts. No arguments, IDs, exception values or output."""
 
 from contextvars import ContextVar
-from typing import Literal
+from typing import Literal, TypedDict
 
 type BindingError = Literal[
     "parallel_argument", "display_content", "output_limit", "run_timeout"
 ]
+
+
+class Report(TypedDict, total=False, closed=True):
+    cell_metrics_v1: dict[str, object]
+    binding_errors_v1: dict[str, int]
 
 
 class Observation:
@@ -79,9 +84,7 @@ def compiled(observation: Observation | None) -> None:
         observation.mark_compiled()
 
 
-def finish(
-    observation: Observation | None, status: str, reason: str = ""
-) -> dict[str, object]:
+def finish(observation: Observation | None, status: str, reason: str = "") -> Report:
     if observation is None:
         return {}
     try:
@@ -89,5 +92,5 @@ def finish(
             "cell_metrics_v1": observation.snapshot(status, reason),
             "binding_errors_v1": observation.binding_errors(),
         }
-    except Exception:  # noqa: BLE001 -- a missing observation must not fail the cell
+    except MemoryError:
         return {}

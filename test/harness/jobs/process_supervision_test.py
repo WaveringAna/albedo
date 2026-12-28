@@ -14,11 +14,12 @@ from unittest import mock
 
 import pytest
 
-import albedo_api
 import albedo_cells
 import albedo_proc
 import subproc
+from albedo_api import HostError
 from albedo_plugins import run as plugin
+from fixtures.python_api import plugin_api
 from wait import wait_until
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -34,19 +35,19 @@ StopJob = Callable[[str], Awaitable[dict[str, object] | None]]
 
 def install(on_stop_job: Callable[[StopJob], None] | None = None) -> None:
     plugin.setup(
-        albedo_api.PythonApi(
+        plugin_api(
             version=1,
             loop=LOOP,
             host=lambda method, args: (_ for _ in ()).throw(
                 RuntimeError("no host in tests")
             ),
-            HostError=RuntimeError,
+            error_type=HostError,
             capture=albedo_cells.background_capture,
             preview=albedo_cells.PREVIEW,
             send=EVENTS.append,
             on_shutdown=lambda close: None,
             background_handle=lambda _: None,
-            on_stop_job=on_stop_job,
+            on_stop_job=on_stop_job or (lambda _: None),
         )
     )
 

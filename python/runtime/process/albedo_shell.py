@@ -101,14 +101,11 @@ def _from_cell(skip: int) -> bool:
     """Whether the spawn under way was asked for by cell code itself, rather
     than by a plugin or library the cell called. skip counts the audit hook's
     own frames above the spawning call."""
-    getframe = getattr(sys, "_getframe", None)
-    if not callable(getframe):
-        return False
     try:
-        frame: object = getframe(skip)
+        frame: FrameType | None = sys._getframe(skip)  # noqa: SLF001 -- CPython frame inspection
     except ValueError:
         return False
-    while isinstance(frame, FrameType):
+    while frame is not None:
         name = frame.f_code.co_filename
         if name.startswith(CELL_PREFIX):
             return True

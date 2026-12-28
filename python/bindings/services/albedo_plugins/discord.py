@@ -2,7 +2,7 @@ import base64
 import builtins
 import os
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from albedo_api import (
@@ -20,8 +20,8 @@ from albedo_plugins.questions import QuestionSet, wrap_set
 @dataclass
 class _State(HostSlot):
     plugin: str = "discord"
-    active_media_cell: Callable[[], str] | None = None
-    attach_host_media: Callable[[str, HostMedia, float | None], str] | None = None
+    active_media_cell: Callable[[], str] = field(init=False)
+    attach_host_media: Callable[[str, HostMedia, float | None], str] = field(init=False)
 
 
 _STATE = _State()
@@ -150,8 +150,6 @@ class Discord:
         A saved nested cell keeps the attachment on its own result, not its
         caller's. If this cell is full, show the ref again in another cell.
         """
-        if _STATE.active_media_cell is None or _STATE.attach_host_media is None:
-            raise RuntimeError("this kernel does not support discord media previews")
         cell_id = _STATE.active_media_cell()
         raw = await _STATE("discord.show_media", {"cell_id": cell_id, "ref": ref})
         match raw:

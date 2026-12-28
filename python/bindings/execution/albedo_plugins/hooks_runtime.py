@@ -13,6 +13,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 from albedo_api import Record, nested_record, rebuilt
 from albedo_plugins.hooks_state import HooksError, matches, running, state
+from albedo_protocol import Event as EventFrame
 
 # A hook on a call a cell makes runs at most this long; the cell waits on it.
 NOW_TIMEOUT_S = 30.0
@@ -117,10 +118,7 @@ def _function(hook: Mapping[str, object]) -> Callable[[object], object]:
     kept = live.get(name)
     if kept is not None and kept[0] == source:
         return kept[1]
-    namespace = state.namespace
-    if namespace is None:
-        raise RuntimeError("this kernel has no session namespace to rebuild it in")
-    fn = rebuilt(source, namespace, f"<hook {name}>")
+    fn = rebuilt(source, state.namespace, f"<hook {name}>")
     if fn is None:
         raise RuntimeError("its saved source defines no function")
     live[name] = (source, fn)
@@ -179,19 +177,10 @@ def run_now(
     return answers[0]
 
 
-async def _bounded[T](call: Callable[[], Awaitable[T]], seconds: float) -> T:
-    """The kernel's bound also interrupts a synchronous hook that holds the
-    loop; a host without one only cancels at an await."""
-    bounded = state.bounded
-    if bounded is not None:
-        return await bounded(call, seconds)
-    return await asyncio.wait_for(call(), seconds)
-
-
 _INFLIGHT: set[str] = set()
 
 
-async def answer(message: dict[str, object]) -> None:
+async def answer(message: EventFrame) -> None:
     """Run one `session_hook` frame's hooks and answer the daemon's wait. A
     frame resent after a reconnect is dropped while its run is under way or
     once its wait is over."""
@@ -210,9 +199,6 @@ async def answer(message: dict[str, object]) -> None:
             raise TypeError("malformed session_hook payload")
     if nonce in _INFLIGHT or time.time() * 1000 > deadline:
         return
-    host = state.host
-    if host is None:
-        return
     given = json.loads(given_json)
     matched = [
         hook
@@ -221,18 +207,18 @@ async def answer(message: dict[str, object]) -> None:
     ]
 
     async def ask(question: str) -> str:
-        return str(await host("hooks.ask", {"nonce": nonce, "question": question}))
+        return str(await state("hooks.ask", {"nonce": nonce, "question": question}))
 
     async def started(name: str) -> None:
         with contextlib.suppress(HooksError):
-            await host("hooks.started", {"nonce": nonce, "name": name})
+            await state("hooks.started", {"nonce": nonce, "name": name})
 
     compacting = event in ("PreCompact", "PostCompact")
 
     _INFLIGHT.add(nonce)
     try:
         try:
-            result = await _bounded(
+            result = await state.bounded(
                 lambda: run(
                     event,
                     given,
@@ -248,6 +234,6 @@ async def answer(message: dict[str, object]) -> None:
             }
         # A wait that ended first refuses the answer as stale.
         with contextlib.suppress(HooksError):
-            await host("hooks.answer", {"nonce": nonce, "verdict": result})
+            await state("hooks.answer", {"nonce": nonce, "verdict": result})
     finally:
         _INFLIGHT.discard(nonce)
