@@ -15,9 +15,9 @@ endpoint policy, while these modules handle encoding and streaming:
 ## Generate the wire codecs
 
 Edit [anthropic.openapi.yaml](anthropic.openapi.yaml) and run
-`packages/albedo_anthropic/generate.sh` from the repository root in
-`nix develop`. Commit the [generated sources](src/albedo_anthropic/generated)
-with the schema. Add `--check` to compare without writing.
+[`generate.sh`](generate.sh) (or `scripts/codegen.sh --gleam`) from the
+repository root in `nix develop`. Generated sources under
+`src/albedo_anthropic/generated` are gitignored and built on demand.
 
 The generator keeps field order for prompt caching. Records ending in `Fields`
 expose ordered pairs so adapters can extend the request before serialization.

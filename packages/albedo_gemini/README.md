@@ -13,9 +13,9 @@ these modules handle encoding, streaming, and error translation:
 ## Generate the wire codecs
 
 Edit [gemini.openapi.yaml](gemini.openapi.yaml) and run
-`packages/albedo_gemini/generate.sh` from the repository root in `nix develop`.
-Commit the [generated sources](src/albedo_gemini/generated) with the schema. Add
-`--check` to compare without writing.
+[`generate.sh`](generate.sh) (or `scripts/codegen.sh --gleam`) from the
+repository root in `nix develop`. Generated sources under
+`src/albedo_gemini/generated` are gitignored and built on demand.
 
 The schema preserves request field order. `CountFields` gives routes the ordered
 prompt fields for their own count wrappers. Replay keeps portable text and

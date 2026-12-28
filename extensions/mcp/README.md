@@ -26,10 +26,10 @@ See also the [MCP user guide](guide.md).
 ## Wire codecs
 
 The JSON-RPC frames and the client's handshake, `_meta` and page shapes come
-from [`mcp_client.openapi.yaml`](mcp_client.openapi.yaml), generated into
-[`generated/protocol`](src/albedo_ext_mcp/generated/protocol). Run
-`nix develop -c extensions/mcp/generate.sh` from the repository root after
-changing the spec, or pass `--check` to check for drift. A server may send
+from [`mcp_client.openapi.yaml`](mcp_client.openapi.yaml), generated at build
+time into `src/albedo_ext_mcp/generated/protocol` by
+[`generate.sh`](generate.sh) (invoked automatically by
+[`scripts/codegen.sh`](../../scripts/codegen.sh) and Nix). A server may send
 fields beyond the spec's.
 
 ## Configure servers

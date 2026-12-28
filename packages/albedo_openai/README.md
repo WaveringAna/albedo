@@ -23,9 +23,9 @@ step:
 ## Generate the wire codecs
 
 Edit [openai.openapi.yaml](openai.openapi.yaml) and run
-`packages/albedo_openai/generate.sh` from the repository root in `nix develop`.
-Commit the [generated sources](src/albedo_openai/generated) with the schema. Add
-`--check` to compare without writing.
+[`generate.sh`](generate.sh) (or `scripts/codegen.sh --gleam`) from the
+repository root in `nix develop`. Generated sources under
+`src/albedo_openai/generated` are gitignored and built on demand.
 
 The generator keeps field order for prompt caching. Records ending in `Fields`
 expose ordered pairs so adapters can extend the request before serialization.

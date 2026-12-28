@@ -88,10 +88,10 @@ profiles.
 
 [`chat.gleam`](src/albedo_ext_proxy/chat.gleam) splits `model` at the first
 slash, defaulting to the profile's saved model. All three routes decode requests
-with
-[the generated proxy codecs](../../packages/albedo_wire/src/albedo_wire/proxy.gleam).
-The proxy also checks role restrictions, nonblank identifiers and integer token
-limits. Invalid requests return 400 in the route's error format.
+with the generated `albedo_wire/proxy` codecs
+([wire generator](../../packages/albedo_wire/generate.sh)). The proxy also
+checks role restrictions, nonblank identifiers and integer token limits. Invalid
+requests return 400 in the route's error format.
 
 The Messages schema closes each role's content blocks and tool definitions.
 Responses accepts replayed items with provider fields, including messages
