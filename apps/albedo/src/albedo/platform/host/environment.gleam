@@ -60,7 +60,7 @@ pub fn clean() -> List(#(Charlist, Dynamic)) {
       }
       #(charlist.from_string(entry.0), value)
     })
-  trust_environment()
+  trust.environment()
   |> list.map(fn(entry) { #(entry.0, term.to_dynamic(entry.1)) })
   |> list.append(removed)
   |> list.append(restored)
@@ -71,7 +71,7 @@ pub fn clean() -> List(#(Charlist, Dynamic)) {
 /// it serves.
 pub fn adopted() -> Dict(String, String) {
   let trusted =
-    list.map(trust_environment(), fn(entry) {
+    list.map(trust.environment(), fn(entry) {
       #(charlist.to_string(entry.0), charlist.to_string(entry.1))
     })
   let restored = launched(albedo_env.lookup)
@@ -131,8 +131,4 @@ pub fn grace() -> Int {
     None -> default_grace_seconds
   }
 }
-
 /// `SSL_CERT_FILE` and `NIX_SSL_CERT_FILE` naming the filtered CA bundle.
-fn trust_environment() -> List(#(Charlist, Charlist)) {
-  trust.environment()
-}

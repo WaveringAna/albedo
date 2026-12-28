@@ -116,7 +116,7 @@ fn launch_environment(paths: Paths) -> Dynamic {
 }
 
 fn listen(path: String) -> Result(Socket, Nil) {
-  let _deleted = delete_file(path)
+  let _deleted = albedo_file.delete(path)
   use socket <- result.try(
     socket_open(Local, Stream, Default) |> result.replace_error(Nil),
   )
@@ -139,11 +139,11 @@ fn listen(path: String) -> Result(Socket, Nil) {
 /// The socket and the record go once a CLI connects, so no second CLI can
 /// take this standby; the record stays when a newer standby replaced it.
 fn forget(paths: Paths) -> Nil {
-  let _deleted_socket = delete_file(paths.socket)
+  let _deleted_socket = albedo_file.delete(paths.socket)
   let own = int.parse(albedo_env.os_pid())
   case standby.record_pid(paths.record) == own {
     True -> {
-      let _deleted_record = delete_file(paths.record)
+      let _deleted_record = albedo_file.delete(paths.record)
       Nil
     }
     False -> Nil
@@ -152,7 +152,7 @@ fn forget(paths: Paths) -> Nil {
 
 fn leave(paths: Paths) -> a {
   forget(paths)
-  let _deleted_log = delete_file(paths.log)
+  let _deleted_log = albedo_file.delete(paths.log)
   halt(0)
 }
 
@@ -273,7 +273,7 @@ fn start(
   let sink = open_descriptor(Fd(fd, fd), [Out, Binary])
   relay_to(sink)
   let _closed_log = close_file(log)
-  let _deleted_log = delete_file(paths.log)
+  let _deleted_log = albedo_file.delete(paths.log)
   let holder = process.spawn_unlinked(fn() { hold(connection) })
   case socket_setopt(connection, #(Otp, ControllingProcess), holder) == ok() {
     True -> Nil
@@ -697,10 +697,6 @@ fn write_file(device: Dynamic, bytes: BitArray) -> Dynamic
 
 @external(erlang, "file", "close")
 fn close_file(device: Dynamic) -> Dynamic
-
-fn delete_file(path: String) -> Nil {
-  albedo_file.delete(path)
-}
 
 @external(erlang, "file", "set_cwd")
 fn set_cwd(path: String) -> Dynamic

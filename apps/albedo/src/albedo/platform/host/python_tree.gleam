@@ -67,7 +67,7 @@ pub fn local_paths_in(
   script: String,
   override: Option(String),
 ) -> Result(#(String, String), Missing) {
-  let script = absname(script)
+  let script = albedo_file.absolute(script)
   let root = albedo_file.dirname(script)
   let development = albedo_file.join(root, ".venv/bin/python")
   let path = case override {
@@ -206,11 +206,14 @@ pub fn claim_in(
         True -> {
           let marker = claim_path(root, run_dir)
           use _ <- result.try(
-            written(ensure_dir(marker), "make " <> albedo_file.dirname(marker))
+            written(
+              albedo_file.make_parent(marker),
+              "make " <> albedo_file.dirname(marker),
+            )
             |> result.map_error(describe),
           )
           written(
-            file_write(
+            albedo_file.write(
               marker,
               bit_array.from_string(albedo_file.basename(tree)),
             ),
@@ -322,7 +325,7 @@ fn python_files(
   list.filter(names, fn(name) { name != ".venv" })
   |> list.try_map(fn(name) {
     let parts = list.append(directory, [name])
-    case is_dir(join_all(root, parts)) {
+    case albedo_file.is_directory(join_all(root, parts)) {
       True -> python_files(root, parts)
       False ->
         case
@@ -354,7 +357,7 @@ fn compare_parts(left: List(String), right: List(String)) -> Order {
 }
 
 fn good_root() -> String {
-  absname(albedo_file.join(settings.home(), "kernel-bundles"))
+  albedo_file.absolute(albedo_file.join(settings.home(), "kernel-bundles"))
 }
 
 type Saved {
@@ -375,11 +378,11 @@ pub fn save_in(
     use _ <- result.try(store(root, directory, bundle))
     let next = albedo_file.join(root, ".good-" <> unique())
     use _ <- result.try(written(
-      file_write(next, bit_array.from_string(bundle)),
+      albedo_file.write(next, bit_array.from_string(bundle)),
       "write " <> next,
     ))
     use _ <- result.try(written(
-      rename(next, albedo_file.join(root, "good")),
+      albedo_file.move(next, albedo_file.join(root, "good")),
       "rename " <> next,
     ))
     prune(root, bundle)
@@ -397,7 +400,7 @@ fn store(
   bundle: String,
 ) -> Result(Nil, Saved) {
   let target = albedo_file.join(root, bundle)
-  use <- bool.lazy_guard(when: is_dir(target), return: fn() {
+  use <- bool.lazy_guard(when: albedo_file.is_directory(target), return: fn() {
     let _touched = revision.set_modified(target, albedo_clock.system_seconds())
     Ok(Nil)
   })
@@ -438,10 +441,10 @@ fn copy_tree(from: String, to: String) -> Result(Nil, Saved) {
     case name {
       "__pycache__" | ".ruff_cache" | ".venv" -> Ok(Nil)
       _ ->
-        case is_dir(source) {
+        case albedo_file.is_directory(source) {
           True -> {
             use _ <- result.try(written(
-              make_dir(destination),
+              albedo_file.make_directory(destination),
               "make " <> destination,
             ))
             copy_tree(source, destination)
@@ -487,7 +490,7 @@ fn prune_unclaimed(root: String, keep: String) -> Result(Nil, Saved) {
     scalars.length(name) == 64
     && name != keep
     && !list.contains(claimed, name)
-    && is_dir(albedo_file.join(root, name))
+    && albedo_file.is_directory(albedo_file.join(root, name))
   })
   |> list.map(fn(name) { #(modified(albedo_file.join(root, name)), name) })
   |> list.sort(fn(a, b) {
@@ -527,31 +530,4 @@ fn unique() -> String {
 
 fn join_all(root: String, parts: List(String)) -> String {
   list.fold(parts, root, albedo_file.join)
-}
-
-fn absname(path: String) -> String {
-  albedo_file.absolute(path)
-}
-
-fn is_dir(path: String) -> Bool {
-  albedo_file.is_directory(path)
-}
-
-fn ensure_dir(path: String) -> Result(Nil, albedo_file.WriteError) {
-  albedo_file.make_parent(path)
-}
-
-fn make_dir(path: String) -> Result(Nil, albedo_file.WriteError) {
-  albedo_file.make_directory(path)
-}
-
-fn rename(from: String, to: String) -> Result(Nil, albedo_file.WriteError) {
-  albedo_file.move(from, to)
-}
-
-fn file_write(
-  path: String,
-  bytes: BitArray,
-) -> Result(Nil, albedo_file.WriteError) {
-  albedo_file.write(path, bytes)
 }

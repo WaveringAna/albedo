@@ -9,7 +9,6 @@ import albedo/lifecycle/boot_manifest
 import albedo/platform/host/python_tree
 import albedo_bytes/term
 import albedo_env
-import albedo_file
 import albedo_file/native_path
 import albedo_ports
 import albedo_process
@@ -52,7 +51,7 @@ pub fn prepare(home: String) -> Nil {
       charlist.from_string(home),
       charlist.from_string("code-cache"),
     )
-  let _deleted = del_dir_r(cache)
+  let _deleted = native_path.delete_tree(cache)
   case albedo_env.lookup("ALBEDO_PRELOAD") {
     Some("0") | Some("1") -> Nil
     _ -> prepare_snapshot(original, cache)
@@ -82,7 +81,7 @@ fn prepare_snapshot(original: List(Charlist), cache: Charlist) -> Nil {
         True -> Nil
         False -> io.println("code snapshot: code path not restored")
       }
-      let _deleted = del_dir_r(cache)
+      let _deleted = native_path.delete_tree(cache)
       io.println("code snapshot: " <> reason <> "; falling back to preload")
     }
   }
@@ -92,7 +91,7 @@ fn prepare_snapshot(original: List(Charlist), cache: Charlist) -> Nil {
 pub fn cleanup() -> Nil {
   case cache() {
     Ok(cache) -> {
-      let _deleted = del_dir_r(cache)
+      let _deleted = native_path.delete_tree(cache)
       Nil
     }
     Error(Nil) -> Nil
@@ -221,7 +220,10 @@ pub fn load_applications(names: List(Atom)) -> Nil {
 
 /// Whether the Erlang install this node was started from is gone.
 pub fn runtime_removed() -> Bool {
-  !is_dir(native_path.join(root_dir(), charlist.from_string("lib")))
+  !native_path.is_directory(native_path.join(
+    root_dir(),
+    charlist.from_string("lib"),
+  ))
 }
 
 // ---- snapshot -------------------------------------------------------------------
@@ -291,7 +293,7 @@ fn snapshot(
   case clone_paths(cache, paths) {
     Ok(cloned) -> publish_paths(cloned)
     Error(Nil) -> {
-      let _deleted = del_dir_r(cache)
+      let _deleted = native_path.delete_tree(cache)
       copy_paths(cache, paths)
     }
   }
@@ -325,14 +327,14 @@ fn clone_paths(
             native_path.join_all([
               cache,
               charlist.from_string(int.to_string(index + 1)),
-              basename_only(root),
+              native_path.basename(root),
             ]),
           )
         })
         |> dict.from_list
       use _ <- result.try(
         list.try_each(dict.values(targets), fn(target) {
-          ensure_parent(target) |> result.replace_error(Nil)
+          native_path.make_parent(target) |> result.replace_error(Nil)
         }),
       )
       use pairs <- result.try(
@@ -401,7 +403,10 @@ fn publish_paths(paths: List(#(Charlist, Charlist))) -> Result(Nil, String) {
     |> list.map(fn(path) {
       #(
         native_path.join(
-          lib_dir(basename(path.0, charlist.from_string(".app"))),
+          lib_dir(native_path.basename_without(
+            path.0,
+            charlist.from_string(".app"),
+          )),
           charlist.from_string("ebin"),
         ),
         path.1,
@@ -476,7 +481,7 @@ fn copy_paths(
 fn app_ebin(cache: Charlist, resource: Charlist) -> Charlist {
   native_path.join_all([
     cache,
-    basename(resource, charlist.from_string(".app")),
+    native_path.basename_without(resource, charlist.from_string(".app")),
     charlist.from_string("ebin"),
   ])
 }
@@ -488,7 +493,10 @@ fn snapshot_app(
 ) -> Result(Nil, String) {
   let destination = app_ebin(cache, app)
   use _ <- result.try(
-    ensure_parent(native_path.join(destination, charlist.from_string(".keep")))
+    native_path.make_parent(native_path.join(
+      destination,
+      charlist.from_string(".keep"),
+    ))
     |> result.replace_error("snapshot directory not made"),
   )
   let installed = lists_prefix(root_dir(), ebin)
@@ -498,7 +506,7 @@ fn snapshot_app(
       wildcard(native_path.join(ebin, charlist.from_string("*.app"))),
     )
     |> list.try_each(fn(source) {
-      let target = native_path.join(destination, basename_only(source))
+      let target = native_path.join(destination, native_path.basename(source))
       case installed && result.is_ok(native_path.make_link(source, target)) {
         True -> Ok(Nil)
         False ->
@@ -510,7 +518,7 @@ fn snapshot_app(
   )
   let priv =
     native_path.join(native_path.dirname(ebin), charlist.from_string("priv"))
-  case is_dir(priv) {
+  case native_path.is_directory(priv) {
     True ->
       native_path.make_symlink(
         priv,
@@ -624,7 +632,10 @@ fn app_identity(resource: Charlist) -> Result(Atom, Nil) {
 }
 
 fn file_stem(file: Charlist, extension: String) -> String {
-  charlist.to_string(basename(file, charlist.from_string(extension)))
+  charlist.to_string(native_path.basename_without(
+    file,
+    charlist.from_string(extension),
+  ))
 }
 
 fn app_modules(app: Atom) -> List(Atom) {
@@ -702,26 +713,6 @@ fn reason_text(reason: Dynamic) -> String {
     Ok(name) -> atom.to_string(name)
     Error(_) -> albedo_protect.describe(reason)
   }
-}
-
-fn basename(path: Charlist, extension: Charlist) -> Charlist {
-  native_path.basename_without(path, extension)
-}
-
-fn basename_only(path: Charlist) -> Charlist {
-  native_path.basename(path)
-}
-
-fn is_dir(path: Charlist) -> Bool {
-  native_path.is_directory(path)
-}
-
-fn ensure_parent(path: Charlist) -> Result(Nil, albedo_file.WriteError) {
-  native_path.make_parent(path)
-}
-
-fn del_dir_r(path: Charlist) -> Result(Nil, albedo_file.WriteError) {
-  native_path.delete_tree(path)
 }
 
 type File

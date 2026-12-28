@@ -151,11 +151,15 @@ pub fn snapshot(
     capture.pending_inputs,
     pending_input,
   ))
+  use move_fields <- result.try(
+    moves.moved_fields(ledger, capture.info.id)
+    |> result.map_error(refusal.unavailable),
+  )
   let summary =
     http_wire.captured_summary(
       capture,
       acp_field(host, capture.info),
-      moves.moved_fields(ledger, capture.info.id),
+      move_fields,
     )
   let selected = fn(kind) {
     capture.composition.discovery.candidates

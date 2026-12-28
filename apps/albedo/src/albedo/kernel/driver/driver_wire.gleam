@@ -149,10 +149,9 @@ pub fn close_transport(transport: Option(Transport)) -> Nil {
 
 @internal
 pub fn monitor_subject(reply: Subject(a)) -> Monitor {
-  case process.subject_owner(reply) {
-    Ok(pid) -> process.monitor(pid)
-    Error(Nil) -> process.monitor(process.self())
-  }
+  // nolint: assert_ok_pattern -- Kernel callers create a fresh, pid-owned reply subject for each request.
+  let assert Ok(pid) = process.subject_owner(reply)
+  process.monitor(pid)
 }
 
 // ---- wire decoding ----

@@ -87,6 +87,13 @@ pub fn start(
   let reply = process.new_subject()
   let pid =
     process.spawn_unlinked(fn() { custodian(owner, modules, reply, cleanup) })
+  await_start(pid, reply)
+}
+
+fn await_start(
+  pid: Pid,
+  reply: Subject(Result(Spare, String)),
+) -> Result(Spare, String) {
   let monitor = process.monitor(pid)
   let selector =
     process.new_selector()
@@ -263,11 +270,9 @@ pub fn hold(
       let watch = process.monitor(owner)
       custody(PortChannel(open()), watch, fields, cleanup, reply)
     })
-  case process.receive(reply, startup_ms) {
-    Ok(Ok(spare)) -> spare
-    Ok(Error(_)) | Error(Nil) ->
-      Spare(custodian, atomic.new(1), fields, cleanup)
-  }
+  // nolint: assert_ok_pattern -- The fixture requires a ready custodian; await_start retires late starters.
+  let assert Ok(spare) = await_start(custodian, reply)
+  spare
 }
 
 fn spare_port(modules: List(String)) -> Result(Channel, String) {
@@ -740,7 +745,10 @@ fn zygote_start(owner: Pid, modules: List(String)) -> Nil {
   let directory =
     albedo_file.join(
       albedo_env.lookup("TMPDIR") |> option.unwrap("/tmp"),
-      "albedo-z-" <> native.os_getpid() <> "-" <> int.to_string(native.unique()),
+      "albedo-z-"
+        <> albedo_env.os_pid()
+        <> "-"
+        <> int.to_string(native.unique()),
     )
   let path = albedo_file.join(directory, "s")
   let made = albedo_file.make_directory(directory)

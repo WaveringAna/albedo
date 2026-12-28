@@ -69,24 +69,16 @@ pub fn observe(
   Result(runtime_state.Desired, session_catalog.Failure),
   runtime_state.ObservationResult,
 ) {
-  let discovered =
-    albedo_protect.attempt(fn() {
-      case reply {
-        runtime_state.CompositionReply(_) ->
-          retained_desired(inventory, retained, home, id)
-        runtime_state.CatalogReply(_) -> desired(inventory, retained, home, id)
-      }
-    })
-    |> result.map_error(session_catalog.Failed)
-    |> result.flatten
+  let discovered = case reply {
+    runtime_state.CompositionReply(_) ->
+      retained_desired(inventory, retained, home, id)
+    runtime_state.CatalogReply(_) -> desired(inventory, retained, home, id)
+  }
   let observed = case reply {
     runtime_state.CompositionReply(_) ->
       runtime_state.CompositionResult({
         use value <- result.try(discovered)
-        albedo_protect.attempt(fn() {
-          observe_composition_value(inventory, cached, value.snapshot, id)
-        })
-        |> result.flatten
+        observe_composition_value(inventory, cached, value.snapshot, id)
         |> result.map_error(session_catalog.Failed)
       })
     runtime_state.CatalogReply(_) ->
@@ -126,23 +118,19 @@ fn verify_observed_basis(
   id: String,
   reply: runtime_state.ObservationReply,
 ) -> Result(runtime_state.Desired, session_catalog.Failure) {
-  albedo_protect.attempt(fn() {
-    use value <- result.try(discovered)
-    use unchanged <- result.try(case reply {
-      runtime_state.CompositionReply(_) ->
-        session_catalog.saved_key(home, inventory, id)
-        |> result.map(fn(saved) { saved == value.saved })
-      runtime_state.CatalogReply(_) ->
-        session_catalog.inputs(home, inventory, id)
-        |> result.map(fn(after) { after.key == value.inputs })
-    })
-    case unchanged {
-      True -> Ok(value)
-      False -> Error(session_catalog.Superseded(session_catalog.Observation))
-    }
+  use value <- result.try(discovered)
+  use unchanged <- result.try(case reply {
+    runtime_state.CompositionReply(_) ->
+      session_catalog.saved_key(home, inventory, id)
+      |> result.map(fn(saved) { saved == value.saved })
+    runtime_state.CatalogReply(_) ->
+      session_catalog.inputs(home, inventory, id)
+      |> result.map(fn(after) { after.key == value.inputs })
   })
-  |> result.map_error(session_catalog.Failed)
-  |> result.flatten
+  case unchanged {
+    True -> Ok(value)
+    False -> Error(session_catalog.Superseded(session_catalog.Observation))
+  }
 }
 
 /// Trusted embeddings may prepare kernels without a daemon session row. They
@@ -202,12 +190,14 @@ fn desired(
   case list.find(retained, fn(value) { value.inputs == inputs.key }) {
     Ok(value) -> Ok(value)
     Error(_) -> {
-      use snapshot <- result.try(session_catalog.inspect_with(
-        home,
-        inventory,
-        id,
-        inputs,
-      ))
+      // Discovery calls the installed MCP owner's definitions callback.
+      use snapshot <- result.try(
+        albedo_protect.attempt(fn() {
+          session_catalog.inspect_with(home, inventory, id, inputs)
+        })
+        |> result.map_error(session_catalog.Failed)
+        |> result.flatten,
+      )
       use after <- result.try(session_catalog.inputs(home, inventory, id))
       case after.key == inputs.key {
         True -> Ok(runtime_state.Desired(inputs.key, inputs.saved, snapshot))
@@ -259,7 +249,9 @@ fn observe_composition_value(
   use glances <- result.try(case cached {
     None -> Ok([])
     Some(cached) ->
-      selection.glances(cached.composition, inventory.ledger, id, cached.cwd)
+      albedo_protect.guarded(fn() {
+        selection.glances(cached.composition, inventory.ledger, id, cached.cwd)
+      })
   })
   Ok(runtime_state.CompositionObservation(
     discovery,
@@ -389,7 +381,16 @@ pub fn deliver_observation(
       })
     runtime_state.CatalogReply(reply), runtime_state.CatalogResult(value) ->
       process.send(reply, catalog_observation_reply(value, failure))
-    _, _ -> Nil
+    runtime_state.CompositionReply(reply), runtime_state.CatalogResult(_) ->
+      process.send(
+        reply,
+        Error(session_catalog.Failed("expected composition observation")),
+      )
+    runtime_state.CatalogReply(reply), runtime_state.CompositionResult(_) ->
+      process.send(
+        reply,
+        Error(session_catalog.Failed("expected catalog observation")),
+      )
   }
 }
 
@@ -398,9 +399,10 @@ fn catalog_observation_reply(
   failure: Option(session_catalog.Failure),
 ) -> Result(runtime_state.CatalogObservation, session_catalog.Failure) {
   case failure {
-    Some(session_catalog.Superseded(session_catalog.LoadedComposition))
-    | Some(session_catalog.SessionMissing) ->
-      Error(option.unwrap(failure, session_catalog.SessionMissing))
+    Some(
+      session_catalog.Superseded(session_catalog.LoadedComposition) as reason,
+    )
+    | Some(session_catalog.SessionMissing as reason) -> Error(reason)
     // A desired-read failure must retain available loaded commands.
     Some(reason) ->
       case value {

@@ -52,6 +52,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/set
 import gleam/string
+import sqlight
 
 /// Where a move is: checking, exporting, copying and activating are driven
 /// here; at the checklist the target is live and finish is waited for.
@@ -137,12 +138,13 @@ fn binding_status_name(status: BindingStatus) -> String {
   }
 }
 
-fn parse_binding_status(name: String) -> Result(BindingStatus, Nil) {
+fn binding_status() -> decode.Decoder(BindingStatus) {
+  use name <- decode.then(decode.string)
   case name {
-    "pending" -> Ok(Pending)
-    "disarmed" -> Ok(Disarmed)
-    "failed" -> Ok(DisarmFailed)
-    _ -> Error(Nil)
+    "pending" -> decode.success(Pending)
+    "disarmed" -> decode.success(Disarmed)
+    "failed" -> decode.success(DisarmFailed)
+    _ -> decode.failure(Pending, "binding status")
   }
 }
 
@@ -196,11 +198,14 @@ pub fn moved(
   ledger: store.Store,
   session: String,
 ) -> Result(Option(Moved), String) {
-  use rows <- result.try(
-    store.reading(ledger, fn(connection) {
-      moves_sql.moved(db: connection, id: session)
-    }),
-  )
+  store.reading(ledger, moved_in(_, session))
+}
+
+fn moved_in(
+  db: sqlight.Connection,
+  session: String,
+) -> Result(Option(Moved), String) {
+  use rows <- result.try(moves_sql.moved(db:, id: session))
   case rows {
     [] -> Ok(None)
     [text, ..] -> parse_moved(text) |> result.map(Some)
@@ -221,20 +226,32 @@ pub fn moved_fields_from(
   pending: Option(#(String, String)),
 ) -> MoveFields {
   let record =
-    option.then(moved_json, fn(text) { parse_moved(text) |> option.from_result })
+    option.then(moved_json, fn(text) {
+      case parse_moved(text) {
+        Ok(record) -> Some(record)
+        Error(reason) -> {
+          log.warning("moves: " <> reason)
+          None
+        }
+      }
+    })
   encode_moved_fields(record, pending)
 }
 
 /// The `moved` and `move_pending` fields of a session's representation.
-pub fn moved_fields(ledger: store.Store, session: String) -> MoveFields {
-  let record = moved(ledger, session) |> result.unwrap(None)
+pub fn moved_fields(
+  ledger: store.Store,
+  session: String,
+) -> Result(MoveFields, String) {
+  use db <- store.snapshot(ledger)
+  use record <- result.try(moved_in(db, session))
+  use rows <- result.map(moves_sql.pending_checklist(
+    db:,
+    checklist_state: move_state_name(Checklist),
+    session:,
+  ))
   let pending =
-    store.reading(ledger, moves_sql.pending_checklist(
-      db: _,
-      checklist_state: move_state_name(Checklist),
-      session:,
-    ))
-    |> result.unwrap([])
+    rows
     |> list.first
     |> option.from_result
     |> option.map(fn(pending) { #(pending.id, pending.target) })
@@ -296,20 +313,24 @@ fn decode_move(row: moves_sql.ReadMoveRow) -> Result(Move, String) {
       "Decoder failed, expected move state, got String in 3",
     ),
   )
-  let profiles =
+  use profiles <- result.try(
     json.parse(row.profiles, decode.dict(decode.string, decode.string))
     |> result.map(dict.to_list)
-    |> result.unwrap([])
-    |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
-  let bindings =
+    |> result.map(list.sort(_, fn(a, b) { string.compare(a.0, b.0) }))
+    |> result.replace_error("invalid stored move profiles"),
+  )
+  use bindings <- result.try(
     json.parse(row.bindings, decode.list(binding_decoder()))
-    |> result.unwrap([])
+    |> result.replace_error("invalid stored move bindings"),
+  )
   let error = case row.error_code {
     Some(code) -> Some(Refusal(code, option.unwrap(row.error_detail, "")))
     None -> None
   }
-  let lost =
-    json.parse(row.lost, decode.list(decode.string)) |> result.unwrap([])
+  use lost <- result.try(
+    json.parse(row.lost, decode.list(decode.string))
+    |> result.replace_error("invalid stored list of lost move items"),
+  )
   Ok(Move(
     row.id,
     row.session,
@@ -336,7 +357,13 @@ fn profiles_json(profiles: List(#(String, String))) -> String {
 
 fn binding_decoder() -> decode.Decoder(Binding) {
   use owner <- decode.field("owner", decode.string)
-  use kind <- decode.field("kind", decode.string)
+  use kind <- decode.field("kind", {
+    use name <- decode.then(decode.string)
+    case transfer.parse_kind(name) {
+      Ok(kind) -> decode.success(kind)
+      Error(Nil) -> decode.failure(transfer.Schedule, "transfer kind")
+    }
+  })
   use id <- decode.field("id", decode.string)
   use session <- decode.field("session", decode.string)
   use label <- decode.field("label", decode.string)
@@ -344,10 +371,8 @@ fn binding_decoder() -> decode.Decoder(Binding) {
   use old_url <- decode.field("old_url", decode.optional(decode.string))
   use new_url <- decode.field("new_url", decode.optional(decode.string))
   use locate <- decode.field("locate", decode.optional(decode.string))
-  use status <- decode.field("status", decode.string)
-  let status = parse_binding_status(status) |> result.unwrap(Pending)
+  use status <- decode.field("status", binding_status())
   use error <- decode.field("error", decode.optional(decode.string))
-  let kind = transfer.parse_kind(kind) |> result.unwrap(transfer.Schedule)
   let found =
     transfer.Binding(kind, id, session, label, detail, old_url, new_url, locate)
   decode.success(Binding(owner, found, status, error))

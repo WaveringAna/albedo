@@ -74,13 +74,20 @@ fn wire_status(status: Status) -> wire.ShellCommandStatus {
 
 fn status_decoder() -> decode.Decoder(Status) {
   use name <- decode.then(decode.string)
+  case parse_status(name) {
+    Ok(status) -> decode.success(status)
+    Error(_) -> decode.failure(Failed, "shell command status")
+  }
+}
+
+fn parse_status(name: String) -> Result(Status, Nil) {
   case name {
-    "running" -> decode.success(Running)
-    "completed" -> decode.success(Completed)
-    "cancelled" -> decode.success(Cancelled)
-    "interrupted" -> decode.success(Interrupted)
-    "failed" -> decode.success(Failed)
-    _ -> decode.failure(Failed, "shell command status")
+    "running" -> Ok(Running)
+    "completed" -> Ok(Completed)
+    "cancelled" -> Ok(Cancelled)
+    "interrupted" -> Ok(Interrupted)
+    "failed" -> Ok(Failed)
+    _ -> Error(Nil)
   }
 }
 
@@ -93,14 +100,13 @@ pub type Delivery {
   Unknown
 }
 
-fn delivery_decoder() -> decode.Decoder(Delivery) {
-  use name <- decode.then(decode.string)
+fn parse_delivery(name: String) -> Result(Delivery, Nil) {
   case name {
-    "pending" -> decode.success(Pending)
-    "delivered" -> decode.success(Delivered)
-    "detached" -> decode.success(Detached)
-    "unknown" -> decode.success(Unknown)
-    _ -> decode.failure(Unknown, "shell command delivery")
+    "pending" -> Ok(Pending)
+    "delivered" -> Ok(Delivered)
+    "detached" -> Ok(Detached)
+    "unknown" -> Ok(Unknown)
+    _ -> Error(Nil)
   }
 }
 
@@ -200,13 +206,13 @@ fn stored_command(
   row: shell_commands_sql.StoredCommandRow,
 ) -> Result(Command, String) {
   use status <- result.try(
-    decode.run(dynamic.string(row.status), status_decoder())
+    parse_status(row.status)
     |> result.replace_error(
       "Decoder failed, expected shell command status, got String in 2",
     ),
   )
   use delivery <- result.try(
-    decode.run(dynamic.string(row.delivery), delivery_decoder())
+    parse_delivery(row.delivery)
     |> result.replace_error(
       "Decoder failed, expected shell command delivery, got String in 9",
     ),
@@ -831,7 +837,7 @@ fn run_shell_helper(
     Error(python_tree.Unavailable(why)) -> failed("shell helper error: " <> why)
     Ok(#(python, kernel)) -> {
       let script =
-        filename_join(filename_dirname(kernel), "albedo_user_shell.py")
+        albedo_file.join(albedo_file.dirname(kernel), "albedo_user_shell.py")
       let port =
         albedo_ports.open(python, [
           albedo_ports.Binary,
@@ -1000,14 +1006,6 @@ fn drain(worker: Worker, reason: String) -> Nil {
     }
     Ignored -> drain(worker, reason)
   }
-}
-
-fn filename_join(directory: String, name: String) -> String {
-  albedo_file.join(directory, name)
-}
-
-fn filename_dirname(path: String) -> String {
-  albedo_file.dirname(path)
 }
 
 /// A fork owns an independent retained copy, mapped by canonical row position.

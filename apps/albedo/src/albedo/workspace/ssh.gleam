@@ -88,10 +88,9 @@ pub type Prober =
 
 /// A cache of its own, probing with `prober`, for a test to drive.
 pub fn start_cache(prober: Prober) -> Cache {
-  case cache_actor(prober) |> actor.start {
-    Ok(actor.Started(data:, ..)) -> Cache(data)
-    Error(_) -> Cache(process.new_subject())
-  }
+  // nolint: assert_ok_pattern -- A private cache handle requires a successfully started actor.
+  let assert Ok(actor.Started(data:, ..)) = cache_actor(prober) |> actor.start
+  Cache(data)
 }
 
 /// `ready` on `cache`.

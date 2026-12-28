@@ -8,7 +8,6 @@
 import albedo/platform/host/process_name as python_name
 import albedo_bytes/term
 import albedo_bytes/term_codec
-import albedo_env
 import albedo_env/log as env_log
 import albedo_process
 import albedo_protect
@@ -178,18 +177,11 @@ pub fn connect(
 ) -> Result(Socket, String) {
   let address = #(atom.create("local"), path)
   let options = list_options(options)
-  let connected =
-    albedo_protect.attempt(fn() {
-      case timeout {
-        Some(ms) -> gen_tcp_connect_within(address, 0, options, ms)
-        None -> gen_tcp_connect(address, 0, options)
-      }
-    })
-  case connected {
-    Ok(Ok(socket)) -> Ok(socket)
-    Ok(Error(reason)) -> Error(term_text(reason))
-    Error(reason) -> Error(reason)
+  let connected = case timeout {
+    Some(ms) -> gen_tcp_connect_within(address, 0, options, ms)
+    None -> gen_tcp_connect(address, 0, options)
   }
+  result.map_error(connected, term_text)
 }
 
 fn list_options(options: List(SocketOption)) -> List(Dynamic) {
@@ -344,23 +336,14 @@ fn gen_tcp_close(socket: Socket) -> Dynamic
 /// started for a remote caller, such as an inspection probe, has that node's
 /// group leader, and logger would print the event there instead.
 pub fn log(event: a) -> Nil {
-  let _logged =
-    albedo_protect.attempt(fn() {
-      let message = "albedo_python: " <> term_text(term.to_dynamic(event))
-      let leader =
-        option.unwrap(whereis_pid(atom.create("user")), process.self())
-      env_log.error_with_group_leader(message, leader)
-    })
-  Nil
+  let message = "albedo_python: " <> term_text(term.to_dynamic(event))
+  let leader = option.unwrap(whereis_pid(atom.create("user")), process.self())
+  env_log.error_with_group_leader(message, leader)
 }
 
 /// The python executable under the alias that names its role.
 pub fn python(python: String, role: String) -> String {
-  process_name(python, charlist.from_string(role))
-}
-
-fn process_name(python: String, role: Charlist) -> String {
-  python_name.python(python, charlist.to_string(role))
+  python_name.python(python, role)
 }
 
 /// The registered process, when there is one.
@@ -392,9 +375,4 @@ fn erlang_register(name: Atom, pid: Pid) -> Bool
 /// A positive integer unique in this node.
 pub fn unique() -> Int {
   albedo_process.unique_positive_integer()
-}
-
-/// This VM's OS pid.
-pub fn os_getpid() -> String {
-  albedo_env.os_pid()
 }

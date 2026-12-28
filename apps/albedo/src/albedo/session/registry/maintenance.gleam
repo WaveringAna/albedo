@@ -584,7 +584,7 @@ fn reclaim_entry(
   total: #(Int, Int),
 ) -> #(Int, Int) {
   let path = disk.join(folder, name)
-  case filename_extension(name) {
+  case albedo_file.extension(name) {
     ".state" -> reclaim_state_file(name, path, due, total)
     ".originals" -> {
       reclaim_originals_dir(name, path, due)
@@ -600,7 +600,7 @@ fn reclaim_state_file(
   due: fn(String, Int) -> Bool,
   total: #(Int, Int),
 ) -> #(Int, Int) {
-  let id = filename_rootname(name, ".state")
+  let id = albedo_file.rootname_without(name, ".state")
   case disk.regular_file(path) {
     Ok(file) ->
       case due(id, file.modified_seconds) && disk.delete(path) {
@@ -621,7 +621,7 @@ fn reclaim_originals_dir(
 ) -> Nil {
   // A live kernel swap can archive an original before its first
   // ordinary checkpoint, leaving the session with just the archive.
-  let primary = filename_rootname(path, ".originals")
+  let primary = albedo_file.rootname_without(path, ".originals")
   case
     string.ends_with(name, ".state.originals"),
     disk.link_info(primary),
@@ -629,7 +629,7 @@ fn reclaim_originals_dir(
   {
     True, Error("enoent"), Ok(disk.LinkInfo(disk.Directory, _, modified, _, _))
     -> {
-      let id = filename_rootname(name, ".state.originals")
+      let id = albedo_file.rootname_without(name, ".state.originals")
       case due(id, modified) {
         True -> state_file.discard_sidecars(primary)
         False -> Nil
@@ -637,14 +637,6 @@ fn reclaim_originals_dir(
     }
     _, _, _ -> Nil
   }
-}
-
-fn filename_extension(name: String) -> String {
-  albedo_file.extension(name)
-}
-
-fn filename_rootname(name: String, extension: String) -> String {
-  albedo_file.rootname_without(name, extension)
 }
 
 /// Called by the registry's independent cache worker, never by run.

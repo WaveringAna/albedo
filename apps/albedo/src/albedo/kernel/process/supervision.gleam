@@ -226,11 +226,7 @@ pub fn verdict(supervised: Supervised) -> Result(Nil, String) {
   case supervised {
     Unconfirmed(reason, _) -> Error(reason)
     Failed(reason) -> Error(reason)
-    Answered(verdicts) ->
-      case termination.judge([], verdicts) {
-        termination.ConfirmedTermination -> Ok(Nil)
-        termination.UnconfirmedCleanup(reason) -> Error(reason)
-      }
+    Answered(_) -> Ok(Nil)
   }
 }
 

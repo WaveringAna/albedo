@@ -102,7 +102,7 @@ pub fn digest(token: String) -> Result(Digest, Nil) {
     bit_array.byte_size(bytes) == 32
     && bit_array.base64_url_encode(bytes, False) == token
   {
-    True -> Ok(Digest(sha256(bit_array.from_string(token))))
+    True -> Ok(Digest(crypto.hash(crypto.Sha256, bit_array.from_string(token))))
     False -> Error(Nil)
   }
 }
@@ -111,19 +111,7 @@ pub fn digest(token: String) -> Result(Digest, Nil) {
 pub fn same(left: Digest, right: Digest) -> Bool {
   let Digest(left) = left
   let Digest(right) = right
-  secure_compare(left, right)
-}
-
-fn sha256(data: BitArray) -> BitArray {
-  crypto.hash(crypto.Sha256, data)
-}
-
-fn secure_compare(left: BitArray, right: BitArray) -> Bool {
   crypto.secure_compare(left, right)
-}
-
-fn hmac(key: BitArray, data: BitArray) -> BitArray {
-  crypto.hmac(data, crypto.Sha256, key)
 }
 
 /// 32 random bytes, created once with mode 0600 and never rotated: creation
@@ -241,7 +229,11 @@ pub fn identities(
     list.map(servers, fn(server) {
       Identity(
         server.name,
-        hmac(key, bit_array.from_string(canonical(server)))
+        crypto.hmac(
+          bit_array.from_string(canonical(server)),
+          crypto.Sha256,
+          key,
+        )
           |> bit_array.base64_url_encode(False),
       )
     }),
@@ -262,7 +254,7 @@ pub fn endpoints(
     list.map(servers, fn(server) {
       Identity(
         server.name,
-        hmac(key, bit_array.from_string(endpoint(server)))
+        crypto.hmac(bit_array.from_string(endpoint(server)), crypto.Sha256, key)
           |> bit_array.base64_url_encode(False),
       )
     }),

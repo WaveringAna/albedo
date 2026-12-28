@@ -145,7 +145,9 @@ pub fn bind_failure(port: Int) -> Result(Nil, BindFailure) {
 
 /// This VM's OS process id.
 pub fn os_pid() -> Int {
-  int.parse(albedo_env.os_pid()) |> result.unwrap(0)
+  // nolint: assert_ok_pattern -- OTP os:getpid supplies the decimal PID used in daemon readiness records.
+  let assert Ok(pid) = int.parse(albedo_env.os_pid())
+  pid
 }
 
 /// Publish readiness: this daemon's pid, ports, token and build in

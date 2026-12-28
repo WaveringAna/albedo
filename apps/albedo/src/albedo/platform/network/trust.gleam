@@ -42,7 +42,10 @@ const blocked = [
 /// The trusted store as `public_key:cacerts_get/0` records, filtered again
 /// whenever the store changes (`public_key:cacerts_load/1`).
 pub fn cacerts() -> List(Dynamic) {
-  let store = cacerts_get()
+  filtered_store(cacerts_get())
+}
+
+fn filtered_store(store: List(Dynamic)) -> List(Dynamic) {
   case pinned.get(cacerts_pin(), "store") {
     Ok(#(cached, trusted)) if cached == store -> trusted
     _ -> {
@@ -185,41 +188,26 @@ fn bundle_pin() -> pinned.Pinned(Result(#(String, BitArray), Nil)) {
 }
 
 fn bundle() -> Result(#(String, BitArray), Nil) {
-  albedo_protect.attempt(fn() {
-    let ders = case given_bundle() {
-      Error(Nil) ->
-        list.filter_map(cacerts(), fn(cert) {
-          case term_codec.tagged(cert) {
-            Ok(#("cert", [der, _])) -> term_codec.binary(der)
-            _ -> Error(Nil)
-          }
-        })
-      Ok(given) ->
-        case albedo_file.read(given) {
-          Ok(bundle) ->
-            certificates(bundle)
-            |> list.map(dynamic.bit_array)
-            |> without_blocked
-            |> list.filter_map(term_codec.binary)
-          Error(_) -> []
-        }
-    }
-    case ders {
-      [] -> Error(Nil)
-      _ -> {
-        let pem =
-          pem_encode(
-            list.map(ders, fn(der) {
-              #(atom.create("Certificate"), der, atom.create("not_encrypted"))
-            }),
-          )
-        use prefix <- result.map(bit_array.slice(digest.sha256(pem), 0, 8))
-        let name = "ca-" <> digest.hex(prefix) <> ".pem"
-        #(albedo_file.join_all([settings.home(), "cache", name]), pem)
-      }
+  use trusted <- result.try(case given_bundle() {
+    Error(Nil) ->
+      albedo_protect.attempt(cacerts_get)
+      |> result.replace_error(Nil)
+      |> result.map(filtered_store)
+    Ok(given) -> {
+      use bytes <- result.map(albedo_file.read(given))
+      certificates(bytes) |> list.map(dynamic.bit_array) |> without_blocked
     }
   })
-  |> result.unwrap(Error(Nil))
+  let entries =
+    list.filter_map(trusted, fn(cert) {
+      use der <- result.map(term_codec.binary(der_of(cert)))
+      #(atom.create("Certificate"), der, atom.create("not_encrypted"))
+    })
+  use <- bool.guard(entries == [], Error(Nil))
+  let pem = pem_encode(entries)
+  use prefix <- result.map(bit_array.slice(digest.sha256(pem), 0, 8))
+  let name = "ca-" <> digest.hex(prefix) <> ".pem"
+  #(albedo_file.join_all([settings.home(), "cache", name]), pem)
 }
 
 /// The bundle albedo's own environment names, which the programs it starts

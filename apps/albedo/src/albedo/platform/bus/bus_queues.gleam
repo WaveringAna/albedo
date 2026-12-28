@@ -524,30 +524,40 @@ pub fn mark_retrying(
   until: Int,
 ) -> Nil {
   let owner = process.self()
-  case registry.lookup(running_rows(), session) {
-    Ok(#(current, _) as previous) if current == owner -> {
-      let _updated =
-        albedo_protect.attempt(fn() {
-          replace(atom.create("albedo_running"), session, previous, #(
-            owner,
-            Some(#(until, status)),
-          ))
-        })
-      Nil
-    }
-    _ -> Nil
-  }
+  update_running(session, owner, fn(table, previous) {
+    replace(table, session, previous, #(owner, Some(#(until, status))))
+  })
 }
 
 /// Delayed cleanup from a former owner must preserve its replacement.
 pub fn forget(session: String, owner: Pid) -> Nil {
+  update_running(session, owner, fn(table, previous) {
+    delete_object(table, #(session, previous))
+  })
+}
+
+type RunningRow =
+  #(Pid, Option(#(Int, session_control.RetryStatus)))
+
+fn update_running(
+  session: String,
+  owner: Pid,
+  update: fn(Atom, RunningRow) -> Bool,
+) -> Nil {
   case registry.lookup(running_rows(), session) {
     Ok(#(current, _) as row) if current == owner -> {
-      let _deleted =
-        albedo_protect.attempt(fn() {
-          delete_object(atom.create("albedo_running"), #(session, row))
+      // The named ETS table can die with its owner after the lookup.
+      let error = atom.create("error")
+      let badarg = atom.to_dynamic(atom.create("badarg"))
+      case
+        albedo_protect.rescue(fn() {
+          update(atom.create("albedo_running"), row)
         })
-      Nil
+      {
+        Ok(_) -> Nil
+        Error(crash) if crash.class == error && crash.reason == badarg -> Nil
+        Error(crash) -> albedo_protect.raise(crash)
+      }
     }
     _ -> Nil
   }
@@ -609,10 +619,7 @@ fn queue_rows(bus: Bus) -> Registry(Reference, Pending) {
 }
 
 /// `albedo_running` stores one owner and optional backoff per running turn.
-fn running_rows() -> Registry(
-  String,
-  #(Pid, Option(#(Int, session_control.RetryStatus))),
-) {
+fn running_rows() -> Registry(String, RunningRow) {
   registry.new(atom.create("albedo_running"))
 }
 
