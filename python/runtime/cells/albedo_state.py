@@ -567,16 +567,9 @@ class LazyNamespace(dict[str, object]):
     def _defer_import(self, statement: object) -> bool:
         if not isinstance(statement, (ast.Import, ast.ImportFrom)):
             return False
-        bound = {
-            alias.asname
-            or (
-                alias.name.split(".")[0]
-                if isinstance(statement, ast.Import)
-                else alias.name
-            )
-            for alias in statement.names
-        }
-        return all(isinstance(self.pending.get(n), str) for n in bound)
+        # import http.server binds http, but loading http alone won't load server.
+        names = {alias.asname or alias.name for alias in statement.names}
+        return all(isinstance(self.pending.get(n), str) for n in names)
 
     def _run_lazy_statement(
         self,

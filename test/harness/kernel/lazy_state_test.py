@@ -394,6 +394,25 @@ def test_foreign_restore_is_eager_then_saves_a_current_lazy_snapshot(
     assert copy.read_bytes() == original
 
 
+def test_a_dotted_import_restores_the_base_of_a_class(tmp_path: Path) -> None:
+    import http
+
+    snap = Snapshot(tmp_path)
+    snap.save(
+        {"http": http},
+        {
+            "http": "import http.server",
+            "Handler": "class Handler(http.server.BaseHTTPRequestHandler): pass",
+        },
+    )
+    with patch.dict(sys.modules), patch.dict(vars(http)):
+        sys.modules.pop("http.server", None)
+        vars(http).pop("server", None)
+        namespace, _, _ = snap.load()
+        base = namespace["http"].server.BaseHTTPRequestHandler
+        assert issubclass(namespace["Handler"], base)
+
+
 def test_saved_modules_import_once_at_first_use(tmp_path: Path) -> None:
     snap = Snapshot(tmp_path)
     snap.save({"module": os}, {"module": "import os as module"})

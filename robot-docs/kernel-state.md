@@ -76,10 +76,10 @@ scan.
 Named references load their dependencies first. Definition replay keeps saved
 classes pending rather than replacing them with fresh classes. Their replayed
 source supplies a fallback if the serialized class cannot load. Functions with
-captured source use the replayed function and its live globals. Captured module
-imports retain their source without importing eagerly when every bound name is a
-pending module. Decorators and default arguments can load names they use during
-replay.
+captured source use the replayed function and its live globals. Replay defers an
+import if every module it needs is pending. It runs `import http.server` even
+when `http` is pending, because importing `http` alone would leave `http.server`
+missing. Decorators and default arguments can load names they use during replay.
 
 A first-use failure raises `RestoreError` with the name and reason. That pending
 entry is removed, so later reads do not retry it, and the next snapshot lists
