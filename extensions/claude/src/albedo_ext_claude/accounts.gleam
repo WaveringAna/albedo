@@ -577,8 +577,10 @@ pub fn profile(
   stored: credentials.Stored(Account),
   session: String,
 ) -> Result(#(String, String, String), String) {
-  let found = subscriber(credentials.value(stored).access)
-  case found.account {
+  let account = credentials.value(stored)
+  let found = subscriber(account.access)
+  // the profile is only cached for a minute, one failed read shouldn't end a turn
+  case option.or(found.account, account.account_uuid) {
     Some(uuid) ->
       case string.code_unit_size(uuid) == 36 {
         True -> {
