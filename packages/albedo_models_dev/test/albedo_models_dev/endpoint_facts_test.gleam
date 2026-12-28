@@ -7,6 +7,7 @@ import albedo_env
 import albedo_file
 import albedo_model as types
 import albedo_models_dev/endpoint_models
+import albedo_openai/catalog
 import albedo_protect
 import gleam/bit_array
 import gleam/dict
@@ -24,11 +25,17 @@ pub fn saving_and_reading_facts_round_trips_test() -> Nil {
     endpoint,
     [#("claude/claude-opus-5-5", ["text", "image"])],
     [#("claude/claude-opus-5-5", ["low", "medium", "high"])],
+    [#("claude/claude-opus-5-5", catalog.Limit(Some(65_536), Some(65_528)))],
   )
   let assert Some(saved) = endpoint_models.read_facts(home, endpoint)
   let assert Ok(facts) = dict.get(saved, "claude/claude-opus-5-5")
   assert facts
-    == endpoint_models.ModelFact(["text", "image"], ["low", "medium", "high"])
+    == endpoint_models.ModelFact(
+      ["text", "image"],
+      ["low", "medium", "high"],
+      Some(65_536),
+      Some(65_528),
+    )
 }
 
 pub fn older_modality_only_files_load_without_efforts_test() -> Nil {
@@ -40,7 +47,7 @@ pub fn older_modality_only_files_load_without_efforts_test() -> Nil {
     )
   let assert Some(saved) = endpoint_models.read_facts(home, endpoint)
   let assert Ok(facts) = dict.get(saved, "claude/claude-opus-5-5")
-  assert facts == endpoint_models.ModelFact(["text", "image"], [])
+  assert facts == endpoint_models.ModelFact(["text", "image"], [], None, None)
 }
 
 pub fn lookup_returns_endpoint_efforts_and_models_dev_context_test() -> Nil {
@@ -50,6 +57,7 @@ pub fn lookup_returns_endpoint_efforts_and_models_dev_context_test() -> Nil {
     endpoint,
     [#("claude/claude-opus-5-5", ["text", "image"])],
     [#("claude/claude-opus-5-5", ["low", "medium", "high", "xhigh", "max"])],
+    [],
   )
   let assert Ok(Nil) =
     albedo_file.write_private(
@@ -63,6 +71,41 @@ pub fn lookup_returns_endpoint_efforts_and_models_dev_context_test() -> Nil {
   assert info.input_modalities == ["text", "image"]
   assert info.efforts
     == [types.Low, types.Medium, types.High, types.XHigh, types.Max]
+}
+
+pub fn endpoint_stated_window_and_output_override_models_dev_test() -> Nil {
+  use home <- with_home
+  endpoint_models.save_facts(
+    home,
+    endpoint,
+    [#("claude/claude-opus-5-5", ["text", "image"])],
+    [#("claude/claude-opus-5-5", ["low", "medium", "high"])],
+    [#("claude/claude-opus-5-5", catalog.Limit(Some(65_536), Some(65_528)))],
+  )
+  let assert Ok(Nil) =
+    albedo_file.write_private(
+      albedo_file.join(home, "models.json"),
+      bit_array.from_string(catalog),
+    )
+  let assert Some(info) =
+    endpoint_models.lookup("openai", "claude/claude-opus-5-5", Some(endpoint))
+  assert info.context_tokens == Some(65_536)
+  assert info.max_context_tokens == Some(65_536)
+  assert info.max_output_tokens == Some(65_528)
+}
+
+pub fn limits_read_the_context_and_output_names_servers_use_test() -> Nil {
+  let body =
+    bit_array.from_string(
+      "{\"data\":[{\"id\":\"qwen4-35b-a3b\",\"max_model_len\":65536,\"context_length\":65536,\"limit\":{\"context\":65536,\"output\":65528},\"meta\":{\"n_ctx\":65536}},{\"id\":\"vllm\",\"max_model_len\":32768},{\"id\":\"openrouter\",\"context_length\":262144,\"top_provider\":{\"max_completion_tokens\":32768}},{\"id\":\"llama\",\"meta\":{\"n_ctx\":8192,\"n_ctx_train\":131072}},{\"id\":\"train-only\",\"meta\":{\"n_ctx_train\":131072}},{\"id\":\"plain\"}]}",
+    )
+  assert catalog.limits(body)
+    == [
+      #("qwen4-35b-a3b", catalog.Limit(Some(65_536), Some(65_528))),
+      #("vllm", catalog.Limit(Some(32_768), None)),
+      #("openrouter", catalog.Limit(Some(262_144), Some(32_768))),
+      #("llama", catalog.Limit(Some(8192), None)),
+    ]
 }
 
 /// Runs `body` with `ALBEDO_HOME` at a fresh directory, restoring the

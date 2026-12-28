@@ -1,7 +1,8 @@
 //// The models an OpenAI-compatible endpoint lists at its own `/models`, for
 //// the providers whose person names the endpoint: the ids it serves, and
-//// what it says each one reads and which reasoning efforts it takes. The
-//// facts are saved beside the list, so a lookup needs no network.
+//// what it says each one reads, the reasoning efforts it takes, and the
+//// window and output limit it states. The facts are saved beside the list,
+//// so a lookup needs no network.
 
 import albedo_bytes/digest
 import albedo_file
@@ -20,7 +21,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -51,6 +52,7 @@ pub fn list(
     endpoint,
     catalog.input_modalities(body),
     catalog.efforts(body),
+    catalog.limits(body),
   )
   ids
 }
@@ -92,14 +94,21 @@ pub fn discovery_key(
 }
 
 /// What the endpoint's own /models list says about one model: the input
-/// modalities it reads and the reasoning effort names it takes.
+/// modalities it reads, the reasoning effort names it takes, and the context
+/// window and output limit it states.
 pub type ModelFact {
-  ModelFact(modalities: List(String), efforts: List(String))
+  ModelFact(
+    modalities: List(String),
+    efforts: List(String),
+    context_tokens: Option(Int),
+    max_output_tokens: Option(Int),
+  )
 }
 
-/// What the endpoint's own /models list says a model reads and the efforts it
-/// takes, saved when the list is fetched; a text-only model then gets no
-/// images. Other facts come from models.dev as before.
+/// What the endpoint's own /models list says about a model, saved when the
+/// list is fetched; a text-only model then gets no images, and a stated
+/// window or output limit overrides models.dev's. Other facts come from
+/// models.dev as before.
 pub fn lookup(
   provider: String,
   model: String,
@@ -111,6 +120,9 @@ pub fn lookup(
   Some(models.complete_model(
     extension.ModelInfo(
       ..extension.blank_model(model, provider),
+      context_tokens: facts.context_tokens,
+      max_context_tokens: facts.context_tokens,
+      max_output_tokens: facts.max_output_tokens,
       input_modalities: facts.modalities,
       efforts: types.parse_efforts(facts.efforts),
       endpoint: Some(url),
@@ -138,9 +150,10 @@ pub fn save_facts(
   endpoint: String,
   modalities: List(#(String, List(String))),
   efforts: List(#(String, List(String))),
+  limits: List(#(String, catalog.Limit)),
 ) -> Nil {
   let path = albedo_file.join(home, facts_file(endpoint))
-  let text = facts_json(modalities, efforts) |> json.to_string
+  let text = facts_json(modalities, efforts, limits) |> json.to_string
   let _saved = albedo_file.write_private(path, <<text:utf8>>)
   Nil
 }
@@ -150,7 +163,12 @@ fn facts_decoder() -> decode.Decoder(dict.Dict(String, ModelFact)) {
     decode.string,
     decode.one_of(model_fact_decoder(), [
       decode.map(decode.list(decode.string), fn(modalities) {
-        ModelFact(modalities: modalities, efforts: [])
+        ModelFact(
+          modalities: modalities,
+          efforts: [],
+          context_tokens: None,
+          max_output_tokens: None,
+        )
       }),
     ]),
   )
@@ -159,22 +177,46 @@ fn facts_decoder() -> decode.Decoder(dict.Dict(String, ModelFact)) {
 fn model_fact_decoder() -> decode.Decoder(ModelFact) {
   use modalities <- decode.field("modalities", decode.list(decode.string))
   use efforts <- decode.field("efforts", decode.list(decode.string))
-  decode.success(ModelFact(modalities: modalities, efforts: efforts))
+  use context_tokens <- decode.optional_field(
+    "context_tokens",
+    None,
+    decode.optional(decode.int),
+  )
+  use max_output_tokens <- decode.optional_field(
+    "max_output_tokens",
+    None,
+    decode.optional(decode.int),
+  )
+  decode.success(ModelFact(
+    modalities: modalities,
+    efforts: efforts,
+    context_tokens: context_tokens,
+    max_output_tokens: max_output_tokens,
+  ))
 }
 
 fn facts_json(
   modalities: List(#(String, List(String))),
   efforts: List(#(String, List(String))),
+  limits: List(#(String, catalog.Limit)),
 ) -> json.Json {
   let modalities = dict.from_list(modalities)
   let efforts = dict.from_list(efforts)
+  let limits = dict.from_list(limits)
   let ids =
-    dict.keys(modalities)
-    |> list.append(dict.keys(efforts))
+    list.flatten([
+      dict.keys(modalities),
+      dict.keys(efforts),
+      dict.keys(limits),
+    ])
     |> list.unique
     |> list.sort(string.compare)
   json.object(
     list.map(ids, fn(id) {
+      let #(context_tokens, max_output_tokens) = case dict.get(limits, id) {
+        Ok(limit) -> #(limit.context, limit.output)
+        Error(Nil) -> #(None, None)
+      }
       #(
         id,
         json.object([
@@ -189,6 +231,8 @@ fn facts_json(
             "efforts",
             json.array(dict.get(efforts, id) |> result.unwrap([]), json.string),
           ),
+          #("context_tokens", json.nullable(context_tokens, json.int)),
+          #("max_output_tokens", json.nullable(max_output_tokens, json.int)),
         ]),
       )
     }),

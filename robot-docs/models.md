@@ -579,10 +579,18 @@ proxy cannot carry, so another daemon reaching Claude through the proxy still
 sends images, and sends audio only to a route that takes it.
 
 Each successful refresh replaces the saved input modalities for that endpoint,
-while an omitted field falls back to the usual catalog lookup. The extension's
-picker keeps a model that reports `architecture.output_modalities` (read by
-`catalog.output_modalities`) when it lists `text`, and hides one that does not.
-Only a listed model without that field is judged by its ID's name. The
+while an omitted field falls back to the usual catalog lookup. The same file
+keeps the context window and largest output a row states, reading the names
+vLLM, OpenRouter, llama.cpp and similar compatible servers use (`meta.n_ctx`,
+`max_model_len`, `context_length` and `limit.context` for the window;
+`limit.output` and `top_provider.max_completion_tokens` for the output). A
+stated window or output overrides models.dev's row, and a stated window is also
+the ceiling `/raise-cap` uses, while a model fact's `context` entry and a
+session's `compactAt` still win. Facts files from before these fields load with
+them unstated. The extension's picker keeps a model that reports
+`architecture.output_modalities` (read by `catalog.output_modalities`) when it
+lists `text`, and hides one that does not. Only a listed model without that
+field is judged by its ID's name. The
 [ordinary HTTP client](../packages/albedo_sdk/src/albedo_sdk/http.gleam)
 preserves response headers for conditional catalog requests. Mixed-credential
 catalog reads do not establish model-session affinity.

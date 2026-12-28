@@ -2,9 +2,11 @@
 
 import albedo_openai/generated/protocol as api
 import gleam/bool
+import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
+import gleam/option.{type Option, None}
 import gleam/result
 import gleam/string
 
@@ -56,6 +58,56 @@ pub fn efforts(body: BitArray) -> List(#(String, List(String))) {
   rows(body, api.efforts_decoder(), fn(model) {
     #(model.id, list.filter_map(model.efforts, decode.run(_, decode.string)))
   })
+}
+
+/// The context window and largest output a model states, under the field
+/// names vLLM, OpenRouter, llama.cpp and similar compatible servers use.
+/// Models that state neither are left out.
+pub type Limit {
+  Limit(context: Option(Int), output: Option(Int))
+}
+
+pub fn limits(body: BitArray) -> List(#(String, Limit)) {
+  rows(body, limit_row_decoder(), fn(row) {
+    let #(id, raw) = row
+    #(
+      id,
+      Limit(
+        context: first_positive(raw, [
+          ["meta", "n_ctx"],
+          ["max_model_len"],
+          ["context_length"],
+          ["limit", "context"],
+        ]),
+        output: first_positive(raw, [
+          ["limit", "output"],
+          ["top_provider", "max_completion_tokens"],
+        ]),
+      ),
+    )
+  })
+  |> list.filter(fn(entry) {
+    case entry.1 {
+      Limit(None, None) -> False
+      _ -> True
+    }
+  })
+}
+
+fn limit_row_decoder() -> decode.Decoder(#(String, Dynamic)) {
+  use id <- decode.field("id", decode.string)
+  use raw <- decode.then(decode.dynamic)
+  decode.success(#(id, raw))
+}
+
+fn first_positive(row: Dynamic, paths: List(List(String))) -> Option(Int) {
+  list.find_map(paths, fn(path) {
+    case decode.run(row, decode.at(path, decode.int)) {
+      Ok(limit) if limit > 0 -> Ok(limit)
+      _ -> Error(Nil)
+    }
+  })
+  |> option.from_result
 }
 
 fn rows(
