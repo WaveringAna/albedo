@@ -528,3 +528,55 @@ test('a restored idle watch installs its baseline before asking for replay', asy
   t.after(stopBad);
   assert.ok(!('after_seq' in socket.sent.at(-1)));
 });
+
+test('only a settled turn on a clean session can advance a cached follow', async (t) => {
+  const { completedWatch } = await browser(t, 'renew');
+  const previous = {
+    generation: 'abcdefghijklmnopqrstuv',
+    cursor: 8,
+    position: 3,
+  };
+  const idle = { type: 'status', data: { phase: 'idle' } };
+  const done = { type: 'turn_completed', data: { run_id: 'turn' } };
+  const replay = {
+    kind: 'replay',
+    generation: previous.generation,
+    cursor: 14,
+    events: [idle, done],
+  };
+  const usage = { model: 'fixture', cache_fade: [] };
+  assert.deepEqual(completedWatch(previous, replay, 5, usage), {
+    ...previous,
+    cursor: 14,
+    position: 5,
+    usage,
+  });
+  for (const events of [
+    [idle],
+    [done],
+    [{ type: 'status', data: { phase: 'generating' } }, done],
+    [idle, done, { type: 'text' }],
+  ]) {
+    assert.equal(
+      completedWatch(previous, { ...replay, events }, 5, usage),
+      previous,
+    );
+  }
+  assert.equal(completedWatch(previous, replay, 3, usage), previous);
+  assert.equal(completedWatch(undefined, replay, 5, usage), undefined);
+  assert.equal(
+    completedWatch(previous, { ...replay, generation: 'different' }, 5, usage),
+    undefined,
+  );
+  for (const type of ['side_question', 'shell_command']) {
+    assert.equal(
+      completedWatch(
+        previous,
+        { ...replay, events: [{ type }, idle, done] },
+        5,
+        usage,
+      ),
+      undefined,
+    );
+  }
+});

@@ -68,6 +68,41 @@ export type IdleWatch = {
   usage?: Snapshot['usage'];
 };
 
+/** Only renew a clean baseline when a whole turn has landed. The cache
+ * checks the durable position again before storing this cursor. */
+export function completedWatch(
+  previous: IdleWatch | undefined,
+  batch: SessionBatch,
+  position: number | null,
+  usage: Snapshot['usage'] | null,
+): IdleWatch | undefined {
+  if (batch.kind === 'reset') return idleWatch(batch);
+  if (
+    !previous ||
+    previous.generation !== batch.generation ||
+    batch.events.some(
+      (e) => e.type === 'side_question' || e.type === 'shell_command',
+    )
+  )
+    return;
+  if (
+    !position ||
+    position <= previous.position ||
+    batch.cursor <= previous.cursor ||
+    batch.events.at(-1)?.type !== 'turn_completed'
+  )
+    return previous;
+  const status = batch.events.findLast((e) => e.type === 'status')?.data;
+  if (status?.phase !== 'idle' || status.blocking_reason || status.compaction)
+    return previous;
+  return {
+    generation: batch.generation,
+    cursor: batch.cursor,
+    position,
+    usage: usage ?? undefined,
+  };
+}
+
 /** Only a clean idle reset is reproducible without retaining live or queued content. */
 export function idleWatch(batch: SessionBatch): IdleWatch | undefined {
   if (batch.kind !== 'reset' || batch.events.length) return;

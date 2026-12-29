@@ -2,6 +2,7 @@
 
 import albedo/http/event_delivery
 import albedo/http/events/event_command
+import albedo/http/http_iroh
 import albedo/http/sessions/http_session_collection as collection
 import albedo/http/sessions/http_session_stream as stream
 import albedo/platform/refusal
@@ -45,6 +46,7 @@ type State {
     subject: Subject(Wake),
     follows: Dict(String, #(Int, Follow)),
     next: Int,
+    paired: Bool,
   )
 }
 
@@ -72,7 +74,15 @@ pub fn attach(
               let subject = process.new_subject()
               let _timer = albedo_clock.send_after(subject, 15_000, Tick)
               #(
-                State(config, registry, host, subject, dict.new(), 0),
+                State(
+                  config,
+                  registry,
+                  host,
+                  subject,
+                  dict.new(),
+                  0,
+                  result.is_ok(request.get_header(req, http_iroh.signer_header)),
+                ),
                 Some(
                   process.new_selector()
                   |> process.select(subject),
@@ -223,7 +233,16 @@ fn open(
 ) -> Result(#(Follow, String), sdk_http_api.Failure) {
   let subject = state.subject
   let incarnation = state.next
-  let notify = fn() { process.send(subject, Wake(key, incarnation)) }
+  let wake = Wake(key, incarnation)
+  let notify = case target, state.paired {
+    // One bus wake stays latched until delivery. A short collection batch
+    // compresses repeated row fields without holding up the chat's stream.
+    event_command.CollectionTarget, True -> fn() {
+      let _timer = albedo_clock.send_after(subject, 100, wake)
+      Nil
+    }
+    _, _ -> fn() { process.send(subject, wake) }
+  }
   case target {
     event_command.SessionTarget(id, tail, generation, sequence) -> {
       use <- bool.guard(

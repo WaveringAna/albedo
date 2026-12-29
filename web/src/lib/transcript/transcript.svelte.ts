@@ -42,7 +42,7 @@ import { Draft, draftOf } from '../chat/drafts';
 import type { Usage } from './context';
 import {
   follow,
-  idleWatch,
+  completedWatch,
   type IdleWatch,
   type SessionBatch,
 } from '../api/stream';
@@ -960,8 +960,6 @@ export class Transcript {
   #apply(batch: SessionBatch) {
     if (batch.kind === 'reset') {
       this.#applyReset(batch.snapshot);
-      this.#idle = idleWatch(batch);
-      if (!this.restored) this.#saveTail();
       reportCompactionSettled(this.sessionId);
     }
     for (const event of batch.events) {
@@ -1062,6 +1060,9 @@ export class Transcript {
           break;
       }
     }
+    const prior = this.#idle;
+    this.#idle = completedWatch(prior, batch, this.#streamPosition, this.usage);
+    if (!this.restored && this.#idle !== prior) this.#saveTail();
   }
 
   #pushNote({

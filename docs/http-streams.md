@@ -301,6 +301,12 @@ when only the cursor and `observed_at` change. Activity updates can therefore
 skip session sequence numbers. The [session follow](#session-watch) still
 carries every published event in order.
 
+For paired sockets, the first queued collection event starts a 100 ms window.
+The socket sends the queued rows together, in order, so they share a compressed
+frame. The window does not restart on new arrivals. It leaves the initial
+`ready` and `reset`, session events and unpaired sockets on immediate delivery.
+The same queue and overflow limits apply during the wait.
+
 Collection `mail` events carry the mail metadata described above, without
 message text. Peer labels come from session summaries, and unknown peer IDs
 trigger a metadata read. These animation events have no replay guarantee. Scope

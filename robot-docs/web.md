@@ -667,10 +667,12 @@ storage must not prevent an ordinary open. The cache excludes shell receipts,
 expanded tool bodies, attachment bytes and live output.
 
 The transcript checks for changes after the saved position. If the daemon is
-behind or the gap exceeds one preview page, it reads the newest page instead.
-Only an idle reset matching that position can seed a session follow. Never
-resume from a collection cursor. The daemon resets a stale generation or an
-evicted cursor. On a cache hit the 500 ms priority window covers replay and
+behind or the gap exceeds one preview page, it reads the newest page instead. An
+idle reset can seed a session follow at the matching position. A batch ending in
+turn completion with idle status can advance that cursor once history catches
+up. Shell and side-question events prevent renewal until the next clean reset.
+Never resume from a collection cursor. The daemon resets a stale generation or
+an evicted cursor. On a cache hit the 500 ms priority window covers replay and
 input. Visible folded steps load referenced traces, leaving arguments and
 results for expansion.
 

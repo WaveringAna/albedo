@@ -107,7 +107,7 @@ const liveFrameURL = moduleURL(
 const api = await import(apiURL);
 const streamURL = moduleURL(`
   let receiver;
-  export function idleWatch() {}
+  export function completedWatch() {}
   export function follow(session, onBatch) { receiver = onBatch; return () => { receiver = null; }; }
   export function emit(batch) { receiver?.(batch); }
 `);
