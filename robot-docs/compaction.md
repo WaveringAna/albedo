@@ -380,6 +380,16 @@ commits. Read-only projections do not run hooks. A pre-hook note reaches every
 summary, merge, and notes rewrite of that fold, after the instructions of each.
 Neither phase can block compaction.
 
+A spawn copies every term a callback captures, including each reference to
+shared history. Keep the replay rows and the callbacks for projecting and
+measuring the whole request in the fold process.
+[`albedo_lcm`](../packages/albedo_lcm/src/albedo_lcm.gleam) passes each helper
+its source and a writer. The writer's row pricing and summary callbacks must
+also omit the turn history. The
+[model loop](../apps/albedo/src/albedo/agent/model_loop/loop.gleam) binds the
+summarizer to the provider call, prompt, tools, policy and progress callbacks,
+and renders only the supplied rows. This applies to forced folds too.
+
 Compaction exposes progress stages and updates through `ProgressUpdate`.
 Consumers must handle failure as well as progress. A compacted request is a
 projection, not a replacement for the durable transcript.

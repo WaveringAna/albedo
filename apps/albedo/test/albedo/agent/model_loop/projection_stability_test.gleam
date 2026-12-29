@@ -652,10 +652,9 @@ fn check_fold_requests(
           model_request.replayed_summary(
             model,
             None,
-            state.kernel,
+            runtime.tools(state.kernel),
             types.any_images,
             prompt,
-            state.rendered,
             compaction.row_entries(rows),
             "compaction",
             instructions,

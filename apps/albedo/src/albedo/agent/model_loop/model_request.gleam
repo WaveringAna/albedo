@@ -7,7 +7,6 @@ import albedo/kernel/execution/result_view as python_view
 import albedo/kernel/execution/tool as cell_tool
 import albedo/records/storage/requests
 import albedo/records/turn
-import albedo/runtime
 import albedo_bytes/scalars
 import albedo_model as types
 import albedo_model/refusal
@@ -439,10 +438,9 @@ pub fn row_sizes(
 pub fn replayed_summary(
   model: String,
   effort: Option(types.Effort),
-  prepared: runtime.Prepared,
+  tools: List(types.Tool),
   images: types.ImageLimits,
   prompt: Prompt,
-  rendered: python_view.Rendered,
   current: List(transcript.Entry),
   origin: String,
   instructions: String,
@@ -450,10 +448,10 @@ pub fn replayed_summary(
   provider_request.request_for(
     model,
     effort,
-    prepared,
+    tools,
     images,
     prompt,
-    rendered,
+    python_view.fresh(),
     list.append(
       current,
       provider_request.stamped_entries(
@@ -467,9 +465,8 @@ pub fn replayed_summary(
 /// A summarizer request of its own.
 pub fn separate_summary(
   model: String,
-  prepared: runtime.Prepared,
+  tools: List(types.Tool),
   images: types.ImageLimits,
-  rendered: python_view.Rendered,
   previous: Option(String),
   evicted: List(transcript.Entry),
   instructions: String,
@@ -507,10 +504,10 @@ pub fn separate_summary(
     provider_request.request_for(
       model,
       Some(types.Medium),
-      prepared,
+      tools,
       images,
       Prompt(instructions, 0, []),
-      rendered,
+      python_view.fresh(),
       history,
     )
   types.Request(

@@ -81,7 +81,9 @@ package's name, so the module `albedo_process/memo` compiles to the atom
     values under the registered owner `albedo_process_memo`, and `lock` holds a
     mutex per key under the registered owner `albedo_process_lock`.
   - `parallel` maps over items in bounded linked workers, and `map_carrying`
-    accepts a `carry` that captures the caller's context for each call.
+    accepts a `carry` that captures the caller's context for each call. Use
+    `map_prepared` to select the input in the caller as each slot opens. Only
+    the returned call goes to the worker.
   - `once` runs one background job at a time per key, claimed in the ETS table
     `albedo_process_once`. `subscriptions` wakes the current subscribers to a
     key once each through the ETS table `albedo_process_subscriptions`.

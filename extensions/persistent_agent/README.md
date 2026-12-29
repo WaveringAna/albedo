@@ -60,6 +60,13 @@ one whose lower level is missing or exceeds one summarizer request
 When the merge does not see the memories it replaces, it is asked for a word
 count derived from their measured size.
 
+[`run_jobs`](src/albedo_ext_persistent_agent/extension.gleam) prepares each
+merge or forced rewrite in the fold process as a worker slot opens. The worker
+gets its own source, instructions and summary callbacks. Do not capture the
+compaction context, the frontier or the measurement function in that call:
+spawning a helper would copy the history they hold. A preparation error fails
+only that item. The fold still saves the other successful results.
+
 Merges that hit output limits (`cut_off`) or fail to reduce size by at least 10%
 are discarded. If a pair merge also fails or is discarded,
 [`failures.gleam`](src/albedo_ext_persistent_agent/failures.gleam) records a

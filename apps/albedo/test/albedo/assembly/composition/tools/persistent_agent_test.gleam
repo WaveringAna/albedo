@@ -4,6 +4,7 @@
 //// that lower level is mixed or would not fit one summarizer request.
 
 import albedo/assembly/composition/extensions
+import albedo/assembly/composition/worker_heap_support
 import albedo/records/history/conversation
 import albedo/records/storage/sessions/family as core_family
 import albedo/runtime
@@ -150,6 +151,16 @@ fn leaves(
   rows: List(transcript.SourcedEntry),
   label: fn(Int) -> String,
 ) -> List(graph.Node) {
+  leaves_as(handle, rows, graph.memory_voice, label)
+}
+
+/// `leaves`, written in `voice`.
+fn leaves_as(
+  handle: storage.Storage,
+  rows: List(transcript.SourcedEntry),
+  voice: String,
+  label: fn(Int) -> String,
+) -> List(graph.Node) {
   let leaves =
     list.sized_chunk(rows, 2)
     |> list.index_map(fn(pair, index) {
@@ -162,8 +173,7 @@ fn leaves(
         None,
       )
     })
-  let assert Ok(_) =
-    graph.save_leaves_as(handle, session, leaves, graph.memory_voice)
+  let assert Ok(_) = graph.save_leaves_as(handle, session, leaves, voice)
   let assert Ok(frontier) = graph.frontier(handle, session)
   frontier
 }
@@ -262,6 +272,49 @@ pub fn rows_past_one_request_merge_the_memories_themselves_test() -> Nil {
     )
   assert string.starts_with(request.instructions, "These are your own memories")
   assert string.contains(text(request), "leaf 4")
+}
+
+/// The summarizer calls of a forced compaction over four exchanges, each
+/// under a memory in `voice`, whose context holds a term no worker needs.
+fn laden(
+  voice: String,
+  label: fn(Int) -> String,
+) -> List(worker_heap_support.Call) {
+  let #(host, opened, history) =
+    started(4, fn(n) { "said " <> int.to_string(n) })
+  let ledger = runtime.ledger(host)
+  let assert Ok(rows) = conversation.load_sources(ledger, session)
+  leaves_as(storage.new(ledger, "lcm-memory", graph.tables), rows, voice, label)
+  let calls =
+    worker_heap_support.calls(host, opened, session, history, "written")
+  runtime.stop(host)
+  calls
+}
+
+/// A merge worker once captured the whole compaction context, so each of the
+/// merges running side by side held its own copy of the session's history.
+pub fn a_merge_worker_copies_only_what_it_reads_test() -> Nil {
+  let assert [call] =
+    laden(graph.memory_voice, fn(n) { big("leaf " <> int.to_string(n)) })
+  assert call.request.purpose == compaction.SummaryMerge
+  assert string.contains(text(call.request), "said 1")
+  assert string.contains(text(call.request), "said 4")
+  assert call.in_worker
+  assert call.heap_words < worker_heap_support.ballast_words
+}
+
+/// The same capture in the workers that re-form spec summaries.
+pub fn a_reform_worker_copies_only_what_it_reads_test() -> Nil {
+  let calls = laden(graph.spec_voice, fn(n) { "spec " <> int.to_string(n) })
+  assert list.map(calls, fn(call) { text(call.request) })
+    |> list.sort(string.compare)
+    == list.map(upto(4), fn(n) {
+      "said " <> int.to_string(n) <> "\nanswer " <> int.to_string(n)
+    })
+  list.each(calls, fn(call) {
+    assert call.in_worker
+    assert call.heap_words < worker_heap_support.ballast_words
+  })
 }
 
 /// Sizing what a fold could take reads every row after the memories, so a

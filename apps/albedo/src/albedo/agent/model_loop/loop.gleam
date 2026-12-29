@@ -39,6 +39,7 @@ import albedo_model/size
 import albedo_sdk/cache_ttl
 import albedo_sdk/compaction
 import albedo_sdk/compaction/row
+import albedo_sdk/compaction_prompt
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/message_content
@@ -1085,7 +1086,7 @@ pub fn summarize_branch(
 ) -> Result(String, String) {
   let chronological = list.reverse(inputs)
   use rows <- result.try(row.history(chronological))
-  summarize(state, branch_request(state.model, rows, extra))
+  summarize(summarizer(state), branch_request(state.model, rows, extra))
   |> result.map(fn(summary) { summary.text })
   |> result.map_error(fn(error) { error.reason })
 }
@@ -1386,6 +1387,7 @@ fn prepare(
   trigger: hook.CompactionTrigger,
 ) -> Result(compaction.Prepared, String) {
   use <- metrics.time(metric.Preparation)
+  let writer = summarizer(state)
   preparation.prepare(
     preparation.Preparation(
       host: state.host,
@@ -1393,9 +1395,9 @@ fn prepare(
       model: state.model,
       profile: state.profile,
       upstream: state.upstream,
-      instructions: provider_request.prompt_text(request_prompt(state)),
+      instructions: provider_request.prompt_text(writer.prompt),
       omitted: omitted(state),
-      summarize: summarize(state, _),
+      summarize: summarize(writer, _),
       cached: fn() { cached(state) },
       sizing: sizing(state),
       retry: Some(
@@ -1433,7 +1435,7 @@ fn ask_before_fold(
   )
   use shown <- result.try(folding.request())
   summarize(
-    state,
+    summarizer(state),
     compaction.SummaryRequest(
       state.model,
       None,
@@ -1491,6 +1493,8 @@ fn sizing(state: Loop) -> compaction.Sizing {
       }
     }
   }
+  let ledger = runtime.ledger(state.host)
+  let session = state.session
   compaction.Sizing(
     request: fn(rows) {
       use <- metrics.time(metric.Sizing)
@@ -1520,9 +1524,7 @@ fn sizing(state: Loop) -> compaction.Sizing {
       })
       total
     },
-    rows: fn(rows) {
-      row_sizes(runtime.ledger(state.host), state.session, route, rows)
-    },
+    rows: row_sizes(ledger, session, route, _),
     notes: [],
   )
 }
@@ -1786,7 +1788,7 @@ fn request(
   provider_request.request_for(
     state.model,
     state.effort,
-    state.prepared,
+    runtime.tools(state.prepared),
     state.upstream.images,
     prompt,
     state.rendered,
@@ -1807,8 +1809,34 @@ fn settle_pin(state: Loop, extent: provider_request.Extent) -> Loop {
   Loop(..state, pin:)
 }
 
+/// Compaction helpers copy this record, not the loop's history window,
+/// rendered outputs or the session's extension composition.
+type Summarizer {
+  Summarizer(
+    call: CallContext,
+    tools: List(types.Tool),
+    policy: Option(compaction_prompt.Policy),
+    effort: Option(types.Effort),
+    prompt: Prompt,
+    publish: fn(view.Event) -> Bool,
+    report: fn(compaction.ProgressUpdate) -> Nil,
+  )
+}
+
+fn summarizer(state: Loop) -> Summarizer {
+  Summarizer(
+    call_context(state, state.cancel_upstream),
+    runtime.tools(state.prepared),
+    state.prepared.compaction_policy,
+    state.effort,
+    request_prompt(state),
+    state.publish,
+    state.report_compacting,
+  )
+}
+
 fn summarize(
-  state: Loop,
+  from: Summarizer,
   request: compaction.SummaryRequest,
 ) -> Result(compaction.Summary, compaction.SummaryError) {
   let compaction.SummaryRequest(
@@ -1821,7 +1849,7 @@ fn summarize(
     _,
   ) = request
   let compaction.SummaryPrompt(instructions, task) =
-    compaction.summary_prompt(request, state.prepared.compaction_policy)
+    compaction.summary_prompt(request, from.policy)
   use <- bool.guard(
     task != None && replay != None,
     Error(compaction.Failed(
@@ -1832,11 +1860,10 @@ fn summarize(
     Some(current) ->
       model_request.replayed_summary(
         model,
-        state.effort,
-        state.prepared,
-        state.upstream.images,
-        request_prompt(state),
-        state.rendered,
+        from.effort,
+        from.tools,
+        from.call.upstream.images,
+        from.prompt,
         compaction.row_entries(current),
         case request.purpose {
           compaction.HookQuestion -> "hook"
@@ -1847,9 +1874,8 @@ fn summarize(
     None ->
       model_request.separate_summary(
         model,
-        state.prepared,
-        state.upstream.images,
-        state.rendered,
+        from.tools,
+        from.call.upstream.images,
         previous,
         compaction.row_entries(evicted),
         instructions,
@@ -1858,7 +1884,7 @@ fn summarize(
   }
   let summary_request =
     types.Request(..summary_request, max_output_tokens: Some(max_output_tokens))
-  state.report_compacting(compaction.CallStarted)
+  from.report(compaction.CallStarted)
   let prefix =
     requests.direct_prefix(
       option.unwrap(summary_request.instructions, ""),
@@ -1867,14 +1893,14 @@ fn summarize(
     )
   let outcome =
     call(
-      call_context(state, state.cancel_upstream),
+      from.call,
       requests.Summarizer,
       summary_request,
       None,
       prefix,
       requests.input_chain_from_head(prefix.head_hash, summary_request.input),
       None,
-      state.publish,
+      from.publish,
       fn(_) { types.Continue },
       fn(_, _) { types.Continue },
       fn(_) { Nil },
@@ -1887,7 +1913,7 @@ fn summarize(
     |> result.map_error(fn(error) {
       compaction.Failed(
         "summarizer provider request failed: "
-        <> model_request.describe(state.upstream, model, error)
+        <> model_request.describe(from.call.upstream, model, error)
         <> case error {
           // A summary asks with the whole history, which a kept conversation
           // no longer sends on each turn, so it can be the first to not fit.
@@ -1896,7 +1922,7 @@ fn summarize(
         },
       )
     })
-  state.report_compacting(compaction.CallFinished)
+  from.report(compaction.CallFinished)
   use called <- result.try(outcome)
   compaction.reply_text(
     model_request.visible_text(called.turn),

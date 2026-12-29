@@ -172,7 +172,14 @@ pub fn sized_rows(
   context: compaction.Context,
   rows: List(compaction.Row),
 ) -> List(#(compaction.Row, Int)) {
-  list.zip(rows, list.map(context.sizing.rows(rows), size.tokens))
+  priced(context.sizing.rows, rows)
+}
+
+fn priced(
+  prices: fn(List(compaction.Row)) -> List(size.Size),
+  rows: List(compaction.Row),
+) -> List(#(compaction.Row, Int)) {
+  list.zip(rows, list.map(prices(rows), size.tokens))
 }
 
 fn weight(sized: List(#(a, Int))) -> Int {
@@ -486,7 +493,8 @@ fn merge_batch(
   started: Bool,
 ) -> #(Result(compaction.Summary, String), Bool) {
   let inputs = list.map(inputs, row.wrote)
-  case summary_parts(context, inputs) {
+  let writer = writer(context)
+  case summary_parts(writer, inputs) {
     [] | [_] -> {
       case started {
         False ->
@@ -495,7 +503,7 @@ fn merge_batch(
       }
       let result =
         whole_summary(
-          context,
+          writer,
           None,
           inputs,
           merge_instructions,
@@ -510,7 +518,7 @@ fn merge_batch(
     }
     _ -> #(
       summary_with_stage(
-        context,
+        writer,
         None,
         inputs,
         merge_instructions,
@@ -1081,7 +1089,7 @@ pub fn summary_with(
   render: fn(types.Input) -> Result(String, Nil),
 ) -> Result(compaction.Summary, String) {
   summary_with_stage(
-    context,
+    writer(context),
     previous,
     inputs,
     instructions,
@@ -1092,22 +1100,72 @@ pub fn summary_with(
   )
 }
 
+/// Only these callbacks cross the process boundary. The fold also owns the
+/// replay history and the functions that measure and project that history.
+type Writer {
+  Writer(
+    model: String,
+    summarize: fn(compaction.SummaryRequest) ->
+      Result(compaction.Summary, compaction.SummaryError),
+    rows: fn(List(compaction.Row)) -> List(size.Size),
+    compacting: fn(compaction.ProgressUpdate) -> Nil,
+  )
+}
+
+fn writer(context: compaction.Context) -> Writer {
+  Writer(
+    context.model,
+    context.summarize,
+    context.sizing.rows,
+    context.compacting,
+  )
+}
+
 fn summary_parts(
-  context: compaction.Context,
+  writer: Writer,
   inputs: List(compaction.Row),
 ) -> List(List(compaction.Row)) {
-  compaction.split_steps(sized_rows(context, inputs), fn(item) {
+  compaction.split_steps(priced(writer.rows, inputs), fn(item) {
     row.input(item.0)
   })
   |> list.map(fn(step) { #(list.map(step, fn(item) { item.0 }), weight(step)) })
   |> compaction.chunk_units(summary_input_tokens)
 }
 
+/// A standalone summary ready to run in a parallel worker. The caller
+/// reports one step for the entire job, even when the source needs parts.
+pub type Job =
+  fn() -> Result(compaction.Summary, String)
+
+pub fn summary_job(
+  context: compaction.Context,
+  previous: Option(String),
+  inputs: List(compaction.Row),
+  instructions: String,
+  combine: String,
+  render: fn(types.Input) -> Result(String, Nil),
+  purpose: compaction.SummaryPurpose,
+) -> Job {
+  let worker = Writer(..writer(context), compacting: fn(_) { Nil })
+  fn() {
+    summary_with_stage(
+      worker,
+      previous,
+      inputs,
+      instructions,
+      combine,
+      render,
+      compaction.Summarizing,
+      purpose,
+    )
+  }
+}
+
 /// `summary_with`, reporting its progress under `stage`. A summary combined
 /// from parts is `cut_off` when any part or the reply that combined them was;
 /// a part cut at its limit reaches that reply with its closing note.
-pub fn summary_with_stage(
-  context: compaction.Context,
+fn summary_with_stage(
+  writer: Writer,
   previous: Option(String),
   inputs: List(compaction.Row),
   instructions: String,
@@ -1116,25 +1174,22 @@ pub fn summary_with_stage(
   stage: compaction.ProgressStage,
   purpose: compaction.SummaryPurpose,
 ) -> Result(compaction.Summary, String) {
-  case summary_parts(context, inputs) {
+  case summary_parts(writer, inputs) {
     [] | [_] -> {
-      context.compacting(compaction.StageStarted(stage, Some(1)))
+      writer.compacting(compaction.StageStarted(stage, Some(1)))
       use summary <- result.try(whole_summary(
-        context,
+        writer,
         previous,
         inputs,
         instructions,
         render,
         purpose,
       ))
-      context.compacting(compaction.StepCompleted)
+      writer.compacting(compaction.StepCompleted)
       Ok(summary)
     }
     parts -> {
-      context.compacting(compaction.StageStarted(
-        stage,
-        Some(list.length(parts)),
-      ))
+      writer.compacting(compaction.StageStarted(stage, Some(list.length(parts))))
       let total = int.to_string(list.length(parts))
       // Each part reads only what came before the whole source, so they are
       // summarized side by side.
@@ -1146,7 +1201,7 @@ pub fn summary_with_stage(
           fn(entry) {
             let label = "part " <> int.to_string(entry.1) <> " of " <> total
             whole_summary(
-              context,
+              writer,
               previous,
               entry.0,
               instructions
@@ -1157,7 +1212,7 @@ pub fn summary_with_stage(
               purpose,
             )
             |> result.map(fn(summary) {
-              context.compacting(compaction.StepCompleted)
+              writer.compacting(compaction.StepCompleted)
               #(
                 row.wrote(types.User("[" <> label <> "]\n" <> summary.text)),
                 summary.cut_off,
@@ -1169,12 +1224,12 @@ pub fn summary_with_stage(
       )
       let #(partials, cut) = list.unzip(partials)
       use <- bool.guard(
-        weight(sized_rows(context, partials))
-          >= weight(sized_rows(context, inputs)),
+        weight(priced(writer.rows, partials))
+          >= weight(priced(writer.rows, inputs)),
         Error("the summaries of its parts did not reduce the source"),
       )
       use combined <- result.map(summary_with_stage(
-        context,
+        writer,
         None,
         partials,
         combine,
@@ -1211,7 +1266,7 @@ const parts_instructions =
 /// failure still fails the compaction. Source rows and child nodes remain
 /// intact either way.
 fn whole_summary(
-  context: compaction.Context,
+  writer: Writer,
   previous: Option(String),
   inputs: List(compaction.Row),
   instructions: String,
@@ -1219,7 +1274,7 @@ fn whole_summary(
   purpose: compaction.SummaryPurpose,
 ) -> Result(compaction.Summary, String) {
   use first <- result.try(attempt_summary(
-    context,
+    writer,
     previous,
     inputs,
     instructions,
@@ -1227,7 +1282,7 @@ fn whole_summary(
   ))
   use <- bool.guard(first.text != "", Ok(first))
   use retry <- result.try(attempt_summary(
-    context,
+    writer,
     previous,
     inputs,
     instructions <> plain_prose_retry,
@@ -1239,15 +1294,15 @@ fn whole_summary(
 
 /// One summarizer call, trimmed. An empty reply is an empty summary.
 fn attempt_summary(
-  context: compaction.Context,
+  writer: Writer,
   previous: Option(String),
   inputs: List(compaction.Row),
   instructions: String,
   purpose: compaction.SummaryPurpose,
 ) -> Result(compaction.Summary, String) {
   case
-    context.summarize(compaction.SummaryRequest(
-      context.model,
+    writer.summarize(compaction.SummaryRequest(
+      writer.model,
       previous,
       inputs,
       max_summary_tokens,

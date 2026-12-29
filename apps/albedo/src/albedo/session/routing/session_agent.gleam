@@ -845,7 +845,7 @@ fn request(
   provider_request.request_for(
     turn.choice.model,
     turn.choice.effort,
-    turn.tools.prepared,
+    runtime.tools(turn.tools.prepared),
     turn.upstream.images,
     provider_request.kernel_prompt(turn.tools.prepared),
     result_view.fresh(),

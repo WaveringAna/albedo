@@ -179,20 +179,20 @@ fn request_entries(
 pub fn request_for(
   model: String,
   effort: Option(types.Effort),
-  kernel: runtime.Prepared,
+  tools: List(types.Tool),
   images: types.ImageLimits,
   prompt: Prompt,
   rendered: python_view.Rendered,
   history: List(transcript.Entry),
 ) -> types.Request {
   let #(inputs, _) = request_entries(history, images, rendered)
-  rendered_request(model, effort, kernel, images, prompt, inputs)
+  rendered_request(model, effort, tools, images, prompt, inputs)
 }
 
 fn rendered_request(
   model: String,
   effort: Option(types.Effort),
-  kernel: runtime.Prepared,
+  tools: List(types.Tool),
   images: types.ImageLimits,
   prompt: Prompt,
   history: List(types.Input),
@@ -203,7 +203,7 @@ fn rendered_request(
     model,
     Some(instructions),
     tool_results.pair(history),
-    runtime.tools(kernel),
+    tools,
     None,
     types.Options(
       ..types.defaults,
@@ -239,7 +239,8 @@ pub fn build(
 ) -> Built {
   let sent = compaction.row_entries(prepared.rows)
   let #(view, rendered) = request_entries(sent, images, rendered)
-  let request = rendered_request(model, effort, kernel, images, prompt, view)
+  let request =
+    rendered_request(model, effort, runtime.tools(kernel), images, prompt, view)
   Built(
     request,
     request_prefix(request, extent, prepared.observation),

@@ -9,6 +9,7 @@ import albedo_sdk/transcript
 import albedo_sqlite
 
 import albedo/assembly/composition/extensions
+import albedo/assembly/composition/worker_heap_support
 import albedo/kernel/commands/python_tool
 import albedo/records/history/conversation
 import albedo/records/history/history
@@ -753,6 +754,33 @@ pub fn a_window_beyond_one_request_is_summarized_in_parts_test() -> Nil {
     )
   let assert Ok([leaf]) = graph.frontier(lcm_storage(ledger), "lcm-test")
   leaf.summary |> should.equal("the whole window")
+  runtime.stop(host)
+}
+
+/// A part's worker once captured the whole compaction context, so each of the
+/// parts running side by side held its own copy of the session's history.
+pub fn a_part_worker_copies_only_what_it_reads_test() -> Nil {
+  let #(host, session) = host(1_000_000)
+  let history =
+    list.repeat(Nil, 16)
+    |> list.index_map(fn(_, i) {
+      types.User("row " <> int.to_string(i + 1) <> string.repeat(" x", 32_000))
+    })
+    |> list.append([types.User("tail")])
+  save(host, history)
+  // The combining request runs in the compaction's own process.
+  let parts =
+    worker_heap_support.calls(host, session, "lcm-test", history, "one part")
+    |> list.filter(fn(call) {
+      call.request.purpose == compaction.HistorySummary
+    })
+  assert list.length(parts) == 2
+  assert list.any(parts, fn(call) { mentions(call.request, "row 1 ") })
+  assert list.any(parts, fn(call) { mentions(call.request, "row 16 ") })
+  list.each(parts, fn(call) {
+    assert call.in_worker
+    assert call.heap_words < worker_heap_support.ballast_words
+  })
   runtime.stop(host)
 }
 

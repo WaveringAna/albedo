@@ -687,11 +687,8 @@ fn remember(
   rows: List(compaction.Row),
   kept_from: Result(compaction.Row, Nil),
 ) -> Result(compaction.Summary, String) {
-  let recent = recent_memories(list.map(before, fn(node) { node.summary }))
-  let read =
-    lcm.sized_rows(context, rows)
-    |> list.map(fn(item) { #(row.input(item.0), item.1) })
-    |> reading.mostly
+  let recent = previous_memories(before)
+  let read = mostly_reading(context, rows)
   let replayed = case context.current, rows, kept_from {
     Some(current), [first, ..], Ok(boundary) ->
       lcm.attempt_replay(
@@ -720,6 +717,19 @@ fn remember(
       )
     }
   }
+}
+
+fn previous_memories(before: List(graph.Node)) -> Option(String) {
+  recent_memories(list.map(before, fn(node) { node.summary }))
+}
+
+fn mostly_reading(
+  context: compaction.Context,
+  rows: List(compaction.Row),
+) -> Bool {
+  lcm.sized_rows(context, rows)
+  |> list.map(fn(item) { #(row.input(item.0), item.1) })
+  |> reading.mostly
 }
 
 /// When `rows` begin and end, as the memory instructions say it.
@@ -867,23 +877,30 @@ fn merge_batches(
     compaction.Merging,
     Some(list.length(batches)),
   ))
-  // Each merge is one unit of this pass, even when it chunks its source.
-  let worker = compaction.Context(..context, compacting: fn(_) { Nil })
   Ok(
-    list.zip(batches, plan)
-    |> parallel.map_carrying(
-      lcm.summaries_at_once,
-      network_context.carried,
-      fn(entry) {
-        let #(batch, planned) = entry
-        merge(worker, measure, batch, planned.length, spans)
-        |> result.map(fn(merged) {
-          context.compacting(compaction.StepCompleted)
-          merged
-        })
-      },
-    ),
+    run_jobs(context, list.zip(batches, plan), fn(entry) {
+      let #(batch, planned) = entry
+      merge_job(context, measure, batch, planned.length, spans)
+    }),
   )
+}
+
+/// Source selection, projection and measurement can all reach the session's
+/// history. Only the prepared summary and its progress callback leave here.
+fn run_jobs(
+  context: compaction.Context,
+  items: List(a),
+  prepare: fn(a) -> Result(lcm.Job, String),
+) -> List(Result(compaction.Summary, String)) {
+  let report = context.compacting
+  parallel.map_prepared(items, lcm.summaries_at_once, fn(item) {
+    use job <- result.map(prepare(item))
+    network_context.carried(fn() {
+      use summary <- result.map(job())
+      report(compaction.StepCompleted)
+      summary
+    })
+  })
 }
 
 fn apply_merge_outcome(
@@ -947,13 +964,13 @@ fn smaller(
 
 /// One memory of `batch`, asked to be `length` as long as it, written from
 /// what lies one level below it (see `Source`).
-fn merge(
+fn merge_job(
   context: compaction.Context,
   measure: lcm.Measure,
   batch: List(graph.Node),
   length: consolidation.Length,
   spans: Dict(Int, #(Int, Int)),
-) -> Result(compaction.Summary, String) {
+) -> Result(lcm.Job, String) {
   let #(source, inputs) = merge_source(context, batch, spans)
   use asked <- result.try(case source {
     Joined ->
@@ -978,16 +995,15 @@ fn merge(
     Rows(..) -> #(combine_instructions, lcm.source_text)
     Lower | Joined -> #(instructions, lcm.node_text)
   }
-  lcm.summary_with_stage(
+  Ok(lcm.summary_job(
     context,
     None,
     list.map(inputs, row.wrote),
     instructions,
     combine,
     render,
-    compaction.Merging,
     compaction.SummaryMerge,
-  )
+  ))
 }
 
 /// What a merge reads. Joining the memories it replaces makes each level a
@@ -1171,22 +1187,20 @@ fn reform(config: Config, context: compaction.Context) -> Result(Bool, String) {
         Some(list.length(chosen)),
       ))
   }
-  // Each rewrite is one unit of this batch, even when it chunks its source.
-  let worker = compaction.Context(..context, compacting: fn(_) { Nil })
   let memories =
-    parallel.map_carrying(
-      chosen,
-      lcm.summaries_at_once,
-      network_context.carried,
-      fn(entry) {
-        use rows <- result.try(compaction.unprojected(entry.2))
-        remember(worker, list.take(frontier, entry.1), rows, Error(Nil))
-        |> result.map(fn(memory) {
-          context.compacting(compaction.StepCompleted)
-          memory
-        })
-      },
-    )
+    run_jobs(context, chosen, fn(entry) {
+      use rows <- result.map(compaction.unprojected(entry.2))
+      let recent = previous_memories(list.take(frontier, entry.1))
+      lcm.summary_job(
+        context,
+        recent,
+        rows,
+        from_rows_instructions(span(rows), mostly_reading(context, rows)),
+        combine_instructions,
+        lcm.source_text,
+        compaction.HistorySummary,
+      )
+    })
   use failures <- result.try(
     list.zip(chosen, memories)
     |> list.try_fold([], fn(failures, pair) {

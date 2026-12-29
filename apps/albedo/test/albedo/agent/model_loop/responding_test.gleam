@@ -13,6 +13,7 @@ import albedo/kernel/execution/result_view
 import albedo/observation/events as view
 import albedo/records/turn
 import albedo/runtime
+import albedo/runtime/copy_support
 import albedo/session/session_fixture
 import albedo/support/store_fixture
 import albedo_model as types
@@ -79,6 +80,42 @@ pub fn each_request_that_answers_announces_test() -> Nil {
       Request(False, [types.TextDelta(0, 0, "ok")], Ok(text_turn("ok"))),
     ])
   assert log == ["responding", "text:ok", "responding"]
+}
+
+/// A small source still copies the entire tool history if either callback
+/// closes over the model loop rather than its request dependencies.
+pub fn a_summary_worker_leaves_the_turns_rendered_outputs_behind_test() -> Nil {
+  let costs = process.new_subject()
+  let strategy =
+    compaction.Strategy(
+      "fixture",
+      fn(_, rows) { Ok(compaction.View(rows, None, False, 0)) },
+      fn(context, _) {
+        let callbacks = #(context.summarize, context.sizing.rows)
+        process.send(costs, copy_support.captured_words(callbacks))
+        Error("measured")
+      },
+      False,
+      compaction.no_horizon,
+    )
+  let plugin =
+    extension.Extension(..blocker(), plugins: [
+      extension.CompactionPlugin(strategy),
+    ])
+  use state <- with_replies([], plugin)
+  let measure = fn(rendered) {
+    let assert Error(_) = loop.compact(loop.Loop(..state, rendered:), initial())
+    let assert Ok(words) = process.receive(costs, 0)
+    words
+  }
+  let entries =
+    list.repeat(Nil, 4096)
+    |> list.index_map(fn(_, i) {
+      types.ToolOutput(int.to_string(i), "stdout", [])
+    })
+    |> provider_request.stamped_entries(None)
+  let #(_, full) = result_view.request_entries(entries, result_view.fresh())
+  assert measure(full) == measure(result_view.fresh())
 }
 
 pub fn a_tool_turn_reads_a_refused_prefix_once_test() -> Nil {

@@ -37,7 +37,30 @@ pub fn map_carrying(
   carry: fn(fn() -> Result(b, String)) -> fn() -> Result(b, String),
   run: fn(a) -> Result(b, String),
 ) -> List(Result(b, String)) {
-  let call = fn(item) { carry(fn() { run(item) }) }
+  map_calls(items, limit, fn(item) { carry(fn() { run(item) }) })
+}
+
+/// Prepares each call in the caller when a worker slot opens. Only the
+/// returned function is copied to the worker. A preparation failure belongs
+/// to that item, just like a failure in the worker.
+pub fn map_prepared(
+  items: List(a),
+  limit: Int,
+  prepare: fn(a) -> Result(fn() -> Result(b, String), String),
+) -> List(Result(b, String)) {
+  map_calls(items, limit, fn(item) {
+    case albedo_protect.guarded(fn() { prepare(item) }) {
+      Ok(run) -> run
+      Error(reason) -> fn() { Error(reason) }
+    }
+  })
+}
+
+fn map_calls(
+  items: List(a),
+  limit: Int,
+  call: fn(a) -> fn() -> Result(b, String),
+) -> List(Result(b, String)) {
   case in_worker() {
     True -> list.map(items, fn(item) { albedo_protect.guarded(call(item)) })
     False -> {

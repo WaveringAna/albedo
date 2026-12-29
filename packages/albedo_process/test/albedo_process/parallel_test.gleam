@@ -149,6 +149,29 @@ pub fn a_crash_is_its_own_items_error_test() -> Nil {
   should.be_true(string.contains(crash, "the second item fails"))
 }
 
+pub fn preparation_runs_in_the_caller_when_a_slot_opens_test() -> Nil {
+  let owner = process.self()
+  let finished = process.new_subject()
+  let assert [Ok(True), Error(crash), Error("refused"), Ok(True)] =
+    parallel.map_prepared([1, 2, 3, 4], 1, fn(item) {
+      assert process.self() == owner
+      case item {
+        1 ->
+          Ok(fn() {
+            process.send(finished, Nil)
+            Ok(process.self() != owner)
+          })
+        2 -> {
+          assert process.receive(finished, 0) == Ok(Nil)
+          panic as "preparation crashed"
+        }
+        3 -> Error("refused")
+        _ -> Ok(fn() { Ok(process.self() != owner) })
+      }
+    })
+  assert string.contains(crash, "preparation crashed")
+}
+
 pub fn a_map_inside_a_worker_runs_one_item_at_a_time_test() -> Nil {
   let counter = counter()
   parallel.map([1, 2], 2, fn(outer) {
