@@ -65,11 +65,11 @@ func (m *Model) rows() []widgets.ListRow {
 			},
 		}
 	}
-	add := action(addRow, "add a computer", "make a ticket for it", "The ticket works once, for five minutes. Paste it on the other computer.")
+	add := action(addRow, "add a computer", "make a ticket for it", "The ticket lasts for five minutes.")
 	if m.ticket != nil {
 		add.Desc = "ticket ready"
 	}
-	join := action(joinRow, "join a computer", "with its ticket", "Make the ticket on the other computer, in /settings › computers or with albedo invite.")
+	join := action(joinRow, "join a computer", "with its ticket", "Make the ticket on the other computer.")
 	if m.joining != nil {
 		join = action(joinRow, "waiting for "+chrome.SingleLine(m.joining.Name), m.joining.Code)
 		join.Detail = func(width int) []string { return m.joiningRows(width) }
@@ -123,7 +123,7 @@ func faintText(text string, width int) []string {
 func (m *Model) joiningRows(width int) []string {
 	name := chrome.SingleLine(m.joining.Name)
 	lines := append(widgets.PaneTitle("waiting for "+name, "", width), "", codeLine(m.joining.Code), "")
-	return append(lines, faintText("link this computer on "+name+", in /settings › computers or with albedo accept "+m.joining.Code+", if it shows the same code", width)...)
+	return append(lines, faintText("link it on "+name+" if the code matches", width)...)
 }
 
 // ticketRows is the open ticket on the whole screen, unbroken by styling so a
@@ -140,7 +140,7 @@ func (m *Model) ticketRows(width int) []string {
 		rows = append(rows, chrome.DefaultStyles.Prompt.Render(string(part)))
 	}
 	rows = append(rows, "")
-	rows = append(rows, faintText("Paste it on the other computer in /settings › computers, or run albedo join there. It then shows up here to link.", room)...)
+	rows = append(rows, faintText("Paste it on the other computer, or run albedo join there.", room)...)
 	return widgets.Inset(rows)
 }
 

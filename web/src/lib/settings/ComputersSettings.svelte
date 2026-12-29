@@ -100,13 +100,13 @@
 
   {#if paired}
     <SettingsPanel label="linked computers">
-      <ul class="cards">
-        {#each mesh.peers as [id, peer] (id)}
-          {@render row(id, peer.name, !peer.offline)}
-        {:else}
-          <li class="muted">{mesh.local} isn’t linked with other computers.</li>
-        {/each}
-      </ul>
+      {#if mesh.peers.size}
+        <ul class="cards">
+          {#each mesh.peers as [id, peer] (id)}
+            {@render row(id, peer.name, !peer.offline)}
+          {/each}
+        </ul>
+      {/if}
       <p class="muted">
         to add or remove one, open Albedo on {mesh.local}.
       </p>
@@ -131,25 +131,25 @@
       </SettingsPanel>
     {/each}
 
-    <SettingsPanel label="linked computers">
-      {#if membership.self}
+    {#if membership.self}
+      <SettingsPanel label="linked computers">
         <p class="muted">
           this computer is <strong>{membership.self.name}</strong>
         </p>
-      {/if}
-      <ul class="cards">
-        {#each membership.peers as peer (peer.id)}
-          {@render row(peer.id, peer.name, peer.online)}
-        {:else}
-          <li class="muted">no other computers yet.</li>
-        {/each}
-      </ul>
-      {#if store.linked}
-        <p class="done" role="status">
-          <Icon name="circle-check" />{store.linked} is linked
-        </p>
-      {/if}
-    </SettingsPanel>
+        {#if membership.peers.length}
+          <ul class="cards">
+            {#each membership.peers as peer (peer.id)}
+              {@render row(peer.id, peer.name, peer.online)}
+            {/each}
+          </ul>
+        {/if}
+        {#if store.linked}
+          <p class="done" role="status">
+            <Icon name="circle-check" />{store.linked} is linked
+          </p>
+        {/if}
+      </SettingsPanel>
+    {/if}
 
     {#if store.first}
       <SettingsPanel label="this computer">
@@ -204,8 +204,7 @@
             </Button>
           </div>
           <p class="muted">
-            on the other computer, paste it in settings → computers, or run
-            <code>albedo join</code>. it then shows up here to link.
+            paste it on the other computer, or run <code>albedo join</code> there.
           </p>
         </div>
       {:else}
@@ -220,7 +219,7 @@
           >
             {store.busy === 'invite' ? 'creating…' : 'create ticket'}
           </Button>
-          <span class="muted">works once, for five minutes</span>
+          <span class="muted">ticket lasts for five minutes</span>
         </div>
       {/if}
     </SettingsPanel>
@@ -232,9 +231,7 @@
           <strong>waiting for {store.joining.name}</strong>
           <p class="code">{store.joining.code}</p>
           <p class="muted">
-            link this computer on {store.joining.name}, in settings → computers
-            or with <code>albedo accept {store.joining.code}</code>, if it shows
-            the same code.
+            link it on {store.joining.name} if the code matches.
           </p>
         </div>
       {:else}
