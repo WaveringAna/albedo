@@ -32,7 +32,7 @@ COMMAND_SOURCES = [
     "cli/internal",
     "web/src",
 ]
-FLAG_SOURCES = ["cli/internal/cli", "cli/cmd"]
+FLAG_SOURCES = ["cli/internal/cli", "cli/internal/attach/meshcmd", "cli/cmd"]
 # Written as examples, not as commands that exist.
 PLACEHOLDERS = {"/skill", "/skill-name"}
 REPO_DIRS = (

@@ -11,6 +11,7 @@ export const pages = [
   },
   { file: 'docs/install.md', group: 'guide', label: 'install' },
   { file: 'docs/web.md', group: 'guide', label: 'web client' },
+  { file: 'docs/mesh.md', group: 'guide', label: 'link computers' },
   {
     file: 'extensions/discord/guide.md',
     out: 'discord.html',
@@ -71,6 +72,7 @@ export const pages = [
     group: 'operate',
     label: 'daemon lifecycle',
   },
+  { file: 'docs/metrics.md', group: 'operate', label: 'metrics' },
   { file: 'docs/home-manager.md', group: 'operate', label: 'home-manager' },
   {
     file: 'docs/extensions.md',
