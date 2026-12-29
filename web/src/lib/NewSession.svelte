@@ -124,6 +124,7 @@
     names: ReturnType<typeof modelNameIndex>;
   };
   let catalog = $state.raw<Record<string, Catalogue>>({});
+  let profilesLoading = $state(true);
   /** Profiles whose models are still on their way. */
   let awaited = $state.raw<string[]>([]);
   let catalogProblem = $state('');
@@ -186,7 +187,8 @@
       .catch(
         (error) =>
           (problem = `couldn't load provider setups: ${String((error as Error).message ?? error)}`),
-      );
+      )
+      .finally(() => (profilesLoading = false));
   });
 
   $effect(() => {
@@ -1127,8 +1129,12 @@
         </span>
       </label>
       <div class="rows" class:more bind:this={list} onscroll={fade}>
-        {#if !all.length}
+        {#if profilesLoading}
           <Loading fill>loading models…</Loading>
+        {:else if !all.length}
+          {#if !problem}<p class="empty">
+              no providers yet. connect one in settings.
+            </p>{/if}
         {:else}
           {#each modelRows as row, i (row.key)}
             <button
@@ -1181,7 +1187,7 @@
             profileName={lockedModel.profile}
             onpick={pickEffort}
           />
-        {:else}
+        {:else if !problem && !catalogProblem}
           <span class="none">Choose a model</span>
         {/if}
       </div>

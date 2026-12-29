@@ -337,6 +337,10 @@
 >
   {#if loading}
     <Loading fill>loading models…</Loading>
+  {:else if !all.length}
+    {#if !problem}<p class="empty">
+        no providers yet. connect one in settings.
+      </p>{/if}
   {:else}
     {#each groups as group (group.profile.id)}
       <div class="group-head">

@@ -1255,9 +1255,9 @@ New session and [`ModelChoice`](../web/src/lib/ModelChoice.svelte) list the
 profiles and their default models at once, then add each profile's models as its
 provider answers, naming those still on their way. An unreachable endpoint takes
 [seconds to fail](models.md#model-lists), so never wait for every profile
-together. `eachCatalogue` in [`models.ts`](../web/src/lib/api/models.ts) owns
-the only loop over `models`, and the [web lint](../web/scripts/lint.mjs) refuses
-another.
+together. A daemon with no profiles gets a line pointing to settings.
+`eachCatalogue` in [`models.ts`](../web/src/lib/api/models.ts) owns the only
+loop over `models`, and the [web lint](../web/scripts/lint.mjs) refuses another.
 
 ## Phones, tablets and foldables
 
