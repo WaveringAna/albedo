@@ -401,6 +401,13 @@ Most work feels the same as it does in the page from `albedo web`. A few parts
 differ because the browser sits on another device and the website has no server
 of its own.
 
+A paired browser or desktop app saves recent session names, previews and chat
+text in local storage so open windows can appear before the next download.
+Anyone with access to that browser profile can read this data. The app uses
+entries less than a day old and checks for changes after reconnecting. To remove
+the saved copy, forget the pairing on that device or clear its site data.
+Revoking access from another computer cannot erase an offline device.
+
 Provider sign-in works in a paired browser. A sign-in with a device code works
 as it does on your computer. Some providers send the browser back to an address
 on the daemon's computer, and a browser on another device cannot reach that
@@ -471,9 +478,9 @@ continue until you stop them.
 
 To make a browser forget your computer, open that browser and go to
 **connection** under **settings**. Choose **forget this pairing**, then choose
-**forget pairing**. The browser deletes its key. Your computer still lists the
-app until you remove it. A browser that later pairs with another computer also
-stays on this computer's list until you remove it.
+**forget pairing**. The browser deletes its key and cached workspace. Your
+computer still lists the app until you remove it. A browser that later pairs
+with another computer also stays on this computer's list until you remove it.
 
 ### Change the web address or the relay
 

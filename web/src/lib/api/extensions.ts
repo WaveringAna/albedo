@@ -210,7 +210,7 @@ async function globalExtensionChoices(
 ): Promise<ExtensionChoices> {
   const settings = await readExtensionSettings(signal);
   const inventory = settings.value.inventory;
-  const [session] = (await listSessions(signal)).items;
+  const [session] = (await listSessions(signal, { limit: 1 })).items;
   const described = new Map<string, CatalogCandidate['extension']>();
   if (session)
     for (const candidate of await sessionCatalog(session.id, signal).catch(

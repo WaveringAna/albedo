@@ -107,6 +107,7 @@ const liveFrameURL = moduleURL(
 const api = await import(apiURL);
 const streamURL = moduleURL(`
   let receiver;
+  export function idleWatch() {}
   export function follow(session, onBatch) { receiver = onBatch; return () => { receiver = null; }; }
   export function emit(batch) { receiver?.(batch); }
 `);
@@ -190,6 +191,27 @@ function resolveImports(code) {
       `from ${JSON.stringify(imports.get(path) ?? import.meta.resolve(path))}`,
   );
 }
+const workspaceURL = moduleURL(
+  stripTypeScriptTypes(
+    await readFile(
+      new URL('../../../src/lib/workspace/cache.ts', import.meta.url),
+      'utf8',
+    ),
+  ),
+);
+const cache = await import(workspaceURL);
+imports.set('../workspace/cache', workspaceURL);
+imports.set(
+  '../workspace/content',
+  moduleURL(
+    stripTypeScriptTypes(
+      await readFile(
+        new URL('../../../src/lib/workspace/content.ts', import.meta.url),
+        'utf8',
+      ),
+    ).replace("'../api'", JSON.stringify(apiURL)),
+  ),
+);
 const source = await readFile(
   new URL('../../../src/lib/transcript/transcript.svelte.ts', import.meta.url),
   'utf8',
@@ -1665,4 +1687,190 @@ test('a poll recovers a failed initial history read with earlier pages still ava
   );
   assert.equal(transcript.error, null);
   assert.equal(transcript.more, false);
+});
+
+function workspace(t) {
+  const storage = new Map([['signer', 'a']]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key) => storage.get(key) ?? null,
+      setItem: (key, data) => storage.set(key, data),
+      removeItem: (key) => storage.delete(key),
+    },
+  });
+  t.after(() => {
+    cache.forgetWorkspace();
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  });
+  cache.openWorkspace('a', 'signer');
+  return storage;
+}
+
+test('a restored chat paints before a read and requests only newer positions', async (t) => {
+  const store = workspace(t);
+  const page = [
+    message('user', 1, 0, 'hello'),
+    message('assistant', 2, 1, 'old'),
+  ];
+  api.reset(page);
+  await new Transcript('session').load(true);
+  cache.flushWorkspace();
+  const raw = store.get('albedo.workspace.v1');
+  assert.ok(raw);
+  cache.forgetWorkspace();
+  store.set('albedo.workspace.v1', raw);
+  cache.openWorkspace('a', 'signer');
+  const reads = heldReads();
+  const chat = new Transcript('session');
+  await chat.load(true);
+  assert.equal(reads.length, 0);
+  assert.deepEqual(chat.entries, page);
+  const poll = chat.poll();
+  const after = await reads.next();
+  assert.deepEqual(after.at, { after: 2, limit: 6 });
+  after.resolve({
+    items: [message('assistant', 3, 2, 'new')],
+    high_water: 3,
+    newer: null,
+  });
+  await poll;
+  assert.deepEqual(
+    chat.entries.map((e) => e.position),
+    [1, 2, 3],
+  );
+  const reopened = new Transcript('session');
+  await reopened.load(true);
+  const refresh = reopened.poll();
+  (await reads.next()).resolve({ items: [], high_water: 1, newer: null });
+  const fresh = await reads.next();
+  assert.deepEqual(fresh.at, { limit: 6 });
+  fresh.resolve({ items: [page[0]], older: null, high_water: 1 });
+  await refresh;
+  assert.deepEqual(reopened.entries, [page[0]]);
+  cache.evictSession('session');
+  assert.equal(cache.readTail('session'), undefined);
+});
+
+test('cache never keeps expanded output or half a shared position and cannot cross a pairing', async (t) => {
+  const store = workspace(t);
+  const tool = {
+    ...entry('tool', 1, 1, 'tool-turn', [
+      { kind: 'json', field: 'result', value: 'large secret result' },
+      { kind: 'trace', trace: { activities: [] } },
+    ]),
+    tool: { name: 'python', tool_call_id: 'a', status: 'completed' },
+  };
+  const first = message('user', 2, 2, 'first');
+  cache.writeTail('session', [tool, first], false, {});
+  cache.flushWorkspace();
+  assert.ok(!store.get('albedo.workspace.v1').includes('large secret result'));
+  const cached = cache.readTail('session');
+  assert.equal(cached.entries[0].content_complete, false);
+  assert.equal(cached.entries[0].content[0].reference.field, 'result');
+  const suffix = Array.from({ length: 31 }, (_, i) =>
+    message('assistant', i + 2, i + 1, 'sample'),
+  );
+  cache.writeTail(
+    'session',
+    [tool, { ...tool, id: 'sibling' }, ...suffix],
+    false,
+    {},
+  );
+  assert.deepEqual(cache.readTail('session').entries, suffix);
+  assert.equal(cache.readTail('session').more, true);
+  store.set('signer', 'b');
+  cache.flushWorkspace();
+  assert.ok(!store.get('albedo.workspace.v1').includes('sample'));
+  cache.openWorkspace('b', 'signer');
+  assert.equal(cache.readTail('session'), undefined);
+  assert.equal(store.has('albedo.workspace.v1'), false);
+});
+
+test('corrupt, expired and over-quota workspaces fall back to ordinary reads', (t) => {
+  const store = workspace(t);
+  const key = 'albedo.workspace.v1';
+  const entry = message('user', 1, 0, 'one');
+  const set = () => cache.writeTail('session', [entry], false, {});
+  set();
+  cache.flushWorkspace();
+  const saved = JSON.parse(store.get(key));
+  for (const bad of [
+    '{',
+    JSON.stringify({ ...saved, tails: [null] }),
+    JSON.stringify({ ...saved, tails: [{ ...saved.tails[0], at: 1 }] }),
+    JSON.stringify({
+      ...saved,
+      tails: [{ ...saved.tails[0], entries: [entry, entry] }],
+    }),
+  ]) {
+    cache.forgetWorkspace();
+    store.set(key, bad);
+    cache.openWorkspace('a', 'signer');
+    assert.equal(cache.readTail('session'), undefined);
+  }
+  cache.writeSummaries('first', {
+    list: [
+      {
+        id: 's',
+        activity: { lines: ['secret'] },
+        pending_inputs: [{ text: 'secret' }],
+        active_output: ['secret'],
+      },
+    ],
+    agents: [],
+  });
+  assert.equal(cache.readSummaries('first').list.length, 1);
+  assert.equal(cache.readSummaries('other').list.length, 0);
+  cache.flushWorkspace();
+  assert.ok(!store.get(key).includes('secret'));
+  globalThis.localStorage.setItem = () => {
+    throw Error('full');
+  };
+  set();
+  cache.flushWorkspace();
+  assert.ok(!store.has(key));
+  assert.equal(cache.readTail('session'), undefined);
+});
+
+test('a late scrollback read cannot replace the new window after a long gap', async (t) => {
+  workspace(t);
+  cache.writeTail('session', [message('user', 5, 1, 'cached')], true, {});
+  const chat = new Transcript('session');
+  await chat.load(true);
+  const reads = heldReads();
+  const scrolling = chat.loadOlder();
+  const old = await reads.next();
+  chat.pending = [{ id: 'latest' }];
+  const poll = chat.poll();
+  (await reads.next()).resolve({ items: [], high_water: 15, newer: 11 });
+  const latest = {
+    ...message('user', 15, 2, 'new window'),
+    input_id: 'latest',
+  };
+  (await reads.next()).resolve({ items: [latest], older: 15, high_water: 15 });
+  await poll;
+  old.resolve({ items: [message('user', 1, 0, 'old window')], older: null });
+  await scrolling;
+  assert.deepEqual(chat.entries, [latest]);
+  assert.equal(chat.more, true);
+  assert.deepEqual(chat.pending, []);
+});
+
+test('a linked chat neither restores nor saves a tail under the primary signer', async (t) => {
+  const storage = workspace(t);
+  const primary = message('assistant', 1, 0, 'primary');
+  cache.writeTail('session', [primary], false, {});
+  const remote = `${'a'.repeat(64)}~session`;
+  const peer = message('assistant', 1, 0, 'peer reply');
+  api.reset([peer]);
+  const chat = new Transcript(remote);
+  await chat.load(true);
+  assert.deepEqual(chat.entries, [peer]);
+  assert.deepEqual(cache.readTail('session').entries, [primary]);
+  assert.equal(cache.readTail(remote), undefined);
+  cache.flushWorkspace();
+  assert.ok(!storage.get('albedo.workspace.v1').includes('peer reply'));
 });

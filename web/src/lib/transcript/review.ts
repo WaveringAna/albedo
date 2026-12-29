@@ -1,7 +1,7 @@
 import { processFile } from '@pierre/diffs';
 import type { components } from '../api.gen';
 import { readHistory, type HistoryEntry } from '../api';
-import { hydrateAll } from './transcript.svelte';
+import { hydrateAll } from '../workspace/content';
 
 // The changes one turn made, read from its history: every tool call's trace
 // records each file it changed with the unified diff (robot-docs/web.md).

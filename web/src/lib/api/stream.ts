@@ -61,6 +61,36 @@ type Subscription =
   | { kind: 'list'; onEvents: (events: CollectionEvent[]) => void };
 type Follow = FollowState & Subscription;
 
+export type IdleWatch = {
+  generation: string;
+  cursor: number;
+  position: number;
+  usage?: Snapshot['usage'];
+};
+
+/** Only a clean idle reset is reproducible without retaining live or queued content. */
+export function idleWatch(batch: SessionBatch): IdleWatch | undefined {
+  if (batch.kind !== 'reset' || batch.events.length) return;
+  const s = batch.snapshot;
+  if (
+    s.status?.phase !== 'idle' ||
+    s.status.blocking_reason ||
+    s.status.compaction ||
+    s.active_output?.length ||
+    s.current_progress?.length ||
+    s.shell_commands?.length ||
+    s.side_question ||
+    !s.history?.high_water
+  )
+    return;
+  return {
+    generation: batch.generation,
+    cursor: batch.cursor,
+    position: s.history.high_water,
+    usage: s.usage,
+  };
+}
+
 /** A wire value as it arrives: the schema's field names, nothing checked yet. */
 type Unchecked<T> = { [Field in keyof T]?: unknown };
 
@@ -293,6 +323,17 @@ const collectionPayloads: PayloadChecks<CollectionEvent> = {
   reset: (data) => optional(data.reason, string),
   activity: (data) =>
     string(data.session_id) &&
+    optional(
+      data.cursor,
+      (cursor) =>
+        record<Schema['Cursor']>(cursor) &&
+        string(cursor.generation) &&
+        counter(cursor.sequence),
+    ) &&
+    optional(
+      data.current_progress,
+      (items) => Array.isArray(items) && items.every(progress),
+    ) &&
     optional(data.status, status) &&
     optional(data.activity, activity),
   mail: (data) =>
@@ -615,8 +656,41 @@ function createStream(home: ApiHome) {
     sessionId: string,
     onBatch: (batch: SessionBatch) => void,
     onState: (connected: boolean) => void,
+    saved?: IdleWatch,
   ): () => void {
-    return subscribe({ kind: 'session', sessionId, onBatch }, onState);
+    let after;
+    if (
+      saved &&
+      typeof saved.generation === 'string' &&
+      /^[a-zA-Z0-9_-]{22}$/.test(saved.generation) &&
+      counter(saved.cursor) &&
+      counter(saved.position) &&
+      optional(saved.usage, usage)
+    ) {
+      onBatch({
+        kind: 'reset',
+        generation: saved.generation,
+        cursor: saved.cursor,
+        events: [],
+        snapshot: {
+          status: {
+            phase: 'idle',
+            run_id: null,
+            interrupt_requested: false,
+            blocking_reason: null,
+          },
+          usage: saved.usage,
+          history: {
+            high_water: saved.position,
+            items: [],
+            older: null,
+            newer: null,
+          },
+        },
+      });
+      after = { after_generation: saved.generation, after_seq: saved.cursor };
+    }
+    return subscribe({ kind: 'session', sessionId, onBatch, after }, onState);
   }
 
   function followSessions(
@@ -630,9 +704,14 @@ function createStream(home: ApiHome) {
   return { follow, followSessions };
 }
 
-export const follow: EventStream['follow'] = (key, onBatch, onState) => {
+export const follow: EventStream['follow'] = (key, onBatch, onState, saved) => {
   const { machine, id } = sessionTarget(key);
-  return eventStream(apiHome(machine)).follow(id, onBatch, onState);
+  return eventStream(apiHome(machine)).follow(
+    id,
+    onBatch,
+    onState,
+    machine ? undefined : saved,
+  );
 };
 
 export const followSessions: EventStream['followSessions'] = (...args) =>

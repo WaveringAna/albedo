@@ -287,7 +287,16 @@
     }, PEEK_LINGER_MS);
   }
 
-  sessions.start();
+  sessions.start(
+    () =>
+      layout.phone ||
+      railOpen ||
+      peek ||
+      paletteOpen ||
+      newOpen ||
+      settingsOpen ||
+      !!boards.board?.windows.settings,
+  );
   onMount(() => boards.syncMesh());
   if (!paired) popouts.start();
 

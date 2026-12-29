@@ -23,6 +23,13 @@ import { prefs } from '../ui/prefs.svelte';
 import { filterKey, parseQuery } from '../api/session-filter';
 import { sessionRecords } from '../transcript/session-records.svelte';
 import { boards } from '../board/boards.svelte';
+import { layout } from '../ui/layout.svelte';
+import {
+  evictSession,
+  readSummaries,
+  writeSummaries,
+  workspaceSessionLimit,
+} from '../workspace/cache';
 
 // Pin positions belong to a single daemon.
 export function pinOrder(a: Session, b: Session) {
@@ -42,6 +49,50 @@ export type Link = 'connecting' | 'online' | 'offline' | 'unauthorized';
 // read again only when it says to (and once a minute, in case). Without it
 // the list is polled.
 const POLL_MS = { streaming: 60_000, polling: 4000 };
+const PREVIEW = 16;
+const BUFFERED_SESSIONS = 256;
+
+type Activity = Extract<CollectionEvent, { type: 'activity' }>['data'];
+
+function newer(
+  left: Session | Activity | undefined,
+  right: Session | Activity,
+) {
+  const a = left?.cursor;
+  const b = right.cursor;
+  return a && b && a.generation === b.generation && a.sequence > b.sequence;
+}
+
+function openSessions() {
+  const ids = boards.referencedSessionIds();
+  if (layout.focus) ids.add(layout.focus);
+  if (layout.phone && layout.session) ids.add(layout.session);
+  return ids;
+}
+
+function cacheSummaries(
+  key: string,
+  open: Set<string>,
+  list: Session[],
+  agents: Session[],
+) {
+  const saved = agents.slice(0, workspaceSessionLimit);
+  // Give open sessions and pins first claim, without changing the list order.
+  const selected = new Set<Session>();
+  const take = (accept: (s: Session) => boolean) => {
+    for (const row of list) {
+      if (selected.size + saved.length >= workspaceSessionLimit) break;
+      if (accept(row)) selected.add(row);
+    }
+  };
+  take((s) => open.has(s.id));
+  take((s) => s.preferences.pinned);
+  take(() => true);
+  writeSummaries(key, {
+    agents: saved,
+    list: list.filter((s) => selected.has(s)),
+  });
+}
 
 // One shared summary follow stays live for background notifications.
 // Chat streams and regular list polling still pause while hidden.
@@ -91,11 +142,27 @@ class Sessions {
 
   #timer: ReturnType<typeof setTimeout> | undefined;
   #inflight: AbortController | undefined;
+  #duringRead = new Map<string, Activity>();
+  // A failed child read can leave its cached answer visible after the list loads.
+  #cacheOnly = new Set<string>();
+  #again = false;
+  #browse = () => true;
+  #preview = false;
   #stopStream: (() => void) | null = null;
-  #soon: ReturnType<typeof setTimeout> | undefined;
+  #soon: { timer: ReturnType<typeof setTimeout>; delay: number } | undefined;
   #savedAt = new Map<string, number>();
 
-  start() {
+  start(browse = () => true) {
+    if (pairedTransport()) {
+      this.#browse = browse;
+      const cached = readSummaries(filterKey(this.defaults));
+      sessionRecords.list = cached.list;
+      const open = openSessions();
+      sessionRecords.agents = new Map(
+        cached.agents.filter((s) => open.has(s.id)).map((s) => [s.id, s]),
+      );
+      this.#cacheOnly = new Set(this.byId.keys());
+    }
     document.addEventListener('visibilitychange', () =>
       document.hidden ? this.#pause() : this.#resume(),
     );
@@ -103,6 +170,9 @@ class Sessions {
     this.mesh.observeAccess();
     $effect.root(() => {
       $effect(() => this.mesh.watchCopies());
+      $effect(() => {
+        if (this.#browse() && this.#preview) this.#later(0);
+      });
       let applied: string | undefined;
       $effect(() => {
         const filter = filterKey(this.defaults);
@@ -115,10 +185,11 @@ class Sessions {
       });
       $effect(() => {
         if (!this.loaded) return;
-        const ids = boards.tabs.flatMap((tab) => boards.sessionIds(tab.id));
-        untrack(() => {
-          for (const id of new Set(ids)) void this.ensure(id);
-        });
+        for (const id of openSessions()) {
+          const { machine } = sessionTarget(id);
+          if (machine ? sessionRecords.remote.has(machine) : this.#localLoaded)
+            untrack(() => void this.ensure(id));
+        }
       });
     });
     this.#resume();
@@ -163,39 +234,84 @@ class Sessions {
         apply(agent),
       );
     this.revision++;
+    if (!machine && this.#inflight) this.#again = true;
+  }
+
+  async #readOpen(ids: Set<string>, page: Session[], signal: AbortSignal) {
+    const listed = new Set(page.map((s) => s.id));
+    const missing = new Set<string>();
+    const failed = new Set<string>();
+    const extra = await Promise.all(
+      [...ids]
+        .filter((id) => !sessionTarget(id).machine && !listed.has(id))
+        .map(async (id) => {
+          try {
+            return await getSession(id, signal);
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 404)
+              missing.add(id);
+            else failed.add(id);
+          }
+        }),
+    );
+    return { missing, failed, extra: extra.filter((s) => s !== undefined) };
+  }
+
+  #observe(session: Session, notify = true) {
+    const live = this.#duringRead.get(session.id);
+    let next = live ? this.#activity(session, live) : session;
+    if (this.#cacheOnly.delete(session.id)) return next;
+    const before = this.byId.get(session.id);
+    if (before && newer(before, next)) next = this.#activity(next, before);
+    if (before && notify) notifications.changed(before, next);
+    return next;
   }
 
   async refresh(machine = '') {
     if (machine) return this.mesh.peers.get(machine)?.refresh();
     clearTimeout(this.#timer);
+    clearTimeout(this.#soon?.timer);
+    this.#soon = undefined;
+    this.#again = false;
+    if (pairedTransport() && !this.streaming && !this.#localLoaded)
+      void uiSettings.refresh();
+    this.#duringRead.clear();
     this.#inflight?.abort();
     const controller = (this.#inflight = new AbortController());
     try {
       const signal = pairedTransport()
         ? AbortSignal.any([controller.signal, AbortSignal.timeout(12000)])
         : controller.signal;
-      const next = await this.#read(signal);
-      const listed = new Set(next.map((session) => session.id));
-      const ids = new Set(
-        boards.tabs.flatMap((tab) => boards.sessionIds(tab.id)),
+      const key = filterKey(this.defaults);
+      this.#preview = !this.#browse();
+      const page = await this.#read(signal);
+      if (controller.signal.aborted) return;
+      const ids = openSessions();
+      const { missing, failed, extra } = await this.#readOpen(
+        ids,
+        page,
+        signal,
       );
-      const agents = (
-        await Promise.all(
-          [...ids]
-            .filter((id) => !sessionTarget(id).machine && !listed.has(id))
-            .map((id) => getSession(id, signal).catch(() => null)),
-        )
-      ).filter((session) => session !== null);
       if (controller.signal.aborted) return;
       const previous = this.byId;
-      for (const session of [...next, ...agents])
-        notifications.changed(previous.get(session.id), session);
+      const next = page.map((session) => this.#observe(session));
+      const agents = extra.map((session) => this.#observe(session));
       sessionRecords.list = next;
-      if (agents.length)
-        sessionRecords.agents = new Map([
-          ...sessionRecords.agents,
-          ...agents.map((session): [string, Session] => [session.id, session]),
-        ]);
+      const kept = new Map(sessionRecords.agents);
+      for (const id of missing) {
+        kept.delete(id);
+        this.#cacheOnly.delete(id);
+        if (pairedTransport()) evictSession(id);
+      }
+      // Transient failures keep the window usable without refreshing its cache age.
+      for (const id of failed) {
+        const old = previous.get(id);
+        if (old) kept.set(id, old);
+      }
+      for (const session of next) kept.delete(session.id);
+      for (const session of agents) kept.set(session.id, session);
+      sessionRecords.agents = kept;
+      if (pairedTransport()) cacheSummaries(key, ids, next, agents);
       notifications.prune([...this.all, ...sessionRecords.agents.values()]);
       this.link = 'online';
       this.mesh.primary = 'online';
@@ -209,6 +325,9 @@ class Sessions {
           ? 'unauthorized'
           : 'offline';
     }
+    this.#inflight = undefined;
+    this.#duringRead.clear();
+    if (this.#again) return this.#later(0);
     if (!document.hidden || !this.streaming) {
       const delay = document.hidden
         ? 30_000
@@ -232,18 +351,24 @@ class Sessions {
       filter.empty !== true &&
       filter.pinned === undefined &&
       !filter.archived;
+    const short = !machine && this.#preview && filter.pinned !== true;
+    const pins = keepsPins
+      ? {
+          pinned: true,
+          ...(filter.archived === false ? { archived: false } : {}),
+        }
+      : short && filter.pinned === undefined
+        ? { ...filter, pinned: true }
+        : null;
     const [page, pinned] = await Promise.all([
-      listSessions(signal, { filter, machine }),
-      keepsPins
-        ? listSessions(signal, {
-            machine,
-            filter: {
-              pinned: true,
-              ...(filter.archived === false ? { archived: false } : {}),
-            },
-          })
-        : null,
+      listSessions(signal, {
+        machine,
+        filter,
+        limit: short ? PREVIEW : undefined,
+      }),
+      pins ? listSessions(signal, { machine, filter: pins }) : null,
     ]);
+    if (!machine && !signal.aborted) this.#preview = short && !!page.next;
     const listed = new Set(page.items.map((session) => session.id));
     return [
       ...page.items,
@@ -257,7 +382,9 @@ class Sessions {
       (signal, machine) => this.#read(signal, machine),
       (events, machine) => this.#apply(events, machine),
     );
-    void uiSettings.refresh();
+    const wait = pairedTransport() && !this.#stopStream;
+    if (!pairedTransport() || this.streaming || this.#localLoaded)
+      void uiSettings.refresh();
     this.#stopStream ??= followSessions(
       (events) => this.#apply(events),
       (connected) => {
@@ -267,13 +394,20 @@ class Sessions {
       },
       true,
     );
-    this.refresh();
+    // The first paired batch resets the list. Poll if it never arrives.
+    if (wait) this.#later(POLL_MS.polling);
+    else void this.refresh();
   }
 
   #pause() {
     clearTimeout(this.#timer);
-    clearTimeout(this.#soon);
+    // A paired reset or invalidation still supplies the notification baseline.
+    if (pairedTransport() && this.streaming) return;
+    clearTimeout(this.#soon?.timer);
+    this.#soon = undefined;
     this.#inflight?.abort();
+    this.#inflight = undefined;
+    this.#duringRead.clear();
     if (!this.streaming) this.#later(30_000);
   }
 
@@ -282,17 +416,15 @@ class Sessions {
     if (!this.all.some((listed) => listed.id === session.id))
       sessionRecords.agents = new Map(sessionRecords.agents).set(
         session.id,
-        session,
+        this.#observe(session, false),
       );
   }
 
   /** Brings the kept agents up to date from a read of their family. */
   refreshAgents(family: Session[]) {
-    const changed = family.filter((session) =>
-      sessionRecords.agents.has(session.id),
-    );
-    for (const session of changed)
-      notifications.changed(sessionRecords.agents.get(session.id), session);
+    const changed = family
+      .filter((session) => sessionRecords.agents.has(session.id))
+      .map((session) => this.#observe(session));
     if (changed.length)
       sessionRecords.agents = new Map([
         ...sessionRecords.agents,
@@ -381,9 +513,7 @@ class Sessions {
     show: (session: Session) => Session,
   ) {
     const { machine } = sessionTarget(id);
-    const previous = new Map(
-      touched.map((sid) => [sid, this.byId.get(sid)?.preferences]),
-    );
+    const previous = new Map(touched.map((sid) => [sid, this.byId.get(sid)]));
     const quiet = !machine && preferences.pin_before === undefined;
     if (quiet) this.#savedAt.set(id, Date.now());
     this.problem = '';
@@ -403,7 +533,9 @@ class Sessions {
     } catch (error) {
       this.#update(id, (session) => {
         const old = previous.get(session.id);
-        return old ? { ...session, preferences: old } : session;
+        return old && old.configuration_etag === session.configuration_etag
+          ? { ...session, preferences: old.preferences }
+          : session;
       });
       this.problem = error instanceof Error ? error.message : 'could not save';
       return this.problem;
@@ -411,9 +543,40 @@ class Sessions {
   }
 
   /** Reads the list again shortly, once for a burst of changes. */
-  #later(ms = 150) {
-    clearTimeout(this.#soon);
-    this.#soon = setTimeout(() => this.refresh(), ms);
+  #later(delay = 150) {
+    if (this.#soon && this.#soon.delay <= delay) return;
+    clearTimeout(this.#soon?.timer);
+    const timer = setTimeout(() => {
+      this.#soon = undefined;
+      // Restarting a slow read on every invalidation can starve the list.
+      if (this.#inflight && pairedTransport()) this.#again = true;
+      else void this.refresh();
+    }, delay);
+    this.#soon = { timer, delay };
+  }
+
+  #activity(current: Session, data: Activity | Session): Session {
+    const { cursor, status, activity, current_progress } = data;
+    if (cursor && current.cursor) {
+      if (cursor.generation !== current.cursor.generation) {
+        const { machine } = sessionTarget(current.id);
+        if (machine) this.mesh.peers.get(machine)?.later();
+        else this.#later();
+        return current;
+      }
+      if (cursor.sequence <= current.cursor.sequence) return current;
+    }
+    const next: Session = {
+      ...current,
+      cursor: cursor ?? current.cursor,
+      current_progress: current_progress ?? current.current_progress,
+      status: status ?? current.status,
+      activity: activity ?? current.activity,
+    };
+    // A kernel start also updates observed_at. Only a turn moves the session.
+    if (busy(current) || busy(next))
+      next.activity_at = activity?.observed_at ?? current.activity_at;
+    return next;
   }
 
   #apply(events: CollectionEvent[], machine = '') {
@@ -424,22 +587,24 @@ class Sessions {
     let agents = sessionRecords.agents;
     for (const event of events) {
       if (event.type === 'activity') {
-        const { status, activity } = event.data;
         const id = sessionKey(machine, event.data.session_id);
+        if (!machine && this.#inflight) {
+          const pending = this.#duringRead.get(id);
+          if (newer(pending, event.data)) continue;
+          if (pending || this.#duringRead.size < BUFFERED_SESSIONS)
+            this.#duringRead.set(id, event.data);
+          else this.#again = true;
+        }
         const at = patched.findIndex((session) => session.id === id);
         const current = at < 0 ? agents.get(id) : patched[at];
         if (!current) continue;
-        const next: Session = {
-          ...current,
-          status: status ?? current.status,
-          activity: activity ?? current.activity,
-        };
-        // `observed_at` is when the session last said anything, a kernel
-        // starting for a window that opened it too; only a turn in hand moves
-        // the session, as the daemon's own `activity_at` counts it.
-        if (busy(current) || busy(next))
-          next.activity_at = activity?.observed_at ?? current.activity_at;
-        notifications.changed(current, next);
+        const cached = this.#cacheOnly.delete(id);
+        const next = this.#activity(
+          cached ? { ...current, cursor: null } : current,
+          event.data,
+        );
+        if (next === current) continue;
+        if (!cached) notifications.changed(current, next);
         if (at < 0) agents = new Map(agents).set(id, next);
         else
           patched = patched.map((session, index) =>

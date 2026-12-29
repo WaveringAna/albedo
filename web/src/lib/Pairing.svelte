@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onMount, type Snippet } from 'svelte';
   import {
+    flushWorkspace,
+    forgetWorkspace,
+    openWorkspace,
+  } from './workspace/cache';
+  import {
     browserGrantName,
     carriedInvitation,
     carryInvitation,
@@ -272,8 +277,14 @@
     const next = new IrohTransport(signer, (update) => {
       linkState = update;
       readVersion(update);
-      if (update === 'connected') hasConnected = true;
-      if (update === 'revoked' || update === 'invalid-pairing') disconnect();
+      if (update === 'connected') {
+        openWorkspace(signer, storageKey);
+        hasConnected = true;
+      }
+      if (update === 'revoked' || update === 'invalid-pairing') {
+        forgetWorkspace();
+        disconnect();
+      }
       if (update === 'revoked') {
         // The computer no longer accepts this key, so nothing is left to
         // disconnect. Forget it and keep this screen up to explain. A key this
@@ -308,6 +319,7 @@
     signer: string,
     pairedTarget?: InvitationTarget,
   ) {
+    forgetWorkspace();
     localStorage.setItem(storageKey, signer);
     localStorage.removeItem(pendingKey);
     prepared = undefined;
@@ -417,11 +429,13 @@
     }
     window.addEventListener('hashchange', reviewHash);
     window.addEventListener('storage', changed);
+    window.addEventListener('pagehide', flushWorkspace);
     window.addEventListener('pagehide', disconnect);
     window.addEventListener('pageshow', shown);
     return () => {
       window.removeEventListener('hashchange', reviewHash);
       window.removeEventListener('storage', changed);
+      window.removeEventListener('pagehide', flushWorkspace);
       window.removeEventListener('pagehide', disconnect);
       window.removeEventListener('pageshow', shown);
       disconnect();

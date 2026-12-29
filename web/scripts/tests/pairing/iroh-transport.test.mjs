@@ -5,8 +5,28 @@ import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { createApiHome } from '../../../src/lib/api/transport.ts';
-import { pairedDirectory } from '../../../src/lib/pairing/pairing-key.ts';
 import { check, fc } from '../../property.mjs';
+
+const moduleURL = (code) =>
+  `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+const strip = async (file) =>
+  stripTypeScriptTypes(
+    await readFile(
+      new URL(`../../../src/lib/${file}`, import.meta.url),
+      'utf8',
+    ),
+    { mode: 'transform' },
+  );
+const { pairedDirectory } = await import(
+  moduleURL(
+    (await strip('pairing/pairing-key.ts')).replace(
+      "'../workspace/cache'",
+      JSON.stringify(
+        import.meta.resolve('../../../src/lib/workspace/cache.ts'),
+      ),
+    ),
+  )
+);
 
 const source = stripTypeScriptTypes(
   await readFile(
@@ -272,16 +292,6 @@ test('a request body is sent where Request has no body property', async (t) => {
 test('a staged move settles over its own connection', async () => {
   globalThis.window = new EventTarget();
   globalThis.location = new URL('https://site.test');
-  const moduleURL = (code) =>
-    `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
-  const strip = async (file) =>
-    stripTypeScriptTypes(
-      await readFile(
-        new URL(`../../../src/lib/${file}`, import.meta.url),
-        'utf8',
-      ),
-      { mode: 'transform' },
-    );
   const transportURL = moduleURL(`
     export const apiFetch = () => { throw new Error('sent over the page'); };
     export * from ${JSON.stringify(import.meta.resolve('../../../src/lib/api/transport.ts'))};

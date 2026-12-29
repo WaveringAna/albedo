@@ -1,7 +1,8 @@
 import type { components } from '../api.gen';
+import { forgetWorkspace } from '../workspace/cache';
 
-// IndexedDB structured-clones the non-extractable key. Web Storage holds only
-// public signer IDs and pending invitation metadata.
+// IndexedDB structured-clones the non-extractable key. The pairing records in
+// Web Storage hold only public signer IDs and pending invitation metadata.
 type Signer = {
   host: string;
   key: CryptoKey;
@@ -201,6 +202,7 @@ export async function forgetPairing(
 ) {
   await navigator.locks.request(pairingKey, async () => {
     if (localStorage.getItem(pairingKey) === expected) {
+      forgetWorkspace();
       await retainSigners(null);
       localStorage.removeItem(pairingKey);
       localStorage.removeItem(pendingPairingKey);

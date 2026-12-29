@@ -308,6 +308,15 @@ class Boards {
       .map((window) => window.data.sessionId);
   }
 
+  /** Panels can stay open after their chat window closes. */
+  referencedSessionIds() {
+    const ids = new Set<string>();
+    for (const tab of this.tabs)
+      for (const { data } of this.#get(tab.id).list)
+        if ('sessionId' in data && data.sessionId) ids.add(data.sessionId);
+    return ids;
+  }
+
   hasSession(id: string) {
     return !!this.#sessionBoard(id);
   }

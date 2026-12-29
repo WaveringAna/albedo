@@ -117,6 +117,36 @@ export const wrappedCommand: Command = {
   delivery: 'input',
 };
 
+/** Autocomplete and submission share one read per chat. A failed read can be retried. */
+export function commandLoader(
+  sessionId: string,
+  signal: AbortSignal,
+  receive: (commands: Command[]) => void,
+  fail: (error: unknown) => void,
+) {
+  let pending: Promise<boolean> | undefined;
+  let loaded = false;
+  return (refresh = false) => {
+    if (signal.aborted) return false;
+    if (pending) return pending;
+    if (loaded && !refresh) return true;
+    loaded = false;
+    pending = catalogue(sessionId, signal)
+      .then((commands) => {
+        if (signal.aborted) return false;
+        receive(commands);
+        loaded = true;
+        return true;
+      })
+      .catch((error) => {
+        if (!signal.aborted) fail(error);
+        return false;
+      })
+      .finally(() => (pending = undefined));
+    return pending;
+  };
+}
+
 /** Human commands from the loaded composition, or native declarations before its first load. */
 export async function catalogue(
   sessionId: string,
@@ -162,6 +192,13 @@ export async function catalogue(
     }));
 }
 
+const commandLine = /^(\/[\w:.-]+)(?:\s+([\s\S]*))?$/;
+
+/** A path like /tmp/file can go straight to the transcript. */
+export function mayBeCommand(line: string): boolean {
+  return commandLine.test(line.trim());
+}
+
 /**
  * The command a typed line means, and the text after its name. One name may
  * be both a read and a change (`/model` shows the model, `/model x` sets it):
@@ -171,7 +208,7 @@ export function parse(
   commands: Command[],
   line: string,
 ): { command: Command; rest: string } | null {
-  const match = /^(\/[\w:.-]+)(?:\s+([\s\S]*))?$/.exec(line.trim());
+  const match = commandLine.exec(line.trim());
   if (!match) return null;
   const candidates = commands.filter(
     (command) => command.slash_name === match[1],

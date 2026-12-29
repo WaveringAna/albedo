@@ -14,7 +14,7 @@
     modelName,
     profileOverride,
   } from '../ui/modelEffort';
-  import { sessionTarget } from '../api/transport';
+  import { pairedTransport, sessionTarget } from '../api/transport';
   import { prefs } from '../ui/prefs.svelte';
   import { uiSettingsFor } from '../settings/ui-settings.svelte';
   import { settingsRevisions } from '../settings/revisions.svelte';
@@ -179,13 +179,20 @@
     const revision = tierRevision;
     if (!sessionId || !savedModel) return;
     const controller = new AbortController();
-    sessionTier(sessionId, controller.signal)
-      .then((value) => {
-        if (controller.signal.aborted) return;
-        tierState = { revision, value };
-      })
-      .catch(() => {});
-    return () => controller.abort();
+    const read = () =>
+      void sessionTier(sessionId, controller.signal)
+        .then((value) => {
+          if (controller.signal.aborted) return;
+          tierState = { revision, value };
+        })
+        .catch(() => {});
+    const timer =
+      pairedTransport() && !inline ? setTimeout(read, 1000) : undefined;
+    if (timer === undefined) read();
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   });
 
   const tierSupport = $derived(

@@ -654,6 +654,32 @@ position and for older pages. A partial turn, unread boundary before the preview
 or visible top edge triggers an earlier page. A failed earlier read leaves the
 current text visible and offers a retry.
 
+On a paired reload the [workspace cache](../web/src/lib/workspace/cache.ts) can
+supply the first frame instead. `Pairing` opens it only after the primary
+accepts the signer and drops it on replacement, removal or a refused grant.
+Connecting to a linked home alone does not unlock the primary cache. Linked
+sessions neither save a tail here nor resume from a primary cursor. The single
+`albedo.workspace.v1` localStorage record belongs to the public signer ID. It
+holds up to 24 filtered summaries and 24 transcript tails. Each tail keeps up to
+32 entries and 64 Ki characters, never part of a shared position. A 24-hour
+freshness check and a 512 Ki character limit bound reuse. Blocked or full
+storage must not prevent an ordinary open. The cache excludes shell receipts,
+expanded tool bodies, attachment bytes and live output.
+
+The transcript checks for changes after the saved position. If the daemon is
+behind or the gap exceeds one preview page, it reads the newest page instead.
+Only an idle reset matching that position can seed a session follow. Never
+resume from a collection cursor. The daemon resets a stale generation or an
+evicted cursor. On a cache hit the 500 ms priority window covers replay and
+input. Visible folded steps load referenced traces, leaving arguments and
+results for expansion.
+
+The paired list waits for the first collection reset or the polling deadline. A
+collapsed desktop rail reads 16 recent matches, pins and missing open sessions.
+Browsing the list requests a full page. A paired composer reads its command
+catalogue on autocomplete, an unresolved command or an idle empty chat that can
+offer `/recent-work`. A failed lookup keeps the draft.
+
 #### Response compression with zstd
 
 Paired requests negotiate compression on every path. `IrohClient::request` in

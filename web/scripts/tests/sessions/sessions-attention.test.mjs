@@ -4,10 +4,11 @@ import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { compileModule } from 'svelte/compiler';
-import { flush } from 'svelte/internal/client';
+import { flush, get, set, state } from 'svelte/internal/client';
 
+let nextModule = 0;
 const moduleURL = (code) =>
-  `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  `data:text/javascript;base64,${Buffer.from(code).toString('base64')}#${++nextModule}`;
 // Node's default SvelteMap is a plain Map. Exercise the browser's invalidation.
 const imports = new Map([
   [
@@ -53,7 +54,7 @@ const session = (id, parent_id = null) => ({
   preferences: { pinned: false, archived: false },
 });
 
-test('inactive-board children and older roots stay observed without mounted chat streams', async (t) => {
+async function browser(t, paired = false) {
   const root = session('root');
   const child = session('child', root.id);
   const older = session('older');
@@ -123,10 +124,11 @@ test('inactive-board children and older roots stay observed without mounted chat
     board: null,
     sessionIds: (id) => (id === 'background' ? ['child', 'older'] : []),
     hasSession: (id) => ['child', 'older'].includes(id),
+    referencedSessionIds: () => new Set(['child', 'older']),
   };
   install('__sessionAttention', {
     boards,
-    roots: () => [records.get('root')],
+    list: async () => ({ items: [records.get('root')], next: null }),
     read: async (id) => {
       reads.push(id);
       return records.get(id);
@@ -139,10 +141,20 @@ test('inactive-board children and older roots stay observed without mounted chat
     export class ApiError extends Error {
       constructor(status) { super(String(status)); this.status = status; }
     }
-    export const listSessions = async () => ({ items: globalThis.__sessionAttention.roots(), next: null });
+    export const listSessions = (...args) => globalThis.__sessionAttention.list(...args);
     export const getSession = (id) => globalThis.__sessionAttention.read(id);
     export const listGlobalExtensions = async () => [];
     export const configureSession = (...args) => globalThis.__sessionAttention.save(...args);
+  `),
+  );
+  imports.set(
+    'workspace/cache',
+    moduleURL(`
+    export function forgetWorkspace() {}
+    export const workspaceSessionLimit = 24;
+    export const readSummaries = () => globalThis.__sessionAttention.cache;
+    export const writeSummaries = (_, value) => { globalThis.__sessionAttention.cache = value; };
+    export const evictSession = (id) => { globalThis.__sessionAttention.evicted = id; };
   `),
   );
   imports.set(
@@ -162,7 +174,9 @@ test('inactive-board children and older roots stay observed without mounted chat
   imports.set('tiles/tree', moduleURL('export const paneTrail = () => null;'));
   imports.set(
     'ui/prefs.svelte',
-    moduleURL("export const prefs = { sessionFilter: '' };"),
+    moduleURL(
+      "export const prefs = { sessionFilter: '-is:children -is:empty' };",
+    ),
   );
   const { sessionRecords } = await load('transcript/session-records.svelte.ts');
   await load('api/session-filter.ts');
@@ -170,7 +184,8 @@ test('inactive-board children and older roots stay observed without mounted chat
   await load('transcript/live.svelte.ts');
   await load('sessions/attention.ts');
   const { notifications } = await load('sessions/notifications.svelte.ts');
-  await load('api/transport.ts');
+  const transport = await load('api/transport.ts');
+  if (paired) transport.installApiTransport({ socket: () => new WebSocket() });
   await load('api/stream.ts');
   await load('pairing/pairing-key.ts');
   imports.set(
@@ -183,18 +198,18 @@ test('inactive-board children and older roots stay observed without mounted chat
     await new Promise((resolve) => setImmediate(resolve));
     flush();
   };
-  sessions.start();
+  const browse = state(false);
+  const api = globalThis.__sessionAttention;
+  api.cache = {
+    list: [session('cached')],
+    agents: [
+      { ...child, activity: { latest_answer: { message_id: 'before' } } },
+    ],
+  };
+  sessions.start(() => get(browse));
   await settle();
   socket.readyState = WebSocket.OPEN;
   socket.onopen();
-  assert.deepEqual(reads.sort(), ['child', 'older']);
-  assert.equal(document.title, 'albedo', 'loading old answers is not unread');
-  assert.deepEqual(
-    sessions.list.map((s) => s.id),
-    ['root'],
-    'children stay out of the sidebar',
-  );
-
   const subscription = sent.find((message) => message.type === 'sessions');
   assert.equal(
     subscription.scope,
@@ -221,6 +236,53 @@ test('inactive-board children and older roots stay observed without mounted chat
       },
     },
   });
+  const tick = async (delay) => {
+    const [id, timer] = [...timers].find(([, timer]) => timer.delay === delay);
+    timers.delete(id);
+    timer.fn();
+    await settle();
+  };
+  return {
+    api,
+    sessions,
+    sessionRecords,
+    notifications,
+    boards,
+    records,
+    reads,
+    sent,
+    emit,
+    activity,
+    tick,
+    listeners,
+    browse,
+    settle,
+  };
+}
+
+test('inactive-board children and older roots stay observed without mounted chat streams', async (t) => {
+  const {
+    sessions,
+    sessionRecords,
+    notifications,
+    boards,
+    records,
+    reads,
+    sent,
+    emit,
+    activity,
+    tick,
+    listeners,
+  } = await browser(t);
+  const child = records.get('child');
+  const root = records.get('root');
+  assert.deepEqual(reads.sort(), ['child', 'older']);
+  assert.equal(document.title, 'albedo', 'loading old answers is not unread');
+  assert.deepEqual(
+    sessions.list.map((s) => s.id),
+    ['root'],
+    'children stay out of the sidebar',
+  );
   emit([
     activity('child', 'generating', 'old'),
     activity('child', 'idle', 'new'),
@@ -267,10 +329,7 @@ test('inactive-board children and older roots stay observed without mounted chat
     activity: { latest_answer: { message_id: 'after-drop' } },
   });
   emit([{ type: 'reset', data: { reason: 'initial' } }]);
-  const [timerId, timer] = [...timers].find(([, timer]) => timer.delay === 150);
-  timers.delete(timerId);
-  timer.fn();
-  await settle();
+  await tick(150);
   assert.ok(
     notifications.unread.has('child'),
     'a reconnect read recovers a missed completion',
@@ -343,3 +402,202 @@ test('inactive-board children and older roots stay observed without mounted chat
     },
   );
 });
+
+test('a paired board seeds cached records then reads once at reset and expands on demand', async (t) => {
+  const {
+    api,
+    sessions,
+    notifications,
+    reads,
+    emit,
+    tick,
+    browse,
+    settle,
+    activity,
+  } = await browser(t, true);
+  assert.equal(sessions.loaded, false);
+  assert.equal(sessions.list[0].id, 'cached');
+  assert.ok(sessions.byId.has('child'));
+  assert.deepEqual(reads, []);
+  const pages = [];
+  const pin = session('pinned');
+  pin.preferences.pinned = true;
+  const rows = Array.from({ length: 40 }, (_, i) => session(`recent-${i}`));
+  const cursor = (sequence) => ({ generation: 'live', sequence });
+  rows[0].cursor = cursor(1);
+  api.list = async (_, { filter, limit }) => {
+    if (filter.pinned) return { items: [pin], next: null };
+    const { promise, resolve } = Promise.withResolvers();
+    pages.push({
+      limit,
+      resolve: () =>
+        resolve({ items: rows.slice(0, limit), next: limit ? 'more' : null }),
+    });
+    return promise;
+  };
+  emit([
+    { type: 'ready', data: {} },
+    { type: 'reset', data: { reason: 'initial' } },
+  ]);
+  await tick(0);
+  assert.equal(pages.length, 1);
+  assert.ok(pages[0].limit < rows.length);
+  pages[0].resolve();
+  await settle();
+  assert.equal(sessions.loaded, true);
+  assert.deepEqual(sessions.pins, [pin]);
+  assert.deepEqual(reads.sort(), ['child', 'older']);
+  assert.equal(
+    notifications.unread.size,
+    0,
+    'old cached answers are not a live baseline',
+  );
+  assert.equal(sessions.byId.has('cached'), false);
+
+  set(browse, true);
+  flush();
+  await tick(0);
+  const event = activity(rows[0].id, 'generating', 'old');
+  event.data.cursor = cursor(2);
+  const stale = activity(rows[0].id, 'idle', 'old');
+  stale.data.cursor = cursor(1);
+  emit([
+    event,
+    stale,
+    { type: 'invalidate', data: { session_ids: ['child'] } },
+  ]);
+  await tick(150);
+  assert.equal(pages.length, 2, 'an invalidation does not restart a slow read');
+  pages[1].resolve();
+  await settle();
+  assert.ok(sessions.byId.has('recent-39'));
+  assert.equal(sessions.byId.get(rows[0].id).status.phase, 'generating');
+  assert.ok(api.cache.agents.length + api.cache.list.length <= 24);
+  assert.ok(api.cache.list.some((s) => s.id === pin.id));
+
+  set(browse, false);
+  flush();
+  await tick(0);
+  assert.equal(pages[2].limit, pages[0].limit, 'catch-up uses current demand');
+  const { ApiError } = await import(imports.get('api'));
+  api.read = async (id) => {
+    throw new ApiError(id === 'older' ? 404 : 503);
+  };
+  pages[2].resolve();
+  await settle();
+  assert.equal(sessions.byId.get(rows[0].id).status.phase, 'generating');
+  assert.equal(api.evicted, 'older');
+  assert.ok(!sessions.byId.has('older'));
+  assert.ok(sessions.byId.has('child'));
+  assert.equal(
+    api.cache.agents.length,
+    0,
+    'a failed read cannot renew a cache entry',
+  );
+});
+
+test('a peer list arriving first neither starts primary reads nor supplies its cache', async (t) => {
+  const {
+    api,
+    sessions,
+    sessionRecords,
+    reads,
+    records,
+    boards,
+    tick,
+    settle,
+  } = await browser(t, true);
+  const machine = 'b'.repeat(64);
+  const peer = session(`${machine}~child`);
+  records.set(peer.id, peer);
+  boards.referencedSessionIds = () => new Set(['child', 'older', peer.id]);
+  sessionRecords.remote.set(machine, [peer]);
+  await settle();
+  assert.equal(sessions.loaded, true);
+  assert.deepEqual(reads, []);
+  await tick(4000);
+  assert.deepEqual(reads.sort(), ['child', 'older']);
+  assert.equal(sessions.byId.get(peer.id), peer);
+  assert.equal(sessions.byId.get('child'), records.get('child'));
+  assert.deepEqual(api.cache.agents.map((s) => s.id).sort(), [
+    'child',
+    'older',
+  ]);
+  assert.deepEqual(
+    api.cache.list.map((s) => s.id),
+    ['root'],
+  );
+});
+
+test('a paired board polls if the first follow stalls and recovers a hidden completion at reset', async (t) => {
+  const { sessions, tick, emit, records, listeners, notifications } =
+    await browser(t, true);
+  await tick(4000);
+  assert.equal(sessions.loaded, true);
+  records.set('child', {
+    ...records.get('child'),
+    activity: { latest_answer: { message_id: 'while disconnected' } },
+  });
+  emit([
+    { type: 'ready', data: {} },
+    { type: 'reset', data: {} },
+  ]);
+  document.hidden = true;
+  for (const fn of listeners.get('visibilitychange')) fn();
+  await tick(0);
+  assert.ok(notifications.unread.has('child'));
+});
+
+test('late family and open results keep the live cursor and cannot finish a newer turn', async (t) => {
+  const { sessions, emit, activity, notifications, records } = await browser(t);
+  const cursor = (sequence) => ({ generation: 'actor', sequence });
+  const running = activity('child', 'generating', 'old');
+  running.data.cursor = cursor(6);
+  emit([running]);
+  const stale = { ...records.get('child'), cursor: cursor(5) };
+  sessions.refreshAgents([{ ...stale, name: 'family' }]);
+  assert.equal(notifications.unread.size, 0);
+  assert.equal(sessions.byId.get('child').name, 'family');
+  assert.equal(sessions.byId.get('child').status.phase, 'generating');
+  sessions.adopt({ ...stale, name: 'opened' });
+  assert.equal(sessions.byId.get('child').name, 'opened');
+  assert.deepEqual(sessions.byId.get('child').cursor, cursor(6));
+  assert.equal(sessions.byId.get('child').status.phase, 'generating');
+  sessions.refreshAgents([{ ...stale, cursor: cursor(7) }]);
+  assert.ok(notifications.unread.has('child'));
+});
+
+for (const source of ['retry', 'activity', 'family']) {
+  test(`after a failed child read its first ${source} sets a baseline, not an unread`, async (t) => {
+    const { sessions, api, emit, tick, activity, notifications, records } =
+      await browser(t, true);
+    const { ApiError } = await import(imports.get('api'));
+    const read = api.read;
+    api.read = async (id) => {
+      if (id === 'child') throw new ApiError(503);
+      return read(id);
+    };
+    emit([
+      { type: 'ready', data: {} },
+      { type: 'reset', data: {} },
+    ]);
+    await tick(0);
+    assert.ok(sessions.loaded);
+    assert.equal(
+      sessions.byId.get('child').activity.latest_answer.message_id,
+      'before',
+    );
+    api.read = read;
+    if (source === 'retry') await sessions.refresh();
+    else if (source === 'family')
+      sessions.refreshAgents([records.get('child')]);
+    else emit([activity('child', 'idle', 'old')]);
+    assert.equal(
+      sessions.byId.get('child').activity.latest_answer.message_id,
+      'old',
+    );
+    assert.equal(notifications.unread.size, 0);
+    emit([activity('child', 'idle', 'new')]);
+    assert.ok(notifications.unread.has('child'));
+  });
+}

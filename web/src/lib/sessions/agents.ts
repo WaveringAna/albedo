@@ -4,6 +4,7 @@ import { busy } from '../transcript/live.svelte';
 import type { IconName } from '../ui/foundation/icons';
 import type { SessionState } from './overview';
 import { sessions } from './sessions.svelte';
+import { pairedTransport } from '../api/transport';
 import { doing } from './triage';
 
 // The agents a session started (robot-docs/agent-sessions.md). A family is read whole
@@ -34,12 +35,20 @@ function start(id: string, read: Read): Watch {
   let timer: ReturnType<typeof setTimeout>;
   let reading = false;
   let again = false;
+  let scheduled = false;
   const abort = new AbortController();
   const watch: Watch = {
     listeners: new Set(),
     last: null,
     signature: '',
-    poke: () => tick(),
+    poke: () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => {
+        scheduled = false;
+        if (!abort.signal.aborted) void tick();
+      });
+    },
     stop: () => {},
   };
 
@@ -79,14 +88,22 @@ function start(id: string, read: Read): Watch {
   };
 
   // A tab coming back reads the family now rather than after the long wait.
-  const shown = () => !document.hidden && tick();
+  const shown = () => !document.hidden && watch.poke();
   document.addEventListener('visibilitychange', shown);
   watch.stop = () => {
     clearTimeout(timer);
     abort.abort();
     document.removeEventListener('visibilitychange', shown);
   };
-  tick();
+  if (pairedTransport()) {
+    // Starting the chat and its agent button also request a read. One
+    // pending refresh serves all of them while the chat restores its text.
+    scheduled = true;
+    timer = setTimeout(() => {
+      scheduled = false;
+      void tick();
+    }, 1250);
+  } else watch.poke();
   return watch;
 }
 

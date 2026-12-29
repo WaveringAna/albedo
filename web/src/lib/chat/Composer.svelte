@@ -1,7 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack, type Snippet } from 'svelte';
   import { MediaQuery } from 'svelte/reactivity';
-  import { parse, suggest, type Command } from '../runtime/commands';
+  import {
+    mayBeCommand,
+    parse,
+    suggest,
+    type Command,
+  } from '../runtime/commands';
   import { skillMentionAt } from './skill-mentions';
   import {
     ACCEPTED,
@@ -69,8 +74,8 @@
     /** The session's slash commands; a line starting with one runs it instead of sending. */
     commands?: Command[];
     oncommand?: (command: Command, rest: string) => void;
-    /** Refresh when autocomplete opens or a slash draft regains focus. */
-    oncommands?: () => void;
+    /** Refresh on autocomplete or focus. Submission waits for a successful read. */
+    oncommands?: (refresh?: boolean) => boolean | Promise<boolean>;
     placeholder?: string;
     /** How many notes go with the next message besides the draft; with any, an empty draft can be sent. */
     attached?: number;
@@ -123,6 +128,7 @@
   let notice = $state(initialDraft.notice);
   let reading = $state(initialDraft.reading);
   let mounted = true;
+  let checking = $state<symbol>();
   onDestroy(() => {
     mounted = false;
     clearTimeout(hoverTimer);
@@ -141,6 +147,7 @@
     return untrack(() =>
       source.subscribe(() => {
         if (!mounted) return;
+        checking = undefined;
         if (text !== source.text) {
           text = source.text;
           renderToDom(text, false);
@@ -171,7 +178,9 @@
   const feedback = $derived(
     reading
       ? 'picking up your files…'
-      : [...new Set([held, notice].filter(Boolean))].join(' · '),
+      : checking
+        ? 'loading commands…'
+        : [...new Set([held, notice].filter(Boolean))].join(' · '),
   );
   // While the name is being typed, the commands it could be.
   let caret = $state(initialDraft.text.length);
@@ -202,7 +211,8 @@
       : [],
   );
   $effect(() => {
-    if (completing) oncommands?.();
+    if (readOnly) checking = undefined;
+    else if (completing) oncommands?.(true);
   });
   let highlighted = $state(0);
   $effect(() => {
@@ -451,8 +461,36 @@
     setText(next, true);
   }
 
-  function send() {
+  async function send(enter = false) {
+    if (readOnly || checking) return;
     const destination = draft;
+    let parsed = oncommand ? parse(commands, text) : null;
+    // A paste can skip autocomplete. Never classify an unresolved slash as
+    // prose, or complete it from the client-only menu, during a slow read.
+    if (
+      !parsed &&
+      !editing &&
+      oncommands &&
+      ((enter && completing && (mention || text === '/')) ||
+        (!attachmentCount && mayBeCommand(text)))
+    ) {
+      const result = oncommands();
+      if (result !== true) {
+        const attempt = Symbol();
+        checking = attempt;
+        const loaded = await result;
+        if (!mounted || checking !== attempt) return;
+        checking = undefined;
+        if (!loaded || readOnly) return;
+        parsed = parse(commands, text);
+      }
+    }
+    const choice = enter && menu[highlighted];
+    if (choice) {
+      const typed = mention ? text.slice(mention.start, mention.end) : text;
+      if (commandLabel(choice) !== typed) return complete(choice);
+    }
+
     // Checked again here, not only on the button: Enter and programmatic
     // submits reach this handler, and nothing below may clear an unsendable draft.
     if (!ready || destination.reading || destination.problem) return;
@@ -485,7 +523,6 @@
         });
       return;
     }
-    const parsed = oncommand ? parse(commands, text) : null;
     if (parsed?.command.id === 'web:btw' && attachmentCount) {
       destination.notice =
         'side questions use this conversation. remove attached images and files first.';
@@ -641,11 +678,12 @@
 
   function keydown(event: KeyboardEvent) {
     if (readOnly) return;
+    if (event.key === 'Escape' && checking) {
+      event.preventDefault();
+      checking = undefined;
+      return;
+    }
     if (menu.length) {
-      const exact = mention
-        ? commandLabel(menu[highlighted]) ===
-          text.slice(mention.start, mention.end)
-        : menu[highlighted]?.slash_name === text;
       if (
         (event.key === 'ArrowDown' || event.key === 'ArrowUp') &&
         !event.altKey
@@ -656,10 +694,7 @@
           menu.length;
         return;
       }
-      if (
-        event.key === 'Tab' ||
-        (event.key === 'Enter' && !event.shiftKey && !exact)
-      ) {
+      if (event.key === 'Tab') {
         event.preventDefault();
         complete(menu[highlighted]);
         return;
@@ -699,7 +734,7 @@
     }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
-      send();
+      void send(true);
       return;
     }
     if (event.key === 'Enter' && event.shiftKey && !event.isComposing) {
@@ -863,7 +898,7 @@
     event.preventDefault();
     // A session tool's button inside the form (agents, jobs, the agent's browser) must not send or stop.
     if (event.submitter && event.submitter !== sendButton) return;
-    send();
+    void send();
   }}
   use:fileDrops
 >
@@ -1017,7 +1052,7 @@
     oninput={onInput}
     onfocus={() => {
       composing = true;
-      if (completing) oncommands?.();
+      if (completing) oncommands?.(true);
     }}
     onkeydown={keydown}
     onpaste={paste}

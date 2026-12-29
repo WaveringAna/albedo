@@ -187,14 +187,15 @@
       .catch(() => {});
   }
 
+  const usedModel = $derived(usage?.model);
+  const config = $derived(session.configuration_etag);
   $effect(() => {
-    const usedModel = usage?.model ?? shownModel;
-    if (!usage?.model && !shown && !inline) return;
+    if (!usedModel && !shown && !inline) return;
     void working;
-    const key = `${sessionId}:${usedModel ?? ''}:${session.configuration_etag}`;
+    const key = `${sessionId}:${usedModel ?? shownModel ?? ''}:${config}`;
     if (contextKey === key && untrack(() => summary?.state) === 'ready') return;
     const controller = new AbortController();
-    refreshContext(controller.signal);
+    untrack(() => refreshContext(controller.signal));
     return () => controller.abort();
   });
 

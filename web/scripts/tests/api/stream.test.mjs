@@ -203,12 +203,24 @@ test('the same session id on two machines has separate follows and recovery', as
     );
   const remote = api.sessionKey(id, 'shared');
   t.after(stop('shared'));
-  t.after(stop(remote));
+  t.after(
+    follow(
+      remote,
+      () => got.push(remote),
+      () => {},
+      {
+        generation: 'a'.repeat(22),
+        cursor: 7,
+        position: 4,
+      },
+    ),
+  );
   const [local, peer] = sockets;
   local.open();
   peer.open();
   assert.equal(peer.url, `ws://localhost/api/mesh/homes/${id}/events`);
   assert.equal(peer.sent[0].session_id, 'shared');
+  assert.ok(!('after_seq' in peer.sent[0]));
   peer.receive({
     key: peer.sent[0].key,
     batch: { generation: 'g', cursor: 3, events: [] },
@@ -457,4 +469,62 @@ test('a reset accepts nullable event data', async (t) => {
       events: [progress],
     },
   ]);
+});
+
+test('a restored idle watch installs its baseline before asking for replay', async (t) => {
+  const { follow, sockets, idleWatch } = await browser(t, 'cached');
+  const snapshot = { status: { phase: 'idle' }, history: { high_water: 42 } };
+  const batch = {
+    kind: 'reset',
+    generation: 'abcdefghijklmnopqrstuv',
+    cursor: 7,
+    events: [],
+    snapshot,
+  };
+  assert.equal(
+    idleWatch({ ...batch, events: [{ type: 'status' }] }),
+    undefined,
+  );
+  for (const extra of [
+    { active_output: [{}] },
+    { side_question: {} },
+    { shell_commands: [{}] },
+    { status: { phase: 'generating' } },
+  ])
+    assert.equal(
+      idleWatch({ ...batch, snapshot: { ...snapshot, ...extra } }),
+      undefined,
+    );
+  const seen = [];
+  const stop = follow(
+    'chat',
+    (b) => seen.push(b),
+    () => {},
+    idleWatch(batch),
+  );
+  t.after(stop);
+  assert.equal(seen[0].snapshot.history.high_water, 42);
+  const [socket] = sockets;
+  socket.open();
+  const sent = socket.sent.at(-1);
+  assert.equal(sent.after_generation, batch.generation);
+  assert.equal(sent.after_seq, 7);
+  socket.receive({
+    key: sent.key,
+    batch: {
+      generation: 'new',
+      cursor: 0,
+      events: [{ type: 'reset', data: {} }],
+      snapshot: { history: { high_water: 2 } },
+    },
+  });
+  assert.equal(seen.at(-1).snapshot.history.high_water, 2);
+  const stopBad = follow(
+    'other',
+    () => assert.fail('installed bad snapshot'),
+    () => {},
+    { ...idleWatch(batch), cursor: -1 },
+  );
+  t.after(stopBad);
+  assert.ok(!('after_seq' in socket.sent.at(-1)));
 });

@@ -36,7 +36,7 @@ const reviewSource = stripTypeScriptTypes(
     `from ${JSON.stringify(stub({ readHistory: '() => { throw new Error("unused"); }' }))}`,
   )
   .replace(
-    /from '\.\/transcript\.svelte'/,
+    /from '\.\.\/workspace\/content'/,
     `from ${JSON.stringify(stub({ hydrateAll: '() => { throw new Error("unused"); }' }))}`,
   );
 const reviewURL = moduleURL(reviewSource);

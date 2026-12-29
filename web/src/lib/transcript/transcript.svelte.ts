@@ -4,7 +4,6 @@ import {
   editInput,
   getShellCommand,
   holdInput,
-  readContentBatch,
   readHistory,
   readQueue,
   releaseInput,
@@ -25,6 +24,8 @@ import {
   type ShellCommand,
 } from '../api';
 import { oneLine, type Trace } from './burst';
+import { hydrateAll, storedRef } from '../workspace/content';
+import { evictSession, readTail, writeTail } from '../workspace/cache';
 import {
   appendLive,
   type Live,
@@ -39,7 +40,12 @@ import {
 } from '../chat/attachments';
 import { Draft, draftOf } from '../chat/drafts';
 import type { Usage } from './context';
-import { follow, type SessionBatch } from '../api/stream';
+import {
+  follow,
+  idleWatch,
+  type IdleWatch,
+  type SessionBatch,
+} from '../api/stream';
 import { sessionKey, sessionTarget } from '../api/transport';
 import type { components } from '../api.gen';
 import { formatGap, outcome, type Mood } from './moods';
@@ -473,12 +479,6 @@ function mergeShell(previous: ShellCommand, next: ShellCommand): ShellCommand {
   return latest.output === output ? latest : { ...latest, output };
 }
 
-function storedRef(part: ContentPart) {
-  return part.kind === 'reference' && !part.reference.field.startsWith('image-')
-    ? part.reference
-    : null;
-}
-
 /** What tool results that just arrived made or displayed, reading the traces their page only referenced. */
 async function surfacedBy(
   entries: HistoryEntry[],
@@ -493,7 +493,10 @@ async function surfacedBy(
     ),
   );
   const traced = new Map(
-    (await hydrateAll(referencing)).map((entry) => [entry.id, entry]),
+    (await hydrateAll(referencing, undefined, true)).map((entry) => [
+      entry.id,
+      entry,
+    ]),
   );
   return {
     made: results.flatMap((entry) =>
@@ -503,96 +506,6 @@ async function surfacedBy(
       displayedIn(entry.id, traceOf(traced.get(entry.id) ?? entry)),
     ),
   };
-}
-
-/** The batch content route takes at most this many selectors a read. */
-const BATCH = 200;
-const contentRoute = /^\/sessions\/([^/]+)\/history\/content\?entries=([^&]+)$/;
-
-/** A reference's session and its `id:field` selector on the batch content route. */
-function contentRef(
-  url: string,
-): { session: string; entryId: string; spec: string } | null {
-  const match = contentRoute.exec(url);
-  if (!match) return null;
-  const spec = decodeURIComponent(match[2]);
-  return { session: match[1], entryId: spec.split(':')[0], spec };
-}
-
-/**
- * A stored JSON field as its part, or as its text when it does not parse (a
- * reference the batch read left out reads as ''): one bad field must not keep
- * the rest of the page from showing.
- */
-function stored(field: string, raw: string): ContentPart {
-  try {
-    const value = JSON.parse(raw);
-    return field === 'trace'
-      ? { kind: 'trace', trace: value }
-      : { kind: 'json', field, value };
-  } catch {
-    return { kind: 'text', text: raw };
-  }
-}
-
-/**
- * Replaces the entries' references with the content they name, in order:
- * every reference is read through the batch content route by `(entry_id, field)`,
- * one walk per session and 200 selectors.
- */
-export async function hydrateAll(
-  entries: HistoryEntry[],
-  signal?: AbortSignal,
-): Promise<HistoryEntry[]> {
-  const bySession = new Map<string, Set<string>>();
-  for (const entry of entries) {
-    for (const part of entry.content) {
-      const ref = storedRef(part);
-      if (!ref) continue;
-      const parsed = contentRef(ref.url);
-      if (!parsed) continue;
-      let specs = bySession.get(parsed.session);
-      if (!specs) {
-        specs = new Set();
-        bySession.set(parsed.session, specs);
-      }
-      specs.add(parsed.spec);
-    }
-  }
-  const loaded = new Map<string, Record<string, string>>();
-  const reads: Promise<void>[] = [];
-  for (const [session, specSet] of bySession) {
-    const specs = [...specSet];
-    for (let start = 0; start < specs.length; start += BATCH) {
-      const chunk = specs.slice(start, start + BATCH);
-      reads.push(
-        readContentBatch(session, chunk, signal).then((fields) => {
-          for (const [entryId, entryFields] of fields) {
-            const key = `${session}:${entryId}`;
-            loaded.set(key, { ...(loaded.get(key) ?? {}), ...entryFields });
-          }
-        }),
-      );
-    }
-  }
-  await Promise.all(reads);
-  return entries.map((entry) => {
-    if (!entry.content.some(storedRef))
-      return { ...entry, content_complete: true };
-    const content = entry.content.map((part): ContentPart => {
-      const ref = storedRef(part);
-      if (!ref) return part;
-      const { url, field } = ref;
-      const parsed = contentRef(url);
-      const raw = parsed
-        ? (loaded.get(`${parsed.session}:${parsed.entryId}`)?.[field] ?? '')
-        : '';
-      return field === 'text'
-        ? { kind: 'text', text: raw }
-        : stored(field, raw);
-    });
-    return { ...entry, content, content_complete: true };
-  });
 }
 
 interface Editing {
@@ -749,8 +662,26 @@ export class Transcript {
     return (this.#opening ??= this.#load(preview));
   }
 
+  restored = false;
+  #idle?: IdleWatch;
+
   async #load(preview: boolean) {
     try {
+      // The initial follow and the visibility catch-up both call poll().
+      // Give them the saved cursor before either can issue a history read.
+      const saved =
+        preview &&
+        !sessionTarget(this.sessionId).machine &&
+        readTail(this.sessionId);
+      if (saved) {
+        this.restored = true;
+        if (saved.watch?.position === saved.entries.at(-1)?.position)
+          this.#idle = saved.watch;
+        this.#merge(saved.entries);
+        this.more = saved.more;
+        this.failures = saved.failures;
+        return;
+      }
       // The daemon divides its inline byte budget among the returned entries.
       // A small page often includes the latest reply without a second read.
       await this.#loadPage(preview ? { limit: 6 } : undefined);
@@ -778,11 +709,36 @@ export class Transcript {
     at?: Parameters<typeof readHistory>[1],
     signal?: AbortSignal,
   ) {
+    const ids = this.#ids;
     const page = await readHistory(this.sessionId, at, signal);
-    const fresh = page.items.filter((entry) => !this.#ids.has(entry.id));
-    this.#merge(await this.#hydrateText(fresh, signal));
+    const fresh = page.items.filter((entry) => !ids.has(entry.id));
+    const hydrated = await this.#hydrateText(fresh, signal);
+    if (ids !== this.#ids) return; // Catch-up replaced the entire cached window.
+    this.#merge(hydrated);
     this.#mergeOutcomes(page.turn_outcomes);
     this.more = page.older !== null;
+    this.#saveTail();
+  }
+
+  #saveTail() {
+    if (sessionTarget(this.sessionId).machine) return;
+    writeTail(
+      this.sessionId,
+      this.entries,
+      this.more,
+      this.failures,
+      this.#idle,
+    );
+  }
+
+  #discardTail() {
+    this.restored = false;
+    this.#idle = undefined;
+    this.#ids = new Set();
+    this.entries = [];
+    this.failures = {};
+    this.more = false;
+    evictSession(this.sessionId);
   }
 
   #mergeOutcomes(
@@ -796,24 +752,20 @@ export class Transcript {
     this.failures = failures;
   }
 
-  /**
-   * Adds the entries the chat does not have yet, in history order, and
-   * returns them. Reads overlap (a poll racing the first load, or a load
-   * after a reconnect), so an entry may arrive twice; a duplicate key would
-   * stop the whole chat from updating.
-   */
-  #merge(arrived: HistoryEntry[]): HistoryEntry[] {
+  /** Overlapping reads can deliver the same durable entry twice. */
+  #merge(arrived: HistoryEntry[]) {
     const added = arrived
       .filter((entry) => !this.#ids.has(entry.id))
       .sort(byPosition);
     for (const entry of added) this.#ids.add(entry.id);
     if (added.length) {
       this.entries = joined(this.entries, added);
+      const answered = new Set(added.map((entry) => entry.input_id));
+      this.pending = this.pending.filter((send) => !answered.has(send.id));
     }
     // Initial hydration may finish after a reset that had no loaded rows yet.
     if (this.#stop && added.some((entry) => entry.kind === 'shell_command'))
       void this.#refreshShells();
-    return added;
   }
 
   /**
@@ -827,15 +779,21 @@ export class Transcript {
       this.#again = true;
       return this.#reading;
     }
-    return (this.#reading = this.#readNewer().finally(
-      () => (this.#reading = null),
-    ));
+    return (this.#reading = this.#readNewer()
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && error.status === 404) {
+          this.#discardTail();
+          this.error = errorText(error);
+        }
+        throw error;
+      })
+      .finally(() => (this.#reading = null)));
   }
 
   async #readNewer() {
     // A read racing the first load may return history from before the chat
     // opened; only what follows that load counts as arriving.
-    const opened = !this.loading;
+    const opened = !this.loading && !this.restored;
     await this.#opening;
     do {
       this.#again = false;
@@ -844,8 +802,20 @@ export class Transcript {
         const last = this.entries.at(-1);
         const page = await readHistory(
           this.sessionId,
-          last ? { after: last.position } : {},
+          last
+            ? { after: last.position, ...(this.restored ? { limit: 6 } : {}) }
+            : {},
         );
+        if (this.restored && last) {
+          // A restored database can be behind the cache. A long absence can
+          // leave many pages ahead. In either case reopen at the latest page.
+          if (page.high_water < last.position || page.newer) {
+            this.#discardTail();
+            await this.#loadPage({ limit: 6 });
+            break;
+          }
+          this.restored = false;
+        }
         const fresh = page.items.filter((entry) => !this.#ids.has(entry.id));
         this.#mergeOutcomes(page.turn_outcomes);
         if (fresh.length) {
@@ -853,13 +823,11 @@ export class Transcript {
           const surfaced = opened
             ? await surfacedBy(hydrated, this.sessionId)
             : { made: [], displayed: [] };
-          const arrived = this.#merge(hydrated);
+          this.#merge(hydrated);
           if (surfaced.made.length)
             this.made = [...this.made, ...surfaced.made];
           if (surfaced.displayed.length)
             this.displayed = [...this.displayed, ...surfaced.displayed];
-          const answered = new Set(arrived.map((entry) => entry.input_id));
-          this.pending = this.pending.filter((send) => !answered.has(send.id));
         }
         // A poll can establish the newest-page window after opening failed or
         // returned an empty history.
@@ -867,6 +835,7 @@ export class Transcript {
           this.more = page.older !== null;
           this.error = null;
         }
+        if (fresh.length) this.#saveTail();
         if (!page.newer || !fresh.length) break;
       }
       // Without a stream boundary we cannot divide durable output between
@@ -891,6 +860,7 @@ export class Transcript {
           if (!connected) reportCompactionSettled(this.sessionId);
         }
       },
+      this.#idle,
     );
   }
 
@@ -977,7 +947,12 @@ export class Transcript {
     );
     this.sideQuestions?.applyReset(snapshot.side_question ?? null);
     void this.#refreshShells();
-    this.#commit(null);
+    if (
+      !this.restored ||
+      this.live.length ||
+      this.#streamPosition !== this.entries.at(-1)?.position
+    )
+      this.#commit(null);
     void this.refreshQueue();
     void this.userQuestions?.refresh();
   }
@@ -985,6 +960,8 @@ export class Transcript {
   #apply(batch: SessionBatch) {
     if (batch.kind === 'reset') {
       this.#applyReset(batch.snapshot);
+      this.#idle = idleWatch(batch);
+      if (!this.restored) this.#saveTail();
       reportCompactionSettled(this.sessionId);
     }
     for (const event of batch.events) {
@@ -1455,6 +1432,27 @@ export class Transcript {
     return (
       this.entries.find((entry) => entry.turn_id === turnId)?.position ?? null
     );
+  }
+
+  #tracing = new Set<string>();
+
+  /** Collapsed rows need traces for artifacts and changes, not the tool output. */
+  async traces(entries: HistoryEntry[]) {
+    const waiting = entries.filter(
+      (entry) =>
+        !this.#tracing.has(entry.id) &&
+        !this.#expanding.has(entry.id) &&
+        entry.content.some((part) => storedRef(part)?.field === 'trace'),
+    );
+    if (!waiting.length) return;
+    for (const entry of waiting) this.#tracing.add(entry.id);
+    try {
+      const loaded = await hydrateAll(waiting, undefined, true);
+      const updates = new Map(waiting.map((row, i) => [row, loaded[i]]));
+      this.entries = this.entries.map((row) => updates.get(row) ?? row);
+    } finally {
+      for (const entry of waiting) this.#tracing.delete(entry.id);
+    }
   }
 
   /**

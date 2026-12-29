@@ -61,6 +61,54 @@ const modelEdit = {
   arguments: [{ name: 'model', type: 'string', required: true }],
 };
 
+test('autocomplete and a quick slash submission share one lazy catalogue read', async (t) => {
+  const first = Promise.withResolvers();
+  const fetch = t.mock.method(globalThis, 'fetch', () => first.promise);
+  const reply = () =>
+    Response.json({
+      loaded: {
+        revision: 'r',
+        commands: [{ ...modelEdit, caller_permissions: ['human'] }],
+      },
+    });
+  let offered = [];
+  const errors = [];
+  const controller = new AbortController();
+  const machine = 'a'.repeat(64);
+  const load = commands.commandLoader(
+    `${machine}~chat`,
+    controller.signal,
+    (items) => (offered = items),
+    (error) => errors.push(error),
+  );
+  assert.equal(fetch.mock.callCount(), 0);
+  const opening = load(true);
+  const submission = load();
+  assert.equal(submission, opening);
+  first.resolve(reply());
+  assert.equal(await submission, true);
+  assert.equal(commands.parse(offered, '/model new').rest, 'new');
+  assert.equal(await load(), true);
+  assert.equal(fetch.mock.callCount(), 1);
+
+  fetch.mock.mockImplementationOnce(() => Promise.reject(new Error('offline')));
+  assert.equal(await load(true), false);
+  assert.equal(errors.length, 1);
+  fetch.mock.mockImplementation(() => Promise.resolve(reply()));
+  assert.equal(await load(), true);
+  assert.equal(fetch.mock.callCount(), 3);
+  for (const call of fetch.mock.calls)
+    assert.equal(
+      call.arguments[0].split('?')[0],
+      `/api/mesh/homes/${machine}/sessions/chat/catalog`,
+    );
+
+  const refresh = load(true);
+  controller.abort();
+  assert.equal(await refresh, false);
+  assert.equal(errors.length, 1);
+});
+
 test('bare /fast selects the no-argument mutation, but suffixes stay prompts', () => {
   assert.deepEqual(commands.parse([fast], '/fast'), {
     command: fast,
@@ -68,6 +116,11 @@ test('bare /fast selects the no-argument mutation, but suffixes stay prompts', (
   });
   for (const line of ['/fast on', '/fast off', '/fast please toggle'])
     assert.equal(commands.parse([fast], line), null);
+});
+
+test('a pasted command needs definitions, but a path does not', () => {
+  assert.equal(commands.mayBeCommand('  /model new'), true);
+  assert.equal(commands.mayBeCommand('/tmp/file'), false);
 });
 
 test('/model read and edit parsing remain intact', () => {

@@ -2,6 +2,7 @@
   import { daemonMedia, mediaUrl } from './media';
   import { tick, untrack } from 'svelte';
   import type { Session } from '../api';
+  import { pairedTransport } from '../api/transport';
   import { summarize, type Step } from '../transcript/burst';
   import {
     displayedIn,
@@ -130,7 +131,14 @@
   $effect(() => {
     if (!element) return;
     const observer = new IntersectionObserver(
-      ([entry]) => entry.isIntersecting && transcript.expand(...tools),
+      ([entry]) => {
+        if (!entry.isIntersecting) return;
+        const read = pairedTransport()
+          ? transcript.traces(tools)
+          : transcript.expand(...tools);
+        // Opening a tool can retry a failed preview.
+        void read.catch(() => {});
+      },
       { rootMargin: '200px' },
     );
     observer.observe(element);

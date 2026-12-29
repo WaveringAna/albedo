@@ -92,6 +92,7 @@
   } from '../api';
   import { termsFor } from '../runtime/terms.svelte';
   import {
+    pairedTransport,
     prioritizeHistory,
     sessionKey,
     sessionTarget,
@@ -171,8 +172,8 @@
   import ModelPicker from './ModelPicker.svelte';
   import {
     btwCommand,
-    catalogue,
     cdCommand,
+    commandLoader,
     invoke,
     statsCommand,
     wrappedCommand,
@@ -949,13 +950,17 @@
         fillPreview =
           !!release &&
           transcript.more &&
-          (beforeLoaded || transcript.entries[0]?.kind !== 'user');
+          (beforeLoaded ||
+            (!transcript.restored && transcript.entries[0]?.kind !== 'user'));
         return restore();
       })
       .finally(() => {
         if (lifetime.signal.aborted) return;
         settled = true;
-        if (release) frame = requestAnimationFrame(release);
+        // Restoring from disk has not used the connection. Keep the short
+        // head start for replay and the first input, not just the cached paint.
+        if (release && !transcript.restored)
+          frame = requestAnimationFrame(release);
       });
     return () => {
       lifetime.abort();
@@ -1469,7 +1474,6 @@
   let answer = $state<{ name: string; text: string; failed: boolean } | null>(
     null,
   );
-  let refreshCommands = $state<() => void>(() => {});
   const offered = $derived([
     ...commands,
     cdCommand,
@@ -1477,42 +1481,38 @@
     statsCommand,
     wrappedCommand,
   ]);
-  $effect(() => {
-    const id = sessionId;
-    const controller = new AbortController();
-    let pending = false;
-    commands = [];
-    // Refresh on opening autocomplete, not on every keystroke or a polling timer.
-    // A slow initial fetch and the first slash share one request.
-    const refresh = () => {
-      if (pending || controller.signal.aborted) return;
-      pending = true;
-      catalogue(id, controller.signal)
-        .then((found) => {
-          if (controller.signal.aborted) return;
-          commands = found;
-          if (answer?.name === 'commands') answer = null;
-        })
-        .catch((error) => {
-          if (!controller.signal.aborted)
-            answer = {
-              name: 'commands',
-              text: String((error as Error).message ?? error),
-              failed: true,
-            };
-        })
-        .finally(() => (pending = false));
-    };
-    refreshCommands = refresh;
-    refresh();
-    return () => controller.abort();
-  });
+  const loadCommands = commandLoader(
+    initialSession,
+    lifetime.signal,
+    (found) => {
+      commands = found;
+      if (answer?.name === 'commands') answer = null;
+    },
+    (error) => {
+      answer = {
+        name: 'commands',
+        text: String((error as Error).message ?? error),
+        failed: true,
+      };
+    },
+  );
 
-  // The built-in skill that finds work to pick up, offered in an empty chat.
+  // An empty chat needs the catalogue to offer the recent-work skill.
+  const offerRecentWork = $derived(
+    !transcript.loading &&
+      !transcript.error &&
+      !transcript.more &&
+      !transcript.groups.length &&
+      !session?.moved &&
+      !running,
+  );
+  $effect(() => {
+    if (available && (!pairedTransport() || offerRecentWork)) loadCommands();
+  });
   const recentWork = $derived(
-    session?.moved || running
-      ? undefined
-      : commands.find((item) => item.slash_name === '/recent-work'),
+    offerRecentWork
+      ? commands.find((item) => item.slash_name === '/recent-work')
+      : undefined,
   );
 
   async function shell(commandText: string): Promise<boolean> {
@@ -2616,7 +2616,7 @@
           : session?.moved
             ? `this session moved to ${session.moved.host}; new messages go to it there`
             : ''}
-        oncommands={refreshCommands}
+        oncommands={loadCommands}
         oncommand={command}
         onshell={shell}
         compact={inline}
