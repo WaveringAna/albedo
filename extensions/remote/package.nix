@@ -15,6 +15,7 @@
         ../../python/runtime/services/mesh/browsers.py
         ../../python/runtime/services/mesh/checkpoint.py
         ../../python/runtime/services/mesh/controller.py
+        ../../python/runtime/services/mesh/directory.py
         ../../python/runtime/services/mesh/membership.py
         ../../python/runtime/services/mesh/quorum.py
         ../../python/runtime/services/mesh/reattach.py

@@ -21,10 +21,22 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-/// `POST /sessions/{id}/{op}` with a handle call's own arguments.
-pub fn routes() -> api.Routes(extension.Daemon) {
+/// The local directory and handle calls authorized by the session's source.
+pub fn routes(
+  local_page: fn(storage.Storage, agents.Control, dynamic.Dynamic) ->
+    Result(json.Json, String),
+) -> api.Routes(extension.Daemon) {
   api.Routes("agents", fn(daemon: extension.Daemon, _req, route, matched) {
     case route {
+      router.FindLocalAgents -> {
+        use args <- result.try(api.matched_schema(
+          matched,
+          wire.find_local_agents_request_decoder(),
+        ))
+        local_page(daemon.storage, daemon.control, term.to_dynamic(args))
+        |> result.map(api.reply(200, _))
+        |> result.map_error(api.Failure(422, "agents_refused", _))
+      }
       router.RunMovedAgentCall(target, op) -> {
         // The RPC owns each operation's arguments and returns its JSON result
         // unchanged to both local and moved callers.

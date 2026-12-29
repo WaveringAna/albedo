@@ -1122,19 +1122,10 @@ pub fn owed_requesters(
   db: store.Store,
   recipient: String,
 ) -> Result(List(String), String) {
-  use senders <- result.try(
-    store.reading(db, fn(connection) {
-      mail_sql.owed_senders(db: connection, recipient:)
-    }),
-  )
-  Ok(
-    list.filter(senders, fn(sender) {
-      owes_reply(db, recipient, sender) == Ok(True)
-    }),
-  )
+  store.reading(db, mail_sql.owed_senders(db: _, recipient:))
 }
 
-/// Whether `recipient` has answered `sender`'s latest task or request.
+/// Whether `child` still owes `parent` a reply to a task or request.
 /// Ordinary messages carry no reply debt.
 pub fn owes_reply(
   db: store.Store,
@@ -1374,34 +1365,44 @@ fn open_json(db: store.Store, session: String) -> Result(json.Json, String) {
         _, _ -> found
       }
     })
-  use elsewhere <- result.try(awaiting_elsewhere(db, session))
+  use #(incoming, outgoing) <- result.try(
+    store.snapshot(db, fn(connection) {
+      use incoming <- result.try(mail_sql.owed_elsewhere(
+        db: connection,
+        session:,
+      ))
+      use outgoing <- result.map(mail_sql.awaiting_elsewhere(
+        db: connection,
+        session:,
+      ))
+      #(incoming, outgoing)
+    }),
+  )
   Ok(
     json.object([
-      #("owed", json.array(owed, fn(x) { x })),
-      #("awaiting", json.array(list.append(awaiting, elsewhere), fn(x) { x })),
+      #("owed", requests_json(db, owed, incoming)),
+      #("awaiting", requests_json(db, awaiting, outgoing)),
     ]),
   )
 }
 
-/// Requests this session sent to a session on another daemon (`mail_outbox`
-/// rows it collects from here) that no letter from there has answered yet.
-fn awaiting_elsewhere(
+fn requests_json(
   db: store.Store,
-  session: String,
-) -> Result(List(json.Json), String) {
-  store.reading(db, mail_sql.awaiting_elsewhere(db: _, session:))
-  |> result.map(
-    list.map(_, fn(row) {
+  local: List(json.Json),
+  remote: List(mail_sql.RemoteRequestRow),
+) -> json.Json {
+  let elsewhere =
+    list.map(remote, fn(row) {
       request_json(
         db,
-        row.recipient,
+        row.session,
         row.name,
         row.id,
         row.preview,
         row.created_at,
       )
-    }),
-  )
+    })
+  json.array(list.append(local, elsewhere), fn(x) { x })
 }
 
 fn request_json(

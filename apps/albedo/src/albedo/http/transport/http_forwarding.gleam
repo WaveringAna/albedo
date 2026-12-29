@@ -8,6 +8,7 @@ import albedo/records/transfer/forwarding
 import albedo/runtime
 import albedo/session/registry
 import albedo_sdk/http_api as sdk_http_api
+import albedo_sdk/settings
 import albedo_sdk/store
 import albedo_wire/transfers as wire
 import gleam/erlang/process.{type Subject}
@@ -15,6 +16,9 @@ import gleam/http/request
 import gleam/http/response
 import gleam/result
 import mist
+
+// A 1 MiB body can expand sixfold when its control bytes are JSON escaped.
+pub const body_limit = 7_340_032
 
 fn ledger(
   registry: Subject(registry.Message),
@@ -24,8 +28,7 @@ fn ledger(
   |> result.map_error(refusal.failure)
 }
 
-/// `POST /mail/forwarded`: letters from a daemon this one's sessions moved
-/// from, each admitted once by its id.
+/// `POST /mail/forwarded`: pushed letters, each admitted once by its id.
 pub fn admit(
   registry: Subject(registry.Message),
   req: request.Request(BitArray),
@@ -36,7 +39,9 @@ pub fn admit(
       wire.admit_forwarded_mail_request_decoder(),
     ))
     use db <- result.try(ledger(registry))
-    let acks = forwarding.admit(db, body.origin, body.host, body.letters)
+    let source =
+      request.get_header(req, "x-albedo-mesh-peer") |> result.unwrap("")
+    let acks = forwarding.pushed(db, settings.home(), source, body)
     Ok(sdk_http_api.reply(
       200,
       wire.encode_admit_forwarded_mail_response200(

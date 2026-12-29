@@ -12,6 +12,7 @@ import albedo/records/storage/mail
 import albedo/records/storage/operations
 import albedo/records/storage/requests
 import albedo/records/storage/submission.{type Submission, Submission}
+import albedo/records/transfer/forwarding
 import albedo/records/turn
 import albedo/records/usage/cache_fade
 import albedo/records/usage/usage
@@ -489,12 +490,11 @@ fn report_unstarted(
     }
   })
   |> list.unique
-  |> list.map(mail.post(
+  |> list.map(forwarding.answer(
     db,
-    mail.new_id(),
-    _,
-    Some(session),
+    session,
     name,
+    _,
     mail_value.Stopped(name, reason),
     body,
   ))
@@ -523,7 +523,7 @@ fn answer_parent(
   state: State(message),
   run_id: String,
   outcome: Result(Option(String), loop.Failure),
-) -> #(State(message), Option(fn() -> List(Result(mail_value.Letter, String)))) {
+) -> #(State(message), Option(fn() -> List(Result(Nil, String)))) {
   let db = runtime.ledger(state.host)
   let owed = answer_requesters(state, db, outcome)
   case owed {
@@ -551,17 +551,14 @@ fn answer_parent(
       #(
         state,
         Some(fn() {
-          list.map(requesters, fn(requester) {
-            mail.post(
-              db,
-              mail.new_id(),
-              requester,
-              Some(session),
-              name,
-              kind,
-              body,
-            )
-          })
+          list.map(requesters, forwarding.answer(
+            db,
+            session,
+            name,
+            _,
+            kind,
+            body,
+          ))
         }),
       )
     }
@@ -602,7 +599,7 @@ fn answer_requesters(
 /// requester once it commits.
 fn answered(
   state: State(message),
-  posted: List(Result(mail_value.Letter, String)),
+  posted: List(Result(Nil, String)),
 ) -> State(message) {
   list.fold(posted, state, fn(state, posted) {
     case posted {

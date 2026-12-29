@@ -3,11 +3,15 @@ or close your own children.
 Talking is mail.submit. Spawn returns once the child exists; its answer
 arrives later as mail and starts your next turn."""
 
+import heapq
 import inspect
+import re
 import time
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Literal, TypedDict, overload
+lazy import uuid
 
 import albedo_cell_metrics
 import albedo_hook as hook
@@ -19,6 +23,7 @@ from albedo_api import (
     Record,
     nested_record,
     reply_as,
+    reply_records,
     scoped_host,
 )
 from albedo_prompt_values import PromptLike, normalize
@@ -142,7 +147,8 @@ class Agent:
     `retry_error` describes the failure, `retry_attempt` is the next attempt,
     and `retry_at_ms` is its scheduled start in Unix milliseconds. All three
     are None otherwise. `cwd`, `model`, `last_active` (Unix seconds of the last
-    answer), and `matches` are set only on snapshots from sessions().
+    answer), `matches`, and `machine` are set only on snapshots from sessions().
+    A mesh peer's handle and its qualified `id` are for mail only.
     `worktree` is the Worktree the agent runs in, or None; closing the agent
     never removes it. `prompts` and `assistant_name` are bounded snapshot metadata.
     `running=False` does not rule out a task waiting for kernel preparation."""
@@ -165,6 +171,7 @@ class Agent:
     retry_error: str | None = None
     retry_at_ms: int | None = None
     retry_attempt: int | None = None
+    machine: str | None = None
 
     async def spawn(
         self,
@@ -249,7 +256,7 @@ class Agent:
         """Stop this child's running turn; it keeps its session and work. With
         `tree=True` its own children, and theirs, are stopped too. True when a
         turn was running."""
-        stopped = await _act("agents.cancel", {"id": self.id, "tree": tree})
+        stopped = await _act("agents.cancel", {"id": _local(self.id), "tree": tree})
         return bool(stopped)
 
     async def switch(self, model: str, *, tier: str | None = None) -> Record:
@@ -264,7 +271,7 @@ class Agent:
         to change the tier alone, pass the current model. tier="default" clears it.
         """
         payload: dict[str, object] = {
-            "id": self.id,
+            "id": _local(self.id),
             "model": _require_non_empty_str("model", model),
         }
         if (checked_tier := _optional_non_empty_str("tier", tier)) is not None:
@@ -283,7 +290,7 @@ class Agent:
         if command is not None and len(command.strip()) > 4096:
             raise ValueError("verifier is at most 4096 characters")
         payload = {
-            "id": self.id,
+            "id": _local(self.id),
             "command": None if command is None else command.strip(),
         }
         return bool(await _act("agents.set_verifier", payload))
@@ -294,7 +301,7 @@ class Agent:
         closed; repeat close to reconcile. A timeout can leave cleanup pending.
         Its worktree, if any, is kept: remove it with worktrees.remove()."""
         wt = self.worktree
-        closed = bool(await _act("agents.close", {"id": self.id}))
+        closed = bool(await _act("agents.close", {"id": _local(self.id)}))
         if wt is not None:
             print(
                 f"worktree {wt.id} ({wt.path}) will not be deleted automatically; "
@@ -315,7 +322,7 @@ class Agent:
         `limit` count characters, not rows (at most 8000). Any session may read any
         other."""
         arguments = {
-            "id": self.id,
+            "id": _local(self.id),
             "seq": seq,
             "through": through,
             "offset": offset,
@@ -337,7 +344,7 @@ class Agent:
         before a seq. A search of your own session does not count the call that
         runs it."""
         arguments = {
-            "id": self.id,
+            "id": _local(self.id),
             "pattern": pattern,
             "limit": limit,
             "offset": offset,
@@ -349,18 +356,28 @@ class Agent:
         )
 
     async def delete(self) -> None:
-        await _act("agents.delete", {"id": self.id})
+        await _act("agents.delete", {"id": _local(self.id)})
 
 
-def _agent(raw: dict[str, object]) -> Agent:
+def _local(target: str) -> str:
+    if re.match(r"[0-9a-f]{64}~", target):
+        raise ValueError("remote session handles are for mail only")
+    return target
+
+
+def _agent(
+    raw: dict[str, object], machine: str | None = None, prefix: str = ""
+) -> Agent:
     parent = raw.get("parent")
+    starter = _opt_str(raw, "started_by")
     return Agent(
-        id=_req_str(raw, "id"),
+        machine=machine,
+        id=prefix + _req_str(raw, "id"),
         name=_req_str(raw, "name"),
         role=_opt_str(raw, "role"),
-        started_by=_opt_str(raw, "started_by"),
+        started_by=prefix + starter if starter else starter,
         depth=_req_int(raw, "depth"),
-        parent=_agent(parent) if isinstance(parent, dict) else None,
+        parent=_agent(parent, machine, prefix) if isinstance(parent, dict) else None,
         running=_opt_bool(raw, "running"),
         closed=_opt_bool(raw, "closed"),
         retry_error=_opt_str(raw, "retry_error"),
@@ -370,12 +387,52 @@ def _agent(raw: dict[str, object]) -> Agent:
         model=_opt_str(raw, "model"),
         last_active=_opt_int(raw, "last_active"),
         matches=_session_matches(raw.get("matches")),
-        worktree=_worktree(wt) if isinstance(wt := raw.get("worktree"), dict) else None,
+        worktree=_worktree(wt)
+        if not prefix and isinstance(wt := raw.get("worktree"), dict)
+        else None,
         prompts=Record(value)
         if isinstance(value := raw.get("prompts"), dict)
         else None,
         assistant_name=_opt_str(raw, "assistant_name"),
     )
+
+
+def _activity(agent: Agent) -> int:
+    if agent.last_active is not None:
+        return agent.last_active * 1000
+    try:
+        ident = uuid.UUID(agent.id.partition("~")[2] or agent.id)
+    except ValueError:
+        return 0
+    return ident.time if ident.version == 7 else 0
+
+
+def _peer_sessions(peer: dict[str, object]) -> list[Agent]:
+    name = _req_str(peer, "name")
+    endpoint = _req_str(peer, "id")
+    if not re.fullmatch(r"[0-9a-f]{64}", endpoint):
+        raise ValueError("invalid machine id")
+    return reply_records(
+        peer["sessions"], "peer sessions", lambda row: _agent(row, name, endpoint + "~")
+    )
+
+
+def _mesh_page(
+    reply: dict[str, object], machine: str | None, offset: int, limit: int
+) -> list[Agent]:
+    directory = reply_as(dict, reply["directory"], "agent directory")
+    name = _req_str(directory, "self")
+    local = reply_records(
+        reply["local"], "local sessions", lambda row: _agent(row, name)
+    )
+    if machine in (name, directory.get("self_id")) and machine is not None:
+        return local
+    peers = reply_records(directory["peers"], "peers", _peer_sessions)
+    if machine is not None:
+        return peers[0] if peers else []
+    start = max(0, offset)
+    merged = heapq.merge(local, *peers, key=_activity, reverse=True)
+    return list(islice(merged, start, start + min(100, max(1, limit))))
 
 
 def _checked_selection(
@@ -592,7 +649,9 @@ class Agents:
         if not isinstance(text, str) or len(text.strip()) > 512:
             raise TypeError("role must be at most 512 characters")
         return bool(
-            await _act("agents.set_role", {"role": text, "id": id or agents.self.id})
+            await _act(
+                "agents.set_role", {"role": text, "id": _local(id or agents.self.id)}
+            )
         )
 
     async def progress(self, text: str) -> bool:
@@ -608,19 +667,22 @@ class Agents:
 
     async def get(self, to: object) -> Agent:
         """A live snapshot of "parent", a child or sibling by name, an agent
-        handle, or any session id, resolved the way mail.submit resolves it."""
+        handle, or any local session id. Mesh addresses are for mail only."""
         target = getattr(to, "id", to)
         if not isinstance(target, str) or not target.strip():
             raise TypeError(
                 'agents.get(to): to is "parent", a name, '
                 "a session id, or an agent handle"
             )
-        return _agent(await _STATE.dict_reply("agents.get", {"to": target.strip()}))
+        return _agent(
+            await _STATE.dict_reply("agents.get", {"to": _local(target.strip())})
+        )
 
     async def sessions(
         self,
         query: str = "",
         *,
+        machine: str | None = None,
         cwd: str | None = None,
         limit: int = 20,
         offset: int = 0,
@@ -628,15 +690,22 @@ class Agents:
         top_level_only: bool = False,
     ) -> list[Agent]:
         """Open sessions, most recently active first (at most 100 per call).
+        Search here and on reachable mesh peers by default. For one machine,
+        use `machine="local"`, a mesh name, or a machine ID. Remote snapshots
+        and their IDs can be passed to mail.submit or mail.request.
         A `query` keeps those whose title or name contains it, or whose
         messages do, case-insensitively; each snapshot's `matches` then holds
-        up to 3 of its newest matching rows as {seq, preview}, to read with
-        messages(seq=...). Your own messages are not searched. With `cwd`,
+        up to 3 of its newest matching rows as {seq, preview}. Read local rows
+        with messages(seq=...). Your own messages are not searched. With `cwd`,
         only sessions opened in that directory. `open_only` excludes closed
         sessions but includes idle ones; set it false for history.
         `top_level_only` keeps sessions with no parent. Both filters apply
-        before limit and offset."""
-        arguments = {
+        before limit and offset. For mesh results after the first 1000 matches,
+        select one machine."""
+        if machine is not None:
+            machine = _require_non_empty_str("machine", machine).strip()
+        arguments: dict[str, object] = {
+            "machine": machine,
             "query": query,
             "cwd": _directory(cwd),
             "open_only": open_only,
@@ -644,7 +713,12 @@ class Agents:
             "limit": limit,
             "offset": offset,
         }
-        return await _STATE.records("agents.sessions", arguments, _agent)
+        reply = await _STATE("agents.sessions", arguments)
+        if isinstance(reply, list):
+            return reply_records(reply, "agents.sessions", _agent)
+        return _mesh_page(
+            reply_as(dict, reply, "agents.sessions"), machine, offset, limit
+        )
 
     def spawn(self, *_: object, **__: object) -> None:
         raise AttributeError(
@@ -680,7 +754,7 @@ class Resources:
                     'session is "self", "parent", a name, '
                     "a session id, or an agent handle"
                 )
-            arguments["to"] = target.strip()
+            arguments["to"] = _local(target.strip())
         owners = await _STATE.records("agents.resources", arguments, dict)
         found = await _processes(owners)
         q = query.lower()

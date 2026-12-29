@@ -887,14 +887,14 @@ paths:
     post:
       operationId: admitForwardedMail
       x-gleam-client: true
-      summary: Admit letters from a daemon this one's sessions moved from
+      summary: Admit forwarded letters from another daemon
       tags:
         - transfers
       description:
-        Called by that daemon through its relay. Each letter is admitted once by
-        its id; a repeat is acknowledged again without a copy. A sender that
-        does not live here is kept with the origin daemon and host, so a reply
-        goes back there.
+        Each letter is admitted once by its ID. A repeat is acknowledged without
+        a copy. Direct mesh mail carries a machine-qualified recipient. Its
+        return address uses the authenticated peer, never the claimed origin.
+        Moved sessions keep their existing origin and host for replies.
       requestBody:
         required: true
         content:
@@ -999,6 +999,42 @@ paths:
           $ref: '#/components/responses/Problem503'
       x-albedo-audience: internal-transfer
       x-albedo-recovery: no-automatic-replay
+  /extensions/agents/sessions:
+    post:
+      operationId: findLocalAgents
+      x-gleam-client: true
+      summary: Find sessions hosted by this computer
+      tags:
+        - transfers
+      description:
+        A linked computer sends the local agent search filters to each home.
+        This operation never asks other computers. The caller qualifies the
+        returned session IDs with the responding computer's identity.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Local session snapshots, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '422':
+          $ref: '#/components/responses/Problem422'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: internal-transfer
+      x-albedo-recovery: safe-read
   /extensions/agents/sessions/{session_id}/{op}:
     post:
       operationId: runMovedAgentCall

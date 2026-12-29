@@ -11,6 +11,7 @@ from pathlib import Path
 
 from albedo_visits import VisitHost
 from mesh import api
+from mesh import directory as agent_directory
 from mesh.boards import Boards
 from mesh.browsers import Browsers
 from mesh.checkpoint import checkpoint
@@ -343,6 +344,10 @@ class Controller:
             peer = self.book.lookup(request.get("name"))
             await self._proxy(peer, (reader, writer))
             return
+        if request.get("op") == "agents":
+            response = await agent_directory.find(self.home, self.book, request)
+            send(writer, {"ok": True, **response}, limit=agent_directory.MAX_REPLY)
+            return
         response = await self._admin(request)
         send(writer, {"ok": True, **response}, limit=DOCUMENT)
 
@@ -434,7 +439,7 @@ class Controller:
         try:
             send(writer, {"ok": True, "home": str(self.home)})
             if service == "api":
-                await api.forward(self.home, (reader, writer))
+                await api.forward(self.home, (reader, writer), identity)
             elif service == "reattach":
                 await self.pipes.incoming(identity, (reader, writer))
             elif service == "raft":

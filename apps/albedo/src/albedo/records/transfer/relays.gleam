@@ -5,6 +5,7 @@
 import albedo/platform/host/environment
 import albedo/platform/host/process_name
 import albedo/platform/host/python_tree
+import albedo/platform/mesh/address as mesh_address
 import albedo/records/transfer/transfers.{type Refusal, Refusal}
 import albedo/workspace/ssh
 import albedo_clock
@@ -36,7 +37,7 @@ pub fn destination(home: String, target: String) -> Result(String, Refusal) {
   case target {
     "iroh://" <> rest -> {
       use #(name, path) <- result.try(split_mesh(rest))
-      case endpoint_id(name) {
+      case mesh_address.endpoint(name) {
         True -> Ok("iroh://" <> name <> path)
         False -> paired(home, name, path)
       }
@@ -66,11 +67,6 @@ fn split_mesh(rest: String) -> Result(#(String, String), Refusal) {
   }
 }
 
-fn endpoint_id(value: String) -> Bool {
-  string.code_unit_size(value) == 64
-  && list.all(string.to_graphemes(value), string.contains("0123456789abcdef", _))
-}
-
 fn paired(home: String, name: String, path: String) -> Result(String, Refusal) {
   let invalid =
     Refusal("invalid_request", "no valid paired identity for " <> name)
@@ -82,7 +78,7 @@ fn paired(home: String, name: String, path: String) -> Result(String, Refusal) {
     bit_array.to_string(bytes) |> result.replace_error(invalid),
   )
   let id = string.trim_end(id)
-  case endpoint_id(id) {
+  case mesh_address.endpoint(id) {
     True -> Ok("iroh://" <> id <> path)
     False -> Error(invalid)
   }
@@ -91,7 +87,7 @@ fn paired(home: String, name: String, path: String) -> Result(String, Refusal) {
 /// The paired name of a pinned machine id. Returns `host` unchanged when it
 /// is not an id or no pairing here names it.
 pub fn label(home: String, host: String) -> String {
-  use <- bool.guard(!endpoint_id(host), host)
+  use <- bool.guard(!mesh_address.endpoint(host), host)
   info.list(home <> "/iroh/peers")
   |> result.unwrap([])
   |> list.find(fn(name) { paired(home, name, "") == Ok("iroh://" <> host) })
@@ -103,7 +99,7 @@ pub fn remote(target: String) -> Result(#(String, location.Location), Refusal) {
   case target {
     "iroh://" <> rest -> {
       use #(id, path) <- result.try(split_mesh(rest))
-      case endpoint_id(id) {
+      case mesh_address.endpoint(id) {
         True -> Ok(#("iroh://" <> id, location.Remote(None, id, path)))
         False ->
           Error(Refusal("invalid_request", "expected a pinned machine id"))

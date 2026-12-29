@@ -5,12 +5,14 @@ import albedo/platform/refusal.{type Refusal}
 import albedo_clock
 import albedo_file
 import albedo_file/info as file_info
+import albedo_json
 import albedo_ports/unix_socket
 import albedo_process/within
 import albedo_sdk/http_api
 import albedo_wire/server as wire
 import gleam/bool
 import gleam/bytes_tree
+import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
 import gleam/json
@@ -26,6 +28,7 @@ const start_ms = 20_000
 
 pub type Command {
   Machines
+  Agents(machine: Option(String), search: json.Json)
   Invite
   Join(ticket: String)
   Accept(code: String)
@@ -93,6 +96,14 @@ fn view_fields(view: View) -> List(#(String, json.Json)) {
 fn payload(command: Command) -> Result(json.Json, Refusal) {
   case command {
     Machines -> Ok(json.object([#("op", json.string("machines"))]))
+    Agents(machine, search) ->
+      Ok(
+        json.object([
+          #("op", json.string("agents")),
+          #("machine", json.nullable(machine, json.string)),
+          #("search", search),
+        ]),
+      )
     Invite -> Ok(json.object([#("op", json.string("invite"))]))
     Join(ticket) -> Ok(member_change("join", "ticket", ticket))
     Accept(code) -> Ok(member_change("accept", "code", code))
@@ -261,6 +272,42 @@ pub fn browser_announcement(
   ])
 }
 
+/// The peer lookup runs in the kernel caller, never inside the registry.
+/// An unavailable mesh cannot hide local results; an explicit target must
+/// never silently fall back to the local machine.
+pub fn search_peers(
+  home: String,
+  machine: Option(String),
+  search: json.Json,
+) -> Result(Option(#(Bool, json.Json)), String) {
+  let available = enabled(albedo_file.join(home, "mesh/enabled"))
+  use <- bool.guard(!available && machine == None, Ok(None))
+  let reply = case exchange(home, Agents(machine, search)) {
+    Error(_) -> Error("mesh controller unavailable")
+    Ok(bytes) ->
+      albedo_json.decode(bytes)
+      |> result.replace_error("invalid agent directory")
+  }
+  use <- bool.guard(machine == None && result.is_error(reply), Ok(None))
+  use data <- result.try(reply)
+  let decoder = {
+    use ok <- decode.field("ok", decode.bool)
+    case ok {
+      True -> {
+        use name <- decode.field("self", decode.string)
+        use id <- decode.field("self_id", decode.string)
+        let include = case machine {
+          None -> True
+          Some(target) -> target == name || target == id
+        }
+        decode.success(Ok(Some(#(include, albedo_json.to_json(data)))))
+      }
+      False -> decode.at(["error"], decode.string) |> decode.map(Error)
+    }
+  }
+  decode.run(data, decoder) |> result.unwrap(Error("invalid agent directory"))
+}
+
 pub fn exchange(home: String, command: Command) -> Result(BitArray, Refusal) {
   use data <- result.try(payload(command))
   let wait_ms = case command {
@@ -285,8 +332,12 @@ pub fn exchange(home: String, command: Command) -> Result(BitArray, Refusal) {
       Error(refusal.ResourceNotFound),
     )
     let path = albedo_file.join(home, "mesh/control.sock")
+    let limit = case command {
+      Agents(..) -> 8 * line_bytes
+      _ -> line_bytes
+    }
     use socket <- result.try(
-      unix_socket.connect(path, line_bytes, connect_ms)
+      unix_socket.connect(path, limit, connect_ms)
       |> result.replace_error(unavailable),
     )
     let reply = send(socket, data, wait_ms)

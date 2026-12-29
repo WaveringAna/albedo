@@ -42,7 +42,7 @@ import gleam/result
 import gleam/string
 
 const instructions =
-  "Agents are sessions you spawn to work in parallel; every call is async. Delegate when a part needs its own context or runs long enough to overlap with other work. A child starts without your context and rereads what you already know, so a quick lookup or edit is cheaper to do yourself. A lead session can keep a few long-lived peers for distinct areas, reusing useful context and starting fresh when context is unrelated; the right set depends on the project. agents.self is your handle (id, name, depth, parent). Call await agents.models() once before choosing an explicit model; every entry is provider/model, your own provider's included, and selecting one routes the child through that provider. Call await agents.models(cyber_access=\"daybreak_blue\") for only models that the currently resolved Codex account of each profile advertises as Blue; unknown account/catalog state raises an error, and the provider can still refuse at request time. Blue children require agents.self.spawn(..., model=\"provider/model\", cyber_access=\"daybreak_blue\"); children without that opt-in are standard. Within the same model tier and family, prefer the one with the newest version number or release date: later versions are generally better, while usually being no more expensive. This doesn't change what tier you pick for a task. If the user asks for a specific model, use that one. Optional effort selects a supported reasoning tier. Pass it when the task or loaded instructions specify a tier; otherwise omit it and let the harness choose rather than guessing from task difficulty. Optional tier picks a service tier such as ultrafast or flex, for the few models that offer one: await agents.models(tiers=True) returns {model: [tier, ...]} for those. A tier can cost more, so pass one only when the user or your task names it; a child never takes yours. Use `prompts.PromptSet(system=..., compaction=prompts.CompactionPolicy(mode=\"augment\", instructions=\"...\"), sources=...)` for reusable values. `prompts.PromptSource(name=..., path=...)` records descriptive provenance, not permissions. `await prompts.load_files(paths)` reads explicitly named UTF-8 files, and `prompts.compose(a, b)` joins prompt text while clearing catalog id/revision in derived provenance. Optional `await personas.list()` and `await personas.load(id)` discover and resolve named catalog entries; the latter returns a PromptSet. Pass a value with prompts= and set assistant_name= separately. Prompts never choose a model or effort. Then child = await agents.self.spawn(task, name=\"scout\", model=<one of models()>, prompts=None, assistant_name=None, effort=None, tier=None, deliverable=None, evidence_bar=None, falsifier=None, verifier=None, cyber_access=None, worktree=False): it returns as soon as the child exists, and its answer arrives later as <mail> and wakes your next turn, so spawn independent children back to back and end your turn (verifier is an optional shell command that must exit 0 before the child can mail its parent or finish; await child.set_verifier(command) replaces it and set_verifier(None) clears it, so drop one that can no longer pass). Talk with await mail.submit(child, text). await agents.self.children() and siblings() return live snapshots (running, closed). During provider backoff running stays True: retry_error gives the reason, retry_attempt the next attempt and retry_at_ms its scheduled start in Unix milliseconds. Otherwise all three are None. running=False means no active turn; a new child may still be waiting for its kernel and have no transcript yet. It does not prove spawn failed; wait for its mail rather than cancelling it on that snapshot. await child.switch(model, tier=None) returns {model: provider/model, pending: bool}; it switches your own child or peer at its next request without stopping its turn, replacing any pending switch, and mails you if late history projection fails. A new model drops the old tier; pass the current model with tier= to change the tier alone, or tier=\"default\" to clear it. await child.cancel() stops its turn, and child.cancel(tree=True) the turns of everything beneath it; await agents.cancel_all(tree=True) stops every child you have, and their descendants, in one call, so use it when the user says to stop the swarm; await child.close() when you are done with it keeps its messages and files and frees its kernel. await agents.get(to) returns a live handle for \"parent\", a family name, or any session id. On any handle, await h.messages(seq=0, offset=0, limit=4000) reads a page of that session's messages from row seq on (content, next_offset) and await h.search_messages(pattern) finds rows by seq: any session may read any other, so you can see what a child or another session did without waiting for mail. await agents.sessions(query=\"\", cwd=None, limit=20, offset=0, open_only=True, top_level_only=False) lists open sessions, most recently active first, as snapshots that also carry cwd, model, last_active, and matches; with a query it keeps sessions whose title or name contains it or whose messages do, and matches holds up to 3 of each one's newest matching rows as {seq, preview} to read with messages(seq=...). cwd keeps one directory. open_only keeps sessions that are not closed, including idle ones; set open_only=False for history. top_level_only keeps sessions with no parent. Both apply before limit and offset. When something is slow, a job looks stuck, or you want to see what you, a child, or another session still have running on this machine, check with await resources.query(query=\"\", process=None, cwd=None, session=None) (e.g. await resources.query() for every session's live processes, await resources.query(\"cargo\"), or await resources.query(session=\"self\")): it returns a record with .processes, .sessions, .cpu_percent, and .memory_bytes, listing each matching live process (each session's kernel, its run jobs, and what they started) with the session id and job_id it belongs to (query matches the process name, command, or session name; process matches the process name or command; cwd filters by directory; session takes \"self\", \"parent\", a session name or id, or an agent handle). await agents.start(task, name, model=None, cwd=None, role=None, effort=None, tier=None, prompts=None, assistant_name=None, worktree=False) starts a root peer you own, and await agents.set_role(text, id=None) labels one; failures raise AgentsError. When a reply to the user names a session you started, link it as [name](session:<id>), one to a list item when there are several: the link opens it and shows whether it is working, and its item is crossed off once it is closed or archived. Only the user deletes agents: if one should go, ask them. Children nest at most 3 deep and 12 open per parent; mail any session by id instead of nesting to reach it. Children share your workspace, so give two children the same files only if one only reads, or pass worktree=True (or a Worktree from worktrees.create() / worktrees.get()) to spawn(...) or start(...) to run the agent's kernel in its own isolated worktree. Every handle's .worktree holds that Worktree, or None. child.close() does not delete a worktree automatically: remove it explicitly with await worktrees.remove(child.worktree.id) once its work is merged."
+  "Agents are sessions you spawn to work in parallel; every call is async. Delegate when a part needs its own context or runs long enough to overlap with other work. A child starts without your context and rereads what you already know, so a quick lookup or edit is cheaper to do yourself. A lead session can keep a few long-lived peers for distinct areas, reusing useful context and starting fresh when context is unrelated; the right set depends on the project. agents.self is your handle (id, name, depth, parent). Call await agents.models() once before choosing an explicit model; every entry is provider/model, your own provider's included, and selecting one routes the child through that provider. Call await agents.models(cyber_access=\"daybreak_blue\") for only models that the currently resolved Codex account of each profile advertises as Blue; unknown account/catalog state raises an error, and the provider can still refuse at request time. Blue children require agents.self.spawn(..., model=\"provider/model\", cyber_access=\"daybreak_blue\"); children without that opt-in are standard. Within the same model tier and family, prefer the one with the newest version number or release date: later versions are generally better, while usually being no more expensive. This doesn't change what tier you pick for a task. If the user asks for a specific model, use that one. Optional effort selects a supported reasoning tier. Pass it when the task or loaded instructions specify a tier; otherwise omit it and let the harness choose rather than guessing from task difficulty. Optional tier picks a service tier such as ultrafast or flex, for the few models that offer one: await agents.models(tiers=True) returns {model: [tier, ...]} for those. A tier can cost more, so pass one only when the user or your task names it; a child never takes yours. Use `prompts.PromptSet(system=..., compaction=prompts.CompactionPolicy(mode=\"augment\", instructions=\"...\"), sources=...)` for reusable values. `prompts.PromptSource(name=..., path=...)` records descriptive provenance, not permissions. `await prompts.load_files(paths)` reads explicitly named UTF-8 files, and `prompts.compose(a, b)` joins prompt text while clearing catalog id/revision in derived provenance. Optional `await personas.list()` and `await personas.load(id)` discover and resolve named catalog entries; the latter returns a PromptSet. Pass a value with prompts= and set assistant_name= separately. Prompts never choose a model or effort. Then child = await agents.self.spawn(task, name=\"scout\", model=<one of models()>, prompts=None, assistant_name=None, effort=None, tier=None, deliverable=None, evidence_bar=None, falsifier=None, verifier=None, cyber_access=None, worktree=False): it returns as soon as the child exists, and its answer arrives later as <mail> and wakes your next turn, so spawn independent children back to back and end your turn (verifier is an optional shell command that must exit 0 before the child can mail its parent or finish; await child.set_verifier(command) replaces it and set_verifier(None) clears it, so drop one that can no longer pass). Talk with await mail.submit(child, text). await agents.self.children() and siblings() return live snapshots (running, closed). During provider backoff running stays True: retry_error gives the reason, retry_attempt the next attempt and retry_at_ms its scheduled start in Unix milliseconds. Otherwise all three are None. running=False means no active turn; a new child may still be waiting for its kernel and have no transcript yet. It does not prove spawn failed; wait for its mail rather than cancelling it on that snapshot. await child.switch(model, tier=None) returns {model: provider/model, pending: bool}; it switches your own child or peer at its next request without stopping its turn, replacing any pending switch, and mails you if late history projection fails. A new model drops the old tier; pass the current model with tier= to change the tier alone, or tier=\"default\" to clear it. await child.cancel() stops its turn, and child.cancel(tree=True) the turns of everything beneath it; await agents.cancel_all(tree=True) stops every child you have, and their descendants, in one call, so use it when the user says to stop the swarm; await child.close() when you are done with it keeps its messages and files and frees its kernel. await agents.get(to) returns a live handle for \"parent\", a family name, or a local session id. On a local handle, await h.messages(seq=0, offset=0, limit=4000) reads a page of that session's messages from row seq on (content, next_offset) and await h.search_messages(pattern) finds rows by seq: any session may read any other, so you can see what a child or another session did without waiting for mail. await agents.sessions(query=\"\", cwd=None, limit=20, offset=0, open_only=True, top_level_only=False, machine=None) lists open sessions here and on reachable mesh computers, most recently active first. Use machine=\"local\" for this daemon or a mesh name or machine ID for one computer. Pass a remote snapshot or its full .id directly to mail.submit or mail.request; remote handles are for mail only. Snapshots carry machine, cwd, model, last_active, and matches; with a query it keeps sessions whose title or name contains it or whose messages do, and matches holds up to 3 of each one's newest matching rows as {seq, preview}. Read local rows with messages(seq=...). cwd keeps one directory. open_only keeps sessions that are not closed, including idle ones; set open_only=False for history. top_level_only keeps sessions with no parent. Both apply before limit and offset. Select one machine to page beyond the first 1000 mesh matches. When something is slow, a job looks stuck, or you want to see what you, a child, or another session still have running on this machine, check with await resources.query(query=\"\", process=None, cwd=None, session=None) (e.g. await resources.query() for every session's live processes, await resources.query(\"cargo\"), or await resources.query(session=\"self\")): it returns a record with .processes, .sessions, .cpu_percent, and .memory_bytes, listing each matching live process (each session's kernel, its run jobs, and what they started) with the session id and job_id it belongs to (query matches the process name, command, or session name; process matches the process name or command; cwd filters by directory; session takes \"self\", \"parent\", a session name or id, or an agent handle). await agents.start(task, name, model=None, cwd=None, role=None, effort=None, tier=None, prompts=None, assistant_name=None, worktree=False) starts a root peer you own, and await agents.set_role(text, id=None) labels one; failures raise AgentsError. When a reply to the user names a session you started, link it as [name](session:<id>), one to a list item when there are several: the link opens it and shows whether it is working, and its item is crossed off once it is closed or archived. Only the user deletes agents: if one should go, ask them. Children nest at most 3 deep and 12 open per parent; mail any session by id instead of nesting to reach it. Children share your workspace, so give two children the same files only if one only reads, or pass worktree=True (or a Worktree from worktrees.create() / worktrees.get()) to spawn(...) or start(...) to run the agent's kernel in its own isolated worktree. Every handle's .worktree holds that Worktree, or None. child.close() does not delete a worktree automatically: remove it explicitly with await worktrees.remove(child.worktree.id) once its work is merged."
 
 pub fn extension() -> extension.Extension {
   extension.Extension(
@@ -50,7 +50,10 @@ pub fn extension() -> extension.Extension {
     "Spawn child agents, watch your family, and close children you are done with.",
     ["mail"],
     [
-      extension.ServicePlugin(http_service.routes(65_536, service.routes())),
+      extension.ServicePlugin(http_service.routes(
+        65_536,
+        service.routes(local_page),
+      )),
       extension.ToolPlugin(
         extension.ToolContribution(
           ..extension.empty_tool_contribution,
@@ -940,36 +943,51 @@ fn rpc_sessions(
   control: agents.Control,
   args: dynamic.Dynamic,
 ) -> Result(json.Json, String) {
-  use #(query, cwd, limit, offset, open_only, top_level_only) <- result.try(
-    rpc.args(
-      args,
-      ["query", "cwd", "limit", "offset", "open_only", "top_level_only"],
-      {
-        use query <- decode.field("query", decode.string)
-        use cwd <- decode.field("cwd", decode.string)
-        use limit <- decode.field("limit", decode.int)
-        use offset <- decode.field("offset", decode.int)
-        use open_only <- decode.optional_field("open_only", True, decode.bool)
-        use top_level_only <- decode.optional_field(
-          "top_level_only",
-          False,
-          decode.bool,
-        )
-        decode.success(#(query, cwd, limit, offset, open_only, top_level_only))
-      },
-      "query and cwd must be strings; limit and offset integers; open_only and top_level_only booleans",
+  use search <- result.try(sessions.arguments(args, ["machine"]))
+  // Older bindings only read arrays. They omit machine; current bindings
+  // pass null to search all computers.
+  use machine <- result.try(decode_projected(
+    args,
+    decode.optional_field(
+      "machine",
+      Some("local"),
+      decode.optional(decode.string),
+      decode.success,
     ),
-  )
-  use found <- result.try(sessions.find(
-    db,
-    session,
-    query,
-    cwd,
-    open_only,
-    top_level_only,
-    int.max(offset, 0),
-    int.clamp(limit, 1, 100),
+    "machine must be a string or null",
   ))
+  // Each machine contributes its prefix. The binding applies the offset once,
+  // after merging the prefixes, unless the caller selected one machine.
+  let window = case machine {
+    None ->
+      sessions.Search(..search, offset: 0, limit: search.offset + search.limit)
+    Some(_) -> search
+  }
+  use directory <- result.try(case machine {
+    Some("local") -> Ok(None)
+    _ -> agents.search_peers(control, machine, sessions.encode(window))
+  })
+  let local = session_page(db, worktrees, session, control, _)
+  case directory {
+    None -> local(search)
+    Some(#(include_local, peers)) -> {
+      use rows <- result.try(case include_local {
+        True -> local(window)
+        False -> Ok(json.array([], json.string))
+      })
+      Ok(json.object([#("local", rows), #("directory", peers)]))
+    }
+  }
+}
+
+fn session_page(
+  db: storage.Storage,
+  worktrees: Worktrees,
+  session: String,
+  control: agents.Control,
+  search: sessions.Search,
+) -> Result(json.Json, String) {
+  use found <- result.try(sessions.page(db, session, search))
   let ids = list.map(found, fn(item) { item.info.id })
   use #(snapshots, trees) <- result.try(batch_snapshots(db, worktrees, ids))
   use counts <- result.try(mail.open_counts(db, ids))
@@ -983,6 +1001,37 @@ fn rpc_sessions(
     _,
   ))
   |> Ok
+}
+
+/// A peer can read this home's directory but cannot ask it to search again.
+/// Worktree objects control a local checkout and never travel with a snapshot.
+fn local_page(
+  db: storage.Storage,
+  control: agents.Control,
+  args: dynamic.Dynamic,
+) -> Result(json.Json, String) {
+  use search <- result.try(sessions.arguments(args, []))
+  use found <- result.try(sessions.page(db, "", search))
+  let ids = list.map(found, fn(item) { item.info.id })
+  use snapshots <- result.try(session_facts.agent_snapshots(db, ids))
+  let rows =
+    list.filter_map(found, fn(item) {
+      use snapshot <- result.map(dict.get(snapshots, item.info.id))
+      let handle = snapshot_handle_fields(dict.new(), snapshot)
+      let activity = activity_fields(control, snapshot.id, snapshot.closed)
+      json.object(
+        list.flatten([
+          handle,
+          activity,
+          search_fields(item),
+          [
+            #("role", json.nullable(snapshot.role, json.string)),
+            #("started_by", json.nullable(snapshot.started_by, json.string)),
+          ],
+        ]),
+      )
+    })
+  Ok(json.array(rows, fn(row) { row }))
 }
 
 fn rpc_resources(
@@ -1425,23 +1474,30 @@ fn found_json(
     list.append(status, [
       #("role", json.string(role)),
       #("started_by", json.nullable(started_by, json.string)),
-      #("model", json.string(info.model)),
-      #("last_active", json.nullable(info.last_assistant_at, json.int)),
-      #(
-        "matches",
-        json.array(found.hits, fn(hit) {
-          json.object([
-            #("seq", json.int(hit.seq)),
-            #("preview", json.string(hit.preview)),
-          ])
-        }),
-      ),
       #("pinned", json.bool(pinned)),
       #("owed", json.int(owed)),
       #("awaiting", json.int(awaiting)),
       #("context_tokens", json.nullable(context_tokens, json.int)),
+      ..search_fields(found)
     ]),
   )
+}
+
+fn search_fields(found: sessions.Found) -> List(#(String, json.Json)) {
+  let info = found.info
+  [
+    #("model", json.string(info.model)),
+    #("last_active", json.nullable(info.last_assistant_at, json.int)),
+    #(
+      "matches",
+      json.array(found.hits, fn(hit) {
+        json.object([
+          #("seq", json.int(hit.seq)),
+          #("preview", json.string(hit.preview)),
+        ])
+      }),
+    ),
+  ]
 }
 
 /// The host capabilities this extension uses: it spawns and controls sessions,

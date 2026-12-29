@@ -77,10 +77,10 @@ def test_api_uses_only_local_authorization_and_preserves_attachment() -> None:
         b"X-Albedo-Mesh-Peer: wrong\r\n"
         b"Albedo-Attachment-Token: visit\r\n\r\n"
     )
-    forwarded = api._headers(request, 4000, "local")
+    forwarded = api._headers(request, 4000, "local", PEER.id)
     assert b"wrong" not in forwarded and b"private" not in forwarded
     assert b"Authorization: Bearer local\r\n" in forwarded
-    assert forwarded.count(b"X-Albedo-Mesh-Peer: 1\r\n") == 1
+    assert forwarded.count(f"X-Albedo-Mesh-Peer: {PEER.id}\r\n".encode()) == 1
     assert b"Albedo-Attachment-Token: visit\r\n" in forwarded
     assert forwarded.endswith(b"Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
     with pytest.raises(ValueError, match="ambiguous"):
@@ -89,4 +89,5 @@ def test_api_uses_only_local_authorization_and_preserves_attachment() -> None:
             b"Transfer-Encoding: chunked\r\n\r\n",
             4000,
             "local",
+            PEER.id,
         )

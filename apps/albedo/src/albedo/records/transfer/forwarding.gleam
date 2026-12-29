@@ -1,4 +1,4 @@
-//// Letters between sessions on two daemons after a move. The source can
+//// Letters between linked computers and between sessions split by a move. The source can
 //// reach the target through its own relay (`transfer/relays.gleam`); the
 //// target usually can't reach the source (a laptop asleep), so the source
 //// drives both directions:
@@ -18,6 +18,7 @@
 
 import albedo/generated/sql/records/transfer/forwarding_sql
 import albedo/generated/sql/records/transfer/moves_sql
+import albedo/platform/mesh/address as mesh_address
 import albedo/records/storage/mail
 import albedo/records/storage/sessions/family as daemon_family
 import albedo/records/transfer/relays
@@ -69,6 +70,33 @@ const relay_open_ms = 30_000
 
 // ---- sending ----------------------------------------------------------------
 
+fn locate(
+  db: store.Store,
+  from: String,
+  to: String,
+) -> Result(identity.Destination, String) {
+  case mesh_address.split(to) {
+    Some(#(id, session)) -> {
+      use #(_, host) <- result.map(
+        mesh_address.lookup(settings.home(), id)
+        |> result.map_error(mesh_address.describe),
+      )
+      identity.There(
+        identity.Address(to, session),
+        mesh_address.target(id),
+        host,
+      )
+    }
+    None ->
+      family.locate(
+        storage.host(db),
+        from,
+        to,
+        daemon_family.correspondents(db),
+      )
+  }
+}
+
 /// One agent writes to another, wherever it lives: here (`mail.send_to`),
 /// moved to another daemon (pushed there), or on the daemon this one's
 /// session moved from (collected from here).
@@ -79,12 +107,7 @@ pub fn send(
   body: String,
   kind: mail_value.Kind,
 ) -> Result(mail_value.Receipt, String) {
-  use destination <- result.try(family.locate(
-    storage.host(db),
-    from,
-    to,
-    daemon_family.correspondents(db),
-  ))
+  use destination <- result.try(locate(db, from, to))
   case destination {
     identity.Here(address) ->
       case moved_to(db, address.session) {
@@ -106,20 +129,64 @@ pub fn send(
         }
       }
     identity.There(address, peer, host) -> {
-      use _ <- result.try(mail.check(body, Some(from), address.session))
-      let letter =
-        wire.ForwardedLetter(
-          mail.new_id(),
-          address.session,
-          from,
-          family.name_of(storage.host(db), from),
-          mail_value.kind_name(kind),
-          body,
-        )
-      use _ <- result.try(queue(db, letter, peer, host))
-      wake(db, peer)
-      receipt(db, letter.id, address)
+      let name = family.name_of(storage.host(db), from)
+      use id <- result.try(enqueue(
+        db,
+        from,
+        name,
+        address.session,
+        kind,
+        body,
+        peer,
+        host,
+      ))
+      receipt(db, id, address)
     }
+  }
+}
+
+fn enqueue(
+  db: store.Store,
+  from: String,
+  name: String,
+  to: String,
+  kind: mail_value.Kind,
+  body: String,
+  peer: String,
+  host: String,
+) -> Result(String, String) {
+  use _ <- result.try(mail.check(body, Some(from), to))
+  let letter =
+    wire.ForwardedLetter(
+      mail.new_id(),
+      to,
+      from,
+      name,
+      mail_value.kind_name(kind),
+      body,
+    )
+  use _ <- result.try(queue(db, letter, peer, host))
+  wake(db, peer)
+  Ok(letter.id)
+}
+
+/// Automatic replies run on the store writer. The incoming letter already
+/// records the authenticated peer; don't wait on the network or controller.
+pub fn answer(
+  db: store.Store,
+  from: String,
+  name: String,
+  to: String,
+  kind: mail_value.Kind,
+  body: String,
+) -> Result(Nil, String) {
+  case mesh_address.split(to) {
+    None ->
+      mail.post(db, mail.new_id(), to, Some(from), name, kind, body)
+      |> result.replace(Nil)
+    Some(#(id, _)) ->
+      enqueue(db, from, name, to, kind, body, mesh_address.target(id), id)
+      |> result.replace(Nil)
   }
 }
 
@@ -302,17 +369,31 @@ fn pusher(
         Ok(#(relay, acks)) -> {
           let _marked = reachable(db, peer)
           settle_acks(db, peer, letters, acks)
-          pusher(db, peer, Some(relay), 0)
+          pusher(
+            db,
+            peer,
+            Some(relay),
+            next_attempt(retry_batch(acks), attempt),
+          )
         }
         Error(trouble) -> {
           metrics.count(metric.ForwardPushFailed)
           let _marked = unreachable(db, peer, relays.describe(trouble))
-          let _poked = pause(relays.backoff(attempt))
-          pusher(db, peer, None, attempt + 1)
+          pusher(db, peer, None, next_attempt(True, attempt))
         }
       }
     }
   }
+}
+
+fn retry_batch(acks: List(wire.ForwardedAck)) -> Bool {
+  acks == [] || list.any(acks, fn(ack) { ack.retry })
+}
+
+fn next_attempt(retry: Bool, attempt: Int) -> Int {
+  use <- bool.guard(!retry, 0)
+  let _poked = pause(relays.backoff(attempt))
+  attempt + 1
 }
 
 fn close(relay: Option(relays.Relay)) -> Nil {
@@ -396,7 +477,11 @@ fn waiting(
       db: _,
       direction:,
       param: peer,
-      param_2: batch,
+      // A direct letter can fill the entire HTTP envelope after JSON escaping.
+      param_2: case peer {
+        "iroh://" <> _ if direction == "push" -> 1
+        _ -> batch
+      },
     )),
   )
   // Keep legacy and future names intact here. Admission on the peer
@@ -546,6 +631,56 @@ fn recipient_name(
 
 /// Admits letters another daemon (`peer`, on `host`) sent here, each once by
 /// its id: a repeat of one already here is taken again without a copy.
+pub fn pushed(
+  db: store.Store,
+  home: String,
+  source: String,
+  batch: wire.AdmitForwardedMailRequest,
+) -> List(wire.ForwardedAck) {
+  // A single relay can carry both direct and move-related mail. Only
+  // direct addresses need a mesh lookup, once per batch, never per letter.
+  let direct =
+    list.any(batch.letters, fn(letter) {
+      string.contains(letter.recipient, "~")
+    })
+  let route = case direct && mesh_address.endpoint(source) {
+    True ->
+      mesh_address.lookup(home, source)
+      |> result.map_error(fn(error) {
+        case error {
+          mesh_address.Unavailable -> Retry(mesh_address.describe(error))
+          mesh_address.Unknown -> Refused(mesh_address.describe(error))
+        }
+      })
+    False -> Error(Refused("direct mail requires a linked sender"))
+  }
+  list.map(batch.letters, fn(letter) {
+    let status = case mesh_address.split(letter.recipient) {
+      Some(#(target, session)) -> {
+        use #(local, host) <- result.try(route)
+        use <- bool.guard(
+          local != target,
+          Error(Refused("addressed to a different computer")),
+        )
+        use <- bool.guard(
+          !mesh_address.bare(letter.sender),
+          Error(Refused("invalid mesh sender")),
+        )
+        let sender = mesh_address.qualify(source, letter.sender)
+        use _ <- result.try(
+          mail.check(letter.body, Some(sender), session)
+          |> result.map_error(Refused),
+        )
+        let addressed =
+          wire.ForwardedLetter(..letter, sender:, recipient: session)
+        admit_here(db, mesh_address.target(source), host, addressed)
+      }
+      None -> admit_legacy(db, batch.origin, batch.host, letter)
+    }
+    acknowledge(letter.id, status)
+  })
+}
+
 pub fn admit(
   db: store.Store,
   peer: String,
@@ -553,18 +688,36 @@ pub fn admit(
   letters: List(wire.ForwardedLetter),
 ) -> List(wire.ForwardedAck) {
   list.map(letters, fn(letter) {
-    case admit_here(db, peer, host, letter) {
-      Ok(_) -> wire.ForwardedAck(letter.id, None, False)
-      Error(Full) ->
-        wire.ForwardedAck(letter.id, Some("recipient's inbox is full"), True)
-      Error(Refused(reason)) ->
-        wire.ForwardedAck(letter.id, Some(reason), False)
-    }
+    acknowledge(letter.id, admit_legacy(db, peer, host, letter))
   })
 }
 
+// Only the receiving controller can attach a machine identity to a sender.
+fn admit_legacy(
+  db: store.Store,
+  peer: String,
+  host: String,
+  letter: wire.ForwardedLetter,
+) -> Result(Nil, Admission) {
+  case mesh_address.split(letter.sender) {
+    Some(_) -> Error(Refused("unexpected qualified sender"))
+    None -> admit_here(db, peer, host, letter)
+  }
+}
+
+fn acknowledge(
+  id: String,
+  status: Result(Nil, Admission),
+) -> wire.ForwardedAck {
+  case status {
+    Ok(_) -> wire.ForwardedAck(id, None, False)
+    Error(Retry(reason)) -> wire.ForwardedAck(id, Some(reason), True)
+    Error(Refused(reason)) -> wire.ForwardedAck(id, Some(reason), False)
+  }
+}
+
 type Admission {
-  Full
+  Retry(String)
   Refused(String)
 }
 
@@ -628,7 +781,7 @@ fn admit_here(
         })
       case inserted {
         Ok(True) -> Ok(Nil)
-        Ok(False) -> Error(Full)
+        Ok(False) -> Error(Retry("recipient's inbox is full"))
         Error(reason) -> Error(Refused(reason))
       }
     }

@@ -55,9 +55,27 @@ when the session store confirms that it is unoccupied.
 to read 1 to 32 explicit absolute regular UTF-8 files (not restricted to `.md`)
 on the daemon host.
 
+## Mesh discovery
+
+`agents.sessions()` searches the home daemon and reachable mesh peers. Use
+`machine="local"` to search only the home daemon. A mesh name or machine ID
+selects one computer and reports an error if it cannot answer. Broad searches
+skip peers that time out or exceed the reply budget.
+
+The binding merges each computer's results in activity order, using the last
+answer time or the UUIDv7 creation time for sessions without answers. It applies
+`offset` and `limit` once to the merged list. Select one machine to page past
+1000 matches. The home daemon excludes the caller's own messages from search.
+
+Remote snapshots carry the computer name in `machine`. Their `id`, `parent.id`
+and `started_by` include the endpoint ID so a name change cannot redirect mail.
+Pass the snapshot or its `id` to `mail.submit` or `mail.request`. Transcript
+reads, worktree operations and session controls require a local handle.
+
 ## Services, discovery, and workflow
 
 - [`service.gleam`](src/albedo_ext_agents/service.gleam) serves
+  `POST /extensions/agents/sessions` (local results only, no fan-out) and
   `POST /extensions/agents/sessions/{id}/{op}` (`switch`, `close`, `cancel`,
   `messages`, `search_messages`, and cross-daemon `moved_here` calls).
 - [`sessions.gleam`](src/albedo_ext_agents/sessions.gleam) filters by `query`,

@@ -134,6 +134,27 @@ letter. The [`mail.Letters`](../packages/albedo_sdk/src/albedo_sdk/mail.gleam)
 capability in a context reads which requests a session owes and has open under
 the same session rule.
 
+### Direct mesh mail
+
+[Session discovery](../extensions/agents/README.md#mesh-discovery) returns a
+[qualified address](../apps/albedo/src/albedo/platform/mesh/address.gleam) for
+another computer: its 64-character endpoint ID, `~`, and the session ID. A bare
+session ID follows the existing local, move and correspondent lookup. The sender
+verifies current membership and stores direct mail in `mail_outbox` with the
+qualified recipient and a pinned `iroh://ID/` destination. An offline peer need
+not answer for the outbox to accept mail.
+
+The [receiving controller](../python/runtime/services/mesh/api.py) replaces the
+peer header with the identity authenticated by the stream. The daemon checks the
+destination and qualifies the sender itself before recording `mail_remote`. A
+repeated delivery acknowledges the original letter ID. Request counts and
+replies use the full address, including for
+[automatic answers](../apps/albedo/src/albedo/session/turns/session_turn.gleam).
+The [loopback exercise](../test/manual/mesh/mail.py) covers an unrelated pair of
+sessions, discovery, offline delivery, restart, responses and revocation.
+
+### Other inputs
+
 The session itself stores two inputs directly. It stores a person's input in the
 transaction that records its operation receipt (`inbox.insert`, see
 [operations](operations.md)), and it stores the restart notice at the front of

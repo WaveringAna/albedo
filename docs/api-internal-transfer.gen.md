@@ -6,6 +6,12 @@ restrict access.
 
 See [API workflows](http-api-workflows.md) for conditional edits and recovery.
 
+## findLocalAgents
+
+`POST /extensions/agents/sessions`
+
+Recovery: `safe-read`.
+
 ## admitForwardedMail
 
 `POST /mail/forwarded`

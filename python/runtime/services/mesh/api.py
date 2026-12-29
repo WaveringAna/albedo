@@ -48,7 +48,7 @@ def _field(line: bytes) -> tuple[bytes, bytes]:
     return name, value
 
 
-def _headers(raw: bytes, port: int, token: str) -> bytes:
+def _headers(raw: bytes, port: int, token: str, peer: str) -> bytes:
     start, *lines = raw.removesuffix(b"\r\n\r\n").split(b"\r\n")
     if not re.fullmatch(
         rb"(?:GET|POST|HEAD|PUT|PATCH|DELETE|OPTIONS) /[^ \x00-\x1f]* HTTP/1[.]1", start
@@ -58,7 +58,7 @@ def _headers(raw: bytes, port: int, token: str) -> bytes:
         start,
         f"Host: 127.0.0.1:{port}".encode(),
         f"Authorization: Bearer {token}".encode(),
-        b"X-Albedo-Mesh-Peer: 1",
+        f"X-Albedo-Mesh-Peer: {peer}".encode(),
     ]
     upgrade = False
     framing = False
@@ -81,12 +81,12 @@ def _headers(raw: bytes, port: int, token: str) -> bytes:
     return b"\r\n".join(result) + b"\r\n\r\n"
 
 
-async def forward(home: Path, stream: Stream) -> None:
+async def forward(home: Path, stream: Stream, peer: str) -> None:
     reader, writer = stream
     async with asyncio.timeout(10):
         raw = await reader.readuntil(b"\r\n\r\n")
         port, token = _endpoint(home)
-        headers = _headers(raw, port, token)
+        headers = _headers(raw, port, token, peer)
         remote, out = await asyncio.open_connection("127.0.0.1", port)
     out.write(headers)
     await bridge(reader, writer, remote, out)
@@ -107,9 +107,11 @@ def _line(client: socket.socket) -> None:
     raise ValueError("mesh response too large")
 
 
-def _body(response: http.client.HTTPResponse) -> tuple[int, bytes]:
-    body = response.read(MAX_BODY + 1)
-    if len(body) > MAX_BODY:
+def _body(
+    response: http.client.HTTPResponse, limit: int = MAX_BODY
+) -> tuple[int, bytes]:
+    body = response.read(limit + 1)
+    if len(body) > limit:
         raise ValueError("mesh response too large")
     return response.status, body
 
@@ -145,6 +147,24 @@ async def local(
 
 def get(home: Path, machine: str | None, path: str) -> tuple[int, bytes]:
     """Blocking replica GET, called off the supervisor's event loop."""
+    return _request(home, machine, path, b"", timeout=30, limit=MAX_BODY)
+
+
+def sessions(home: Path, machine: str, data: bytes, limit: int) -> tuple[int, bytes]:
+    return _request(
+        home, machine, "/extensions/agents/sessions", data, timeout=3, limit=limit
+    )
+
+
+def _request(
+    home: Path,
+    machine: str | None,
+    path: str,
+    data: bytes,
+    *,
+    timeout: float,
+    limit: int,
+) -> tuple[int, bytes]:
     if not re.fullmatch(r"/[^ \x00-\x1f]*", path):
         raise ValueError("invalid API path")
     auth = ""
@@ -157,16 +177,23 @@ def get(home: Path, machine: str | None, path: str) -> tuple[int, bytes]:
         host = "mesh.invalid"
         client = socket.socket(socket.AF_UNIX)
     with client:
-        client.settimeout(30)
+        client.settimeout(timeout)
         if machine is not None:
             client.connect(str(home / "mesh/control.sock"))
             command = {"op": "dial", "name": machine, "service": "api"}
             client.sendall(json.dumps(command).encode() + b"\n")
             _line(client)
+        method = "POST" if data else "GET"
+        content = (
+            f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n"
+            if data
+            else ""
+        )
         client.sendall(
-            f"GET {path} HTTP/1.1\r\nHost: {host}\r\n"
-            f"{auth}Connection: close\r\n\r\n".encode()
+            f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n"
+            f"{auth}{content}Connection: close\r\n\r\n".encode()
+            + data
         )
         with http.client.HTTPResponse(client) as response:
             response.begin()
-            return _body(response)
+            return _body(response, limit)

@@ -3,6 +3,7 @@
 //// that a peer asked to receive again.
 
 import albedo/records/transfer/forwarding
+import albedo/records/transfer/transfer_pair
 import albedo_property
 import albedo_wire/transfers as wire
 import gleam/int
@@ -10,7 +11,44 @@ import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import gleam/string
 import qcheck
+
+pub fn direct_mail_needs_an_authenticated_return_address_test() -> Nil {
+  let here = transfer_pair.start()
+  transfer_pair.session(here, "local", "/w", [])
+  let id = string.repeat("a", 64)
+  let forged =
+    wire.ForwardedLetter(
+      "bad",
+      "local",
+      id <> "~other",
+      "other",
+      "message",
+      "hello",
+    )
+  let direct =
+    wire.ForwardedLetter(
+      "direct",
+      id <> "~local",
+      "other",
+      "other",
+      "message",
+      "hello",
+    )
+  let batch = wire.AdmitForwardedMailRequest(id, "claimed", [forged, direct])
+  let refused = forwarding.pushed(here.ledger, here.home, "", batch)
+  let assert [
+    wire.ForwardedAck("bad", Some(_), False),
+    wire.ForwardedAck("direct", Some(_), False),
+  ] = refused
+  let assert [wire.ForwardedAck("bad", Some(_), False)] =
+    forwarding.admit(here.ledger, id, "claimed", [forged])
+  // With an authenticated sender but no controller, ask for redelivery.
+  let assert [_, wire.ForwardedAck("direct", Some(_), True)] =
+    forwarding.pushed(here.ledger, here.home, id, batch)
+  transfer_pair.stop(here)
+}
 
 pub fn acknowledgements_preserve_retries_and_reject_malformed_envelopes_test() -> Nil {
   use retries <- albedo_property.run(

@@ -54,6 +54,8 @@ pub type Op {
   Close(session: String)
   /// Whether a session is running a turn right now.
   Running(session: String)
+  /// Read only the requested session window on linked machines.
+  SearchPeers(machine: Option(String), search: json.Json)
   /// The models a child of `session` may run on.
   Models(session: String, cyber_access: Option(String))
   /// The tiers each of `models`, as `Models` lists them, offers.
@@ -71,6 +73,7 @@ pub type Reply {
   Stopped(Bool)
   Closed
   Switched(model: String, pending: Bool)
+  PeerSessions(Option(#(Bool, json.Json)))
   AvailableModels(List(String))
   OfferedTiers(List(#(String, List(String))))
   RestartedKernel(report: json.Json)
@@ -169,6 +172,20 @@ pub fn start(
   case reply {
     Started(info) -> Ok(info)
     _ -> Error("start answered unexpectedly")
+  }
+}
+
+/// No directory means the caller should keep the ordinary local listing.
+/// The flag says whether the selected window includes this home.
+pub fn search_peers(
+  control: Control,
+  machine: Option(String),
+  search: json.Json,
+) -> Result(Option(#(Bool, json.Json)), String) {
+  use reply <- result.try(control(SearchPeers(machine, search)))
+  case reply {
+    PeerSessions(directory) -> Ok(directory)
+    _ -> Error("agent directory answered unexpectedly")
   }
 }
 

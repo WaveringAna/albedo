@@ -25,6 +25,7 @@ import albedo/kernel/link
 import albedo/kernel/migrations/cell_images
 import albedo/platform/accounts/quota
 import albedo/platform/bus/bus
+import albedo/platform/mesh/control as mesh_control
 import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/commands/terminals
@@ -1113,6 +1114,9 @@ fn handle_session_control(
     |> result.try(child_models.resolve(host, home, _, model))
   }
   case op {
+    agents.SearchPeers(machine, search) ->
+      mesh_control.search_peers(home, machine, search)
+      |> result.map(agents.PeerSessions)
     agents.Models(id, intent) ->
       registry_creation.available_agent_models(host, ledger, home, id, intent)
     agents.ModelTiers(id, models) ->
@@ -1644,6 +1648,7 @@ fn agent_op(
     // The agents seam answers these itself; listing can wait on endpoints,
     // and a restart on the kernel.
     agents.Models(..)
+    | agents.SearchPeers(..)
     | agents.ModelTiers(..)
     | agents.Switch(..)
     | agents.RestartKernel(..) -> #(

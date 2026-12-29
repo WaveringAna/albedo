@@ -682,6 +682,7 @@ pub fn route_body_limit(matched: Result(router.Route, router.Failure)) -> Int {
     Ok(router.PutUpload(..)) -> http_uploads.body_limit
     Ok(router.PutMeshBoard(..)) -> http_mesh.body_limit
     Ok(router.PostMeshHandoff) -> 61_440
+    Ok(router.AdmitForwardedMail) -> http_forwarding.body_limit
     _ -> http_api.ordinary_body_limit
   }
 }

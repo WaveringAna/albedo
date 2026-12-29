@@ -98,6 +98,27 @@ Use the [move flow](../robot-docs/workspaces.md) to move the conversation to
 `iris:/absolute/path`. It transfers session data, uploads and artifact versions,
 not the checkout, user credentials, running processes or kernel memory.
 
+## Send mail between agents
+
+An agent can find a session on a linked computer without moving either session.
+For example, when exactly one open session matches:
+
+```python
+reviewer, = await agents.sessions(machine="iris", query="release review")
+await mail.request(reviewer, "can you check the new release notes?")
+```
+
+Omit `machine` to include all reachable computers, or pass `machine="local"` for
+sessions here. A search across computers skips peers that cannot answer. If you
+name one computer and it cannot answer, the search reports an error. Use
+`mail.submit` instead of `mail.request` for a note that needs no reply.
+
+Pass the handle or its full `id`. The ID includes the computer's identity so two
+sessions with the same local ID stay distinct. The recipient can reply with
+`mail.submit` using the full `session` from the letter. If the recipient goes
+offline after discovery, the sender queues the letter on disk and retries for up
+to a day. A queued receipt does not mean the recipient has read it.
+
 ## Recovery workshop
 
 ### Read an offline copy

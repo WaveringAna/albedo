@@ -29,6 +29,19 @@ pub type DispatchRow {
 }
 
 /// Shared return type for queries in this directory:
+///   src/albedo/records/storage/mail/sql/awaiting_elsewhere.sql
+///   src/albedo/records/storage/mail/sql/owed_elsewhere.sql
+pub type RemoteRequestRow {
+  RemoteRequestRow(
+    id: String,
+    session: String,
+    preview: String,
+    created_at: Int,
+    name: String,
+  )
+}
+
+/// Shared return type for queries in this directory:
 ///   src/albedo/records/storage/mail/sql/awaiting_counts.sql
 ///   src/albedo/records/storage/mail/sql/owed_counts.sql
 pub type SessionCountRow {
@@ -101,6 +114,15 @@ fn dispatch_row_decoder() -> decode.Decoder(DispatchRow) {
   use count <- decode.field(1, decode.int)
   use oldest <- decode.field(2, decode.int)
   decode.success(DispatchRow(recipient:, count:, oldest:))
+}
+
+fn remote_request_row_decoder() -> decode.Decoder(RemoteRequestRow) {
+  use id <- decode.field(0, decode.string)
+  use session <- decode.field(1, decode.string)
+  use preview <- decode.field(2, decode.string)
+  use created_at <- decode.field(3, decode.int)
+  use name <- decode.field(4, decode.string)
+  decode.success(RemoteRequestRow(id:, session:, preview:, created_at:, name:))
 }
 
 fn session_count_row_decoder() -> decode.Decoder(SessionCountRow) {
@@ -219,7 +241,7 @@ pub fn awaiting_counts(
   ids ids: String,
 ) -> Result(List(SessionCountRow), String) {
   albedo_sqlite.rows(
-    "WITH pairs AS ( SELECT m.sender AS session, m.recipient AS target, MAX(CASE WHEN m.kind IN ('task', 'request') THEN 1 ELSE 0 END) AS has_request, MAX(CASE WHEN m.kind IN ('task', 'request') OR f.session IS NOT NULL THEN m.delivered_at END) AS asked FROM mail m LEFT JOIN session_family f ON f.session = m.recipient AND f.parent = m.sender WHERE m.sender IN (SELECT value FROM json_each(CAST(@ids AS TEXT))) AND m.delivered_at IS NOT NULL AND m.kind IN ('task', 'request', 'message') GROUP BY m.sender, m.recipient HAVING has_request = 1 ) SELECT p.session AS session, CAST(COUNT(*) AS INTEGER) AS count FROM pairs p WHERE p.asked IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM mail r WHERE r.recipient = p.session AND r.sender = p.target AND r.created_at >= p.asked ) GROUP BY p.session",
+    "WITH selected(id) AS (SELECT value FROM json_each(CAST(@ids AS TEXT))), pairs AS ( SELECT m.sender AS session, m.recipient AS target, MAX(CASE WHEN m.kind IN ('task', 'request') THEN 1 ELSE 0 END) AS has_request, MAX(CASE WHEN m.kind IN ('task', 'request') OR f.session IS NOT NULL THEN m.delivered_at END) AS asked FROM mail m LEFT JOIN session_family f ON f.session = m.recipient AND f.parent = m.sender WHERE m.sender IN (SELECT id FROM selected) AND m.delivered_at IS NOT NULL AND m.kind IN ('task', 'request', 'message') GROUP BY m.sender, m.recipient HAVING has_request = 1 ), open AS ( SELECT p.session FROM pairs p WHERE p.asked IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM mail r WHERE r.recipient = p.session AND r.sender = p.target AND r.created_at >= p.asked ) UNION ALL SELECT session FROM ( SELECT session, recipient, id, created_at FROM ( SELECT o.sender AS session, o.recipient, o.peer, o.id, o.created_at, o.bounced_at, ROW_NUMBER() OVER ( PARTITION BY o.sender, o.recipient ORDER BY o.created_at DESC, o.id DESC ) AS latest FROM mail_outbox o WHERE o.sender IN (SELECT id FROM selected) AND o.kind = 'request' AND o.direction = 'push' AND substr(o.recipient, 65, 1) = '~' AND o.peer = 'iroh://' || substr(o.recipient, 1, 64) || '/' ) q WHERE latest = 1 AND bounced_at IS NULL AND NOT EXISTS ( SELECT 1 FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient = q.session AND m.sender IS NULL AND r.sender = q.recipient AND r.peer = q.peer AND m.created_at >= q.created_at ) ) ) SELECT session AS session, CAST(COUNT(*) AS INTEGER) AS count FROM open GROUP BY session",
     on: db,
     with: [sqlight.text(ids)],
     expecting: session_count_row_decoder(),
@@ -227,39 +249,15 @@ pub fn awaiting_counts(
 }
 
 /// Generated from src/albedo/records/storage/mail/sql/awaiting_elsewhere.sql
-pub type AwaitingElsewhereRow {
-  AwaitingElsewhereRow(
-    id: String,
-    recipient: String,
-    preview: String,
-    created_at: Int,
-    name: String,
-  )
-}
-
-/// Generated from src/albedo/records/storage/mail/sql/awaiting_elsewhere.sql
 pub fn awaiting_elsewhere(
   db db: sqlight.Connection,
   session session: String,
-) -> Result(List(AwaitingElsewhereRow), String) {
+) -> Result(List(RemoteRequestRow), String) {
   albedo_sqlite.rows(
-    "SELECT o.id AS id, o.recipient, CAST(substr(o.body, 1, 512) AS TEXT) AS preview, o.created_at, COALESCE(f.name, o.recipient) AS name FROM mail_outbox o LEFT JOIN family_remote f ON f.session = o.sender AND f.member = o.recipient WHERE o.sender = @session AND o.direction = 'pull' AND o.kind = 'request' AND o.bounced_at IS NULL AND o.created_at = (SELECT MAX(created_at) FROM mail_outbox WHERE sender = @session AND recipient = o.recipient AND kind = 'request') AND NOT EXISTS (SELECT 1 FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient = @session AND r.sender = o.recipient AND m.created_at >= o.created_at)",
+    "WITH selected(id) AS (VALUES (@session)), awaiting AS ( SELECT session, recipient, id, created_at FROM ( SELECT o.sender AS session, o.recipient, o.peer, o.id, o.created_at, o.bounced_at, ROW_NUMBER() OVER ( PARTITION BY o.sender, o.recipient ORDER BY o.created_at DESC, o.id DESC ) AS latest FROM mail_outbox o WHERE o.sender IN (SELECT id FROM selected) AND o.kind = 'request' AND o.direction = 'push' AND substr(o.recipient, 65, 1) = '~' AND o.peer = 'iroh://' || substr(o.recipient, 1, 64) || '/' ) q WHERE latest = 1 AND bounced_at IS NULL AND NOT EXISTS ( SELECT 1 FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient = q.session AND m.sender IS NULL AND r.sender = q.recipient AND r.peer = q.peer AND m.created_at >= q.created_at ) ) SELECT a.id, a.recipient AS session, substr(o.body, 1, 512) AS preview, a.created_at, substr(a.recipient, 66) AS name FROM awaiting a JOIN mail_outbox o ON o.id = a.id UNION ALL SELECT o.id, o.recipient, CAST(substr(o.body, 1, 512) AS TEXT) AS preview, o.created_at, COALESCE(f.name, o.recipient) AS name FROM mail_outbox o LEFT JOIN family_remote f ON f.session = o.sender AND f.member = o.recipient WHERE o.sender = @session AND o.direction = 'pull' AND o.kind = 'request' AND o.bounced_at IS NULL AND o.created_at = (SELECT MAX(created_at) FROM mail_outbox WHERE sender = @session AND recipient = o.recipient AND kind = 'request') AND NOT EXISTS (SELECT 1 FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient = @session AND r.sender = o.recipient AND m.created_at >= o.created_at)",
     on: db,
     with: [sqlight.text(session)],
-    expecting: {
-      use id <- decode.field(0, decode.string)
-      use recipient <- decode.field(1, decode.string)
-      use preview <- decode.field(2, decode.string)
-      use created_at <- decode.field(3, decode.int)
-      use name <- decode.field(4, decode.string)
-      decode.success(AwaitingElsewhereRow(
-        id:,
-        recipient:,
-        preview:,
-        created_at:,
-        name:,
-      ))
-    },
+    expecting: remote_request_row_decoder(),
   )
 }
 
@@ -366,7 +364,7 @@ pub fn crossed(
   sender sender: String,
 ) -> Result(List(CrossedRow), String) {
   albedo_sqlite.rows(
-    "WITH request AS ( SELECT created_at, delivered_at FROM mail WHERE recipient = @recipient AND sender = @sender AND kind = 'request' AND delivered_at IS NOT NULL ORDER BY delivered_at DESC, created_at DESC, id DESC LIMIT 1 ), reply AS ( SELECT created_at, delivered_at FROM mail WHERE recipient = @sender AND sender = @recipient AND kind IN ('task', 'request', 'message', 'result') AND dropped_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1 ) SELECT request.created_at AS req_created, request.delivered_at AS req_delivered, reply.created_at AS reply_created, reply.delivered_at AS reply_delivered FROM (SELECT 1) LEFT JOIN request ON TRUE LEFT JOIN reply ON TRUE",
+    "WITH requests AS ( SELECT id, created_at, delivered_at FROM mail WHERE recipient = @recipient AND sender = @sender AND kind = 'request' AND delivered_at IS NOT NULL UNION ALL SELECT m.id, m.created_at, m.delivered_at FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient = @recipient AND m.sender IS NULL AND r.sender = @sender AND m.kind = 'request' AND m.delivered_at IS NOT NULL AND substr(@sender, 65, 1) = '~' AND r.peer = 'iroh://' || substr(@sender, 1, 64) || '/' ), replies AS ( SELECT id, created_at, delivered_at FROM mail WHERE recipient = @sender AND sender = @recipient AND kind IN ('task', 'request', 'message', 'result') AND dropped_at IS NULL UNION ALL SELECT id, created_at, delivered_at FROM mail_outbox WHERE recipient = @sender AND sender = @recipient AND kind IN ('task', 'request', 'message', 'result') AND bounced_at IS NULL AND direction = 'push' AND substr(@sender, 65, 1) = '~' AND peer = 'iroh://' || substr(@sender, 1, 64) || '/' ), request AS ( SELECT * FROM requests ORDER BY delivered_at DESC, created_at DESC, id DESC LIMIT 1 ), reply AS ( SELECT * FROM replies ORDER BY created_at DESC, id DESC LIMIT 1 ) SELECT request.created_at AS req_created, request.delivered_at AS req_delivered, reply.created_at AS reply_created, reply.delivered_at AS reply_delivered FROM (SELECT 1) LEFT JOIN request ON TRUE LEFT JOIN reply ON TRUE",
     on: db,
     with: [sqlight.text(recipient), sqlight.text(sender)],
     expecting: crossed_row_decoder(),
@@ -718,10 +716,23 @@ pub fn owed_counts(
   ids ids: String,
 ) -> Result(List(SessionCountRow), String) {
   albedo_sqlite.rows(
-    "WITH pairs AS ( SELECT m.recipient AS session, m.sender AS sender, MAX(m.delivered_at) AS asked FROM mail m WHERE m.recipient IN (SELECT value FROM json_each(CAST(@ids AS TEXT))) AND m.sender IS NOT NULL AND m.delivered_at IS NOT NULL AND m.kind IN ('task', 'request') GROUP BY m.recipient, m.sender ) SELECT p.session AS session, CAST(COUNT(*) AS INTEGER) AS count FROM pairs p WHERE p.asked IS NOT NULL AND NOT EXISTS ( SELECT 1 FROM mail r WHERE r.recipient = p.sender AND r.sender = p.session AND r.created_at >= p.asked ) GROUP BY p.session",
+    "WITH selected(id) AS (SELECT value FROM json_each(CAST(@ids AS TEXT))), local AS ( SELECT p.session, p.sender FROM ( SELECT m.recipient AS session, m.sender, MAX(m.delivered_at) AS asked FROM mail m WHERE m.recipient IN (SELECT id FROM selected) AND m.sender IS NOT NULL AND m.delivered_at IS NOT NULL AND m.kind IN ('task', 'request') GROUP BY m.recipient, m.sender ) p WHERE NOT EXISTS ( SELECT 1 FROM mail r WHERE r.recipient = p.sender AND r.sender = p.session AND r.created_at >= p.asked ) ), mesh AS ( SELECT session, sender, id, delivered_at FROM ( SELECT m.recipient AS session, r.sender, r.peer, m.id, m.delivered_at, ROW_NUMBER() OVER ( PARTITION BY m.recipient, r.sender ORDER BY m.delivered_at DESC, m.created_at DESC, m.id DESC ) AS latest FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient IN (SELECT id FROM selected) AND m.sender IS NULL AND m.kind = 'request' AND m.delivered_at IS NOT NULL AND substr(r.sender, 65, 1) = '~' AND r.peer = 'iroh://' || substr(r.sender, 1, 64) || '/' ) q WHERE latest = 1 AND NOT EXISTS ( SELECT 1 FROM mail_outbox o WHERE o.sender = q.session AND o.recipient = q.sender AND o.created_at >= q.delivered_at AND o.direction = 'push' AND o.peer = q.peer ) ) SELECT session AS session, CAST(COUNT(*) AS INTEGER) AS count FROM (SELECT session FROM local UNION ALL SELECT session FROM mesh) GROUP BY session",
     on: db,
     with: [sqlight.text(ids)],
     expecting: session_count_row_decoder(),
+  )
+}
+
+/// Generated from src/albedo/records/storage/mail/sql/owed_elsewhere.sql
+pub fn owed_elsewhere(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(List(RemoteRequestRow), String) {
+  albedo_sqlite.rows(
+    "WITH selected(id) AS (VALUES (@session)), owed AS ( SELECT session, sender, id, delivered_at FROM ( SELECT m.recipient AS session, r.sender, r.peer, m.id, m.delivered_at, ROW_NUMBER() OVER ( PARTITION BY m.recipient, r.sender ORDER BY m.delivered_at DESC, m.created_at DESC, m.id DESC ) AS latest FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient IN (SELECT id FROM selected) AND m.sender IS NULL AND m.kind = 'request' AND m.delivered_at IS NOT NULL AND substr(r.sender, 65, 1) = '~' AND r.peer = 'iroh://' || substr(r.sender, 1, 64) || '/' ) q WHERE latest = 1 AND NOT EXISTS ( SELECT 1 FROM mail_outbox o WHERE o.sender = q.session AND o.recipient = q.sender AND o.created_at >= q.delivered_at AND o.direction = 'push' AND o.peer = q.peer ) ) SELECT o.id, o.sender AS session, substr(m.body, 1, 512) AS preview, m.created_at, m.sender_name AS name FROM owed o JOIN mail m ON m.id = o.id",
+    on: db,
+    with: [sqlight.text(session)],
+    expecting: remote_request_row_decoder(),
   )
 }
 
@@ -744,7 +755,7 @@ pub fn owed_senders(
   recipient recipient: String,
 ) -> Result(List(String), String) {
   albedo_sqlite.rows(
-    "SELECT DISTINCT sender AS sender FROM mail WHERE recipient = @recipient AND sender IS NOT NULL AND kind IN ('task', 'request', 'message') AND delivered_at IS NOT NULL",
+    "WITH selected(id) AS (VALUES (@recipient)), local AS ( SELECT p.session, p.sender FROM ( SELECT m.recipient AS session, m.sender, MAX(m.delivered_at) AS asked FROM mail m WHERE m.recipient IN (SELECT id FROM selected) AND m.sender IS NOT NULL AND m.delivered_at IS NOT NULL AND m.kind IN ('task', 'request') GROUP BY m.recipient, m.sender ) p WHERE NOT EXISTS ( SELECT 1 FROM mail r WHERE r.recipient = p.sender AND r.sender = p.session AND r.created_at >= p.asked ) ), mesh AS ( SELECT session, sender, id, delivered_at FROM ( SELECT m.recipient AS session, r.sender, r.peer, m.id, m.delivered_at, ROW_NUMBER() OVER ( PARTITION BY m.recipient, r.sender ORDER BY m.delivered_at DESC, m.created_at DESC, m.id DESC ) AS latest FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient IN (SELECT id FROM selected) AND m.sender IS NULL AND m.kind = 'request' AND m.delivered_at IS NOT NULL AND substr(r.sender, 65, 1) = '~' AND r.peer = 'iroh://' || substr(r.sender, 1, 64) || '/' ) q WHERE latest = 1 AND NOT EXISTS ( SELECT 1 FROM mail_outbox o WHERE o.sender = q.session AND o.recipient = q.sender AND o.created_at >= q.delivered_at AND o.direction = 'push' AND o.peer = q.peer ) ) SELECT sender FROM local UNION ALL SELECT sender FROM mesh",
     on: db,
     with: [sqlight.text(recipient)],
     expecting: decode.field(0, decode.string, decode.success),
@@ -971,13 +982,13 @@ pub type ReplyTimesRow {
 /// Generated from src/albedo/records/storage/mail/sql/reply_times.sql
 pub fn reply_times(
   db db: sqlight.Connection,
-  child child: String,
   parent parent: String,
+  child child: String,
 ) -> Result(List(ReplyTimesRow), String) {
   albedo_sqlite.rows(
-    "SELECT CAST((SELECT MAX(delivered_at) FROM mail WHERE recipient = @child AND sender = @parent AND kind IN ('task', 'request')) AS INTEGER) AS asked, CAST((SELECT MAX(created_at) FROM mail WHERE recipient = @parent AND sender = @child) AS INTEGER) AS answered",
+    "WITH selected(id) AS (VALUES (@parent), (@child)), owed AS ( SELECT session, sender, id, delivered_at FROM ( SELECT m.recipient AS session, r.sender, r.peer, m.id, m.delivered_at, ROW_NUMBER() OVER ( PARTITION BY m.recipient, r.sender ORDER BY m.delivered_at DESC, m.created_at DESC, m.id DESC ) AS latest FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient IN (SELECT id FROM selected) AND m.sender IS NULL AND m.kind = 'request' AND m.delivered_at IS NOT NULL AND substr(r.sender, 65, 1) = '~' AND r.peer = 'iroh://' || substr(r.sender, 1, 64) || '/' ) q WHERE latest = 1 AND NOT EXISTS ( SELECT 1 FROM mail_outbox o WHERE o.sender = q.session AND o.recipient = q.sender AND o.created_at >= q.delivered_at AND o.direction = 'push' AND o.peer = q.peer ) ), awaiting AS ( SELECT session, recipient, id, created_at FROM ( SELECT o.sender AS session, o.recipient, o.peer, o.id, o.created_at, o.bounced_at, ROW_NUMBER() OVER ( PARTITION BY o.sender, o.recipient ORDER BY o.created_at DESC, o.id DESC ) AS latest FROM mail_outbox o WHERE o.sender IN (SELECT id FROM selected) AND o.kind = 'request' AND o.direction = 'push' AND substr(o.recipient, 65, 1) = '~' AND o.peer = 'iroh://' || substr(o.recipient, 1, 64) || '/' ) q WHERE latest = 1 AND bounced_at IS NULL AND NOT EXISTS ( SELECT 1 FROM mail m JOIN mail_remote r ON r.letter = m.id WHERE m.recipient = q.session AND m.sender IS NULL AND r.sender = q.recipient AND r.peer = q.peer AND m.created_at >= q.created_at ) ) SELECT CASE WHEN substr(@parent, 65, 1) = '~' THEN (SELECT delivered_at FROM owed WHERE session = @child AND sender = @parent) WHEN substr(@child, 65, 1) = '~' THEN (SELECT created_at FROM awaiting WHERE session = @parent AND recipient = @child) ELSE (SELECT MAX(delivered_at) FROM mail WHERE recipient = @child AND sender = @parent AND kind IN ('task', 'request')) END AS asked, (SELECT MAX(created_at) FROM mail WHERE recipient = @parent AND sender = @child) AS answered",
     on: db,
-    with: [sqlight.text(child), sqlight.text(parent)],
+    with: [sqlight.text(parent), sqlight.text(child)],
     expecting: {
       use asked <- decode.field(0, decode.optional(decode.int))
       use answered <- decode.field(1, decode.optional(decode.int))

@@ -2,14 +2,68 @@
 //// narrowed to one directory and to those a query names or talks about.
 
 import albedo_sdk/history as conversation
+import albedo_sdk/rpc
 import albedo_sdk/search
 import albedo_sdk/storage
 import gleam/bool
+import gleam/dynamic
+import gleam/dynamic/decode
+import gleam/int
+import gleam/json
 import gleam/list
 import gleam/option
 import gleam/result
 import gleam/set
 import gleam/string
+
+pub type Search {
+  Search(
+    query: String,
+    cwd: String,
+    open_only: Bool,
+    top_level_only: Bool,
+    offset: Int,
+    limit: Int,
+  )
+}
+
+pub fn arguments(
+  args: dynamic.Dynamic,
+  extra: List(String),
+) -> Result(Search, String) {
+  rpc.args(
+    args,
+    ["query", "cwd", "limit", "offset", "open_only", "top_level_only", ..extra],
+    {
+      use query <- decode.field("query", decode.string)
+      use cwd <- decode.field("cwd", decode.string)
+      use limit <- decode.field("limit", decode.int)
+      use offset <- decode.field("offset", decode.int)
+      use open <- decode.optional_field("open_only", True, decode.bool)
+      use roots <- decode.optional_field("top_level_only", False, decode.bool)
+      decode.success(Search(
+        query,
+        cwd,
+        open,
+        roots,
+        int.max(offset, 0),
+        int.clamp(limit, 1, 100),
+      ))
+    },
+    "query and cwd must be strings; limit and offset integers; open_only and top_level_only booleans",
+  )
+}
+
+pub fn encode(search: Search) -> json.Json {
+  json.object([
+    #("query", json.string(search.query)),
+    #("cwd", json.string(search.cwd)),
+    #("open_only", json.bool(search.open_only)),
+    #("top_level_only", json.bool(search.top_level_only)),
+    #("limit", json.int(search.limit)),
+    #("offset", json.int(search.offset)),
+  ])
+}
 
 /// One message row that contains the query, with the text around it.
 pub type Hit {
@@ -24,6 +78,23 @@ pub type Found {
 
 /// Hits kept per session: enough to show why it matched.
 const hits_per_session = 3
+
+pub fn page(
+  db: storage.Storage,
+  caller: String,
+  search: Search,
+) -> Result(List(Found), String) {
+  find(
+    db,
+    caller,
+    search.query,
+    search.cwd,
+    search.open_only,
+    search.top_level_only,
+    search.offset,
+    search.limit,
+  )
+}
 
 /// A page of `limit` sessions after the first `offset` of every session
 /// opened in `cwd` ("" for all), most recently active first. A nonblank
