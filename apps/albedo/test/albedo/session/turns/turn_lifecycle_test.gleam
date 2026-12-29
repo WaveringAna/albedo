@@ -31,6 +31,7 @@ type Item {
   TotalHeapSize
   MaxHeapSize
   Links
+  MonitoredBy
 }
 
 @external(erlang, "erlang", "process_info")
@@ -200,6 +201,10 @@ pub fn a_killed_worker_fails_its_turn_and_leaves_the_session_working_test() -> N
   assert limit(helper) == expected
 
   let worker_down = process.monitor(worker)
+  // A monitor still on its way when the worker dies reports noproc, not killed.
+  let watchers =
+    info(worker, MonitoredBy, decode.list(albedo_process.pid_decoder()))
+  assert list.contains(watchers, process.self())
   // The package tests exceed a small heap limit. Do not allocate 2 GiB here.
   process.kill(helper)
   let assert Ok(process.ProcessDown(_, _, process.Killed)) =
