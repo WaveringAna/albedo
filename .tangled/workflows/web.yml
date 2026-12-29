@@ -24,10 +24,5 @@ steps:
       elif [ -z "${WISPCTL_APP_PASSWORD:-}" ]; then
         echo "no WISPCTL_APP_PASSWORD secret: nothing deployed"
       else
-        main=$(git ls-remote --exit-code origin refs/heads/main)
-        if [ "$(git rev-parse HEAD)" != "$(printf '%s\n' "$main" | cut -f1)" ]; then
-          echo "superseded on main: nothing deployed"
-        else
-          nix shell --inputs-from . nixpkgs#nodejs -c node web/scripts/deploy-wisp.mjs "$dist"
-        fi
+        nix shell --inputs-from . nixpkgs#nodejs -c node web/scripts/deploy-wisp.mjs "$dist"
       fi

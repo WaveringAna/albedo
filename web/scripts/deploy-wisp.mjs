@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -79,11 +80,154 @@ async function post(method, value, token) {
     redirect: 'error',
     signal: AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new Error(`${method}: HTTP ${response.status}`);
+  if (!response.ok) {
+    const detail = await response.json().catch(() => null);
+    throw Object.assign(new Error(`${method}: HTTP ${response.status}`), {
+      code: detail?.error,
+    });
+  }
   return response.json();
 }
 
-async function writeSettings(record, password) {
+const publication = 'sh.albedo.deploy';
+const revision = /^[0-9a-f]{40}$/;
+
+// Use the PDS directly. A cached copy at the public hostname can lag a write.
+async function currentRelease() {
+  const query = new URLSearchParams({
+    repo: did,
+    collection: publication,
+    rkey: site,
+  });
+  const response = await fetch(
+    `${pds}/xrpc/com.atproto.repo.getRecord?${query}`,
+    {
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(30_000),
+    },
+  );
+  const result = await response.json();
+  if (!response.ok) {
+    if (response.status === 400 && result.error === 'RecordNotFound')
+      return null;
+    throw new Error(`getRecord: HTTP ${response.status}`);
+  }
+  const { cid, value } = result;
+  if (
+    typeof cid !== 'string' ||
+    !cid ||
+    value?.$type !== publication ||
+    typeof value.commit !== 'string' ||
+    !revision.test(value.commit) ||
+    !['publishing', 'verified', 'failed'].includes(value.state)
+  )
+    throw new Error('Invalid web publication record');
+  return { cid, commit: value.commit, state: value.state };
+}
+
+async function swapRelease(token, swapRecord, record) {
+  const result = await post(
+    'com.atproto.repo.putRecord',
+    {
+      repo: did,
+      collection: publication,
+      rkey: site,
+      swapRecord,
+      record: { $type: publication, ...record },
+    },
+    token,
+  );
+  if (!result.cid) throw new Error('Missing web publication CID');
+  return result.cid;
+}
+
+function git(...args) {
+  return execFileSync('git', args, {
+    encoding: 'utf8',
+    timeout: 120_000,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  }).trim();
+}
+
+export function onMain() {
+  const commit = git('rev-parse', 'HEAD');
+  const shallow = git('rev-parse', '--is-shallow-repository') === 'true';
+  git(
+    'fetch',
+    '--quiet',
+    '--no-tags',
+    '--filter=blob:none',
+    ...(shallow ? ['--unshallow'] : []),
+    'origin',
+    'refs/heads/main',
+  );
+  if (!ancestor(commit, 'FETCH_HEAD'))
+    throw new Error('Checkout is not on main');
+  return commit;
+}
+
+function ancestor(a, b) {
+  try {
+    git('merge-base', '--is-ancestor', a, b);
+    return true;
+  } catch (error) {
+    if (error.status === 1) return false;
+    throw error;
+  }
+}
+
+// wispctl writes files and the settings follow separately. Hold the claim
+// through verification so a concurrent job cannot mix two builds' policies.
+export async function publish(commit, token, deploy, wait = delay) {
+  const deadline = Date.now() + 15 * 60_000;
+  for (;;) {
+    const current = await currentRelease();
+    if (current && current.commit !== commit) {
+      if (ancestor(commit, current.commit)) {
+        console.log(`Skipped ${commit}: newer publication ${current.commit}`);
+        return;
+      }
+      if (!ancestor(current.commit, commit))
+        throw new Error('Unrelated web deployment histories');
+    }
+    if (current?.state === 'publishing') {
+      if (Date.now() >= deadline)
+        throw new Error(`Web publication still held by ${current.commit}`);
+      await wait(10_000);
+      continue;
+    }
+    if (current?.state === 'verified' && current.commit === commit) {
+      console.log(`Already published ${commit}`);
+      return;
+    }
+    let claim;
+    try {
+      claim = await swapRelease(token, current?.cid ?? null, {
+        commit,
+        state: 'publishing',
+        run: randomUUID(),
+      });
+    } catch (error) {
+      if (error.code !== 'InvalidSwap' || Date.now() >= deadline) throw error;
+      await wait(1000);
+      continue;
+    }
+    try {
+      await deploy();
+    } catch (error) {
+      // A killed npx may leave its uploader alive. Don't release its claim.
+      if (error.signal || error.code === 'ETIMEDOUT') throw error;
+      // An upload may already have landed. Allow repair, never a rollback.
+      await swapRelease(token, claim, { commit, state: 'failed' });
+      throw error;
+    }
+    await swapRelease(token, claim, { commit, state: 'verified' });
+    return;
+  }
+}
+
+async function login(password) {
   const session = await post('com.atproto.server.createSession', {
     identifier: handle,
     password,
@@ -91,6 +235,10 @@ async function writeSettings(record, password) {
   if (session.did !== did || !session.accessJwt) {
     throw new Error(`Expected an app-password session for ${handle}`);
   }
+  return session.accessJwt;
+}
+
+async function writeSettings(record, token) {
   await post(
     'com.atproto.repo.putRecord',
     {
@@ -99,7 +247,7 @@ async function writeSettings(record, password) {
       rkey: site,
       record,
     },
-    session.accessJwt,
+    token,
   );
 }
 
@@ -162,9 +310,22 @@ async function main(dist, option, ...extra) {
       mime,
     ]),
   );
-  if (option !== '--check-live') {
-    const password = process.env.WISPCTL_APP_PASSWORD;
-    if (!password) throw new Error('WISPCTL_APP_PASSWORD is unset');
+  const publishedRules = settings.headers.map(
+    ({ path = '/*', name, value }) => ({
+      path,
+      headers: [[name, value]],
+    }),
+  );
+  const verify = async () => {
+    await verifySite(checks, publishedRules);
+    console.log(`Verified web build and response policy at ${origin}`);
+  };
+  if (option === '--check-live') return verify();
+  const password = process.env.WISPCTL_APP_PASSWORD;
+  if (!password) throw new Error('WISPCTL_APP_PASSWORD is unset');
+  const commit = onMain();
+  const token = await login(password);
+  await publish(commit, token, async () => {
     execFileSync(
       'npx',
       [
@@ -180,16 +341,9 @@ async function main(dist, option, ...extra) {
       ],
       { stdio: 'inherit', timeout: 600_000 },
     );
-    await writeSettings(settings, password);
-  }
-  const publishedRules = settings.headers.map(
-    ({ path = '/*', name, value }) => ({
-      path,
-      headers: [[name, value]],
-    }),
-  );
-  await verifySite(checks, publishedRules);
-  console.log(`Verified web build and response policy at ${origin}`);
+    await writeSettings(settings, token);
+    await verify();
+  });
 }
 
 if (import.meta.main) await main(...process.argv.slice(2));

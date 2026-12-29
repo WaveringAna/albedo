@@ -906,16 +906,31 @@ moved.
 
 The [web workflow](../.tangled/workflows/web.yml) publishes `albedo-web` to
 [app.albedo.sh](https://app.albedo.sh) on Wisp. It builds on pushes to `main`
-and on manual runs. It publishes only if its checkout matches the remote `main`
-tip when deployment starts. The workflow uses the same `WISPCTL_APP_PASSWORD`
-secret as the [docs workflow](../.tangled/workflows/docs.yml).
+and on manual runs. The workflow uses the same `WISPCTL_APP_PASSWORD` secret as
+the [docs workflow](../.tangled/workflows/docs.yml). A build that has fallen
+behind `main` can still publish if it advances the site. The checkout must be
+reachable from the fetched `main` tip. Git ancestry determines the order, not
+commit dates or the order in which jobs finish.
 
 [`deploy-wisp.mjs`](../web/scripts/deploy-wisp.mjs) deploys to
 `okami.mom/albedo-app` and converts the build's `_headers` into Wisp site
 settings. It checks that the hostname serves the expected HTML, pairing
 WebAssembly, and frame policies. Publication does not change DNS or the Wisp
-domain mapping. If publication fails after the file upload, rerun the workflow
-on `main` to apply the settings and check the live site.
+domain mapping.
+
+The script serializes publishers with the public `sh.albedo.deploy/albedo-app`
+record on the same PDS. It uses `swapRecord` with the record CID, or `null` for
+the first deployment. A competing writer must read the record again. The
+`publishing` claim has a unique run ID and covers the file upload, settings and
+live checks. Another job waits up to 15 minutes. A verified revision needs no
+second upload. An older revision skips, and unrelated history fails closed.
+
+A failed attempt may already have uploaded files. Its `failed` record permits
+that revision or a descendant to repair the site, but not an older revision. If
+a worker dies or the upload times out, the claim stays in place. First confirm
+that the publisher and uploader have stopped. Change only `state` to `failed`
+with a conditional `putRecord` against that claim's CID, then rerun the
+workflow. Never delete a claim or take one over on elapsed time alone.
 
 The repository builds a container image of the site from
 [`web/Containerfile`](../web/Containerfile). Build it from the repository root:
