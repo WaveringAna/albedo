@@ -16,7 +16,7 @@ from pathlib import Path
 
 import albedo_ssh
 from albedo_plugins.remote_errors import RemoteError, RemoteTimeout
-from mesh.membership import key
+lazy from mesh.membership import key
 
 SCHEME = "iroh://"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
