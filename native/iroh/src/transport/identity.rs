@@ -108,7 +108,7 @@ impl Identity {
     /// # Errors
     /// Returns the endpoint bind error. The caller waits for relay readiness.
     pub async fn bind(&self, relay: &RelayUrl, protocol: &[u8]) -> Result<Endpoint> {
-        self.bind_with(super::listener(super::via_relay(relay), protocol))
+        self.bind_with(super::listener(super::via_relay(relay), &[protocol]))
             .await
     }
 }

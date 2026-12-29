@@ -48,7 +48,7 @@ mod local {
         let mut terminate = signal(SignalKind::terminate())?;
         let builder = transport::loopback(0)?;
         let builder = if mode == "host" {
-            transport::listener(builder, kernel_link::ALPN)
+            transport::listener(builder, &[kernel_link::ALPN])
         } else {
             builder
         };

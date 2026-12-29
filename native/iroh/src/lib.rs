@@ -15,14 +15,31 @@ pub mod pairing;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod property;
 pub mod transport;
+pub mod wire;
 
-/// The protocol version, offered as the QUIC ALPN. The companion accepts only
-/// its own version, so a page and a companion from different builds fail the
-/// TLS handshake, which [`protocol_refused`] recognizes, instead of misreading
-/// each other's admission messages. A misread could otherwise end in a
-/// refusal that makes the page forget its pairing. Give any change to the
-/// admission stream or the streams after it a new version.
+/// Prefer v3 framing. Keep v2 for peers that have not updated yet.
 pub const ALPN: &[u8] = b"albedo/web/2";
+pub const ALPN_ZSTD: &[u8] = b"albedo/web/3";
+
+/// Negotiate once, before any proof, invitation or API request is sent.
+///
+/// # Errors
+/// Returns the connection error, including a refusal of both versions.
+pub async fn connect_peer(
+    endpoint: &iroh::Endpoint,
+    address: iroh::EndpointAddr,
+) -> std::result::Result<Connection, ConnectError> {
+    let opts = iroh::endpoint::ConnectOptions::new().with_additional_alpns(vec![ALPN.to_vec()]);
+    Ok(endpoint
+        .connect_with_opts(address, ALPN_ZSTD, opts)
+        .await?
+        .await?)
+}
+
+pub fn compressed(connection: &Connection) -> bool {
+    connection.alpn() == ALPN_ZSTD
+}
+
 pub const MAX_HEADERS: usize = 32 * 1024;
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
 pub const MAX_SOCKET_MESSAGE: usize = 1024 * 1024;
@@ -60,6 +77,15 @@ pub struct SignIn {
 /// material exported for it. It names the protocol version, so a proof made
 /// for another version never verifies.
 const PROOF_LABEL: &[u8] = b"albedo web v2 browser proof";
+const PROOF_LABEL_ZSTD: &[u8] = b"albedo web v3 browser proof";
+
+fn proof_label(connection: &Connection) -> &'static [u8] {
+    if compressed(connection) {
+        PROOF_LABEL_ZSTD
+    } else {
+        PROOF_LABEL
+    }
+}
 
 /// The bytes a browser signs to prove its key on `connection`.
 ///
@@ -71,7 +97,12 @@ pub fn proof_message(
     daemon: EndpointId,
     hello: &Hello,
 ) -> Result<Vec<u8>> {
-    proof_transcript(daemon, &proof_binding(connection)?, hello)
+    proof_transcript(
+        proof_label(connection),
+        daemon,
+        &proof_binding(connection)?,
+        hello,
+    )
 }
 
 /// Keying material exported from the TLS session, so a proof cannot be
@@ -81,13 +112,18 @@ pub fn proof_message(
 fn proof_binding(connection: &Connection) -> Result<[u8; 32]> {
     let mut binding = [0u8; 32];
     connection
-        .export_keying_material(&mut binding, PROOF_LABEL, b"")
+        .export_keying_material(&mut binding, proof_label(connection), b"")
         .map_err(|_| "could not bind browser proof to the TLS connection")?;
     Ok(binding)
 }
 
-fn proof_transcript(daemon: EndpointId, binding: &[u8; 32], hello: &Hello) -> Result<Vec<u8>> {
-    let mut message = PROOF_LABEL.to_vec();
+fn proof_transcript(
+    label: &[u8],
+    daemon: EndpointId,
+    binding: &[u8; 32],
+    hello: &Hello,
+) -> Result<Vec<u8>> {
+    let mut message = label.to_vec();
     message.push(0);
     message.extend_from_slice(daemon.as_bytes());
     message.extend_from_slice(binding);
@@ -101,12 +137,22 @@ fn proof_transcript(daemon: EndpointId, binding: &[u8; 32], hello: &Hello) -> Re
 ///
 /// Fails when the signature does not match or the proof cannot be built.
 pub fn verify_proof(connection: &Connection, daemon: EndpointId, sign_in: &SignIn) -> Result<()> {
-    verify_transcript(daemon, &proof_binding(connection)?, sign_in)
+    verify_transcript(
+        proof_label(connection),
+        daemon,
+        &proof_binding(connection)?,
+        sign_in,
+    )
 }
 
 /// Checks that `sign_in.hello.signer` signed the transcript of these inputs.
-fn verify_transcript(daemon: EndpointId, binding: &[u8; 32], sign_in: &SignIn) -> Result<()> {
-    let message = proof_transcript(daemon, binding, &sign_in.hello)?;
+fn verify_transcript(
+    label: &[u8],
+    daemon: EndpointId,
+    binding: &[u8; 32],
+    sign_in: &SignIn,
+) -> Result<()> {
+    let message = proof_transcript(label, daemon, binding, &sign_in.hello)?;
     sign_in.hello.signer.verify(&message, &sign_in.proof)?;
     Ok(())
 }
@@ -271,7 +317,15 @@ pub async fn write_socket_message(
     stream: &mut (impl AsyncWrite + Unpin),
     kind: SocketKind,
     bytes: &[u8],
+    compressed: bool,
 ) -> Result<()> {
+    if compressed {
+        if bytes.len() > MAX_SOCKET_MESSAGE {
+            return Err("message exceeds size limit".into());
+        }
+        stream.write_u8(kind as u8).await?;
+        return wire::write_block(stream, bytes).await;
+    }
     let mut prefix = [0; 5];
     prefix[..4].copy_from_slice(&frame_size(bytes.len() + 1, MAX_SOCKET_MESSAGE + 1)?);
     prefix[4] = kind as u8;
@@ -288,15 +342,26 @@ pub async fn write_socket_message(
 /// Fails for a truncated, oversized, or malformed message.
 pub async fn read_socket_message(
     stream: &mut (impl AsyncRead + Unpin),
+    compressed: bool,
 ) -> Result<Option<SocketMessage>> {
-    let Some(size) = read_size(stream, MAX_SOCKET_MESSAGE + 1).await? else {
-        return Ok(None);
-    };
-    let size = size.checked_sub(1).ok_or("missing socket message kind")?;
     let mut kind = [0];
-    stream.read_exact(&mut kind).await?;
-    let mut payload = vec![0; size];
-    stream.read_exact(&mut payload).await?;
+    let payload = if compressed {
+        if stream.read(&mut kind).await? == 0 {
+            return Ok(None);
+        }
+        wire::read_block(stream, MAX_SOCKET_MESSAGE)
+            .await?
+            .ok_or("missing socket payload")?
+    } else {
+        let Some(size) = read_size(stream, MAX_SOCKET_MESSAGE + 1).await? else {
+            return Ok(None);
+        };
+        let size = size.checked_sub(1).ok_or("missing socket message kind")?;
+        stream.read_exact(&mut kind).await?;
+        let mut payload = vec![0; size];
+        stream.read_exact(&mut payload).await?;
+        payload
+    };
     match kind[0] {
         0 => Ok(Some(SocketMessage::Text(String::from_utf8(payload)?))),
         1 => Ok(Some(SocketMessage::Binary(payload))),
@@ -360,7 +425,7 @@ mod tests {
 
     impl ProofInputs {
         fn transcript(&self) -> Vec<u8> {
-            proof_transcript(self.daemon, &self.binding, &self.hello).unwrap()
+            proof_transcript(PROOF_LABEL, self.daemon, &self.binding, &self.hello).unwrap()
         }
 
         fn verify(&self, proof: &Signature) -> bool {
@@ -368,7 +433,7 @@ mod tests {
                 hello: self.hello.clone(),
                 proof: *proof,
             };
-            verify_transcript(self.daemon, &self.binding, &sign_in).is_ok()
+            verify_transcript(PROOF_LABEL, self.daemon, &self.binding, &sign_in).is_ok()
         }
     }
 
@@ -926,7 +991,7 @@ mod tests {
             block_on(async {
                 let json = encode_json(&req).await.unwrap();
                 let mut socket = Vec::new();
-                write_socket_message(&mut socket, SocketKind::Text, payload.as_bytes())
+                write_socket_message(&mut socket, SocketKind::Text, payload.as_bytes(), false)
                     .await
                     .unwrap();
                 for cut in 1..json.len() {
@@ -940,7 +1005,7 @@ mod tests {
                     let (mut writer, mut reader) = duplex(socket.len());
                     writer.write_all(&socket[..cut]).await.unwrap();
                     drop(writer);
-                    let result = timeout(READ_BOUND, read_socket_message(&mut reader)).await;
+                    let result = timeout(READ_BOUND, read_socket_message(&mut reader, false)).await;
                     assert!(result.expect("hung").is_err(), "cut at {cut}");
                 }
             });
@@ -978,7 +1043,7 @@ mod tests {
         ) {
             block_on(async {
                 refuses_prefix(json_size, async |r| read_json::<Value>(r).await).await;
-                refuses_prefix(socket_size, async |r| read_socket_message(r).await).await;
+                refuses_prefix(socket_size, async |r| read_socket_message(r, false).await).await;
             });
         }
     }
@@ -997,18 +1062,18 @@ mod tests {
                         SocketMessage::Text(text) => (SocketKind::Text, text.as_bytes()),
                         SocketMessage::Binary(bytes) => (SocketKind::Binary, bytes.as_slice()),
                     };
-                    write_socket_message(&mut stream, kind, bytes)
+                    write_socket_message(&mut stream, kind, bytes, false)
                         .await
                         .unwrap();
                 }
                 let mut reader = stream.as_slice();
                 for message in &messages {
                     assert_eq!(
-                        read_socket_message(&mut reader).await.unwrap().as_ref(),
+                        read_socket_message(&mut reader, false).await.unwrap().as_ref(),
                         Some(message)
                     );
                 }
-                assert_eq!(read_socket_message(&mut reader).await.unwrap(), None);
+                assert_eq!(read_socket_message(&mut reader, false).await.unwrap(), None);
             });
         }
     }
@@ -1051,7 +1116,7 @@ mod tests {
                     );
                 }
                 let mut reader = stream.as_slice();
-                match read_socket_message(&mut reader).await {
+                match read_socket_message(&mut reader, false).await {
                     Ok(Some(message)) => {
                         let declared = declared.unwrap();
                         assert!((1..=MAX_SOCKET_MESSAGE + 1).contains(&declared));
@@ -1123,7 +1188,7 @@ mod tests {
             refuses_prefix(size, async |r| read_json::<Value>(r).await).await;
         }
         for size in [MAX_SOCKET_MESSAGE as u32 + 2, u32::MAX] {
-            refuses_prefix(size, async |r| read_socket_message(r).await).await;
+            refuses_prefix(size, async |r| read_socket_message(r, false).await).await;
         }
     }
 
@@ -1131,12 +1196,36 @@ mod tests {
     async fn empty_streams_match_frame_expectations() {
         // An empty stream has no frame, which only the socket reader accepts.
         assert!(read_json::<Value>(&mut [].as_slice()).await.is_err());
-        assert_eq!(read_socket_message(&mut [].as_slice()).await.unwrap(), None);
+        assert_eq!(
+            read_socket_message(&mut [].as_slice(), false)
+                .await
+                .unwrap(),
+            None
+        );
     }
 
     #[tokio::test]
     async fn socket_messages_stop_at_the_size_limit() {
+        for compressed in [false, true] {
+            socket_limits(compressed).await;
+        }
+        for bytes in [
+            vec![0],
+            vec![1, 0, 0],
+            vec![2, 0, 0, 0, 0],
+            vec![0, 0, 0, 0, 1, 255],
+        ] {
+            assert!(
+                read_socket_message(&mut bytes.as_slice(), true)
+                    .await
+                    .is_err()
+            );
+        }
+    }
+
+    async fn socket_limits(compressed: bool) {
         let messages = [
+            SocketMessage::Binary(Vec::new()),
             SocketMessage::Binary(vec![7; MAX_SOCKET_MESSAGE]),
             SocketMessage::Text("é".repeat(MAX_SOCKET_MESSAGE / 2)),
         ];
@@ -1146,23 +1235,32 @@ mod tests {
                 SocketMessage::Text(text) => (SocketKind::Text, text.as_bytes()),
                 SocketMessage::Binary(bytes) => (SocketKind::Binary, bytes.as_slice()),
             };
-            write_socket_message(&mut stream, kind, bytes)
+            write_socket_message(&mut stream, kind, bytes, compressed)
                 .await
                 .unwrap();
+        }
+        if compressed {
+            assert!(stream.len() < MAX_SOCKET_MESSAGE);
         }
         let mut reader = stream.as_slice();
         for message in &messages {
             assert_eq!(
-                read_socket_message(&mut reader).await.unwrap().as_ref(),
+                read_socket_message(&mut reader, compressed)
+                    .await
+                    .unwrap()
+                    .as_ref(),
                 Some(message)
             );
         }
-        assert_eq!(read_socket_message(&mut reader).await.unwrap(), None);
+        assert_eq!(
+            read_socket_message(&mut reader, compressed).await.unwrap(),
+            None
+        );
 
         let mut written = Vec::new();
         let over = vec![0; MAX_SOCKET_MESSAGE + 1];
         assert!(
-            write_socket_message(&mut written, SocketKind::Binary, &over)
+            write_socket_message(&mut written, SocketKind::Binary, &over, compressed)
                 .await
                 .is_err()
         );

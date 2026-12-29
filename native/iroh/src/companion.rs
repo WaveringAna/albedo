@@ -13,7 +13,7 @@ use std::{
 };
 
 use albedo_iroh::{
-    ALPN, Grant, Purpose, Request, Result, SignIn, parse_relay, read_json,
+    ALPN, ALPN_ZSTD, Grant, Purpose, Request, Result, SignIn, parse_relay, read_json,
     transport::{self, Identity},
     verify_proof, write_json,
 };
@@ -40,6 +40,7 @@ use upstream::Daemon;
 #[cfg(test)]
 mod transport_test;
 
+const WEB_ALPNS: &[&[u8]] = &[ALPN_ZSTD, ALPN];
 const GRANT_TIMEOUT: Duration = Duration::from_secs(2);
 const PROTOCOL_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time from accepting a connection to answering it: the QUIC handshake, the
@@ -367,8 +368,8 @@ fn commands() -> tokio::sync::mpsc::UnboundedReceiver<Command> {
 /// Browsers on this computer reach the endpoint through the hub.
 async fn bind(identity: &Identity, relay: &RelayUrl) -> Result<(Endpoint, Arc<loopback::Hub>)> {
     let hub = loopback::Hub::new();
-    let builder =
-        transport::listener(transport::via_relay(relay), ALPN).add_custom_transport(hub.clone());
+    let builder = transport::listener(transport::via_relay(relay), WEB_ALPNS)
+        .add_custom_transport(hub.clone());
     Ok((identity.bind_with(builder).await?, hub))
 }
 
@@ -733,12 +734,14 @@ impl Shared {
                         short: permit,
                         long: long_streams.clone(),
                     };
+                    let compressed = albedo_iroh::compressed(&connection);
                     shared.track(stream, id);
                     tokio::spawn(async move {
                         let route = Route {
                             signer: &signer,
                             relay: &relay,
                             stream,
+                            compressed,
                         };
                         if shared
                             .serve_stream(route, &mut send, recv, handlers)
@@ -1051,6 +1054,7 @@ struct Route<'a> {
     signer: &'a str,
     relay: &'a str,
     stream: u64,
+    compressed: bool,
 }
 
 impl Shared {
@@ -1079,6 +1083,7 @@ impl Shared {
                             503,
                             "iroh_streams_busy",
                             "Too many sockets are open on this connection.",
+                            route.compressed,
                         )
                         .await?;
                         send.finish()?;
@@ -1092,10 +1097,22 @@ impl Shared {
                 match request {
                     Request::Http(request) => {
                         daemon
-                            .http(route.signer, route.relay, route.stream, request, send, recv)
+                            .http(
+                                route.signer,
+                                route.relay,
+                                route.stream,
+                                request,
+                                send,
+                                recv,
+                                route.compressed,
+                            )
                             .await
                     }
-                    Request::Socket { path } => daemon.socket(route.signer, path, send, recv).await,
+                    Request::Socket { path } => {
+                        daemon
+                            .socket(route.signer, path, send, recv, route.compressed)
+                            .await
+                    }
                 }?;
                 send.finish()?;
                 #[cfg(test)]

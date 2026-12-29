@@ -34,13 +34,13 @@ pub fn via_relay(relay: &RelayUrl) -> Builder {
 
 /// Start with one bidirectional stream and no datagrams. A protocol can
 /// grant more streams after it admits the peer.
-pub fn listener(builder: Builder, protocol: &[u8]) -> Builder {
+pub fn listener(builder: Builder, protocols: &[&[u8]]) -> Builder {
     let config = QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)
         .build();
     builder
-        .alpns(vec![protocol.to_vec()])
+        .alpns(protocols.iter().map(|alpn| alpn.to_vec()).collect())
         .transport_config(config)
 }

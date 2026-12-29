@@ -12,8 +12,8 @@ use std::{
 };
 
 use albedo_iroh::{
-    ALPN, Grant, Hello, HttpRequest, Purpose, Request, Response, Result, SignIn, parse_relay,
-    proof_message, protocol_refused, read_json, transport, write_json,
+    ALPN, ALPN_ZSTD, CHUNK_SIZE, Grant, Hello, HttpRequest, Purpose, Request, Response, Result,
+    SignIn, parse_relay, proof_message, protocol_refused, read_json, transport, write_json,
 };
 use iroh::{
     Endpoint, RelayMode, SecretKey,
@@ -34,7 +34,10 @@ use crate::desktop::coding;
 
 async fn listener() -> Endpoint {
     let local = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled);
-    transport::listener(local, ALPN).bind().await.unwrap()
+    transport::listener(local, super::WEB_ALPNS)
+        .bind()
+        .await
+        .unwrap()
 }
 
 pub const SIGNER: &str = "4f3c0a7b9e1d2c5f6a8b0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f7";
@@ -45,6 +48,7 @@ pub const TOKEN: &str = "test-helper-token";
 pub struct Seen {
     pub path: String,
     pub headers: HashMap<String, String>,
+    pub body: Vec<u8>,
 }
 
 /// The stand-in daemon's answer: status, headers, and body.
@@ -148,7 +152,11 @@ async fn serve_http(
             .unwrap_or(0);
         let mut body = vec![0; length];
         read.read_exact(&mut body).await?;
-        let seen = Seen { path, headers };
+        let seen = Seen {
+            path,
+            headers,
+            body,
+        };
         log.lock().unwrap().push(seen.clone());
         notify.send_modify(|count| *count += 1);
         let (status, headers, body) = handler(seen).await;
@@ -397,13 +405,17 @@ impl Companion {
 
     /// A new browser connection to this companion.
     pub async fn connect(&self) -> Peer {
+        self.connect_with(ALPN).await
+    }
+
+    async fn connect_with(&self, alpn: &'static [u8]) -> Peer {
         let client = Endpoint::builder(presets::Minimal)
             .relay_mode(RelayMode::Disabled)
             .transport_config(self.browser.clone())
             .bind()
             .await
             .unwrap();
-        let connection = client.connect(self.address.clone(), ALPN).await.unwrap();
+        let connection = client.connect(self.address.clone(), alpn).await.unwrap();
         Peer {
             connection,
             _endpoint: client,
@@ -451,10 +463,20 @@ pub async fn exchange(
         body_bytes: body.len(),
     });
     write_json(&mut send, &request).await?;
-    send.write_all(body).await?;
+    let compressed = albedo_iroh::compressed(&connection);
+    albedo_iroh::wire::write_body_chunk(&mut send, body, compressed).await?;
     send.finish()?;
-    let response: Response = read_json(&mut recv).await?;
-    let body = recv.read_to_end(1 << 20).await?;
+    let mut response: Response = read_json(&mut recv).await?;
+    let mut reader = coding::Body::new(&mut response.headers, compressed);
+    let mut body = Vec::new();
+    while let Some(chunk) = reader
+        .read(&mut recv)
+        .await
+        .map_err(|_| "invalid response body")?
+    {
+        assert!(body.len() + chunk.len() <= 1 << 20);
+        body.extend_from_slice(&chunk);
+    }
     Ok((response, body))
 }
 
@@ -963,6 +985,37 @@ async fn a_retiring_answer_without_headers_still_confirms_by_the_deadline() {
     opened.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v3_streams_a_large_post_and_frames_companion_problems() {
+    let daemon = FakeDaemon::start(handler(
+        |seen: Seen| async move { (200, vec![], seen.body) },
+    ))
+    .await;
+    let companion = Companion::start(&daemon, QuicTransportConfig::builder().build()).await;
+    let peer = companion.connect_with(ALPN_ZSTD).await;
+    let data = b"abc".repeat(CHUNK_SIZE + 1);
+    let (response, body) = exchange(peer.connection.clone(), "POST", "/echo", &data)
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert!(
+        response
+            .headers
+            .contains(&("content-length".into(), data.len().to_string()))
+    );
+    assert!(body == data);
+    let stats = peer.connection.stats();
+    assert!(stats.udp_tx.bytes < data.len() as u64);
+    assert!(stats.udp_rx.bytes < data.len() as u64);
+
+    let (response, body) = exchange(peer.connection, "GET", "/invalid//path", b"")
+        .await
+        .unwrap();
+    assert_eq!(response.status, 403);
+    let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem["code"], "iroh_path_invalid");
+}
+
 /// A response body as it crosses the browser's stream, in reads of at most
 /// 4 KiB, counted.
 struct Wire<'a> {
@@ -984,7 +1037,8 @@ impl<'a> Wire<'a> {
 impl coding::Source for Wire<'_> {
     type Error = iroh::endpoint::ReadError;
 
-    async fn receive(&mut self) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
+    async fn receive(&mut self, framed: bool) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
+        assert!(!framed);
         let mut chunk = vec![0; 4096];
         let count = self.recv.read(&mut chunk).await?;
         Ok(count.map(|count| {
@@ -1029,7 +1083,8 @@ async fn a_zstd_answer_crosses_the_companion_coded_and_decodes() {
         }
     }))
     .await;
-    let peer = admitted_connection(&daemon).await;
+    let companion = Companion::start(&daemon, QuicTransportConfig::builder().build()).await;
+    let peer = companion.connect_with(ALPN_ZSTD).await;
 
     let request = |path: &str, accept: &str| {
         let mut headers = vec![("accept".to_owned(), accept.to_owned())];
@@ -1051,7 +1106,7 @@ async fn a_zstd_answer_crosses_the_companion_coded_and_decodes() {
     let length = ("content-length".to_owned(), coded.len().to_string());
     assert!(response.headers.contains(&length), "{:?}", response.headers);
     // The bindings' own body reader, as `IrohRequest` uses it.
-    let mut reader = coding::Body::new(&mut response.headers);
+    let mut reader = coding::Body::new(&mut response.headers, true);
     assert!(!response.headers.contains(&length));
     assert!(
         !response

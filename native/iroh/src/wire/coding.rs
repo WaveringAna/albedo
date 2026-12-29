@@ -3,6 +3,10 @@
 //! browser decodes zstd through `DecompressionStream`. The page sees the
 //! decoded representation, as it would from `fetch`.
 
+#[cfg(target_family = "wasm")]
+use crate::wire;
+#[cfg(not(target_family = "wasm"))]
+use albedo_iroh::wire;
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 
 /// The largest window a frame may declare; the decoder holds that much
@@ -62,8 +66,8 @@ pub fn coded(headers: &mut Vec<(String, String)>) -> bool {
 /// What reading a response body needs from the stream beneath it.
 pub trait Source {
     type Error;
-    /// The next bytes as they crossed the connection, or `None` at its end.
-    async fn receive(&mut self) -> Result<Option<Vec<u8>>, Self::Error>;
+    /// The next HTTP bytes, removing one wire frame if `framed`, or `None` at EOF.
+    async fn receive(&mut self, framed: bool) -> Result<Option<Vec<u8>>, Self::Error>;
     /// Whether the request was canceled.
     fn canceled(&self) -> bool;
     /// Lets the page run before more decoding.
@@ -75,7 +79,7 @@ pub trait Source {
 const PAUSE_STEPS: u32 = 256;
 
 /// Decoded bytes between pauses, so large blocks also share the page.
-const PAUSE_BYTES: usize = 1 << 20;
+pub(super) const PAUSE_BYTES: usize = 1 << 20;
 
 /// The decoding done since the last pause.
 #[derive(Default)]
@@ -106,7 +110,7 @@ pub struct Body {
 }
 
 enum State {
-    Identity,
+    Identity { framed: bool },
     Zstd(Box<Decoder>),
     Ended,
     Failed,
@@ -114,11 +118,13 @@ enum State {
 
 impl Body {
     /// The body of a response with `headers`, which [`coded`] adjusts.
-    pub fn new(headers: &mut Vec<(String, String)>) -> Self {
+    pub fn new(headers: &mut Vec<(String, String)>, compressed: bool) -> Self {
         let state = if coded(headers) {
             State::Zstd(Box::default())
         } else {
-            State::Identity
+            State::Identity {
+                framed: compressed && !wire::encoded(headers),
+            }
         };
         Self {
             state,
@@ -145,24 +151,29 @@ impl Body {
     }
 
     async fn next<S: Source>(&mut self, source: &mut S) -> Result<Option<Vec<u8>>, Stop<S::Error>> {
-        if source.canceled() {
-            return Err(Stop::Canceled);
-        }
         let Self { state, work } = self;
-        let decoder = match state {
-            State::Identity => return source.receive().await.map_err(Stop::Source),
-            State::Zstd(decoder) => decoder,
-            State::Ended => return Ok(None),
-            State::Failed => return Err(Stop::Failed),
-        };
         loop {
-            if work.steps >= PAUSE_STEPS || work.bytes >= PAUSE_BYTES {
-                *work = Work::default();
-                source.pause().await;
-            }
             if source.canceled() {
                 return Err(Stop::Canceled);
             }
+            if work.steps >= PAUSE_STEPS || work.bytes >= PAUSE_BYTES {
+                *work = Work::default();
+                source.pause().await;
+                continue;
+            }
+            let decoder = match state {
+                State::Identity { framed } => {
+                    let bytes = source.receive(*framed).await.map_err(Stop::Source)?;
+                    if *framed {
+                        work.steps += 1;
+                        work.bytes += bytes.as_ref().map_or(0, Vec::len);
+                    }
+                    return Ok(bytes);
+                }
+                State::Zstd(decoder) => decoder,
+                State::Ended => return Ok(None),
+                State::Failed => return Err(Stop::Failed),
+            };
             match decoder.next() {
                 Ok(Some(bytes)) => {
                     work.steps += 1;
@@ -175,7 +186,7 @@ impl Body {
                 Ok(None) => {}
                 Err(Invalid) => return Err(Stop::Invalid),
             }
-            match source.receive().await.map_err(Stop::Source)? {
+            match source.receive(false).await.map_err(Stop::Source)? {
                 Some(bytes) => decoder.push(&bytes),
                 None => {
                     return decoder
@@ -407,7 +418,7 @@ impl Decoder {
 mod tests {
     use super::{
         Body, Decoder, Invalid, MAX_BLOCK, MAX_WINDOW, PAUSE_BYTES, PAUSE_STEPS, Source, State,
-        Stop, ask, coded,
+        Stop, ask,
     };
     use proptest::prelude::*;
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
@@ -676,7 +687,8 @@ mod tests {
     impl Source for Chunks {
         type Error = ();
 
-        async fn receive(&mut self) -> Result<Option<Vec<u8>>, ()> {
+        async fn receive(&mut self, framed: bool) -> Result<Option<Vec<u8>>, ()> {
+            assert!(!framed);
             Ok(self.chunks.pop_front())
         }
 
@@ -691,7 +703,7 @@ mod tests {
 
     fn zstd_body() -> Body {
         let mut headers = vec![("content-encoding".to_owned(), "zstd".to_owned())];
-        Body::new(&mut headers)
+        Body::new(&mut headers, true)
     }
 
     proptest! {
@@ -1088,6 +1100,7 @@ mod tests {
         #[test]
         fn only_a_sole_zstd_coding_is_decoded(
             parts in prop::collection::vec(coding_part(), 0..4),
+            compressed in any::<bool>(),
         ) {
             let codings: Vec<&str> = parts.iter().map(|part| part.name).collect();
             let mut headers = vec![
@@ -1127,7 +1140,11 @@ mod tests {
             }
             let before = headers.clone();
             let sole = codings == ["zstd"];
-            prop_assert_eq!(coded(&mut headers), sole, "{:?}", before);
+            let body = Body::new(&mut headers, compressed);
+            prop_assert_eq!(matches!(body.state, State::Zstd(_)), sole, "{:?}", before);
+            let framed = matches!(body.state, State::Identity { framed: true });
+            let identity = codings.iter().all(|name| *name == "identity");
+            prop_assert_eq!(framed, compressed && identity, "{:?}", before);
             if sole {
                 prop_assert_eq!(
                     headers,

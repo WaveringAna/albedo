@@ -4,19 +4,19 @@
 use std::time::Duration;
 
 use albedo_iroh::{
-    ALPN, CHUNK_SIZE, Grant, Hello, MAX_BODY, MAX_SOCKET_MESSAGE, Purpose, Request, Response,
-    SignIn, SocketKind, SocketMessage, pairing, proof_message, protocol_refused, read_json,
+    CHUNK_SIZE, Grant, Hello, MAX_BODY, MAX_SOCKET_MESSAGE, Purpose, Request, Response, SignIn,
+    SocketKind, SocketMessage, pairing, proof_message, protocol_refused, read_json,
     read_socket_message, write_json, write_socket_message,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use iroh::{
-    Endpoint, EndpointAddr, RelayMode, Signature,
-    endpoint::{Connection, RecvStream, SendStream, presets},
+    Endpoint, EndpointAddr, Signature,
+    endpoint::{Connection, RecvStream, SendStream},
 };
 use serde::Serialize;
 use tokio::{sync::mpsc, time::timeout};
 
-#[path = "browser/coding.rs"]
+#[path = "wire/coding.rs"]
 pub(crate) mod coding;
 mod ipc;
 #[cfg(test)]
@@ -58,8 +58,7 @@ async fn session(input: &mut Input, output: &Output) -> Result<()> {
         signer: signer.parse().map_err(|_| INVALID_PAIRING)?,
         purpose: Purpose::Connect,
     };
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::custom([host.relay.clone()]))
+    let endpoint = albedo_iroh::transport::via_relay(&host.relay)
         .bind()
         .await
         .map_err(|_| transport("Could not start the desktop iroh endpoint."))?;
@@ -84,7 +83,7 @@ async fn connect(
     let daemon = address.id;
     let connection = tokio::select! {
         _ = input.recv() => return Err(CONNECT_FAILED),
-        result = endpoint.connect(address, ALPN) => result.map_err(|failure| {
+        result = albedo_iroh::connect_peer(endpoint, address) => result.map_err(|failure| {
             if protocol_refused(&failure) {
                 Failure {
                     name: "IrohProtocolMismatch",
@@ -150,8 +149,10 @@ async fn exchange(
     write_json(&mut send, &request)
         .await
         .map_err(|_| OPEN_FAILED)?;
+    let compressed = albedo_iroh::compressed(connection);
     match request {
         Request::Http(http) => {
+            let framed = compressed && !albedo_iroh::wire::encoded(&http.headers);
             // Upstream can stop the upload and return an early response.
             // Never restart a header read that has consumed part of a frame.
             let response: Response = {
@@ -159,14 +160,14 @@ async fn exchange(
                 tokio::pin!(header);
                 tokio::select! {
                     result = &mut header => result,
-                    result = upload(send, http.body_bytes, id, writes, output) => {
+                    result = upload(send, http.body_bytes, framed, id, writes, output) => {
                         result?;
                         header.await
                     }
                 }
                 .map_err(|_| OPEN_FAILED)?
             };
-            http_read(recv, id, reads, response, output).await
+            http_read(recv, id, reads, response, output, compressed).await
         }
         Request::Socket { .. } => {
             let response: Response = read_json(&mut recv).await.map_err(|_| OPEN_FAILED)?;
@@ -175,8 +176,8 @@ async fn exchange(
             }
             output.send(Event::Response { id, response }).await?;
             tokio::select! {
-                result = socket_read(recv, id, reads, output) => result,
-                result = socket_write(send, id, writes, output) => result,
+                result = socket_read(recv, id, reads, output, compressed) => result,
+                result = socket_write(send, id, writes, output, compressed) => result,
             }
         }
     }
@@ -188,8 +189,9 @@ async fn http_read(
     mut reads: mpsc::Receiver<()>,
     mut response: Response,
     output: &Output,
+    compressed: bool,
 ) -> Result<()> {
-    let mut body = coding::Body::new(&mut response.headers);
+    let mut body = coding::Body::new(&mut response.headers, compressed);
     output.send(Event::Response { id, response }).await?;
     while reads.recv().await.is_some() {
         let bytes = body.read(&mut recv).await.map_err(|error| match error {
@@ -218,6 +220,7 @@ async fn http_read(
 async fn upload(
     mut send: SendStream,
     mut remaining: usize,
+    framed: bool,
     id: u64,
     mut writes: Input,
     output: &Output,
@@ -232,7 +235,10 @@ async fn upload(
             return Err(OPEN_FAILED);
         }
         remaining -= bytes.len();
-        if send.write_all(&bytes).await.is_err() {
+        if albedo_iroh::wire::write_body_chunk(&mut send, &bytes, framed)
+            .await
+            .is_err()
+        {
             return Ok(());
         }
     }
@@ -241,15 +247,10 @@ async fn upload(
 }
 
 impl coding::Source for RecvStream {
-    type Error = iroh::endpoint::ReadError;
+    type Error = Box<dyn std::error::Error + Send + Sync>;
 
-    async fn receive(&mut self) -> std::result::Result<Option<Vec<u8>>, Self::Error> {
-        let mut chunk = vec![0; CHUNK_SIZE];
-        let count = self.read(&mut chunk).await?;
-        Ok(count.map(|count| {
-            chunk.truncate(count);
-            chunk
-        }))
+    async fn receive(&mut self, framed: bool) -> albedo_iroh::Result<Option<Vec<u8>>> {
+        albedo_iroh::wire::read_body_chunk(self, framed, CHUNK_SIZE).await
     }
 
     fn canceled(&self) -> bool {
@@ -267,9 +268,10 @@ async fn socket_read(
     id: u64,
     mut reads: mpsc::Receiver<()>,
     output: &Output,
+    compressed: bool,
 ) -> Result<()> {
     while reads.recv().await.is_some() {
-        let (text, data) = match read_socket_message(&mut recv)
+        let (text, data) = match read_socket_message(&mut recv, compressed)
             .await
             .map_err(|_| READ_FAILED)?
         {
@@ -287,6 +289,7 @@ async fn socket_write(
     id: u64,
     mut writes: Input,
     output: &Output,
+    compressed: bool,
 ) -> Result<()> {
     while let Some(Command::Send { data, text, .. }) = writes.recv().await {
         let bytes = STANDARD.decode(data).map_err(|_| WRITE_FAILED)?;
@@ -298,7 +301,7 @@ async fn socket_write(
         } else {
             SocketKind::Binary
         };
-        write_socket_message(&mut send, kind, &bytes)
+        write_socket_message(&mut send, kind, &bytes, compressed)
             .await
             .map_err(|_| WRITE_FAILED)?;
         output.send(Event::Sent { id }).await?;

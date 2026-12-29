@@ -12,13 +12,14 @@ use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    ALPN, CHUNK_SIZE, Grant, Hello, HttpRequest, MAX_BODY, MAX_SOCKET_MESSAGE, Purpose, Request,
+    CHUNK_SIZE, Grant, Hello, HttpRequest, MAX_BODY, MAX_SOCKET_MESSAGE, Purpose, Request,
     Response, Result, SignIn, SocketKind, SocketMessage,
     pairing::{self, Host, Invitation, Refusal},
     proof_message, protocol_refused, read_json, read_socket_message, transport, write_json,
     write_socket_message,
 };
 
+#[path = "wire/coding.rs"]
 mod coding;
 #[path = "loopback.rs"]
 mod loopback;
@@ -205,17 +206,19 @@ async fn establish(
         .await
         .map_err(|_| transport_error("Could not start the browser's iroh endpoint."))?;
     let handshake = async {
-        let connection = endpoint.connect(address, ALPN).await.map_err(|failure| {
-            if protocol_refused(&failure) {
-                // The page reloads once to pick up the build that matches.
-                error(
-                    "IrohProtocolMismatch",
-                    "The Albedo companion runs a different version.",
-                )
-            } else {
-                transport_error("Could not authenticate to the Albedo companion.")
-            }
-        })?;
+        let connection = crate::connect_peer(&endpoint, address)
+            .await
+            .map_err(|failure| {
+                if protocol_refused(&failure) {
+                    // The page reloads once to pick up the build that matches.
+                    error(
+                        "IrohProtocolMismatch",
+                        "The Albedo companion runs a different version.",
+                    )
+                } else {
+                    transport_error("Could not authenticate to the Albedo companion.")
+                }
+            })?;
         // The proof is bound to this connection, so it goes out with the
         // request in one message, and the grant comes back one round trip
         // later.
@@ -332,6 +335,7 @@ struct Opened {
 }
 
 struct Exchange {
+    compressed: bool,
     cancel: watch::Sender<bool>,
     opening: Mutex<Option<oneshot::Receiver<JsResult<Opened>>>>,
     inbound: Mutex<Option<RecvStream>>,
@@ -343,23 +347,26 @@ impl Exchange {
         let (cancel, _) = watch::channel(false);
         let (sender, receiver) = oneshot::channel();
         let signal = cancel.clone();
+        let compressed = crate::compressed(&connection);
         wasm_bindgen_futures::spawn_local(async move {
             let start = async {
                 let (mut send, mut recv) = connection.open_bi().await?;
                 write_json(&mut send, &request).await?;
-                let (response, send) = match body {
-                    Some(body) => {
+                let (response, send) = match request {
+                    Request::Http(http) => {
+                        let body = body.ok_or("missing HTTP request body")?;
+                        let framed = compressed && !crate::wire::encoded(&http.headers);
                         let response = read_json(&mut recv);
                         tokio::pin!(response);
                         // The upstream may reject a request before reading its body.
                         // Keep the header read alive even when the upload stops first.
                         let response = tokio::select! {
                             result = &mut response => result?,
-                            _ = upload_body(&mut send, body) => response.await?,
+                            _ = upload_body(&mut send, body, framed) => response.await?,
                         };
                         (response, None)
                     }
-                    None => (read_json(&mut recv).await?, Some(send)),
+                    Request::Socket { .. } => (read_json(&mut recv).await?, Some(send)),
                 };
                 Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Opened {
                     response,
@@ -373,6 +380,7 @@ impl Exchange {
             let _ = sender.send(result);
         });
         Self {
+            compressed,
             cancel,
             opening: Mutex::new(Some(receiver)),
             inbound: Mutex::new(None),
@@ -482,10 +490,15 @@ impl Exchange {
     }
 }
 
-async fn upload_body(send: &mut SendStream, body: Uint8Array) -> Result<()> {
+async fn upload_body(send: &mut SendStream, body: Uint8Array, framed: bool) -> Result<()> {
     for start in (0..body.length()).step_by(CHUNK_SIZE) {
+        // A compressible upload can fit in the send buffer without yielding to cancel.
+        if framed && start != 0 && (start as usize).is_multiple_of(coding::PAUSE_BYTES) {
+            time::sleep(Duration::ZERO).await;
+        }
         let end = (start + CHUNK_SIZE as u32).min(body.length());
-        send.write_all(&body.subarray(start, end).to_vec()).await?;
+        let chunk = body.subarray(start, end).to_vec();
+        crate::wire::write_body_chunk(send, &chunk, framed).await?;
     }
     send.finish()?;
     Ok(())
@@ -510,7 +523,7 @@ async fn until_cancel<T>(
 #[wasm_bindgen]
 pub struct IrohRequest {
     exchange: Exchange,
-    /// Set once the response opens; decodes a zstd body.
+    /// Removes wire framing or HTTP zstd coding after the response opens.
     body: Mutex<Option<coding::Body>>,
 }
 
@@ -518,7 +531,10 @@ pub struct IrohRequest {
 impl IrohRequest {
     pub async fn response(&self) -> JsResult<String> {
         let mut response = self.exchange.ready().await?;
-        *self.body.lock().await = Some(coding::Body::new(&mut response.headers));
+        *self.body.lock().await = Some(coding::Body::new(
+            &mut response.headers,
+            self.exchange.compressed,
+        ));
         serde_json::to_string(&response)
             .map_err(|_| transport_error("Invalid Albedo response headers."))
     }
@@ -541,15 +557,9 @@ impl IrohRequest {
 impl coding::Source for &Exchange {
     type Error = JsValue;
 
-    async fn receive(&mut self) -> JsResult<Option<Vec<u8>>> {
+    async fn receive(&mut self, framed: bool) -> JsResult<Option<Vec<u8>>> {
         (*self)
-            .receive(async |recv| {
-                let mut chunk = vec![0; CHUNK_SIZE];
-                Ok(recv.read(&mut chunk).await?.map(|count| {
-                    chunk.truncate(count);
-                    chunk
-                }))
-            })
+            .receive(async |recv| crate::wire::read_body_chunk(recv, framed, CHUNK_SIZE).await)
             .await
     }
 
@@ -601,7 +611,9 @@ impl IrohSocket {
         }
 
         self.exchange
-            .send(async |send| write_socket_message(send, kind, &data).await)
+            .send(async |send| {
+                write_socket_message(send, kind, &data, self.exchange.compressed).await
+            })
             .await
     }
 
@@ -609,7 +621,7 @@ impl IrohSocket {
         let message = self
             .exchange
             .receive(async |recv| {
-                Ok(read_socket_message(recv)
+                Ok(read_socket_message(recv, self.exchange.compressed)
                     .await?
                     .map(|message| match message {
                         SocketMessage::Text(text) => JsValue::from_str(&text),

@@ -84,12 +84,12 @@ async fn bind(identity: &Identity, dir: &Path, relay: Option<&RelayUrl>) -> Resu
         && let Ok(port) = value.parse::<u16>()
         && port != 0
     {
-        let builder = transport::listener(transport::loopback(port)?, ALPN);
+        let builder = transport::listener(transport::loopback(port)?, &[ALPN]);
         if let Ok(endpoint) = identity.bind_with(builder).await {
             return Ok(endpoint);
         }
     }
-    let builder = transport::listener(transport::loopback(0)?, ALPN);
+    let builder = transport::listener(transport::loopback(0)?, &[ALPN]);
     let endpoint = identity.bind_with(builder).await?;
     let pending = dir.join("loopback.port.tmp");
     let _ = fs::remove_file(&pending);

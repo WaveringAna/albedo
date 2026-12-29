@@ -659,17 +659,16 @@ current text visible and offers a retry.
 Paired requests negotiate compression on every path. `IrohClient::request` in
 the [bindings](../native/iroh/src/browser.rs) adds `accept-encoding: zstd`
 unless the request specifies its own `accept-encoding`. `albedo-iroh` forwards
-`accept-encoding` and `content-encoding` unchanged, and the daemon compresses
-JSON and text replies per
+the request's `accept-encoding` and the response's `content-encoding` unchanged.
+The daemon compresses JSON and text replies per
 [encoding rules](../docs/http-api-design.md#encoding-limits-and-pagination).
 
 The bindings parse every `content-encoding` header field in order as one list.
-When that list is `zstd` alone,
-[`coding.rs`](../native/iroh/src/browser/coding.rs) decodes the body and strips
-`content-encoding` and `content-length`, while any other list leaves the body
-and headers unchanged as `fetch` does. Because no browser supports zstd in
-`DecompressionStream`, the pure-Rust `ruzstd` crate ships in the bindings and in
-the native desktop client.
+When that list is `zstd` alone, [`coding.rs`](../native/iroh/src/wire/coding.rs)
+decodes the body and strips `content-encoding` and `content-length`, while any
+other list leaves the body and headers unchanged as `fetch` does. Because no
+browser supports zstd in `DecompressionStream`, the pure-Rust `ruzstd` crate
+ships in the bindings and in the native desktop client.
 
 `IrohRequest` reads every body through `Body` in `coding.rs`, matching the
 helper's [transport tests](../native/iroh/src/companion/transport_test.rs).
@@ -698,10 +697,21 @@ The decoder processes one block at a time with bounded memory:
   or refused body fails only that request with an `IrohTransportError`.
 
 Because `ruzstd` holds back a frame's newest window until the frame finishes, a
-coded stream would hold back its newest output. The daemon codes only whole
-bodies, and live follows travel on the event socket, whose messages are not
-compressed. Do not request `zstd` on any stream that must deliver chunks as they
-arrive. Request bodies are not compressed.
+coded stream would hold back its newest output. Do not request HTTP `zstd` on a
+stream that must deliver chunks as they arrive. The daemon codes only whole
+bodies.
+
+On v3, [wire blocks](../native/iroh/src/wire/mod.rs) cover both directions of
+uncoded HTTP bodies and each text or binary socket message, including live
+events and terminal traffic. An HTTP body with a non-identity content coding
+passes through unchanged. Each block starts with a four-byte big-endian wire
+length. The high bit marks a single zstd frame. A socket block has a separate
+kind byte before its length. No compression state crosses messages. Both encoded
+and decoded lengths must fit 32 KiB per HTTP block or 1 MiB per socket message.
+The sender tries zstd from 192 bytes and sends the frame only if it is smaller
+than the raw block. HTTP lengths still count bytes before transport compression.
+Headers and admission stay outside this coding. V2 retains its original
+length-then-kind socket format.
 
 ### Paired operations, retirement, and relay moves
 
@@ -968,11 +978,11 @@ in early data. Once the QUIC handshake finishes, the browser sends the typed
 request and its signature as one message on the first stream, and `albedo-iroh`
 returns the grant, completing sign-in in one round trip after the handshake.
 
-Both ends construct the proof text from the v2 domain label, the authenticated
-daemon endpoint ID, 32 bytes of TLS exporter keying material, and the typed
-request. Because the exporter value depends on both ends' random values and key
-shares, a proof recorded on one connection fails on any other, including after
-`albedo-iroh` restarts.
+Both ends construct the proof text from the negotiated version's domain label,
+the authenticated daemon endpoint ID, 32 bytes of TLS exporter keying material,
+and the typed request. Because the exporter value depends on both ends' random
+values and key shares, a proof recorded on one connection fails on any other,
+including after `albedo-iroh` restarts.
 
 The request carries the public signing key and distinguishes pairing (with the
 invitation code and name) from reconnect. `albedo-iroh` checks the proof before
@@ -982,20 +992,20 @@ revokes grants by public signing key. The contract and its tests live in
 because with no challenge from `albedo-iroh`, that binding is the only thing
 that keeps a proof fresh.
 
-The protocol version is the QUIC ALPN `albedo/web/2`. `albedo-iroh` accepts only
-its own version, so a page and a helper from different builds fail the TLS
-handshake before exchanging admission messages. That early failure stops a
-mismatch from ending in a refusal that makes the page forget its key, and the
-binding reports the failure as `IrohProtocolMismatch`.
+Both clients offer `albedo/web/3` and `albedo/web/2` in one QUIC handshake. The
+companion prefers v3. With an older page or companion, both ends use the v2
+proof label and unframed HTTP bodies. The selected ALPN fixes the proof label
+and framing before either side sends application data. If neither version
+matches, the TLS handshake fails with `IrohProtocolMismatch` rather than a grant
+refusal that could make the page forget its key.
 
 [`reloadForProtocol`](../web/src/lib/pairing/startup.ts) then reloads the page
 once to load the build the site currently serves, keeping any open invitation.
 The session guard holds until a connection is admitted, so a page whose computer
-runs another build retries on the usual backoff instead of reloading again.
-Because the helper refuses every ALPN except its own, the page sees the refusal
-whichever side is newer. Give any change to the admission stream or subsequent
-streams a new ALPN. A page built before this version check existed cannot
-recognize the failure and keeps retrying until reloaded.
+runs another build retries on the usual backoff instead of reloading again. Give
+any change to the admission stream or subsequent streams a new ALPN. A page
+built before this version check existed cannot recognize the failure and keeps
+retrying until reloaded.
 
 #### Versions of the page and the daemon
 

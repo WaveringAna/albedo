@@ -90,7 +90,7 @@ async fn initial_run(dir: &Path) -> Result<SocketAddrV4> {
     let identity = Identity::open(dir).await?;
     let local = bind(&identity, dir, None).await?;
     let address = local_addr(&local)?;
-    let remote = transport::listener(transport::loopback(0)?, ALPN)
+    let remote = transport::listener(transport::loopback(0)?, &[ALPN])
         .bind()
         .await?;
     let dial = dir.join("dial.sock");

@@ -1,6 +1,6 @@
 use super::*;
-use albedo_iroh::verify_proof;
-use iroh::SecretKey;
+use albedo_iroh::{ALPN, ALPN_ZSTD, verify_proof, wire};
+use iroh::{RelayMode, SecretKey, endpoint::presets};
 use serde_json::{Value, json};
 
 struct Renderer {
@@ -33,6 +33,7 @@ async fn accept(server: &Endpoint, grant: Grant) -> Connection {
 }
 
 async fn exercise(mut renderer: Renderer, peer: Connection) {
+    let compressed = albedo_iroh::compressed(&peer);
     assert_eq!(renderer.next().await, json!({"type":"connected"}));
     renderer
         .send(json!({"type":"socket", "id":1, "path":"/events"}))
@@ -57,14 +58,17 @@ async fn exercise(mut renderer: Renderer, peer: Connection) {
         .send(json!({"type":"send", "id":1, "data":"YWJj", "text":true}))
         .await;
     assert_eq!(
-        read_socket_message(&mut incoming).await.unwrap(),
+        read_socket_message(&mut incoming, compressed)
+            .await
+            .unwrap(),
         Some(SocketMessage::Text("abc".into()))
     );
     assert_eq!(renderer.next().await, json!({"type":"sent", "id":1}));
+    let body = vec![b'a'; CHUNK_SIZE + 17];
     renderer
         .send(json!({
             "type": "request", "id": 2, "method": "POST", "path": "/sample",
-            "body_bytes": 3, "headers": []
+            "body_bytes": body.len(), "headers": []
         }))
         .await;
     let (mut send, mut recv) = peer.accept_bi().await.unwrap();
@@ -76,13 +80,21 @@ async fn exercise(mut renderer: Renderer, peer: Connection) {
             .headers
             .contains(&("accept-encoding".into(), "zstd".into()))
     );
-    for data in ["YQ==", "YmM="] {
+    for data in [STANDARD.encode(&body[..1]), STANDARD.encode(&body[1..])] {
         assert_eq!(renderer.next().await, json!({"type":"upload", "id":2}));
         renderer
             .send(json!({"type":"body", "id":2, "data":data}))
             .await;
     }
-    assert_eq!(recv.read_to_end(3).await.unwrap(), b"abc");
+    if compressed {
+        let mut decoded = Vec::new();
+        while let Some(block) = wire::read_block(&mut recv, CHUNK_SIZE).await.unwrap() {
+            decoded.extend(block);
+        }
+        assert_eq!(decoded, body);
+    } else {
+        assert_eq!(recv.read_to_end(body.len()).await.unwrap(), body);
+    }
     let headers = vec![("content-encoding".into(), "zstd".into())];
     write_json(
         &mut send,
@@ -103,7 +115,7 @@ async fn exercise(mut renderer: Renderer, peer: Connection) {
     );
 
     // The queued HTTP body needs its own credit. Socket reads do not grant it.
-    write_socket_message(&mut socket, SocketKind::Binary, b"cd")
+    write_socket_message(&mut socket, SocketKind::Binary, b"cd", compressed)
         .await
         .unwrap();
     assert_eq!(
@@ -147,9 +159,19 @@ async fn exercise(mut renderer: Renderer, peer: Connection) {
 
 #[tokio::test]
 async fn signed_direct_connection_multiplexes_only_after_admission() {
+    for preferred in [ALPN, ALPN_ZSTD] {
+        check_protocol(preferred).await;
+    }
+}
+
+async fn check_protocol(preferred: &[u8]) {
     let server = Endpoint::builder(presets::Minimal)
         .relay_mode(RelayMode::Disabled)
-        .alpns(vec![ALPN.to_vec()])
+        .alpns(if preferred == ALPN {
+            vec![ALPN.to_vec()]
+        } else {
+            vec![ALPN_ZSTD.to_vec(), ALPN.to_vec()]
+        })
         .bind()
         .await
         .unwrap();
@@ -194,6 +216,7 @@ async fn signed_direct_connection_multiplexes_only_after_admission() {
                 return;
             }
             let connection = result.unwrap();
+            assert_eq!(connection.alpn(), preferred);
             assert!(
                 connection
                     .paths()

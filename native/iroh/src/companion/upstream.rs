@@ -1,4 +1,10 @@
-use std::{env, str::FromStr, time::Duration};
+use std::{
+    env,
+    pin::Pin,
+    str::FromStr,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use albedo_iroh::{
     CHUNK_SIZE, Headers, HttpRequest, MAX_BODY, MAX_SOCKET_MESSAGE, Response, Result, SocketKind,
@@ -7,7 +13,11 @@ use albedo_iroh::{
 use futures_util::{SinkExt, StreamExt, stream};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Uri, header};
 use iroh::endpoint::{RecvStream, SendStream};
-use tokio::{sync::watch, time};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, ReadBuf},
+    sync::watch,
+    time,
+};
 use tokio_websockets::{ClientBuilder, Config, Limits, Message};
 
 use super::routes::valid_path;
@@ -84,6 +94,7 @@ impl Daemon {
         request: HttpRequest,
         send: &mut SendStream,
         recv: RecvStream,
+        compressed: bool,
     ) -> Result<()> {
         let method = Method::from_bytes(request.method.as_bytes())?;
         let uri = Uri::from_str(&request.path)?;
@@ -93,6 +104,7 @@ impl Daemon {
                 403,
                 "iroh_path_invalid",
                 "The request path is invalid.",
+                compressed,
             )
             .await?;
             return Ok(());
@@ -103,10 +115,12 @@ impl Daemon {
                 413,
                 "body_too_large",
                 "Request body exceeds the transport limit.",
+                compressed,
             )
             .await?;
             return Ok(());
         }
+        let framed = compressed && !albedo_iroh::wire::encoded(&request.headers);
         let headers = self.forwarded_headers(signer, relay, stream, request.headers)?;
         let mut upstream = self
             .client
@@ -119,6 +133,7 @@ impl Daemon {
                 .body(reqwest::Body::wrap_stream(upload(
                     recv,
                     request.body_bytes,
+                    framed,
                     progress,
                 )));
         }
@@ -133,6 +148,7 @@ impl Daemon {
                     502,
                     "daemon_unavailable",
                     "The companion could not complete the request to the Albedo daemon.",
+                    compressed,
                 ).await?;
                 return Ok(());
             },
@@ -149,7 +165,7 @@ impl Daemon {
                         "The Albedo daemon did not send response headers in time.",
                     ),
                 };
-                write_problem(send, status, code, detail).await?;
+                write_problem(send, status, code, detail, compressed).await?;
                 return Ok(());
             },
         };
@@ -164,11 +180,12 @@ impl Daemon {
                 Some((name.as_str().to_owned(), value.to_str().ok()?.to_owned()))
             })
             .collect();
+        let framed = compressed && !albedo_iroh::wire::encoded(&headers);
         write_json(send, &Response { status, headers }).await?;
 
         let mut body = response.bytes_stream();
         while let Some(chunk) = body.next().await {
-            send.write_all(&chunk?).await?;
+            albedo_iroh::wire::write_body_chunk(send, &chunk?, framed).await?;
         }
         Ok(())
     }
@@ -210,6 +227,7 @@ impl Daemon {
         path: String,
         send: &mut SendStream,
         mut recv: RecvStream,
+        compressed: bool,
     ) -> Result<()> {
         if !valid_path(&Uri::from_str(&path)?) {
             return write_problem(
@@ -217,6 +235,7 @@ impl Daemon {
                 403,
                 "iroh_path_invalid",
                 "The request path is invalid.",
+                compressed,
             )
             .await;
         }
@@ -240,7 +259,7 @@ impl Daemon {
         .await?;
         let (mut input, mut output) = socket.split();
         let browser_to_daemon = async {
-            while let Some(message) = read_socket_message(&mut recv).await? {
+            while let Some(message) = read_socket_message(&mut recv, compressed).await? {
                 let message = match message {
                     SocketMessage::Text(text) => Message::text(text),
                     SocketMessage::Binary(bytes) => Message::binary(bytes),
@@ -260,7 +279,7 @@ impl Daemon {
                 } else {
                     continue;
                 };
-                write_socket_message(send, kind, message.as_payload().as_ref()).await?;
+                write_socket_message(send, kind, message.as_payload().as_ref(), compressed).await?;
             }
             Ok(())
         };
@@ -297,28 +316,52 @@ async fn upstream_timeout(mut progress: watch::Receiver<bool>) -> UpstreamTimeou
     UpstreamTimeout::Headers
 }
 
+// One block can take longer than the idle timeout on a slow link.
+// Reset the timer as bytes arrive, not just when the block is complete.
+struct UploadReader<R> {
+    recv: R,
+    progress: watch::Sender<bool>,
+}
+
+impl<R: AsyncRead + Unpin> AsyncRead for UploadReader<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.recv).poll_read(cx, buf);
+        if buf.filled().len() != before {
+            self.progress.send_replace(false);
+        }
+        result
+    }
+}
+
 fn upload(
-    recv: RecvStream,
+    recv: impl AsyncRead + Unpin,
     bytes: usize,
+    framed: bool,
     progress: watch::Sender<bool>,
 ) -> impl futures_util::Stream<Item = Result<Vec<u8>>> {
-    stream::try_unfold(
-        (recv, bytes, progress),
-        |(mut recv, remaining, progress)| async move {
-            if remaining == 0 {
-                return Ok(None);
+    let reader = UploadReader { recv, progress };
+    stream::try_unfold((reader, bytes), move |(mut reader, remaining)| async move {
+        if remaining == 0 {
+            return Ok(None);
+        }
+        let chunk = albedo_iroh::wire::read_body_chunk(&mut reader, framed, remaining)
+            .await?
+            .ok_or("incomplete HTTP request body")?;
+        let remaining = remaining - chunk.len();
+        if remaining == 0 {
+            // reqwest may stop polling after it receives the declared length.
+            if framed && reader.read(&mut [0]).await? != 0 {
+                return Err("trailing HTTP request body bytes".into());
             }
-            let mut bytes = vec![0; remaining.min(CHUNK_SIZE)];
-            let count = recv
-                .read(&mut bytes)
-                .await?
-                .ok_or("incomplete HTTP request body")?;
-            bytes.truncate(count);
-            let remaining = remaining - count;
-            progress.send_replace(remaining == 0);
-            Ok(Some((bytes, (recv, remaining, progress))))
-        },
-    )
+            reader.progress.send_replace(true);
+        }
+        Ok(Some((chunk, (reader, remaining))))
+    })
 }
 
 pub async fn write_problem(
@@ -326,6 +369,7 @@ pub async fn write_problem(
     status: u16,
     code: &str,
     detail: &str,
+    compressed: bool,
 ) -> Result<()> {
     let headers = vec![("content-type".into(), "application/problem+json".into())];
     write_json(send, &Response { status, headers }).await?;
@@ -336,8 +380,7 @@ pub async fn write_problem(
         "code": code,
         "detail": detail,
     }))?;
-    send.write_all(&body).await?;
-    Ok(())
+    albedo_iroh::wire::write_body_chunk(send, &body, compressed).await
 }
 
 fn request_header_allowed(name: &HeaderName) -> bool {
@@ -375,7 +418,7 @@ mod tests {
         Daemon, RELAY_HEADER, SIGNER_HEADER, STREAM_HEADER, UPLOAD_TOTAL_TIMEOUT, UpstreamTimeout,
         request_header_allowed, upstream_timeout,
     };
-    use futures_util::poll;
+    use futures_util::{TryStreamExt, poll};
     use http::{HeaderMap, HeaderName, header};
     use proptest::prelude::*;
     use std::{pin::pin, task::Poll, time::Duration};
@@ -586,6 +629,46 @@ mod tests {
             };
             assert_forwarded_only_companions_credentials(&headers, &peer)?;
         }
+    }
+
+    #[tokio::test]
+    async fn framed_upload_requires_the_declared_decoded_length_and_eof() {
+        let body = vec![b'x'; super::CHUNK_SIZE + 1024];
+        let mut wire = Vec::new();
+        albedo_iroh::wire::write_body_chunk(&mut wire, &body, true)
+            .await
+            .unwrap();
+        let read = |length| {
+            let (progress, _) = watch::channel(false);
+            super::upload(&wire[..], length, true, progress).try_concat()
+        };
+        assert_eq!(read(body.len()).await.unwrap(), body);
+        // The second block is extra, expands past the budget, or ends too soon.
+        for length in [super::CHUNK_SIZE, body.len() - 1, body.len() + 1] {
+            assert!(read(length).await.is_err(), "declared {length} bytes");
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_upload_blocks_reset_the_idle_timer_without_finishing_the_body() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut send, recv) = tokio::io::duplex(64);
+        let (progress, mut updates) = watch::channel(false);
+        let mut body = pin!(super::upload(recv, 3, true, progress).try_concat());
+        let mut block = Vec::new();
+        albedo_iroh::wire::write_block(&mut block, b"abc")
+            .await
+            .unwrap();
+        for piece in [&block[..2], &block[2..]] {
+            send.write_all(piece).await.unwrap();
+            assert!(poll!(body.as_mut()).is_pending());
+            assert!(updates.has_changed().unwrap());
+            assert!(!*updates.borrow_and_update());
+        }
+        drop(send);
+        assert_eq!(body.await.unwrap(), b"abc");
+        assert!(*updates.borrow());
     }
 
     #[tokio::test(start_paused = true)]
