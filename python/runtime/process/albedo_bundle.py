@@ -15,19 +15,22 @@ from albedo_layout import ROOT as ROOT
 def digest(root: Path = ROOT) -> str:
     """Hash Python sources and the kernel requirements lock in path order."""
     hasher = hashlib.sha256()
-    files: list[Path] = []
-    for directory, dirs, names in os.walk(root):
+    top = str(root)
+    # Every forked kernel hashes the tree, and holding a Path for each file
+    # grew its private memory by about 200 KB, so names stay plain strings.
+    files: list[str] = []
+    for directory, dirs, names in os.walk(top):
         dirs[:] = [d for d in dirs if d != ".venv"]
-        base = Path(directory)
         files.extend(
-            base / n
+            f"{directory}/{n}".removeprefix(f"{top}/")
             for n in names
             if n.endswith(".py")
-            or (base == root and n in {"pyproject.toml", "uv.lock"})
+            or (directory == top and n in {"pyproject.toml", "uv.lock"})
         )
-    for path in sorted(files):
-        hasher.update(str(path.relative_to(root)).encode())
-        with path.open("rb") as source:
+    # By component, as paths sort, so the digest does not depend on this form.
+    for name in sorted(files, key=lambda name: name.split("/")):
+        hasher.update(name.encode())
+        with (root / name).open("rb") as source:
             # Keep the path/contents digest stable while bounding each read.
             while chunk := source.read(64 * 1024):
                 hasher.update(chunk)
