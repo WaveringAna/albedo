@@ -392,6 +392,7 @@ class _EvaluateCell(Protocol):
 @dataclasses.dataclass(frozen=True)
 class CellsRuntime:
     host: albedo_api.Host
+    cold_values: Callable[[tuple[str, ...] | None], dict[str, int]]
     compile_cell: Callable[[str, str], tuple[CodeType, CodeType | None, ast.Module]]
     evaluate: _EvaluateCell
     cell_read: Callable[[str], None]
@@ -413,6 +414,18 @@ class Cells:
 
     def __init__(self, runtime: CellsRuntime) -> None:
         self._runtime = runtime
+
+    def cold(self, limit: int = 10) -> dict[str, int]:
+        """Return up to `limit` untouched variables by saved size in bytes."""
+        if not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        sizes = self._runtime.cold_values(None)
+        largest = sorted(sizes, key=sizes.__getitem__, reverse=True)[:limit]
+        return {name: sizes[name] for name in largest}
+
+    def discard_cold(self, *names: str) -> dict[str, int]:
+        """Drop named variables still untouched since restore and return their sizes."""
+        return self._runtime.cold_values(names)
 
     async def _check_draft(
         self, id: str, pairs: Sequence[tuple[str, str]]

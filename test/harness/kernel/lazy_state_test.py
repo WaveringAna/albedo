@@ -480,6 +480,35 @@ def test_kernel_dynamic_reads_and_static_global_deletes_match_live_names(
         kernel.close()
 
 
+def test_kernel_discards_only_named_cold_values_without_loading(tmp_path: Path) -> None:
+    snap = Snapshot(tmp_path)
+    snap.save({"scratch": 1, "keep": 2, "warm": 3, "changed": 4, "module": os})
+    saved = _read_snapshot(snap.path)
+    saved["names"]["scratch"] = bytes(1000)
+    Path(snap.path).write_bytes(pickle.dumps(saved))
+    kernel = Kernel()
+    try:
+        kernel.send({"type": "restore", "id": "restore", "path": snap.path})
+        assert kernel.wait_for(lambda f: f.get("id") == "restore")["status"] == "ok"
+        result = kernel.execute(
+            "assert cells.cold(limit=1) == {'scratch': 1000}\n"
+            "assert warm == 3\n"
+            "changed = 5\n"
+            "_drop = cells.discard_cold('scratch', 'warm', 'changed', 'module', 'x')\n"
+            "assert _drop == {'scratch': 1000}\n"
+            "assert list(cells.cold()) == ['keep']"
+        )
+        assert result["status"] == "ok", result
+        kernel.send({"type": "snapshot", "id": "snap", "path": snap.path})
+        snapshot = kernel.wait_for(lambda f: f.get("id") == "snap")
+        assert snapshot["state"]["skipped"] == []
+        restored, _, _ = snap.load()
+        assert "scratch" not in restored
+        assert restored["keep"] == 2 and restored["changed"] == 5
+    finally:
+        kernel.close()
+
+
 def test_unchanged_kernel_snapshot_after_restore_writes_nothing(tmp_path: Path) -> None:
     snap = Snapshot(tmp_path)
     snap.save({"cold": bytes(100000)})

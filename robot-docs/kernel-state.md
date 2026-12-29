@@ -68,6 +68,14 @@ reentrant lock, so concurrent readers get one object. Namespace membership,
 length, iteration, and key views include pending names without loading them.
 Values and items load their values.
 
+When the snapshot fills,
+[`cells.cold(limit=10)`](../python/runtime/cells/albedo_cell_tools.py) lists the
+largest untouched variables by saved byte count. It excludes modules and
+captured definitions. `cells.discard_cold("frames", "old_result")` removes only
+the named values that are still pending and returns their byte counts. Neither
+call loads the values. The next checkpoint can reuse that space. A variable that
+a cell has read or rebound needs an ordinary `del` instead.
+
 A binding written by a cell replaces its pending entry. CPython global stores
 and deletes bypass dict-subclass methods, so code scanning also loads pending
 targets of `STORE_GLOBAL` and `DELETE_GLOBAL`. This scan runs for cells and

@@ -1863,6 +1863,7 @@ def _build_cells_binding() -> Cells:
     return Cells(
         CellsRuntime(
             host=host,
+            cold_values=lambda names: NAMESPACE.cold_values(DEFINITIONS, discard=names),
             compile_cell=compile_cell,
             evaluate=evaluate,
             cell_read=cell_read,

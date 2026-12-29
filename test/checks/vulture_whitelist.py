@@ -89,6 +89,8 @@ def _framework_and_api_symbols(
         # Model-facing kernel bindings, checked by the API documentation scenario.
         albedo_cells.Output.read_shell,
         albedo_cells.Cells.last_id,
+        albedo_cells.Cells.cold,
+        albedo_cells.Cells.discard_cold,
         # Model-facing plugin APIs and handles
         agents.Agent.siblings,
         agents.Agent.switch,

@@ -548,6 +548,29 @@ class LazyNamespace(dict[str, object]):
         for name in self.pending.keys() & dict.keys(self):
             self.pending.pop(name, None)
 
+    def cold_values(
+        self, definitions: dict[str, str], *, discard: tuple[str, ...] | None = None
+    ) -> dict[str, int]:
+        """Return saved sizes without decoding values. Only discard explicit names."""
+        if self.lock is None:
+            return {}
+        with self.lock:
+            names = self.pending.keys() if discard is None else discard
+            live = dict.keys(self)
+            sizes = {
+                name: _size(entry)
+                for name in names
+                if isinstance(entry := self.pending.get(name), (bytes, _Slice))
+                and name not in live
+                and name not in self.loading
+                and name not in self.replayed
+                and name not in definitions
+            }
+            if discard is not None:
+                for name in sizes:
+                    del self.pending[name]
+            return sizes
+
     def dump_value(
         self,
         serialiser: _Serialiser,
