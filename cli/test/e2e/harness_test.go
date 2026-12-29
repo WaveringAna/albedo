@@ -637,16 +637,21 @@ func echoReply(request map[string]any) string {
 	return "fixture reply"
 }
 
+// stripTimestampPrefix drops the daemon's header: the UTC time, then the
+// host's local time unless the host runs on UTC.
 func stripTimestampPrefix(text string) string {
-	if len(text) >= 23 && text[0] == '[' && text[21] == ']' && text[22] == '\n' {
-		if _, err := time.Parse(time.RFC3339, text[1:21]); err == nil {
-			return text[23:]
-		}
+	header, body, found := strings.Cut(text, "]\n")
+	if !found || !strings.HasPrefix(header, "[") {
+		return text
 	}
-	return text
+	utc, _, _ := strings.Cut(header[1:], " · ")
+	if _, err := time.Parse(time.RFC3339, utc); err != nil {
+		return text
+	}
+	return body
 }
 
-// lastUserText finds the prompt the daemon forwarded without its UTC header.
+// lastUserText finds the prompt the daemon forwarded without its timestamp header.
 func lastUserText(request map[string]any) string {
 	messages, _ := request["messages"].([]any)
 	for _, raw := range slices.Backward(messages) {

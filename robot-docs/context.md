@@ -46,6 +46,28 @@ plays. The web context meter therefore weighs its images, audio, and video
 slices using these numbers, falling back to its own estimate from the history
 only for a daemon that omits them.
 
+## Message timestamps
+
+[`transcript.stamp`](../packages/albedo_sdk/src/albedo_sdk/transcript.gleam)
+puts the time a user message was accepted on a line before its text:
+
+```text
+[2026-12-01T04:43:02Z · Mon Nov 30 2026, 11:43pm UTC-5]
+```
+
+The UTC time comes first and orders messages across sessions, machines and
+daylight-saving changes. The local time follows so that the model resolves
+"tomorrow" against the person's day. It comes from the clock settings of the
+daemon's host, with the offset in force at that moment, and is left out while
+that offset is zero. A tool result that is not a cell's gets the same line. A
+cell's result carries UTC only, as `at` in its JSON header, and so do the rows
+the retrieval tools return.
+
+The transcript stores only the UTC time. Each request writes the line again from
+it, so changing the host's timezone changes earlier messages and misses the
+provider's prompt cache once. Rows written before timestamps were recorded have
+no line, which keeps their cached prefixes valid.
+
 ## Sessions an agent runs
 
 A session on an [agent profile](acp-client.md#usage-and-context) sends no

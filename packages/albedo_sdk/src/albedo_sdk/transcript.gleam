@@ -199,31 +199,32 @@ pub type UploadedImage {
   ImageBefore(Int)
 }
 
-/// Format `input` with its durable UTC timestamp for a model request. Assistant
+/// Format `input` with its durable timestamp for a model request. Assistant
 /// and native replay items stay untouched so models do not echo timestamps or
 /// invalidate provider signatures; legacy rows without a timestamp stay as-is.
 pub fn stamp(input: types.Input, at: Option(Int)) -> types.Input {
-  case at {
-    None -> input
-    Some(milliseconds) -> {
-      let header = "[" <> albedo_clock.utc_iso(milliseconds) <> "]"
-      case input {
-        types.User(text) -> types.User(header <> "\n" <> text)
-        types.UserImage(text, images) ->
-          types.UserImage(header <> "\n" <> text, images)
-        types.ToolOutput(id, output, images) ->
-          types.ToolOutput(
-            id,
-            case output {
-              "" -> header
-              _ -> header <> "\n" <> output
-            },
-            images,
-          )
-        types.Assistant(_) | types.Replay(_) -> input
-      }
-    }
+  case at, input {
+    None, _ | _, types.Assistant(_) | _, types.Replay(_) -> input
+    Some(milliseconds), types.User(text) ->
+      types.User(stamp_line(milliseconds) <> "\n" <> text)
+    Some(milliseconds), types.UserImage(text, images) ->
+      types.UserImage(stamp_line(milliseconds) <> "\n" <> text, images)
+    Some(milliseconds), types.ToolOutput(id, "", images) ->
+      types.ToolOutput(id, stamp_line(milliseconds), images)
+    Some(milliseconds), types.ToolOutput(id, output, images) ->
+      types.ToolOutput(id, stamp_line(milliseconds) <> "\n" <> output, images)
   }
+}
+
+/// The UTC time, then the daemon machine's local time where it differs, so a
+/// relative date such as "tomorrow" resolves against the person's day:
+/// `[2026-12-01T04:43:02Z · Mon Nov 30 2026, 11:43pm UTC-5]`.
+fn stamp_line(milliseconds: Int) -> String {
+  let local = case albedo_clock.local_parts(milliseconds).offset_minutes {
+    0 -> ""
+    _ -> " · " <> albedo_clock.local_text(milliseconds)
+  }
+  "[" <> albedo_clock.utc_iso(milliseconds) <> local <> "]"
 }
 
 type Bound {

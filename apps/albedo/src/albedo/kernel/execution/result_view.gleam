@@ -83,8 +83,9 @@ fn insert_view(
   })
 }
 
-/// `input` as the request carries it with its UTC timestamp (`at` in python
-/// JSON headers, or a leading UTC line on other user and tool inputs).
+/// `input` as the request carries it with its timestamp: UTC as `at` in
+/// python JSON headers, or a leading `transcript.stamp` line on other user and
+/// tool inputs.
 pub fn request_entry(
   input: types.Input,
   at: Option(Int),
@@ -102,7 +103,7 @@ pub fn request_entry(
 }
 
 /// A stored tool output's request text: the python view for a cell's result,
-/// else the stored text under its UTC line.
+/// else the stored text under its timestamp line.
 fn output_text(stored: String, at: Option(Int), cell: Bool) -> String {
   let viewed = case cell {
     True -> stored_text(stored, at)

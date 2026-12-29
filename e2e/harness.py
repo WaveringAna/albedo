@@ -624,7 +624,7 @@ def conversation(request: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def latest_user(request: dict[str, Any]) -> Any:
-    """Return the last user's content without its leading UTC timestamp."""
+    """Return the last user's content without its leading timestamp."""
     messages = request.get("messages", request.get("input", []))
     return next(
         (
@@ -734,7 +734,10 @@ def cell_output(raw: str) -> str:
     return cell_result(raw)["output"]
 
 
-_TIMESTAMP_LINE = re.compile(r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\]\n")
+# The UTC time, then the host's local time unless the host runs on UTC.
+_TIMESTAMP_LINE = re.compile(
+    r"^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z(?: · [^\]\n]+)?\]\n"
+)
 
 
 def strip_timestamp(text: Any) -> Any:
@@ -759,7 +762,7 @@ def notes_in(text: str) -> list[str]:
 
 
 def prompt_text(request: dict[str, Any]) -> str:
-    """The last user's text without its leading UTC timestamp or a trailing
+    """The last user's text without its leading timestamp or a trailing
     daemon note or notice: one (a restore after a kernel release, a switch)
     rides on the user turn, and a scripted provider keyed on the prompt must
     still match it. A note sent on its own, after a cell's result, is not the

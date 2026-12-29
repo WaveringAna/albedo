@@ -55,19 +55,22 @@ pub fn arguments_that_are_not_an_object_stay_as_sent_test() -> Nil {
   |> should.equal("[assistant]\n[call shell]\nls -la")
 }
 
-pub fn stamp_formats_utc_user_and_tool_inputs_without_touching_assistant_test() -> Nil {
+pub fn stamp_leads_user_and_tool_inputs_without_touching_assistant_test() -> Nil {
   // 2026-11-13T17:24:03Z = 1794590643s
   let at = Some(1_794_590_643_000)
   albedo_clock.utc_iso(1_794_590_643_000)
   |> should.equal("2026-11-13T17:24:03Z")
-  transcript.stamp(types.User("hello"), at)
-  |> should.equal(types.User("[2026-11-13T17:24:03Z]\nhello"))
+  let assert types.User(text) = transcript.stamp(types.User("hello"), at)
+  assert string.starts_with(text, "[2026-11-13T17:24:03Z")
+  assert string.ends_with(text, "]\nhello")
   transcript.stamp(types.Assistant("reply"), at)
   |> should.equal(types.Assistant("reply"))
   transcript.stamp(types.User("legacy"), None)
   |> should.equal(types.User("legacy"))
-  transcript.stamp(types.ToolOutput("c1", "ok", []), at)
-  |> should.equal(types.ToolOutput("c1", "[2026-11-13T17:24:03Z]\nok", []))
+  let assert types.ToolOutput("c1", text, []) =
+    transcript.stamp(types.ToolOutput("c1", "ok", []), at)
+  assert string.starts_with(text, "[2026-11-13T17:24:03Z")
+  assert string.ends_with(text, "]\nok")
   transcript.model_timestamp(transcript.Entry(
     types.User("pre-upgrade"),
     at,
@@ -115,14 +118,14 @@ pub fn python_request_entry_embeds_at_in_json_header_test() -> Nil {
 
 pub fn a_cell_call_that_could_not_run_keeps_its_error_reply_test() -> Nil {
   let refused = "{\"error\":\"cancelled\"}"
-  python_view.request_entry(
-    types.ToolOutput("t1", refused, []),
-    Some(1_794_590_643_000),
-    set.from_list(["t1"]),
-  )
-  |> should.equal(
-    types.ToolOutput("t1", "[2026-11-13T17:24:03Z]\n" <> refused, []),
-  )
+  let assert types.ToolOutput("t1", text, []) =
+    python_view.request_entry(
+      types.ToolOutput("t1", refused, []),
+      Some(1_794_590_643_000),
+      set.from_list(["t1"]),
+    )
+  assert string.starts_with(text, "[2026-11-13T17:24:03Z")
+  assert string.ends_with(text, "]\n" <> refused)
 }
 
 pub fn a_cell_whose_outcome_was_lost_reaches_the_model_as_saved_test() -> Nil {
