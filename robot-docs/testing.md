@@ -453,11 +453,9 @@ runs:
   then `./test.sh --full units`.
 - [e2e.yml](../.tangled/workflows/e2e.yml) runs `./test.sh --full e2e`.
 
-`runs_on` pins each workflow to one spindle executor. `tests.yml` and `e2e.yml`
-run on `valefar`, whose `nixos-large` VM has 10 vCPUs. The other workflows for
-pushes and pull requests run on `orobas`, where that VM has 6 and the gate plans
-half the end-to-end lanes. A workflow fails at once if no registered executor
-has its label.
+The workflows omit `runs_on` so Spindle can use any available executor that
+supports the requested image. The end-to-end gate chooses its lane count from
+the CPU and memory available inside the guest.
 
 Spindle uploads every `cache:` entry after each run, changed or not. The last
 step of `tests.yml` and `e2e.yml` runs

@@ -9,7 +9,6 @@ when:
 
 engine: microvm
 image: nixos-large
-runs_on: [valefar]
 
 environment:
   NIX_CONFIG: |
