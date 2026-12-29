@@ -15,6 +15,7 @@ import albedo/records/transfer/moves
 import albedo/records/transfer/transfers
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
+import albedo_clock
 import albedo_ext_mcp/channels/channels_ledger as ledger
 import albedo_ext_mcp/servers/origin
 import albedo_model
@@ -154,7 +155,9 @@ pub fn an_event_reaches_only_a_session_that_subscribed_test() -> Nil {
     == Ok(subscribed)
   assert ledger.pairs(scope)
     == Ok([#(session, origin.ConfiguredServer("fake"))])
+  let before = albedo_clock.system_ms()
   assert post(scope, "fake", 1500) == Ok(True)
+  let after = albedo_clock.system_ms()
   // Another server's event is not this subscription's.
   assert post(scope, "other", 1500) == Ok(False)
   let assert [row] = rows(db)
@@ -166,8 +169,8 @@ pub fn an_event_reaches_only_a_session_that_subscribed_test() -> Nil {
   assert row.group == Some("mcp-channel:fake")
   // Held for the quiet window the posting transaction set, and no longer.
   let assert Some(held_until) = row.held_until
-  assert held_until > row.created_at
-  assert held_until <= row.created_at + 1500 + 10
+  assert held_until >= before + 1500
+  assert held_until <= after + 1500
   assert ledger.unsubscribe(scope, session, origin.Configured, "fake")
     == Ok(True)
   assert ledger.unsubscribe(scope, session, origin.Configured, "fake")
