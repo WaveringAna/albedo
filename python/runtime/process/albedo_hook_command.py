@@ -173,6 +173,14 @@ def judge(
         )
 
 
+# The reason for a refusal whose hook gave none. Nothing here can prompt for
+# approval, so an ask is refused too.
+REFUSED = {
+    "deny": "denied",
+    "ask": "needs approval, and albedo has no approval prompt",
+}
+
+
 def answer(event: str, output: object) -> Verdict:
     if not isinstance(output, dict):
         raise TypeError("hook output must be a JSON object")
@@ -182,8 +190,10 @@ def answer(event: str, output: object) -> Verdict:
         result["halt"] = str(output.get("stopReason") or "stopped by a hook")
     if output.get("decision") == "block":
         result["block"] = str(output.get("reason") or "blocked by a hook")
-    if specific.get("permissionDecision") == "deny":
-        result["block"] = str(specific.get("permissionDecisionReason") or "denied")
+    if (decision := specific.get("permissionDecision")) in ("deny", "ask"):
+        result["block"] = str(
+            specific.get("permissionDecisionReason") or REFUSED[decision]
+        )
     if isinstance(specific.get("updatedInput"), dict):
         result["arguments"] = json.dumps(specific["updatedInput"])
     if context := str(specific.get("additionalContext") or ""):

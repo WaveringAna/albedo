@@ -1,15 +1,15 @@
 """The command hook runner over generated hooks.json files (robot-docs/hooks.md).
 
 The defects: a group run for a subject its matcher does not match, a later
-block, halt or argument replacement winning over an earlier one, context or
-notes lost or reordered, a command that crashes, prints nonsense or outlives
-its timeout failing closed instead of open with a note, plain output from a
-prompt hook not taken as context, a block from a PostToolUse or Stop
-hook not marked as that hook's input, a verdict past its byte budget printed
-whole or with a decision field dropped, and a hooks.json at its 1 MiB bound
-refused or one past it read. The runner is its own process with
-the request on stdin, as the hooks extension starts it, so the test starts
-it the same way; a daemon adds nothing.
+block, halt or argument replacement winning over an earlier one, a hook that
+asks for approval letting the call run, context or notes lost or reordered, a
+command that crashes, prints nonsense or outlives its timeout failing closed
+instead of open with a note, plain output from a prompt hook not taken as
+context, a block from a PostToolUse or Stop hook not marked as that hook's
+input, a verdict past its byte budget printed whole or with a decision field
+dropped, and a hooks.json at its 1 MiB bound refused or one past it read. The
+runner is its own process with the request on stdin, as the hooks extension
+starts it, so the test starts it the same way; a daemon adds nothing.
 """
 
 import json
@@ -61,6 +61,10 @@ class Hook:
                 """echo '{"hookSpecificOutput":{"permissionDecision":"deny","""
                 f""""permissionDecisionReason":"D{self.n}"}}}}'"""
             ),
+            "ask": (
+                """echo '{"hookSpecificOutput":{"permissionDecision":"ask","""
+                f""""permissionDecisionReason":"A{self.n}"}}}}'"""
+            ),
             "halt": f"""echo '{{"continue":false,"stopReason":"S{self.n}"}}'""",
             "message": f"""echo '{{"systemMessage":"M{self.n}"}}'""",
             "slow": "sleep 5",
@@ -91,6 +95,7 @@ class Hook:
             "context": context(f"C{self.n}"),
             "rewrite": {"arguments": json.dumps({"k": self.n})},
             "deny": {"block": f"D{self.n}"},
+            "ask": {"block": f"A{self.n}"},
             "halt": {"halt": f"S{self.n}"},
             "message": {"notes": [f"M{self.n}"]},
             "slow": failed("timed out after 0.3s"),
@@ -115,6 +120,7 @@ groups = st.lists(
                         "context",
                         "rewrite",
                         "deny",
+                        "ask",
                         "halt",
                         "message",
                         "slow",
@@ -222,6 +228,17 @@ def test_matching_hooks_merge_in_order_and_fail_open(
     expected = _expected_merged_verdict(groups, event, subject)
     with tempfile.TemporaryDirectory() as cwd:
         assert run(config, event, subject, cwd) == expected
+
+
+def test_an_ask_without_a_reason_blocks() -> None:
+    # A regression: an ask merged as an empty verdict, so the call ran.
+    command = """echo '{"hookSpecificOutput":{"permissionDecision":"ask"}}'"""
+    config = {
+        "hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": command}]}]}
+    }
+    with tempfile.TemporaryDirectory() as cwd:
+        verdict = run(config, "PreToolUse", "Bash", cwd)
+    assert verdict["block"] == "needs approval, and albedo has no approval prompt"
 
 
 def test_a_config_without_hooks_fails_open() -> None:

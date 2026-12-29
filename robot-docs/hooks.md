@@ -91,10 +91,13 @@ The [hooks extension](../extensions/hooks/README.md) reads
 `PostCompact`. It runs matching shell commands via
 [`albedo_hook_command.py`](../python/runtime/process/albedo_hook_command.py)
 with process-group cleanup (600 s per-command default timeout, 660 s extension
-helper timeout) and fails open on non-2 errors or invalid output. It fails
-closed, ending the turn, when the helper's verdict is too large to read whole,
-except for compaction hooks. Compaction hooks report progress in the compaction
-status and cannot veto a fold. See the extension's
+helper timeout) and fails open on non-2 errors or invalid output. Exit status 2,
+`decision: "block"` and `permissionDecision: "deny"` block. So does
+`permissionDecision: "ask"`, with `permissionDecisionReason` as the reason,
+because Albedo has no approval prompt. The extension fails closed, ending the
+turn, when the helper's verdict is too large to read whole, except for
+compaction hooks. Compaction hooks report progress in the compaction status and
+cannot veto a fold. See the extension's
 [compaction hook contract](../extensions/hooks/README.md#compaction-hooks) for
 payloads, output, and deadlines.
 

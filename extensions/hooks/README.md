@@ -27,7 +27,9 @@ model-facing prompt text on `UserPromptSubmit` and maps inner `run`,
 runs matching hooks with JSON on stdin in the session workspace (or the helper
 directory if the workspace is missing). The default per-command timeout is 600
 s. Exit status 2 blocks, while other failures and invalid output fail open with
-a note, so command hooks are not a fail-closed security boundary.
+a note, so command hooks are not a fail-closed security boundary. A
+`permissionDecision` of `ask` blocks as `deny` does, because Albedo has no
+approval prompt.
 
 The merged verdict is kept within 8 MiB. When it would be larger, the helper
 keeps the decision fields (`block`, `halt`, `arguments`) whole. It then keeps
