@@ -81,6 +81,9 @@ func (m *Picker) Page() terminalui.Page {
 func (m *Picker) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	width := cmp.Or(m.Width, 80)
 	heading, title := "sessions by folder", ""
+	if m.machineName != "" {
+		title = chrome.DefaultStyles.Faint.Render("on " + chrome.SingleLine(m.machineName))
+	}
 	if !m.browse {
 		heading, title = "move session", chrome.DefaultStyles.Faint.Render(chrome.SessionTitle(m.session.Title))
 	}

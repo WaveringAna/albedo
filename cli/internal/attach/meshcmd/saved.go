@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"albedo/cli/internal/attach/replica"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
 )
@@ -47,6 +48,6 @@ func (route *Route) SavedTurns(ctx context.Context, failure error, prefix string
 		return SavedRead{}, fmt.Errorf("%s unreachable; %d saved sessions match %q; use a full saved session ID", route.Owner, len(matches), prefix)
 	}
 	row := matches[0]
-	events, err := replicaHistory(ctx, route.Local, row, turns)
+	events, _, err := replica.Turns(ctx, route.Local, row, -1, turns)
 	return SavedRead{row, events}, err
 }

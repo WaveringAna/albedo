@@ -33,9 +33,19 @@ keeps the identity, membership and copies on disk.
 ## Work on a member
 
 ```sh
+albedo
+albedo --on iris
 albedo --on iris sessions
 albedo --on iris resume SESSION_ID
 ```
+
+`albedo` lists the sessions of every connected machine together, with the
+machine's name before the title of any session that is not on this computer.
+Open one to work on it there. **new session on iris** picks a folder on that
+machine and starts a session in it. Press escape on the machine's own session
+list to come back. To rename, pin or archive a session on another machine, open
+it first. Transcript search covers only this computer. `albedo --on iris` opens
+the terminal client on that machine alone.
 
 Open `albedo web` on a member to see the connected homes together. A remote
 window keeps its original machine ID, even if the connection drops. A paired
@@ -93,8 +103,9 @@ history, uploads and artifacts. They update in the background and can lag.
 Stopping replication takes effect on each holder when it next hears from the
 owner. A copy is not a backup with independent retention.
 
-When the owner is unreachable, the web client lists saved sessions, shows the
-holder and last sync time, and hides the composer. It can use the freshest
+When the owner is unreachable, `albedo` lists its copies under **saved copies ·
+read only**, and enter opens one to read. The web client also lists them, shows
+the holder and last sync time, and hides the composer. It can use the freshest
 reachable copy and offers downloads rather than running saved artifacts. **Retry
 owner** checks for the live session. The CLI on a holder uses its own saved copy
 for these reads if `iris` cannot be reached:

@@ -1,4 +1,5 @@
-package meshcmd
+// Package replica reads the read-only session copies other machines saved here.
+package replica
 
 import (
 	"context"
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
@@ -21,23 +23,29 @@ type replicaReader struct {
 	rows     []protocol.HistoryEntry
 }
 
-// replicaHistory reads the newest turns. Count lets a short read start near
-// the end. Earlier summaries without it require a forward scan from zero.
-func replicaHistory(ctx context.Context, conn *daemon.Connection, saved protocol.MeshReplica, turns int) ([]daemon.StreamEvent, error) {
+// Turns reads up to turns whole turns that end before item end, newest last,
+// and returns the first item it used. A next call with that item as end reads
+// the turns before it; 0 means there are none. A negative end starts from the
+// newest item. Copies without a count are read whole.
+func Turns(ctx context.Context, conn *daemon.Connection, saved protocol.MeshReplica, end int64, turns int) ([]daemon.StreamEvent, int64, error) {
 	reader := replicaReader{conn: conn, copy: saved}
-	var end int64
-	if saved.Count != nil {
-		end = *saved.Count
+	if end < 0 {
+		end = 0
+		if saved.Count != nil {
+			end = *saved.Count
+		}
 	}
 	var tail []daemon.ReplicaItem
+	first := int64(0)
 	for {
 		start := max(0, end-32)
 		items, err := reader.window(ctx, start, end)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
-		for _, item := range slices.Backward(items) {
+		for i, item := range slices.Backward(items) {
 			tail = append(tail, item)
+			first = start + int64(i)
 			if item.Kind != "user" {
 				continue
 			}
@@ -55,11 +63,33 @@ func replicaHistory(ctx context.Context, conn *daemon.Connection, saved protocol
 	for _, item := range slices.Backward(tail) {
 		row, err := reader.entry(ctx, item)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		entries = append(entries, row)
 	}
-	return daemon.ReplicaEvents(ctx, entries, reader.blob)
+	events, err := daemon.ReplicaEvents(ctx, entries, reader.blob)
+	return events, first, err
+}
+
+// Page is Turns as the history page a preview reads: older is empty for the
+// newest turns, else the Older of the page after it.
+func Page(ctx context.Context, conn *daemon.Connection, saved protocol.MeshReplica, older string, turns int) (*daemon.HistoryPage, error) {
+	end := int64(-1)
+	if older != "" {
+		var err error
+		if end, err = strconv.ParseInt(older, 10, 64); err != nil || end <= 0 {
+			return nil, errors.New("invalid saved page")
+		}
+	}
+	events, first, err := Turns(ctx, conn, saved, end, turns)
+	if err != nil {
+		return nil, err
+	}
+	page := &daemon.HistoryPage{Events: events}
+	if first > 0 {
+		page.Older = strconv.FormatInt(first, 10)
+	}
+	return page, nil
 }
 
 func (r *replicaReader) window(ctx context.Context, offset, end int64) ([]daemon.ReplicaItem, error) {

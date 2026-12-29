@@ -89,13 +89,19 @@ export function sessionPlace(session: {
     : place(session.workspace);
 }
 
+/** The folder a moved session went to, without its host or a paired machine's pinned address. */
+export function movedPath(workspace: string): string {
+  if (workspace.startsWith('iroh://'))
+    return workspace.slice(workspace.indexOf('/', 'iroh://'.length));
+  const at = workspace.startsWith('[')
+    ? workspace.indexOf(']:') + 1
+    : workspace.indexOf(':');
+  return workspace.slice(at + 1);
+}
+
 /** Where a moved session went, for a list row: its host, and its folder there with that home as ~. */
 function movedPlace(moved: { host: string; workspace: string }): string {
-  const at = moved.workspace.startsWith('[')
-    ? moved.workspace.indexOf(']:') + 1
-    : moved.workspace.indexOf(':');
-  const path = moved.workspace.slice(at + 1);
-  return `moved to ${moved.host} · ${homePath(path)}`;
+  return `moved to ${moved.host} · ${homePath(movedPath(moved.workspace))}`;
 }
 
 /** The full path with the home folder shortened to ~. */

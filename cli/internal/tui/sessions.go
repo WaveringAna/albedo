@@ -17,6 +17,7 @@ import (
 	"albedo/cli/internal/tui/chat/localprompt"
 	"albedo/cli/internal/tui/screens/pickers/folder"
 	"albedo/cli/internal/tui/screens/pickers/folder/transfer"
+	"albedo/cli/internal/tui/screens/pickers/machines"
 	"albedo/cli/internal/tui/screens/pickers/personas"
 	sessionlist "albedo/cli/internal/tui/screens/pickers/sessions"
 	"albedo/cli/internal/tui/screens/screenstate"
@@ -46,6 +47,8 @@ func (m *Workspace) handleSessionResults(msg tea.Msg) (tea.Cmd, bool) {
 		return m.handleSessionCreationRecoveryMsg(msg), true
 	case sessionCreatedMsg:
 		return m.handleSessionCreatedMsg(msg), true
+	case machines.OpenedMsg:
+		return m.machineOpened(msg), true
 	}
 	return nil, false
 }
@@ -282,10 +285,10 @@ func (m *Workspace) loadSessionsCmd(notices ...string) tea.Cmd {
 	if len(notices) > 0 {
 		notice = notices[0]
 	}
-	return func() tea.Msg {
+	return tea.Batch(func() tea.Msg {
 		sessions, err := daemon.ListSessionsUnder(context.Background(), conn, filter, keepPins)
 		return sessionsLoadedMsg{Sessions: sessions, Err: err, Gen: gen, Notice: notice}
-	}
+	}, m.machines.Load(conn, filter, keepPins))
 }
 
 func (m *Workspace) renameSessionCmd(rename chrome.SessionRenameMsg) tea.Cmd {
@@ -705,6 +708,9 @@ type detachMsg struct{}
 type attachedApp struct {
 	app        *Workspace
 	attachment *attach.Attachment
+	// draft is what the chat under this view held, which reopens with it when
+	// the view closes; nil when no chat waits there.
+	draft *string
 }
 
 // cdTarget is the /cd question's target for typed input, and whether there
@@ -816,16 +822,63 @@ func (m *Workspace) attached(msg transfer.AttachmentResult) tea.Cmd {
 	// what the attached view returns to
 	m.Chat.Close()
 	m.State = AppStateSessionPicker
-	session := msg.Session
-	child := NewWorkspace(msg.Attachment.Conn, Bootstrap{Sessions: msg.Sessions, Settings: msg.Settings}, &session, session.Workspace, false, m.openBrowser)
-	child.nested, child.Tick, child.Graphemes = true, m.Tick, m.Graphemes
+	machine := ""
+	if strings.HasPrefix(msg.Host, "iroh://") && m.Chat.moved != nil {
+		machine = m.Chat.moved.Host
+	}
+	cmd := m.showAttached(msg, machine, &msg.Session)
+	child := m.attachedTo.app
 	child.Chat.restoreComposer(msg.Draft, "")
 	if len(lost) > 0 {
 		child.AddNotice("moved here; not restored: " + strings.Join(lost, ", "))
 	}
+	return cmd
+}
+
+// showAttached puts the other daemon's view over this one: on session, or on
+// its session list when there is none. machine names it when it is paired.
+func (m *Workspace) showAttached(msg transfer.AttachmentResult, machine string, session *daemon.Session) tea.Cmd {
+	needsLogin := session == nil && msg.Settings.Profiles.Active == ""
+	child := NewWorkspace(msg.Attachment.Conn, Bootstrap{MachineName: machine, Nested: true, Sessions: msg.Sessions, Settings: msg.Settings}, session, workspaceThere(msg), needsLogin, m.openBrowser)
+	child.Tick, child.Graphemes = m.Tick, m.Graphemes
 	m.attachedTo = &attachedApp{app: child, attachment: msg.Attachment}
 	child.Client.Dispatch(tea.WindowSizeMsg{Width: m.Width, Height: m.Height})
 	return child.Client.Init()
+}
+
+// machineOpened shows a paired machine's daemon over this one: on the chosen
+// session, or on its folders to start a new one.
+func (m *Workspace) machineOpened(msg machines.OpenedMsg) tea.Cmd {
+	if !m.machines.Accept(&m.SessionPicker, msg, m.State == AppStateSessionPicker) {
+		return nil
+	}
+	var draft *string
+	if m.ActiveSession != nil {
+		// The attached view takes every message, the chat's stream included.
+		draft = new(m.Chat.currentDraft().text)
+		m.Chat.Close()
+	}
+	session := &msg.Result.Session
+	if msg.Fresh {
+		session = nil
+	}
+	cmd := m.showAttached(msg.Result, msg.Name, session)
+	m.attachedTo.draft = draft
+	child := m.attachedTo.app
+	if !msg.Fresh || child.State != AppStateSessionPicker {
+		return cmd // a machine without a provider signs in first
+	}
+	return tea.Batch(cmd, child.openFolderBrowser("~/"))
+}
+
+// workspaceThere is a folder on the attached machine for its view to start
+// from: the open session's, else that of its latest session.
+func workspaceThere(result transfer.AttachmentResult) string {
+	workspace := result.Session.Workspace
+	if len(result.Sessions) > 0 {
+		workspace = cmp.Or(workspace, result.Sessions[0].Workspace)
+	}
+	return cmp.Or(workspace, "~")
 }
 
 // updateAttached hands msg to the attached view; it returns false while
@@ -850,7 +903,12 @@ func (m *Workspace) detach() tea.Cmd {
 	m.attachedTo = nil
 	cleanup := attached.app.Close()
 	m.Client.Dispatch(tea.WindowSizeMsg{Width: m.Width, Height: m.Height})
-	return tea.Batch(cleanup, func() tea.Msg {
+	var chat tea.Cmd
+	if attached.draft != nil && m.ActiveSession != nil {
+		chat = m.setChatSession(*m.ActiveSession, false)
+		m.Chat.restoreComposer(*attached.draft, "")
+	}
+	return tea.Batch(cleanup, chat, func() tea.Msg {
 		attached.attachment.Close()
 		return nil
 	}, m.openSessions())

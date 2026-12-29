@@ -13,6 +13,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
+// AttachmentTarget is where to attach. Without a Session the view opens on
+// that daemon's own list.
 type AttachmentTarget struct {
 	Host, Home, Session, Transfer, Draft string
 }
@@ -56,7 +58,9 @@ func Attach(conn *daemon.Connection, open func(context.Context, string, string) 
 			result.Err = err
 			return result
 		}
-		result.Session, err = daemon.GetSession(ctx, a.Conn, sessionID)
+		if sessionID != "" {
+			result.Session, err = daemon.GetSession(ctx, a.Conn, sessionID)
+		}
 		if err == nil {
 			result.Sessions, err = daemon.ListSessions(ctx, a.Conn)
 		}

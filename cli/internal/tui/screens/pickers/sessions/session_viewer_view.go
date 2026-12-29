@@ -116,6 +116,9 @@ func (m *Viewer) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 	m.ensure()
 	width := cmp.Or(m.Width, 80)
 	now := m.clock()
+	if m.reading != "" {
+		return m.readPage(render, width)
+	}
 	filter := chrome.PromptLead() + m.SearchInput.View()
 	if chips := m.filterChips(); chips != "" {
 		filter += "\n" + chips
@@ -185,7 +188,7 @@ func (m *Viewer) filterChipAt(x, y int) string {
 // FilterOverlay composites the filter menu or typeahead over the rendered page.
 func (m *Viewer) FilterOverlay(base string) string {
 	m.suggestionBounds = image.Rectangle{}
-	if m.ArchiveView {
+	if m.ArchiveView || m.reading != "" {
 		return base
 	}
 	if m.filterMenu {
@@ -287,6 +290,10 @@ func (m *Viewer) footerStatus(now time.Time) (string, bool) {
 	switch {
 	case m.notice != "":
 		status, urgent = chrome.DefaultStyles.Error.Render(m.notice), true
+	case m.problem != "":
+		status, urgent = chrome.DefaultStyles.Error.Render(m.problem), true
+	case m.status != "":
+		status, urgent = chrome.DefaultStyles.Muted.Render(m.status), true
 	case m.Loading:
 		status = chrome.DefaultStyles.Faint.Render("loading…")
 	case m.search.err != nil:
@@ -300,8 +307,11 @@ func (m *Viewer) footerStatus(now time.Time) (string, bool) {
 }
 
 func (m *Viewer) rowActions() []chrome.Hint {
-	actions := []chrome.Hint{{Key: "ctrl+r", Does: "rename"}}
 	item, _ := m.Highlighted()
+	if _, elsewhere := m.places[item.ID]; elsewhere {
+		return nil
+	}
+	actions := []chrome.Hint{{Key: "ctrl+r", Does: "rename"}}
 	if !m.ArchiveView {
 		label := "pin"
 		if session, ok := m.session(item.ID); ok && session.Pinned {
@@ -332,7 +342,7 @@ func (m *Viewer) hints() []chrome.Hint {
 		return slices.Concat([]chrome.Hint{{Key: chrome.VerticalKeys, Does: "select"}, {Key: "enter", Does: "open"}}, m.rowActions(), []chrome.Hint{{Key: "esc", Does: "back"}})
 	}
 	esc := "quit"
-	if m.HasActive {
+	if m.HasActive || m.home.Nested {
 		esc = "back"
 	}
 	if m.filterMenu {
@@ -599,6 +609,9 @@ func (m *Viewer) actionRow(item widgets.PickerItem, bar string, titleStyle lipgl
 	case "login":
 		glyph, hint, fg = "◇ ", "sign-ins", chrome.DefaultStyles.Muted
 	}
+	if _, ok := m.NewOn(item.ID); ok {
+		hint = item.Detail
+	}
 	title := item.Label
 	titleWidth := min(ansi.StringWidth(title), cols.title)
 	return bar + st(fg).Render(glyph) + st(lipgloss.NewStyle()).Render(" ") +
@@ -650,7 +663,7 @@ func (m *Viewer) preview(width, height int, now time.Time) []string {
 	top = append(top, m.previewMetaLine(s, now))
 	switch {
 	case s.Moved != nil:
-		top = append(top, chrome.DefaultStyles.Muted.Render("moved to "+chrome.SingleLine(s.Moved.Host))+chrome.DefaultStyles.Faint.Render(" · "+chrome.SingleLine(s.Moved.Workspace)))
+		top = append(top, chrome.DefaultStyles.Muted.Render("moved to "+chrome.SingleLine(s.Moved.Host))+chrome.DefaultStyles.Faint.Render(" · "+chrome.SingleLine(folder.MovedFolder(s.Moved.Workspace))))
 	case s.MovePending != nil:
 		top = append(top, chrome.DefaultStyles.Warning.Render("moving to "+chrome.SingleLine(s.MovePending.Host)+" · checklist pending"), chrome.DefaultStyles.Faint.Render("open it, then enter or /cd reopens the checklist"))
 	}
@@ -667,6 +680,13 @@ func (m *Viewer) preview(width, height int, now time.Time) []string {
 
 func (m *Viewer) previewMetaLine(s daemon.Session, now time.Time) string {
 	var meta []string
+	if place, ok := m.places[s.ID]; ok {
+		where := "on " + chrome.SingleLine(place.Name)
+		if place.Saved != nil {
+			where = "read only · saved from " + chrome.SingleLine(place.Name)
+		}
+		meta = append(meta, chrome.DefaultStyles.Agent.Render(where))
+	}
 	if s.Pinned {
 		meta = append(meta, chrome.DefaultStyles.Agent.Render("★ pinned"))
 	}

@@ -6,7 +6,7 @@
   import Icon from './ui/foundation/Icon.svelte';
   import { boards } from './board/boards.svelte';
   import { sessionTarget } from './api/transport';
-  import { ago, homePath, sessionPlace } from './ui/format';
+  import { ago, homePath, movedPath, sessionPlace } from './ui/format';
   import { layout } from './ui/layout.svelte';
   import { busy } from './transcript/live.svelte';
   import Ask from './Ask.svelte';
@@ -394,7 +394,7 @@
       onclick={() => open(session)}
       onkeydown={(event) => nudge(event, session)}
       title="{session.name}\n{session.moved
-        ? `moved to ${session.moved.workspace}`
+        ? `moved to ${session.moved.host}:${movedPath(session.moved.workspace)}`
         : session.move_pending
           ? `${homePath(session.workspace)}\nmoving to ${session.move_pending.host} · checklist pending`
           : homePath(session.workspace)}{reorderable.has(session.id)

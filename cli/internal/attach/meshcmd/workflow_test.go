@@ -275,3 +275,38 @@ func TestApprovedHandoffUsesPreparedIdentity(t *testing.T) {
 		t.Fatalf("unexpected push or finish: %v", ops)
 	}
 }
+
+// This computer's folder means nothing on another machine, so opening one
+// that has no sessions yet must not start a session there.
+func TestOpeningAMachineCreatesNothingThere(t *testing.T) {
+	peer := testwire.NewDaemon(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method != http.MethodGet:
+			t.Errorf("wrote to the machine: %s %s", r.Method, r.URL)
+			testwire.WriteProblem(w, http.StatusForbidden, "forbidden", "not permitted")
+		case r.URL.Path == "/server":
+			_, _ = io.WriteString(w, testwire.Server)
+		case r.URL.Path == "/settings":
+			settings := testwire.Settings()
+			settings["providers"].(map[string]any)["default_profile"] = "fixture"
+			_ = json.NewEncoder(w).Encode(settings)
+		default:
+			_, _ = io.WriteString(w, `{"items":[],"next":null}`)
+		}
+	}))
+	testwire.MeshPeer(t, peer.Listener.Addr().String())
+	deps := meshDependencies()
+	local := testwire.NewDaemon(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { t.Errorf("asked this computer: %s", r.URL) }))
+	port := local.Listener.Addr().(*net.TCPAddr).Port
+	deps.Application.Connect = func(context.Context) (*daemon.Connection, error) {
+		return daemon.NewConnection(daemon.ConnectionSnapshot{Port: port, Token: "local"}, nil), nil
+	}
+	var out strings.Builder
+	if err := cli.ExecuteComponent(t.Context(), cli.TUIRoot, []string{"--on", "box"}, deps, cli.Streams{Out: &out, Err: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out.String()) != `{"sessions":[]}` {
+		t.Fatalf("opened %q", out.String())
+	}
+}

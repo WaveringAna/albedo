@@ -41,6 +41,16 @@ func SessionPlace(s daemon.Session) string {
 	return PlaceText(s.Workspace, SessionHost(s), "")
 }
 
+// MovedFolder is the folder a moved session went to, without the pinned
+// address of a paired machine.
+func MovedFolder(workspace string) string {
+	if uri, ok := strings.CutPrefix(workspace, "iroh://"); ok {
+		_, path, _ := strings.Cut(uri, "/")
+		return "/" + path
+	}
+	return workspace
+}
+
 // SplitHost reads typed text as a location still being written: the host
 // before the first colon and whatever follows it, which may be empty, ~ or
 // relative to the remote home as well as absolute. Like the daemon's rule,

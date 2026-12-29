@@ -16,6 +16,7 @@ import (
 	"albedo/cli/internal/tui/screens/settings/fields"
 
 	"albedo/cli/internal/app"
+	"albedo/cli/internal/attach"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
 
@@ -93,8 +94,15 @@ func (t *Service) Open(ctx context.Context, prepared app.PreparedOpen) error {
 		if prepared.Selected == nil {
 			sessions, listErr = tui.SessionsUnderSavedFilter(ctx, prepared.Connection, prepared.Sessions)
 		}
+		bootstrap := tui.Bootstrap{Sessions: sessions, Settings: settings}
+		machines := attach.PairedMachines()
+		if id := prepared.Connection.MachineID(); id != "" {
+			bootstrap.MachineName = machines.Name(ctx, id)
+		} else {
+			bootstrap.Machines = machines
+		}
 		//nolint:contextcheck // NewWorkspace registers interactive Bubble Tea fetch callbacks that run on the event loop
-		workspace := tui.NewWorkspace(prepared.Connection, tui.Bootstrap{Sessions: sessions, Settings: settings}, prepared.Selected, prepared.Workspace, prepared.LoginRequired, t.OpenBrowser)
+		workspace := tui.NewWorkspace(prepared.Connection, bootstrap, prepared.Selected, prepared.Workspace, prepared.LoginRequired, t.OpenBrowser)
 		if listErr != nil {
 			workspace.AddError("Could not apply the saved filter. Showing all sessions. " + listErr.Error())
 		}

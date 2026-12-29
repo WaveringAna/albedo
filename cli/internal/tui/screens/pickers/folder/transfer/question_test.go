@@ -231,3 +231,25 @@ func TestCDChecklistShowsTheTargetsNotesBeforeFinishing(t *testing.T) {
 		}
 	}
 }
+
+// A move pins a paired machine's address. The box keeps the name typed for
+// it, and one reopened later keeps the name the daemon gives.
+func TestCDNamesAPairedMachineThroughItsMove(t *testing.T) {
+	id := strings.Repeat("a1", 32)
+	preflight := daemon.TransferPreflight{Available: true, TargetDaemon: protocol.TransferTargetDaemon{Host: id}}
+	typed := newCDQuestion("a", "desk:/w", nil)
+	typed.checked(preflight, nil)
+	typed.target = "iroh://" + id + "/w"
+	reopened := newChecklistQuestion("a", &daemon.SessionMovePending{Host: "desk"})
+	reopened.target = typed.target
+	for _, q := range []*Question{typed, reopened} {
+		if q.host() != "desk" || q.place() != "desk:/w" {
+			t.Fatalf("shown as %q at %q", q.host(), q.place())
+		}
+	}
+	unnamed := newCDQuestion("a", "iroh://"+id+"/w", nil)
+	unnamed.checked(preflight, nil)
+	if unnamed.host() != id[:12] {
+		t.Fatalf("an unnamed machine shows as %q", unnamed.host())
+	}
+}

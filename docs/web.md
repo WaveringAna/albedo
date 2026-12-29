@@ -309,6 +309,7 @@ commands to stay on loopback.
 ```sh
 albedo machines --json
 albedo --on laptop sessions
+albedo --on laptop
 albedo --on laptop resume SESSION
 albedo revoke laptop
 ```

@@ -15,8 +15,10 @@ import (
 
 	"albedo/cli/internal/tui/screens/screenstate"
 
+	"albedo/cli/internal/attach"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/platform/mesh"
 
 	"albedo/cli/internal/terminalclient/chrome"
 
@@ -58,6 +60,7 @@ type Question struct {
 	profiles   map[string]string
 	sessionID  string
 	target     string
+	name       string // the host as typed, or as a reopened move names it
 	transferID string
 	// failure is why the move failed, or why the preflight could not say.
 	failure    string
@@ -82,7 +85,7 @@ type Question struct {
 }
 
 func newCDQuestion(sessionID, target string, retry *folder.Retry) *Question {
-	return &Question{sessionID: sessionID, target: target, retry: retry, gen: int64(screenstate.NextGeneration())}
+	return &Question{sessionID: sessionID, target: target, name: typedHost(target), retry: retry, gen: int64(screenstate.NextGeneration())}
 }
 
 // acceptPreflight applies only the answer to this question's request.
@@ -112,7 +115,7 @@ func (q *Question) accepts(gen int64, phase cdPhase) bool {
 func newChecklistQuestion(sessionID string, pending *daemon.SessionMovePending) *Question {
 	q := newCDQuestion(sessionID, "", nil)
 	q.preflight = &daemon.TransferPreflight{TargetDaemon: protocol.TransferTargetDaemon{Host: pending.Host}}
-	q.transferID, q.phase, q.listed = pending.TransferID, cdMoving, true
+	q.name, q.transferID, q.phase, q.listed = pending.Host, pending.TransferID, cdMoving, true
 	return q
 }
 
@@ -129,12 +132,36 @@ func (q *Question) finishResult(err error) bool {
 	return true
 }
 
-// host is the target's host as the session's place shows it.
+// host is the target's host as the session's place shows it. A paired machine
+// answers with its full ID, so the name typed for it stands in.
 func (q *Question) host() string {
-	if q.preflight != nil && q.preflight.TargetDaemon.Host != "" {
-		return q.preflight.TargetDaemon.Host
+	host := q.name
+	if q.preflight != nil && !mesh.ValidID(q.preflight.TargetDaemon.Host) {
+		host = cmp.Or(q.preflight.TargetDaemon.Host, host)
 	}
-	host, _ := daemon.SplitLocation(q.target)
+	if mesh.ValidID(host) {
+		return attach.ShortID(host)
+	}
+	return host
+}
+
+// place is the target as the box shows it. A move pins a paired machine's
+// address, which reads as its name and folder.
+func (q *Question) place() string {
+	if uri, ok := strings.CutPrefix(q.target, "iroh://"); ok {
+		_, path, _ := strings.Cut(uri, "/")
+		return q.host() + ":/" + path
+	}
+	return q.target
+}
+
+// typedHost is the host a target was typed with.
+func typedHost(target string) string {
+	if uri, ok := strings.CutPrefix(target, "iroh://"); ok {
+		host, _, _ := strings.Cut(uri, "/")
+		return host
+	}
+	host, _ := daemon.SplitLocation(target)
 	return host
 }
 
@@ -430,7 +457,7 @@ func (q *Question) draw(width, height, tight int) []string {
 	if tight < cdTightest {
 		body = append(body, "")
 	}
-	wrap(func(s string) string { return chrome.DefaultStyles.Muted.Render(s) }, q.target)
+	wrap(func(s string) string { return chrome.DefaultStyles.Muted.Render(s) }, q.place())
 	wrap(plain, cdQuestionText)
 	if tight < 1 {
 		wrap(faint, cdQuestionNote)

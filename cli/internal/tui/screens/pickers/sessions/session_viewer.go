@@ -35,10 +35,11 @@ const (
 	secToday
 	secWeek
 	secEarlier
+	secSaved
 	secArchived
 )
 
-var sectionTitles = [...]string{"", "pinned", "most used", "today", "this week", "earlier", "archived"}
+var sectionTitles = [...]string{"", "pinned", "most used", "today", "this week", "earlier", "saved copies · read only", "archived"}
 
 // frequentLimit caps the most-used group; a session needs frequentMinOpens
 // opens before it counts as used rather than merely visited.
@@ -115,6 +116,16 @@ type Viewer struct {
 	// raw is the root model's listing, held rather than copied: it is one
 	// slice the whole client shares, and every row here points into it.
 	raw []daemon.Session
+	// machines are the paired computers; elsewhere holds their rows and places
+	// says which machine each belongs to.
+	machines  []Machine
+	elsewhere []daemon.Session
+	places    map[string]Place
+	home      Home
+	// reading is the saved copy open on the whole screen.
+	reading string
+	// status and problem are footer lines that the next key clears.
+	status, problem string
 	// order is what the list shows: pointers into raw, with the active session
 	// standing for itself when the daemon's recent list does not carry it.
 	order  []*daemon.Session
@@ -148,9 +159,9 @@ type Viewer struct {
 // the daemon labels it on any session there.
 func (m *Viewer) workspacePlace() string {
 	if i := slices.IndexFunc(m.raw, func(s daemon.Session) bool { return s.Workspace == m.Workspace }); i >= 0 {
-		return folder.SessionPlace(m.raw[i])
+		return m.onMachine(folder.SessionPlace(m.raw[i]))
 	}
-	return folder.PlaceText(m.Workspace, "", "")
+	return m.onMachine(folder.PlaceText(m.Workspace, "", ""))
 }
 
 func New(workspace string) Viewer {
@@ -179,8 +190,9 @@ func New(workspace string) Viewer {
 
 // ForWorkspace binds preview and search reads and the saved filter before
 // the first listing starts.
-func ForWorkspace(conn *daemon.Connection, workspace string, saved func() daemon.SessionFilter) Viewer {
+func ForWorkspace(conn *daemon.Connection, workspace string, saved func() daemon.SessionFilter, home Home) Viewer {
 	m := New(workspace)
+	m.home = home
 	m.Fetch = func(id, older string) (*daemon.HistoryPage, error) {
 		return daemon.NewChatClient(conn, id).HistoryWindow(context.Background(), older, 16)
 	}
@@ -347,13 +359,19 @@ func (m *Viewer) ensure() {
 func (m *Viewer) rebuild() {
 	highlighted, ok := m.Highlighted()
 	slot := m.Cursor
-	listed := m.indexSessions()
+	listed, saved := m.indexMachines(m.indexSessions())
 	now := m.clock()
 	clear(m.section)
 	ordered := m.collectTopSections(listed, now)
 	showArchived := slices.ContainsFunc(m.Filter, func(c daemon.FilterChip) bool { return c.Token == "is:archived" })
 	active, rest, archived := m.partitionSessions(listed, now, showArchived)
-	m.order = slices.Concat(ordered, active, rest, archived)
+	for _, s := range saved {
+		m.section[s.ID] = secSaved
+	}
+	m.order = slices.Concat(ordered, active, rest, saved, archived)
+	if m.places[m.reading].Saved == nil {
+		m.reading = "" // its owner is back, or the copy is gone
+	}
 	m.Items = m.buildPickerItems(listed, showArchived)
 	m.ApplyFilter()
 	// A session that left the list (archived, restored, deleted) leaves its
@@ -471,10 +489,15 @@ func (m *Viewer) buildPickerItems(listed []*daemon.Session, showArchived bool) [
 		visible = listed
 	} else {
 		items = sessionViewerActions(m.Workspace)
+		items = slices.Insert(items, 1, m.machineActions()...)
 	}
 	for _, s := range visible {
 		if m.ArchiveView == m.archivedIDs[s.ID] || (!m.ArchiveView && showArchived) {
-			items = append(items, widgets.PickerItem{ID: s.ID, Label: chrome.SessionTitle(s.Title), Detail: chrome.SingleLine(s.Workspace + " " + s.Model + " " + s.Provider), Search: []string{s.Workspace}})
+			label, search := chrome.SessionTitle(s.Title), []string{s.Workspace}
+			if place, ok := m.places[s.ID]; ok {
+				label, search = chrome.SingleLine(place.Name)+" · "+label, append(search, place.Name)
+			}
+			items = append(items, widgets.PickerItem{ID: s.ID, Label: label, Detail: chrome.SingleLine(s.Workspace + " " + s.Model + " " + s.Provider), Search: search})
 		}
 	}
 	return items
@@ -533,7 +556,7 @@ func (m *Viewer) session(id string) (daemon.Session, bool) {
 	if m.active != nil && m.active.ID == id {
 		return *m.active, true
 	}
-	return daemon.Session{}, false
+	return m.elsewhereSession(id)
 }
 
 // favourite reports whether a Filtered index belongs to the leading groups
@@ -572,7 +595,7 @@ type PreferenceMsg struct {
 
 func (m *Viewer) togglePin() tea.Cmd {
 	item, ok := m.Highlighted()
-	if !ok || m.section[item.ID] == secAction || m.ArchiveView || m.Saving {
+	if !ok || m.section[item.ID] == secAction || m.ArchiveView || m.Saving || m.refuseElsewhere(item.ID) {
 		return nil
 	}
 	session, _ := m.session(item.ID)
@@ -596,7 +619,7 @@ type FoldersMsg struct{ Query string }
 func (m *Viewer) startRename() {
 	item, ok := m.Highlighted()
 	s, isSession := m.session(item.ID)
-	if !ok || !isSession {
+	if !ok || !isSession || m.refuseElsewhere(item.ID) {
 		return
 	}
 	current := chrome.SessionTitle(s.Title)
@@ -608,7 +631,7 @@ func (m *Viewer) startRename() {
 
 func (m *Viewer) toggleArchive() tea.Cmd {
 	item, ok := m.Highlighted()
-	if !ok || m.section[item.ID] == secAction || m.Saving {
+	if !ok || m.section[item.ID] == secAction || m.Saving || m.refuseElsewhere(item.ID) {
 		return nil
 	}
 	value := !m.archivedIDs[item.ID]
@@ -706,7 +729,7 @@ func (m *Viewer) update(msg tea.Msg) (Viewer, tea.Cmd) {
 }
 
 func (m *Viewer) handleMouseClick(click tea.MouseClickMsg, before widgets.PickerItem) (Viewer, tea.Msg, tea.Cmd, bool) {
-	if click.Button != tea.MouseLeft || m.rename.Active() || m.confirm.Asking() {
+	if click.Button != tea.MouseLeft || m.reading != "" || m.rename.Active() || m.confirm.Asking() {
 		m.clickedID = ""
 		return *m, nil, nil, true
 	}
@@ -779,9 +802,9 @@ func (m *Viewer) clickListRow(click tea.MouseClickMsg, before widgets.PickerItem
 }
 
 func (m *Viewer) handleMouseWheel(wheel tea.MouseWheelMsg, before widgets.PickerItem) (Viewer, tea.Msg, tea.Cmd, bool) {
-	step, key := 1, tea.KeyUp
+	step, key := wheelRows, tea.KeyUp
 	if wheel.Button == tea.MouseWheelDown {
-		step, key = -1, tea.KeyDown
+		step, key = -wheelRows, tea.KeyDown
 	} else if wheel.Button != tea.MouseWheelUp {
 		return *m, nil, nil, true
 	}
@@ -790,6 +813,9 @@ func (m *Viewer) handleMouseWheel(wheel tea.MouseWheelMsg, before widgets.Picker
 	}
 	return *m, tea.KeyPressMsg{Code: key}, nil, false
 }
+
+// wheelRows is how far one wheel step moves the preview.
+const wheelRows = 3
 
 func (m *Viewer) canScrollPreview(x, y int) bool {
 	if m.filterMenu || m.confirm.Asking() || m.rename.Active() {
@@ -804,11 +830,7 @@ func (m *Viewer) scrollPreview(sessionID string, step int) tea.Cmd {
 	if preview == nil {
 		return nil
 	}
-	if step > 0 {
-		preview.offset = min(preview.maxOffset, preview.offset+3)
-	} else if preview.offset > 0 {
-		preview.offset = max(0, preview.offset-3)
-	}
+	preview.offset = max(0, min(preview.maxOffset, preview.offset+step))
 	if step > 0 && preview.offset == preview.maxOffset && preview.older != "" && preview.request == nil && m.Fetch != nil {
 		return m.readPreview(sessionID, preview, preview.older)
 	}
@@ -856,6 +878,10 @@ func (m *Viewer) handlePreviewMsg(msg PreviewMsg) (Viewer, tea.Cmd) {
 }
 
 func (m *Viewer) handleKeyPress(msg tea.KeyPressMsg, before widgets.PickerItem) (Viewer, tea.Cmd, bool) {
+	m.status, m.problem = "", ""
+	if m.reading != "" {
+		return *m, m.readKey(msg), true
+	}
 	if m.rename.Active() {
 		return *m, m.rename.Key(msg), true
 	}
@@ -866,30 +892,29 @@ func (m *Viewer) handleKeyPress(msg tea.KeyPressMsg, before widgets.PickerItem) 
 		m.CloseArchive()
 		return *m, nil, true
 	}
-	if !m.ArchiveView && msg.String() == "ctrl+t" {
-		m.filterMenu = !m.filterMenu
-		m.suggestIdx = 0
-		return *m, nil, true
-	}
-	if m.filterMenu && !m.ArchiveView {
+	if !m.ArchiveView && (m.filterMenu || msg.String() == "ctrl+t") {
 		if next, cmd, done := m.handleFilterMenuKey(msg, before); done {
 			return next, cmd, true
 		}
 	}
 	if !m.ArchiveView && msg.String() == "backspace" && m.SearchInput.Value() == "" && len(m.typedOrder) > 0 {
-		last := m.typedOrder[len(m.typedOrder)-1]
-		m.typedOrder = m.typedOrder[:len(m.typedOrder)-1]
-		m.typed = m.typed.ClearField(last)
-		m.SyncChips()
-		m.ApplyFilter()
-		m.rebuildGroups()
-		cmd := m.previewAfter(before.ID)
-		return *m, cmd, true
+		return *m, m.dropLastToken(before), true
 	}
 	if next, cmd, done := m.handleSuggestionKey(msg, before); done {
 		return next, cmd, true
 	}
 	return m.handleShortcutKey(msg, before)
+}
+
+// dropLastToken removes the filter token typed last.
+func (m *Viewer) dropLastToken(before widgets.PickerItem) tea.Cmd {
+	last := m.typedOrder[len(m.typedOrder)-1]
+	m.typedOrder = m.typedOrder[:len(m.typedOrder)-1]
+	m.typed = m.typed.ClearField(last)
+	m.SyncChips()
+	m.ApplyFilter()
+	m.rebuildGroups()
+	return m.previewAfter(before.ID)
 }
 
 func (m *Viewer) handleConfirmKey(msg tea.KeyPressMsg) (Viewer, tea.Cmd, bool) {
@@ -908,6 +933,9 @@ func (m *Viewer) handleFilterMenuKey(msg tea.KeyPressMsg, before widgets.PickerI
 	items := daemon.SessionFilterOptions()
 	idx := max(0, min(m.suggestIdx, len(items)-1))
 	switch msg.String() {
+	case "ctrl+t":
+		m.filterMenu, m.suggestIdx = !m.filterMenu, 0
+		return *m, nil, true
 	case "up", "ctrl+p", "shift+tab":
 		m.suggestIdx = (idx - 1 + len(items)) % len(items)
 		return *m, nil, true
@@ -959,6 +987,9 @@ func (m *Viewer) handleSuggestionKey(msg tea.KeyPressMsg, before widgets.PickerI
 
 func (m *Viewer) handleShortcutKey(msg tea.KeyPressMsg, before widgets.PickerItem) (Viewer, tea.Cmd, bool) {
 	switch key := msg.String(); {
+	case key == "enter" && m.places[before.ID].Saved != nil:
+		m.reading = before.ID
+		return *m, m.fetchPreview(before.ID), true
 	case (key == "ctrl+d" || key == "ctrl+x") && m.ArchiveView:
 		if item, ok := m.Highlighted(); ok {
 			m.confirm.Ask("delete", item.ID, "delete", sessionDeletePrompt)
@@ -1167,9 +1198,13 @@ func (m *Viewer) readPreview(id string, c *cachedPreview, older string) tea.Cmd 
 	c.request = req
 	c.olderFailed = false
 	c.expanded = older != ""
-	fetch := m.Fetch
+	read := m.Fetch
+	fetch := func() (*daemon.HistoryPage, error) { return read(id, older) }
+	if place, ok := m.places[id]; ok && m.home.Read != nil {
+		fetch = m.home.Read(place, id, older)
+	}
 	return func() tea.Msg {
-		page, err := fetch(id, older)
+		page, err := fetch()
 		return PreviewMsg{ID: id, request: req, page: page, Err: err}
 	}
 }

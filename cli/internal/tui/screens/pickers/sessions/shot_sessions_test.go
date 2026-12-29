@@ -12,6 +12,7 @@ import (
 	"albedo/cli/internal/tui/chat/transcript"
 
 	"albedo/cli/internal/daemon"
+	"albedo/cli/internal/daemon/protocol"
 
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/testutil/tuishots"
@@ -78,6 +79,11 @@ func init() {
 			m.SetSessions(append(manySessions(m.clock(), 2, false), manySessions(m.clock(), 5, true)...), nil)
 			m.OpenArchive()
 		})},
+		tuishots.State{Name: "machines", View: sessionsShot(func(m *Viewer) { paired(m); m.focus("desk1") })},
+		tuishots.State{Name: "machines-new", View: sessionsShot(func(m *Viewer) { paired(m); m.focus("new@desk") })},
+		tuishots.State{Name: "machines-saved", View: sessionsShot(func(m *Viewer) { paired(m); m.focus("fern1") })},
+		tuishots.State{Name: "machines-reading", View: sessionsShot(func(m *Viewer) { paired(m); m.focus("fern1") }, enter)},
+		tuishots.State{Name: "machines-refused", View: sessionsShot(func(m *Viewer) { paired(m); m.focus("desk1") }, ctrl('a'))},
 		// The root model owns the I/O; these are what it leaves after a refusal.
 		tuishots.State{Name: "rename-failed", View: sessionsRefused(func(m *Viewer) {
 			m.notice = chrome.OperationError(errors.New("the session changed since the list loaded"), "Could not rename the session: ", "")
@@ -141,6 +147,27 @@ func sessionsModel(width, height int, setup func(*Viewer)) Viewer {
 		setup(&m)
 	}
 	return m
+}
+
+// paired adds a machine that answers and one that is off, whose session was
+// saved here.
+func paired(m *Viewer) {
+	now := m.clock()
+	recent := now.Add(-20 * time.Minute).Unix()
+	m.SetMachines([]Machine{
+		{ID: "desk", Name: "desk", Online: true, Sessions: []daemon.Session{
+			{ID: "desk1", Title: "Garden seeds page", Model: "qwen-flash", Workspace: "/home/dawn/garden", LastAssistantAt: &recent, TranscriptCount: 6},
+		}},
+		{ID: "fern", Name: "fern", Saved: []protocol.MeshReplica{{Session: "fern1", Owner: "fern", Name: "Relay retry", ReadOnly: true, SyncedAt: now.Add(-2 * time.Hour).Unix(), Count: new(int64(2))}}},
+	})
+	entries := []transcript.Entry{
+		{Kind: transcript.EntryUser, Text: "make the relay retry back off"},
+		{Kind: transcript.EntryAssistant, Text: "done: it waits twice as long after each failure"},
+	}
+	for _, id := range []string{"desk1", "fern1"} {
+		s, _ := m.session(id)
+		m.previews[id] = &cachedPreview{stamp: stampOf(s), entries: entries}
+	}
 }
 
 // sessionsShot draws the list after setup and keys.

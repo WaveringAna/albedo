@@ -81,6 +81,8 @@ type burstRowsKey struct {
 const liveFrame = 50 * time.Millisecond
 
 type ChatModel struct {
+	// machineName is the paired computer the session runs on, when it is not this one.
+	machineName      string
 	openingPreview   []transcript.Entry
 	transcript       transcript.State
 	Renderer         transcript.Renderer
@@ -943,8 +945,9 @@ func (m *ChatModel) restoreComposer(draft, returned string) {
 
 // attachWorkspace gives a new chat the resources and pending intent owned by
 // the workspace that opened it.
-func (m *ChatModel) attachWorkspace(conn *daemon.Connection, browser func(string), terms func(string) *daemon.Terms, prefs daemon.UIPreferences, notices Notices, graphemes bool, pending pendingSessionIntents) {
-	m.artifactConn, m.openBrowser, m.termsFor = conn, browser, terms
+// machine names the paired computer the session runs on, when it is not this one.
+func (m *ChatModel) attachWorkspace(conn *daemon.Connection, machine string, browser func(string), terms func(string) *daemon.Terms, prefs daemon.UIPreferences, notices Notices, graphemes bool, pending pendingSessionIntents) {
+	m.artifactConn, m.machineName, m.openBrowser, m.termsFor = conn, machine, browser, terms
 	m.Flags.AssistantName, m.Flags.Thinking, m.Flags.Tools = prefs.AssistantName, prefs.Thinking, prefs.Tools
 	m.CommandMenu.SetChoiceNotes("/live-output", liveOutputNotes(prefs.LiveOutput))
 	m.Notices, m.graphemes = slices.Clone(notices), graphemes
@@ -1224,7 +1227,7 @@ func (m *ChatModel) movedRows(width int) []string {
 	case m.moved != nil:
 		where = "moved to " + chrome.SingleLine(m.moved.Host)
 		if m.moved.Workspace != "" {
-			where += " · " + chrome.SingleLine(m.moved.Workspace)
+			where += " · " + chrome.SingleLine(folder.MovedFolder(m.moved.Workspace))
 		}
 		keys = chrome.KeyHints(chrome.Hint{Key: "enter", Does: "open it there"})
 		if m.movedNote != "" && !m.movedFailed {

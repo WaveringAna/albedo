@@ -194,8 +194,11 @@ type Picker struct {
 	sessionCursor            int
 	// frame animates the face beside a host still connecting; ticking is
 	// whether its next tick is already on its way.
-	frame           int
-	browse          bool
+	frame  int
+	browse bool
+	// machineName is the paired computer whose folders these are, when it is
+	// not this one.
+	machineName     string
 	sessionsLoading bool
 	moving          bool
 	// inSessions moves the cursor through the highlighted folder's sessions.
@@ -243,6 +246,13 @@ func NewBrowser(src Source, workspace, query string, tick screenstate.TickFunc) 
 	m := NewPicker(src, daemon.Session{Workspace: workspace}, nil, tick)
 	m.browse = true
 	m.setQuery(query)
+	return m
+}
+
+// NewMachineBrowser is NewBrowser over the folders of a paired computer.
+func NewMachineBrowser(src Source, machine, workspace, query string, tick screenstate.TickFunc) Picker {
+	m := NewBrowser(src, workspace, query, tick)
+	m.machineName = machine
 	return m
 }
 

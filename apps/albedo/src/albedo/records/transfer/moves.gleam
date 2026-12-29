@@ -28,6 +28,7 @@ import albedo_sdk/family
 import albedo_sdk/input
 import albedo_sdk/letter as mail_value
 import albedo_sdk/location
+import albedo_sdk/settings
 import albedo_sdk/storage
 import albedo_sdk/store
 import albedo_sdk/transfer.{type Occurrence, Occurrence}
@@ -264,7 +265,7 @@ fn encode_moved_fields(
   MoveFields(
     moved: option.map(record, fn(record) {
       wire_sessions.SessionMoved(
-        host: record.host,
+        host: relays.label(settings.home(), record.host),
         workspace: record.workspace,
         transfer_id: record.transfer_id,
         at: albedo_clock.format_rfc3339(record.at),
@@ -273,7 +274,7 @@ fn encode_moved_fields(
     pending: option.map(pending, fn(pending) {
       wire_sessions.SessionMovePending(
         transfer_id: pending.0,
-        host: relays.target_host(pending.1),
+        host: relays.label(settings.home(), relays.target_host(pending.1)),
       )
     }),
   )
@@ -284,7 +285,7 @@ pub fn refusal(record: Moved) -> Refusal {
   Refusal(
     "session_moved",
     "this session moved to "
-      <> record.host
+      <> relays.label(settings.home(), record.host)
       <> " ("
       <> record.workspace
       <> "); continue it there",

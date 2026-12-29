@@ -65,8 +65,8 @@ func (q *Question) checklistView(width, height int) []string {
 		}
 	}
 	head = append(head, "")
-	if _, path := daemon.SplitLocation(q.target); path != "" {
-		wrap(&head, chrome.DefaultStyles.Muted.Render, q.target)
+	if _, path := daemon.SplitLocation(q.place()); path != "" {
+		wrap(&head, chrome.DefaultStyles.Muted.Render, q.place())
 	}
 	var keys []chrome.Hint
 	var bindings, compact [][]string

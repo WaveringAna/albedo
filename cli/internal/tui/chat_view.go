@@ -455,21 +455,26 @@ func (m *ChatModel) phaseMood() transcript.Mood {
 	return transcript.MoodThinking
 }
 
+// headerPlace is where the session works: the host of a remote workspace,
+// what leads the path, which stays whole in every layout, and the path.
+func (m *ChatModel) headerPlace() (host, lead, workspace string) {
+	host, workspace = daemon.SplitLocation(cmp.Or(m.Workspace, "chat"))
+	if host != "" {
+		host = cmp.Or(m.Host, host)
+		return host, "● " + host + ":", chrome.ScpRelative(chrome.UnderHome(workspace, m.hostHome))
+	}
+	if m.machineName != "" {
+		lead = chrome.SingleLine(m.machineName) + ":"
+	}
+	return "", lead, chrome.HomePath(workspace)
+}
+
 // header fits the workspace and the model on one rule without cutting either
 // short, shedding the least useful parts first: the middle of the path, the
 // brand, the glance counts from the last, then the path down to its name,
 // which alone may squeeze the rule to one cell.
 func (m *ChatModel) header(width int) string {
-	host, workspace := daemon.SplitLocation(cmp.Or(m.Workspace, "chat"))
-	// a remote workspace's host stays whole in every layout
-	lead := ""
-	if host == "" {
-		workspace = chrome.HomePath(workspace)
-	} else {
-		host = cmp.Or(m.Host, host)
-		lead = "● " + host + ":"
-		workspace = chrome.ScpRelative(chrome.UnderHome(workspace, m.hostHome))
-	}
+	host, lead, workspace := m.headerPlace()
 	model := m.displayModelName()
 	names := currentModelNameStyle()
 	if m.CyberAccess == "daybreak_blue" {
@@ -514,7 +519,7 @@ func (m *ChatModel) header(width int) string {
 		if lipgloss.Width(left)+lipgloss.Width(right)+l.rule+2 > width {
 			continue
 		}
-		place := chrome.DefaultStyles.Muted.Render(l.place)
+		place := chrome.DefaultStyles.Muted.Render(lead + l.place)
 		if host != "" {
 			place = m.hostSegment(host) + chrome.DefaultStyles.Muted.Render(":"+l.place)
 		}

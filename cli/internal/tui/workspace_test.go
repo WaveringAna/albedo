@@ -32,6 +32,7 @@ import (
 	"albedo/cli/internal/attach"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/daemon/protocol"
+	"albedo/cli/internal/platform/mesh"
 	"albedo/cli/internal/terminalclient/chrome"
 	"albedo/cli/internal/terminalclient/widgets"
 	"albedo/cli/internal/testutil"
@@ -40,6 +41,7 @@ import (
 	"albedo/cli/internal/testutil/tuishots"
 	"albedo/cli/internal/tui/screens/pickers/folder"
 	"albedo/cli/internal/tui/screens/pickers/folder/transfer"
+	"albedo/cli/internal/tui/screens/pickers/machines"
 	sessionlist "albedo/cli/internal/tui/screens/pickers/sessions"
 	"albedo/cli/internal/tui/screens/settings"
 	"albedo/cli/internal/tui/screens/settings/extensions"
@@ -1408,5 +1410,118 @@ func TestLiveOutputMenuNamesTheSharedMode(t *testing.T) {
 	matches := app.Chat.CommandMenu.Matches("/live-output d", len("/live-output d"))
 	if len(matches) != 1 || matches[0].Description != "follow the settings: off" {
 		t.Fatalf("default reads %+v", matches)
+	}
+}
+
+// The computers paired with this one, as the start screen lists and opens them.
+
+const (
+	deskID = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	fernID = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
+)
+
+// settleMachines runs the machine messages cmd leads to, leaving out the
+// screens' own reads and timers.
+func settleMachines(t *testing.T, app *Workspace, cmd tea.Cmd) {
+	t.Helper()
+	if cmd == nil {
+		return
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, next := range msg {
+			settleMachines(t, app, next)
+		}
+	case machines.OpenedMsg:
+		// The attached view's own reads are not this test's.
+		app.machineOpened(msg)
+	default:
+		next, _ := app.machines.Update(&app.SessionPicker, msg)
+		settleMachines(t, app, next)
+	}
+}
+
+func TestPairedMachinesListOpenAndFallBackToTheirCopies(t *testing.T) {
+	const there = "019c1234-5678-7000-8000-000000000001"
+	desk := commandTestConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sessions":
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": []any{testwire.Session(there, testwire.GenerationA, 0)}, "next": nil})
+		case "/sessions/" + there:
+			_ = json.NewEncoder(w).Encode(testwire.Session(there, testwire.GenerationA, 0))
+		case "/settings":
+			_ = json.NewEncoder(w).Encode(testwire.Settings())
+		default:
+			testwire.WriteProblem(w, http.StatusNotFound, "not_found", r.URL.Path)
+		}
+	})
+	home := commandTestConnection(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/server/mesh/replicas" {
+			testwire.WriteProblem(w, http.StatusNotFound, "not_found", r.URL.Path)
+			return
+		}
+		saved := protocol.MeshReplica{Session: "019c1234-5678-7000-8000-000000000002", Owner: fernID, ReadOnly: true, Name: "saved on fern", SyncedAt: 100, HighWater: 1}
+		_ = json.NewEncoder(w).Encode(protocol.MeshReplicas{Replicas: []protocol.MeshReplica{saved}, Offers: []protocol.MeshReplicaOffer{}, Failed: []string{}})
+	})
+	local := daemon.Session{ID: "019c1234-5678-7000-8000-000000000003", Title: "local", Workspace: "/work"}
+	var opened []string
+	paired := &attach.Machines{
+		List: func(context.Context) ([]mesh.Peer, error) {
+			return []mesh.Peer{
+				{ID: deskID, Name: "desk", Online: true},
+				{ID: fernID, Name: "fern", Online: true},
+			}, nil
+		},
+		Open: func(_ context.Context, id string) (*daemon.Connection, error) {
+			opened = append(opened, id)
+			if id == fernID {
+				return nil, errors.New("fern does not answer")
+			}
+			return desk, nil
+		},
+	}
+	app := NewWorkspace(home, Bootstrap{Machines: paired, Sessions: []daemon.Session{local}}, &local, "/work", false, nil)
+	t.Cleanup(func() { app.Close() })
+	app.State = AppStateSessionPicker
+	app.Client.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	settleMachines(t, app, app.machines.Load(home, app.listedFilter, true))
+	screen := ansi.Strip(app.Client.View().Content)
+	for _, want := range []string{"new session on desk", "fern · saved on fern", "saved copies", "Could not list fern"} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("the list lacks %q:\n%s", want, screen)
+		}
+	}
+	if strings.Contains(screen, "new session on fern") {
+		t.Fatal("offered a session on a machine that does not answer")
+	}
+
+	// Leaving the list before the machine answers drops its answer.
+	open := func() tea.Cmd { return app.machines.Open(home, &app.SessionPicker, there) }
+	late := open()
+	app.State = AppStateChat
+	settleMachines(t, app, late)
+	app.State = AppStateSessionPicker
+	if app.attachedTo != nil {
+		t.Fatal("an abandoned open took over the screen")
+	}
+	app.Chat.restoreComposer("half a thought", "")
+	settleMachines(t, app, open())
+	if app.attachedTo == nil || app.attachedTo.app.ActiveSession.ID != there {
+		t.Fatalf("the session did not open on desk, after %v", opened)
+	}
+	if app.Chat.streamCtx != nil && app.Chat.streamCtx.Err() == nil {
+		t.Fatal("the chat under the view kept a stream nobody reads")
+	}
+
+	// Escape on desk's list comes home, to the chat as it was left.
+	view := app.attachedTo.app
+	view.State = AppStateSessionPicker
+	leave, _ := view.handleWorkspacePickerCancelMsg()
+	app.Client.Update(leave())
+	if app.attachedTo != nil || app.State != AppStateSessionPicker || app.Chat.SessionID != local.ID {
+		t.Fatal("leaving desk did not return to this computer's list")
+	}
+	if got := app.Chat.currentDraft().text; got != "half a thought" {
+		t.Fatalf("the draft came back as %q", got)
 	}
 }

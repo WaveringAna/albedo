@@ -179,9 +179,11 @@ func ACPRoot(deps Dependencies) *cobra.Command {
 }
 
 func TUIRoot(deps Dependencies) *cobra.Command {
-	cmd := &cobra.Command{Use: "albedo-tui", Short: "open the terminal client", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		return open(cmd, deps, app.OpenOptions{Workspace: deps.Workspace})
-	}}
+	cmd := routable(deps, func(deps Dependencies) *cobra.Command {
+		return &cobra.Command{Use: "albedo-tui", Short: "open the terminal client", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			return open(cmd, deps, app.OpenOptions{Workspace: deps.Workspace})
+		}}
+	})
 	cmd.AddCommand(newOpen(deps), routable(deps, newResume), newLogin(deps))
 	return cmd
 }
@@ -212,6 +214,7 @@ type rootPromptFlags struct {
 	rawWindow   string
 	cyberAccess string
 	persona     string
+	machine     string
 	timeout     time.Duration
 }
 
@@ -228,6 +231,7 @@ func NewRoot(deps Dependencies) *cobra.Command {
 	root.Flags().StringVar(&flags.persona, "persona", "", "persona id for a new session; requires --prompt")
 	root.Flags().StringVar(&flags.cyberAccess, "cyber-access", "", "standard uses the normal session access mode. daybreak_blue requires an eligible account and model. Requires --prompt.")
 	root.Flags().DurationVar(&flags.timeout, "timeout", 0, "stop the turn after this long (90s, 10m); unlimited when omitted")
+	root.Flags().StringVar(&flags.machine, "on", "", "open the terminal client on a paired machine, by name or ID")
 	root.Flags().StringVarP(&flags.rawWindow, "context-window", "c", "", "context size used to decide when to compact, such as 100k or 150000. Requires --prompt.")
 	root.RunE = func(cmd *cobra.Command, _ []string) error {
 		return runRootCommand(cmd, deps, flags)
@@ -247,7 +251,14 @@ func runRootCommand(cmd *cobra.Command, deps Dependencies, flags rootPromptFlags
 		if err := rejectPromptOnlyFlags(cmd); err != nil {
 			return err
 		}
-		return component.Exec("tui", "albedo", nil)
+		var args []string
+		if cmd.Flags().Changed("on") {
+			args = []string{"--on", flags.machine}
+		}
+		return component.Exec("tui", "albedo", args)
+	}
+	if cmd.Flags().Changed("on") {
+		return errors.New("--on does not run a prompt; use albedo sessions send --on MACHINE")
 	}
 	access, err := parseCyberAccess(cmd, flags.cyberAccess)
 	if err != nil {

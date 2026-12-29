@@ -379,6 +379,32 @@ floating filter menu, or press `Tab` while typing a token for completions. Only
 the start screen lists under `sessionFilter`. CLI output, ID resolution, and
 pickers that offer a session to act on list all sessions.
 
+## Paired machines
+
+On a home that joined a [mesh](../docs/mesh.md), the start screen also lists the
+sessions of the machines that answer.
+[`machines.Directory`](../cli/internal/tui/screens/pickers/machines/directory.go)
+asks each one separately under the same `sessionFilter`, so a slow machine
+delays only its own rows, and
+[the picker](../cli/internal/tui/screens/pickers/sessions/machines.go) merges
+them by activity. Only the outermost local client lists machines: an attached
+view and `albedo --on` show one daemon.
+
+`Workspace.Sessions` holds only this daemon's sessions. Rows from other machines
+live in the picker with the place they belong to, so renames, pins, archiving
+and deletion never reach the wrong daemon. A session both daemons know keeps the
+local row, which opens it where it moved.
+
+Opening a row, or **new session on** a machine, attaches to that daemon by its
+pinned ID and runs its view over this one, as a move does. Escape on its session
+list returns. An answer for a machine the user is no longer opening is closed
+unseen. The attached view takes every message, so a chat open underneath stops
+its stream and reopens with its draft on return.
+
+A machine that does not answer shows the
+[copies saved here](../cli/internal/attach/replica/reader.go) instead. Enter
+opens one on the whole screen, where only scrolling works.
+
 ## Accounts
 
 [`/accounts`](../cli/internal/tui/screens/settings/accounts/accounts.go), with

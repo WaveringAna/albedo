@@ -65,6 +65,14 @@ func (s *Service) PrepareOpen(ctx context.Context, options OpenOptions) (Prepare
 		return PreparedOpen{}, err
 	}
 	configured := settings.Profiles.Active != ""
+	if conn.MachineID() != "" {
+		// This computer's folder names nothing there. Start from the latest
+		// session's, and never create one in a folder nobody chose.
+		absWorkspace = "~"
+		if len(sessions) > 0 {
+			absWorkspace = sessions[0].Workspace
+		}
+	}
 	if !configured && (!options.Terminal || accessValue(options.CyberAccess) == "daybreak_blue") {
 		return PreparedOpen{}, errors.New("no model provider is configured; run albedo login in a terminal to set one up")
 	}
@@ -106,7 +114,7 @@ func selectInitialSession(
 			return nil, nil, sessionLookupError(options.SessionID, err)
 		}
 		initial = &captured
-	case configured && (options.Fresh || len(sessions) == 0):
+	case configured && (options.Fresh || len(sessions) == 0) && conn.MachineID() == "":
 		created, err := daemon.CreateSession(ctx, conn, daemon.CreateSessionRequest{
 			Workspace:   absWorkspace,
 			CyberAccess: accessValue(options.CyberAccess),

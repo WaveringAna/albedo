@@ -30,6 +30,7 @@ import (
 	"albedo/cli/internal/tui/screens/inspect/usage"
 	"albedo/cli/internal/tui/screens/pickers/folder"
 	"albedo/cli/internal/tui/screens/pickers/folder/transfer"
+	"albedo/cli/internal/tui/screens/pickers/machines"
 	modelpicker "albedo/cli/internal/tui/screens/pickers/model"
 	"albedo/cli/internal/tui/screens/pickers/personas"
 	sessionlist "albedo/cli/internal/tui/screens/pickers/sessions"
@@ -90,6 +91,10 @@ type Workspace struct {
 	// attachedTo is a moved session's new daemon while its view is open; it
 	// takes every message until it quits.
 	attachedTo *attachedApp
+	machines   machines.Directory
+	// machineName is the paired computer this view's daemon is on, when it is
+	// not this one.
+	machineName string
 	// openAttachment reaches a daemon on another host; nil uses attach.Open.
 	openAttachment func(ctx context.Context, host, home string) (*attach.Attachment, error)
 	Profiles       config.Profiles
@@ -175,7 +180,7 @@ func (m *Workspace) newChatModel(session *daemon.Session) ChatModel {
 	chat := NewChatModel(session, daemon.NewChatClient(m.Conn, session.ID))
 	pending := m.pendingBySession[session.ID]
 	delete(m.pendingBySession, session.ID)
-	chat.attachWorkspace(m.Conn, m.openBrowser, m.termsFor, m.UI, m.Notices, m.Graphemes, pending)
+	chat.attachWorkspace(m.Conn, m.machineName, m.openBrowser, m.termsFor, m.UI, m.Notices, m.Graphemes, pending)
 	m.Notices = nil
 	return chat
 }
@@ -197,7 +202,10 @@ func NewWorkspace(conn *daemon.Connection, bootstrap Bootstrap, initialSession *
 
 	// Seed the shared owner before constructing a screen that reads preferences.
 	baseFilter := fields.CurrentPreferences().SessionFilterValue()
-	m.SessionPicker = sessionlist.ForWorkspace(conn, workspace, func() daemon.SessionFilter { return fields.CurrentPreferences().SessionFilterValue() })
+	m.machines, m.machineName, m.nested = machines.New(bootstrap.Machines), bootstrap.MachineName, bootstrap.Nested
+	m.SessionPicker = sessionlist.ForWorkspace(conn, workspace, func() daemon.SessionFilter { return fields.CurrentPreferences().SessionFilterValue() }, sessionlist.Home{
+		Read: m.machines.Preview(conn), Machine: m.machineName, Nested: m.leavesByEscape(),
+	})
 	m.listedFilter = baseFilter
 	m.SettingsETags = maps.Clone(bootstrap.Settings.ETags)
 	m.applySessionList(bootstrap.Sessions)
@@ -227,7 +235,11 @@ func NewLoginWorkspace(conn *daemon.Connection, bootstrap Bootstrap, workspace, 
 }
 
 func (m *Workspace) Start() tea.Cmd {
-	return tea.Batch(m.initScreen(), m.loadTermsCmd(), m.greetWrapped())
+	var paired tea.Cmd
+	if m.State == AppStateSessionPicker {
+		paired = m.machines.Load(m.Conn, m.listedFilter, true)
+	}
+	return tea.Batch(m.initScreen(), m.loadTermsCmd(), m.greetWrapped(), paired)
 }
 
 func (m *Workspace) AddNotice(message string) {
@@ -289,6 +301,9 @@ func (m *Workspace) receiveWorkflowMsgs(msg tea.Msg) (tea.Cmd, bool) {
 		return cmd, true
 	}
 	if cmd, handled := m.handleSessionResults(msg); handled {
+		return cmd, true
+	}
+	if cmd, handled := m.machines.Update(&m.SessionPicker, msg); handled {
 		return cmd, true
 	}
 	return m.handleCommandResults(msg)
@@ -786,9 +801,13 @@ func (m *Workspace) handleSessionPickerSelectMsg(msg widgets.PickerSelectMsg) (t
 		if i := slices.IndexFunc(listed, func(s daemon.Session) bool { return s.ID == msg.ID }); i >= 0 {
 			return m.openSession(listed[i]), true
 		}
+		return m.machines.Open(m.Conn, &m.SessionPicker, msg.ID), true
 	}
-	return nil, false
 }
+
+// leavesByEscape says escape on the session list goes back to the list this
+// machine was opened from, rather than to its chat.
+func (m *Workspace) leavesByEscape() bool { return m.nested && m.machineName != "" }
 
 func (m *Workspace) handleWorkspacePickerCancelMsg() (tea.Cmd, bool) {
 	if m.State == AppStateSessionPicker {
@@ -796,7 +815,7 @@ func (m *Workspace) handleWorkspacePickerCancelMsg() (tea.Cmd, bool) {
 			m.SessionPicker.CloseArchive()
 			return nil, true
 		}
-		if m.ActiveSession != nil {
+		if m.ActiveSession != nil && !m.leavesByEscape() {
 			m.State = AppStateChat
 			return nil, true
 		}
@@ -900,8 +919,15 @@ func (m *Workspace) mount() {
 // Bootstrap contains completed startup reads, including a known empty list.
 // Navigation and invalidations load fresh data after this initial snapshot.
 type Bootstrap struct {
-	Sessions []daemon.Session
-	Settings daemon.Settings
+	// Machines reaches the computers paired with this one; nil lists none.
+	Machines *attach.Machines
+	// MachineName is the paired computer this daemon runs on, when it is not
+	// this one.
+	MachineName string
+	Sessions    []daemon.Session
+	Settings    daemon.Settings
+	// Nested marks a view shown over another, which quitting returns to.
+	Nested bool
 }
 
 // Each reply type has its own generation type, so one kind of work cannot
@@ -1380,7 +1406,7 @@ func (m *Workspace) openFolderPicker(retry *folder.Retry) tea.Cmd {
 // openFolderBrowser lists sessions by folder, from the sessions view.
 func (m *Workspace) openFolderBrowser(query string) tea.Cmd {
 	m.FolderPicker.Close()
-	m.FolderPicker = folder.NewBrowser(folder.FromDaemon(m.Conn, nil), m.Workspace, query, m.Tick)
+	m.FolderPicker = folder.NewMachineBrowser(folder.FromDaemon(m.Conn, nil), m.machineName, m.Workspace, query, m.Tick)
 	m.folderReturn = AppStateSessionPicker
 	return m.openScreen(AppStateFolderPicker, &m.FolderPicker)
 }
