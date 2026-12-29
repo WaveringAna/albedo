@@ -2,6 +2,7 @@ package chroma
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -500,6 +501,12 @@ func (r *RegexLexer) MustRules() Rules {
 func matchRules(text []rune, pos int, rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string) {
 	for i, rule := range rules {
 		match, err := rule.Regexp.FindRunesMatchStartingAt(text, pos)
+		if errors.Is(err, regexp2.ErrMatchTimeout) {
+			// MatchTimeout counts wall time on a coarse clock, so a match also
+			// runs out of it when the process stalls. Only one that runs out
+			// twice in a row is a slow pattern.
+			match, err = rule.Regexp.FindRunesMatchStartingAt(text, pos)
+		}
 		if match != nil && err == nil && match.RuneIndex == pos {
 			groups := []string{}
 			namedGroups := make(map[string]string)

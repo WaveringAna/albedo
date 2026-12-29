@@ -178,7 +178,8 @@ and how to apply them to a new release.
   40 bytes by holding style and link by pointer. Compare cells with
   `Cell.Equal`, not `==`.
 - [Chroma](../cli/third_party/chroma.patch) builds lexers and styles on first
-  use instead of at startup.
+  use instead of at startup, and retries a match that timed out while the
+  machine was stalled.
 
 Read the version from `go.mod` before using a Charm API, and do not mix v1
 examples into this v2 code. Do not upgrade a Charm module as incidental cleanup.

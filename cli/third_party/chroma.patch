@@ -26,6 +26,11 @@ Format call, matching each entry to its closest palette colour, which costs
 more than formatting a few lines of code. formatters/tty_indexed.go keeps
 them per colour table and style.
 
+a rule's match that times out is tried once more. the 250 ms limit is wall time
+on a clock that ticks every 100 ms, so on a stalled machine a match that takes
+microseconds can run out of it too, and the lexer then skipped the rule and
+colored the token as something else.
+
 output is unchanged: cli/internal/tui/chat/transcript/markdown_fuzz_test.go renders every
 language a reply names and every file name a diff names, in both of our
 palettes, against testdata/chroma_highlights.golden, which was taken from the
@@ -796,3 +801,27 @@ diff a/formatters/tty_indexed.go b/formatters/tty_indexed.go
  	for token := it(); token != chroma.EOF; token = it() {
  		clr, ok := theme[token.Type]
  
+diff a/regexp.go b/regexp.go
+--- a/regexp.go
++++ b/regexp.go
+@@ -2,6 +2,7 @@ package chroma
+ 
+ import (
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"maps"
+ 	"os"
+@@ -500,6 +501,12 @@ func (r *RegexLexer) MustRules() Rules {
+ func matchRules(text []rune, pos int, rules []*CompiledRule) (int, *CompiledRule, []string, map[string]string) {
+ 	for i, rule := range rules {
+ 		match, err := rule.Regexp.FindRunesMatchStartingAt(text, pos)
++		if errors.Is(err, regexp2.ErrMatchTimeout) {
++			// MatchTimeout counts wall time on a coarse clock, so a match also
++			// runs out of it when the process stalls. Only one that runs out
++			// twice in a row is a slow pattern.
++			match, err = rule.Regexp.FindRunesMatchStartingAt(text, pos)
++		}
+ 		if match != nil && err == nil && match.RuneIndex == pos {
+ 			groups := []string{}
+ 			namedGroups := make(map[string]string)
