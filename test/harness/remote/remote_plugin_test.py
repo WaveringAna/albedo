@@ -800,6 +800,8 @@ def test_paired_name_and_uri_share_one_kernel_and_do_not_use_ssh() -> None:
             try:
                 assert rem is other
                 assert peer.boots == 1
+                pinned = f"iroh://{'a' * 64}{cwd}"
+                assert rem.workspace == pinned
                 subset = await connect("box", remote_cwd=fx.workspace, modules=["run"])
                 try:
                     assert peer.boots == 2 and subset is not rem
@@ -814,8 +816,12 @@ def test_paired_name_and_uri_share_one_kernel_and_do_not_use_ssh() -> None:
                 assert await other.read("blob") == data
                 names = (await rem.tools())["names"]
                 assert isinstance(names, list) and "files" in names
+                (home / "iroh/peers/box/id").write_text("b" * 64)
+                assert rem.workspace == pinned
             finally:
                 await rem.close()
+            with pytest.raises(remote.RemoteError, match="live remote kernel"):
+                _ = rem.workspace
             await asyncio.wait_for(peer.stopped.wait(), 5)
         with pytest.raises(remote.RemoteError, match="iroh visit failed"):
             await connect("box")

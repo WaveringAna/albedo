@@ -179,19 +179,7 @@ configured: dict[str, str | None] = {}
 connections: list[RemoteConnection] = []
 
 
-def parse_target(arg: str) -> dict[str, str | None]:
-    """Keep the scheme and authority for SSH and iroh, without the path.
-    In the scp form a colon not followed by a path stays in the host."""
-    if arg.startswith(("ssh://", remote_iroh.SCHEME)):
-        scheme, rest = arg.split("://", 1)
-        authority, slash, path = rest.partition("/")
-        return {
-            "host": f"{scheme}://{authority}",
-            "remote_cwd": f"/{path}" if slash else None,
-        }
-    head, separator, tail = arg.partition(":")
-    remote_cwd = tail if separator and tail.startswith("/") else None
-    return {"host": arg if remote_cwd is None else head, "remote_cwd": remote_cwd}
+parse_target = remote_iroh.parse_target
 
 
 def _settings() -> dict[str, str]:
@@ -241,6 +229,7 @@ def _route(
             raise RemoteError("a paired machine supplies its own Python interpreter")
         target["host"] = remote_iroh.SCHEME + name.removeprefix(remote_iroh.SCHEME)
         target["iroh"] = route
+        target["peer"] = remote_iroh.endpoint(route)
     else:
         target["python"] = python if python is not None else settings().get("python")
     return target
@@ -1435,6 +1424,18 @@ class RemoteConnection:
 
     async def __aexit__(self, *_: object) -> None:
         await self.close()
+
+    @property
+    def workspace(self) -> str:
+        """The location this visit opened, for a new, independent kernel."""
+        if self.closed or self.lost or self.degraded:
+            raise RemoteError("expected a live remote kernel")
+        cwd = self.target.get("remote_cwd")
+        if not cwd or not cwd.startswith("/"):
+            raise RemoteError("the remote workspace needs an absolute path")
+        if peer := self.target.get("peer"):
+            return f"iroh://{peer}{cwd}"
+        return "ssh://" + self.host.removeprefix("ssh://") + cwd
 
     @property
     def host(self) -> str:

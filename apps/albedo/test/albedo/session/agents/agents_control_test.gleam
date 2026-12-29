@@ -28,6 +28,8 @@ import albedo/assembly/composition/extensions
 import albedo/records/history/conversation
 import albedo/records/storage/inbox
 import albedo/records/storage/mail
+import albedo/records/storage/sessions/session_configuration
+import albedo/records/storage/sessions/session_workspace
 import albedo/runtime
 import albedo/session/session_fixture
 import albedo/support/scratch
@@ -49,6 +51,7 @@ import albedo_sdk/session_control as control
 import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_sdk/worktree as checkout
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
@@ -545,6 +548,58 @@ fn drain_from(
   }
 }
 
+pub fn remote_children_inherit_the_target_but_never_a_local_checkout_test() -> Nil {
+  let home = scratch.directory("agents-remote-")
+  let assert Ok(host) =
+    runtime.start_with_config(home <> "/albedo.db", extensions.Config([], []))
+  session_fixture.initialise(host)
+  let ledger = runtime.ledger(host)
+  let target = "iroh://" <> string.repeat("ab", 32) <> "/work "
+  let assert Ok(_) = conversation.create(ledger, info("lead", home))
+  let spawn = fn(parent, id, cwd, verifier) {
+    conversation.create_child(
+      ledger,
+      info(id, cwd),
+      parent,
+      id,
+      verifier,
+      None,
+      None,
+    )
+  }
+  let assert Error(_) = spawn("lead", "worker", target, "true")
+  let assert Ok(#(worker, _)) = spawn("lead", "worker", target, "")
+  assert worker.cwd == target
+  let assert Error(_) = spawn("worker", "helper", "", "true")
+  let assert Ok(#(helper, _)) = spawn("worker", "helper", "", "")
+  assert helper.cwd == target
+
+  let world = World(host, process.new_subject(), dict.new())
+  let ctx = context(world, "worker")
+  let trees =
+    checkout.Worktrees(..ctx.worktrees, get: fn(_, _, _) {
+      panic as "looked up a local worktree for a remote agent"
+    })
+  let ctx = host.Context(..ctx, worktrees: trees)
+  let args = [
+    #("name", json.string("scout")),
+    #("model", json.string("m")),
+    #("task", json.string("look around")),
+  ]
+  let worktree = #("worktree", json.string("local"))
+  let cwd = #("cwd", json.string(target))
+  let assert Error(_) = call_as(ctx, "agents.spawn", [worktree, ..args])
+  let assert Error(_) = call_as(ctx, "agents.start", [worktree, cwd, ..args])
+  assert drain(world) == []
+  let _ = call_as(ctx, "agents.spawn", [cwd, ..args])
+  let _ = call_as(ctx, "agents.start", [cwd, ..args])
+  let assert [control.Spawn(cwd: child, ..), control.Start(cwd: peer, ..)] =
+    drain(world)
+  assert child == target
+  assert peer == target
+  runtime.stop(host)
+}
+
 /// A child's verifier gates what it tells its parent: while the command
 /// fails, the agents hook refuses `mail.submit` to the parent, but not mail
 /// to a sibling nor a report marked `blocker`; once the command exits 0 the
@@ -614,6 +669,19 @@ pub fn a_verifier_gates_mail_to_the_parent_until_it_passes_test() -> Nil {
   let assert Ok(_) = set("lead", json.string("exit 1"))
   assert !submit("parent", False)
   assert submit("parent", True)
+
+  let assert Ok(_) = set("lead", json.string("true"))
+  let assert Ok(current) =
+    store.query(ledger, session_configuration.read_in(_, "worker"))
+  let version =
+    session_configuration.Version(current.revision, current.family.revision)
+  let assert Ok(_) =
+    session_workspace.record(
+      ledger,
+      session_workspace.Request("worker", version, "box:/work"),
+    )
+  assert !submit("parent", False)
+  let assert Error(_) = set("lead", json.string("true"))
   let assert Ok(_) = set("lead", json.null())
   assert submit("parent", False)
   assert drain(world) == []

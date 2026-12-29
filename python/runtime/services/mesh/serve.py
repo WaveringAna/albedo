@@ -25,12 +25,12 @@ DEFAULT_RELAY = "https://use1-1.relay.n0.iroh.link/"
 
 def _modules() -> list[str]:
     roots = [albedo_layout.ROOT, *albedo_layout.import_roots("bindings")]
-    return [
+    # The hook binding ships as albedo_hook, outside albedo_plugins.
+    return ["hook"] + [
         p.stem
         for root in roots
         for p in (root / "albedo_plugins").glob("*")
-        if p.stem != "remote"
-        and p.stem.isidentifier()
+        if p.stem.isidentifier()
         and (p.suffix == ".py" or (p / "__init__.py").is_file())
     ]
 

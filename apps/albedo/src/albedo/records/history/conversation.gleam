@@ -39,6 +39,7 @@ import albedo_sdk/conversation_text
 import albedo_sdk/history
 import albedo_sdk/images as image_store
 import albedo_sdk/letter as mail_value
+import albedo_sdk/location
 import albedo_sdk/message_content as events
 import albedo_sdk/prompts
 import albedo_sdk/session_identity as identity
@@ -904,7 +905,7 @@ pub fn create_child(
       use _ <- result.try(family.open_in(db, parent))
       let child_cwd = case string.trim(info.cwd) {
         "" -> above.workspace
-        given -> given
+        _ -> info.cwd
       }
       let info = Info(..info, cwd: child_cwd)
       use _ <- result.try(create_in(db, info) |> refusal.storage)
@@ -913,14 +914,17 @@ pub fn create_child(
         |> refusal.storage,
       )
       use member <- result.try(family.link_in(db, info.id, parent, name, limits))
-      use _ <- result.try(
-        case string.trim(verifier) {
-          "" -> Ok(Nil)
-          command ->
-            family_sql.set_verifier(db: db, verifier: command, session: info.id)
+      use _ <- result.try(case string.trim(verifier) {
+        "" -> Ok(Nil)
+        command -> {
+          use _ <- result.try(
+            location.require_local(child_cwd, "verifiers")
+            |> result.map_error(refusal.WorkspaceInvalid),
+          )
+          family_sql.set_verifier(db: db, verifier: command, session: info.id)
+          |> refusal.storage
         }
-        |> refusal.storage,
-      )
+      })
       Ok(#(info, member))
     })
   })

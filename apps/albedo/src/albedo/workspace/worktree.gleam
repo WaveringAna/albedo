@@ -262,11 +262,12 @@ pub fn create(
   created_by: Option(String),
   session: Option(String),
 ) -> Result(Worktree, String) {
+  use origin <- result.try(checkout_origin(ledger, origin_cwd))
   create_checkout(
     ledger,
     providers,
     followers,
-    origin_cwd,
+    origin,
     name,
     revision,
     branch,
@@ -276,11 +277,20 @@ pub fn create(
   )
 }
 
+fn checkout_origin(
+  ledger: storage.Storage,
+  cwd: String,
+) -> Result(String, String) {
+  use _ <- result.try(location.require_local(cwd, "worktrees"))
+  use _ <- result.try(initialise(ledger))
+  Ok(location.normalise_absolute_path(cwd))
+}
+
 fn create_checkout(
   ledger: storage.Storage,
   providers: List(Provider),
   followers: List(follow.Follower),
-  origin_cwd: String,
+  origin_dir: String,
   name: Option(String),
   revision: Option(String),
   branch: Option(String),
@@ -288,14 +298,6 @@ fn create_checkout(
   session: Option(String),
   automatic: Bool,
 ) -> Result(Worktree, String) {
-  use _ <- result.try(initialise(ledger))
-  use _ <- result.try(case location.parse(origin_cwd) {
-    Ok(location.Local(_)) -> Ok(Nil)
-    Ok(location.Remote(..)) ->
-      Error("worktrees on remote ssh locations are not supported yet")
-    Error(reason) -> Error(reason)
-  })
-  let origin_dir = location.normalise_absolute_path(origin_cwd)
   use #(provider, repo) <- result.try(detect(providers, origin_dir))
   let canonical_origin = resolve_origin(ledger, origin_dir)
   use chosen_name <- result.try(choose_name(ledger, repo.root, name))
@@ -364,8 +366,7 @@ pub fn create_for_agent(
   agent_name: String,
   created_by: String,
 ) -> Result(Worktree, String) {
-  use _ <- result.try(initialise(ledger))
-  let origin_dir = location.normalise_absolute_path(origin_cwd)
+  use origin_dir <- result.try(checkout_origin(ledger, origin_cwd))
   use #(_, repo) <- result.try(detect_or_adopt(providers, origin_dir))
   let base_name = sanitize_slug(string.lowercase(string.trim(agent_name)))
   let chosen = case choose_name(ledger, repo.root, Some(base_name)) {
@@ -382,7 +383,7 @@ pub fn create_for_agent(
     ledger,
     providers,
     followers,
-    origin_cwd,
+    origin_dir,
     Some(chosen),
     None,
     None,

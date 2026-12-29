@@ -8,12 +8,17 @@ import asyncio
 import contextlib
 import json
 import os
+import platform
+import re
+import shutil
 import stat
 import sys
 import tempfile
 from collections.abc import AsyncGenerator, Collection
 from pathlib import Path
 
+import albedo_bridge
+import albedo_link
 import albedo_ssh
 from albedo_layout import ROOT
 
@@ -63,6 +68,33 @@ async def _reap(child: asyncio.subprocess.Process) -> None:
         await child.wait()
 
 
+def _run_dir(value: object) -> Path:
+    if not isinstance(value, str) or not value.startswith("/"):
+        raise ValueError("expected an absolute kernel run directory")
+    directory = Path(value)
+    root = Path.home() / albedo_ssh.STAGED_DIR / "run"
+    if (
+        directory.parent != root
+        or not re.fullmatch(r"[a-f0-9]{16}", directory.name)
+        or directory.is_symlink()
+    ):
+        raise ValueError("invalid kernel run directory")
+    return directory
+
+
+def _snapshot(original: str) -> Path:
+    path = Path(original)
+    _run_dir(str(path.parent.parent))
+    if (
+        not re.fullmatch(r"[a-f0-9]{64}\.state", path.name)
+        or path.parent.name != "namespace.state.originals"
+        or path.parent.is_symlink()
+        or path.is_symlink()
+    ):
+        raise ValueError("invalid kernel snapshot")
+    return path
+
+
 class _Visit:
     def __init__(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -105,13 +137,44 @@ class _Visit:
                 await asyncio.to_thread(staging.unlink, missing_ok=True)
         self.reply(ok=True)
 
-    async def kernel(self, cwd: Path, modules: list[str], name: str) -> None:
+    async def helper(self, script: str, body: object) -> None:
         child = await asyncio.create_subprocess_exec(
             sys.executable,
             "-E",
             "-u",
-            str(ROOT / "albedo_kernel.py"),
-            json.dumps(modules),
+            str(ROOT / script),
+            "-",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        try:
+            data, _ = await child.communicate(albedo_link.encode(body) + b"\n")
+            if child.returncode:
+                raise ValueError("kernel helper failed")
+            self.reply(ok=True)
+            self.writer.write(data)
+            await self.writer.drain()
+        finally:
+            await _reap(child)
+
+    async def kernel(self, cwd: Path, modules: list[str], name: str) -> None:
+        await self.stream(cwd, name, "albedo_kernel.py", json.dumps(modules))
+
+    async def stream(
+        self,
+        cwd: Path,
+        name: str,
+        script: str,
+        argument: str,
+        *,
+        bridge: list[object] | None = None,
+    ) -> None:
+        child = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-E",
+            "-u",
+            str(ROOT / script),
+            argument,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             cwd=cwd,
@@ -120,7 +183,24 @@ class _Visit:
         try:
             if child.stdin is None or child.stdout is None:
                 raise RuntimeError("kernel pipes missing")
+            first = b""
+            if bridge is not None:
+                for frame in bridge:
+                    albedo_link.write_frame(
+                        child.stdin.write, albedo_link.encode(frame)
+                    )
+                # A failed attach must report GONE rather than a dropped connection.
+                async with asyncio.timeout(albedo_bridge.START_TIMEOUT + 5):
+                    first = await child.stdout.read(CHUNK)
+                    if not first:
+                        self.reply(
+                            ok=False,
+                            code=await child.wait(),
+                            error="kernel bridge exited",
+                        )
+                        return
             self.reply(ok=True, cwd=str(cwd))
+            self.writer.write(first)
             async with asyncio.TaskGroup() as group:
                 outgoing = group.create_task(_copy(self.reader, child.stdin))
                 incoming = group.create_task(_copy(child.stdout, self.writer))
@@ -151,19 +231,80 @@ class VisitHost:
             raise ValueError("outside the shared workspace")
         return resolved
 
-    def _modules(self, request: dict[str, object]) -> list[str]:
-        if request.get("bundle") != self.bundle:
+    def _modules(
+        self, bundle: object, names: object, *, visiting: bool = False
+    ) -> list[str]:
+        if bundle != self.bundle:
             raise ValueError("incompatible kernel bundle")
-        names = request.get("modules")
         if not isinstance(names, list) or not all(
-            isinstance(n, str) and n in self.modules for n in names
+            isinstance(n, str)
+            and n in self.modules
+            and not (visiting and n == "remote")
+            for n in names
         ):
             raise ValueError("kernel module unavailable")
         return names
 
+    async def _bridge(self, visit: _Visit, body: object, bundle: object) -> None:
+        match body:
+            case [
+                {"bridge": {"argv": ["start", run, str(encoded)], "cwd": cwd}},
+                attach,
+            ]:
+                directory = await asyncio.to_thread(self._path, cwd)
+                modules = self._modules(bundle, json.loads(encoded))
+                argv = ["start", str(_run_dir(run)), json.dumps(modules)]
+            case [{"bridge": {"argv": ["attach", run]}}, attach]:
+                directory = self.workspace
+                argv = ["attach", str(_run_dir(run))]
+            case _:
+                raise ValueError("invalid kernel bridge request")
+        try:
+            await visit.stream(
+                directory,
+                self.name,
+                "albedo_bridge.py",
+                "--frame",
+                bridge=[{"bridge": {"argv": argv}}, attach],
+            )
+        except FileNotFoundError, NotADirectoryError:
+            visit.reply(
+                ok=False, code=albedo_bridge.NO_FOLDER, error="missing workspace"
+            )
+
+    async def _session(self, visit: _Visit, action: object, body: object) -> None:
+        match action, body:
+            case "probe", _:
+                visit.reply(
+                    ok=True,
+                    home=str(Path.home()),
+                    os=platform.system(),
+                    arch=platform.machine(),
+                    cpus=os.cpu_count() or 1,
+                )
+            case "remove", _:
+                await asyncio.to_thread(shutil.rmtree, _run_dir(body))
+                visit.reply(ok=True)
+            case "snapshot", str(original):
+                path = await asyncio.to_thread(_snapshot, original)
+                await visit.read(path, None)
+            case "gather", {"route": ("exists" | "project") as route, "dir": directory}:
+                cwd = await asyncio.to_thread(self._path, directory)
+                await visit.helper(
+                    "albedo_gather.py",
+                    {"route": route, "dir": str(cwd), "workspace": str(self.workspace)},
+                )
+            case "signal", {"targets": list()} if "discover" not in body:
+                await visit.helper("albedo_signal.py", body)
+            case _:
+                raise ValueError("unknown session request")
+
     async def _handle(self, visit: _Visit) -> None:
         async with asyncio.timeout(10):
-            request = json.loads(await visit.reader.readuntil(b"\n"))
+            header = await visit.reader.readuntil(b"\n")
+        if len(header) > CHUNK:
+            raise ValueError("oversized visit header")
+        request = json.loads(header)
         if not isinstance(request, dict) or type(request.get("version")) is not int:
             raise ValueError("invalid visit header")
         if request["version"] != 1:
@@ -176,7 +317,18 @@ class VisitHost:
                 if cwd is None
                 else await asyncio.to_thread(self._path, cwd)
             )
-            await visit.kernel(directory, self._modules(request), self.name)
+            modules = self._modules(
+                request.get("bundle"), request.get("modules"), visiting=True
+            )
+            await visit.kernel(directory, modules, self.name)
+            return
+        if op == "session":
+            action, body = request.get("action"), request.get("body")
+            if action == "bridge":
+                await self._bridge(visit, body, request.get("bundle"))
+            else:
+                async with asyncio.timeout(120):
+                    await self._session(visit, action, body)
             return
         path = await asyncio.to_thread(self._path, request.get("path"))
         async with asyncio.timeout(120):

@@ -29,6 +29,7 @@ from albedo_api import (
 from albedo_prompt_values import PromptLike, normalize
 from albedo_worktree import Worktree
 from albedo_worktree import decode as _worktree
+lazy from albedo_plugins import remote_iroh
 
 
 @dataclass
@@ -186,6 +187,7 @@ class Agent:
         deliverable: str | None = None,
         evidence_bar: str | None = None,
         falsifier: str | None = None,
+        cwd: str | Path | None = None,
         verifier: str | None = None,
         cyber_access: str | None = None,
         worktree: Worktree | bool = False,
@@ -224,6 +226,8 @@ class Agent:
             verifier=checked_verifier,
         )
         payload: dict[str, object] = {"task": brief, "name": name, **selection}
+        if cwd is not None:
+            payload["cwd"] = _directory(cwd)
         if checked_effort is not None:
             payload["effort"] = checked_effort.strip().lower()
         if checked_tier is not None:
@@ -493,9 +497,17 @@ def _worktree_arg(worktree: object) -> str | bool | None:
     )
 
 
-def _directory(cwd: str | None) -> str:
-    """A cwd filter as sessions store it: absolute, or "" for every directory."""
-    return str(Path(cwd).expanduser().resolve()) if cwd else ""
+def _directory(cwd: str | Path | None) -> str:
+    """Use the spelling the daemon stores, never resolve a remote path here."""
+    if cwd is None or cwd == "":
+        return ""
+    if not isinstance(cwd, (str, Path)):
+        raise TypeError(
+            "cwd must be a path, not a kernel. Use rem.workspace for its location"
+        )
+    if isinstance(cwd, str) and (target := remote_iroh.workspace(cwd)):
+        return target
+    return str(Path(cwd).expanduser().resolve())
 
 
 async def _processes(
@@ -601,7 +613,7 @@ class Agents:
         *,
         prompts: PromptLike | None = None,
         assistant_name: str | None = None,
-        cwd: str | None = None,
+        cwd: str | Path | None = None,
         role: str | None = None,
         worktree: Worktree | bool = False,
         effort: str | None = None,

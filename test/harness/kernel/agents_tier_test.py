@@ -15,6 +15,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python"))
 from albedo_plugins import agents
+from albedo_plugins.remote_errors import RemoteError
 
 ME = {"id": "me", "name": "me", "depth": 0}
 
@@ -62,6 +63,27 @@ def test_a_tier_is_sent_only_when_it_is_named() -> None:
     sent = [arguments for _, arguments in host.asked]
     assert not any("tier" in arguments for arguments in sent[:3])
     assert [arguments["tier"] for arguments in sent[3:]] == ["fast"] * 3
+
+
+def test_spawn_and_start_pin_the_same_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ALBEDO_HOME", str(tmp_path))
+    peer = tmp_path / "iroh/peers/box"
+    peer.mkdir(parents=True, mode=0o700)
+    (peer / "id").write_text("a" * 64)
+    with answering() as host:
+        asyncio.run(
+            agents.agents.self.spawn("t", name="c", model="p/m", cwd="box:/work")
+        )
+        asyncio.run(agents.agents.start("t", "peer", "p/m", cwd="iroh://box/work"))
+        asyncio.run(agents.agents.start("t", "ssh", "p/m", cwd="ssh://box/work"))
+        with pytest.raises(RemoteError, match="no paired machine"):
+            asyncio.run(
+                agents.agents.start("t", "gone", "p/m", cwd="iroh://unknown/work")
+            )
+    pinned = "iroh://" + "a" * 64 + "/work"
+    assert [args["cwd"] for _, args in host.asked] == [pinned, pinned, "box:/work"]
 
 
 def test_models_lists_tiers_on_request() -> None:

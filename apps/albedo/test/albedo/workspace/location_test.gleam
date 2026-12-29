@@ -38,6 +38,18 @@ pub fn remote_spellings_parse_to_their_canonical_key_test() -> Nil {
   Nil
 }
 
+pub fn mesh_workspace_keeps_its_transport_and_pinned_machine_test() -> Nil {
+  let target = "iroh://" <> string.repeat("ab", 32)
+  let assert Ok(parsed) = location.parse(target <> "/a/../b c")
+  assert parsed == Remote(None, target, "/b c")
+  assert location.ssh_target(parsed) == Ok(target)
+  assert location.to_string(parsed) == target <> "/b c"
+  assert location.label(parsed, fn(_) { panic as "queried SSH for a mesh label" })
+    == Some(target)
+  let assert Error(_) = location.parse(target)
+  Nil
+}
+
 pub fn local_paths_are_kept_verbatim_test() -> Nil {
   use path <- albedo_property.run(
     200,
@@ -88,6 +100,7 @@ pub fn unusable_locations_are_refused_test() -> Nil {
   list.each(
     [
       "", "h:proj", "h:", "h:~/proj", "-oProxyCommand=touch:/tmp", "-l@h:/srv",
+      "iroh://alias/path", "iroh://user@host/path", "ssh://box/path",
       "relative/path", "dir/with:colon", "[zz]:/srv", "[::1]/srv", "us er@h:/x",
     ],
     fn(text) {

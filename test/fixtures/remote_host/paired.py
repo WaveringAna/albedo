@@ -46,6 +46,7 @@ async def paired(home: Path, workspace: Path) -> AsyncGenerator[Peer]:
     peer = Peer()
     directory = home / "iroh/peers/box"
     directory.mkdir(mode=0o700, parents=True)
+    (directory / "id").write_text("a" * 64 + "\n")
     visit = directory / "visit.sock"
     bridge = os.environ.get("ALBEDO_TEST_KERNEL_LINK")
     host = home / "host.sock" if bridge else visit

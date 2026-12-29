@@ -47,6 +47,7 @@ import albedo_layout
 lazy import albedo_bundle
 lazy import albedo_uv
 lazy from albedo_shell import sh
+lazy from mesh import kernel as mesh_kernel
 
 albedo_layout.add_import_roots(albedo_layout.RUNTIME_ROOTS)
 
@@ -234,6 +235,8 @@ def commands(
     """Build the host's commands without contacting it. With the `bundle` and
     `executable` a probe prepared, its helpers run there; without them, the
     read-only recovery commands run a helper already staged."""
+    if target.startswith("iroh://"):
+        return mesh_kernel.commands(target)
 
     def launch(script: str, *args: str) -> str:
         if bundle is not None and executable is not None:
@@ -875,6 +878,8 @@ def probe(
     *,
     remote_cwd: str | None = None,
 ) -> dict[str, object]:
+    if target.startswith("iroh://"):
+        return mesh_kernel.probe(target)
     control, persist = multiplexing(target)
     answer: dict[str, object] = {
         "host": target,
@@ -1009,7 +1014,7 @@ def announce(step: str) -> None:
 
 
 def fetch_snapshot(target: str, source: str, archive: str, digest: str) -> None:
-    """Copy the original from an SSH kernel before retiring its run directory."""
+    """Copy the original from a remote kernel before retiring its run directory."""
     if re.fullmatch(r"[0-9a-f]{64}", digest) is None:
         raise ValueError("invalid snapshot digest")
     original = str(Path(source + ".originals") / (digest + ".state"))
@@ -1017,14 +1022,17 @@ def fetch_snapshot(target: str, source: str, archive: str, digest: str) -> None:
     fd, temporary = tempfile.mkstemp(dir=archive, prefix=".copy-")
     try:
         with os.fdopen(fd, "w+b") as out:
-            subprocess.run(  # noqa: S603 -- vetted ssh argv list
-                [*base(target), target, sh(t"cat < {original}")],
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                check=True,
-                timeout=STAGE_TIMEOUT,
-                env=env(target),
-            )
+            if target.startswith("iroh://"):
+                mesh_kernel.snapshot(target, original, out)
+            else:
+                subprocess.run(  # noqa: S603 -- vetted ssh argv list
+                    [*base(target), target, sh(t"cat < {original}")],
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    check=True,
+                    timeout=STAGE_TIMEOUT,
+                    env=env(target),
+                )
             out.seek(0)
             if hashlib.file_digest(out, "sha256").hexdigest() != digest:
                 raise ValueError("incomplete or changed remote snapshot")
@@ -1035,6 +1043,12 @@ def fetch_snapshot(target: str, source: str, archive: str, digest: str) -> None:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 4 and argv[1] == "mesh":
+        try:
+            mesh_kernel.run(argv[2], argv[3])
+        except (OSError, ValueError, EOFError) as error:
+            sys.exit(f"paired kernel: {error}")
+        return 0
     if len(argv) == 6 and argv[1] == "fetch-snapshot":
         fetch_snapshot(argv[2], argv[3], argv[4], argv[5])
         return 0

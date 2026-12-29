@@ -353,6 +353,21 @@ pub fn an_agent_worktree_makes_a_plain_folder_a_repository_test() -> Nil {
   let missing = contract.join_path(scratch("no-folder"), "missing")
   let assert Error(_) = make(missing, "gone")
   assert !contract.is_dir(missing)
+
+  let local =
+    contract.Provider(..git.provider(), detect: fn(_, _) {
+      panic as "probed a remote workspace on the daemon"
+    })
+  let assert Error(_) =
+    worktree.create_for_agent(
+      ledger,
+      [local],
+      [],
+      "box:/work",
+      "remote",
+      "tester",
+    )
+  Nil
 }
 
 pub fn an_agent_worktree_accepts_a_free_form_peer_name_test() -> Nil {

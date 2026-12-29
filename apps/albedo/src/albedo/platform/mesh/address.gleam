@@ -2,7 +2,7 @@
 //// connection routes can change without retargeting a queued letter.
 
 import albedo/platform/mesh/control
-import gleam/bit_array
+import albedo_sdk/location
 import gleam/bool
 import gleam/dynamic/decode
 import gleam/json
@@ -11,11 +11,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-pub fn endpoint(id: String) -> Bool {
-  string.code_unit_size(id) == 64
-  && string.lowercase(id) == id
-  && result.is_ok(bit_array.base16_decode(id))
-}
+pub const endpoint = location.mesh_endpoint
 
 pub fn qualify(id: String, session: String) -> String {
   id <> "~" <> session

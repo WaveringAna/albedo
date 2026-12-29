@@ -1,8 +1,8 @@
 # Workspaces
 
 A session workspace identifies the directory where its work runs. The daemon
-represents it as a local path or an SSH location. [Worktrees](worktrees.md) are
-separate checkouts that can supply a workspace.
+represents it as a local path, an SSH location or a paired machine and path.
+[Worktrees](worktrees.md) are separate checkouts that can supply a workspace.
 
 ## Locations
 
@@ -14,6 +14,14 @@ every check that reads a disk or a host is core's
 locations of the form `[user@]host:/absolute/path`. Bracketed IPv6 addresses are
 supported. Remote paths are normalized lexically, which does not resolve
 filesystem links. User and host names must begin with a letter or digit.
+
+A paired kernel uses `iroh://<machine-id>/absolute/path` with a 64-digit
+lowercase hex ID. [Agent creation](agent-sessions.md#remote-workspaces) resolves
+names before storing that location. The kernel driver uses the same probe,
+bridge and cleanup commands as SSH. On a paired target
+[`mesh/kernel.py`](../python/runtime/services/mesh/kernel.py) opens a stream on
+the controller's kernel service. The receiving daemon checks the workspace,
+bundle and modules. A failed mesh connection never falls back to SSH.
 
 `locations.workspace` validates an existing local directory when a session is
 created or moved. It resolves remote `~` through SSH, but accepts an absolute
@@ -49,8 +57,8 @@ The [move driver](../apps/albedo/src/albedo/records/transfer/moves.gleam) stores
 `iroh://<id>/absolute/path` so retries, completion and
 [forwarded mail](../apps/albedo/src/albedo/records/transfer/forwarding.gleam)
 keep addressing that machine after a restart or alias change. Losing mesh access
-does not switch a stored move to SSH. These forms apply to moves between
-daemons, not remote workspace checks.
+does not switch a stored move to SSH. The move driver resolves names
+independently of the agent binding.
 
 On the mesh, `relays.connect` starts the
 [relay](../python/albedo_transfer_relay.py) on the source. It dials the target

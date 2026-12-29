@@ -35,6 +35,18 @@ Use these controls and limits to monitor and coordinate active agents:
   `subagents.maxOpenChildren`. Each accepts a limit from 1 to 1000, or `-1` for
   no cap. When a child finishes and closes, their transcript and files remain.
 
+### Run an agent on another computer
+
+Ask for a child or peer in a remote folder, for example:
+
+> Start a child in `box:/srv/build` to run the tests. Keep reviewing here.
+
+The child gets its own [kernel](remote-kernels.md) there. Its parent can close
+its connection without stopping the child. They share files in that folder, not
+Python variables or jobs. The conversation, model account and mail stay on the
+computer that started the child. Worktrees and verifier commands require a local
+workspace.
+
 ## Pick up recent work
 
 Run `/recent-work` when you want to know what is in flight. In an empty chat you

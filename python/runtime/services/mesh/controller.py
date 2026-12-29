@@ -138,8 +138,8 @@ class Controller:
         stream, _ = await self._open(self.book.lookup(identity), "raft")
         return stream
 
-    async def _proxy(self, peer: Peer, source: Stream) -> None:
-        stream, response = await self._open(peer, "api")
+    async def _proxy(self, peer: Peer, source: Stream, service: str) -> None:
+        stream, response = await self._open(peer, service)
         self._track(peer.id, stream[1])
         try:
             send(source[1], {"ok": True, "home": response.get("home")})
@@ -339,10 +339,11 @@ class Controller:
         async with asyncio.timeout(10):
             request = await receive(reader, limit=DOCUMENT)
         if request.get("op") == "dial":
-            if request.get("service") != "api":
+            service = request.get("service")
+            if not isinstance(service, str) or service not in ("api", "kernel"):
                 raise ValueError("unknown mesh service")
             peer = self.book.lookup(request.get("name"))
-            await self._proxy(peer, (reader, writer))
+            await self._proxy(peer, (reader, writer), service)
             return
         if request.get("op") == "agents":
             response = await agent_directory.find(self.home, self.book, request)

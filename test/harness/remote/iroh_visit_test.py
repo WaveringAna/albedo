@@ -13,7 +13,7 @@ from fixtures.remote_host.paired import helper, identity
 
 
 async def request(
-    socket: Path, body: bytes = b"", **values: object
+    socket: Path, body: bytes = b"", /, **values: object
 ) -> dict[str, object]:
     reader, writer = await asyncio.open_unix_connection(socket)
     try:
@@ -40,6 +40,13 @@ def test_reject_unavailable_kernel_and_interrupted_write(tmp_path: Path) -> None
                 socket, op="kernel", modules=["unknown"], bundle=host.bundle
             )
             assert refused == {"ok": False, "error": "kernel module unavailable"}
+            for action, body in [
+                ("remove", str(tmp_path)),
+                ("gather", {"route": "run", "root": str(tmp_path)}),
+                ("gather", {"route": "project", "dir": str(tmp_path.parent)}),
+            ]:
+                denied = await request(socket, op="session", action=action, body=body)
+                assert denied["ok"] is False
             short = await request(
                 socket, b"truncated", op="write", path=str(dest), size=50000
             )

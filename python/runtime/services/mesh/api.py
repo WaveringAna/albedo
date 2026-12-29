@@ -92,7 +92,10 @@ async def forward(home: Path, stream: Stream, peer: str) -> None:
     await bridge(reader, writer, remote, out)
 
 
-def _line(client: socket.socket) -> None:
+def dial(client: socket.socket, home: Path, machine: str, service: str) -> None:
+    client.connect(str(home / "mesh/control.sock"))
+    command = {"op": "dial", "name": machine, "service": service}
+    client.sendall(json.dumps(command).encode() + b"\n")
     raw = bytearray()
     while len(raw) < LIMIT:
         chunk = client.recv(1024)
@@ -179,10 +182,7 @@ def _request(
     with client:
         client.settimeout(timeout)
         if machine is not None:
-            client.connect(str(home / "mesh/control.sock"))
-            command = {"op": "dial", "name": machine, "service": "api"}
-            client.sendall(json.dumps(command).encode() + b"\n")
-            _line(client)
+            dial(client, home, machine, "api")
         method = "POST" if data else "GET"
         content = (
             f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n"

@@ -1,15 +1,17 @@
 //// Where a session works: a directory on the daemon's own machine, or one on
-//// another host reached over ssh. robot-docs/workspaces.md has the forms.
+//// another host reached over ssh or the mesh. See robot-docs/workspaces.md.
 ////
 //// A local location is a plain path, stored exactly as workspaces always
-//// were. A remote one is `[user@]host:/abs/path`; its path must be absolute,
-//// so one remote directory never gets two keys.
+//// were. Remote locations are `[user@]host:/abs/path` over ssh or
+//// `iroh://machine-id/abs/path` on the mesh. A stored location uses the
+//// machine id, never an alias that could name another machine later.
 ////
 //// This module is the value and its spelling, and reads nothing. Checking a
 //// workspace exists, resolving a remote `~`, and asking ssh config which user
 //// it picks for a host are the host's (core's `locations`, and the `hosts`
 //// capability it builds).
 
+import gleam/bit_array
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -32,8 +34,33 @@ pub fn parse(text: String) -> Result(Location, String) {
   case text {
     "" -> Error("workspace is empty")
     "/" <> _ | "~" <> _ -> Ok(Local(text))
+    "iroh://" <> rest -> {
+      let invalid = "expected iroh://machine-id/absolute/path"
+      use #(id, path) <- result.try(
+        string.split_once(rest, "/") |> result.replace_error(invalid),
+      )
+      case mesh_endpoint(id) {
+        True -> Ok(Remote(None, "iroh://" <> id, normalise_absolute_path(path)))
+        False -> Error(invalid)
+      }
+    }
+    "ssh://" <> _ -> Error("expected [user@]host:/absolute/path")
     _ -> remote(text)
   }
+}
+
+pub fn require_local(text: String, feature: String) -> Result(Nil, String) {
+  use at <- result.try(parse(text))
+  case at {
+    Local(_) -> Ok(Nil)
+    Remote(..) -> Error(feature <> " require a local workspace")
+  }
+}
+
+pub fn mesh_endpoint(id: String) -> Bool {
+  string.code_unit_size(id) == 64
+  && string.lowercase(id) == id
+  && result.is_ok(bit_array.base16_decode(id))
 }
 
 fn remote(text: String) -> Result(Location, String) {
@@ -126,7 +153,7 @@ pub fn normalise_absolute_path(path: String) -> String {
   "/" <> string.join(list.reverse(parts), "/")
 }
 
-/// The ssh target for a remote location, `[user@]host` (an IPv6 host bare).
+/// The connection target: `[user@]host` (IPv6 bare) or `iroh://machine-id`.
 pub fn ssh_target(location: Location) -> Result(String, Nil) {
   case location {
     Local(_) -> Error(Nil)
@@ -139,6 +166,7 @@ pub fn ssh_target(location: Location) -> Result(String, Nil) {
 pub fn to_string(location: Location) -> String {
   case location {
     Local(path) -> path
+    Remote(None, "iroh://" <> id, path) -> "iroh://" <> id <> path
     Remote(user, host, path) -> {
       let host = case string.contains(host, ":") {
         True -> "[" <> host <> "]"

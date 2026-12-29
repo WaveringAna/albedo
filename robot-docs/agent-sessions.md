@@ -31,6 +31,21 @@ The coordinator checks it in the caller's process before the registry creates
 anything, because reading a provider's tiers can wait on its endpoint.
 `agents.models(tiers=True)` lists the models that offer tiers.
 
+### Remote workspaces
+
+`agents.self.spawn` and `agents.start` accept a path as `cwd`. To start in the
+same folder as a visit, pass `cwd=rem.workspace` after
+`rem = await remote.connect("box")`. An omitted location inherits the caller's
+workspace. `cwd="box:/srv/app"` prefers a paired machine over SSH.
+`iroh://box/srv/app` requires a pair. `ssh://user@box/srv/app` forces SSH. Use
+an SSH config alias for a custom port.
+
+The binding sends the [workspace](workspaces.md#locations), not a reference to
+the visiting kernel. A paired visit pins the machine ID at connection time. The
+child opens its own stream over the mesh, so either kernel can stop without
+closing the other. A closed or degraded visit cannot supply a workspace. Remote
+workspaces reject worktrees and verifier commands.
+
 ## Prompt values
 
 Pass literal instructions or a `PromptSet` via `prompts=`. `PromptSet` values

@@ -16,9 +16,44 @@ from pathlib import Path
 
 import albedo_ssh
 from albedo_plugins.remote_errors import RemoteError, RemoteTimeout
+from mesh.membership import key
 
 SCHEME = "iroh://"
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
+
+
+def parse_target(arg: str) -> dict[str, str | None]:
+    """Keep the scheme and authority for SSH and iroh, without the path.
+    In the scp form a colon not followed by a path stays in the host."""
+    if arg.startswith(("ssh://", SCHEME)):
+        scheme, rest = arg.split("://", 1)
+        authority, slash, path = rest.partition("/")
+        return {
+            "host": f"{scheme}://{authority}",
+            "remote_cwd": f"/{path}" if slash else None,
+        }
+    head, separator, tail = arg.partition(":/")
+    remote_cwd = "/" + tail if separator and "/" not in head else None
+    return {"host": arg if remote_cwd is None else head, "remote_cwd": remote_cwd}
+
+
+def workspace(value: str) -> str | None:
+    """Resolve a machine name once. Persist the identity, not its current alias."""
+    target = parse_target(value)
+    host = str(target["host"])
+    path = target["remote_cwd"]
+    if not path:
+        if host.startswith((SCHEME, "ssh://")):
+            raise RemoteError("a remote workspace needs an absolute path")
+        return None
+    if host.startswith(SCHEME) and re.fullmatch(r"[0-9a-f]{64}", host[len(SCHEME) :]):
+        return value
+    if peer := route(host):
+        return f"{SCHEME}{endpoint(peer)}{path}"
+    host = host.removeprefix("ssh://")
+    if ":" in host and not host.endswith("]"):
+        raise RemoteError("use an SSH config alias for a custom port")
+    return f"{host}:{path}"
 
 
 def route(host: str) -> str | None:
@@ -46,6 +81,13 @@ def route(host: str) -> str | None:
     ):
         raise RemoteError(f"expected a private peer directory for {name!r}")
     return str(peer / "visit.sock")
+
+
+def endpoint(route: str) -> str:
+    try:
+        return key(Path(route).with_name("id").read_text().strip())
+    except (OSError, ValueError) as error:
+        raise RemoteError(f"cannot identify paired machine: {error}") from error
 
 
 @asynccontextmanager

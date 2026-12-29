@@ -1384,8 +1384,8 @@ fn create_child(
   )
   use resolved_cwd <- result.try(case string.trim(cwd) {
     "" -> Ok("")
-    given ->
-      locations.workspace(given)
+    _ ->
+      locations.workspace(cwd)
       |> result.map(location.to_string)
       |> result.map_error(fn(failure) { failure.detail })
   })

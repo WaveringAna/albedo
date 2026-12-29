@@ -4,9 +4,11 @@
 # extensions/<name>/e2e/ and its shared composition scenarios below.
 
 [extension_composition]
+agents = ["mesh_child_test.py"]
 checklist = ["checklist_test.py"]
 links = ["links_test.py"]
 persistent_agent = ["persistent_agent_test.py"]
+remote = ["mesh_child_test.py"]
 worktrees = ["worktrees_test.py"]
 
 [areas]
@@ -692,6 +694,7 @@ worktrees = ["worktrees_test.py"]
 "extensions/memory/src/albedo_ext_memory/**" = ["links_test.py"]
 "extensions/agents/src/albedo_ext_agents/**" = ["worktrees_test.py"]
 "python/bindings/session/albedo_plugins/agents.py" = [
+  "mesh_child_test.py",
   "python_test.py",
   "prompt_test.py",
   "worktrees_test.py",

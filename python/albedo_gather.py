@@ -66,6 +66,7 @@ class RunRequest(TypedDict, closed=True):
 class DirectoryRequest(TypedDict, closed=True):
     route: Literal["repo", "list", "preview", "project", "exists"]
     dir: str
+    workspace: NotRequired[str]
     files: NotRequired[bool]
     plans: NotRequired[dict[str, list[WireCommand]]]
     tracked: NotRequired[dict[str, Tracked]]
@@ -232,15 +233,19 @@ def _collect_skill_files(directory: str, picked: list[str]) -> None:
                     picked.append(os.path.relpath(path, directory))
 
 
-def project(directory: str) -> dict[str, str]:
+def project(directory: str, workspace: str | None = None) -> dict[str, str]:
     """Project instruction files and skills, relative to `directory`."""
     picked = _collect_instruction_files(directory)
     _collect_skill_files(directory, picked)
     files: dict[str, str] = {}
     budget = PROJECT_BYTES
     for relative in picked:
+        path = Path(child(directory, relative))
         try:
-            with Path(child(directory, relative)).open("rb") as handle:
+            source = path if workspace is None else path.resolve(strict=True)
+            if workspace is not None and not source.is_relative_to(workspace):
+                continue
+            with source.open("rb") as handle:
                 data = handle.read(min(FILE_BYTES, budget))
         except OSError:
             continue
@@ -423,7 +428,7 @@ def gather(request: Request) -> dict[str, object]:
     if not snapshot["directory"] or route == "exists":
         return snapshot
     if route == "project":
-        snapshot["files"] = project(directory)
+        snapshot["files"] = project(directory, request.get("workspace"))
         return snapshot
     exists: list[str] = []
     listed = {directory: entries(directory)}
