@@ -721,7 +721,8 @@ class _Saving:
                 )
             return
         if self.total + len(blob) > STATE_MAX:
-            self.skipped.append(_failure(name, "saved state is full"))
+            if not replayed:
+                self.skipped.append(_failure(name, "saved state is full"))
             return
         self.payload[name] = blob
         self.total += len(blob)

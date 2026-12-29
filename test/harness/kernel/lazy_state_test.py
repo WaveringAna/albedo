@@ -160,6 +160,24 @@ def test_untouched_bytes_survive_repeated_replacement_without_decoding(
     assert len(namespace["cold"]) == 1024 * 1024
 
 
+def test_full_snapshot_keeps_helpers_by_source(tmp_path: Path) -> None:
+    snap = Snapshot(tmp_path)
+    definitions = {"helper": "def helper(): return 42"}
+    namespace = {"__name__": "__main__", "scratch": 1}
+    execute(namespace, definitions["helper"])
+    with patch.object(state, "STATE_MAX", 0):
+        saved = snap.save(namespace, definitions)
+        restored, definitions, report = snap.load()
+        assert restored["helper"]() == 42
+        assert "scratch" not in restored
+        assert (
+            saved["skipped"]
+            == report["skipped"]
+            == [{"name": "scratch", "reason": "saved state is full"}]
+        )
+        assert snap.save(restored, definitions)["skipped"] == []
+
+
 def test_saving_a_replayed_function_keeps_its_cold_global_lazy(tmp_path: Path) -> None:
     snap = Snapshot(tmp_path)
     definitions = {"read_cold": "def read_cold():\n    return cold"}

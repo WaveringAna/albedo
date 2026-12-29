@@ -41,6 +41,10 @@ The report lists saved names, skipped names and reasons, the engine,
 definitions, and up to five large values. These limits apply to the listed
 components, not a promise about the total file size.
 
+When the value budget fills, the kernel can still save a function or class by
+source. It reports the name as skipped only if the source also exceeds a limit.
+If replay fails, the restore report names the failed definition.
+
 ## Restore and trust
 
 [`load_state`](../python/runtime/cells/albedo_state.py) restores path entries,
