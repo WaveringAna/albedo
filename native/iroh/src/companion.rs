@@ -29,6 +29,10 @@ use tokio::{
     time::{self, Instant},
 };
 
+#[path = "local_listener.rs"]
+mod local_listener;
+#[path = "loopback.rs"]
+mod loopback;
 #[path = "upstream.rs"]
 mod upstream;
 use upstream::Daemon;
@@ -241,7 +245,7 @@ pub async fn run() -> Result<()> {
     let options = Options::parse()?;
     let daemon = Arc::new(Daemon::from_env()?);
     let (secret, _lock) = open_identity(&options.state_dir).await?;
-    let endpoint = bind(&secret, &options.relay).await?;
+    let (endpoint, hub) = bind(&secret, &options.relay).await?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut commands = commands();
     let stop = async {
@@ -273,6 +277,7 @@ pub async fn run() -> Result<()> {
     let mut primary = endpoint;
     let mut candidate: Option<Candidate> = None;
     if result.is_ok() {
+        let mut local = local_listener::Listener::bind(hub).await;
         tokio::spawn(
             shared
                 .clone()
@@ -281,9 +286,11 @@ pub async fn run() -> Result<()> {
         loop {
             tokio::select! {
                 () = &mut stop => break,
+                () = local.accept() => (),
                 command = commands.recv() => match command {
                     None => break,
-                                        Some(Command::Retire(stream)) => {
+                    Some(Command::Retire(stream)) => {
+                        local.retire();
                         // The answer may already be gone with its stream.
                         if !shared.retire(&retire, stream) {
                             let daemon = daemon.clone();
@@ -298,6 +305,7 @@ pub async fn run() -> Result<()> {
                     }
                     Some(Command::Commit(tag)) => {
                         if let Some(moved) = candidate.take_if(|moving| moving.tag == tag) {
+                            local.switch(moved.hub).await;
                             close(std::mem::replace(&mut primary, moved.endpoint));
                         }
                     }
@@ -365,6 +373,7 @@ impl Command {
 struct Candidate {
     tag: u64,
     endpoint: Endpoint,
+    hub: Arc<loopback::Hub>,
 }
 
 /// Binds the endpoint for move `tag` on `relay` and reports when it is
@@ -377,10 +386,12 @@ async fn start_move(
     shared: &Shared,
 ) -> Option<Candidate> {
     let bound = match parse_relay(relay) {
-        Ok(relay) => bind(secret, &relay).await.map(|endpoint| (relay, endpoint)),
+        Ok(relay) => bind(secret, &relay)
+            .await
+            .map(|(endpoint, hub)| (relay, endpoint, hub)),
         Err(error) => Err(error),
     };
-    let Ok((relay, endpoint)) = bound else {
+    let Ok((relay, endpoint, hub)) = bound else {
         report(&format!("offline {tag}"));
         return None;
     };
@@ -398,7 +409,7 @@ async fn start_move(
         report(&format!("online {tag}"));
         shared.accept(serving, relay).await;
     });
-    Some(Candidate { tag, endpoint })
+    Some(Candidate { tag, endpoint, hub })
 }
 
 /// Writes one report line for the daemon.
@@ -431,14 +442,17 @@ fn commands() -> tokio::sync::mpsc::UnboundedReceiver<Command> {
     receive
 }
 
-async fn bind(secret: &SecretKey, relay: &RelayUrl) -> Result<Endpoint> {
-    Ok(Endpoint::builder(presets::Minimal)
+async fn bind(secret: &SecretKey, relay: &RelayUrl) -> Result<(Endpoint, Arc<loopback::Hub>)> {
+    let hub = loopback::Hub::new();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .add_custom_transport(hub.clone())
         .secret_key(secret.clone())
         .relay_mode(RelayMode::custom([relay.clone()]))
         .alpns(vec![ALPN.to_vec()])
         .transport_config(transport())
         .bind()
-        .await?)
+        .await?;
+    Ok((endpoint, hub))
 }
 
 #[cfg(test)]

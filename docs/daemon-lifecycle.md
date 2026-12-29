@@ -160,6 +160,10 @@ The daemon starts `albedo-iroh` when you create the first invitation, and it
 also starts the process at daemon startup while pairing stays on. A daemon that
 never pairs starts no such process and contacts no relay.
 
+After the relay is ready, the companion also tries to listen on `127.0.0.1:4319`
+for encrypted iroh traffic from `https://app.albedo.sh`. This port serves no
+HTTP API. A busy port disables the shortcut, not pairing.
+
 Packaged launchers and the checkout launcher select the bundled `albedo-iroh`.
 Set `ALBEDO_IROH_BIN` to use another path. A daemon with no bundled path and no
 override searches its `PATH`.
@@ -188,9 +192,8 @@ stays off. An invitation request may take up to 33 seconds in all, and
 the measurement failed. Because n0 runs these relays and rate-limits them, save
 your own relay if you need higher limits.
 
-The saved choice does not change by itself. A paired app can reach the daemon
-only through the relay it paired with, so a choice that moved after a network
-change or a restart would cut off every paired app. Only clearing the relay
+The saved choice does not change by itself. Remote apps need the saved relay to
+find the daemon after a network change or a restart. Only clearing the relay
 measures again. A home whose `iroh-grants.json` predates the automatic choice
 keeps the US East relay, which its paired apps use, without measuring.
 

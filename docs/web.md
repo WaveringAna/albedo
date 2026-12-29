@@ -291,6 +291,12 @@ browser loads the same web client from a plain static website. It then connects
 to your computer through a relay. The website never talks to your daemon. The
 default web address is `https://app.albedo.sh`.
 
+After pairing, that site also tries a direct connection to Albedo on the same
+computer. The browser may ask for local network access. Allow it to use the
+shortcut. If the browser blocks it or Albedo is on another computer, the app
+uses the relay. Reload after granting access if the app already connected. The
+same pairing and removal rules apply on both paths.
+
 Follow these steps.
 
 1. On your computer, run `albedo pair --name 'work laptop'`. You can also open
@@ -461,18 +467,18 @@ need higher limits, run your own relay and save its address here. Settings and
 `albedo pair config` mark a relay your computer picked with **(automatic)**.
 
 Your computer keeps that relay and does not pick again on its own, even after
-you move to another place. Every paired app finds your computer only through the
-relay it paired with, so an automatic relay change would cut off every paired
-app. If your computer cannot reach any of the public relays when it picks, it
-uses the US East relay and keeps that one, still marked as automatic. To pick
-again, clear the relay field or run `albedo pair config --relay default`.
+you move to another place. Remote apps look for your computer at the saved
+relay. An automatic change could leave them unable to reconnect. If your
+computer cannot reach any of the public relays when it picks, it uses the US
+East relay and keeps that one, still marked as automatic. To pick again, clear
+the relay field or run `albedo pair config --relay default`.
 
 #### Moving the relay from a paired browser
 
-Changing the relay disconnects every paired app, and each app needs a new
-invitation after the change. A paired browser that changes the relay in its own
-settings is the exception. It keeps its pairing and moves to the new relay on
-its own.
+Changing the relay disconnects every paired app. A browser that makes the change
+in its own settings keeps its pairing and saves the new relay. Other apps need a
+new invitation to use that relay, even if the browser can still reconnect on the
+same computer.
 
 The move happens in steps, and the settings screen shows each one:
 

@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod coding;
+#[path = "loopback.rs"]
+mod loopback;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 type JsResult<T> = std::result::Result<T, JsValue>;
@@ -88,19 +90,65 @@ pub async fn pair(
             name,
         },
     };
-    let (endpoint, _) = establish(host, hello, sign).await?;
+    let (endpoint, _) = establish(host, hello, sign, None).await?;
     endpoint.close().await;
     Ok(())
 }
 
 #[wasm_bindgen]
 pub async fn connect(host: String, signer: String, sign: Function) -> JsResult<IrohClient> {
+    reconnect(host, signer, sign, None).await
+}
+
+#[wasm_bindgen]
+pub struct LocalSocket(loopback::Link);
+
+#[wasm_bindgen]
+impl LocalSocket {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self(loopback::Hub::new().attach())
+    }
+
+    pub fn receive(&self, data: Uint8Array) {
+        if data.length() as usize <= loopback::MAX_PACKET {
+            self.0.receive(&data.to_vec());
+        }
+    }
+
+    pub async fn next(&self) -> Option<Uint8Array> {
+        self.0
+            .next()
+            .await
+            .map(|data| Uint8Array::from(data.as_slice()))
+    }
+
+    pub fn close(&self) {
+        self.0.detach();
+    }
+
+    pub async fn connect(
+        &self,
+        host: String,
+        signer: String,
+        sign: Function,
+    ) -> JsResult<IrohClient> {
+        reconnect(host, signer, sign, Some(&self.0)).await
+    }
+}
+
+async fn reconnect(
+    host: String,
+    signer: String,
+    sign: Function,
+    local: Option<&loopback::Link>,
+) -> JsResult<IrohClient> {
     let host = pairing::read_host(&host).map_err(|_| invalid_pairing())?;
     let hello = Hello {
         signer: signer_key(&signer)?,
         purpose: Purpose::Connect,
     };
-    let (endpoint, connection) = establish(host, hello, sign).await?;
+    let (endpoint, connection) = establish(host, hello, sign, local).await?;
     Ok(IrohClient {
         endpoint,
         connection,
@@ -132,16 +180,31 @@ async fn sign_proof(sign: Function, message: &[u8]) -> JsResult<Signature> {
     Ok(Signature::from_bytes(&signature))
 }
 
-async fn establish(host: Host, hello: Hello, sign: Function) -> JsResult<(Endpoint, Connection)> {
-    let relay = host.relay;
+async fn establish(
+    host: Host,
+    hello: Hello,
+    sign: Function,
+    local: Option<&loopback::Link>,
+) -> JsResult<(Endpoint, Connection)> {
     let redeeming = matches!(&hello.purpose, Purpose::Pair { .. });
-    // iroh generates a new transport key for this endpoint.
-    let endpoint = Endpoint::builder(presets::Minimal)
-        .relay_mode(RelayMode::custom([relay.clone()]))
+    let builder = Endpoint::builder(presets::Minimal);
+    let peer = EndpointAddr::new(host.endpoint_id);
+    let (builder, address, timeout) = match local {
+        Some(link) => (
+            builder.add_custom_transport(link.hub.clone()),
+            peer.with_addrs([iroh::TransportAddr::Custom(link.addr.clone())]),
+            Duration::from_millis(500),
+        ),
+        None => (
+            builder.relay_mode(RelayMode::custom([host.relay.clone()])),
+            peer.with_relay_url(host.relay),
+            CONNECT_TIMEOUT,
+        ),
+    };
+    let endpoint = builder
         .bind()
         .await
         .map_err(|_| transport_error("Could not start the browser's iroh endpoint."))?;
-    let address = EndpointAddr::new(host.endpoint_id).with_relay_url(relay);
     let handshake = async {
         let connection = endpoint.connect(address, ALPN).await.map_err(|failure| {
             if protocol_refused(&failure) {
@@ -176,7 +239,7 @@ async fn establish(host: Host, hello: Hello, sign: Function) -> JsResult<(Endpoi
             .map_err(|_| transport_error("Could not read the browser grant."))?;
         Ok::<_, JsValue>((connection, grant))
     };
-    match time::timeout(CONNECT_TIMEOUT, handshake).await {
+    match time::timeout(timeout, handshake).await {
         Ok(Ok((connection, Grant::Accepted))) => Ok((endpoint, connection)),
         result => {
             endpoint.close().await;

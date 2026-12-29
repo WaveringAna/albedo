@@ -552,13 +552,36 @@ the key and displays daemon data.
 
 ### Paired transport and compression
 
-[`iroh-transport.ts`](../web/src/lib/pairing/iroh-transport.ts) uses the
-WebAssembly bindings for daemon requests and for event and terminal sockets,
-using a separate bidirectional QUIC stream for each exchange. `albedo-iroh`
-serves at most 32 short requests per connection concurrently, queues up to eight
-more unaccepted, and lets further requests wait in the browser until a stream
-finishes. Do not reset a stream for exceeding that budget because the page
-caches a failed artifact file as missing.
+[`iroh-transport.ts`](../web/src/lib/pairing/iroh-transport.ts) uses the saved
+relay for invitation redemption, explicit relay proofs and unresolved moves. For
+ordinary reconnects, the hosted app tries
+[loopback](../web/src/lib/pairing/loopback.ts). If the attempt fails, the
+WebAssembly client connects through the relay. A denied grant or invalid key
+stops the attempt instead. Only connection setup falls back, never an API call.
+
+The static build permits `ws://127.0.0.1:4319/iroh` in `connect-src`. Only
+`https://app.albedo.sh` tries that address, with a 750 ms deadline. The
+[companion listener](../native/iroh/src/local_listener.rs) checks the exact Host
+and Origin and binds only on loopback once the primary is ready. A busy port
+leaves pairing available over the relay. A candidate relay gets no local
+connections until commit. At commit the listener closes existing sockets and
+switches to the new primary. Retirement stops new accepts before the last
+response drains.
+
+The [custom transport](../native/iroh/src/loopback.rs) carries one iroh packet
+per binary WebSocket message. The socket never carries plaintext API calls or
+the daemon bearer. A socket address is local to its endpoint, never published.
+The queues hold 128 packets of up to 2 KiB at each socket's output and at the
+endpoint's input. QUIC handles loss. The
+[browser](../native/iroh/src/browser.rs) authenticates the saved endpoint and
+signs the same connection-bound proof as on a relay. Neither the port nor the
+origin establishes a grant.
+
+Each request, event socket or terminal socket uses its own bidirectional QUIC
+stream. `albedo-iroh` serves at most 32 short requests per connection
+concurrently, queues up to eight more unaccepted, and lets further requests wait
+in the browser until a stream finishes. Do not reset a stream for exceeding that
+budget because the page caches a failed artifact file as missing.
 
 Sockets hold their stream until closing, so they use a separate budget of 16 per
 connection (one event socket and fifteen terminals). A socket past that limit

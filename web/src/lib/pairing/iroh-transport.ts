@@ -42,12 +42,38 @@ async function start() {
 
 /** Connects with the saved pairing `id`, through `relay` when one is given. */
 export async function connectSigner(id: string, relay?: string) {
-  const module = await loadIroh();
   const signer = await readSigner(id);
   const host = relay === undefined ? signer.host : hostOn(signer.host, relay);
+  // A move must prove which relay answered. Loopback cannot establish that.
+  if (relay === undefined && !signer.moving) {
+    try {
+      const client = await direct(host, id, signer.sign);
+      if (client) {
+        protocolMatched();
+        return client;
+      }
+    } catch (error) {
+      if (grantDenied(error) || invalidCredential(error)) throw error;
+    }
+  }
+  const module = await loadIroh();
   const client = await module.connect(host, id, signer.sign);
   protocolMatched();
   return client;
+}
+
+async function direct(
+  host: string,
+  id: string,
+  sign: Awaited<ReturnType<typeof readSigner>>['sign'],
+) {
+  if (location.origin === 'https://app.albedo.sh') {
+    const [{ connectLocal }, module] = await Promise.all([
+      import('./loopback'),
+      loadIroh(),
+    ]);
+    return connectLocal(new module.LocalSocket(), host, id, sign);
+  }
 }
 
 /**

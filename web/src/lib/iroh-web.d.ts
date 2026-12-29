@@ -25,6 +25,12 @@ declare module '#albedo-iroh-web' {
     closed(): Promise<void>;
   }
 
+  export class LocalSocket {
+    receive(packet: Uint8Array): void;
+    next(): Promise<Uint8Array<ArrayBuffer> | undefined>;
+    connect(host: string, signer: string, sign: Sign): Promise<IrohClient>;
+    close(): void;
+  }
   export function inspect_invitation(invitation: string): string;
   export function invitation_host(invitation: string): string;
   type Sign = (

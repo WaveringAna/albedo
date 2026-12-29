@@ -47,7 +47,7 @@ export async function writeSitePolicy(directory) {
       // The composer previews an attached clip from a data: URL.
       "media-src 'self' data: blob:",
       "font-src 'self' data:",
-      "connect-src 'self' https: wss:",
+      "connect-src 'self' https: wss: ws://127.0.0.1:4319/iroh",
       `worker-src ${workers}`,
       "manifest-src 'self'",
       `frame-src ${frames}`,
