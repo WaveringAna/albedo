@@ -2,7 +2,7 @@
 //! check (test/fixtures/artifact-file-selectors.json, shared with the web
 //! client's and the daemon's tests).
 
-use crate::routes::valid_path;
+use crate::companion::routes::valid_path;
 use http::Uri;
 use std::str::FromStr;
 

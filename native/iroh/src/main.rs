@@ -10,9 +10,6 @@ mod desktop;
 #[cfg(not(target_family = "wasm"))]
 mod nearest;
 
-#[cfg(not(target_family = "wasm"))]
-mod routes;
-
 #[cfg(test)]
 mod frame_selectors;
 

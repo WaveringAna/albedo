@@ -95,8 +95,8 @@ and no daemon access.
   escaped separators. Paths containing `#`, `?`, or `%` map to `?name=...` on
   `/.albedo/file` (pinned by
   [`artifact-file-selectors.json`](../../test/fixtures/artifact-file-selectors.json))
-  because [`albedo-iroh`](../../native/iroh/src/routes.rs) rejects those
-  characters in paths.
+  because [`albedo-iroh`](../../native/iroh/src/companion/routes.rs) rejects
+  those characters in paths.
 - **Saves.** `shell.js` hands `serveFrame` a page's body as bytes, so
   `serveFrame` labels each `.albedo/state` and `.albedo/errors` post
   `text/plain;charset=UTF-8`, as the bridge's string body is labelled under

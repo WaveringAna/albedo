@@ -18,7 +18,8 @@ mod local {
     };
 
     use albedo_iroh::{
-        Result, kernel_link,
+        Result,
+        mesh::kernel_link,
         transport::{self, Identity},
     };
     use iroh::EndpointAddr;

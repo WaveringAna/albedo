@@ -10,7 +10,7 @@ use iroh::endpoint::{RecvStream, SendStream};
 use tokio::{sync::watch, time};
 use tokio_websockets::{ClientBuilder, Config, Limits, Message};
 
-use crate::routes::valid_path;
+use super::routes::valid_path;
 
 const UPLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Total time for one request body. A full `MAX_BODY` upload fits at about

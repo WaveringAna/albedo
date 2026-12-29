@@ -26,6 +26,7 @@ use crate::{
     transport::{self, Identity},
 };
 
+pub mod kernel_link;
 mod pool;
 #[cfg(test)]
 mod transport_test;

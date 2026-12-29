@@ -572,11 +572,11 @@ stops the attempt instead. Only connection setup falls back, never an API call.
 
 The static build permits `ws://127.0.0.1:4319/iroh` in `connect-src`. Only
 `https://app.albedo.sh` tries that address, with a 750 ms deadline. The
-[companion listener](../native/iroh/src/local_listener.rs) checks the exact Host
-and Origin and binds only on loopback once the primary is ready. A busy port
-leaves pairing available over the relay. A candidate relay gets no local
-connections until commit. At commit the listener closes existing sockets and
-switches to the new primary. Retirement stops new accepts before the last
+[companion listener](../native/iroh/src/companion/local_listener.rs) checks the
+exact Host and Origin and binds only on loopback once the primary is ready. A
+busy port leaves pairing available over the relay. A candidate relay gets no
+local connections until commit. At commit the listener closes existing sockets
+and switches to the new primary. Retirement stops new accepts before the last
 response drains.
 
 The [custom transport](../native/iroh/src/loopback.rs) carries one iroh packet
@@ -600,13 +600,13 @@ receives an immediate 503 problem with code `iroh_streams_busy`, because waiting
 would block short request handlers. Do not let sockets share the short budget,
 or one event socket and 31 terminals would stall every short request.
 
-The [transport test](../native/iroh/src/transport_test.rs) exercises the serving
-loop over a local iroh connection against a stand-in daemon. When the binding
-reports a closed connection, the transport reconnects without resending a failed
-API operation. A session follow resumes from its last handled cursor, and the
-session list refreshes when its follow returns. A clear grant denial or a
-missing signing key stops retries, requiring the user to pair again with a new
-invitation.
+The [transport test](../native/iroh/src/companion/transport_test.rs) exercises
+the serving loop over a local iroh connection against a stand-in daemon. When
+the binding reports a closed connection, the transport reconnects without
+resending a failed API operation. A session follow resumes from its last handled
+cursor, and the session list refreshes when its follow returns. A clear grant
+denial or a missing signing key stops retries, requiring the user to pair again
+with a new invitation.
 
 Use [`createApiHome(transport)`](../web/src/lib/api/transport.ts) for a separate
 paired connection or `createApiHome()` for the local gateway. Pass the same home
@@ -626,8 +626,8 @@ starts so the queue accounting holds. Slow strangers therefore cannot block a
 paired browser from reconnecting, though sustained contention can delay it by a
 few backoff retries.
 
-The [transport module](../native/iroh/src/transport.rs) builds endpoints for one
-relay and dials peers by endpoint ID. The browser and relay probes use fresh
+The [transport module](../native/iroh/src/transport/mod.rs) builds endpoints for
+one relay and dials peers by endpoint ID. The browser and relay probes use fresh
 keys. The [companion](../native/iroh/src/companion.rs) holds one
 [`Identity`](../native/iroh/src/transport/identity.rs) across relay moves so
 both listeners use the same key under the same directory lock. The listener
@@ -637,9 +637,9 @@ after admission.
 The [wire module](../native/iroh/src/lib.rs) defines the message format with
 length-prefixed JSON headers and length-prefixed text or binary socket messages,
 streaming HTTP body bytes right after the headers.
-[`upstream.rs`](../native/iroh/src/upstream.rs) allows ten seconds between
-request body chunks and sixty seconds after upload for the daemon to send
-response headers, reporting those two timeouts as distinct HTTP problems.
+[`upstream.rs`](../native/iroh/src/companion/upstream.rs) allows ten seconds
+between request body chunks and sixty seconds after upload for the daemon to
+send response headers, reporting those two timeouts as distinct HTTP problems.
 
 #### Opening a paired chat
 
@@ -672,8 +672,8 @@ and headers unchanged as `fetch` does. Because no browser supports zstd in
 the native desktop client.
 
 `IrohRequest` reads every body through `Body` in `coding.rs`, matching the
-helper's [transport tests](../native/iroh/src/transport_test.rs). After
-cancellation, a read returns nothing further even when the decoder holds
+helper's [transport tests](../native/iroh/src/companion/transport_test.rs).
+After cancellation, a read returns nothing further even when the decoder holds
 buffered blocks, and the reader drops its decoder as soon as the body ends,
 fails, or is canceled. It yields on a zero-delay timer every 256 decoding steps
 or 1 MiB of output across reads so the browser can process input and paint
@@ -784,7 +784,7 @@ restrict capabilities, because a paired app can already run commands as the
 daemon's user and UI restrictions protect nothing.
 
 Event and terminal attachments use WebSockets on both transports.
-[`routes.rs`](../native/iroh/src/routes.rs) checks each path before
+[`routes.rs`](../native/iroh/src/companion/routes.rs) checks each path before
 `albedo-iroh` forwards it so route separators and dot segments mean the same
 thing at both hops. Transcript attachments in a paired browser load through iroh
 as object URLs, and failed on-screen attachments can retry after a reconnect.

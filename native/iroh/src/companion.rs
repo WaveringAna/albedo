@@ -30,16 +30,14 @@ use tokio::{
     time::{self, Instant},
 };
 
-#[path = "local_listener.rs"]
 mod local_listener;
 #[path = "loopback.rs"]
 mod loopback;
-#[path = "upstream.rs"]
+pub(crate) mod routes;
 mod upstream;
 use upstream::Daemon;
 
 #[cfg(test)]
-#[path = "transport_test.rs"]
 mod transport_test;
 
 const GRANT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -373,6 +371,7 @@ async fn bind(identity: &Identity, relay: &RelayUrl) -> Result<(Endpoint, Arc<lo
         transport::listener(transport::via_relay(relay), ALPN).add_custom_transport(hub.clone());
     Ok((identity.bind_with(builder).await?, hub))
 }
+
 #[cfg(test)]
 type DeliveryDeadline = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
