@@ -1,6 +1,6 @@
 -- returns: SampleRow
 SELECT s.id, s.account, s.provider, s.plan, s.limit_id, s.label, s.used_percent,
-       s.window_label, s.window_seconds, s.resets_at, s.scope, s.status,
+       s.window_label, s.window_seconds, s.resets_at, s.scope, s.status, s.used_text,
        s.error, s.observed_at, s.source
 FROM quota_sample s
 WHERE s.id IN (SELECT MAX(id) FROM quota_sample GROUP BY account, provider, limit_id)

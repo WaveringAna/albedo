@@ -69,8 +69,8 @@ pub fn every_worker_settles_once_but_only_success_supplies_headroom_test_() -> a
   let fetch = fn(name, _, now) {
     let reset = Some(now + 900_000)
     let limits = [
-      Limit("a", "", Some(100.0), None, None, reset, None, ""),
-      Limit("b", "", Some(0.0), None, None, reset, None, ""),
+      Limit("a", "", Some(100.0), None, None, reset, None, "", None),
+      Limit("b", "", Some(0.0), None, None, reset, None, "", None),
     ]
     case name {
       "ok" -> Ok(Report(None, None, None, limits, None))
@@ -249,7 +249,7 @@ pub fn discovery_and_expiry_partition_only_current_accounts_test() -> Nil {
     )
   }
   let limit = fn(value, reset) {
-    Limit("", "", Some(int.to_float(value)), None, None, reset, None, "")
+    Limit("", "", Some(int.to_float(value)), None, None, reset, None, "", None)
   }
   let reported = fn(limits) {
     readings.report(Report(None, None, None, limits, None), now)

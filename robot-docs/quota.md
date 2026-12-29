@@ -30,6 +30,9 @@ These extensions contribute sources today:
 
 - Claude, Codex, and OpenCode Go poll their sign-in accounts as `anthropic`,
   `openai-codex`, and `opencode-go`.
+- GitHub Copilot polls each stored account (device sign-in, pasted token) as
+  `github-copilot`, with the GitHub token itself. A Copilot profile polls its
+  bound or first candidate, else the environment key it resolves to.
 - An OpenCode Go key profile polls the first key it resolves to.
 - An OpenAI-compatible profile polls the feed its endpoint host names. The
   [OpenAI extension](../extensions/openai/src/albedo_ext_openai/extension.gleam)

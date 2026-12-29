@@ -937,6 +937,7 @@ pub fn claude_quota_heal_marks_a_spent_account_test() -> Nil {
       Some(reset),
       None,
       "ok",
+      None,
     )
   }
   // Room left marks nothing.

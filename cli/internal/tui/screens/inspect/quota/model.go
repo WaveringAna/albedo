@@ -31,13 +31,21 @@ type quotaHistoryMsg struct {
 	Err    error
 	Key    string
 	Points []quotaPoint
+	Counts []quotaCount
 	Gen    int
+}
+
+// quotaCount is one reading of a text limit: its words and when it was seen.
+type quotaCount struct {
+	At   time.Time
+	Text string
 }
 
 // quotaTrail is what the pane knows of a limit's past: the readings, that they
 // could not be had, or that they were asked for and have not come.
 type quotaTrail struct {
 	points  []quotaPoint
+	counts  []quotaCount
 	failed  bool
 	pending bool
 }
@@ -85,11 +93,14 @@ func (m *Model) loadCmd(gen int) tea.Cmd {
 }
 
 // fetchTrail asks for the trail of the limit under the cursor, once: a limit
-// with nothing to draw (it failed, or reported no percent) has no past to ask
-// for, and one already asked for waits for its answer.
+// with nothing to draw (it failed, or reported nothing about use) has no
+// past to ask for, and one already asked for waits for its answer.
 func (m *Model) fetchTrail() tea.Cmd {
 	r, ok := m.current()
-	if !ok || m.Loading || r.Error != nil || r.UsedPercent == nil {
+	if !ok || m.Loading || r.Error != nil {
+		return nil
+	}
+	if _, _, known := usedOf(r); !known {
 		return nil
 	}
 	key := quotaKey(r)
@@ -112,7 +123,7 @@ func (m *Model) trailCmd(r daemon.QuotaObservation, gen int) tea.Cmd {
 		readings, err := daemon.GetQuotaTrail(context.Background(), conn, daemon.QuotaTrailQuery{
 			Provider: r.Provider, Account: r.AccountID, Limit: r.LimitID, Since: since,
 		})
-		return quotaHistoryMsg{Points: quotaPoints(readings), Err: err, Key: key, Gen: gen}
+		return quotaHistoryMsg{Points: quotaPoints(readings), Counts: quotaCounts(readings), Err: err, Key: key, Gen: gen}
 	}
 }
 
@@ -126,6 +137,19 @@ func quotaPoints(readings []daemon.QuotaObservation) []quotaPoint {
 		}
 	}
 	return points
+}
+
+// quotaCounts are the readings that carry words and a time, in the order
+// they came.
+func quotaCounts(readings []daemon.QuotaObservation) []quotaCount {
+	counts := make([]quotaCount, 0, len(readings))
+	for _, r := range readings {
+		_, text, known := usedOf(r)
+		if at, ok := parseStamp(r.ObservedAt); ok && known && text != "" {
+			counts = append(counts, quotaCount{At: at, Text: text})
+		}
+	}
+	return counts
 }
 
 // current is the reading under the cursor.
@@ -199,7 +223,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		if msg.Gen != m.Generation {
 			return nil
 		}
-		m.trails[msg.Key] = quotaTrail{points: msg.Points, failed: msg.Err != nil}
+		m.trails[msg.Key] = quotaTrail{points: msg.Points, counts: msg.Counts, failed: msg.Err != nil}
 		m.rebuild()
 		return nil
 

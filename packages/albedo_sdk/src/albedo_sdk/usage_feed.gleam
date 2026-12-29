@@ -104,6 +104,9 @@ pub type Limit {
     resets_at: Option(Int),
     scope: Option(String),
     status: String,
+    /// Provider text that carries a count a percentage cannot (credits
+    /// drawn against an unmetered pool). Absent on rows that meter.
+    used_text: Option(String),
   )
 }
 

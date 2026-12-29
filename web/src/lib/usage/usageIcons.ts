@@ -106,6 +106,7 @@ const LIMIT_MARKS: Record<string, string> = {
   'openai-codex': 'openai',
   'google-antigravity': 'antigravity',
   'opencode-go': 'opencode',
+  'github-copilot': 'githubcopilot',
   deepseek: 'deepseek',
   alibaba: 'alibaba',
 };

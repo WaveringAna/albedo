@@ -13,6 +13,7 @@ import albedo_sdk/http
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/oauth
 import albedo_sdk/rotation
+import albedo_sdk/usage_feed
 import albedo_sdk/usage_feed/fields as json_fields
 import gleam/bool
 import gleam/dict.{type Dict}
@@ -53,6 +54,9 @@ type Profile {
 const default_endpoint = "https://api.githubcopilot.com"
 
 const store = "github-copilot"
+
+/// The usage feed this extension polls quota from.
+const provider_name = "github-copilot"
 
 const signed_out =
   "GitHub Copilot is not signed in; run /login to add a GitHub account, or set GITHUB_TOKEN"
@@ -107,6 +111,52 @@ fn profile(home: String, name: String) -> Result(Profile, String) {
       key != "",
     ))
   })
+}
+
+/// The credential a quota poll sends for one stored account: the
+/// GitHub token itself (either arm carries one), with the login as
+/// the label the poller files the reading under.
+fn quota_target(value: Credential) -> Result(usage_feed.Target, Nil) {
+  let token = string.trim(github_token(value))
+  use <- bool.guard(token == "", Error(Nil))
+  let account_id = case value {
+    OAuth(account_id: id, ..) -> id
+    Key(public_id: id, ..) -> id
+  }
+  Ok(usage_feed.Target(
+    provider_name,
+    label(value),
+    usage_feed.oauth_credential(
+      token,
+      [#("accountId", account_id), #("githubApi", github_api())],
+      [],
+    ),
+  ))
+}
+
+/// What the quota poller sends for each stored Copilot account, in
+/// either credential shape. The poller files readings by label, so
+/// stored accounts that share a label read as one.
+pub fn quota(home: String) -> List(usage_feed.Target) {
+  credentials.accounts(home, store, decoder())
+  |> result.unwrap([])
+  |> list.filter_map(fn(stored) { quota_target(credentials.value(stored)) })
+}
+
+/// The target a saved Copilot profile polls: the credential its
+/// selection would use, saved before environment, so a bare
+/// `GITHUB_TOKEN` with no stored account still reports a limit.
+pub fn profile_quota(
+  home: String,
+  name: String,
+  keys: KeyEnvironment,
+) -> Result(usage_feed.Target, Nil) {
+  let stored =
+    candidates(home, name, keys)
+    |> result.map(list.map(_, fn(v) { credentials.value(v) }))
+    |> result.unwrap([])
+  use first <- result.try(list.first(stored))
+  quota_target(first)
 }
 
 pub fn identity(value: Credential) -> String {

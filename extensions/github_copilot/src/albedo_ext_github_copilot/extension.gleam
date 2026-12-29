@@ -16,6 +16,7 @@ import albedo_sdk/extension
 import albedo_sdk/key_environment.{type KeyEnvironment}
 import albedo_sdk/oauth
 import albedo_sdk/rotation
+import albedo_sdk/usage_feed
 import gleam/dynamic.{type Dynamic}
 import gleam/int
 import gleam/list
@@ -41,6 +42,13 @@ pub fn extension() -> extension.Extension {
         provider_name,
         resolve,
       )),
+      extension.QuotaPlugin(
+        usage_feed.Source(
+          accounts: fn(home, _) { accounts.quota(home) },
+          profile: accounts.profile_quota,
+          heal: fn(_, _, _) { Nil },
+        ),
+      ),
     ],
     extension.no_initialise,
     tables: [],

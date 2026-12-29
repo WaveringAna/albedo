@@ -277,6 +277,7 @@ const LIMIT_PROVIDERS: Record<string, string> = {
   'openai-codex': 'ChatGPT',
   'google-antigravity': 'Antigravity',
   'opencode-go': 'OpenCode Go',
+  'github-copilot': 'GitHub Copilot',
   hyper: 'Hyper',
   deepseek: 'DeepSeek',
   alibaba: 'Alibaba',
@@ -530,7 +531,10 @@ export type Standing = 'fresh' | 'old' | 'failed' | 'unknown';
 export function standing(limit: Quota, now: number): Standing {
   if (limit.error) return 'failed';
   const at = Date.parse(limit.observed_at);
-  if (limit.used_percent == null || Number.isNaN(at)) return 'unknown';
+  const known =
+    limit.used_percent != null ||
+    (limit.used_text != null && limit.used_text !== '');
+  if (!known || Number.isNaN(at)) return 'unknown';
   const resets = limit.resets_at ? Date.parse(limit.resets_at) : NaN;
   if (now - at > STALE_MS || (!Number.isNaN(resets) && resets <= now))
     return 'old';
@@ -676,10 +680,15 @@ export function accountCap(group: LimitGroup, now: number): string {
   const readable = group.limits.filter(
     (limit) => standing(limit, now) !== 'failed' && limit.used_percent != null,
   );
-  if (!readable.length)
-    return group.limits.some((limit) => limit.error)
-      ? 'no reading'
-      : 'no percentage';
+  if (!readable.length) {
+    const texted = group.limits.find(
+      (limit) =>
+        !limit.error && limit.used_text != null && limit.used_text !== '',
+    );
+    if (texted) return texted.used_text as string;
+    if (group.limits.some((limit) => limit.error)) return 'no reading';
+    return 'no percentage';
+  }
   return `${Math.round(Math.max(...readable.map((limit) => limit.used_percent as number)))}%`;
 }
 

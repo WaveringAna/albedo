@@ -44,7 +44,9 @@ const (
 	quotaFresh   quotaStanding = iota
 	quotaOld                   // polled long ago, or past its own reset
 	quotaFailed                // the provider reported an error
-	quotaUnknown               // answered without a percentage
+	quotaText                  // answered with a count in words, not a percentage
+	quotaTextOld               // a text reading polled long ago, or past its reset
+	quotaUnknown               // answered without a percentage or a count
 )
 
 func quotaKey(r daemon.QuotaObservation) string {
@@ -102,15 +104,38 @@ func resetOf(r daemon.QuotaObservation) (time.Time, bool) {
 	return parseStamp(*r.ResetsAt)
 }
 
+// usedOf is what a reading says it used: the percent, or the provider's
+// count in words (credits drawn against a pool with no allowance to
+// divide by). One of them is absent; neither means the reading says
+// nothing about use.
+func usedOf(r daemon.QuotaObservation) (percent float64, text string, known bool) {
+	switch {
+	case r.UsedPercent != nil:
+		return *r.UsedPercent, "", true
+	case r.UsedText != nil && *r.UsedText != "":
+		return 0, *r.UsedText, true
+	}
+	return 0, "", false
+}
+
 func standingOf(r daemon.QuotaObservation, at time.Time) quotaStanding {
 	seen, _ := parseStamp(r.ObservedAt)
 	resets, hasReset := resetOf(r)
+	_, _, known := usedOf(r)
 	switch {
 	case r.Error != nil:
 		return quotaFailed
-	case r.UsedPercent == nil:
+	case !known:
 		return quotaUnknown
-	case at.Sub(seen) > quotaStale || (hasReset && !resets.After(at)):
+	}
+	stale := at.Sub(seen) > quotaStale || (hasReset && !resets.After(at))
+	if r.UsedPercent == nil {
+		if stale {
+			return quotaTextOld
+		}
+		return quotaText
+	}
+	if stale {
 		return quotaOld
 	}
 	return quotaFresh
@@ -153,26 +178,34 @@ func quotaBar(percent float64, current bool) string {
 // quotaTag is the right edge of a row: the bar, the percent and when it
 // resets, or why there is no bar.
 func quotaTag(r daemon.QuotaObservation, at time.Time) string {
-	switch standing := standingOf(r, at); standing {
+	standing := standingOf(r, at)
+	switch standing {
 	case quotaFailed:
 		return chrome.DefaultStyles.Error.Render("no reading")
 	case quotaUnknown:
 		return chrome.DefaultStyles.Faint.Render("no percentage")
-	case quotaFresh, quotaOld:
-		percent := *r.UsedPercent
+	}
+	percent, text, _ := usedOf(r)
+	note := quotaTagNote(r, standing, at)
+	if text != "" {
+		return chrome.DefaultStyles.Faint.Render(text) + "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(note, 9, true))
+	}
+	percentText := fmt.Sprintf("%3.0f%%", percent)
+	if standing == quotaOld {
+		percentText = chrome.DefaultStyles.Faint.Render(percentText)
+	}
+	return quotaBar(percent, standing == quotaFresh) + " " + percentText + "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(note, 9, true))
+}
+
+// quotaTagNote is the small right-edge note: when a fresh reading resets,
+// or how long ago a stale one was seen.
+func quotaTagNote(r daemon.QuotaObservation, standing quotaStanding, at time.Time) string {
+	if standing == quotaOld || standing == quotaTextOld {
 		seen, _ := parseStamp(r.ObservedAt)
-		note := ""
-		switch resets, ok := resetOf(r); {
-		case standing == quotaOld:
-			note = "seen " + widgets.DurationSpan(at.Sub(seen))
-		case ok:
-			note = "in " + widgets.DurationSpan(resets.Sub(at))
-		}
-		percentText := fmt.Sprintf("%3.0f%%", percent)
-		if standing == quotaOld {
-			percentText = chrome.DefaultStyles.Faint.Render(percentText)
-		}
-		return quotaBar(percent, standing == quotaFresh) + " " + percentText + "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(note, 9, true))
+		return "seen " + widgets.DurationSpan(at.Sub(seen))
+	}
+	if resets, ok := resetOf(r); ok {
+		return "in " + widgets.DurationSpan(resets.Sub(at))
 	}
 	return ""
 }
@@ -186,6 +219,12 @@ func (m *Model) summary(r daemon.QuotaObservation) string {
 		parts = append(parts, "last check failed")
 	case quotaUnknown:
 		parts = append(parts, "no percentage reported")
+	case quotaText, quotaTextOld:
+		_, text, _ := usedOf(r)
+		parts = append(parts, text)
+		if resets, ok := resetOf(r); ok && resets.After(m.at) {
+			parts = append(parts, "resets in "+widgets.DurationSpan(resets.Sub(m.at)))
+		}
 	case quotaFresh, quotaOld:
 		parts = append(parts, fmt.Sprintf("%.0f%% used", *r.UsedPercent))
 		if resets, ok := resetOf(r); ok && resets.After(m.at) {
@@ -203,10 +242,14 @@ func (m *Model) details(r daemon.QuotaObservation, width int) []string {
 	}
 	lines := widgets.PaneTitle(quotaName(r), subtitle, width)
 	facts := m.detailsFacts(r, width)
-	if standing := standingOf(r, m.at); standing == quotaFailed || standing == quotaUnknown {
+	switch standingOf(r, m.at) {
+	case quotaFailed, quotaUnknown:
 		return append(lines, facts...)
+	case quotaText, quotaTextOld:
+		lines = append(lines, m.textTrail(r, width)...)
+	default:
+		lines = append(lines, m.detailsTrail(r, width)...)
 	}
-	lines = append(lines, m.detailsTrail(r, width)...)
 	return append(append(lines, ""), facts...)
 }
 
@@ -219,6 +262,8 @@ func (m *Model) detailsFacts(r daemon.QuotaObservation, width int) []string {
 			used += " of the " + window + " window"
 		}
 		facts = append(facts, widgets.FactRows("used", used, width)...)
+	} else if _, text, known := usedOf(r); known {
+		facts = append(facts, widgets.FactRows("used", text, width)...)
 	}
 	if resets, ok := resetOf(r); ok {
 		when := resets.In(m.at.Location()).Format("15:04")
@@ -264,6 +309,43 @@ func (m *Model) detailsTrail(r daemon.QuotaObservation, width int) []string {
 	}
 }
 
+// textTrail is a text limit's recent past: the counts it reported, oldest
+// first. There is no percent to pace, so the pane lists them plainly.
+func (m *Model) textTrail(r daemon.QuotaObservation, width int) []string {
+	trail, asked := m.trails[quotaKey(r)]
+	switch {
+	case !asked || trail.pending:
+		return []string{chrome.DefaultStyles.Faint.Render("reading history…")}
+	case trail.failed:
+		return []string{chrome.DefaultStyles.Faint.Render("history unavailable")}
+	case len(trail.counts) < 2:
+		return []string{chrome.DefaultStyles.Faint.Render("not enough readings yet")}
+	}
+	from := m.trailSince(r)
+	if trail.counts[0].At.Sub(from) > quotaStale {
+		from = trail.counts[0].At
+	}
+	reach := quotaReach(m.at.Sub(from))
+	lines := []string{chrome.DefaultStyles.Muted.Render("last " + reach)}
+	spanDays := m.at.Sub(from) >= 24*time.Hour
+	counts := trail.counts
+	if len(counts) > quotaTextTrailRows {
+		counts = counts[len(counts)-quotaTextTrailRows:]
+	}
+	for _, c := range counts {
+		when := c.At.In(m.at.Location()).Format("15:04")
+		if spanDays {
+			when = c.At.In(m.at.Location()).Format("Mon 15:04")
+		}
+		lines = append(lines, widgets.FactRows(when, c.Text, width)...)
+	}
+	return lines
+}
+
+// quotaTextTrailRows caps the listed counts: a busy text limit can report
+// hundreds of readings in its trail window, and the pane lists, not draws.
+const quotaTextTrailRows = 12
+
 // quotaTrailSpan is how far back a limit's trail reaches: its window, but
 // never so little that a short window shows no reset.
 func quotaTrailSpan(r daemon.QuotaObservation) time.Duration {
@@ -287,8 +369,12 @@ func quotaTrailFrom(points []quotaPoint, since time.Time) time.Time {
 }
 
 // quotaReach names a trail's span in whole hours up to two days, where a
-// day count would read as a different scale.
+// day count would read as a different scale. Under an hour it keeps the
+// minutes, so a short trail does not claim to reach nowhere.
 func quotaReach(span time.Duration) string {
+	if span < time.Hour {
+		return widgets.DurationSpan(span)
+	}
 	if span <= 48*time.Hour {
 		return fmt.Sprintf("%dh", span/time.Hour)
 	}

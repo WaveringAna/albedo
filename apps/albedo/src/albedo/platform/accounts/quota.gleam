@@ -479,7 +479,12 @@ fn is_busy(report: Report, now: Int) -> Bool {
 /// The table, before any session or poller starts.
 pub fn initialise(database: store.Store) -> Result(Nil, String) {
   store.query(database, fn(db) {
-    store.transaction(db, fn() { quota_sql.create_quota_samples(db: db) })
+    store.transaction(db, fn() {
+      use _ <- result.try(quota_sql.create_quota_samples(db: db))
+      // Older tables predate the used_text column; the add-columns script
+      // skips columns that already exist, so this runs on every boot.
+      quota_sql.upgrade_quota_used_text(db: db) |> result.map(fn(_) { Nil })
+    })
   })
 }
 
@@ -507,6 +512,7 @@ pub fn record(
         None,
         None,
         "",
+        None,
         error,
         now,
       ),
@@ -525,6 +531,7 @@ pub fn record(
           limit.resets_at,
           limit.scope,
           limit.status,
+          limit.used_text,
           error,
           now,
         )
@@ -553,6 +560,7 @@ type Row {
     resets_at: Option(Int),
     scope: Option(String),
     status: String,
+    used_text: Option(String),
     error: Option(String),
     observed_at: Int,
   )
@@ -572,6 +580,7 @@ fn insert(db: sqlight.Connection, row: Row) -> Result(Nil, String) {
     resets_at: row.resets_at,
     scope: row.scope,
     status: row.status,
+    used_text: row.used_text,
     error: row.error,
     observed_at: row.observed_at,
   )
@@ -604,6 +613,7 @@ fn observation(row: quota_sql.SampleRow) -> wire.QuotaObservation {
     resets_at: option.map(row.resets_at, albedo_clock.format_rfc3339),
     scope: row.scope,
     status: row.status,
+    used_text: row.used_text,
     source: row.source,
     error: option.map(row.error, fn(detail) {
       common.SafeReason(

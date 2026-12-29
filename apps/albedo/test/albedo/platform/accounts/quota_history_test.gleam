@@ -51,7 +51,7 @@ pub fn history_and_latest_match_a_scan_of_what_was_recorded_test_() -> albedo_pr
       usage_feed.Target(report.provider, report.account, json.null()),
       None,
       list.map(report.limits, fn(id) {
-        usage_feed.Limit(id, id, Some(50.0), None, None, None, None, "ok")
+        usage_feed.Limit(id, id, Some(50.0), None, None, None, None, "ok", None)
       }),
       case report.limits {
         [] -> Some("no quota")
@@ -96,7 +96,7 @@ pub fn a_failed_limit_rolls_back_the_whole_poll_test() -> Nil {
     )
   let limits =
     list.map(["first", "second"], fn(id) {
-      usage_feed.Limit(id, id, Some(50.0), None, None, None, None, "ok")
+      usage_feed.Limit(id, id, Some(50.0), None, None, None, None, "ok", None)
     })
   quota.record(
     database,
@@ -244,4 +244,101 @@ fn filter() -> Generator(quota.Filter) {
 fn one_of(values: List(String)) -> Generator(String) {
   let assert [first, ..rest] = values
   qcheck.from_generators(qcheck.return(first), list.map(rest, qcheck.return))
+}
+
+pub fn used_text_round_trips_through_record_and_reads_test() -> Nil {
+  let assert Ok(host) = runtime.start_with_extensions(":memory:", [])
+  let database = runtime.ledger(host)
+  let assert Ok(_) = quota.initialise(database)
+  quota.record(
+    database,
+    usage_feed.Target("github-copilot", "karitham", json.null()),
+    Some("business"),
+    [
+      usage_feed.Limit(
+        "premium_interactions",
+        "Premium interactions",
+        None,
+        None,
+        None,
+        Some(1_798_761_600_000),
+        None,
+        "ok",
+        Some("26843 credits used"),
+      ),
+    ],
+    None,
+    1_700_000_000_000,
+  )
+  let assert Ok(latest) = quota.latest(database)
+  let assert Ok(rows) = quota.history(database, quota.Everything, 0, 10)
+  runtime.stop(host)
+  assert list.map(latest, fn(row) { row.used_text })
+    == [Some("26843 credits used")]
+  assert list.map(rows, fn(row) { row.used_text })
+    == [Some("26843 credits used")]
+  assert list.map(latest, fn(row) { row.used_percent }) == [None]
+}
+
+pub fn initialise_upgrades_a_table_without_used_text_test() -> Nil {
+  let assert Ok(host) = runtime.start_with_extensions(":memory:", [])
+  let database = runtime.ledger(host)
+  let assert Ok(_) =
+    store_fixture.write(
+      database,
+      "CREATE TABLE quota_sample (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         account TEXT NOT NULL,
+         provider TEXT NOT NULL,
+         plan TEXT,
+         limit_id TEXT NOT NULL DEFAULT '',
+         label TEXT NOT NULL DEFAULT '',
+         used_percent REAL,
+         window_label TEXT,
+         window_seconds INTEGER,
+         resets_at INTEGER,
+         scope TEXT,
+         status TEXT NOT NULL DEFAULT '',
+         error TEXT,
+         observed_at INTEGER NOT NULL,
+         source TEXT NOT NULL DEFAULT 'poll'
+       );
+       INSERT INTO quota_sample(account, provider, limit_id, label, status, observed_at)
+       VALUES ('legacy', 'github-copilot', 'premium_interactions', 'Premium interactions', 'ok', 1700000000000);",
+      [],
+    )
+  let assert Ok(_) = quota.initialise(database)
+  let assert Ok(latest) = quota.latest(database)
+  quota.record(
+    database,
+    usage_feed.Target("github-copilot", "legacy", json.null()),
+    None,
+    [
+      usage_feed.Limit(
+        "premium_interactions",
+        "Premium interactions",
+        None,
+        None,
+        None,
+        None,
+        None,
+        "ok",
+        Some("3 credits used"),
+      ),
+    ],
+    None,
+    1_700_000_100_000,
+  )
+  let assert Ok(after) = quota.latest(database)
+  runtime.stop(host)
+  // The legacy row predates used_text and reads back without one; the
+  // row recorded after the upgrade carries its text.
+  let legacy_texts =
+    list.filter(latest, fn(row) { row.limit_id == "premium_interactions" })
+    |> list.map(fn(row) { row.used_text })
+  let fresh_texts =
+    list.filter(after, fn(row) { row.limit_id == "premium_interactions" })
+    |> list.map(fn(row) { row.used_text })
+  assert legacy_texts == [None]
+  assert fresh_texts == [Some("3 credits used")]
 }

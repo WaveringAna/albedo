@@ -599,6 +599,7 @@ CREATE TABLE quota_sample (
  window_seconds INTEGER,
  resets_at INTEGER,
  scope TEXT,
+ used_text TEXT,
  status TEXT NOT NULL DEFAULT '',
  error TEXT,
  observed_at INTEGER NOT NULL,

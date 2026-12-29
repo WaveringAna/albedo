@@ -14934,6 +14934,14 @@ components:
             - type: string
               maxLength: 256
             - type: 'null'
+        used_text:
+          anyOf:
+            - type: string
+              maxLength: 4096
+            - type: 'null'
+          description:
+            Provider text carrying a count a percentage cannot, such as credits
+            drawn against an unmetered pool.
         status:
           type: string
           maxLength: 256
@@ -14958,6 +14966,7 @@ components:
         - window_seconds
         - resets_at
         - scope
+        - used_text
         - status
         - source
         - error

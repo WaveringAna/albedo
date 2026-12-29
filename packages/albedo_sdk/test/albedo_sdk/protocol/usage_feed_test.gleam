@@ -63,6 +63,7 @@ pub fn codex_attributes_feature_windows_and_normalizes_reset_units_test() -> Nil
         Some(1_700_000_001_000),
         None,
         "warning",
+        None,
       ),
       Limit(
         "spark.secondary",
@@ -73,6 +74,7 @@ pub fn codex_attributes_feature_windows_and_normalizes_reset_units_test() -> Nil
         Some(1_700_000_002_000),
         Some("Fast"),
         "exhausted",
+        None,
       ),
     ]
 }
@@ -110,6 +112,7 @@ pub fn anthropic_preserves_scopes_and_reset_precision_for_rotation_test() -> Nil
       Some(1_767_238_200_037),
       Some("model"),
       "exhausted",
+      None,
     )
   assert session.status == "warning"
   assert extra.used_percent == Some(25.0)
@@ -302,4 +305,191 @@ pub fn oversized_profile_refuses_the_whole_poll_before_healing_test() -> Nil {
       fn(_) { panic as "unexpected Bailian request" },
     )
   assert result == Error("quota input exceeds 8 MiB")
+}
+
+fn copilot_credential() -> json.Json {
+  usage_feed.oauth_credential("gh-token", [#("login", "octocat")], [])
+}
+
+pub fn github_copilot_entitlement_derives_percent_from_the_fractional_remainder_test() -> Nil {
+  let report =
+    query(
+      "github-copilot",
+      copilot_credential(),
+      fn(method, url, headers, body) {
+        assert #(method, url, body)
+          == #("GET", "https://api.github.com/copilot_internal/user", None)
+        assert list.contains(headers, #("authorization", "token gh-token"))
+        #(
+          200,
+          "{\"copilot_plan\":\"business\",\"quota_reset_date_utc\":\"2026-01-01T00:00:00.000Z\",\"quota_snapshots\":{\"chat\":{\"unlimited\":true,\"entitlement\":0,\"percent_remaining\":100},\"premium_interactions\":{\"unlimited\":false,\"entitlement\":300,\"remaining\":93,\"quota_remaining\":93.5,\"percent_remaining\":31.166666666666664}}}",
+        )
+      },
+    )
+  assert report.plan == Some("business")
+  let assert [premium] = report.limits
+  assert premium.id == "premium_interactions"
+  // 93.5 of 300 remains: about 68.8% used, derived from the remainder
+  let assert Some(used) = premium.used_percent
+  assert used >. 68.0 && used <. 70.0
+  assert premium.resets_at == Some(1_767_225_600_000)
+  assert premium.status == "ok"
+  assert premium.used_text == None
+}
+
+pub fn github_copilot_token_billing_with_an_allowance_reports_a_percent_test() -> Nil {
+  let report =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"individual_max\",\"token_based_billing\":true,\"quota_reset_date_utc\":\"2026-11-01T00:00:00.000Z\",\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":false,\"entitlement\":20000,\"remaining\":19999,\"quota_remaining\":19999.9,\"percent_remaining\":99.9,\"credits_used\":0}}}",
+      )
+    })
+  let assert [premium] = report.limits
+  let assert Some(used) = premium.used_percent
+  assert used >. 0.0 && used <. 0.01
+  assert premium.used_text == None
+}
+
+pub fn github_copilot_org_pool_reports_credits_without_a_percent_test() -> Nil {
+  let report =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"business\",\"token_based_billing\":true,\"quota_reset_date_utc\":\"2027-01-01T00:00:00.000Z\",\"quota_snapshots\":{\"chat\":{\"unlimited\":true,\"has_quota\":true,\"entitlement\":0},\"premium_interactions\":{\"unlimited\":true,\"has_quota\":true,\"entitlement\":0,\"credits_used\":26843,\"percent_remaining\":100}}}",
+      )
+    })
+  let assert [premium] = report.limits
+  assert premium.used_percent == None
+  assert premium.status == "ok"
+  assert premium.used_text == Some("26843 credits used")
+  // the sentence is display copy; the count is the contract
+  assert string.contains(option.unwrap(premium.used_text, ""), "26843")
+  assert premium.resets_at == Some(1_798_761_600_000)
+  // the same seat shape without a credit count reports unknown, and a
+  // metered chat snapshot beside an unlimited completions reports chat
+  let bare =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"business\",\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":true,\"has_quota\":true,\"entitlement\":0}}}",
+      )
+    })
+  let assert [bare_limit] = bare.limits
+  assert bare_limit.used_percent == None
+  assert bare_limit.used_text == None
+  assert bare_limit.status == "unknown"
+  let metered =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"business\",\"quota_snapshots\":{\"chat\":{\"unlimited\":false,\"entitlement\":1000,\"quota_remaining\":750.0},\"completions\":{\"unlimited\":true,\"entitlement\":0}}}",
+      )
+    })
+  let assert [chat] = metered.limits
+  assert chat.id == "chat"
+  assert chat.used_percent == Some(25.0)
+}
+
+pub fn github_copilot_exhausted_org_pool_reports_fully_used_test() -> Nil {
+  let report =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"business\",\"quota_reset_date_utc\":\"2027-01-01T00:00:00.000Z\",\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":true,\"has_quota\":false,\"entitlement\":0,\"credits_used\":19,\"percent_remaining\":100}}}",
+      )
+    })
+  let assert [premium] = report.limits
+  assert premium.used_percent == Some(100.0)
+  assert premium.status == "exhausted"
+}
+
+pub fn github_copilot_accepts_string_entitlement_test() -> Nil {
+  let report =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"business\",\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":false,\"entitlement\":\"1000\",\"percent_remaining\":5.5}}}",
+      )
+    })
+  let assert [premium] = report.limits
+  assert premium.used_percent == Some(94.5)
+}
+
+pub fn github_copilot_failures_are_report_data_test() -> Nil {
+  let denied =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(401, "private")
+    })
+  assert denied.error == Some("HTTP 401")
+  let malformed =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(200, "not json")
+    })
+  assert malformed.error == Some("usage body is not JSON")
+  let empty =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(200, "{}")
+    })
+  assert empty.limits == []
+  assert empty.error == None
+}
+
+pub fn github_copilot_reset_precedence_and_units_test() -> Nil {
+  let by_epoch =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"quota_reset_date_utc\":\"2026-01-01T00:00:00.000Z\",\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":false,\"entitlement\":10,\"quota_remaining\":5.0,\"quota_reset_at\":1800000000}}}",
+      )
+    })
+  let assert [epoch] = by_epoch.limits
+  assert epoch.resets_at == Some(1_800_000_000_000)
+  let by_ms =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":false,\"entitlement\":10,\"quota_remaining\":5.0,\"quota_reset_at\":1800000000000}}}",
+      )
+    })
+  let assert [ms] = by_ms.limits
+  assert ms.resets_at == Some(1_800_000_000_000)
+  let by_date =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"quota_reset_date\":\"2027-02-03\",\"quota_snapshots\":{\"premium_interactions\":{\"unlimited\":false,\"entitlement\":10,\"quota_reset_at\":0,\"reset_date\":\"2026-01-01\"}}}",
+      )
+    })
+  let assert [date] = by_date.limits
+  assert date.resets_at == Some(1_801_612_800_000)
+}
+
+pub fn github_copilot_identity_falls_back_to_the_body_login_test() -> Nil {
+  let report =
+    query("github-copilot", copilot_credential(), fn(_, _, _, _) {
+      #(
+        200,
+        "{\"copilot_plan\":\"individual\",\"login\":\"octocat\",\"quota_snapshots\":{}}",
+      )
+    })
+  assert report.account_id == Some("octocat")
+  assert report.plan == Some("individual")
+}
+
+pub fn github_copilot_honors_the_named_api_base_test() -> Nil {
+  let credential =
+    usage_feed.oauth_credential(
+      "gh-token",
+      [#("accountId", "octocat"), #("githubApi", "https://stub.local:4319")],
+      [],
+    )
+  let report =
+    query("github-copilot", credential, fn(method, url, _, body) {
+      assert #(method, url, body)
+        == #("GET", "https://stub.local:4319/copilot_internal/user", None)
+      #(200, "{\"quota_snapshots\":{}}")
+    })
+  assert report.account_id == Some("octocat")
+  assert report.error == None
 }

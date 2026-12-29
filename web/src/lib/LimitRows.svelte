@@ -88,8 +88,20 @@
       <span class="state wide bad">no reading</span>
       <span class="reason">{reason(limit)}</span>
     {:else if used == null}
-      <span class="state wide">no percentage</span>
-      <span class="note">{seen(limit)}</span>
+      <span class="state wide">
+        {limit.used_text ? limit.used_text : 'no percentage'}
+      </span>
+      <span class="note">
+        {#if state === 'fresh'}
+          {resetText(limit, now)
+            ? `resets ${resetText(limit, now)}`
+            : 'no reset time'}
+        {:else if state === 'old'}
+          {seen(limit)}
+        {:else}
+          read at an unknown time
+        {/if}
+      </span>
     {:else}
       <span
         class="meter"

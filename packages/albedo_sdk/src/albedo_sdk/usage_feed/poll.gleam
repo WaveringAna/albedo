@@ -8,6 +8,7 @@ import albedo_sdk/usage_feed/alibaba
 import albedo_sdk/usage_feed/anthropic
 import albedo_sdk/usage_feed/codex
 import albedo_sdk/usage_feed/fields
+import albedo_sdk/usage_feed/github_copilot
 import albedo_sdk/usage_feed/hyper
 import albedo_sdk/usage_feed/reading.{type Http}
 import albedo_sdk/usage_feed/subscriptions
@@ -95,6 +96,7 @@ fn query(
   }
   case provider, kind {
     "anthropic", "oauth" -> anthropic.fetch(data, token, http)
+    "github-copilot", "oauth" -> github_copilot.fetch(data, token, http)
     "openai-codex", "oauth" -> codex.fetch(data, token, now_ms, http)
     "deepseek", "apiKey" -> subscriptions.deepseek(data, token, http)
     "zai", "apiKey" -> zai.fetch(data, token, http)
@@ -103,7 +105,7 @@ fn query(
     "hyper", "oauth" | "hyper", "apiKey" ->
       hyper.fetch(data, token, now_ms, http)
     "alibaba", _ -> alibaba.fetch(data, http, bailian)
-    "anthropic", _ | "openai-codex", _ ->
+    "anthropic", _ | "openai-codex", _ | "github-copilot", _ ->
       Error(provider <> " needs an OAuth account")
     "deepseek", _ | "zai", _ -> Error(provider <> " needs an apiKey credential")
     "opencode-go", _ | "hyper", _ ->

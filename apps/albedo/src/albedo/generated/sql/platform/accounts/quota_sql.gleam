@@ -1,5 +1,6 @@
 import albedo_sqlite
 import albedo_sqlite/marmot_script
+import albedo_sqlite/schema
 import albedo_sqlite/template
 import gleam/dynamic/decode
 import gleam/option.{type Option}
@@ -22,6 +23,7 @@ pub type SampleRow {
     resets_at: Option(Int),
     scope: Option(String),
     status: String,
+    used_text: Option(String),
     error: Option(String),
     observed_at: Int,
     source: String,
@@ -41,9 +43,10 @@ fn sample_row_decoder() -> decode.Decoder(SampleRow) {
   use resets_at <- decode.field(9, decode.optional(decode.int))
   use scope <- decode.field(10, decode.optional(decode.string))
   use status <- decode.field(11, decode.string)
-  use error <- decode.field(12, decode.optional(decode.string))
-  use observed_at <- decode.field(13, decode.int)
-  use source <- decode.field(14, decode.string)
+  use used_text <- decode.field(12, decode.optional(decode.string))
+  use error <- decode.field(13, decode.optional(decode.string))
+  use observed_at <- decode.field(14, decode.int)
+  use source <- decode.field(15, decode.string)
   decode.success(SampleRow(
     id:,
     account:,
@@ -57,6 +60,7 @@ fn sample_row_decoder() -> decode.Decoder(SampleRow) {
     resets_at:,
     scope:,
     status:,
+    used_text:,
     error:,
     observed_at:,
     source:,
@@ -71,7 +75,7 @@ pub fn create_quota_samples(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/platform/accounts/quota/sql/create_quota_samples.sql",
-      "CREATE TABLE IF NOT EXISTS quota_sample (\n id INTEGER PRIMARY KEY AUTOINCREMENT,\n account TEXT NOT NULL,\n provider TEXT NOT NULL,\n plan TEXT,\n limit_id TEXT NOT NULL DEFAULT '',\n label TEXT NOT NULL DEFAULT '',\n used_percent REAL,\n window_label TEXT,\n window_seconds INTEGER,\n resets_at INTEGER,\n scope TEXT,\n status TEXT NOT NULL DEFAULT '',\n error TEXT,\n observed_at INTEGER NOT NULL,\n source TEXT NOT NULL DEFAULT 'poll'\n);\nCREATE INDEX IF NOT EXISTS quota_sample_latest\n ON quota_sample(account, provider, limit_id, id);",
+      "CREATE TABLE IF NOT EXISTS quota_sample (\n id INTEGER PRIMARY KEY AUTOINCREMENT,\n account TEXT NOT NULL,\n provider TEXT NOT NULL,\n plan TEXT,\n limit_id TEXT NOT NULL DEFAULT '',\n label TEXT NOT NULL DEFAULT '',\n used_percent REAL,\n window_label TEXT,\n window_seconds INTEGER,\n resets_at INTEGER,\n scope TEXT,\n used_text TEXT,\n status TEXT NOT NULL DEFAULT '',\n error TEXT,\n observed_at INTEGER NOT NULL,\n source TEXT NOT NULL DEFAULT 'poll'\n);\nCREATE INDEX IF NOT EXISTS quota_sample_latest\n ON quota_sample(account, provider, limit_id, id);",
     ),
     on: db,
   )
@@ -85,7 +89,7 @@ pub fn history(
 ) -> Result(List(SampleRow), String) {
   albedo_sqlite.rows(
     template.predicates(
-      "SELECT id, account, provider, plan, limit_id, label, used_percent, window_label, window_seconds, resets_at, scope, status, error, observed_at, source FROM quota_sample WHERE 1",
+      "SELECT id, account, provider, plan, limit_id, label, used_percent, window_label, window_seconds, resets_at, scope, status, used_text, error, observed_at, source FROM quota_sample WHERE 1",
       " ORDER BY id DESC LIMIT @page_size",
       predicates,
     ),
@@ -109,11 +113,12 @@ pub fn insert(
   resets_at resets_at: Option(Int),
   scope scope: Option(String),
   status status: String,
+  used_text used_text: Option(String),
   error error: Option(String),
   observed_at observed_at: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO quota_sample( account, provider, plan, limit_id, label, used_percent, window_label, window_seconds, resets_at, scope, status, error, observed_at, source ) VALUES ( @account, @provider, @plan, @limit_id, @label, @used_percent, @window_label, @window_seconds, @resets_at, @scope, @status, @error, @observed_at, 'poll' )",
+    "INSERT INTO quota_sample( account, provider, plan, limit_id, label, used_percent, window_label, window_seconds, resets_at, scope, status, used_text, error, observed_at, source ) VALUES ( @account, @provider, @plan, @limit_id, @label, @used_percent, @window_label, @window_seconds, @resets_at, @scope, @status, @used_text, @error, @observed_at, 'poll' )",
     on: db,
     with: [
       sqlight.text(account),
@@ -127,6 +132,7 @@ pub fn insert(
       sqlight.nullable(sqlight.int, resets_at),
       sqlight.nullable(sqlight.text, scope),
       sqlight.text(status),
+      sqlight.nullable(sqlight.text, used_text),
       sqlight.nullable(sqlight.text, error),
       sqlight.int(observed_at),
     ],
@@ -136,7 +142,7 @@ pub fn insert(
 /// Generated from src/albedo/platform/accounts/quota/sql/latest.sql
 pub fn latest(db db: sqlight.Connection) -> Result(List(SampleRow), String) {
   albedo_sqlite.rows(
-    "SELECT s.id, s.account, s.provider, s.plan, s.limit_id, s.label, s.used_percent, s.window_label, s.window_seconds, s.resets_at, s.scope, s.status, s.error, s.observed_at, s.source FROM quota_sample s WHERE s.id IN (SELECT MAX(id) FROM quota_sample GROUP BY account, provider, limit_id) AND NOT (s.limit_id = '' AND EXISTS (SELECT 1 FROM quota_sample r WHERE r.account = s.account AND r.provider = s.provider AND r.limit_id <> '' AND r.id > s.id)) ORDER BY s.account, s.provider, s.limit_id",
+    "SELECT s.id, s.account, s.provider, s.plan, s.limit_id, s.label, s.used_percent, s.window_label, s.window_seconds, s.resets_at, s.scope, s.status, s.used_text, s.error, s.observed_at, s.source FROM quota_sample s WHERE s.id IN (SELECT MAX(id) FROM quota_sample GROUP BY account, provider, limit_id) AND NOT (s.limit_id = '' AND EXISTS (SELECT 1 FROM quota_sample r WHERE r.account = s.account AND r.provider = s.provider AND r.limit_id <> '' AND r.id > s.id)) ORDER BY s.account, s.provider, s.limit_id",
     on: db,
     with: [],
     expecting: sample_row_decoder(),
@@ -148,3 +154,17 @@ pub const since_filter = "AND observed_at >= ?"
 
 /// Generated from src/albedo/platform/accounts/quota/sql/trail_filter.sql
 pub const trail_filter = "AND account = ? AND provider = ? AND limit_id = ?"
+
+/// Generated from src/albedo/platform/accounts/quota/sql/upgrade_quota_used_text.sql
+pub fn upgrade_quota_used_text(
+  db db: sqlight.Connection,
+) -> Result(List(String), String) {
+  let #(table, additions) =
+    marmot_script.additions(
+      "src/albedo/platform/accounts/quota/sql/upgrade_quota_used_text.sql",
+      #("quota_sample", [
+        #("used_text", "ALTER TABLE quota_sample ADD COLUMN used_text TEXT;"),
+      ]),
+    )
+  schema.add_columns(on: db, table:, additions:)
+}
