@@ -19,6 +19,7 @@ import sys
 import tarfile
 import tempfile
 from collections.abc import Callable, Coroutine
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Self, cast, override
 from unittest.mock import patch
@@ -27,15 +28,17 @@ from urllib.request import build_opener
 import pytest
 
 import albedo_cells
+import albedo_protocol
 import albedo_ssh
 import albedo_uv
 import scratch
 import subproc
-from albedo_api import Host, PythonApi
+from albedo_api import Host
 from albedo_capture import Capture
 from albedo_plugins import remote, remote_commands
 from albedo_plugins import run as local_run
 from albedo_protocol import RemoteMessage
+from fixtures.python_api import plugin_api
 from fixtures.remote_host.remote_host_support import (
     FAKE_SSH,
     FakeHostError,
@@ -134,7 +137,7 @@ class Kernel:
         self.job_event = asyncio.Event()
         self.notice_event = asyncio.Event()
         self.host_override: Host | None = None
-        self.api = PythonApi(
+        self.api = plugin_api(
             self.loop,
             self.host,
             FakeHostError,
@@ -147,6 +150,7 @@ class Kernel:
             ["run", "files", "work", "skills", "remote"],
         )
         self.namespace = {}
+        local_run.setup(self.api)
         remote.setup(self.api)
         self.remote = remote.Remote()
 
@@ -214,7 +218,9 @@ class Kernel:
             patch.object(albedo_cells, "JOB_VIEWS", [remote.view_jobs]),
             patch.object(albedo_cells, "send", answers.append),
         ):
-            await albedo_cells.serve_job_view({"id": "ask", **request})
+            message = albedo_protocol.parse_incoming({"id": "ask", **request})
+            assert message["type"] == "job_read" or message["type"] == "job_list"
+            await albedo_cells.serve_job_view(message)
         [answer] = answers
         for record in answer.get(
             "jobs", [answer.get("job")] if "job" in answer else []
@@ -412,7 +418,9 @@ def test_host_defaults_preserve_target_precedence() -> None:
             "python": "python-custom",
         }
         fx.stack.enter_context(
-            patch.object(remote._STATE, "settings_call", return_value=defaults)
+            patch.object(
+                remote._STATE, "api", replace(fx.api, host_now=lambda *_: defaults)
+            )
         )
         assert remote.resolve()["host"] == "loopback"
         remote.remote.configure("configured:/configured")
@@ -1028,8 +1036,9 @@ def test_a_job_read_through_text_knows_how_it_ended() -> None:
 async def _a_cells_running_remote_jobs_are_named_for_its_cancel(fx: Kernel) -> None:
     rem = await fx.connect()
     fx.add_cleanup(rem.close)
-    remote._STATE.current_cell = lambda: "cell-1"
-    fx.add_cleanup(setattr, remote._STATE, "current_cell", None)
+    previous_api = remote._STATE.api
+    remote._STATE.api = replace(previous_api, cell=lambda: "cell-1")
+    fx.add_cleanup(setattr, remote._STATE, "api", previous_api)
     job = rem.run("sleep", "30")
     await fx.wait_for_jobs(lambda: bool(remote.cell_jobs("cell-1")))
     [(_, command)] = remote.cell_jobs("cell-1")
@@ -1111,8 +1120,9 @@ def test_stop_remote_job_routes_to_connection_and_resolves() -> None:
 async def _remote_kernel_jobs_are_in_the_job_book(fx: Kernel) -> None:
     rem = await fx.connect()
     fx.add_cleanup(rem.close)
-    remote._STATE.current_cell = lambda: "cell-1"
-    fx.add_cleanup(setattr, remote._STATE, "current_cell", None)
+    previous_api = remote._STATE.api
+    remote._STATE.api = replace(previous_api, cell=lambda: "cell-1")
+    fx.add_cleanup(setattr, remote._STATE, "api", previous_api)
     done = rem.run("echo", "remote-book")
     await done
     running = rem.run("sleep", "30")
@@ -1239,7 +1249,6 @@ async def _a_reference_on_a_lost_connection_says_so_instead_of_running(
     connection, stream, call = fx.reader_connection()
     reference = remote.RemoteRef(connection, handle="h")
     connection._mirrors["h"] = {
-        "handle": "h",
         "job": "ghost-job",
         "exit_code": None,
     }
@@ -1296,8 +1305,9 @@ async def _fallback_failed_spawn_retires_job_and_reports_launch_failure(
 ) -> None:
     rem = remote.RemoteConnection({"host": "loopback", "remote_cwd": None})
     rem.degraded = remote.RemoteBootError("command mode")
-    remote._STATE.current_cell = lambda: "cell-failed"
-    fx.add_cleanup(setattr, remote._STATE, "current_cell", None)
+    previous_api = remote._STATE.api
+    remote._STATE.api = replace(previous_api, cell=lambda: "cell-failed")
+    fx.add_cleanup(setattr, remote._STATE, "api", previous_api)
 
     with patch.object(albedo_ssh, "base", lambda _target: ["/nonexistent/albedo-ssh"]):
         awaited = rem.run("true")

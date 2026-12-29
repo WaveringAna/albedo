@@ -47,8 +47,8 @@ def _make_diff_resume(
 
 
 async def _run_view_code(
-    attach: Callable[[bytes], str] | None,
-    require_images: Callable[[], None] | None,
+    attach: Callable[[bytes], str],
+    require_images: Callable[[], None],
     path: str | os.PathLike[str],
     *,
     start_line: int,
@@ -56,8 +56,7 @@ async def _run_view_code(
     columns: int,
     start_row: int,
 ) -> Text:
-    renderer, target = _renderer(attach, require_images, "view_code"), _existing(path)
-    assert attach is not None
+    renderer, target = _renderer(require_images, "view_code"), _existing(path)
     if target.is_dir():
         raise IsADirectoryError(f"{path} is a directory; view_code shows one file")
     return await _render(
@@ -75,8 +74,8 @@ async def _run_view_code(
 
 
 async def _run_view_diff(
-    attach: Callable[[bytes], str] | None,
-    require_images: Callable[[], None] | None,
+    attach: Callable[[bytes], str],
+    require_images: Callable[[], None],
     path: str | os.PathLike[str],
     *,
     start_line: int,
@@ -84,8 +83,7 @@ async def _run_view_diff(
     columns: int,
     start_row: int,
 ) -> Text:
-    renderer, target = _renderer(attach, require_images, "view_diff"), _existing(path)
-    assert attach is not None
+    renderer, target = _renderer(require_images, "view_diff"), _existing(path)
     with tempfile.TemporaryDirectory(prefix="albedo-diff-") as scratch:
         diff = Path(scratch) / "changes.diff"
         tool, command = _diff_command(target, diff, staged=staged)
@@ -112,9 +110,8 @@ async def _run_view_diff(
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    # getattr: a kernel can load this plugin beside an older albedo_api.
     attach = api.attach_media
-    require_images = getattr(api, "require_images", None)
+    require_images = api.require_images
 
     def view_code(
         path: str | os.PathLike[str],
@@ -240,15 +237,11 @@ def _check_range(
 
 
 def _renderer(
-    attach: Callable[[bytes], str] | None,
-    require_images: Callable[[], None] | None,
+    require_images: Callable[[], None],
     tool: str,
 ) -> str:
     """The renderer to run, checked before any work that needs it."""
-    if attach is None:
-        raise RuntimeError("this kernel cannot return images")
-    if require_images is not None:
-        require_images()
+    require_images()
     renderer = (
         str(RENDERER) if os.access(RENDERER, os.X_OK) else shutil.which("albedo-render")
     )

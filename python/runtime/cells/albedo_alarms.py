@@ -14,6 +14,7 @@ import heapq
 import itertools
 import threading
 import time
+import traceback
 from collections.abc import Callable
 
 
@@ -64,9 +65,11 @@ class Alarms:
                 action = self._next().action
                 if action is not None:
                     action()
-            except Exception:  # noqa: BLE001 -- alarm thread must outlive callback or allocation errors
+            except MemoryError:
                 # An allocation failed at the limit: the thread must outlive it.
                 time.sleep(0.01)
+            except Exception:  # noqa: BLE001 -- report a callback failure and keep serving other alarms
+                traceback.print_exc()
             finally:
                 # The callback can own a finished cell. Drop it before waiting.
                 action = None

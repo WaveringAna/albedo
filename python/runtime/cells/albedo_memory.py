@@ -209,20 +209,11 @@ def runs_cell_code(frame: FrameType | None) -> bool:
 def cell_threads() -> dict[int, FrameType]:
     """The innermost frame of every thread but the main one that is running
     cell code (a worker a cell started, a pool it fans out over), by ident."""
-    current_frames = getattr(sys, "_current_frames", None)
-    if not callable(current_frames):
-        return {}
     main = threading.main_thread().ident
-    frames = current_frames()
-    if not isinstance(frames, dict):
-        return {}
     return {
         ident: frame
-        for ident, frame in frames.items()
-        if isinstance(ident, int)
-        and isinstance(frame, FrameType)
-        and ident != main
-        and runs_cell_code(frame)
+        for ident, frame in sys._current_frames().items()  # noqa: SLF001 -- CPython frame inspection
+        if ident != main and runs_cell_code(frame)
     }
 
 

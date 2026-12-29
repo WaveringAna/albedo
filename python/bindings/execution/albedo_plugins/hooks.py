@@ -12,6 +12,7 @@ from collections.abc import Callable
 import albedo_hook
 from albedo_api import PythonApi, saved_source, scoped_host
 from albedo_plugins.hooks_state import Hook, HooksError, matches, running, state
+from albedo_protocol import Event
 lazy from albedo_plugins import hooks_runtime
 
 
@@ -70,7 +71,7 @@ def _local(event: str, subject: str, given: dict[str, object]) -> dict[str, obje
     """The verdict of the session's hooks on a call this kernel reports. The
     first call reads which hooks the session set; one without any matching
     loads nothing more."""
-    if running.get() or state.host_now is None:
+    if running.get():
         return {}
     if state.saved is None:
         try:
@@ -89,16 +90,15 @@ def _local(event: str, subject: str, given: dict[str, object]) -> dict[str, obje
     return hooks_runtime.run_now(event, given, hooks)
 
 
-async def _answer(message: dict[str, object]) -> None:
+async def _answer(message: Event) -> None:
     await hooks_runtime.answer(message)
 
 
 def setup(api: PythonApi) -> dict[str, object]:
     state.host = scoped_host(api.host, HooksError)
     state.host_now = api.host_now
-    state.bounded = getattr(api, "bounded", None)
-    state.namespace = getattr(api, "namespace", None)
-    if api.on_event is not None:
-        api.on_event("session_hook", _answer)
+    state.bounded = api.bounded
+    state.namespace = api.namespace
+    api.on_event("session_hook", _answer)
     albedo_hook.local = _local
     return {"hooks": Hooks()}

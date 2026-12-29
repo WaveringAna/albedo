@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Protocol, Self, TypedDict, TypeVar, overload
 
 from albedo_layout import ROOT, add_import_roots, import_roots
+lazy from albedo_protocol import Event, JobList, JobRead
 
 
 def _install_binding_roots() -> None:
@@ -51,6 +52,8 @@ class HostError(Exception):
         super().__init__(message)
         self.code = code
 
+
+type HostFailure = HostError
 
 type Host = Callable[[str, dict[str, object]], Awaitable[object]]
 type HostNow = Callable[[str, dict[str, object]], object]
@@ -347,9 +350,9 @@ class PartialSave(Exception):
 
 type RestoreState = Callable[[object, Mapping[str, OutputCapture]], None]
 type StopJobHandler = Callable[[str], Awaitable[dict[str, object] | None]]
-type EventHandler = Callable[[dict[str, object]], Awaitable[None]]
+type EventHandler = Callable[[Event], Awaitable[None]]
 type JobViewHandler = Callable[
-    [dict[str, object]],
+    [JobList | JobRead],
     dict[str, object] | None | Awaitable[dict[str, object] | None],
 ]
 
@@ -364,77 +367,55 @@ class Bounded(Protocol):
 class PythonApi:
     loop: asyncio.AbstractEventLoop
     host: Host
-    HostError: type[Exception]
-    # An output channel for one piece of background work, retained under that id
-    # so the session can read it back through `output`.
+    HostError: type[HostFailure]
+    # Retain an output channel under the background job ID for later reads.
     capture: Callable[[str], OutputCapture]
     preview: int
     send: Send
     on_shutdown: Callable[[Cleanup], None]
     background_handle: Callable[[type[object]], None]
-    version: int = 1
-    # The module list this kernel was started with, so a plugin can learn the
-    # session's tool selection (remote boots the same set on another machine).
-    modules: Sequence[str] = ()
-    # Registers one callback for a retained output channel, fired when the
-    # model reads it, so background work can withdraw a completion wake the
-    # read already satisfied. Absent when the host pre-dates the hook.
-    watch_output: Callable[[str, Callable[[], None]], None] | None = None
-    # Drops one retained output channel, so work a plugin runs for itself (a
-    # search job, say) never crowds the model's own output out of retention.
-    forget_output: Callable[[str], None] | None = None
+    # Notify the job on read so it can withdraw an outstanding completion wake.
+    watch_output: Callable[[str, Callable[[], None]], None]
+    # Drop internal job output from retention.
+    forget_output: Callable[[str], None]
     # bad bytes raise ValueError, and overflow comes back as a file path
-    attach_media: AttachMedia | None = None
-    attach_image: AttachMedia | None = None
-    # Raises the error attach_media would for an image before a plugin renders anything,
-    # e.g. for a model that reads text only. Absent when the host pre-dates it.
-    require_images: Callable[[], None] | None = None
-    # A host call that blocks until its answer, for synchronous APIs over
-    # routes that answer at once. Absent when the host pre-dates it.
-    host_now: HostNow | None = None
-    # Registers one handler to stop a background job (e.g. remote or fallback).
-    # Handler returns {"ok": True} or {"ok": False, "error": "..."}, or None
-    # if not found.
-    on_stop_job: Callable[[StopJobHandler], None] | None = None
-    # The id of the cell whose code is running, None outside one, so a plugin
-    # can say which cell started its work. Absent when the host pre-dates it.
-    cell: Callable[[], str | None] | None = None
-    # Whether the calling task outlived the cell that started it, so what it
-    # reads reaches no one. Absent when the host pre-dates it.
-    cell_ended: Callable[[], bool] | None = None
-    # Registers one handler naming the jobs a cell started that still run, as
-    # (id, command) pairs, so cells.cancel can say what outlives the cell.
-    on_cell_jobs: Callable[[Callable[[str], list[tuple[str, str]]]], None] | None = None
-    # Registers one async handler for the daemon events of one name, each
-    # given the whole event message and answered by nothing: the daemon posts
-    # an event frame and moves on, so a handler reports back through a host
-    # route. A handler runs in its own task; one that fails is logged and the
-    # loop keeps going. Absent when the host pre-dates the hook.
-    on_event: Callable[[str, EventHandler], None] | None = None
-    # Registers one handler for the daemon's `job_list` and `job_read` requests.
-    # It is given the request and returns the reply's fields, or None when the
-    # request names no job of its own; a listing answers {"ok": True, "jobs": [...]}.
-    on_job_view: Callable[[JobViewHandler], None] | None = None
-    # Registers a coroutine function run after each attach of a daemon, so a
-    # plugin can repeat what it told a daemon that has since restarted.
-    on_attach: Callable[[Callable[[], Awaitable[None]]], None] | None = None
+    attach_media: AttachMedia
+    attach_image: AttachMedia
+    # Check image support before rendering.
+    require_images: Callable[[], None]
+    # Block for a synchronous host route that answers immediately.
+    host_now: HostNow
+    # A stop handler returns an ok/error reply, or None for an unknown job.
+    on_stop_job: Callable[[StopJobHandler], None]
+    # ID of the running cell, or None outside a cell.
+    cell: Callable[[], str | None]
+    # True when the caller outlived its cell and no one will see its reads.
+    cell_ended: Callable[[], bool]
+    # List (id, command) for jobs that outlive a cancelled cell.
+    on_cell_jobs: Callable[[Callable[[str], list[tuple[str, str]]]], None]
+    # Run each named event handler in its own task and log failures.
+    # Events have no reply frame. Handlers answer through host routes.
+    on_event: Callable[[str, EventHandler], None]
+    # Answer job_list with {"ok": True, "jobs": [...]}, or job_read with
+    # the reply fields. Return None for another plugin's job.
+    on_job_view: Callable[[JobViewHandler], None]
+    # Repeat daemon registrations after each attach.
+    on_attach: Callable[[Callable[[], Awaitable[None]]], None]
     # A resource that cannot survive a namespace save keeps this kernel alive.
-    owns_resources: Callable[[Callable[[], bool]], None] | None = None
-    # The session's namespace, where a plugin may re-run source the session
-    # itself wrote (an event filter saved before a kernel restart).
-    namespace: dict[str, object] | None = None  # noqa: AL026 -- live Python REPL namespace.
-    # `await bounded(call, seconds)` awaits call() and raises TimeoutError once
-    # the seconds pass, interrupting synchronous code that holds the loop, as a
-    # cell's deadline does. For plugin work that runs user code outside a cell.
-    bounded: Bounded | None = None
-    # Registers a plugin's own state under its name: save(state_path) returns
-    # a picklable value, and a kernel restored from that state calls
-    # restore(value, captures) before unpickling the namespace; captures are
-    # the retained outputs revived from disk, by id.
-    on_state: Callable[[str, SaveState, RestoreState], None] | None = None
-    # check the active cell again after the fetch. it may have finished in the meantime.
-    active_media_cell: Callable[[], str] | None = None
-    attach_host_media: Callable[[str, HostMedia, float | None], str] | None = None
+    owns_resources: Callable[[Callable[[], bool]], None]
+    # Rebuild session-authored functions in their original namespace.
+    namespace: dict[str, object]  # noqa: AL026 -- live Python REPL namespace.
+    # Interrupt plugin user code at its deadline, including synchronous code.
+    bounded: Bounded
+    # Save a picklable value under the plugin name. Restore it with revived
+    # captures indexed by ID before the kernel unpickles the namespace.
+    on_state: Callable[[str, SaveState, RestoreState], None]
+    # Recheck the active cell after fetching media.
+    active_media_cell: Callable[[], str]
+    attach_host_media: Callable[[str, HostMedia, float | None], str]
+    version: int = 1
+    # Remote kernels boot the same binding selection as their owner.
+    modules: Sequence[str] = ()
 
 
 class _Ready[T]:

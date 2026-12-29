@@ -31,6 +31,7 @@ from hypothesis import strategies as st
 import hypothesis_profiles
 from albedo_api import HostError, Record
 from albedo_plugins import mcp as binding
+from albedo_protocol import Event
 from kernel_owner_support import Frame, Kernel
 
 PREFIX = "[mcp progress reported by the server] docs/build "
@@ -58,9 +59,9 @@ class Host:
         return cast("str", next(calls)["progress"])
 
 
-def update(key: str, progress: float, message: str | None = None) -> dict[str, object]:
+def update(key: str, progress: float, message: str | None = None) -> Event:
     payload = {"key": key, "progress": progress, "total": 3.0, "message": message}
-    return {"name": "mcp_progress", "payload": payload}
+    return {"type": "event", "id": key, "name": "mcp_progress", "payload": payload}
 
 
 async def call_with(

@@ -39,6 +39,7 @@ import subproc
 from albedo_api import HostError, PythonApi, saved_source, scoped_host
 from albedo_plugins import mcp as binding
 from albedo_plugins import mcp_schema
+from albedo_protocol import Event
 
 PYTHON = Path(__file__).resolve().parents[3] / "python"
 
@@ -78,12 +79,24 @@ class Api:
 
     host: Stub
     HostError: type[Exception] = HostError
-    on_event: Callable[[str, Callable[[dict[str, object]], Awaitable[None]]], None] | (
-        None
-    ) = None
-    owns_resources: Callable[[Callable[[], bool]], None] | None = None
+    on_event: Callable[[str, Callable[[Event], Awaitable[None]]], None] | (None) = (
+        lambda *_: None
+    )
+    owns_resources: Callable[[Callable[[], bool]], None] = lambda *_: None
     host_now: Callable[[str, dict[str, object]], object] | None = None
     cleanups: list[Callable[[], object]] = field(default_factory=list)
+
+    namespace: dict[str, object] = field(default_factory=dict)
+
+    @staticmethod
+    async def bounded[T](call: Callable[[], Awaitable[T]], seconds: float) -> T:
+        return await asyncio.wait_for(call(), seconds)
+
+    def __post_init__(self) -> None:
+        if self.host_now is None:
+            self.host_now = lambda route, args: binding._finished(
+                self.host(route, args)
+            )
 
     def on_shutdown(self, cleanup: Callable[[], object]) -> None:
         self.cleanups.append(cleanup)
@@ -121,14 +134,12 @@ def plugin_state(*, host: bool = False) -> Generator[Stub]:
     binding._INFLIGHT.clear()
     stub = Stub()
     if host:
-        binding._STATE.host = stub
+        run(binding.setup(api(stub)))
     try:
         yield stub
     finally:
         binding._FILTERS.clear()
         binding._INFLIGHT.clear()
-        binding._STATE.host = None
-        binding._STATE.host_now = None
 
 
 def run(call: Any) -> Any:
@@ -295,9 +306,7 @@ OCCURRENCES: list[dict[str, object]] = [
 ]
 
 
-def batch(
-    nonce: str = "n-1", events: list[dict[str, object]] | None = None
-) -> dict[str, object]:
+def batch(nonce: str = "n-1", events: list[dict[str, object]] | None = None) -> Event:
     """One `mcp_event_batch` event frame, as the daemon posts it."""
     return {
         "type": "event",
@@ -407,7 +416,7 @@ def test_unsubscribe_drops_the_filter_after_the_daemon_answers() -> None:
 
 def test_setup_registers_the_batch_handler_that_setup_gave_a_host() -> None:
     with plugin_state() as stub:
-        registered: dict[str, Callable[[dict[str, object]], Awaitable[None]]] = {}
+        registered: dict[str, Callable[[Event], Awaitable[None]]] = {}
         stub.answers["mcp.list"] = page([])
         stub.answers["editor_mcp.list"] = page([])
         api = Api(
@@ -485,7 +494,7 @@ def test_a_batch_from_an_editors_server_answers_on_the_editors_route() -> None:
     with plugin_state(host=True) as stub:
         stub.absent = ()
         frame = batch()
-        payload = cast("dict[str, object]", frame["payload"])
+        payload = frame["payload"]
         payload["origin"] = "editor"
         binding._FILTERS["sub-1"] = only_specs
         run(binding._handle_batch(frame))
@@ -498,7 +507,10 @@ def test_a_batch_from_an_editors_server_answers_on_the_editors_route() -> None:
         binding._FILTERS.clear()
         stub.calls.clear()
         run(binding._handle_batch({**frame, "payload": {**payload, "nonce": "n-2"}}))
-        assert [route for route, _ in stub.calls] == ["editor_mcp_events.filter_lost"]
+        assert [route for route, _ in stub.calls] == [
+            "editor_mcp_events.subscriptions",
+            "editor_mcp_events.filter_lost",
+        ]
 
 
 def test_a_batch_without_its_filter_is_reported_lost() -> None:
@@ -506,7 +518,8 @@ def test_a_batch_without_its_filter_is_reported_lost() -> None:
         # What a kernel restart leaves: the daemon keeps polling a subscription
         # whose filter is gone, so it has to pause it and tell the agent.
         run(binding._handle_batch(batch()))
-        [(route, args)] = stub.calls
+        [(lookup, _), (route, args)] = stub.calls
+        assert lookup == "mcp_events.subscriptions"
         assert route == "mcp_events.filter_lost"
         assert args["id"] == "sub-1"
         assert "restart" in cast("str", args["reason"])
@@ -843,8 +856,7 @@ def test_a_listing_the_catalogue_changed_under_starts_over() -> None:
 
 
 def test_minting_skips_a_catalogue_that_keeps_changing() -> None:
-    # Without a blocking host call, setup lists once. A catalogue that
-    # changes under every attempt must not fail setup.
+    # Attribute lookup stops after the catalogue retry budget.
     class Churning(Stub):
         @override
         async def __call__(self, route: str, args: dict[str, object]) -> object:
@@ -855,7 +867,7 @@ def test_minting_skips_a_catalogue_that_keeps_changing() -> None:
 
     stub = Churning()
     exports = run(binding.setup(api(stub)))
-    assert isinstance(exports["mcp"], binding.Mcp)
+    assert not hasattr(exports["mcp"], "missing")
     assert [route for route, _ in stub.calls].count("mcp.list") == (
         binding.LIST_ATTEMPTS
     )

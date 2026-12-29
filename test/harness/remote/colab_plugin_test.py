@@ -25,9 +25,10 @@ import pytest
 import albedo_ssh
 import scratch
 import subproc
-from albedo_api import PythonApi
+from albedo_api import HostError
 from albedo_capture import Capture
 from albedo_plugins import colab
+from fixtures.python_api import plugin_api
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -545,10 +546,10 @@ def test_launch_rejects_malformed_assignment_without_leaking_token() -> None:
 def test_setup_exports() -> None:
     with Colab():
         loop = asyncio.new_event_loop()
-        api = PythonApi(
+        api = plugin_api(
             loop,
             lambda m, a: asyncio.sleep(0),
-            RuntimeError,
+            HostError,
             Capture,
             64 * 1024,
             lambda e: None,
@@ -559,7 +560,7 @@ def test_setup_exports() -> None:
             colab, host_call=colab.host_call, HostErrorType=colab.HostErrorType
         ):
             exports = colab.setup(api)
-            assert colab.HostErrorType is RuntimeError
+            assert colab.HostErrorType is HostError
         loop.close()
         assert sorted(exports) == [
             "ColabError",

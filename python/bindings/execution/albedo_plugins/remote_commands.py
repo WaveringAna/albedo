@@ -23,6 +23,7 @@ from albedo_plugins.run import (
     job_record,
     notices,
 )
+from albedo_protocol import JobRead
 
 
 class LiveJob(TypedDict):
@@ -97,7 +98,7 @@ class CommandJobs:
     def records(self) -> list[dict[str, object]]:
         return [job.record() for job in (*self.active.values(), *self.done.values())]
 
-    def read(self, job_id: str, request: dict[str, object]) -> dict[str, object] | None:
+    def read(self, job_id: str, request: JobRead) -> dict[str, object] | None:
         job = self.active.get(job_id) or self.done.get(job_id)
         return None if job is None else job_page(job, request)
 
@@ -336,7 +337,7 @@ class FallbackJob(Handle):
             try:
                 await call("jobs.completed", {"key": posted, **self._notice()})
             except self._book.api.HostError as error:
-                code = getattr(error, "code", "")
+                code = error.code
                 if code == "unknown":
                     # The post may have committed. A read during backoff
                     # must withdraw it even if we never retry.
@@ -432,6 +433,5 @@ class FallbackJob(Handle):
             self.capture.write(
                 "\n[stopped locally; the remote command may still be running]"
             )
-        if hasattr(self, "_task"):
-            with contextlib.suppress(Exception):  # noqa: AL010 -- drain stopped fallback job task
-                await self._task
+        with contextlib.suppress(Exception):  # noqa: AL010 -- drain stopped fallback job task
+            await self._task

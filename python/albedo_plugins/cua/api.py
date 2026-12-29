@@ -1230,6 +1230,5 @@ def setup(api: PythonApi) -> dict[str, object]:
     STATE.settings_call = api.host_now
     STATE.attach_media = api.attach_media
     api.on_shutdown(_cleanup)
-    if api.owns_resources is not None:
-        api.owns_resources(CLIENT.is_running)
+    api.owns_resources(CLIENT.is_running)
     return {"cua": cua, "CuaError": CuaError}

@@ -55,15 +55,13 @@ def owns_resources() -> bool:
 
 def setup(api: PythonApi) -> dict[str, object]:
     hooks.host = api.host
-    if api.on_attach is not None:
-        api.on_attach(hooks.register_again)
+    api.on_attach(hooks.register_again)
     hooks.attach_media = api.attach_media
     hooks.unobserved = albedo_trace.unobserved
     # The kernel runs shutdown callbacks independently, in reverse order.
     api.on_shutdown(_close_launched)
     api.on_shutdown(hooks.unregister_all)
-    if api.owns_resources is not None:
-        api.owns_resources(owns_resources)
+    api.owns_resources(owns_resources)
     return {
         "browser": browser,
         "BrowserError": BrowserError,

@@ -276,17 +276,17 @@ class JobBook:
         self.awaited_external = 0
         self.external_jobs: list[object] = []
 
-    def _observe_job_start(self, job_id: str, frame: dict[str, object]) -> None:
+    def _observe_job_start(self, job_id: str, frame: Mapping[str, object]) -> None:
         pgid = frame.get("pgid")
         if isinstance(pgid, int) and not isinstance(pgid, bool) and pgid > 1:
-            self.started[job_id] = frame
+            self.started[job_id] = dict(frame)
 
-    def _observe_job_done(self, job_id: str, frame: dict[str, object]) -> None:
+    def _observe_job_done(self, job_id: str, frame: Mapping[str, object]) -> None:
         cleanup = frame.get("cleanup")
         if isinstance(cleanup, dict) and cleanup.get("gone") is True:
             self.started.pop(job_id, None)
 
-    def _observe_external_jobs(self, frame: dict[str, object]) -> None:
+    def _observe_external_jobs(self, frame: Mapping[str, object]) -> None:
         live = count_of(frame.get("live"))
         awaited = count_of(frame.get("awaited", 0))
         items = frame.get("items")
@@ -294,7 +294,7 @@ class JobBook:
             self.external, self.awaited_external = live, awaited
             self.external_jobs = items if isinstance(items, list) else []
 
-    def observe(self, frame: dict[str, object]) -> None:
+    def observe(self, frame: Mapping[str, object]) -> None:
         kind, id = frame.get("type"), frame.get("id")
         if kind == "job_start" and isinstance(id, str):
             self._observe_job_start(id, frame)
@@ -316,7 +316,7 @@ class StdioLink:
         self.lock = threading.Lock()
         self.jobs = JobBook()
 
-    def send(self, frame: dict[str, object]) -> None:
+    def send(self, frame: Mapping[str, object]) -> None:
         data = encode_frame(frame)
         with self.lock:
             self.jobs.observe(frame)
@@ -388,7 +388,7 @@ class SocketLink:
         self.listener.listen(4)
         albedo_identity.write(run_dir)
 
-    def send(self, frame: dict[str, object]) -> None:
+    def send(self, frame: Mapping[str, object]) -> None:
         with self.lock:
             self.jobs.observe(frame)
             if frame.get("type") in ("job_start", "job"):
@@ -551,7 +551,7 @@ class SocketLink:
 
     def _run_attached_hook(self) -> None:
         if self.attached_hook is not None:
-            with contextlib.suppress(Exception):  # noqa: AL010 -- attached hook fault must not end the link
+            with contextlib.suppress(RuntimeError):  # The event loop may have closed.
                 self.attached_hook()
 
     def _handle_message(

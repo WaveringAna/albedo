@@ -386,13 +386,11 @@ class LazyNamespace(dict[str, object]):
                 return dict.__getitem__(self, name)
             if name not in self.pending:
                 raise KeyError(name)
-            getframe = getattr(sys, "_getframe", None)
             if (
                 self.saving is not None
                 and getattr(self.saving, "active", False)
                 and not self.loading
-                and getframe is not None
-                and getframe(1).f_globals.get("__name__")
+                and sys._getframe(1).f_globals.get("__name__")  # noqa: SLF001 -- CPython frame inspection
                 in {"dill.detect", "dill._dill"}
             ):
                 return _SavingName(name)
@@ -645,14 +643,10 @@ def _codec_fallback(
     log: Callable[[str], None] | None, operation: str, error: BaseException
 ) -> None:
     if log is not None:
-        try:
-            message = (
-                f"kernel state {operation} fell back to standard pickle: "
-                f"{type(error).__name__}: {error}"
-            )
-            log(message[:400])
-        except Exception:  # noqa: BLE001, S110 -- fallback log failure must not abort snapshot codec
-            pass
+        failure = type(error).__name__
+        if error.args and type(error.args[0]) is str:
+            failure += f": {error.args[0][:400]}"
+        log(f"kernel state {operation} fell back to standard pickle: {failure}"[:400])
 
 
 def _size(entry: bytes | _Slice) -> int:

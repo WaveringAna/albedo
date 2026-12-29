@@ -95,7 +95,13 @@ def test_a_server_named_skills_does_not_shadow_the_binding() -> None:
         }
     )
     namespace = SimpleNamespace(
-        host=stub, on_event=None, on_shutdown=lambda _: None, owns_resources=None
+        host=stub,
+        host_now=lambda route, args: binding._finished(stub(route, args)),
+        namespace={},
+        bounded=lambda call, seconds: asyncio.wait_for(call(), seconds),
+        on_event=lambda *_: None,
+        on_shutdown=lambda _: None,
+        owns_resources=lambda _: None,
     )
     mcp = run(binding.setup(cast("PythonApi", namespace)))["mcp"]
     assert isinstance(mcp.skills, binding.Skills)

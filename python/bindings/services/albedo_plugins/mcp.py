@@ -59,7 +59,6 @@ import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import dataclass
 from typing import Protocol
 
 import albedo_hook as hook
@@ -78,6 +77,7 @@ from albedo_api import (
     scoped_host,
 )
 from albedo_api import nested_record as _record
+from albedo_protocol import Event
 lazy from albedo_plugins import mcp_filters, mcp_schema
 
 Operation = dict[str, object]
@@ -98,14 +98,11 @@ RESOURCE_ROUTES = ("mcp_resources", "editor_mcp_resources")
 FILTER_TIMEOUT_S = 300.0
 
 
-@dataclass
 class _State:
-    # The host callable, for the event handler, which is a module function.
-    host: Host | None = None
-    # The blocking host call, for looking up a name that was not minted.
-    host_now: HostNow | None = None
-    bounded: Bounded | None = None
-    namespace: dict[str, object] | None = None  # noqa: AL026 -- live Python REPL namespace.
+    host: Host
+    host_now: HostNow
+    bounded: Bounded
+    namespace: dict[str, object]
 
 
 _STATE = _State()
@@ -146,7 +143,7 @@ LIST_ATTEMPTS = 3
 
 
 async def _listed(
-    host: Host, error_type: type[Exception], source: str, server: str | None
+    host: Host, error_type: type[HostError], source: str, server: str | None
 ) -> list[Operation]:
     """One source's operations, or one server's. A refresh between two pages
     answers `changed`, and the listing starts over, at most LIST_ATTEMPTS
@@ -155,7 +152,7 @@ async def _listed(
         try:
             return await _pages(host, source, server)
         except error_type as error:
-            if getattr(error, "code", None) != "changed":
+            if error.code != "changed":
                 raise
     return await _pages(host, source, server)
 
@@ -177,7 +174,7 @@ async def _pages(host: Host, source: str, server: str | None) -> list[Operation]
 
 
 async def _list_operations(
-    host: Host, error_type: type[Exception], server: str | None = None
+    host: Host, error_type: type[HostError], server: str | None = None
 ) -> list[Operation]:
     """Every operation, or one server's, without its schema, with its
     `arguments` names, skipping a source the session lacks."""
@@ -186,7 +183,7 @@ async def _list_operations(
         try:
             operations += await _listed(host, error_type, source, server)
         except error_type as error:
-            if getattr(error, "code", None) != "unavailable":
+            if error.code != "unavailable":
                 raise
     return operations
 
@@ -210,7 +207,7 @@ async def _catalogue(host: Host, server: str | None = None) -> list[Operation]:
     try:
         return await _list_operations(host, McpError, server)
     except McpError as error:
-        if getattr(error, "code", None) != "changed":
+        if error.code != "changed":
             raise
         return []
 
@@ -230,8 +227,6 @@ def _catalogue_now(server: str | None = None) -> list[Operation]:
     A daemon that does not is an AttributeError, as the callers are attribute
     lookups, which hasattr and getattr probe."""
     host_now = _STATE.host_now
-    if host_now is None:
-        return []
     host = scoped_host(lambda *call: resolved(host_now(*call)), McpError)
     try:
         return _finished(_catalogue(host, server))
@@ -255,12 +250,10 @@ LISTED = (
 )
 
 
-async def _handle_batch(message: dict[str, object]) -> None:
+async def _handle_batch(message: Event) -> None:
     """Decide one `mcp_event_batch` frame with its subscription's filter. The
     executor loads only when a batch arrives."""
     host = _STATE.host
-    if host is None:
-        return  # nothing to report to; the subscription's next poll asks again
     await mcp_filters.decide(
         host,
         message,
@@ -272,15 +265,14 @@ async def _handle_batch(message: dict[str, object]) -> None:
     )
 
 
-def _handle_progress(message: dict[str, object]) -> Awaitable[None]:
+def _handle_progress(message: Event) -> Awaitable[None]:
     """Hand one `mcp_progress` frame to the running call it names; the call
     may have finished since the daemon posted it."""
-    payload = message.get("payload")
-    if isinstance(payload, dict):
-        key = payload.get("key")
-        progress = _PROGRESS.get(key) if isinstance(key, str) else None
-        if progress is not None:
-            progress.report(payload)
+    payload = message["payload"]
+    key = payload.get("key")
+    progress = _PROGRESS.get(key) if isinstance(key, str) else None
+    if progress is not None:
+        progress.report(payload)
     return resolved(None)
 
 
@@ -409,7 +401,7 @@ class _Progress:
 
 async def _first(
     ask: Callable[[str], Awaitable[object]],
-    error: type[Exception],
+    error: type[HostError],
     sources: tuple[str, ...],
 ) -> object:
     """The first source that knows the name answers. One the session lacks,
@@ -421,7 +413,7 @@ async def _first(
         try:
             return await ask(source)
         except error as caught:
-            code = getattr(caught, "code", None)
+            code = caught.code
             if code not in priority:
                 raise
             failures.setdefault(code, caught)
@@ -433,7 +425,7 @@ async def _first(
 
 async def _each(
     host: Host,
-    error: type[Exception],
+    error: type[HostError],
     sources: tuple[str, ...],
     method: str,
     given: dict[str, object],
@@ -445,7 +437,7 @@ async def _each(
         try:
             answers.append(await host(f"{source}.{method}", given))
         except error as caught:
-            if getattr(caught, "code", None) != "unavailable":
+            if caught.code != "unavailable":
                 raise
     return answers
 
@@ -460,7 +452,7 @@ class Mcp:
     CallToolResult: untrusted data, with a tool-reported failure in `isError`
     rather than raised; McpError is raised when the call itself fails."""
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
+    def __init__(self, host: Host, error: type[HostError]) -> None:
         self._host = host
         self._error = error
         # Reserved before minting, so no server can shadow these bindings.
@@ -572,7 +564,7 @@ class Mcp:
         try:
             found = await self._first("describe", {"name": name})
         except self._error as error:
-            if getattr(error, "code", None) not in (
+            if error.code not in (
                 "unavailable",
                 "not_found",
                 "unknown",
@@ -649,7 +641,7 @@ class _Routes:
 
     _routes: tuple[str, ...]
 
-    def __init__(self, host: Host, error: type[Exception]) -> None:
+    def __init__(self, host: Host, error: type[HostError]) -> None:
         self._host = host
         self._error = error
 
@@ -857,7 +849,7 @@ class Resources(_Routes):
     def __init__(
         self,
         host: Host,
-        error: type[Exception],
+        error: type[HostError],
         sourced: Callable[[str, dict[str, object]], Awaitable[object]],
     ) -> None:
         super().__init__(host, error)
@@ -1000,22 +992,16 @@ class McpError(HostError):
     pass
 
 
-async def setup(api: PythonApi) -> dict[str, object]:
+def setup(api: PythonApi) -> Awaitable[dict[str, object]]:
     """Defer minting until first lookup when the kernel can call host_now."""
-    _STATE.host = api.host
-    _STATE.host_now = getattr(api, "host_now", None)
-    _STATE.bounded = getattr(api, "bounded", None)
-    _STATE.namespace = getattr(api, "namespace", None)
-    if api.on_event is not None:
-        api.on_event("mcp_event_batch", _handle_batch)
-        api.on_event("mcp_progress", _handle_progress)
+    _STATE.host, _STATE.host_now = api.host, api.host_now
+    _STATE.bounded, _STATE.namespace = api.bounded, api.namespace
+    api.on_event("mcp_event_batch", _handle_batch)
+    api.on_event("mcp_progress", _handle_progress)
     api.on_shutdown(_close_checker)
-    if api.owns_resources is not None:
-        # An installed filter lives only in this kernel, so releasing an idle
-        # kernel would lose it and pause its subscription.
-        api.owns_resources(lambda: bool(_FILTERS))
+    # An installed filter lives only in this kernel, so releasing an idle
+    # kernel would lose it and pause its subscription.
+    api.owns_resources(lambda: bool(_FILTERS))
     host = scoped_host(api.host, McpError)
     mcp = Mcp(host, McpError)
-    if _STATE.host_now is None:
-        _mint(mcp, await _catalogue(host))
-    return {"mcp": mcp, "McpError": McpError}
+    return resolved({"mcp": mcp, "McpError": McpError})

@@ -20,18 +20,13 @@ from hypothesis import strategies as st
 import albedo_ssh
 import hypothesis_profiles
 import scratch
+from albedo_api import HostError as FakeHostError
 from albedo_plugins import remote
 from albedo_plugins import run as local_run
 from albedo_plugins.run import JobFailed
 from fixtures.uv_release.uv_release_support import UvRelease
 
 scratch.claim("harness")
-
-
-class FakeHostError(Exception):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code, self.message = code, message
 
 
 def make_fake_ssh(directory: Path, path_override: str | None = None) -> str:
@@ -80,10 +75,10 @@ def fallback_connection() -> Generator[tuple[asyncio.AbstractEventLoop, Any]]:
         stack.enter_context(patch("urllib.request._opener", build_opener(UvRelease())))
         loop = asyncio.new_event_loop()
         stack.callback(loop.close)
-        from albedo_api import PythonApi
         from albedo_capture import Capture
+        from fixtures.python_api import plugin_api
 
-        api = PythonApi(
+        api = plugin_api(
             loop,
             noop_host,
             FakeHostError,

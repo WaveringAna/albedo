@@ -9,15 +9,10 @@ from pathlib import Path
 from typing import Any
 
 import scratch
+from albedo_api import HostError as FakeHostError
 
 # The fake ssh lives under this run's scratch directory, removed at exit.
 scratch.claim("harness")
-
-
-class FakeHostError(Exception):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code, self.message = code, message
 
 
 def fake_ssh_path() -> str:

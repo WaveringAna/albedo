@@ -14,9 +14,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "test"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "python"))
-from albedo_api import PythonApi
+from albedo_api import HostError
 from albedo_capture import Capture
 from albedo_plugins import remote
+from fixtures.python_api import plugin_api
 from wait import Stopwatch
 
 
@@ -26,10 +27,10 @@ async def main(host: str) -> int:
     async def daemon_host(method: str, args: Any) -> list[dict[str, Any]]:
         return [{"relay": True, "method": method}]
 
-    api = PythonApi(
+    api = plugin_api(
         loop,
         daemon_host,
-        RuntimeError,
+        HostError,
         Capture,
         65536,
         lambda event: None,

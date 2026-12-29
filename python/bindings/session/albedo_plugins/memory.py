@@ -180,6 +180,4 @@ class Memory:
 
 
 def setup(api: PythonApi) -> dict[str, object]:
-    if api.host_now is None:
-        raise RuntimeError("this host cannot answer synchronous memory calls")
     return {"memory": Memory(api.host_now)}

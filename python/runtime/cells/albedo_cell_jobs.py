@@ -10,6 +10,7 @@ import pathlib
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping, Sequence
+from dataclasses import dataclass, replace
 lazy import tempfile
 
 import albedo_api
@@ -17,6 +18,7 @@ import albedo_notices
 import albedo_output
 import albedo_trace
 from albedo_capture import Capture
+from albedo_protocol import JobList, JobRead
 
 MAX_JOB_SOURCE = 16_384
 
@@ -40,20 +42,39 @@ def file_id(path: str) -> tuple[int, int] | None:
     return stat.st_mtime_ns, stat.st_size
 
 
-def _capture_of(entry: dict[str, object]) -> Capture:
-    capture = entry["capture"]
-    if not isinstance(capture, Capture):
-        raise TypeError(f"expected Capture, got {type(capture).__name__}")
-    return capture
+@dataclass(slots=True, frozen=True)
+class BackgroundedJob:
+    capture: Capture
+    source: str | None
+    command: str
+    started_at: int
+    ended_at: int | None = None
+    exit_code: int | None = None
+    timed_out: bool = False
+    state: str = "running"
+
+    def live(self) -> dict[str, object]:
+        return {
+            "id": self.capture.id,
+            "command": self.command,
+            "started_at": self.started_at,
+        }
+
+    def record(self) -> dict[str, object]:
+        return {
+            **self.live(),
+            "state": self.state,
+            "ended_at": self.ended_at,
+            "exit_code": self.exit_code,
+            "timed_out": self.timed_out,
+            "bytes": self.capture.seen,
+            "kind": "cell",
+            "parent_id": None,
+            "service": False,
+        }
 
 
-def cell_job_record(entry: dict[str, object]) -> dict[str, object]:
-    return {k: v for k, v in entry.items() if k not in ("capture", "source")} | {
-        "bytes": _capture_of(entry).seen
-    }
-
-
-class Backgrounded(dict[str, dict[str, object]]):
+class Backgrounded(dict[str, BackgroundedJob]):
     """Backgrounded cells by id, as job records, under `lock`: the cell's
     serving task and the job views read them from other threads."""
 
@@ -72,11 +93,7 @@ class Backgrounded(dict[str, dict[str, object]]):
 
     def live(self) -> list[dict[str, object]]:
         with self.lock:
-            return [
-                {k: e[k] for k in ("id", "command", "started_at")}
-                for e in self.values()
-                if e["state"] == "running"
-            ]
+            return [e.live() for e in self.values() if e.state == "running"]
 
     def record(self, capture: Capture, code: str, started_at: int) -> None:
         limit = self.limits["cell"]
@@ -91,31 +108,21 @@ class Backgrounded(dict[str, dict[str, object]]):
         with self.lock:
             if capture.id in self:
                 return
-            self[capture.id] = {
-                "id": capture.id,
-                "command": title or "python cell",
-                "source": code[:MAX_JOB_SOURCE],
-                "state": "running",
-                "exit_code": None,
-                "timed_out": False,
-                "service": False,
-                "kind": "cell",
-                "parent_id": None,
-                "started_at": started_at,
-                "ended_at": None,
-                "capture": capture,
-            }
+            self[capture.id] = BackgroundedJob(
+                capture, code[:MAX_JOB_SOURCE], title or "python cell", started_at
+            )
             for key, value in list(self.items()):
-                if len(self) > limit and value["state"] != "running":
+                if len(self) > limit and value.state != "running":
                     self.pop(key, None)
 
     def exited(
         self, cell_id: str, done: Mapping[str, object], *, timed_out: bool
     ) -> None:
         with self.lock:
-            if (entry := self.get(cell_id)) and entry["state"] == "running":
+            if (entry := self.get(cell_id)) and entry.state == "running":
                 status = done.get("status")
-                entry.update(
+                self[cell_id] = replace(
+                    entry,
                     state="exited",
                     ended_at=int(time.time() * 1000),
                     timed_out=timed_out,
@@ -130,42 +137,35 @@ class Backgrounded(dict[str, dict[str, object]]):
             with self.lock:
                 parent = self.get(pid)
                 keep = parent is not None and (
-                    record.get("state") == "exited" or parent["state"] == "running"
+                    record.get("state") == "exited" or parent.state == "running"
                 )
             if not keep:
                 record["parent_id"] = None
         return record
 
-    def view(self, msg: dict[str, object]) -> dict[str, object] | None:
+    def view(self, msg: JobList | JobRead) -> dict[str, object] | None:
         with self.lock:
             if msg["type"] == "job_list":
-                entries = list(self.values())
                 return {
                     "ok": True,
-                    "jobs": [cell_job_record(e) for e in reversed(entries)],
+                    "jobs": [e.record() for e in reversed(self.values())],
                 }
-            job_id = msg.get("job")
-            entry = self.get(job_id) if isinstance(job_id, str) else None
+            entry = self.get(msg["job"])
         if entry is None:
             return None
-        raw_offset = msg.get("offset")
-        offset = raw_offset if isinstance(raw_offset, int) else None
-        raw_limit = msg.get("limit")
-        if not isinstance(raw_limit, int):
-            raise TypeError("limit must be an integer")
         start, next_offset, text = albedo_output.read_window(
-            _capture_of(entry),
-            offset,
-            raw_limit,
-            finished=entry["state"] != "running",
+            entry.capture,
+            msg.get("offset"),
+            msg["limit"],
+            finished=entry.state != "running",
         )
         return {
             "ok": True,
-            "job": cell_job_record(entry),
+            "job": entry.record(),
             "offset": start,
             "next_offset": next_offset,
             "text": text,
-            "source": entry.get("source"),
+            "source": entry.source,
         }
 
     def _sidecar_jobs(self, sidecar: str, seen: set[str]) -> list[dict[str, object]]:
@@ -182,20 +182,18 @@ class Backgrounded(dict[str, dict[str, object]]):
 
     def save(self, path: str) -> list[dict[str, object]]:
         with self.lock:
-            entries = [dict(e) for e in self.values() if e["state"] != "running"]
+            entries = [e for e in self.values() if e.state != "running"]
         saved: list[dict[str, object]] = []
         jobs: list[dict[str, object]] = []
         for entry in entries:
-            if persisted := _capture_of(entry).persist():
-                rec, tail = cell_job_record(entry), persisted.get("tail")
-                source = entry.get("source")
-                saved.append(
-                    {**rec, "source": source} if isinstance(source, str) else rec
-                )
+            if persisted := entry.capture.persist():
+                rec, tail = entry.record(), persisted.get("tail")
+                if entry.source is not None:
+                    rec["source"] = entry.source
+                saved.append(rec)
                 jobs.append(
                     {
                         **rec,
-                        **({"source": source} if isinstance(source, str) else {}),
                         "spill": persisted["spill"],
                         "spilled": persisted["spilled"],
                         "tail": base64.b64encode(tail).decode()
@@ -213,7 +211,21 @@ class Backgrounded(dict[str, dict[str, object]]):
         with self.lock:
             for entry in dict_items(saved):
                 if (cid := str(entry["id"])) in captures and cid not in self:
-                    self[cid] = {**entry, "state": "exited", "capture": captures[cid]}
+                    source, ended, code = (
+                        entry.get("source"),
+                        entry.get("ended_at"),
+                        entry.get("exit_code"),
+                    )
+                    self[cid] = BackgroundedJob(
+                        captures[cid],
+                        source if isinstance(source, str) else None,
+                        str(entry.get("command", "python cell")),
+                        int_field(entry, "started_at"),
+                        ended if isinstance(ended, int) else None,
+                        code if isinstance(code, int) else None,
+                        timed_out=entry.get("timed_out") is True,
+                        state="exited",
+                    )
 
 
 def _write_sidecar_jobs(sidecar: str, jobs: list[dict[str, object]]) -> None:
@@ -342,11 +354,8 @@ def restore_kernel(
 
 
 async def _call_job_view(
-    handler: Callable[
-        [dict[str, object]],
-        dict[str, object] | None | Awaitable[dict[str, object] | None],
-    ],
-    message: dict[str, object],
+    handler: albedo_api.JobViewHandler,
+    message: JobList | JobRead,
 ) -> tuple[dict[str, object] | None, dict[str, object] | None]:
     try:
         raw = handler(message)
@@ -361,15 +370,10 @@ async def _call_job_view(
 
 
 async def collect_job_view(
-    message: dict[str, object],
+    message: JobList | JobRead,
     *,
     backgrounded: Backgrounded,
-    job_views: Sequence[
-        Callable[
-            [dict[str, object]],
-            dict[str, object] | None | Awaitable[dict[str, object] | None],
-        ]
-    ],
+    job_views: Sequence[albedo_api.JobViewHandler],
 ) -> dict[str, object]:
     """Answer a `job_list` or `job_read` for the port owner: each plugin that runs
     jobs lists its own, and the first to know a job's id reads it."""

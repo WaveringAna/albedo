@@ -8,6 +8,7 @@ from typing import Any, Protocol, override
 
 from albedo_api import Text, excerpt
 from albedo_plugins.remote_errors import RemoteError, RemoteLost
+from albedo_protocol import MirrorState
 from albedo_values import InvalidValue, decode
 
 _UNSET = sentinel("_UNSET")
@@ -25,7 +26,7 @@ class CallChannel(Protocol):
     @property
     def lost(self) -> str | None: ...
 
-    def mirror_for(self, handle: str) -> dict[str, object] | None: ...
+    def mirror_for(self, handle: str) -> MirrorState | None: ...
 
     def notify_read(self, handle: str) -> None: ...
 
@@ -100,17 +101,17 @@ class RemoteRef:
         """The recent output of the remote job this reference holds: the last
         n characters, or its last `lines` lines."""
         state = self._mirror(read=False)
-        text = str(state.get("tail", "")) if state else ""
-        raw_size = state.get("tail_bytes") if state else None
-        size = raw_size if isinstance(raw_size, int) else len(text.encode())
-        raw_seen = state.get("seen") if state else None
-        seen = raw_seen if isinstance(raw_seen, int) else 0
+        text = state.get("tail", "")
+        size = state.get("tail_bytes")
+        if size is None:
+            size = len(text.encode())
+        seen = state.get("seen", 0)
         result = excerpt(
             text,
             n,
             lines,
             end=True,
-            clipped=bool(state and seen > size),
+            clipped=seen > size,
         )
         self._mirror()
         return result
@@ -118,13 +119,10 @@ class RemoteRef:
     def poll(self) -> int | None:
         """The remote job's exit status so far, from the mirrored stream. A job
         whose connection died says so instead of running forever."""
-        state = self._mirror()
-        if state is None or state.get("exit_code") is None:
-            lost = self._connection.lost
-            if lost:
-                raise RemoteLost(lost)
-        code = state.get("exit_code") if state else None
-        return code if isinstance(code, int) else None
+        code = self._mirror().get("exit_code")
+        if code is None and (lost := self._connection.lost):
+            raise RemoteLost(lost)
+        return code
 
     @property
     def exit_code(self) -> int | None:
@@ -139,37 +137,27 @@ class RemoteRef:
     @property
     def timed_out(self) -> bool:
         """Whether the remote job lost its deadline."""
-        state = self._mirror()
-        return bool(state.get("timed_out")) if state else False
+        return self._mirror().get("timed_out", False)
 
     @property
     def duration(self) -> float | None:
         """The seconds the remote job ran, known once it ended."""
-        state = self._mirror()
-        dur = state.get("duration") if state else None
-        return float(dur) if isinstance(dur, (int, float)) else None
+        return self._mirror().get("duration")
 
     @property
     def id(self) -> str | None:
         """The remote job's id, for output.read on the remote side."""
-        state = self._mirror()
-        job_id = state.get("job") if state else None
-        return job_id if isinstance(job_id, str) else None
+        return self._mirror().get("job")
 
-    def _mirror(self, *, read: bool = True) -> dict[str, object] | None:
+    def _mirror(self, *, read: bool = True) -> MirrorState:
         if (failure := self._failure()) is not None:
             raise failure
         if self._handle is None:
-            return None
-        state = self._connection.mirror_for(self._handle)
+            return {}
+        state: MirrorState = self._connection.mirror_for(self._handle) or {}
         # A finished job read through its mirror is consumed on the remote side
         # too, or its kernel would keep retrying a wake this read satisfies.
-        if (
-            read
-            and state is not None
-            and state.get("exit_code") is not None
-            and not self._withdrawn
-        ):
+        if read and state.get("exit_code") is not None and not self._withdrawn:
             self._withdrawn = True
             self._connection.notify_read(self._handle)
         return state

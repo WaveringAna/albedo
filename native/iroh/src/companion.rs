@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex, PoisonError,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -501,7 +501,7 @@ impl Shared {
     /// otherwise the caller must. This and `settle` take the same lock, so
     /// exactly one side confirms whichever comes first.
     fn retire(&self, signal: &watch::Sender<Option<u64>>, stream: u64) -> bool {
-        let streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+        let streams = self.streams.lock().expect("streams mutex poisoned");
         signal.send_replace(Some(stream));
         streams.contains_key(&stream)
     }
@@ -510,7 +510,7 @@ impl Shared {
     /// drains it, in which case it stays served until its handler confirms
     /// delivery and calls `forget`. Otherwise it is forgotten now.
     fn settle(&self, stream: u64) -> bool {
-        let mut streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut streams = self.streams.lock().expect("streams mutex poisoned");
         let drained = self.retiring() == Some(stream);
         if !drained {
             streams.remove(&stream);
@@ -522,7 +522,7 @@ impl Shared {
     fn carries(&self, connection: u64, stream: u64) -> bool {
         self.streams
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("streams mutex poisoned")
             .get(&stream)
             == Some(&connection)
     }
@@ -530,14 +530,14 @@ impl Shared {
     fn track(&self, stream: u64, connection: u64) {
         self.streams
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("streams mutex poisoned")
             .insert(stream, connection);
     }
 
     fn forget(&self, stream: u64) {
         self.streams
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("streams mutex poisoned")
             .remove(&stream);
     }
 
@@ -955,7 +955,7 @@ impl Pace {
     /// using a turn when none is free by `deadline`.
     async fn wait(&self, deadline: Instant) -> bool {
         let start = {
-            let mut next = self.next.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut next = self.next.lock().expect("pace mutex poisoned");
             let now = Instant::now();
             let due = (*next).max(now);
             let start = due
@@ -1087,7 +1087,7 @@ impl Slots {
         let (id, replaced) = self
             .roster
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .expect("roster mutex poisoned")
             .admit(signer, evict)?;
         if let Some(replaced) = replaced {
             // The replaced connection may be ending on its own; then nobody
@@ -1105,10 +1105,9 @@ impl Slots {
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.roster
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .release(&self.signer, self.id);
+        if let Ok(mut roster) = self.roster.lock() {
+            roster.release(&self.signer, self.id);
+        }
     }
 }
 
