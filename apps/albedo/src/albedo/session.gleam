@@ -369,6 +369,7 @@ pub type Message {
   ProgressFlush(Int)
   /// The frame's held text and thinking deltas are due.
   PublishOutput
+  ActivityDue
   /// A debounced background Python state checkpoint is due.
   CheckpointKernel(Int)
   /// The background Python state checkpoint completed.

@@ -762,7 +762,7 @@ pub fn observe(
   event: Event,
   now: Int,
 ) -> session_activity.Projection {
-  let projection = session_activity.Projection(..projection, observed_at: now)
+  let projection = session_activity.observed(projection, now)
   case event {
     Status(value) -> observe_status(projection, value)
     Text(_, _, text) ->

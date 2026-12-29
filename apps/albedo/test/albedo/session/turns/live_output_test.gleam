@@ -4,9 +4,11 @@
 //// a session's own choice beats the home's default. A retry is paced afresh,
 //// and a frame timer that fired after it was replaced publishes nothing.
 
+import albedo/kernel/commands/tool_progress
 import albedo/observation/active_output
 import albedo/observation/event_buffer
 import albedo/observation/events as view
+import albedo/platform/bus/bus
 import albedo/platform/settings/live_output
 import albedo/records/history/conversation
 import albedo/runtime
@@ -95,6 +97,97 @@ fn published(state: session_state.State(Nil)) -> #(String, String) {
 fn kept(state: session_state.State(Nil)) -> List(String) {
   let assert Ok(segments) = active_output.contents(state.active_output)
   list.map(segments, fn(segment) { segment.1 })
+}
+
+/// Advance through the frame without waiting for its timer.
+fn frame(
+  state: session_state.State(Nil),
+  event: view.Event,
+) -> session_state.State(Nil) {
+  let state = session_state.emit(state, event)
+  let _ = option.map(state.output_timer, process.cancel_timer)
+  session_state.publish_due(state)
+}
+
+fn activity(watch: bus.Subscription) -> List(#(Int, Int, String)) {
+  let decoder = {
+    use id <- decode.field("session_id", decode.string)
+    use seq <- decode.subfield(["cursor", "sequence"], decode.int)
+    use count <- decode.subfield(["activity", "output_scalars"], decode.int)
+    use phase <- decode.subfield(["status", "phase"], decode.string)
+    decode.success(#(id, seq, count, phase))
+  }
+  let assert bus.Batch(events, _) = bus.drain(watch)
+  list.filter_map(events, fn(event) {
+    case json.parse(event, decode.field("data", decoder, decode.success)) {
+      Ok(#("live", seq, count, phase)) -> Ok(#(seq, count, phase))
+      _ -> Error(Nil)
+    }
+  })
+}
+
+pub fn collection_coalesces_output_without_skipping_session_events_test() -> Nil {
+  use state <- with_state(Some(live_output.Stream), live_output.Stream)
+  let state =
+    session_state.announce(session_state.State(..state, start_pending: True))
+  let watch =
+    bus.subscribe_filtered(process.self(), fn() { Nil }, [state.info.id])
+  let think = fn(text) { view.Thinking("run", "thought", text, None) }
+  let text = fn(word) { view.Text("run", "answer", word) }
+  let state =
+    state |> frame(think("a")) |> frame(think("b")) |> frame(think("c"))
+  assert activity(watch) == [#(2, 1, "preparing")]
+  let assert Some(window) = state.activity_window
+  process.cancel_timer(window.timer)
+  let state = session_state.activity_due(state)
+  assert activity(watch) == [#(4, 3, "preparing")]
+
+  let state = state |> frame(think("d")) |> frame(text("e")) |> frame(text("f"))
+  assert activity(watch) == [#(5, 4, "preparing"), #(6, 5, "preparing")]
+  let state =
+    session_state.announce(session_state.State(..state, start_pending: False))
+  assert activity(watch) == [#(7, 6, "preparing"), #(8, 6, "idle")]
+  let state = session_state.activity_due(state)
+  assert activity(watch) == []
+  bus.unsubscribe(watch)
+  assert published(state) == #("ef", "abcd")
+}
+
+pub fn unchanged_collection_rows_still_advance_replay_test() -> Nil {
+  use state <- with_state(None, live_output.Stream)
+  let watch =
+    bus.subscribe_filtered(process.self(), fn() { Nil }, [state.info.id])
+  // Restore the fixture's earlier timestamp so even events within one
+  // millisecond exercise a change to observed_at.
+  let announced = session_state.announce(state)
+  let state =
+    session_state.State(..announced, live_activity: state.live_activity)
+    |> session_state.emit(view.Usage(None, None))
+    |> session_state.emit(view.Committed(1, [], False))
+    |> session_state.emit(view.Note("agent", "working"))
+    |> session_state.emit(view.Note("agent", "working"))
+  assert activity(watch) == [#(1, 0, "idle"), #(4, 0, "idle")]
+
+  let call =
+    tool_progress.running(
+      state.tool_progress,
+      generation: state.generation,
+      run_id: "run",
+      step: 1,
+      attempt: 1,
+      output_index: 0,
+      tool_call_id: "call",
+      name: "python",
+    )
+  let state =
+    session_state.State(..state, tool_progress: call.projection)
+    |> session_state.emit(view.ToolProgress(call.snapshot))
+    |> session_state.emit(view.Usage(None, None))
+    |> session_progress.clear_tool_progress
+  assert activity(watch) == [#(6, 0, "idle"), #(8, 0, "idle")]
+  bus.unsubscribe(watch)
+  let assert Ok(events) = event_buffer.since(state.events, 0, state.sequence)
+  assert list.length(events) == 8
 }
 
 pub fn off_publishes_nothing_and_keeps_the_whole_reply_test() -> Nil {

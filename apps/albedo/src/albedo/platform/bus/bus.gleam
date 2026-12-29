@@ -40,12 +40,14 @@ pub fn invalidate(
   )
 }
 
-pub fn activity(session: String, encode: fn() -> String) -> Nil {
+/// Returns whether the bus had subscribers when the activity was published.
+pub fn activity(session: String, encode: fn() -> String) -> Bool {
   use <- bool.guard(
     when: !bus_queues.has_subscribers(bus_queues.daemon()),
-    return: Nil,
+    return: False,
   )
   bus_queues.publish_activity(bus_queues.daemon(), session, encode())
+  True
 }
 
 pub fn running(session: String, running: Bool) -> Nil {

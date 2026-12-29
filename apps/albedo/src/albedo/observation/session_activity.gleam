@@ -81,6 +81,10 @@ pub fn new(now: Int) -> Projection {
   Projection([], 0, 0, now, None, None, False, False, None, None)
 }
 
+pub fn observed(projection: Projection, now: Int) -> Projection {
+  Projection(..projection, observed_at: now)
+}
+
 pub fn status(
   activity: turn.Activity,
   preparing: Bool,

@@ -120,6 +120,11 @@ pub fn retire_inputs(state: State(m), ids: List(String)) -> State(m) {
   }
 }
 
+/// One timer per streaming session, with only the latest unsent collection row.
+pub type ActivityWindow {
+  ActivityWindow(timer: process.Timer, latest: Option(fn() -> Bool))
+}
+
 pub type State(message) {
   State(
     title_job: Option(TitleJob),
@@ -225,6 +230,11 @@ pub type State(message) {
     progress_timer_token: Int,
     progress_timer: Option(process.Timer),
     live_activity: session_activity.Projection,
+    /// Status and progress at the previous cursor. Both can change before the
+    /// next event reaches `publish`.
+    collection_facts: Option(
+      #(session_activity.Status, tool_progress.Projection),
+    ),
     announced_status: Option(session_activity.Status),
     /// What the stream last carried about the kernel and the extension
     /// sidebars. A client that keeps them needs no status read, so these are
@@ -250,6 +260,8 @@ pub type State(message) {
     output_timer: Option(process.Timer),
     output_published_at: Int,
     publish_output: message,
+    activity_window: Option(ActivityWindow),
+    activity_due: message,
     /// Wraps what goes on after a write `write_then` queued.
     landed: fn(fn(State(message)) -> State(message)) -> message,
     /// Writes `write_then` queued whose `landed` step has not run yet, and
@@ -370,9 +382,9 @@ pub fn publish_due(state: State(message)) -> State(message) {
     Some(timer) ->
       case albedo_clock.pending(timer) {
         True -> state
-        False -> flush_output(State(..state, output_timer: None))
+        False -> flush_frame(State(..state, output_timer: None))
       }
-    None -> flush_output(state)
+    None -> flush_frame(state)
   }
 }
 
@@ -380,6 +392,10 @@ pub fn publish_due(state: State(message)) -> State(message) {
 /// and message merged. Call it before anything that reads or retires the
 /// active output.
 pub fn flush_output(state: State(message)) -> State(message) {
+  flush_frame(state) |> flush_activity
+}
+
+fn flush_frame(state: State(message)) -> State(message) {
   case state.pending_output {
     [] -> state
     pending -> {
@@ -999,28 +1015,121 @@ fn publish(state: State(message), event: view.Event) -> State(message) {
     }
     False -> observed
   }
-  bus.activity(state.info.id, fn() {
+  let status = current_status(state)
+  let changed = activity_changed(state, status, observed)
+  let state =
+    State(
+      ..state,
+      sequence: seq,
+      events: events,
+      watchers: watchers,
+      live_activity: observed,
+      collection_facts: Some(#(status, state.tool_progress)),
+    )
+  use <- bool.lazy_guard(!changed, fn() { flush_activity(state) })
+  let send = activity_sender(state, status)
+  case event {
+    view.Text(..) | view.Thinking(..) ->
+      case state.activity_window {
+        None -> start_activity_window(state, send)
+        Some(window) ->
+          State(
+            ..state,
+            activity_window: Some(ActivityWindow(..window, latest: Some(send))),
+          )
+      }
+    _ -> {
+      let state = flush_activity(state)
+      let _subscribed = send()
+      state
+    }
+  }
+}
+
+fn activity_changed(
+  state: State(message),
+  status: session_activity.Status,
+  observed: session_activity.Projection,
+) -> Bool {
+  case state.collection_facts {
+    Some(#(before, progress)) if before == status ->
+      session_activity.observed(state.live_activity, observed.observed_at)
+      != observed
+      || {
+        progress != state.tool_progress
+        && tool_progress.snapshots(progress)
+        != tool_progress.snapshots(state.tool_progress)
+      }
+    _ -> True
+  }
+}
+
+// Retain the facts at this cursor, not the actor state. Encode only rows the
+// collection actually sends.
+fn activity_sender(
+  state: State(message),
+  status: session_activity.Status,
+) -> fn() -> Bool {
+  let id = state.info.id
+  let cursor = wire.Cursor(state.generation, state.sequence)
+  let progress = state.tool_progress
+  let observed = state.live_activity
+  fn() {
+    use <- bus.activity(id)
     stream.encode_activity_event(
       stream.ActivityEvent(stream.ActivityEventData(
-        session_id: state.info.id,
-        cursor: wire.Cursor(generation: state.generation, sequence: seq),
-        status: view.status(current_status(state)),
+        session_id: id,
+        cursor:,
+        status: view.status(status),
         current_progress: list.map(
-          tool_progress.snapshots(state.tool_progress),
+          tool_progress.snapshots(progress),
           view.progress,
         ),
         activity: view.activity(observed),
       )),
     )
     |> json.to_string
-  })
-  State(
-    ..state,
-    sequence: seq,
-    events: events,
-    watchers: watchers,
-    live_activity: observed,
-  )
+  }
+}
+
+fn start_activity_window(
+  state: State(message),
+  send: fn() -> Bool,
+) -> State(message) {
+  let window = case send() {
+    False -> None
+    True ->
+      Some(ActivityWindow(
+        albedo_clock.send_after(state.self, 1000, state.activity_due),
+        None,
+      ))
+  }
+  State(..state, activity_window: window)
+}
+
+/// Ignore late timer messages while a newer window is still open.
+pub fn activity_due(state: State(message)) -> State(message) {
+  case state.activity_window {
+    None -> state
+    Some(window) -> {
+      use <- bool.guard(albedo_clock.pending(window.timer), state)
+      case window.latest {
+        Some(send) -> start_activity_window(state, send)
+        None -> State(..state, activity_window: None)
+      }
+    }
+  }
+}
+
+fn flush_activity(state: State(message)) -> State(message) {
+  case state.activity_window {
+    None -> state
+    Some(window) -> {
+      process.cancel_timer(window.timer)
+      let _sent = option.map(window.latest, fn(send) { send() })
+      State(..state, activity_window: None)
+    }
+  }
 }
 
 pub fn invalidate(

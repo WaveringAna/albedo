@@ -293,6 +293,14 @@ Status, current progress, activity, and cursor are captured together and replace
 the row's live state together. The cursor matches the summary cursor, so
 separate updates cannot share a cursor while replacing only one of those fields.
 
+For a block of text or thinking, the session sends the first activity
+replacement immediately. Once a second it sends the latest replacement if the
+block has advanced. A block change, a session snapshot, or any other session
+event flushes the last pending replacement first. The session omits replacements
+when only the cursor and `observed_at` change. Activity updates can therefore
+skip session sequence numbers. The [session follow](#session-watch) still
+carries every published event in order.
+
 Collection `mail` events carry the mail metadata described above, without
 message text. Peer labels come from session summaries, and unknown peer IDs
 trigger a metadata read. These animation events have no replay guarantee. Scope
@@ -311,8 +319,8 @@ Reconnect always repeats the readiness and refresh flow.
 The bus queue holds at most 256 events and 1 MiB per subscriber. Mailboxes carry
 at most one outstanding wake, never full payloads. Publication uses bounded
 nonblocking admission. Session follows read the existing replay buffer rather
-than maintaining additional payload queues. Flushes coalesce over 100 ms, and
-progress and display events have independent payload bounds.
+than maintaining additional payload queues. Progress and display events have
+independent payload bounds.
 
 At overflow, the `sessions` follow sends an `overflow` batch, then its end
 frame. The end of the follow or of the socket alone also requires a refresh,

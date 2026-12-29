@@ -330,6 +330,7 @@ fn initialise_session(
         session_activity.new(albedo_clock.system_ms()),
         captured.current_request,
       ),
+      collection_facts: None,
       announced_status: None,
       announced_kernel: None,
       announced_glances: None,
@@ -342,6 +343,8 @@ fn initialise_session(
       output_timer: None,
       output_published_at: albedo_clock.monotonic_ms(),
       publish_output: session.PublishOutput,
+      activity_window: None,
+      activity_due: session.ActivityDue,
       landed: session.Landed,
       writing: 0,
       captures: [],
@@ -1184,6 +1187,7 @@ fn dispatch(state: State, message: Message) -> actor.Next(State, Message) {
     session.ProgressFlush(token) ->
       session_progress.tool_progress_flush(state, token, signals())
     session.PublishOutput -> actor.continue(session_state.publish_due(state))
+    session.ActivityDue -> actor.continue(session_state.activity_due(state))
     session.CheckpointKernel(token) ->
       session_kernel_ops.handle_checkpoint_kernel(
         state,
@@ -1535,6 +1539,7 @@ fn read_only(message: Message) -> Bool {
     | session.ClaimSideContinuation(..)
     | session.SettleSideContinuation(..)
     | session.CollectQuiet
+    | session.ActivityDue
     | session.ShellEnded(_, _, _, _, _)
     | session.ShellChanged(_, _)
     | session.StopShell(_, _)
