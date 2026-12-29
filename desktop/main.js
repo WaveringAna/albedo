@@ -13,6 +13,7 @@ const {
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { installIroh } = require('./iroh');
 
 const mac = process.platform === 'darwin';
 const icon = path.join(__dirname, 'icon.png');
@@ -402,6 +403,7 @@ else {
         workspacePage(event.senderFrame.url)
       );
     }
+    installIroh(ipcMain, (event) => !origin && fromWorkspace(event));
     ipcMain.on('open-local', async (event, address) => {
       if (origin || !fromWorkspace(event) || typeof address !== 'string')
         return;

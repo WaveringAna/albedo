@@ -1,6 +1,6 @@
 // Runs in the isolated world of the workspace window. No Electron API is
 // exported into the page or its artifact frames.
-const { ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer } = require('electron');
 
 window.addEventListener('DOMContentLoaded', () => {
   const root = document.documentElement;
@@ -44,7 +44,22 @@ window.addEventListener('DOMContentLoaded', () => {
   );
 });
 
-if (location.protocol === 'albedo:') {
+if (
+  process.isMainFrame &&
+  location.protocol === 'albedo:' &&
+  location.host === 'desktop' &&
+  location.pathname === '/'
+) {
+  contextBridge.exposeInMainWorld('albedoIroh', (host, signer, receive) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => receive(data);
+    ipcRenderer.postMessage('iroh', { host, signer }, [port2]);
+    return {
+      send: (frame) => port1.postMessage(frame),
+      close: () => port1.close(),
+    };
+  });
+
   document.addEventListener('submit', (event) => {
     if (event.isTrusted && event.target.matches('form[data-local-gateway]')) {
       event.preventDefault();

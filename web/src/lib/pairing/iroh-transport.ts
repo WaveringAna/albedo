@@ -44,7 +44,7 @@ async function start() {
 export async function connectSigner(id: string, relay?: string) {
   const signer = await readSigner(id);
   const host = relay === undefined ? signer.host : hostOn(signer.host, relay);
-  // A move must prove which relay answered. Loopback cannot establish that.
+  // A move must prove which relay answered. Neither shortcut establishes that.
   if (relay === undefined && !signer.moving) {
     try {
       const client = await direct(host, id, signer.sign);
@@ -67,6 +67,10 @@ async function direct(
   id: string,
   sign: Awaited<ReturnType<typeof readSigner>>['sign'],
 ) {
+  if (location.protocol === 'albedo:') {
+    const { desktopConnect } = await import('./desktop');
+    return desktopConnect(host, id, sign);
+  }
   if (location.origin === 'https://app.albedo.sh') {
     const [{ connectLocal }, module] = await Promise.all([
       import('./loopback'),

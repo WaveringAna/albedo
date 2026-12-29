@@ -25,7 +25,8 @@ observations. See [server metrics](metrics.md) for separate delivery intervals.
 ## Desktop app
 
 The [desktop package](../nix/packages/desktop.nix) bundles the
-[static web build](../nix/packages/web.nix). The
+[static web build](../nix/packages/web.nix) and the native
+[iroh helper](../nix/packages/iroh.nix). The
 [Electron main process](../desktop/main.js) serves it at `albedo://desktop/`
 without a listener, CLI or daemon. Keep that secure origin stable across
 upgrades so the [pairing key](../web/src/lib/pairing/pairing-key.ts) stays
@@ -39,6 +40,16 @@ main page can submit a loopback HTTP gateway URL through the
 key from disk. The [gateway](../cli/internal/webui/server.go) decides whether to
 require sign-in. Opening a gateway keeps the saved pairing. See
 [open the desktop app](../docs/web.md#open-the-desktop-app).
+
+On a saved pairing, the [renderer](../web/src/lib/pairing/desktop.ts) asks the
+[isolated preload](../desktop/preload.js) for a private message port. Only the
+bundled main frame can open one. The [main process](../desktop/iroh.js) starts
+one `albedo-iroh desktop` per connection and closes it on navigation, port
+closure or renderer exit. The [native client](../native/iroh/src/desktop.rs)
+uses the saved relay to meet the companion. Native iroh can then switch to a
+direct IP path. The renderer signs the connection proof with its existing
+IndexedDB key. The [pipe protocol](../native/iroh/src/desktop/ipc.rs) uses
+bounded JSON lines and grants one chunk per read or upload request.
 
 A page served by a stopped gateway has no way to another connection, so the main
 process watches for refused requests to the open gateway. It returns to the
@@ -554,7 +565,7 @@ the key and displays daemon data.
 
 [`iroh-transport.ts`](../web/src/lib/pairing/iroh-transport.ts) uses the saved
 relay for invitation redemption, explicit relay proofs and unresolved moves. For
-ordinary reconnects, the hosted app tries
+ordinary reconnects, the desktop app tries native iroh and the hosted app tries
 [loopback](../web/src/lib/pairing/loopback.ts). If the attempt fails, the
 WebAssembly client connects through the relay. A denied grant or invalid key
 stops the attempt instead. Only connection setup falls back, never an API call.
@@ -616,9 +627,9 @@ response headers, reporting those two timeouts as distinct HTTP problems.
 
 #### Response compression with zstd
 
-Paired responses cross the relay compressed. `IrohClient::request` in the
-[bindings](../native/iroh/src/browser.rs) adds `accept-encoding: zstd` unless
-the request specifies its own `accept-encoding`. `albedo-iroh` forwards
+Paired requests negotiate compression on every path. `IrohClient::request` in
+the [bindings](../native/iroh/src/browser.rs) adds `accept-encoding: zstd`
+unless the request specifies its own `accept-encoding`. `albedo-iroh` forwards
 `accept-encoding` and `content-encoding` unchanged, and the daemon compresses
 JSON and text replies per
 [encoding rules](../docs/http-api-design.md#encoding-limits-and-pagination).
@@ -628,8 +639,8 @@ When that list is `zstd` alone,
 [`coding.rs`](../native/iroh/src/browser/coding.rs) decodes the body and strips
 `content-encoding` and `content-length`, while any other list leaves the body
 and headers unchanged as `fetch` does. Because no browser supports zstd in
-`DecompressionStream`, the pure-Rust `ruzstd` crate ships in the bindings
-(compiled only for the WebAssembly build and the helper's tests).
+`DecompressionStream`, the pure-Rust `ruzstd` crate ships in the bindings and in
+the native desktop client.
 
 `IrohRequest` reads every body through `Body` in `coding.rs`, matching the
 helper's [transport tests](../native/iroh/src/transport_test.rs). After

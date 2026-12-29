@@ -9,6 +9,10 @@ license = "AGPL-3.0-only WITH Classpath-exception-2.0"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+ruzstd = { version = "0.9", default-features = false, features = [
+  "hash",
+  "std",
+] }
 base64 = "0.22"
 iroh = { version = "=1.6.0", default-features = false, features = [
   "tls-ring",
@@ -30,6 +34,7 @@ reqwest = { version = "0.13", default-features = false, features = [
 ] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tokio = { version = "1", features = [
+  "io-std",
   "net",
   "rt-multi-thread",
   "signal",
@@ -39,20 +44,11 @@ tokio-websockets = { version = "0.13", features = ["client", "server"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-# The browser's zstd decoder, which the helper's tests also run.
-ruzstd = { version = "0.9", default-features = false, features = [
-  "hash",
-  "std",
-] }
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "0.3"
 n0-future = "0.3"
-ruzstd = { version = "0.9", default-features = false, features = [
-  "hash",
-  "std",
-] }
 wasm-bindgen = "=0.2.130"
 wasm-bindgen-futures = "0.4"
 

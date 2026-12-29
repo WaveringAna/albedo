@@ -5,6 +5,9 @@ fn main() {}
 mod companion;
 
 #[cfg(not(target_family = "wasm"))]
+mod desktop;
+
+#[cfg(not(target_family = "wasm"))]
 mod nearest;
 
 #[cfg(not(target_family = "wasm"))]
@@ -20,13 +23,17 @@ mod property;
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
     let mut args = std::env::args_os().skip(1);
-    match args.next().as_deref() {
+    let result = match args.next().as_deref() {
         Some(mode) if mode == "relay" => return check_relay(&args.collect::<Vec<_>>()),
         Some(mode) if mode == "web" => return check_web(&args.collect::<Vec<_>>()),
         Some(mode) if mode == "nearest" => return nearest(&args.collect::<Vec<_>>()).await,
-        _ => (),
-    }
-    match companion::run().await {
+        Some(mode) if mode == "desktop" => match args.next() {
+            None => desktop::run().await,
+            Some(_) => Err("usage: albedo-iroh desktop".into()),
+        },
+        _ => companion::run().await,
+    };
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("albedo-iroh: {error}");

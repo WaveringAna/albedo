@@ -3,6 +3,7 @@
   stdenv,
   electron,
   web,
+  iroh,
   makeWrapper,
   makeDesktopItem,
   copyDesktopItems,
@@ -65,7 +66,8 @@ in
       )
       + ''
         mkdir -p "$app"
-        cp main.js preload.js titlebar.css package.json "$app/"
+        cp main.js preload.js iroh.js titlebar.css package.json "$app/"
+        cp ${lib.getExe iroh} "$app/albedo-iroh"
         cp ${icon} "$app/icon.png"
         cp -R ${web} "$app/web"
       ''

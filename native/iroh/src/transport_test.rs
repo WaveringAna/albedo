@@ -26,13 +26,11 @@ use tokio::{
     time,
 };
 
-#[path = "browser/coding.rs"]
-mod coding;
-
 use super::{
     Daemon, DeliveryDeadline, MAX_LONG_STREAMS_PER_CONNECTION, MAX_STREAMS_PER_CONNECTION, Shared,
     Slots, transport,
 };
+use crate::desktop::coding;
 
 pub const SIGNER: &str = "4f3c0a7b9e1d2c5f6a8b0c1d2e3f405162738495a6b7c8d9e0f1a2b3c4d5e6f7";
 pub const TOKEN: &str = "test-helper-token";

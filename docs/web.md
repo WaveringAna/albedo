@@ -56,7 +56,8 @@ connect.
 - **Remote**. Run `albedo pair` on the computer running Albedo. Paste the
   invitation link into the desktop app, check the computer ID and choose **pair
   this app**. The app saves the pairing in its own profile and reconnects over
-  iroh when you open it again.
+  iroh when you open it again. The desktop app uses the relay to find your
+  computer, then switches to a direct connection when the network allows it.
 - **Local**. Open the address of a running `albedo web` gateway. A loopback-only
   gateway normally needs just `http://127.0.0.1:4317/`. If sign-in is on, paste
   the full local link including its key. Run `albedo web --print-url` on that
