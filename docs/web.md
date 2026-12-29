@@ -388,8 +388,8 @@ computer as the daemon's user. Pair only with browser profiles you trust with
 that user's access.
 
 A paired app can change settings, connect provider accounts, create invitations,
-and manage other paired apps on the paired computer. Three kinds of callers can
-manage pairing:
+[link computers](mesh.md), and manage other paired apps on the paired computer.
+Three kinds of callers can manage pairing:
 
 - a paired app
 - anyone who can open the page from `albedo web`, subject to sign-in when that

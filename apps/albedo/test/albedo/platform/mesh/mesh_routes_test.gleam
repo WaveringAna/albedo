@@ -168,12 +168,26 @@ pub fn value_budget_counts_utf8_and_excludes_the_envelope_test() -> Nil {
   assert http_mesh.board(over, board, exchange).status == 413
 }
 
-pub fn checkpoints_and_membership_stay_on_this_computer_test() -> Nil {
+pub fn membership_accepts_paired_apps_but_not_forwarded_or_origin_requests_test() -> Nil {
   use path <- list.each([
-    ["server", "mesh", "checkpoints", board],
     ["server", "mesh", "membership"],
+    ["server", "mesh", "membership", "invitations"],
+    ["server", "mesh", "membership", "join"],
+    ["server", "mesh", "membership", "machines", machine],
     ["server", "mesh", "membership", "accept"],
   ])
+  let req = request.new() |> request.set_method(Post)
+  assert !http_mesh.local_only(req, path)
+  let paired = request.set_header(req, "X-Albedo-Iroh-Signer", machine)
+  assert !http_mesh.local_only(paired, path)
+  list.each(["Origin", "X-Albedo-Mesh-Peer"], fn(name) {
+    assert http_mesh.local_only(request.set_header(req, name, "1"), path)
+    assert http_mesh.local_only(request.set_header(paired, name, "1"), path)
+  })
+}
+
+pub fn checkpoints_stay_on_this_computer_test() -> Nil {
+  let path = ["server", "mesh", "checkpoints", board]
   let req = request.new() |> request.set_method(Post)
   assert !http_mesh.local_only(req, path)
   list.each(["Origin", "x-albedo-mesh-peer", "X-Albedo-Iroh-Signer"], fn(name) {

@@ -150,17 +150,20 @@ pub fn remove(
 // The mesh proxy adds a local bearer to peer traffic, so bearer validation
 // alone cannot distinguish it from the controller on this machine.
 pub fn local_only(req: Request(body), path: List(String)) -> Bool {
-  case path {
-    ["server", "mesh", "checkpoints", ..]
-    | ["server", "mesh", "membership", ..] ->
-      list.any(req.headers, fn(header) {
-        list.contains(
-          ["origin", "x-albedo-mesh-peer", http_iroh.signer_header],
-          string.lowercase(header.0),
-        )
-      })
-    _ -> False
+  let blocked = case path {
+    // Paired operators still pass through the companion's signer check.
+    ["server", "mesh", "membership", ..] -> ["origin", "x-albedo-mesh-peer"]
+    ["server", "mesh", "checkpoints", ..] -> [
+      "origin",
+      "x-albedo-mesh-peer",
+      http_iroh.signer_header,
+    ]
+    _ -> []
   }
+  use <- bool.guard(blocked == [], False)
+  list.any(req.headers, fn(header) {
+    list.contains(blocked, string.lowercase(header.0))
+  })
 }
 
 fn valid_generation(value: String) -> Bool {

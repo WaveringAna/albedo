@@ -490,9 +490,12 @@ marks in-flight reads stale so an older read cannot erase a new invitation.
 checks the requests and screen state for each case.
 
 [`computers.svelte.ts`](../web/src/lib/pairing/computers.svelte.ts) links other
-[computers](../docs/mesh.md) through `/server/mesh/membership`. The daemon
-answers those routes only to its own computer, so a paired app shows the list it
-already has. Half of linking happens on the other computer, so the store reads
+[computers](../docs/mesh.md) through `/server/mesh/membership`. The gateway and
+paired apps use the same controls. The daemon checks the
+[paired signer](../apps/albedo/src/albedo/http/http_iroh.gleam) and
+[rejects machine-forwarded requests](../apps/albedo/src/albedo/http/http_mesh.gleam).
+A paired app shows the known list without controls when an older daemon refuses
+membership. Half of linking happens on the other computer, so the store reads
 every 1.5 seconds while a ticket, a join or a request is open, and every ten
 otherwise. Those reads never clear the error of an action.
 

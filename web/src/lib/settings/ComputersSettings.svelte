@@ -26,8 +26,6 @@
   const fits = $derived(computerNameFits(name));
 
   onMount(() => {
-    // A paired app reaches the computer from outside it, and only sees the list.
-    if (paired) return;
     void store.refresh();
     const second = setInterval(() => (now = Date.now()), 1000);
     const onFocus = () => void store.refresh();
@@ -56,7 +54,7 @@
       <Badge tone={online ? 'success' : 'neutral'} dot>
         {online ? 'online' : 'offline'}
       </Badge>
-      {#if !paired && removing !== id}
+      {#if !store.readOnly && removing !== id}
         <Button
           variant="danger"
           size="sm"
@@ -68,7 +66,7 @@
         </Button>
       {/if}
     </div>
-    {#if removing === id}
+    {#if !store.readOnly && removing === id}
       <p class="muted">
         remove {label}? its sessions leave your lists. to link it again, it
         needs a new Albedo home.
@@ -91,14 +89,14 @@
 {/snippet}
 
 <div class="computers">
-  {#if store.error}
+  {#if store.error && !(paired && store.readOnly)}
     <div class="alert" role="alert">
       <Icon name="circle-alert" />
       <p>{store.error}</p>
     </div>
   {/if}
 
-  {#if paired}
+  {#if paired && store.readOnly}
     <SettingsPanel label="linked computers">
       {#if mesh.peers.size}
         <ul class="cards">
@@ -108,7 +106,8 @@
         </ul>
       {/if}
       <p class="muted">
-        to add or remove one, open Albedo on {mesh.local}.
+        this computer doesn’t allow linking from a paired app. update Albedo on
+        the paired computer or open settings there.
       </p>
     </SettingsPanel>
   {:else if membership}
@@ -134,7 +133,8 @@
     {#if membership.self}
       <SettingsPanel label="linked computers">
         <p class="muted">
-          this computer is <strong>{membership.self.name}</strong>
+          {paired ? 'paired with' : 'this computer is'}
+          <strong>{membership.self.name}</strong>
         </p>
         {#if membership.peers.length}
           <ul class="cards">
@@ -153,8 +153,13 @@
 
     {#if store.first}
       <SettingsPanel label="this computer">
+        {#if paired}
+          <p class="muted">
+            you’re linking the computer you paired with, not this device.
+          </p>
+        {/if}
         <Field
-          label="this computer’s name"
+          label={paired ? 'paired computer’s name' : 'this computer’s name'}
           help="its hostname when blank. the name stays once it links."
           error={fits
             ? ''

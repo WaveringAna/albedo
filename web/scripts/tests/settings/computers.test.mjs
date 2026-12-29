@@ -10,6 +10,7 @@ import { compileModule } from 'svelte/compiler';
 const moduleURL = (code) =>
   `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 const apiURL = moduleURL(`
+  export class ApiError extends Error { constructor(status) { super("unavailable"); this.status = status; } }
   export const calls = [];
   export const answers = {};
   const call = (name) => async (...args) => {
@@ -24,7 +25,7 @@ const apiURL = moduleURL(`
   export const acceptComputer = call('accept');
   export const removeComputer = call('remove');
 `);
-const { calls, answers } = await import(apiURL);
+const { ApiError, calls, answers } = await import(apiURL);
 const source = await readFile(
   new URL('../../../src/lib/pairing/computers.svelte.ts', import.meta.url),
   'utf8',
@@ -73,6 +74,18 @@ test('a refused join stays on screen through later reads', async (t) => {
   await store.refresh();
   assert.equal(store.error, 'that ticket was used, replaced or expired');
   assert.deepEqual(calls, [['join', 'albedo1x', undefined]]);
+});
+
+test('an older daemon keeps setup read only until it supports membership', async (t) => {
+  const { store } = await open(t, new ApiError(403));
+  assert.equal(store.readOnly, true);
+  assert.equal(store.membership, undefined);
+  answers.read = membership({ enabled: false, self: undefined });
+  await store.refresh();
+  assert.equal(store.readOnly, false);
+  assert.equal(store.first, true);
+  assert.equal(store.error, '');
+  assert.deepEqual(calls, []);
 });
 
 test('a failed first read clears once the page loads', async (t) => {

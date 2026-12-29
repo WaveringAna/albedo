@@ -15,8 +15,10 @@ the terminal, on both computers.
 3. The first now shows the second one asking to join. If both show the same
    code, link it.
 
-Any linked computer can add another. A paired phone and a linked computer see
-the list but cannot change it: open Albedo on the computer itself.
+Any linked computer can add another. In a paired browser or app, **computers**
+controls the computer you paired with. You can create or paste a ticket, approve
+a matching code, and remove a computer from your phone. The phone itself does
+not join the mesh.
 
 The same steps work from a shell. Run `albedo invite` on the first computer and
 `albedo join` on the second, which reads the ticket from standard input. Then

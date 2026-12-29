@@ -50,6 +50,7 @@ import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/erlang/port.{type Port}
 import gleam/erlang/process.{type Subject}
+import gleam/http
 import gleam/http/request
 import gleam/json
 
@@ -667,6 +668,29 @@ fn forwarded_with(harness: Harness, credential: String) -> Result(Caller, Int) {
   |> request.set_header("authorization", "Bearer " <> credential)
   |> http_iroh.forwarded(harness.owner, harness.ingress, _, ["sessions"], phone)
   |> result.map_error(fn(reply) { reply.status })
+}
+
+pub fn mesh_setup_requires_a_current_browser_grant_test() -> Nil {
+  use harness <- with(harness())
+  let #(helper, _) = paired(harness, phone)
+  let invite = fn(token) {
+    request.new()
+    |> request.set_method(http.Post)
+    |> request.set_header("authorization", "Bearer " <> token)
+    |> http_iroh.forwarded(
+      harness.owner,
+      harness.ingress,
+      _,
+      ["server", "mesh", "membership", "invitations"],
+      phone,
+    )
+    |> result.map_error(fn(reply) { reply.status })
+  }
+  let assert Ok(Paired(signer:, ..)) = invite(helper.credential)
+  assert signer == phone
+  assert invite("wrong") == Error(401)
+  let assert Ok(Nil) = iroh.call(harness.owner, iroh.Revoke(Local, phone, _))
+  assert invite(helper.credential) == Error(403)
 }
 
 pub fn a_wrong_credential_is_refused_without_waiting_for_a_busy_actor_test() -> Nil {

@@ -2,6 +2,7 @@
 // two computers, so half of each step happens on the other one: this page
 // learns of it only by reading again, quickly while something is under way.
 import {
+  ApiError,
   acceptComputer,
   inviteComputer,
   joinComputer,
@@ -20,6 +21,7 @@ const waits = 300_000;
 export class ComputersStore {
   membership = $state.raw<Membership>();
   error = $state('');
+  readOnly = $state(false);
   /** The change under way: its name, or the id of the computer it is about. */
   busy = $state('');
   invitation = $state.raw<MeshInvitation>();
@@ -57,11 +59,16 @@ export class ComputersStore {
     try {
       const found = await readMembership(reading.signal);
       if (reading.signal.aborted) return;
+      this.readOnly = false;
       this.#take(found);
       if (this.#unread) this.error = '';
       this.#unread = false;
     } catch (error) {
       if (reading.signal.aborted) return;
+      if (error instanceof ApiError && [403, 404].includes(error.status)) {
+        this.readOnly = true;
+        this.membership = this.invitation = this.joining = undefined;
+      }
       // The service restarts and answers again on its own. Only a page with
       // nothing to show has to say so.
       if (!this.membership) {

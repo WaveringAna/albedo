@@ -1441,8 +1441,9 @@ paths:
       operationId: getMeshMembership
       summary: Read the linked computers and requests to join
       description: >-
-        Not linked yet is an answer, with enabled false. Only a client on this
-        computer may ask. Paired apps and linked computers get 403.
+        Not linked yet is an answer, with enabled false. Local clients and
+        paired apps can use this route. Requests forwarded by linked computers
+        get 403.
       tags:
         - server
       responses:
@@ -1478,8 +1479,8 @@ paths:
       summary: Create a ticket for another computer
       description: >-
         Turns linking on when it is off. A new ticket replaces the last one.
-        Only a client on this computer may ask. Paired apps and linked computers
-        get 403.
+        Local clients and paired apps can use this route. Requests forwarded by
+        linked computers get 403.
       tags:
         - server
       requestBody:
@@ -1522,8 +1523,8 @@ paths:
       summary: Ask to join the computer that made a ticket
       description: >-
         Turns linking on when it is off. The answer's code must match the one
-        shown on the other computer. Only a client on this computer may ask.
-        Paired apps and linked computers get 403.
+        shown on the other computer. Local clients and paired apps can use this
+        route. Requests forwarded by linked computers get 403.
       tags:
         - server
       requestBody:
@@ -1565,8 +1566,8 @@ paths:
       operationId: postMeshAccept
       summary: Link the computer whose code was compared
       description: >-
-        Only a client on this computer may ask. Paired apps and linked computers
-        get 403.
+        Local clients and paired apps can use this route. Requests forwarded by
+        linked computers get 403.
       tags:
         - server
       requestBody:
@@ -1608,9 +1609,9 @@ paths:
       operationId: deleteMeshMachine
       summary: Remove a linked computer
       description: >-
-        Linked computers that are off learn of it when they reconnect. Only a
-        client on this computer may ask. Paired apps and linked computers get
-        403.
+        Linked computers that are off learn of it when they reconnect. Local
+        clients and paired apps can use this route. Requests forwarded by linked
+        computers get 403.
       tags:
         - server
       parameters:
