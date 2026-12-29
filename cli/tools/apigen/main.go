@@ -292,7 +292,7 @@ func writeOrCheckOutputs(outputs []generatedOutput, check bool) error {
 				return err
 			}
 			if !bytes.Equal(current, []byte(output.content)) {
-				return fmt.Errorf("generated API is stale (%s); run scripts/codegen.sh", output.path)
+				return fmt.Errorf("generated API is stale (%s); run %s", output.path, regenerate(output.path))
 			}
 			continue
 		}
@@ -304,6 +304,16 @@ func writeOrCheckOutputs(outputs []generatedOutput, check bool) error {
 		}
 	}
 	return nil
+}
+
+// regenerate is the command that rewrites the generated file at path. The API
+// reference pages are committed, and scripts/codegen.sh writes only the
+// untracked code.
+func regenerate(path string) string {
+	if filepath.Ext(path) == ".md" {
+		return "go -C cli/tools/apigen run . -only docs"
+	}
+	return "scripts/codegen.sh"
 }
 
 // withoutGoClient lists the operations marked x-albedo-go-client: false. The

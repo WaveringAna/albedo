@@ -141,3 +141,20 @@ func parseTopLevelSymbols(t *testing.T, name, source string) []string {
 	}
 	return symbols
 }
+
+func TestAStaleFileNamesTheCommandThatRewritesIt(t *testing.T) {
+	dir := t.TempDir()
+	for name, command := range map[string]string{
+		"api-client.gen.md": "-only docs",
+		"api.gen.go":        "scripts/codegen.sh",
+	} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := writeOrCheckOutputs([]generatedOutput{{path, "new"}}, true)
+		if err == nil || !strings.HasSuffix(err.Error(), command) {
+			t.Errorf("%s: %v, want it to end in %q", name, err, command)
+		}
+	}
+}
