@@ -42,13 +42,18 @@ accept numeric strings and normalize reset times to epoch milliseconds.
 [Readings](../packages/albedo_sdk/src/albedo_sdk/usage_feed/reading.gleam) clamp
 percentages to 0 through 100. The default status is `unknown` without a
 percentage, `warning` at 90 percent and `exhausted` at 100 percent. Keep limit
-IDs stable across polls because the history groups by ID.
+IDs stable across polls because the history groups by ID. Use `Limit.used_text`
+for a display amount with no denominator, and leave `used_percent` absent.
 
 - [Anthropic](../packages/albedo_sdk/src/albedo_sdk/usage_feed/anthropic.gleam)
   reads usage and profile, including scoped windows and extra credits.
 - [Codex](../packages/albedo_sdk/src/albedo_sdk/usage_feed/codex.gleam) uses
   account metadata or token claims and keys additional windows by metered
   feature. Relative resets use the poll's supplied time.
+- [GitHub Copilot](../packages/albedo_sdk/src/albedo_sdk/usage_feed/github_copilot.gleam)
+  reads seat quotas from `/copilot_internal/user`. It reports credits used as
+  text for an organization pool without a seat allowance. A blocked pool reports
+  100 percent used.
 - [OpenCode Go and DeepSeek](../packages/albedo_sdk/src/albedo_sdk/usage_feed/subscriptions.gleam)
   read fixed windows and a pay-as-you-go balance respectively. A balance alone
   supplies no percentage window.

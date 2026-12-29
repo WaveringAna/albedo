@@ -33,6 +33,7 @@ const {
   groupLimits,
   isToday,
   limitName,
+  limitNote,
   limitTitle,
   lineName,
   lineWho,
@@ -182,6 +183,28 @@ test('a limit is trusted by how recently and how well it was read', () => {
     'old',
   );
   assert.equal(standing(limit({ resets_at: null }), NOW), 'fresh');
+});
+
+test('a text quota shows a reset when fresh and a reading time when stale', () => {
+  const fresh = limit({ used_percent: null, used_text: '3 credits used' });
+  const old = { ...fresh, observed_at: '2026-10-25T17:00:00Z' };
+  const invalid = { ...fresh, observed_at: 'not a date' };
+  assert.equal(standing(fresh, NOW), 'fresh');
+  assert.equal(limitNote(fresh, NOW, standing(fresh, NOW)), 'resets in 2h14m');
+  assert.equal(standing(old, NOW), 'old');
+  assert.equal(limitNote(old, NOW, standing(old, NOW)), 'seen 1 h ago');
+  assert.equal(standing(invalid, NOW), 'unknown');
+  assert.equal(
+    limitNote(invalid, NOW, standing(invalid, NOW)),
+    'read at an unknown time',
+  );
+  assert.equal(accountCap(groupLimits([fresh])[0], NOW), '3 credits used');
+});
+
+test('a quota with no amount still shows when it was read', () => {
+  const empty = limit({ used_percent: null, used_text: '' });
+  assert.equal(standing(empty, NOW), 'unknown');
+  assert.equal(limitNote(empty, NOW, standing(empty, NOW)), 'seen 5 min ago');
 });
 
 test('a reading whose timestamp cannot be read is unknown, never fresh', () => {

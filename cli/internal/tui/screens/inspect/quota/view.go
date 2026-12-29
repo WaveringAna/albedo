@@ -23,7 +23,8 @@ import (
 const quotaStale = 30 * time.Minute
 
 const (
-	quotaBarSlots = 10
+	quotaBarSlots     = 10
+	quotaTextTagWidth = 22
 	// Warm from here, red from quotaHot. The daemon polls busier from the same 80.
 	quotaWarm = 80.0
 	quotaHot  = 95.0
@@ -179,22 +180,23 @@ func quotaBar(percent float64, current bool) string {
 // resets, or why there is no bar.
 func quotaTag(r daemon.QuotaObservation, at time.Time) string {
 	standing := standingOf(r, at)
-	switch standing {
-	case quotaFailed:
+	if standing == quotaFailed {
 		return chrome.DefaultStyles.Error.Render("no reading")
-	case quotaUnknown:
+	}
+	if standing == quotaUnknown {
 		return chrome.DefaultStyles.Faint.Render("no percentage")
 	}
 	percent, text, _ := usedOf(r)
-	note := quotaTagNote(r, standing, at)
+	note := chrome.DefaultStyles.Faint.Render(chrome.Cell(quotaTagNote(r, standing, at), 9, true))
 	if text != "" {
-		return chrome.DefaultStyles.Faint.Render(text) + "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(note, 9, true))
+		text = ansi.Truncate(text, quotaTextTagWidth, "…")
+		return chrome.DefaultStyles.Faint.Render(text) + "  " + note
 	}
 	percentText := fmt.Sprintf("%3.0f%%", percent)
 	if standing == quotaOld {
 		percentText = chrome.DefaultStyles.Faint.Render(percentText)
 	}
-	return quotaBar(percent, standing == quotaFresh) + " " + percentText + "  " + chrome.DefaultStyles.Faint.Render(chrome.Cell(note, 9, true))
+	return quotaBar(percent, standing == quotaFresh) + " " + percentText + "  " + note
 }
 
 // quotaTagNote is the small right-edge note: when a fresh reading resets,
@@ -247,7 +249,7 @@ func (m *Model) details(r daemon.QuotaObservation, width int) []string {
 		return append(lines, facts...)
 	case quotaText, quotaTextOld:
 		lines = append(lines, m.textTrail(r, width)...)
-	default:
+	case quotaFresh, quotaOld:
 		lines = append(lines, m.detailsTrail(r, width)...)
 	}
 	return append(append(lines, ""), facts...)
@@ -326,12 +328,14 @@ func (m *Model) textTrail(r daemon.QuotaObservation, width int) []string {
 		from = trail.counts[0].At
 	}
 	reach := quotaReach(m.at.Sub(from))
-	lines := []string{chrome.DefaultStyles.Muted.Render("last " + reach)}
+	heading := "last " + reach
 	spanDays := m.at.Sub(from) >= 24*time.Hour
 	counts := trail.counts
 	if len(counts) > quotaTextTrailRows {
 		counts = counts[len(counts)-quotaTextTrailRows:]
+		heading = fmt.Sprintf("last %d readings", len(counts))
 	}
+	lines := []string{chrome.DefaultStyles.Muted.Render(heading)}
 	for _, c := range counts {
 		when := c.At.In(m.at.Location()).Format("15:04")
 		if spanDays {

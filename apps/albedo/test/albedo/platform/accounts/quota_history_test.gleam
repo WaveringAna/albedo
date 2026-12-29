@@ -302,8 +302,13 @@ pub fn initialise_upgrades_a_table_without_used_text_test() -> Nil {
          error TEXT,
          observed_at INTEGER NOT NULL,
          source TEXT NOT NULL DEFAULT 'poll'
-       );
-       INSERT INTO quota_sample(account, provider, limit_id, label, status, observed_at)
+       );",
+      [],
+    )
+  let assert Ok(_) =
+    store_fixture.write(
+      database,
+      "INSERT INTO quota_sample(account, provider, limit_id, label, status, observed_at)
        VALUES ('legacy', 'github-copilot', 'premium_interactions', 'Premium interactions', 'ok', 1700000000000);",
       [],
     )

@@ -9,11 +9,10 @@
     groupHot,
     heatOf,
     limitName,
+    limitNote,
     limitTitle,
     observedAge,
-    resetText,
     standing,
-    sinceText,
     type LimitGroup,
   } from './usage/usage';
 
@@ -49,12 +48,6 @@
     return `the last check failed${detail ? `: ${detail}` : ''}`;
   };
 
-  /** How long ago a limit was read, in words, or that its stamp cannot be read at all. */
-  const seen = (limit: Quota): string => {
-    const at = Date.parse(limit.observed_at);
-    return Number.isNaN(at) ? 'no reading time' : `seen ${sinceText(now - at)}`;
-  };
-
   /** What a screen reader hears for a meter, including how current the reading is. */
   function metered(state: string, used: number, age: string | null): string {
     const read =
@@ -88,20 +81,7 @@
       <span class="state wide bad">no reading</span>
       <span class="reason">{reason(limit)}</span>
     {:else if used == null}
-      <span class="state wide">
-        {limit.used_text ? limit.used_text : 'no percentage'}
-      </span>
-      <span class="note">
-        {#if state === 'fresh'}
-          {resetText(limit, now)
-            ? `resets ${resetText(limit, now)}`
-            : 'no reset time'}
-        {:else if state === 'old'}
-          {seen(limit)}
-        {:else}
-          read at an unknown time
-        {/if}
-      </span>
+      <span class="state wide">{limit.used_text || 'no percentage'}</span>
     {:else}
       <span
         class="meter"
@@ -116,17 +96,9 @@
         ></span>
       </span>
       <span class="state">{used}% used</span>
-      <span class="note">
-        {#if state === 'fresh'}
-          {resetText(limit, now)
-            ? `resets ${resetText(limit, now)}`
-            : 'no reset time'}
-        {:else if state === 'old'}
-          {seen(limit)}
-        {:else}
-          read at an unknown time
-        {/if}
-      </span>
+    {/if}
+    {#if state !== 'failed'}
+      <span class="note">{limitNote(limit, now, state)}</span>
     {/if}
   </li>
 {/snippet}
@@ -276,6 +248,8 @@
   .state.wide {
     grid-column: 2 / 4;
     text-align: left;
+    overflow-wrap: anywhere;
+    white-space: normal;
   }
   .state.bad {
     color: var(--danger);
@@ -349,7 +323,7 @@
       font-size: calc(var(--type-md) * var(--canvas-scale));
     }
     .row {
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr) fit-content(50%);
       gap: 5px 8px;
     }
     .name {

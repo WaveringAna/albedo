@@ -105,7 +105,9 @@ pub fn quota_lists_stored_oauth_and_key_accounts_test() -> Nil {
     == ["gho_oauth", "ghp_pasted"]
   assert list.map(targets, fn(t) { quota_field(t, "accountId") })
     == ["id-octo", "id-pasted"]
-  assert list.all(targets, fn(t) { quota_field(t, "githubApi") == "https://api.github.com" })
+  assert list.all(targets, fn(t) {
+    quota_field(t, "githubApi") == "https://api.github.com"
+  })
 }
 
 pub fn quota_skips_a_blank_token_test() -> Nil {

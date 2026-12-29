@@ -524,9 +524,8 @@ const STALE_MS = 30 * 60_000;
 export type Standing = 'fresh' | 'old' | 'failed' | 'unknown';
 
 /**
- * How far to trust a limit's reading: failed, without a percent, with a stamp
- * that cannot be read at all, stale or past its own reset, or fresh. A stamp
- * that does not parse is not fresh: nothing says when it was taken.
+ * A reading is unknown without an amount or a readable timestamp. A reading
+ * with both is old after its reset or when it has not been polled on schedule.
  */
 export function standing(limit: Quota, now: number): Standing {
   if (limit.error) return 'failed';
@@ -580,6 +579,18 @@ export function resetText(limit: Quota, now: number): string | null {
   return Number.isNaN(resets) || resets <= now
     ? null
     : `in ${spanText(resets - now)}`;
+}
+
+/** Show the reset for a fresh reading and the observation time otherwise. */
+export function limitNote(limit: Quota, now: number, state: Standing): string {
+  if (state === 'fresh') {
+    const reset = resetText(limit, now);
+    return reset ? `resets ${reset}` : 'no reset time';
+  }
+  const at = Date.parse(limit.observed_at);
+  return Number.isNaN(at)
+    ? 'read at an unknown time'
+    : `seen ${sinceText(now - at)}`;
 }
 
 /** What a limit is called: its label, or what happened when it has none. */
