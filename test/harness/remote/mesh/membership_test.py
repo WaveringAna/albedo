@@ -48,7 +48,7 @@ def test_revocation_beats_stale_introduction_after_restart(tmp_path: Path) -> No
     assert restored.peers == {OTHER.id: OTHER}
     with pytest.raises(ValueError, match="revoked"):
         restored.lookup(PEER.name)
-    with pytest.raises(ValueError, match="revoked"):
+    with pytest.raises(ValueError, match="removed"):
         restored.add(PEER, GROUP)
     with pytest.raises(ValueError, match="identity"):
         Roster(tmp_path, OTHER, local=True)

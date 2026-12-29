@@ -125,3 +125,58 @@ export async function disablePairing(): Promise<void> {
     }),
   );
 }
+
+export type Membership = components['schemas']['MeshMembership'];
+export type MeshInvitation = components['schemas']['MeshInvitation'];
+export type MeshJoin = components['schemas']['MeshJoin'];
+
+export async function readMembership(
+  signal?: AbortSignal,
+): Promise<Membership> {
+  return unwrap(
+    await apiClient.GET('/server/mesh/membership', {
+      headers: { 'X-Albedo-Pairing': '1' },
+      signal,
+    }),
+  );
+}
+
+/** Creates a ticket. `name` names this computer the first time it links one. */
+export async function inviteComputer(name?: string): Promise<MeshInvitation> {
+  return unwrap(
+    await apiClient.POST('/server/mesh/membership/invitations', {
+      headers: { 'X-Albedo-Pairing': '1' },
+      body: name ? { name } : {},
+    }),
+  );
+}
+
+export async function joinComputer(
+  ticket: string,
+  name?: string,
+): Promise<MeshJoin> {
+  return unwrap(
+    await apiClient.POST('/server/mesh/membership/join', {
+      headers: { 'X-Albedo-Pairing': '1' },
+      body: name ? { ticket, name } : { ticket },
+    }),
+  );
+}
+
+export async function acceptComputer(code: string) {
+  return unwrap(
+    await apiClient.POST('/server/mesh/membership/accept', {
+      headers: { 'X-Albedo-Pairing': '1' },
+      body: { code },
+    }),
+  );
+}
+
+export async function removeComputer(id: string) {
+  return unwrap(
+    await apiClient.DELETE('/server/mesh/membership/machines/{machine_id}', {
+      headers: { 'X-Albedo-Pairing': '1' },
+      params: { path: { machine_id: id } },
+    }),
+  );
+}

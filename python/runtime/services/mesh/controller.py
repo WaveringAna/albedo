@@ -250,7 +250,9 @@ class Controller:
     async def _accept(self, code: object) -> Message:
         pending = self.invitations.incoming
         if pending is None or not pending.active() or code != pending.code:
-            raise ValueError("unknown or expired join code")
+            raise ValueError(
+                "no computer is waiting with that code; it may have expired"
+            )
         peer = pending.peer
         mesh = self.book.mesh or secrets.token_hex(32)
         self.book.check(peer)

@@ -161,6 +161,16 @@ const paired: Schema['IrohBrowsers'] = {
   ],
 };
 
+const computers: Schema['MeshMembership'] = {
+  enabled: true,
+  self: { id: 'd'.repeat(64), name: 'desk' },
+  peers: [
+    { id: 'a'.repeat(64), name: 'studio', online: true },
+    { id: 'b'.repeat(64), name: 'attic', online: false },
+  ],
+  pending: [{ id: 'c'.repeat(64), name: 'laptop', code: 'f380cf93' }],
+};
+
 const tiers: Schema['SessionTier'] = {
   tier: null,
   message: 'tier is default (choose a tier, or clear it for the default).',
@@ -262,6 +272,7 @@ const routes: Route[] = [
   ['GET', /^\/settings\/mcp$/, () => mcp],
   ['GET', /^\/settings\/extension_settings$/, () => declared],
   ['GET', /^\/server\/iroh\/browsers$/, () => paired],
+  ['GET', /^\/server\/mesh\/membership$/, () => computers],
   ['GET', /^\/stats$/, statsNow],
   ['GET', /^\/wrapped$/, wrappedNow],
   ['PUT', /^\/wrapped\/\d+\/seen$/, () => null],

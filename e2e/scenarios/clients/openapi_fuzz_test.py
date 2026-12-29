@@ -59,6 +59,12 @@ EXCLUDED_OPERATIONS: dict[tuple[str, str], str] = {
     ("POST", "/server/iroh/moves/{move}"): (
         "confirms a relay move through an external iroh relay"
     ),
+    ("POST", "/server/mesh/membership/invitations"): (
+        "turns on linking and starts its controller against external relays"
+    ),
+    ("POST", "/server/mesh/membership/join"): (
+        "turns on linking and contacts the ticket's computer through external relays"
+    ),
     ("POST", "/extensions/discord/bots"): (
         "starts live Discord gateway bot connections"
     ),

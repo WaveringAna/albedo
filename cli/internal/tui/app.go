@@ -40,6 +40,7 @@ import (
 	"albedo/cli/internal/tui/screens/settings/accounts"
 	"albedo/cli/internal/tui/screens/settings/extensions"
 	"albedo/cli/internal/tui/screens/settings/fields"
+	"albedo/cli/internal/tui/screens/settings/integrations/computers"
 	"albedo/cli/internal/tui/screens/settings/integrations/discord"
 	"albedo/cli/internal/tui/screens/settings/integrations/webhooks"
 )
@@ -58,6 +59,7 @@ const (
 	AppStateLogin            = terminalclient.Accounts
 	AppStateCapabilityPage   = terminalclient.Capabilities
 	AppStateWebhooksPage     = terminalclient.Webhooks
+	AppStateComputersPage    = terminalclient.Computers
 	AppStateDiscordPage      = terminalclient.Discord
 	AppStateConfigPage       = terminalclient.Config
 	AppStateAgents           = terminalclient.Agents
@@ -117,6 +119,7 @@ type Workspace struct {
 	settingsPath     []AppState
 	CapabilityPage   extensions.CapabilityPage
 	WebhooksPage     webhooks.Model
+	ComputersPage    computers.Model
 	ExportPage       export.Model
 	ExtensionPicker  extensions.Picker
 	TreePicker       tree.Model
@@ -432,6 +435,10 @@ func (m *Workspace) handleSettingsMsgs(msg tea.Msg) (tea.Cmd, bool) {
 			m.settingsPath = nil
 		}
 		return nil, true
+	case computers.DoneMsg:
+		m.restoreSettings()
+		// The list settings opened over may gain or lose a computer.
+		return m.machines.Load(m.Conn, m.listedFilter, true), true
 	case settings.Destination:
 		return m.openSettingsDestination(msg), true
 	case fields.OpenMsg:
@@ -874,6 +881,7 @@ func (m *Workspace) mount() {
 		terminalclient.Accounts:     terminalclient.BindPage(&m.Login),
 		terminalclient.Capabilities: terminalclient.BindPage(&m.CapabilityPage),
 		terminalclient.Webhooks:     terminalclient.BindPage(&m.WebhooksPage),
+		terminalclient.Computers:    terminalclient.BindPage(&m.ComputersPage),
 		terminalclient.Export:       terminalclient.BindPage(&m.ExportPage),
 		terminalclient.Discord:      terminalclient.BindPage(&m.DiscordPage),
 		terminalclient.Config:       terminalclient.BindPage(&m.ConfigPage),
@@ -1261,7 +1269,7 @@ func (m *Workspace) initScreen() tea.Cmd {
 	case AppStateSessionPicker:
 		return tea.Batch(m.SessionPicker.Init(), m.SessionPicker.PreviewCmd())
 	case AppStateModelPicker, AppStateExtensionPicker, AppStateTreePicker, AppStateContextInspector,
-		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateExportPage, AppStateDiscordPage,
+		AppStatePageView, AppStateCapabilityPage, AppStateWebhooksPage, AppStateComputersPage, AppStateExportPage, AppStateDiscordPage,
 		AppStateConfigPage, AppStateAgents, AppStateFolderPicker, AppStateQuota,
 		AppStateUsage, AppStateSettings, AppStatePersonaPicker, AppStatePersonasPage,
 		AppStateStats, AppStateWrapped, terminalclient.RouteCount:

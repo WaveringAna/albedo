@@ -243,6 +243,36 @@ Recovery: `no-automatic-replay`.
 
 Recovery: `safe-read`.
 
+## getMeshMembership
+
+`GET /server/mesh/membership`
+
+Recovery: `safe-read`.
+
+## postMeshAccept
+
+`POST /server/mesh/membership/accept`
+
+Recovery: `no-automatic-replay`.
+
+## postMeshInvitation
+
+`POST /server/mesh/membership/invitations`
+
+Recovery: `no-automatic-replay`.
+
+## postMeshJoin
+
+`POST /server/mesh/membership/join`
+
+Recovery: `no-automatic-replay`.
+
+## deleteMeshMachine
+
+`DELETE /server/mesh/membership/machines/{machine_id}`
+
+Recovery: `no-automatic-replay`.
+
 ## getMeshReplicas
 
 `GET /server/mesh/replicas`

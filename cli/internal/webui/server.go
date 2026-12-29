@@ -30,6 +30,7 @@ import (
 	"albedo/cli/internal/attach/meshgateway"
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/platform/config"
+	"albedo/cli/internal/platform/mesh"
 )
 
 const cookieName = "albedo_web"
@@ -395,7 +396,8 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	management := daemonPath == "/server/iroh" || strings.HasPrefix(daemonPath, "/server/iroh/")
+	management := daemonPath == "/server/iroh" || strings.HasPrefix(daemonPath, "/server/iroh/") ||
+		strings.HasPrefix(daemonPath+"/", "/server/mesh/membership/")
 	if management {
 		if !pairingOperation(r.Method, daemonPath) || r.Header.Get("Upgrade") != "" {
 			http.NotFound(w, r)
@@ -451,9 +453,25 @@ func pairingOperation(method, path string) bool {
 	case "/server/iroh/browsers":
 		return method == http.MethodGet
 	}
+	if rest, found := strings.CutPrefix(path+"/", "/server/mesh/membership/"); found {
+		return membershipOperation(method, rest)
+	}
 	id, found := strings.CutPrefix(path, "/server/iroh/browsers/")
 	return found && len(id) == 64 && !strings.Contains(id, "/") &&
 		(method == http.MethodPatch || method == http.MethodDelete)
+}
+
+// membershipOperation reports whether web settings may make this change to the
+// linked computers. route ends in a slash.
+func membershipOperation(method, route string) bool {
+	switch route {
+	case "":
+		return method == http.MethodGet
+	case "invitations/", "join/", "accept/":
+		return method == http.MethodPost
+	}
+	id, found := strings.CutPrefix(route, "machines/")
+	return found && mesh.ValidID(strings.TrimSuffix(id, "/")) && method == http.MethodDelete
 }
 
 func (s *Server) rewrite(pr *httputil.ProxyRequest) {

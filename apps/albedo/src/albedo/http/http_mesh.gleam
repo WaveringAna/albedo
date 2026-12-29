@@ -1,5 +1,5 @@
 //// Authenticated mesh operations. Only a local daemon client may export
-//// a recovery checkpoint.
+//// a recovery checkpoint or change which computers are linked.
 
 import albedo/http/http_api
 import albedo/http/http_iroh
@@ -49,11 +49,110 @@ pub fn machines(
   })
 }
 
+/// The linked computers, and the one asking to join. A home that never linked
+/// one has no controller to ask.
+pub fn membership(
+  req: Request(BitArray),
+  exchange: control.Exchange,
+) -> Response(ResponseData) {
+  http_api.answer({
+    use _ <- result.try(sdk.empty_body(req))
+    case exchange(control.Machines) {
+      Error(refusal.ResourceNotFound) ->
+        Ok(sdk.reply(
+          200,
+          wire.encode_mesh_membership(
+            wire.MeshMembership(
+              enabled: False,
+              self: None,
+              peers: [],
+              pending: [],
+            ),
+          ),
+        ))
+      reply ->
+        call(
+          fn(_) { reply },
+          control.Machines,
+          membership_decoder(),
+          wire.encode_mesh_membership,
+        )
+    }
+  })
+}
+
+pub fn invite(
+  req: Request(BitArray),
+  enable: fn(Option(String)) -> Result(Nil, String),
+  exchange: control.Exchange,
+) -> Response(ResponseData) {
+  http_api.answer({
+    use body <- result.try(sdk.schema_body(
+      req,
+      wire.mesh_invitation_request_decoder(),
+    ))
+    use Nil <- result.try(enable(body.name) |> result.map_error(sdk.invalid))
+    let ticket = {
+      use ticket <- decode.field("ticket", albedo_wire.text_range(1, 4096))
+      use expires_at <- decode.field("expires_at", decode.int)
+      decode.success(wire.MeshInvitation(ticket:, expires_at:))
+    }
+    call(exchange, control.Invite, ticket, wire.encode_mesh_invitation)
+  })
+}
+
+pub fn join(
+  req: Request(BitArray),
+  enable: fn(Option(String)) -> Result(Nil, String),
+  exchange: control.Exchange,
+) -> Response(ResponseData) {
+  http_api.answer({
+    use body <- result.try(sdk.schema_body(
+      req,
+      wire.mesh_join_request_decoder(),
+    ))
+    use Nil <- result.try(enable(body.name) |> result.map_error(sdk.invalid))
+    let command = control.Join(string.trim(body.ticket))
+    call(exchange, command, join_decoder(), wire.encode_mesh_join)
+  })
+}
+
+pub fn accept(
+  req: Request(BitArray),
+  exchange: control.Exchange,
+) -> Response(ResponseData) {
+  http_api.answer({
+    use body <- result.try(sdk.schema_body(
+      req,
+      wire.mesh_accept_request_decoder(),
+    ))
+    let command = control.Accept(body.code)
+    call(exchange, command, machine_decoder(), wire.encode_mesh_machine)
+  })
+}
+
+pub fn remove(
+  req: Request(BitArray),
+  id: String,
+  exchange: control.Exchange,
+) -> Response(ResponseData) {
+  http_api.answer({
+    use _ <- result.try(sdk.empty_body(req))
+    use <- bool.guard(
+      !http_iroh.endpoint_id(id),
+      Error(sdk.invalid("invalid machine ID")),
+    )
+    let command = control.Revoke(id)
+    call(exchange, command, machine_decoder(), wire.encode_mesh_machine)
+  })
+}
+
 // The mesh proxy adds a local bearer to peer traffic, so bearer validation
 // alone cannot distinguish it from the controller on this machine.
-pub fn forbidden_checkpoint(req: Request(body), path: List(String)) -> Bool {
+pub fn local_only(req: Request(body), path: List(String)) -> Bool {
   case path {
-    ["server", "mesh", "checkpoints", ..] ->
+    ["server", "mesh", "checkpoints", ..]
+    | ["server", "mesh", "membership", ..] ->
       list.any(req.headers, fn(header) {
         list.contains(
           ["origin", "x-albedo-mesh-peer", http_iroh.signer_header],
@@ -374,6 +473,15 @@ fn controller_failure(command: control.Command) -> decode.Decoder(sdk.Failure) {
     // any push that completed before a failed checkout.
     control.GitStatus(..), 400 | control.GitHandoff(..), 400 ->
       sdk.invalid(sdk.scalar_prefix(detail, 4096))
+    control.Invite, 0
+    | control.Join(_), 0
+    | control.Accept(_), 0
+    | control.Revoke(_), 0
+    ->
+      sdk.invalid(case detail {
+        "" -> "the other computer did not answer"
+        _ -> sdk.scalar_prefix(detail, 500)
+      })
     control.Save(..), 400 -> sdk.invalid("invalid board update")
     control.Save(..), 409 -> refusal.failure(refusal.MeshBoardConflict)
     control.Replicate(..), 0 ->
@@ -386,38 +494,59 @@ fn controller_failure(command: control.Command) -> decode.Decoder(sdk.Failure) {
   decode.success(failure)
 }
 
+fn machine_decoder() -> decode.Decoder(wire.MeshMachine) {
+  use id <- decode.field("id", endpoint_decoder())
+  use name <- decode.field("name", decode.string)
+  decode.success(wire.MeshMachine(id:, name:))
+}
+
+fn peer_decoder() -> decode.Decoder(wire.MeshPeer) {
+  use member <- decode.then(machine_decoder())
+  use online <- decode.field("online", decode.bool)
+  use endpoint <- decode.optional_field(
+    "endpoint",
+    None,
+    decode.map(decode.string, Some),
+  )
+  use relay <- decode.optional_field(
+    "relay",
+    None,
+    decode.map(decode.string, Some),
+  )
+  decode.success(wire.MeshPeer(
+    id: member.id,
+    name: member.name,
+    online:,
+    endpoint:,
+    relay:,
+  ))
+}
+
+fn join_decoder() -> decode.Decoder(wire.MeshJoin) {
+  use machine <- decode.then(machine_decoder())
+  use code <- decode.field("code", decode.string)
+  decode.success(wire.MeshJoin(id: machine.id, name: machine.name, code:))
+}
+
+fn membership_decoder() -> decode.Decoder(wire.MeshMembership) {
+  use self <- decode.field("self", machine_decoder())
+  use peers <- decode.field("peers", decode.list(peer_decoder()))
+  use pending <- decode.field("pending", decode.list(join_decoder()))
+  decode.success(wire.MeshMembership(
+    enabled: True,
+    self: Some(self),
+    peers:,
+    pending:,
+  ))
+}
+
 // Only these fields leave the daemon. In particular, the controller also
-// returns pending invitations and their confirmation codes.
+// returns pending invitations and their confirmation codes, which only
+// `membership` passes on.
 fn machines_decoder() -> decode.Decoder(wire.MeshMachines) {
-  let machine = {
-    use id <- decode.field("id", decode.string)
-    use name <- decode.field("name", decode.string)
-    decode.success(wire.MeshMachine(id:, name:))
-  }
-  let peer = {
-    use member <- decode.then(machine)
-    use online <- decode.field("online", decode.bool)
-    use endpoint <- decode.optional_field(
-      "endpoint",
-      None,
-      decode.map(decode.string, Some),
-    )
-    use relay <- decode.optional_field(
-      "relay",
-      None,
-      decode.map(decode.string, Some),
-    )
-    decode.success(wire.MeshPeer(
-      id: member.id,
-      name: member.name,
-      online:,
-      endpoint:,
-      relay:,
-    ))
-  }
   use mesh <- decode.field("mesh", decode.string)
-  use self <- decode.field("self", machine)
-  use peers <- decode.field("peers", decode.list(peer))
+  use self <- decode.field("self", machine_decoder())
+  use peers <- decode.field("peers", decode.list(peer_decoder()))
   decode.success(wire.MeshMachines(mesh:, self:, peers:))
 }
 

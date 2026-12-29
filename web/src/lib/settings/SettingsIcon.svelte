@@ -9,6 +9,7 @@
     layout: 'panels-top-left',
     notifications: 'bell',
     personas: 'user',
+    computers: 'server',
     pairing: 'smartphone',
     connection: 'link',
   };

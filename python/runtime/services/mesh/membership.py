@@ -144,13 +144,17 @@ class Roster:
         marker = self.path.parent.parent / "iroh" / "peers" / peer.name / "id"
         if marker.exists() and marker.read_text().strip() != peer.id:
             raise ValueError("the machine name is pinned to another identity")
-        if peer.id == self.me.id or peer.id in self.removed:
-            raise ValueError("local or revoked identity")
+        if peer.id == self.me.id:
+            raise ValueError("that ticket is from this computer")
+        if peer.id in self.removed:
+            raise ValueError(
+                f"{peer.name} was removed; it needs a new Albedo home to link again"
+            )
         if any(
             peer.name.casefold() == p.name.casefold() and peer.id != p.id
             for p in [self.me, *self.peers.values()]
         ):
-            raise ValueError("machine name already in use")
+            raise ValueError(f"another linked computer is named {peer.name}")
         if peer.id in self.peers and peer.name != self.peers[peer.id].name:
             raise ValueError("machine identity already has a different name")
 
@@ -211,16 +215,16 @@ def decode_ticket(ticket: object, *, local: bool) -> tuple[Peer, str]:
         or len(ticket) > 4096
         or not ticket.startswith(PREFIX)
     ):
-        raise ValueError("invalid mesh invitation")
+        raise ValueError("that is not a whole ticket; copy it again")
     raw = ticket[len(PREFIX) :]
     try:
         value = json.loads(
             base64.b64decode(raw + "=" * (-len(raw) % 4), altchars=b"-_", validate=True)
         )
     except (ValueError, binascii.Error) as error:
-        raise ValueError("invalid mesh invitation") from error
+        raise ValueError("that is not a whole ticket; copy it again") from error
     if not isinstance(value, dict) or not value:
-        raise ValueError("invalid mesh invitation")
+        raise ValueError("that is not a whole ticket; copy it again")
     return Peer.parse(value.get("peer"), local=local), key(value.get("secret"))
 
 
@@ -257,7 +261,7 @@ class Invitations:
         if time.monotonic() >= self._expires or not secrets.compare_digest(
             self._secret, secret
         ):
-            raise ValueError("invitation invalid, used or expired")
+            raise ValueError("that ticket was used, replaced or expired")
         self.roster.check(peer)
         nonce = key(request.get("nonce"))
         code = secrets.token_hex(4)

@@ -304,7 +304,15 @@ export class Mesh {
     }
   }
 
+  #again: (() => Promise<void>) | undefined;
+
+  /** Reads the linked computers again now, once something has listed them. */
+  async refresh() {
+    await this.#again?.();
+  }
+
   async discover(read: Read, apply: Apply) {
+    this.#again = () => this.discover(read, apply);
     if (this.#discovering) return;
     clearTimeout(this.#timer);
     if (document.hidden) return;

@@ -470,10 +470,7 @@ fn handle_request(
   let path = request.path_segments(req)
   let peer = request.get_header(req, http_iroh.signer_header)
   let daemon_bearer = sdk_http_api.bearer(req) == Ok(config.token)
-  use <- bool.lazy_guard(
-    http_mesh.forbidden_checkpoint(req, path),
-    http_iroh.forbidden,
-  )
+  use <- bool.lazy_guard(http_mesh.local_only(req, path), http_iroh.forbidden)
   case path, peer, origin_headers {
     ["server", "iroh", ..], _, [_, ..] | _, Ok(_), [_, ..] ->
       http_iroh.forbidden()
@@ -1184,6 +1181,24 @@ fn dispatch_json_route(
     router.GetServer -> protocol_server(config, registry, instance_id)
     router.GetMeshMachines ->
       http_mesh.machines(req, mesh_control.exchange(config.home, _))
+    router.GetMeshMembership ->
+      http_mesh.membership(req, mesh_control.exchange(config.home, _))
+    router.PostMeshInvitation ->
+      http_mesh.invite(
+        req,
+        mesh_control.enable(config.home, _),
+        mesh_control.exchange(config.home, _),
+      )
+    router.PostMeshJoin ->
+      http_mesh.join(
+        req,
+        mesh_control.enable(config.home, _),
+        mesh_control.exchange(config.home, _),
+      )
+    router.PostMeshAccept ->
+      http_mesh.accept(req, mesh_control.exchange(config.home, _))
+    router.DeleteMeshMachine(id) ->
+      http_mesh.remove(req, id, mesh_control.exchange(config.home, _))
     router.GetMeshReplicas ->
       http_mesh.replicas(req, mesh_control.exchange(config.home, _))
     router.GetMeshReplica(owner, session) ->

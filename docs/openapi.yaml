@@ -1436,6 +1436,216 @@ paths:
       x-albedo-audience: client
       x-albedo-go-client: false
       x-albedo-recovery: safe-read
+  /server/mesh/membership:
+    get:
+      operationId: getMeshMembership
+      summary: Read the linked computers and requests to join
+      description: >-
+        Not linked yet is an answer, with enabled false. Only a client on this
+        computer may ask. Paired apps and linked computers get 403.
+      tags:
+        - server
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshMembership'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: safe-read
+  /server/mesh/membership/invitations:
+    post:
+      operationId: postMeshInvitation
+      summary: Create a ticket for another computer
+      description: >-
+        Turns linking on when it is off. A new ticket replaces the last one.
+        Only a client on this computer may ask. Paired apps and linked computers
+        get 403.
+      tags:
+        - server
+      requestBody:
+        required: true
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshInvitationRequest'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshInvitation'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/mesh/membership/join:
+    post:
+      operationId: postMeshJoin
+      summary: Ask to join the computer that made a ticket
+      description: >-
+        Turns linking on when it is off. The answer's code must match the one
+        shown on the other computer. Only a client on this computer may ask.
+        Paired apps and linked computers get 403.
+      tags:
+        - server
+      requestBody:
+        required: true
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshJoinRequest'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshJoin'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/mesh/membership/accept:
+    post:
+      operationId: postMeshAccept
+      summary: Link the computer whose code was compared
+      description: >-
+        Only a client on this computer may ask. Paired apps and linked computers
+        get 403.
+      tags:
+        - server
+      requestBody:
+        required: true
+        description: UTF-8 JSON; duplicate keys and unknown fields are rejected.
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MeshAcceptRequest'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshMachine'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
+  /server/mesh/membership/machines/{machine_id}:
+    delete:
+      operationId: deleteMeshMachine
+      summary: Remove a linked computer
+      description: >-
+        Linked computers that are off learn of it when they reconnect. Only a
+        client on this computer may ask. Paired apps and linked computers get
+        403.
+      tags:
+        - server
+      parameters:
+        - name: machine_id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/IrohEndpointId'
+      responses:
+        '200':
+          description: Successful result.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshMachine'
+        '400':
+          $ref: '#/components/responses/Problem400'
+        '401':
+          $ref: '#/components/responses/Problem401'
+        '403':
+          $ref: '#/components/responses/Problem403'
+        '404':
+          $ref: '#/components/responses/Problem404'
+        '405':
+          $ref: '#/components/responses/Problem405'
+        '406':
+          $ref: '#/components/responses/Problem406'
+        '413':
+          $ref: '#/components/responses/Problem413'
+        '415':
+          $ref: '#/components/responses/Problem415'
+        '503':
+          $ref: '#/components/responses/Problem503'
+      x-albedo-audience: client
+      x-albedo-recovery: no-automatic-replay
   /server/mesh/replicas:
     get:
       operationId: getMeshReplicas
@@ -12950,6 +13160,77 @@ components:
           maxItems: 31
           items:
             $ref: '#/components/schemas/MeshPeer'
+    MeshMembership:
+      type: object
+      additionalProperties: false
+      required: [enabled, peers, pending]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether this computer has ever invited or joined another.
+        self:
+          $ref: '#/components/schemas/MeshMachine'
+        peers:
+          type: array
+          maxItems: 31
+          items:
+            $ref: '#/components/schemas/MeshPeer'
+        pending:
+          type: array
+          maxItems: 1
+          items:
+            $ref: '#/components/schemas/MeshJoin'
+    MeshJoin:
+      type: object
+      additionalProperties: false
+      required: [id, name, code]
+      properties:
+        id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        name: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$' }
+        code:
+          type: string
+          pattern: '^[0-9a-f]{8}$'
+          description:
+            The same on both computers, unless someone is between them.
+    MeshInvitationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
+          description:
+            This computer's name, chosen once. The hostname when omitted.
+    MeshInvitation:
+      type: object
+      additionalProperties: false
+      required: [ticket, expires_at]
+      properties:
+        ticket: { type: string, minLength: 1, maxLength: 4096 }
+        expires_at:
+          type: integer
+          format: int64
+          description: Unix seconds.
+    MeshJoinRequest:
+      type: object
+      additionalProperties: false
+      required: [ticket]
+      properties:
+        ticket: { type: string, minLength: 1, maxLength: 4096 }
+        name:
+          type: string
+          pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$'
+          description:
+            This computer's name, chosen once. The hostname when omitted.
+    MeshAcceptRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code:
+          type: string
+          pattern: '^[0-9a-f]{8}$'
     MeshReplica:
       type: object
       additionalProperties: false

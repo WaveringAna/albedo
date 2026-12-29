@@ -26,6 +26,7 @@ import (
 	"albedo/cli/internal/tui/screens/settings"
 	"albedo/cli/internal/tui/screens/settings/accounts"
 	"albedo/cli/internal/tui/screens/settings/extensions"
+	"albedo/cli/internal/tui/screens/settings/integrations/computers"
 	"albedo/cli/internal/tui/screens/settings/integrations/discord"
 	"albedo/cli/internal/tui/screens/settings/integrations/webhooks"
 )
@@ -680,6 +681,9 @@ func (m *Workspace) openSettingsDestination(dest settings.Destination) tea.Cmd {
 	switch dest {
 	case settings.Providers:
 		return m.openLoginFor("", dest, "")
+	case settings.Computers:
+		m.ComputersPage = computers.New(m.Conn, m.Tick)
+		return m.openScreen(AppStateComputersPage, &m.ComputersPage)
 	case settings.ExtensionDirectory:
 		m.Settings.ToggleDirectory(m.ActiveSession != nil)
 		return nil

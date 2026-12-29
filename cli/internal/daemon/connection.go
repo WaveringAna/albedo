@@ -1775,6 +1775,31 @@ const (
 // SessionMoved is the record a moved session keeps on the daemon it left.
 type SessionMoved = protocol.SessionMoved
 
+// Computers reads the linked computers and the one asking to join.
+func Computers(ctx context.Context, conn *Connection) (protocol.MeshMembership, error) {
+	return requestJSON[protocol.MeshMembership](ctx, conn, operation{Name: "read linked computers", BuildRequest: protocol.NewGetMeshMembershipRequest(), Policy: readRecovery})
+}
+
+// joinWithin outlasts the daemon's own wait for the other computer.
+const joinWithin = 50 * time.Second
+
+// InviteComputer creates a ticket. An empty name keeps the hostname.
+func InviteComputer(ctx context.Context, conn *Connection, name string) (protocol.MeshInvitation, error) {
+	return requestJSON[protocol.MeshInvitation](ctx, conn, operation{Name: "create ticket", BuildRequest: protocol.NewPostMeshInvitationRequest(), Body: protocol.MeshInvitationRequest{Name: optionalText(name)}, Policy: noRecovery, Timeout: joinWithin})
+}
+
+func JoinComputer(ctx context.Context, conn *Connection, ticket, name string) (protocol.MeshJoin, error) {
+	return requestJSON[protocol.MeshJoin](ctx, conn, operation{Name: "join computer", BuildRequest: protocol.NewPostMeshJoinRequest(), Body: protocol.MeshJoinRequest{Ticket: ticket, Name: optionalText(name)}, Policy: noRecovery, Timeout: joinWithin})
+}
+
+func AcceptComputer(ctx context.Context, conn *Connection, code string) (protocol.MeshMachine, error) {
+	return requestJSON[protocol.MeshMachine](ctx, conn, operation{Name: "link computer", BuildRequest: protocol.NewPostMeshAcceptRequest(), Body: protocol.MeshAcceptRequest{Code: code}, Policy: noRecovery, Timeout: joinWithin})
+}
+
+func RemoveComputer(ctx context.Context, conn *Connection, id string) (protocol.MeshMachine, error) {
+	return requestJSON[protocol.MeshMachine](ctx, conn, operation{Name: "remove computer", BuildRequest: protocol.NewDeleteMeshMachineRequest(id), Policy: noRecovery})
+}
+
 func Replicate(ctx context.Context, conn *Connection, id string, peers []string) (protocol.MeshReplication, error) {
 	return requestJSON[protocol.MeshReplication](ctx, conn, operation{Name: "set replication", BuildRequest: protocol.NewPutMeshReplicationRequest(id), Body: protocol.MeshReplicationRequest{Peers: peers}, Policy: noRecovery})
 }

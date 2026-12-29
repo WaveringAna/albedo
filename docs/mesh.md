@@ -1,18 +1,27 @@
-# Linking trusted computers
+# Link your computers
 
-Joining gives the other machine access to the daemon and permission to run
-commands as your user. Each member can introduce new members. Only link machines
-you trust with that access. `albedo pair` authorizes a browser to use linked
-computers too. It does not enroll the browser as a computer.
+Linked computers list their sessions together, start work on each other and move
+sessions between them. `albedo pair` connects a browser instead, and does not
+make it one of the computers.
 
 ## Join
 
-On the first computer, run `albedo invite`. Give the ticket to the second
-computer privately. On the second, run `albedo join` and paste the ticket on
-stdin. On the first, run `albedo machines`. Check the machine name and compare
-the code against the one on the second computer. If they match, run
-`albedo accept CODE` on the first computer. Use either computer to invite a
-third. No account or SSH login is required.
+Open **settings → computers** in the web client, or `/settings › computers` in
+the terminal, on both computers.
+
+1. On the first, create a ticket under **add a computer** and copy it. The first
+   time, you can also name the computer.
+2. On the second, paste the ticket under **join a computer**. It shows a code.
+3. The first now shows the second one asking to join. If both show the same
+   code, link it.
+
+Any linked computer can add another. A paired phone and a linked computer see
+the list but cannot change it: open Albedo on the computer itself.
+
+The same steps work from a shell. Run `albedo invite` on the first computer and
+`albedo join` on the second, which reads the ticket from standard input. Then
+run `albedo machines` on the first to see the code, and `albedo accept CODE`. No
+account or SSH login is required.
 
 Each ticket lasts five minutes. A join consumes it even before approval. Issuing
 another ticket replaces the pending invitation. Restarting the supervisor
@@ -22,13 +31,14 @@ computers to restrict the transport to loopback. Ordinary setup uses a public
 iroh relay and can switch to a direct path.
 
 Run `albedo machines` to see endpoint IDs, connection status and pending joins.
-Use `albedo revoke NAME` to remove a member. The local controller ends access
-and propagates a revocation to the other connected members. A disconnected
-member cannot learn the revocation until it reconnects. Removing a peer cannot
-erase its files, invalidate credentials it has already seen or stop detached
-commands on its computer. A revoked name stays reserved and cannot fall back to
-SSH. Removing `$ALBEDO_HOME/mesh/enabled` stops this home's mesh service but
-keeps the identity, membership and copies on disk.
+Use **remove** in the settings, or `albedo revoke NAME`, to remove a member. A
+removed computer needs a new Albedo home to link again. The local controller
+ends access and propagates a revocation to the other connected members. A
+disconnected member cannot learn the revocation until it reconnects. Removing a
+peer cannot erase its files, invalidate credentials it has already seen or stop
+detached commands on its computer. A revoked name stays reserved and cannot fall
+back to SSH. Removing `$ALBEDO_HOME/mesh/enabled` stops this home's mesh service
+but keeps the identity, membership and copies on disk.
 
 ## Work on a member
 

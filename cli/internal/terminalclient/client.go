@@ -41,6 +41,7 @@ const (
 	Stats
 	Wrapped
 	Export
+	Computers
 	RouteCount
 )
 

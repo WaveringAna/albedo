@@ -287,9 +287,9 @@ to apply a change. Home Manager uses its own
 
 ## Connect Albedo machines
 
-A machine in the mesh can read sessions, access files and run commands as the
-daemon user. Only connect trusted machines. The mesh needs no account.
-`albedo pair` connects a browser to the mesh without enrolling another computer.
+Link computers in **settings → computers**, as
+[link your computers](mesh.md#join) describes, or from a shell. No account is
+needed. `albedo pair` connects a browser without linking another computer.
 
 1. Run `albedo invite --name desktop` on the first machine. Send the one-use
    ticket privately to the second machine before the printed expiry time.
@@ -328,8 +328,8 @@ Anyone with gateway access can therefore use paired machines too. The gateway
 sends neither browser credentials nor the local daemon token to a peer. Machine
 selection also works in a paired browser. The browser gets the other computers’
 public addresses from the computer it paired with and connects to each one
-directly. See [linking trusted computers](mesh.md) for board sync, pairing
-revocation and the offline access window.
+directly. See [link your computers](mesh.md) for board sync, pairing revocation
+and the offline access window.
 
 ## Pair a browser on another device
 

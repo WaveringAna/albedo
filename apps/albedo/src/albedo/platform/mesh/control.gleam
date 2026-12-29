@@ -2,6 +2,7 @@
 //// owns membership and stored copies. Never retry a write on a lost reply.
 
 import albedo/platform/refusal.{type Refusal}
+import albedo_clock
 import albedo_file
 import albedo_file/info as file_info
 import albedo_ports/unix_socket
@@ -20,8 +21,15 @@ const connect_ms = 5000
 
 const line_bytes = 1_048_576
 
+/// The daemon looks for the setup every second, then boots the controller.
+const start_ms = 20_000
+
 pub type Command {
   Machines
+  Invite
+  Join(ticket: String)
+  Accept(code: String)
+  Revoke(id: String)
   FailoverEnter(session: String, generation: String)
   Replicas
   Replica(owner: String, session: String, offset: Int, view: View)
@@ -70,6 +78,10 @@ fn git(
   ])
 }
 
+fn member_change(op: String, field: String, value: String) -> json.Json {
+  json.object([#("op", json.string(op)), #(field, json.string(value))])
+}
+
 fn view_fields(view: View) -> List(#(String, json.Json)) {
   case view {
     History -> []
@@ -81,6 +93,10 @@ fn view_fields(view: View) -> List(#(String, json.Json)) {
 fn payload(command: Command) -> Result(json.Json, Refusal) {
   case command {
     Machines -> Ok(json.object([#("op", json.string("machines"))]))
+    Invite -> Ok(json.object([#("op", json.string("invite"))]))
+    Join(ticket) -> Ok(member_change("join", "ticket", ticket))
+    Accept(code) -> Ok(member_change("accept", "code", code))
+    Revoke(id) -> Ok(member_change("revoke", "name", id))
     FailoverEnter(session, generation) ->
       Ok(
         json.object([
@@ -152,6 +168,77 @@ fn payload(command: Command) -> Result(json.Json, Refusal) {
   }
 }
 
+/// Turns linking on for `home`, named `name` or after the host, and waits for
+/// its controller to listen. A home that is on keeps the name it has. The
+/// error is for the person who asked.
+pub fn enable(home: String, name: Option(String)) -> Result(Nil, String) {
+  use Nil <- result.try(setup(home, name))
+  let socket = albedo_file.join(home, "mesh/control.sock")
+  within.run(start_ms, fn() { listening(socket) })
+  |> result.replace_error("the mesh service did not start; try again")
+}
+
+/// Writes the setup the daemon starts the controller from, unless there is one.
+@internal
+pub fn setup(home: String, name: Option(String)) -> Result(Nil, String) {
+  let directory = albedo_file.join(home, "mesh")
+  let flag = albedo_file.join(directory, "enabled")
+  use <- bool.guard(enabled(flag), Ok(Nil))
+  publish(home, directory, flag, name)
+}
+
+fn publish(
+  home: String,
+  directory: String,
+  flag: String,
+  name: Option(String),
+) -> Result(Nil, String) {
+  let _made = albedo_file.make_directory(directory)
+  let _private = albedo_file.change_mode(directory, 0o700)
+  use <- bool.guard(
+    !private_directory(home) || !private_directory(directory),
+    Error("run chmod 700 " <> home <> " first; other users can read it"),
+  )
+  let settings = case name {
+    Some(name) -> [#("name", json.string(name))]
+    None -> []
+  }
+  let draft = flag <> "." <> int.to_string(albedo_clock.system_ms())
+  // The daemon polls for the file, so it appears complete, and another
+  // client's setup stays.
+  let linked = {
+    use Nil <- result.try(
+      albedo_file.write_private(draft, <<
+        json.to_string(json.object(settings)):utf8,
+      >>),
+    )
+    albedo_file.make_link(draft, flag)
+  }
+  albedo_file.delete(draft)
+  case linked, enabled(flag) {
+    _, True -> Ok(Nil)
+    _, False -> Error("could not write " <> flag)
+  }
+}
+
+fn private_directory(path: String) -> Bool {
+  case file_info.read_link(path) {
+    Ok(file_info.Info(kind: file_info.Directory, mode:, ..)) ->
+      int.bitwise_and(mode, 0o077) == 0
+    _ -> False
+  }
+}
+
+fn listening(path: String) -> Nil {
+  case unix_socket.connect(path, line_bytes, connect_ms) {
+    Ok(socket) -> unix_socket.close(socket)
+    Error(_) -> {
+      albedo_clock.sleep(100)
+      listening(path)
+    }
+  }
+}
+
 /// The document in `mesh/browser.json`, where the controller reads this
 /// daemon's pairing signers and the endpoint that serves them.
 @internal
@@ -179,6 +266,8 @@ pub fn exchange(home: String, command: Command) -> Result(BitArray, Refusal) {
   let wait_ms = case command {
     GitStatus(..) -> 90_000
     GitHandoff(..) -> 180_000
+    // The other computer answers these over the network.
+    Join(_) | Accept(_) -> 45_000
     _ -> connect_ms
   }
   let unavailable = case command {

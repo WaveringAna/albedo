@@ -3,13 +3,15 @@
 
 import albedo/http/http_mesh
 import albedo/platform/mesh/control
+import albedo/platform/refusal
 import albedo/support/scratch
+import albedo_file
 import albedo_json
 import albedo_property
 import albedo_protect
 import gleam/bit_array
 import gleam/bytes_tree
-import gleam/http.{Post, Put}
+import gleam/http.{Get, Post, Put}
 import gleam/http/request
 import gleam/http/response
 import gleam/int
@@ -166,14 +168,18 @@ pub fn value_budget_counts_utf8_and_excludes_the_envelope_test() -> Nil {
   assert http_mesh.board(over, board, exchange).status == 413
 }
 
-pub fn checkpoints_exclude_forwarded_and_browser_requests_test() -> Nil {
+pub fn checkpoints_and_membership_stay_on_this_computer_test() -> Nil {
+  use path <- list.each([
+    ["server", "mesh", "checkpoints", board],
+    ["server", "mesh", "membership"],
+    ["server", "mesh", "membership", "accept"],
+  ])
   let req = request.new() |> request.set_method(Post)
-  let path = ["server", "mesh", "checkpoints", board]
-  assert !http_mesh.forbidden_checkpoint(req, path)
+  assert !http_mesh.local_only(req, path)
   list.each(["Origin", "x-albedo-mesh-peer", "X-Albedo-Iroh-Signer"], fn(name) {
     let forwarded = request.set_header(req, name, "1")
-    assert http_mesh.forbidden_checkpoint(forwarded, path)
-    assert !http_mesh.forbidden_checkpoint(forwarded, [
+    assert http_mesh.local_only(forwarded, path)
+    assert !http_mesh.local_only(forwarded, [
       "server",
       "mesh",
       "handoff",
@@ -300,4 +306,64 @@ pub fn handoff_binds_the_source_and_reports_an_incomplete_checkout_test() -> Nil
   assert reply.status == 400
   let assert Ok(text) = bit_array.to_string(body(reply))
   assert string.contains(text, "pushed abc")
+}
+
+/// A code reaches the person comparing it, and a home that never linked one
+/// answers as such instead of failing.
+pub fn membership_shows_who_asks_to_join_test() -> Nil {
+  let req = change(Get, "")
+  let away = string.repeat("c", 64)
+  let listed =
+    "{\"ok\":true,\"mesh\":\"\",\"self\":{\"id\":\""
+    <> machine
+    <> "\",\"name\":\"here\"},\"peers\":[],\"pending\":[{\"id\":\""
+    <> away
+    <> "\",\"name\":\"away\",\"code\":\"12345678\"}]}"
+  let reply =
+    http_mesh.membership(req, fn(_) { Ok(bit_array.from_string(listed)) })
+  assert reply.status == 200
+  let assert Ok(text) = bit_array.to_string(body(reply))
+  assert string.contains(text, "12345678")
+  let off = http_mesh.membership(req, fn(_) { Error(refusal.ResourceNotFound) })
+  let assert Ok(text) = bit_array.to_string(body(off))
+  assert string.contains(text, "\"enabled\":false")
+}
+
+/// Joining turns linking on first, and says why the other computer refused.
+pub fn a_refused_join_keeps_the_controllers_reason_test() -> Nil {
+  let req = change(Post, "{\"ticket\":\" albedo1x \",\"name\":\"desk\"}")
+  let enable = fn(name) {
+    assert name == Some("desk")
+    Ok(Nil)
+  }
+  let reply =
+    http_mesh.join(req, enable, fn(command) {
+      assert command == control.Join("albedo1x")
+      Ok(<<"{\"ok\":false,\"error\":\"invitation expired\"}":utf8>>)
+    })
+  assert reply.status == 400
+  let assert Ok(text) = bit_array.to_string(body(reply))
+  assert string.contains(text, "invitation expired")
+  let refused =
+    http_mesh.join(req, fn(_) { Error("home is not private") }, fn(_) {
+      panic as "joined from a home that could not link"
+    })
+  assert refused.status == 400
+}
+
+/// Setup never opens a home other users can read, and a second setup keeps
+/// the first name.
+pub fn linking_writes_a_private_setup_once_test() -> Nil {
+  let home = scratch.directory("mesh-")
+  use <- albedo_protect.finally(after: fn() { scratch.cleanup(home) })
+  let assert Ok(Nil) = albedo_file.change_mode(home, 0o755)
+  let assert Error(why) = control.setup(home, Some("desk"))
+  assert string.contains(why, "chmod 700")
+  let flag = home <> "/mesh/enabled"
+  assert !control.enabled(flag)
+  let assert Ok(Nil) = albedo_file.change_mode(home, 0o700)
+  assert control.setup(home, Some("desk")) == Ok(Nil)
+  assert control.setup(home, Some("other")) == Ok(Nil)
+  assert control.enabled(flag)
+  assert albedo_file.read(flag) == Ok(<<"{\"name\":\"desk\"}":utf8>>)
 }

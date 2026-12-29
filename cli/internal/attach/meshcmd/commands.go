@@ -25,10 +25,10 @@ func Add(root *cobra.Command, local *app.Service) {
 		use, short string
 		args       cobra.PositionalArgs
 	}{
-		{"invite", "print a one-use invitation for a trusted machine", cobra.NoArgs},
+		{"invite", "print a one-use invitation for another machine", cobra.NoArgs},
 		{"join [ticket]", "join a mesh with a ticket (default: read from stdin)", cobra.MaximumNArgs(1)},
 		{"machines", "list paired machines and pending join codes", cobra.NoArgs},
-		{"accept CODE", "trust a machine after comparing its join code", cobra.ExactArgs(1)},
+		{"accept CODE", "link a machine after comparing its join code", cobra.ExactArgs(1)},
 		{"revoke NAME", "revoke a machine by name or ID", cobra.ExactArgs(1)},
 	} {
 		var setup *mesh.Setup
@@ -147,11 +147,9 @@ func printMembership(cmd *cobra.Command, reply mesh.Reply, asJSON bool) error {
 		_, err = fmt.Fprintln(out, reply.Ticket)
 		expires := time.Unix(reply.ExpiresAt, 0).Local().Format(time.RFC3339)
 		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "expires", expires)
-		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "share only with a trusted machine. acceptance lets all members and their paired browsers read files and run commands across the mesh.")
 	case "join":
 		_, err = fmt.Fprintf(out, "compare code %s with albedo machines on %s (%s)\n"+
-			"if it matches, run albedo accept %s there\n"+
-			"this grants all mesh members and their paired browsers access to files and commands here.\n", reply.Code, reply.Name, reply.ID, reply.Code)
+			"if it matches, run albedo accept %s there\n", reply.Code, reply.Name, reply.ID, reply.Code)
 	case "accept":
 		_, err = fmt.Fprintln(out, "accepted", reply.Name, reply.ID)
 	case "revoke":

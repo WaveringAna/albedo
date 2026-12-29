@@ -79,7 +79,7 @@ func (d *Directory) Load(local *daemon.Connection, filter daemon.SessionFilter, 
 		ctx, cancel := context.WithTimeout(context.Background(), answerWithin)
 		defer cancel()
 		peers, err := source.List(ctx)
-		if err != nil {
+		if err != nil || len(peers) == 0 {
 			return peersMsg{gen: gen, err: err}
 		}
 		// Without the copies the machines that answer still list.

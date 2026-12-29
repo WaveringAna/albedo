@@ -32,6 +32,7 @@ const (
 	TerminalDisplay    Destination = "terminal display"
 	ChatDisplay        Destination = "chat display"
 	PrometheusMetrics  Destination = "Prometheus metrics"
+	Computers          Destination = "computers"
 )
 
 type Index struct {
@@ -164,6 +165,7 @@ func (m *Index) setDestinations(hasSession bool) {
 	}
 	if !m.inDirectory {
 		add("connections", Providers, "subscriptions, API keys and account rotation", "Claude", "ChatGPT", "Gemini", "API keys and endpoints")
+		add("connections", Computers, "link your computers and see their sessions together", "machines", "mesh", "invite", "join", "ticket")
 		add("agent", ExtensionDirectory, "configure an extension or browse all settings")
 		add("preferences", TerminalDisplay, "appearance and behavior in this terminal", "model names", "session filter")
 		add("preferences", ChatDisplay, "sender labels and live output shared across clients", "assistant name", "live output", "streaming")

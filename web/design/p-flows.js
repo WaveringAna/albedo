@@ -36,6 +36,11 @@ function pairPage() {
   ${live('demo')}`;
 }
 
+function computersPage() {
+  return `<header class="doc-head"><h1>link computers</h1><p class="lede">one computer makes a ticket, the other joins with it, and both show the same code before the first one links it.</p></header>
+  ${live('demo')}`;
+}
+
 export default [
   {
     group: F,
@@ -99,6 +104,14 @@ export default [
     lede: 'an invitation and the paired list',
     render: pairPage,
     live: { demo: [SettingsScene, { section: 'pairing' }] },
+  },
+  {
+    group: F,
+    id: 'link-computers',
+    title: 'link computers',
+    lede: 'a ticket, a code to compare and the linked list',
+    render: computersPage,
+    live: { demo: [SettingsScene, { section: 'computers' }] },
   },
   {
     group: F,

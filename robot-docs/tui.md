@@ -717,7 +717,10 @@ edits fields, the
 changes enabled extensions, and
 [webhooks](../cli/internal/tui/screens/settings/integrations/webhooks/page.go)
 and [Discord](../cli/internal/tui/screens/settings/integrations/discord/page.go)
-own their service controls. Chat gallery fixtures live in
+own their service controls.
+[Computers](../cli/internal/tui/screens/settings/integrations/computers/page.go)
+links other machines, and leaving it reloads the session list's machines. Chat
+gallery fixtures live in
 [`gallery_test.go`](../cli/internal/tui/gallery_test.go).
 
 The [Go client boundary](../docs/client-api.md) owns typed daemon operations and

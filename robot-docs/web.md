@@ -489,6 +489,13 @@ marks in-flight reads stale so an older read cannot erase a new invitation.
 [`pairing-settings.test.mjs`](../web/scripts/tests/settings/pairing-settings.test.mjs)
 checks the requests and screen state for each case.
 
+[`computers.svelte.ts`](../web/src/lib/pairing/computers.svelte.ts) links other
+[computers](../docs/mesh.md) through `/server/mesh/membership`. The daemon
+answers those routes only to its own computer, so a paired app shows the list it
+already has. Half of linking happens on the other computer, so the store reads
+every 1.5 seconds while a ticket, a join or a request is open, and every ten
+otherwise. Those reads never clear the error of an action.
+
 A paired app's name holds at most 80 UTF-8 bytes after trimming. `trimName` in
 [`pairing-addresses.ts`](../web/src/lib/settings/pairing-addresses.ts) matches
 the daemon's Erlang `string:trim` rather than `String.trim`, keeping a no-break

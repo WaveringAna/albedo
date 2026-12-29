@@ -17,6 +17,7 @@
   import ExtensionIcon from './settings/ExtensionIcon.svelte';
   import ExtensionSwitch from './settings/ExtensionSwitch.svelte';
   import { forgetPairing } from './pairing/pairing-key';
+  import ComputersSettings from './settings/ComputersSettings.svelte';
   import PairingSettings from './settings/PairingSettings.svelte';
   import BrowserSettings from './settings/BrowserSettings.svelte';
   import AccountsSettings from './settings/AccountsSettings.svelte';
@@ -121,6 +122,11 @@
           id: 'accounts',
           label: 'providers',
           description: 'Subscriptions, API keys, and account rotation.',
+        },
+        {
+          id: 'computers',
+          label: 'computers',
+          description: 'Link your computers and see their sessions together.',
         },
         {
           id: 'pairing',
@@ -454,6 +460,9 @@
         {#if disconnectError}<p class="error" role="alert">
             Couldn’t forget this browser’s pairing.
           </p>{/if}
+      {/if}
+      {#if selected === 'computers'}
+        <ComputersSettings />
       {/if}
       {#if selected === 'pairing'}
         <PairingSettings />

@@ -14,14 +14,15 @@ type Machines struct {
 	Open func(ctx context.Context, id string) (*daemon.Connection, error)
 }
 
-// PairedMachines is nil when this home has not joined a mesh.
+// PairedMachines lists nothing until this home links another computer, which
+// can happen while a client is open.
 func PairedMachines() *Machines {
 	client := mesh.Client{Home: config.HomeDir()}
-	if enabled, err := client.Enabled(); err != nil || !enabled {
-		return nil
-	}
 	return &Machines{
 		List: func(ctx context.Context) ([]mesh.Peer, error) {
+			if enabled, err := client.Enabled(); err != nil || !enabled {
+				return nil, err
+			}
 			reply, err := client.Call(ctx, mesh.Request{Op: "machines"})
 			return reply.Peers, err
 		},
@@ -34,12 +35,10 @@ func PairedMachines() *Machines {
 // Name is what this computer calls the machine id: its paired name, or the
 // start of the id when it has none.
 func (m *Machines) Name(ctx context.Context, id string) string {
-	if m != nil {
-		if peers, err := m.List(ctx); err == nil {
-			for _, peer := range peers {
-				if peer.ID == id {
-					return peer.Name
-				}
+	if peers, err := m.List(ctx); err == nil {
+		for _, peer := range peers {
+			if peer.ID == id {
+				return peer.Name
 			}
 		}
 	}

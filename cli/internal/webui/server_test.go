@@ -198,10 +198,17 @@ func TestPairingAdministrationComesFromTheGatewaysOwnPage(t *testing.T) {
 	check(http.MethodGet, browsers, "", "http://127.0.0.1:9999", true, http.StatusForbidden)
 	check(http.MethodGet, "/api/server//iroh/browsers", "", "", true, http.StatusNotFound)
 	browser := browsers + "/" + strings.Repeat("ab", 32)
+	const membership = "/api/server/mesh/membership"
+	check(http.MethodGet, membership, "", "", false, http.StatusForbidden)
+	check(http.MethodDelete, membership+"/machines/desk", "", "", true, http.StatusNotFound)
 	for _, write := range []struct{ method, path string }{
 		{http.MethodPost, "/api/server/iroh/invitations"},
 		{http.MethodPatch, "/api/server/iroh"},
 		{http.MethodDelete, browser},
+		{http.MethodPost, membership + "/invitations"},
+		{http.MethodPost, membership + "/join"},
+		{http.MethodPost, membership + "/accept"},
+		{http.MethodDelete, membership + "/machines/" + testwire.PeerID},
 	} {
 		check(write.method, write.path, "", "", false, http.StatusForbidden)
 		check(write.method, write.path, "", "http://127.0.0.1:4317", true, http.StatusOK)
@@ -212,6 +219,10 @@ func TestPairingAdministrationComesFromTheGatewaysOwnPage(t *testing.T) {
 		"POST /server/iroh/invitations",
 		"PATCH /server/iroh",
 		"DELETE " + strings.TrimPrefix(browser, "/api"),
+		"POST /server/mesh/membership/invitations",
+		"POST /server/mesh/membership/join",
+		"POST /server/mesh/membership/accept",
+		"DELETE /server/mesh/membership/machines/" + testwire.PeerID,
 	}
 	if strings.Join(forwarded, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("the daemon received %q, want %q", forwarded, want)
