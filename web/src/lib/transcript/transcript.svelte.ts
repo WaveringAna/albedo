@@ -472,11 +472,10 @@ function mergeShell(previous: ShellCommand, next: ShellCommand): ShellCommand {
   return latest.output === output ? latest : { ...latest, output };
 }
 
-function referenced(entry: HistoryEntry): boolean {
-  return entry.content.some(
-    (part) =>
-      part.kind === 'reference' && !part.reference.field.startsWith('image-'),
-  );
+function storedRef(part: ContentPart) {
+  return part.kind === 'reference' && !part.reference.field.startsWith('image-')
+    ? part.reference
+    : null;
 }
 
 /** What tool results that just arrived made or displayed, reading the traces their page only referenced. */
@@ -541,17 +540,14 @@ function stored(field: string, raw: string): ContentPart {
  */
 export async function hydrateAll(
   entries: HistoryEntry[],
+  signal?: AbortSignal,
 ): Promise<HistoryEntry[]> {
   const bySession = new Map<string, Set<string>>();
   for (const entry of entries) {
-    if (!referenced(entry)) continue;
     for (const part of entry.content) {
-      if (
-        part.kind !== 'reference' ||
-        part.reference.field.startsWith('image-')
-      )
-        continue;
-      const parsed = contentRef(part.reference.url);
+      const ref = storedRef(part);
+      if (!ref) continue;
+      const parsed = contentRef(ref.url);
       if (!parsed) continue;
       let specs = bySession.get(parsed.session);
       if (!specs) {
@@ -568,7 +564,7 @@ export async function hydrateAll(
     for (let start = 0; start < specs.length; start += BATCH) {
       const chunk = specs.slice(start, start + BATCH);
       reads.push(
-        readContentBatch(session, chunk).then((fields) => {
+        readContentBatch(session, chunk, signal).then((fields) => {
           for (const [entryId, entryFields] of fields) {
             const key = `${session}:${entryId}`;
             loaded.set(key, { ...(loaded.get(key) ?? {}), ...entryFields });
@@ -579,14 +575,12 @@ export async function hydrateAll(
   }
   await Promise.all(reads);
   return entries.map((entry) => {
-    if (!referenced(entry)) return { ...entry, content_complete: true };
+    if (!entry.content.some(storedRef))
+      return { ...entry, content_complete: true };
     const content = entry.content.map((part): ContentPart => {
-      if (
-        part.kind !== 'reference' ||
-        part.reference.field.startsWith('image-')
-      )
-        return part;
-      const { url, field } = part.reference;
+      const ref = storedRef(part);
+      if (!ref) return part;
+      const { url, field } = ref;
       const parsed = contentRef(url);
       const raw = parsed
         ? (loaded.get(`${parsed.session}:${parsed.entryId}`)?.[field] ?? '')
@@ -749,19 +743,18 @@ export class Transcript {
   /** The first page's read, which a poll that starts during it waits for rather than reading the same page. */
   #opening: Promise<void> | null = null;
 
-  load(): Promise<void> {
-    return (this.#opening ??= this.#load());
+  load(preview = false): Promise<void> {
+    return (this.#opening ??= this.#load(preview));
   }
 
-  async #load() {
+  async #load(preview: boolean) {
     try {
-      const page = await readHistory(this.sessionId);
-      this.#merge(await this.#hydrateText(page.items));
-      this.#mergeOutcomes(page.turn_outcomes);
-      this.more = page.older !== null;
+      // The daemon divides its inline byte budget among the returned entries.
+      // A small page often includes the latest reply without a second read.
+      await this.#loadPage(preview ? { limit: 6 } : undefined);
       this.error = null;
     } catch (error) {
-      this.error = String((error as Error).message ?? error);
+      this.error = errorText(error);
     } finally {
       const tail = this.entries.at(-1)?.position ?? 0;
       if (this.#notes.some((note) => note.after === null)) {
@@ -773,15 +766,19 @@ export class Transcript {
     }
   }
 
-  async loadOlder() {
+  async loadOlder(signal?: AbortSignal) {
     const first = this.entries[0];
-    if (!first || !this.more) return;
-    const page = await readHistory(this.sessionId, { before: first.position });
-    this.#merge(
-      await this.#hydrateText(
-        page.items.filter((entry) => !this.#ids.has(entry.id)),
-      ),
-    );
+    if (first && this.more)
+      await this.#loadPage({ before: first.position }, signal);
+  }
+
+  async #loadPage(
+    at?: Parameters<typeof readHistory>[1],
+    signal?: AbortSignal,
+  ) {
+    const page = await readHistory(this.sessionId, at, signal);
+    const fresh = page.items.filter((entry) => !this.#ids.has(entry.id));
+    this.#merge(await this.#hydrateText(fresh, signal));
     this.#mergeOutcomes(page.turn_outcomes);
     this.more = page.older !== null;
   }
@@ -1468,7 +1465,7 @@ export class Transcript {
       if (
         !entry.content_complete &&
         !this.#expanding.has(entry.id) &&
-        referenced(entry)
+        entry.content.some(storedRef)
       )
         this.#asked.set(entry.id, entry);
     if (!this.#asked.size) return Promise.resolve();
@@ -1548,10 +1545,10 @@ export class Transcript {
   }
 
   // Fetch visible messages and bounded shell receipts up front; tool content waits.
-  async #hydrateText(entries: HistoryEntry[]) {
+  async #hydrateText(entries: HistoryEntry[], signal?: AbortSignal) {
     const shown = entries.filter((entry) => TEXT_KINDS.has(entry.kind));
     const full = new Map(
-      (await hydrateAll(shown)).map((entry) => [entry.id, entry]),
+      (await hydrateAll(shown, signal)).map((entry) => [entry.id, entry]),
     );
     return entries.map((entry) => full.get(entry.id) ?? entry);
   }

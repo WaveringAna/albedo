@@ -1559,6 +1559,41 @@ test('history and commit notifications can arrive independently for identical re
   }
 });
 
+test('a tool-only preview catches up while earlier history is still loading', async () => {
+  api.reset([]);
+  const reads = heldReads();
+  const transcript = new Transcript('session');
+  const opening = transcript.load(true);
+  const catchUp = transcript.poll();
+  const tail = await reads.next();
+  assert.deepEqual(tail.at, { limit: 6 });
+  const items = Array.from({ length: 6 }, (_, i) => ({
+    ...entry('tool', i + 3, i + 3),
+    tool: { name: 'python', tool_call_id: `call-${i}`, status: 'completed' },
+  }));
+  tail.resolve({ items, older: 3 });
+  await opening;
+  const work = transcript.groups[0];
+  assert.equal(work.steps.length, 6);
+  const earlier = transcript.loadOlder();
+  const newer = await reads.next();
+  const older = await reads.next();
+  assert.deepEqual(newer.at, { after: 8 });
+  assert.deepEqual(older.at, { before: 3 });
+  newer.resolve({ items: [message('assistant', 9, 9, 'done')] });
+  await catchUp;
+  assert.equal(transcript.groups.at(-2).text, 'done');
+  assert.equal(transcript.more, true);
+  older.resolve({ items: conversation(), older: null });
+  await earlier;
+  assert.deepEqual(
+    transcript.entries.map((row) => row.position),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9],
+  );
+  assert.equal(transcript.groups[2].key, work.key);
+  assert.equal(transcript.more, false);
+});
+
 test('a page split mid-turn keeps its first rows when the earlier half arrives', async () => {
   api.reset([]);
   api.answerHistory(async (at) =>

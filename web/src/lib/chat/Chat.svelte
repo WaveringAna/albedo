@@ -90,6 +90,7 @@
     type LoginTerms,
     type Session,
   } from '../api';
+  import { prioritizeHistory } from '../api/transport';
   import { terms } from '../runtime/terms.svelte';
   import type { Usage } from '../transcript/context';
   import { watchFamily } from '../sessions/agents';
@@ -582,7 +583,8 @@
   let leftAt = $state<string | null>(null);
   const unseen = $derived(!pinned && leftAt !== null && end !== leftAt);
   let settled = $state(false);
-  let older = false;
+  let fillPreview = false;
+  let olderFailed = $state(false);
   let readingKey = $state<string | null>(null);
 
   // Only the rows near the view are drawn: a long chat paged in whole would
@@ -873,11 +875,14 @@
   /** Where the reader had got to when they last looked away, while something came after it. */
   let left = $state.raw<Seen | null>(lastSeen(initialSession));
   const landed = $derived(landings(transcript.entries));
+  // Keep the unread boundary until the page that contains it arrives.
+  const beforeLoaded = $derived(
+    !!left &&
+      transcript.more &&
+      transcript.entries[0]?.position > left.position,
+  );
   const newFrom = $derived.by(() => {
-    if (!left || !settled) return null;
-    // Unread further back than the pages read so far: marked once they are in.
-    const first = transcript.entries[0];
-    if (transcript.more && first && first.position > left.position) return null;
+    if (!left || !settled || beforeLoaded) return null;
     return firstUnseen(transcript.groups, landed, left);
   });
 
@@ -893,7 +898,7 @@
       if (gone) return;
       // Another window may have shown this session since.
       left = lastSeen(initialSession);
-      if (newFrom === null) left = null;
+      if (!beforeLoaded && newFrom === null) left = null;
       caughtUp = true;
     };
     const wait = setTimeout(catchUp, transcript.streaming ? 0 : 3000);
@@ -913,19 +918,33 @@
   });
   $effect(() => () => saveSeen(initialSession));
 
-  const replyLifetime = new AbortController();
+  const lifetime = new AbortController();
   let historyStatus = $state<'loading' | 'ready' | 'failed'>('loading');
   onMount(() => {
+    const release = places.has(windowId) ? undefined : prioritizeHistory();
+    let frame: number | undefined;
     transcript
-      .load()
+      .load(!!release)
       .then(() => {
+        if (lifetime.signal.aborted) return;
         historyStatus = transcript.error ? 'failed' : 'ready';
+        // Fetch one normal page even when a split turn fills the viewport.
+        fillPreview =
+          !!release &&
+          transcript.more &&
+          (beforeLoaded || transcript.entries[0]?.kind !== 'user');
         return restore();
       })
-      .finally(() => (settled = true));
+      .finally(() => {
+        if (lifetime.signal.aborted) return;
+        settled = true;
+        if (release) frame = requestAnimationFrame(release);
+      });
     transcript.attach();
     return () => {
-      replyLifetime.abort();
+      lifetime.abort();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      release?.();
       keep();
       heights.delete(windowId);
       heights.set(windowId, rows.virtualizer.itemSizeCache);
@@ -949,6 +968,17 @@
     if (places.size > 64) places.delete(places.keys().next().value!);
   }
 
+  async function loadOlder() {
+    if (lifetime.signal.aborted) return false;
+    try {
+      await transcript.loadOlder(lifetime.signal);
+      return true;
+    } catch {
+      if (!lifetime.signal.aborted) olderFailed = true;
+      return false;
+    }
+  }
+
   /** Back to where the chat was read before it unmounted, reading earlier pages until that block is in; else its end. */
   async function restore() {
     const place = places.get(windowId);
@@ -956,7 +986,7 @@
     const at = () =>
       transcript.groups.findIndex((group) => group.key === place.block);
     for (let pages = 0; at() < 0 && transcript.more && pages < 20; pages++)
-      await transcript.loadOlder();
+      if (!(await loadOlder())) break;
     const index = at();
     if (index < 0 || !scroller) return toBottom();
     // Off its end while it goes back, or a resize sends it there and the
@@ -1005,17 +1035,20 @@
   // reader can scroll through a page before the next arrives, so pages keep
   // loading while the top is still in reach.
   $effect(() => {
-    if (!top || !scroller || !settled) return;
+    if (!top || !scroller || !settled || !transcript.more || olderFailed)
+      return;
+    let older = false;
     const view = scroller;
     const edge = top;
     const near = () => view.scrollTop <= edge.offsetTop + 200;
     const observer = new IntersectionObserver(
       async ([entry]) => {
-        if (!entry.isIntersecting || older) return;
+        if ((!entry.isIntersecting && !fillPreview) || older) return;
         older = true;
         try {
-          while (transcript.more && near()) {
-            await transcript.loadOlder();
+          while (transcript.more && (fillPreview || near())) {
+            fillPreview = false;
+            if (!(await loadOlder())) break;
             await new Promise(requestAnimationFrame);
           }
         } finally {
@@ -1314,7 +1347,7 @@
     if (checkingReply) return;
     transcript.quickReplyFeedback = '';
     checkingReply = true;
-    const signal = replyLifetime.signal;
+    const signal = lifetime.signal;
     try {
       if (historyStatus !== 'ready') {
         transcript.quickReplyFeedback =
@@ -1924,7 +1957,12 @@
         <p class="quiet error">
           <span aria-hidden="true">(｡•︿•｡)</span> couldn't read the transcript: {transcript.error}
         </p>
-      {:else if transcript.groups.length === 0}
+      {:else if olderFailed}
+        <p class="quiet error">
+          couldn't load earlier messages.
+          <Button size="sm" onclick={() => (olderFailed = false)}>retry</Button>
+        </p>
+      {:else if transcript.groups.length === 0 && !transcript.more}
         <p class="quiet">
           <span aria-hidden="true">(˶ᵔ ᵕ ᵔ˶)</span> nothing here yet. say hi below
         </p>

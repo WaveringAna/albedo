@@ -625,6 +625,19 @@ streaming HTTP body bytes right after the headers.
 request body chunks and sixty seconds after upload for the daemon to send
 response headers, reporting those two timeouts as distinct HTTP problems.
 
+#### Opening a paired chat
+
+[Chat](../web/src/lib/chat/Chat.svelte) requests six recent entries on a fresh
+paired open. The [transcript](../web/src/lib/transcript/transcript.svelte.ts)
+hydrates referenced text before display. Fewer entries leave more of the inline
+budget for each. The [API layer](../web/src/lib/api/transport.ts) holds other
+GETs until the first settled frame, unmount or 500 ms, whichever comes first.
+Concurrent opens share that deadline. Writes, sockets and history reads do not
+wait. The normal page size still applies on a gateway, for a saved scroll
+position and for older pages. A partial turn, unread boundary before the preview
+or visible top edge triggers an earlier page. A failed earlier read leaves the
+current text visible and offers a retry.
+
 #### Response compression with zstd
 
 Paired requests negotiate compression on every path. `IrohClient::request` in

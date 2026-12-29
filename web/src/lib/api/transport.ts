@@ -36,13 +36,44 @@ export function pairedTransport(): boolean {
   return transport !== undefined;
 }
 
+let opening: { ready: Promise<void>; release: () => void } | undefined;
+
+/** Chats mounted together give history the connection until the first frame or 500 ms. */
+export function prioritizeHistory(): (() => void) | undefined {
+  if (!transport) return;
+  if (opening) return opening.release;
+  let resume!: () => void;
+  const ready = new Promise<void>((resolve) => (resume = resolve));
+  const release = () => {
+    if (opening?.ready !== ready) return;
+    clearTimeout(timer);
+    opening = undefined;
+    resume();
+  };
+  const timer = setTimeout(release, 500);
+  opening = { ready, release };
+  return release;
+}
+
 export function apiFetch(
   url: string,
   init: RequestInit = {},
 ): Promise<Response> {
   if (!transport) return fetch(url, init);
   if (!url.startsWith('/api/')) throw new Error('Invalid Albedo API path');
-  return transport.fetch(url.slice(4), init);
+  const connection = transport;
+  const path = url.slice(4);
+  if (
+    opening &&
+    (init.method ?? 'GET').toUpperCase() === 'GET' &&
+    !/^\/sessions\/[^/]+\/history(?:\/content)?(?:\?|$)/.test(path)
+  ) {
+    return opening.ready.then(() => {
+      init.signal?.throwIfAborted();
+      return connection.fetch(path, init);
+    });
+  }
+  return connection.fetch(path, init);
 }
 
 export function openApiSocket(path: string): ApiSocket {
