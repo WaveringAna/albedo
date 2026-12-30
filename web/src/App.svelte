@@ -1732,6 +1732,13 @@
     align-items: stretch;
     background: var(--rail);
   }
+  /* Give installed WebKit the painted bar to sample for the status bar. */
+  @media (display-mode: standalone) {
+    .topbar {
+      position: sticky;
+      top: 0;
+    }
+  }
   .rail-closed .topbar {
     grid-template-columns: auto 1fr auto auto;
   }

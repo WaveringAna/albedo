@@ -517,17 +517,15 @@ kbd {
   box-shadow: 0 0 0 2px var(--accent);
 }
 
-/* iOS 26 and later blur the top of an installed web app under the status bar,
-   which smears the header. WebKit skips the blur and fills the status bar with
-   a colour when the topmost box at the middle of the top edge is fixed or
-   sticky, at least 90% of the viewport wide, more than 10px tall, and has a
-   background colour. This strip is that box. It declares the surface colour
-   and clips it to text it does not have, so it paints nothing over the page,
-   and it takes no pointer events. Keep it above every other layer, or the box
-   WebKit finds there decides instead. The status bar takes the strip's
-   colour, so the strip declares the colour of the bar under it: the rail on
-   the wide layout, the surface on the phone layout (layout.svelte.ts's
-   width). */
+/* Installed WebKit samples a fixed or sticky box at the top centre to
+   colour the status bar. Leave the wide shell's sticky toolbar exposed.
+   During startup and on screens without it, supply a full-width box taller
+   than 10px. Clipping to empty text keeps it from covering controls. */
+@media (display-mode: standalone) {
+  body:has(.shell > .topbar) > .top-edge {
+    display: none;
+  }
+}
 .top-edge {
   position: fixed;
   top: 0;
@@ -540,6 +538,7 @@ kbd {
   background-clip: text;
   pointer-events: none;
 }
+/* Use the phone header colour up to the widest phone layout in layout.svelte.ts. */
 @media (max-width: 760px) {
   .top-edge {
     background-color: var(--surface);
