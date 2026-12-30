@@ -7101,6 +7101,7 @@ paths:
                         notes: ''
                         parent_id: null
                         session_id: null
+                        session_ids: []
                         run_id: null
                         status: open
                         revision: work-revision-1
@@ -24822,6 +24823,13 @@ components:
           anyOf:
             - $ref: '#/components/schemas/ID'
             - type: 'null'
+        session_ids:
+          type: array
+          description: >-
+            Every session assigned to the item, in assignment order. The first
+            is `session_id`; an unassigned item has an empty list.
+          items:
+            $ref: '#/components/schemas/ID'
         run_id:
           anyOf:
             - $ref: '#/components/schemas/ID'
@@ -24842,6 +24850,7 @@ components:
           notes,
           parent_id,
           session_id,
+          session_ids,
           run_id,
           status,
           revision,
@@ -25846,6 +25855,7 @@ components:
               notes: ''
               parent_id: null
               session_id: null
+              session_ids: []
               run_id: null
               status: open
               revision: work-revision-1

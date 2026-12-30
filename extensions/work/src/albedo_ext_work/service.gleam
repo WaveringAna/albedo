@@ -282,6 +282,7 @@ fn value(item: work.Item) -> wire.WorkItem {
     notes: item.notes,
     parent_id: option.map(item.parent, int.to_string),
     session_id: work.primary(item),
+    session_ids: item.sessions,
     run_id: item.run,
     status: item.status,
     revision: int.to_string(item.revision),

@@ -844,7 +844,7 @@ func TestShortcutTargetIsReadInTheSessionWorkspaceWithItsValidator(t *testing.T)
 			}
 			w.Header().Set("ETag", `"rev-3"`)
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"id": served, "workspace": "/work", "title": "off page", "notes": "kept", "parent_id": nil, "session_id": nil, "run_id": nil,
+				"id": served, "workspace": "/work", "title": "off page", "notes": "kept", "parent_id": nil, "session_id": nil, "session_ids": []string{}, "run_id": nil,
 				"status": "blocked", "revision": "rev-3", "created_at": "2026-10-03T00:00:00Z", "updated_at": "2026-10-03T00:00:00Z",
 			})
 		})

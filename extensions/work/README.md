@@ -25,9 +25,11 @@ session. Omit `sessions` to keep the group or pass `[]` to unassign the item.
 The first session owns `run`. If you omit `run`, its owner stays first while
 assigned. Removing the owner clears the run. Set `run` explicitly to bind it to
 the first session you pass. The HTTP API shows that first session as
-`session_id`. Sending it back unchanged preserves the group. A different id
-replaces the group. The API notifies `notify_session_id` if supplied, otherwise
-the first session. `/work` requests the notice in the current session.
+`session_id`, and each returned item lists the whole group in order as
+`session_ids`. Sending `session_id` back unchanged preserves the group. A
+different id replaces the group. The API notifies `notify_session_id` if
+supplied, otherwise the first session. `/work` requests the notice in the
+current session.
 
 Deleting a session removes it from the group and bumps the item's revision. If
 the first session goes, the next moves up without inheriting its run. Deleting
