@@ -95,8 +95,10 @@ missing. Decorators and default arguments can load names they use during replay.
 
 A first-use failure raises `RestoreError` with the name and reason. That pending
 entry is removed, so later reads do not retry it, and the next snapshot lists
-the failure in `skipped`. Restore still reports definition failures and prior
-skips.
+the failure in `skipped`. If a cell uses `globals`, `locals`, `vars` or `dir`,
+the kernel skips unrelated names it cannot restore. A direct read in the same
+cell still raises `RestoreError`. Restore still reports definition failures and
+prior skips.
 
 An untouched value is copied into the next snapshot in bounded chunks, without
 unpickling or re-pickling it. Serializer reads of a pending function global use

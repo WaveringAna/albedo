@@ -8,6 +8,7 @@ import pickle
 import sys
 import tempfile
 import threading
+import types
 from pathlib import Path
 from typing import Any, Never
 from unittest.mock import patch
@@ -353,6 +354,30 @@ def test_a_failed_value_is_named_once_and_skipped_by_the_next_snapshot(
         namespace["broken"]
     report = snap.save(namespace)
     assert [item["name"] for item in report["skipped"]] == ["broken"]
+
+
+def test_reflection_skips_a_stale_name_that_the_cell_itself_does_not_read(
+    tmp_path: Path,
+) -> None:
+    snap = Snapshot(tmp_path)
+    snap.save(
+        {"warm": 1, "broken": types.ModuleType("gone_module"), "cold": bytes(1000)}
+    )
+    namespace, _, report = snap.load()
+    assert report["lazy"] == ["broken", "cold", "warm"]
+    listing = compile("globals()", "", "eval")
+    with namespace.running_cell(listing, None):
+        names = eval(listing, namespace)  # noqa: S307
+        assert names.keys() & {"warm", "cold", "broken"} == {"warm", "cold"}
+    assert namespace.last_used["cold"] == namespace.cell_number
+    mixed, _, _ = snap.load()
+    suffix = compile("broken", "", "eval")
+    with (
+        pytest.raises(state.RestoreError, match="broken"),
+        mixed.running_cell(listing, suffix),
+    ):
+        pytest.fail("a direct read must fail before the cell runs")
+    assert [item["name"] for item in snap.save(namespace)["skipped"]] == ["broken"]
 
 
 def test_concurrent_first_read_decodes_one_object(tmp_path: Path) -> None:

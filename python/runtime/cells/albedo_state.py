@@ -550,8 +550,7 @@ class LazyNamespace(dict[str, object]):
         self, prefix: types.CodeType, suffix: types.CodeType | None
     ) -> Generator[None]:
         parts = [prefix] if suffix is None else [prefix, suffix]
-        for part in parts:
-            self.prepare(part)
+        self.prepare(*parts)
         self.cell_number += 1
         names = self._cell_names(parts)
         self.last_used.update(
@@ -567,17 +566,24 @@ class LazyNamespace(dict[str, object]):
                     if name not in self:
                         self.last_used.pop(name, None)
 
-    def prepare(self, code: types.CodeType) -> None:
+    def prepare(self, *parts: types.CodeType) -> None:
         if not self.pending or self._prepared is None:
             return
-        prepared = self._prepared.get(code)
-        if prepared is None:
-            prepared = _inspect_code_references(code)
-            self._prepared[code] = prepared
-        names, reflect = prepared
-        self.prepare_global_code(code)
-        for name in list(self.pending) if reflect else names & self.pending.keys():
-            self[name]
+        reflect = False
+        for code in parts:
+            prepared = self._prepared.get(code)
+            if prepared is None:
+                prepared = _inspect_code_references(code)
+                self._prepared[code] = prepared
+            names, reflects = prepared
+            reflect |= reflects
+            self.prepare_global_code(code)
+            for name in names & self.pending.keys():
+                self[name]
+        if reflect:
+            for name in list(self.pending):
+                with contextlib.suppress(RestoreError):
+                    self.get(name)
 
     def prepare_global_code(self, code: types.CodeType) -> None:
         if not self.pending or self._global_codes is None or code in self._global_codes:
