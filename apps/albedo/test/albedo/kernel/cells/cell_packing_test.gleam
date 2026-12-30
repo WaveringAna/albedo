@@ -4,6 +4,9 @@ import albedo/kernel/journal
 import albedo/kernel/migrations/cell_packing
 import albedo/kernel/protocol/cell_status
 import albedo/records/history/conversation
+import albedo/records/storage/migrations/transcript_payloads
+import albedo/records/storage/transcript/transcript_text
+import albedo/records/transfer/transfer_pair
 import albedo/runtime
 import albedo/session/session_fixture
 import albedo/support/store_fixture as fixture
@@ -118,4 +121,51 @@ pub fn old_cells_share_only_matching_output_and_detach_on_delete_test() -> Nil {
   let assert Ok(_) = fixture.write(db, "UPDATE cells SET output_copy=NULL", [])
   let assert Error(_) = journal.get(scope, saved.id)
   Nil
+}
+
+pub fn compression_then_a_move_keeps_the_link_to_the_same_result_test() -> Nil {
+  let source = transfer_pair.start()
+  use <- albedo_protect.finally(after: fn() { transfer_pair.stop(source) })
+  let target = transfer_pair.start()
+  use <- albedo_protect.finally(after: fn() { transfer_pair.stop(target) })
+  transfer_pair.session(source, "moved", "/source", [])
+  transfer_pair.session(target, "existing", "/other", ["older"])
+  let assert Ok(_) = transcript_text.install(source.ledger)
+  let output = string.repeat("the answer\n", 1000)
+  let saved = result("moved/call", output)
+  let assert Ok(_) =
+    fixture.write(
+      source.ledger,
+      "INSERT INTO transcript(session,payload,row_class) VALUES('moved',?,'other')",
+      [sqlight.blob(transcript_codec.pack(reply(saved.id, output)))],
+    )
+  let assert Ok(_) =
+    journal.settle(
+      storage.host(source.ledger),
+      saved.id,
+      Ok(python.Report(saved, None)),
+      [],
+      Some(#("moved", "work()")),
+    )
+  let assert Ok(_) = cell_packing.run(source.ledger)
+  let assert Ok(_) = cell_packing.run(target.ledger)
+  assert transcript_payloads.run(source.ledger) == Ok(1)
+  let _ = transfer_pair.activated(source, target, "moved")
+  let assert Ok([1]) =
+    fixture.read(
+      target.ledger,
+      "SELECT count(*) FROM cells c JOIN transcript t ON t.seq=c.output_seq AND c.session=t.session WHERE t.raw_bytes IS NOT NULL AND t.seq>1 AND c.output_copy IS NULL",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+  let host = storage.host(target.ledger)
+  let assert Ok(original) = journal.get(host, saved.id)
+  assert original.outcome == Some(Ok(saved))
+  let assert Ok(_) =
+    fixture.write(
+      target.ledger,
+      "DELETE FROM transcript WHERE session='moved'",
+      [],
+    )
+  assert journal.get(host, saved.id) == Ok(original)
 }

@@ -676,12 +676,15 @@ fn append_incomplete_results(
   pending: List(String),
 ) -> Result(Nil, String) {
   list.try_each(pending, fn(call_id) {
+    let saved =
+      types.ToolOutput(call_id, incomplete_tool_result, [])
+      |> transcript_codec.pack
+      |> transcript_codec.store
     history_sql.append_incomplete_results(
       db: db,
       session: branch_id,
-      payload: transcript_codec.pack(
-        types.ToolOutput(call_id, incomplete_tool_result, []),
-      ),
+      payload: saved.payload,
+      raw_bytes: saved.raw_bytes,
       provider: Some(provider),
     )
   })
@@ -706,11 +709,13 @@ fn append_input(
   input: types.Input,
   kind: Option(transcript.Kind),
 ) -> Result(Nil, String) {
+  let saved = transcript_codec.store(transcript_codec.pack(input))
   use row <- result.try(
     history_sql.append_input(
       db: db,
       session: id,
-      payload: transcript_codec.pack(input),
+      payload: saved.payload,
+      raw_bytes: saved.raw_bytes,
       timestamp: Some(albedo_clock.system_ms()),
       provider: Some(provider),
       row_class: Some(transcript.row_class(input)),

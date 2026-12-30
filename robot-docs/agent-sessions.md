@@ -112,9 +112,9 @@ pagination.
 keeps lowercased trigrams in FTS5 without storing text or positions. SQLite
 triggers put each new or rewritten row in `transcript_text_pending`. To avoid
 rewriting index pages for a few rows at a time, the maintenance sweep waits for
-64 rows or 256 KiB of payload before indexing a batch. Startup indexes any
-remaining rows. Searches include pending rows as candidates without waiting for
-indexing. Queries shorter than three code points scan all sessions.
+64 rows or 256 KiB of decoded payload before indexing a batch. Startup indexes
+any remaining rows. Searches include pending rows as candidates without waiting
+for indexing. Queries shorter than three code points scan all sessions.
 `resources.query` reports live kernel and job processes without guaranteeing
 continued process life.
 

@@ -70,16 +70,18 @@ pub fn append_note_in(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,provider,row_class,row_kind,stamped) VALUES(?,?,?,?,'user',?,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,provider,row_class,row_kind,stamped) VALUES(?,?,?,?,?,'user',?,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.text, row_kind),
@@ -226,6 +228,7 @@ pub fn commit_entry(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   thought_ms thought_ms: Option(Int),
@@ -239,11 +242,12 @@ pub fn commit_entry(
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,provider,thought_ms,row_class,turn_id,progress_call_id,tool_title,tool_failed,phase,produced_by,row_kind,stamped,calls_indexed,summary_indexed) VALUES(@session,@payload,@timestamp,@provider,@thought_ms,@row_class,@turn_id,@progress_call_id,@tool_title,@tool_failed,@phase,@produced_by,@row_kind,1,1,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,provider,thought_ms,row_class,turn_id,progress_call_id,tool_title,tool_failed,phase,produced_by,row_kind,stamped,calls_indexed,summary_indexed) VALUES(@session,@payload,@raw_bytes,@timestamp,@provider,@thought_ms,@row_class,@turn_id,@progress_call_id,@tool_title,@tool_failed,@phase,@produced_by,@row_kind,1,1,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.int, thought_ms),
@@ -797,15 +801,17 @@ pub fn insert_capability_update_entry(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,row_class,row_kind,stamped) VALUES(?,?,?,'user',?,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,row_class,row_kind,stamped) VALUES(?,?,?,?,'user',?,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, row_kind),
     ],
@@ -1357,6 +1363,7 @@ pub fn rename_session_provider(
 pub fn replace_moved_row(
   db db: sqlight.Connection,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   thought_ms thought_ms: Option(Int),
@@ -1371,10 +1378,11 @@ pub fn replace_moved_row(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload,timestamp=@timestamp,provider=@provider,thought_ms=@thought_ms,row_class=@row_class,turn_id=@turn_id,calls_indexed=@calls_indexed,summary_indexed=@summary_indexed,phase=@phase,stamped=@stamped,row_kind=@row_kind WHERE session=@session AND seq=@seq",
+    "UPDATE transcript SET payload=@payload,raw_bytes=@raw_bytes,timestamp=@timestamp,provider=@provider,thought_ms=@thought_ms,row_class=@row_class,turn_id=@turn_id,calls_indexed=@calls_indexed,summary_indexed=@summary_indexed,phase=@phase,stamped=@stamped,row_kind=@row_kind WHERE session=@session AND seq=@seq",
     on: db,
     with: [
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.int, thought_ms),
@@ -1706,7 +1714,7 @@ pub fn tool_result_associations(
   max_inline_bytes max_inline_bytes: Int,
 ) -> Result(List(ToolResultAssociationsRow), String) {
   albedo_sqlite.rows(
-    "SELECT CAST(wanted.position AS INTEGER) AS result_position, c.call_id, c.name, c.seq AS call_position, c.arguments_bytes, c.call_index, body.payload AS payload, r.progress_call_id AS progress_call_id, r.tool_title AS tool_title, COALESCE(r.tool_failed,0) AS failed, t.timestamp AS started_at FROM ( SELECT json_extract(value,'$[0]') AS position, json_extract(value,'$[1]') AS call_id FROM json_each(@wanted) ) wanted LEFT JOIN transcript r ON r.seq=wanted.position JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position) JOIN transcript t ON t.seq=c.seq LEFT JOIN transcript body ON body.seq=t.seq AND length(t.payload)<=@max_inline_bytes ORDER BY wanted.position",
+    "SELECT CAST(wanted.position AS INTEGER) AS result_position, c.call_id, c.name, c.seq AS call_position, c.arguments_bytes, c.call_index, body.payload AS payload, r.progress_call_id AS progress_call_id, r.tool_title AS tool_title, COALESCE(r.tool_failed,0) AS failed, t.timestamp AS started_at FROM ( SELECT json_extract(value,'$[0]') AS position, json_extract(value,'$[1]') AS call_id FROM json_each(@wanted) ) wanted LEFT JOIN transcript r ON r.seq=wanted.position JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position) JOIN transcript t ON t.seq=c.seq LEFT JOIN transcript body ON body.seq=t.seq AND COALESCE(t.raw_bytes,length(t.payload))<=@max_inline_bytes ORDER BY wanted.position",
     on: db,
     with: [
       sqlight.text(wanted),
@@ -1739,6 +1747,17 @@ pub fn tool_result_associations(
         started_at:,
       ))
     },
+  )
+}
+
+/// Generated from src/albedo/records/history/conversation/sql/track_rewritten_rows.sql
+pub fn track_rewritten_rows(db db: sqlight.Connection) -> Result(Nil, String) {
+  albedo_sqlite.exec(
+    marmot_script.source(
+      "src/albedo/records/history/conversation/sql/track_rewritten_rows.sql",
+      "CREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;",
+    ),
+    on: db,
   )
 }
 

@@ -23,6 +23,7 @@ import albedo/runtime/services/core_store
 import albedo/session/work/session_submission
 import albedo/support/scratch
 import albedo/support/store_fixture
+import albedo/support/stored_rows
 import albedo_model as types
 import albedo_sdk/conversation_text
 import albedo_sdk/history
@@ -39,6 +40,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/set
+import gleam/string
 import gleeunit/should
 import sqlight
 
@@ -754,6 +756,56 @@ pub fn a_fork_indexes_both_calls_at_their_new_positions_test() -> Nil {
       },
     )
   assert calls == [#("first", -2), #("second", 1)]
+  assert store.close(ledger) == Ok(Nil)
+}
+
+/// Compressed rows read the same after everything that copies, moves or cuts
+/// them, and each keeps its own size.
+pub fn compressed_rows_survive_moves_forks_and_rewinds_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = family.initialise(ledger)
+  let assert Ok(_) = store_fixture.publish_defaults(ledger, [])
+  let assert Ok(_) = conversation.create(ledger, session("source"))
+  let long = string.repeat("a long answer ", 100)
+  let rows = [
+    types.User(long),
+    types.Assistant("short"),
+    types.Assistant(long),
+    types.User("again"),
+    types.Assistant(long),
+  ]
+  let assert Ok(_) =
+    conversation.commit(ledger, "source", rows, session_info.Idle)
+  let inputs = fn(id) {
+    let assert Ok(entries) = conversation.load_entries(ledger, id)
+    list.map(entries, fn(entry) { entry.input })
+  }
+  assert inputs("source") == rows
+  assert stored_rows.compressed(ledger) == [1, 3, 5]
+
+  // A short row takes a long one's place, and the other way round.
+  assert conversation.move_rows(ledger, "source", [#(2, 3), #(3, 2)]) == Ok(Nil)
+  let moved = [
+    types.User(long),
+    types.Assistant(long),
+    types.Assistant("short"),
+    types.User("again"),
+    types.Assistant(long),
+  ]
+  assert inputs("source") == moved
+  assert stored_rows.compressed(ledger) == [1, 2, 5]
+
+  let assert Ok(_) = branches.fork(ledger, [], "source", "branch", 5)
+  assert inputs("branch") == moved
+  let assert Ok(_) =
+    branches.rewind(ledger, [], "source", "archive", 4, Some(long), None)
+  assert inputs("archive") == moved
+  let assert [first, second, third, types.User(note)] = inputs("source")
+  assert [first, second, third] == list.take(moved, 3)
+  assert string.contains(note, long)
+  // Three in each copy, and the source's first two and its summary.
+  assert list.length(stored_rows.compressed(ledger)) == 9
   assert store.close(ledger) == Ok(Nil)
 }
 

@@ -1,0 +1,2 @@
+-- albedo: script
+-- albedo: include reindex_rewritten_rows.sql.inc

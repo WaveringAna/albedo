@@ -94,10 +94,11 @@ pub fn moves_carry_receipts_and_no_usable_key_across_versions_test() -> Nil {
   transfer_pair.stop(target)
 
   // An older daemon's export of the same session carries the key itself,
-  // turned on.
+  // turned on, and has no column for a compressed row's size.
   let assert Ok(_) =
     store.writing(source.ledger, albedo_sqlite.exec(
-      "ALTER TABLE webhook_hooks DROP COLUMN secret_ref",
+      "ALTER TABLE webhook_hooks DROP COLUMN secret_ref;
+       ALTER TABLE transcript DROP COLUMN raw_bytes",
       on: _,
     ))
   let older =
@@ -107,6 +108,14 @@ pub fn moves_carry_receipts_and_no_usable_key_across_versions_test() -> Nil {
   let target = webhooks(transfer_pair.start())
   let transfer = transfer_pair.moved(source, target, session, older, current)
   arrived(target, signature)
+  let assert Ok([payload]) =
+    store_fixture.read(
+      target.ledger,
+      "SELECT payload FROM transcript WHERE raw_bytes IS NULL",
+      [],
+      decode.field(0, decode.bit_array, decode.success),
+    )
+  assert transfer_pair.user_text(payload) == "moved row"
   // The move names the hook to set up again.
   let assert Ok(status) = transfers.status(target.ledger, target.home, transfer)
   assert list.any(status.lost, string.contains(_, "moved-hook"))

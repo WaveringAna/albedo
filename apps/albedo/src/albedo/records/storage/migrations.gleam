@@ -11,6 +11,7 @@ import albedo/records/storage/migrations/session_titles
 import albedo/records/storage/migrations/stats_hours
 import albedo/records/storage/migrations/transcript_classes
 import albedo/records/storage/migrations/transcript_kinds
+import albedo/records/storage/migrations/transcript_payloads
 import albedo/records/storage/migrations/usage_hours
 import albedo/records/storage/transcript/transcript_text
 import albedo_sdk/migration.{type Compatibility, Additive, Breaking}
@@ -71,6 +72,10 @@ fn steps() -> List(Step) {
     Step("effort_names", Breaking, rowless(effort_names.run)),
     // A new index, kept by triggers on the rows every build writes.
     Step("transcript_text", Additive, rowless(transcript_text.install)),
+    // A transcript payload can now be a zstd frame.
+    Step("transcript_payloads", Breaking, fn(ledger, _backup) {
+      transcript_payloads.run(ledger)
+    }),
     // A new table, filled, kept by triggers on the rows every build writes.
     Step("stats_hours", Additive, rowless(stats_hours.run)),
   ]

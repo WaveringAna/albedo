@@ -8,3 +8,4 @@ ALTER TABLE transcript ADD COLUMN calls_indexed INTEGER NOT NULL DEFAULT 0 CHECK
 ALTER TABLE transcript ADD COLUMN row_class TEXT CHECK(row_class IN ('user','image_fit','other'));
 ALTER TABLE transcript ADD COLUMN stamped INTEGER NOT NULL DEFAULT 0 CHECK(stamped IN (0,1));
 ALTER TABLE transcript ADD COLUMN row_kind TEXT;
+ALTER TABLE transcript ADD COLUMN raw_bytes INTEGER;

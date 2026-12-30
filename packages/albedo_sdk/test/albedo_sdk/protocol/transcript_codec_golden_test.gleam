@@ -322,6 +322,42 @@ pub fn unpack_list_rejects_improper_list_test() -> Nil {
   assert transcript_codec.unpack_list(payload, read) == Error(Nil)
 }
 
+/// A stored row is compressed only when no query scans its bytes, and every
+/// decoder reads it as the row it was. A damaged frame is an invalid row.
+pub fn stored_rows_read_as_packed_ones_test() -> Nil {
+  let long = string.repeat("a long line of output\n", 100)
+  let tool = transcript_codec.pack(types.ToolOutput("call", long, []))
+  let assert transcript_codec.Stored(frame, option.Some(size)) =
+    transcript_codec.store(tool)
+  assert size == bit_array.byte_size(tool)
+  assert bit_array.byte_size(frame) < size
+  assert transcript_codec.stored_row(frame) == Ok(tool)
+  assert transcript_codec.unpack(frame, read)
+    == Ok(types.ToolOutput("call", long, []))
+  assert transcript_codec.classify(frame) == Ok("other")
+  assert transcript_codec.unpack_fit(frame, read) == Error(Nil)
+
+  let assert Ok(cut) = bit_array.slice(frame, 0, bit_array.byte_size(frame) - 1)
+  assert transcript_codec.unpack(cut, read) == Error(Nil)
+  assert transcript_codec.unpack(<<frame:bits, 0>>, read) == Error(Nil)
+  let assert <<_, rest:bytes>> = frame
+  assert transcript_codec.unpack(<<0, rest:bits>>, read) == Error(Nil)
+
+  list.each(
+    [
+      transcript_codec.pack(types.User("short")),
+      transcript_codec.pack(types.ToolOutput("call", long, [stored()])),
+      transcript_codec.pack(types.UserImage(long, [inline()])),
+      transcript_codec.pack(types.User(long <> "stored_data")),
+      transcript_codec.pack_fit(long, hash(), stored()),
+    ],
+    fn(row) {
+      assert transcript_codec.store(row)
+        == transcript_codec.Stored(row, option.None)
+    },
+  )
+}
+
 @external(erlang, "lists", "append")
 fn lists_append(head: List(Dynamic), tail: Dynamic) -> Dynamic
 

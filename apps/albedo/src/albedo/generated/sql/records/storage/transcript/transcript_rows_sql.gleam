@@ -218,7 +218,7 @@ pub fn replace_quarantined_entry(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=?,row_class=?,row_kind=? WHERE seq=?",
+    "UPDATE transcript SET payload=?,raw_bytes=NULL,row_class=?,row_kind=? WHERE seq=?",
     on: db,
     with: [
       sqlight.blob(payload),
@@ -241,7 +241,7 @@ pub fn search_payloads(
   bytes bytes: Int,
 ) -> Result(List(SearchPayloadsRow), String) {
   albedo_sqlite.rows(
-    "SELECT session, seq, payload FROM transcript WHERE seq IN ( SELECT seq FROM ( SELECT t.seq, length(t.payload) AS size, SUM(length(t.payload)) OVER (ORDER BY wanted.key) AS total FROM json_each(@seqs) wanted CROSS JOIN transcript t ON t.seq = wanted.value ) WHERE total - size < @bytes ) ORDER BY seq DESC",
+    "SELECT session, seq, payload FROM transcript WHERE seq IN ( SELECT seq FROM ( SELECT t.seq, COALESCE(t.raw_bytes, length(t.payload)) AS size, SUM(COALESCE(t.raw_bytes, length(t.payload))) OVER (ORDER BY wanted.key) AS total FROM json_each(@seqs) wanted CROSS JOIN transcript t ON t.seq = wanted.value ) WHERE total - size < @bytes ) ORDER BY seq DESC",
     on: db,
     with: [sqlight.text(seqs), sqlight.int(bytes)],
     expecting: {

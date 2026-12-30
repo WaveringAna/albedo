@@ -305,10 +305,12 @@ fn elide_rows(
     })
   use _ <- result.try(
     list.try_each(evicted, fn(row) {
+      let saved = transcript_codec.store(row.2)
       use _ <- result.try(images_sql.write_transcript_payload(
         db:,
         seq: row.0,
-        payload: row.2,
+        payload: saved.payload,
+        raw_bytes: saved.raw_bytes,
       ))
       elide_cell(db, row.1)
     }),
@@ -413,10 +415,12 @@ pub fn shake(
       use _ <- result.try(
         list.try_each(changed, fn(row) {
           let #(seq, #(input, dropped, markers)) = row
+          let saved = transcript_codec.store(transcript_codec.pack(input))
           use _ <- result.try(images_sql.write_transcript_payload(
             db:,
             seq:,
-            payload: transcript_codec.pack(input),
+            payload: saved.payload,
+            raw_bytes: saved.raw_bytes,
           ))
           operations.shake_display(
             db,
@@ -536,9 +540,12 @@ fn unfit(
           image_fit.origin,
           note.body(image_fit.origin, fit.note) |> result.unwrap(fit.note),
         )
+      let saved =
+        transcript_codec.store(transcript_codec.pack(types.User(fit.note)))
       images_sql.restore_fit(
         db:,
-        payload: transcript_codec.pack(types.User(fit.note)),
+        payload: saved.payload,
+        raw_bytes: saved.raw_bytes,
         row_kind: Some(transcript.kind_json(kind)),
         seq:,
       )

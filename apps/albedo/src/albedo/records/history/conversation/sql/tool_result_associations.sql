@@ -11,5 +11,5 @@ LEFT JOIN transcript r ON r.seq=wanted.position
 JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id
   AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position)
 JOIN transcript t ON t.seq=c.seq
-LEFT JOIN transcript body ON body.seq=t.seq AND length(t.payload)<=@max_inline_bytes
+LEFT JOIN transcript body ON body.seq=t.seq AND COALESCE(t.raw_bytes,length(t.payload))<=@max_inline_bytes
 ORDER BY wanted.position

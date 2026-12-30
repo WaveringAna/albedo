@@ -1314,11 +1314,13 @@ pub fn append_capability_update(
         known.0,
         known.1,
       ))
+      let saved = codec.store(codec.pack(update.0))
       use position <- result.try(
         conversation_sql.insert_capability_update_entry(
           db: db,
           session: id,
-          payload: codec.pack(update.0),
+          payload: saved.payload,
+          raw_bytes: saved.raw_bytes,
           timestamp: Some(timestamp),
           row_kind: Some(transcript.kind_json(update.1)),
         )
@@ -1370,11 +1372,13 @@ pub fn append_note_in(
   timestamp: Int,
   provider: String,
 ) -> Result(Int, String) {
+  let saved = codec.store(codec.pack(input))
   use position <- result.try(
     conversation_sql.append_note_in(
       db:,
       session: id,
-      payload: codec.pack(input),
+      payload: saved.payload,
+      raw_bytes: saved.raw_bytes,
       timestamp: Some(timestamp),
       provider: Some(provider),
       row_kind: Some(transcript.kind_json(kind)),
@@ -1844,11 +1848,13 @@ fn write_response_entries(
     let kind = row_kind(entry.input, follow.kinds, offset)
     use input <- result.try(images.externalize(db, entry.input, read))
     let tool_failed = tool_failure_flag(input, tool, tool_outcomes)
+    let packed = codec.store(codec.pack(input))
     use position <- result.try(
       conversation_sql.commit_entry(
         db:,
         session: id,
-        payload: codec.pack(input),
+        payload: packed.payload,
+        raw_bytes: packed.raw_bytes,
         timestamp: Some(timestamp),
         provider:,
         thought_ms: entry.thought_ms,

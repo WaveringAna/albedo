@@ -213,7 +213,11 @@ runs these core upgrades in order, each declared with its compatibility (see
 12. transcript text, which creates the
     [text index](agent-sessions.md#messages-and-resources) with every row
     waiting for it
-13. stats-hour, which installs the triggers that keep the
+13. [transcript compression](../apps/albedo/src/albedo/records/storage/migrations/transcript_payloads.gleam),
+    which stores each eligible row as one level 1 zstd frame. Each batch
+    suspends the rewrite, text-index and cell detachment triggers and restores
+    them in the same transaction. The logical rows have not changed.
+14. stats-hour, which installs the triggers that keep the
     [hourly activity counts](stats.md) and marks the existing rows as waiting. A
     background drainer counts them after startup in short transactions that
     record how far they got (see [backfill](stats.md#backfill)), so a long
@@ -466,6 +470,7 @@ refusal protects only rollbacks to builds that include it.
 | `pending_inputs_inbox`                                                                 | core        | Breaking      | Moves waiting inputs out of `pending_inputs`, and later inputs never go there.                   |
 | `effort_names`                                                                         | core        | Breaking      | Rewrites saved `extra-low` effort names to `minimal`.                                            |
 | `transcript_text`                                                                      | core        | Additive      | A new index, kept by triggers on rows every build writes.                                        |
+| `transcript_payloads`                                                                  | core        | Breaking      | Compressed frames replace some transcript payloads.                                              |
 | `stats_hours`                                                                          | core        | Additive      | A new table kept by triggers; an older build reads it, but leaves the waiting rows uncounted.    |
 | `cell_images`                                                                          | kernel      | Breaking      | Cell outputs keep references to images moved into `images`.                                      |
 | `cell_packing`                                                                         | kernel      | Breaking      | Stores compressed source and shares output with transcript rows.                                 |
@@ -518,6 +523,15 @@ extension tables as well as core tables. A table keyed by session declares
 [database access](contributing.md#use-marmot-for-database-access).
 
 ## Persisted terms
+
+The
+[transcript codec](../packages/albedo_sdk/src/albedo_sdk/transcript_codec.gleam)
+keeps `pack` stable. Only a database write wraps its bytes in a
+[checked frame](../packages/albedo_bytes/src/albedo_bytes/packed.gleam) when
+smaller and at least 512 bytes before compression. `raw_bytes` holds the
+original length, or NULL for an uncompressed row. Use the original length for
+paging, search and inline limits. Image and upload scans depend on raw tags, so
+a row with such a tag in either representation stays uncompressed.
 
 Some stored values are Erlang external terms rather than JSON or columns. Gleam
 encodes a record as a tuple tagged with its constructor's name, never its

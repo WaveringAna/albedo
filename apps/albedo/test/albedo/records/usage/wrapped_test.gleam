@@ -22,6 +22,7 @@ import albedo_wire/usage as wire
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 import sqlight
 
 const day_ms = 86_400_000
@@ -65,12 +66,14 @@ fn session(ledger: store.Store, id: String) -> Nil {
 }
 
 fn row(ledger: store.Store, id: String, at: Int, input: types.Input) -> Nil {
+  let saved = transcript_codec.store(transcript_codec.pack(input))
   write(
     ledger,
-    "INSERT INTO transcript(session,payload,timestamp,row_class) VALUES(?,?,?,?)",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,row_class) VALUES(?,?,?,?,?)",
     [
       sqlight.text(id),
-      sqlight.blob(transcript_codec.pack(input)),
+      sqlight.blob(saved.payload),
+      sqlight.nullable(sqlight.int, saved.raw_bytes),
       sqlight.int(at),
       sqlight.text(case input {
         types.User(_) -> "user"
@@ -109,9 +112,13 @@ pub fn the_snapshot_counts_the_years_assistant_faces_test() -> Nil {
   use ledger <- with_ledger
   let offset = -300
   session(ledger, "s")
+  // Long rows are compressed, so the query cannot tell a tool result apart.
+  let long = string.repeat("words ", 200)
   row(ledger, "s", on(3, 1, offset), types.Assistant("done (・ω・) and ʕ•ᴥ•ʔ"))
-  row(ledger, "s", on(3, 2, offset), types.Assistant("again ʕ•ᴥ•ʔ"))
+  row(ledger, "s", on(3, 2, offset), types.Assistant(long <> "again ʕ•ᴥ•ʔ"))
   // Not the model's, and not this year's.
+  let result = types.ToolOutput("call", long <> "(T_T)", [])
+  row(ledger, "s", on(3, 2, offset), result)
   row(ledger, "s", on(3, 3, offset), types.User("me (^_^)"))
   row(ledger, "s", on(1, 1, offset) - 1000, types.Assistant("last year (T_T)"))
   row(ledger, "s", on(1, 1, offset) + 366 * day_ms, types.Assistant("(T_T)"))

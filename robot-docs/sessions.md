@@ -246,6 +246,37 @@ follower's error rolls back the fork or rewind. Callers pass
 `runtime.followers`, which holds every declared extension's followers regardless
 of whether the extension is enabled for the session or quarantined.
 
+### Compressed payloads
+
+`transcript.payload` holds either the row as `transcript_codec.pack` wrote it or
+one zstd frame from
+[`albedo_bytes/packed`](../packages/albedo_bytes/src/albedo_bytes/packed.gleam).
+`transcript.raw_bytes` is the size the frame decodes to, and is null for an
+uncompressed row.
+
+- **Writes.** Pass the packed row to `transcript_codec.store` and save both
+  columns it returns in the same statement. A statement that copies or moves a
+  payload carries `raw_bytes` with it.
+- **Reads.** Every `transcript_codec` decoder accepts either form, and a damaged
+  frame is an invalid row. Code that needs the packed bytes calls `stored_row`.
+- **Sizes.** Use `COALESCE(raw_bytes, length(payload))` for page budgets,
+  previews and other limits on what a reader decodes. The storage report counts
+  the bytes on disk, so it uses the payload's own length.
+- **Scans.** SQL cannot see inside a frame. `store` leaves a row uncompressed
+  when its bytes hold `stored_data`, `user_image` or `inline_data`, so the
+  partial indexes and the queries that release images still find it. A new
+  payload scan must also return the rows whose `raw_bytes` is set and check them
+  after decoding, as the search window does.
+
+Rows shorter than 512 bytes, and rows a frame would not shrink, stay
+uncompressed. So do rows from an older daemon's move.
+[`transcript_payloads`](../apps/albedo/src/albedo/records/storage/migrations/transcript_payloads.gleam)
+compresses the rows saved before the column existed. It runs once, before
+sessions start, in transactions of at most 512 rows and about 4 MiB. Each one
+suspends the triggers that react to a rewritten payload and restores them before
+it commits, because the row's text has not changed. The freed pages stay in the
+database file until `albedo storage prune --vacuum`.
+
 ### Active output and crash salvage
 
 Turn completion and salvage have separate paths in

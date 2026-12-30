@@ -16,6 +16,7 @@ import albedo/records/storage/images
 import albedo/records/storage/sessions/family
 import albedo/runtime
 import albedo/support/store_fixture
+import albedo/support/stored_rows
 import albedo_model as types
 import albedo_property
 import albedo_sdk/session_info
@@ -25,7 +26,7 @@ import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/int
 import gleam/list
-import gleam/option.{None}
+import gleam/option.{None, Some}
 import gleam/set
 import gleam/string
 import qcheck.{type Generator}
@@ -151,7 +152,8 @@ fn call_id(index: Int) -> String {
 }
 
 fn output(index: Int) -> String {
-  "output " <> int.to_string(index)
+  // Long enough to be compressed once its images are gone.
+  "output " <> int.to_string(index) <> string.repeat(" and more", 100)
 }
 
 /// Indexes of the tool outputs that hold images: only those can be elided.
@@ -235,6 +237,19 @@ fn check(
   let now = hashes(ledger)
   assert list.all(before, list.contains(now, _))
   assert list.length(now) == list.length(before) + set.size(named)
+  // Rows that name images stay readable by the scans that release them.
+  let compressed = stored_rows.compressed(ledger)
+  list.index_map(entries, fn(entry, index) {
+    let assert Some(source) = entry.source
+    case list.contains(outputs_with_images(rows), index) {
+      True -> {
+        assert list.contains(compressed, source.seq)
+          == set.contains(elided, index)
+      }
+      False -> Nil
+    }
+  })
+  Nil
 }
 
 fn hashes(ledger: store.Store) -> List(String) {

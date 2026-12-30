@@ -245,6 +245,7 @@ pub fn upgrade_transcript(
           "ALTER TABLE transcript ADD COLUMN stamped INTEGER NOT NULL DEFAULT 0 CHECK(stamped IN (0,1));",
         ),
         #("row_kind", "ALTER TABLE transcript ADD COLUMN row_kind TEXT;"),
+        #("raw_bytes", "ALTER TABLE transcript ADD COLUMN raw_bytes INTEGER;"),
       ]),
     )
   schema.add_columns(on: db, table:, additions:)

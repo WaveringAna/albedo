@@ -359,7 +359,7 @@ fn bounds(
 /// Page the session's rows before filtering candidates, so a rare probe
 /// cannot make one store call scan the whole transcript. The cursor advances
 /// even when no row in the page contains the probe. A page selects seqs
-/// alone, and payloads are read only for rows the probe picks. Paging stops
+/// alone. SQL probes plain rows and the reader probes frames. Paging stops
 /// at the scan's bound or once it wants no more matches.
 fn pages(scan: Scan(a), cursor: Int, acc: a) -> Result(a, String) {
   let window =

@@ -43,6 +43,7 @@ pub fn move_in(
         session:,
         seq: move.1,
         payload: row.payload,
+        raw_bytes: row.raw_bytes,
         timestamp: row.timestamp,
         provider: row.provider,
         thought_ms: row.thought_ms,

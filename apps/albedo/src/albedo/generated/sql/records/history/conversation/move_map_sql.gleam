@@ -154,6 +154,7 @@ pub type RowsToMoveRow {
   RowsToMoveRow(
     seq: Int,
     payload: BitArray,
+    raw_bytes: Option(Int),
     timestamp: Option(Int),
     provider: Option(String),
     thought_ms: Option(Int),
@@ -173,25 +174,27 @@ pub fn rows_to_move(
   session session: String,
 ) -> Result(List(RowsToMoveRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,timestamp,provider,thought_ms,row_class,turn_id,calls_indexed,summary_indexed,phase,stamped,row_kind FROM transcript WHERE session=@session AND seq IN (SELECT old_seq FROM transcript_move_map)",
+    "SELECT seq,payload,raw_bytes,timestamp,provider,thought_ms,row_class,turn_id,calls_indexed,summary_indexed,phase,stamped,row_kind FROM transcript WHERE session=@session AND seq IN (SELECT old_seq FROM transcript_move_map)",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
       use seq <- decode.field(0, decode.int)
       use payload <- decode.field(1, decode.bit_array)
-      use timestamp <- decode.field(2, decode.optional(decode.int))
-      use provider <- decode.field(3, decode.optional(decode.string))
-      use thought_ms <- decode.field(4, decode.optional(decode.int))
-      use row_class <- decode.field(5, decode.optional(decode.string))
-      use turn_id <- decode.field(6, decode.optional(decode.string))
-      use calls_indexed <- decode.field(7, decode.int)
-      use summary_indexed <- decode.field(8, decode.int)
-      use phase <- decode.field(9, decode.optional(decode.string))
-      use stamped <- decode.field(10, decode.int)
-      use row_kind <- decode.field(11, decode.optional(decode.string))
+      use raw_bytes <- decode.field(2, decode.optional(decode.int))
+      use timestamp <- decode.field(3, decode.optional(decode.int))
+      use provider <- decode.field(4, decode.optional(decode.string))
+      use thought_ms <- decode.field(5, decode.optional(decode.int))
+      use row_class <- decode.field(6, decode.optional(decode.string))
+      use turn_id <- decode.field(7, decode.optional(decode.string))
+      use calls_indexed <- decode.field(8, decode.int)
+      use summary_indexed <- decode.field(9, decode.int)
+      use phase <- decode.field(10, decode.optional(decode.string))
+      use stamped <- decode.field(11, decode.int)
+      use row_kind <- decode.field(12, decode.optional(decode.string))
       decode.success(RowsToMoveRow(
         seq:,
         payload:,
+        raw_bytes:,
         timestamp:,
         provider:,
         thought_ms:,
