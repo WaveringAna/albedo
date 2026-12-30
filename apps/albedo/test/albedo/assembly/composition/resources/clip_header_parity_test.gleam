@@ -62,6 +62,26 @@ const clips = [
     None,
   ),
   #(
+    "wav with no samples",
+    "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=",
+    None,
+  ),
+  #(
+    "wav with no data chunk",
+    "UklGRhwAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAA",
+    None,
+  ),
+  #(
+    "wav whose data chunk is short",
+    "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAAA=",
+    None,
+  ),
+  #(
+    "wav with odd data and no pad",
+    "UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA",
+    Some("audio/wav"),
+  ),
+  #(
     "mp3 with id3",
     "SUQzBAAAAAAAIlRTU0UAAAAOAAADTGF2ZjYzLjEuMTAxAAAAAAAAAAAAAAD/4zjA"
       <> "AAAAAAAAAAAASW5mbwAAAA8AAAADAAABsACqqqqqqqqqqqqqqqqqqqqqqqqqqqqq"

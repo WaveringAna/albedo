@@ -787,7 +787,13 @@ def clip_type(data: bytes) -> str | None:
     equal."""
     if data[:4] == b"RIFF" and data[8:12] == b"WAVE" and len(data) >= 12:
         size = struct.unpack("<I", data[4:8])[0]
-        return "audio/wav" if size + 8 == len(data) and _riff_format(data, 12) else None
+        return (
+            "audio/wav"
+            if size + 8 == len(data)
+            and _riff_has(data, 12, b"fmt ", 16)
+            and _riff_has(data, 12, b"data", 1)
+            else None
+        )
     if data[:4] == b"fLaC":
         return _flac(data)
     if data[:4] == b"OggS":
@@ -799,12 +805,11 @@ def clip_type(data: bytes) -> str | None:
     return _mpeg_audio(data, _skip_id3(data))
 
 
-def _riff_format(data: bytes, at: int) -> bool:
+def _riff_has(data: bytes, at: int, kind: bytes, minimum: int) -> bool:
     while at + 8 <= len(data):
-        kind = data[at : at + 4]
         size = struct.unpack("<I", data[at + 4 : at + 8])[0]
-        if kind == b"fmt ":
-            return size >= 16
+        if data[at : at + 4] == kind:
+            return minimum <= size <= len(data) - at - 8
         at += 8 + size + size % 2
     return False
 

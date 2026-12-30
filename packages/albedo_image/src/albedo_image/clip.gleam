@@ -10,7 +10,11 @@ import gleam/result
 pub fn mime(bytes: BitArray) -> Result(String, Nil) {
   case bytes {
     <<"RIFF":utf8, size:little-size(32), "WAVE":utf8, chunks:bytes>> ->
-      case size + 8 == bit_array.byte_size(bytes) && riff_has_format(chunks) {
+      case
+        size + 8 == bit_array.byte_size(bytes)
+        && riff_has(chunks, "fmt ", 16)
+        && riff_has(chunks, "data", 1)
+      {
         True -> Ok("audio/wav")
         False -> Error(Nil)
       }
@@ -33,13 +37,16 @@ pub fn kind(prefix: BitArray) -> Result(String, Nil) {
   }
 }
 
-fn riff_has_format(chunks: BitArray) -> Bool {
+fn riff_has(chunks: BitArray, kind: String, minimum: Int) -> Bool {
+  let wanted = <<kind:utf8>>
   case chunks {
-    <<"fmt ":utf8, size:little-size(32), _:bytes>> -> size >= 16
+    <<found:bytes-size(4), size:little-size(32), rest:bytes>>
+      if found == wanted
+    -> size >= minimum && size <= bit_array.byte_size(rest)
     <<_:bytes-size(4), size:little-size(32), rest:bytes>> ->
       case rest {
         <<_:bytes-size(size), _:bytes-size(size % 2), tail:bytes>> ->
-          riff_has_format(tail)
+          riff_has(tail, kind, minimum)
         _ -> False
       }
     _ -> False

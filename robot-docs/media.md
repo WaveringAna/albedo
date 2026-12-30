@@ -15,7 +15,7 @@ the container can tell:
 
 | Type         | Container                        | Checked                                                       |
 | ------------ | -------------------------------- | ------------------------------------------------------------- |
-| `audio/wav`  | RIFF `WAVE`                      | The RIFF size covers the file, with a `fmt ` chunk.           |
+| `audio/wav`  | RIFF `WAVE`                      | RIFF size covers the file, with `fmt ` and non-empty `data`.  |
 | `audio/mpeg` | MP3 frames, optional ID3v2       | The first frame header is MPEG layer III.                     |
 | `audio/aac`  | ADTS frames, optional ID3v2      | The frames run exactly to the end.                            |
 | `audio/flac` | `fLaC`                           | STREAMINFO first, then metadata blocks and a frame.           |
