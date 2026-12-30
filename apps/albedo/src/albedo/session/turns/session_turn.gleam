@@ -519,6 +519,23 @@ fn session_awaits_wake(state: State(message)) -> Bool {
   }
 }
 
+fn halted_owner(
+  state: State(message),
+  db: store.Store,
+  owed: List(String),
+) -> Option(String) {
+  use <- bool.guard(when: !session_state.halted_for_safety(state), return: None)
+  let host = storage.host(db)
+  let owner = case families.get(host, state.info.id) {
+    Ok(Some(member)) -> Some(member.parent)
+    Ok(None) -> families.started_by(host, state.info.id) |> result.unwrap(None)
+    Error(_) -> None
+  }
+  use recipient <- option.then(owner)
+  use <- bool.guard(when: list.contains(owed, recipient), return: None)
+  Some(recipient)
+}
+
 fn answer_parent(
   state: State(message),
   run_id: String,
@@ -526,14 +543,16 @@ fn answer_parent(
 ) -> #(State(message), Option(fn() -> List(Result(Nil, String)))) {
   let db = runtime.ledger(state.host)
   let owed = answer_requesters(state, db, outcome)
-  case owed {
-    [] -> #(state, None)
-    requesters -> {
-      let #(state, words) = last_words(state, run_id)
-      let #(session, name) = #(
-        state.info.id,
-        families.name_of(storage.host(db), state.info.id),
-      )
+  let halted = halted_owner(state, db, owed)
+  case owed, halted {
+    [], None -> #(state, None)
+    _, _ -> {
+      let #(state, words) = case owed {
+        [] -> #(state, None)
+        _ -> last_words(state, run_id)
+      }
+      let session = state.info.id
+      let name = families.name_of(storage.host(db), session)
       let #(kind, body) = case outcome, words {
         Ok(_), Some(text) -> #(mail_value.Answer(unreviewed: True), text)
         Ok(_), None -> #(
@@ -551,18 +570,37 @@ fn answer_parent(
       #(
         state,
         Some(fn() {
-          list.map(requesters, forwarding.answer(
-            db,
-            session,
-            name,
-            _,
-            kind,
-            body,
-          ))
+          let replies =
+            list.map(owed, forwarding.answer(db, session, name, _, kind, body))
+          case halted {
+            None -> replies
+            Some(recipient) -> [
+              post_halt(db, session, name, recipient),
+              ..replies
+            ]
+          }
         }),
       )
     }
   }
+}
+
+fn post_halt(
+  db: store.Store,
+  session: String,
+  name: String,
+  recipient: String,
+) -> Result(Nil, String) {
+  let reason =
+    mail_value.Errored("provider safety refusal paused automatic wakes")
+  forwarding.answer(
+    db,
+    session,
+    name,
+    recipient,
+    mail_value.Stopped(name, reason),
+    child_failure.format(reason, None),
+  )
 }
 
 fn answer_requesters(

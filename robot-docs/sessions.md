@@ -379,10 +379,12 @@ cybersecurity-risk refusal decoded in
 [`albedo_openai/refusal`](../packages/albedo_openai/src/albedo_openai/refusal.gleam),
 the actor records `safety_halted` for the current
 `(provider, model, cyber_access)` tuple. It halts automatic wakes (`Mail`,
-`JobWake`, and `IsolatedEvent`) so incoming letters do not crash-loop over the
-same poisoned history, while still reporting the failure once to any parent
-requester that is owed a reply. Waiting mail stays in the inbox until one of
-these changes clears the halt:
+`JobWake`, and `IsolatedEvent`) to avoid retrying the same refused request. The
+[turn handler](../apps/albedo/src/albedo/session/turns/session_turn.gleam)
+reports the failure to outstanding requesters. If the child's parent or the
+peer's starter isn't already a requester, it gets a separate `Stopped` notice
+without the provider's text or the agent's last message. Waiting mail stays in
+the inbox until one of these changes clears the halt:
 
 - the model, provider, or `cyber_access` changes
 - compaction rewrites history

@@ -1,3 +1,4 @@
+import albedo/generated/sql/records/history/conversation_sql
 import albedo/records/history/conversation
 import albedo/records/storage/mail
 import albedo/runtime
@@ -16,6 +17,7 @@ import albedo_wire/sessions as wire
 import gleam/erlang/process
 import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 
 const parent_id = "parent-session"
 
@@ -46,11 +48,25 @@ fn safety_failure() -> h.Reply {
   )
 }
 
+fn peer(reply: h.Reply) -> h.Harness {
+  let harness = h.start_with_catalog([reply], [], catalog())
+  session_fixture.create(harness.host, parent_id, harness.workspace)
+  let assert Ok(Nil) =
+    store.query(runtime.ledger(harness.host), fn(db) {
+      conversation_sql.record_peer_origin(
+        db:,
+        role: "",
+        caller: Some(parent_id),
+        session: harness.id,
+      )
+    })
+  harness
+}
+
 pub fn safety_refusal_halts_mail_wake_until_model_switch_test_() -> albedo_property.Timed {
   use <- albedo_property.within(60)
-  let harness = h.start_with_catalog([safety_failure()], [], catalog())
+  let harness = peer(safety_failure())
   let db = runtime.ledger(harness.host)
-  session_fixture.create(harness.host, parent_id, harness.workspace)
   let assert Ok(_) =
     mail.post(
       db,
@@ -215,6 +231,33 @@ pub fn compaction_clears_safety_halt_and_drains_queued_mail_test_() -> albedo_pr
   await_requests(harness, 6, 20_000)
   assert list.length(non_title_requests(harness)) == 6
   let assert Ok([]) = mail.queued(db, harness.id)
+  h.stop(harness)
+}
+
+pub fn safety_refusal_notifies_the_peer_starter_without_a_request_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(60)
+  let words = "private words before the refusal"
+  let failure = safety_failure()
+  let reply = h.Reply([types.TextDelta(0, 0, words)], failure.ending)
+  let harness = peer(reply)
+  let db = runtime.ledger(harness.host)
+  let assert Ok(_) =
+    mail.post(
+      db,
+      mail.new_id(),
+      harness.id,
+      Some(parent_id),
+      "parent",
+      mail_value.Message,
+      "continue",
+    )
+  await_requests(harness, 1, 20_000)
+  let assert Ok([stopped]) = mail.queued(db, parent_id)
+  let assert mail_value.Stopped(_, mail_value.Errored(_)) = stopped.letter.kind
+  assert !string.contains(stopped.letter.body, "cybersecurity")
+  assert !string.contains(stopped.letter.body, words)
+  let seen = list.map(h.transcript(harness), h.describe) |> string.join("\n")
+  assert string.contains(seen, words)
   h.stop(harness)
 }
 
