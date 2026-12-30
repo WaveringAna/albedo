@@ -234,6 +234,11 @@ pub fn launch(
   )
 }
 
+pub fn command(directory: String) -> List(String) {
+  let assert connection.Launch(program, arguments, _, _) = launch(directory, [])
+  [program, ..arguments]
+}
+
 /// Every request and notification the program received, oldest first, as
 /// its method and params.
 pub fn heard(directory: String) -> List(#(String, Dynamic)) {

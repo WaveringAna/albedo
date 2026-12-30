@@ -1,4 +1,5 @@
 import albedo/agent/acp_client/bridge
+import albedo/agent/acp_client/relay/service as relay
 import albedo/assembly/acp/acp_attachments
 import albedo/assembly/composition/extensions
 import albedo/generated/sql/lifecycle/server_sql
@@ -1091,6 +1092,10 @@ fn daemon(
     runtime.session_worktrees(host, _),
     fn(recipients) {
       linked_summaries.answer(host, recipients, linked_summaries.deadline_ms)
+    },
+    fn() {
+      use active <- result.try(runtime.global(host))
+      relay.service(config.home, active)
     },
     extension.unscoped(runtime.ledger(host)),
   )

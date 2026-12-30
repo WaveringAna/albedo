@@ -6,6 +6,10 @@ import albedo/agent/acp_client/jsonrpc
 import albedo_ports
 import albedo_ports/subprocess
 import albedo_process
+import albedo_sdk/extension
+import albedo_sdk/helper
+import albedo_sdk/network
+import albedo_sdk/profiles
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree.{type BytesTree}
@@ -16,6 +20,7 @@ import gleam/erlang/port.{type Port}
 import gleam/erlang/process.{type Monitor, type Pid, type Subject}
 import gleam/json.{type Json}
 import gleam/list
+import gleam/option
 import gleam/result
 import gleam/string_tree.{type StringTree}
 
@@ -25,7 +30,7 @@ const chunk_bytes = 1_048_576
 
 /// The longest line the agent may send. A longer one ends the connection,
 /// because dropping it could drop the answer a request waits for.
-const line_cap_bytes = 67_108_864
+pub const line_cap_bytes = 67_108_864
 
 const start_wait_ms = 10_000
 
@@ -36,6 +41,12 @@ pub type Launch {
     executable: String,
     arguments: List(String),
     environment: List(#(String, String)),
+    cwd: String,
+  )
+  Proxy(
+    target: extension.AgentProxy,
+    flavor: profiles.AgentFlavor,
+    instructions: String,
     cwd: String,
   )
 }
@@ -80,6 +91,7 @@ type State {
   State(
     subject: Subject(Message),
     port: Port,
+    proxied: Bool,
     owner: Monitor,
     events: Subject(Event),
     next_id: Int,
@@ -178,17 +190,12 @@ fn run(
   started: Subject(Result(Subject(Message), String)),
 ) -> Nil {
   let owner_monitor = process.monitor(owner)
-  let opened =
-    albedo_ports.start(launch.executable, [
-      albedo_ports.Args(launch.arguments),
-      albedo_ports.Cd(launch.cwd),
-      albedo_ports.Env(environment(launch.environment)),
-      albedo_ports.Line(chunk_bytes),
-      albedo_ports.Binary,
-      albedo_ports.UseStdio,
-      albedo_ports.ExitStatus,
-      albedo_ports.Hide,
-    ])
+  let opened = case launch {
+    Launch(executable, arguments, extra, cwd) ->
+      local(executable, arguments, extra, cwd)
+    Proxy(target, flavor, instructions, _) ->
+      proxy(target, flavor, instructions)
+  }
   case opened, process.is_alive(owner) {
     Error(reason), _ -> process.send(started, Error(reason))
     Ok(port), False -> {
@@ -201,6 +208,10 @@ fn run(
       loop(State(
         subject:,
         port:,
+        proxied: case launch {
+          Proxy(..) -> True
+          _ -> False
+        },
         owner: owner_monitor,
         events:,
         next_id: 1,
@@ -209,6 +220,58 @@ fn run(
         line: bytes_tree.new(),
         line_bytes: 0,
       ))
+    }
+  }
+}
+
+fn local(
+  executable: String,
+  arguments: List(String),
+  extra: List(#(String, String)),
+  cwd: String,
+) -> Result(Port, String) {
+  albedo_ports.start(executable, [
+    albedo_ports.Args(arguments),
+    albedo_ports.Cd(cwd),
+    albedo_ports.Env(environment(extra)),
+    albedo_ports.Line(chunk_bytes),
+    albedo_ports.Binary,
+    albedo_ports.UseStdio,
+    albedo_ports.ExitStatus,
+    albedo_ports.Hide,
+  ])
+}
+
+fn proxy(
+  target: extension.AgentProxy,
+  flavor: profiles.AgentFlavor,
+  instructions: String,
+) -> Result(Port, String) {
+  use port <- result.try(
+    helper.open("runtime/services/albedo_acp_proxy.py", "acp-proxy", [], [
+      albedo_ports.Line(chunk_bytes),
+    ]),
+  )
+  let setup =
+    json.object([
+      #("baseUrl", json.string(target.base_url)),
+      #("route", network.encode(target.route)),
+      #("key", json.string(target.key)),
+      #("profile", json.string(target.profile)),
+      #(
+        "flavor",
+        json.string(option.unwrap(profiles.agent_flavor_name(flavor), "generic")),
+      ),
+      #("instructions", json.string(instructions)),
+    ])
+    |> json.to_string_tree
+    |> string_tree.append("\n")
+    |> bytes_tree.from_string_tree
+  case albedo_ports.send(port, setup) {
+    Ok(Nil) -> Ok(port)
+    Error(_) -> {
+      albedo_ports.kill(port)
+      Error("could not start the ACP proxy connection")
     }
   }
 }
@@ -248,11 +311,21 @@ fn loop(state: State) -> Nil {
     }
     Notify(method, params) -> write(state, jsonrpc.notification(method, params))
     Answer(frame) -> write(state, frame)
-    FromPort(albedo_ports.LineData(bytes, complete)) ->
-      chunk(state, bytes, complete)
-    FromPort(albedo_ports.Exited(status)) ->
+    FromPort(event) -> from_port(state, event)
+  }
+}
+
+fn from_port(state: State, event: albedo_ports.Event) -> Nil {
+  case event {
+    albedo_ports.LineData(bytes, complete) -> chunk(state, bytes, complete)
+    albedo_ports.Exited(_) if state.proxied ->
+      stop(
+        state,
+        "the ACP proxy disconnected. Check the proxy address, key and shared profile list.",
+      )
+    albedo_ports.Exited(status) ->
       stop(state, "the agent exited: " <> albedo_ports.describe_exit(status))
-    FromPort(_) -> loop(state)
+    _ -> loop(state)
   }
 }
 

@@ -100,7 +100,7 @@ follow [wiki authoring instructions](AGENTS.md) and
   and runtime pressure.
 - [Outbound proxies](network.md): direct or proxied outbound routes per service.
 - [Proxy](../extensions/proxy/README.md): OpenAI-compatible Chat Completions
-  endpoint and request translation.
+  endpoint, request translation and shared ACP agents.
 - [Quota](quota.md): account readings and polling.
 - [Usage feed](usage-feed.md): native provider requests and quota readings.
 - [Stats and wrapped](stats.md): hourly activity counts, extension facts, and

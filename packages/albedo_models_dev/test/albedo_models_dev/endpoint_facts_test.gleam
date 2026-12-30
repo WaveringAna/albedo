@@ -138,6 +138,26 @@ pub fn lemonade_and_openwebui_rows_preserve_context_length_and_vision_label_test
   assert halogen.input_modalities == []
 }
 
+pub fn only_agent_providers_list_proxy_agents_with_their_efforts_test() -> Nil {
+  use home <- with_home
+  let body =
+    bit_array.from_string(
+      "{\"data\":[{\"id\":\"plain\"}],\"acp\":[{\"id\":\"acp:generic/a/image-model\",\"efforts\":[\"high\"]},{\"id\":\"bad\"}]}",
+    )
+  let id = "acp:generic/a/image-model"
+  assert endpoint_models.listed(home, endpoint, body, None) == Ok(["plain"])
+  assert endpoint_models.listed(
+      home,
+      endpoint,
+      body,
+      Some(fn(model) { model == id }),
+    )
+    == Ok([id, "plain"])
+  let assert Some(facts) = endpoint_models.read_facts(home, endpoint)
+  let assert Ok(agent) = dict.get(facts, id)
+  assert agent.efforts == ["high"]
+}
+
 /// Runs `body` with `ALBEDO_HOME` at a fresh directory, restoring the
 /// previous value and removing the directory however `body` ends.
 fn with_home(body: fn(String) -> a) -> a {

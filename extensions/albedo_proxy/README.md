@@ -8,7 +8,8 @@ default, shown as Albedo) uses the models of another Albedo through its
 - **Requires**: `["models"]`
 - **Uses**: `[]`
 - **Tables**: `[]`
-- **Plugins**: `ModelsPlugin`, `ModelProviderPlugin` (`"albedo-proxy"`)
+- **Plugins**: `ModelsPlugin`, `ModelProviderPlugin` (`"albedo-proxy"`),
+  `AgentProxyPlugin`
 
 ```json
 {
@@ -23,6 +24,17 @@ An address without a path gets `/v1`. Keys are saved as
 [key accounts](../../robot-docs/auth.md#typed-key-accounts). The model list, and
 each model's inputs and efforts, come from the proxy's `/models`
 ([`endpoint_models`](../../packages/albedo_models_dev/src/albedo_models_dev/endpoint_models.gleam)).
+
+## Remote agents
+
+Select `acp:<flavor>/<profile>/<model>` on your Albedo profile, for example
+`acp:antigravity/agy/gemini-4-neon`. The
+[proxy](../proxy/README.md#share-an-acp-agent) runs the agent. Your session,
+tools and Python kernel stay here. Only use a proxy you trust to run tools here.
+
+Switching agents waits for the turn to end. Changing models on one agent keeps
+the conversation. Changing the agent, address or key starts another. Agent
+requests never fall back to chat.
 
 ## Kept conversations
 

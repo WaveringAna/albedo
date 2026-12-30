@@ -101,10 +101,20 @@ fn route_through(
   profile: configuration.Provider,
   effort: option.Option(String),
 ) -> Result(Route, String) {
-  use fallback <- result.try(case agent_run(host, info.id, profile) {
-    True -> agent_fallback(host, home, profile)
-    False -> Ok(option.None)
-  })
+  use fallback <- result.try(
+    case runtime.agent_launch(host, info.id, profile, info.model) {
+      Ok(option.Some(extension.LocalAgent(_))) ->
+        agent_fallback(host, home, profile)
+      Error(why) ->
+        case
+          extension.agent_launch(runtime.installed(host), profile.extension)
+        {
+          option.Some(_) -> agent_fallback(host, home, profile)
+          option.None -> Error(why)
+        }
+      _ -> Ok(option.None)
+    },
+  )
   case fallback {
     option.None ->
       runtime.upstream(
@@ -142,17 +152,6 @@ fn route_through(
   |> result.map_error(runtime.upstream_error_text)
 }
 
-/// Whether an external agent runs the turns of `session` on `profile`: its
-/// extension launches one and the session enables it. A launch that cannot
-/// be resolved still makes the profile an agent's.
-fn agent_run(
-  host: runtime.Runtime,
-  session: String,
-  profile: configuration.Provider,
-) -> Bool {
-  runtime.agent_launch(host, session, profile) != Ok(option.None)
-}
-
 /// Whether an external agent runs the turns of `info`'s session. A session
 /// whose profile cannot be read has none.
 pub fn runs_agent(
@@ -164,26 +163,49 @@ pub fn runs_agent(
     "" -> configuration.legacy(home)
     name -> configuration.named(home, name)
   }
-  |> result.map(agent_run(host, info.id, _))
+  |> result.map(fn(profile) {
+    runtime.agent_launch(host, info.id, profile, info.model) != Ok(option.None)
+  })
   |> result.unwrap(False)
 }
 
-/// Whether a switch of `info`'s session to the profile `to` would hand its
-/// turns to an external agent it is not on now: `to` is another profile,
-/// and an agent runs it. A turn stays with whoever began it, so such a
-/// switch waits for the turn's end.
-pub fn starts_agent(
+/// switching models on one proxy can switch agents too
+pub fn waits_for_agent(
   host: runtime.Runtime,
   home: String,
   info: session_info.Info,
   to: String,
+  model: String,
 ) -> Bool {
-  to != info.provider
-  && {
-    configuration.named(home, to)
-    |> result.map(agent_run(host, info.id, _))
-    |> result.unwrap(False)
+  case configuration.named(home, to) {
+    Error(_) -> False
+    Ok(profile) if to != info.provider ->
+      runtime.agent_launch(host, info.id, profile, model) != Ok(option.None)
+    Ok(profile) -> {
+      let remote = extension.proxied_agent(
+        runtime.installed(host),
+        profile.extension,
+        _,
+      )
+      option.is_some(remote(info.model)) || option.is_some(remote(model))
+    }
   }
+}
+
+pub fn changes_agent(
+  host: runtime.Runtime,
+  home: String,
+  info: session_info.Info,
+  model: String,
+) -> Bool {
+  let provider = profile_extension(home, info.provider)
+  let remote = fn(id) {
+    case extension.proxied_agent(runtime.installed(host), provider, id) {
+      option.Some(Ok(agent)) -> option.Some(#(agent.profile, agent.flavor))
+      _ -> option.None
+    }
+  }
+  remote(info.model) != remote(model)
 }
 
 /// What the agent of `profile` offers, as it last reported it: when a
@@ -298,6 +320,7 @@ pub type AgentChoice {
     /// The profile's command as it is saved, which names the agent among
     /// those a profile has had (`offers`).
     command: List(String),
+    proxy: option.Option(extension.AgentProxy),
     /// The path of the agent's program.
     executable: String,
     arguments: List(String),
@@ -334,11 +357,15 @@ pub fn configured_agent(
     }
     |> result.map_error(configuration.explain),
   )
-  use launch <- result.try(runtime.agent_launch(host, info.id, profile))
+  use launch <- result.try(runtime.agent_launch(
+    host,
+    info.id,
+    profile,
+    info.model,
+  ))
   case launch {
     option.None -> Ok(option.None)
     option.Some(launch) -> {
-      use fallback <- result.try(agent_fallback(host, home, profile))
       let accepted =
         runtime.profile_efforts(
           host,
@@ -349,7 +376,7 @@ pub fn configured_agent(
         )
       // An agent's default level is its own, whatever a catalog says of a
       // model another provider serves under the same id.
-      use effort <- result.map(
+      use effort <- result.try(
         runtime.decide_effort(
           info.effort,
           profile.effort,
@@ -359,18 +386,47 @@ pub fn configured_agent(
         )
         |> result.map_error(runtime.effort_error_text),
       )
-      option.Some(AgentChoice(
-        command: option.map(profile.agent, fn(agent) { agent.command })
-          |> option.unwrap([]),
-        executable: launch.executable,
-        arguments: launch.arguments,
-        environment: launch.environment,
-        mode: launch.mode,
-        flavor: launch.flavor,
-        model: info.model,
-        effort: option.then(effort, albedo_types.nearest_effort(_, accepted)),
-        fallback:,
-      ))
+      let effort = option.then(effort, albedo_types.nearest_effort(_, accepted))
+      let command =
+        option.map(profile.agent, fn(agent) { agent.command })
+        |> option.unwrap([])
+      case launch {
+        extension.LocalAgent(local) -> {
+          use fallback <- result.map(agent_fallback(host, home, profile))
+          option.Some(AgentChoice(
+            command:,
+            proxy: option.None,
+            executable: local.executable,
+            arguments: local.arguments,
+            environment: local.environment,
+            mode: local.mode,
+            flavor: local.flavor,
+            model: info.model,
+            effort:,
+            fallback:,
+          ))
+        }
+        extension.RemoteAgent(agent) -> {
+          use proxy <- result.map(agent.connect(
+            home,
+            info.id,
+            profile.name,
+            runtime.key_environment(host),
+          ))
+          option.Some(AgentChoice(
+            command: [],
+            proxy: option.Some(proxy),
+            executable: "",
+            arguments: [],
+            environment: [],
+            mode: option.None,
+            flavor: agent.flavor,
+            model: agent.model,
+            effort:,
+            fallback: option.None,
+          ))
+        }
+      }
     }
   }
 }
@@ -397,9 +453,13 @@ fn agent_fallback(
         configuration.named(home, name)
         |> result.replace_error(unusable("is not a usable saved profile")),
       )
-      case extension.agent_launch(runtime.installed(host), fallback.extension) {
-        option.None -> Ok(option.Some(fallback))
-        option.Some(_) ->
+      let installed = runtime.installed(host)
+      case
+        extension.agent_launch(installed, fallback.extension),
+        extension.proxied_agent(installed, fallback.extension, fallback.model)
+      {
+        option.None, option.None -> Ok(option.Some(fallback))
+        _, _ ->
           Error(unusable(
             "runs an agent itself. A fallback is an ordinary provider profile",
           ))

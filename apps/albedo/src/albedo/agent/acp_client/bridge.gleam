@@ -47,6 +47,28 @@ pub fn python(token: String, arguments: String) -> Answer {
   )
 }
 
+fn relays() -> Registry(String, fn(String) -> Result(String, Nil)) {
+  registry.new(atom.create("albedo_acp_relay"))
+}
+
+pub fn forward(token: String, call: fn(String) -> Result(String, Nil)) -> Nil {
+  registry.register(relays(), token, call)
+}
+
+pub fn disconnect(token: String) -> Nil {
+  registry.forget(relays(), token)
+}
+
+pub fn callback(token: String, body: String) -> Result(String, Nil) {
+  registry.call_with(
+    relays(),
+    token,
+    body,
+    missing: Error(Nil),
+    crashed: Error(Nil),
+  )
+}
+
 const port_key = "port"
 
 fn listener() -> pinned.Pinned(Int) {

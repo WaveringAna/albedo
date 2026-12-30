@@ -2,14 +2,54 @@
 
 `"proxy"` ([`extension.gleam`](src/albedo_ext_proxy/extension.gleam), off by
 default) exposes OpenAI Chat Completions, Anthropic Messages, with Anthropic's
-Files API, and Open Responses over saved provider profiles. See
+Files API, and Open Responses over saved provider profiles. It can also share
+[selected ACP agents](#share-an-acp-agent). See
 [authentication](../../robot-docs/auth.md) and
 [models](../../robot-docs/models.md).
 
 - **Requires**: `[]`
-- **Uses**: `capability.Models`, `capability.Upstream`
+- **Uses**: `capability.Models`, `capability.Upstream`, `capability.AgentRelay`
 - **Tables**: `proxy_turns`, `proxy_files`, `proxy_responses`
-- **Plugins**: `ServicePlugin`
+- **Plugins**: `ServicePlugin`, `SettingsPlugin`, `TransferPlugin`
+
+## Share an ACP agent
+
+On the computer with the agent, set up a local [ACP profile](../acp/README.md)
+and sign in there. To share a profile named `agy`, merge this into
+`$ALBEDO_HOME/extensions.json`:
+
+```json
+{
+  "enabled": { "proxy": true },
+  "proxy": { "acpProfiles": "agy" }
+}
+```
+
+`acpProfiles` lists local profile names separated by commas. The proxy shares
+none by default. It cannot reshare another computer's agents.
+
+**Anyone with the proxy key can start these agents and use their accounts and
+native tools.** Rotate the key before sharing if you no longer trust everyone
+who has it. A new key blocks new connections with the old key. Removing a
+profile blocks the next prompt even on an open connection. Stop the proxy to
+disconnect everyone immediately.
+
+Run `albedo proxy` for loopback or `albedo proxy --allow 100.64.0.0/10` for a
+tailnet. Use a private connection or TLS. Any reverse proxy must forward
+WebSocket upgrades.
+
+On the other computer, choose **Albedo** in `/login`, enter the proxy address
+and key, then select a model such as `acp:antigravity/agy/gemini-4-neon`. You
+don't need to pair the computers or install the agent here. Only use a trusted
+host: it sees your instructions, conversation and tool results and can run
+Python in your session during a turn.
+
+The [Albedo provider](../albedo_proxy/README.md#remote-agents) reads shared
+models from `acp` in `GET /v1/models`. Until an agent reports its models, the
+proxy lists the profile's saved model and `agent.models`. The
+[ACP socket](../../robot-docs/acp-client.md#shared-agents) at `GET /v1/acp`
+requires the proxy key, or the daemon token on the daemon itself, even with
+`ALBEDO_PROXY_ALLOW_ANONYMOUS=1`.
 
 ## Endpoint
 

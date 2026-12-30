@@ -483,7 +483,10 @@ for an ordinary provider profile, and otherwise an `AgentChoice`:
   `flavor`. [`runtime.agent_launch`](../apps/albedo/src/albedo/runtime.gleam)
   asks only the extensions the session enables, so a session that disables `acp`
   gets `Ok(None)` and then the usual provider error.
-- `model` is the session's model.
+- A [shared agent](acp-client.md#shared-agents) instead gets a proxy target from
+  `AgentProxyPlugin`. Its local profile keeps the proxy key and address. The
+  remote profile supplies the program. Such a selection has no fallback.
+- `model` is the session's model, without the proxy's agent prefix if present.
 - `effort` is the session's effort as `runtime.decide_effort` resolves it with
   no catalog default, moved to the nearest level the profile accepts
   (`types.nearest_effort`). An agent's default level is its own, so an `inherit`

@@ -33,6 +33,16 @@ pub fn list(
   key: String,
   agent: String,
 ) -> Result(List(String), String) {
+  list_with_agents(home, endpoint, key, agent, None)
+}
+
+pub fn list_with_agents(
+  home: String,
+  endpoint: String,
+  key: String,
+  agent: String,
+  accepts: Option(fn(String) -> Bool),
+) -> Result(List(String), String) {
   let endpoint = catalog.root(endpoint)
   use <- bool.guard(endpoint == "", Error("no endpoint"))
   use #(status, body) <- result.try(model_lists.fetch(
@@ -45,16 +55,66 @@ pub fn list(
     status != 200,
     Error("endpoint returned HTTP " <> int.to_string(status)),
   )
+  listed(home, endpoint, body, accepts)
+}
+
+pub fn listed(
+  home: String,
+  endpoint: String,
+  body: BitArray,
+  accepts: Option(fn(String) -> Bool),
+) -> Result(List(String), String) {
   let produces = catalog.output_modalities(body)
   use ids <- result.map(catalog.ids(body, is_chat_model(_, produces)))
+  let agents = case accepts {
+    None -> []
+    Some(accepts) -> {
+      json.parse_bits(body, decode.at(["acp"], decode.list(decode.dynamic)))
+      |> result.unwrap([])
+      |> list.filter_map(decode.run(_, agent_decoder()))
+      |> list.filter(fn(agent) { accepts(agent.id) })
+    }
+  }
   save_facts(
     home,
     endpoint,
-    catalog.input_modalities(body),
-    catalog.efforts(body),
+    list.append(
+      catalog.input_modalities(body),
+      list.map(agents, fn(agent) { #(agent.id, agent.inputs) }),
+    ),
+    list.append(
+      catalog.efforts(body),
+      list.map(agents, fn(agent) { #(agent.id, agent.efforts) }),
+    ),
     catalog.limits(body),
   )
-  ids
+  case accepts {
+    None -> ids
+    Some(_) ->
+      list.filter(ids, fn(id) { !string.starts_with(id, "acp:") })
+      |> list.append(list.map(agents, fn(agent) { agent.id }))
+      |> list.sort(string.compare)
+      |> list.unique
+  }
+}
+
+type Agent {
+  Agent(id: String, inputs: List(String), efforts: List(String))
+}
+
+fn agent_decoder() -> decode.Decoder(Agent) {
+  use id <- decode.field("id", decode.string)
+  use inputs <- decode.optional_field(
+    "architecture",
+    [],
+    decode.at(["input_modalities"], decode.list(decode.string)),
+  )
+  use efforts <- decode.optional_field(
+    "efforts",
+    [],
+    decode.list(decode.string),
+  )
+  decode.success(Agent(id, inputs, efforts))
 }
 
 /// The key to ask `endpoint` for its models with, among those kept for the

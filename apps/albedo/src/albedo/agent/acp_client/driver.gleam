@@ -170,6 +170,7 @@ type State {
   State(
     turn: AgentTurn,
     events: Subject(connection.Event),
+    down: process.Monitor,
     calls: Subject(Call),
     /// The prompt whose answer ends the turn. A prompt sent while another
     /// runs steers it, and the earlier one then answers `end_turn` at once.
@@ -246,6 +247,7 @@ pub fn run(turn: AgentTurn) -> Result(Ended, Failure) {
   let events = process.new_subject()
   let calls = process.new_subject()
   let driver = process.self()
+  let down = process.monitor(connection.pid(turn.agent))
   connection.listen(turn.agent, events)
   bridge.serve(turn.token, fn(arguments) { ask(driver, calls, arguments) })
   let _started = turn.tools.publish(view.ProviderStarted)
@@ -257,6 +259,7 @@ pub fn run(turn: AgentTurn) -> Result(Ended, Failure) {
     State(
       turn:,
       events:,
+      down:,
       calls:,
       latest: send(turn, first),
       open: True,
@@ -284,6 +287,7 @@ pub fn run(turn: AgentTurn) -> Result(Ended, Failure) {
     loop(
       list.fold(rest, state, fn(state, part) { steered_by(sent(state, part)) }),
     )
+  process.demonitor_process(down)
   bridge.retire(turn.token)
   outcome
 }
@@ -337,6 +341,9 @@ fn next(state: State) -> Result(Next, Failure) {
   let selector =
     process.new_selector()
     |> process.select_map(state.events, FromAgent)
+    |> process.select_specific_monitor(state.down, fn(_) {
+      FromAgent(connection.Ended("the agent disconnected"))
+    })
     |> process.select_map(state.latest, Answered)
     |> process.select_map(state.calls, Python)
     |> turn.select_stop(Stop)

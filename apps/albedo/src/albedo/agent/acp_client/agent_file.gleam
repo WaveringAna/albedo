@@ -14,6 +14,8 @@
 
 import albedo_bytes/digest
 import albedo_bytes/scalars
+import albedo_clock
+import albedo_env
 import albedo_file
 import albedo_file/info
 import albedo_file/revision
@@ -59,6 +61,43 @@ pub fn tool_note(flavor: profiles.AgentFlavor) -> String {
   <> "`."
   <> call
   <> " Wherever these instructions speak of the python tool or of a python cell, make that call. Audio or video a cell returns comes in the message right after its result."
+}
+
+pub fn arguments(
+  root: String,
+  flavor: profiles.AgentFlavor,
+  arguments: List(String),
+  instructions: String,
+) -> Result(List(String), String) {
+  let now = albedo_clock.system_ms() / 1000
+  case flavor {
+    profiles.GenericAgent -> Ok(arguments)
+    profiles.Antigravity -> {
+      let definition = definition(instructions)
+      use home <- result.try(
+        albedo_env.lookup("HOME")
+        |> option.to_result(
+          "HOME is not set, so Antigravity's agent manifest could not be found",
+        ),
+      )
+      let directory = root <> "/acp/agents"
+      use _ <- result.map(install(
+        directory,
+        home <> "/.gemini/config/agents.json",
+        definition,
+        now,
+      ))
+      let _removed = sweep(directory, definition.name, now)
+      list.append(arguments, ["--agent", definition.name])
+    }
+    profiles.OhMyPi -> {
+      let directory = root <> "/acp/omp"
+      let made = system_prompt(instructions)
+      use file <- result.map(keep(directory, made, ".md", now))
+      let _removed = sweep_files(directory, ".md", made.name, now)
+      list.append(arguments, ["--no-tools", "--system-prompt", file])
+    }
+  }
 }
 
 /// The definition whose system prompt is `instructions`. Its name is a hash

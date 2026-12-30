@@ -95,6 +95,7 @@ fn test_daemon(ledger_store: store.Store) -> sdk_extension.Daemon {
     worktree.no_origins(),
     fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
+    fn() { Error("no agent relay") },
     scoped,
   )
 }

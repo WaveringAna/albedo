@@ -4,6 +4,7 @@
 //// agent, or a model picker that started an agent it had already heard
 //// from or opened a sign-in, shows in what the peer was sent.
 
+import albedo/agent/acp_client/connection
 import albedo/agent/acp_client/enquiry
 import albedo/agent/acp_client/offers
 import albedo/http/connections/http_agent_enquiries
@@ -40,19 +41,17 @@ fn change(
   directory: String,
   flags: List(#(String, String)),
 ) -> dynamic.Dynamic {
-  let launch = agent_peer.launch(directory, flags)
+  let assert connection.Launch(executable, arguments, environment, _) =
+    agent_peer.launch(directory, flags)
   let assert Ok(change) =
     json.parse(
       json.to_string(
         json.object([
-          #(
-            "command",
-            json.array([launch.executable, ..launch.arguments], json.string),
-          ),
+          #("command", json.array([executable, ..arguments], json.string)),
           #(
             "environment",
             json.object(
-              list.map(launch.environment, fn(variable) {
+              list.map(environment, fn(variable) {
                 #(
                   variable.0,
                   json.object([

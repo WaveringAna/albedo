@@ -391,6 +391,12 @@ Recovery: `no-automatic-replay`.
 
 Recovery: `safe-read`.
 
+## upgradeProxyAcp
+
+`GET /extensions/proxy/v1/acp`
+
+Recovery: `safe-read`.
+
 ## createProxyCompletion
 
 `POST /extensions/proxy/v1/chat/completions`

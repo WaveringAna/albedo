@@ -47,7 +47,7 @@ func newProxy(deps Dependencies) *cobra.Command {
 	command := &cobra.Command{Use: "proxy", Short: "serve your model providers through an OpenAI-compatible endpoint", Args: cobra.NoArgs, Long: `Serve the enabled proxy extension in the background; --stop stops it.
 Use --foreground to serve in this terminal until Ctrl-C.
 The daemon is found or started as for the terminal client. Keep the printed API key private.
-Anyone with the key can list models and request chat completions through the proxy.
+Anyone with the key can use your model providers and start any ACP agents you share.
 
 It serves this machine only unless --allow opens a network (same syntax as
 albedo web). --allow 100.64.0.0/10 shares your tailnet; --tailnet-https also

@@ -3,6 +3,7 @@
 //// that prompted, skipped the sign-in, signed in when it was told not to,
 //// or asked twice. The peer's process shows an agent left running.
 
+import albedo/agent/acp_client/connection
 import albedo/agent/acp_client/enquiry
 import albedo/agent/acp_client/keeper
 import albedo/agent/acp_client/offers.{Offers}
@@ -56,16 +57,17 @@ fn agent(
   list.each(files, fn(name) {
     let assert Ok(Nil) = albedo_file.write(directory <> "/" <> name, <<>>)
   })
-  let launch = agent_peer.launch(directory, [#("PEER_CLOSES", "1"), ..flags])
+  let assert connection.Launch(executable, arguments, environment, _) =
+    agent_peer.launch(directory, [#("PEER_CLOSES", "1"), ..flags])
   #(
     directory,
     enquiry.Agent(
       profile,
       command,
       extension.AgentLaunch(
-        launch.executable,
-        launch.arguments,
-        launch.environment,
+        executable,
+        arguments,
+        environment,
         None,
         profiles.GenericAgent,
       ),

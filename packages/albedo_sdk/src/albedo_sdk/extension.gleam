@@ -934,6 +934,22 @@ pub type AgentLaunch {
   )
 }
 
+/// never save this with the session. it holds the proxy key
+pub type AgentProxy {
+  AgentProxy(base_url: String, key: String, profile: String, route: route.Route)
+}
+
+/// listing models must not rotate the session's account
+pub type ProxiedAgent {
+  ProxiedAgent(
+    profile: String,
+    model: String,
+    flavor: profiles.AgentFlavor,
+    connect: fn(String, String, String, KeyEnvironment) ->
+      Result(AgentProxy, String),
+  )
+}
+
 /// What an extension deletes when a session is deleted: its rows for the
 /// session, inside the delete's transaction.
 pub type Cleaner =
@@ -1076,6 +1092,7 @@ pub type Plugin {
   /// external agent instead of an upstream. `launch` returns how to start a
   /// profile's agent, or an error naming what the profile lacks.
   AgentPlugin(launch: fn(profiles.Provider) -> Result(AgentLaunch, String))
+  AgentProxyPlugin(agent: fn(String) -> Option(Result(ProxiedAgent, String)))
   /// The environment variables that may hold an API key for an endpoint,
   /// given the home and the endpoint. The runtime composes every declared
   /// lookup into one `KeyEnvironment` and passes it to key account readers,
@@ -1269,6 +1286,14 @@ pub type Admission {
   RelayAdmission(authorization: Authorization, body_limit: Int)
 }
 
+pub type AgentRelay {
+  AgentRelay(
+    models: fn(profiles.Provider) -> List(String),
+    upgrade: fn(fn(String) -> Bool, request.Request(mist.Connection)) ->
+      response.Response(mist.ResponseData),
+  )
+}
+
 /// What a service can reach. It serves requests outside any session, so
 /// upstreams resolve with the global extension selection.
 pub type Daemon {
@@ -1342,6 +1367,7 @@ pub type Daemon {
     /// group, or when the runtime read is refused or times out. A recipient
     /// missing from the answer hears nothing.
     linked_summaries: fn(List(LinkedRecipient)) -> Dict(String, List(String)),
+    agent_relay: fn() -> Result(AgentRelay, String),
     /// The store scoped to the extension whose service handles the request.
     /// `service` sets it before calling the handler.
     storage: storage.Storage,
@@ -1750,6 +1776,10 @@ pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
   Daemon(
     ..daemon,
     inbox: gated_inbox(extension, daemon.inbox),
+    agent_relay: {
+      use refusal <- gate(extension, capability.AgentRelay, daemon.agent_relay)
+      fn() { Error(refusal()) }
+    },
     upstream: gate(
       extension,
       capability.Upstream,
@@ -3003,6 +3033,45 @@ pub fn agent_launch(
   |> option.from_result
 }
 
+pub type AgentRoute {
+  LocalAgent(AgentLaunch)
+  RemoteAgent(ProxiedAgent)
+}
+
+pub fn agent_route(
+  selected: List(Extension),
+  profile: profiles.Provider,
+  model: String,
+) -> Result(Option(AgentRoute), String) {
+  case agent_launch(selected, profile.extension) {
+    Some(launch) ->
+      launch(profile) |> result.map(fn(agent) { Some(LocalAgent(agent)) })
+    None ->
+      proxied_agent(selected, profile.extension, model)
+      |> option.map(fn(agent) {
+        result.map(agent, fn(agent) { Some(RemoteAgent(agent)) })
+      })
+      |> option.unwrap(Ok(None))
+  }
+}
+
+pub fn proxied_agent(
+  extensions: List(Extension),
+  extension: String,
+  model: String,
+) -> Option(Result(ProxiedAgent, String)) {
+  use agent <- option.then(
+    plugin_payload(extensions, extension, fn(plugin) {
+      case plugin {
+        AgentProxyPlugin(agent) -> Ok(agent)
+        _ -> Error(Nil)
+      }
+    })
+    |> option.from_result,
+  )
+  agent(model)
+}
+
 /// Every installed extension's key environment lookup, in registry order,
 /// composed into the value key account readers are given.
 pub fn key_environment(installed: List(Extension)) -> KeyEnvironment {
@@ -4243,6 +4312,7 @@ pub fn plugin_kind(plugin: Plugin) -> String {
     QuotaPlugin(_) -> "quota"
     ProfileModelPlugin(_) -> "profile_model"
     AgentPlugin(_) -> "agent"
+    AgentProxyPlugin(_) -> "agent_proxy"
     KeyEnvironmentPlugin(_) -> "key_environment"
     FollowPlugin(_) -> "follow"
     SchedulePlugin(_) -> "schedule"

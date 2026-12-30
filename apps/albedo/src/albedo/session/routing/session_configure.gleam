@@ -464,10 +464,20 @@ fn apply_saved_configuration(
       ))
     False -> state.history
   }
-  // An agent holds a conversation only for the profile that names it.
-  let state = case saved.provider_profile == state.info.provider {
-    True -> state
-    False -> session_agent.release(state)
+  let state = case
+    saved.provider_profile != state.info.provider
+    || {
+      model_changed
+      && session_provider.changes_agent(
+        state.host,
+        state.home,
+        state.info,
+        saved.model,
+      )
+    }
+  {
+    True -> session_agent.release(state)
+    False -> state
   }
   let info =
     session_info.Info(

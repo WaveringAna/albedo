@@ -135,16 +135,24 @@ fn changed(
 /// is applied.
 pub fn waits_for_turn(state: session_state.State(message)) -> Bool {
   case state.pending_switch {
-    Some(queued_switch.PendingSwitch(
-      model: Some(queued_switch.Asked(value: #(profile, _), ..)),
-      ..,
-    ))
-      if profile != state.info.provider
-    ->
-      session_provider.starts_agent(state.host, state.home, state.info, profile)
-    Some(queued_switch.PendingSwitch(effort:, tier:, ..)) ->
-      { effort != None || tier != None }
-      && session_provider.runs_agent(state.host, state.home, state.info)
+    Some(pending) -> {
+      let settings_wait = fn() {
+        { pending.effort != None || pending.tier != None }
+        && session_provider.runs_agent(state.host, state.home, state.info)
+      }
+      case pending.model {
+        Some(queued_switch.Asked(value: #(profile, model), ..)) ->
+          session_provider.waits_for_agent(
+            state.host,
+            state.home,
+            state.info,
+            profile,
+            model,
+          )
+          || { profile == state.info.provider && settings_wait() }
+        None -> settings_wait()
+      }
+    }
     None -> False
   }
 }

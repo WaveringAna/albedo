@@ -787,6 +787,7 @@ fn test_daemon(
     worktree.no_origins(),
     fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
+    fn() { Error("no agent relay") },
     scoped,
   )
 }

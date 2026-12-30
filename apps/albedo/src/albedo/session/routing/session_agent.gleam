@@ -31,8 +31,6 @@ import albedo/session/history/session_history
 import albedo/session/history/session_provider.{type AgentChoice, AgentChoice}
 import albedo/session/routing/agent_handoff
 import albedo/session/session_state.{type State}
-import albedo_clock
-import albedo_env
 import albedo_env/log
 import albedo_model as types
 import albedo_model/size
@@ -215,10 +213,10 @@ fn converse(
     runtime.context(prepared)
     |> list.map(context_block.render)
     |> string.join("\n\n")
-  use #(arguments, system) <- result.try(
+  use #(launch, system) <- result.try(
     launch(turn, instructions, context) |> result.map_error(RunFailed),
   )
-  let spec = spec(turn, arguments, system)
+  let spec = spec(turn, launch, system)
   use opened <- result.try(open(turn, spec))
   use read <- result.try(
     session_history.opening(
@@ -330,18 +328,13 @@ fn converse(
 }
 
 /// What the session's agent is opened with for this run.
-fn spec(turn: Turn, arguments: List(String), system: String) -> keeper.Spec {
+fn spec(turn: Turn, launch: connection.Launch, system: String) -> keeper.Spec {
   let choice = turn.choice
   keeper.Spec(
     ledger: runtime.ledger(turn.tools.host),
     session: turn.session,
     profile: turn.profile,
-    launch: connection.Launch(
-      choice.executable,
-      arguments,
-      choice.environment,
-      turn.cwd,
-    ),
+    launch:,
     system:,
     wanted: options.wanted(
       choice.model,
@@ -349,6 +342,7 @@ fn spec(turn: Turn, arguments: List(String), system: String) -> keeper.Spec {
       choice.mode,
     ),
     offered: fn(reported) {
+      use <- bool.guard(option.is_some(choice.proxy), Nil)
       case offers.record(turn.home, turn.profile, choice.command, reported) {
         Ok(Nil) -> Nil
         Error(why) ->
@@ -357,19 +351,23 @@ fn spec(turn: Turn, arguments: List(String), system: String) -> keeper.Spec {
           )
       }
     },
-    sign_in: sign_in.ThroughAgent(
-      advice: sign_in.advice(choice.flavor),
-      patience_ms: sign_in.patience_ms,
-      waiting: fn() {
-        let _told =
-          turn.tools.publish(view.note(
-            "agent",
-            sign_in.waiting(choice.flavor)
-              <> " Stopping the turn gives the sign-in up.",
-          ))
-        Nil
-      },
-    ),
+    sign_in: case choice.proxy {
+      Some(_) -> sign_in.ByHand("Sign in on the computer sharing the agent.")
+      None ->
+        sign_in.ThroughAgent(
+          advice: sign_in.advice(choice.flavor),
+          patience_ms: sign_in.patience_ms,
+          waiting: fn() {
+            let _told =
+              turn.tools.publish(view.note(
+                "agent",
+                sign_in.waiting(choice.flavor)
+                  <> " Stopping the turn gives the sign-in up.",
+              ))
+            Nil
+          },
+        )
+    },
   )
 }
 
@@ -391,8 +389,8 @@ pub fn compact(
     runtime.context(turn.tools.prepared)
     |> list.map(context_block.render)
     |> string.join("\n\n")
-  use #(arguments, system) <- result.try(launch(turn, instructions, context))
-  let spec = spec(turn, arguments, system)
+  use #(launch, system) <- result.try(launch(turn, instructions, context))
+  let spec = spec(turn, launch, system)
   use opened <- result.try(
     open(turn, spec) |> result.map_error(loop.failure_message),
   )
@@ -449,9 +447,9 @@ pub fn summarize(
     runtime.context(turn.tools.prepared)
     |> list.map(context_block.render)
     |> string.join("\n\n")
-  use #(arguments, system) <- result.try(launch(turn, instructions, context))
+  use #(launch, system) <- result.try(launch(turn, instructions, context))
   // Its rows are asked about as text, so nothing is rendered for it.
-  let from = handoff(turn, spec(turn, arguments, system), instructions, False)
+  let from = handoff(turn, spec(turn, launch, system), instructions, False)
   agent_handoff.branch(
     from.handoff,
     request_inputs(list.reverse(history)),
@@ -476,7 +474,10 @@ fn settle(turn: Turn) -> Nil {
 /// The provider an agent's request rows name: what ran, in place of a
 /// protocol and an endpoint.
 fn provider(choice: AgentChoice) -> String {
-  "acp:" <> choice.executable
+  case choice.proxy {
+    Some(target) -> "acp:proxy/" <> target.profile
+    None -> "acp:" <> choice.executable
+  }
 }
 
 /// Fill the request's usage from the ACP reply. The ledger keeps its zero
@@ -570,42 +571,36 @@ fn launch(
   turn: Turn,
   instructions: String,
   context: String,
-) -> Result(#(List(String), String), String) {
+) -> Result(#(connection.Launch, String), String) {
   let choice = turn.choice
   let told = fn() {
     [instructions, agent_file.tool_note(choice.flavor), context]
     |> list.filter(fn(part) { part != "" })
     |> string.join("\n\n")
   }
-  let now = albedo_clock.system_ms() / 1000
-  case choice.flavor {
-    profiles.GenericAgent -> Ok(#(choice.arguments, told()))
-    profiles.Antigravity -> {
-      let definition = agent_file.definition(instructions)
-      use home <- result.try(
-        albedo_env.lookup("HOME")
-        |> option.to_result(
-          "HOME is not set, so Antigravity's agent manifest could not be found",
-        ),
-      )
-      let directory = turn.home <> "/acp/agents"
-      use _ <- result.map(agent_file.install(
-        directory,
-        home <> "/.gemini/config/agents.json",
-        definition,
-        now,
+  let #(file, system) = case choice.flavor {
+    profiles.GenericAgent -> #("", told())
+    profiles.Antigravity -> #(instructions, context)
+    profiles.OhMyPi -> #(told(), "")
+  }
+  case choice.proxy {
+    Some(proxy) ->
+      Ok(#(connection.Proxy(proxy, choice.flavor, file, turn.cwd), system))
+    None -> {
+      use arguments <- result.map(agent_file.arguments(
+        turn.home,
+        choice.flavor,
+        choice.arguments,
+        file,
       ))
-      let _removed = agent_file.sweep(directory, definition.name, now)
-      #(list.append(choice.arguments, ["--agent", definition.name]), context)
-    }
-    profiles.OhMyPi -> {
-      let directory = turn.home <> "/acp/omp"
-      let made = agent_file.system_prompt(told())
-      use file <- result.map(agent_file.keep(directory, made, ".md", now))
-      let _removed = agent_file.sweep_files(directory, ".md", made.name, now)
       #(
-        list.append(choice.arguments, ["--no-tools", "--system-prompt", file]),
-        "",
+        connection.Launch(
+          choice.executable,
+          arguments,
+          choice.environment,
+          turn.cwd,
+        ),
+        system,
       )
     }
   }

@@ -62,6 +62,7 @@ fn daemon(harness: h.Harness) -> extension.Daemon {
     worktree.origins(),
     fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
+    fn() { Error("no agent relay") },
     extension.unscoped(runtime.ledger(harness.host)),
   )
 }

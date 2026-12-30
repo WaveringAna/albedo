@@ -10675,6 +10675,39 @@ paths:
             $ref: '#/components/schemas/ID'
       x-albedo-audience: extension
       x-albedo-recovery: no-automatic-replay
+  /extensions/proxy/v1/acp:
+    get:
+      operationId: upgradeProxyAcp
+      summary: Open an ACP relay over WebSocket
+      tags:
+        - proxy
+      description:
+        Requires a daemon bearer token even when anonymous proxy access is on.
+        No browser origins. Each socket owns one agent process. Send the
+        profile, flavor and instructions first, then one ACP or MCP message per
+        text frame (at most 64 MiB). Disconnecting stops the process. Do not
+        retry prompts after losing the connection.
+      responses:
+        '101':
+          description: WebSocket connection established.
+        '400':
+          description: Invalid WebSocket handshake.
+        '401':
+          $ref: '#/components/responses/ProxyError'
+        '403':
+          $ref: '#/components/responses/ProxyError'
+        '404':
+          $ref: '#/components/responses/ProxyError'
+        '405':
+          $ref: '#/components/responses/ProxyError'
+        '413':
+          $ref: '#/components/responses/ProxyError'
+        '415':
+          $ref: '#/components/responses/ProxyError'
+        '503':
+          $ref: '#/components/responses/ProxyError'
+      x-albedo-audience: extension
+      x-albedo-recovery: safe-read
   /extensions/proxy/v1/models:
     get:
       operationId: listProxyModels
@@ -27813,6 +27846,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProxyModel'
+        acp:
+          description:
+            Models for the ACP socket only. IDs are
+            acp:<flavor>/<profile>/<model>, where flavor is generic, antigravity
+            or omp.
+          type: array
+          items:
+            $ref: '#/components/schemas/ProxyModel'
         errors:
           type: array
           items:
@@ -27834,7 +27875,7 @@ components:
         id:
           type: string
           minLength: 1
-          maxLength: 577
+          maxLength: 593
         object:
           const: model
         created:

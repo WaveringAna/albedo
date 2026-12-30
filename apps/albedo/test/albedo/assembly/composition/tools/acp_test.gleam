@@ -13,6 +13,8 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo_env
 import albedo_ext_acp
+import albedo_ext_albedo_proxy
+import albedo_http/route
 import albedo_model as types
 import albedo_openai
 import albedo_ports
@@ -42,6 +44,8 @@ const config =
     \"agent\":{\"command\":[\"sh\"],\"fallback\":\"deleted\"}},
   \"looped\":{\"extension\":\"acp\",\"model\":\"m\",\"protocol\":\"responses\",
     \"agent\":{\"command\":[\"sh\"],\"fallback\":\"other\"}},
+  \"remote\":{\"extension\":\"albedo-proxy\",\"model\":\"plain/gpt\",\"protocol\":\"responses\",
+    \"baseUrl\":\"http://127.0.0.1:1\",\"apiKey\":\"fixture-key\"},
   \"plain\":{\"extension\":\"openai\",\"model\":\"gpt\",\"protocol\":\"responses\",
     \"baseUrl\":\"http://127.0.0.1:1/v1\",
     \"agent\":{\"command\":[\"sh\"],\"models\":[\"not-an-agents\"]}}
@@ -61,7 +65,10 @@ pub fn isolated() -> Nil {
   let _ = scratch.write(home, "config.json", config)
   albedo_env.set("ALBEDO_ACP_TEST_KEY", "from-the-daemon")
   let acp = albedo_ext_acp.extension()
-  let assert Ok(host) = runtime.start_with_extensions(home <> "/acp.db", [acp])
+  let proxy =
+    extension.Extension(..albedo_ext_albedo_proxy.extension(), requires: [])
+  let assert Ok(host) =
+    runtime.start_with_extensions(home <> "/acp.db", [acp, proxy])
   session_fixture.initialise(host)
   let assert Ok(disabled) =
     runtime.start_with_config(
@@ -84,6 +91,7 @@ pub fn isolated() -> Nil {
   let whole =
     AgentChoice(
       command: ["sh", "-c", "exit 0"],
+      proxy: None,
       executable: sh,
       arguments: ["-c", "exit 0"],
       environment: [#("KEY", "from-the-daemon"), #("LEVEL", "debug")],
@@ -144,8 +152,47 @@ pub fn isolated() -> Nil {
     |> result.map(fn(upstream) { upstream.images.media })
   }
 
+  let id = "acp:antigravity/agy/gemini-4-neon"
+  let remote = info(home, "remote", id, None)
+  let assert Ok(Some(choice)) = choose("remote", id, None)
+  let assert Ok(route) = session_provider.route(host, home, remote, None)
+  let expected =
+    extension.AgentProxy(
+      "http://127.0.0.1:1/v1",
+      "fixture-key",
+      "agy",
+      route.Direct,
+    )
+  let changes_agent = session_provider.changes_agent(host, home, remote, _)
+  let other = "acp:antigravity/agy/other"
   let failed =
     [
+      #(
+        "the session model selects a remote agent on a chat profile",
+        choice.proxy == Some(expected)
+          && choice.model == "gemini-4-neon"
+          && choice.flavor == profiles.Antigravity
+          && choice.command == []
+          && choose("remote", "plain/gpt", None) == Ok(None),
+      ),
+      #(
+        "a remote agent never falls back to chat",
+        case
+          route.upstream.stream(albedo_openai.request(id, []), fn(_) {
+            types.Continue
+          })
+        {
+          Error(types.Unsupported(_)) -> True
+          _ -> False
+        },
+      ),
+      #(
+        "a remote switch waits but keeps the same agent's conversation",
+        session_provider.waits_for_agent(host, home, remote, "remote", other)
+          && !changes_agent(other)
+          && changes_agent("acp:antigravity/other/other")
+          && changes_agent("plain/gpt"),
+      ),
       #(
         "a profile resolves to its whole choice",
         choose("agy", "claude-opus-5-5", Some("xhigh")) == Ok(Some(whole)),

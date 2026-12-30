@@ -598,6 +598,7 @@ fn dummy_daemon(declared: storage.Storage) -> extension.Daemon {
     worktree.no_origins(),
     fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
+    fn() { Error("no agent relay") },
     declared,
   )
 }

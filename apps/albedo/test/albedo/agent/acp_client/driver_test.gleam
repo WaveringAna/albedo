@@ -456,6 +456,18 @@ fn shown(event: view.Event) -> String {
   }
 }
 
+pub fn a_connection_lost_before_the_turn_starts_fails_the_turn_test() -> Nil {
+  let scene = scene()
+  let down = process.monitor(connection.pid(scene.agent))
+  connection.close(scene.agent)
+  let assert Ok(_) =
+    process.new_selector()
+    |> process.select_specific_monitor(down, fn(_) { Nil })
+    |> process.selector_receive(2000)
+  let assert #(Error(loop.RunFailed(_)), _) = play(scene, "plain", [])
+  close(scene)
+}
+
 pub fn a_turn_stores_and_shows_what_the_agent_reports_in_order_test() -> Nil {
   let scene = scene()
 

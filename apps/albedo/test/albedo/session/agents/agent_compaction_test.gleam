@@ -424,7 +424,7 @@ pub fn isolated() -> Nil {
   let peer = scratch.directory("albedo-agent-peer-")
   host_memory.set_kernel_budget(256 * 1024)
   let assert Ok(Nil) = albedo_file.ensure_directory(home <> "/kernels")
-  let launch = agent_peer.launch(peer, [])
+  let command = agent_peer.command(peer)
   // The peer reports each conversation 40,000 tokens fuller per prompt, in
   // a window of 200,000: the strategy's trigger is half of that.
   let config =
@@ -441,13 +441,7 @@ pub fn isolated() -> Nil {
               #(
                 "agent",
                 json.object([
-                  #(
-                    "command",
-                    json.array(
-                      [launch.executable, ..launch.arguments],
-                      json.string,
-                    ),
-                  ),
+                  #("command", json.array(command, json.string)),
                   #(
                     "env",
                     json.object([

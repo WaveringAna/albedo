@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"albedo/cli/internal/daemon"
 	"albedo/cli/internal/webui"
@@ -82,11 +83,107 @@ func TestProxyAcceptsAndStripsAPIKey(t *testing.T) {
 	}
 }
 
+func acpRequest(t *testing.T, proxy *httptest.Server) *http.Request {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, proxy.URL+"/v1/acp", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Api-Key", strings.Repeat("a", 48))
+	req.Header.Set("Connection", "keep-alive, Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	return req
+}
+
+func TestProxyRefusesACPBeforeForwarding(t *testing.T) {
+	proxy := proxyTestServer(t, nil, 0, http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("a refused request reached the daemon")
+	}))
+	defer proxy.Close()
+	for _, tc := range []struct {
+		header, value string
+		status        int
+	}{
+		{"X-Api-Key", "", http.StatusUnauthorized},
+		{"Origin", proxy.URL, http.StatusForbidden},
+		{"Origin", "", http.StatusForbidden},
+		{"Sec-Fetch-Site", "same-origin", http.StatusForbidden},
+		{"Connection", "keep-alive", http.StatusBadRequest},
+		{"Upgrade", "other", http.StatusBadRequest},
+		{"Sec-WebSocket-Key", "bad", http.StatusBadRequest},
+	} {
+		req := acpRequest(t, proxy)
+		req.Header.Set(tc.header, tc.value)
+		resp, err := proxy.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tc.status {
+			t.Errorf("%s: %q: got %d, want %d", tc.header, tc.value, resp.StatusCode, tc.status)
+		}
+	}
+}
+
+func TestProxyACPUpgrade(t *testing.T) {
+	proxy := proxyTestServer(t, io.Discard, 0, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/extensions/proxy/v1/acp" || r.Header.Get("Authorization") != "Bearer daemon-token" {
+			t.Error("wrong path or daemon token")
+		}
+		if r.Header.Get("Sec-WebSocket-Key") != "dGhlIHNhbXBsZSBub25jZQ==" || r.Header.Get("Sec-WebSocket-Version") != "13" {
+			t.Error("lost WebSocket key or version")
+		}
+		for _, name := range []string{"X-Api-Key", "Cookie", "X-Albedo-Pairing", "Sec-WebSocket-Protocol"} {
+			if r.Header.Values(name) != nil {
+				t.Errorf("forwarded %s", name)
+			}
+		}
+		conn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+		_ = rw.Flush()
+		_, _ = io.Copy(conn, rw)
+	}))
+	defer proxy.Close()
+	req := acpRequest(t, proxy)
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 48))
+	req.Header.Set("Cookie", "foo=bar")
+	req.Header.Set("X-Albedo-Pairing", "1")
+	req.Header.Set("Sec-WebSocket-Protocol", "foo")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	resp, err := proxy.Client().Do(req.WithContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	stream, ok := resp.Body.(io.ReadWriter)
+	if resp.StatusCode != http.StatusSwitchingProtocols || !ok {
+		t.Fatalf("upgrade returned %s", resp.Status)
+	}
+	if _, err = io.WriteString(stream, "ping"); err != nil {
+		t.Fatal(err)
+	}
+	var echo [4]byte
+	if _, err = io.ReadFull(stream, echo[:]); err != nil || string(echo[:]) != "ping" {
+		t.Fatalf("echo = %q, %v", echo, err)
+	}
+}
+
 func TestProxyRoutesAndMethods(t *testing.T) {
 	cases := []struct {
 		path, method, allow string
 		status              int
 	}{
+		{"/v1/acp", http.MethodPost, "GET", http.StatusMethodNotAllowed},
+		{"/v1/models/../acp", http.MethodGet, "", http.StatusNotFound},
+		{"/v1/%61cp", http.MethodGet, "", http.StatusNotFound},
 		{"/v1/models", http.MethodPost, "GET", http.StatusMethodNotAllowed},
 		{"/v1/files", http.MethodDelete, "GET, POST", http.StatusMethodNotAllowed},
 		{"/v1/files/a-b_2", http.MethodPost, "GET, DELETE", http.StatusMethodNotAllowed},

@@ -1121,6 +1121,7 @@ constructor. A record update such as
 <!-- prettier-ignore -->
 | Capability | Context fields |
 | --- | --- |
+| `AgentRelay` | `extension.Daemon.agent_relay` |
 | `CellMedia` | `host.Context.stage_media` |
 | `EditorOverlay` | `extension.Preparation.editor_overlay`, `extension.Startup.editor_servers` with `Sessions` |
 | `Hosts` | `extension.Daemon.hosts`, `extension.Preparation.hosts` |

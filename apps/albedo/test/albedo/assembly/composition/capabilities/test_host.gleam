@@ -360,6 +360,7 @@ pub fn daemon(world: World) -> extension.Daemon {
     worktree.origins(),
     fn(_) { Ok(worktree.capability([], [])) },
     fn(_) { dict.from_list([#(own, ["linked"])]) },
+    fn() { Error("no agent relay") },
     storage.host(world.ledger),
   )
 }

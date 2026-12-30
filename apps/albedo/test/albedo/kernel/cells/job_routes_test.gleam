@@ -84,6 +84,7 @@ fn daemon(home: String, ledger: store.Store) -> extension.Daemon {
     worktree.origins(),
     fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
+    fn() { Error("no agent relay") },
     extension.unscoped(ledger),
   )
 }

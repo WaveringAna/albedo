@@ -387,7 +387,7 @@ func browserAPIPath(daemonPath string) bool {
 	if daemonPath != "" && path.Clean(daemonPath) != daemonPath {
 		return false
 	}
-	return !strings.HasPrefix(daemonPath, "/server/mesh/checkpoints/")
+	return daemonPath != "/extensions/proxy/v1/acp" && !strings.HasPrefix(daemonPath, "/server/mesh/checkpoints/")
 }
 
 func (s *Server) forward(w http.ResponseWriter, r *http.Request) {

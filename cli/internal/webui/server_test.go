@@ -138,6 +138,10 @@ func TestRefusesWithoutReachingTheDaemon(t *testing.T) {
 		"wrong key":    {request(http.MethodGet, "/?key=guess", ""), http.StatusForbidden},
 		"cross origin": {crossOrigin, http.StatusForbidden},
 		"foreign host": {rebound, http.StatusMisdirectedRequest},
+		"ACP socket": {
+			request(http.MethodGet, "/api/extensions/proxy/v1/acp", server.key),
+			http.StatusNotFound,
+		},
 		"pairing administration": {
 			request(http.MethodPost, "/api/server/./iroh/invitations", server.key),
 			http.StatusNotFound,

@@ -30,6 +30,7 @@ import albedo_sdk/network_context
 import albedo_sdk/profiles as configuration
 import albedo_sdk/projection
 import albedo_sdk/python_repair
+import albedo_sdk/settings
 import albedo_wire/proxy as schema
 import albedo_wire_params as params
 import albedo_wire_router as router
@@ -51,12 +52,51 @@ import gleam/string_tree
 import gleam/uri
 import mist
 
+fn config() -> settings.Section(List(String)) {
+  let profiles =
+    settings.optional_text(
+      "acpProfiles",
+      "shared ACP profiles",
+      "Anyone with the proxy key can start these local agents. Separate profile names with commas.",
+    )
+  settings.section(
+    "proxy",
+    "proxy",
+    settings.ModelsAndCaching,
+    [settings.field(profiles)],
+    {
+      use names <- settings.value(profiles)
+      decode.success(
+        string.split(option.unwrap(names, ""), ",")
+        |> list.map(string.trim)
+        |> list.filter(fn(name) { name != "" })
+        |> list.unique,
+      )
+    },
+    Ok,
+  )
+}
+
+fn agents(
+  daemon: extension.Daemon,
+) -> Result(#(List(String), extension.AgentRelay), Nil) {
+  use profiles <- result.try(
+    settings.sections(daemon.home)
+    |> result.try(settings.parse_section(_, config()))
+    |> result.replace_error(Nil),
+  )
+  use <- bool.guard(profiles == [], Error(Nil))
+  use relay <- result.map(daemon.agent_relay() |> result.replace_error(Nil))
+  #(profiles, relay)
+}
+
 pub fn extension() -> extension.Extension {
   extension.Extension(
     "proxy",
     "OpenAI Chat Completions and Anthropic Messages at /extensions/proxy/v1 for every saved provider profile",
     [],
     [
+      extension.SettingsPlugin(settings.declaration(config())),
       extension.ServicePlugin(extension.Service(admission, handle)),
       extension.TransferPlugin(transfer.adapter()),
     ],
@@ -93,6 +133,8 @@ fn admission(path: List(String), method: Method) -> extension.Admission {
     False -> extension.DaemonToken
   }
   case proxy_route(method, path) {
+    Ok(router.UpgradeProxyAcp) ->
+      extension.RelayAdmission(extension.DaemonToken, 0)
     Ok(router.ListProxyModels)
     | Ok(router.GetProxyModel(..))
     | Ok(router.ListProxyFiles)
@@ -147,6 +189,36 @@ fn handle(
   }
 }
 
+fn upgrade(
+  daemon: extension.Daemon,
+  req: request.Request(BitArray),
+  live: request.Request(mist.Connection),
+) -> response.Response(mist.ResponseData) {
+  use <- bool.lazy_guard(result.is_ok(request.get_header(req, "origin")), fn() {
+    respond(403, chat.error("browser access is not allowed"))
+  })
+  let upgrade =
+    request.get_header(req, "upgrade")
+    |> result.unwrap("")
+    |> string.lowercase
+  use <- bool.lazy_guard(upgrade != "websocket", fn() {
+    respond(400, chat.error("websocket upgrade required"))
+  })
+  case agents(daemon) {
+    Ok(#(_, relay)) ->
+      relay.upgrade(
+        fn(name) {
+          case agents(daemon) {
+            Ok(#(shared, _)) -> list.contains(shared, name)
+            Error(_) -> False
+          }
+        },
+        live,
+      )
+    Error(Nil) -> respond(404, chat.error("no ACP profiles are shared"))
+  }
+}
+
 fn dispatch(
   daemon: extension.Daemon,
   route: router.Route,
@@ -155,6 +227,7 @@ fn dispatch(
   parameters: List(#(String, String)),
 ) -> response.Response(mist.ResponseData) {
   case route {
+    router.UpgradeProxyAcp -> upgrade(daemon, req, live)
     router.ListProxyModels -> model_response(models(daemon), 503)
     router.GetProxyModel(id) -> model_response(lookup(daemon, id), 404)
     router.CreateProxyCompletion -> handle_completions(daemon, req, live)
@@ -608,8 +681,32 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
   let efforts = daemon.efforts(option.Some(saved))
   let info = daemon.model_info(option.Some(saved))
   let limits = listed_limits(daemon)
+  let #(local, chat) =
+    list.partition(profiles, fn(profile) { profile.extension == "acp" })
+  let acp = case agents(daemon) {
+    Error(Nil) -> []
+    Ok(#(shared, relay)) ->
+      list.flat_map(local, fn(profile) {
+        use <- bool.guard(!list.contains(shared, profile.name), [])
+        let flavor =
+          option.then(profile.agent, fn(agent) {
+            configuration.agent_flavor_name(agent.flavor)
+          })
+          |> option.unwrap("generic")
+        list.map(relay.models(profile), fn(model) {
+          schema.ProxyModel(
+            id: "acp:" <> flavor <> "/" <> profile.name <> "/" <> model,
+            created: 0,
+            owned_by: "acp",
+            efforts: list.map(efforts(profile.name, model), types.effort_name),
+            architecture: option.None,
+            routes: option.None,
+          )
+        })
+      })
+  }
   let entries =
-    list.flat_map(profiles, fn(profile) {
+    list.flat_map(chat, fn(profile) {
       let endpoint =
         dict.get(saved, profile.name)
         |> result.try(fn(settings) {
@@ -629,6 +726,7 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
         [] -> [profile.model]
         models -> models
       }
+      |> list.filter(fn(model) { !forwarded_agent(profile, model) })
       |> list.map(entry(efforts, info, limits, profile, _))
     })
   let errors = case errors {
@@ -643,7 +741,20 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
         }),
       )
   }
-  Ok(schema.encode_proxy_models(schema.ProxyModels(data: entries, errors:)))
+  Ok(
+    schema.encode_proxy_models(schema.ProxyModels(
+      data: entries,
+      acp: case acp {
+        [] -> option.None
+        _ -> option.Some(acp)
+      },
+      errors:,
+    )),
+  )
+}
+
+fn forwarded_agent(profile: configuration.Provider, model: String) -> Bool {
+  profile.extension == "albedo-proxy" && string.starts_with(model, "acp:")
 }
 
 /// The listing's entry for one `<profile>/<model>` id, or for a bare profile
@@ -651,21 +762,27 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
 fn lookup(daemon: extension.Daemon, id: String) -> Result(Json, String) {
   let id = uri.percent_decode(id) |> result.unwrap(id)
   let #(name, model) = string.split_once(id, "/") |> result.unwrap(#(id, ""))
-  use profile <- result.map(
+  use profile <- result.try(
     configuration.named(daemon.home, name)
     |> result.replace_error("unknown model " <> id),
+  )
+  let model = case model {
+    "" -> profile.model
+    _ -> model
+  }
+  use <- bool.guard(
+    profile.extension == "acp" || forwarded_agent(profile, model),
+    Error("unknown model " <> id),
   )
   entry(
     daemon.efforts(option.None),
     daemon.model_info(option.None),
     listed_limits(daemon),
     profile,
-    case model {
-      "" -> profile.model
-      model -> model
-    },
+    model,
   )
   |> schema.encode_proxy_model
+  |> Ok
 }
 
 /// Leaves out `architecture` for a model no catalog lists modalities for, or
@@ -1240,4 +1357,4 @@ pub fn conversation(seed: String) -> String {
 
 /// The host capabilities this extension uses: it lists models and efforts and
 /// forwards requests to a profile's upstream.
-const uses = [capability.Models, capability.Upstream]
+const uses = [capability.Models, capability.Upstream, capability.AgentRelay]

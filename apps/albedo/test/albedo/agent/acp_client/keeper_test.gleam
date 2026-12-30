@@ -360,6 +360,11 @@ pub fn isolated() -> Nil {
   assert after.conversation != mine.conversation
   assert after.conversation != aside.conversation
   assert agent_conversations.load(ledger, "s") == Ok(None)
+  let changed = scratch.directory("albedo-keeper-changed-")
+  let assert Ok(summary) =
+    keeper.scratch(solo, spec(host, changed, resumes, "p", "large"))
+  assert summary.agent != mine.agent
+  assert list.contains(agent_peer.methods(changed), "session/new")
   keeper.close(solo)
   io.println("scratch and retire")
 

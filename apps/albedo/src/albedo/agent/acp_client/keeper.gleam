@@ -521,13 +521,20 @@ fn asker(reply: Subject(a)) -> Option(Pid) {
   process.subject_owner(reply) |> option.from_result
 }
 
+fn matching(state: State, spec: Spec) -> State {
+  case state.running {
+    Some(running) if running.launch != spec.launch -> replaced(state, running)
+    _ -> state
+  }
+}
+
 fn opened(
   state: State,
   spec: Spec,
   asker: Option(Pid),
 ) -> #(State, Result(Opened, String)) {
+  let state = matching(state, spec)
   let state = case state.running {
-    Some(running) if running.launch != spec.launch -> replaced(state, running)
     Some(running) ->
       case drained(state, running) {
         True -> State(..state, running: Some(Running(..running, asides: [])))
@@ -666,6 +673,7 @@ fn scratched(
   spec: Spec,
   asker: Option(Pid),
 ) -> #(State, Result(Scratch, String)) {
+  let state = matching(state, spec)
   case started(state, spec) {
     Error(why) -> #(State(..state, running: None), Error(why))
     Ok(running) -> {

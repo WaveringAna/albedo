@@ -57,7 +57,7 @@ pub fn error(id: Id, code: Int, message: String) -> StringTree {
   |> json.to_string_tree
 }
 
-fn encode_id(id: Id) -> Json {
+pub fn encode_id(id: Id) -> Json {
   case id {
     NumberId(n) -> json.int(n)
     TextId(text) -> json.string(text)

@@ -235,11 +235,11 @@ same path.
 ## OpenAI proxy
 
 The optional proxy uses an OpenAI-compatible envelope, including JSON and
-streaming responses. The caller supplies the history, so the proxy keeps no
-agent sessions. It saves only each tool-calling turn's provider output, which
-the first call id names, so a later request replays it; see
-[proxy state](../extensions/proxy/README.md#state). Its format and body bounds
-override platform conventions for those routes.
+streaming responses. For Chat Completions, the caller supplies the history, so
+the proxy keeps no agent sessions. It saves only each tool-calling turn's
+provider output, which the first call id names, so a later request replays it;
+see [proxy state](../extensions/proxy/README.md#state). Its format and body
+bounds override platform conventions for those routes.
 
 The supported request subset and provider translation belong to
 [the proxy contract](../extensions/proxy/README.md#translation) and the
@@ -256,6 +256,16 @@ failure sends an error chunk before termination, or a JSON error for a
 nonstreaming request. The proxy uses daemon bearer authentication. An operator
 may explicitly enable anonymous loopback access, and that policy never grants
 access to core or other extension routes.
+
+### ACP relay
+
+`GET /extensions/proxy/v1/models` lists shared ACP models separately in `acp`.
+Use them only with the [ACP relay](../extensions/proxy/README.md), not with Chat
+Completions. Upgrade `GET /v1/acp` on `albedo proxy` to a WebSocket with the
+proxy key. On the daemon, `GET /extensions/proxy/v1/acp` requires its bearer
+token even when anonymous access is on. Neither endpoint accepts a browser
+origin. Closing the socket stops the agent. If the connection breaks, do not
+assume a prompt failed or send it again automatically.
 
 ## Related guides
 

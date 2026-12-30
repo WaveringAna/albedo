@@ -2,17 +2,20 @@
 package proxyserver
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"os"
@@ -42,6 +45,8 @@ const (
 	// The most history a zstd frame may make the decoder keep.
 	zstdWindow = 8 << 20
 )
+
+const acpPath = "/v1/acp"
 
 const codings = "gzip, zstd"
 
@@ -130,8 +135,17 @@ func New(upstream webui.Upstream, output io.Writer, bodyLimit int64) *Server {
 			pr.Out.Host = pr.Out.URL.Host
 			pr.Out.URL.Path = "/extensions/proxy" + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
-			for _, header := range []string{"Origin", "Cookie", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Api-Key"} {
-				pr.Out.Header.Del(header)
+			if pr.In.URL.Path == acpPath {
+				pr.Out.Header = http.Header{
+					"Connection":            {"Upgrade"},
+					"Upgrade":               {"websocket"},
+					"Sec-Websocket-Version": {"13"},
+					"Sec-Websocket-Key":     {pr.In.Header.Get("Sec-WebSocket-Key")},
+				}
+			} else {
+				for _, header := range []string{"Origin", "Cookie", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Api-Key"} {
+					pr.Out.Header.Del(header)
+				}
 			}
 			pr.Out.Header.Set("Authorization", "Bearer "+endpoint.Token)
 		},
@@ -145,6 +159,9 @@ func New(upstream webui.Upstream, output io.Writer, bodyLimit int64) *Server {
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, _ error) {
+			if response, ok := w.(*statusWriter); ok && response.status == http.StatusSwitchingProtocols {
+				return
+			}
 			if r.Context().Err() != nil {
 				return
 			}
@@ -170,7 +187,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.logger.Printf("%q %d %s", model, response.status, time.Since(started).Round(time.Millisecond))
 		}()
 	}
-	if !s.Accept(r) {
+	browser := r.Header.Values("Origin") != nil || r.Header.Values("Sec-Fetch-Site") != nil
+	if !s.Accept(r) || r.URL.Path == acpPath && browser {
 		writeError(response, http.StatusForbidden, "permission_error", "host, origin or network is not allowed")
 		return
 	}
@@ -194,6 +212,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(response, http.StatusUnauthorized, "authentication_error", "proxy API key required")
 		return
 	}
+	if r.URL.Path == acpPath && !acpUpgrade(r) {
+		writeError(response, http.StatusBadRequest, "invalid_request_error", "expected a WebSocket upgrade without a query or body")
+		return
+	}
 	if r.Method == http.MethodPost {
 		named, ok := s.admitBody(response, r)
 		if !ok {
@@ -202,6 +224,27 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		model = named
 	}
 	s.proxy.ServeHTTP(response, r)
+}
+
+func acpUpgrade(r *http.Request) bool {
+	if r.ContentLength != 0 || r.URL.RawQuery != "" {
+		return false
+	}
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") || r.Header.Get("Sec-WebSocket-Version") != "13" {
+		return false
+	}
+	key, err := base64.StdEncoding.DecodeString(r.Header.Get("Sec-WebSocket-Key"))
+	if err != nil || len(key) != 16 {
+		return false
+	}
+	for _, value := range r.Header.Values("Connection") {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "Upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Refuses a body over the limit, if one is set, and reads whole one of unknown
@@ -357,12 +400,10 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, limit int64, sta
 	writeError(w, status, kind, message)
 }
 
-// route reports whether a path is one the proxy serves, and which methods it
-// takes: the model list or one model's entry (a model id may contain slashes
-// but no dot segments), chat completions, Messages, Responses, and the files.
+// model ids can contain slashes
 func route(route string) (bool, []string) {
 	switch {
-	case route == "/v1/models":
+	case route == acpPath, route == "/v1/models":
 		return true, []string{http.MethodGet}
 	case strings.HasPrefix(route, "/v1/models/") && path.Clean(route) == route:
 		return true, []string{http.MethodGet}
@@ -423,4 +464,14 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
 }
+
+// ReverseProxy skips WriteHeader on a 101
+func (w *statusWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.status = http.StatusSwitchingProtocols
+	}
+	return conn, rw, err
+}
+
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

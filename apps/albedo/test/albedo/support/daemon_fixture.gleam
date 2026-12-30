@@ -71,6 +71,7 @@ pub fn daemon(home: String, host: runtime.Runtime) -> extension.Daemon {
     worktree.origins(),
     fn(_) { Error("no worktrees") },
     fn(_) { dict.new() },
+    fn() { Error("no agent relay") },
     extension.unscoped(runtime.ledger(host)),
   )
 }

@@ -28,6 +28,7 @@ fn admit(path: List(String), method: Method) -> extension.Admission {
 
 fn admissions() -> List(extension.Admission) {
   [
+    admit(["v1", "acp"], Get),
     admit(["v1", "models"], Get),
     admit(["v1", "models", "profile", "model"], Get),
     admit(["v1", "chat", "completions"], Post),
@@ -59,6 +60,7 @@ pub fn only_the_public_routes_open_and_only_on_opt_in_test() -> Nil {
   let any_size = 9_007_199_254_740_991
   let routes = fn(authorization) {
     [
+      RelayAdmission(DaemonToken, 0),
       RelayAdmission(authorization, 65_536),
       RelayAdmission(authorization, 65_536),
       RelayAdmission(authorization, any_size),
