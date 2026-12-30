@@ -1,7 +1,7 @@
 """Run an interactive shell in a kernel pseudo-terminal over 4-byte-framed stdio.
 
 The first stdin frame is a UTF-8 JSON object:
-    {"cwd": "/path", "cols": 80, "rows": 24, "shell": "/bin/zsh", "credit": 8}
+    {"cwd": "/path", "cols": 80, "rows": 24, "shell": "/bin/zsh", "credit": 2}
 
 Outbound frames (stdout):
     0x00 + utf8-json: {"pid": int, "cwd": str, "shell": str}
@@ -45,6 +45,12 @@ FRAME_EXIT = 2
 FRAME_STOP = 3
 FRAME_SIGNAL = 4
 FRAME_CREDIT = 5
+
+# Some PTYs return about 1 KiB per read under load. Batch short reads without
+# waiting for a second read on the small writes typical of shell echoes.
+BULK_MIN = 512
+BULK_TARGET = 4096
+GATHER_SECONDS = 0.0005
 
 STRIPPED_ENV = (
     "ALBEDO_DAEMON_TOKEN",
@@ -210,16 +216,32 @@ def read_output(master_fd: int, proc: subprocess.Popen[bytes]) -> bytes:
     while True:
         try:
             ready, _, _ = select.select([master_fd], [], [], 0.5)
+            if ready:
+                data = os.read(master_fd, 16_384)
+                if BULK_MIN <= len(data) < BULK_TARGET:
+                    return _gather_output(master_fd, data)
+                return data
         except OSError, ValueError:
             return b""
-        if not ready:
-            if proc.poll() is not None:
-                return b""
-            continue
-        try:
-            return os.read(master_fd, 16_384)
-        except OSError:
+        if proc.poll() is not None:
             return b""
+
+
+def _gather_output(fd: int, first: bytes) -> bytes:
+    """Join short bulk reads within one fixed time and byte budget."""
+    deadline = time.monotonic() + GATHER_SECONDS
+    frame = bytearray(first)
+    while len(frame) < BULK_TARGET and (left := deadline - time.monotonic()) > 0:
+        try:
+            if not select.select([fd], [], [], left)[0]:
+                break
+            data = os.read(fd, BULK_TARGET - len(frame))
+        except OSError, ValueError:
+            break
+        if not data:
+            break
+        frame.extend(data)
+    return bytes(frame)
 
 
 def pump_output(master_fd: int, proc: subprocess.Popen[bytes], credit: Credit) -> None:

@@ -63,7 +63,7 @@ const frame_credit = 5
 
 /// Output frames the helper may send before the worker grants more. Sent in
 /// the spec, so a helper only waits for credit when its worker grants it.
-const output_window = 8
+const output_window = 2
 
 const stalled_ms = 30_000
 

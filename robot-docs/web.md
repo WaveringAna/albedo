@@ -2497,9 +2497,14 @@ new attachments. After 30 seconds without a control or timer event in this state
 it disconnects the stalled viewers and resumes draining the shell. A faster
 viewer can keep the PTY running while another falls behind.
 
-When the shell exits on its own, the [PTY helper](../python/albedo_pty.py) waits
-for output credit and drains pending bytes before sending the exit frame. A
-watcher that falls behind has at most 64 KiB of output buffered alongside a
+The [PTY helper](../python/albedo_pty.py) sends reads under 512 bytes
+immediately. For a read of 512 bytes to just under 4 KiB it collects more output
+in the same frame up to 4 KiB, with a single 0.5 ms deadline. A larger read
+still goes out as one frame. The worker grants two frames of credit so the
+helper can fill one while the worker forwards the other. The helper drains the
+PTY before reporting a natural exit.
+
+A watcher that falls behind has at most 64 KiB of output buffered alongside a
 marker for skipped bytes. An unwatched terminal stops after 30 minutes, or 5
 minutes once its shell exits. Keep terminal policy in the Gleam module and open
 the port through

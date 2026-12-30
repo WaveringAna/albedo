@@ -14,7 +14,9 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Self
+from unittest import mock
 
+import albedo_pty
 import subproc
 from wait import Deadline
 
@@ -85,6 +87,23 @@ class Helper:
         self.process.wait(5)
         self.stdin.close()
         self.stdout.close()
+
+
+def test_bulk_reads_share_one_deadline_and_preserve_the_last_bytes() -> None:
+    chunk = b"x" * 1024
+    with (
+        mock.patch.object(albedo_pty, "os") as device,
+        mock.patch.object(albedo_pty, "select") as poll,
+        mock.patch.object(albedo_pty, "time") as clock,
+    ):
+        poll.select.return_value = ([3], [], [])
+        device.read.side_effect = [b"a", chunk, chunk, chunk, OSError()]
+        clock.monotonic.side_effect = [0, 0.0001, 0.0006, 1, 1.0001]
+        proc = mock.Mock()
+        assert albedo_pty.read_output(3, proc) == b"a"
+        clock.monotonic.assert_not_called()
+        assert albedo_pty.read_output(3, proc) == chunk * 2
+        assert albedo_pty.read_output(3, proc) == chunk
 
 
 def test_a_spec_without_credit_never_holds_output_back() -> None:
