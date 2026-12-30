@@ -11,13 +11,20 @@ class WorkItem(Record):
     notes: str
     status: str
     parent: int | None
-    session: str | None
+    sessions: list[str]
     run: str | None
     revision: int
     workspace: str  # where it was filed: this workspace or a linked one
 
 
 _STATE = HostSlot("work")
+
+
+def _session_id(value: object) -> str:
+    target = getattr(value, "id", value)
+    if not isinstance(target, str) or not target.strip():
+        raise TypeError("sessions expects session ids or agent handles")
+    return target.strip()
 
 
 class Work:
@@ -39,9 +46,13 @@ class Work:
         )
 
     async def update(self, id: int, *, revision: int, **changes: object) -> WorkItem:
-        allowed = {"title", "notes", "status", "session", "run"}
+        allowed = {"title", "notes", "status", "sessions", "run"}
         if unknown := changes.keys() - allowed:
             raise ValueError("unknown work fields: " + repr(unknown))
+        if "sessions" in changes:
+            value = changes["sessions"]
+            members = value if isinstance(value, (list, tuple)) else [value]
+            changes["sessions"] = [_session_id(member) for member in members]
         return WorkItem(
             await _STATE.dict_reply(
                 "work.update", {"id": id, "revision": revision, **changes}

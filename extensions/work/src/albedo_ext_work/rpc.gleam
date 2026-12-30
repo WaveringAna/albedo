@@ -5,6 +5,8 @@ import albedo_ext_work/service
 import albedo_sdk/rpc
 import albedo_sdk/storage
 import albedo_sdk/worktree.{type Origins}
+import albedo_wire
+import albedo_wire/common
 import albedo_wire/work as wire
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -143,21 +145,17 @@ fn dispatch(
           wire.work_item_status_to_string(current.status),
           decode.string,
         )
-        use session <- decode.optional_field(
-          "session",
-          current.session,
-          decode.optional(decode.string),
+        use sessions <- decode.optional_field(
+          "sessions",
+          current.sessions,
+          decode.list(common.id_decoder()),
         )
-        use run <- decode.optional_field(
-          "run",
-          current.run,
-          decode.optional(decode.string),
-        )
-        decode.success(#(revision, title, notes, status, session, run))
+        use run <- albedo_wire.patch_field("run", common.id_decoder())
+        decode.success(#(revision, title, notes, status, sessions, run))
       }
-      use #(revision, title, notes, status, session, run) <- result.try(parse(
+      use #(revision, title, notes, status, sessions, run) <- result.try(parse(
         args,
-        ["id", "revision", "title", "notes", "status", "session", "run"],
+        ["id", "revision", "title", "notes", "status", "sessions", "run"],
         decoder,
       ))
       use status <- result.try(
@@ -173,13 +171,11 @@ fn dispatch(
         origins,
         cwd,
         work.Item(
-          ..current,
+          ..work.assign(current, sessions, run),
           revision: revision,
           title: title,
           notes: notes,
           status: status,
-          session: session,
-          run: run,
         ),
       ))
       invalidate_item(invalidate, cwd, item)

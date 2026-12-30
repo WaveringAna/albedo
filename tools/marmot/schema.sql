@@ -745,6 +745,13 @@ CREATE TABLE work (
  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+CREATE TABLE work_sessions (
+ work_id INTEGER NOT NULL REFERENCES work(id),
+ session TEXT NOT NULL,
+ position INTEGER NOT NULL CHECK(position > 0),
+ PRIMARY KEY(work_id, position),
+ UNIQUE(session, work_id)
+);
 CREATE TABLE workspace_links (
   workspace TEXT PRIMARY KEY,
   grp INTEGER NOT NULL,
@@ -990,3 +997,9 @@ CREATE TRIGGER transcript_summary_insert AFTER INSERT ON transcript BEGIN UPDATE
 CREATE TRIGGER transcript_text_delete AFTER DELETE ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; DELETE FROM transcript_text_pending WHERE seq=OLD.seq; END;
 CREATE TRIGGER transcript_text_insert AFTER INSERT ON transcript BEGIN INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;
 CREATE TRIGGER transcript_text_update AFTER UPDATE OF payload ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;
+CREATE TRIGGER work_primary_changed
+AFTER UPDATE OF session ON work WHEN NEW.session IS NOT OLD.session
+BEGIN
+ DELETE FROM work_sessions
+ WHERE work_id=NEW.id AND (session=NEW.session OR NEW.session IS NULL);
+END;

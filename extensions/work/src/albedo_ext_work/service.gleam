@@ -170,26 +170,31 @@ fn patch_item(
     matched,
     wire.work_patch_decoder(),
   ))
-  use session <- result.try(patched_identity(fields.session_id, current.session))
-  use run <- result.try(patched_identity(fields.run_id, current.run))
+  let primary = work.primary(current)
+  use session <- result.try(patched_identity(fields.session_id, primary))
+  let sessions = case session {
+    _ if session == primary -> current.sessions
+    Some(id) -> [id]
+    None -> []
+  }
+  let assigned = work.assign(current, sessions, fields.run_id)
+  use _ <- result.try(identity(assigned.run))
   use changed <- result.try(
     work.update(
       daemon.storage,
       daemon.origins,
       workspace,
       work.Item(
-        ..current,
+        ..assigned,
         title: option.unwrap(fields.title, current.title),
         notes: option.unwrap(fields.notes, current.notes),
-        session:,
-        run:,
         status: option.unwrap(fields.status, current.status),
       ),
     )
     |> result.map_error(failure),
   )
   let target = case fields.notify_session_id {
-    Keep | Clear -> changed.session
+    Keep | Clear -> work.primary(changed)
     Set(id) -> Some(id)
   }
   Ok(api.reply(
@@ -251,7 +256,7 @@ fn delete_item(
     |> result.map_error(failure),
   )
   daemon.invalidate(item_urls(id, workspace), [], True)
-  let target = option.or(query.notify_session_id, deleted.session)
+  let target = option.or(query.notify_session_id, work.primary(deleted))
   Ok(api.deletion(int.to_string(id), notify(daemon, target, deleted, "removed")))
 }
 
@@ -276,7 +281,7 @@ fn value(item: work.Item) -> wire.WorkItem {
     title: item.title,
     notes: item.notes,
     parent_id: option.map(item.parent, int.to_string),
-    session_id: item.session,
+    session_id: work.primary(item),
     run_id: item.run,
     status: item.status,
     revision: int.to_string(item.revision),

@@ -411,7 +411,7 @@ Webhooks belong to this session. await webhooks.list(), webhooks.create(name, se
 ## work
 
 ```text
-Humans and agents share this revision-checked work ledger; every call is async. await work.list(after=0, limit=50), work.get(id), work.create(title, notes="", parent=None), work.update(id, revision=, title=, notes=, status=), and work.delete(id, revision=) return item records: item.id and item["id"] both work, and so do revision, status, title, notes, and parent. Status is open, active, blocked, done, or cancelled. Pass the revision you last read; a stale one raises WorkError, so get the item again. Keep execution status separate from work status. People manage the same ledger with /work, and their changes reach you as notes.
+Humans and agents share this revision-checked work ledger; every call is async. await work.list(after=0, limit=50), work.get(id), work.create(title, notes="", parent=None), work.update(id, revision=, title=, notes=, status=, sessions=), and work.delete(id, revision=) return item records: item.id and item["id"] both work, and so do revision, status, title, notes, parent, and sessions. Pass one session id or agent handle or a list of them in sessions. This replaces the group. Omit sessions to keep the group or pass [] to unassign everyone. Deleting a session deletes the item only if it was the sole assignee. Status is open, active, blocked, done, or cancelled. Pass the revision you last read; a stale one raises WorkError, so get the item again. Keep execution status separate from work status. People can edit the ledger with /work. The session they edit from gets a note.
 ```
 
 ## worktrees

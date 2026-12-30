@@ -8,7 +8,6 @@ import sqlight
 ///   src/albedo_ext_work/ledger/sql/active.sql
 ///   src/albedo_ext_work/ledger/sql/active_in_workspace.sql
 ///   src/albedo_ext_work/ledger/sql/create_assigned.sql
-///   src/albedo_ext_work/ledger/sql/delete_item_at_revision.sql
 ///   src/albedo_ext_work/ledger/sql/find.sql
 ///   src/albedo_ext_work/ledger/sql/list.sql
 ///   src/albedo_ext_work/ledger/sql/list_in_workspace.sql
@@ -82,6 +81,19 @@ pub fn active_in_workspace(
   )
 }
 
+/// Generated from src/albedo_ext_work/ledger/sql/add_links.sql
+pub fn add_links(
+  db db: sqlight.Connection,
+  id id: Int,
+  sessions sessions: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "INSERT INTO work_sessions(work_id,session,position) SELECT @id, value, key+1 FROM json_each(@sessions)",
+    on: db,
+    with: [sqlight.int(id), sqlight.text(sessions)],
+  )
+}
+
 /// Generated from src/albedo_ext_work/ledger/sql/child_exists.sql
 pub fn child_exists(
   db db: sqlight.Connection,
@@ -126,12 +138,12 @@ pub fn delete_item_at_revision(
   workspace workspace: String,
   id id: Int,
   revision revision: Int,
-) -> Result(List(ItemRow), String) {
+) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "DELETE FROM work WHERE cwd=@workspace AND id=@id AND revision=@revision RETURNING id,title,notes,status,parent,session,run,revision,cwd,created_at,updated_at",
+    "DELETE FROM work WHERE cwd=@workspace AND id=@id AND revision=@revision RETURNING id",
     on: db,
     with: [sqlight.text(workspace), sqlight.int(id), sqlight.int(revision)],
-    expecting: item_row_decoder(),
+    expecting: decode.field(0, decode.int, decode.success),
   )
 }
 
@@ -143,6 +155,18 @@ pub fn delete_session_items(
   albedo_sqlite.run("DELETE FROM work WHERE session=@session", on: db, with: [
     sqlight.text(session),
   ])
+}
+
+/// Generated from src/albedo_ext_work/ledger/sql/delete_session_links.sql
+pub fn delete_session_links(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "DELETE FROM work_sessions WHERE session=@session",
+    on: db,
+    with: [sqlight.text(session)],
+  )
 }
 
 /// Generated from src/albedo_ext_work/ledger/sql/find.sql
@@ -172,12 +196,12 @@ pub fn find_work_table(db db: sqlight.Connection) -> Result(List(Int), String) {
 /// Generated from src/albedo_ext_work/ledger/sql/forget_session.sql
 pub fn forget_session(
   db db: sqlight.Connection,
-  session session: String,
+  session session: Option(String),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE work SET parent=NULL,revision=revision+1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE parent IN (SELECT id FROM work WHERE session=@session) AND session IS NOT @session",
+    "WITH gone AS MATERIALIZED ( SELECT id FROM work WHERE session=@session AND NOT EXISTS (SELECT 1 FROM work_sessions WHERE work_id=work.id) ) UPDATE work SET parent=CASE WHEN parent IN gone THEN NULL ELSE parent END, session=CASE WHEN session=@session THEN ( SELECT session FROM work_sessions WHERE work_id=work.id ORDER BY position LIMIT 1 ) ELSE session END, run=CASE WHEN session=@session THEN NULL ELSE run END, revision=revision+1, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE (parent IN gone OR session=@session OR id IN (SELECT work_id FROM work_sessions WHERE session=@session)) AND id NOT IN gone",
     on: db,
-    with: [sqlight.text(session)],
+    with: [sqlight.nullable(sqlight.text, session)],
   )
 }
 
@@ -186,9 +210,31 @@ pub fn initialise_schema(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo_ext_work/ledger/sql/initialise_schema.sql",
-      "CREATE TABLE IF NOT EXISTS work (\n id INTEGER PRIMARY KEY AUTOINCREMENT,\n title TEXT NOT NULL CHECK(length(trim(title)) > 0),\n notes TEXT NOT NULL DEFAULT '',\n status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','active','blocked','done','cancelled')),\n parent INTEGER REFERENCES work(id),\n session TEXT,\n run TEXT CHECK(run IS NULL OR session IS NOT NULL),\n cwd TEXT NOT NULL DEFAULT '__albedo_legacy__',\n revision INTEGER NOT NULL DEFAULT 1,\n created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\n updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n);\nCREATE INDEX IF NOT EXISTS work_parent ON work(parent);\nCREATE INDEX IF NOT EXISTS work_session ON work(session);",
+      "CREATE TABLE IF NOT EXISTS work (\n id INTEGER PRIMARY KEY AUTOINCREMENT,\n title TEXT NOT NULL CHECK(length(trim(title)) > 0),\n notes TEXT NOT NULL DEFAULT '',\n status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','active','blocked','done','cancelled')),\n parent INTEGER REFERENCES work(id),\n session TEXT,\n run TEXT CHECK(run IS NULL OR session IS NOT NULL),\n cwd TEXT NOT NULL DEFAULT '__albedo_legacy__',\n revision INTEGER NOT NULL DEFAULT 1,\n created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),\n updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n);\nCREATE INDEX IF NOT EXISTS work_parent ON work(parent);\nCREATE INDEX IF NOT EXISTS work_session ON work(session);\n\nCREATE TABLE IF NOT EXISTS work_sessions (\n work_id INTEGER NOT NULL REFERENCES work(id),\n session TEXT NOT NULL,\n position INTEGER NOT NULL CHECK(position > 0),\n PRIMARY KEY(work_id, position),\n UNIQUE(session, work_id)\n);\n\n-- older writers only update work.session\nCREATE TRIGGER IF NOT EXISTS work_primary_changed\nAFTER UPDATE OF session ON work WHEN NEW.session IS NOT OLD.session\nBEGIN\n DELETE FROM work_sessions\n WHERE work_id=NEW.id AND (session=NEW.session OR NEW.session IS NULL);\nEND;",
     ),
     on: db,
+  )
+}
+
+/// Generated from src/albedo_ext_work/ledger/sql/links_for_items.sql
+pub type LinksForItemsRow {
+  LinksForItemsRow(work_id: Int, session: String)
+}
+
+/// Generated from src/albedo_ext_work/ledger/sql/links_for_items.sql
+pub fn links_for_items(
+  db db: sqlight.Connection,
+  ids ids: String,
+) -> Result(List(LinksForItemsRow), String) {
+  albedo_sqlite.rows(
+    "SELECT work_id, session FROM work_sessions WHERE work_id IN (SELECT value FROM json_each(@ids)) ORDER BY work_id, position",
+    on: db,
+    with: [sqlight.text(ids)],
+    expecting: {
+      use work_id <- decode.field(0, decode.int)
+      use session <- decode.field(1, decode.string)
+      decode.success(LinksForItemsRow(work_id:, session:))
+    },
   )
 }
 
@@ -219,6 +265,18 @@ pub fn list_in_workspace(
     on: db,
     with: [sqlight.text(workspace), sqlight.int(after), sqlight.int(limit)],
     expecting: item_row_decoder(),
+  )
+}
+
+/// Generated from src/albedo_ext_work/ledger/sql/remove_links.sql
+pub fn remove_links(
+  db db: sqlight.Connection,
+  id id: Int,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "DELETE FROM work_sessions WHERE work_id=@id",
+    on: db,
+    with: [sqlight.int(id)],
   )
 }
 

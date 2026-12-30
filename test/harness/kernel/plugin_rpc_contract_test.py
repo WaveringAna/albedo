@@ -23,11 +23,44 @@ import albedo_spare
 import hypothesis_profiles
 import subproc
 from albedo_api import HostError, PythonApi, Record
-from albedo_plugins import artifacts, cua, files, mail, paperclips, remote, webhooks
+from albedo_plugins import (
+    artifacts,
+    cua,
+    files,
+    mail,
+    paperclips,
+    remote,
+    webhooks,
+    work,
+)
 
 
 def api(host: Any) -> PythonApi:
     return cast("PythonApi", SimpleNamespace(host=host))
+
+
+def test_work_session_assignments() -> None:
+    host = AsyncMock(return_value={})
+    agent = SimpleNamespace(id="second")
+    with patch.object(work._STATE, "host", None):
+        ledger = cast("work.Work", work.setup(api(host))["work"])
+        with pytest.raises(TypeError):
+            asyncio.run(ledger.update(1, revision=2, sessions=[agent, None]))
+        host.assert_not_awaited()
+        for value, ids in [
+            ("first", ["first"]),
+            (agent, ["second"]),
+            (["first", agent], ["first", "second"]),
+            ([], []),
+        ]:
+            asyncio.run(ledger.update(1, revision=2, sessions=value))
+            host.assert_awaited_with(
+                "work.update", {"id": 1, "revision": 2, "sessions": ids}
+            )
+        asyncio.run(ledger.update(1, revision=2, status="done"))
+        host.assert_awaited_with(
+            "work.update", {"id": 1, "revision": 2, "status": "done"}
+        )
 
 
 @given(message=st.text())

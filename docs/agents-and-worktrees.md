@@ -96,7 +96,7 @@ and branch conversations:
 - **Work ledger (`/work`).** A task list shared by you and every agent in the
   workspace tracks items with the statuses `open`, `active`, `blocked`, `done`,
   and `cancelled`. Edit it with `/work`, or ask an agent to track tasks there.
-  Agents receive notices about your changes.
+  The session you edit from receives a note about the change.
 - **Schedules (`/schedule`).** Run a prompt once (`add in:300 ...`), repeatedly
   (`add every:3600 ...`), or as an idle heartbeat (`heartbeat every:1800 ...`),
   with intervals from 60 to 31,536,000 seconds. Heartbeats skip an agent that is

@@ -5,7 +5,7 @@
 //// sub-items deleted; deleting a session that drops items assigned to
 //// another session or leaves them under a vanished parent; and two edits at
 //// one revision that both win. Generated operation sequences over two
-//// workspaces and two sessions, with ids that are reused, missing, and
+//// workspaces and three sessions, with ids that are reused, missing, and
 //// foreign, run against the ledger on an in-memory store and against a
 //// dict, which must agree after every step.
 
@@ -14,10 +14,13 @@ import albedo/support/store_fixture
 import albedo/workspace/worktree
 import albedo_ext_work/generated/sql/ledger_sql
 import albedo_ext_work/ledger as work
+import albedo_ext_work/rpc
 import albedo_property
 import albedo_sdk/storage
 import albedo_sdk/store
+import albedo_wire.{Keep}
 import gleam/dict.{type Dict}
+import gleam/dynamic
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -26,11 +29,11 @@ import qcheck.{type Generator}
 
 const workspaces = ["/a", "/b"]
 
-const sessions = ["s1", "s2"]
+const sessions = ["s1", "s2", "s3"]
 
 type Op {
   Create(workspace: Int, parent: Option(Int), session: Option(Int))
-  Edit(workspace: Int, item: Int, stale: Bool)
+  Edit(workspace: Int, item: Int, stale: Bool, group: List(String))
   Delete(workspace: Int, item: Int, stale: Bool)
   Get(workspace: Int, item: Int)
   ForgetSession(session: Int)
@@ -40,7 +43,7 @@ type Entry {
   Entry(
     workspace: String,
     parent: Option(Int),
-    session: Option(String),
+    sessions: List(String),
     revision: Int,
     title: String,
   )
@@ -59,11 +62,16 @@ fn op() -> Generator(Op) {
     qcheck.from_weighted_generators(#(1, qcheck.return(None)), [
       #(3, qcheck.map(qcheck.bounded_int(0, 1), Some)),
     ])
+  let group =
+    qcheck.generic_list(
+      qcheck.map(qcheck.bounded_int(0, 2), at(sessions, _)),
+      qcheck.bounded_int(0, 5),
+    )
   qcheck.from_weighted_generators(#(4, qcheck.map3(ws, parent, owner, Create)), [
-    #(3, qcheck.map3(ws, item, qcheck.bool(), Edit)),
+    #(4, qcheck.map4(ws, item, qcheck.bool(), group, Edit)),
     #(2, qcheck.map3(ws, item, qcheck.bool(), Delete)),
     #(1, qcheck.map2(ws, item, Get)),
-    #(2, qcheck.map(qcheck.bounded_int(0, 1), ForgetSession)),
+    #(2, qcheck.map(qcheck.bounded_int(0, 2), ForgetSession)),
   ])
 }
 
@@ -89,7 +97,8 @@ fn apply(
   case op {
     Create(w, parent, session) ->
       create_step(scope, model, step, w, parent, session)
-    Edit(w, id, stale) -> edit_step(scope, model, step, w, id, stale)
+    Edit(w, id, stale, group) ->
+      edit_step(scope, model, step, w, id, stale, group)
     Delete(w, id, stale) -> delete_step(scope, model, w, id, stale)
     Get(w, id) -> {
       let workspace = at(workspaces, w)
@@ -146,6 +155,7 @@ fn edit_step(
   w: Int,
   id: Int,
   stale: Bool,
+  group: List(String),
 ) -> Dict(Int, Entry) {
   let workspace = at(workspaces, w)
   case dict.get(model, id), visible(model, workspace, id) {
@@ -162,7 +172,7 @@ fn edit_step(
           scope,
           worktree.origins(),
           workspace,
-          work.Item(..current, title:, revision:),
+          work.Item(..work.assign(current, group, Keep), title:, revision:),
         )
       case stale {
         True -> {
@@ -174,7 +184,12 @@ fn edit_step(
           dict.insert(
             model,
             id,
-            Entry(..entry, revision: entry.revision + 1, title:),
+            Entry(
+              ..entry,
+              revision: entry.revision + 1,
+              title:,
+              sessions: list.unique(group),
+            ),
           )
         }
       }
@@ -231,21 +246,26 @@ fn forget_session_step(
 ) -> Dict(Int, Entry) {
   let session = at(sessions, s)
   let assert Ok(Nil) = store.query(ledger, work.forget_session(_, session))
-  // The session's own items go; items of others keep living, freed of
-  // a parent that went.
   let gone =
-    dict.filter(model, fn(_, entry) { entry.session == Some(session) })
+    dict.filter(model, fn(_, entry) { entry.sessions == [session] })
     |> dict.keys
   model
   |> dict.drop(gone)
   |> dict.map_values(fn(_, entry) {
-    case entry.parent {
-      Some(parent) ->
-        case list.contains(gone, parent) {
-          True -> Entry(..entry, parent: None, revision: entry.revision + 1)
-          False -> entry
-        }
-      None -> entry
+    let parent = case list.contains(gone, option.unwrap(entry.parent, 0)) {
+      True -> None
+      False -> entry.parent
+    }
+    let remaining = list.filter(entry.sessions, fn(id) { id != session })
+    case parent == entry.parent && remaining == entry.sessions {
+      True -> entry
+      False ->
+        Entry(
+          ..entry,
+          parent:,
+          sessions: remaining,
+          revision: entry.revision + 1,
+        )
     }
   })
 }
@@ -265,7 +285,7 @@ fn created(
     Entry(
       workspace,
       parent,
-      session,
+      option.values([session]),
       item.revision,
       "item " <> int.to_string(step),
     ),
@@ -280,7 +300,13 @@ fn check(scope: storage.Storage, model: Dict(Int, Entry)) -> Nil {
       list.map(items, fn(item) {
         #(
           item.id,
-          Entry(workspace, item.parent, item.session, item.revision, item.title),
+          Entry(
+            workspace,
+            item.parent,
+            item.sessions,
+            item.revision,
+            item.title,
+          ),
         )
       })
     let expected =
@@ -291,12 +317,17 @@ fn check(scope: storage.Storage, model: Dict(Int, Entry)) -> Nil {
   })
 }
 
-pub fn the_ledger_matches_a_model_across_workspaces_and_sessions_test() -> Nil {
-  let generator = qcheck.generic_list(op(), qcheck.bounded_int(0, 40))
-  use ops <- albedo_property.run(150, generator)
+fn fixture() -> #(store.Store, storage.Storage) {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
   let scope = storage.new(ledger, "work", work.tables)
   let assert Ok(_) = storage.query(scope, ledger_sql.initialise_schema)
+  #(ledger, scope)
+}
+
+pub fn the_ledger_matches_a_model_across_workspaces_and_sessions_test() -> Nil {
+  let generator = qcheck.generic_list(op(), qcheck.bounded_int(0, 40))
+  use ops <- albedo_property.run(150, generator)
+  let #(ledger, scope) = fixture()
   let _ =
     list.index_fold(ops, dict.new(), fn(model, op, step) {
       let model = apply(scope, ledger, model, op, step)
@@ -309,9 +340,7 @@ pub fn the_ledger_matches_a_model_across_workspaces_and_sessions_test() -> Nil {
 /// Two writes at one revision force the race a sequence cannot: exactly one
 /// wins.
 pub fn only_one_concurrent_edit_wins_test() -> Nil {
-  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
-  let scope = storage.new(ledger, "work", work.tables)
-  let assert Ok(_) = storage.query(scope, ledger_sql.initialise_schema)
+  let #(ledger, scope) = fixture()
   let assert Ok(item) =
     work.create(scope, worktree.origins(), "/cwd", "original", "", None)
   let reply = process.new_subject()
@@ -342,9 +371,7 @@ fn must(holds: Bool) -> Nil {
 /// Deleting a session keeps the items assigned to another session, freed
 /// from a parent that went with it.
 pub fn forgetting_a_session_keeps_another_sessions_child_test() -> Nil {
-  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
-  let scope = storage.new(ledger, "work", work.tables)
-  let assert Ok(_) = storage.query(scope, ledger_sql.initialise_schema)
+  let #(ledger, scope) = fixture()
   let origins = worktree.origins()
   let assert Ok(parent) =
     work.create_assigned(
@@ -365,12 +392,50 @@ pub fn forgetting_a_session_keeps_another_sessions_child_test() -> Nil {
       "child",
       "",
       Some(parent.id),
-      Some("s2"),
-      None,
+      Some("s1"),
+      Some("run"),
     )
+  let args =
+    dynamic.properties([
+      #(dynamic.string("id"), dynamic.int(child.id)),
+      #(dynamic.string("revision"), dynamic.int(child.revision)),
+      #(
+        dynamic.string("sessions"),
+        dynamic.list(list.map(["s2", "s1", "s2"], dynamic.string)),
+      ),
+    ])
+  let assert Ok(_) = rpc.handle(scope, origins, "/a", "work.update", args)
+  let assert Ok(group) = work.get(scope, origins, "/a", child.id)
+  assert group.sessions == ["s1", "s2"]
+  assert group.run == Some("run")
+  assert work.assign(group, ["s2"], Keep).run == None
   let assert Ok(Nil) = store.query(ledger, work.forget_session(_, "s1"))
   let assert Ok([kept]) = work.list(scope, origins, "/a", 0, 200)
   assert kept.id == child.id
   assert kept.parent == None
+  assert kept.sessions == ["s2"]
+  assert kept.run == None
+  assert kept.revision == group.revision + 1
+  let assert Ok(Nil) = store.query(ledger, work.forget_session(_, "s2"))
+  assert work.get(scope, origins, "/a", child.id) == Error(work.NotFound)
+  assert store.close(ledger) == Ok(Nil)
+}
+
+pub fn failed_link_insert_rolls_back_the_whole_reassignment_test() -> Nil {
+  let #(ledger, scope) = fixture()
+  let origins = worktree.origins()
+  let assert Ok(item) = work.create(scope, origins, "/a", "item", "", None)
+  let assert Ok(group) =
+    work.update(scope, origins, "/a", work.assign(item, sessions, Keep))
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "CREATE TRIGGER fail_link BEFORE INSERT ON work_sessions BEGIN SELECT RAISE(FAIL, 'link failed'); END",
+      [],
+    )
+  let replacement = work.assign(group, ["s2", "s3"], Keep)
+  let assert Error(work.Storage(_)) =
+    work.update(scope, origins, "/a", replacement)
+  assert work.get(scope, origins, "/a", item.id) == Ok(group)
   assert store.close(ledger) == Ok(Nil)
 }

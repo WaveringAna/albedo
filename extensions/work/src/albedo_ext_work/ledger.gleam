@@ -3,8 +3,10 @@ import albedo_sdk/links
 import albedo_sdk/storage
 import albedo_sdk/worktree.{type Origins}
 import albedo_sqlite
+import albedo_wire.{type Patch, Keep, Set}
 import albedo_wire/work as wire
 import gleam/bool
+import gleam/dict
 import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -19,7 +21,7 @@ pub type Item {
     notes: String,
     status: wire.WorkItemStatus,
     parent: Option(Int),
-    session: Option(String),
+    sessions: List(String),
     run: Option(String),
     revision: Int,
     /// Where the item was filed: this workspace, or one linked with it.
@@ -36,7 +38,28 @@ pub type Error {
   Storage(String)
 }
 
-fn item_from_row(row: ledger_sql.ItemRow) -> Result(Item, String) {
+/// the http api and the stored run each have room for one session
+pub fn primary(item: Item) -> Option(String) {
+  option.from_result(list.first(item.sessions))
+}
+
+pub fn assign(item: Item, sessions: List(String), run: Patch(String)) -> Item {
+  let #(sessions, run) = case run, item.run, item.sessions {
+    Set(id), _, _ -> #(sessions, Some(id))
+    Keep, Some(_), [owner, ..] ->
+      case list.contains(sessions, owner) {
+        True -> #([owner, ..sessions], item.run)
+        False -> #(sessions, None)
+      }
+    _, _, _ -> #(sessions, None)
+  }
+  Item(..item, sessions: list.unique(sessions), run:)
+}
+
+fn item_from_row(
+  row: ledger_sql.ItemRow,
+  others: List(String),
+) -> Result(Item, String) {
   use status <- result.try(
     wire.work_item_status_from_string(row.status)
     |> result.replace_error("invalid stored status"),
@@ -47,13 +70,30 @@ fn item_from_row(row: ledger_sql.ItemRow) -> Result(Item, String) {
     row.notes,
     status,
     row.parent,
-    row.session,
+    case row.session {
+      Some(session) -> [session, ..others]
+      None -> []
+    },
     row.run,
     row.revision,
     row.cwd,
     row.created_at,
     row.updated_at,
   ))
+}
+
+fn items_from_rows(
+  db: sqlight.Connection,
+  rows: List(ledger_sql.ItemRow),
+) -> Result(List(Item), String) {
+  use <- bool.guard(rows == [], Ok([]))
+  let ids = json.array(rows, fn(row) { json.int(row.id) }) |> json.to_string
+  use links <- result.try(ledger_sql.links_for_items(db:, ids:))
+  let groups = list.reverse(links) |> list.group(fn(link) { link.work_id })
+  list.try_map(rows, fn(row) {
+    let others = dict.get(groups, row.id) |> result.unwrap([])
+    item_from_row(row, list.map(others, fn(link) { link.session }))
+  })
 }
 
 const legacy_cwd = "__albedo_legacy__"
@@ -85,8 +125,8 @@ fn valid_cwd(cwd: String) -> Result(Nil, Error) {
   Ok(Nil)
 }
 
-fn encode_workspaces(workspaces: List(String)) -> String {
-  json.array(workspaces, json.string) |> json.to_string
+fn encode_ids(ids: List(String)) -> String {
+  json.array(ids, json.string) |> json.to_string
 }
 
 fn find(
@@ -97,10 +137,10 @@ fn find(
 ) -> Result(List(Item), Error) {
   ledger_sql.find(
     db: db,
-    workspaces: encode_workspaces(links.members(db, origins, cwd)),
+    workspaces: encode_ids(links.members(db, origins, cwd)),
     id: id,
   )
-  |> result.try(list.try_map(_, item_from_row))
+  |> result.try(items_from_rows(db, _))
   |> result.map_error(Storage)
 }
 
@@ -121,14 +161,9 @@ pub fn list(
           [workspace] ->
             ledger_sql.list_in_workspace(db:, workspace:, after:, limit:)
           group ->
-            ledger_sql.list(
-              db:,
-              workspaces: encode_workspaces(group),
-              after:,
-              limit:,
-            )
+            ledger_sql.list(db:, workspaces: encode_ids(group), after:, limit:)
         }
-        |> result.try(list.try_map(_, item_from_row))
+        |> result.try(items_from_rows(db, _))
         |> result.map_error(Storage)
       })
   }
@@ -185,7 +220,7 @@ pub fn create_assigned(
       session: session,
       run: run,
     )
-    |> result.try(list.try_map(_, item_from_row))
+    |> result.try(list.try_map(_, item_from_row(_, [])))
     |> result.map_error(Storage)
   })
   |> albedo_sqlite.first(missing: NotFound)
@@ -198,31 +233,51 @@ pub fn update(
   item: Item,
 ) -> Result(Item, Error) {
   use _ <- result.try(valid_cwd(cwd))
-  use _ <- result.try(validate(item.title, item.notes, item.session, item.run))
+  use _ <- result.try(validate(item.title, item.notes, primary(item), item.run))
   storage.query(store, fn(db) {
-    use existing <- result.try(find(db, origins, cwd, item.id))
-    case existing {
-      [] -> Error(NotFound)
-      [current, ..] if current.parent != item.parent ->
-        Error(Invalid("parent cannot change"))
-      [current, ..] -> {
-        ledger_sql.update(
-          db: db,
-          title: item.title,
-          notes: item.notes,
-          status: wire.work_item_status_to_string(item.status),
-          session: item.session,
-          run: item.run,
-          workspace: current.workspace,
-          id: item.id,
-          revision: item.revision,
-        )
-        |> result.try(list.try_map(_, item_from_row))
-        |> result.map_error(Storage)
-        |> albedo_sqlite.first(missing: Conflict)
-      }
-    }
+    use <- storage.transaction_with(db, Storage)
+    use current <- result.try(
+      find(db, origins, cwd, item.id) |> albedo_sqlite.first(missing: NotFound),
+    )
+    use <- bool.guard(current.revision != item.revision, Error(Conflict))
+    use <- bool.guard(
+      current.parent != item.parent,
+      Error(Invalid("parent cannot change")),
+    )
+    use row <- result.try(
+      ledger_sql.update(
+        db:,
+        title: item.title,
+        notes: item.notes,
+        status: wire.work_item_status_to_string(item.status),
+        session: primary(item),
+        run: item.run,
+        workspace: current.workspace,
+        id: item.id,
+        revision: item.revision,
+      )
+      |> result.map_error(Storage)
+      |> albedo_sqlite.first(missing: Conflict),
+    )
+    let others = list.drop(item.sessions, 1)
+    use _ <- result.try(case current.sessions == item.sessions {
+      True -> Ok(Nil)
+      False -> replace_links(db, item.id, others) |> result.map_error(Storage)
+    })
+    item_from_row(row, others) |> result.map_error(Storage)
   })
+}
+
+fn replace_links(
+  db: sqlight.Connection,
+  id: Int,
+  others: List(String),
+) -> Result(Nil, String) {
+  use _ <- result.try(ledger_sql.remove_links(db:, id:))
+  case others {
+    [] -> Ok(Nil)
+    _ -> ledger_sql.add_links(db:, id:, sessions: encode_ids(others))
+  }
 }
 
 /// Remove one item at the revision the caller last saw. An item with children
@@ -236,6 +291,7 @@ pub fn delete(
 ) -> Result(Item, Error) {
   use _ <- result.try(valid_cwd(cwd))
   storage.query(store, fn(db) {
+    use <- storage.transaction_with(db, Storage)
     use existing <- result.try(find(db, origins, cwd, id))
     use children <- result.try(
       ledger_sql.child_exists(db:, id:)
@@ -245,16 +301,20 @@ pub fn delete(
       [], _ -> Error(NotFound)
       _, [_, ..] -> Error(Invalid("remove its sub-items first"))
       [current, ..], [] if current.revision != revision -> Error(Conflict)
-      [current, ..], [] ->
+      [current, ..], [] -> {
+        use _ <- result.try(
+          ledger_sql.remove_links(db:, id:) |> result.map_error(Storage),
+        )
         ledger_sql.delete_item_at_revision(
           db: db,
           workspace: current.workspace,
           id: id,
           revision: revision,
         )
-        |> result.try(list.try_map(_, item_from_row))
         |> result.map_error(Storage)
         |> albedo_sqlite.first(missing: Conflict)
+        |> result.replace(current)
+      }
     }
   })
 }
@@ -286,18 +346,16 @@ pub fn to_json(item: Item) -> json.Json {
     #("notes", json.string(item.notes)),
     #("status", wire.encode_work_item_status(item.status)),
     #("parent", json.nullable(item.parent, json.int)),
-    #("session", json.nullable(item.session, json.string)),
+    #("sessions", json.array(item.sessions, json.string)),
     #("run", json.nullable(item.run, json.string)),
     #("revision", json.int(item.revision)),
     #("workspace", json.string(item.workspace)),
   ])
 }
 
-/// The table work keeps: every work item.
-pub const tables = ["work"]
+pub const tables = ["work", "work_sessions"]
 
-/// Removes the session's items inside the deletion transaction. Children
-/// assigned elsewhere or unassigned remain in their workspace as root items.
+/// promote the next owner first or delete_session_items will drop shared work
 pub fn forget_session(
   db: sqlight.Connection,
   session: String,
@@ -306,7 +364,8 @@ pub fn forget_session(
   case tables {
     [] -> Ok(Nil)
     _ -> {
-      use _ <- result.try(ledger_sql.forget_session(db: db, session: session))
+      use _ <- result.try(ledger_sql.forget_session(db:, session: Some(session)))
+      use _ <- result.try(ledger_sql.delete_session_links(db:, session:))
       ledger_sql.delete_session_items(db: db, session: session)
     }
   }
@@ -322,9 +381,9 @@ pub fn active(
   storage.snapshot(store, fn(db) {
     case links.members(db, origins, cwd) {
       [workspace] -> ledger_sql.active_in_workspace(db:, workspace:)
-      group -> ledger_sql.active(db:, workspaces: encode_workspaces(group))
+      group -> ledger_sql.active(db:, workspaces: encode_ids(group))
     }
-    |> result.try(list.try_map(_, item_from_row))
+    |> result.try(items_from_rows(db, _))
     |> result.map_error(Storage)
   })
 }

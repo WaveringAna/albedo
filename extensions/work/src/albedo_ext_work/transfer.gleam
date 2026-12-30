@@ -8,12 +8,16 @@ pub fn adapter() -> transfer.Adapter {
   transfer.Adapter(
     ..transfer.declare(
       "work",
-      [Table("work", 1, transfer_sql.workspace_scope)],
+      [
+        Table("work", 1, transfer_sql.workspace_scope),
+        Table("work_sessions", 1, transfer_sql.work_sessions_scope),
+      ],
       [],
     ),
     shifts: [
       Shift("work", "id", RowId("work")),
       Shift("work", "parent", RowId("work")),
+      Shift("work_sessions", "work_id", RowId("work")),
     ],
     workspaces: [#("work", "cwd")],
   )

@@ -45,6 +45,7 @@ import albedo_sdk/store
 import albedo_sdk/tool
 import albedo_sdk/transcript_codec
 import albedo_sdk/transfer
+import albedo_wire.{Set}
 import albedo_wire/paperclips as wire
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
@@ -361,7 +362,7 @@ pub fn work_items_keep_their_parent_in_the_destination_test() -> Nil {
       "",
       None,
     )
-  let assert Ok(_) =
+  let assert Ok(child) =
     work.create(
       work_storage(source),
       worktree.origins(),
@@ -370,11 +371,21 @@ pub fn work_items_keep_their_parent_in_the_destination_test() -> Nil {
       "",
       Some(parent.id),
     )
-  carry(source, target, [work_transfer.adapter()], ["work"])
+  let sessions = ["moved", "elsewhere", "another"]
+  let assert Ok(_) =
+    work.update(
+      work_storage(source),
+      worktree.origins(),
+      source_workspace,
+      work.assign(child, sessions, Set("run")),
+    )
+  carry(source, target, [work_transfer.adapter()], work.tables)
 
   let target = work_storage(target)
   let assert Ok(child) = work.get(target, worktree.origins(), destination, 52)
   child.title |> should.equal("child")
+  child.sessions |> should.equal(sessions)
+  child.run |> should.equal(Some("run"))
   child.parent |> should.equal(Some(51))
   child.workspace |> should.equal(destination)
   let assert Ok(parent) = work.get(target, worktree.origins(), destination, 51)
