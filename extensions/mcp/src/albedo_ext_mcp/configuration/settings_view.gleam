@@ -100,6 +100,30 @@ pub fn server(raw: Dynamic, secret: Dynamic) -> Result(Dynamic, Error) {
   )
 }
 
+/// OpenAPI caps `scope` and `step_up` on McpServerAuth at 4096 characters.
+/// Bound the redacted display values so verbose OAuth providers (e.g.
+/// Cloudflare's 250+ scopes) cannot make GET /api/settings/mcp fail with 503.
+const max_auth_scope_length = 4096
+
+fn bounded_text(record: Dynamic, key: String, max_length: Int) -> Dynamic {
+  case decode.run(record, decode.at([key], decode.string)) {
+    Ok(value) ->
+      case string.length(value) <= max_length {
+        True -> dynamic.string(value)
+        False -> {
+          let clipped = string.slice(value, 0, max_length)
+          let trimmed = case string.split(clipped, " ") |> list.reverse {
+            [_, ..rest] if rest != [] ->
+              rest |> list.reverse |> string.join(" ")
+            _ -> clipped
+          }
+          dynamic.string(trimmed)
+        }
+      }
+    Error(_) -> view.null()
+  }
+}
+
 /// A server's OAuth sign-in as clients show it: `none` until the server asks
 /// for one, then `needs_sign_in`, `signed_in` or `signed_out`. A signed-in
 /// server that asked for a wider scope also names it in `step_up`, and a
@@ -156,8 +180,8 @@ fn auth_view(secret: Dict(String, Dynamic)) -> Dynamic {
           _ -> view.null()
         }),
         #("expires_at", expires),
-        #("scope", text(record, "scope")),
-        #("step_up", text(record, "stepUp")),
+        #("scope", bounded_text(record, "scope", max_auth_scope_length)),
+        #("step_up", bounded_text(record, "stepUp", max_auth_scope_length)),
         #("reason", text(record, "reason")),
         #("client", client),
         #("client_issuer", client_issuer),
