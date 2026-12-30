@@ -819,8 +819,12 @@ class Builder:
         # recording and exporting all read or replace it, so one run at a
         # time owns it from staging until its tests finish.
         (plan.project.dir / "build").mkdir(exist_ok=True)
-        with (plan.project.dir / "build" / ".packages.lock").open("w") as lock:
+        with (
+            (plan.project.dir / "build" / ".packages.lock").open("w") as lock,
+            tempfile.TemporaryDirectory(prefix="albedo-package-") as home,
+        ):
             fcntl.flock(lock, fcntl.LOCK_EX)
+            env["ALBEDO_HOME"] = home
             return self.locked_attempt(plan, wanted, env, log)
 
     def locked_attempt(

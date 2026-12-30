@@ -442,6 +442,10 @@ Pass `-count=1` when running Go end-to-end tests directly to prevent cached
 results. Keep live-provider, PTY and benchmark experiments in
 [test/manual](../test/manual/README.md).
 
+[The package runner](../test/packages.py) gives each package its own temporary
+`ALBEDO_HOME`. Tests that read settings or take the settings lock leave the
+caller's home alone. The runner removes each home when the package finishes.
+
 CI splits this work across four workflows that run side by side on pushes and
 pull requests. Spindle cannot order workflows or pass files between them, and
 keeps each workflow file's caches apart, so each workflow runs its steps one
