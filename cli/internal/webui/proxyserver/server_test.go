@@ -484,6 +484,9 @@ func TestProxyRefusesBadCodedBodies(t *testing.T) {
 // A coded body is held to codedLimit decoded even when plain bodies have no
 // limit.
 func TestProxyBoundsCodedBodiesWithoutALimit(t *testing.T) {
+	usual := codedLimit
+	t.Cleanup(func() { codedLimit = usual })
+	codedLimit = 1 << 20
 	var out bytes.Buffer
 	writer, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	if _, err := io.CopyN(writer, zeros{}, codedLimit+1); err != nil {

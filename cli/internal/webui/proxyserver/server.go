@@ -39,12 +39,13 @@ const (
 	// whole body before reading would otherwise see a reset, not the answer.
 	drainLimit   int64 = 128_000_000
 	drainTimeout       = 30 * time.Second
-	// The daemon's input limit. It bounds a coded body, compressed and
-	// decoded, when no limit is set.
-	codedLimit int64 = 100_200_000
 	// The most history a zstd frame may make the decoder keep.
 	zstdWindow = 8 << 20
 )
+
+// The daemon's input limit. When no limit is set, it bounds a coded body both
+// before and after decoding.
+var codedLimit int64 = 100_200_000
 
 const acpPath = "/v1/acp"
 
