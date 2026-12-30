@@ -1288,7 +1288,7 @@ fn dispatch(state: State, message: Message) -> actor.Next(State, Message) {
         state,
         None,
         True,
-        False,
+        True,
         release_messages(),
       )
     session.Released(kernel, saved, reply, automatic, budget) ->

@@ -14,11 +14,18 @@
 import albedo/kernel/process/reaper.{
   type Candidate, type Limits, Candidate, Limits,
 }
+import albedo/lifecycle/server
 import albedo_property
 import gleam/int
 import gleam/list
 import gleam/order
 import qcheck
+
+pub fn the_default_kernel_budget_leaves_room_for_other_kernels_test() -> Nil {
+  assert server.default_budget_mb(512) == 256
+  assert server.default_budget_mb(2048) == 512
+  assert server.default_budget_mb(16_384) == 1024
+}
 
 fn candidate(pid: Int) -> qcheck.Generator(Candidate) {
   let idle =

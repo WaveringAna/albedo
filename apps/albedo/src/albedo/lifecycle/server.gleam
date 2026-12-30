@@ -1437,14 +1437,14 @@ pub fn main() -> Nil {
   // Provider sign-ins, linked to the daemon like its runtime. The owner
   // guards every request, and a lost owner would strand live listeners.
   let assert Ok(oauth) = oauth_flows.start()
+  let budget = default_budget_mb(host_memory.physical_memory_mb())
   let config =
     Config(
       home,
       token,
       setting("ALBEDO_IDLE_SECONDS", 10 * 60, 1, 604_800) * 1000,
       setting("ALBEDO_UNLOAD_SECONDS", 60 * 60, 1, 604_800) * 1000,
-      setting("ALBEDO_KERNEL_BUDGET_MB", default_budget_mb(), 0, 1_048_576)
-        * 1024,
+      setting("ALBEDO_KERNEL_BUDGET_MB", budget, 0, 1_048_576) * 1024,
       setting("ALBEDO_STATE_EXPIRY_SECONDS", 1_209_600, 1, 31_536_000),
       setting("ALBEDO_IMAGE_RETENTION_SECONDS", 2_592_000, 1, 31_536_000),
       setting("ALBEDO_SCHEDULE_TICK_MS", 15_000, 50, 60_000),
@@ -1508,14 +1508,9 @@ pub fn main() -> Nil {
   process.sleep_forever()
 }
 
-/// What live kernels may take before the least recently used are released:
-/// a tenth of physical memory, at most 256 MiB, room for one person's few
-/// working agents.
-fn default_budget_mb() -> Int {
-  case host_memory.physical_memory_mb() {
-    0 -> 256
-    total -> int.min(256, total / 10)
-  }
+@internal
+pub fn default_budget_mb(total: Int) -> Int {
+  int.clamp(total / 4, 256, 1024)
 }
 
 /// An operator's limit, clamped to a range this daemon can honour.

@@ -33,6 +33,30 @@ from harness import (
 IDLE_SECONDS = 2
 
 
+def test_a_kernel_released_under_pressure_logs_the_budget() -> None:
+    def script(request: dict[str, Any]) -> Reply:
+        if request["input"][-1].get("role") == "user":
+            return python("1")
+        return text("ok")
+
+    with (
+        Provider(script) as provider,
+        Albedo(
+            provider,
+            protocol="responses",
+            prepare=lambda app: app.env.update(ALBEDO_KERNEL_BUDGET_MB="0"),
+        ) as app,
+    ):
+        session = app.session()
+        app.prompt(session, "run a cell").close()
+        app.idle(session)
+        log = app.home / "daemon.log"
+        prefix = f"kernel: restart session={session} "
+        wait_until(lambda: prefix in log.read_text(), 15, "kernel not released")
+        line = next(line for line in log.read_text().splitlines() if prefix in line)
+        assert " cause=budget " in line, line
+
+
 def test_a_released_kernel_restores_its_state_and_the_request_extends(
     tmp_path: Path,
 ) -> None:
