@@ -236,6 +236,16 @@ The batches are counted from the first picture, which leaves the oldest one sent
 in place until the next batch goes. A text-only model's `max_images` of 0 is
 handled by `readable_input`'s own note instead.
 
+Fireworks limits each Responses request to 32 MiB. The OpenAI extension measures
+the whole body before compression, including text and tools. If it exceeds the
+limit, the extension rounds the excess up to a multiple of 4 MiB so new
+screenshots can share a cached prefix. `types.without_oldest_pictures` leaves
+out the oldest pictures and adds
+`[N image(s) omitted: request size limit. await commands.shake() lists pictures by transcript row]`
+to each affected message. Token counting uses the same rule. The transcript
+keeps the pictures. If the text alone exceeds the limit, the provider can still
+refuse the request.
+
 A body refused by a provider as too large is compacted and resent just as a
 prompt past the context window is
 ([compaction](compaction.md#request-preparation)). For example, Claude behind

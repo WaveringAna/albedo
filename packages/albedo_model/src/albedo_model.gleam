@@ -339,16 +339,62 @@ pub fn within_request_budget(
     )
   inputs
   |> list.reverse
-  |> list.map_fold(Spent(0, 0), fn(spent, input) {
+  |> trim_media(Spent(0, 0), fn(spent, images) {
+    budgeted(limits, spent, images)
+  })
+  |> list.reverse
+}
+
+/// Drop the oldest pictures from the request until their base64 covers
+/// the excess bytes. Leave room for an omission note in each affected input.
+pub fn without_oldest_pictures(
+  inputs: List(Input),
+  excess: Int,
+) -> List(Input) {
+  let omission = omitted(
+    _,
+    "image(s)",
+    "request size limit. await commands.shake() lists pictures by transcript row",
+  )
+  let cost = string.code_unit_size(omission(1))
+  trim_media(inputs, excess, fn(remaining, images) {
+    let #(remaining, kept, lost) =
+      list.fold(images, #(remaining, [], 0), fn(state, image) {
+        let #(remaining, kept, lost) = state
+        case media_kind(image), lost {
+          Picture, 0 if remaining > 0 -> #(
+            remaining + cost - image_size(image),
+            kept,
+            1,
+          )
+          Picture, _ if remaining > 0 -> #(
+            remaining - image_size(image),
+            kept,
+            lost + 1,
+          )
+          _, _ -> #(remaining, [image, ..kept], lost)
+        }
+      })
+    #(remaining, list.reverse(kept), omission(lost))
+  })
+}
+
+fn trim_media(
+  inputs: List(Input),
+  initial: a,
+  trim: fn(a, List(Image)) -> #(a, List(Image), String),
+) -> List(Input) {
+  inputs
+  |> list.map_fold(initial, fn(spent, input) {
     case input {
       UserImage(text, images) ->
-        case budgeted(limits, spent, images) {
+        case trim(spent, images) {
           #(spent, _, "") -> #(spent, input)
           #(spent, [], note) -> #(spent, User(text <> note))
           #(spent, kept, note) -> #(spent, UserImage(text <> note, kept))
         }
       ToolOutput(id, output, images) ->
-        case budgeted(limits, spent, images) {
+        case trim(spent, images) {
           #(spent, _, "") -> #(spent, input)
           #(spent, kept, note) -> #(spent, ToolOutput(id, output <> note, kept))
         }
@@ -356,7 +402,6 @@ pub fn within_request_budget(
     }
   })
   |> pair.second
-  |> list.reverse
 }
 
 fn input_media(input: Input) -> List(Image) {

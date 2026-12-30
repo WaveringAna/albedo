@@ -96,6 +96,30 @@ fn oldest_sent(held: Int, most: Int) -> String {
   id
 }
 
+pub fn the_request_loses_only_its_oldest_pictures_test() -> Nil {
+  let assert Ok(newest) =
+    types.stored_image(
+      "image/png",
+      "last",
+      1024,
+      fn() { panic as "budgeting read a stored picture" },
+      8,
+      8,
+      700,
+    )
+  let inputs = [
+    types.UserImage("", [picture()]),
+    types.ToolOutput("1", "ran", [picture(), clip("a"), newest]),
+  ]
+  let assert [types.User(first), types.ToolOutput("1", second, [audio, kept])] =
+    types.without_oldest_pictures(inputs, 1500)
+  assert string.contains(first, "1 image(s) omitted")
+  assert string.contains(first, "await commands.shake()")
+  assert second == "ran" <> first
+  assert audio == clip("a")
+  assert kept == newest
+}
+
 pub fn the_oldest_picture_sent_stays_until_a_batch_goes_test() -> Nil {
   assert list.map([30, 31, 32, 33, 34, 36, 37], oldest_sent(_, 30))
     == ["1", "4", "4", "4", "7", "7", "10"]

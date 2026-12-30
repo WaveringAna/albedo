@@ -3,6 +3,7 @@
 import albedo_ext_openai/accounts
 import albedo_ext_openai/embeddings
 import albedo_ext_openai/fast
+import albedo_http/body as request_body
 import albedo_http/buffered
 import albedo_model as types
 import albedo_model/cost
@@ -183,12 +184,7 @@ fn resolve(
         ),
         output: output_ceiling(connection.client.base_url),
         count: case connection.client.protocol {
-          types.Responses ->
-            Some(key_accounts.count(
-              pool,
-              token_count.responses_endpoint(_, refusal.openai),
-              count.responses_body,
-            ))
+          types.Responses -> Some(count_responses(pool, _))
           types.ChatCompletions -> None
         },
       )
@@ -512,12 +508,60 @@ pub fn encoder(
     True -> None
     False -> request_coding.lookup(codings, client.base_url) |> option.or(known)
   }
-  case coding {
-    Some(coding) -> fn(protocol, request) {
-      wire.encode(protocol, request)
-      |> result.map(request_coding.encode(coding, _))
+  fn(protocol, request) {
+    use body <- result.try(wire.encode(protocol, request))
+    use body <- result.map(case trim_request(client, request, body) {
+      Some(trimmed) -> wire.encode(protocol, trimmed)
+      None -> Ok(body)
+    })
+    case coding {
+      Some(coding) -> request_coding.encode(coding, body)
+      None -> body
     }
-    None -> wire.encode
+  }
+}
+
+fn count_responses(
+  pool: rotation.Pool(key_accounts.Connection),
+  request: types.Request,
+) -> Result(Int, types.Error) {
+  use connection <- result.try(
+    pool.current() |> result.map_error(types.InvalidRequest),
+  )
+  let client = connection.client
+  use request <- result.try(case fireworks(client.base_url) {
+    False -> Ok(request)
+    True -> {
+      use body <- result.map(wire.encode(types.Responses, request))
+      option.unwrap(trim_request(client, request, body), request)
+    }
+  })
+  use body <- result.try(count.responses_body(request))
+  token_count.ask(token_count.responses_endpoint(client, refusal.openai), body)
+}
+
+const fireworks_body_limit = 33_554_432
+
+// Measure before compression: requests with deferred pictures go out plain.
+fn trim_request(
+  client: albedo_openai.Client,
+  request: types.Request,
+  body: StringTree,
+) -> Option(types.Request) {
+  use <- bool.guard(
+    client.protocol != types.Responses || !fireworks(client.base_url),
+    None,
+  )
+  case request_body.prepare(body) {
+    Ok(#(size, _)) if size > fireworks_body_limit -> {
+      // Keep the cached prefix stable across several new screenshots.
+      let step = 4_194_304
+      let excess = size - fireworks_body_limit
+      let drop = { excess + step - 1 } / step * step
+      let input = types.without_oldest_pictures(request.input, drop)
+      Some(types.Request(..request, input:))
+    }
+    _ -> None
   }
 }
 

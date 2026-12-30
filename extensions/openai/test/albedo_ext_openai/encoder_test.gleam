@@ -37,6 +37,43 @@ pub fn a_gzipped_body_decodes_to_the_plain_request_with_its_tool_calls_test() ->
   assert gunzip(sent) == bit_array.from_string(string_tree.to_string(plain))
 }
 
+pub fn another_screenshot_keeps_the_fireworks_request_prefix_test() -> Nil {
+  let mib = 1_048_576
+  let payload = string.repeat("A", mib + 1024)
+  let assert Ok(image) =
+    types.stored_image(
+      "image/png",
+      "frame",
+      string.code_unit_size(payload),
+      fn() { Ok(payload) },
+      8,
+      8,
+      700,
+    )
+  let frame = types.UserImage("screenshot", [image])
+  let inputs = list.repeat(frame, 32)
+  let sent = fn(base, input) {
+    let client = albedo_openai.client(types.Responses, base, "")
+    let encode = extension.encoder(client, [], request_coding.none())
+    let assert Ok(body) =
+      encode(types.Responses, albedo_openai.request("vision", input))
+    let assert #(None, plain) = request_body.encode(body)
+    let assert Ok(bytes) = request_body.materialize(plain)
+    let assert Ok(text) = bit_array.to_string(bytes)
+    text
+  }
+  assert string.code_unit_size(sent("https://example.com/v1", inputs))
+    > 32 * mib
+  let first = sent(fireworks, inputs)
+  let next = sent(fireworks, list.append(inputs, [frame]))
+  let assert Ok(#(prefix, _)) = string.split_once(first, "],\"store\":")
+  let stable = string.starts_with(next, prefix <> ",")
+  assert stable
+  assert string.code_unit_size(first) > 28 * mib
+  assert string.code_unit_size(first) < 29 * mib
+  assert string.code_unit_size(next) <= 32 * mib
+}
+
 pub fn only_the_exact_fireworks_root_is_gzipped_test() -> Nil {
   use base <- list.each([
     "http://api.fireworks.ai/inference/v1",
