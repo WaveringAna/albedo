@@ -32,10 +32,10 @@ import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import IO, Literal
 lazy import compression.zstd as zstd
 lazy import gzip
 lazy import shutil
@@ -376,12 +376,22 @@ def remote_decompressor(target: str) -> str:
     return choice if choice in ("zstd -dc", "gzip -dc") else "cat"
 
 
-def compress_for(data: bytes, decompressor: str) -> bytes:
-    if decompressor == "zstd -dc":
-        return zstd.compress(data)
-    if decompressor == "gzip -dc":
-        return gzip.compress(data, compresslevel=6, mtime=0)
-    return data
+@contextlib.contextmanager
+def compress_for(source: IO[bytes], decompressor: str) -> Generator[IO[bytes]]:
+    if decompressor == "cat":
+        yield source
+        return
+    with tempfile.TemporaryFile() as payload:
+        if decompressor == "zstd -dc":
+            with zstd.open(payload, "wb") as packed:
+                shutil.copyfileobj(source, packed)
+        else:
+            with gzip.GzipFile(
+                fileobj=payload, mode="wb", compresslevel=6, mtime=0
+            ) as packed:
+                shutil.copyfileobj(source, packed)
+        payload.seek(0)
+        yield payload
 
 
 def _staged(target: str, binary: str) -> subprocess.CompletedProcess[bytes]:
@@ -420,23 +430,24 @@ def stage_renderer(target: str, system: str, arch: str, home: str) -> str | None
     asset = renderer_asset(system, arch)
     if asset is None:
         return None
-    data = asset.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()[:16]
-    directory = PurePosixPath(home, STAGED_DIR, "render", digest)
-    binary = str(directory / RENDERER)
-    link_dir = PurePosixPath(home, STAGED_DIR, "bin")
-    link = str(link_dir / RENDERER)
-    relative = f"../render/{digest}/{RENDERER}"
-    cached = _staged(target, binary)
-    if cached.returncode == 0 and cached.stdout.strip() == b"ready":
-        return _link_renderer(target, link_dir, link, relative)
-    decompressor = remote_decompressor(target)
-    script = _install(directory, binary, decompressor, "755") + sh(
-        t"mkdir -p {link_dir}; ln -sfn {relative} {link}; test -x {link}"
-    )
-    payload = compress_for(data, decompressor)
-    install = run(target, in_login_shell(script), STAGE_TIMEOUT, payload)
-    return link if install.returncode == 0 else None
+    with asset.open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()[:16]
+        directory = PurePosixPath(home, STAGED_DIR, "render", digest)
+        binary = str(directory / RENDERER)
+        link_dir = PurePosixPath(home, STAGED_DIR, "bin")
+        link = str(link_dir / RENDERER)
+        relative = f"../render/{digest}/{RENDERER}"
+        cached = _staged(target, binary)
+        if cached.returncode == 0 and cached.stdout.strip() == b"ready":
+            return _link_renderer(target, link_dir, link, relative)
+        decompressor = remote_decompressor(target)
+        script = _install(directory, binary, decompressor, "755") + sh(
+            t"mkdir -p {link_dir}; ln -sfn {relative} {link}; test -x {link}"
+        )
+        source.seek(0)
+        with compress_for(source, decompressor) as payload:
+            install = run(target, in_login_shell(script), STAGE_TIMEOUT, stdin=payload)
+        return link if install.returncode == 0 else None
 
 
 def _shipped(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
@@ -475,12 +486,17 @@ def stage_script(remote: str) -> str:
 
 
 def run(
-    target: str, script: str, timeout: float, data: bytes | None = None
+    target: str,
+    script: str,
+    timeout: float,
+    data: bytes | None = None,
+    *,
+    stdin: IO[bytes] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(  # noqa: S603 -- vetted ssh argv list
         [*base(target), target, script],
         input=data,
-        stdin=None if data is not None else subprocess.DEVNULL,
+        stdin=stdin if stdin is not None or data is not None else subprocess.DEVNULL,
         capture_output=True,
         timeout=timeout,
         env=env(target),

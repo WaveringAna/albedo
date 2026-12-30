@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tracemalloc
 from collections.abc import Callable, Coroutine
 from dataclasses import replace
 from pathlib import Path
@@ -354,12 +355,18 @@ def test_static_remote_renderer_stages_where_view_looks() -> None:
         assets = Path(fx.home) / "assets" / "linux-x86_64"
         assets.mkdir(parents=True)
         binary = assets / "albedo-render"
-        binary.write_text("#!/bin/sh\necho staged-renderer\n")
+        binary.write_text("#!/bin/sh\necho staged-renderer\nexit 0\n" + " " * (8 << 20))
         binary.chmod(0o755)
         with patch.dict(
             os.environ, {"ALBEDO_RENDER_REMOTE": str(Path(fx.home) / "assets")}
         ):
-            link = albedo_ssh.stage_renderer("loopback", "Linux", "x86_64", fx.home)
+            tracemalloc.start()
+            try:
+                link = albedo_ssh.stage_renderer("loopback", "Linux", "x86_64", fx.home)
+                _, peak = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            assert peak < binary.stat().st_size // 2
             expected = f"{fx.home}/.albedo-remote/bin/albedo-render"
             assert link == expected
             assert Path(expected).is_symlink()
@@ -384,13 +391,12 @@ def test_static_remote_renderer_stages_where_view_looks() -> None:
             from compression import zstd
 
             sample = b"renderer-bytes" * 1000
-            assert (
-                gzip.decompress(albedo_ssh.compress_for(sample, "gzip -dc")) == sample
-            )
-            assert (
-                zstd.decompress(albedo_ssh.compress_for(sample, "zstd -dc")) == sample
-            )
-            assert albedo_ssh.compress_for(sample, "cat") == sample
+            with albedo_ssh.compress_for(io.BytesIO(sample), "gzip -dc") as payload:
+                assert gzip.decompress(payload.read()) == sample
+            with albedo_ssh.compress_for(io.BytesIO(sample), "zstd -dc") as payload:
+                assert zstd.decompress(payload.read()) == sample
+            with albedo_ssh.compress_for(io.BytesIO(sample), "cat") as payload:
+                assert payload.read() == sample
             assert albedo_ssh.remote_decompressor("loopback") in (
                 "zstd -dc",
                 "gzip -dc",
