@@ -1168,6 +1168,17 @@ def _check_run_timeout(timeout: float) -> None:
         raise
 
 
+def _job_directory(cwd: str | os.PathLike[str] | None) -> str | None:
+    if cwd is None:
+        try:
+            return str(Path.cwd())
+        except FileNotFoundError:
+            return None
+    path = os.fsdecode(cwd)
+    # absolute() leaves symlink/.. for the os, unlike abspath().
+    return str(Path(path).absolute()) if path else path
+
+
 def run(
     program: object,
     *args: object,
@@ -1225,7 +1236,7 @@ def run(
         else {**os.environ, **{str(k): str(v) for k, v in env.items()}},
         _STATE.shims,
     )
-    directory = None if cwd is None else os.fsdecode(cwd)
+    directory = _job_directory(cwd)
     if os.sep not in argv[0]:
         found = shutil.which(argv[0], path=(environment or os.environ).get("PATH"))
         if found is None:

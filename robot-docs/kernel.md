@@ -414,7 +414,9 @@ output says the kernel stays past its cap.
 Use
 [`run(program, *args, cwd=..., env=...)`](../python/bindings/execution/albedo_plugins/run.py)
 for external programs. It starts a job immediately and returns a handle. Pass
-arguments separately and use `cwd` for the working directory. For captured text,
+arguments separately and use `cwd` for the working directory. `run()` resolves
+relative paths in `cwd` against the kernel’s directory at the call. A later
+`os.chdir()` does not move the job. For captured text,
 `await run("git", "status").text()` waits for completion and checks the exit
 status.
 

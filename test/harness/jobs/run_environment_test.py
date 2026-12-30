@@ -139,6 +139,27 @@ def test_jobs_load_only_the_envrc_direnv_allows() -> None:
         assert case.kernel.job(str(probe), project) == "probe:unset"
 
 
+def test_a_job_starts_where_the_kernel_was_when_run_was_called() -> None:
+    with contextlib.ExitStack() as stack:
+        kernel = Kernel(stack, {})
+        for name in ("a/target", "b", "elsewhere/inside", "elsewhere/target"):
+            (kernel.workspace / name).mkdir(parents=True)
+        (kernel.workspace / "a" / "link").symlink_to("../elsewhere/inside")
+        assert kernel.value(
+            "import os\n"
+            "os.chdir('a')\n"
+            "handles = [run('pwd'), run('pwd', cwd='target'), "
+            "run('pwd', cwd='link/../target')]\n"
+            "os.chdir('../b')\n"
+            "[(await job).tail().strip() for job in handles]"
+        ) == [
+            str(kernel.workspace / "a"),
+            str(kernel.workspace / "a" / "target"),
+            str(kernel.workspace / "elsewhere" / "target"),
+        ]
+        assert kernel.value("os.rmdir('../b')\n(await run('true')).exit_code") == 0
+
+
 def test_only_selected_shims_wrap_the_jobs_own_path() -> None:
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
