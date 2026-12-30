@@ -32,7 +32,7 @@ export interface Outcome {
 /**
  * /cd, which the client runs itself as the terminal does: a folder here
  * moves the session at once, one on another host asks first whether the
- * whole agent should move to that host's daemon (chat/cd.svelte.ts).
+ * whole agent should move to that host's daemon (chat/move/cd.svelte.ts).
  */
 export const cdCommand: Command = {
   id: 'web:cd',

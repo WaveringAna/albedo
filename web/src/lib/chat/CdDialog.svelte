@@ -3,7 +3,7 @@
   import { clock, motion } from '../transcript/live.svelte';
   import { frames } from '../transcript/moods';
   import { prefs } from '../ui/prefs.svelte';
-  import { NOTE, QUESTION, type CdQuestion } from './cd.svelte';
+  import { NOTE, QUESTION, type CdQuestion } from './move/cd.svelte';
   import Button from '../ui/parts/Button.svelte';
   import Dialog from '../ui/parts/Dialog.svelte';
   import GitHandoff from './move/GitHandoff.svelte';
@@ -17,10 +17,13 @@
   // Enter disarms everything listed and finishes the move; Esc is later.
   let {
     question,
+    picked = false,
     onno,
     onclose,
   }: {
     question: CdQuestion;
+    /** Picked from the composer, so the box is not an answer to a typed /cd. */
+    picked?: boolean;
     /** No: move only the kernel, as /cd always did. */
     onno: () => void;
     onclose: () => void;
@@ -135,7 +138,7 @@
   bind:element={dialog}
   width="480px"
   sheet
-  aria-label="/cd"
+  aria-label={picked ? `move to ${q.host}` : '/cd'}
   oncancel={dismiss}
   onkeydown={keydown}
   onclick={(event) =>
@@ -146,7 +149,10 @@
 >
   {#snippet header()}
     <div class="where">
-      <span class="title">/cd</span><span class="target" title={q.target}>
+      {#if !picked}<span class="title">/cd</span>{/if}<span
+        class="target"
+        title={q.target}
+      >
         {q.checkpoint ? `${q.host}:${q.checkpoint.cwd}` : q.target}
       </span>
     </div>

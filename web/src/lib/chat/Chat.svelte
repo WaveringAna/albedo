@@ -89,6 +89,7 @@
     type HistoryEntry,
     type LoginTerms,
     type Session,
+    type GitCopies,
   } from '../api';
   import { termsFor } from '../runtime/terms.svelte';
   import {
@@ -113,7 +114,7 @@
     type Attached,
     type AttachedFile,
   } from './attachments';
-  import { fullStamp, stamp } from '../ui/format';
+  import { fullStamp, homePath, movedPath, stamp } from '../ui/format';
   import LiveFace from '../LiveFace.svelte';
   import {
     liveOutputAnswer,
@@ -189,8 +190,10 @@
   import SideQuestion from './SideQuestion.svelte';
   import QuestionDock from './QuestionDock.svelte';
   import { cdTarget, splitHost } from './folderQuery';
-  import { CdQuestion } from './cd.svelte';
+  import { CdQuestion } from './move/cd.svelte';
   import ArtifactTab from '../ArtifactTab.svelte';
+  import { SessionMove, type Destination } from './move/move.svelte';
+  import PlaceLine from './PlaceLine.svelte';
   import { lazy } from '../ui/lazy';
   // Panels a chat opens on request, loaded the first time.
   const artifactView = lazy(() => import('../views/ArtifactView.svelte'));
@@ -203,6 +206,7 @@
   const agentsView = lazy(() => import('../views/AgentsView.svelte'));
   const extensionsView = lazy(() => import('../views/ExtensionsView.svelte'));
   const cdDialog = lazy(() => import('./CdDialog.svelte'));
+  const moveDialog = lazy(() => import('./move/MoveDialog.svelte'));
   const termsDialog = lazy(() => import('../TermsDialog.svelte'));
   import type { Panel } from './panel';
 
@@ -1769,8 +1773,67 @@
   );
 
   function closeQuestion() {
+    move?.close();
     question?.close();
     question = null;
+    move = null;
+  }
+
+  // A computer picked from the composer. The dialog asks what goes along; a
+  // session nobody has spoken to has nothing to choose, so it just goes.
+  let move = $state.raw<SessionMove | null>(null);
+
+  /** The checklist of what still fires here is the /cd box's, however the move began. */
+  const asksToDisarm = $derived(
+    question?.phase === 'checklist' || question?.phase === 'finishing',
+  );
+
+  async function moveToComputer(to: Destination, copies: Promise<GitCopies>) {
+    if (session?.move_pending) return reviewChecklist();
+    closeQuestion();
+    const picked = new SessionMove(sessionId, to, copies, session?.name ?? '');
+    const fresh = !running && !transcript.entries.length;
+    picked.question.hidden = fresh;
+    move = picked;
+    question = picked.question;
+    if (!fresh) return;
+    await Promise.all([picked.read, picked.question.checked]);
+    if (move !== picked) return;
+    const q = picked.question;
+    if (picked.copy && picked.ready && !q.picks.length && !q.waiting) {
+      picked.bring = 'context';
+      picked.direct = true;
+      await picked.go();
+    } else q.hidden = false;
+  }
+
+  $effect(() => {
+    if (running || !move) return;
+    const waited = move;
+    untrack(() => {
+      if (waited.queued) void waited.resume();
+      else if (waited.question.busy) void waited.question.recheck();
+    });
+  });
+
+  /** The key of a linked computer's home a session moved to, by its id or its name; undefined when this client can't reach it. */
+  function homeOf(host: string): string | undefined {
+    const { mesh } = sessions;
+    if (!host) return;
+    if (host === mesh.localId || host === mesh.local) return '';
+    for (const peer of mesh.peers.values())
+      if (host === peer.id || host === peer.name)
+        return peer.offline ? undefined : peer.id;
+  }
+
+  /** Opens the session where it lives now, in place of this copy of it. */
+  function openMoved(home: string) {
+    closeQuestion();
+    sessions.refresh(home);
+    const id = sessionKey(home, sessionTarget(sessionId).id);
+    if (full || layout.phone) return openBeside(id);
+    boards.board?.remove(windowId, { undoable: false });
+    boards.board?.openSession(id);
   }
 
   /** No: the kernel alone goes to the folder's host, as /cd always did. */
@@ -1780,7 +1843,14 @@
     void moveTo(target);
   }
 
-  onMount(() => () => question?.close());
+  // Nobody was asked about an untouched session, so nobody is told either.
+  $effect(() => {
+    if (!move?.direct || question?.phase !== 'moved') return;
+    const home = homeOf(move.to.id);
+    if (home !== undefined) untrack(() => openMoved(home));
+  });
+
+  onMount(() => closeQuestion);
 
   // The list learns the session moved, or waits on its checklist, as soon as the move does.
   $effect(() => {
@@ -2543,12 +2613,18 @@
       <section class="moved" aria-label="moved session">
         <p>
           <span class="arrow" aria-hidden="true">↗</span> moved to {moved.host} ·
-          <span class="where">{moved.workspace}</span>
+          <span class="where">{homePath(movedPath(moved.workspace))}</span>
         </p>
         <p class="faint">
-          open it there: <code>albedo web</code> on {moved.host}{movedHome
-            ? ` (albedo home ${movedHome})`
-            : ''}
+          {#if homeOf(moved.host) !== undefined}
+            <Button size="sm" onclick={() => openMoved(homeOf(moved.host)!)}>
+              open it there
+            </Button>
+          {:else}
+            open it there: <code>albedo web</code> on {moved.host}{movedHome
+              ? ` (albedo home ${movedHome})`
+              : ''}
+          {/if}
         </p>
       </section>
     {:else if pendingHost && (!question || question.hidden)}
@@ -2559,6 +2635,13 @@
         </span>
         <Button variant="ghost" size="sm" onclick={reviewChecklist}>
           review
+        </Button>
+      </section>
+    {:else if move?.queued}
+      <section class="moving" role="status">
+        <span>moves to {move.to.name} after this turn</span>
+        <Button variant="ghost" size="sm" onclick={closeQuestion}>
+          cancel
         </Button>
       </section>
     {:else if question?.hidden}
@@ -2595,6 +2678,9 @@
           no
         </button>
       </div>
+    {/if}
+    {#if session && available && !session.moved && !rests}
+      <PlaceLine {session} {running} onpick={moveToComputer} />
     {/if}
     {#key composerDraft}
       <Composer
@@ -2662,9 +2748,22 @@
   {/if}
 </div>
 
-{#if available && question}
+{#if available && move && question && !asksToDisarm}
+  {#if !question.hidden && !move.queued}
+    {#await moveDialog() then MoveDialog}<MoveDialog
+        {move}
+        {running}
+        from={sessions.mesh.label(machine)}
+        onopen={homeOf(move.to.id) === undefined
+          ? undefined
+          : () => openMoved(homeOf(move!.to.id)!)}
+        onclose={closeQuestion}
+      />{/await}
+  {/if}
+{:else if available && question}
   {#await cdDialog() then CdDialog}<CdDialog
       {question}
+      picked={!!move}
       onclose={closeQuestion}
       onno={answerNo}
     />{/await}

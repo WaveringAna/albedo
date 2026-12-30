@@ -13,7 +13,7 @@
   import Dialog from '../../ui/parts/Dialog.svelte';
   import Field from '../../ui/parts/Field.svelte';
   import Input from '../../ui/parts/Input.svelte';
-  import { message, type CdQuestion } from '../cd.svelte';
+  import { message, type CdQuestion } from './cd.svelte';
 
   let { question, onclose }: { question: CdQuestion; onclose: () => void } =
     $props();

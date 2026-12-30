@@ -76,7 +76,9 @@ Compose screens from the parts in [`ui/parts`](../web/src/lib/ui/parts):
 - [`Checkbox`](../web/src/lib/ui/parts/Checkbox.svelte) for a setting saved with
   its form, [`Switch`](../web/src/lib/ui/parts/Switch.svelte) for one that
   applies at once, and [`Segmented`](../web/src/lib/ui/parts/Segmented.svelte)
-  for a few choices on one track.
+  for a few choices on one track, or
+  [`ChoiceCards`](../web/src/lib/ui/parts/ChoiceCards.svelte) when each needs a
+  sentence.
 - [`Dialog`](../web/src/lib/ui/parts/Dialog.svelte): a modal with a header, body
   and footer, a sheet on a phone or `fullscreen`.
 - [`Sidebar`](../web/src/lib/ui/parts/Sidebar.svelte) and

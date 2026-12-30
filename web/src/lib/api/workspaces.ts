@@ -158,6 +158,7 @@ export async function moveWorkspace(
 
 export type GitStatus = components['schemas']['MeshGitStatus'];
 export type GitHandoff = components['schemas']['MeshGitHandoff'];
+export type GitCopies = components['schemas']['MeshGitCopies'];
 export type GitPlan = Omit<
   components['schemas']['MeshGitHandoffRequest'],
   'op' | 'session' | 'consent'
@@ -191,6 +192,15 @@ export async function gitStatus(
   if (!('status_id' in status) || status.remote !== remote)
     throw new Error('Could not verify the Git status.');
   return status;
+}
+
+/** Which linked computers have the session's repository; one that did not answer is missing. */
+export async function gitCopies(sessionId: string): Promise<GitCopies> {
+  const { machine, id } = sessionTarget(sessionId);
+  const copies = await handoff(machine, { op: 'git-copies', session: id });
+  if (!('computers' in copies))
+    throw new Error('Could not read the linked computers.');
+  return copies;
 }
 
 export async function prepareGitHandoff(

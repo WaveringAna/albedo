@@ -8,6 +8,8 @@ import ToggleDemo from './live/ToggleDemo.svelte';
 import ToggleDemoSource from './live/ToggleDemo.svelte?raw';
 import SegmentedDemo from './live/SegmentedDemo.svelte';
 import SegmentedDemoSource from './live/SegmentedDemo.svelte?raw';
+import ChoiceCardsDemo from './live/ChoiceCardsDemo.svelte';
+import ChoiceCardsDemoSource from './live/ChoiceCardsDemo.svelte?raw';
 import FieldDemo from './live/FieldDemo.svelte';
 import FieldDemoSource from './live/FieldDemo.svelte?raw';
 import LabelDemo from './live/LabelDemo.svelte';
@@ -165,6 +167,31 @@ export default [
     tokens: ['--field', '--sunk', '--raised', '--rise'],
     live: { demo: SegmentedDemo },
     code: [['SegmentedDemo.svelte', SegmentedDemoSource]],
+  },
+
+  {
+    group: A,
+    id: 'choice-cards',
+    isNew: true,
+    title: 'choice cards',
+    lede: 'a choice between two or three things that each need a sentence. when a word is enough, use a segmented control.',
+    demo: live('demo'),
+    do: [
+      'write the line as what will happen',
+      'say in a disabled card why it can’t be picked',
+    ],
+    dont: ['use it for more than three choices'],
+    keys: [
+      ['Tab', 'enters at the chosen card'],
+      ['← → ↑ ↓', 'moves and chooses, past disabled cards'],
+    ],
+    a11y: [
+      'a <code>radiogroup</code> with a name; each card is a <code>radio</code> read with its line',
+      'the icons are decoration, so the line says what they show',
+    ],
+    tokens: ['--field', '--accent-soft', '--accent', '--rise'],
+    live: { demo: ChoiceCardsDemo },
+    code: [['ChoiceCardsDemo.svelte', ChoiceCardsDemoSource]],
   },
 
   {

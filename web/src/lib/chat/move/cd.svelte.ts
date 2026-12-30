@@ -10,9 +10,9 @@ import {
   type MoveBinding,
   type TransferPreflight,
   type TransferRunsThere,
-} from '../api';
-import { sessionTarget } from '../api/transport';
-import { bareHost, splitHost } from './folderQuery';
+} from '../../api';
+import { sessionTarget } from '../../api/transport';
+import { bareHost, splitHost } from '../folderQuery';
 
 // The one question a /cd to another host's folder asks (see
 // cli/internal/tui/screens/pickers/folder/transfer): yes moves the whole session to that
@@ -59,6 +59,10 @@ export class CdQuestion {
   touched = false;
   /** The target profile picked for each session that needs one, sent with the move. */
   profiles = $state<Record<string, string>>({});
+  /** Finishes without asking when nothing here still fires for the session. */
+  #settles: boolean;
+  /** Settles once the preflight answered or failed. */
+  readonly checked: Promise<void>;
   /** Put away while the daemon goes on moving; the chat shows a status line instead. */
   hidden = $state(false);
   readonly #source: ReturnType<typeof sessionTarget>;
@@ -71,14 +75,18 @@ export class CdQuestion {
     readonly sessionId: string,
     target: string,
     transferId?: string,
+    /** What to call a target picked by name, and whether an empty checklist needs a person. */
+    { name = '', settles = false } = {},
   ) {
+    this.#settles = settles;
     this.#source = sessionTarget(sessionId);
     this.target = target;
-    this.#alias = this.destination[0] || target;
+    this.#alias = name || this.destination[0] || target;
     if (!transferId) {
-      void this.#check();
+      this.checked = this.#check();
       return;
     }
+    this.checked = Promise.resolve();
     this.#transferId = transferId;
     this.phase = 'checklist';
     void this.#poll();
@@ -112,17 +120,33 @@ export class CdQuestion {
     return this.preflight?.target_daemon.host || this.#alias;
   }
 
+  /** Where the picked computer opens the session, and the checkpoint already waiting there. */
+  land(cwd: string, checkpoint = this.checkpoint) {
+    this.checkpoint = checkpoint;
+    this.target = `iroh://${this.destination[0]}${cwd}`;
+  }
+
   /** A checkpoint only prepares the folder. The move still needs confirmation. */
   reviewCheckpoint(checkpoint = this.checkpoint) {
     if (!checkpoint || this.#controller.signal.aborted) return;
     this.checkpoint = checkpoint;
     this.target = `iroh://${checkpoint.target}${checkpoint.cwd}`;
-    this.preflight = null;
-    this.failure = '';
     this.touched = false;
     this.yes = false;
     this.option = 0;
-    void this.#check();
+    void this.recheck();
+  }
+
+  /** Asks the target again, such as once the turn that kept it from answering ends. */
+  recheck(): Promise<void> {
+    this.preflight = null;
+    this.failure = '';
+    return this.#check();
+  }
+
+  /** A turn is all that keeps the session here, so the target has not been asked yet. */
+  get busy(): boolean {
+    return this.preflight?.code === 'session_busy';
   }
 
   get checking(): boolean {
@@ -336,6 +360,11 @@ export class CdQuestion {
           move.error?.code ||
           'the move failed',
       );
+    if (move.state === 'checklist' && this.#settles && !move.bindings.length) {
+      this.#settles = false;
+      void this.finish();
+      return;
+    }
     if (move.state === 'active' || move.state === 'checklist') {
       this.phase = move.state === 'active' ? 'moved' : 'checklist';
       this.hidden = false;

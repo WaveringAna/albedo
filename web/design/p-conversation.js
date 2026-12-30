@@ -4,6 +4,8 @@ import ChatScene from './live/ChatScene.svelte';
 import ChatSceneSource from './live/ChatScene.svelte?raw';
 import ComposerScene from './live/ComposerScene.svelte';
 import ComposerSceneSource from './live/ComposerScene.svelte?raw';
+import MoveScene from './live/MoveScene.svelte';
+import MoveSceneSource from './live/MoveScene.svelte?raw';
 import QuestionScene from './live/QuestionScene.svelte';
 import QuestionSceneSource from './live/QuestionScene.svelte?raw';
 import OverviewScene from './live/OverviewScene.svelte';
@@ -326,6 +328,32 @@ export default [
     tokens: ['--raised', '--edge', '--focus', '--r-xl'],
     live: { demo: ComposerScene },
     code: [['ComposerScene.svelte', ComposerSceneSource]],
+  },
+  {
+    group: V,
+    id: 'move',
+    isNew: true,
+    title: 'place line and move',
+    lede: 'the computer, folder and branch a session works in, on the edge of its composer. picking another computer asks what goes along, with the whole plan already filled in.',
+    demo: live('demo'),
+    do: [
+      'say where the session will open before it moves',
+      'name the push on the button that pushes',
+      'leave new files here until they are picked',
+    ],
+    dont: ['ask for a field albedo can work out'],
+    keys: [
+      ['↑ ↓', 'moves through the computers'],
+      ['← →', 'switches what goes along'],
+      ['Esc', 'closes the menu or the dialog; nothing has moved'],
+    ],
+    a11y: [
+      'the computer is a button that says where the session runs',
+      'each computer is a <code>menuitemradio</code>; one that is offline is disabled and says so',
+    ],
+    tokens: ['--field', '--accent-soft', '--raised'],
+    live: { demo: MoveScene },
+    code: [['MoveScene.svelte', MoveSceneSource]],
   },
   {
     group: V,

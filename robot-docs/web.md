@@ -2655,7 +2655,7 @@ registration a window picks. Run it with the other client checks:
 
 `/cd` to another host's folder opens the
 [question dialog](../web/src/lib/chat/CdDialog.svelte). Its state lives in
-[`cd.svelte.ts`](../web/src/lib/chat/cd.svelte.ts), mirroring the
+[`cd.svelte.ts`](../web/src/lib/chat/move/cd.svelte.ts), mirroring the
 [terminal's question box](tui.md#moving-a-session). It calls the daemon's
 preflight, then starts and follows the move. Once the target is live, the
 checklist shows the target's notes (the move's `lost` list) under "notes from
@@ -2669,6 +2669,24 @@ naming what it lacks appears below in smaller monospace text for debugging,
 while other refusals display their reason directly. See
 [moves between versions](workspaces.md#moves-between-versions) for the rules
 behind those codes.
+
+The [place line](../web/src/lib/chat/PlaceLine.svelte) on the composer's top
+edge names the computer, folder and branch a session works in. It is hidden with
+a composer that rests on one line. Picking a linked computer there builds a
+[`SessionMove`](../web/src/lib/chat/move/move.svelte.ts), which works out every
+field and drives the same `CdQuestion` as `/cd`, and the
+[move dialog](../web/src/lib/chat/move/MoveDialog.svelte) asks only what goes
+along. The rules it adds:
+
+- The repository is preselected when there are unpushed commits or changed files
+  and can go only when both checkouts were read. New files start unselected.
+- A session in the middle of a turn waits for it to end, then reads the target
+  and the files again. If the files changed meanwhile, the dialog comes back
+  instead of pushing something nobody approved.
+- A session nobody has spoken to moves into the copy already there without a
+  dialog, and its window follows it.
+- The move finishes on its own when its checklist is empty. With a schedule or a
+  webhook still armed here, the `/cd` checklist opens as before.
 
 ## Text sizes and weights
 
