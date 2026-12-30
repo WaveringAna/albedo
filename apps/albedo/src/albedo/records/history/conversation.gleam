@@ -470,7 +470,6 @@ pub fn finish_turn(
       conversation_sql.finish_turn(
         db: db,
         stage: session_info.stage_name(completion.stage),
-        activity_at: Some(now),
         id: completion.session_id,
       )
       |> result.replace(now)
@@ -1763,14 +1762,18 @@ fn commit_with_letters(
       let linked = option.map(linked, settlement.remap_seq(moves, _))
       // COALESCE keeps the old title when no new user message suggests one,
       // and a title the model chose is kept whatever the person says next.
+      let user = latest_user(titled_inputs)
       let stage = session_info.stage_name(stage)
-      let activity_at = Some(timestamp)
+      let activity_at = case option.is_some(user) || advances_assistant == 1 {
+        True -> Some(timestamp)
+        False -> None
+      }
       let advance = Some(advances_assistant)
       use _ <- result.try(conversation_sql.update_turn_activity(
         db:,
         id:,
         stage:,
-        title: option.map(latest_user(titled_inputs), title),
+        title: option.map(user, title),
         activity_at:,
         advance:,
       ))

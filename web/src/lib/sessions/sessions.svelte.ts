@@ -13,7 +13,6 @@ import type { HistoryEntry, Usage } from '../transcript/context';
 import { followSessions, type CollectionEvent } from '../api/stream';
 import { pairedTransport, sessionKey, sessionTarget } from '../api/transport';
 import { mesh } from '../pairing/mesh.svelte';
-import { busy } from '../transcript/live.svelte';
 import { notifications } from './notifications.svelte';
 import {
   refreshPeerSettings,
@@ -53,6 +52,23 @@ const PREVIEW = 16;
 const BUFFERED_SESSIONS = 256;
 
 type Activity = Extract<CollectionEvent, { type: 'activity' }>['data'];
+
+function messageMoved(
+  previous: Session['activity'] | undefined,
+  next: Session['activity'] | undefined,
+) {
+  if (!next) return false;
+  const input = next.latest_input;
+  if (
+    input?.source === 'chat' &&
+    input.input_id !== previous?.latest_input?.input_id
+  )
+    return true;
+  const answer = next.latest_answer;
+  return Boolean(
+    answer && answer.message_id !== previous?.latest_answer?.message_id,
+  );
+}
 
 function newer(
   left: Session | Activity | undefined,
@@ -573,9 +589,13 @@ class Sessions {
       status: status ?? current.status,
       activity: activity ?? current.activity,
     };
-    // A kernel start also updates observed_at. Only a turn moves the session.
-    if (busy(current) || busy(next))
-      next.activity_at = activity?.observed_at ?? current.activity_at;
+    // Only a user message or an assistant message moves the session; kernel
+    // starts and tool calls keep its place.
+    if (messageMoved(current.activity, activity))
+      next.activity_at =
+        'activity_at' in data
+          ? (data.activity_at ?? current.activity_at)
+          : (activity?.observed_at ?? current.activity_at);
     return next;
   }
 

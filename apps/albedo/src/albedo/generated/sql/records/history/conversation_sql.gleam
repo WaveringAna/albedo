@@ -634,17 +634,12 @@ pub fn extend_prompt_warmth(
 pub fn finish_turn(
   db db: sqlight.Connection,
   stage stage: String,
-  activity_at activity_at: Option(Int),
   id id: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE sessions SET stage=?,activity_at=?,activity_seq=(SELECT COALESCE(MAX(activity_seq),0)+1 FROM sessions) WHERE id=?",
+    "UPDATE sessions SET stage=?,activity_seq=(SELECT COALESCE(MAX(activity_seq),0)+1 FROM sessions) WHERE id=?",
     on: db,
-    with: [
-      sqlight.text(stage),
-      sqlight.nullable(sqlight.int, activity_at),
-      sqlight.text(id),
-    ],
+    with: [sqlight.text(stage), sqlight.text(id)],
   )
 }
 
@@ -1742,7 +1737,7 @@ pub fn update_turn_activity(
   id id: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE sessions SET stage=@stage, title=CASE WHEN title_by_model=1 THEN title ELSE COALESCE(@title,title) END, activity_at=@activity_at,activity_seq=(SELECT COALESCE(MAX(activity_seq),0)+1 FROM sessions), last_assistant_at=CASE WHEN CAST(@advance AS INTEGER)=1 THEN unixepoch() ELSE last_assistant_at END WHERE id=@id",
+    "UPDATE sessions SET stage=@stage, title=CASE WHEN title_by_model=1 THEN title ELSE COALESCE(@title,title) END, activity_at=COALESCE(@activity_at,activity_at),activity_seq=(SELECT COALESCE(MAX(activity_seq),0)+1 FROM sessions), last_assistant_at=CASE WHEN CAST(@advance AS INTEGER)=1 THEN unixepoch() ELSE last_assistant_at END WHERE id=@id",
     on: db,
     with: [
       sqlight.text(stage),

@@ -601,3 +601,161 @@ for (const source of ['retry', 'activity', 'family']) {
     assert.ok(notifications.unread.has('child'));
   });
 }
+
+test('sidebar order moves on user and assistant messages, not on tool calls', async (t) => {
+  const { sessions, api, emit } = await browser(t);
+  const first = {
+    ...session('first'),
+    activity_at: '2026-12-30T10:05:00.000Z',
+    cursor: { generation: 'g', sequence: 1 },
+    activity: {
+      observed_at: '2026-12-30T10:05:00.000Z',
+      latest_input: { input_id: 'in-1', source: 'chat', bytes: 5 },
+      latest_answer: { message_id: 'ans-1', bytes: 5 },
+    },
+  };
+  const second = {
+    ...session('second'),
+    activity_at: '2026-12-30T10:00:00.000Z',
+    cursor: { generation: 'g', sequence: 1 },
+    activity: {
+      observed_at: '2026-12-30T10:00:00.000Z',
+      latest_input: { input_id: 'in-2', source: 'chat', bytes: 5 },
+      latest_answer: { message_id: 'ans-2', bytes: 5 },
+    },
+  };
+  api.list = async () => ({ items: [first, second], next: null });
+  await sessions.refresh();
+  assert.deepEqual(
+    sessions.all.map((s) => s.id),
+    ['first', 'second'],
+  );
+
+  // Tool call progress updates observed_at while busy without moving the row.
+  emit([
+    {
+      type: 'activity',
+      data: {
+        session_id: 'second',
+        cursor: { generation: 'g', sequence: 2 },
+        status: { phase: 'running', blocking_reason: null },
+        activity: {
+          lines: [{ kind: 'tool', text: 'running' }],
+          observed_at: '2026-12-30T10:06:00.000Z',
+          latest_input: { input_id: 'in-2', source: 'chat', bytes: 5 },
+          latest_answer: { message_id: 'ans-2', bytes: 5 },
+        },
+      },
+    },
+  ]);
+  assert.equal(
+    sessions.byId.get('second').activity_at,
+    '2026-12-30T10:00:00.000Z',
+  );
+  assert.deepEqual(
+    sessions.all.map((s) => s.id),
+    ['first', 'second'],
+  );
+
+  // System or agent inputs do not reorder as user messages either.
+  emit([
+    {
+      type: 'activity',
+      data: {
+        session_id: 'second',
+        cursor: { generation: 'g', sequence: 3 },
+        status: { phase: 'generating', blocking_reason: null },
+        activity: {
+          lines: [],
+          observed_at: '2026-12-30T10:07:00.000Z',
+          latest_input: { input_id: 'sys-1', source: 'system', bytes: 4 },
+          latest_answer: { message_id: 'ans-2', bytes: 5 },
+        },
+      },
+    },
+  ]);
+  assert.equal(
+    sessions.byId.get('second').activity_at,
+    '2026-12-30T10:00:00.000Z',
+  );
+  assert.deepEqual(
+    sessions.all.map((s) => s.id),
+    ['first', 'second'],
+  );
+
+  // A user chat message moves the session to the top.
+  emit([
+    {
+      type: 'activity',
+      data: {
+        session_id: 'second',
+        cursor: { generation: 'g', sequence: 4 },
+        status: { phase: 'generating', blocking_reason: null },
+        activity: {
+          lines: [],
+          observed_at: '2026-12-30T10:08:00.000Z',
+          latest_input: { input_id: 'in-3', source: 'chat', bytes: 8 },
+          latest_answer: { message_id: 'ans-2', bytes: 5 },
+        },
+      },
+    },
+  ]);
+  assert.equal(
+    sessions.byId.get('second').activity_at,
+    '2026-12-30T10:08:00.000Z',
+  );
+  assert.deepEqual(
+    sessions.all.map((s) => s.id),
+    ['second', 'first'],
+  );
+
+  // A later tool call on the moved session keeps the message timestamp, even
+  // when a stale refresh merges the newer live session back over it.
+  emit([
+    {
+      type: 'activity',
+      data: {
+        session_id: 'second',
+        cursor: { generation: 'g', sequence: 5 },
+        status: { phase: 'running', blocking_reason: null },
+        activity: {
+          lines: [],
+          observed_at: '2026-12-30T10:09:00.000Z',
+          latest_input: { input_id: 'in-3', source: 'chat', bytes: 8 },
+          latest_answer: { message_id: 'ans-2', bytes: 5 },
+        },
+      },
+    },
+  ]);
+  await sessions.refresh();
+  assert.equal(
+    sessions.byId.get('second').activity_at,
+    '2026-12-30T10:08:00.000Z',
+  );
+
+  // An assistant message on the other session moves it back to the top.
+  emit([
+    {
+      type: 'activity',
+      data: {
+        session_id: 'first',
+        cursor: { generation: 'g', sequence: 2 },
+        status: { phase: 'idle', blocking_reason: null },
+        activity: {
+          lines: [{ kind: 'assistant', text: 'done' }],
+          observed_at: '2026-12-30T10:10:00.000Z',
+          latest_input: { input_id: 'in-1', source: 'chat', bytes: 5 },
+          latest_answer: { message_id: 'ans-3', bytes: 4 },
+        },
+      },
+    },
+  ]);
+  assert.equal(
+    sessions.byId.get('first').activity_at,
+    '2026-12-30T10:10:00.000Z',
+  );
+  assert.deepEqual(
+    sessions.all.map((s) => s.id),
+    ['first', 'second'],
+  );
+});

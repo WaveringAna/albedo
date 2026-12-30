@@ -15,6 +15,7 @@ import albedo/records/history/source_pages
 import albedo/records/storage/inbox
 import albedo/records/storage/mail
 import albedo/records/storage/migrations/session_titles
+import albedo/records/storage/operations
 import albedo/records/storage/sessions/family
 import albedo/records/storage/sessions/session_rows
 import albedo/records/storage/submission
@@ -779,5 +780,91 @@ pub fn refused_call_metadata_rolls_back_its_row_test() -> Nil {
       decode.field(0, decode.int, decode.success),
     )
     == Ok([0])
+  assert store.close(ledger) == Ok(Nil)
+}
+
+pub fn activity_at_advances_only_on_user_and_assistant_messages_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = conversation.create(ledger, session("moved"))
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "UPDATE sessions SET activity_at=1000 WHERE id='moved'",
+      [],
+    )
+  let read_activity = fn() {
+    let assert Ok([at]) =
+      store_fixture.read(
+        ledger,
+        "SELECT activity_at FROM sessions WHERE id='moved'",
+        [],
+        decode.field(0, decode.int, decode.success),
+      )
+    at
+  }
+
+  // Tool calls, tool outputs, notes, and turn completion keep activity_at still.
+  let assert Ok(_) =
+    conversation.commit(
+      ledger,
+      "moved",
+      [tool_call("first"), types.ToolOutput("first", "ok", [])],
+      session_info.Model,
+    )
+  assert read_activity() == 1000
+
+  let assert Ok(_) =
+    conversation.commit_notes(
+      ledger,
+      "moved",
+      [#(types.User("job done"), transcript.Note("job", "job done"))],
+      session_info.Idle,
+    )
+  assert read_activity() == 1000
+
+  let assert Ok(_) =
+    conversation.finish_turn(
+      ledger,
+      conversation.RunCompletion(
+        session_id: "moved",
+        run_id: "run-1",
+        stage: session_info.Idle,
+        state: operations.Completed,
+        outcome: None,
+      ),
+      fn(_) { Ok(Nil) },
+    )
+  assert read_activity() == 1000
+
+  // A user message advances activity_at.
+  let assert Ok(user_at) =
+    conversation.commit(
+      ledger,
+      "moved",
+      [types.User("hello")],
+      session_info.Model,
+    )
+  assert read_activity() == user_at
+  assert user_at > 1000
+
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "UPDATE sessions SET activity_at=2000 WHERE id='moved'",
+      [],
+    )
+
+  // A visible assistant message advances activity_at.
+  let assert Ok(assistant_at) =
+    conversation.commit(
+      ledger,
+      "moved",
+      [types.Assistant("hi there")],
+      session_info.Idle,
+    )
+  assert read_activity() == assistant_at
+  assert assistant_at > 2000
+
   assert store.close(ledger) == Ok(Nil)
 }
