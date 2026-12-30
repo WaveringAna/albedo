@@ -1,5 +1,9 @@
 import { mount, type Component } from 'svelte';
-import { carryInvitation, takeInvitation } from './lib/pairing/invitation';
+import {
+  carriedInvitation,
+  carryInvitation,
+  takeInvitation,
+} from './lib/pairing/invitation';
 import '@xyflow/svelte/dist/base.css';
 import './app.css';
 import { paired } from './lib/pairing/mode';
@@ -58,8 +62,8 @@ window.addEventListener(
 );
 
 // Startup, in order (lib/startup.ts holds the reload guard and error screen):
-// 1. Resolve the route from the page alone: a paired page's pairing gate, a
-//    popout (`?pop=`), or the workspace. Nothing else is imported, so a
+// 1. Resolve the artifact viewer, pairing gate, popout or workspace from
+//    the address. No other screen is imported, so a
 //    missing file for another route cannot stop this one.
 // 2. Import that route's component and mount it. A failed import reloads the
 //    tab once for a stale build; after that reload it shows the startup error,
@@ -71,11 +75,15 @@ window.addEventListener(
 // A failed input trace (?input-trace) is skipped and never stops startup.
 const target = document.getElementById('app')!;
 const root = await (
-  paired
-    ? load('gate', () => import('./PairedApp.svelte')).then(
+  params.has('artifact') && carriedInvitation() === null
+    ? load('app', () => import('./ArtifactPage.svelte')).then(
         (module) => module.default,
       )
-    : gatewayRoute()
+    : paired
+      ? load('gate', () => import('./PairedApp.svelte')).then(
+          (module) => module.default,
+        )
+      : gatewayRoute()
 ).catch(() => undefined);
 if (root) mount(root, { target });
 else showStartupError(target);

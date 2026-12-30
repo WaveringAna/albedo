@@ -60,7 +60,7 @@
           <span class="when">
             {artifact.versions > 1 ? `v${artifact.version}` : ''}
           </span>
-          <span class="when time">
+          <span class="when">
             {ago(new Date(artifact.updated_at).toISOString())}
           </span>
         </button>
@@ -72,7 +72,6 @@
 
 <style>
   li {
-    position: relative;
     display: flex;
     align-items: center;
   }
@@ -80,17 +79,10 @@
     flex: 1;
     min-width: 0;
   }
-  .time {
-    visibility: hidden;
-  }
   li :global(.tab) {
-    position: absolute;
-    right: 6px;
+    margin-inline-end: var(--space-2);
   }
   @media (hover: hover) and (pointer: fine) {
-    li:not(:hover):not(:focus-within) .time {
-      visibility: visible;
-    }
     li:not(:hover):not(:focus-within) :global(.tab) {
       opacity: 0;
     }

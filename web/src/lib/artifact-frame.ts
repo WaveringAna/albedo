@@ -307,9 +307,32 @@ export function frameHost(
   token: string,
   { onstart, onopen, serve = serveFrame }: Host = {},
 ) {
+  // Start the entry read while the browser loads the static shell. Only the
+  // authenticated port can consume it, once, as a normal queued request.
+  const { apiFetch } = apiHome(machine);
+  const entry = frameRequest(root, 'GET', page);
+  const control = new AbortController();
+  let pending =
+    entry && serve === serveFrame
+      ? apiFetch(entry, { method: 'GET', signal: control.signal }).catch(
+          () => new Response(null, { status: 502 }),
+        )
+      : null;
+  const fetch: Fetch = (path, init) => {
+    if (!pending || path !== entry || init.method !== 'GET')
+      return apiFetch(path, init);
+    const response = pending;
+    pending = null;
+    init.signal?.addEventListener('abort', () => control.abort(), {
+      once: true,
+    });
+    return response;
+  };
   let unused: string | null = token;
   let serving: (() => void) | undefined;
   const stop = () => {
+    control.abort();
+    pending = null;
     serving?.();
     serving = undefined;
   };
@@ -321,11 +344,11 @@ export function frameHost(
         token?: unknown;
       } | null;
       if (message?.type === 'albedo-artifact-ready') {
-        stop();
+        if (serving) stop();
         const port = event.ports[0];
         if (!unused || message.token !== unused || !port) return;
         unused = null;
-        serving = serve(port, root, { fetch: apiHome(machine).apiFetch });
+        serving = serve(port, root, { fetch });
         port.postMessage({ type: 'albedo-artifact', page });
         onstart?.();
       } else if (

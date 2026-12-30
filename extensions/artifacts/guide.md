@@ -61,7 +61,11 @@ Open and manage artifacts in either client:
 - **Web client.** New artifacts open beside the chat, or inside it on a phone.
   Press `a` or run **artifact: open...** in the command palette to switch
   artifacts. Run **artifact: delete...** to permanently delete an artifact and
-  all of its versions.
+  all of its versions. Use the link and arrow buttons to copy the address or
+  open the page in a new tab. Pin a version first to link to that version. A
+  paired link needs a browser paired to the computer or its mesh. It does not
+  grant access. Two artifact tabs per computer can open alongside the paired
+  workspace.
 - **Terminal client.** The transcript shows
   `↗ open artifact albedo made for you: <title>`. Open that link to view the
   artifact in your browser, and the tab reloads as new versions publish.

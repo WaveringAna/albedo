@@ -450,6 +450,18 @@ test('one artifact copied to two homes serves and saves only on its own home', a
   ]);
 });
 
+test('a frame removed before the shell answers cancels its entry read', (t) => {
+  let signal;
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    signal = init.signal;
+    return new Response('ok');
+  });
+  const host = frameHost('', root, root + '1/index.html', 'token');
+  assert.equal(signal.aborted, false);
+  host.stop();
+  assert.equal(signal.aborted, true);
+});
+
 test('frameHost serves the document it loaded once, until another arrives', async () => {
   const message = fc.record({
     type: fc.constantFrom('albedo-artifact-ready', 'albedo-artifact-open'),

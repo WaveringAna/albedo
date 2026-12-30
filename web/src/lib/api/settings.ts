@@ -67,6 +67,25 @@ export async function getArtifact(
   return onMachine(machine, detail);
 }
 
+/** Waits up to 25 seconds for a version after the one in the tab. */
+export async function waitForArtifact(artifact: Artifact, signal: AbortSignal) {
+  const { machine, id } = sessionTarget(artifact.id);
+  const { version } = artifact;
+  return unwrap(
+    await apiClient.GET(
+      '/extensions/artifacts/frame/{frame}/{version}/.albedo/version',
+      {
+        ...atHome(machine),
+        params: {
+          path: { frame: `${id}.${artifact.key}`, version: String(version) },
+          query: { after: version },
+        },
+        signal,
+      },
+    ),
+  ).version;
+}
+
 /** Deletes an artifact and all its versions, from the gallery and for good. */
 export async function deleteArtifact(key: string): Promise<void> {
   const { machine, id } = sessionTarget(key);

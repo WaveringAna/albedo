@@ -190,6 +190,7 @@
   import QuestionDock from './QuestionDock.svelte';
   import { cdTarget, splitHost } from './folderQuery';
   import { CdQuestion } from './cd.svelte';
+  import ArtifactTab from '../ArtifactTab.svelte';
   import { lazy } from '../ui/lazy';
   // Panels a chat opens on request, loaded the first time.
   const artifactView = lazy(() => import('../views/ArtifactView.svelte'));
@@ -2443,6 +2444,7 @@
         <section class="inline-artifact" aria-label="artifact">
           <header>
             <span title={artifact.title}>{artifact.title}</span>
+            <ArtifactTab {artifact} />
             <Button
               variant="ghost"
               size="sm"
@@ -3250,6 +3252,9 @@
     color: var(--muted);
     font-size: calc(var(--type-sm) * var(--canvas-scale));
     box-shadow: 0 1px 0 var(--line);
+  }
+  .inline-artifact header > span {
+    flex: 1;
   }
   .inline-terminal header span,
   .inline-artifact header span {

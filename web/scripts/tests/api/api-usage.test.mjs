@@ -64,7 +64,7 @@ function read(asked) {
 
 test('an artifact and its sending session keep the selected home', async (t) => {
   const machine = 'a'.repeat(64);
-  const item = { id: 'same', key: 'cap', session_id: 'chat' };
+  const item = { id: 'same', key: 'cap', session_id: 'chat', version: 2 };
   const body = { items: [item], ...item };
   const asked = stub(t, body);
   const [local] = await api.listArtifacts({ session: 'chat' });
@@ -74,6 +74,10 @@ test('an artifact and its sending session keep the selected home', async (t) => 
   const detail = await api.getArtifact(peer.id);
   assert.equal(detail.id, peer.id);
   assert.equal(detail.session_id, `${machine}~chat`);
+  assert.equal(
+    await api.waitForArtifact(detail, new AbortController().signal),
+    2,
+  );
   await api.deleteArtifact(peer.id);
   await assert.rejects(
     api.listArtifacts({ session: `${machine}~chat`, machine: '' }),
@@ -85,6 +89,7 @@ test('an artifact and its sending session keep the selected home', async (t) => 
     `/api${list}?limit=200&session=chat`,
     `${remote}?limit=200&session=chat`,
     `${remote}/same`,
+    `/api/mesh/homes/${machine}/extensions/artifacts/frame/same.cap/2/.albedo/version?after=2`,
     `${remote}/same`,
   ]);
 });

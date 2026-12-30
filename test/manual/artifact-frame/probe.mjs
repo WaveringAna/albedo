@@ -408,7 +408,8 @@ setTimeout(() => control.abort(), 200);
   [base + 'late/dot.png']: ['image/png', png],
   [base + 'turns.html']: [
     'text/html',
-    `<!doctype html><img id="replaced"><img id="removed"><script>
+    `<!doctype html><body style="height:300vh"><img src="late/dot.png">
+<img id="replaced"><img id="removed"><script>
 const replaced = document.getElementById('replaced');
 const removed = document.getElementById('removed');
 const inline = 'data:image/png;base64,${png.toString('base64')}';
@@ -451,7 +452,7 @@ setTimeout(() => location.reload(), 500);
 const app = `<!doctype html><meta charset="utf-8"><title>app</title>
 <script type="module" src="/app-under-test.js"></script>`;
 const appScript = `
-import { frameHost, frameRoot, serveFrame } from '/artifact-frame.js';
+import { frameHost, frameRoot } from '/artifact-frame.js';
 localStorage.setItem('secret', 'APP-SECRET');
 window.seen = { asks: [], aborted: [], messages: [], setups: 0 };
 const root = frameRoot({ id: 'art1', key: 'k3y' });
@@ -471,8 +472,8 @@ window.mount = () => {
   frame.id = 'frame';
   frame.sandbox = 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-pointer-lock';
   const token = crypto.getRandomValues(new Uint32Array(4)).join('');
-  host = frameHost(root, window.page ?? ${JSON.stringify(base + 'index.html')}, token, {
-    serve: (port, root) => (seen.setups++, serveFrame(port, root)),
+  host = frameHost('', root, window.page ?? ${JSON.stringify(base + 'index.html')}, token, {
+    onstart: () => seen.setups++,
   });
   frame.src = ${JSON.stringify(shell)} + '#' + token;
   document.body.append(frame);
@@ -484,13 +485,13 @@ const frameModule = stripTypeScriptTypes(
     'utf8',
   ),
 ).replace(
-  "import { apiFetch } from './api/transport';",
-  `const apiFetch = (target, init = {}) => {
+  "import { apiHome } from './api/transport';",
+  `const apiHome = () => ({ apiFetch: (target, init = {}) => {
     const path = target.slice('/api/extensions/artifacts'.length);
     window.seen.asks.push((init.method ?? 'GET') + ' ' + path);
     init.signal?.addEventListener('abort', () => window.seen.aborted.push(path));
     return fetch('/daemon' + path, init);
-  };`,
+  }});`,
 );
 
 const posted = [];
@@ -942,6 +943,16 @@ try {
     'the late image request never reached the host',
     10_000,
   );
+  // A parser image is still pending. Its download must not hold up input.
+  const body = turns.frameLocator('#frame').locator('body');
+  const moved = await body.evaluate(async (node) => {
+    const wheel = () => new WheelEvent('wheel', { bubbles: true, deltaY: 32 });
+    // A synthetic wheel delivers the event without a native scroll.
+    node.dispatchEvent(wheel());
+    for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+    return scrollY;
+  });
+  assert.equal(moved, 32);
   flushLate();
   await turns.waitForFunction(
     () => window.seen.messages.some((m) => m?.type === 'turns'),

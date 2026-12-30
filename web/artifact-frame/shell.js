@@ -142,6 +142,78 @@ function fresh() {
   return token;
 }
 
+// The canvas cannot observe wheel events inside this document. As in
+// Canvas.svelte, give native scrolling four frames before recovering a
+// gesture that delivered pixel deltas without moving the scroll box.
+function watchScroll() {
+  let gesture;
+  let last = -Infinity;
+  listen(
+    WINDOW,
+    'wheel',
+    (event) => {
+      const { deltaY, deltaX, timeStamp } = event;
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        event.altKey ||
+        event.defaultPrevented ||
+        event.deltaMode !== 0 ||
+        !deltaY ||
+        Math.abs(deltaX) > Math.abs(deltaY)
+      )
+        return;
+      if (timeStamp - last > 140) gesture = null;
+      last = timeStamp;
+      if (!gesture) {
+        const root = document.scrollingElement;
+        const box = event.composedPath().find((node) => {
+          if (
+            !(node instanceof HTMLElement) ||
+            node.scrollHeight <= node.clientHeight
+          )
+            return false;
+          const overflow = getComputedStyle(node).overflowY;
+          if (
+            node === root
+              ? /hidden|clip/.test(overflow)
+              : !/auto|scroll/.test(overflow)
+          )
+            return false;
+          return deltaY < 0
+            ? node.scrollTop > 0
+            : node.scrollTop + node.clientHeight < node.scrollHeight - 1;
+        });
+        if (!box) return;
+        gesture = { box, top: box.scrollTop, delta: 0, probing: false };
+      }
+      const current = gesture;
+      if (current.stalled && event.cancelable) {
+        event.preventDefault();
+        current.box.scrollTop += deltaY;
+        return;
+      }
+      if (current.box.scrollTop !== current.top) return;
+      current.delta += deltaY;
+      if (current.probing || Math.abs(current.delta) < 8) return;
+      current.probing = true;
+      function check(left) {
+        if (current !== gesture || current.box.scrollTop !== current.top)
+          return;
+        if (left > 1) return requestAnimationFrame(() => check(left - 1));
+        current.box.scrollTop += current.delta;
+        current.stalled = true;
+        current.probing = false;
+        current.top = current.box.scrollTop;
+        current.delta = 0;
+      }
+      requestAnimationFrame(() => check(4));
+    },
+    { passive: false },
+  );
+}
+
 function shell() {
   'use strict';
   // The sandbox gives this document an origin of its own. Without it the
@@ -154,7 +226,9 @@ function shell() {
   const HOST = new URL('.', document.baseURI);
   /** The attributes that name a file to load. */
   const NAMES = ['src', 'href', 'poster', 'data', 'srcset'];
-  const SELECTOR = NAMES.map((name) => `[${name}]`).join(',');
+  const IMAGE = 'data-albedo-image';
+  const SELECTOR =
+    NAMES.map((name) => `[${name}]`).join(',') + `,img[${IMAGE}]`;
   const calls = new SafeMap();
   let port;
   let count = 0;
@@ -711,10 +785,20 @@ function shell() {
       ...(matches(scope, SELECTOR) ? [scope] : []),
       ...scope.querySelectorAll(SELECTOR),
     ];
-    for (const element of elements)
+    for (const element of elements) {
+      const image = getAttribute(element, IMAGE);
+      if (image !== null && matches(element, 'img')) {
+        removeAttribute(element, IMAGE);
+        if (
+          !weakGet(assigned, element)?.has('src') &&
+          !hasAttribute(element, 'src')
+        )
+          point(element, 'src', image, true);
+      }
       for (const name of NAMES)
         if (hasAttribute(element, name))
           point(element, name, getAttribute(element, name), false);
+    }
     // A frame from the page's markup, now the element in place. Its
     // document cannot have announced itself yet: that takes a task, and
     // this runs before the task that wrote the frame ends.
@@ -1092,6 +1176,17 @@ function shell() {
         }
         const path = artifactPath(value);
         if (!path) continue;
+        // Let the written document start images through pointAll. A long
+        // gallery must not hold the text or scripts behind every image.
+        if (
+          name === 'src' &&
+          matches(element, 'img:not([srcset])') &&
+          !element.closest('picture')
+        ) {
+          setAttribute(element, IMAGE, value);
+          removeAttribute(element, name);
+          continue;
+        }
         jobs.push(
           loader(element)(path).then((url) => {
             if (url) setAttribute(element, name, url);
@@ -1155,6 +1250,7 @@ function shell() {
     });
     document.write(html);
     document.close();
+    watchScroll();
   }
 
   let page = null;

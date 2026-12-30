@@ -78,7 +78,21 @@ and no daemon access.
   `es-module-lexer` by [`vite.config.ts`](../../web/vite.config.ts)) verifies an
   opaque `null` origin and captures clean built-in references before page
   scripts run. It then fetches files over a token-bound `MessageChannel` to
-  [`serveFrame`](../../web/src/lib/artifact-frame.ts).
+  [`serveFrame`](../../web/src/lib/artifact-frame.ts). The host starts the entry
+  read while the shell loads. The shell defers ordinary image sources until it
+  writes the document, so they do not block text and scripts. It checks for
+  stalled trackpad scrolling inside the sandbox, where the canvas cannot see
+  wheel events.
+- **Artifact tabs.** [`ArtifactTab`](../../web/src/lib/ArtifactTab.svelte) opens
+  and copies direct frame links for the gateway's own pages. Other links name
+  the artifact, its peer when remote, and an optional pinned version. The
+  [viewer](../../web/src/ArtifactPage.svelte) reads the key from the owner and
+  uses the same sandbox and message limits as a window. Unpinned tabs wait for
+  newer versions. The [paired viewer](../../web/src/lib/pairing/artifact.ts)
+  uses the saved signer and peer directory without opening a workspace. Web
+  Locks limit it to two tabs per signer and machine, leaving two of the
+  [four connections](../../native/iroh/src/companion.rs) for the workspace and a
+  relay move.
 
 ### Paired frame caps and request gate
 
@@ -112,7 +126,7 @@ and no daemon access.
   relative `element.style` URLs, script-initiated navigation (`location`,
   `window.open`, form submits), sync `XHR`, computed `import(expr)`, late-added
   cyclic module graphs, folder-prefix import-map scopes, meaningful
-  `import.meta.url`, or opening a standalone tab.
+  `import.meta.url`.
 
 Manual verification helpers live in
 [`probe.mjs`](../../test/manual/artifact-frame/probe.mjs) and

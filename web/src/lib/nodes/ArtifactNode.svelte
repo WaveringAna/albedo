@@ -1,7 +1,5 @@
 <script lang="ts">
-  import { gatewayHref, paired } from '../pairing/mode';
-  import { frameUrl, latestFrameUrl } from '../api';
-  import { sessionTarget } from '../api/transport';
+  import ArtifactTab from '../ArtifactTab.svelte';
   import { artifacts } from '../runtime/artifacts.svelte';
   import type { ArtifactWindow, WindowProps } from '../board/board.svelte';
   import { windowBoard } from '../board/boards.svelte';
@@ -10,7 +8,6 @@
   import MenuButton from '../MenuButton.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
   import Badge from '../ui/parts/Badge.svelte';
-  import Button from '../ui/parts/Button.svelte';
   import ArtifactView from '../views/ArtifactView.svelte';
   import WindowFrame from './WindowFrame.svelte';
 
@@ -18,27 +15,11 @@
   // newest version unless pinned to one from the version menu.
   let { id, data, selected }: WindowProps<ArtifactWindow> = $props();
   const getBoard = windowBoard();
-  const standalone = $derived(!paired && !sessionTarget(data.artifact).machine);
   const detail = $derived(artifacts.get(data.artifact));
   const title = $derived(
     mesh.title(data.artifact, detail?.title ?? 'artifact'),
   );
   const shown = $derived(data.version ?? detail?.version);
-  const entry = $derived(
-    detail?.history.find((item) => item.version === shown)?.entry ??
-      detail?.entry ??
-      'index.html',
-  );
-  // A tab follows as the window does: the latest address reloads itself.
-  const tab = $derived(
-    standalone && detail && shown
-      ? gatewayHref(
-          data.version === null
-            ? latestFrameUrl(detail)
-            : frameUrl(detail, shown, entry),
-        )
-      : null,
-  );
   let reloads = $state(0);
   let failures = $state<string[]>([]);
   let listed = $state(false);
@@ -94,20 +75,7 @@
             </li>
           {/each}
         </MenuButton>
-        {#if tab}
-          <Button
-            variant="ghost"
-            size="sm"
-            icon="external-link"
-            href={tab}
-            target="_blank"
-            rel="noopener noreferrer"
-            label="Open in a browser tab"
-            title={data.version === null
-              ? 'Open in a browser tab, following new versions'
-              : `Open v${shown} in a browser tab`}
-          />
-        {/if}
+        <ArtifactTab artifact={detail} pinned={data.version} />
       </span>
     {/if}
   {/snippet}
@@ -120,6 +88,7 @@
 
   <ArtifactView
     windowId={id}
+    zoom={getBoard()?.zoomOf(id) ?? 1}
     artifactId={data.artifact}
     sessionId={data.sessionId}
     latest={data.latest}

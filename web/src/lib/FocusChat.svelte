@@ -12,6 +12,7 @@
   import { prefs } from './ui/prefs.svelte';
   import { sessions } from './sessions/sessions.svelte';
   import { deleteTerminal } from './runtime/terminals.svelte';
+  import ArtifactTab from './ArtifactTab.svelte';
   import ArtifactView from './views/ArtifactView.svelte';
   import BrowserView from './views/BrowserView.svelte';
   import DisplayView from './views/DisplayView.svelte';
@@ -245,6 +246,9 @@
                   {label(tab)}
                 </span>
               </button>
+              {#if tab.kind === 'artifact' && key === current}
+                <ArtifactTab artifact={tab} />
+              {/if}
               <button
                 class="drop"
                 aria-label="close {label(tab)}"

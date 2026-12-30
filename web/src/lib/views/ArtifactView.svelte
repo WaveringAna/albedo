@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
   import { devicePixelRatio } from 'svelte/reactivity/window';
-  import { frameUrl } from '../api';
-  import { sessionTarget } from '../api/transport';
+  import { frameUrl, type ArtifactDetail } from '../api';
+  import { apiHome, sessionTarget } from '../api/transport';
   import {
     FRAME_SANDBOX,
     FRAME_SHELL,
@@ -12,7 +12,6 @@
   import { paired } from '../pairing/mode';
   import { mesh } from '../pairing/mesh.svelte';
   import { artifacts, PageHost, pageHosts } from '../runtime/artifacts.svelte';
-  import { boards } from '../board/boards.svelte';
   import { prefs } from '../ui/prefs.svelte';
   import { tying } from '../runtime/tie.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
@@ -30,6 +29,8 @@
     windowId,
     artifactId,
     sessionId,
+    standalone,
+    zoom = 1,
     latest = 0,
     version = null,
     reloads = 0,
@@ -39,7 +40,9 @@
   }: {
     windowId?: string;
     artifactId: string;
-    sessionId: string;
+    sessionId?: string;
+    standalone?: ArtifactDetail;
+    zoom?: number;
     latest?: number;
     version?: number | null;
     /** Counts the reader's reloads; each one loads the page again. */
@@ -62,10 +65,13 @@
   const shell = $derived(paired || !!target.machine);
   // A saved board can open before the browser discovers its peers.
   const available = $derived(
-    target.machine === sessionTarget(sessionId).machine &&
+    sessionId !== undefined &&
+      target.machine === sessionTarget(sessionId).machine &&
       (!target.machine || mesh.peers.has(target.machine)),
   );
-  const detail = $derived(available ? artifacts.get(artifactId) : undefined);
+  const detail = $derived(
+    standalone ?? (available ? artifacts.get(artifactId) : undefined),
+  );
   const source = $derived(detail && { id: target.id, key: detail.key });
   const problem = $derived(
     available ? artifacts.problem(artifactId) : 'machine unavailable',
@@ -126,7 +132,14 @@
   );
 
   $effect(() => {
-    if (available) artifacts.want(artifactId, latest);
+    if (!available) return;
+    artifacts.want(artifactId, latest);
+    if (target.machine) {
+      // A restored board can ask before the peer authenticates.
+      return apiHome(target.machine).onApiReconnect(() =>
+        artifacts.want(artifactId, latest),
+      );
+    }
   });
 
   $effect(() => {
@@ -198,10 +211,6 @@
   // Too small to use, the canvas is being moved, or a note's tie is drawn
   // over it: the page lets the pointer through, so the drag carries on over
   // it (the tie asks the page what it is over instead).
-  /** The zoom of the canvas the window is on, 1 in a tile. */
-  const canvasZoom = () =>
-    (windowId ? boards.board?.zoomOf(windowId) : boards.board?.viewport.zoom) ??
-    1;
   // Give dense screens more room without making tiny pages interactive:
   // 60% at 1x, 45% at 2x, 40% at 3x, approaching a 30% floor.
   // Clamp the ratio so browser zoom below 100% never raises the old cutoff.
@@ -209,7 +218,7 @@
     0.3 + 0.3 / Math.max(1, devicePixelRatio.current ?? 1),
   );
   const resting = $derived(
-    (canvasZoom() < readable && !inline && !fill) || !!tying.note,
+    (zoom < readable && !inline && !fill) || !!tying.note,
   );
   const height = $derived(
     inline && host.height
@@ -224,7 +233,6 @@
   // it scrolls. Each zoom change draws the page again, so mid-zoom the
   // frame catches up only once it is a tenth off, and settles on the
   // canvas's zoom once that holds still; until then the page is scaled.
-  const zoom = $derived(fill ? 1 : canvasZoom());
   let drawn = $state(untrack(() => zoom));
   let across = $state(0);
   let down = $state(0);

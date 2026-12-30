@@ -526,9 +526,10 @@ The browser stores a non-extractable Web Crypto Ed25519 key in IndexedDB on the
 website's origin, while Web Storage holds the public key ID and pending pairing
 data. A new pairing shows the authenticated computer ID and an **open albedo**
 button before starting the client. The same browser profile can reopen the
-website without a new invitation. One tab per paired browser holds the
-connection at a time, and a second tab waits for the first tab to close before
-connecting on its own.
+website without a new invitation. One workspace tab per paired browser holds the
+connection lock. Another workspace waits for the first tab to close.
+[Artifact tabs](../extensions/artifacts/README.md#serving-and-isolation) use
+separate connections without loading the workspace.
 
 The workspace must not load before the tab holds the connection. Its boards read
 browser storage when their module loads and save changes after 250 ms, and a
@@ -842,8 +843,9 @@ Artifact previews in a paired browser follow the design in
 frames the static document `/artifact-frame/` with a `sandbox` attribute, and
 the site serves a sandbox `Content-Security-Policy` for that path so the framed
 document receives a distinct origin. The app then answers file requests over the
-paired connection through a message port, and the **open in a browser tab**
-action stays hidden in a paired browser.
+paired connection through a message port. The
+[standalone viewer](../web/src/ArtifactPage.svelte) uses the same sandbox when
+the reader opens or copies an artifact link.
 
 Provider sign-in also works in a paired browser. Device-code flows need no
 change, whereas flows redirecting to the daemon's loopback address cannot
