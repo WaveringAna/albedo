@@ -21,6 +21,15 @@ export interface TerminalOptions {
   restart?: boolean;
 }
 
+type OutputHandler = (
+  data: Uint8Array | string,
+  replay: boolean,
+  parsed?: () => void,
+) => void;
+
+// Acknowledge a batch of live writes, not each individual keystroke.
+const RECEIPT_STEP = 16 * 1024;
+
 export class PtyClient {
   readonly id: string;
   connected = $state(false);
@@ -30,10 +39,7 @@ export class PtyClient {
 
   #ws: ApiSocket | null = null;
   #options: TerminalOptions;
-  #onOutput: ((data: Uint8Array | string, replay: boolean) => void) | null =
-    null;
-  /** Whether the next binary frame is the history `ready` announced. */
-  #replay = false;
+  #onOutput: OutputHandler | null = null;
   #onExit: ((code: number) => void) | null = null;
   #disposed = false;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -49,8 +55,8 @@ export class PtyClient {
     this.#restartNext = options.restart ?? false;
   }
 
-  /** `replay` marks the output an attach replays from before it. */
-  onOutput(callback: (data: Uint8Array | string, replay: boolean) => void) {
+  /** Pass `parsed` to xterm's write callback. Replay never earns credit. */
+  onOutput(callback: OutputHandler) {
     this.#onOutput = callback;
   }
 
@@ -95,13 +101,31 @@ export class PtyClient {
         this.error = null;
       };
 
+      let replay = false;
+      let flow: number | undefined;
+      let received = 0;
+      let scheduled = 0;
+      const receipt = (id: number, bytes: number) => {
+        if (this.#ws === ws && flow === id && ws.readyState === WebSocket.OPEN)
+          ws.send(JSON.stringify({ type: 'parsed', flow: id, bytes }));
+      };
+
       ws.onmessage = (event: MessageEvent) => {
         if (this.#ws !== ws) return;
         if (event.data instanceof ArrayBuffer) {
           const bytes = new Uint8Array(event.data);
-          const replay = this.#replay;
-          this.#replay = false;
-          this.#onOutput?.(bytes, replay);
+          let parsed;
+          if (!replay && flow !== undefined) {
+            received += bytes.byteLength;
+            if (received - scheduled >= RECEIPT_STEP) {
+              scheduled = received;
+              const id = flow;
+              const through = received;
+              parsed = () => receipt(id, through);
+            }
+          }
+          this.#onOutput?.(bytes, replay, parsed);
+          replay = false;
         } else if (typeof event.data === 'string') {
           try {
             const msg = JSON.parse(event.data);
@@ -121,7 +145,15 @@ export class PtyClient {
               if (cols && rows && (cols !== msg.cols || rows !== msg.rows)) {
                 ws.send(JSON.stringify({ type: 'resize', cols, rows }));
               }
-              this.#replay = msg.history > 0;
+              replay = msg.history > 0;
+              received = scheduled = 0;
+              flow =
+                this.#onOutput &&
+                Number.isSafeInteger(msg.flow) &&
+                msg.state === 'running'
+                  ? msg.flow
+                  : undefined;
+              if (flow !== undefined) receipt(flow, 0);
               if (msg.state === 'exited' && typeof msg.exit_code === 'number') {
                 this.exitCode = msg.exit_code;
                 this.#onExit?.(msg.exit_code);

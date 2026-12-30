@@ -81,7 +81,7 @@ const restarts = (socket) =>
 const replaces = (socket) =>
   new URL(socket.path, 'http://daemon').searchParams.get('restart') === 'true';
 
-function open(socket) {
+function open(socket, extra = {}) {
   socket.readyState = WebSocket.OPEN;
   socket.onopen?.();
   socket.onmessage?.({
@@ -94,6 +94,7 @@ function open(socket) {
       rows: 24,
       state: 'running',
       history: 0,
+      ...extra,
     }),
   });
 }
@@ -176,6 +177,53 @@ test('browser presence, tab probes and live input use the session machine', asyn
     assert.equal(socket.path, '/extensions/browser/view/s/b');
   }
   assert.deepEqual(current().sent.map(JSON.parse), [{ type: 'reload' }]);
+});
+
+test('only parsed live bytes return credit to the current attachment', (t) => {
+  const client = new PtyClient('t');
+  t.after(() => client.dispose());
+  let done;
+  client.onOutput((_, replay, parsed) => {
+    if (replay) assert.equal(parsed, undefined);
+    done = parsed;
+  });
+  function output(size) {
+    current().onmessage({ data: new ArrayBuffer(size) });
+    return done;
+  }
+  client.connect();
+  const socket = current();
+  open(socket, { flow: 1, history: 65536 });
+  output(65536);
+  assert.equal(output(16383), undefined);
+  const first = output(2);
+  assert.deepEqual(socket.sent.map(JSON.parse), [
+    { type: 'parsed', flow: 1, bytes: 0 },
+  ]);
+  first();
+  assert.deepEqual(JSON.parse(socket.sent.at(-1)), {
+    type: 'parsed',
+    flow: 1,
+    bytes: 16385,
+  });
+
+  const old = output(16384);
+  client.restart();
+  open(socket, { flow: 2 });
+  old();
+  assert.deepEqual(JSON.parse(socket.sent.at(-1)), {
+    type: 'parsed',
+    flow: 2,
+    bytes: 0,
+  });
+  const queued = output(16384);
+  drop(socket);
+  client.reconnect();
+  open(current()); // Older daemon, no flow control.
+  queued();
+  assert.equal(output(65536), undefined);
+  assert.deepEqual(current().sent, []);
+  assert.equal(socket.sent.length, 4);
 });
 
 test('a retry after a failed connection attaches to the same shell', () => {

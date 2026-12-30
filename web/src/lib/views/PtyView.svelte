@@ -321,8 +321,8 @@
         );
     });
 
-    client.onOutput((chunk, replay) => {
-      if (!replay) return terminal.write(chunk);
+    client.onOutput((chunk, replay, parsed) => {
+      if (!replay) return terminal.write(chunk, parsed);
       // A reconnect replays everything again; on top of what is shown it would repeat.
       echo?.reset();
       terminal.reset();

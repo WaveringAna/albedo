@@ -137,6 +137,22 @@ bearer token and the exact origin rule above are what admit a request. A
 supplied origin or host never grants additional permission. Optional extension
 intake routes declare their own authentication policy.
 
+### Terminal output receipts
+
+The [terminal socket](openapi.yaml) starts in streaming mode. A client that can
+track parsing opts in after a `ready` with `flow` by sending `parsed` for that
+flow with zero bytes. It then reports the cumulative length of live binary
+payloads processed by the terminal emulator, before transport compression.
+Exclude the initial replay announced by `history`. Count the first shell output
+when `history` is zero. Report progress at least every 16 KiB or at the end of
+the frame crossing that threshold. Do not wait for a screen repaint.
+
+A new `ready` resets the count, including after an in-place restart. Receipts
+apply only to the socket and flow that issued them. The daemon ignores stale,
+duplicate and out-of-range counts. A client that does not opt in receives output
+without sending receipts. A client that loses the socket can reattach to the
+same terminal but must not resend uncertain input.
+
 ### Encoding, limits, and pagination
 
 The SDK [`http_api.gleam`](../packages/albedo_sdk/src/albedo_sdk/http_api.gleam)

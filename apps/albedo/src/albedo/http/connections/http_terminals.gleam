@@ -26,7 +26,7 @@ import mist
 const command_limit = 65_536
 
 pub type Event {
-  Terminal(terminals.Event)
+  Terminal(flow: Int, event: terminals.Event)
   Open(cols: Int, rows: Int, restart: Bool)
   Tick
 }
@@ -38,6 +38,7 @@ type State {
     shell: String,
     subject: Subject(Event),
     owner: Pid,
+    flow: Int,
   )
 }
 
@@ -130,7 +131,7 @@ pub fn attach(
           let _timer = albedo_clock.send_after(subject, 15_000, Tick)
           process.send(startup, Open(cols, rows, restart))
           #(
-            State(id, cwd, shell, subject, process.self()),
+            State(id, cwd, shell, subject, process.self(), 0),
             Some(process.new_selector() |> process.select(startup)),
           )
         },
@@ -164,6 +165,7 @@ fn send_json(
 fn send_ready(
   connection: mist.WebsocketConnection,
   ready: terminals.Ready,
+  flow: Int,
 ) -> Result(Nil, Nil) {
   let state_label = case ready.running {
     True -> "running"
@@ -181,6 +183,7 @@ fn send_ready(
       #("state", json.string(state_label)),
       #("exit_code", json.nullable(ready.exit_code, json.int)),
       #("history", json.int(bit_array.byte_size(ready.history))),
+      #("flow", json.int(flow)),
     ]),
   ))
   use _ <- result.try(case bit_array.byte_size(ready.history) > 0 {
@@ -238,9 +241,11 @@ fn handle(
   case message {
     mist.Custom(Open(cols, rows, restart)) ->
       open_terminal(state, cols, rows, restart, connection)
-    mist.Custom(Terminal(terminals.TerminalOutput(bytes))) ->
+    // A restart keeps the socket, but old output may still be in its mailbox.
+    mist.Custom(Terminal(flow, _)) if flow != state.flow -> mist.continue(state)
+    mist.Custom(Terminal(_, terminals.TerminalOutput(bytes))) ->
       continue_or_stop(mist.send_binary_frame(connection, bytes), state)
-    mist.Custom(Terminal(terminals.TerminalExited(code))) ->
+    mist.Custom(Terminal(_, terminals.TerminalExited(code))) ->
       continue_or_stop(
         send_json(
           connection,
@@ -251,7 +256,7 @@ fn handle(
         ),
         state,
       )
-    mist.Custom(Terminal(terminals.TerminalClosed)) -> {
+    mist.Custom(Terminal(_, terminals.TerminalClosed)) -> {
       let _sent =
         send_json(connection, json.object([#("type", json.string("closed"))]))
       mist.stop()
@@ -289,6 +294,7 @@ fn open_terminal(
   restart: Bool,
   connection: mist.WebsocketConnection,
 ) -> mist.Next(State, Event) {
+  let flow = state.flow + 1
   let outcome =
     terminals.attach(
       state.id,
@@ -297,13 +303,15 @@ fn open_terminal(
       cols,
       rows,
       restart,
-      fn(event) { process.send(state.subject, Terminal(event)) },
+      fn(event) { process.send(state.subject, Terminal(flow, event)) },
     )
   case outcome {
     Ok(ready) ->
-      case send_ready(connection, ready) {
+      case send_ready(connection, ready, flow) {
         Ok(_) ->
-          mist.continue(State(..state, cwd: ready.cwd, shell: ready.shell))
+          mist.continue(
+            State(..state, cwd: ready.cwd, shell: ready.shell, flow:),
+          )
           |> mist.with_selector(
             process.new_selector() |> process.select(state.subject),
           )
@@ -318,7 +326,10 @@ fn open_terminal(
             #("detail", json.string(detail)),
           ]),
         )
-      mist.stop()
+      case state.flow {
+        0 -> mist.stop()
+        _ -> mist.continue(state)
+      }
     }
   }
 }
@@ -336,6 +347,13 @@ fn handle_text(
         Ok(_) -> mist.continue(state)
         Error(_) -> mist.stop()
       }
+    Ok(wire.TerminalCommandParsed(flow:, bytes:)) -> {
+      case flow == state.flow {
+        True -> terminals.parsed(state.id, state.owner, bytes)
+        False -> Nil
+      }
+      mist.continue(state)
+    }
     Ok(wire.TerminalCommandInput(data:)) -> {
       terminals.input(state.id, bit_array.from_string(data))
       mist.continue(state)
@@ -349,10 +367,11 @@ fn handle_text(
       mist.continue(state)
     }
     Ok(wire.TerminalCommandRestart(cols:, rows:)) ->
-      handle_restart(
+      open_terminal(
         state,
         option.unwrap(cols, 80),
         option.unwrap(rows, 24),
+        True,
         connection,
       )
     Error(failure) -> {
@@ -362,43 +381,6 @@ fn handle_text(
           json.object([
             #("type", json.string("error")),
             #("detail", json.string(failure.detail)),
-          ]),
-        )
-      mist.continue(state)
-    }
-  }
-}
-
-fn handle_restart(
-  state: State,
-  cols: Int,
-  rows: Int,
-  connection: mist.WebsocketConnection,
-) -> mist.Next(State, Event) {
-  let outcome =
-    terminals.attach(
-      state.id,
-      state.cwd,
-      state.shell,
-      cols,
-      rows,
-      True,
-      fn(event) { process.send(state.subject, Terminal(event)) },
-    )
-  case outcome {
-    Ok(ready) ->
-      case send_ready(connection, ready) {
-        Ok(_) ->
-          mist.continue(State(..state, cwd: ready.cwd, shell: ready.shell))
-        Error(_) -> mist.stop()
-      }
-    Error(detail) -> {
-      let _sent =
-        send_json(
-          connection,
-          json.object([
-            #("type", json.string("error")),
-            #("detail", json.string(detail)),
           ]),
         )
       mist.continue(state)

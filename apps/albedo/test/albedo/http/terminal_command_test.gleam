@@ -13,6 +13,10 @@ pub fn a_documented_command_is_read_test() -> Nil {
   let read = [
     #("{\"type\":\"ping\"}", wire.TerminalCommandPing),
     #(
+      "{\"type\":\"parsed\",\"flow\":1,\"bytes\":16384}",
+      wire.TerminalCommandParsed(1, 16_384),
+    ),
+    #(
       "{\"data\":\"ls\\n\",\"type\":\"input\"}",
       wire.TerminalCommandInput("ls\n"),
     ),
@@ -47,6 +51,8 @@ pub fn a_malformed_command_is_refused_test() -> Nil {
     "{\"type\":\"ping\",\"data\":\"x\"}",
     "{\"type\":\"ping\",\"type\":\"ping\"}",
     "{\"type\":\"ping\"} {}",
+    "{\"type\":\"parsed\",\"flow\":1,\"bytes\":-1}",
+    "{\"type\":\"parsed\",\"bytes\":1}",
     "{\"type\":\"input\"}",
     "{\"type\":\"input\",\"data\":1}",
     "{\"type\":\"input\",\"data\":\"x\",\"unexpected\":true}",

@@ -1164,16 +1164,21 @@ paths:
         for control commands (TerminalCommand):
 
         {type:"ping"}, {type:"input",data:...},
-        {type:"resize",cols:...,rows:...},
+        {type:"parsed",flow:...,bytes:...}, {type:"resize",cols:...,rows:...},
         {type:"signal",signal:"SIGINT"|"SIGTERM"|...},
         {type:"restart",cols:...,rows:...}.
 
-        Server sends {type:"ready",id,cwd,shell,cols,rows,state,exit_code} on
+        Server sends
+        {type:"ready",id,cwd,shell,cols,rows,state,exit_code,history,flow} on
         attach, binary frames for terminal output (including initial scrollback
         history),
 
         {type:"exit",exit_code} when the shell process exits, and {type:"pong"}
-        keepalives.'
+        keepalives. History is the size in bytes of the optional initial binary
+        replay. Flow is an optional integer identifying this attachment on this
+        socket. Clients can opt into flow control by sending parsed with that
+        flow and zero bytes, then reporting cumulative live bytes parsed,
+        excluding replay.'
       parameters:
         - name: terminal_id
           in: path
@@ -14715,6 +14720,16 @@ components:
             type:
               const: ping
           required: [type]
+          additionalProperties: false
+        - type: object
+          properties:
+            type:
+              const: parsed
+            flow:
+              $ref: '#/components/schemas/Counter'
+            bytes:
+              $ref: '#/components/schemas/Counter'
+          required: [type, flow, bytes]
           additionalProperties: false
         - type: object
           properties:

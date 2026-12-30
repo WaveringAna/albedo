@@ -12,6 +12,7 @@
 import albedo/platform/host/environment
 import albedo/platform/host/process_name as python_name
 import albedo/platform/host/python_tree
+import albedo/records/commands/terminals/flow
 import albedo_clock
 import albedo_env/log
 import albedo_file
@@ -63,6 +64,8 @@ const frame_credit = 5
 /// Output frames the helper may send before the worker grants more. Sent in
 /// the spec, so a helper only waits for credit when its worker grants it.
 const output_window = 8
+
+const stalled_ms = 30_000
 
 /// A watcher whose mailbox holds more than this many messages is behind. Its
 /// output is held (at most `pending_limit` bytes, newest kept) and retried
@@ -132,6 +135,7 @@ type Control {
     reply: Subject(Result(Ready, String)),
   )
   Detach(caller: Pid)
+  Parsed(caller: Pid, bytes: Int)
   Input(BitArray)
   Resize(cols: Int, rows: Int)
   Signal(Int)
@@ -146,6 +150,7 @@ type WorkerEvent {
   PortExited(Int)
   IdleTimeout
   FlushOutput
+  ViewersStalled
   Other
 }
 
@@ -161,6 +166,8 @@ type Watcher {
     monitor: Monitor,
     notify: fn(Event) -> Nil,
     held: Option(#(BitArray, Int)),
+    sent: Int,
+    progress: Option(flow.Progress),
   )
 }
 
@@ -229,6 +236,11 @@ fn attach_worker(
 
 pub fn detach(id: String, caller: Pid) -> Nil {
   tell(id, Detach(caller))
+}
+
+/// The first zero opts the socket into cumulative live output receipts.
+pub fn parsed(id: String, caller: Pid, bytes: Int) -> Nil {
+  tell(id, Parsed(caller, bytes))
 }
 
 pub fn input(id: String, bytes: BitArray) -> Nil {
@@ -638,14 +650,19 @@ fn worker_loop(state: Worker) -> Nil {
         control
         |> process.select_map(state.idle, fn(_) { IdleTimeout })
         |> process.select_map(state.flush, fn(_) { FlushOutput })
-      let all = case state.port {
-        Some(port) ->
-          process.select_record(all, tag: port, fields: 1, mapping: port_event)
-        None -> all
+      case state.port, paused(state.watchers) {
+        // Leave the helper's bounded frames in the mailbox. Without a port
+        // read it gets no more credit. Controls and watcher monitors stay live.
+        Some(_), True ->
+          process.selector_receive(all, stalled_ms)
+          |> result.unwrap(ViewersStalled)
+        Some(port), False ->
+          all
+          |> process.select_record(tag: port, fields: 1, mapping: port_event)
+          |> process.select_other(fn(_) { Other })
+          |> process.selector_receive_forever
+        None, _ -> process.selector_receive_forever(all)
       }
-      all
-      |> process.select_other(fn(_) { Other })
-      |> process.selector_receive_forever
     }
   }
   handle(event, state)
@@ -678,6 +695,15 @@ fn handle(event: WorkerEvent, state: Worker) -> Nil {
       handle_attach(state, caller, notify, cols, rows, reply)
     Command(Detach(caller)) | WatcherDown(caller) ->
       worker_loop(remove_watcher(caller, state))
+    Command(Parsed(caller, bytes)) -> worker_loop(receipt(state, caller, bytes))
+    ViewersStalled -> {
+      broadcast(state.watchers, TerminalClosed)
+      worker_loop(
+        list.fold(dict.keys(state.watchers), state, fn(worker, pid) {
+          remove_watcher(pid, worker)
+        }),
+      )
+    }
     Command(Input(bytes)) -> {
       send_running(state, <<frame_data, bytes:bits>>)
       worker_loop(state)
@@ -758,11 +784,16 @@ fn handle_attach(
     Ok(old) -> process.demonitor_process(old.monitor)
     Error(Nil) -> Nil
   }
+  // Only the first viewer receives the early shell bytes as live output.
+  let sent = case state.attached {
+    True -> 0
+    False -> bit_array.byte_size(history)
+  }
   let watchers =
     dict.insert(
       state.watchers,
       caller,
-      Watcher(process.monitor(caller), notify, None),
+      Watcher(process.monitor(caller), notify, None, sent, None),
     )
   let state =
     maybe_resize(Worker(..state, watchers:), clamp_cols(cols), clamp_rows(rows))
@@ -882,6 +913,49 @@ fn notify_watcher(notify: fn(Event) -> Nil, event: Event) -> Nil {
   Nil
 }
 
+fn full(watcher: Watcher) -> Bool {
+  flow.full(watcher.progress, watcher.sent)
+}
+
+fn paused(watchers: Dict(Pid, Watcher)) -> Bool {
+  !dict.is_empty(watchers)
+  && list.all(dict.values(watchers), fn(watcher) {
+    full(watcher) || { watcher.progress != None && watcher.held != None }
+  })
+}
+
+fn receipt(state: Worker, caller: Pid, bytes: Int) -> Worker {
+  case dict.get(state.watchers, caller) {
+    Error(_) -> state
+    Ok(watcher) -> {
+      let progress =
+        flow.receipt(
+          watcher.progress,
+          watcher.sent,
+          bytes,
+          albedo_clock.monotonic_ms(),
+        )
+      use <- bool.guard(when: progress == watcher.progress, return: state)
+      let watcher = Watcher(..watcher, progress:)
+      let watchers = dict.insert(state.watchers, caller, watcher)
+      let state = Worker(..state, watchers:)
+      case watcher.held {
+        None -> state
+        Some(_) -> flush_output(state, False)
+      }
+    }
+  }
+}
+
+fn send_output(watcher: Watcher, chunk: BitArray) -> Watcher {
+  notify_watcher(watcher.notify, TerminalOutput(chunk))
+  Watcher(
+    ..watcher,
+    held: None,
+    sent: watcher.sent + bit_array.byte_size(chunk),
+  )
+}
+
 /// Sends output to each watcher that keeps up, and holds it for one that is
 /// behind (or already holding some, so its bytes stay in order).
 fn deliver_output(state: Worker, chunk: BitArray) -> Worker {
@@ -889,11 +963,8 @@ fn deliver_output(state: Worker, chunk: BitArray) -> Worker {
     dict.map_values(state.watchers, fn(pid, watcher) {
       case watcher.held {
         None ->
-          case behind(pid) {
-            False -> {
-              notify_watcher(watcher.notify, TerminalOutput(chunk))
-              watcher
-            }
+          case full(watcher) || behind(pid) {
+            False -> send_output(watcher, chunk)
             True -> Watcher(..watcher, held: Some(hold(<<>>, 0, chunk)))
           }
         Some(#(held, skipped)) ->
@@ -909,14 +980,8 @@ fn flush_output(state: Worker, force: Bool) -> Worker {
     dict.map_values(state.watchers, fn(pid, watcher) {
       case watcher.held {
         Some(#(held, skipped)) ->
-          case force || !behind(pid) {
-            True -> {
-              notify_watcher(
-                watcher.notify,
-                TerminalOutput(held_output(held, skipped)),
-              )
-              Watcher(..watcher, held: None)
-            }
+          case force || { !full(watcher) && !behind(pid) } {
+            True -> send_output(watcher, held_output(held, skipped))
             False -> watcher
           }
         None -> watcher
@@ -931,7 +996,7 @@ fn schedule_flush(state: Worker) -> Worker {
     None ->
       case
         list.any(dict.values(state.watchers), fn(watcher) {
-          watcher.held != None
+          watcher.held != None && !full(watcher)
         })
       {
         True ->

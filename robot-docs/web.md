@@ -2483,6 +2483,20 @@ most 32 terminals. Each worker owns a `python/albedo_pty.py` port, keeps the
 last 256 KiB of output for reattachment, and serves attach, resize, input,
 signal, and stop before PTY output.
 
+[PtyClient](../web/src/lib/runtime/terminals.svelte.ts) opts into
+[output receipts](../docs/http-api-design.md#terminal-output-receipts) when the
+daemon advertises them. [PtyView](../web/src/lib/views/PtyView.svelte) returns
+credit from xterm's write callback, not on socket arrival. The worker stops
+sending to a viewer when a frame fills its
+[output window](../apps/albedo/src/albedo/records/commands/terminals/flow.gleam).
+The window starts at 160 KiB. Every 64 KiB of reported progress after the first
+positive receipt, it adjusts to 220 ms of throughput, clamped to 160 through 768
+KiB. If all viewers have opted in and are behind, the worker stops taking port
+frames. This withholds the helper's credit without blocking input, signals or
+new attachments. After 30 seconds without a control or timer event in this state
+it disconnects the stalled viewers and resumes draining the shell. A faster
+viewer can keep the PTY running while another falls behind.
+
 When the shell exits on its own, the [PTY helper](../python/albedo_pty.py) waits
 for output credit and drains pending bytes before sending the exit frame. A
 watcher that falls behind has at most 64 KiB of output buffered alongside a

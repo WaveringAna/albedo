@@ -116,6 +116,7 @@ def test_terminal_session_io_and_lifecycle() -> None:
         restarted = _next_text_json(ws2)
         assert restarted["type"] == "ready"
         assert restarted["id"] == tid
+        assert restarted["flow"] != ready2["flow"]
 
         observer_event = _next_text_json(observer)
         assert observer_event["type"] == "closed"
@@ -134,8 +135,31 @@ def test_terminal_session_io_and_lifecycle() -> None:
         assert opcode == 1
         ready3 = json.loads(payload.decode("utf-8"))
         assert ready3["type"] == "ready"
+        ws3.send_text(type="parsed", flow=ready3["flow"], bytes=0)
         ws3.send_bytes(b"echo FRESH_AFTER_DELETE\r\n")
         fresh_out = _read_output_until(ws3, b"FRESH_AFTER_DELETE")
         assert b"FRESH_AFTER_DELETE" in fresh_out
         assert b"AFTER_SIGINT" not in fresh_out
+        _drain_with_receipts(ws3, ready3["flow"], len(fresh_out))
         ws3.close()
+
+
+def _drain_with_receipts(ws: TerminalWebSocket, flow: int, received: int) -> None:
+    # A full viewer must stop the real PTY, not the socket's control path.
+    ws.send_bytes(b"printf '%0196608d' 0; exit\r")
+    output = bytearray()
+    paused = False
+    while True:
+        opcode, data = ws.receive_frame()
+        if opcode == 1:
+            assert json.loads(data)["type"] == "exit"
+            break
+        output.extend(data)
+        received += len(data)
+        if not paused and received >= 163840:
+            ws.send_text(type="ping")
+            opcode, reply = ws.receive_frame()
+            assert opcode == 1 and json.loads(reply)["type"] == "pong"
+            ws.send_text(type="parsed", flow=flow, bytes=received)
+            paused = True
+    assert b"0" * 196608 in output
