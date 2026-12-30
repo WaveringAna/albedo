@@ -135,25 +135,37 @@ pub fn captured_summary(
   )
 }
 
+/// What a listing learned from a session's actor. `Unanswered` is a running
+/// actor that did not reply before the listing's deadline.
+pub type Live {
+  NotLoaded
+  Unanswered
+  Answered(session.Summary)
+}
+
 /// Durable collection metadata remains on the page's read boundary. Only the
 /// live fields come from the actor's joint lightweight summary observation.
 pub fn summary(
   durable: session_collection.Item,
-  live: Option(session.Summary),
+  live: Live,
   observed_at: Int,
   acp: Option(wire_sessions.ACPState),
 ) -> wire_sessions.SessionSummary {
   let activity = case live {
-    Some(live) -> live.activity
-    None ->
+    Answered(live) -> live.activity
+    NotLoaded | Unanswered ->
       session_activity.request(
         session_activity.new(observed_at),
         durable.current_request,
       )
   }
   let progress = case live {
-    None -> []
-    Some(live) -> list.map(live.current_progress, events.progress)
+    NotLoaded | Unanswered -> []
+    Answered(live) -> list.map(live.current_progress, events.progress)
+  }
+  let cursor = case live {
+    NotLoaded | Unanswered -> None
+    Answered(live) -> Some(live.cursor)
   }
   summary_record(
     info: durable.info,
@@ -166,7 +178,7 @@ pub fn summary(
     status: summary_status(durable, live),
     activity:,
     progress:,
-    cursor: option.map(live, fn(live) { live.cursor }),
+    cursor:,
     acp:,
     moved: moves.moved_fields_from(durable.moved, durable.pending_move),
     search_match: durable.search_match,
@@ -175,18 +187,16 @@ pub fn summary(
 
 fn summary_status(
   durable: session_collection.Item,
-  live: Option(session.Summary),
+  live: Live,
 ) -> session_activity.Status {
+  let without_run = fn(phase) {
+    session_activity.Status(phase, None, False, durable.blocking_reason, None)
+  }
   case live {
-    Some(live) -> live.status
-    None ->
-      session_activity.Status(
-        session_activity.Idle,
-        None,
-        False,
-        durable.blocking_reason,
-        None,
-      )
+    Answered(live) -> live.status
+    NotLoaded -> without_run(session_activity.Idle)
+    // Input may wait behind what holds the actor, so it is not idle.
+    Unanswered -> without_run(session_activity.Preparing)
   }
 }
 

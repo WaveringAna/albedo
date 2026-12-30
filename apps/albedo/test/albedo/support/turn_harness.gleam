@@ -732,7 +732,10 @@ pub fn idle(harness: Harness, timeout_ms: Int) -> Nil {
     Error(Nil) ->
       panic as {
         "the session did not come to rest: "
-        <> string.inspect(session.summary(harness.session))
+        <> string.inspect(session.summary(
+          harness.session,
+          within: session.read_timeout_ms,
+        ))
       }
   }
   Nil
@@ -743,7 +746,7 @@ fn await_idle(
   woken: Subject(Nil),
   deadline: Int,
 ) -> Result(Nil, Nil) {
-  let assert Ok(summary) = session.summary(harness.session)
+  let summary = session_summary(harness)
   let remaining = deadline - albedo_clock.monotonic_ms()
   case summary.status.phase, remaining > 0 {
     session_activity.Idle, _ -> Ok(Nil)
@@ -770,6 +773,7 @@ pub fn describe(entry: transcript.Entry) -> String {
 }
 
 pub fn session_summary(harness: Harness) -> session.Summary {
-  let assert Ok(summary) = session.summary(harness.session)
+  let assert Ok(summary) =
+    session.summary(harness.session, within: session.read_timeout_ms)
   summary
 }

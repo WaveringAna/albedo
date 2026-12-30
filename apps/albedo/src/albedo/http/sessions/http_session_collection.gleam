@@ -11,6 +11,7 @@ import albedo/session
 import albedo/session/registry.{type Config, type Message}
 import albedo/session/registry/session_collection
 import albedo_clock
+import albedo_process/parallel
 import albedo_sdk/http_api as sdk_http_api
 import albedo_wire/common
 import albedo_wire/sessions as wire
@@ -29,6 +30,10 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import mist
+
+/// How long a page waits for its loaded sessions. An actor answers at once
+/// unless something holds it, such as a rewind of a long history.
+const live_timeout_ms = 1500
 
 fn collection_filter(
   config: Config,
@@ -148,10 +153,7 @@ fn page_collection(
   use workers <- result.try(
     registry.existing_many(registry, ids) |> result.map_error(refusal.failure),
   )
-  let now = albedo_clock.system_ms()
-  use items <- result.try(
-    list.try_map(page.items, collection_summary(workers, now, _)),
-  )
+  let items = summaries(page.items, workers, live_timeout_ms)
   let next =
     option.map(page.next, fn(key) {
       sdk_http_api.page_token(
@@ -205,29 +207,50 @@ fn parse_collection_cursor(
   }
 }
 
-fn collection_summary(
+/// The page's rows, with the live facts of the sessions in `workers`. The
+/// actors are asked side by side, so together they delay the page by at most
+/// `timeout_ms`, and one that does not answer costs only its own live facts.
+@internal
+pub fn summaries(
+  items: List(session_collection.Item),
   workers: Dict(String, session.Session),
-  now: Int,
-  durable: session_collection.Item,
-) -> Result(wire.SessionSummary, sdk_http_api.Failure) {
-  use live <- result.try(case dict.get(workers, durable.info.id) {
-    Error(Nil) -> Ok(None)
-    Ok(worker) ->
-      case session.summary(worker) {
-        Ok(summary) -> Ok(Some(summary))
-        Error(reason) ->
-          // An unloading session can stop after the lookup.
-          case session.alive(worker) {
-            True -> Error(refusal.unavailable(reason))
-            False -> Ok(None)
-          }
-      }
-  })
+  timeout_ms: Int,
+) -> List(wire.SessionSummary) {
+  let now = albedo_clock.system_ms()
+  let loaded = dict.to_list(workers)
+  let reads =
+    parallel.map(loaded, list.length(loaded), fn(entry) {
+      session.summary(entry.1, within: timeout_ms)
+    })
+  let live =
+    list.map2(loaded, reads, fn(entry, read) {
+      #(entry.0, observed(entry.1, read))
+    })
+    |> dict.from_list
+  use durable <- list.map(items)
+  let id = durable.info.id
   let acp = case durable.acp {
-    True -> Some(http_acp.listed_state(durable.info.id))
+    True -> Some(http_acp.listed_state(id))
     False -> None
   }
-  Ok(http_wire.summary(durable, live, now, acp))
+  dict.get(live, id)
+  |> result.unwrap(http_wire.NotLoaded)
+  |> http_wire.summary(durable, _, now, acp)
+}
+
+fn observed(
+  worker: session.Session,
+  read: Result(session.Summary, String),
+) -> http_wire.Live {
+  case read {
+    Ok(summary) -> http_wire.Answered(summary)
+    Error(_) ->
+      // An unloading session can stop after the lookup.
+      case session.alive(worker) {
+        True -> http_wire.Unanswered
+        False -> http_wire.NotLoaded
+      }
+  }
 }
 
 pub fn overflow_batch() -> String {

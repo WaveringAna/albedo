@@ -93,6 +93,14 @@ clients retain that validator when queuing a change. A family query also returns
 `parent_id`, `address`, and `depth`, with no second agent identity or graph
 endpoint. Clients can traverse all pages.
 
+A page asks all its loaded sessions for their live state at once and waits up to
+1.5 seconds. A session that does not answer, for example because a rewind of a
+long history holds it, does not fail the page. Its row keeps the saved facts and
+reports phase `preparing` with no run, because the daemon cannot confirm that it
+is idle. Its `cursor` is null, as for a session that is not loaded, so any later
+activity event replaces the row's live state. A session that is not loaded
+reports `idle`.
+
 A `sessions` follow on the event socket is the
 [collection watch](http-streams.md#collection-watch-and-overload).
 

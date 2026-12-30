@@ -76,8 +76,13 @@ pub fn summary_behind(
   let assert Ok(owner) = process.subject_owner(session)
   wait_tagged(owner, tag_name(tag))
   let summary = process.new_subject()
-  process.spawn(fn() { process.send(summary, session.summary(session)) })
-  wait_tagged(owner, "read_summary")
+  process.spawn(fn() {
+    process.send(
+      summary,
+      session.summary(session, within: session.read_timeout_ms),
+    )
+  })
+  wait_summaries(owner, 1)
   resume(owner)
   let assert Ok(read) = process.receive(summary, 30_000)
     as "the summary read behind the held message was not answered"
@@ -95,6 +100,12 @@ pub fn responsive(session: session.Session) -> Bool {
 /// Waits until a message tagged `tag` waits in `pid`'s mailbox.
 pub fn wait_queued(pid: Pid, tag: Tag) -> Nil {
   wait_tagged(pid, tag_name(tag))
+}
+
+/// Waits until `count` summary reads wait in `pid`'s mailbox together.
+pub fn wait_summaries(pid: Pid, count: Int) -> Nil {
+  use <- wait("the summary reads were not queued together")
+  list.count(messages(pid), tagged(_, "read_summary")) >= count
 }
 
 /// Sends the session the late kernel announcement a runtime sends.

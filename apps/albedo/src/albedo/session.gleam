@@ -704,8 +704,11 @@ pub fn reload(session: Session) -> Result(session_extensions.Reloaded, String) {
 }
 
 /// Capture collection facts without inspecting a kernel or composing plugins.
-pub fn summary(session: Session) -> Result(Summary, String) {
-  actor_call.try_call(session, read_timeout_ms, ReadSummary)
+pub fn summary(
+  session: Session,
+  within timeout_ms: Int,
+) -> Result(Summary, String) {
+  actor_call.try_call(session, timeout_ms, ReadSummary)
   |> result.replace_error("session summary unavailable")
 }
 

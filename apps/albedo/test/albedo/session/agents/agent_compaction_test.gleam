@@ -634,7 +634,7 @@ pub fn isolated() -> Nil {
   let assert Ok(session.Summary(
     usage: Some(usage.Metadata(tokens: Some(shown), size: Some(sized), ..)),
     ..,
-  )) = session.summary(c.session)
+  )) = session.summary(c.session, within: session.read_timeout_ms)
   assert shown.prompt_tokens == 40_000
   assert sized == size.total([size.Measured(40_000, size.ReportedUsage)])
   io.println("inspected mid-turn")

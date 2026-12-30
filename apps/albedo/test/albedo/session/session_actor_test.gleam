@@ -7,24 +7,31 @@
 //// runtime is lost or overtaken by the next turn's open; capture loans
 //// exhaust the actor's own reader pool and deadlock against a mutation; a
 //// status read fails because the runtime took longer than the actor's call
-//// deadline. `stall_support` holds the runtime with `sys:suspend` or
+//// deadline; one held actor fails or serially delays a listing of every
+//// session. `stall_support` holds the runtime with `sys:suspend` or
 //// the store's readers with open snapshots and sends the session's internal
 //// messages, on the in-process harness. Only an in-process test can hold
 //// these owners at a chosen point.
 
+import albedo/http/sessions/http_session_collection
 import albedo/observation/session_activity
 import albedo/records/history/conversation
 import albedo/records/storage/sessions/session_configuration
 import albedo/records/storage/sessions/session_workspace
 import albedo/runtime
 import albedo/session
+import albedo/session/registry
+import albedo/session/registry/session_collection
 import albedo/session/stall_support as stall
 import albedo/support/turn_harness as h
 import albedo_model as types
 import albedo_property
+import albedo_wire/sessions as wire
+import gleam/dict
 import gleam/dynamic
 import gleam/erlang/process.{type Pid}
 import gleam/list
+import gleam/option.{None}
 import gleam/string
 
 fn runtime_pid(harness: h.Harness) -> Pid {
@@ -129,6 +136,69 @@ pub fn a_read_between_a_reset_and_the_next_start_is_not_idle_test_() -> albedo_p
     stall.summary_behind(harness.session, stall.WorkspaceReset)
   assert summary.status.phase != session_activity.Idle
   h.idle(harness, 30_000)
+  h.stop(harness)
+}
+
+/// A rewind of a long history holds its session's actor past the listing's
+/// deadline. The listing still answers, asks every loaded session at once
+/// instead of spending a deadline on each, and does not call the held session
+/// idle: input may be waiting behind the rewind.
+pub fn a_listing_survives_a_session_that_does_not_answer_test() -> Nil {
+  let harness = h.start([], [])
+  let assert Ok(_) = registry.initialise_core(runtime.ledger(harness.host))
+  let unloaded = h.child(harness, "unloaded")
+  let twin = h.child(harness, "twin")
+  let assert Ok(page) =
+    session_collection.page(
+      runtime.ledger(harness.host),
+      session_collection.Filter(
+        parent: None,
+        family: None,
+        started_by: None,
+        workspace: None,
+        search: None,
+        archived: None,
+        acp: None,
+        worktree: None,
+        pinned: None,
+        children: None,
+        empty: None,
+        frequent: False,
+        include_ids: None,
+        exclude_ids: [],
+      ),
+      None,
+      200,
+    )
+  // Both rows ask the one held actor, so two reads can wait in its mailbox.
+  let workers =
+    dict.from_list([#(harness.id, harness.session), #(twin, harness.session)])
+  let list_within = http_session_collection.summaries(page.items, workers, _)
+  let row = fn(rows: List(wire.SessionSummary), id) {
+    let assert Ok(row) = list.find(rows, fn(row) { row.id == id })
+    row
+  }
+  let assert Ok(pid) = process.subject_owner(harness.session)
+
+  stall.suspend(pid)
+  let held = list_within(50)
+  assert list.length(held) == 3
+  assert row(held, harness.id).status.phase == wire.SessionStatusPhasePreparing
+  assert row(held, harness.id).cursor == None
+  assert row(held, unloaded).status.phase == wire.SessionStatusPhaseIdle
+
+  let listed = process.new_subject()
+  process.spawn(fn() { process.send(listed, list_within(30_000)) })
+  // The two reads that timed out are still queued.
+  stall.wait_summaries(pid, 4)
+  stall.resume(pid)
+  let assert Ok(answered) = process.receive(listed, 20_000)
+  assert row(answered, harness.id).status.phase == wire.SessionStatusPhaseIdle
+  assert row(answered, harness.id).cursor != None
+
+  session.close(harness.session)
+  assert row(list_within(1000), harness.id).status.phase
+    == wire.SessionStatusPhaseIdle
   h.stop(harness)
 }
 
