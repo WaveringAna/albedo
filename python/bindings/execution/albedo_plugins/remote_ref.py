@@ -283,6 +283,8 @@ class RemoteRef:
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401
         if name.startswith("_"):
             raise AttributeError(name)
+        if (failure := self._failure()) is not None:
+            raise failure
         if self._value is not None and hasattr(self._value, name):
             return getattr(self._value, name)
         if self._connection.closed:

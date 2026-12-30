@@ -38,7 +38,9 @@ running jobs.
 tracks SSH command-mode jobs through launch, completion, and retention.
 
 - Every remote call crosses the network and must be awaited (even calls that are
-  synchronous locally).
+  synchronous locally). If a call fails before it can be sent, methods on the
+  returned reference report the original error. A local `Path` cannot cross the
+  connection as job input.
 - Remote hosts need Python 3.15+ (or degrade to SSH command mode with `rem.run`
   and `rem.shell`), and jobs spill output on the remote host except in degraded
   command mode. If the local SSH client fails to launch, awaiting the job raises

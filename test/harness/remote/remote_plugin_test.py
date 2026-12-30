@@ -1038,6 +1038,23 @@ def test_a_call_that_fails_unawaited_says_so_on_its_reference() -> None:
         fx.run(_a_call_that_fails_unawaited_says_so_on_its_reference(fx))
 
 
+async def _rejected_job(fx: Kernel) -> None:
+    rem = await fx.connect(modules=["run"])
+    fx.add_cleanup(rem.close)
+    job = rem.run("cat", stdin=Path("note.txt"))
+    assert isinstance(job, remote.RemoteRef)
+    with pytest.raises(remote.RemoteError) as chained:
+        await job.text()
+    with pytest.raises(remote.RemoteError) as direct:
+        await job
+    assert str(chained.value) == str(direct.value)
+
+
+def test_job_methods_report_the_original_encoding_error() -> None:
+    with Kernel() as fx:
+        fx.run(_rejected_job(fx))
+
+
 async def _a_file_larger_than_a_command_line_writes_and_reads_back(fx: Kernel) -> None:
     rem = await fx.connect()
     fx.add_cleanup(rem.close)
