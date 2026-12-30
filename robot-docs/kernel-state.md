@@ -73,8 +73,8 @@ When the snapshot fills,
 largest untouched variables by saved byte count. It excludes modules and
 captured definitions. `cells.discard_cold("frames", "old_result")` removes only
 the named values that are still pending and returns their byte counts. Neither
-call loads the values. The next checkpoint can reuse that space. A variable that
-a cell has read or rebound needs an ordinary `del` instead.
+call loads the values. The next checkpoint can reuse that space. For a value
+already in memory, use `del` or [discard unused names](#live-variables).
 
 A binding written by a cell replaces its pending entry. CPython global stores
 and deletes bypass dict-subclass methods, so code scanning also loads pending
@@ -151,6 +151,26 @@ each saved job record before restoring its handle. If a record has invalid
 fields, the kernel includes the run extension's error in `output_lost`. The job
 book preserves the cell that started each retained job. A job restored from an
 older snapshot without that field appears without a parent.
+
+## Live variables
+
+[`cells.usage(limit=20)`](../python/runtime/cells/albedo_cell_tools.py) reports
+footprint, cap, variable count, estimated bytes, common types and the largest
+live variables. Each row names the last cell that mentioned the variable. Sizes
+can miss nested data or count shared objects twice. Private names, modules,
+functions, classes, `Paged` handles and injected bindings do not count.
+
+The [namespace](../python/runtime/cells/albedo_state.py) saves cell numbers
+across restores. It reads names from compiled code, including nested code and
+helpers, without tracing execution. A branch that never ran can make a name look
+recent. Dynamic lookups can hide a use.
+
+`cells.discard_unused(through=30, keep=('samples',))` drops live variables last
+used in cell 30 or earlier, except `samples` and globals named by helpers. It
+returns estimated bytes by name. Check what you still need first. An old value
+can still be an input to your next calculation. Finish other cells before
+discarding names. If a helper looks up names dynamically with `globals()` or
+`eval`, the warning explains why cleanup stops and the command raises an error.
 
 ## Unchanged snapshots
 

@@ -364,6 +364,11 @@ def _forward_saved_cell_output(outer: Capture, capture: Capture, cell_id: str) -
             outer.write(f"[image from cell {cell_id} dropped: {dropped}]\n")
 
 
+def _check_limit(limit: int) -> None:
+    if not isinstance(limit, int) or limit < 1:
+        raise ValueError("limit must be a positive integer")
+
+
 def _parse_replacements(
     replacements: Iterable[Sequence[object]],
 ) -> list[tuple[str, str]]:
@@ -392,6 +397,8 @@ class _EvaluateCell(Protocol):
 @dataclasses.dataclass(frozen=True)
 class CellsRuntime:
     host: albedo_api.Host
+    usage: Callable[[int], albedo_api.Record]
+    discard_unused: Callable[[int, set[str]], dict[str, int]]
     cold_values: Callable[[tuple[str, ...] | None], dict[str, int]]
     compile_cell: Callable[[str, str], tuple[CodeType, CodeType | None, ast.Module]]
     evaluate: _EvaluateCell
@@ -415,10 +422,29 @@ class Cells:
     def __init__(self, runtime: CellsRuntime) -> None:
         self._runtime = runtime
 
+    def usage(self, limit: int = 20) -> albedo_api.Record:
+        """Kernel footprint and cap in bytes, with shallow estimates for live variables.
+        Show up to `limit` common types and largest values by name. `last_used` is
+        a cell number or None if unknown. Untouched saved values are excluded.
+        """
+        _check_limit(limit)
+        return self._runtime.usage(limit)
+
+    def discard_unused(
+        self, *, through: int, keep: Sequence[str] = ()
+    ) -> dict[str, int]:
+        """Drop old live variables except names in `keep` and helper globals."""
+        if type(through) is not int or through < 0:
+            raise ValueError("through must be a nonnegative cell number")
+        if not isinstance(keep, (list, tuple)) or not all(
+            isinstance(name, str) for name in keep
+        ):
+            raise ValueError("keep must be a sequence of names, e.g. ('data',)")
+        return self._runtime.discard_unused(through, set(keep))
+
     def cold(self, limit: int = 10) -> dict[str, int]:
         """Return up to `limit` untouched variables by saved size in bytes."""
-        if not isinstance(limit, int) or limit < 1:
-            raise ValueError("limit must be a positive integer")
+        _check_limit(limit)
         sizes = self._runtime.cold_values(None)
         largest = sorted(sizes, key=sizes.__getitem__, reverse=True)[:limit]
         return {name: sizes[name] for name in largest}

@@ -911,21 +911,17 @@ async def _run_compiled_cell(
         _ = await host("cells.started", {"id": cell_id})
     if on_started is not None:
         on_started()
-    # Only a trailing expression has a value; a cell with an await runs
-    # as a coroutine, which is not one.
-    value: object = None
-    NAMESPACE.prepare(prefix)
-    if suffix is not None:
-        NAMESPACE.prepare(suffix)
-    ran: object = eval(prefix, NAMESPACE)  # noqa: S307  # executes compiled kernel cell bytecode
-    if inspect.isawaitable(ran):
-        _ = await ran
-    if suffix is not None:
-        value = eval(suffix, NAMESPACE)  # noqa: S307  # executes compiled kernel cell bytecode
+    with NAMESPACE.running_cell(prefix, suffix):
+        ran: object = eval(prefix, NAMESPACE)  # noqa: S307  # executes compiled kernel cell bytecode
+        if inspect.isawaitable(ran):
+            _ = await ran
+        if suffix is None:
+            return None
+        value: object = eval(suffix, NAMESPACE)  # noqa: S307  # executes compiled kernel cell bytecode
         if inspect.isawaitable(value) and not isinstance(value, tuple(HANDLES)):
             value = await value
         NAMESPACE["_"] = value
-    return value
+        return value
 
 
 async def evaluate(
@@ -1887,6 +1883,10 @@ def _build_cells_binding() -> Cells:
     return Cells(
         CellsRuntime(
             host=host,
+            usage=lambda limit: albedo_spill.usage(NAMESPACE, INJECTED, limit),
+            discard_unused=lambda through, keep: albedo_spill.discard_unused(
+                NAMESPACE, INJECTED, through, keep, busy=len(CELL_TASKS) > 1
+            ),
             cold_values=lambda names: NAMESPACE.cold_values(DEFINITIONS, discard=names),
             compile_cell=compile_cell,
             evaluate=evaluate,

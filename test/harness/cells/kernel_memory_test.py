@@ -386,8 +386,48 @@ def test_a_cell_that_ends_near_the_cap_is_told_once() -> None:
         assert "of its 96 MiB cap" in grown["output"]
         assert "Largest values: big (" in grown["output"]
         # Still there, and no larger: the next cell is not told again.
-        quiet = cell(kernel, ALIVE)
+        quiet = cell(
+            kernel,
+            "a, b = 1, 2\n"
+            "_report = cells.usage(limit=1)\n"
+            "assert 0 < _report.footprint_bytes < _report.cap_bytes == 96 << 20\n"
+            "assert _report.variables == 3 and _report.types == {'int': 2}\n"
+            "assert _report.estimated_bytes == sum(map(sys.getsizeof, (big, a, b)))\n"
+            "_top, = _report.largest\n"
+            "assert _top.name == 'big' and _top.type == 'bytearray'\n"
+            "assert _top.estimated_bytes == sys.getsizeof(big)\n" + ALIVE,
+        )
         assert quiet["output"].strip() == "alive 1024"
+
+
+def test_the_warning_cutoff_spares_helpers_and_names_used_since() -> None:
+    with capped_kernel() as kernel:
+        names = [f"old{i}" for i in range(100)]
+        cell(
+            kernel,
+            ", ".join(names) + " = range(100)\ndef helper(): return old0\n"
+            "class Box:\n    def read(self): return old3",
+        )
+        for _ in range(29):
+            cell(kernel, "0")
+        note = cell(kernel, NEAR_CAP)["output"]
+        assert "100 int" in note and "98 variables last used by cell 1," in note
+        assert "cells.discard_unused(through=1, keep=('name', ...))" in note
+        cell(kernel, "cells.discard_unused(through=1, keep=('name', ...))", "error")
+        cell(kernel, "assert old1 == 1")
+        cell(kernel, "_gone = cells.discard_unused(through=1, keep=('old2',))")
+        cell(kernel, "assert helper() == 0 and old1 + old2 == Box().read()")
+        cell(kernel, "assert set(_gone) == {f'old{i}' for i in range(4, 100)}")
+
+
+def test_a_dynamic_helper_explains_why_cleanup_stops() -> None:
+    with capped_kernel() as kernel:
+        cell(kernel, "data = 3\ndef lookup(key): return globals()[key]")
+        note = cell(kernel, NEAR_CAP)["output"]
+        assert "a helper looks up names dynamically" in note
+        refusal = cell(kernel, "cells.discard_unused(through=1)", "error")
+        assert "a helper looks up names dynamically" in str(refusal)
+        cell(kernel, "assert lookup('data') == 3")
 
 
 def test_a_cell_stopped_while_it_deletes_a_name_is_interrupted() -> None:

@@ -141,6 +141,34 @@ def test_generated_cells_match_eager_restore(
                 assert again[name] == eager[name], operations
 
 
+def test_cell_ages_follow_helpers_across_restore(tmp_path: Path) -> None:
+    snap = Snapshot(tmp_path)
+    snap.save({"cold": 1, "data": 2})
+    namespace, _, _ = snap.load()
+    assert namespace.last_used["cold"] == namespace.cell_number == 0
+    helpers = {
+        "a": "def a(n): return b(n)",
+        "b": "def b(n): return a(n - 1) if n else data",
+    }
+    first = compile("x = y = 1", "", "exec")
+    with namespace.running_cell(first, None):
+        exec(first, namespace)  # noqa: S102
+    snap.save(namespace, helpers)
+    namespace, _, _ = snap.load()
+    prefix = compile("x = 3; del y", "", "exec")
+    suffix = compile("(lambda: a(1))()", "", "eval")
+    with namespace.running_cell(prefix, suffix):
+        exec(prefix, namespace)  # noqa: S102
+        assert eval(suffix, namespace) == 2  # noqa: S307
+    assert namespace.cell_number == 2
+    assert namespace.last_used["x"] == namespace.last_used["data"] == 2
+    assert "y" not in namespace.last_used
+    assert namespace.last_used["cold"] == 0
+    assert "cold" in namespace.pending
+    with namespace.running_cell(compile("eval('x')", "", "exec"), None):
+        assert namespace.last_used["cold"] == 3
+
+
 def test_untouched_bytes_survive_repeated_replacement_without_decoding(
     tmp_path: Path,
 ) -> None:
@@ -494,6 +522,7 @@ def test_kernel_discards_only_named_cold_values_without_loading(tmp_path: Path) 
             "assert cells.cold(limit=1) == {'scratch': 1000}\n"
             "assert warm == 3\n"
             "changed = 5\n"
+            "assert cells.usage().variables == 2\n"
             "_drop = cells.discard_cold('scratch', 'warm', 'changed', 'module', 'x')\n"
             "assert _drop == {'scratch': 1000}\n"
             "assert list(cells.cold()) == ['keep']"

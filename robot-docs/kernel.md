@@ -321,12 +321,14 @@ remains high.
 
 [`albedo_spill.near_cap`](../python/runtime/cells/albedo_spill.py) adds a note
 to the output of a cell that ends with the footprint at 80% of the cap or more.
-The note gives the footprint, the cap, and up to three of the largest namespace
-values of at least 1 MiB. A cell that starts at or above that mark gets the note
-only after another 8 MiB of growth. A cell the cap interrupted, or one whose
-values moved to disk, gets those notes instead. The note is written when the
-cell ends, so it helps a later cell. A single cell that grows from below the
-mark to the cap gets only the interrupt.
+The note names up to three values of at least 1 MiB and, for 100 or more
+variables, the most common types. It gives a cutoff for variables unused for 30
+cells and a [cleanup command](kernel-state.md#live-variables) when any qualify.
+A cell that starts at or above that mark gets the note only after another 8 MiB
+of growth. A cell the cap interrupted, or one whose values moved to disk, gets
+those notes instead. The note is written when the cell ends, so it helps a later
+cell. A single cell that grows from below the mark to the cap gets only the
+interrupt.
 
 For files larger than the cap, read at most an eighth of the cap at a time (16
 MiB by default). `albedo_memory.enforce` also limits allocations above the

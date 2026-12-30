@@ -1,5 +1,6 @@
 """Bounded, atomic snapshots of the kernel-owned namespace and definitions."""
 
+import contextlib
 import importlib
 import io
 import os
@@ -10,7 +11,7 @@ import os
 import pickle
 import sys
 import types
-from collections.abc import Callable, Iterator, KeysView
+from collections.abc import Callable, Generator, Iterator, KeysView
 from pathlib import Path
 from typing import Any, BinaryIO, Literal, Protocol, TypeIs, override
 lazy import ast
@@ -318,12 +319,21 @@ class RestoreError(RuntimeError):
     """A saved name could not be loaded at its first use."""
 
 
+def _code_objects(todo: list[types.CodeType]) -> Iterator[types.CodeType]:
+    while todo:
+        current = todo.pop()
+        yield current
+        todo.extend(c for c in current.co_consts if isinstance(c, types.CodeType))
+
+
+_REFLECTION = {"globals", "locals", "vars", "dir"}
+_DYNAMIC = _REFLECTION | {"eval", "exec", "__main__", "__globals__"}
+
+
 def _inspect_code_references(code: types.CodeType) -> tuple[set[str], bool]:
     names: set[str] = set()
     reflect = False
-    todo = [code]
-    while todo:
-        current = todo.pop()
+    for current in _code_objects([code]):
         for instruction in dis.get_instructions(current):
             if instruction.opname.startswith(
                 ("LOAD_", "DELETE_")
@@ -331,9 +341,22 @@ def _inspect_code_references(code: types.CodeType) -> tuple[set[str], bool]:
                 name = instruction.argval
                 if isinstance(name, str):
                     names.add(name)
-        reflect |= bool(set(current.co_names) & {"globals", "locals", "vars", "dir"})
-        todo.extend(c for c in current.co_consts if isinstance(c, types.CodeType))
+        reflect |= not _REFLECTION.isdisjoint(current.co_names)
     return names, reflect
+
+
+def _functions(value: object) -> Iterator[types.FunctionType]:
+    members = vars(value).values() if isinstance(value, type) else (value,)
+    for member in members:
+        if isinstance(member, property):
+            targets = (member.fget, member.fset, member.fdel)
+        elif isinstance(member, (staticmethod, classmethod, types.MethodType)):
+            targets = (member.__func__,)
+        else:
+            targets = (member,)
+        for target in targets:
+            if isinstance(target, types.FunctionType):
+                yield target
 
 
 class LazyNamespace(dict[str, object]):
@@ -341,6 +364,8 @@ class LazyNamespace(dict[str, object]):
 
     def __init__(self, initial: dict[str, object] | None = None) -> None:
         super().__init__(initial or {})
+        self.cell_number = 0
+        self.last_used: dict[str, int] = {}
         self.pending: dict[str, _Slice | bytes | str] = {}
         self.failures: dict[str, str] = {}
         self.replayed: dict[str, object] = {}
@@ -495,6 +520,53 @@ class LazyNamespace(dict[str, object]):
         for name in list(self.pending):
             self[name]
 
+    def _cell_names(self, todo: list[types.CodeType]) -> set[str] | None:
+        names: set[str] = set()
+        for code in _code_objects(todo):
+            if not _DYNAMIC.isdisjoint(code.co_names):
+                return None
+            for name in code.co_names:
+                if name in names:
+                    continue
+                names.add(name)
+                helper = dict.get(self, name)
+                if type(helper) is types.FunctionType and helper.__globals__ is self:
+                    todo.append(helper.__code__)
+        return names
+
+    def helper_globals(self) -> set[str] | None:
+        """Even an old helper can need a global again on its next call."""
+        return self._cell_names(
+            [
+                helper.__code__
+                for value in dict.values(self)
+                for helper in _functions(value)
+                if helper.__globals__ is self
+            ]
+        )
+
+    @contextlib.contextmanager
+    def running_cell(
+        self, prefix: types.CodeType, suffix: types.CodeType | None
+    ) -> Generator[None]:
+        parts = [prefix] if suffix is None else [prefix, suffix]
+        for part in parts:
+            self.prepare(part)
+        self.cell_number += 1
+        names = self._cell_names(parts)
+        self.last_used.update(
+            dict.fromkeys(self if names is None else names, self.cell_number)
+        )
+        try:
+            yield
+        finally:
+            if names is None:
+                self.last_used = dict.fromkeys(self, self.cell_number)
+            else:
+                for name in names:
+                    if name not in self:
+                        self.last_used.pop(name, None)
+
     def prepare(self, code: types.CodeType) -> None:
         if not self.pending or self._prepared is None:
             return
@@ -521,27 +593,10 @@ class LazyNamespace(dict[str, object]):
             if isinstance(constant, types.CodeType):
                 self.prepare_global_code(constant)
 
-    def _prepare_class_member(self, member: object) -> None:
-        target = (
-            member.__func__
-            if isinstance(member, (staticmethod, classmethod))
-            else member
-        )
-        if isinstance(target, types.FunctionType):
-            self.prepare_global_code(target.__code__)
-        elif isinstance(target, property):
-            for method in (target.fget, target.fset, target.fdel):
-                if isinstance(method, types.FunctionType):
-                    self.prepare_global_code(method.__code__)
-
     def prepare_globals(self, value: object) -> None:
-        if not self.pending:
-            return
-        if isinstance(value, types.FunctionType):
-            self.prepare_global_code(value.__code__)
-        elif isinstance(value, type):
-            for member in vars(value).values():
-                self._prepare_class_member(member)
+        if self.pending:
+            for helper in _functions(value):
+                self.prepare_global_code(helper.__code__)
 
     def reconcile(self) -> None:
         # CPython STORE_GLOBAL writes directly into the dict, bypassing __setitem__.
@@ -569,6 +624,7 @@ class LazyNamespace(dict[str, object]):
             if discard is not None:
                 for name in sizes:
                     del self.pending[name]
+                    self.last_used.pop(name, None)
             return sizes
 
     def dump_value(
@@ -873,14 +929,18 @@ def save_state(
         "kernel": kernel,
         "skipped": skipped,
     }
+    names = set(payload) | set(modules) | {item["name"] for item in saved_definitions}
+    if isinstance(namespace, LazyNamespace):
+        snapshot["cell_number"] = namespace.cell_number
+        snapshot["last_used"] = {
+            n: namespace.last_used[n] for n in names if n in namespace.last_used
+        }
     if (error := _write_snapshot(path, snapshot, payload, log)) is not None:
         return {"error": error}
     largest = [(n, _size(v)) for n, v in payload.items() if _size(v) >= 64 * 1024]
     largest.sort(key=lambda item: item[1], reverse=True)
     return {
-        "saved": sorted(
-            set(payload) | set(modules) | {item["name"] for item in saved_definitions}
-        ),
+        "saved": sorted(names),
         "defs": [item["name"] for item in saved_definitions],
         "skipped": skipped,
         "largest": [{"name": name, "bytes": size} for name, size in largest[:5]],
@@ -1196,6 +1256,11 @@ def load_state(
         if lazy is None
         else lazy.restore_lazy(saved, definitions, serialiser, kind)
     )
+    if isinstance(namespace, LazyNamespace):
+        number = saved.get("cell_number")
+        namespace.cell_number = number if isinstance(number, int) else 0
+        used = _entries(saved, "last_used", int)
+        namespace.last_used = {n: used.get(n, namespace.cell_number) for n in namespace}
     if original is not None:
         result["original_sha256"] = original
     if output_lost is not None:

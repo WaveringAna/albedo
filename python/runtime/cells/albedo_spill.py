@@ -14,6 +14,7 @@ import os
 import pickle
 import sys
 import types
+from collections import Counter
 from collections.abc import Iterator, Sized
 from pathlib import Path
 from typing import BinaryIO, TypeGuard, override
@@ -258,11 +259,13 @@ def trim() -> None:
         ctypes.CDLL("libc.so.6").malloc_trim(0)
 
 
-def ranked(namespace: dict[str, object], injected: set[str]) -> list[tuple[int, str]]:
-    """The size and name of each value a cell bound, largest first."""
+def ranked(
+    namespace: dict[str, object], injected: set[str]
+) -> list[tuple[int, str, type[object]]]:
+    """Size, name and type of each value a cell bound, largest first."""
     return sorted(
         (
-            (size_of(value), name)
+            (size_of(value), name, type(value))
             for name, value in list(dict.items(namespace))
             if not name.startswith("_")
             and name not in injected
@@ -275,25 +278,115 @@ def ranked(namespace: dict[str, object], injected: set[str]) -> list[tuple[int, 
     )
 
 
-def near_cap(namespace: dict[str, object], injected: set[str], start: int) -> str:
-    """The note for a cell that started at footprint `start` and ends with the
-    kernel near its cap (albedo_memory.warning), naming the largest values so
-    a later cell can free them; "" under that."""
+DYNAMIC_HELPER = (
+    "Cannot discard old variables because a helper looks up names dynamically."
+)
+
+
+def unused(
+    namespace: albedo_state.LazyNamespace,
+    held: list[tuple[int, str, type[object]]],
+    through: int,
+) -> dict[str, int] | None:
+    protected = namespace.helper_globals()
+    if protected is None:
+        return None
+    return {
+        name: size
+        for size, name, _ in held
+        if name not in protected
+        and namespace.last_used.get(name, namespace.cell_number) <= through
+    }
+
+
+def discard_unused(
+    namespace: albedo_state.LazyNamespace,
+    injected: set[str],
+    through: int,
+    keep: set[str],
+    *,
+    busy: bool,
+) -> dict[str, int]:
+    if busy:
+        raise RuntimeError("wait for other cells to finish before discarding variables")
+    if through >= namespace.cell_number:
+        raise ValueError("through must name a previous cell")
+    old = unused(namespace, ranked(namespace, injected), through)
+    if old is None:
+        raise RuntimeError(DYNAMIC_HELPER)
+    for name in keep:
+        old.pop(name, None)
+    for name in old:
+        del namespace[name]
+        namespace.last_used.pop(name, None)
+    trim()
+    return old
+
+
+def usage(
+    namespace: albedo_state.LazyNamespace,
+    injected: set[str],
+    limit: int,
+) -> albedo_api.Record:
+    held = ranked(namespace, injected)
+    return albedo_api.Record(
+        footprint_bytes=albedo_memory.footprint(),
+        cap_bytes=albedo_memory.LIMIT,
+        cell_number=namespace.cell_number,
+        variables=len(held),
+        estimated_bytes=sum(size for size, _, _ in held),
+        note="Shallow estimates can miss nested data or count shared data twice.",
+        types=dict(_types(held, limit)),
+        largest=[
+            albedo_api.Record(
+                name=name,
+                type=kind.__name__,
+                estimated_bytes=size,
+                last_used=namespace.last_used.get(name),
+            )
+            for size, name, kind in held[:limit]
+        ],
+    )
+
+
+def _types(
+    held: list[tuple[int, str, type[object]]], limit: int
+) -> list[tuple[str, int]]:
+    return Counter(kind.__name__ for _, _, kind in held).most_common(limit)
+
+
+def near_cap(
+    namespace: albedo_state.LazyNamespace, injected: set[str], start: int
+) -> str:
     used = albedo_memory.footprint()
     if used is None or used < albedo_memory.warning(start):
         return ""
+    held = ranked(namespace, injected)
     large = ", ".join(
-        f"{name} ({mebibytes(size)})"
-        for size, name in ranked(namespace, injected)[:3]
-        if size >= 1 << 20
+        f"{name} ({mebibytes(size)})" for size, name, _ in held[:3] if size >= 1 << 20
     )
-    return (
+    note = (
         f"[kernel memory is {mebibytes(used)} of its {mebibytes(albedo_memory.LIMIT)}"
         " cap, and a cell that passes the cap is interrupted."
-        + (f" Largest values: {large}." if large else "")
-        + " del what is no longer needed and gc.collect(), "
-        + "or keep large results in files.]\n"
     )
+    if large:
+        note += f" Largest values: {large}."
+    if len(held) >= 100:
+        common = ", ".join(f"{n} {kind}" for kind, n in _types(held, 3))
+        note += f" Most common: {common}."
+    note += " See cells.usage() for sizes and last use."
+    through = namespace.cell_number - 30
+    old = unused(namespace, held, through)
+    if old is None:
+        note += f" {DYNAMIC_HELPER}"
+    elif old:
+        note += (
+            f" {len(old)} variables last used by cell {through},"
+            f" about {mebibytes(sum(old.values()))} together."
+            " Put names you still need in keep:"
+            f" cells.discard_unused(through={through}, keep=('name', ...))."
+        )
+    return note + "]\n"
 
 
 def relieve(namespace: dict[str, object], injected: set[str]) -> str:
@@ -308,7 +401,7 @@ def relieve(namespace: dict[str, object], injected: set[str]) -> str:
     handles: dict[int, Paged] = {}
     value: object = None
     with albedo_memory.headroom():
-        for size, name in held:
+        for size, name, _ in held:
             if size < MOVE_MIN:
                 break
             value = namespace[name]
