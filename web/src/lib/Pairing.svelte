@@ -998,7 +998,9 @@
         </p>
         {#if otherVersion && transport}
           <div class="actions">
-            <Button size="lg" onclick={transport.retry}>try now</Button>
+            <Button size="lg" onclick={() => transport?.retry()}>
+              try now
+            </Button>
             <Button
               variant="primary"
               size="lg"
@@ -1009,7 +1011,11 @@
           </div>
         {:else if offline && transport}
           <div class="actions">
-            <Button variant="primary" size="lg" onclick={transport.retry}>
+            <Button
+              variant="primary"
+              size="lg"
+              onclick={() => transport?.retry()}
+            >
               try now
             </Button>
           </div>

@@ -250,12 +250,13 @@ export class IrohTransport implements ApiTransport {
   #closed = false;
   #peers = new Set<IrohTransport>();
   #route?: { host: string; parent: IrohTransport };
+  readonly #again = () => this.retry();
 
   constructor(
     readonly signerId: string,
     private readonly onState?: (state: LinkState) => void,
   ) {
-    window.addEventListener('online', this.retry);
+    window.addEventListener('online', this.#again);
   }
 
   /** A direct connection from this pairing, never from another peer. */
@@ -280,7 +281,7 @@ export class IrohTransport implements ApiTransport {
     this.lifecycle.dispatchEvent(new Event('connected'));
   }
 
-  retry = () => {
+  retry() {
     if (
       !this.#closed &&
       !this.#client &&
@@ -289,13 +290,13 @@ export class IrohTransport implements ApiTransport {
       this.#state !== 'invalid-pairing'
     )
       this.#connect();
-  };
+  }
 
   close() {
     this.#closed = true;
     for (const peer of this.#peers) peer.close();
     if (this.#route) this.#route.parent.#peers.delete(this);
-    window.removeEventListener('online', this.retry);
+    window.removeEventListener('online', this.#again);
     clearTimeout(this.#timer);
     clearTimeout(this.#recheck);
     this.#client?.close();
@@ -419,7 +420,7 @@ export class IrohTransport implements ApiTransport {
 
   #reconnect(state: 'offline' | 'other-version' = 'offline') {
     this.#report(state);
-    this.#timer = setTimeout(this.retry, this.#delay);
+    this.#timer = setTimeout(this.#again, this.#delay);
     this.#delay = Math.min(retryMost, this.#delay * 2);
   }
 
