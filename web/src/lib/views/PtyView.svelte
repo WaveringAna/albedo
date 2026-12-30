@@ -7,6 +7,7 @@
   import '@xterm/xterm/css/xterm.css';
   import { windowBoard } from '../board/boards.svelte';
   import { PtyClient, type TerminalReady } from '../runtime/terminals.svelte';
+  import { TerminalEcho } from '../runtime/terminal-echo';
   import { prefs } from '../ui/prefs.svelte';
   import { fontStack } from '../ui/foundation/fonts';
   import { option } from '../ui/keys';
@@ -99,6 +100,43 @@
   let term: Terminal | null = null;
   let fitAddon: FitAddon | null = null;
   let client: PtyClient | null = null;
+  let echo: TerminalEcho | undefined;
+
+  function localEcho(terminal: Terminal) {
+    const screen = terminal.element?.querySelector('.xterm-screen');
+    if (!screen) return;
+    const layer = document.createElement('div');
+    layer.className = 'pty-echo';
+    layer.setAttribute('aria-hidden', 'true');
+    const preview = new TerminalEcho(terminal, (change) => {
+      if (!change) {
+        if (!layer.parentNode) return;
+        layer.remove();
+        layer.replaceChildren();
+        return;
+      }
+      const { column, row, text, width } = change;
+      const { fontSize, fontFamily } = terminal.options;
+      const style = layer.style;
+      style.left = `${(column * 100) / terminal.cols}%`;
+      style.top = `${(row * 100) / terminal.rows}%`;
+      style.width = `${(width * 100) / terminal.cols}%`;
+      style.height = `${100 / terminal.rows}%`;
+      style.font = `${fontSize}px ${fontFamily}`;
+      style.gridTemplateColumns = `repeat(${width}, minmax(0, 1fr))`;
+      style.setProperty('--caret', `${(text.length * 100) / width}%`);
+      layer.replaceChildren(
+        ...Array.from(text, (char) => {
+          const cell = document.createElement('span');
+          cell.textContent = char;
+          return cell;
+        }),
+      );
+      if (!layer.parentNode) screen.append(layer);
+    });
+    terminal.textarea?.addEventListener('blur', preview.reset);
+    return preview;
+  }
 
   let cols = $state(80);
   let rows = $state(24);
@@ -194,6 +232,7 @@
     if (!client) return;
     exitCode = null;
     running = true;
+    echo?.reset();
     term?.reset();
     client.restart(cols, rows);
     fitTerminal();
@@ -205,10 +244,12 @@
   }
 
   export function clear() {
+    echo?.reset();
     term?.clear();
   }
 
   export function interrupt() {
+    echo?.reset();
     client?.signal('SIGINT');
   }
 
@@ -247,6 +288,7 @@
       if (gone) return false;
       terminal.open(host);
       drawWithWebgl(terminal);
+      echo = localEcho(terminal);
       applyTheme();
       return true;
     });
@@ -265,10 +307,14 @@
     let replaying = false;
 
     terminal.onData((data) => {
-      if (!replaying) client?.sendInput(data);
+      if (replaying) return;
+      client?.sendInput(data);
+      if (client?.connected && document.activeElement === terminal.textarea)
+        echo?.input(data);
     });
 
     terminal.onBinary((data) => {
+      echo?.reset();
       if (!replaying)
         client?.sendInput(
           new Uint8Array(data.split('').map((c) => c.charCodeAt(0))),
@@ -278,12 +324,14 @@
     client.onOutput((chunk, replay) => {
       if (!replay) return terminal.write(chunk);
       // A reconnect replays everything again; on top of what is shown it would repeat.
+      echo?.reset();
       terminal.reset();
       replaying = true;
       terminal.write(chunk, () => (replaying = false));
     });
 
     client.onExit((code) => {
+      echo?.reset();
       running = false;
       exitCode = code;
       onexit?.(code);
@@ -312,6 +360,8 @@
       document.fonts.removeEventListener('loadingdone', remeasure);
       observer.disconnect();
       client?.dispose();
+      echo?.reset();
+      echo = undefined;
       terminal.dispose();
       term = null;
       fitAddon = null;
@@ -329,6 +379,7 @@
       if (client.ready.exit_code !== null) exitCode = client.ready.exit_code;
       onready?.(client.ready);
     }
+    if (!client.connected || client.error) echo?.reset();
     error = client.error;
   });
 
@@ -476,6 +527,32 @@
   .pty-view :global(.xterm .xterm-screen) {
     /* crisp text rendering */
     -webkit-font-smoothing: subpixel-antialiased;
+  }
+
+  /* The overlay shares xterm's cell grid and never enters selection or scrollback. */
+  .pty-view :global(.pty-echo) {
+    position: absolute;
+    z-index: 8;
+    display: grid;
+    place-items: center;
+    white-space: pre;
+    pointer-events: none;
+    user-select: none;
+    color: var(--text);
+    background: var(--well);
+    box-shadow: 2px 0 var(--well);
+    -webkit-font-smoothing: antialiased;
+    text-decoration: underline dotted var(--muted);
+    text-underline-offset: 2px;
+  }
+
+  .pty-view :global(.pty-echo)::after {
+    content: '';
+    position: absolute;
+    left: var(--caret);
+    width: 2px;
+    height: 100%;
+    background: var(--accent);
   }
 
   /* What happened to the shell, floating over its screen as the artifact's toast. */

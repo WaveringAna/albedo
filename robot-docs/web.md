@@ -2507,6 +2507,23 @@ renderer while keeping its buffer. A browser without WebGL2 starts on the DOM
 renderer. Each WebGL terminal holds its own glyph atlas and canvas, so many open
 terminals use more memory than on the DOM renderer.
 
+Both the desk and the board use
+[PtyView.svelte](../web/src/lib/views/PtyView.svelte) for local echo.
+[TerminalEcho](../web/src/lib/runtime/terminal-echo.ts) measures the delay from
+input to the matching parsed cells, including a shell reached through SSH. Above
+30 ms of smoothed delay it previews printable ASCII and backspace on the current
+line. At 20 ms or less it stops. The dotted underline marks pending text. Only
+the shell writes to the terminal buffer. Do not send predictions as input or
+replay them on reconnect.
+
+A run starts at an empty cell and waits for a matching, unmasked echo before
+displaying any prediction. Bracketed paste mode must be on, mouse tracking off
+and the normal screen at the live end. These are heuristics, not a password-mode
+signal. Enter, paste sequences, cursor keys, a different echo, a line feed,
+scroll, resize, loss of focus or disconnect discard the run. An unanswered key
+expires after 1.2 seconds. After five idle seconds the next key needs
+confirmation again.
+
 Because a canvas scaled with its window turns into a stretched bitmap, a
 board-mounted terminal undoes its window's `zoomOf`. Its box is `zoom` times
 larger and scaled back down, and its font is `zoom` times bigger, so text
