@@ -4,7 +4,9 @@
 
 import albedo/kernel as python
 import albedo/session/history/session_namespace
+import gleam/list
 import gleam/option.{None, Some}
+import gleam/string
 
 fn saved(
   missed: List(#(String, String)),
@@ -63,4 +65,20 @@ pub fn lost_output_and_failed_saves_still_keep_the_kernel_test() -> Nil {
     automatic: False,
     resting: True,
   )
+}
+
+pub fn a_restore_names_what_did_not_come_back_test() -> Nil {
+  let note = fn(missed) {
+    let assert Ok(saved) = saved(missed, None)
+    session_namespace.restored_text(saved, [], [], None)
+  }
+  assert note([]) == None
+  assert note(skipped)
+    == Some(
+      "python kernel restarted; restored 1 variable from disk; 1 not restored: match",
+    )
+  let many =
+    list.map(["a", "b", "c", "d", "e", "f", "g"], fn(name) { #(name, "why") })
+  let assert Some(text) = note(many)
+  assert string.ends_with(text, "7 not restored: a, b, c, d, e and 2 more")
 }

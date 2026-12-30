@@ -27,6 +27,7 @@ import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/pair
 import gleam/result
 import gleam/string
 
@@ -323,6 +324,16 @@ fn names(values: List(String)) -> String {
   string.join(list.take(values, 40), ", ")
 }
 
+/// The first names, and how many more there are, for a line a person reads.
+fn few_names(values: List(String)) -> String {
+  let #(shown, rest) = list.split(values, 5)
+  string.join(shown, ", ")
+  <> case list.length(rest) {
+    0 -> ""
+    more -> " and " <> int.to_string(more) <> " more"
+  }
+}
+
 fn human_size(bytes: Int) -> String {
   case bytes {
     bytes if bytes >= 1024 * 1024 -> int.to_string(bytes / 1_048_576) <> " MB"
@@ -427,16 +438,25 @@ fn ended_clauses(
   stopped <> ended
 }
 
+fn counted(count: Int, noun: String) -> String {
+  int.to_string(count)
+  <> " "
+  <> noun
+  <> case count {
+    1 -> ""
+    _ -> "s"
+  }
+}
+
 /// The same, counted, for the stream note.
 fn ended_counts(jobs: List(a), cells: List(b)) -> String {
   case jobs, cells {
     [], [] -> ""
     _, _ ->
       "; stopped "
-      <> int.to_string(list.length(jobs))
-      <> " jobs, ended "
-      <> int.to_string(list.length(cells))
-      <> " cells"
+      <> counted(list.length(jobs), "job")
+      <> ", ended "
+      <> counted(list.length(cells), "cell")
   }
 }
 
@@ -521,7 +541,8 @@ pub fn restarted(
 
 /// The stream note for a restore, only when it lost something: a kernel
 /// coming back whole between turns is routine, and a note each time is noise.
-fn restored_text(
+@internal
+pub fn restored_text(
   saved: python.Saved,
   jobs: List(String),
   cells: List(#(String, String)),
@@ -532,12 +553,15 @@ fn restored_text(
     "python kernel restarted"
     <> because(reason)
     <> "; restored "
-    <> int.to_string(list.length(saved.names))
-    <> " variables from disk"
+    <> counted(list.length(saved.names), "variable")
+    <> " from disk"
     <> case saved.missed {
       [] -> ""
       missed ->
-        ", " <> int.to_string(list.length(missed)) <> " could not be read"
+        "; "
+        <> int.to_string(list.length(missed))
+        <> " not restored: "
+        <> list.map(missed, pair.first) |> few_names
     }
     <> ended_counts(jobs, cells),
   )
