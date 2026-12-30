@@ -2528,7 +2528,7 @@ terminals use more memory than on the DOM renderer.
 
 Both the desk and the board use
 [PtyView.svelte](../web/src/lib/views/PtyView.svelte) for local echo.
-[TerminalEcho](../web/src/lib/runtime/terminal-echo.ts) measures the delay from
+[TerminalEcho](../web/src/lib/runtime/xterm/echo.ts) measures the delay from
 input to the matching parsed cells, including a shell reached through SSH. Above
 30 ms of smoothed delay it previews printable ASCII and backspace on the current
 line. At 20 ms or less it stops. The dotted underline marks pending text. Only

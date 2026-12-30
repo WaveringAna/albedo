@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import xterm from '@xterm/xterm';
-import { TerminalEcho } from '../../../src/lib/runtime/terminal-echo.ts';
+import { TerminalEcho } from '../../../src/lib/runtime/xterm/echo.ts';
 
 const prompt = '\x1b[?2004h$ ';
 

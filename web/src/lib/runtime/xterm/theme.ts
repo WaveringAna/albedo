@@ -1,6 +1,6 @@
 // The web terminal's colours: xterm's sixteen ANSI colours derived from the
 // client's palette, each readable on the terminal's ground. Pure, so
-// web/scripts/terminal-theme.test.mjs can check every season by day and night.
+// the theme tests can check every season by day and night.
 
 export type Rgb = [number, number, number];
 

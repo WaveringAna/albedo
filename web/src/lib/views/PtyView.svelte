@@ -7,7 +7,7 @@
   import '@xterm/xterm/css/xterm.css';
   import { windowBoard } from '../board/boards.svelte';
   import { PtyClient, type TerminalReady } from '../runtime/terminals.svelte';
-  import { TerminalEcho } from '../runtime/terminal-echo';
+  import { TerminalEcho } from '../runtime/xterm/echo';
   import { prefs } from '../ui/prefs.svelte';
   import { fontStack } from '../ui/foundation/fonts';
   import { option } from '../ui/keys';
@@ -15,7 +15,7 @@
     MINIMUM_CONTRAST,
     terminalColors,
     toHex,
-  } from '../runtime/terminal-theme';
+  } from '../runtime/xterm/theme';
   import Icon from '../ui/foundation/Icon.svelte';
   import Button from '../ui/parts/Button.svelte';
 

@@ -11,7 +11,7 @@ const load = async (path) =>
   import(
     `data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(await readFile(new URL(path, import.meta.url), 'utf8')).replace("'./transport'", JSON.stringify(import.meta.resolve('../../../src/lib/api/transport.ts')))).toString('base64')}`
   );
-const theme = await load('../../../src/lib/runtime/terminal-theme.ts');
+const theme = await load('../../../src/lib/runtime/xterm/theme.ts');
 const prefsSource = await readFile(
   new URL('../../../src/lib/ui/prefs.svelte.ts', import.meta.url),
   'utf8',
