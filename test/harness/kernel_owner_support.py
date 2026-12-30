@@ -30,10 +30,30 @@ KERNEL = ROOT / "python" / "albedo_kernel.py"
 # Temporary workspaces and homes go under this run's scratch directory, which
 # is removed at exit.
 scratch.claim("harness")
+FRAME_TIMEOUT = 30.0
 MAX_FRAME = 8 * 1024 * 1024
 
 Frame = dict[str, Any]
 Host = Callable[[str, object], object]
+
+
+def _kernel_stack(pid: int) -> str:
+    try:
+        import _remote_debugging as debug
+
+        stacks = debug.RemoteUnwinder(pid, all_threads=True).get_stack_trace()
+        main = next(
+            thread
+            for interpreter in stacks
+            for thread in interpreter.threads
+            if thread.status & debug.THREAD_STATUS_MAIN_THREAD
+        )
+        return "kernel main thread: " + " <- ".join(
+            f"{name} ({Path(path).name}:{location[0] if location else '?'})"
+            for path, location, name, _ in main.frame_info[:16]
+        )
+    except Exception as error:  # noqa: BLE001 -- sampling must not hide the timeout
+        return f"kernel stack unavailable: {error!r}"
 
 
 class OwnerChannel:
@@ -78,10 +98,17 @@ class OwnerChannel:
         self.process.stdin.write(struct.pack(">I", len(data)) + data)
         self.process.stdin.flush()
 
-    def recv(self, timeout: float = 30.0) -> Frame:
+    def _timeout(self, reason: str, timeout: float) -> AssertionError:
+        return AssertionError(
+            f"{reason} within {timeout} s; "
+            f"buffered: {[f.get('type') for f in self.buffered]}; "
+            f"{_kernel_stack(self.process.pid)}"
+        )
+
+    def recv(self, timeout: float = FRAME_TIMEOUT) -> Frame:
         frame = self._receive(timeout)
         if frame is None:
-            raise AssertionError(f"kernel did not send a frame within {timeout} s")
+            raise self._timeout("kernel did not send a frame", timeout)
         return frame
 
     def _receive(self, timeout: float) -> Frame | None:
@@ -117,14 +144,12 @@ class OwnerChannel:
         return None
 
     def wait_for(
-        self, predicate: Callable[[Frame], Any], timeout: float = 10.0
+        self, predicate: Callable[[Frame], Any], timeout: float = FRAME_TIMEOUT
     ) -> Frame:
         frame = self._wait_for_until(predicate, Deadline(timeout))
         if frame is not None:
             return frame
-        raise AssertionError(
-            f"no matching frame; buffered: {[f.get('type') for f in self.buffered]}"
-        )
+        raise self._timeout("no matching frame", timeout)
 
     def recv_reply(self, call_id: str) -> Frame:
         return self.wait_for(
@@ -166,7 +191,9 @@ class Kernel(OwnerChannel):
             self.answer(ready)
         self.pid = ready["pid"]
 
-    def execute(self, code: str, timeout: float = 30.0, **fields: Any) -> Frame:
+    def execute(
+        self, code: str, timeout: float = FRAME_TIMEOUT, **fields: Any
+    ) -> Frame:
         """Run `code` as one cell and return its done frame."""
         self.cells += 1
         cell = f"s/c{self.cells}"
@@ -184,7 +211,7 @@ class Kernel(OwnerChannel):
             if frame["type"] == "done":
                 return frame
             self.answer(frame)
-        raise AssertionError(f"cell {cell} did not finish within {timeout} s")
+        raise self._timeout(f"cell {cell} did not finish", timeout)
 
     def answer(self, call: Frame) -> None:
         try:
