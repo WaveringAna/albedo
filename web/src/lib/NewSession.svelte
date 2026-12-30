@@ -863,6 +863,7 @@
   bind:element={dialog}
   width="460px"
   fullscreen
+  focus=".ask :is(input, textarea)"
   {onclose}
   oncancel={back}
   onclick={(event) => event.target === dialog && onclose()}
