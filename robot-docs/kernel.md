@@ -104,7 +104,7 @@ the cell journal tables (`cells`, `cell_traces`) and then the
 kernels that an earlier daemon left in this home's run directories. A failed
 reconciliation is reported and does not stop the daemon. `runtime.cleaners` puts
 the link cleanup before the extensions' cleanups when a session is deleted. The
-`cell_images` data upgrade is described in
+`cell_images` and `cell_packing` upgrades are described in
 [storage migrations](migrations.md#startup-order).
 
 ### Core modules
@@ -121,7 +121,17 @@ The modules in `apps/albedo/src/albedo/kernel` divide the work as follows:
   Erlang's compressed term encoding when output and value total at least 4 KiB
   and the outcome has no images. Image records stay uncompressed because the
   [`cells_images` index](../apps/albedo/src/albedo/kernel/journal/sql/create_journal_tables.sql)
-  matches `stored_data` in the payload.
+  matches `stored_data` in the payload. Large sources use `source_frame` when
+  compression saves space. Journal reads restore the source before recovery,
+  listing or repair.
+- [`cell_output`](../apps/albedo/src/albedo/kernel/cell_output.gleam) shares
+  image-free output of at least 512 bytes with a committed tool result only when
+  its session, cell id and output match. The journal keeps the other outcome
+  fields. A read checks the id and SHA-256 before restoring the output. A move
+  shifts `output_seq` with the transcript. Before a rewrite or rewind,
+  [triggers](../apps/albedo/src/albedo/kernel/migrations/cell_packing/sql/install_links.sql)
+  preserve the original result in `output_copy` and clear the link. Deleting the
+  session removes its cells first.
 - [`kernel/cell_storage`](../apps/albedo/src/albedo/kernel/cell_storage.gleam)
   owns the journal reads for storage accounting, deletion, and transfer image
   references. Transfer checks for the cell table once per export.

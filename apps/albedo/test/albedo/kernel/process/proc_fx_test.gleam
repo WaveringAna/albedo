@@ -10,6 +10,7 @@ import albedo/kernel/driver/owner as driver_owner
 import albedo/kernel/journal as cells
 import albedo/kernel/kernel_link_fixture
 import albedo/kernel/link
+import albedo/records/history/conversation
 import albedo/runtime
 import albedo/runtime/boot/kernels
 import albedo/runtime/services/core_store
@@ -222,6 +223,7 @@ pub fn kernel_execute_splits_size_and_timeout_errors_property_test() -> Nil {
 pub fn python_tool_timeout_errors_coordinate_and_name_offending_values_test() -> Nil {
   let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
   let assert Ok(_) = cells.initialise(storage.host(ledger))
+  let assert Ok(_) = conversation.initialise(ledger)
   let tool = python_tool.tool()
 
   // Out-of-range integer timeout_ms (e.g. 14400000 = 4h)

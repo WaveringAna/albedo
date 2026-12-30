@@ -14,9 +14,12 @@ pub type CellRow {
     id: String,
     session: String,
     source: String,
+    source_frame: Option(BitArray),
     payload: Option(BitArray),
     started: Int,
     parent: Option(String),
+    output_hash: Option(BitArray),
+    output_row: Option(BitArray),
   )
 }
 
@@ -24,10 +27,40 @@ fn cell_row_decoder() -> decode.Decoder(CellRow) {
   use id <- decode.field(0, decode.string)
   use session <- decode.field(1, decode.string)
   use source <- decode.field(2, decode.string)
-  use payload <- decode.field(3, decode.optional(decode.bit_array))
-  use started <- decode.field(4, decode.int)
-  use parent <- decode.field(5, decode.optional(decode.string))
-  decode.success(CellRow(id:, session:, source:, payload:, started:, parent:))
+  use source_frame <- decode.field(3, decode.optional(decode.bit_array))
+  use payload <- decode.field(4, decode.optional(decode.bit_array))
+  use started <- decode.field(5, decode.int)
+  use parent <- decode.field(6, decode.optional(decode.string))
+  use output_hash <- decode.field(7, decode.optional(decode.bit_array))
+  use output_row <- decode.field(8, decode.optional(decode.bit_array))
+  decode.success(CellRow(
+    id:,
+    session:,
+    source:,
+    source_frame:,
+    payload:,
+    started:,
+    parent:,
+    output_hash:,
+    output_row:,
+  ))
+}
+
+/// Generated from src/albedo/kernel/journal/sql/add_cell_storage.sql
+pub fn add_cell_storage(
+  db db: sqlight.Connection,
+) -> Result(List(String), String) {
+  let #(table, additions) =
+    marmot_script.additions(
+      "src/albedo/kernel/journal/sql/add_cell_storage.sql",
+      #("cells", [
+        #("source_frame", "ALTER TABLE cells ADD COLUMN source_frame BLOB;"),
+        #("output_seq", "ALTER TABLE cells ADD COLUMN output_seq INTEGER;"),
+        #("output_copy", "ALTER TABLE cells ADD COLUMN output_copy BLOB;"),
+        #("output_hash", "ALTER TABLE cells ADD COLUMN output_hash BLOB;"),
+      ]),
+    )
+  schema.add_columns(on: db, table:, additions:)
 }
 
 /// Generated from src/albedo/kernel/journal/sql/add_cells_start_call.sql
@@ -50,14 +83,16 @@ pub fn begin_named(
   id id: Option(String),
   session session: String,
   source source: String,
+  source_frame source_frame: Option(BitArray),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO cells(id,session,source,status) VALUES(?,?,?,'saved')",
+    "INSERT INTO cells(id,session,source,source_frame,status) VALUES(@id,@session,@source,@source_frame,'saved')",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, id),
       sqlight.text(session),
       sqlight.text(source),
+      sqlight.nullable(sqlight.blob, source_frame),
     ],
   )
 }
@@ -130,7 +165,7 @@ pub fn get(
   id id: String,
 ) -> Result(List(CellRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, session AS session, source, payload, started, parent FROM cells WHERE id = @id",
+    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.payload FROM transcript t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE id = @id",
     on: db,
     with: [sqlight.text(id)],
     expecting: cell_row_decoder(),
@@ -159,7 +194,7 @@ pub fn newest_call_cell(
   upper upper: String,
 ) -> Result(List(CellRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, session AS session, source, payload, started, parent FROM cells WHERE id = (SELECT id FROM cells WHERE id = @base OR (id >= @lower AND id < @upper) ORDER BY rowid DESC LIMIT 1)",
+    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.payload FROM transcript t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE id = (SELECT id FROM cells WHERE id = @base OR (id >= @lower AND id < @upper) ORDER BY rowid DESC LIMIT 1)",
     on: db,
     with: [sqlight.text(base), sqlight.text(lower), sqlight.text(upper)],
     expecting: cell_row_decoder(),
@@ -172,15 +207,17 @@ pub fn prepare(
   id id: Option(String),
   session session: String,
   source source: String,
+  source_frame source_frame: Option(BitArray),
   parent parent: Option(String),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO cells(id,session,source,status,parent) VALUES(?,?,?,'saved',?)",
+    "INSERT INTO cells(id,session,source,source_frame,status,parent) VALUES(@id,@session,@source,@source_frame,'saved',@parent)",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, id),
       sqlight.text(session),
       sqlight.text(source),
+      sqlight.nullable(sqlight.blob, source_frame),
       sqlight.nullable(sqlight.text, parent),
     ],
   )
@@ -214,7 +251,7 @@ pub fn recent(
   limit limit: Int,
 ) -> Result(List(CellRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, session AS session, source, payload, started, parent FROM cells WHERE session = @session ORDER BY rowid DESC LIMIT @limit",
+    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.payload FROM transcript t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE session = @session ORDER BY rowid DESC LIMIT @limit",
     on: db,
     with: [sqlight.text(session), sqlight.int(limit)],
     expecting: cell_row_decoder(),
@@ -284,14 +321,16 @@ pub fn settle(
   id id: Option(String),
   session session: String,
   source source: String,
+  source_frame source_frame: Option(BitArray),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT OR IGNORE INTO cells(id,session,source,status) VALUES(?,?,?,'saved')",
+    "INSERT OR IGNORE INTO cells(id,session,source,source_frame,status) VALUES(@id,@session,@source,@source_frame,'saved')",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, id),
       sqlight.text(session),
       sqlight.text(source),
+      sqlight.nullable(sqlight.blob, source_frame),
     ],
   )
 }
@@ -335,7 +374,7 @@ pub fn traces_in(db db: sqlight.Connection) -> Result(List(String), String) {
 
 /// Generated from src/albedo/kernel/journal/sql/unfinished.sql
 pub type UnfinishedRow {
-  UnfinishedRow(id: String, source: String)
+  UnfinishedRow(id: String, source: String, source_frame: Option(BitArray))
 }
 
 /// Generated from src/albedo/kernel/journal/sql/unfinished.sql
@@ -344,13 +383,14 @@ pub fn unfinished(
   session session: String,
 ) -> Result(List(UnfinishedRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, source FROM cells WHERE session = @session AND status = 'saved' AND started = 1 ORDER BY rowid DESC",
+    "SELECT id AS id, source, source_frame FROM cells WHERE session = @session AND status = 'saved' AND started = 1 ORDER BY rowid DESC",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
       use id <- decode.field(0, decode.string)
       use source <- decode.field(1, decode.string)
-      decode.success(UnfinishedRow(id:, source:))
+      use source_frame <- decode.field(2, decode.optional(decode.bit_array))
+      decode.success(UnfinishedRow(id:, source:, source_frame:))
     },
   )
 }

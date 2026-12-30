@@ -21,23 +21,23 @@ pub fn frames(
   db db: sqlight.Connection,
   key key: Option(String),
   hash hash: String,
-  data data: String,
   width width: Int,
   height height: Int,
   bytes bytes: Int,
   created_at created_at: Int,
+  png png: Option(BitArray),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT OR IGNORE INTO snapcompact_frames(key,hash,data,width,height,bytes,created_at) VALUES(@key,@hash,@data,@width,@height,@bytes,@created_at)",
+    "INSERT OR IGNORE INTO snapcompact_frames(key,hash,data,width,height,bytes,created_at,png) VALUES(@key,@hash,'',@width,@height,@bytes,@created_at,@png)",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, key),
       sqlight.text(hash),
-      sqlight.text(data),
       sqlight.int(width),
       sqlight.int(height),
       sqlight.int(bytes),
       sqlight.int(created_at),
+      sqlight.nullable(sqlight.blob, png),
     ],
   )
 }
@@ -59,7 +59,7 @@ pub fn initialise_schema(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo_ext_snapcompact/extension/sql/initialise_schema.sql",
-      "CREATE TABLE IF NOT EXISTS snapcompact_frames(key TEXT PRIMARY KEY,hash TEXT NOT NULL,data TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS snapcompact_frames_created ON snapcompact_frames(created_at);\nCREATE TABLE IF NOT EXISTS snapcompact_archive(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,text TEXT NOT NULL,dropped INTEGER NOT NULL CHECK(dropped >= 0));",
+      "CREATE TABLE IF NOT EXISTS snapcompact_frames(key TEXT PRIMARY KEY,hash TEXT NOT NULL,data TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL,png BLOB); CREATE INDEX IF NOT EXISTS snapcompact_frames_created ON snapcompact_frames(created_at);\nCREATE TABLE IF NOT EXISTS snapcompact_archive(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,text TEXT NOT NULL,dropped INTEGER NOT NULL CHECK(dropped >= 0),packed BLOB);",
     ),
     on: db,
   )
@@ -92,7 +92,13 @@ pub fn known_rows(
 
 /// Generated from src/albedo_ext_snapcompact/extension/sql/load_archive.sql
 pub type LoadArchiveRow {
-  LoadArchiveRow(users: Int, fingerprint: String, text: String, dropped: Int)
+  LoadArchiveRow(
+    users: Int,
+    fingerprint: String,
+    text: String,
+    dropped: Int,
+    packed: Option(BitArray),
+  )
 }
 
 /// Generated from src/albedo_ext_snapcompact/extension/sql/load_archive.sql
@@ -101,7 +107,7 @@ pub fn load_archive(
   session session: String,
 ) -> Result(List(LoadArchiveRow), String) {
   albedo_sqlite.rows(
-    "SELECT users,fingerprint,text,dropped FROM snapcompact_archive WHERE session=@session",
+    "SELECT users,fingerprint,text,dropped,packed FROM snapcompact_archive WHERE session=@session",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -109,7 +115,14 @@ pub fn load_archive(
       use fingerprint <- decode.field(1, decode.string)
       use text <- decode.field(2, decode.string)
       use dropped <- decode.field(3, decode.int)
-      decode.success(LoadArchiveRow(users:, fingerprint:, text:, dropped:))
+      use packed <- decode.field(4, decode.optional(decode.bit_array))
+      decode.success(LoadArchiveRow(
+        users:,
+        fingerprint:,
+        text:,
+        dropped:,
+        packed:,
+      ))
     },
   )
 }
@@ -127,15 +140,25 @@ pub fn prune_frames(
 }
 
 /// Generated from src/albedo_ext_snapcompact/extension/sql/read_data.sql
+pub type ReadDataRow {
+  ReadDataRow(hash: String, data: String, png: Option(BitArray))
+}
+
+/// Generated from src/albedo_ext_snapcompact/extension/sql/read_data.sql
 pub fn read_data(
   db db: sqlight.Connection,
   key key: String,
-) -> Result(List(String), String) {
+) -> Result(List(ReadDataRow), String) {
   albedo_sqlite.rows(
-    "SELECT data FROM snapcompact_frames WHERE key=@key",
+    "SELECT hash,data,png FROM snapcompact_frames WHERE key=@key",
     on: db,
     with: [sqlight.text(key)],
-    expecting: decode.field(0, decode.string, decode.success),
+    expecting: {
+      use hash <- decode.field(0, decode.string)
+      use data <- decode.field(1, decode.string)
+      use png <- decode.field(2, decode.optional(decode.bit_array))
+      decode.success(ReadDataRow(hash:, data:, png:))
+    },
   )
 }
 
@@ -147,9 +170,10 @@ pub fn save_archive(
   fingerprint fingerprint: String,
   text text: String,
   dropped dropped: Int,
+  packed packed: Option(BitArray),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO snapcompact_archive(session,users,fingerprint,text,dropped) VALUES(@session,@users,@fingerprint,@text,@dropped) ON CONFLICT(session) DO UPDATE SET users=excluded.users,fingerprint=excluded.fingerprint,text=excluded.text,dropped=excluded.dropped",
+    "INSERT INTO snapcompact_archive(session,users,fingerprint,text,dropped,packed) VALUES(@session,@users,@fingerprint,@text,@dropped,@packed) ON CONFLICT(session) DO UPDATE SET users=excluded.users,fingerprint=excluded.fingerprint,text=excluded.text,dropped=excluded.dropped,packed=excluded.packed",
     on: db,
     with: [
       sqlight.nullable(sqlight.text, session),
@@ -157,6 +181,7 @@ pub fn save_archive(
       sqlight.text(fingerprint),
       sqlight.text(text),
       sqlight.int(dropped),
+      sqlight.nullable(sqlight.blob, packed),
     ],
   )
 }

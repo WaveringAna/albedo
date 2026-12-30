@@ -292,7 +292,7 @@ pub fn compaction_owners_clean_deleted_sessions_with_foreign_keys_test() -> Nil 
       let assert Ok(Nil) =
         store_fixture.write(
           ledger,
-          "INSERT INTO snapcompact_archive VALUES ('forgotten', 0, '', 'facts', 0)",
+          "INSERT INTO snapcompact_archive(session,users,fingerprint,text,dropped) VALUES ('forgotten', 0, '', 'facts', 0)",
           [],
         )
       // Memory-only startup also provisions the rolling fallback's schema.

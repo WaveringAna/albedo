@@ -1,1 +1,1 @@
-SELECT instructions AS instructions!, context AS context!, tools AS tools! FROM session_prompts WHERE session=? AND kind='known'
+SELECT instructions AS instructions!, instructions_packed AS instructions_packed?, context AS context!, context_packed AS context_packed?, tools AS tools! FROM session_prompts WHERE session=? AND kind='known'

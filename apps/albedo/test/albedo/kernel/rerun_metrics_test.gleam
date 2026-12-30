@@ -5,6 +5,7 @@ import albedo/kernel as python
 import albedo/kernel/commands/cells
 import albedo/kernel/journal
 import albedo/observation/metrics_fixture
+import albedo/records/history/conversation
 import albedo/records/storage/inbox
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
@@ -25,6 +26,7 @@ pub fn only_committed_outcomes_count_and_reruns_need_a_saved_parent_test() -> Ni
   })
   let scope = storage.host(db)
   let assert Ok(Nil) = journal.initialise(scope)
+  let assert Ok(Nil) = conversation.initialise(db)
   let context =
     command.Context(fn(_) { panic as "unexpected state access" }, "s", fn() {
       Error(Nil)

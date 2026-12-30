@@ -9,6 +9,7 @@ import albedo/runtime/services/core_store
 import albedo/support/store_fixture
 import albedo_ext_snapcompact/extension as snapcompact
 import albedo_ext_snapcompact/generated/sql/extension_sql
+import albedo_ext_snapcompact/rows
 import albedo_model as types
 import albedo_model/size
 import albedo_property
@@ -185,10 +186,7 @@ pub fn a_long_output_archives_as_its_size_and_row_test() -> Nil {
   let assert Ok(True) =
     strategy.compact(context(ledger, None, None, True), history)
   let assert Ok([archive]) =
-    storage.reading(scope(ledger), extension_sql.load_archive(
-      db: _,
-      session: "snap",
-    ))
+    storage.reading(scope(ledger), rows.load_archive(_, "snap"))
   assert store.close(ledger) == Ok(Nil)
   assert string.contains(archive.text, "¶out long: 201 characters, row 2")
   assert !string.contains(archive.text, "xx")

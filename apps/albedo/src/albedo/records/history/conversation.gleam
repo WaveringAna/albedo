@@ -9,6 +9,7 @@ import albedo/generated/sql/records/storage/sessions/session_personas_sql
 import albedo/generated/sql/records/transfer/moves_sql
 import albedo/generated/sql/records/usage/stats_sql
 import albedo/generated/sql/records/usage/usage_hours_sql
+import albedo/kernel/cell_output
 import albedo/kernel/cell_storage
 import albedo/platform/mesh/fence
 import albedo/platform/refusal.{type Refusal}
@@ -21,6 +22,7 @@ import albedo/records/history/settlement
 import albedo/records/storage/images
 import albedo/records/storage/mail
 import albedo/records/storage/migrations/conversation_columns
+import albedo/records/storage/migrations/session_prompt_frames
 import albedo/records/storage/operations
 import albedo/records/storage/requests
 import albedo/records/storage/sessions/family
@@ -34,7 +36,6 @@ import albedo/records/usage/usage
 import albedo_bytes/scalars
 import albedo_clock
 import albedo_model as types
-import albedo_sdk/context_block
 import albedo_sdk/conversation_text
 import albedo_sdk/history
 import albedo_sdk/images as image_store
@@ -517,6 +518,7 @@ pub fn initialise(store: store.Store) -> Result(Nil, String) {
         use _ <- result.try(stats_sql.add_wrapped_progress(db:))
         use _ <- result.try(operations_sql.create_schema(db:))
         use _ <- result.try(conversation_sql.create_history_metadata(db:))
+        use _ <- result.try(session_prompt_frames.add_columns(db))
         use _ <- result.try(operations.recover_compactions_in(db))
         use _ <- result.try(conversation_columns.apply(db))
         use _ <- result.try(session_personas_sql.initialise_schema(db:))
@@ -821,6 +823,12 @@ fn delete_in(
     True -> cell_storage.session_hashes(db, id)
     False -> Ok([])
   })
+  // Hashes have been collected. Drop cells first so deleting the transcript
+  // does not detach outputs into cells about to be removed.
+  use _ <- result.try(case list.contains(tables, "cells") {
+    True -> cell_storage.delete_session(db, id)
+    False -> Ok(Nil)
+  })
   let cleanups = [
     #(
       "shell_command_output",
@@ -865,12 +873,6 @@ fn delete_in(
       }
     }),
   )
-  // Cell rows stay until here: deleting them feeds the image reference count
-  // released below, in this transaction.
-  use _ <- result.try(case list.contains(tables, "cells") {
-    True -> cell_storage.delete_session(db, id)
-    False -> Ok(Nil)
-  })
   use _ <- result.try(list.try_each(cleaners, fn(clean) { clean(db, id) }))
   use _ <- result.try(case list.contains(tables, "moves") {
     True -> {
@@ -1302,13 +1304,7 @@ pub fn append_capability_update(
       use <- bool.guard(when: warm, return: Ok(None))
       use _ <- result.try(case pin {
         prompt_pins.Pin(pinned, head) ->
-          conversation_sql.append_capability_update(
-            db: db,
-            session: id,
-            instructions: pinned.instructions,
-            context: context_block.pack(pinned.context),
-            head: Some(head),
-          )
+          prompt_pins.pin_prompt_in(db, id, pinned, head)
         prompt_pins.Release | prompt_pins.ReleaseIfCold(_) ->
           prompt_pins.clear_prompt_pin_in(db, id)
       })
@@ -1760,6 +1756,7 @@ fn commit_with_letters(
       )
       use moves <- result.try(settlement.settle_in(db, id, inputs))
       let entries = settlement.remap_entries(entries, moves)
+      use _ <- result.try(cell_output.share_committed(db, entries))
       let linked = option.map(linked, settlement.remap_seq(moves, _))
       // COALESCE keeps the old title when no new user message suggests one,
       // and a title the model chose is kept whatever the person says next.

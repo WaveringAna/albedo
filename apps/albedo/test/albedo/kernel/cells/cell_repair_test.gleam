@@ -82,6 +82,7 @@ pub fn ambiguous_repairs_and_compile_errors_do_not_execute_test() -> Nil {
 
 pub fn reused_call_id_does_not_fail_unique_constraint_test() -> Nil {
   let assert Ok(host) = runtime.start(":memory:")
+  session_fixture.initialise(host)
   let storage = runtime.ledger(host)
   let session = "test-session"
   let save = fn(code) {

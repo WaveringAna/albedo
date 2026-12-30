@@ -5,6 +5,7 @@ import albedo/records/storage/migrations/image_store
 import albedo/records/storage/migrations/pending_inputs_inbox
 import albedo/records/storage/migrations/session_context_blocks
 import albedo/records/storage/migrations/session_profiles
+import albedo/records/storage/migrations/session_prompt_frames
 import albedo/records/storage/migrations/session_prompts
 import albedo/records/storage/migrations/session_titles
 import albedo/records/storage/migrations/stats_hours
@@ -58,6 +59,8 @@ fn steps() -> List(Step) {
       Breaking,
       rowless(session_context_blocks.run),
     ),
+    // Older builds cannot read the compressed prompt columns.
+    Step("session_prompt_frames", Breaking, session_prompt_frames.run),
     // A flag every build that has the column reads the same way.
     Step("session_titles", Additive, rowless(session_titles.run)),
     // A new table, filled, kept by a trigger on the rows every build writes.

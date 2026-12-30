@@ -94,7 +94,7 @@ CREATE TABLE cells (
       started INTEGER NOT NULL DEFAULT 0 CHECK(started IN (0,1)),
       parent TEXT REFERENCES cells(id),
       payload BLOB,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), start_call TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), start_call TEXT, source_frame BLOB, output_seq INTEGER, output_copy BLOB, output_hash BLOB,
       CHECK((status='saved' AND payload IS NULL) OR (status='finished' AND payload IS NOT NULL))
     );
 CREATE TABLE checklist_items (
@@ -666,7 +666,7 @@ CREATE TABLE session_personas(
 CREATE TABLE session_preferences_import(version INTEGER PRIMARY KEY CHECK(version=1));
 CREATE TABLE session_profile_renames(session TEXT NOT NULL REFERENCES sessions(id),from_name TEXT NOT NULL,to_name TEXT NOT NULL,through_seq INTEGER NOT NULL);
 CREATE TABLE session_profiles(session TEXT NOT NULL REFERENCES sessions(id),provider TEXT NOT NULL,PRIMARY KEY(session,provider)) WITHOUT ROWID;
-CREATE TABLE session_prompts(session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL CHECK(kind IN ('known','pinned')),instructions TEXT NOT NULL,context BLOB NOT NULL,tools TEXT,head INTEGER,PRIMARY KEY(session,kind));
+CREATE TABLE session_prompts(session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL CHECK(kind IN ('known','pinned')),instructions TEXT NOT NULL,context BLOB NOT NULL,tools TEXT,head INTEGER, instructions_packed BLOB, context_packed BLOB,PRIMARY KEY(session,kind));
 CREATE TABLE session_selection(session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,kind TEXT NOT NULL,candidate TEXT NOT NULL,preference_key TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),PRIMARY KEY(session,kind,candidate));
 CREATE TABLE session_side_questions(session TEXT PRIMARY KEY REFERENCES sessions(id),id TEXT NOT NULL,question TEXT NOT NULL,asked_at INTEGER NOT NULL,dismissed INTEGER NOT NULL DEFAULT 0 CHECK(dismissed IN (0,1)),status TEXT NOT NULL CHECK(status IN ('running','answered','failed','cancelled')),answer TEXT,checkpoint INTEGER,failure TEXT,continuation_status TEXT CHECK(continuation_status IN ('none','continuing','continued')),continuation_session TEXT);
 CREATE TABLE session_visits(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,opens INTEGER NOT NULL,created_at INTEGER NOT NULL);
@@ -683,8 +683,8 @@ CREATE TABLE skill_loads (
  last_at INTEGER NOT NULL,
  PRIMARY KEY(session, name)
 ) WITHOUT ROWID;
-CREATE TABLE snapcompact_archive(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,text TEXT NOT NULL,dropped INTEGER NOT NULL CHECK(dropped >= 0));
-CREATE TABLE snapcompact_frames(key TEXT PRIMARY KEY,hash TEXT NOT NULL,data TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL);
+CREATE TABLE snapcompact_archive(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,text TEXT NOT NULL,dropped INTEGER NOT NULL CHECK(dropped >= 0),packed BLOB);
+CREATE TABLE snapcompact_frames(key TEXT PRIMARY KEY,hash TEXT NOT NULL,data TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL,png BLOB);
 CREATE TABLE stats_backfill(source TEXT PRIMARY KEY,counted_through INTEGER NOT NULL,watermark INTEGER NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL);
 CREATE TABLE stats_hours(hour_ms INTEGER NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(hour_ms,kind,name)) WITHOUT ROWID;
 CREATE TABLE submission_events(session TEXT NOT NULL REFERENCES sessions(id),seq INTEGER NOT NULL,operation_id TEXT NOT NULL,payload BLOB NOT NULL,UNIQUE(session,operation_id));
@@ -790,6 +790,7 @@ CREATE INDEX cell_host_media_cell ON cell_host_media(cell);
 CREATE INDEX cell_host_media_expiry ON cell_host_media(expires_at);
 CREATE INDEX cell_host_media_session ON cell_host_media(session);
 CREATE INDEX cells_images ON cells(session) WHERE payload IS NOT NULL AND instr(payload,CAST('stored_data' AS BLOB))>0;
+CREATE INDEX cells_output ON cells(output_seq) WHERE output_seq IS NOT NULL;
 CREATE INDEX cells_parent ON cells(parent) WHERE parent IS NOT NULL;
 CREATE INDEX cells_session ON cells(session);
 CREATE INDEX cells_unfinished ON cells(session) WHERE status='saved' AND started=1;
@@ -901,6 +902,17 @@ END;
 CREATE TRIGGER ask_sessions_drop AFTER DELETE ON ask_sessions
 BEGIN
   INSERT INTO ask_dropped(id) VALUES(OLD.id);
+END;
+CREATE TRIGGER cells_keep_deleted_output BEFORE DELETE ON transcript
+BEGIN
+  UPDATE cells SET output_copy=OLD.payload, output_seq=NULL
+  WHERE output_seq=OLD.seq AND session=OLD.session;
+END;
+CREATE TRIGGER cells_keep_replaced_output BEFORE UPDATE OF payload ON transcript
+WHEN OLD.payload IS NOT NEW.payload
+BEGIN
+  UPDATE cells SET output_copy=OLD.payload, output_seq=NULL
+  WHERE output_seq=OLD.seq AND session=OLD.session;
 END;
 CREATE TRIGGER cells_stats AFTER INSERT ON cells WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='cells' AND NEW.rowid>b.counted_through AND NEW.rowid<=b.watermark) AND (unixepoch(NEW.created_at) IS NOT NULL) BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) SELECT unixepoch(NEW.created_at)/3600*3600000,'cell','',1 WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=NEW.session AND s.stage='importing') ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
 CREATE TRIGGER discord_memory_attached AFTER INSERT ON discord_bots

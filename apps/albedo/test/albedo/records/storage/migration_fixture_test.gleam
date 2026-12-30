@@ -13,8 +13,10 @@ import albedo/records/storage/mail
 import albedo/records/storage/migrations
 import albedo/records/storage/migrations/effort_names
 import albedo/records/storage/migrations/session_context_blocks
+import albedo/records/storage/migrations/session_prompt_frames
 import albedo/records/storage/migrations/session_prompts
 import albedo/records/storage/migrations/transcript_kinds
+import albedo/records/storage/stored_prompt
 import albedo/records/storage/submission as submitted
 import albedo/runtime/services/core_store
 import albedo/session/registry
@@ -197,6 +199,7 @@ fn reference_store(older: String) -> #(store.Store, String) {
   let assert Ok(bytes) = albedo_file.read(fixture)
   let assert Ok(Nil) = albedo_file.write_private(path, bytes)
   let assert Ok(ledger) = store_fixture.start(path, core_store.tables())
+  let assert Ok(Nil) = store.writing(ledger, session_prompt_frames.add_columns)
   let assert Ok(Nil) =
     store.query(ledger, fn(db) { albedo_sqlite.exec(older, on: db) })
   #(ledger, path)
@@ -384,6 +387,7 @@ pub fn session_prompts_leave_the_session_row_with_their_contexts_test() -> Nil {
   let assert Ok(bytes) = albedo_file.read(fixture)
   let assert Ok(Nil) = albedo_file.write_private(path, bytes)
   let assert Ok(ledger) = store_fixture.start(path, core_store.tables())
+  let assert Ok(Nil) = store.writing(ledger, session_prompt_frames.add_columns)
   let recorded = prompts(ledger)
   assert list.map(recorded, fn(row) { #(row.0, row.1) })
     == [#(session, "known"), #(session, "pinned"), #(waiting, "known")]
@@ -648,6 +652,54 @@ pub fn partial_legacy_prompt_columns_resume_after_drop_failure_test() -> Nil {
   scratch.remove_database(path)
 }
 
+/// The frame upgrade commits page by page, resumes after a failed one, and
+/// runs once. Every prompt reads back as it was, and a page of prompts too
+/// short to compress does not stop the scan.
+pub fn saved_prompts_are_compressed_once_and_read_the_same_test() -> Nil {
+  let #(ledger, path) = reference_store("
+    INSERT INTO sessions(id, cwd, model, protocol)
+    SELECT printf('page-%04d', number), cwd, model, protocol
+    FROM sessions, (
+      WITH RECURSIVE numbers(number) AS (
+        VALUES(0) UNION ALL SELECT number + 1 FROM numbers WHERE number < 39
+      ) SELECT number FROM numbers
+    ) WHERE id = '" <> session <> "';
+    DELETE FROM session_prompts;
+    INSERT INTO session_prompts(session, kind, instructions, context, tools)
+    SELECT id, 'known',
+      CASE WHEN id < 'page-0020' THEN 'short'
+      ELSE id || replace(hex(zeroblob(400)), '00', ' rule') END,
+      CAST('[{\"name\":\"memory\",\"body\":\"' || id || '\"}]' AS BLOB), 'tools'
+    FROM sessions WHERE id LIKE 'page-%';
+  ")
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "CREATE TRIGGER stop_prompt BEFORE UPDATE ON session_prompts WHEN OLD.session = 'page-0035'
+      BEGIN SELECT RAISE(ABORT, 'stop prompt frames'); END",
+      [],
+    )
+  let before = prompts(ledger)
+  assert session_prompt_frames.run(ledger, "") == Error("stop prompt frames")
+  assert prompts(ledger) == before
+  let assert Ok(_) = store_fixture.write(ledger, "DROP TRIGGER stop_prompt", [])
+  assert store.close(ledger) == Ok(Nil)
+  let assert Ok(reopened) = store_fixture.start(path, core_store.tables())
+  // Pages of 16: the first two committed 12 long prompts of the 20.
+  assert session_prompt_frames.run(reopened, "") == Ok(8)
+  assert prompts(reopened) == before
+  let assert Ok([20]) =
+    store_fixture.read(
+      reopened,
+      "SELECT count(*) FROM session_prompts WHERE instructions_packed IS NOT NULL AND instructions = ''",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+  assert session_prompt_frames.run(reopened, "") == Ok(0)
+  assert store.close(reopened) == Ok(Nil)
+  scratch.remove_database(path)
+}
+
 /// An entire unreadable page must not stop the scan. A later failed page
 /// rolls back while an earlier converted page stays committed after restart.
 pub fn context_pages_cross_bad_rows_and_resume_after_a_failed_page_test() -> Nil {
@@ -710,19 +762,32 @@ const waiting = "01a1fbbf-ded1-7a20-9bb8-baee355a78d9"
 type Prompt =
   #(String, String, String, BitArray, Option(String), Option(Int))
 
+/// Every saved prompt as its readers find it, compressed or not.
 fn prompts(ledger: store.Store) -> List(Prompt) {
   let assert Ok(rows) =
     store_fixture.read(
       ledger,
-      "SELECT session,kind,instructions,context,tools,head FROM session_prompts ORDER BY session,kind",
+      "SELECT session,kind,instructions,instructions_packed,context,context_packed,tools,head FROM session_prompts ORDER BY session,kind",
       [],
       {
         use owner <- decode.field(0, decode.string)
         use kind <- decode.field(1, decode.string)
         use instructions <- decode.field(2, decode.string)
-        use context <- decode.field(3, decode.bit_array)
-        use tools <- decode.field(4, decode.optional(decode.string))
-        use head <- decode.field(5, decode.optional(decode.int))
+        use instructions_packed <- decode.field(
+          3,
+          decode.optional(decode.bit_array),
+        )
+        use context <- decode.field(4, decode.bit_array)
+        use context_packed <- decode.field(5, decode.optional(decode.bit_array))
+        use tools <- decode.field(6, decode.optional(decode.string))
+        use head <- decode.field(7, decode.optional(decode.int))
+        let assert Ok(#(instructions, context)) =
+          stored_prompt.unpack(stored_prompt.StoredPrompt(
+            instructions:,
+            instructions_packed:,
+            context:,
+            context_packed:,
+          ))
         decode.success(#(owner, kind, instructions, context, tools, head))
       },
     )

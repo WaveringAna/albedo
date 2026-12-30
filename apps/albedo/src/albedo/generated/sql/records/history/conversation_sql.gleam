@@ -46,16 +46,20 @@ pub fn append_capability_update(
   db db: sqlight.Connection,
   session session: String,
   instructions instructions: String,
+  instructions_packed instructions_packed: Option(BitArray),
   context context: BitArray,
+  context_packed context_packed: Option(BitArray),
   head head: Option(Int),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT OR IGNORE INTO session_prompts(session,kind,instructions,context,head) VALUES(?,'pinned',?,?,?)",
+    "INSERT OR IGNORE INTO session_prompts(session,kind,instructions,instructions_packed,context,context_packed,head) VALUES(?,'pinned',?,?,?,?,?)",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.text(instructions),
+      sqlight.nullable(sqlight.blob, instructions_packed),
       sqlight.blob(context),
+      sqlight.nullable(sqlight.blob, context_packed),
       sqlight.nullable(sqlight.int, head),
     ],
   )
@@ -858,7 +862,13 @@ pub fn interrupt_turn(
 
 /// Generated from src/albedo/records/history/conversation/sql/known_prompt.sql
 pub type KnownPromptRow {
-  KnownPromptRow(instructions: String, context: BitArray, tools: String)
+  KnownPromptRow(
+    instructions: String,
+    instructions_packed: Option(BitArray),
+    context: BitArray,
+    context_packed: Option(BitArray),
+    tools: String,
+  )
 }
 
 /// Generated from src/albedo/records/history/conversation/sql/known_prompt.sql
@@ -867,14 +877,25 @@ pub fn known_prompt(
   session session: String,
 ) -> Result(List(KnownPromptRow), String) {
   albedo_sqlite.rows(
-    "SELECT instructions AS instructions, context AS context, tools AS tools FROM session_prompts WHERE session=? AND kind='known'",
+    "SELECT instructions AS instructions, instructions_packed AS instructions_packed, context AS context, context_packed AS context_packed, tools AS tools FROM session_prompts WHERE session=? AND kind='known'",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
       use instructions <- decode.field(0, decode.string)
-      use context <- decode.field(1, decode.bit_array)
-      use tools <- decode.field(2, decode.string)
-      decode.success(KnownPromptRow(instructions:, context:, tools:))
+      use instructions_packed <- decode.field(
+        1,
+        decode.optional(decode.bit_array),
+      )
+      use context <- decode.field(2, decode.bit_array)
+      use context_packed <- decode.field(3, decode.optional(decode.bit_array))
+      use tools <- decode.field(4, decode.string)
+      decode.success(KnownPromptRow(
+        instructions:,
+        instructions_packed:,
+        context:,
+        context_packed:,
+        tools:,
+      ))
     },
   )
 }
@@ -1086,7 +1107,9 @@ pub fn profile_renames(
 pub type PromptPinRow {
   PromptPinRow(
     instructions: Option(String),
+    instructions_packed: Option(BitArray),
     context: Option(BitArray),
+    context_packed: Option(BitArray),
     head: Int,
   )
 }
@@ -1097,14 +1120,25 @@ pub fn prompt_pin(
   id id: String,
 ) -> Result(List(PromptPinRow), String) {
   albedo_sqlite.rows(
-    "SELECT p.instructions AS instructions, p.context AS context, COALESCE(p.head, 0) AS head FROM sessions s LEFT JOIN session_prompts p ON p.session=s.id AND p.kind='pinned' WHERE s.id=?",
+    "SELECT p.instructions AS instructions, p.instructions_packed AS instructions_packed, p.context AS context, p.context_packed AS context_packed, COALESCE(p.head, 0) AS head FROM sessions s LEFT JOIN session_prompts p ON p.session=s.id AND p.kind='pinned' WHERE s.id=?",
     on: db,
     with: [sqlight.text(id)],
     expecting: {
       use instructions <- decode.field(0, decode.optional(decode.string))
-      use context <- decode.field(1, decode.optional(decode.bit_array))
-      use head <- decode.field(2, decode.int)
-      decode.success(PromptPinRow(instructions:, context:, head:))
+      use instructions_packed <- decode.field(
+        1,
+        decode.optional(decode.bit_array),
+      )
+      use context <- decode.field(2, decode.optional(decode.bit_array))
+      use context_packed <- decode.field(3, decode.optional(decode.bit_array))
+      use head <- decode.field(4, decode.int)
+      decode.success(PromptPinRow(
+        instructions:,
+        instructions_packed:,
+        context:,
+        context_packed:,
+        head:,
+      ))
     },
   )
 }
@@ -1285,19 +1319,23 @@ pub fn redirect_profile_renames(
 /// Generated from src/albedo/records/history/conversation/sql/remember_prompt.sql
 pub fn remember_prompt(
   db db: sqlight.Connection,
-  id id: Option(String),
+  id id: String,
   instructions instructions: String,
+  instructions_packed instructions_packed: Option(BitArray),
   context context: BitArray,
-  tools tools: Option(String),
+  context_packed context_packed: Option(BitArray),
+  tools tools: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO session_prompts(session,kind,instructions,context,tools) SELECT ?,'known',?,?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?1) ON CONFLICT(session,kind) DO UPDATE SET instructions=excluded.instructions,context=excluded.context,tools=excluded.tools WHERE instructions IS NOT excluded.instructions OR context IS NOT excluded.context OR tools IS NOT excluded.tools",
+    "INSERT INTO session_prompts(session,kind,instructions,instructions_packed,context,context_packed,tools) SELECT @id,'known',@instructions,@instructions_packed,@context,@context_packed,@tools WHERE EXISTS(SELECT 1 FROM sessions WHERE id=@id) ON CONFLICT(session,kind) DO UPDATE SET instructions=excluded.instructions,instructions_packed=excluded.instructions_packed,context=excluded.context,context_packed=excluded.context_packed,tools=excluded.tools WHERE instructions IS NOT excluded.instructions OR instructions_packed IS NOT excluded.instructions_packed OR context IS NOT excluded.context OR context_packed IS NOT excluded.context_packed OR tools IS NOT excluded.tools",
     on: db,
     with: [
-      sqlight.nullable(sqlight.text, id),
+      sqlight.text(id),
       sqlight.text(instructions),
+      sqlight.nullable(sqlight.blob, instructions_packed),
       sqlight.blob(context),
-      sqlight.nullable(sqlight.text, tools),
+      sqlight.nullable(sqlight.blob, context_packed),
+      sqlight.text(tools),
     ],
   )
 }

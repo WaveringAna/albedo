@@ -151,6 +151,16 @@ was told about in one transaction, which looks at the time again before it
 releases a pin. If that fails, the sent prompt stays pinned and the change is
 announced the next time the session reloads or its composition is prepared.
 
+`session_prompts` holds the pinned prompt and the one the model last knew.
+[`stored_prompt`](../apps/albedo/src/albedo/records/storage/stored_prompt.gleam)
+compresses their instructions and context. When a frame is smaller, it goes in
+`instructions_packed` or `context_packed` and the plain column beside it is
+empty. Rows from older builds, including ones a move brings later, hold plain
+values and are read as they are. A damaged frame, or a value in both columns, is
+a read error and never becomes prompt text. A pinned context that holds anything
+shaped like an image hash stays plain, because image cleanup and session moves
+search its bytes for the images it names.
+
 ## Local API
 
 The session request handler in

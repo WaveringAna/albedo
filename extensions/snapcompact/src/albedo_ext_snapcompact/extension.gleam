@@ -10,8 +10,9 @@ import albedo_ext_snapcompact/generated/sql/extension_sql
 import albedo_sqlite
 
 import albedo_bytes
-import albedo_bytes/digest
 import albedo_bytes/scalars
+import albedo_ext_snapcompact/migrations/binary
+import albedo_ext_snapcompact/rows
 import albedo_ext_snapcompact/transcript
 import albedo_ext_snapcompact/transfer
 import albedo_file
@@ -25,6 +26,7 @@ import albedo_sdk/compaction/row
 import albedo_sdk/extension
 import albedo_sdk/follow
 import albedo_sdk/log
+import albedo_sdk/migration
 import albedo_sdk/renderer
 import albedo_sdk/settings
 import albedo_sdk/storage
@@ -98,15 +100,15 @@ const generated_openings = [
 ]
 
 /// Renders every chunk in one renderer run, so the font is parsed once, and
-/// answers `#(width, height, decoded_bytes, base64)` per frame in order. The
-/// renderer reads `NN.txt` inputs in name order and writes `out/snap-N.png`,
-/// reporting one `image PATH WxH` line per frame.
+/// answers `#(width, height, png)` per frame in order. The renderer reads
+/// `NN.txt` inputs in name order and writes `out/snap-N.png`, reporting one
+/// `image PATH WxH` line per frame.
 fn render_frames(
   chunks: List(String),
   advance: Int,
   pitch: Int,
   width: Int,
-) -> Result(List(#(Int, Int, Int, String)), String) {
+) -> Result(List(#(Int, Int, BitArray)), String) {
   use scratch <- renderer.in_scratch(
     "albedo-snapcompact-",
     "frame rendering failed",
@@ -139,7 +141,7 @@ fn render_frames(
 pub fn frames_from(
   output: BitArray,
   chunks: Int,
-) -> Result(List(#(Int, Int, Int, String)), String) {
+) -> Result(List(#(Int, Int, BitArray)), String) {
   use frames <- result.try(collect_frames(output, []))
   case list.length(frames) == chunks {
     True -> Ok(frames)
@@ -167,8 +169,8 @@ pub fn write_render_inputs(
 
 fn collect_frames(
   output: BitArray,
-  frames: List(#(Int, Int, Int, String)),
-) -> Result(List(#(Int, Int, Int, String)), String) {
+  frames: List(#(Int, Int, BitArray)),
+) -> Result(List(#(Int, Int, BitArray)), String) {
   case output {
     <<>> ->
       case frames {
@@ -180,16 +182,7 @@ fn collect_frames(
       case renderer.parse_line(line), more {
         renderer.Image(path, width, height), _ ->
           case albedo_file.read(path) {
-            Ok(png) ->
-              collect_frames(rest, [
-                #(
-                  width,
-                  height,
-                  bit_array.byte_size(png),
-                  bit_array.base64_encode(png, True),
-                ),
-                ..frames
-              ])
+            Ok(png) -> collect_frames(rest, [#(width, height, png), ..frames])
             Error(Nil) -> Error("the renderer produced no frame file")
           }
         renderer.Unparseable, _ -> Error("unparseable renderer output")
@@ -226,14 +219,14 @@ pub fn render_frame_test(
   render_frames([text], advance, pitch, width)
   |> result.map(fn(frames) {
     case frames {
-      [#(width, height, _, data)] -> #(width, height, data)
+      [#(width, height, png)] -> #(
+        width,
+        height,
+        bit_array.base64_encode(png, True),
+      )
       _ -> #(0, 0, "")
     }
   })
-}
-
-fn sha256(data: String) -> String {
-  digest.sha256(<<data:utf8>>) |> digest.hex
 }
 
 pub type Config {
@@ -399,6 +392,20 @@ pub fn memory() -> extension.Extension {
     [
       extension.FeaturePlugin(rolling.owner()),
       extension.TransferPlugin(transfer.adapter()),
+      // Nullable columns first: a build without them reads the text columns
+      // until the data migration, which is breaking, moves values out.
+      extension.MigrationPlugin(extension.SchemaMigration(
+        "snapcompact_binary_columns",
+        migration.Additive,
+        binary.add_columns,
+      )),
+      extension.MigrationPlugin(
+        extension.DataMigration(
+          "snapcompact_binary",
+          migration.Breaking,
+          fn(context) { binary.run(storage.writing(context.storage, _)) },
+        ),
+      ),
       extension.CleanPlugin(forget_session),
       extension.FollowPlugin(fn(context, change) {
         case change {
@@ -1181,10 +1188,17 @@ fn frames(
   })
   let fresh =
     list.map2(missing, rendered, fn(kv, frame) {
-      let #(width, height, bytes, data) = frame
+      let #(width, height, png) = frame
+      let hash = rows.text_hash(bit_array.base64_encode(png, True))
       #(
-        extension_sql.KnownRowsRow(kv.0, sha256(data), width, height, bytes),
-        data,
+        extension_sql.KnownRowsRow(
+          kv.0,
+          hash,
+          width,
+          height,
+          bit_array.byte_size(png),
+        ),
+        png,
       )
     })
   // A failed cache write only costs a re-render next request.
@@ -1193,17 +1207,17 @@ fn frames(
     _ ->
       storage.query(scope, fn(db) {
         list.each(fresh, fn(cached) {
-          let #(row, data) = cached
+          let #(row, png) = cached
           let _inserted =
             extension_sql.frames(
               db: db,
               key: Some(row.key),
               hash: row.hash,
-              data: data,
               width: row.width,
               height: row.height,
               bytes: row.bytes,
               created_at: albedo_clock.system_ms(),
+              png: Some(png),
             )
           Nil
         })
@@ -1226,7 +1240,7 @@ fn rows_by_key(rows: List(FrameRow)) -> Dict(String, FrameRow) {
 }
 
 fn chunk_key(shape: Shape, chunk: String) -> String {
-  sha256(
+  rows.text_hash(
     int.to_string(shape.advance)
     <> "/"
     <> int.to_string(shape.pitch)
@@ -1247,9 +1261,8 @@ fn frame_image(
     // Padded base64 length derived from the decoded byte count.
     { row.bytes + 2 } / 3 * 4,
     fn() {
-      storage.reading(scope, extension_sql.read_data(db: _, key: row.key))
+      storage.reading(scope, rows.frame_data(_, row.key))
       |> result.replace_error(Nil)
-      |> albedo_sqlite.first(missing: Nil)
     },
     row.width,
     row.height,
@@ -1303,7 +1316,7 @@ fn load_archive(
     use installed <- result.try(archive_installed(db))
     case installed {
       False -> Ok([])
-      True -> extension_sql.load_archive(db: db, session: session)
+      True -> rows.load_archive(db, session)
     }
   })
   |> result.map(
@@ -1319,9 +1332,9 @@ fn save_archive(
   session: String,
   archive: Archive,
 ) -> Result(Nil, String) {
-  storage.writing(scope, extension_sql.save_archive(
-    db: _,
-    session: Some(session),
+  storage.writing(scope, rows.save_archive(
+    _,
+    session:,
     users: archive.cut.users,
     fingerprint: archive.cut.fingerprint,
     text: archive.text,

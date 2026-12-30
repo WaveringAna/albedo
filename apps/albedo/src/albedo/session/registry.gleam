@@ -23,6 +23,7 @@ import albedo_sdk/storage
 import albedo/kernel as python
 import albedo/kernel/link
 import albedo/kernel/migrations/cell_images
+import albedo/kernel/migrations/cell_packing
 import albedo/platform/accounts/quota
 import albedo/platform/bus/bus
 import albedo/platform/mesh/control as mesh_control
@@ -774,7 +775,7 @@ pub fn check_storage(
       let pending =
         list.flatten([
           migrations.breaking(),
-          [cell_images.name],
+          [cell_images.name, cell_packing.name],
           extension.breaking_migration_names(installed),
         ])
         |> list.filter(fn(name) { !list.contains(recorded, name) })
@@ -815,7 +816,7 @@ pub fn known_migrations(
 ) -> List(String) {
   list.flatten([
     migrations.names(),
-    [cell_images.name],
+    [cell_images.name, cell_packing.name],
     extension.migration_names(installed),
     retired,
   ])
@@ -947,12 +948,26 @@ fn migrate_session_data(
       )
     }),
   )
+  use packed <- result.try(
+    migration.apply(
+      runtime.ledger(host),
+      cell_packing.name,
+      migration.Breaking,
+      fn() { cell_packing.run(runtime.ledger(host)) },
+    ),
+  )
   use upgraded <- result.try(
     startup.measure("extension data migrations", fn() {
       runtime.migrate(host, config.home, backup)
     }),
   )
-  Ok(list.flatten([core, [#(cell_images.name, cells)], upgraded]))
+  Ok(
+    list.flatten([
+      core,
+      [#(cell_images.name, cells), #(cell_packing.name, packed)],
+      upgraded,
+    ]),
+  )
 }
 
 /// The session registry. It restarts on a crash: sessions keep running, since

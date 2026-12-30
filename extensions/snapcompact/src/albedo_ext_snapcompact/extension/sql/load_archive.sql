@@ -1,1 +1,1 @@
-SELECT users,fingerprint,text,dropped FROM snapcompact_archive WHERE session=@session
+SELECT users,fingerprint,text,dropped,packed FROM snapcompact_archive WHERE session=@session

@@ -63,6 +63,8 @@ package's name, so the module `albedo_process/memo` compiles to the atom
   prefixes (`scalars.take_bytes`), native character data, hashes and encodings,
   random and seeded IDs, bounded inflation, term ordering, and safe
   external-term decoding.
+  [`packed`](../packages/albedo_bytes/src/albedo_bytes/packed.gleam) stores
+  individual values as bounded, checksummed zstd frames.
 - [`albedo_env`](../packages/albedo_env/src/albedo_env.gleam) reads and edits
   environment variables and host OS identity. `lookup` distinguishes an unset
   variable from an empty one, `get` reads both as `""`, `set` and `unset` change

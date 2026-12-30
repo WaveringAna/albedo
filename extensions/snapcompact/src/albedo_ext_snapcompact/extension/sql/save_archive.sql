@@ -1,1 +1,1 @@
-INSERT INTO snapcompact_archive(session,users,fingerprint,text,dropped) VALUES(@session,@users,@fingerprint,@text,@dropped) ON CONFLICT(session) DO UPDATE SET users=excluded.users,fingerprint=excluded.fingerprint,text=excluded.text,dropped=excluded.dropped
+INSERT INTO snapcompact_archive(session,users,fingerprint,text,dropped,packed) VALUES(@session,@users,@fingerprint,@text,@dropped,@packed) ON CONFLICT(session) DO UPDATE SET users=excluded.users,fingerprint=excluded.fingerprint,text=excluded.text,dropped=excluded.dropped,packed=excluded.packed

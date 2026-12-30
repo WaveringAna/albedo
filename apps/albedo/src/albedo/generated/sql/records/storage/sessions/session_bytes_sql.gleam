@@ -4,6 +4,7 @@ import gleam/option.{type Option}
 import sqlight
 
 /// Shared return type for queries in this directory:
+///   src/albedo/records/storage/sessions/session_bytes/sql/packed_prompt_sizes.sql
 ///   src/albedo/records/storage/sessions/session_bytes/sql/prompt_sizes.sql
 ///   src/albedo/records/storage/sessions/session_bytes/sql/trace_sizes.sql
 ///   src/albedo/records/storage/sessions/session_bytes/sql/transcript_sizes.sql
@@ -15,6 +16,18 @@ fn session_size_row_decoder() -> decode.Decoder(SessionSizeRow) {
   use session <- decode.field(0, decode.optional(decode.string))
   use bytes <- decode.field(1, decode.int)
   decode.success(SessionSizeRow(session:, bytes:))
+}
+
+/// Generated from src/albedo/records/storage/sessions/session_bytes/sql/packed_prompt_sizes.sql
+pub fn packed_prompt_sizes(
+  db db: sqlight.Connection,
+) -> Result(List(SessionSizeRow), String) {
+  albedo_sqlite.rows(
+    "SELECT session AS session, COALESCE(SUM(octet_length(context) + COALESCE(octet_length(context_packed), 0)), 0) AS bytes FROM session_prompts WHERE kind = 'pinned' GROUP BY session",
+    on: db,
+    with: [],
+    expecting: session_size_row_decoder(),
+  )
 }
 
 /// Generated from src/albedo/records/storage/sessions/session_bytes/sql/prompt_sizes.sql
