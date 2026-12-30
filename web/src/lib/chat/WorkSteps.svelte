@@ -368,8 +368,12 @@
               <span class="status">
                 <span class="spinner" role="status" aria-label="running"></span>
               </span>
-              <span class="name">{step.name}</span>
-              <span class="summary">{progressLabel(step)}</span>
+              {#if step.name === 'python' && step.title}
+                <span class="intent">{step.title}</span>
+              {:else}
+                <span class="name">{step.name}</span>
+                <span class="summary">{progressLabel(step)}</span>
+              {/if}
             </p>
           </div>
         {/if}
@@ -550,6 +554,13 @@
     font-family: var(--mono);
     font-size: calc(var(--type-sm) * var(--canvas-scale));
     line-height: 1.25;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .step .intent {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
     white-space: nowrap;
     text-overflow: ellipsis;
   }

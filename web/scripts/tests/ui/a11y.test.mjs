@@ -31,7 +31,7 @@ const stubs = new Map([
   ],
   [
     'transcript/transcript.svelte.ts',
-    'export const jsonField = () => undefined;',
+    'export const jsonField = (entry, field) => entry[field];',
   ],
 ]);
 
@@ -200,14 +200,15 @@ test('every tool step says its status in words: done, failed or running', () => 
   );
 });
 
-test('one cell exposes its recorded actions under a single disclosure', () => {
-  const step = (name, trace) =>
+test('a cell is one disclosure, named by its intent or by its recorded actions', () => {
+  const step = (name, trace, code = 'check(spacing)') =>
     render(ToolStep, {
       props: {
         entry: {
           id: 'cell',
           content_complete: true,
           tool: { name, status: 'completed', title: 'check spacing' },
+          arguments: { code },
         },
         name,
         trace,
@@ -245,6 +246,15 @@ test('one cell exposes its recorded actions under a single disclosure', () => {
     />python</,
   );
   assert.match(step('external', trace), />external</);
+  const titled = step('python', trace, '# check spacing\ncheck()');
+  assert.equal(titled.match(/<button /g).length, 1);
+  assert.equal(
+    titled
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim(),
+    'check spacing done',
+  );
 });
 
 test('a search card field is a combobox over its listbox', () => {

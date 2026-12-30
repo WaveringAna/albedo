@@ -2,14 +2,16 @@
   import type { HistoryEntry } from '../api';
   import { highlightCode, type HighlightedToken } from '../ui/markdown';
   import { jsonField, type Transcript } from '../transcript/transcript.svelte';
-  import { cellActions } from '../transcript/actions';
+  import { cellActions, cellIntent, leadIcon } from '../transcript/actions';
   import type { Trace } from '../transcript/burst';
   import { traceLink } from '../transcript/tracelink.svelte';
   import Icon from '../ui/foundation/Icon.svelte';
+  import type { IconName } from '../ui/foundation/icons';
   import { formatElapsed } from '../transcript/moods';
 
   // One tool call in a turn's steps: a line naming what ran, opening to the
-  // code and what came back. Full content is fetched on opening.
+  // code and what came back. A cell with a title comment is named by it, and
+  // opens to what it did as well. Full content is fetched on opening.
   let {
     entry,
     name,
@@ -54,14 +56,18 @@
   const result = $derived(parseResult(jsonField(entry, 'result')));
   const isPython = $derived(entry.tool?.name === 'python');
   const code = $derived(typeof args?.code === 'string' ? args.code : null);
+  const intent = $derived(
+    isPython ? cellIntent(entry.tool?.title, code) : null,
+  );
+  const source = $derived(intent ? intent.code : code);
   let highlighted = $state<HighlightedToken[][] | null>(null);
 
   $effect(() => {
-    const source = code;
+    const shown = source;
     highlighted = null;
-    if (!open || !isPython || source === null) return;
+    if (!open || !isPython || !shown) return;
     let current = true;
-    void highlightCode(source, 'python').then((tokens) => {
+    void highlightCode(shown, 'python').then((tokens) => {
       if (current) highlighted = tokens;
     });
     return () => {
@@ -82,11 +88,11 @@
     if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
     return formatElapsed(ms);
   });
+  const recorded = $derived(
+    isPython && trace ? cellActions(trace, workspace) : [],
+  );
   const actions = $derived.by(() => {
-    if (isPython && trace) {
-      const rows = cellActions(trace, workspace);
-      if (rows.length) return rows;
-    }
+    if (recorded.length) return recorded;
     const summary =
       describe(entry.tool?.title, args) ?? (entry.content_complete ? '' : '…');
     return [{ icon: 'code' as const, name, summary }];
@@ -151,6 +157,16 @@
   }
 </script>
 
+{#snippet rows(actions: { icon: IconName; name: string; summary: string }[])}
+  {#each actions as action}
+    <span class="action">
+      <Icon name={action.icon} />
+      <span class="name">{action.name}</span>
+      <span class="summary" title={action.summary}>{action.summary}</span>
+    </span>
+  {/each}
+{/snippet}
+
 <div
   class="step"
   data-status={status}
@@ -169,15 +185,12 @@
     aria-expanded={open}
     title={entry.tool?.title ?? undefined}
   >
-    <span class="actions">
-      {#each actions as action}
-        <span class="action">
-          <Icon name={action.icon} />
-          <span class="name">{action.name}</span>
-          <span class="summary" title={action.summary}>{action.summary}</span>
-        </span>
-      {/each}
-    </span>
+    {#if intent}
+      <Icon name={leadIcon(recorded)} />
+      <span class="intent">{intent.text}</span>
+    {:else}
+      <span class="actions">{@render rows(actions)}</span>
+    {/if}
     {#if status !== 'done'}<span class="word">{status}</span>
     {:else}<span class="sr-only">done</span>{/if}
     {#if took}<span class="took">{took}</span>{/if}
@@ -187,13 +200,16 @@
     </span>
   </button>
   {#if open}
-    <div class="detail">
-      {#if loading}
-        <p class="muted">loading…</p>
-      {:else}
-        <div class="well">
+    <div class="detail" class:card={intent}>
+      <div class="well">
+        {#if intent && recorded.length}
+          <div class="did">{@render rows(recorded)}</div>
+        {/if}
+        {#if loading}
+          <p class="muted">loading…</p>
+        {:else}
           {#if args}
-            {#if isPython && code !== null}
+            {#if isPython && source}
               {#if highlighted !== null}
                 <pre class="code"><code
                     >{#each highlighted as line, index}{#if index > 0}{'\n'}{/if}{#each line as token}{#if token.style}<span
@@ -201,9 +217,9 @@
                           >{:else}{token.content}{/if}{/each}{/each}</code
                   ></pre>
               {:else}
-                <pre class="code">{code}</pre>
+                <pre class="code">{source}</pre>
               {/if}
-            {:else}
+            {:else if source !== ''}
               <pre class="code">{JSON.stringify(args, null, 2)}</pre>
             {/if}
           {/if}
@@ -212,13 +228,16 @@
           {:else if done}
             <p class="muted">no output</p>
           {/if}
-        </div>
-      {/if}
+        {/if}
+      </div>
     </div>
   {/if}
 </div>
 
 <style>
+  .step {
+    container-type: inline-size;
+  }
   .line {
     display: flex;
     align-items: center;
@@ -255,6 +274,29 @@
   .action + .action {
     margin-top: var(--space-3);
   }
+  .intent {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .line[aria-expanded='true'] .intent {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  /* A phone cuts one line too short to say what the cell is for. */
+  @container (max-width: 460px) {
+    .line[aria-expanded='false'] .intent {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      white-space: normal;
+    }
+  }
+  .line > :global(.icon),
   .action :global(.icon) {
     align-self: center;
     margin-inline: -1.5px;
@@ -272,7 +314,7 @@
   [data-status='done'] .status {
     color: var(--success);
   }
-  [data-status='failed'] :is(.status, .action:only-child .name) {
+  [data-status='failed'] .line :is(.status, .intent, .action:only-child .name) {
     color: var(--danger);
   }
   [data-status='running'] .status {
@@ -340,6 +382,15 @@
     margin: var(--space-2) 0 var(--space-4);
     margin-inline-start: 24px;
   }
+  .card {
+    margin-inline-start: 0;
+  }
+  /* What the cell did, over the code that did it. */
+  .did {
+    padding: var(--space-4) var(--space-5);
+    color: var(--muted);
+    border-block-end: 1px solid var(--line);
+  }
   .well {
     overflow: hidden;
     color: var(--code-text);
@@ -384,7 +435,7 @@
   .well .muted {
     padding: 0 var(--space-5) var(--space-4);
   }
-  .well > .muted:first-child {
+  .well > :is(.muted:first-child, .did + .muted) {
     padding-top: var(--space-4);
   }
 </style>

@@ -1747,9 +1747,14 @@ call, keeps that prose out of the fold too.
 [`transcript.test.mjs`](../web/scripts/tests/transcript/transcript.test.mjs)
 covers these cases.
 
-In an open trace, [`ToolStep.svelte`](../web/src/lib/chat/ToolStep.svelte) shows
-one row per kind of work in a Python cell. The rows share the cell's status,
-duration and button for opening its code and output.
+In an open trace, [`ToolStep.svelte`](../web/src/lib/chat/ToolStep.svelte) names
+a Python cell by its intent, the title comment on its first line, beside an icon
+for its main work. Opening it shows one row per kind of work, then the code
+without that comment, then the output. A cell that opens with code has no
+intent: its rows of work stand on the line and it opens to the code and output.
+[`cellIntent`](../web/src/lib/transcript/actions.ts) tells the two apart. Before
+the arguments are read it takes the daemon's title as the intent, so an untitled
+cell can show its first line of code until then.
 [`cellActions`](../web/src/lib/transcript/actions.ts) groups recorded activities
 and file changes. It omits reads of files the same cell changed. The source call
 list can help name an action but cannot establish that it ran. Without recorded

@@ -100,10 +100,11 @@ export default [
     id: 'trace',
     isNew: true,
     title: 'trace',
-    lede: 'the work behind a turn, folded to one line: how long, and what was done. open it for each thought and tool, and open a tool for what went in and came out.',
+    lede: 'the work behind a turn, folded to one line: how long, and what was done. open it for each thought and tool. a cell is named by its title comment; open it for what it did, its code and its output.',
     demo: live('demo'),
     do: [
       'summarise in counts and time on the folded line',
+      'name a cell by what it is for; without a title comment, by what it did',
       'mark failures in words and colour; keep going lines spinning',
     ],
     dont: ['open every step by default', 'animate a step that is done'],

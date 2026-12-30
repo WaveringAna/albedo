@@ -39,6 +39,32 @@ function actionName(kind: Kind, calls: string[] | undefined) {
   return matches.length === 1 ? matches[0] : kind;
 }
 
+/**
+ * What a cell says it is for, with the code left under its title comment.
+ * Null for a cell that opens with code. Until the code is read, the title is
+ * taken as the intent. A title cut short keeps its comment in the code.
+ */
+export function cellIntent(
+  title: string | null | undefined,
+  code: string | null,
+): { text: string; code: string | null } | null {
+  if (!title) return null;
+  if (code === null) return { text: title, code };
+  const [, comment, rest] = code.match(/^\s*#+([^\n]*)([^]*)$/) ?? [];
+  if (comment === undefined) return null;
+  const whole = comment.trim() === title;
+  return { text: title, code: whole ? rest.replace(/^\s*\n/, '') : code };
+}
+
+/** The icon for a cell's main work: an edit, then a command, then the first. */
+export function leadIcon(actions: { kind: string }[]): IconName {
+  const lead =
+    actions.find(({ kind }) => kind === 'edit') ??
+    actions.find(({ kind }) => kind === 'run') ??
+    actions[0];
+  return actionIcon(lead?.kind ?? 'code');
+}
+
 /** One row per kind of work in a cell, in order of first appearance. */
 export function cellActions(trace: Trace, workspace: string) {
   const relative = namer(workspace);
@@ -59,6 +85,7 @@ export function cellActions(trace: Trace, workspace: string) {
   }
   for (const path of edited) add('edit', path);
   return Array.from(groups, ([kind, targets]) => ({
+    kind,
     icon: actionIcon(kind),
     name: actionName(kind, trace.calls),
     summary: targets.join(', '),

@@ -298,11 +298,11 @@ const answered = (
   phase: HistoryEntry['phase'] = 'final',
 ) => entry('assistant', minutes, text(words), { phase });
 
-/** A Python cell and the work recorded in its trace. */
+/** A Python cell, titled by its first line, and the work recorded in its trace. */
 function tool(
   minutes: number,
   binding: string,
-  title: string,
+  code: string,
   seconds: number,
   {
     failed = false,
@@ -312,12 +312,13 @@ function tool(
     activities = [] as Schema['ToolActivity'][],
   } = {},
 ): HistoryEntry {
+  const title = code.split('\n')[0].replace(/^#+\s*/, '');
   const started = new Date(Date.parse(ago(minutes)) - seconds * 1000);
   return entry(
     'tool',
     minutes,
     [
-      { kind: 'json', field: 'arguments', value: { title } },
+      { kind: 'json', field: 'arguments', value: { code } },
       ...(running
         ? []
         : [
@@ -397,6 +398,8 @@ const read = (target: string): Schema['ToolActivity'] => ({
   target,
 });
 const check = 'npm --prefix web run check';
+const checking =
+  '# check the client\nprint(await run("npm", "--prefix", "web", "run", "check").text())';
 
 // The focus ring: a question and the work it started. Each call makes a
 // turn of its own.
@@ -410,23 +413,41 @@ const ringWork = () => [
     'the focus ring is 45% alpha; on the default light theme that is about 2.3:1, under the 3:1 a focus indicator needs. a solid accent ring is 7:1.',
     4000,
   ),
-  tool(11, 'files.find', '--focus-ring web/src', 0.1, {
-    activities: [search('--focus-ring')],
-    output:
-      'web/src/app.css:84:  --focus-ring: color-mix(…)\nweb/src/lib/Menu.svelte:212:  outline: 2px solid var(--focus-ring);',
-  }),
-  tool(10, 'files.edit', 'fix the focus ring', 0.2, {
-    activities: [read('web/src/app.css')],
-    changes: [ring],
-  }),
-  tool(9, 'run', check, 8.4, {
+  tool(
+    11,
+    'files.find',
+    '# find every use of the focus ring\nprint(await files.find("--focus-ring", "web/src"))',
+    0.1,
+    {
+      activities: [search('--focus-ring')],
+      output:
+        'web/src/app.css:84:  --focus-ring: color-mix(…)\nweb/src/lib/Menu.svelte:212:  outline: 2px solid var(--focus-ring);',
+    },
+  ),
+  tool(
+    10,
+    'files.edit',
+    '# make the focus ring one solid accent\nfiles.edit("web/src/app.css", [(ring, solid), (rule, shared)])',
+    0.2,
+    {
+      activities: [read('web/src/app.css')],
+      changes: [ring],
+    },
+  ),
+  tool(9, 'run', checking, 8.4, {
     activities: [ran(check)],
     failed: true,
     output: 'Menu.svelte:212  unknown custom property --focus-ring\n1 error',
   }),
 ];
 const menuFix = () =>
-  tool(8, 'files.edit', 'web/src/lib/Menu.svelte', 0.1, { changes: [menu] });
+  tool(
+    8,
+    'files.edit',
+    '# move the menu to the shared ring\nfiles.edit("web/src/lib/Menu.svelte", old, new)',
+    0.1,
+    { changes: [menu] },
+  );
 
 // The composer in the dark: albedo looks, then asks before it changes anything.
 const fieldWork = [
@@ -436,10 +457,16 @@ const fieldWork = [
     'the field and the window are close in the dark theme, so a fill alone cannot mark the edge.',
     2000,
   ),
-  tool(4, 'files.read', 'web/src/lib/chat/Composer.svelte', 0.1, {
-    activities: [read('/home/ana/albedo/web/src/lib/chat/Composer.svelte')],
-  }),
-  tool(4, 'files.read', 'web/src/app.css', 0.1, {
+  tool(
+    4,
+    'files.read',
+    '# read how the composer draws its edge\nprint(files.read("web/src/lib/chat/Composer.svelte"))',
+    0.1,
+    {
+      activities: [read('/home/ana/albedo/web/src/lib/chat/Composer.svelte')],
+    },
+  ),
+  tool(4, 'files.read', 'print(files.read("web/src/app.css"))', 0.1, {
     activities: [read('/home/ana/albedo/web/src/app.css')],
   }),
   answered(3, 'first, one question before i touch the field styles.'),
@@ -477,7 +504,7 @@ export const histories: Record<string, HistoryEntry[]> = {
     ...ringWork(),
     answered(9, 'one stale use in Menu.svelte; fixing it too.', 'commentary'),
     menuFix(),
-    tool(7, 'run', check, 7.9, {
+    tool(7, 'run', checking, 7.9, {
       activities: [ran(check)],
       output: 'svelte-check found 0 errors',
     }),
@@ -489,12 +516,17 @@ export const histories: Record<string, HistoryEntry[]> = {
   working: [
     ...ringWork(),
     menuFix(),
-    tool(0, 'run', check, 0, { running: true }),
+    tool(0, 'run', checking, 0, { running: true }),
   ],
   fields: fieldWork,
   lead: [
     said(7, 'do all three of these at once'),
-    tool(6, 'agents.start', 'start three sessions', 0.4),
+    tool(
+      6,
+      'agents.start',
+      '# start three sessions\nawait parallel(*(agents.start(task, name) for name, task in work))',
+      0.4,
+    ),
     answered(
       5,
       "all of these are going. i'll read what they find as it lands.\n\n" +
