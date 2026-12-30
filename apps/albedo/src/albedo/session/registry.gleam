@@ -92,7 +92,7 @@ pub type Config {
     idle_ms: Int,
     /// How long after its last turn an unwatched session stays loaded.
     unload_ms: Int,
-    budget_kb: Int,
+    budget_kb: Option(Int),
     state_expiry_seconds: Int,
     /// How old a tool output's images may get before the sweep elides them.
     image_retention_seconds: Int,

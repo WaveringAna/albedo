@@ -14,17 +14,47 @@
 import albedo/kernel/process/reaper.{
   type Candidate, type Limits, Candidate, Limits,
 }
-import albedo/lifecycle/server
+import albedo/platform/host/host_memory
 import albedo_property
 import gleam/int
 import gleam/list
 import gleam/order
 import qcheck
 
-pub fn the_default_kernel_budget_leaves_room_for_other_kernels_test() -> Nil {
-  assert server.default_budget_mb(512) == 256
-  assert server.default_budget_mb(2048) == 512
-  assert server.default_budget_mb(16_384) == 1024
+pub fn the_kernel_pool_does_not_shrink_as_it_fills_test() -> Nil {
+  let mib = 1024
+  assert host_memory.kernel_budget_kb(8192 * mib, 0) == 1024 * mib
+  assert host_memory.kernel_budget_kb(7680 * mib, 512 * mib) == 1024 * mib
+  assert host_memory.kernel_budget_kb(1024 * mib, 0) == 256 * mib
+  assert host_memory.kernel_budget_kb(16_384 * mib, 0) == 2048 * mib
+}
+
+pub fn linux_uses_the_tighter_of_available_memory_and_parent_headroom_test() -> Nil {
+  let available = fn(kb) {
+    host_memory.linux_available_kb(fn(path) {
+      case path {
+        "/proc/meminfo" ->
+          Ok("MemTotal: 16384 kB\nMemAvailable: " <> kb <> " kB")
+        "/proc/self/cgroup" -> Ok("0::/user/albedo.service\n")
+        "/sys/fs/cgroup/user/albedo.service/memory.max" -> Ok("max\n")
+        "/sys/fs/cgroup/user/memory.max" -> Ok("8388608\n")
+        "/sys/fs/cgroup/user/memory.current" -> Ok("6291456\n")
+        "/sys/fs/cgroup/user/memory.stat" ->
+          Ok(
+            "inactive_file 1048576\nfile_dirty 262144\nfile_writeback 131072\n",
+          )
+        _ -> Error(Nil)
+      }
+    })
+  }
+  assert available("4096") == Ok(2688)
+  assert available("1024") == Ok(1024)
+}
+
+pub fn darwin_counts_reclaimable_pages_at_the_reported_page_size_test() -> Nil {
+  let stats =
+    "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 1.\nPages inactive: 20.\nPages speculative: 3.\n"
+  assert host_memory.darwin_available_kb(stats) == Ok(384)
 }
 
 fn candidate(pid: Int) -> qcheck.Generator(Candidate) {

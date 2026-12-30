@@ -50,7 +50,7 @@ fn harness() -> #(h.Harness, process.Pid) {
       token: "",
       idle_ms: 600_000,
       unload_ms: 600_000,
-      budget_kb: 256 * 1024,
+      budget_kb: Some(256 * 1024),
       state_expiry_seconds: 0,
       image_retention_seconds: 0,
       tick_ms: 600_000,

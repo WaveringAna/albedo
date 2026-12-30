@@ -1,6 +1,5 @@
-//// Host memory as the maintenance sweep and kernel boots see it: physical
-//// memory, kernel resident sizes, the kernel pressure flag, and idle heap
-//// collection.
+//// Count idle kernels as available memory before dividing the pool. Otherwise
+//// keeping a kernel shrinks its own budget at the next sweep.
 
 import albedo_env
 import albedo_file
@@ -16,67 +15,126 @@ import gleam/erlang/atom
 import gleam/erlang/process.{type Pid}
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-/// Megabytes of physical memory, or 0 when it cannot be read.
-pub fn physical_memory_mb() -> Int {
+@internal
+pub fn kernel_budget_kb(available: Int, idle: Int) -> Int {
+  int.max(256 * 1024, { available + idle } / 8)
+}
+
+pub fn refresh_kernel_budget(fixed: Option(Int), idle: Int) -> Int {
+  let budget =
+    option.lazy_unwrap(fixed, fn() { kernel_budget_kb(available_kb(), idle) })
+  set_kernel_budget(budget)
+  budget
+}
+
+pub fn set_kernel_budget(kilobytes: Int) -> Nil {
+  atomic.put(cells(), budget_cell, kilobytes)
+}
+
+fn available_kb() -> Int {
   case albedo_env.os_type() {
-    albedo_env.Unix("linux") ->
-      case albedo_file.read("/proc/meminfo") {
-        Ok(info) ->
-          case
-            run_regex(info, "MemTotal:\\s+(\\d+) kB", [
-              Capture(AllButFirst, Binary),
-            ])
-            |> decode.run(decode.at([1], decode.list(decode.string)))
-          {
-            Ok([kilobytes]) ->
-              case int.parse(kilobytes) {
-                Ok(kilobytes) -> kilobytes / 1024
-                Error(Nil) -> 0
-              }
-            _ -> 0
-          }
-        Error(_) -> 0
+    albedo_env.Unix("linux") -> linux_available_kb(read)
+    albedo_env.Unix("darwin") -> {
+      let vm_stat =
+        albedo_ports.find_executable("vm_stat")
+        |> result.unwrap("/usr/bin/vm_stat")
+      case subprocess.execute(vm_stat, [], None, Some(5000)) {
+        #(0, output) -> darwin_available_kb(output)
+        _ -> Error(Nil)
       }
-    albedo_env.Unix("darwin") -> darwin_memory_mb()
-    _ -> 0
+    }
+    _ -> Error(Nil)
+  }
+  |> result.unwrap(0)
+}
+
+fn read(path: String) -> Result(String, Nil) {
+  albedo_file.read(path) |> result.try(bit_array.to_string)
+}
+
+@internal
+pub fn darwin_available_kb(stats: String) -> Result(Int, Nil) {
+  use page <- result.try(number(stats, "page size of"))
+  use free <- result.try(number(stats, "Pages free:"))
+  use inactive <- result.try(number(stats, "Pages inactive:"))
+  use speculative <- result.try(number(stats, "Pages speculative:"))
+  Ok({ free + inactive + speculative } * page / 1024)
+}
+
+fn number(text: String, field: String) -> Result(Int, Nil) {
+  let pattern = field <> "\\s+(\\d+)"
+  case
+    run_regex(<<text:utf8>>, pattern, [Capture(AllButFirst, Binary)])
+    |> decode.run(decode.at([1], decode.list(decode.string)))
+  {
+    Ok([value]) -> int.parse(value)
+    _ -> Error(Nil)
   }
 }
 
-fn darwin_memory_mb() -> Int {
-  let sysctl =
-    albedo_ports.find_executable("sysctl")
-    |> result.unwrap("/usr/sbin/sysctl")
-  case subprocess.execute(sysctl, ["-n", "hw.memsize"], None, Some(5000)) {
-    #(0, output) ->
-      case leading_integer(output) {
-        Ok(bytes) -> bytes / { 1024 * 1024 }
-        Error(Nil) -> 0
-      }
-    #(_, _) -> 0
-  }
-}
+const cgroup_root = "/sys/fs/cgroup"
 
-/// The integer at the start of `text`, as `string:to_integer/1` reads it.
-fn leading_integer(text: String) -> Result(Int, Nil) {
-  let #(sign, digits) = case string.pop_grapheme(text) {
-    Ok(#("-", rest)) -> #("-", rest)
-    Ok(#("+", rest)) -> #("", rest)
-    _ -> #("", text)
-  }
-  let number =
-    digits
-    |> string.to_graphemes
-    |> list.take_while(fn(character) {
-      string.contains("0123456789", character)
+@internal
+pub fn linux_available_kb(
+  read: fn(String) -> Result(String, Nil),
+) -> Result(Int, Nil) {
+  use info <- result.try(read("/proc/meminfo"))
+  use available <- result.try(number(info, "MemAvailable:"))
+  let group =
+    read("/proc/self/cgroup")
+    |> result.unwrap("")
+    |> string.split("\n")
+    |> list.find_map(fn(line) {
+      case line {
+        "0::/" <> path -> Ok(path)
+        _ -> Error(Nil)
+      }
     })
-    |> string.concat
-  case number {
-    "" -> Error(Nil)
-    _ -> int.parse(sign <> number)
+    |> result.unwrap("")
+  let directory = case
+    group == "" || list.contains(string.split(group, "/"), "..")
+  {
+    True -> cgroup_root
+    False -> cgroup_root <> "/" <> group
+  }
+  Ok(cgroup_limit(read, directory, available))
+}
+
+fn clean_cache(stats: String) -> Result(Int, Nil) {
+  use inactive <- result.try(number(stats, "inactive_file"))
+  use dirty <- result.try(number(stats, "file_dirty"))
+  use writing <- result.try(number(stats, "file_writeback"))
+  Ok(int.max(0, inactive - dirty - writing))
+}
+
+// A parent can cap a service whose own memory.max says max.
+fn cgroup_limit(
+  read: fn(String) -> Result(String, Nil),
+  directory: String,
+  available: Int,
+) -> Int {
+  let bytes = fn(name) {
+    read(albedo_file.join(directory, name))
+    |> result.try(fn(value) { int.parse(string.trim(value)) })
+  }
+  let remaining =
+    {
+      use limit <- result.try(bytes("memory.max"))
+      use used <- result.map(bytes("memory.current"))
+      let clean =
+        read(albedo_file.join(directory, "memory.stat"))
+        |> result.try(clean_cache)
+        |> result.unwrap(0)
+      int.clamp({ limit - used + clean } / 1024, 0, available)
+    }
+    |> result.unwrap(available)
+  case directory == cgroup_root {
+    True -> remaining
+    False -> cgroup_limit(read, albedo_file.dirname(directory), remaining)
   }
 }
 
@@ -131,10 +189,6 @@ pub fn set_kernel_pressure(pressed: Bool) -> Nil {
     True -> 1
     False -> 0
   })
-}
-
-pub fn set_kernel_budget(kilobytes: Int) -> Nil {
-  atomic.put(cells(), budget_cell, kilobytes)
 }
 
 /// Record the average kernel footprint. A non-positive average is ignored.

@@ -282,10 +282,16 @@ has no side effects.
 
 ## Memory cap
 
-[The daemon](../apps/albedo/src/albedo/lifecycle/server.gleam) budgets a quarter
-of physical memory for all kernels together, with a minimum of 256 MiB and a
-maximum of 1 GiB. Set `ALBEDO_KERNEL_BUDGET_MB` to override it. At zero, the
-daemon releases each kernel as soon as it rests.
+[Each sweep](../apps/albedo/src/albedo/session/registry/maintenance.gleam)
+budgets an eighth of available memory for the kernel pool, at least 256 MiB. It
+adds idle kernels’ resident memory back before dividing, so keeping one does not
+shrink the budget.
+[On Linux](../apps/albedo/src/albedo/platform/host/host_memory.gleam) the
+tighter limit wins: `MemAvailable` or the bytes left under any cgroup v2
+`memory.max`. The daemon counts clean inactive files as available, subtracting
+`file_dirty` and `file_writeback` from `inactive_file`. On macOS it counts free,
+inactive and speculative pages. Set `ALBEDO_KERNEL_BUDGET_MB` for a fixed
+budget. Zero always means pressure.
 
 During a turn,
 [the session](../apps/albedo/src/albedo/session/turns/session_kernel_ops.gleam)

@@ -72,7 +72,7 @@ pub fn isolated_models_facts_flow() -> Nil {
       token: "secret",
       idle_ms: 1000,
       unload_ms: 1000,
-      budget_kb: 1024,
+      budget_kb: Some(1024),
       state_expiry_seconds: 60,
       image_retention_seconds: 60,
       tick_ms: 600_000,

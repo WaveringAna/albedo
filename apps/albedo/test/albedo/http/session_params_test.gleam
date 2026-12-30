@@ -64,7 +64,7 @@ fn dummy_config() -> registry.Config {
     token: "secret",
     idle_ms: 1000,
     unload_ms: 1000,
-    budget_kb: 1024,
+    budget_kb: Some(1024),
     state_expiry_seconds: 60,
     image_retention_seconds: 60,
     tick_ms: 1000,

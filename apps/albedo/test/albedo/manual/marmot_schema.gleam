@@ -63,7 +63,7 @@ pub fn main() -> Nil {
       token: "",
       idle_ms: 0,
       unload_ms: 0,
-      budget_kb: 0,
+      budget_kb: Some(0),
       state_expiry_seconds: 0,
       image_retention_seconds: 0,
       tick_ms: 0,

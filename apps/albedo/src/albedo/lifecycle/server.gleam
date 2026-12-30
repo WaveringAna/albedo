@@ -1437,14 +1437,13 @@ pub fn main() -> Nil {
   // Provider sign-ins, linked to the daemon like its runtime. The owner
   // guards every request, and a lost owner would strand live listeners.
   let assert Ok(oauth) = oauth_flows.start()
-  let budget = default_budget_mb(host_memory.physical_memory_mb())
   let config =
     Config(
       home,
       token,
       setting("ALBEDO_IDLE_SECONDS", 10 * 60, 1, 604_800) * 1000,
       setting("ALBEDO_UNLOAD_SECONDS", 60 * 60, 1, 604_800) * 1000,
-      setting("ALBEDO_KERNEL_BUDGET_MB", budget, 0, 1_048_576) * 1024,
+      kernel_budget(),
       setting("ALBEDO_STATE_EXPIRY_SECONDS", 1_209_600, 1, 31_536_000),
       setting("ALBEDO_IMAGE_RETENTION_SECONDS", 2_592_000, 1, 31_536_000),
       setting("ALBEDO_SCHEDULE_TICK_MS", 15_000, 50, 60_000),
@@ -1452,7 +1451,7 @@ pub fn main() -> Nil {
       lifecycle.shutdown,
     )
   // Pressure is known from the first kernel, not from the first sweep.
-  host_memory.set_kernel_budget(config.budget_kb)
+  let _budget = host_memory.refresh_kernel_budget(config.budget_kb, 0)
   case startup.measure("home lock", fn() { claim_home(home) }) {
     Ok(_) -> Nil
     Error(sqlight.SqlightError(code: sqlight.Busy, ..))
@@ -1508,9 +1507,11 @@ pub fn main() -> Nil {
   process.sleep_forever()
 }
 
-@internal
-pub fn default_budget_mb(total: Int) -> Int {
-  int.clamp(total / 4, 256, 1024)
+fn kernel_budget() -> Option(Int) {
+  case setting("ALBEDO_KERNEL_BUDGET_MB", -1, 0, 1_048_576) {
+    -1 -> None
+    mb -> Some(mb * 1024)
+  }
 }
 
 /// An operator's limit, clamped to a range this daemon can honour.
