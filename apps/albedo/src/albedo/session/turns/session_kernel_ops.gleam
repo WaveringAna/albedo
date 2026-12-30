@@ -58,7 +58,6 @@ pub type ReleaseMessages(message) {
     checkpoint_kernel: fn(Int) -> message,
     idle_kernel: fn(Int) -> message,
     release_resting: message,
-    rest_kernel: fn(String, Int) -> message,
   )
 }
 
@@ -67,25 +66,38 @@ pub fn handle_rest_kernel(
   state: State(message),
   id: String,
   token: Int,
-  messages: ReleaseMessages(message),
+  release: message,
+  retry: fn(String, Int) -> message,
 ) -> actor.Next(State(message), message) {
   use <- bool.guard(
     when: token != state.rest_token || !turn.live(state.activity, id),
     return: actor.continue(state),
   )
+  let self = state.self
+  let checked = fn(allowed) {
+    case allowed {
+      True -> process.send(self, release)
+      False -> session_kernel_boot.rest_later(self, id, token, retry)
+    }
+  }
+  case session_kernel_boot.restable(state, id, token) {
+    True -> when_release_allowed(state, checked)
+    False -> checked(False)
+  }
+  actor.continue(state)
+}
+
+@internal
+pub fn release_waiting(
+  state: State(message),
+  id: String,
+  token: Int,
+  messages: ReleaseMessages(message),
+) -> actor.Next(State(message), message) {
   case session_kernel_boot.restable(state, id, token), state.kernel {
     True, Some(kernel) ->
-      actor.continue(release_kernel(state, kernel, None, True, False, messages))
-    // Work still running or a transition: look again.
-    _, _ -> {
-      session_kernel_boot.rest_later(
-        state.self,
-        id,
-        token,
-        messages.rest_kernel,
-      )
-      actor.continue(state)
-    }
+      actor.continue(release_kernel(state, kernel, None, True, True, messages))
+    _, _ -> actor.continue(state)
   }
 }
 

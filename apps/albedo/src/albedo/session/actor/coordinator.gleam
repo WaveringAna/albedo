@@ -387,7 +387,6 @@ fn release_messages() -> session_kernel_ops.ReleaseMessages(Message) {
     checkpoint_kernel: session.CheckpointKernel,
     idle_kernel: session.IdleKernel,
     release_resting: session.ReleaseResting,
-    rest_kernel: session.RestKernel,
   )
 }
 
@@ -811,8 +810,11 @@ fn dispatch(state: State, message: Message) -> actor.Next(State, Message) {
         state,
         id,
         token,
-        release_messages(),
+        session.ReleaseWaiting(id, token),
+        session.RestKernel,
       )
+    session.ReleaseWaiting(id, token) ->
+      session_kernel_ops.release_waiting(state, id, token, release_messages())
     session.IdleKernel(token) ->
       session_kernel_ops.handle_idle_kernel(state, token, release_messages())
     session.WorkspaceReady(token, purpose, result) ->

@@ -25,9 +25,7 @@ pub const acquire_refused = "the turn ended before its python kernel was ready"
 @internal
 pub const ensure_closing = "the session is ending and starts no kernel"
 
-/// How long a turn waits on its model before its idle kernel is released.
-/// Releasing at once cost a fast tool loop 132 ms per step; at 3 s a fast loop
-/// never releases.
+/// Even under pressure, a fast tool loop should keep its kernel.
 const rest_ms = 3000
 
 @internal
@@ -255,9 +253,8 @@ fn hand_kernel(
   )
 }
 
-/// A turn about to wait on its model releases its kernel if the wait outlasts
-/// `rest_ms`; its next tool call reacquires one. A tool call or the next
-/// request makes the timer stale.
+/// A tool call or a new model request invalidates both the timer and any
+/// pressure check still waiting for an answer.
 @internal
 pub fn arm_rest(
   state: State(message),

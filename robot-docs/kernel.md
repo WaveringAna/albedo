@@ -277,6 +277,11 @@ of physical memory for all kernels together, with a minimum of 256 MiB and a
 maximum of 1 GiB. Set `ALBEDO_KERNEL_BUDGET_MB` to override it. At zero, the
 daemon releases each kernel as soon as it rests.
 
+During a turn,
+[the session](../apps/albedo/src/albedo/session/turns/session_kernel_ops.gleam)
+keeps its kernel while it waits for the model. Under memory pressure it can
+release an idle kernel after three seconds. The next tool call restores it.
+
 [`albedo_memory`](../python/runtime/cells/albedo_memory.py) reads
 `ALBEDO_KERNEL_MEMORY_BYTES`, which defaults to 256 MiB. On Linux, its preferred
 measurement sums `RssAnon`, `RssShmem`, and `VmSwap` from `/proc/self/status`.
@@ -839,7 +844,7 @@ wall time, which the daemon's other log lines mostly lack.
 
 | cause                         | written where                                                                                 |
 | ----------------------------- | --------------------------------------------------------------------------------------------- |
-| `budget`                      | the maintenance sweep or a resting kernel released early under memory pressure                |
+| `budget`                      | the sweep, or a resting kernel let go early because memory ran low or it passed its own cap   |
 | `signal:SIGTERM` and siblings | the kernel's own `kernel.log` names the signal it died on                                     |
 | `exit:<status>`               | the driver's port saw a status, and no signal explains it                                     |
 | `startup_failed`              | a boot failed before the kernel served, with no status                                        |

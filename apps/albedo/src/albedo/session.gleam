@@ -500,6 +500,7 @@ pub type Message {
   PreparedOpened(Int, Result(runtime.Prepared, python.Error))
   /// The model wait a rest timer measured has passed; see `arm_rest`.
   RestKernel(String, Int)
+  ReleaseWaiting(String, Int)
   /// The kernel went unused for `idle_release_ms` since the timer `token`
   /// was armed; see `request_resting_release`.
   IdleKernel(Int)

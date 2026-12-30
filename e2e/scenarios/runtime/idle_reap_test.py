@@ -16,6 +16,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from harness import (
     Albedo,
     Provider,
@@ -28,6 +30,7 @@ from harness import (
     text,
     wait_until,
 )
+from wait import poll_until
 
 # Short enough that the test waits seconds, long enough to outlast a turn.
 IDLE_SECONDS = 2
@@ -55,6 +58,37 @@ def test_a_kernel_released_under_pressure_logs_the_budget() -> None:
         wait_until(lambda: prefix in log.read_text(), 15, "kernel not released")
         line = next(line for line in log.read_text().splitlines() if prefix in line)
         assert " cause=budget " in line, line
+
+
+@pytest.mark.parametrize("budget", [0, 1024])
+def test_a_model_wait_releases_the_kernel_only_under_pressure(
+    tmp_path: Path, budget: int
+) -> None:
+    kernel_pid = tmp_path / "kernel-pid"
+    released: list[bool] = []
+
+    def script(request: dict[str, Any]) -> Reply:
+        if request["input"][-1].get("role") == "user":
+            return python(
+                "import os\nfrom pathlib import Path\n"
+                f"Path({str(kernel_pid)!r}).write_text(str(os.getpid()))"
+            )
+        pid = int(kernel_pid.read_text())
+        released.append(bool(poll_until(lambda: not alive(pid), 10)))
+        return text("ok")
+
+    with (
+        Provider(script) as provider,
+        Albedo(
+            provider,
+            protocol="responses",
+            prepare=lambda app: app.env.update(ALBEDO_KERNEL_BUDGET_MB=str(budget)),
+        ) as app,
+    ):
+        session = app.session()
+        app.prompt(session, "run a cell").close()
+        app.idle(session)
+        assert released == [budget == 0]
 
 
 def test_a_released_kernel_restores_its_state_and_the_request_extends(

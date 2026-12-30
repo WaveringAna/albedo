@@ -9,8 +9,8 @@ not production performance.
 
 A full replay requires Linux `/proc` and derives gates. The default is five
 repetitions per scenario. Repetitions run concurrently unless `--jobs` limits
-them, except `kernel`, which always runs one repetition at a time because
-contention can make a model wait long enough to release the measured kernel.
+them, except `kernel`, which always runs one repetition at a time because memory
+pressure can cost a waiting turn its kernel.
 
 ```sh
 nix develop -c python3 perf/run.py --mode replay --runs 5 --out /tmp/perf/results.json
@@ -66,9 +66,9 @@ The `kernel` scenario waits for its first resting namespace checkpoint before
 measuring memory. That checkpoint includes serializer startup before the
 cell-growth warm-up. Every measured cell checkpoint must hold the same kernel
 PID as the first cell, because a release or replacement voids the repetition
-instead of becoming a negative slope or an apparent improvement. A session
-releases its idle kernel when a model wait outlasts its 3 s rest delay, which a
-stalled runner can cause even for a replayed reply.
+instead of becoming a negative slope or an apparent improvement. Under
+[memory pressure](kernel.md#memory-cap), a session can release its idle kernel
+after waiting 3 s for the model, even for a replayed reply.
 
 The [session](sessions.md#loaded-sessions-and-unloading) logs each release to
 `daemon.log` as `kernel released: session <id> pid <pid>`. When the replaced
