@@ -481,7 +481,7 @@ kbd {
 
 /* The selected or picked pane (tiles/WindowSlot.svelte, tiles/TileView.svelte, nodes/SlotNode.svelte):
    its title or header in the accent and a faint ring, or a 2px outline when picked. */
-.window-slot.selected > .window-host header h2,
+.window-slot.selected > .window-host header h2:not(dialog h2),
 .tray.selected > .section-head {
   color: var(--accent);
 }
