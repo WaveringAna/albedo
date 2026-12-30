@@ -17,6 +17,7 @@ import albedo_ext_proxy/generated/sql/chains_sql
 import albedo_ext_proxy/generated/sql/files_sql
 import albedo_ext_proxy/generated/sql/turns_sql
 import albedo_ext_proxy/messages
+import albedo_ext_proxy/relay
 import albedo_ext_proxy/responses
 import albedo_ext_proxy/transfer
 import albedo_ext_proxy/turns
@@ -26,6 +27,7 @@ import albedo_process
 import albedo_sdk/capability
 import albedo_sdk/extension
 import albedo_sdk/http_api
+import albedo_sdk/local_agent
 import albedo_sdk/network_context
 import albedo_sdk/profiles as configuration
 import albedo_sdk/projection
@@ -79,15 +81,15 @@ fn config() -> settings.Section(List(String)) {
 
 fn agents(
   daemon: extension.Daemon,
-) -> Result(#(List(String), extension.AgentRelay), Nil) {
+) -> Result(#(List(String), local_agent.Agents), Nil) {
   use profiles <- result.try(
     settings.sections(daemon.home)
     |> result.try(settings.parse_section(_, config()))
     |> result.replace_error(Nil),
   )
   use <- bool.guard(profiles == [], Error(Nil))
-  use relay <- result.map(daemon.agent_relay() |> result.replace_error(Nil))
-  #(profiles, relay)
+  use agents <- result.map(daemon.local_agents() |> result.replace_error(Nil))
+  #(profiles, agents)
 }
 
 pub fn extension() -> extension.Extension {
@@ -205,8 +207,10 @@ fn upgrade(
     respond(400, chat.error("websocket upgrade required"))
   })
   case agents(daemon) {
-    Ok(#(_, relay)) ->
-      relay.upgrade(
+    Ok(#(_, local)) ->
+      relay.serve(
+        daemon.home,
+        local,
         fn(name) {
           case agents(daemon) {
             Ok(#(shared, _)) -> list.contains(shared, name)
@@ -685,17 +689,17 @@ fn models(daemon: extension.Daemon) -> Result(Json, String) {
     list.partition(profiles, fn(profile) { profile.extension == "acp" })
   let acp = case agents(daemon) {
     Error(Nil) -> []
-    Ok(#(shared, relay)) ->
+    Ok(#(shared, agents)) ->
       list.flat_map(local, fn(profile) {
         use <- bool.guard(!list.contains(shared, profile.name), [])
-        let flavor =
-          option.then(profile.agent, fn(agent) {
-            configuration.agent_flavor_name(agent.flavor)
-          })
-          |> option.unwrap("generic")
-        list.map(relay.models(profile), fn(model) {
+        list.map(agents.models(profile), fn(model) {
           schema.ProxyModel(
-            id: "acp:" <> flavor <> "/" <> profile.name <> "/" <> model,
+            id: "acp:"
+              <> relay.flavor(profile)
+              <> "/"
+              <> profile.name
+              <> "/"
+              <> model,
             created: 0,
             owned_by: "acp",
             efforts: list.map(efforts(profile.name, model), types.effort_name),
@@ -1357,4 +1361,4 @@ pub fn conversation(seed: String) -> String {
 
 /// The host capabilities this extension uses: it lists models and efforts and
 /// forwards requests to a profile's upstream.
-const uses = [capability.Models, capability.Upstream, capability.AgentRelay]
+const uses = [capability.Models, capability.Upstream, capability.LocalAgents]

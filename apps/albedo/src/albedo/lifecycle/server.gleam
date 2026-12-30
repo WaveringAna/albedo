@@ -1,5 +1,5 @@
 import albedo/agent/acp_client/bridge
-import albedo/agent/acp_client/relay/service as relay
+import albedo/agent/acp_client/local_agents
 import albedo/assembly/acp/acp_attachments
 import albedo/assembly/composition/extensions
 import albedo/generated/sql/lifecycle/server_sql
@@ -1095,7 +1095,7 @@ fn daemon(
     },
     fn() {
       use active <- result.try(runtime.global(host))
-      relay.service(config.home, active)
+      local_agents.service(config.home, active)
     },
     extension.unscoped(runtime.ledger(host)),
   )

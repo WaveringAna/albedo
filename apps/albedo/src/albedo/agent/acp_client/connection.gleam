@@ -8,13 +8,14 @@ import albedo_ports/subprocess
 import albedo_process
 import albedo_sdk/extension
 import albedo_sdk/helper
-import albedo_sdk/network
+import albedo_sdk/local_agent
 import albedo_sdk/profiles
 import gleam/bit_array
 import gleam/bool
 import gleam/bytes_tree.{type BytesTree}
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
+import gleam/dynamic/decode
 import gleam/erlang/charlist
 import gleam/erlang/port.{type Port}
 import gleam/erlang/process.{type Monitor, type Pid, type Subject}
@@ -28,10 +29,6 @@ import gleam/string_tree.{type StringTree}
 /// several chunks.
 const chunk_bytes = 1_048_576
 
-/// The longest line the agent may send. A longer one ends the connection,
-/// because dropping it could drop the answer a request waits for.
-pub const line_cap_bytes = 67_108_864
-
 const start_wait_ms = 10_000
 
 /// How to run an agent. `environment` is added to the variables a command
@@ -43,8 +40,10 @@ pub type Launch {
     environment: List(#(String, String)),
     cwd: String,
   )
-  Proxy(
-    target: extension.AgentProxy,
+  /// An agent an extension's helper connects to. The helper reads its
+  /// setup from the first line of its stdin.
+  Helper(
+    agent: extension.AgentProxy,
     flavor: profiles.AgentFlavor,
     instructions: String,
     cwd: String,
@@ -76,7 +75,11 @@ pub type Reply =
   Subject(Result(Dynamic, Failure))
 
 type Message {
-  Call(method: String, params: Json, reply: Reply)
+  Call(
+    method: String,
+    params: Json,
+    answer: fn(Result(Dynamic, Failure)) -> Nil,
+  )
   Notify(method: String, params: Json)
   Answer(frame: StringTree)
   Listen(events: Subject(Event))
@@ -91,11 +94,11 @@ type State {
   State(
     subject: Subject(Message),
     port: Port,
-    proxied: Bool,
+    helped: Bool,
     owner: Monitor,
-    events: Subject(Event),
+    report: fn(Event) -> Nil,
     next_id: Int,
-    pending: Dict(Int, Reply),
+    pending: Dict(Int, fn(Result(Dynamic, Failure)) -> Nil),
     /// Who waits for `pending` to empty (`quiet`).
     waiting: List(Subject(Nil)),
     line: BytesTree,
@@ -110,8 +113,18 @@ pub fn start(
   owner: Pid,
   events: Subject(Event),
 ) -> Result(Connection, String) {
+  start_reported(launch, owner, fn(event) { process.send(events, event) })
+}
+
+/// Starts the agent. It ends when `owner` exits. `report` receives what the
+/// agent sends until `listen` names another subject.
+pub fn start_reported(
+  launch: Launch,
+  owner: Pid,
+  report: fn(Event) -> Nil,
+) -> Result(Connection, String) {
   let started = process.new_subject()
-  let pid = process.spawn_unlinked(fn() { run(launch, owner, events, started) })
+  let pid = process.spawn_unlinked(fn() { run(launch, owner, report, started) })
   case process.receive(started, start_wait_ms) {
     Ok(Ok(subject)) -> Ok(Connection(subject, pid))
     Ok(Error(reason)) -> Error(reason)
@@ -126,8 +139,18 @@ pub fn start(
 /// calling process owns.
 pub fn call(connection: Connection, method: String, params: Json) -> Reply {
   let reply = process.new_subject()
-  process.send(connection.subject, Call(method, params, reply))
+  call_answered(connection, method, params, process.send(reply, _))
   reply
+}
+
+/// Sends a request, handing its answer to `answer` when it arrives.
+pub fn call_answered(
+  connection: Connection,
+  method: String,
+  params: Json,
+  answer: fn(Result(Dynamic, Failure)) -> Nil,
+) -> Nil {
+  process.send(connection.subject, Call(method, params, answer))
 }
 
 /// Waits `timeout_ms` for `reply`. A connection that ends first answers
@@ -186,15 +209,15 @@ pub fn pid(connection: Connection) -> Pid {
 fn run(
   launch: Launch,
   owner: Pid,
-  events: Subject(Event),
+  report: fn(Event) -> Nil,
   started: Subject(Result(Subject(Message), String)),
 ) -> Nil {
   let owner_monitor = process.monitor(owner)
   let opened = case launch {
     Launch(executable, arguments, extra, cwd) ->
       local(executable, arguments, extra, cwd)
-    Proxy(target, flavor, instructions, _) ->
-      proxy(target, flavor, instructions)
+    Helper(agent, flavor, instructions, _) ->
+      helped(agent, flavor, instructions)
   }
   case opened, process.is_alive(owner) {
     Error(reason), _ -> process.send(started, Error(reason))
@@ -208,12 +231,12 @@ fn run(
       loop(State(
         subject:,
         port:,
-        proxied: case launch {
-          Proxy(..) -> True
+        helped: case launch {
+          Helper(..) -> True
           _ -> False
         },
         owner: owner_monitor,
-        events:,
+        report: report,
         next_id: 1,
         pending: dict.new(),
         waiting: [],
@@ -242,28 +265,27 @@ fn local(
   ])
 }
 
-fn proxy(
-  target: extension.AgentProxy,
+/// The daemon's entries come last, so a helper's own cannot replace them.
+fn helped(
+  agent: extension.AgentProxy,
   flavor: profiles.AgentFlavor,
   instructions: String,
 ) -> Result(Port, String) {
   use port <- result.try(
-    helper.open("runtime/services/albedo_acp_proxy.py", "acp-proxy", [], [
+    helper.open(agent.helper, "agent-helper", [], [
       albedo_ports.Line(chunk_bytes),
     ]),
   )
   let setup =
-    json.object([
-      #("baseUrl", json.string(target.base_url)),
-      #("route", network.encode(target.route)),
-      #("key", json.string(target.key)),
-      #("profile", json.string(target.profile)),
+    list.append(dict.to_list(agent.settings), [
       #(
         "flavor",
         json.string(option.unwrap(profiles.agent_flavor_name(flavor), "generic")),
       ),
       #("instructions", json.string(instructions)),
+      #("profile", json.string(agent.profile)),
     ])
+    |> json.object
     |> json.to_string_tree
     |> string_tree.append("\n")
     |> bytes_tree.from_string_tree
@@ -271,7 +293,7 @@ fn proxy(
     Ok(Nil) -> Ok(port)
     Error(_) -> {
       albedo_ports.kill(port)
-      Error("could not start the ACP proxy connection")
+      Error("could not start the agent's helper")
     }
   }
 }
@@ -296,16 +318,17 @@ fn loop(state: State) -> Nil {
     Close -> stop(state, "the agent was closed")
     OwnerDown -> stop(state, "the agent's owner exited")
     Stray -> loop(state)
-    Listen(events) -> loop(State(..state, events:))
+    Listen(events) ->
+      loop(State(..state, report: fn(event) { process.send(events, event) }))
     Quiet(told) ->
       loop(settled(State(..state, waiting: [told, ..state.waiting])))
-    Call(method, params, reply) -> {
+    Call(method, params, answer) -> {
       let id = state.next_id
       let state =
         State(
           ..state,
           next_id: id + 1,
-          pending: dict.insert(state.pending, id, reply),
+          pending: dict.insert(state.pending, id, answer),
         )
       write(state, jsonrpc.request(id, method, params))
     }
@@ -318,10 +341,10 @@ fn loop(state: State) -> Nil {
 fn from_port(state: State, event: albedo_ports.Event) -> Nil {
   case event {
     albedo_ports.LineData(bytes, complete) -> chunk(state, bytes, complete)
-    albedo_ports.Exited(_) if state.proxied ->
+    albedo_ports.Exited(status) if state.helped ->
       stop(
         state,
-        "the ACP proxy disconnected. Check the proxy address, key and shared profile list.",
+        "the remote agent disconnected: " <> albedo_ports.describe_exit(status),
       )
     albedo_ports.Exited(status) ->
       stop(state, "the agent exited: " <> albedo_ports.describe_exit(status))
@@ -340,7 +363,7 @@ fn write(state: State, frame: StringTree) -> Nil {
 fn chunk(state: State, bytes: BitArray, complete: Bool) -> Nil {
   let size = state.line_bytes + bit_array.byte_size(bytes)
   let line = bytes_tree.append(state.line, bytes)
-  case complete, size > line_cap_bytes {
+  case complete, size > local_agent.line_cap_bytes {
     _, True -> stop(state, "the agent sent a line over 64 MiB")
     False, False -> loop(State(..state, line:, line_bytes: size))
     True, False ->
@@ -352,23 +375,29 @@ fn chunk(state: State, bytes: BitArray, complete: Bool) -> Nil {
 }
 
 /// A line that is not a JSON-RPC message is skipped: an agent may log to its
-/// stdout, and one stray line must not end a conversation.
+/// stdout, and one stray line must not end a conversation. A helper's one
+/// exception is a `relay_error` line, which says why it ended.
 fn received(state: State, line: BitArray) -> Nil {
   case bit_array.to_string(line) |> result.try(jsonrpc.decode) {
-    Error(Nil) -> loop(state)
+    Error(Nil) ->
+      case state.helped, relay_error(line) {
+        True, Ok(reason) ->
+          stop(state, "the remote agent disconnected: " <> reason)
+        _, _ -> loop(state)
+      }
     Ok(jsonrpc.Notification(method, params)) -> {
-      process.send(state.events, Notified(method, params))
+      state.report(Notified(method, params))
       loop(state)
     }
     Ok(jsonrpc.Request(id, method, params)) -> {
-      process.send(state.events, Requested(id, method, params))
+      state.report(Requested(id, method, params))
       loop(state)
     }
     Ok(jsonrpc.Response(id, outcome)) ->
       case dict.get(state.pending, id) {
         Error(Nil) -> loop(state)
-        Ok(reply) -> {
-          process.send(reply, case outcome {
+        Ok(answer) -> {
+          answer(case outcome {
             Ok(value) -> Ok(value)
             Error(rejection) -> Error(Refused(rejection))
           })
@@ -376,6 +405,14 @@ fn received(state: State, line: BitArray) -> Nil {
         }
       }
   }
+}
+
+fn relay_error(line: BitArray) -> Result(String, Nil) {
+  bit_array.to_string(line)
+  |> result.try(fn(text) {
+    json.parse(text, decode.at(["relay_error"], decode.string))
+    |> result.replace_error(Nil)
+  })
 }
 
 /// `state` after telling whoever waits for quiet, when no request waits for
@@ -388,8 +425,6 @@ fn settled(state: State) -> State {
 
 fn stop(state: State, reason: String) -> Nil {
   albedo_ports.kill(state.port)
-  dict.each(state.pending, fn(_id, reply) {
-    process.send(reply, Error(Gone(reason)))
-  })
-  process.send(state.events, Ended(reason))
+  dict.each(state.pending, fn(_id, answer) { answer(Error(Gone(reason))) })
+  state.report(Ended(reason))
 }

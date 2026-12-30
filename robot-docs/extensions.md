@@ -1121,7 +1121,6 @@ constructor. A record update such as
 <!-- prettier-ignore -->
 | Capability | Context fields |
 | --- | --- |
-| `AgentRelay` | `extension.Daemon.agent_relay` |
 | `CellMedia` | `host.Context.stage_media` |
 | `EditorOverlay` | `extension.Preparation.editor_overlay`, `extension.Startup.editor_servers` with `Sessions` |
 | `Hosts` | `extension.Daemon.hosts`, `extension.Preparation.hosts` |
@@ -1131,6 +1130,7 @@ constructor. A record update such as
 | `KernelEvents` | `extension.Startup.kernel_events` with `Sessions` |
 | `KernelJobs` | `extension.Daemon.kernel_jobs` |
 | `KernelResources` | `host.Context.kernel_resources` with `Sessions` |
+| `LocalAgents` | `extension.Daemon.local_agents` |
 | `Mail` | `host.Context.letters`, `host.Context.send_mail`, `extension.Preparation.letters` |
 | `Models` | `extension.Daemon.models`, `extension.Daemon.efforts`, `extension.Daemon.model_info`, `extension.Daemon.chats` |
 | `Providers` | `host.Context.searches`, `host.Context.finders`, `host.Context.imagegens`, `host.Context.peers`, `extension.Daemon.searches`, `extension.Daemon.finders`, `extension.Startup.peers` |

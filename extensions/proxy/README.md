@@ -8,7 +8,7 @@ Files API, and Open Responses over saved provider profiles. It can also share
 [models](../../robot-docs/models.md).
 
 - **Requires**: `[]`
-- **Uses**: `capability.Models`, `capability.Upstream`, `capability.AgentRelay`
+- **Uses**: `capability.Models`, `capability.Upstream`, `capability.LocalAgents`
 - **Tables**: `proxy_turns`, `proxy_files`, `proxy_responses`
 - **Plugins**: `ServicePlugin`, `SettingsPlugin`, `TransferPlugin`
 

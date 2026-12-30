@@ -24,7 +24,8 @@ def test_only_the_daemon_callback_route_is_accepted() -> None:
             proxy.session({"mcpServers": [{"url": invalid}]})
 
 
-async def conversation(close_stdin: bool) -> None:
+async def conversation(ending: str) -> None:
+    close_stdin = ending == "stdin"
     connections = asyncio.Queue[tuple[asyncio.StreamReader, asyncio.StreamWriter]]()
 
     def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -93,9 +94,19 @@ async def conversation(close_stdin: bool) -> None:
                     if close_stdin:
                         helper.stdin.close()
                         assert await helper.wait() == 0
+                    elif ending == "refused":
+                        writer.write(server_frame(1, b'{"relay_error":"not shared"}'))
+                        writer.write(server_frame(8, b"\x03\xe8"))
+                        await helper.wait()
+                        assert json.loads(await helper.stdout.read()) == {
+                            "relay_error": "not shared"
+                        }
                     else:
                         writer.close()
                         assert await helper.wait() != 0
+                        frame = json.loads(await helper.stdout.readline())
+                        detail = frame["relay_error"]
+                        assert "1006" in detail and "abruptly" in detail
                     assert await helper.stderr.read() == b""
         finally:
             if helper.returncode is None:
@@ -103,6 +114,48 @@ async def conversation(close_stdin: bool) -> None:
                 await helper.wait()
 
 
-@pytest.mark.parametrize("close_stdin", [True, False])
-def test_private_session_with_concurrent_callbacks(close_stdin: bool) -> None:
-    asyncio.run(conversation(close_stdin))
+@pytest.mark.parametrize("ending", ["stdin", "refused", "abrupt"])
+def test_private_session_with_concurrent_callbacks(ending: str) -> None:
+    asyncio.run(conversation(ending))
+
+
+async def rejected_upgrade(chunked: bool) -> None:
+    async def reject(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        with closing(writer):
+            await reader.readuntil(b"\r\n\r\n")
+            body = b'{"error":{"message":"profile unavailable for sample-key"}}'
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nSet-Cookie: private\r\n")
+            if chunked:
+                writer.write(b"Transfer-Encoding: chunked\r\n\r\n")
+                for part in (body[:26], body[26:]):
+                    writer.write(f"{len(part):x}\r\n".encode() + part + b"\r\n")
+                writer.write(b"0\r\n\r\n")
+            else:
+                writer.write(f"Content-Length: {len(body)}\r\n\r\n".encode())
+                writer.write(body)
+
+    async with (
+        asyncio.timeout(10),
+        await asyncio.start_server(reject, "127.0.0.1", 0) as server,
+    ):
+        base = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        helper = await asyncio.create_subprocess_exec(
+            sys.executable,
+            proxy.__file__,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        config = {"baseUrl": base, "key": "sample-key", "route": None}
+        out, err = await helper.communicate(json.dumps(config).encode() + b"\n")
+        assert helper.returncode != 0 and not err
+        reason = json.loads(out)["relay_error"]
+        assert "403 Forbidden" in reason and "profile unavailable" in reason
+        assert "private" not in reason and "sample-key" not in reason
+
+
+@pytest.mark.parametrize("chunked", [True, False])
+def test_refusal_omits_headers_and_key(chunked: bool) -> None:
+    asyncio.run(rejected_upgrade(chunked))

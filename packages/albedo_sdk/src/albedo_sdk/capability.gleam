@@ -62,7 +62,9 @@ pub type Capability {
   /// `Daemon.upstream`: resolve a saved profile's upstream and send requests
   /// on it.
   Upstream
-  AgentRelay
+  /// `Daemon.local_agents`: start a profile's local agent for a relay and
+  /// drive its conversation.
+  LocalAgents
   /// `Daemon.models`, `Daemon.efforts`, `Daemon.model_info`, and
   /// `Daemon.chats`: the catalogs' model ids, a profile's reasoning efforts,
   /// what the catalogs know of its model, and whether it can run a session.
@@ -130,7 +132,7 @@ pub const fields = [
   #("host.Context", "intake_port", Intake),
   #("extension.Daemon", "inbox", Inbox),
   #("extension.Daemon", "upstream", Upstream),
-  #("extension.Daemon", "agent_relay", AgentRelay),
+  #("extension.Daemon", "local_agents", LocalAgents),
   #("extension.Daemon", "models", Models),
   #("extension.Daemon", "efforts", Models),
   #("extension.Daemon", "model_info", Models),
@@ -400,7 +402,7 @@ pub fn name(capability: Capability) -> String {
     ShellOutput -> "shell_output"
     CellMedia -> "cell_media"
     Upstream -> "upstream"
-    AgentRelay -> "agent_relay"
+    LocalAgents -> "local_agents"
     Models -> "models"
     Providers -> "providers"
     Worktrees -> "worktrees"

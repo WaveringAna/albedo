@@ -389,8 +389,9 @@ behavior.
 - `AgentProxyPlugin` identifies the models of an ordinary provider that run
   through a [shared agent](acp-client.md#shared-agents). The provider reads the
   model id without opening an account. `ProxiedAgent.connect` resolves the
-  address and key when a session needs them. Only `AgentPlugin` can launch a
-  local agent for the proxy's `Daemon.agent_relay` service.
+  address and key when a session needs them, and names the helper script and
+  setup the daemon starts. Only `AgentPlugin` can launch a local agent for the
+  proxy's `Daemon.local_agents` service.
 - `KeyEnvironmentPlugin` names the environment variables that may hold an API
   key for an endpoint. The [runtime](../apps/albedo/src/albedo/runtime.gleam)
   composes every declared lookup into one `key_environment.KeyEnvironment`. It

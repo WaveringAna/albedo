@@ -176,32 +176,35 @@ The [proxy host](../extensions/proxy/README.md#share-an-acp-agent) runs the
 agent. The [client](../extensions/albedo_proxy/README.md#remote-agents) owns the
 session, checkout, transcript, kernel and keeper. Its
 [connection](../apps/albedo/src/albedo/agent/acp_client/connection.gleam) starts
-a [WebSocket helper](../python/runtime/services/albedo_acp_proxy.py). The helper
-uses the profile's [outbound route](network.md#configure-routes). It reads the
-key from stdin and sends it only in the upgrade request.
+the [WebSocket helper](../python/runtime/services/albedo_acp_proxy.py) the
+Albedo provider names, with the profile's
+[outbound route](network.md#configure-routes) in its setup. It reads the key
+from stdin and sends it only in the upgrade request.
 
-The first frame gives `profile`, `flavor` and `instructions`. The
-[relay](../apps/albedo/src/albedo/agent/acp_client/relay/service.gleam) checks
-that the host shares that local `acp` profile and that the flavor matches. The
-host installs the definition and launches the saved command with its own
-environment in `$ALBEDO_HOME/acp/proxy`. It checks the profile again before each
-prompt.
+The first frame gives `profile`, `flavor` and `instructions`. The proxy's
+[relay](../extensions/proxy/src/albedo_ext_proxy/relay.gleam) checks that the
+host shares that local `acp` profile and that the flavor matches. The daemon's
+[local agents](../apps/albedo/src/albedo/agent/acp_client/local_agents.gleam)
+install the definition and launch the saved command with its own environment in
+`$ALBEDO_HOME/acp/proxy`. The relay checks the profile again before each prompt.
 
 Each subsequent text frame carries one JSON-RPC message or MCP request or reply,
 up to 64 MiB. The helper strips `cwd` and replaces the local MCP URL with
-`[true]` in `mcpServers`. The
-[relay decoder](../apps/albedo/src/albedo/agent/acp_client/relay/wire.gleam)
-supplies the host's loopback URL instead. `[]` requests no tools. Each call
-travels back as `{"mcp":1,"body":"..."}`. The helper posts the body to the
-client's local MCP server and returns the answer with the same id. Only the
-active turn serves Python calls. Updates and cancellation can pass while a call
-waits.
+`[true]` in `mcpServers`. The relay's
+[decoder](../extensions/proxy/src/albedo_ext_proxy/relay_wire.gleam) passes what
+the editor may ask to the daemon, which supplies its own workspace and loopback
+MCP URL. `[]` requests no tools. Each call travels back as
+`{"mcp":1,"body":"..."}`. The helper posts the body to the client's local MCP
+server and returns the answer with the same id. Only the active turn serves
+Python calls. Updates and cancellation can pass while a call waits.
 
-The host sets its saved mode when the agent offers that option. The client can
-set the model and thought level, not the mode. It cannot sign in or resume a
-conversation by id. Closing the socket stops the agent and retires its MCP
-address. After a disconnect, the keeper starts a new conversation from the local
-transcript.
+The daemon sets the profile's saved mode when the agent offers that option. The
+client can set the model and thought level, not the mode. It cannot sign in or
+resume a conversation by id. Whatever the host refuses, it states in one
+`{"relay_error":"..."}` frame before it closes the socket, and the helper writes
+its own failures the same way, so the client's turn ends with the cause. Closing
+the socket stops the agent and retires its MCP address. After a disconnect, the
+keeper starts a new conversation from the local transcript.
 
 ## Conversation storage
 

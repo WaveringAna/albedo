@@ -99,7 +99,7 @@ const every = [
   capability.KernelEvents,
   capability.KernelResources,
   capability.CellMedia,
-  capability.AgentRelay,
+  capability.LocalAgents,
 ]
 
 /// The position of `capability` in `every`. No catch-all, so a new
@@ -128,7 +128,7 @@ fn position(capability: Capability) -> Int {
     capability.KernelEvents -> 19
     capability.KernelResources -> 20
     capability.CellMedia -> 21
-    capability.AgentRelay -> 22
+    capability.LocalAgents -> 22
   }
 }
 
@@ -314,7 +314,7 @@ fn contexts(
         "home", "inbox", "upstream", "models", "efforts", "model_info", "chats",
         "sessions", "searches", "finders", "invalidate", "tell_refused",
         "moved_host", "session_state", "control", "intake_port", "kernel_jobs",
-        "hosts", "origins", "worktrees", "linked_summaries", "agent_relay",
+        "hosts", "origins", "worktrees", "linked_summaries", "local_agents",
         "storage",
       ],
       record_values(test_host.daemon(world)),
@@ -568,8 +568,8 @@ fn daemon_catalog_fields(world: World) -> List(Call) {
     on_daemon(world, "upstream", [capability.Upstream], fn(d) {
       outcome(d.upstream("profile", "model", test_host.own))
     }),
-    on_daemon(world, "agent_relay", [capability.AgentRelay], fn(d) {
-      outcome(d.agent_relay())
+    on_daemon(world, "local_agents", [capability.LocalAgents], fn(d) {
+      outcome(d.local_agents())
     }),
     on_daemon(world, "models", [capability.Models], fn(d) {
       present(d.models("profile", None) != [])

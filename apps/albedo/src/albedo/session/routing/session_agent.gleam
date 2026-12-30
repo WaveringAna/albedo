@@ -585,7 +585,7 @@ fn launch(
   }
   case choice.proxy {
     Some(proxy) ->
-      Ok(#(connection.Proxy(proxy, choice.flavor, file, turn.cwd), system))
+      Ok(#(connection.Helper(proxy, choice.flavor, file, turn.cwd), system))
     None -> {
       use arguments <- result.map(agent_file.arguments(
         turn.home,

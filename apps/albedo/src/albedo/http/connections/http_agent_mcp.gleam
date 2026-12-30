@@ -36,7 +36,7 @@ pub fn route(
         Error(Nil) -> plain(400, "the body could not be read as UTF-8 text")
         Ok(text) ->
           case answer(token, text) {
-            Error(Nil) -> plain(410, "the ACP proxy disconnected")
+            Error(Nil) -> plain(410, "the agent's relay disconnected")
             Ok(mcp_server.Accepted) -> plain(202, "")
             Ok(mcp_server.Body(body)) ->
               response.new(200)

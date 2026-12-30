@@ -14,6 +14,8 @@ import albedo_sdk/profiles
 import albedo_sdk/rotation
 import albedo_sdk/settings
 import gleam/bool
+import gleam/dict
+import gleam/json
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
@@ -110,7 +112,15 @@ fn parse_agent(path: String) -> Result(extension.ProxiedAgent, String) {
     ))
     use account <- result.try(select(home, session, local, keys))
     use client <- result.map(client(account))
-    extension.AgentProxy(client.base_url, client.api_key, profile, route)
+    extension.AgentProxy(
+      "runtime/services/albedo_acp_proxy.py",
+      dict.from_list([
+        #("baseUrl", json.string(client.base_url)),
+        #("route", network.encode(route)),
+        #("key", json.string(client.api_key)),
+      ]),
+      profile,
+    )
   })
 }
 

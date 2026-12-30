@@ -23,6 +23,7 @@ import albedo_sdk/imagegen
 import albedo_sdk/input
 import albedo_sdk/kernel
 import albedo_sdk/key_environment.{type KeyEnvironment}
+import albedo_sdk/local_agent
 import albedo_sdk/location
 import albedo_sdk/mail
 import albedo_sdk/mcp_check
@@ -61,7 +62,7 @@ import gleam/http
 import gleam/http/request
 import gleam/http/response
 import gleam/int
-import gleam/json
+import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -936,7 +937,16 @@ pub type AgentLaunch {
 
 /// never save this with the session. it holds the proxy key
 pub type AgentProxy {
-  AgentProxy(base_url: String, key: String, profile: String, route: route.Route)
+  AgentProxy(
+    /// A kernel helper script that speaks the agent's protocol on stdio. One
+    /// that cannot go on writes `{"relay_error": "<reason>"}` as a line and
+    /// exits.
+    helper: String,
+    /// The daemon adds `profile`, `flavor` and `instructions` before sending this on stdin.
+    settings: Dict(String, Json),
+    /// The remote profile's name, which usage rows name as the provider.
+    profile: String,
+  )
 }
 
 /// listing models must not rotate the session's account
@@ -1286,14 +1296,6 @@ pub type Admission {
   RelayAdmission(authorization: Authorization, body_limit: Int)
 }
 
-pub type AgentRelay {
-  AgentRelay(
-    models: fn(profiles.Provider) -> List(String),
-    upgrade: fn(fn(String) -> Bool, request.Request(mist.Connection)) ->
-      response.Response(mist.ResponseData),
-  )
-}
-
 /// What a service can reach. It serves requests outside any session, so
 /// upstreams resolve with the global extension selection.
 pub type Daemon {
@@ -1367,7 +1369,9 @@ pub type Daemon {
     /// group, or when the runtime read is refused or times out. A recipient
     /// missing from the answer hears nothing.
     linked_summaries: fn(List(LinkedRecipient)) -> Dict(String, List(String)),
-    agent_relay: fn() -> Result(AgentRelay, String),
+    /// The local agents an extension's relay may drive, when the acp
+    /// extension is enabled.
+    local_agents: fn() -> Result(local_agent.Agents, String),
     /// The store scoped to the extension whose service handles the request.
     /// `service` sets it before calling the handler.
     storage: storage.Storage,
@@ -1776,8 +1780,12 @@ pub fn gate_daemon(daemon: Daemon, extension: Extension) -> Daemon {
   Daemon(
     ..daemon,
     inbox: gated_inbox(extension, daemon.inbox),
-    agent_relay: {
-      use refusal <- gate(extension, capability.AgentRelay, daemon.agent_relay)
+    local_agents: {
+      use refusal <- gate(
+        extension,
+        capability.LocalAgents,
+        daemon.local_agents,
+      )
       fn() { Error(refusal()) }
     },
     upstream: gate(

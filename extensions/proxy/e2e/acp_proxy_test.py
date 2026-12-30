@@ -111,13 +111,24 @@ def test_remote_agent_uses_the_callers_kernel() -> None:
         near.prompt(denied, "where").close()
         near.idle(denied)
         assert not (home / "private-launched").exists()
-        assert "agent saw" not in json.dumps(near.history(denied))
+        denied_history = json.dumps(near.history(denied))
+        assert "agent saw" not in denied_history
+        assert "profile private is not shared" in denied_history, denied_history
+
+        mismatched = near.session()
+        near.patch_session(mismatched, {"model": "acp:omp/agy/gemini-test"})
+        near.prompt(mismatched, "where").close()
+        near.idle(mismatched)
+        mismatch = json.dumps(near.history(mismatched))
+        assert "profile agy runs no omp agent" in mismatch, mismatch
+        launched = json.loads((home / "agent-launch").read_text())[0]
+        assert launched == pid, "a flavor mismatch launched an agent"
 
         overlapping(near, session, model, home)
         before = near.stream_page(session)
         far.write_extensions({"enabled": {"proxy": True}})
         near.prompt(session, "where").close()
         near.idle(session)
-        after = near.stream_page(session, before)
-        assert "ACP proxy disconnected" in json.dumps(after), after
+        after = json.dumps(near.stream_page(session, before))
+        assert "profile agy is no longer shared" in after, after
         wait.wait_until(lambda: not alive(pid), 5, "agent survived unsharing")

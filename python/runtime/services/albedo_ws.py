@@ -64,6 +64,36 @@ def frame(opcode: int, payload: bytes) -> bytes:
     return head + key + mask(payload, key)
 
 
+async def _refusal(reader: asyncio.StreamReader, headers: dict[str, str]) -> str:
+    # Don't lose the status if the server stalls halfway through its explanation.
+    body = bytearray()
+    chunked = headers.get("transfer-encoding", "").lower() == "chunked"
+    with contextlib.suppress(OSError, ValueError, asyncio.IncompleteReadError):
+        async with asyncio.timeout(1):
+            while len(body) < 4096:
+                if chunked:
+                    size = int((await reader.readline()).split(b";", 1)[0], 16)
+                else:
+                    size = int(headers.get("content-length", "4096"))
+                if size <= 0:
+                    break
+                await _read_into(reader, body, min(size, 4096 - len(body)))
+                if not chunked or len(body) == 4096:
+                    break
+                if await reader.readexactly(2) != b"\r\n":
+                    break
+    return body.decode(errors="replace").strip()
+
+
+async def _read_into(reader: asyncio.StreamReader, body: bytearray, size: int) -> None:
+    while size:
+        part = await reader.read(size)
+        if not part:
+            break
+        body.extend(part)
+        size -= len(part)
+
+
 class SimpleWebSocketClient:
     def __init__(
         self,
@@ -114,17 +144,6 @@ class SimpleWebSocketClient:
             writer.close()
             raise ConnectionClosed(1006, "EOF during WebSocket handshake")
         parts = status_line.decode("latin1").split(" ", 2)
-        if len(parts) < 2 or parts[1] != "101":
-            body = await reader.read(4096)
-            writer.close()
-            raise ConnectionClosed(
-                1002,
-                (
-                    f"Handshake failed: {status_line.decode('latin1').strip()} "
-                    f"{body.decode('latin1', errors='replace')}"
-                ),
-            )
-
         resp_headers: dict[str, str] = {}
         while True:
             line = await reader.readline()
@@ -133,6 +152,12 @@ class SimpleWebSocketClient:
             hparts = line.decode("latin1").split(":", 1)
             if len(hparts) == 2:
                 resp_headers[hparts[0].strip().lower()] = hparts[1].strip()
+
+        if len(parts) < 2 or parts[1] != "101":
+            body = await _refusal(reader, resp_headers)
+            writer.close()
+            status = status_line.decode("latin1").strip()
+            raise ConnectionClosed(1002, f"Handshake failed: {status} {body}".rstrip())
 
         expected_accept = base64.b64encode(
             hashlib.sha1((key + GUID).encode("ascii"), usedforsecurity=False).digest()

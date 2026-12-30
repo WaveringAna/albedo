@@ -14,7 +14,6 @@ import albedo/support/scratch
 import albedo_env
 import albedo_ext_acp
 import albedo_ext_albedo_proxy
-import albedo_http/route
 import albedo_model as types
 import albedo_openai
 import albedo_ports
@@ -22,6 +21,8 @@ import albedo_property
 import albedo_sdk/extension
 import albedo_sdk/profiles
 import albedo_sdk/session_info
+import gleam/dict
+import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
@@ -158,10 +159,13 @@ pub fn isolated() -> Nil {
   let assert Ok(route) = session_provider.route(host, home, remote, None)
   let expected =
     extension.AgentProxy(
-      "http://127.0.0.1:1/v1",
-      "fixture-key",
+      "runtime/services/albedo_acp_proxy.py",
+      dict.from_list([
+        #("baseUrl", json.string("http://127.0.0.1:1/v1")),
+        #("route", json.null()),
+        #("key", json.string("fixture-key")),
+      ]),
       "agy",
-      route.Direct,
     )
   let changes_agent = session_provider.changes_agent(host, home, remote, _)
   let other = "acp:antigravity/agy/other"
