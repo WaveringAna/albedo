@@ -7,6 +7,7 @@ call races, live references and typed values without an SSH server.
 import contextlib
 import json
 import re
+import socket
 import struct
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ import wait
 from kernel_owner_support import MAX_FRAME, ROOT, OwnerChannel
 
 sys.path.insert(0, str(ROOT / "python"))
+import albedo_cell_invoke
 import albedo_proc
 from albedo_plugins.remote import _encode_arg
 
@@ -323,6 +325,32 @@ def test_reference_arguments_resolve_back_to_live_objects() -> None:
         )
         assert not answered["ok"]
         assert answered["error"]["ename"] != "LookupError"
+
+
+def test_a_running_job_stays_addressable_past_the_reference_limit() -> None:
+    with Channel() as case, socket.create_server(("127.0.0.1", 0)) as gate:
+        gate.settimeout(15)
+        reply = case.channel.invoke(
+            "build",
+            name="run",
+            args=python(
+                "import socket; "
+                f"socket.create_connection({gate.getsockname()!r}).recv(1); "
+                "print('built')"
+            ),
+        )
+        assert reply["ok"], reply
+        build = reply["handle"]
+        child, _ = gate.accept()
+        with child:
+            for index in range(albedo_cell_invoke.LIVE_LIMIT):
+                assert "handle" in case.channel.invoke(
+                    f"jobs-{index}", name="jobs.copy"
+                )
+        done = case.channel.invoke("done", target={"handle": build}, **{"await": True})
+        assert done["ok"], done
+        assert done["state"]["exit_code"] == 0
+        assert done["state"]["tail"] == "built\n"
 
 
 def test_release_forgets_the_reference() -> None:

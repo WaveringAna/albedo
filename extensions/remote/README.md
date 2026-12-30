@@ -31,7 +31,9 @@ callers. `remote.close_all()` also cancels pending starts. After closure, idle
 expiry or channel loss, a new connection does not revive old job references.
 
 [`remote_ref.py`](../../python/bindings/execution/albedo_plugins/remote_ref.py)
-owns call references and their mirrored results.
+owns call references and their mirrored results. When the remote kernel runs out
+of slots, it evicts older references to finished jobs and other values before
+running jobs.
 [`remote_commands.py`](../../python/bindings/execution/albedo_plugins/remote_commands.py)
 tracks SSH command-mode jobs through launch, completion, and retention.
 

@@ -15,7 +15,7 @@ import albedo_protocol
 from albedo_capture import PREVIEW, Capture
 from albedo_values import Unencodable, decode, encode
 
-LIVE_LIMIT = 64  # live references retained for the owner; LRU beyond that
+LIVE_LIMIT = 64
 MIRROR_INTERVAL = 0.15  # seconds between output-tail mirror frames while data flows
 MIRROR_TAIL = PREVIEW  # the same bounded tail window as a local job
 # One invoke reply's value, encoded. The frame guard is 8 MiB; the rest holds
@@ -158,17 +158,22 @@ class OwnerInvoker:
         return [{"id": key, "repr": show(value)} for key, value in self._live.items()]
 
     def _retain(self, value: object) -> str:
-        """Keep one live object addressable by the owner; identity-stable, oldest
-        rolls out."""
+        """Reuse live identities and evict settled references before running jobs."""
         for key, held in self._live.items():
             if held is value:
                 self._live.move_to_end(key)
                 return key
+        if len(self._live) >= LIVE_LIMIT:
+            handles = tuple(self._handles)
+            settled = (
+                key
+                for key, obj in self._live.items()
+                if not isinstance(obj, handles)
+                or getattr(obj, "exit_code", -1) is not None
+            )
+            del self._live[next(settled, next(iter(self._live)))]
         key = secrets.token_hex(16)
         self._live[key] = value
-        self._live.move_to_end(key)
-        while len(self._live) > LIVE_LIMIT:
-            self._live.popitem(last=False)
         if isinstance(capture := getattr(value, "capture", None), Capture):
             _ = self._spawn(self._mirror(key, value, capture))
         return key
