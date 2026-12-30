@@ -15,10 +15,13 @@ import albedo/records/history/conversation
 import albedo/runtime
 import albedo/runtime/services/session_control as coordinator
 import albedo/session/registry
+import albedo/support/fresh_vm
 import albedo/support/store_fixture
 import albedo/support/turn_harness as h
 import albedo_model as types
+import albedo_process
 import albedo_property
+import albedo_protect
 import albedo_sdk/oauth_flows
 import albedo_sdk/session_control as control
 import gleam/erlang/process
@@ -27,7 +30,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import sqlight
 
-fn harness() -> h.Harness {
+fn harness() -> #(h.Harness, process.Pid) {
   let harness =
     h.start_with_catalog(
       [],
@@ -54,9 +57,9 @@ fn harness() -> h.Harness {
       oauth:,
       halt: fn() { Nil },
     )
-  let assert Ok(_) =
+  let assert Ok(registry) =
     registry.start(config, harness.host, process.new_name("agents_tier_test"))
-  harness
+  #(harness, registry.pid)
 }
 
 fn spawn(
@@ -131,7 +134,16 @@ fn tier_of(harness: h.Harness, id: String) -> Option(String) {
 
 pub fn a_started_session_has_only_the_tier_it_was_given_test_() -> albedo_property.Timed {
   use <- albedo_property.within(60)
-  let harness = harness()
+  // The registry publishes VM-wide control and mail callbacks that outlive it.
+  fresh_vm.run("'albedo@session@agents@agents_tier_test':isolated()", [])
+}
+
+pub fn isolated() -> Nil {
+  let #(harness, registry) = harness()
+  use <- albedo_protect.finally(after: fn() {
+    albedo_process.unlink_and_kill(registry)
+    h.stop(harness)
+  })
   list.each([spawn, start], fn(begin) {
     let name = "agent" <> string.inspect(list.length(sessions(harness)))
     let assert Ok(id) = begin(harness, name, "scripted/first", Some("fast"))
@@ -155,5 +167,4 @@ pub fn a_started_session_has_only_the_tier_it_was_given_test_() -> albedo_proper
       "scripted/" <> h.tierless,
     ])
     == Ok([#("scripted/first", ["fast", "slow"])])
-  h.stop(harness)
 }
