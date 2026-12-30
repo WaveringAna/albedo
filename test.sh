@@ -6,7 +6,8 @@
 #                               tests the change touches
 #   ./test.sh --full            static checks and every suite and e2e test
 #   ./test.sh contracts go-e2e  only the named suites, without static checks
-#   ./test.sh units | e2e       one group of suites (CI's tests.yml and e2e.yml)
+#   ./test.sh units | e2e       one group of suites (CI's tests.yml and e2e.yml;
+#                               web-tests.yml names web and web-check)
 #   ./test.sh --no-static       the default suites without static checks
 #   ./test.sh --list            each suite, what it needs, and its command
 #
@@ -26,9 +27,10 @@ cd "$(dirname "$0")"
 # Each suite: name, what it needs prepared, and its command. A suite that boots
 # without a prepared need builds it itself; preparing it once keeps suites from
 # racing to build it.
-units=(rust gleam packages lint-rules harness go apigen contracts photon web web-check)
+units=(rust gleam packages lint-rules harness go apigen contracts photon)
+client=(web web-check)
 e2e=(go-e2e python-e2e)
-suite_names=("${units[@]}" "${e2e[@]}")
+suite_names=("${units[@]}" "${client[@]}" "${e2e[@]}")
 declare -A needs=(
   ["gleam"]="render"
   ["harness"]="iroh render cli snapshot"

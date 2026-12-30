@@ -4,7 +4,7 @@
 # suite (whose linters and workspace package tests duplicate checks.yml and
 # tests.yml) run when Nix, packaging, manifest, or lockfile inputs change, and
 # on manual runs. Every run searches each system's build for cross-compilers
-# (test/checks/nix_cross_tools.py) and builds the Home Manager check and the
+# (test/checks/ci/nix_cross_tools.py) and builds the Home Manager check and the
 # packaged albedo outputs.
 when:
   - event: ['push', 'pull_request']
@@ -27,7 +27,7 @@ steps:
   - name: check that no output builds a cross-compiler
     command:
       nix shell --inputs-from . nixpkgs#python315 -c python3
-      test/checks/nix_cross_tools.py
+      test/checks/ci/nix_cross_tools.py
   - name: evaluate and check Nix packaging
     command: |
       if test/ci-paths-changed.sh \

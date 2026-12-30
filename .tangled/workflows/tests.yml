@@ -1,11 +1,37 @@
 # Compliance (`test/quick.sh compliance`: types, import layers, generated code,
 # package builds, and the property-wrapper rule), then every unit suite
 # (`./test.sh --full units`), one after the other on one VM so the suites reuse
-# what compliance compiled. checks.yml runs the hygiene checks, and e2e.yml the
-# end-to-end suites.
+# what compliance compiled. checks.yml runs the hygiene checks, web-tests.yml the
+# web client's suites, and e2e.yml the end-to-end suites.
+#
+# `paths` names everything but web/, desktop/ and the prose, plus the files in
+# them these suites read: the skill_mentions contract runs the web client's
+# parser, and contracts-generated compares the capability table.
+# test/checks/ci/path_filters.py fails when a new directory is missing here.
 when:
   - event: ['push', 'pull_request']
     branch: ['main']
+    paths:
+      - '*'
+      - '.tangled/workflows/tests.yml'
+      - 'apps/**'
+      - 'cli/**'
+      - 'docs/**'
+      - 'e2e/**'
+      - 'extensions/**'
+      - 'native/**'
+      - 'nix/**'
+      - 'packages/**'
+      - 'perf/**'
+      - 'python/**'
+      - 'release/**'
+      - 'scripts/**'
+      - 'test/**'
+      - 'tools/**'
+      - 'vendor/**'
+      - 'robot-docs/extensions.md'
+      - 'web/scripts/skill-mentions-check.mjs'
+      - 'web/src/lib/chat/skill-mentions.ts'
   - event: ['manual']
 
 engine: microvm

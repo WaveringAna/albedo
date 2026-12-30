@@ -19,7 +19,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-hygiene=(format docs-links deslop python-type-lint python-dead-code python-complexity uv-lock gomod2nix-lock gleam-lint go-lint go-deadcode)
+hygiene=(format docs-links ci-paths deslop python-type-lint python-dead-code python-complexity uv-lock gomod2nix-lock gleam-lint go-lint go-deadcode)
 compliance=(python-types python-layers property-wrappers marmot packages model-tools api-generated web-generated contracts-generated)
 
 # One function per check, named check_<name with - as _>. `--list` prints the body.
@@ -37,6 +37,9 @@ check_deslop() {
 }
 check_docs_links() {
   python3 test/checks/docs_drift.py
+}
+check_ci_paths() {
+  python3 test/checks/ci/path_filters.py
 }
 check_python_type_lint() {
   python3 test/checks/lint_types.py

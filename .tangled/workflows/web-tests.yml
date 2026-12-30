@@ -1,0 +1,46 @@
+# The web client's checks (`./test.sh web web-check`, and the generated-file and
+# property-wrapper checks), when web/, desktop/ or something they read changes.
+# tests.yml runs every other unit suite.
+when:
+  - event: ['push', 'pull_request']
+    branch: ['main']
+    paths:
+      - '.tangled/workflows/web-tests.yml'
+      - 'apps/albedo/test/fixtures/**'
+      - 'cli/tools/apigen/**'
+      - 'desktop/**'
+      - 'docs/openapi.yaml'
+      - 'flake.lock'
+      - 'flake.nix'
+      - 'nix/**'
+      - 'scripts/**'
+      - 'test.sh'
+      - 'test/**'
+      - 'web/**'
+  - event: ['manual']
+
+engine: microvm
+image: nixos-large
+
+environment:
+  NIX_CONFIG: |
+    experimental-features = nix-command flakes
+    accept-flake-config = true
+    extra-substituters = https://albedo.cachix.org?priority=30 https://tg.cachix.org?priority=30 https://cache.nixos.org
+    extra-trusted-public-keys = cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY= albedo.cachix.org-1:IS9j0mxv++EvWfedcgFRTQFBUBL+H/ahWy0LzK67qJ0= tg.cachix.org-1:e2ux5xNOJcVN2s4iA0+Q1Ptc50scVTx63EDRr8S6B+Q=
+  # Outside the checkout so treefmt and gleam never walk it.
+  npm_config_cache: '/workspace/.cache/npm'
+
+cache:
+  - key: npm
+    hash: [web/package-lock.json, flake.lock]
+    fallback: true
+    when: always
+    paths: [/workspace/.cache/npm]
+
+steps:
+  - name: generated files and property wrappers
+    command:
+      nix develop .#ci-web -c test/quick.sh property-wrappers web-generated
+  - name: web client suites
+    command: nix develop .#ci-web -c ./test.sh --full web web-check

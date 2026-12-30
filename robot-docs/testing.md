@@ -40,7 +40,7 @@ For changes to Nix files, dependency manifests or locks, shipments or packaged
 assets, also run the [Nix workflow](../.tangled/workflows/nix.yml) checks before
 committing. Run
 `nix flake check --all-systems --no-build --option allow-import-from-derivation false`,
-[`python3 test/checks/nix_cross_tools.py`](../test/checks/nix_cross_tools.py),
+[`python3 test/checks/ci/nix_cross_tools.py`](../test/checks/ci/nix_cross_tools.py),
 `nix-instantiate default.nix -A default --option allow-import-from-derivation false`,
 `nix flake check -L` and `nix build` for the affected packages.
 
@@ -432,8 +432,9 @@ scenarios [e2e/e2e_select.py](../e2e/e2e_select.py) picks. `--full` runs every
 suite and scenario. Under `--full`, the web check and the two end-to-end suites
 run one at a time after the others.
 
-`./test.sh` also takes two groups of suites: `units`, every suite but the
-end-to-end ones, and `e2e`, the Go and Python end-to-end suites.
+`./test.sh` also takes two groups of suites: `units`, every suite but the web
+client's and the end-to-end ones, and `e2e`, the Go and Python end-to-end
+suites. The web client's suites are `web` and `web-check`.
 
 Use the gate's prebuilt daemon and CLI. Never start an end-to-end suite from
 inside `gleam test`, which holds the build lock needed to create the snapshot.
@@ -441,7 +442,7 @@ Pass `-count=1` when running Go end-to-end tests directly to prevent cached
 results. Keep live-provider, PTY and benchmark experiments in
 [test/manual](../test/manual/README.md).
 
-CI splits this work across three workflows that run side by side on pushes and
+CI splits this work across four workflows that run side by side on pushes and
 pull requests. Spindle cannot order workflows or pass files between them, and
 keeps each workflow file's caches apart, so each workflow runs its steps one
 after the other on one VM and reuses its own compiled artefacts from earlier
@@ -451,7 +452,24 @@ runs:
   Conventional Commits, then runs `test/quick.sh hygiene`.
 - [tests.yml](../.tangled/workflows/tests.yml) runs `test/quick.sh compliance`,
   then `./test.sh --full units`.
+- [web-tests.yml](../.tangled/workflows/web-tests.yml) runs the
+  `property-wrappers` and `web-generated` checks, then
+  `./test.sh --full web web-check`.
 - [e2e.yml](../.tangled/workflows/e2e.yml) runs `./test.sh --full e2e`.
+
+All but `checks.yml` start only when a changed file matches their `paths`.
+Spindle compares the whole push, or the pull request with its base, before it
+starts a VM, and starts every workflow when it cannot tell what changed. A push
+that changes only `web/`, `desktop/`, `site/` or this wiki therefore skips
+`tests.yml`, `e2e.yml` and the [replay gate](../.tangled/workflows/perf.yml).
+
+`paths` can only include, so `tests.yml` and `e2e.yml` list every other
+top-level directory. The [`ci-paths` check](../test/checks/ci/path_filters.py)
+fails when one is missing. When a unit or end-to-end test starts to read a file
+under a skipped directory, add that file to the workflow's `paths`. When a web
+test starts to read a file outside `web/`, add it to `web-tests.yml`. Prefer
+`paths` to [test/ci-paths-changed.sh](../test/ci-paths-changed.sh), which runs
+inside the VM and sees only the last commit of a push.
 
 The workflows omit `runs_on` so Spindle can use any available executor that
 supports the requested image. The end-to-end gate chooses its lane count from
@@ -468,7 +486,7 @@ This accepts [flake.nix](../flake.nix) settings on pull requests as well as
 pushes, without changing local Nix settings. The workflows give
 `https://albedo.cachix.org` and `https://tg.cachix.org` priority for downloads.
 Each workflow enters only the Nix shell it needs (`ci-checks`, `ci-tests`,
-`ci-e2e`, `ci-perf`, `ci-perf-web`, or targeted `nix shell` tools for `docs` and
+`ci-e2e`, `ci-perf`, `ci-web`, or targeted `nix shell` tools for `docs` and
 commit checks) rather than the full developer shell. On pushes to `main`, the
 [Nix workflow](../.tangled/workflows/nix.yml) uploads the package outputs,
 `albedo-marmot`, `workspace-hex`, and the CI shell closures only to the `albedo`

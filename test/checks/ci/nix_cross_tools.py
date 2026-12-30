@@ -11,7 +11,7 @@ This reads the derivations behind every package and development shell of each
 supported system. It evaluates the flake and builds nothing, so one machine
 checks them all and the result does not depend on what is cached.
 
-Usage: test/checks/nix_cross_tools.py [flake]
+Usage: test/checks/ci/nix_cross_tools.py [flake]
 """
 
 import json
@@ -22,11 +22,11 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import subproc
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 OUTPUTS = ("packages", "devShells")
 # Store names of toolchains that carry a target triple, such as
 # x86_64-unknown-linux-musl-gcc-16.2.0.drv. nixpkgs adds the triple only when a

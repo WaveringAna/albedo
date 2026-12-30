@@ -277,8 +277,9 @@ _: {
           shellHook = runtimeShellHook;
         });
 
-      # Minimal CI shell for perf-web.yml (browser performance budgets).
-      ci-perf-web = pkgs.mkShell (commonRuntimeEnv
+      # Minimal CI shell for web-tests.yml (the web client's suites) and
+      # perf-web.yml (browser performance budgets).
+      ci-web = pkgs.mkShell (commonRuntimeEnv
         // {
           PLAYWRIGHT_MODULE = "${pkgs.playwright-driver}";
           ALBEDO_APIGEN_BIN = "${config.packages.albedo-apigen}/bin/albedo-apigen";

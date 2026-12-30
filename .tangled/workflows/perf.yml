@@ -2,6 +2,22 @@
 when:
   - event: ['push']
     branch: ['main']
+    paths:
+      - '.tangled/workflows/perf.yml'
+      - 'apps/albedo/gleam.toml'
+      - 'apps/albedo/manifest.toml'
+      - 'apps/albedo/priv/**'
+      - 'apps/albedo/src/**'
+      - 'cli/cmd/**'
+      - 'cli/go.mod'
+      - 'cli/go.sum'
+      - 'cli/internal/**'
+      - 'extensions/**'
+      - 'flake.lock'
+      - 'packages/**'
+      - 'perf/**'
+      - 'python/**'
+      - 'vendor/**'
   - event: ['manual']
 
 engine: microvm
@@ -44,13 +60,6 @@ cache:
 
 steps:
   - name: replay performance gate and report
-    command: |
-      if ! test/ci-paths-changed.sh \
-        apps/albedo/src/ apps/albedo/priv/ apps/albedo/gleam.toml apps/albedo/manifest.toml \
-        packages/ extensions/ python/ vendor/ \
-        cli/cmd/ cli/internal/ cli/go.mod cli/go.sum \
-        perf/ flake.lock .tangled/workflows/perf.yml; then
-        echo "no runtime, CLI, or perf changes; skipping replay gate"
-        exit 0
-      fi
-      nix develop .#ci-perf -c sh -c 'scripts/codegen.sh --gleam --go && python3 perf/report/ci.py'
+    command:
+      nix develop .#ci-perf -c sh -c 'scripts/codegen.sh --gleam --go && python3
+      perf/report/ci.py'

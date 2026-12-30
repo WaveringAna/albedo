@@ -2,9 +2,31 @@
 # Python suite, one after the other on one VM from one daemon snapshot. The local
 # ./test.sh runs only the e2e areas a change touches. tests.yml runs the unit
 # suites.
+#
+# `paths` names everything but web/, desktop/ and the prose, which no scenario
+# reads. test/checks/ci/path_filters.py fails when a new directory is missing
+# here.
 when:
   - event: ['push', 'pull_request']
     branch: ['main']
+    paths:
+      - '*'
+      - '.tangled/workflows/e2e.yml'
+      - 'apps/**'
+      - 'cli/**'
+      - 'docs/**'
+      - 'e2e/**'
+      - 'extensions/**'
+      - 'native/**'
+      - 'nix/**'
+      - 'packages/**'
+      - 'perf/**'
+      - 'python/**'
+      - 'release/**'
+      - 'scripts/**'
+      - 'test/**'
+      - 'tools/**'
+      - 'vendor/**'
   - event: ['manual']
 
 engine: microvm
