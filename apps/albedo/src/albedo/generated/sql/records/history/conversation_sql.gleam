@@ -30,7 +30,7 @@ pub fn acknowledge_shells(
   session session: String,
 ) -> Result(List(AcknowledgeShellsRow), String) {
   albedo_sqlite.rows(
-    "SELECT c.id,t.payload FROM shell_commands c JOIN transcript t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
+    "SELECT c.id,CAST(t.body AS BLOB) AS payload FROM shell_commands c JOIN transcript_contents t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -826,7 +826,7 @@ pub fn install_transcript_tracking(
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/records/history/conversation/sql/install_transcript_tracking.sql",
-      "CREATE TABLE IF NOT EXISTS transcript_links(since INTEGER NOT NULL);\nINSERT INTO transcript_links(since)\nSELECT (SELECT COALESCE(MAX(seq),0) FROM transcript)\nWHERE NOT EXISTS (SELECT 1 FROM transcript_links);\nCREATE INDEX IF NOT EXISTS transcript_unsent ON transcript(session,seq) WHERE first_sent_by IS NULL;\nUPDATE sessions SET transcript_count=(SELECT COUNT(*) FROM transcript WHERE session=sessions.id)\nWHERE transcript_count IS NULL;\nCREATE TRIGGER IF NOT EXISTS transcript_summary_insert AFTER INSERT ON transcript BEGIN UPDATE sessions SET transcript_count=COALESCE(transcript_count,0)+1 WHERE id=NEW.session; END; CREATE TRIGGER IF NOT EXISTS transcript_summary_delete AFTER DELETE ON transcript BEGIN UPDATE sessions SET transcript_count=transcript_count-1 WHERE id=OLD.session; END;\nDROP INDEX IF EXISTS transcript_calls_pending;\nDROP INDEX IF EXISTS transcript_summary_pending;\nCREATE INDEX IF NOT EXISTS transcript_entries_pending ON transcript(seq) WHERE calls_indexed=0 OR summary_indexed=0;\nCREATE TABLE IF NOT EXISTS transcript_rewrites(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, seq INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS transcript_rewrites_position ON transcript_rewrites(session, seq);\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_delete AFTER DELETE ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_insert AFTER INSERT ON transcript WHEN EXISTS(SELECT 1 FROM transcript WHERE session=NEW.session AND seq>NEW.seq) BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrites_forget AFTER DELETE ON sessions BEGIN DELETE FROM transcript_rewrites WHERE session=OLD.id; END;",
+      "CREATE TABLE IF NOT EXISTS transcript_links(since INTEGER NOT NULL);\nINSERT INTO transcript_links(since)\nSELECT (SELECT COALESCE(MAX(seq),0) FROM transcript)\nWHERE NOT EXISTS (SELECT 1 FROM transcript_links);\nCREATE INDEX IF NOT EXISTS transcript_unsent ON transcript(session,seq) WHERE first_sent_by IS NULL;\nUPDATE sessions SET transcript_count=(SELECT COUNT(*) FROM transcript WHERE session=sessions.id)\nWHERE transcript_count IS NULL;\nCREATE TRIGGER IF NOT EXISTS transcript_summary_insert AFTER INSERT ON transcript BEGIN UPDATE sessions SET transcript_count=COALESCE(transcript_count,0)+1 WHERE id=NEW.session; END; CREATE TRIGGER IF NOT EXISTS transcript_summary_delete AFTER DELETE ON transcript BEGIN UPDATE sessions SET transcript_count=transcript_count-1 WHERE id=OLD.session; END;\nDROP INDEX IF EXISTS transcript_calls_pending;\nDROP INDEX IF EXISTS transcript_summary_pending;\nCREATE INDEX IF NOT EXISTS transcript_entries_pending ON transcript(seq) WHERE calls_indexed=0 OR summary_indexed=0;\nCREATE TABLE IF NOT EXISTS transcript_rewrites(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, seq INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS transcript_rewrites_position ON transcript_rewrites(session, seq);\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript\nWHEN OLD.payload_id IS NOT NULL OR NEW.payload_id IS NULL BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_delete AFTER DELETE ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_insert AFTER INSERT ON transcript WHEN EXISTS(SELECT 1 FROM transcript WHERE session=NEW.session AND seq>NEW.seq) BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrites_forget AFTER DELETE ON sessions BEGIN DELETE FROM transcript_rewrites WHERE session=OLD.id; END;",
     ),
     on: db,
   )
@@ -969,7 +969,7 @@ pub fn pending_entry_index(
   limit limit: Int,
 ) -> Result(List(PendingEntryIndexRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq, session, payload, calls_indexed, row_kind FROM transcript WHERE calls_indexed=0 OR summary_indexed=0 ORDER BY seq LIMIT @limit",
+    "SELECT seq, session, CAST(body AS BLOB) AS payload, calls_indexed, row_kind FROM transcript_contents WHERE calls_indexed=0 OR summary_indexed=0 ORDER BY seq LIMIT @limit",
     on: db,
     with: [sqlight.int(limit)],
     expecting: {
@@ -1004,7 +1004,7 @@ pub fn pending_shell_receipts(
   session session: String,
 ) -> Result(List(PendingShellReceiptsRow), String) {
   albedo_sqlite.rows(
-    "SELECT t.payload,t.timestamp,t.stamped FROM shell_commands c JOIN transcript t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
+    "SELECT CAST(t.body AS BLOB) AS payload,t.timestamp,t.stamped FROM shell_commands c JOIN transcript_contents t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -1298,7 +1298,7 @@ pub fn recovery_title_entries(
   session session: String,
 ) -> Result(List(RecoveryTitleEntriesRow), String) {
   albedo_sqlite.rows(
-    "SELECT payload, row_kind FROM transcript WHERE session=@session ORDER BY seq",
+    "SELECT CAST(body AS BLOB) AS payload, row_kind FROM transcript_contents WHERE session=@session ORDER BY seq",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -1378,7 +1378,7 @@ pub fn replace_moved_row(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload,raw_bytes=@raw_bytes,timestamp=@timestamp,provider=@provider,thought_ms=@thought_ms,row_class=@row_class,turn_id=@turn_id,calls_indexed=@calls_indexed,summary_indexed=@summary_indexed,phase=@phase,stamped=@stamped,row_kind=@row_kind WHERE session=@session AND seq=@seq",
+    "UPDATE transcript SET payload_id=NULL,payload=@payload,raw_bytes=@raw_bytes,timestamp=@timestamp,provider=@provider,thought_ms=@thought_ms,row_class=@row_class,turn_id=@turn_id,calls_indexed=@calls_indexed,summary_indexed=@summary_indexed,phase=@phase,stamped=@stamped,row_kind=@row_kind WHERE session=@session AND seq=@seq",
     on: db,
     with: [
       sqlight.blob(payload),
@@ -1468,7 +1468,7 @@ pub fn scan_after(
   page_size page_size: Int,
 ) -> Result(List(ScanRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,turn_id FROM transcript WHERE session=@session AND seq>@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq ASC LIMIT @page_size",
+    "SELECT seq,CAST(body AS BLOB) AS payload,turn_id FROM transcript_contents WHERE session=@session AND seq>@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq ASC LIMIT @page_size",
     on: db,
     with: [sqlight.text(session), sqlight.int(boundary), sqlight.int(page_size)],
     expecting: scan_row_decoder(),
@@ -1483,7 +1483,7 @@ pub fn scan_before(
   page_size page_size: Int,
 ) -> Result(List(ScanRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,turn_id FROM transcript WHERE session=@session AND seq<@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq DESC LIMIT @page_size",
+    "SELECT seq,CAST(body AS BLOB) AS payload,turn_id FROM transcript_contents WHERE session=@session AND seq<@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq DESC LIMIT @page_size",
     on: db,
     with: [sqlight.text(session), sqlight.int(boundary), sqlight.int(page_size)],
     expecting: scan_row_decoder(),
@@ -1664,7 +1664,7 @@ pub fn settle_since_in(
   seq seq: Int,
 ) -> Result(List(SettleSinceInRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,row_class FROM transcript WHERE session=? AND seq>=? ORDER BY seq",
+    "SELECT seq,CAST(body AS BLOB) AS payload,row_class FROM transcript_contents WHERE session=@session AND seq>=@seq ORDER BY seq",
     on: db,
     with: [sqlight.text(session), sqlight.int(seq)],
     expecting: {
@@ -1714,7 +1714,7 @@ pub fn tool_result_associations(
   max_inline_bytes max_inline_bytes: Int,
 ) -> Result(List(ToolResultAssociationsRow), String) {
   albedo_sqlite.rows(
-    "SELECT CAST(wanted.position AS INTEGER) AS result_position, c.call_id, c.name, c.seq AS call_position, c.arguments_bytes, c.call_index, body.payload AS payload, r.progress_call_id AS progress_call_id, r.tool_title AS tool_title, COALESCE(r.tool_failed,0) AS failed, t.timestamp AS started_at FROM ( SELECT json_extract(value,'$[0]') AS position, json_extract(value,'$[1]') AS call_id FROM json_each(@wanted) ) wanted LEFT JOIN transcript r ON r.seq=wanted.position JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position) JOIN transcript t ON t.seq=c.seq LEFT JOIN transcript body ON body.seq=t.seq AND COALESCE(t.raw_bytes,length(t.payload))<=@max_inline_bytes ORDER BY wanted.position",
+    "SELECT CAST(wanted.position AS INTEGER) AS result_position, c.call_id, c.name, c.seq AS call_position, c.arguments_bytes, c.call_index, CAST(body.body AS BLOB) AS payload, r.progress_call_id AS progress_call_id, r.tool_title AS tool_title, COALESCE(r.tool_failed,0) AS failed, t.timestamp AS started_at FROM ( SELECT json_extract(value,'$[0]') AS position, json_extract(value,'$[1]') AS call_id FROM json_each(@wanted) ) wanted LEFT JOIN transcript r ON r.seq=wanted.position JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position) JOIN transcript t ON t.seq=c.seq LEFT JOIN transcript_contents body ON body.seq=t.seq AND COALESCE(t.raw_bytes,length(t.payload))<=@max_inline_bytes ORDER BY wanted.position",
     on: db,
     with: [
       sqlight.text(wanted),
@@ -1755,7 +1755,7 @@ pub fn track_rewritten_rows(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/records/history/conversation/sql/track_rewritten_rows.sql",
-      "CREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;",
+      "CREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript\nWHEN OLD.payload_id IS NOT NULL OR NEW.payload_id IS NULL BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;",
     ),
     on: db,
   )
@@ -1782,7 +1782,7 @@ pub fn unanswered_calls(
   limit limit: Int,
 ) -> Result(List(BitArray), String) {
   albedo_sqlite.rows(
-    "SELECT payload FROM transcript WHERE session=? AND turn_id=? ORDER BY seq DESC LIMIT @limit",
+    "SELECT CAST(body AS BLOB) AS payload FROM transcript_contents WHERE session=? AND turn_id=? ORDER BY seq DESC LIMIT @limit",
     on: db,
     with: [sqlight.text(session), sqlight.text(turn_id), sqlight.int(limit)],
     expecting: decode.field(0, decode.bit_array, decode.success),

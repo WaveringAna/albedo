@@ -4,6 +4,7 @@ import albedo/kernel/journal
 import albedo/kernel/migrations/cell_packing
 import albedo/kernel/protocol/cell_status
 import albedo/records/history/conversation
+import albedo/records/history/history
 import albedo/records/storage/migrations/transcript_payloads
 import albedo/records/storage/transcript/transcript_text
 import albedo/records/transfer/transfer_pair
@@ -16,7 +17,9 @@ import albedo_sdk/session_info
 import albedo_sdk/storage
 import albedo_sdk/transcript_codec
 import gleam/dynamic/decode
+import gleam/int
 import gleam/json
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import sqlight
@@ -131,8 +134,29 @@ pub fn compression_then_a_move_keeps_the_link_to_the_same_result_test() -> Nil {
   transfer_pair.session(source, "moved", "/source", [])
   transfer_pair.session(target, "existing", "/other", ["older"])
   let assert Ok(_) = transcript_text.install(source.ledger)
-  let output = string.repeat("the answer\n", 1000)
+  let output =
+    list.repeat(Nil, 300)
+    |> list.index_map(fn(_, i) { int.to_string(i) })
+    |> string.join(" answer ")
   let saved = result("moved/call", output)
+  let assert Ok(call) =
+    types.replay_from_json(
+      types.Responses,
+      json.object([
+        #("type", json.string("function_call")),
+        #("id", json.string("fc_1")),
+        #("call_id", json.string("call")),
+        #("name", json.string("python")),
+        #("arguments", json.string("{}")),
+      ]),
+    )
+  let assert Ok(_) =
+    conversation.commit(
+      source.ledger,
+      "moved",
+      [types.Replay(call)],
+      session_info.Idle,
+    )
   let assert Ok(_) =
     fixture.write(
       source.ledger,
@@ -150,6 +174,14 @@ pub fn compression_then_a_move_keeps_the_link_to_the_same_result_test() -> Nil {
   let assert Ok(_) = cell_packing.run(source.ledger)
   let assert Ok(_) = cell_packing.run(target.ledger)
   assert transcript_payloads.run(source.ledger) == Ok(1)
+  let assert Ok(_) = history.fork(source.ledger, [], "moved", "copy", 2)
+  let assert Ok([1]) =
+    fixture.read(
+      source.ledger,
+      "SELECT count(*) FROM cells c JOIN transcript t ON t.seq=c.output_seq WHERE t.payload_id IS NOT NULL AND c.output_copy IS NULL",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
   let _ = transfer_pair.activated(source, target, "moved")
   let assert Ok([1]) =
     fixture.read(
@@ -161,11 +193,10 @@ pub fn compression_then_a_move_keeps_the_link_to_the_same_result_test() -> Nil {
   let host = storage.host(target.ledger)
   let assert Ok(original) = journal.get(host, saved.id)
   assert original.outcome == Some(Ok(saved))
-  let assert Ok(_) =
-    fixture.write(
-      target.ledger,
-      "DELETE FROM transcript WHERE session='moved'",
-      [],
-    )
+  let remove_result =
+    "DELETE FROM transcript WHERE seq IN (SELECT output_seq FROM cells)"
+  let assert Ok(_) = fixture.write(target.ledger, remove_result, [])
   assert journal.get(host, saved.id) == Ok(original)
+  let assert Ok(_) = fixture.write(source.ledger, remove_result, [])
+  assert journal.get(storage.host(source.ledger), saved.id) == Ok(original)
 }

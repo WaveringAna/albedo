@@ -6,6 +6,7 @@ import albedo_bytes
 import albedo_bytes/packed as compressed
 import albedo_bytes/term_codec
 import albedo_model as types
+import albedo_process/pinned
 import albedo_protect
 import albedo_sdk/image_codec
 import albedo_sdk/transcript
@@ -93,13 +94,27 @@ pub type Stored {
   Stored(payload: BitArray, raw_bytes: Option(Int))
 }
 
+/// Keep the digested dictionary for the lifetime of this VM. Bump the key
+/// with the dictionary version, never when a session opens or closes.
+fn dictionary() -> compressed.Dictionary {
+  let saved = pinned.new("albedo_sdk/transcript_codec")
+  case pinned.get(saved, "d1") {
+    Ok(value) -> value
+    Error(Nil) -> {
+      let value = compressed.dictionary()
+      pinned.put(saved, "d1", value)
+      value
+    }
+  }
+}
+
 /// The columns that save a packed row. Queries find images by scanning
 /// payloads for their tags, so a row that holds a tag stays uncompressed, and
 /// so does a row whose frame would hold one by chance.
 pub fn store(row: BitArray) -> Stored {
   let plain = Stored(row, None)
   use <- bool.guard(when: image_codec.tagged(row), return: plain)
-  case compressed.compress(row) {
+  case compressed.compress_transcript(dictionary(), row) {
     None -> plain
     Some(frame) ->
       case image_codec.tagged(frame) {
@@ -112,7 +127,8 @@ pub fn store(row: BitArray) -> Stored {
 /// The packed row a `payload` column holds. A damaged frame is an error.
 pub fn stored_row(payload: BitArray) -> Result(BitArray, Nil) {
   case payload {
-    <<0xFD2FB528:32-little, _:bytes>> -> compressed.decompress(payload)
+    <<0xFD2FB528:32-little, _:bytes>> | <<0xD1, _:bytes>> ->
+      compressed.decompress_transcript(dictionary(), payload)
     _ -> Ok(payload)
   }
 }

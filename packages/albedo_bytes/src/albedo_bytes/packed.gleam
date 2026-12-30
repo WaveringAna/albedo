@@ -3,8 +3,13 @@
 //// A packed value is one zstd frame that declares its decoded size and ends
 //// with a checksum. Reading refuses every other frame, so a damaged row is an
 //// error instead of different content.
+////
+//// A transcript row may instead be a frame that needs the transcript
+//// dictionary. It is stored as `transcript_version` and the frame without its
+//// magic number, so neither format reads as the other.
 
 import albedo_bytes
+import albedo_bytes/packed/transcript_dictionary
 import albedo_bytes/term_codec
 import albedo_protect
 import gleam/bit_array
@@ -30,6 +35,23 @@ const window_log = 19
 
 const maximum_window = 524_288
 
+/// The first four bytes of every zstd frame.
+const magic = 0xFD2FB528
+
+/// The first byte of a frame written with the transcript dictionary. A plain
+/// frame starts with 0x28 and an uncompressed row with 0x83.
+const transcript_version = 0xD1
+
+/// A smaller transcript row is too short to save `minimum_saving`.
+const minimum_transcript_bytes = 64
+
+/// A larger transcript row skips the dictionary, which would save it under a
+/// hundred bytes and take another pass.
+const maximum_dictionary_bytes = 131_072
+
+/// Compressing a transcript row must save this much to repay decoding it.
+const minimum_saving = 16
+
 /// `bytes` as one frame, or `None` when they should be stored as they are:
 /// under 512 bytes, over 64 MiB, or no smaller once compressed.
 pub fn compress(bytes: BitArray) -> Option(BitArray) {
@@ -40,25 +62,88 @@ pub fn compress(bytes: BitArray) -> Option(BitArray) {
       || bit_array.bit_size(bytes) % 8 != 0,
     return: None,
   )
-  let frame =
-    bytes
-    |> bytes_tree.from_bit_array
-    |> zstd_compress(compress_options())
-    |> bytes_tree.to_bit_array
+  let frame = zstd_frame(bytes, compress_options())
   case bit_array.byte_size(frame) < size {
     True -> Some(frame)
     False -> None
   }
 }
 
-/// The bytes `compress` packed into `frame`. Truncated or damaged input,
-/// trailing bytes, and a frame without a checksum or past the size and window
-/// bounds are errors.
+/// Prepared once for repeated transcript reads and writes. Neither context
+/// is shared: these options hold immutable zstd dictionaries only.
+pub opaque type Dictionary {
+  Dictionary(compress: Dict(Atom, Dynamic), decompress: Dict(Atom, Dynamic))
+}
+
+pub fn dictionary() -> Dictionary {
+  let bytes = transcript_dictionary.bytes()
+  Dictionary(
+    with_dictionary(Compress, bytes, compress_options()),
+    with_dictionary(Decompress, bytes, dict.new()),
+  )
+}
+
+/// The packed transcript row `row` in its smallest form: the frame `compress`
+/// gives, a frame that needs the transcript dictionary, or `None` when neither
+/// saves 16 bytes. Rows under 512 bytes are tried too. `decompress_transcript` reads both
+/// frames.
+pub fn compress_transcript(
+  dictionary: Dictionary,
+  row: BitArray,
+) -> Option(BitArray) {
+  let size = bit_array.byte_size(row)
+  let frames = case
+    size >= minimum_transcript_bytes
+    && size <= maximum_dictionary_bytes
+    && bit_array.bit_size(row) % 8 == 0
+  {
+    True -> [dictionary_frame(dictionary, row), compress(row)]
+    False -> [compress(row)]
+  }
+  use smallest, frame <- list.fold(option.values(frames), None)
+  let limit = case smallest {
+    Some(smallest) -> bit_array.byte_size(smallest) - 1
+    None -> size - minimum_saving
+  }
+  case bit_array.byte_size(frame) <= limit {
+    True -> Some(frame)
+    False -> smallest
+  }
+}
+
+fn dictionary_frame(dictionary: Dictionary, row: BitArray) -> Option(BitArray) {
+  case zstd_frame(row, dictionary.compress) {
+    <<_:32, frame:bytes>> -> Some(<<transcript_version, frame:bits>>)
+    _ -> None
+  }
+}
+
+/// The bytes `compress` packed into `frame`.
+/// Truncated or damaged input, trailing bytes, and a frame without a checksum
+/// or past the size and window bounds are errors.
 pub fn decompress(frame: BitArray) -> Result(BitArray, Nil) {
+  read(frame, dict.new())
+}
+
+pub fn decompress_transcript(
+  dictionary: Dictionary,
+  frame: BitArray,
+) -> Result(BitArray, Nil) {
+  case frame {
+    <<version, rest:bytes>> if version == transcript_version ->
+      read(<<magic:32-little, rest:bits>>, dictionary.decompress)
+    _ -> read(frame, dict.new())
+  }
+}
+
+fn read(
+  frame: BitArray,
+  settings: Dict(Atom, Dynamic),
+) -> Result(BitArray, Nil) {
   use size <- result.try(declared_size(frame))
   // `zstd` reports a damaged frame by raising.
   albedo_protect.attempt(fn() {
-    use context <- result.try(zstd_context(Decompress))
+    use context <- result.try(zstd_context(Decompress, settings))
     albedo_protect.finally(fn() { collect(context, frame, size, [], 0) }, fn() {
       zstd_close(context)
     })
@@ -190,17 +275,46 @@ fn compress_options() -> Dict(Atom, Dynamic) {
   ])
 }
 
+fn with_dictionary(
+  mode: Mode,
+  bytes: BitArray,
+  settings: Dict(Atom, Dynamic),
+) -> Dict(Atom, Dynamic) {
+  let dictionary =
+    zstd_dictionary(mode, bytes, settings)
+    |> result.unwrap(dynamic.bit_array(bytes))
+  dict.insert(settings, atom.create("dictionary"), dictionary)
+}
+
+fn zstd_frame(bytes: BitArray, options: Dict(Atom, Dynamic)) -> BitArray {
+  bytes
+  |> bytes_tree.from_bit_array
+  |> zstd_compress(options)
+  |> bytes_tree.to_bit_array
+}
+
 type Mode {
+  Compress
   Decompress
 }
 
 type Context
 
+@external(erlang, "zstd", "dict")
+fn zstd_dictionary(
+  mode: Mode,
+  bytes: BitArray,
+  options: Dict(Atom, Dynamic),
+) -> Result(Dynamic, Nil)
+
 @external(erlang, "zstd", "compress")
 fn zstd_compress(data: BytesTree, options: Dict(Atom, Dynamic)) -> BytesTree
 
 @external(erlang, "zstd", "context")
-fn zstd_context(mode: Mode) -> Result(Context, Nil)
+fn zstd_context(
+  mode: Mode,
+  options: Dict(Atom, Dynamic),
+) -> Result(Context, Nil)
 
 @external(erlang, "zstd", "stream")
 fn zstd_stream(context: Context, data: BitArray) -> Dynamic

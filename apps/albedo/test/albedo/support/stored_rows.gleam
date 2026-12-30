@@ -14,7 +14,7 @@ pub fn compressed(ledger: store.Store) -> List(Int) {
   let assert Ok(rows) =
     store_fixture.read(
       ledger,
-      "SELECT seq,payload,raw_bytes FROM transcript ORDER BY seq",
+      "SELECT seq,body,raw_bytes FROM transcript_contents ORDER BY seq",
       [],
       {
         use seq <- decode.field(0, decode.int)

@@ -111,6 +111,7 @@ fn encoded_inputs(
   inputs: List(Input),
   call_id: fn(String) -> String,
 ) -> Result(List(Json), Error) {
+  let inputs = replay.sendable(inputs)
   let reasoning = echoes_reasoning(protocol, inputs)
   encode_inputs(protocol, reasoning, call_id, inputs, [])
 }

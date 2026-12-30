@@ -1,5 +1,6 @@
+-- albedo: columns seq:INTEGER, payload:BLOB
 -- albedo: binds limit:INTEGER, bytes:INTEGER
-SELECT seq, payload FROM transcript
+SELECT seq, CAST(body AS BLOB) AS payload! FROM transcript_contents
 WHERE seq IN (
   SELECT seq FROM (
     SELECT seq, size, SUM(size) OVER (ORDER BY seq DESC) AS through FROM (

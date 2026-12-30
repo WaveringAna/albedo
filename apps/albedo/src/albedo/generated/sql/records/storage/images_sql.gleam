@@ -294,7 +294,7 @@ pub fn restore_fit(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload,raw_bytes=@raw_bytes,row_class='user',row_kind=@row_kind WHERE seq=@seq",
+    "UPDATE transcript SET payload_id=NULL,payload=@payload,raw_bytes=@raw_bytes,row_class='user',row_kind=@row_kind WHERE seq=@seq",
     on: db,
     with: [
       sqlight.blob(payload),
@@ -401,7 +401,7 @@ pub fn write_transcript_payload(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload,raw_bytes=@raw_bytes WHERE seq=@seq",
+    "UPDATE transcript SET payload_id=NULL,payload=@payload,raw_bytes=@raw_bytes WHERE seq=@seq",
     on: db,
     with: [
       sqlight.blob(payload),

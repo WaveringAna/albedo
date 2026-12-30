@@ -560,6 +560,8 @@ fn copy_prefix(
   positions: List(Int),
   prefix: Prefix,
 ) -> Result(List(Int), String) {
+  use _ <- result.try(history_sql.pool_prefix(db:, source:, checkpoint:))
+  use _ <- result.try(history_sql.share_prefix(db:, source:, checkpoint:))
   // The branch has no rename notes. Copy the current provider spelling.
   use _ <- result.try(history_sql.copy_transcript(
     db:,

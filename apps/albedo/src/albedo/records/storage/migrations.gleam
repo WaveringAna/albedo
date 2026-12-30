@@ -34,7 +34,7 @@ type Step {
 /// a core step that was removed, or an extension migration, including one
 /// whose whole extension was removed. A home may record them, so their names
 /// stay known for good. This is the one list for every owner.
-pub const retired: List(String) = []
+pub const retired: List(String) = ["transcript_payloads"]
 
 /// Upgrade image storage, classify transcript rows and record their kinds,
 /// note which profiles wrote each session's rows, move session prompts to
@@ -72,8 +72,8 @@ fn steps() -> List(Step) {
     Step("effort_names", Breaking, rowless(effort_names.run)),
     // A new index, kept by triggers on the rows every build writes.
     Step("transcript_text", Additive, rowless(transcript_text.install)),
-    // A transcript payload can now be a zstd frame.
-    Step("transcript_payloads", Breaking, fn(ledger, _backup) {
+    // Rows can need a dictionary or share their stored bytes with a fork.
+    Step("transcript_sharing", Breaking, fn(ledger, _backup) {
       transcript_payloads.run(ledger)
     }),
     // A new table, filled, kept by triggers on the rows every build writes.

@@ -256,6 +256,21 @@ Perplexity's
 [Agent API wire](../extensions/perplexity/src/albedo_ext_perplexity/wire.gleam)
 also uses its own `instructions` field.
 
+## Encrypted reasoning
+
+After [seven days](sessions.md#encrypted-replay-expiry), the daemon can remove
+`encrypted_content` from a Responses `reasoning` item. It keeps values shorter
+than 128 bytes, including the proxy's response references. It does not strip
+`compaction` items, signed thinking blocks or other provider fields.
+
+The
+[Responses encoder](../packages/albedo_openai/src/albedo_openai/replay.gleam)
+omits items marked `albedo_expired` and drops the provider `id` on following
+messages and function calls until the next reasoning item or input boundary. It
+keeps `call_id` so results still pair with their calls. The stored summaries
+remain available for compaction. Expiry changes the request prefix and may cost
+a cache hit or a full history resend.
+
 ## Tool call replay
 
 A provider can stream tool-call arguments that are broken JSON or not a JSON

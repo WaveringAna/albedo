@@ -73,6 +73,7 @@ type Step {
   Workspace(source: String, destination: String)
   Rewrite(fn(BitArray) -> Result(BitArray, String))
   Reference(Probe)
+  LocalOnly
 }
 
 /// A prepared `SELECT 1` over a key, with the positions of its cells in a row.
@@ -150,7 +151,17 @@ pub fn export_redacted(
   use <- guard
   use table_id <- result.try(sqlite_identifier.parse(table.name))
   use columns <- result.try(columns(db, table.name))
-  let target = sqlite_identifier.sql(table_id)
+  // A pool id is meaningful only in the source database. Keep its column
+  // in the manifest so a target lacking the new codec refuses the move.
+  let pooled =
+    table.name == "transcript"
+    && list.any(columns, fn(column) {
+      sqlite_identifier.name(column) == "payload_id"
+    })
+  let target = case pooled {
+    True -> "transcript_contents"
+    False -> sqlite_identifier.sql(table_id)
+  }
   let column_entries =
     list.map(columns, fn(column) {
       let raw = sqlite_identifier.name(column)
@@ -162,7 +173,12 @@ pub fn export_redacted(
         False, True -> Disabled
         False, False -> Copied
       }
-      #(raw, sqlite_identifier.sql(column), cell)
+      let value = case pooled, raw {
+        True, "payload" -> "body"
+        True, "payload_id" -> codec_sql.no_reference
+        _, _ -> sqlite_identifier.sql(column)
+      }
+      #(raw, value, cell)
     })
   let #(scope, arguments) = scope(sessions, workspace, images)
   let sizes =
@@ -875,6 +891,10 @@ fn plan(
   use nulls <- result.map(set_null_references(db, name))
   list.map(columns, fn(column) {
     list.flatten([
+      case name == "transcript" && string.lowercase(column) == "payload_id" {
+        True -> [LocalOnly]
+        False -> []
+      },
       list.filter_map(changes.shifts, fn(shift) {
         case shift.0 == column {
           True -> Ok(Shift(shift.1))
@@ -929,6 +949,8 @@ fn change(
   cell: Cell,
 ) -> Result(Cell, String) {
   case step, cell {
+    LocalOnly, Null -> Ok(Null)
+    LocalOnly, _ -> Error("transfer contains a local transcript reference")
     Shift(_), Null -> Ok(Null)
     Shift(offset), Integer(value) -> shift_integer(offset, value)
     Shift(_), _ ->

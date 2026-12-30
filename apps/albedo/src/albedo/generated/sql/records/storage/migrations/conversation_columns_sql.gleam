@@ -1,6 +1,29 @@
+import albedo_sqlite
 import albedo_sqlite/marmot_script
 import albedo_sqlite/schema
 import sqlight
+
+/// Generated from src/albedo/records/storage/migrations/conversation_columns/sql/create_payload_pool.sql
+pub fn create_payload_pool(db db: sqlight.Connection) -> Result(Nil, String) {
+  albedo_sqlite.exec(
+    marmot_script.source(
+      "src/albedo/records/storage/migrations/conversation_columns/sql/create_payload_pool.sql",
+      "CREATE TABLE IF NOT EXISTS transcript_bodies(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);\nCREATE TABLE IF NOT EXISTS replay_expiry(\n  session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,\n  through INTEGER NOT NULL, pending_from INTEGER NOT NULL\n) WITHOUT ROWID;",
+    ),
+    on: db,
+  )
+}
+
+/// Generated from src/albedo/records/storage/migrations/conversation_columns/sql/install_payload_pool.sql
+pub fn install_payload_pool(db db: sqlight.Connection) -> Result(Nil, String) {
+  albedo_sqlite.exec(
+    marmot_script.source(
+      "src/albedo/records/storage/migrations/conversation_columns/sql/install_payload_pool.sql",
+      "CREATE INDEX IF NOT EXISTS transcript_body_refs ON transcript(payload_id) WHERE payload_id IS NOT NULL;\nCREATE VIEW IF NOT EXISTS transcript_contents AS\nSELECT t.*, CASE WHEN payload_id IS NULL THEN t.payload\n                 ELSE (SELECT payload FROM transcript_bodies WHERE id=t.payload_id)\n            END AS body\nFROM transcript t;\nCREATE TRIGGER IF NOT EXISTS transcript_body_delete AFTER DELETE ON transcript\nWHEN OLD.payload_id IS NOT NULL BEGIN\n  DELETE FROM transcript_bodies WHERE id=OLD.payload_id\n    AND NOT EXISTS(SELECT 1 FROM transcript WHERE payload_id=OLD.payload_id);\nEND;\nCREATE TRIGGER IF NOT EXISTS transcript_body_replace AFTER UPDATE OF payload_id ON transcript\nWHEN OLD.payload_id IS NOT NULL AND OLD.payload_id IS NOT NEW.payload_id BEGIN\n  DELETE FROM transcript_bodies WHERE id=OLD.payload_id\n    AND NOT EXISTS(SELECT 1 FROM transcript WHERE payload_id=OLD.payload_id);\nEND;",
+    ),
+    on: db,
+  )
+}
 
 /// Generated from src/albedo/records/storage/migrations/conversation_columns/sql/upgrade_provider_requests.sql
 pub fn upgrade_provider_requests(
@@ -246,6 +269,10 @@ pub fn upgrade_transcript(
         ),
         #("row_kind", "ALTER TABLE transcript ADD COLUMN row_kind TEXT;"),
         #("raw_bytes", "ALTER TABLE transcript ADD COLUMN raw_bytes INTEGER;"),
+        #(
+          "payload_id",
+          "ALTER TABLE transcript ADD COLUMN payload_id INTEGER REFERENCES transcript_bodies(id) CHECK(payload_id IS NULL OR payload=X'');",
+        ),
       ]),
     )
   schema.add_columns(on: db, table:, additions:)

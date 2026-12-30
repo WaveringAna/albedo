@@ -61,7 +61,7 @@ pub fn after(
   page_size page_size: Int,
 ) -> Result(List(RangeEntryRow), String) {
   albedo_sqlite.rows(
-    "SELECT t.seq,t.payload,t.timestamp,t.provider,t.thought_ms,t.phase,t.stamped,t.turn_id, s.operation_id AS input_id, s.payload AS display, row_kind, CASE WHEN EXISTS(SELECT 1 FROM session_personas p WHERE p.session=t.session) THEN (SELECT p.metadata FROM session_personas p WHERE p.session=t.session AND p.seq<=t.seq ORDER BY p.seq DESC LIMIT 1) ELSE (SELECT persona_metadata FROM sessions WHERE id=t.session) END AS speaker_metadata FROM transcript t LEFT JOIN submission_events s ON s.rowid=(SELECT e.rowid FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) WHERE t.session=@session AND t.seq<=@upper AND t.seq>@boundary ORDER BY t.seq ASC LIMIT @page_size",
+    "SELECT t.seq,CAST(t.body AS BLOB) AS payload,t.timestamp,t.provider,t.thought_ms,t.phase,t.stamped,t.turn_id, s.operation_id AS input_id, s.payload AS display, row_kind, CASE WHEN EXISTS(SELECT 1 FROM session_personas p WHERE p.session=t.session) THEN (SELECT p.metadata FROM session_personas p WHERE p.session=t.session AND p.seq<=t.seq ORDER BY p.seq DESC LIMIT 1) ELSE (SELECT persona_metadata FROM sessions WHERE id=t.session) END AS speaker_metadata FROM transcript_contents t LEFT JOIN submission_events s ON s.rowid=(SELECT e.rowid FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) WHERE t.session=@session AND t.seq<=@upper AND t.seq>@boundary ORDER BY t.seq ASC LIMIT @page_size",
     on: db,
     with: [
       sqlight.text(session),
@@ -82,7 +82,7 @@ pub fn before(
   page_size page_size: Int,
 ) -> Result(List(RangeEntryRow), String) {
   albedo_sqlite.rows(
-    "SELECT t.seq,t.payload,t.timestamp,t.provider,t.thought_ms,t.phase,t.stamped,t.turn_id, s.operation_id AS input_id, s.payload AS display, row_kind, CASE WHEN EXISTS(SELECT 1 FROM session_personas p WHERE p.session=t.session) THEN (SELECT p.metadata FROM session_personas p WHERE p.session=t.session AND p.seq<=t.seq ORDER BY p.seq DESC LIMIT 1) ELSE (SELECT persona_metadata FROM sessions WHERE id=t.session) END AS speaker_metadata FROM transcript t LEFT JOIN submission_events s ON s.rowid=(SELECT e.rowid FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) WHERE t.session=@session AND t.seq<=@upper AND t.seq<@boundary ORDER BY t.seq DESC LIMIT @page_size",
+    "SELECT t.seq,CAST(t.body AS BLOB) AS payload,t.timestamp,t.provider,t.thought_ms,t.phase,t.stamped,t.turn_id, s.operation_id AS input_id, s.payload AS display, row_kind, CASE WHEN EXISTS(SELECT 1 FROM session_personas p WHERE p.session=t.session) THEN (SELECT p.metadata FROM session_personas p WHERE p.session=t.session AND p.seq<=t.seq ORDER BY p.seq DESC LIMIT 1) ELSE (SELECT persona_metadata FROM sessions WHERE id=t.session) END AS speaker_metadata FROM transcript_contents t LEFT JOIN submission_events s ON s.rowid=(SELECT e.rowid FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) WHERE t.session=@session AND t.seq<=@upper AND t.seq<@boundary ORDER BY t.seq DESC LIMIT @page_size",
     on: db,
     with: [
       sqlight.text(session),

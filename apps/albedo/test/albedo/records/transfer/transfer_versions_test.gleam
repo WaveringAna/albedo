@@ -11,6 +11,7 @@
 //// declaration such a daemon had: its letters unfiled, its hooks' key in
 //// `secret` with no `secret_ref` column, and nothing redacted on export.
 
+import albedo/records/history/history
 import albedo/records/storage/inbox
 import albedo/records/transfer/transfer_pair.{type Daemon}
 import albedo/records/transfer/transfers
@@ -25,6 +26,7 @@ import albedo_sqlite
 import gleam/bit_array
 import gleam/crypto
 import gleam/dynamic/decode
+import gleam/int
 import gleam/list
 import gleam/string
 import sqlight
@@ -42,6 +44,35 @@ const delivery_columns = [
   "id", "hook", "name", "session", "body", "body_sha256", "event_key",
   "received_at", "delivered_at", "attempts", "last_error",
 ]
+
+pub fn a_fork_moves_without_the_local_pool_test() -> Nil {
+  let source = transfer_pair.start()
+  let target = transfer_pair.start()
+  let text =
+    list.repeat(Nil, 300)
+    |> list.index_map(fn(_, i) { int.to_string(i) })
+    |> string.join(" test ")
+  transfer_pair.session(source, "owner", "/source", [text])
+  let assert Ok(_) = history.fork(source.ledger, [], "owner", "copy", 1)
+  let assert Ok([2]) =
+    store_fixture.read(
+      source.ledger,
+      "SELECT count(payload_id) FROM transcript",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+  let _ = transfer_pair.activated(source, target, "copy")
+  let assert Ok([payload]) =
+    store_fixture.read(
+      target.ledger,
+      "SELECT payload FROM transcript WHERE payload_id IS NULL",
+      [],
+      decode.field(0, decode.bit_array, decode.success),
+    )
+  assert transfer_pair.user_text(payload) == text
+  transfer_pair.stop(source)
+  transfer_pair.stop(target)
+}
 
 const key = "the hook's signing key"
 

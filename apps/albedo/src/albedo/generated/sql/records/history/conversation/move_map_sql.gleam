@@ -174,7 +174,7 @@ pub fn rows_to_move(
   session session: String,
 ) -> Result(List(RowsToMoveRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,raw_bytes,timestamp,provider,thought_ms,row_class,turn_id,calls_indexed,summary_indexed,phase,stamped,row_kind FROM transcript WHERE session=@session AND seq IN (SELECT old_seq FROM transcript_move_map)",
+    "SELECT seq,CAST(body AS BLOB) AS payload,raw_bytes,timestamp,provider,thought_ms,row_class,turn_id,calls_indexed,summary_indexed,phase,stamped,row_kind FROM transcript_contents WHERE session=@session AND seq IN (SELECT old_seq FROM transcript_move_map)",
     on: db,
     with: [sqlight.text(session)],
     expecting: {

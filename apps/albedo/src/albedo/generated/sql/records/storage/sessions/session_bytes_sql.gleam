@@ -6,6 +6,7 @@ import sqlight
 /// Shared return type for queries in this directory:
 ///   src/albedo/records/storage/sessions/session_bytes/sql/packed_prompt_sizes.sql
 ///   src/albedo/records/storage/sessions/session_bytes/sql/prompt_sizes.sql
+///   src/albedo/records/storage/sessions/session_bytes/sql/shared_body_sizes.sql
 ///   src/albedo/records/storage/sessions/session_bytes/sql/trace_sizes.sql
 ///   src/albedo/records/storage/sessions/session_bytes/sql/transcript_sizes.sql
 pub type SessionSizeRow {
@@ -51,6 +52,18 @@ pub fn session_identities(
     on: db,
     with: [],
     expecting: decode.field(0, decode.string, decode.success),
+  )
+}
+
+/// Generated from src/albedo/records/storage/sessions/session_bytes/sql/shared_body_sizes.sql
+pub fn shared_body_sizes(
+  db db: sqlight.Connection,
+) -> Result(List(SessionSizeRow), String) {
+  albedo_sqlite.rows(
+    "SELECT t.session AS session, COALESCE(SUM(octet_length(b.payload)),0) AS bytes FROM transcript_bodies b JOIN transcript t ON t.seq=( SELECT MIN(seq) FROM transcript WHERE payload_id=b.id ) GROUP BY t.session",
+    on: db,
+    with: [],
+    expecting: session_size_row_decoder(),
   )
 }
 

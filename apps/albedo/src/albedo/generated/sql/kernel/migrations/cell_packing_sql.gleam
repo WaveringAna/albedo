@@ -19,7 +19,7 @@ pub fn install_links(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/kernel/migrations/cell_packing/sql/install_links.sql",
-      "CREATE INDEX IF NOT EXISTS cells_output ON cells(output_seq) WHERE output_seq IS NOT NULL;\nCREATE TRIGGER IF NOT EXISTS cells_keep_deleted_output BEFORE DELETE ON transcript\nBEGIN\n  UPDATE cells SET output_copy=OLD.payload, output_seq=NULL\n  WHERE output_seq=OLD.seq AND session=OLD.session;\nEND;\nCREATE TRIGGER IF NOT EXISTS cells_keep_replaced_output BEFORE UPDATE OF payload ON transcript\nWHEN OLD.payload IS NOT NEW.payload\nBEGIN\n  UPDATE cells SET output_copy=OLD.payload, output_seq=NULL\n  WHERE output_seq=OLD.seq AND session=OLD.session;\nEND;",
+      "CREATE INDEX IF NOT EXISTS cells_output ON cells(output_seq) WHERE output_seq IS NOT NULL;\nCREATE TRIGGER IF NOT EXISTS cells_keep_deleted_output BEFORE DELETE ON transcript\nBEGIN\n  UPDATE cells SET output_copy=(SELECT body FROM transcript_contents WHERE seq=OLD.seq),\n                   output_seq=NULL\n  WHERE output_seq=OLD.seq AND session=OLD.session;\nEND;\nCREATE TRIGGER IF NOT EXISTS cells_keep_replaced_output BEFORE UPDATE OF payload ON transcript\nWHEN NEW.payload_id IS NULL AND (OLD.payload_id IS NOT NULL OR OLD.payload IS NOT NEW.payload)\nBEGIN\n  UPDATE cells SET output_copy=(SELECT body FROM transcript_contents WHERE seq=OLD.seq),\n                   output_seq=NULL\n  WHERE output_seq=OLD.seq AND session=OLD.session;\nEND;",
     ),
     on: db,
   )
@@ -36,7 +36,7 @@ pub fn outputs(
   after after: Int,
 ) -> Result(List(OutputsRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq, session, payload FROM transcript WHERE seq IN ( SELECT seq FROM ( SELECT seq, size, SUM(size) OVER (ORDER BY seq) AS through FROM ( SELECT seq, COALESCE(raw_bytes,length(payload)) AS size FROM transcript WHERE seq>@after AND row_class='other' AND COALESCE(raw_bytes,length(payload))>=512 ORDER BY seq LIMIT 128 ) ) WHERE through - size < 2097152 ) ORDER BY seq",
+    "SELECT seq, session, CAST(body AS BLOB) AS payload FROM transcript_contents WHERE seq IN ( SELECT seq FROM ( SELECT seq, size, SUM(size) OVER (ORDER BY seq) AS through FROM ( SELECT seq, COALESCE(raw_bytes,length(payload)) AS size FROM transcript WHERE seq>@after AND row_class='other' AND COALESCE(raw_bytes,length(payload))>=512 ORDER BY seq LIMIT 128 ) ) WHERE through - size < 2097152 ) ORDER BY seq",
     on: db,
     with: [sqlight.int(after)],
     expecting: {

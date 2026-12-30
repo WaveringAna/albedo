@@ -3,7 +3,10 @@
 //// or truncated frame without complaint, so only these byte-level cases show
 //// that one whole, bounded, checksummed frame is required.
 
+import albedo_bytes/digest
 import albedo_bytes/packed
+import albedo_bytes/packed/transcript_dictionary
+import albedo_bytes/term_codec
 import albedo_property
 import gleam/bit_array
 import gleam/bytes_tree.{type BytesTree}
@@ -46,6 +49,24 @@ fn pack(bytes: BitArray) -> BitArray {
   frame
 }
 
+/// A transcript row as `transcript_codec.pack` writes one.
+fn cell_row(output: String) -> BitArray {
+  let id = "toolu_01Qw7ZrT3nVbKx9LmYcPdEfGh"
+  let text =
+    "{\"cell_id\":\"5f0c1d9ab7e24c638a1be07d4f92c6b3/"
+    <> id
+    <> "\",\"status\":\"ok\",\"duration\":0.021,\"output\":\""
+    <> output
+    <> "\",\"value\":\"\",\"truncated\":false}"
+  let none: List(Nil) = []
+  term_codec.encode(#(1, #(atom.create("tool_output"), id, text, none)))
+}
+
+fn pack_row(row: BitArray) -> BitArray {
+  let assert Some(frame) = packed.compress_transcript(packed.dictionary(), row)
+  frame
+}
+
 pub fn compressible_values_round_trip_at_every_size_class_test() -> Nil {
   // The sizes cross each width of the declared size, the window bound, and
   // the 128 KiB steps the decoder yields.
@@ -80,13 +101,23 @@ pub fn values_that_would_not_shrink_stay_as_they_are_test() -> Nil {
 }
 
 pub fn a_changed_byte_never_reads_as_other_content_test() -> Nil {
-  let bytes = sample()
-  let frame = pack(bytes)
+  let row = cell_row("a short result")
+  changed_bytes_are_errors(sample(), pack(sample()))
+  changed_bytes_are_errors(row, pack_row(row))
+}
+
+fn changed_bytes_are_errors(bytes: BitArray, frame: BitArray) -> Nil {
   int.range(from: 0, to: bit_array.byte_size(frame), with: Nil, run: fn(_, at) {
     let assert <<before:bytes-size(at), byte, after:bytes>> = frame
     list.each([0x01, 0x10, 0x80, 0xFF], fn(mask) {
       let changed = int.bitwise_exclusive_or(byte, mask)
-      case packed.decompress(<<before:bits, changed, after:bits>>) {
+      case
+        packed.decompress_transcript(packed.dictionary(), <<
+          before:bits,
+          changed,
+          after:bits,
+        >>)
+      {
         Error(Nil) -> Nil
         Ok(read) -> {
           assert read == bytes
@@ -98,22 +129,35 @@ pub fn a_changed_byte_never_reads_as_other_content_test() -> Nil {
 }
 
 pub fn a_cut_or_extended_frame_is_an_error_test() -> Nil {
-  let frame = pack(sample())
+  cut_or_extended_is_an_error(pack(sample()))
+  cut_or_extended_is_an_error(pack_row(cell_row("a short result")))
+}
+
+fn cut_or_extended_is_an_error(frame: BitArray) -> Nil {
   int.range(
     from: 0,
     to: bit_array.byte_size(frame),
     with: Nil,
     run: fn(_, size) {
       let assert Ok(cut) = bit_array.slice(frame, 0, size)
-      assert packed.decompress(cut) == Error(Nil)
+      assert packed.decompress_transcript(packed.dictionary(), cut)
+        == Error(Nil)
     },
   )
   let empty_frame = foreign_frame(<<>>, [checksummed()])
   let skippable_frame = <<0x184D2A50:32-little, 3:32-little, "abc">>
   list.each([<<0>>, frame, empty_frame, skippable_frame, <<1:1>>], fn(extra) {
-    assert packed.decompress(<<frame:bits, extra:bits>>) == Error(Nil)
+    assert packed.decompress_transcript(packed.dictionary(), <<
+        frame:bits,
+        extra:bits,
+      >>)
+      == Error(Nil)
   })
-  assert packed.decompress(<<skippable_frame:bits, frame:bits>>) == Error(Nil)
+  assert packed.decompress_transcript(packed.dictionary(), <<
+      skippable_frame:bits,
+      frame:bits,
+    >>)
+    == Error(Nil)
 }
 
 pub fn frames_outside_the_format_are_errors_test() -> Nil {
@@ -165,6 +209,90 @@ pub fn arbitrary_bytes_never_crash_the_reader_test() -> Nil {
     assert packed.decompress(bytes) == Error(Nil)
     let framed = <<0xFD2FB528:32-little, 0x64, bytes:bits>>
     assert packed.decompress(framed) == Error(Nil)
+    assert packed.decompress_transcript(packed.dictionary(), <<
+        0xD1,
+        0x24,
+        bytes:bits,
+      >>)
+      == Error(Nil)
+  })
+}
+
+/// Saved rows read back only while these bytes stay as they are.
+pub fn the_transcript_dictionary_never_changes_test() -> Nil {
+  assert digest.hex(digest.sha256(transcript_dictionary.bytes()))
+    == "1037bd199876900ee66f7fb64693c75e82fe83bfe30799b3c6ff5f86c320f63f"
+}
+
+pub fn a_transcript_row_takes_its_smallest_form_test() -> Nil {
+  let short = cell_row("a short result")
+  assert packed.compress(short) == None
+  let assert <<0xD1, _:bytes>> = pack_row(short)
+
+  let lines = string.repeat("a line of output, ", 8000)
+  let gen =
+    qcheck.tuple2(
+      qcheck.from_generators(qcheck.bounded_int(0, 700), [
+        qcheck.bounded_int(700, 20_000),
+        // Around the largest row that is tried with the dictionary.
+        qcheck.bounded_int(130_700, 131_100),
+      ]),
+      qcheck.string(),
+    )
+  albedo_property.run(100, gen, fn(item) {
+    let #(size, seed) = item
+    let row = cell_row(seed <> string.slice(lines, size % 40, size))
+    let kept = case packed.compress_transcript(packed.dictionary(), row) {
+      None -> row
+      Some(frame) -> {
+        assert packed.decompress_transcript(packed.dictionary(), frame)
+          == Ok(row)
+        assert bit_array.byte_size(frame) + 16 <= bit_array.byte_size(row)
+        frame
+      }
+    }
+    case packed.compress(row) {
+      Some(plain) -> {
+        assert bit_array.byte_size(kept) <= bit_array.byte_size(plain)
+        assert packed.decompress(plain) == Ok(row)
+      }
+      None -> Nil
+    }
+  })
+}
+
+pub fn a_transcript_row_that_saves_little_stays_as_it_is_test() -> Nil {
+  assert packed.compress_transcript(packed.dictionary(), <<>>) == None
+  assert packed.compress_transcript(
+      packed.dictionary(),
+      term_codec.encode("short"),
+    )
+    == None
+  list.each([64, 511, 512, 4096, 131_072, 131_073], fn(size) {
+    let bytes = crypto.strong_random_bytes(size)
+    assert packed.compress_transcript(packed.dictionary(), bytes) == None
+  })
+  assert packed.compress_transcript(packed.dictionary(), <<
+      cell_row(""):bits,
+      1:1,
+    >>)
+    == None
+}
+
+/// A frame read without the dictionary it needs, or with another version's
+/// first byte, is an error.
+pub fn a_transcript_frame_needs_its_own_version_test() -> Nil {
+  let assert <<version, frame:bytes>> = pack_row(cell_row("a short result"))
+  assert packed.decompress(<<0xFD2FB528:32-little, frame:bits>>) == Error(Nil)
+  assert packed.decompress_transcript(packed.dictionary(), <<
+      version,
+      pack(sample()):bits,
+    >>)
+    == Error(Nil)
+  int.range(from: 0, to: 256, with: Nil, run: fn(_, other) {
+    assert other == version
+      || packed.decompress_transcript(packed.dictionary(), <<other, frame:bits>>)
+      == Error(Nil)
   })
 }
 

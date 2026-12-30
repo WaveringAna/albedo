@@ -165,7 +165,7 @@ pub fn get(
   id id: String,
 ) -> Result(List(CellRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.payload FROM transcript t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE id = @id",
+    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.body FROM transcript_contents t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE id = @id",
     on: db,
     with: [sqlight.text(id)],
     expecting: cell_row_decoder(),
@@ -194,7 +194,7 @@ pub fn newest_call_cell(
   upper upper: String,
 ) -> Result(List(CellRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.payload FROM transcript t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE id = (SELECT id FROM cells WHERE id = @base OR (id >= @lower AND id < @upper) ORDER BY rowid DESC LIMIT 1)",
+    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.body FROM transcript_contents t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE id = (SELECT id FROM cells WHERE id = @base OR (id >= @lower AND id < @upper) ORDER BY rowid DESC LIMIT 1)",
     on: db,
     with: [sqlight.text(base), sqlight.text(lower), sqlight.text(upper)],
     expecting: cell_row_decoder(),
@@ -251,7 +251,7 @@ pub fn recent(
   limit limit: Int,
 ) -> Result(List(CellRow), String) {
   albedo_sqlite.rows(
-    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.payload FROM transcript t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE session = @session ORDER BY rowid DESC LIMIT @limit",
+    "SELECT id AS id, session AS session, source, source_frame, payload, started, parent, output_hash, COALESCE(output_copy, ( SELECT t.body FROM transcript_contents t WHERE t.seq=c.output_seq AND t.session=c.session )) AS output_row FROM cells c WHERE session = @session ORDER BY rowid DESC LIMIT @limit",
     on: db,
     with: [sqlight.text(session), sqlight.int(limit)],
     expecting: cell_row_decoder(),

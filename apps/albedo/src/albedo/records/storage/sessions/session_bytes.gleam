@@ -24,6 +24,12 @@ pub fn totals(
 ) -> Result(dict.Dict(String, Int), String) {
   use transcript <- result.try(session_bytes_sql.transcript_sizes(db:))
   let totals = add_sizes(dict.new(), transcript)
+  use totals <- result.try(case list.contains(tables, "transcript_bodies") {
+    True ->
+      session_bytes_sql.shared_body_sizes(db:)
+      |> result.map(add_sizes(totals, _))
+    False -> Ok(totals)
+  })
 
   use totals <- result.try(
     case layout, list.contains(tables, "session_prompts") {

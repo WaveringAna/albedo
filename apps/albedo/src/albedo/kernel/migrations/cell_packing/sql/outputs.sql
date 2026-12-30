@@ -1,6 +1,6 @@
 -- albedo: binds after:INTEGER
 -- albedo: columns seq:INTEGER, session:TEXT, payload:BLOB
-SELECT seq, session, payload FROM transcript
+SELECT seq, session, CAST(body AS BLOB) AS payload FROM transcript_contents
 WHERE seq IN (
   SELECT seq FROM (
     SELECT seq, size, SUM(size) OVER (ORDER BY seq) AS through FROM (

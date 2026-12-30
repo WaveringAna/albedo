@@ -35,6 +35,7 @@ import albedo_sdk/store
 import albedo_sdk/transcript
 import gleam/dynamic
 import gleam/dynamic/decode
+import gleam/int
 import gleam/json
 import gleam/list
 import gleam/option.{None, Some}
@@ -767,7 +768,10 @@ pub fn compressed_rows_survive_moves_forks_and_rewinds_test() -> Nil {
   let assert Ok(_) = family.initialise(ledger)
   let assert Ok(_) = store_fixture.publish_defaults(ledger, [])
   let assert Ok(_) = conversation.create(ledger, session("source"))
-  let long = string.repeat("a long answer ", 100)
+  let long =
+    list.repeat(Nil, 300)
+    |> list.index_map(fn(_, i) { int.to_string(i) })
+    |> string.join(" a long answer ")
   let rows = [
     types.User(long),
     types.Assistant("short"),
@@ -806,6 +810,37 @@ pub fn compressed_rows_survive_moves_forks_and_rewinds_test() -> Nil {
   assert string.contains(note, long)
   // Three in each copy, and the source's first two and its summary.
   assert list.length(stored_rows.compressed(ledger)) == 9
+  let pool_size = fn() {
+    store_fixture.read(
+      ledger,
+      "SELECT count(*) FROM transcript_bodies",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+  }
+  assert pool_size() == Ok([3])
+  let assert Ok([8]) =
+    store_fixture.read(
+      ledger,
+      "SELECT count(*) FROM transcript WHERE payload_id IS NOT NULL AND length(payload)=0",
+      [],
+      decode.field(0, decode.int, decode.success),
+    )
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "DELETE FROM transcript WHERE session IN ('source','branch')",
+      [],
+    )
+  assert inputs("archive") == moved
+  assert pool_size() == Ok([3])
+  let assert Ok(_) =
+    store_fixture.write(
+      ledger,
+      "DELETE FROM transcript WHERE session='archive'",
+      [],
+    )
+  assert pool_size() == Ok([0])
   assert store.close(ledger) == Ok(Nil)
 }
 
