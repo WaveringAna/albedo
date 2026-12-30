@@ -90,8 +90,7 @@ def test_an_older_build_opens_a_home_this_build_upgraded() -> None:
         ) as app:
             daemon = app.daemon
             session = converse(daemon, "kept across the rollback")
-            # This build recorded the breaking migrations it ran; the older one
-            # predates the record, so only the additive part is new to it.
+            # Both builds must understand every recorded breaking migration.
             assert recorded(daemon.home / "albedo.sqlite")
             upgraded_by = body(daemon, "/server")["digest"]
 

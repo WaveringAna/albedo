@@ -6,6 +6,8 @@ import sqlight
 /// Shared return type for queries in this directory:
 ///   src/albedo/kernel/cell_storage/sql/bytes_by_session.sql
 ///   src/albedo/kernel/cell_storage/sql/bytes_with_traces_by_session.sql
+///   src/albedo/kernel/cell_storage/sql/packed_bytes_by_session.sql
+///   src/albedo/kernel/cell_storage/sql/packed_bytes_with_traces_by_session.sql
 pub type CellBytesRow {
   CellBytesRow(session: Option(String), bytes: Int)
 }
@@ -96,6 +98,44 @@ pub fn image_payloads_of(
   )
 }
 
+/// Generated from src/albedo/kernel/cell_storage/sql/inline_outcome.sql
+pub fn inline_outcome(
+  db db: sqlight.Connection,
+  id id: String,
+  session session: String,
+) -> Result(List(BitArray), String) {
+  albedo_sqlite.rows(
+    "SELECT payload AS payload FROM cells WHERE id=@id AND session=@session AND payload IS NOT NULL AND output_hash IS NULL",
+    on: db,
+    with: [sqlight.text(id), sqlight.text(session)],
+    expecting: decode.field(0, decode.bit_array, decode.success),
+  )
+}
+
+/// Generated from src/albedo/kernel/cell_storage/sql/packed_bytes_by_session.sql
+pub fn packed_bytes_by_session(
+  db db: sqlight.Connection,
+) -> Result(List(CellBytesRow), String) {
+  albedo_sqlite.rows(
+    "SELECT c.session, COALESCE(SUM(COALESCE(LENGTH(c.source_frame), octet_length(c.source)) + COALESCE(LENGTH(c.payload), 0) + COALESCE(LENGTH(c.output_hash), 0) + COALESCE(LENGTH(c.output_copy), 0)), 0) AS bytes FROM cells c GROUP BY c.session",
+    on: db,
+    with: [],
+    expecting: cell_bytes_row_decoder(),
+  )
+}
+
+/// Generated from src/albedo/kernel/cell_storage/sql/packed_bytes_with_traces_by_session.sql
+pub fn packed_bytes_with_traces_by_session(
+  db db: sqlight.Connection,
+) -> Result(List(CellBytesRow), String) {
+  albedo_sqlite.rows(
+    "SELECT c.session, COALESCE(SUM(COALESCE(LENGTH(c.source_frame), octet_length(c.source)) + COALESCE(LENGTH(c.payload), 0) + COALESCE(LENGTH(c.output_hash), 0) + COALESCE(LENGTH(c.output_copy), 0) + COALESCE(LENGTH(t.payload), 0)), 0) AS bytes FROM cells c LEFT JOIN cell_traces t ON t.id = c.id GROUP BY c.session",
+    on: db,
+    with: [],
+    expecting: cell_bytes_row_decoder(),
+  )
+}
+
 /// Generated from src/albedo/kernel/cell_storage/sql/payloads_of_call.sql
 pub type PayloadsOfCallRow {
   PayloadsOfCallRow(id: String, payload: BitArray)
@@ -134,6 +174,28 @@ pub fn session_hashes(
     on: db,
     with: [sqlight.text(session)],
     expecting: decode.field(0, decode.bit_array, decode.success),
+  )
+}
+
+/// Generated from src/albedo/kernel/cell_storage/sql/share_output.sql
+pub fn share_output(
+  db db: sqlight.Connection,
+  payload payload: Option(BitArray),
+  seq seq: Option(Int),
+  hash hash: Option(BitArray),
+  id id: String,
+  session session: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "UPDATE cells SET payload=@payload, output_seq=@seq, output_hash=@hash WHERE id=@id AND session=@session AND output_hash IS NULL",
+    on: db,
+    with: [
+      sqlight.nullable(sqlight.blob, payload),
+      sqlight.nullable(sqlight.int, seq),
+      sqlight.nullable(sqlight.blob, hash),
+      sqlight.text(id),
+      sqlight.text(session),
+    ],
   )
 }
 

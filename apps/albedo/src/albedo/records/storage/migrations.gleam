@@ -5,12 +5,14 @@ import albedo/records/storage/migrations/image_store
 import albedo/records/storage/migrations/pending_inputs_inbox
 import albedo/records/storage/migrations/session_context_blocks
 import albedo/records/storage/migrations/session_profiles
+import albedo/records/storage/migrations/session_prompt_frames
 import albedo/records/storage/migrations/session_prompts
 import albedo/records/storage/migrations/session_titles
 import albedo/records/storage/migrations/stats_hours
 import albedo/records/storage/migrations/transcript_classes
 import albedo/records/storage/migrations/transcript_kinds
 import albedo/records/storage/migrations/usage_hours
+import albedo/records/storage/transcript/transcript_payloads
 import albedo/records/storage/transcript/transcript_text
 import albedo_sdk/migration.{type Compatibility, Additive, Breaking}
 import albedo_sdk/store
@@ -32,7 +34,7 @@ type Step {
 /// a core step that was removed, or an extension migration, including one
 /// whose whole extension was removed. A home may record them, so their names
 /// stay known for good. This is the one list for every owner.
-pub const retired: List(String) = []
+pub const retired: List(String) = ["transcript_payloads"]
 
 /// Upgrade image storage, classify transcript rows and record their kinds,
 /// note which profiles wrote each session's rows, move session prompts to
@@ -58,6 +60,8 @@ fn steps() -> List(Step) {
       Breaking,
       rowless(session_context_blocks.run),
     ),
+    // Older builds cannot read the compressed prompt columns.
+    Step("session_prompt_frames", Breaking, session_prompt_frames.run),
     // A flag every build that has the column reads the same way.
     Step("session_titles", Additive, rowless(session_titles.run)),
     // A new table, filled, kept by a trigger on the rows every build writes.
@@ -68,6 +72,10 @@ fn steps() -> List(Step) {
     Step("effort_names", Breaking, rowless(effort_names.run)),
     // A new index, kept by triggers on the rows every build writes.
     Step("transcript_text", Additive, rowless(transcript_text.install)),
+    // Rows can need a dictionary or share their stored bytes with a fork.
+    Step("transcript_sharing", Breaking, fn(ledger, _backup) {
+      transcript_payloads.run(ledger)
+    }),
     // A new table, filled, kept by triggers on the rows every build writes.
     Step("stats_hours", Additive, rowless(stats_hours.run)),
   ]

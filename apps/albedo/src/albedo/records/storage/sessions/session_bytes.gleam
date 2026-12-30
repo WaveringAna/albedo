@@ -24,15 +24,26 @@ pub fn totals(
 ) -> Result(dict.Dict(String, Int), String) {
   use transcript <- result.try(session_bytes_sql.transcript_sizes(db:))
   let totals = add_sizes(dict.new(), transcript)
+  use totals <- result.try(case list.contains(tables, "transcript_bodies") {
+    True ->
+      session_bytes_sql.shared_body_sizes(db:)
+      |> result.map(add_sizes(totals, _))
+    False -> Ok(totals)
+  })
 
   use totals <- result.try(
     case layout, list.contains(tables, "session_prompts") {
       Historical, False -> Ok(totals)
       _, _ -> {
-        use _ <- result.try(
-          verify(db, layout, "session_prompts", ["session", "kind", "context"]),
+        use columns <- result.try(
+          require_columns(db, "session_prompts", ["session", "kind", "context"]),
         )
-        use sizes <- result.map(session_bytes_sql.prompt_sizes(db:))
+        // Older layouts have no column for a compressed context.
+        let read_prompts = case list.contains(columns, "context_packed") {
+          True -> session_bytes_sql.packed_prompt_sizes
+          False -> session_bytes_sql.prompt_sizes
+        }
+        use sizes <- result.map(read_prompts(db))
         add_sizes(totals, sizes)
       }
     },
@@ -59,12 +70,17 @@ pub fn totals(
   case list.contains(tables, "cells") {
     False -> Ok(totals)
     True -> {
-      use _ <- result.try(
-        verify(db, layout, "cells", ["id", "session", "source", "payload"]),
+      use columns <- result.try(
+        require_columns(db, "cells", ["id", "session", "source", "payload"]),
       )
-      let read_cells = case cell_traces {
-        True -> cell_storage_sql.bytes_with_traces_by_session
-        False -> cell_storage_sql.bytes_by_session
+      let read_cells = case
+        list.contains(columns, "source_frame"),
+        cell_traces
+      {
+        True, True -> cell_storage_sql.packed_bytes_with_traces_by_session
+        True, False -> cell_storage_sql.packed_bytes_by_session
+        False, True -> cell_storage_sql.bytes_with_traces_by_session
+        False, False -> cell_storage_sql.bytes_by_session
       }
       use rows <- result.map(read_cells(db))
       add_rows(totals, rows, fn(row) { row.session }, fn(row) { row.bytes })

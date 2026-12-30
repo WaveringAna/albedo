@@ -1,0 +1,6 @@
+-- albedo: script
+CREATE TABLE IF NOT EXISTS transcript_bodies(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS replay_expiry(
+  session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  through INTEGER NOT NULL, pending_from INTEGER NOT NULL
+) WITHOUT ROWID;

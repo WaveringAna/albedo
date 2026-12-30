@@ -201,7 +201,7 @@ pub fn rows(
   upper upper: Int,
 ) -> Result(List(HistoryRow), String) {
   albedo_sqlite.rows(
-    "SELECT t.seq,t.payload,t.timestamp,t.thought_ms,t.phase,t.row_kind,t.tool_title, COALESCE(t.tool_failed,0) AS tool_failed,t.turn_id,t.produced_by,t.first_sent_by, (SELECT e.operation_id FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) AS input_id, CAST((SELECT e.payload FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) AS BLOB) AS display FROM transcript t WHERE t.session=@session AND t.seq>@after AND t.seq<=@upper ORDER BY t.seq",
+    "SELECT t.seq,CAST(t.body AS BLOB) AS payload,t.timestamp,t.thought_ms,t.phase,t.row_kind,t.tool_title, COALESCE(t.tool_failed,0) AS tool_failed,t.turn_id,t.produced_by,t.first_sent_by, (SELECT e.operation_id FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) AS input_id, CAST((SELECT e.payload FROM submission_events e WHERE e.session=t.session AND e.seq=t.seq LIMIT 1) AS BLOB) AS display FROM transcript_contents t WHERE t.session=@session AND t.seq>@after AND t.seq<=@upper ORDER BY t.seq",
     on: db,
     with: [sqlight.text(session), sqlight.int(after), sqlight.int(upper)],
     expecting: history_row_decoder(),
@@ -217,7 +217,7 @@ pub fn sizes(
   limit limit: Int,
 ) -> Result(List(SizeRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,CAST(length(payload) AS INTEGER) AS bytes FROM transcript WHERE session=@session AND seq>@after AND seq<=@upper ORDER BY seq LIMIT @limit",
+    "SELECT seq,CAST(COALESCE(raw_bytes,length(payload)) AS INTEGER) AS bytes FROM transcript WHERE session=@session AND seq>@after AND seq<=@upper ORDER BY seq LIMIT @limit",
     on: db,
     with: [
       sqlight.text(session),

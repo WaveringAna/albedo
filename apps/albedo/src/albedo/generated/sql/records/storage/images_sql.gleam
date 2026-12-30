@@ -289,14 +289,16 @@ pub fn old_tool_images(
 pub fn restore_fit(
   db db: sqlight.Connection,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   row_kind row_kind: Option(String),
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload,row_class='user',row_kind=@row_kind WHERE seq=@seq",
+    "UPDATE transcript SET payload_id=NULL,payload=@payload,raw_bytes=@raw_bytes,row_class='user',row_kind=@row_kind WHERE seq=@seq",
     on: db,
     with: [
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.text, row_kind),
       sqlight.int(seq),
     ],
@@ -395,11 +397,16 @@ pub fn tool_images(
 pub fn write_transcript_payload(
   db db: sqlight.Connection,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload WHERE seq=@seq",
+    "UPDATE transcript SET payload_id=NULL,payload=@payload,raw_bytes=@raw_bytes WHERE seq=@seq",
     on: db,
-    with: [sqlight.blob(payload), sqlight.int(seq)],
+    with: [
+      sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
+      sqlight.int(seq),
+    ],
   )
 }

@@ -141,7 +141,13 @@ fn migrate_page_row(
     Keep -> Ok(count)
     Rewrite(payload, blobs) -> {
       use _ <- result.try(images.insert(storage.host(ledger), db, blobs))
-      images_sql.write_transcript_payload(db:, payload:, seq: row.seq)
+      let saved = transcript_codec.store(payload)
+      images_sql.write_transcript_payload(
+        db:,
+        payload: saved.payload,
+        raw_bytes: saved.raw_bytes,
+        seq: row.seq,
+      )
       |> result.replace(count + 1)
     }
   }

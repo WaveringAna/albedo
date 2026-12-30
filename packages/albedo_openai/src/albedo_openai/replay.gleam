@@ -2,14 +2,17 @@
 
 import albedo_bytes/digest
 import albedo_bytes/scalars
+import albedo_bytes/term
 import albedo_json/fields
 import albedo_model as types
 import gleam/bit_array
 import gleam/bool
+import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
@@ -53,6 +56,85 @@ pub fn repair_with(
 pub fn call_id(id: String) -> String {
   use <- bool.guard(when: scalars.length(id) <= 64, return: id)
   digest.hex(digest.sha256(bit_array.from_string(id)))
+}
+
+/// Marks a reasoning item whose `encrypted_content` storage dropped. The
+/// Responses API refuses such an item, so `sendable` leaves it out.
+const expired_field = "albedo_expired"
+
+/// An `encrypted_content` this short holds no reasoning. Albedo's proxy puts
+/// the id of the response it kept there, which a later request needs.
+const min_encrypted_bytes = 128
+
+/// A Responses reasoning item without its `encrypted_content`, marked so it is
+/// never sent again. Its id, summary and every other field stay. None for any
+/// other item, including a `compaction` item, whose encrypted content is the
+/// only copy of the conversation it replaced.
+pub fn expire(item: types.ReplayItem) -> Option(types.ReplayItem) {
+  let expired = {
+    use <- fields.require(types.replay_protocol(item) == types.Responses)
+    let value = types.replay_value(item)
+    use <- fields.require(fields.string(value, "type") == Ok("reasoning"))
+    use encrypted <- result.try(fields.string(value, "encrypted_content"))
+    use <- fields.require(
+      string.code_unit_size(encrypted) >= min_encrypted_bytes,
+    )
+    use value <- result.try(without(value, "encrypted_content"))
+    fields.put(value, expired_field, dynamic.bool(True))
+  }
+  case expired {
+    Ok(value) -> Some(types.replay_item(types.Responses, value))
+    Error(Nil) -> None
+  }
+}
+
+/// The inputs a request can carry: without expired reasoning items. The
+/// messages and calls that followed one in its response lose their `id`,
+/// because the API ties an id it issued to the reasoning before it. A call
+/// still pairs with its output by `call_id`.
+pub fn sendable(inputs: List(types.Input)) -> List(types.Input) {
+  sendable_after(inputs, False, [])
+}
+
+fn sendable_after(
+  inputs: List(types.Input),
+  orphaned: Bool,
+  kept: List(types.Input),
+) -> List(types.Input) {
+  case inputs {
+    [] -> list.reverse(kept)
+    [types.Replay(item), ..rest] -> {
+      let value = types.replay_value(item)
+      case types.replay_protocol(item), fields.string(value, "type") {
+        types.Responses, Ok("reasoning") ->
+          case
+            fields.bool_or(value, expired_field, False),
+            types.replay_has(item, "encrypted_content")
+          {
+            Ok(True), False -> sendable_after(rest, True, kept)
+            _, _ -> sendable_after(rest, False, [types.Replay(item), ..kept])
+          }
+        types.Responses, Ok("message")
+        | types.Responses, Ok("function_call")
+          if orphaned
+        -> {
+          let item =
+            without(value, "id")
+            |> result.map(types.replay_item(types.Responses, _))
+            |> result.unwrap(item)
+          sendable_after(rest, True, [types.Replay(item), ..kept])
+        }
+        _, _ -> sendable_after(rest, orphaned, [types.Replay(item), ..kept])
+      }
+    }
+    [input, ..rest] -> sendable_after(rest, False, [input, ..kept])
+  }
+}
+
+fn without(value: Dynamic, key: String) -> Result(Dynamic, Nil) {
+  fields.object_fields(value)
+  |> result.map(fn(object) { term.to_dynamic(dict.delete(object, key)) })
+  |> result.replace_error(Nil)
 }
 
 fn repair_call(

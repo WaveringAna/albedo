@@ -187,7 +187,7 @@ on each save and load, preserving the pickle fallback when dill is unavailable.
 
 ## State expiry
 
-[`state_expiry.expired`](../apps/albedo/src/albedo/records/storage/state_expiry.gleam)
+[`state_expiry.expired`](../apps/albedo/src/albedo/records/storage/sessions/state_expiry.gleam)
 selects sessions whose last assistant activity has passed retention, with no
 observed live kernel or running session. A missing activity timestamp does not
 qualify. [`server.main`](../apps/albedo/src/albedo/lifecycle/server.gleam) sets

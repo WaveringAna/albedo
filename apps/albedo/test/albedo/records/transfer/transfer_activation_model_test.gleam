@@ -17,6 +17,7 @@ import albedo/records/transfer/transfers.{
   type Status, Active, Importing, Ready, Refusal,
 }
 import albedo/support/store_fixture
+import albedo/support/stored_rows
 import albedo_model as types
 import albedo_property
 import albedo_property/poll
@@ -196,6 +197,8 @@ fn check(
     Live, [stage] -> {
       assert stage != "importing"
       assert texts(target, moved) == source
+      let _seqs = stored_rows.compressed(target.ledger)
+      Nil
     }
     Stopped, [] | Stopped, ["importing"] -> Nil
     Waiting, [] -> {
@@ -317,8 +320,11 @@ fn ignore(_session: String) -> Nil {
 }
 
 fn case_() -> Generator(Case) {
+  // Odd rows are long enough to be compressed.
   let text =
-    qcheck.map(qcheck.bounded_int(0, 9), fn(n) { "row " <> int.to_string(n) })
+    qcheck.map(qcheck.bounded_int(0, 9), fn(n) {
+      string.repeat("row " <> int.to_string(n), 1 + n % 2 * 200)
+    })
   let op =
     qcheck.from_weighted_generators(#(3, qcheck.return(Activate)), [
       #(2, qcheck.return(Resume)),

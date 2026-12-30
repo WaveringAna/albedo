@@ -1,2 +1,2 @@
 -- albedo: binds limit:INTEGER
-SELECT payload FROM transcript WHERE session=? AND turn_id=? ORDER BY seq DESC LIMIT @limit
+SELECT CAST(body AS BLOB) AS payload! FROM transcript_contents WHERE session=? AND turn_id=? ORDER BY seq DESC LIMIT @limit

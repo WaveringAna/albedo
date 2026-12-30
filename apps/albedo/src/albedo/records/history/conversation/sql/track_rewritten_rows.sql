@@ -1,0 +1,2 @@
+-- albedo: script
+-- albedo: include track_rewritten_rows.sql.inc

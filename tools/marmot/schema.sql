@@ -94,7 +94,7 @@ CREATE TABLE cells (
       started INTEGER NOT NULL DEFAULT 0 CHECK(started IN (0,1)),
       parent TEXT REFERENCES cells(id),
       payload BLOB,
-      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), start_call TEXT,
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), start_call TEXT, source_frame BLOB, output_seq INTEGER, output_copy BLOB, output_hash BLOB,
       CHECK((status='saved' AND payload IS NULL) OR (status='finished' AND payload IS NOT NULL))
     );
 CREATE TABLE checklist_items (
@@ -605,6 +605,10 @@ CREATE TABLE quota_sample (
  observed_at INTEGER NOT NULL,
  source TEXT NOT NULL DEFAULT 'poll'
 );
+CREATE TABLE replay_expiry(
+  session TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  through INTEGER NOT NULL, pending_from INTEGER NOT NULL
+) WITHOUT ROWID;
 CREATE TABLE rolling_compaction_state(session TEXT PRIMARY KEY,summary TEXT NOT NULL,cutoff_count INTEGER NOT NULL CHECK(cutoff_count >= 0),source_hash TEXT NOT NULL);
 CREATE TABLE schedules (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -666,7 +670,7 @@ CREATE TABLE session_personas(
 CREATE TABLE session_preferences_import(version INTEGER PRIMARY KEY CHECK(version=1));
 CREATE TABLE session_profile_renames(session TEXT NOT NULL REFERENCES sessions(id),from_name TEXT NOT NULL,to_name TEXT NOT NULL,through_seq INTEGER NOT NULL);
 CREATE TABLE session_profiles(session TEXT NOT NULL REFERENCES sessions(id),provider TEXT NOT NULL,PRIMARY KEY(session,provider)) WITHOUT ROWID;
-CREATE TABLE session_prompts(session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL CHECK(kind IN ('known','pinned')),instructions TEXT NOT NULL,context BLOB NOT NULL,tools TEXT,head INTEGER,PRIMARY KEY(session,kind));
+CREATE TABLE session_prompts(session TEXT NOT NULL REFERENCES sessions(id),kind TEXT NOT NULL CHECK(kind IN ('known','pinned')),instructions TEXT NOT NULL,context BLOB NOT NULL,tools TEXT,head INTEGER, instructions_packed BLOB, context_packed BLOB,PRIMARY KEY(session,kind));
 CREATE TABLE session_selection(session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,kind TEXT NOT NULL,candidate TEXT NOT NULL,preference_key TEXT NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),PRIMARY KEY(session,kind,candidate));
 CREATE TABLE session_side_questions(session TEXT PRIMARY KEY REFERENCES sessions(id),id TEXT NOT NULL,question TEXT NOT NULL,asked_at INTEGER NOT NULL,dismissed INTEGER NOT NULL DEFAULT 0 CHECK(dismissed IN (0,1)),status TEXT NOT NULL CHECK(status IN ('running','answered','failed','cancelled')),answer TEXT,checkpoint INTEGER,failure TEXT,continuation_status TEXT CHECK(continuation_status IN ('none','continuing','continued')),continuation_session TEXT);
 CREATE TABLE session_visits(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,opens INTEGER NOT NULL,created_at INTEGER NOT NULL);
@@ -683,12 +687,13 @@ CREATE TABLE skill_loads (
  last_at INTEGER NOT NULL,
  PRIMARY KEY(session, name)
 ) WITHOUT ROWID;
-CREATE TABLE snapcompact_archive(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,text TEXT NOT NULL,dropped INTEGER NOT NULL CHECK(dropped >= 0));
-CREATE TABLE snapcompact_frames(key TEXT PRIMARY KEY,hash TEXT NOT NULL,data TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL);
+CREATE TABLE snapcompact_archive(session TEXT PRIMARY KEY,users INTEGER NOT NULL CHECK(users >= 0),fingerprint TEXT NOT NULL,text TEXT NOT NULL,dropped INTEGER NOT NULL CHECK(dropped >= 0),packed BLOB);
+CREATE TABLE snapcompact_frames(key TEXT PRIMARY KEY,hash TEXT NOT NULL,data TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,bytes INTEGER NOT NULL,created_at INTEGER NOT NULL,png BLOB);
 CREATE TABLE stats_backfill(source TEXT PRIMARY KEY,counted_through INTEGER NOT NULL,watermark INTEGER NOT NULL,done INTEGER NOT NULL,total INTEGER NOT NULL);
 CREATE TABLE stats_hours(hour_ms INTEGER NOT NULL,kind TEXT NOT NULL,name TEXT NOT NULL,count INTEGER NOT NULL,PRIMARY KEY(hour_ms,kind,name)) WITHOUT ROWID;
 CREATE TABLE submission_events(session TEXT NOT NULL REFERENCES sessions(id),seq INTEGER NOT NULL,operation_id TEXT NOT NULL,payload BLOB NOT NULL,UNIQUE(session,operation_id));
-CREATE TABLE transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),payload BLOB NOT NULL,timestamp INTEGER,provider TEXT,thought_ms INTEGER,row_class TEXT CHECK(row_class IN ('user','image_fit','other')), phase TEXT CHECK(phase IN ('commentary','final')), turn_id TEXT, calls_indexed INTEGER NOT NULL DEFAULT 0 CHECK(calls_indexed IN (0,1)), stamped INTEGER NOT NULL DEFAULT 0 CHECK(stamped IN (0,1)), row_kind TEXT, summary_indexed INTEGER NOT NULL DEFAULT 0, progress_call_id TEXT, tool_title TEXT, tool_failed INTEGER, produced_by INTEGER, first_sent_by INTEGER);
+CREATE TABLE transcript(seq INTEGER PRIMARY KEY AUTOINCREMENT,session TEXT NOT NULL REFERENCES sessions(id),payload BLOB NOT NULL,timestamp INTEGER,provider TEXT,thought_ms INTEGER,row_class TEXT CHECK(row_class IN ('user','image_fit','other')), phase TEXT CHECK(phase IN ('commentary','final')), turn_id TEXT, calls_indexed INTEGER NOT NULL DEFAULT 0 CHECK(calls_indexed IN (0,1)), stamped INTEGER NOT NULL DEFAULT 0 CHECK(stamped IN (0,1)), row_kind TEXT, raw_bytes INTEGER, payload_id INTEGER REFERENCES transcript_bodies(id) CHECK(payload_id IS NULL OR payload=X''), summary_indexed INTEGER NOT NULL DEFAULT 0, progress_call_id TEXT, tool_title TEXT, tool_failed INTEGER, produced_by INTEGER, first_sent_by INTEGER);
+CREATE TABLE transcript_bodies(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
 CREATE TABLE transcript_calls(session TEXT NOT NULL REFERENCES sessions(id),call_id TEXT NOT NULL,seq INTEGER NOT NULL REFERENCES transcript(seq),name TEXT NOT NULL,call_index INTEGER NOT NULL,arguments_bytes INTEGER NOT NULL,PRIMARY KEY(session,call_id,seq));
 CREATE TABLE transcript_links(since INTEGER NOT NULL);
 CREATE TABLE transcript_quarantine(seq INTEGER PRIMARY KEY,session TEXT NOT NULL REFERENCES sessions(id),payload BLOB NOT NULL,healed_at INTEGER NOT NULL);
@@ -777,6 +782,11 @@ CREATE VIEW kernel_records AS
       SELECT session,kernel,token,run_dir,cwd,modules,pid,pgid,leader,epoch,out_seq,groups FROM kernel_links
       UNION ALL
       SELECT session,kernel,token,run_dir,cwd,modules,pid,pgid,leader,epoch,out_seq,groups FROM kernel_stages;
+CREATE VIEW transcript_contents AS
+SELECT t.*, CASE WHEN payload_id IS NULL THEN t.payload
+                 ELSE (SELECT payload FROM transcript_bodies WHERE id=t.payload_id)
+            END AS body
+FROM transcript t;
 CREATE VIEW unused_acp_candidates AS
 SELECT id, created_at FROM sessions
 WHERE acp=1 AND input_order=0
@@ -790,6 +800,7 @@ CREATE INDEX cell_host_media_cell ON cell_host_media(cell);
 CREATE INDEX cell_host_media_expiry ON cell_host_media(expires_at);
 CREATE INDEX cell_host_media_session ON cell_host_media(session);
 CREATE INDEX cells_images ON cells(session) WHERE payload IS NOT NULL AND instr(payload,CAST('stored_data' AS BLOB))>0;
+CREATE INDEX cells_output ON cells(output_seq) WHERE output_seq IS NOT NULL;
 CREATE INDEX cells_parent ON cells(parent) WHERE parent IS NOT NULL;
 CREATE INDEX cells_session ON cells(session);
 CREATE INDEX cells_unfinished ON cells(session) WHERE status='saved' AND started=1;
@@ -865,6 +876,7 @@ CREATE INDEX shell_commands_delivery ON shell_commands(session,delivery,history_
 CREATE INDEX shell_commands_pending ON shell_commands(session,history_seq);
 CREATE INDEX snapcompact_frames_created ON snapcompact_frames(created_at);
 CREATE INDEX submission_events_session ON submission_events(session,seq);
+CREATE INDEX transcript_body_refs ON transcript(payload_id) WHERE payload_id IS NOT NULL;
 CREATE INDEX transcript_calls_position ON transcript_calls(session,seq);
 CREATE INDEX transcript_calls_seq ON transcript_calls(seq);
 CREATE INDEX transcript_entries_pending ON transcript(seq) WHERE calls_indexed=0 OR summary_indexed=0;
@@ -901,6 +913,19 @@ END;
 CREATE TRIGGER ask_sessions_drop AFTER DELETE ON ask_sessions
 BEGIN
   INSERT INTO ask_dropped(id) VALUES(OLD.id);
+END;
+CREATE TRIGGER cells_keep_deleted_output BEFORE DELETE ON transcript
+BEGIN
+  UPDATE cells SET output_copy=(SELECT body FROM transcript_contents WHERE seq=OLD.seq),
+                   output_seq=NULL
+  WHERE output_seq=OLD.seq AND session=OLD.session;
+END;
+CREATE TRIGGER cells_keep_replaced_output BEFORE UPDATE OF payload ON transcript
+WHEN NEW.payload_id IS NULL AND (OLD.payload_id IS NOT NULL OR OLD.payload IS NOT NEW.payload)
+BEGIN
+  UPDATE cells SET output_copy=(SELECT body FROM transcript_contents WHERE seq=OLD.seq),
+                   output_seq=NULL
+  WHERE output_seq=OLD.seq AND session=OLD.session;
 END;
 CREATE TRIGGER cells_stats AFTER INSERT ON cells WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='cells' AND NEW.rowid>b.counted_through AND NEW.rowid<=b.watermark) AND (unixepoch(NEW.created_at) IS NOT NULL) BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) SELECT unixepoch(NEW.created_at)/3600*3600000,'cell','',1 WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=NEW.session AND s.stage='importing') ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
 CREATE TRIGGER discord_memory_attached AFTER INSERT ON discord_bots
@@ -984,19 +1009,31 @@ BEGIN
   DELETE FROM session_extension_grants WHERE session=NEW.session AND name=NEW.name;
 END;
 CREATE TRIGGER sessions_stats AFTER INSERT ON sessions WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='sessions' AND NEW.rowid>b.counted_through AND NEW.rowid<=b.watermark) AND (NEW.stage<>'importing') BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) VALUES(COALESCE(NEW.created_at,CAST(unixepoch('subsec')*1000 AS INTEGER))/3600000*3600000,'session',NEW.cwd,1) ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
+CREATE TRIGGER transcript_body_delete AFTER DELETE ON transcript
+WHEN OLD.payload_id IS NOT NULL BEGIN
+  DELETE FROM transcript_bodies WHERE id=OLD.payload_id
+    AND NOT EXISTS(SELECT 1 FROM transcript WHERE payload_id=OLD.payload_id);
+END;
+CREATE TRIGGER transcript_body_replace AFTER UPDATE OF payload_id ON transcript
+WHEN OLD.payload_id IS NOT NULL AND OLD.payload_id IS NOT NEW.payload_id BEGIN
+  DELETE FROM transcript_bodies WHERE id=OLD.payload_id
+    AND NOT EXISTS(SELECT 1 FROM transcript WHERE payload_id=OLD.payload_id);
+END;
 CREATE TRIGGER transcript_calls_stats AFTER INSERT ON transcript_calls WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='transcript_calls' AND NEW.rowid>b.counted_through AND NEW.rowid<=b.watermark) BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) SELECT t.timestamp/3600000*3600000,'tool',NEW.name,1 FROM transcript t JOIN sessions s ON s.id=t.session AND s.stage<>'importing' AND t.timestamp>=COALESCE(s.created_at,0) WHERE t.seq=NEW.seq AND t.timestamp IS NOT NULL ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
 CREATE TRIGGER transcript_profile_insert AFTER INSERT ON transcript WHEN NEW.provider IS NOT NULL BEGIN INSERT OR IGNORE INTO session_profiles(session,provider) VALUES(NEW.session,NEW.provider); END;
 CREATE TRIGGER transcript_profile_update AFTER UPDATE OF provider ON transcript WHEN NEW.provider IS NOT NULL BEGIN INSERT OR IGNORE INTO session_profiles(session,provider) VALUES(NEW.session,NEW.provider); END;
 CREATE TRIGGER transcript_rewrite_delete AFTER DELETE ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); END;
 CREATE TRIGGER transcript_rewrite_insert AFTER INSERT ON transcript WHEN EXISTS(SELECT 1 FROM transcript WHERE session=NEW.session AND seq>NEW.seq) BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;
-CREATE TRIGGER transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;
+CREATE TRIGGER transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript
+WHEN OLD.payload_id IS NOT NULL OR NEW.payload_id IS NULL BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;
 CREATE TRIGGER transcript_rewrites_forget AFTER DELETE ON sessions BEGIN DELETE FROM transcript_rewrites WHERE session=OLD.id; END;
 CREATE TRIGGER transcript_stats AFTER INSERT ON transcript WHEN NOT EXISTS(SELECT 1 FROM stats_backfill b WHERE b.source='transcript' AND NEW.seq>b.counted_through AND NEW.seq<=b.watermark) AND (NEW.timestamp IS NOT NULL AND (NEW.row_class='user' AND NEW.row_kind IS NOT NULL OR NEW.thought_ms>0)) BEGIN INSERT INTO stats_hours(hour_ms,kind,name,count) SELECT hour_ms,kind,'',count FROM (SELECT NEW.timestamp/3600000*3600000 AS hour_ms,CASE WHEN NEW.row_class<>'user' THEN 'thought' WHEN NOT json_valid(NEW.row_kind) OR EXISTS(SELECT 1 FROM session_family f WHERE f.session=NEW.session) THEN NULL WHEN json_extract(NEW.row_kind,'$.kind')='said' AND json_extract(NEW.row_kind,'$.shown') IS NULL THEN 'typed' WHEN json_extract(NEW.row_kind,'$.kind')='note' AND json_extract(NEW.row_kind,'$.origin')='note' AND substr(json_extract(NEW.row_kind,'$.body'),1,36)='The user stopped this response here.' THEN 'stop' END AS kind,CASE WHEN NEW.row_class='user' THEN 1 ELSE NEW.thought_ms END AS count FROM sessions s WHERE s.id=NEW.session AND s.stage<>'importing' AND NEW.timestamp>=COALESCE(s.created_at,0)) WHERE kind IS NOT NULL ON CONFLICT(hour_ms,kind,name) DO UPDATE SET count=count+excluded.count; END;
 CREATE TRIGGER transcript_summary_delete AFTER DELETE ON transcript BEGIN UPDATE sessions SET transcript_count=transcript_count-1 WHERE id=OLD.session; END;
 CREATE TRIGGER transcript_summary_insert AFTER INSERT ON transcript BEGIN UPDATE sessions SET transcript_count=COALESCE(transcript_count,0)+1 WHERE id=NEW.session; END;
 CREATE TRIGGER transcript_text_delete AFTER DELETE ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; DELETE FROM transcript_text_pending WHERE seq=OLD.seq; END;
 CREATE TRIGGER transcript_text_insert AFTER INSERT ON transcript BEGIN INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;
-CREATE TRIGGER transcript_text_update AFTER UPDATE OF payload ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;
+CREATE TRIGGER transcript_text_update AFTER UPDATE OF payload ON transcript
+WHEN NEW.payload_id IS NULL BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;
 CREATE TRIGGER work_primary_changed
 AFTER UPDATE OF session ON work WHEN NEW.session IS NOT OLD.session
 BEGIN

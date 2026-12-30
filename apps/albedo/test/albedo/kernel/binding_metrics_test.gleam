@@ -7,6 +7,7 @@ import albedo/kernel/driver/driver_codec
 import albedo/kernel/journal
 import albedo/kernel/protocol/cell_status
 import albedo/observation/metrics_fixture
+import albedo/records/history/conversation
 import albedo/records/storage/inbox
 import albedo/runtime/services/core_store
 import albedo/support/store_fixture
@@ -138,6 +139,7 @@ pub fn only_first_terminal_observations_count_and_none_are_stored_test() -> Nil 
   })
   let scope = storage.host(db)
   let assert Ok(Nil) = journal.initialise(scope)
+  let assert Ok(Nil) = conversation.initialise(db)
   let settle = fn(frame) {
     let reply = report(frame)
     journal.settle(scope, reply.outcome.id, Ok(reply), [], Some(#("s", "pass")))

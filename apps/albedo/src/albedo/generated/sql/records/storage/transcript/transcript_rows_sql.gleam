@@ -136,7 +136,7 @@ pub fn image_fits(
   upper upper: Int,
 ) -> Result(List(PayloadRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload FROM transcript WHERE session=@session AND seq>=@first AND seq<=@upper AND row_class='image_fit' ORDER BY seq DESC",
+    "SELECT seq,CAST(body AS BLOB) AS payload FROM transcript_contents WHERE session=@session AND seq>=@first AND seq<=@upper AND row_class='image_fit' ORDER BY seq DESC",
     on: db,
     with: [sqlight.text(session), sqlight.int(first), sqlight.int(upper)],
     expecting: payload_row_decoder(),
@@ -179,7 +179,7 @@ pub fn newest(
   limit limit: Int,
 ) -> Result(List(PayloadRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload FROM transcript WHERE session=@session ORDER BY seq DESC LIMIT @limit",
+    "SELECT seq,CAST(body AS BLOB) AS payload FROM transcript_contents WHERE session=@session ORDER BY seq DESC LIMIT @limit",
     on: db,
     with: [sqlight.text(session), sqlight.int(limit)],
     expecting: payload_row_decoder(),
@@ -218,7 +218,7 @@ pub fn replace_quarantined_entry(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=?,row_class=?,row_kind=? WHERE seq=?",
+    "UPDATE transcript SET payload_id=NULL,payload=?,raw_bytes=NULL,row_class=?,row_kind=? WHERE seq=?",
     on: db,
     with: [
       sqlight.blob(payload),
@@ -241,7 +241,7 @@ pub fn search_payloads(
   bytes bytes: Int,
 ) -> Result(List(SearchPayloadsRow), String) {
   albedo_sqlite.rows(
-    "SELECT session, seq, payload FROM transcript WHERE seq IN ( SELECT seq FROM ( SELECT t.seq, length(t.payload) AS size, SUM(length(t.payload)) OVER (ORDER BY wanted.key) AS total FROM json_each(@seqs) wanted CROSS JOIN transcript t ON t.seq = wanted.value ) WHERE total - size < @bytes ) ORDER BY seq DESC",
+    "SELECT session, seq, CAST(body AS BLOB) AS payload FROM transcript_contents WHERE seq IN ( SELECT seq FROM ( SELECT t.seq, COALESCE(t.raw_bytes, length(t.payload)) AS size, SUM(COALESCE(t.raw_bytes, length(t.payload))) OVER (ORDER BY wanted.key) AS total FROM json_each(@seqs) wanted CROSS JOIN transcript t ON t.seq = wanted.value ) WHERE total - size < @bytes ) ORDER BY seq DESC",
     on: db,
     with: [sqlight.text(seqs), sqlight.int(bytes)],
     expecting: {
@@ -336,7 +336,7 @@ pub fn sources(
   limit limit: Int,
 ) -> Result(List(SourcesRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,timestamp,provider,thought_ms,phase,stamped FROM transcript WHERE session=@session AND seq>@after AND seq<=@upper ORDER BY seq LIMIT @limit",
+    "SELECT seq,CAST(body AS BLOB) AS payload,timestamp,provider,thought_ms,phase,stamped FROM transcript_contents WHERE session=@session AND seq>@after AND seq<=@upper ORDER BY seq LIMIT @limit",
     on: db,
     with: [
       sqlight.text(session),
@@ -438,7 +438,7 @@ pub fn user_payload(
   seq seq: Int,
 ) -> Result(List(BitArray), String) {
   albedo_sqlite.rows(
-    "SELECT payload FROM transcript WHERE session=@session AND seq=@seq AND row_class='user'",
+    "SELECT CAST(body AS BLOB) AS payload FROM transcript_contents WHERE session=@session AND seq=@seq AND row_class='user'",
     on: db,
     with: [sqlight.text(session), sqlight.int(seq)],
     expecting: decode.field(0, decode.bit_array, decode.success),

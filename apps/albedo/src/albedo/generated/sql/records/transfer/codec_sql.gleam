@@ -69,6 +69,9 @@ pub fn insert_row(
   "INSERT INTO " <> table <> " (" <> columns <> ") VALUES (" <> bindings <> ")"
 }
 
+/// Generated from src/albedo/records/transfer/codec/sql/no_reference.sql
+pub const no_reference = "NULL"
+
 /// Generated from src/albedo/records/transfer/codec/sql/oversized_row.sql
 pub fn oversized_row(
   scope scope: String,

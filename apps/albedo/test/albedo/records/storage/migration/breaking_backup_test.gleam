@@ -7,6 +7,7 @@
 //// unrecords one name this build declares, as the end-to-end test did.
 
 import albedo/kernel/migrations/cell_images
+import albedo/kernel/migrations/cell_packing
 import albedo/records/storage/migrations
 import albedo/session/registry
 import albedo_sdk/migration
@@ -29,7 +30,8 @@ pub fn a_pending_breaking_migration_copies_the_home_once_test() -> Nil {
   let backups = home <> "/backups"
   let _ = ensure_path(backups <> "/")
   let database = home <> "/albedo.sqlite"
-  let declared = list.append(migrations.breaking(), [cell_images.name])
+  let declared =
+    list.append(migrations.breaking(), [cell_images.name, cell_packing.name])
   let assert [pending, ..ran] = declared
   let assert Ok(db) = sqlight.open(database)
   let assert Ok(_) =

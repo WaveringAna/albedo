@@ -2,10 +2,10 @@
 //// the prompt its model last knew it by.
 
 import albedo/generated/sql/records/history/conversation_sql
+import albedo/records/storage/stored_prompt
 import albedo_sdk/context_block
 import albedo_sdk/store
 import albedo_sqlite
-import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import sqlight
@@ -28,36 +28,76 @@ pub type PinChange {
 }
 
 /// The session's pinned prompt, if a capability change left one. A pin whose
-/// context cannot be decoded is ignored, so the session uses its current prompt.
+/// context is in another format is ignored, so the session uses its current
+/// prompt. A damaged pin is an error.
 pub fn prompt_pin(
   store: store.Store,
   id: String,
 ) -> Result(Option(#(PinnedPrompt, Int)), String) {
   store.snapshot(store, fn(db) {
-    use rows <- result.try(
-      conversation_sql.prompt_pin(db: db, id: id)
-      |> result.map(
-        list.map(_, fn(row) {
-          let instructions = row.instructions
-          let context = row.context
-          let head = row.head
-          #(instructions, context, head)
-        }),
-      ),
-    )
+    use rows <- result.try(conversation_sql.prompt_pin(db:, id:))
     case rows {
-      [#(Some(instructions), Some(context), head)] ->
-        Ok(
-          context_block.unpack(context)
-          |> result.map(fn(context) {
-            #(PinnedPrompt(instructions, context), head)
-          })
-          |> option.from_result,
+      [
+        conversation_sql.PromptPinRow(
+          instructions: Some(instructions),
+          instructions_packed:,
+          context: Some(context),
+          context_packed:,
+          head:,
+        ),
+      ] ->
+        stored_prompt.StoredPrompt(
+          instructions:,
+          instructions_packed:,
+          context:,
+          context_packed:,
         )
+        |> read_prompt
+        |> result.map(option.map(_, fn(prompt) { #(prompt, head) }))
       [_] -> Ok(None)
       _ -> Error("session not found")
     }
   })
+}
+
+/// `None` for a context that is not a list of blocks.
+fn read_prompt(
+  stored: stored_prompt.StoredPrompt,
+) -> Result(Option(PinnedPrompt), String) {
+  use #(instructions, context) <- result.map(stored_prompt.unpack(stored))
+  context_block.unpack(context)
+  |> result.map(PinnedPrompt(instructions, _))
+  |> option.from_result
+}
+
+/// Pins `prompt` with its compaction baseline. An existing pin stays.
+pub fn pin_prompt_in(
+  db: sqlight.Connection,
+  id: String,
+  prompt: PinnedPrompt,
+  head: Int,
+) -> Result(Nil, String) {
+  let stored = store_prompt(stored_prompt.Pinned, prompt)
+  conversation_sql.append_capability_update(
+    db:,
+    session: id,
+    instructions: stored.instructions,
+    instructions_packed: stored.instructions_packed,
+    context: stored.context,
+    context_packed: stored.context_packed,
+    head: Some(head),
+  )
+}
+
+fn store_prompt(
+  kind: stored_prompt.Kind,
+  prompt: PinnedPrompt,
+) -> stored_prompt.StoredPrompt {
+  stored_prompt.pack(
+    kind,
+    prompt.instructions,
+    context_block.pack(prompt.context),
+  )
 }
 
 /// Release the pin. The next request sends another prompt, so how long the old
@@ -144,15 +184,18 @@ pub fn known_prompt_in(
   db: sqlight.Connection,
   id: String,
 ) -> Result(Option(#(PinnedPrompt, String)), String) {
-  use rows <- result.map(conversation_sql.known_prompt(db:, session: id))
+  use rows <- result.try(conversation_sql.known_prompt(db:, session: id))
   case rows {
     [row] ->
-      context_block.unpack(row.context)
-      |> result.map(fn(context) {
-        #(PinnedPrompt(row.instructions, context), row.tools)
-      })
-      |> option.from_result
-    _ -> None
+      stored_prompt.StoredPrompt(
+        instructions: row.instructions,
+        instructions_packed: row.instructions_packed,
+        context: row.context,
+        context_packed: row.context_packed,
+      )
+      |> read_prompt
+      |> result.map(option.map(_, fn(prompt) { #(prompt, row.tools) }))
+    _ -> Ok(None)
   }
 }
 
@@ -172,12 +215,15 @@ pub fn remember_prompt_in(
   prompt: PinnedPrompt,
   tools: String,
 ) -> Result(Nil, String) {
+  let stored = store_prompt(stored_prompt.Known, prompt)
   conversation_sql.remember_prompt(
     db:,
-    id: Some(id),
-    instructions: prompt.instructions,
-    context: context_block.pack(prompt.context),
-    tools: Some(tools),
+    id:,
+    instructions: stored.instructions,
+    instructions_packed: stored.instructions_packed,
+    context: stored.context,
+    context_packed: stored.context_packed,
+    tools:,
   )
 }
 

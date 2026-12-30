@@ -1559,7 +1559,8 @@ captured snapshot across related reads.
 [`sdk/session_info`](../packages/albedo_sdk/src/albedo_sdk/session_info.gleam)
 own the shared value types, including a session stage's stored spelling.
 [`sdk/transcript_codec`](../packages/albedo_sdk/src/albedo_sdk/transcript_codec.gleam)
-owns the stored row format, and
+owns the stored row format, including its
+[compressed form](sessions.md#compressed-payloads), and
 [`sdk/image_fit`](../packages/albedo_sdk/src/albedo_sdk/image_fit.gleam) applies
 legacy image fit rows to earlier images. New copies are made at the
 [request boundary](media.md#picture-fitting), not written to the transcript.

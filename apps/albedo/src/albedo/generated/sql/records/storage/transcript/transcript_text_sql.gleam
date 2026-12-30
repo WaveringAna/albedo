@@ -32,7 +32,7 @@ pub fn install_index(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/records/storage/transcript/transcript_text/sql/install_index.sql",
-      "CREATE VIRTUAL TABLE transcript_text USING fts5(text,tokenize='trigram',detail='none',content='',contentless_delete=1);\nINSERT INTO transcript_text(transcript_text,rank) VALUES('automerge',8);\nCREATE TABLE IF NOT EXISTS transcript_text_pending(seq INTEGER PRIMARY KEY);\nINSERT INTO transcript_text_pending(seq) SELECT seq FROM transcript;\nCREATE TRIGGER IF NOT EXISTS transcript_text_insert AFTER INSERT ON transcript BEGIN INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_text_update AFTER UPDATE OF payload ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_text_delete AFTER DELETE ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; DELETE FROM transcript_text_pending WHERE seq=OLD.seq; END;",
+      "CREATE VIRTUAL TABLE transcript_text USING fts5(text,tokenize='trigram',detail='none',content='',contentless_delete=1);\nINSERT INTO transcript_text(transcript_text,rank) VALUES('automerge',8);\nCREATE TABLE IF NOT EXISTS transcript_text_pending(seq INTEGER PRIMARY KEY);\nINSERT INTO transcript_text_pending(seq) SELECT seq FROM transcript;\nCREATE TRIGGER IF NOT EXISTS transcript_text_insert AFTER INSERT ON transcript BEGIN INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_text_update AFTER UPDATE OF payload ON transcript\nWHEN NEW.payload_id IS NULL BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_text_delete AFTER DELETE ON transcript BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; DELETE FROM transcript_text_pending WHERE seq=OLD.seq; END;",
     ),
     on: db,
   )
@@ -60,7 +60,7 @@ pub fn pending(
   bytes bytes: Int,
 ) -> Result(List(PendingRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq, payload FROM transcript WHERE seq IN ( SELECT seq FROM ( SELECT seq, size, SUM(size) OVER (ORDER BY seq DESC) AS through FROM ( SELECT p.seq, length(t.payload) AS size FROM transcript_text_pending p JOIN transcript t ON t.seq = p.seq ORDER BY p.seq DESC LIMIT @limit ) ) WHERE through - size < @bytes ) ORDER BY seq DESC",
+    "SELECT seq, CAST(body AS BLOB) AS payload FROM transcript_contents WHERE seq IN ( SELECT seq FROM ( SELECT seq, size, SUM(size) OVER (ORDER BY seq DESC) AS through FROM ( SELECT p.seq, COALESCE(t.raw_bytes,length(t.payload)) AS size FROM transcript_text_pending p JOIN transcript t ON t.seq = p.seq ORDER BY p.seq DESC LIMIT @limit ) ) WHERE through - size < @bytes ) ORDER BY seq DESC",
     on: db,
     with: [sqlight.int(limit), sqlight.int(bytes)],
     expecting: {
@@ -82,7 +82,7 @@ pub fn pending_size(
   limit limit: Int,
 ) -> Result(List(PendingSizeRow), String) {
   albedo_sqlite.rows(
-    "SELECT COUNT(*) AS row_count, CAST(COALESCE(SUM(size),0) AS INTEGER) AS bytes FROM ( SELECT length(t.payload) AS size FROM transcript_text_pending p JOIN transcript t ON t.seq = p.seq ORDER BY p.seq DESC LIMIT @limit )",
+    "SELECT COUNT(*) AS row_count, CAST(COALESCE(SUM(size),0) AS INTEGER) AS bytes FROM ( SELECT COALESCE(t.raw_bytes,length(t.payload)) AS size FROM transcript_text_pending p JOIN transcript t ON t.seq = p.seq ORDER BY p.seq DESC LIMIT @limit )",
     on: db,
     with: [sqlight.int(limit)],
     expecting: {
@@ -90,5 +90,18 @@ pub fn pending_size(
       use bytes <- decode.field(1, decode.int)
       decode.success(PendingSizeRow(row_count:, bytes:))
     },
+  )
+}
+
+/// Generated from src/albedo/records/storage/transcript/transcript_text/sql/reindex_rewritten_rows.sql
+pub fn reindex_rewritten_rows(
+  db db: sqlight.Connection,
+) -> Result(Nil, String) {
+  albedo_sqlite.exec(
+    marmot_script.source(
+      "src/albedo/records/storage/transcript/transcript_text/sql/reindex_rewritten_rows.sql",
+      "CREATE TRIGGER IF NOT EXISTS transcript_text_update AFTER UPDATE OF payload ON transcript\nWHEN NEW.payload_id IS NULL BEGIN DELETE FROM transcript_text WHERE rowid=OLD.seq; INSERT OR IGNORE INTO transcript_text_pending(seq) VALUES(NEW.seq); END;",
+    ),
+    on: db,
   )
 }

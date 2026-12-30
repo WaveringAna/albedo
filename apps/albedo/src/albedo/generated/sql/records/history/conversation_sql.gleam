@@ -30,7 +30,7 @@ pub fn acknowledge_shells(
   session session: String,
 ) -> Result(List(AcknowledgeShellsRow), String) {
   albedo_sqlite.rows(
-    "SELECT c.id,t.payload FROM shell_commands c JOIN transcript t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
+    "SELECT c.id,CAST(t.body AS BLOB) AS payload FROM shell_commands c JOIN transcript_contents t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -46,16 +46,20 @@ pub fn append_capability_update(
   db db: sqlight.Connection,
   session session: String,
   instructions instructions: String,
+  instructions_packed instructions_packed: Option(BitArray),
   context context: BitArray,
+  context_packed context_packed: Option(BitArray),
   head head: Option(Int),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT OR IGNORE INTO session_prompts(session,kind,instructions,context,head) VALUES(?,'pinned',?,?,?)",
+    "INSERT OR IGNORE INTO session_prompts(session,kind,instructions,instructions_packed,context,context_packed,head) VALUES(?,'pinned',?,?,?,?,?)",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.text(instructions),
+      sqlight.nullable(sqlight.blob, instructions_packed),
       sqlight.blob(context),
+      sqlight.nullable(sqlight.blob, context_packed),
       sqlight.nullable(sqlight.int, head),
     ],
   )
@@ -66,16 +70,18 @@ pub fn append_note_in(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,provider,row_class,row_kind,stamped) VALUES(?,?,?,?,'user',?,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,provider,row_class,row_kind,stamped) VALUES(?,?,?,?,?,'user',?,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.text, row_kind),
@@ -222,6 +228,7 @@ pub fn commit_entry(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   thought_ms thought_ms: Option(Int),
@@ -235,11 +242,12 @@ pub fn commit_entry(
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,provider,thought_ms,row_class,turn_id,progress_call_id,tool_title,tool_failed,phase,produced_by,row_kind,stamped,calls_indexed,summary_indexed) VALUES(@session,@payload,@timestamp,@provider,@thought_ms,@row_class,@turn_id,@progress_call_id,@tool_title,@tool_failed,@phase,@produced_by,@row_kind,1,1,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,provider,thought_ms,row_class,turn_id,progress_call_id,tool_title,tool_failed,phase,produced_by,row_kind,stamped,calls_indexed,summary_indexed) VALUES(@session,@payload,@raw_bytes,@timestamp,@provider,@thought_ms,@row_class,@turn_id,@progress_call_id,@tool_title,@tool_failed,@phase,@produced_by,@row_kind,1,1,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.int, thought_ms),
@@ -788,15 +796,17 @@ pub fn insert_capability_update_entry(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,row_class,row_kind,stamped) VALUES(?,?,?,'user',?,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,row_class,row_kind,stamped) VALUES(?,?,?,?,'user',?,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, row_kind),
     ],
@@ -811,7 +821,7 @@ pub fn install_transcript_tracking(
   albedo_sqlite.exec(
     marmot_script.source(
       "src/albedo/records/history/conversation/sql/install_transcript_tracking.sql",
-      "CREATE TABLE IF NOT EXISTS transcript_links(since INTEGER NOT NULL);\nINSERT INTO transcript_links(since)\nSELECT (SELECT COALESCE(MAX(seq),0) FROM transcript)\nWHERE NOT EXISTS (SELECT 1 FROM transcript_links);\nCREATE INDEX IF NOT EXISTS transcript_unsent ON transcript(session,seq) WHERE first_sent_by IS NULL;\nUPDATE sessions SET transcript_count=(SELECT COUNT(*) FROM transcript WHERE session=sessions.id)\nWHERE transcript_count IS NULL;\nCREATE TRIGGER IF NOT EXISTS transcript_summary_insert AFTER INSERT ON transcript BEGIN UPDATE sessions SET transcript_count=COALESCE(transcript_count,0)+1 WHERE id=NEW.session; END; CREATE TRIGGER IF NOT EXISTS transcript_summary_delete AFTER DELETE ON transcript BEGIN UPDATE sessions SET transcript_count=transcript_count-1 WHERE id=OLD.session; END;\nDROP INDEX IF EXISTS transcript_calls_pending;\nDROP INDEX IF EXISTS transcript_summary_pending;\nCREATE INDEX IF NOT EXISTS transcript_entries_pending ON transcript(seq) WHERE calls_indexed=0 OR summary_indexed=0;\nCREATE TABLE IF NOT EXISTS transcript_rewrites(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, seq INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS transcript_rewrites_position ON transcript_rewrites(session, seq);\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_delete AFTER DELETE ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_insert AFTER INSERT ON transcript WHEN EXISTS(SELECT 1 FROM transcript WHERE session=NEW.session AND seq>NEW.seq) BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrites_forget AFTER DELETE ON sessions BEGIN DELETE FROM transcript_rewrites WHERE session=OLD.id; END;",
+      "CREATE TABLE IF NOT EXISTS transcript_links(since INTEGER NOT NULL);\nINSERT INTO transcript_links(since)\nSELECT (SELECT COALESCE(MAX(seq),0) FROM transcript)\nWHERE NOT EXISTS (SELECT 1 FROM transcript_links);\nCREATE INDEX IF NOT EXISTS transcript_unsent ON transcript(session,seq) WHERE first_sent_by IS NULL;\nUPDATE sessions SET transcript_count=(SELECT COUNT(*) FROM transcript WHERE session=sessions.id)\nWHERE transcript_count IS NULL;\nCREATE TRIGGER IF NOT EXISTS transcript_summary_insert AFTER INSERT ON transcript BEGIN UPDATE sessions SET transcript_count=COALESCE(transcript_count,0)+1 WHERE id=NEW.session; END; CREATE TRIGGER IF NOT EXISTS transcript_summary_delete AFTER DELETE ON transcript BEGIN UPDATE sessions SET transcript_count=transcript_count-1 WHERE id=OLD.session; END;\nDROP INDEX IF EXISTS transcript_calls_pending;\nDROP INDEX IF EXISTS transcript_summary_pending;\nCREATE INDEX IF NOT EXISTS transcript_entries_pending ON transcript(seq) WHERE calls_indexed=0 OR summary_indexed=0;\nCREATE TABLE IF NOT EXISTS transcript_rewrites(id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, seq INTEGER NOT NULL);\nCREATE INDEX IF NOT EXISTS transcript_rewrites_position ON transcript_rewrites(session, seq);\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript\nWHEN OLD.payload_id IS NOT NULL OR NEW.payload_id IS NULL BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_delete AFTER DELETE ON transcript BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrite_insert AFTER INSERT ON transcript WHEN EXISTS(SELECT 1 FROM transcript WHERE session=NEW.session AND seq>NEW.seq) BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;\nCREATE TRIGGER IF NOT EXISTS transcript_rewrites_forget AFTER DELETE ON sessions BEGIN DELETE FROM transcript_rewrites WHERE session=OLD.id; END;",
     ),
     on: db,
   )
@@ -853,7 +863,13 @@ pub fn interrupt_turn(
 
 /// Generated from src/albedo/records/history/conversation/sql/known_prompt.sql
 pub type KnownPromptRow {
-  KnownPromptRow(instructions: String, context: BitArray, tools: String)
+  KnownPromptRow(
+    instructions: String,
+    instructions_packed: Option(BitArray),
+    context: BitArray,
+    context_packed: Option(BitArray),
+    tools: String,
+  )
 }
 
 /// Generated from src/albedo/records/history/conversation/sql/known_prompt.sql
@@ -862,14 +878,25 @@ pub fn known_prompt(
   session session: String,
 ) -> Result(List(KnownPromptRow), String) {
   albedo_sqlite.rows(
-    "SELECT instructions AS instructions, context AS context, tools AS tools FROM session_prompts WHERE session=? AND kind='known'",
+    "SELECT instructions AS instructions, instructions_packed AS instructions_packed, context AS context, context_packed AS context_packed, tools AS tools FROM session_prompts WHERE session=? AND kind='known'",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
       use instructions <- decode.field(0, decode.string)
-      use context <- decode.field(1, decode.bit_array)
-      use tools <- decode.field(2, decode.string)
-      decode.success(KnownPromptRow(instructions:, context:, tools:))
+      use instructions_packed <- decode.field(
+        1,
+        decode.optional(decode.bit_array),
+      )
+      use context <- decode.field(2, decode.bit_array)
+      use context_packed <- decode.field(3, decode.optional(decode.bit_array))
+      use tools <- decode.field(4, decode.string)
+      decode.success(KnownPromptRow(
+        instructions:,
+        instructions_packed:,
+        context:,
+        context_packed:,
+        tools:,
+      ))
     },
   )
 }
@@ -937,7 +964,7 @@ pub fn pending_entry_index(
   limit limit: Int,
 ) -> Result(List(PendingEntryIndexRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq, session, payload, calls_indexed, row_kind FROM transcript WHERE calls_indexed=0 OR summary_indexed=0 ORDER BY seq LIMIT @limit",
+    "SELECT seq, session, CAST(body AS BLOB) AS payload, calls_indexed, row_kind FROM transcript_contents WHERE calls_indexed=0 OR summary_indexed=0 ORDER BY seq LIMIT @limit",
     on: db,
     with: [sqlight.int(limit)],
     expecting: {
@@ -972,7 +999,7 @@ pub fn pending_shell_receipts(
   session session: String,
 ) -> Result(List(PendingShellReceiptsRow), String) {
   albedo_sqlite.rows(
-    "SELECT t.payload,t.timestamp,t.stamped FROM shell_commands c JOIN transcript t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
+    "SELECT CAST(t.body AS BLOB) AS payload,t.timestamp,t.stamped FROM shell_commands c JOIN transcript_contents t ON t.seq=c.history_seq AND t.session=c.session WHERE c.session=? AND c.delivery='pending' AND c.history_seq>0 AND c.status!='running'",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -1081,7 +1108,9 @@ pub fn profile_renames(
 pub type PromptPinRow {
   PromptPinRow(
     instructions: Option(String),
+    instructions_packed: Option(BitArray),
     context: Option(BitArray),
+    context_packed: Option(BitArray),
     head: Int,
   )
 }
@@ -1092,14 +1121,25 @@ pub fn prompt_pin(
   id id: String,
 ) -> Result(List(PromptPinRow), String) {
   albedo_sqlite.rows(
-    "SELECT p.instructions AS instructions, p.context AS context, COALESCE(p.head, 0) AS head FROM sessions s LEFT JOIN session_prompts p ON p.session=s.id AND p.kind='pinned' WHERE s.id=?",
+    "SELECT p.instructions AS instructions, p.instructions_packed AS instructions_packed, p.context AS context, p.context_packed AS context_packed, COALESCE(p.head, 0) AS head FROM sessions s LEFT JOIN session_prompts p ON p.session=s.id AND p.kind='pinned' WHERE s.id=?",
     on: db,
     with: [sqlight.text(id)],
     expecting: {
       use instructions <- decode.field(0, decode.optional(decode.string))
-      use context <- decode.field(1, decode.optional(decode.bit_array))
-      use head <- decode.field(2, decode.int)
-      decode.success(PromptPinRow(instructions:, context:, head:))
+      use instructions_packed <- decode.field(
+        1,
+        decode.optional(decode.bit_array),
+      )
+      use context <- decode.field(2, decode.optional(decode.bit_array))
+      use context_packed <- decode.field(3, decode.optional(decode.bit_array))
+      use head <- decode.field(4, decode.int)
+      decode.success(PromptPinRow(
+        instructions:,
+        instructions_packed:,
+        context:,
+        context_packed:,
+        head:,
+      ))
     },
   )
 }
@@ -1253,7 +1293,7 @@ pub fn recovery_title_entries(
   session session: String,
 ) -> Result(List(RecoveryTitleEntriesRow), String) {
   albedo_sqlite.rows(
-    "SELECT payload, row_kind FROM transcript WHERE session=@session ORDER BY seq",
+    "SELECT CAST(body AS BLOB) AS payload, row_kind FROM transcript_contents WHERE session=@session ORDER BY seq",
     on: db,
     with: [sqlight.text(session)],
     expecting: {
@@ -1280,19 +1320,23 @@ pub fn redirect_profile_renames(
 /// Generated from src/albedo/records/history/conversation/sql/remember_prompt.sql
 pub fn remember_prompt(
   db db: sqlight.Connection,
-  id id: Option(String),
+  id id: String,
   instructions instructions: String,
+  instructions_packed instructions_packed: Option(BitArray),
   context context: BitArray,
-  tools tools: Option(String),
+  context_packed context_packed: Option(BitArray),
+  tools tools: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO session_prompts(session,kind,instructions,context,tools) SELECT ?,'known',?,?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE id=?1) ON CONFLICT(session,kind) DO UPDATE SET instructions=excluded.instructions,context=excluded.context,tools=excluded.tools WHERE instructions IS NOT excluded.instructions OR context IS NOT excluded.context OR tools IS NOT excluded.tools",
+    "INSERT INTO session_prompts(session,kind,instructions,instructions_packed,context,context_packed,tools) SELECT @id,'known',@instructions,@instructions_packed,@context,@context_packed,@tools WHERE EXISTS(SELECT 1 FROM sessions WHERE id=@id) ON CONFLICT(session,kind) DO UPDATE SET instructions=excluded.instructions,instructions_packed=excluded.instructions_packed,context=excluded.context,context_packed=excluded.context_packed,tools=excluded.tools WHERE instructions IS NOT excluded.instructions OR instructions_packed IS NOT excluded.instructions_packed OR context IS NOT excluded.context OR context_packed IS NOT excluded.context_packed OR tools IS NOT excluded.tools",
     on: db,
     with: [
-      sqlight.nullable(sqlight.text, id),
+      sqlight.text(id),
       sqlight.text(instructions),
+      sqlight.nullable(sqlight.blob, instructions_packed),
       sqlight.blob(context),
-      sqlight.nullable(sqlight.text, tools),
+      sqlight.nullable(sqlight.blob, context_packed),
+      sqlight.text(tools),
     ],
   )
 }
@@ -1314,6 +1358,7 @@ pub fn rename_session_provider(
 pub fn replace_moved_row(
   db db: sqlight.Connection,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   thought_ms thought_ms: Option(Int),
@@ -1328,10 +1373,11 @@ pub fn replace_moved_row(
   seq seq: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "UPDATE transcript SET payload=@payload,timestamp=@timestamp,provider=@provider,thought_ms=@thought_ms,row_class=@row_class,turn_id=@turn_id,calls_indexed=@calls_indexed,summary_indexed=@summary_indexed,phase=@phase,stamped=@stamped,row_kind=@row_kind WHERE session=@session AND seq=@seq",
+    "UPDATE transcript SET payload_id=NULL,payload=@payload,raw_bytes=@raw_bytes,timestamp=@timestamp,provider=@provider,thought_ms=@thought_ms,row_class=@row_class,turn_id=@turn_id,calls_indexed=@calls_indexed,summary_indexed=@summary_indexed,phase=@phase,stamped=@stamped,row_kind=@row_kind WHERE session=@session AND seq=@seq",
     on: db,
     with: [
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.int, thought_ms),
@@ -1417,7 +1463,7 @@ pub fn scan_after(
   page_size page_size: Int,
 ) -> Result(List(ScanRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,turn_id FROM transcript WHERE session=@session AND seq>@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq ASC LIMIT @page_size",
+    "SELECT seq,CAST(body AS BLOB) AS payload,turn_id FROM transcript_contents WHERE session=@session AND seq>@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq ASC LIMIT @page_size",
     on: db,
     with: [sqlight.text(session), sqlight.int(boundary), sqlight.int(page_size)],
     expecting: scan_row_decoder(),
@@ -1432,7 +1478,7 @@ pub fn scan_before(
   page_size page_size: Int,
 ) -> Result(List(ScanRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,turn_id FROM transcript WHERE session=@session AND seq<@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq DESC LIMIT @page_size",
+    "SELECT seq,CAST(body AS BLOB) AS payload,turn_id FROM transcript_contents WHERE session=@session AND seq<@boundary AND (row_class IS NULL OR row_class='other') ORDER BY seq DESC LIMIT @page_size",
     on: db,
     with: [sqlight.text(session), sqlight.int(boundary), sqlight.int(page_size)],
     expecting: scan_row_decoder(),
@@ -1613,7 +1659,7 @@ pub fn settle_since_in(
   seq seq: Int,
 ) -> Result(List(SettleSinceInRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,row_class FROM transcript WHERE session=? AND seq>=? ORDER BY seq",
+    "SELECT seq,CAST(body AS BLOB) AS payload,row_class FROM transcript_contents WHERE session=@session AND seq>=@seq ORDER BY seq",
     on: db,
     with: [sqlight.text(session), sqlight.int(seq)],
     expecting: {
@@ -1663,7 +1709,7 @@ pub fn tool_result_associations(
   max_inline_bytes max_inline_bytes: Int,
 ) -> Result(List(ToolResultAssociationsRow), String) {
   albedo_sqlite.rows(
-    "SELECT CAST(wanted.position AS INTEGER) AS result_position, c.call_id, c.name, c.seq AS call_position, c.arguments_bytes, c.call_index, body.payload AS payload, r.progress_call_id AS progress_call_id, r.tool_title AS tool_title, COALESCE(r.tool_failed,0) AS failed, t.timestamp AS started_at FROM ( SELECT json_extract(value,'$[0]') AS position, json_extract(value,'$[1]') AS call_id FROM json_each(@wanted) ) wanted LEFT JOIN transcript r ON r.seq=wanted.position JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position) JOIN transcript t ON t.seq=c.seq LEFT JOIN transcript body ON body.seq=t.seq AND length(t.payload)<=@max_inline_bytes ORDER BY wanted.position",
+    "SELECT CAST(wanted.position AS INTEGER) AS result_position, c.call_id, c.name, c.seq AS call_position, c.arguments_bytes, c.call_index, CAST(body.body AS BLOB) AS payload, r.progress_call_id AS progress_call_id, r.tool_title AS tool_title, COALESCE(r.tool_failed,0) AS failed, t.timestamp AS started_at FROM ( SELECT json_extract(value,'$[0]') AS position, json_extract(value,'$[1]') AS call_id FROM json_each(@wanted) ) wanted LEFT JOIN transcript r ON r.seq=wanted.position JOIN transcript_calls c ON c.session=@session AND c.call_id=wanted.call_id AND c.seq=(SELECT MAX(seq) FROM transcript_calls WHERE session=c.session AND call_id=c.call_id AND seq<wanted.position) JOIN transcript t ON t.seq=c.seq LEFT JOIN transcript_contents body ON body.seq=t.seq AND COALESCE(t.raw_bytes,length(t.payload))<=@max_inline_bytes ORDER BY wanted.position",
     on: db,
     with: [
       sqlight.text(wanted),
@@ -1699,6 +1745,17 @@ pub fn tool_result_associations(
   )
 }
 
+/// Generated from src/albedo/records/history/conversation/sql/track_rewritten_rows.sql
+pub fn track_rewritten_rows(db db: sqlight.Connection) -> Result(Nil, String) {
+  albedo_sqlite.exec(
+    marmot_script.source(
+      "src/albedo/records/history/conversation/sql/track_rewritten_rows.sql",
+      "CREATE TRIGGER IF NOT EXISTS transcript_rewrite_update AFTER UPDATE OF session,seq,payload,timestamp,provider,thought_ms,phase,stamped,row_class ON transcript\nWHEN OLD.payload_id IS NOT NULL OR NEW.payload_id IS NULL BEGIN INSERT INTO transcript_rewrites(session,seq) VALUES(OLD.session,OLD.seq); INSERT INTO transcript_rewrites(session,seq) VALUES(NEW.session,NEW.seq); END;",
+    ),
+    on: db,
+  )
+}
+
 /// Generated from src/albedo/records/history/conversation/sql/transcript_head.sql
 pub fn transcript_head(
   db db: sqlight.Connection,
@@ -1720,7 +1777,7 @@ pub fn unanswered_calls(
   limit limit: Int,
 ) -> Result(List(BitArray), String) {
   albedo_sqlite.rows(
-    "SELECT payload FROM transcript WHERE session=? AND turn_id=? ORDER BY seq DESC LIMIT @limit",
+    "SELECT CAST(body AS BLOB) AS payload FROM transcript_contents WHERE session=? AND turn_id=? ORDER BY seq DESC LIMIT @limit",
     on: db,
     with: [sqlight.text(session), sqlight.text(turn_id), sqlight.int(limit)],
     expecting: decode.field(0, decode.bit_array, decode.success),

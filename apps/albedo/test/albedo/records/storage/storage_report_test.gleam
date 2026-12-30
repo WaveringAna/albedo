@@ -195,6 +195,17 @@ pub fn text_values_count_their_utf8_bytes_test() -> Nil {
     )
   assert offline(db) == #([#("s", 11)], 6)
 
+  // A compressed context counts the bytes of its frame.
+  let assert Ok(_) =
+    sqlight.exec(
+      "ALTER TABLE session_prompts ADD COLUMN context_packed BLOB;
+       UPDATE session_prompts SET context='', context_packed=zeroblob(5);",
+      db,
+    )
+  let assert Ok(online) = storage_report.projection(db)
+  assert session_bytes(online.sessions) == [#("s", 11)]
+  assert offline(db) == #([#("s", 14)], 6)
+
   let assert Ok(_) =
     sqlight.exec("DROP TABLE session_prompts; DROP TABLE images;", db)
   assert offline(db) == #([#("s", 9)], 0)

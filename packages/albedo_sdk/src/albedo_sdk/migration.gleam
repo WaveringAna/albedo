@@ -12,6 +12,7 @@ import albedo_file
 import albedo_file/info as file_info
 import albedo_process
 import albedo_sdk/generated/sql/migration_sql
+import albedo_sdk/log
 import albedo_sdk/store
 import albedo_sqlite
 import albedo_sqlite/generated/sql/backup_sql
@@ -19,7 +20,7 @@ import gleam/bool
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{None, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam/uri
@@ -52,6 +53,54 @@ pub fn apply(
     Breaking -> store.query(ledger, record(_, name))
   })
   run()
+}
+
+/// Commit one page at a time, starting after row zero. A page returns
+/// its last position (None at the end) and the number of rows it changed.
+pub fn rewrite_pages(
+  ledger: store.Store,
+  label: String,
+  page: fn(sqlight.Connection, Int) -> Result(#(Option(Int), Int), String),
+) -> Result(Int, String) {
+  advance(ledger, label, page, 0, 0, albedo_clock.monotonic_ms())
+}
+
+fn advance(
+  ledger: store.Store,
+  label: String,
+  page: fn(sqlight.Connection, Int) -> Result(#(Option(Int), Int), String),
+  after: Int,
+  changed: Int,
+  logged: Int,
+) -> Result(Int, String) {
+  let next =
+    store.query(ledger, fn(db) {
+      store.transaction(db, fn() { page(db, after) })
+    })
+  case next {
+    Error(reason) -> Error(reason)
+    Ok(#(None, count)) -> Ok(changed + count)
+    Ok(#(Some(last), _)) if last <= after -> Error(label <> " did not advance")
+    Ok(#(Some(last), count)) -> {
+      let changed = changed + count
+      let now = albedo_clock.monotonic_ms()
+      // The launcher treats a minute without a log write as a stalled boot.
+      let logged = case now - logged >= 10_000 {
+        True -> {
+          log.warning(
+            "startup: "
+            <> label
+            <> ": "
+            <> int.to_string(changed)
+            <> " rows rewritten",
+          )
+          now
+        }
+        False -> logged
+      }
+      advance(ledger, label, page, last, changed, logged)
+    }
+  }
 }
 
 /// Records that this home ran breaking migration `name`, creating the record

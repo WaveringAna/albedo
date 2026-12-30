@@ -19,6 +19,7 @@ import albedo/generated/sql/kernel/link_sql
 import albedo/kernel/process/supervision
 import albedo/kernel/protocol/cell_media
 import albedo_bytes/ids
+import albedo_bytes/packed
 import albedo_bytes/scalars
 import albedo_clock
 import albedo_env/log as env_log
@@ -709,13 +710,16 @@ pub fn persist(
     store.transaction(db, fn() {
       use _ <- result.try(forget_acked(db, record, acked))
       use _ <- result.try(case cell {
-        Some(#(id, source)) ->
+        Some(#(id, source)) -> {
+          let #(source, source_frame) = packed.text(source)
           journal_sql.begin_named(
             db: db,
             id: Some(id),
             session: record.session,
-            source: source,
+            source:,
+            source_frame:,
           )
+        }
         None -> Ok(Nil)
       })
       insert(db, record, seq, frame)

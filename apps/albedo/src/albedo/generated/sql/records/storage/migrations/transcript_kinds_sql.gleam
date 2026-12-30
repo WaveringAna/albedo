@@ -40,7 +40,7 @@ pub fn unclassified_users(
   db db: sqlight.Connection,
 ) -> Result(List(UnclassifiedUsersRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload FROM transcript WHERE row_class='user' AND row_kind IS NULL ORDER BY seq LIMIT 128",
+    "SELECT seq,CAST(body AS BLOB) AS payload FROM transcript_contents WHERE row_class='user' AND row_kind IS NULL ORDER BY seq LIMIT 128",
     on: db,
     with: [],
     expecting: {

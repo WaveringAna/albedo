@@ -28,6 +28,31 @@
   the fold reader skip a store with no `snapcompact_archive` table yet, because
   both run for every declared extension.
 
+## Storage
+
+[`rows.gleam`](src/albedo_ext_snapcompact/rows.gleam) reads and writes both
+tables. A cached frame is its PNG in `snapcompact_frames.png`. Its `hash` stays
+the SHA-256 of the base64 text a request carries, and `rows.frame_data` encodes
+the PNG again and checks it against that hash when a request reads the image.
+Archive text goes through
+[`packed`](../../packages/albedo_bytes/src/albedo_bytes/packed.gleam), which
+puts longer text in `snapcompact_archive.packed` as one compressed frame. A
+filled binary column leaves the text column empty, and a null one means the text
+column holds the value. A damaged archive or frame is an error, never different
+content.
+
+Two [migrations](src/albedo_ext_snapcompact/migrations/binary.gleam) belong to
+`"snapcompact-memory"`. `snapcompact_binary_columns` (additive) adds the
+nullable columns. `snapcompact_binary` (breaking) packs the rows still held as
+text, 16 to a transaction, so an interrupted run continues at the next startup.
+It keeps no completion marker, because it also packs archives a move from an
+older daemon imported as text. Text that would not read back exactly stays as it
+is.
+
+Session transfer carries `snapcompact_archive` as stored and leaves the frame
+cache out. An older source sends no `packed` column, and its text reads
+unchanged. An older target refuses the column before anything moves.
+
 ## Frames and archive normalization
 
 Snapcompact reads only the request's `ImageLimits` (`VisionProfile`), never

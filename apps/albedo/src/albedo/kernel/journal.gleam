@@ -4,10 +4,12 @@ import albedo/generated/sql/kernel/journal_sql
 import albedo/kernel as python
 import albedo/kernel/cell_codec
 import albedo/kernel/cell_metrics
+import albedo/kernel/execution/cell_output
 import albedo/kernel/protocol/cell_status
 import albedo/telemetry/metric
 import albedo/telemetry/metrics
 import albedo_bytes/ids
+import albedo_bytes/packed
 import albedo_bytes/term
 import albedo_clock
 import albedo_json/fields
@@ -43,6 +45,7 @@ pub fn initialise(ledger: storage.Storage) -> Result(Nil, String) {
   storage.query(ledger, fn(db) {
     use _ <- result.try(journal_sql.create_journal_tables(db: db))
     use _ <- result.try(journal_sql.add_cells_start_call(db: db))
+    use _ <- result.try(journal_sql.add_cell_storage(db:))
     journal_sql.expire_media(db:, now: albedo_clock.system_ms())
   })
 }
@@ -90,11 +93,13 @@ fn begin_named(
   code: String,
 ) -> Result(String, String) {
   use _ <- result.try(within_limit(code))
+  let #(source, source_frame) = packed.text(code)
   storage.writing(ledger, journal_sql.begin_named(
     db: _,
     id: Some(id),
     session: session,
-    source: code,
+    source:,
+    source_frame:,
   ))
   |> result.map(fn(_) { id })
 }
@@ -180,13 +185,16 @@ fn settle_report(
   storage.query(ledger, fn(db) {
     store.transaction(db, fn() {
       use _ <- result.try(case unsaved {
-        Some(#(session, source)) ->
+        Some(#(session, source)) -> {
+          let #(source, source_frame) = packed.text(source)
           journal_sql.settle(
             db: db,
             id: Some(id),
             session: session,
-            source: source,
+            source:,
+            source_frame:,
           )
+        }
         None -> Ok(Nil)
       })
       use _ <- result.try(case finished {
@@ -260,10 +268,10 @@ fn cell_from_row(
   ledger: storage.Storage,
   row: journal_sql.CellRow,
 ) -> Result(Cell, String) {
-  let journal_sql.CellRow(id:, session:, source:, payload:, started:, parent:) =
-    row
+  let journal_sql.CellRow(id:, session:, payload:, started:, parent:, ..) = row
   let started = started != 0
   use _ <- result.try(permitted(ledger, "get", session))
+  use source <- result.try(read_source(row.source, row.source_frame))
   case payload {
     None -> Ok(Cell(id, session, source, started, parent, None))
     Some(payload) ->
@@ -272,8 +280,13 @@ fn cell_from_row(
       // would get a reader that always fails.
       cell_codec.unpack(payload, images.reader(host(ledger)))
       |> result.replace_error("invalid or unsupported cell payload")
-      |> result.map(fn(outcome) {
-        Cell(id, session, source, started, parent, Some(outcome))
+      |> result.try(fn(outcome) {
+        use restored <- result.map(cell_output.restore(
+          outcome,
+          row.output_hash,
+          row.output_row,
+        ))
+        Cell(id, session, source, started, parent, Some(restored))
       })
   }
 }
@@ -285,10 +298,20 @@ pub fn unfinished(
   session: String,
 ) -> Result(List(#(String, String)), String) {
   use _ <- result.try(permitted(ledger, "unfinished", session))
-  storage.reading(ledger, fn(db) {
-    journal_sql.unfinished(db:, session:)
-    |> result.map(list.map(_, fn(row) { #(row.id, row.source) }))
+  use rows <- result.try(
+    storage.reading(ledger, journal_sql.unfinished(db: _, session:)),
+  )
+  list.try_map(rows, fn(row) {
+    use source <- result.map(read_source(row.source, row.source_frame))
+    #(row.id, source)
   })
+}
+
+fn read_source(
+  source: String,
+  frame: Option(BitArray),
+) -> Result(String, String) {
+  packed.read_text(source, frame) |> result.replace_error("invalid cell source")
 }
 
 /// This session's cells, newest first, at most `limit` of them.
@@ -414,12 +437,14 @@ pub fn prepare_with_source(
   })
   use source <- result.try(rewritten(original, replacements))
   let new_id = ids.random_hex(16)
+  let #(plain, source_frame) = packed.text(source)
   use _ <- result.try(
     storage.writing(ledger, journal_sql.prepare(
       db: _,
       id: Some(new_id),
       session: original.session,
-      source: source,
+      source: plain,
+      source_frame:,
       parent: Some(id),
     )),
   )

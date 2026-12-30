@@ -16,7 +16,8 @@ import albedo/records/attachments/pastes
 import albedo/records/history/conversation
 import albedo/records/storage/active_output_store
 import albedo/records/storage/images
-import albedo/records/storage/state_expiry
+import albedo/records/storage/sessions/state_expiry
+import albedo/records/storage/transcript/replay_expiry
 import albedo/records/storage/transcript/transcript_text
 import albedo/runtime
 import albedo/session
@@ -98,6 +99,7 @@ pub fn run(sweep: Sweep) -> Nil {
     }
     False -> Nil
   }
+  expire_replays(sweep)
   let deadline = albedo_clock.monotonic_ms() + text_index_ms
   transcript_text.drain_batches(sweep.ledger, fn() {
     albedo_clock.monotonic_ms() < deadline
@@ -108,6 +110,32 @@ pub fn run(sweep: Sweep) -> Nil {
 /// How long a sweep spends indexing full batches of transcript rows. A smaller
 /// tail, and the backlog of a home from before the index, drain at startup.
 const text_index_ms = 2000
+
+/// How long a sweep spends dropping expired provider state. A backlog
+/// continues at the next sweep, at most a minute later.
+const replay_expiry_ms = 1000
+
+/// Encrypted provider state in old transcript rows goes on its own retention.
+/// The rows it rewrites wait for the text index, so this runs before the index
+/// drains.
+fn expire_replays(sweep: Sweep) -> Nil {
+  let deadline = albedo_clock.monotonic_ms() + replay_expiry_ms
+  case
+    replay_expiry.expire(
+      sweep.ledger,
+      sweep.now_seconds * 1000,
+      fn(id) { session.live(id) != None },
+      fn() { albedo_clock.monotonic_ms() < deadline },
+    )
+  {
+    Ok(0) -> Nil
+    Ok(count) ->
+      io.println(
+        "replay expiry: stripped " <> int.to_string(count) <> " transcript rows",
+      )
+    Error(error) -> log.warning("replay expiry failed: " <> error)
+  }
+}
 
 /// Tool-output images older than the retention go the way compaction sends
 /// evicted ones; a session loaded right now keeps them until a later sweep.

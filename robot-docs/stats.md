@@ -145,8 +145,9 @@ start one job. The job runs at low process priority and registers with
 checking every 500 ms, so a snapshot never holds partial counts. Then it counts
 the transcript rows, builds the report, and reads every transcript row in `seq`
 order, 256 at a time with a 2 ms pause between reads. It decodes the assistant
-text of rows of the year that are no older than their session. Tool results are
-skipped undecoded by their packed `tool_output` tag.
+text of rows of the year that are no older than their session. An uncompressed
+tool result is skipped undecoded by its packed `tool_output` tag. A
+[compressed](sessions.md#compressed-payloads) one is decoded and then skipped.
 
 [The snapshot owner](../apps/albedo/src/albedo/records/usage/wrapped.gleam)
 checks both the report and the tally with the generated `albedo_wire/usage`

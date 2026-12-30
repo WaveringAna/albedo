@@ -164,10 +164,10 @@ pub fn a_mixed_historical_schema_upgrades_after_a_rolled_back_batch_test() -> Ni
       path,
       "CREATE TABLE sessions(id TEXT PRIMARY KEY, provider TEXT, ROLE TEXT);
        CREATE TABLE saved_requests(id INTEGER PRIMARY KEY, run_id TEXT);
-       CREATE TABLE transcript(seq INTEGER PRIMARY KEY, provider TEXT);
+       CREATE TABLE transcript(seq INTEGER PRIMARY KEY, provider TEXT, payload BLOB NOT NULL);
        INSERT INTO sessions VALUES('old', 'provider-kept', 'role-kept');
        INSERT INTO saved_requests VALUES(1, 'run-kept');
-       INSERT INTO transcript VALUES(1, 'transcript-provider-kept');",
+       INSERT INTO transcript VALUES(1, 'transcript-provider-kept', X'0102');",
       core_store.tables(),
     )
   let assert Error(error) =
@@ -216,7 +216,7 @@ pub fn a_mixed_historical_schema_upgrades_after_a_rolled_back_batch_test() -> Ni
   let assert Ok(["transcript-provider-kept"]) =
     store_fixture.read(
       ledger,
-      "SELECT provider FROM transcript WHERE calls_indexed=0 AND stamped=0",
+      "SELECT provider FROM transcript_contents WHERE calls_indexed=0 AND stamped=0 AND body=X'0102'",
       [],
       decode.field(0, decode.string, decode.success),
     )

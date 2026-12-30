@@ -40,7 +40,7 @@ pub fn unclassified(
   db db: sqlight.Connection,
 ) -> Result(List(UnclassifiedRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,session FROM transcript WHERE row_class IS NULL ORDER BY seq LIMIT 128",
+    "SELECT seq,CAST(body AS BLOB) AS payload,session FROM transcript_contents WHERE row_class IS NULL ORDER BY seq LIMIT 128",
     on: db,
     with: [],
     expecting: {

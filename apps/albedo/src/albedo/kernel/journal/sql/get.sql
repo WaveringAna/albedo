@@ -1,3 +1,4 @@
 -- returns: CellRow
-SELECT id AS id!, session AS session!, source, payload, started, parent FROM cells
+-- albedo: columns id:TEXT, session:TEXT, source:TEXT, source_frame:BLOB?, payload:BLOB?, started:INTEGER, parent:TEXT?, output_hash:BLOB?, output_row:BLOB?
+-- albedo: include cell_row.sql.inc
 WHERE id = @id;

@@ -16,6 +16,8 @@ import albedo_sdk/transcript.{
 }
 import albedo_sdk/transcript_codec.{type SourceRow} as codec
 import albedo_sqlite
+import gleam/dynamic.{type Dynamic}
+import gleam/erlang/atom
 import gleam/int
 import gleam/json
 import gleam/list
@@ -257,9 +259,9 @@ fn bounds(
   }
 }
 
-/// A window selects sequences alone, and reads payloads only for the rows
-/// whose payload holds the probe, so a rare probe cannot make one call
-/// scan the whole transcript.
+/// Reads one page of rows and keeps those whose payload holds the probe. The
+/// page bounds the rows, so a rare probe cannot make one call scan the whole
+/// transcript.
 fn window(db: sqlight.Connection, window: Window) -> Result(Hits, String) {
   let read_page = case window.ascending {
     True -> window_sql.window_ascending
@@ -279,22 +281,77 @@ fn window(db: sqlight.Connection, window: Window) -> Result(Hits, String) {
       case first.hit_seq {
         None -> Ok(Hits(first.last, []))
         Some(_) -> {
-          use hits <- result.map(list.try_map(rows, window_hit))
-          Hits(first.last, hits)
+          let probe = literal_probe(window.probe)
+          use hits <- result.map(list.try_map(rows, window_hit(_, probe)))
+          Hits(first.last, option.values(hits))
         }
       }
     [] -> Error("could not read transcript search page")
   }
 }
 
+/// The query probes uncompressed payloads. It returns every compressed one, so
+/// those are probed here, one decoded row at a time.
 fn window_hit(
   row: window_sql.SearchWindowRow,
-) -> Result(#(Int, BitArray), String) {
-  case row.hit_seq, row.hit_payload {
-    Some(seq), Some(payload) -> Ok(#(seq, payload))
-    _, _ -> Error("invalid transcript search payload")
+  probe: Option(Dynamic),
+) -> Result(Option(#(Int, BitArray)), String) {
+  case row.hit_seq, row.hit_payload, row.hit_raw_bytes {
+    Some(seq), Some(payload), None -> Ok(Some(#(seq, payload)))
+    Some(seq), Some(payload), Some(_) ->
+      Ok(case codec.stored_row(payload) {
+        Ok(packed) ->
+          case holds(packed, probe) {
+            True -> Some(#(seq, packed))
+            False -> None
+          }
+        // The reader decides what an undecodable row counts for.
+        Error(Nil) -> Some(#(seq, payload))
+      })
+    _, _, _ -> Error("invalid transcript search payload")
   }
 }
+
+/// A probe is an ASCII literal. When it is empty or too long for the
+/// pattern compiler, let the full-text comparison decide every row.
+fn literal_probe(probe: String) -> Option(Dynamic) {
+  case probe {
+    "" -> None
+    _ -> {
+      let literal =
+        "\\Q" <> string.replace(probe, "\\E", "\\E\\\\E\\Q") <> "\\E"
+      regex_compile(literal, [Caseless]) |> option.from_result
+    }
+  }
+}
+
+fn holds(payload: BitArray, probe: Option(Dynamic)) -> Bool {
+  case probe {
+    None -> True
+    Some(pattern) ->
+      regex_run(payload, pattern, [ReportErrors, Capture(None)])
+      != atom.to_dynamic(atom.create("nomatch"))
+  }
+}
+
+type RegexOption {
+  Caseless
+  ReportErrors
+  Capture(captured: Option(Nil))
+}
+
+@external(erlang, "re", "compile")
+fn regex_compile(
+  pattern: String,
+  options: List(RegexOption),
+) -> Result(Dynamic, Dynamic)
+
+@external(erlang, "re", "run")
+fn regex_run(
+  subject: BitArray,
+  pattern: Dynamic,
+  options: List(RegexOption),
+) -> Dynamic
 
 /// Up to this many candidate rows, look up their rowids directly. For denser
 /// matches, scanning the smaller covering session index avoids table reads.

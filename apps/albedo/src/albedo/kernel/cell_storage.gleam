@@ -10,13 +10,14 @@ import gleam/option
 import gleam/result
 import sqlight
 
-/// Removes a session's cells and their traces.
+/// Removes a session's cells and traces and returns the image hashes they held.
 pub fn delete_session(
   db: sqlight.Connection,
   session: String,
-) -> Result(Nil, String) {
-  use _ <- result.try(cell_storage_sql.delete_session(db: db, session: session))
-  cell_storage_sql.delete_session_cells(db: db, session: session)
+) -> Result(List(String), String) {
+  use hashes <- result.try(session_hashes(db, session))
+  use _ <- result.try(cell_storage_sql.delete_session(db:, session:))
+  cell_storage_sql.delete_session_cells(db:, session:) |> result.replace(hashes)
 }
 
 /// Every cell payload that names a stored image, through `cells_images`; none

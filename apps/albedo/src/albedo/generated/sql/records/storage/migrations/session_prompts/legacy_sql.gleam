@@ -33,7 +33,7 @@ pub fn copy_known(
   through through: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO session_prompts(session, kind, instructions, context, tools) SELECT id, 'known', known_instructions, known_context, known_tools FROM sessions WHERE id > @after AND id <= @through AND known_instructions IS NOT NULL AND known_context IS NOT NULL AND known_tools IS NOT NULL ON CONFLICT(session, kind) DO UPDATE SET instructions = excluded.instructions, context = excluded.context, tools = excluded.tools",
+    "INSERT OR REPLACE INTO session_prompts(session, kind, instructions, context, tools) SELECT id, 'known', known_instructions, known_context, known_tools FROM sessions WHERE id > @after AND id <= @through AND known_instructions IS NOT NULL AND known_context IS NOT NULL AND known_tools IS NOT NULL",
     on: db,
     with: [sqlight.text(after), sqlight.text(through)],
   )
@@ -46,7 +46,7 @@ pub fn copy_pinned(
   through through: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO session_prompts(session, kind, instructions, context, head) SELECT id, 'pinned', pinned_instructions, pinned_context, COALESCE(pinned_head, 0) FROM sessions WHERE id > @after AND id <= @through AND pinned_instructions IS NOT NULL AND pinned_context IS NOT NULL ON CONFLICT(session, kind) DO UPDATE SET instructions = excluded.instructions, context = excluded.context, head = excluded.head",
+    "INSERT OR REPLACE INTO session_prompts(session, kind, instructions, context, head) SELECT id, 'pinned', pinned_instructions, pinned_context, COALESCE(pinned_head, 0) FROM sessions WHERE id > @after AND id <= @through AND pinned_instructions IS NOT NULL AND pinned_context IS NOT NULL",
     on: db,
     with: [sqlight.text(after), sqlight.text(through)],
   )
@@ -59,7 +59,7 @@ pub fn copy_pinned_without_head(
   through through: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO session_prompts(session, kind, instructions, context, head) SELECT id, 'pinned', pinned_instructions, pinned_context, 0 FROM sessions WHERE id > @after AND id <= @through AND pinned_instructions IS NOT NULL AND pinned_context IS NOT NULL ON CONFLICT(session, kind) DO UPDATE SET instructions = excluded.instructions, context = excluded.context, head = excluded.head",
+    "INSERT OR REPLACE INTO session_prompts(session, kind, instructions, context, head) SELECT id, 'pinned', pinned_instructions, pinned_context, 0 FROM sessions WHERE id > @after AND id <= @through AND pinned_instructions IS NOT NULL AND pinned_context IS NOT NULL",
     on: db,
     with: [sqlight.text(after), sqlight.text(through)],
   )

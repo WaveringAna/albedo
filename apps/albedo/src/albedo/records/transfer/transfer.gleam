@@ -113,6 +113,14 @@ pub fn adapter() -> transfer.Adapter {
           "whether this daemon's yearly recap was shown",
         ),
         transfer.Excluded(
+          "transcript_bodies",
+          "shared payloads travel inline in the transcript",
+        ),
+        transfer.Excluded(
+          "replay_expiry",
+          "the target checks the age of the rows it receives",
+        ),
+        transfer.Excluded(
           "transcript_links",
           "the transcript row from which this daemon records first_sent_by; the target keeps its own",
         ),

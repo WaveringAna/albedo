@@ -3,17 +3,20 @@
 //// attaches lazy image payload readers; it does not fetch stored images.
 
 import albedo_bytes
+import albedo_bytes/packed as compressed
 import albedo_bytes/term_codec
 import albedo_model as types
+import albedo_process/pinned
 import albedo_protect
 import albedo_sdk/image_codec
 import albedo_sdk/transcript
+import gleam/bit_array
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/atom
 import gleam/list
-import gleam/option.{type Option, Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 
 /// A transcript row as source reads select it: seq, payload, timestamp,
@@ -83,6 +86,51 @@ type Packed {
 /// unpacking rebuilds.
 type ReplayItem {
   ReplayItem(protocol: types.Protocol, value: Dynamic)
+}
+
+/// A row's `payload` and `raw_bytes` columns: the packed row, or one
+/// compressed frame and the size it decodes to.
+pub type Stored {
+  Stored(payload: BitArray, raw_bytes: Option(Int))
+}
+
+/// Keep the digested dictionary for the lifetime of this VM. Bump the key
+/// with the dictionary version, never when a session opens or closes.
+fn dictionary() -> compressed.Dictionary {
+  let saved = pinned.new("albedo_sdk/transcript_codec")
+  case pinned.get(saved, "d1") {
+    Ok(value) -> value
+    Error(Nil) -> {
+      let value = compressed.dictionary()
+      pinned.put(saved, "d1", value)
+      value
+    }
+  }
+}
+
+/// The columns that save a packed row. Queries find images by scanning
+/// payloads for their tags, so a row that holds a tag stays uncompressed, and
+/// so does a row whose frame would hold one by chance.
+pub fn store(row: BitArray) -> Stored {
+  let plain = Stored(row, None)
+  use <- bool.guard(when: image_codec.tagged(row), return: plain)
+  case compressed.compress_transcript(dictionary(), row) {
+    None -> plain
+    Some(frame) ->
+      case image_codec.tagged(frame) {
+        True -> plain
+        False -> Stored(frame, Some(bit_array.byte_size(row)))
+      }
+  }
+}
+
+/// The packed row a `payload` column holds. A damaged frame is an error.
+pub fn stored_row(payload: BitArray) -> Result(BitArray, Nil) {
+  case payload {
+    <<0xFD2FB528:32-little, _:bytes>> | <<0xD1, _:bytes>> ->
+      compressed.decompress_transcript(dictionary(), payload)
+    _ -> Ok(payload)
+  }
 }
 
 /// Pack one transcript input. A replay item is stored without its JSON.
@@ -231,6 +279,7 @@ pub fn unpack_list(
 pub fn elide_tool_images(
   bytes: BitArray,
 ) -> Result(#(String, BitArray, List(String)), Nil) {
+  use bytes <- result.try(stored_row(bytes))
   use row <- result.try(row(bytes))
   case row {
     #("tool_output", [id, output, images]) -> {
@@ -276,6 +325,7 @@ pub fn classify(bytes: BitArray) -> Result(String, Nil) {
 /// module names the rest.
 fn row(bytes: BitArray) -> Result(#(String, List(Dynamic)), Nil) {
   let _preloaded = image_codec.preload()
+  use bytes <- result.try(stored_row(bytes))
   use term <- result.try(term_codec.decode_safe(bytes))
   use row <- result.try(image_codec.version_one(term))
   term_codec.tagged(row)

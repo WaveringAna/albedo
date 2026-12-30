@@ -97,13 +97,15 @@ pub fn session(
       ),
     )
   list.each(texts, fn(text) {
+    let saved = transcript_codec.store(transcript_codec.pack(types.User(text)))
     let assert Ok(_) =
       store_fixture.write(
         daemon.ledger,
-        "INSERT INTO transcript(session,payload,row_class) VALUES(?,?,'user')",
+        "INSERT INTO transcript(session,payload,raw_bytes,row_class) VALUES(?,?,?,'user')",
         [
           sqlight.text(id),
-          sqlight.blob(transcript_codec.pack(types.User(text))),
+          sqlight.blob(saved.payload),
+          sqlight.nullable(sqlight.int, saved.raw_bytes),
         ],
       )
   })

@@ -13,26 +13,30 @@ import albedo_sdk/transfer.{Excluded, Table}
 /// collection, which core runs, since the kernel journal is core's.
 /// Outbox frames and call replies are exported for diagnostics and staged
 /// only; the target never resends or replays them. Their `seq` and
-/// `reply_seq` count frames of one kernel, whose id is unique, so nothing
-/// shifts.
+/// `reply_seq` count frames of one kernel. Only a shared output follows
+/// the transcript to its new sequence number.
 pub fn adapter() -> transfer.Adapter {
-  transfer.declare(
-    "python",
-    [
-      Table("cells", 1, transfer.session_scope),
-      Table("cell_traces", 1, transfer_sql.cell_scope),
-      Table("kernel_outbox", 1, transfer.session_scope),
-      Table("kernel_calls", 1, transfer_sql.scoped_kernels_scope),
-      Table("kernel_lost", 1, transfer.session_scope),
-    ],
-    [
-      Excluded(
-        "cell_host_media",
-        "media waiting for a cell on the source daemon",
-      ),
-      Excluded("kernel_links", "live kernel pid, token and run directory"),
-      Excluded("kernel_stages", "a kernel booting on the source host"),
-      Excluded("kernel_orphans", "source-host processes awaiting reaping"),
-    ],
-  )
+  let adapter =
+    transfer.declare(
+      "python",
+      [
+        Table("cells", 1, transfer.session_scope),
+        Table("cell_traces", 1, transfer_sql.cell_scope),
+        Table("kernel_outbox", 1, transfer.session_scope),
+        Table("kernel_calls", 1, transfer_sql.scoped_kernels_scope),
+        Table("kernel_lost", 1, transfer.session_scope),
+      ],
+      [
+        Excluded(
+          "cell_host_media",
+          "media waiting for a cell on the source daemon",
+        ),
+        Excluded("kernel_links", "live kernel pid, token and run directory"),
+        Excluded("kernel_stages", "a kernel booting on the source host"),
+        Excluded("kernel_orphans", "source-host processes awaiting reaping"),
+      ],
+    )
+  transfer.Adapter(..adapter, shifts: [
+    transfer.Shift("cells", "output_seq", transfer.Transcript),
+  ])
 }

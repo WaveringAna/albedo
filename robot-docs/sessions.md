@@ -246,6 +246,64 @@ follower's error rolls back the fork or rewind. Callers pass
 `runtime.followers`, which holds every declared extension's followers regardless
 of whether the extension is enabled for the session or quarantined.
 
+### Compressed payloads
+
+Read `transcript_contents.body` for the stored bytes. The
+[view](../apps/albedo/src/albedo/records/storage/migrations/conversation_columns/sql/install_payload_pool.sql)
+resolves a shared body or returns `transcript.payload` for an inline row.
+`transcript_codec.stored_row` returns the original packed bytes. Its decoders
+accept plain rows, zstd frames and frames with the versioned
+[transcript dictionary](../packages/albedo_bytes/src/albedo_bytes/packed/transcript_dictionary.gleam).
+Never change the bytes of an existing dictionary. A damaged frame is an invalid
+row.
+
+- **Writes.** Use `transcript_codec.store` and save both returned columns. A
+  replacement sets `payload_id` to NULL. A shared row has an empty inline
+  payload, a local pool id and a non-null `raw_bytes`. The last reference to go
+  deletes the body. The first surviving reference accounts for its stored size.
+- **Sizes.** `raw_bytes` is the size the frame decodes to. Use
+  `COALESCE(raw_bytes,length(payload))` for page budgets and inline limits.
+- **Scans.** Image and upload indexes use raw tags. `store` leaves a row inline
+  and uncompressed if its bytes or frame contain `stored_data`, `user_image` or
+  `inline_data`. Other content scans must also check compressed candidates after
+  decoding, as the search window does.
+
+The [codec](../packages/albedo_bytes/src/albedo_bytes/packed.gleam) tries the
+fixed dictionary on rows from 64 bytes through 128 KiB, and ordinary level 1
+zstd from 512 bytes through 64 MiB. The smallest candidate must save at least 16
+bytes.
+[Forks and rewinds](../apps/albedo/src/albedo/records/history/history.gleam)
+share compressed bodies of at least 128 stored bytes across the copied prefix.
+If a previous version still occupies the source sequence's pool slot, the new
+bytes stay inline. A
+[move](../apps/albedo/src/albedo/records/transfer/codec.gleam) sends the
+resolved bytes and a null pool id. A receiver without the new column refuses the
+transfer before importing it.
+
+The
+[upgrade](../apps/albedo/src/albedo/records/storage/transcript/transcript_payloads.gleam)
+revisits old frames as well as plain rows. It shares byte-identical frames with
+the same timestamp and decoded size. It commits pages of at most 512 rows and
+about 4 MiB, always taking at least one available row. Freed pages stay in the
+database file until `albedo storage prune --vacuum`.
+
+### Encrypted replay expiry
+
+The
+[maintenance sweep](../apps/albedo/src/albedo/session/registry/maintenance.gleam)
+checks unloaded sessions for Responses reasoning rows at least seven days old.
+It keeps summaries, messages, tool calls and results. See
+[what the next provider request sends](provider-requests.md#encrypted-reasoning).
+This is a minimum age, not a deletion deadline. A loaded session keeps its blobs
+until it unloads. A row behind a younger one can wait longer. Rows with no
+timestamp or a clock more than a day ahead are skipped.
+
+[Replay expiry](../apps/albedo/src/albedo/records/storage/transcript/replay_expiry.gleam)
+checks up to 64 rows or about 2 MiB per page, with a one-second budget checked
+between pages. The daemon saves a position per session and rechecks the bytes
+and session ownership before writing. A move starts its own scan on the target.
+Replacements invalidate cached prefixes and queue the row for text indexing.
+
 ### Active output and crash salvage
 
 Turn completion and salvage have separate paths in

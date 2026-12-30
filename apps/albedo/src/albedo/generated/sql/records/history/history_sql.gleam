@@ -28,14 +28,16 @@ pub fn append_incomplete_results(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   provider provider: Option(String),
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO transcript(session,payload,timestamp,provider,row_class) VALUES(?,?,NULL,?,'other')",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,provider,row_class) VALUES(?,?,?,NULL,?,'other')",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.text, provider),
     ],
   )
@@ -46,6 +48,7 @@ pub fn append_input(
   db db: sqlight.Connection,
   session session: String,
   payload payload: BitArray,
+  raw_bytes raw_bytes: Option(Int),
   timestamp timestamp: Option(Int),
   provider provider: Option(String),
   row_class row_class: Option(String),
@@ -53,11 +56,12 @@ pub fn append_input(
   row_kind row_kind: Option(String),
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "INSERT INTO transcript(session,payload,timestamp,provider,row_class,phase,row_kind,stamped) VALUES(@session,@payload,@timestamp,@provider,@row_class,@phase,@row_kind,1) RETURNING seq",
+    "INSERT INTO transcript(session,payload,raw_bytes,timestamp,provider,row_class,phase,row_kind,stamped) VALUES(@session,@payload,@raw_bytes,@timestamp,@provider,@row_class,@phase,@row_kind,1) RETURNING seq",
     on: db,
     with: [
       sqlight.text(session),
       sqlight.blob(payload),
+      sqlight.nullable(sqlight.int, raw_bytes),
       sqlight.nullable(sqlight.int, timestamp),
       sqlight.nullable(sqlight.text, provider),
       sqlight.nullable(sqlight.text, row_class),
@@ -141,7 +145,7 @@ pub fn copy_transcript(
   checkpoint checkpoint: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO transcript(session,payload,timestamp,provider,thought_ms,row_class,turn_id,phase,row_kind,stamped,calls_indexed,summary_indexed) SELECT @branch,payload,timestamp,COALESCE(( SELECT r.to_name FROM session_profile_renames r WHERE r.session=t.session AND r.from_name=t.provider AND t.seq<=r.through_seq ORDER BY r.through_seq LIMIT 1 ),provider),thought_ms,row_class,turn_id,phase,row_kind,stamped,1,1 FROM transcript t WHERE session=@source AND seq<=@checkpoint ORDER BY seq",
+    "INSERT INTO transcript(session,payload,payload_id,raw_bytes,timestamp,provider,thought_ms,row_class,turn_id,phase,row_kind,stamped,calls_indexed,summary_indexed) SELECT @branch,payload,payload_id,raw_bytes,timestamp,COALESCE(( SELECT r.to_name FROM session_profile_renames r WHERE r.session=t.session AND r.from_name=t.provider AND t.seq<=r.through_seq ORDER BY r.through_seq LIMIT 1 ),provider),thought_ms,row_class,turn_id,phase,row_kind,stamped,1,1 FROM transcript t WHERE session=@source AND seq<=@checkpoint ORDER BY seq",
     on: db,
     with: [sqlight.text(branch), sqlight.text(source), sqlight.int(checkpoint)],
   )
@@ -299,6 +303,19 @@ pub fn insert_session(
   )
 }
 
+/// Generated from src/albedo/records/history/history/sql/pool_prefix.sql
+pub fn pool_prefix(
+  db db: sqlight.Connection,
+  source source: String,
+  checkpoint checkpoint: Int,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "INSERT OR IGNORE INTO transcript_bodies(id,payload) SELECT seq,payload FROM transcript WHERE session=@source AND seq<=@checkpoint AND payload_id IS NULL AND raw_bytes IS NOT NULL AND length(payload)>=128",
+    on: db,
+    with: [sqlight.text(source), sqlight.int(checkpoint)],
+  )
+}
+
 /// Generated from src/albedo/records/history/history/sql/read_cut.sql
 pub fn read_cut(
   db db: sqlight.Connection,
@@ -306,7 +323,7 @@ pub fn read_cut(
   position position: Int,
 ) -> Result(List(TranscriptRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,row_kind,calls_indexed FROM transcript WHERE session=@session AND seq=@position AND row_class='user'",
+    "SELECT seq,CAST(body AS BLOB) AS payload,row_kind,calls_indexed FROM transcript_contents WHERE session=@session AND seq=@position AND row_class='user'",
     on: db,
     with: [sqlight.text(session), sqlight.int(position)],
     expecting: transcript_row_decoder(),
@@ -322,7 +339,7 @@ pub fn read_prefix(
   limit limit: Int,
 ) -> Result(List(TranscriptRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,row_kind,calls_indexed FROM transcript WHERE session=@session AND seq>@after AND seq<=@position ORDER BY seq LIMIT @limit",
+    "SELECT seq,CAST(body AS BLOB) AS payload,row_kind,calls_indexed FROM transcript_contents WHERE session=@session AND seq>@after AND seq<=@position ORDER BY seq LIMIT @limit",
     on: db,
     with: [
       sqlight.text(session),
@@ -357,5 +374,18 @@ pub fn rewind_in(
     on: db,
     with: [sqlight.text(session)],
     expecting: decode.field(0, decode.int, decode.success),
+  )
+}
+
+/// Generated from src/albedo/records/history/history/sql/share_prefix.sql
+pub fn share_prefix(
+  db db: sqlight.Connection,
+  source source: String,
+  checkpoint checkpoint: Int,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "UPDATE transcript SET payload_id=seq, payload=X'' WHERE session=@source AND seq<=@checkpoint AND payload_id IS NULL AND raw_bytes IS NOT NULL AND length(payload)>=128 AND EXISTS(SELECT 1 FROM transcript_bodies b WHERE b.id=transcript.seq AND b.payload=transcript.payload)",
+    on: db,
+    with: [sqlight.text(source), sqlight.int(checkpoint)],
   )
 }

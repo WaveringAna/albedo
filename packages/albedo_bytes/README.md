@@ -14,5 +14,9 @@ Erlang-target Gleam code. Its modules cover these operations:
 - [`albedo_bytes/term_codec`](src/albedo_bytes/term_codec.gleam) encodes Erlang
   terms and exposes `decode_safe`.
 - [`albedo_bytes/zlib`](src/albedo_bytes/zlib.gleam) provides bounded inflation.
+- [`albedo_bytes/packed`](src/albedo_bytes/packed.gleam) compresses values for
+  database columns as checksummed zstd frames and refuses a damaged one.
+  `compress_transcript` also tries a fixed dictionary. Its version byte
+  identifies the dictionary needed to read each stored frame.
 
 See [the workspace packages reference](../../robot-docs/workspace-packages.md).

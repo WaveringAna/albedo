@@ -198,19 +198,27 @@ runs these core upgrades in order, each declared with its compatibility (see
 4. session profiles
 5. prompts
 6. prompt context blocks
-7. titles
-8. usage-hour
-9. waiting-input, which moves inputs from the retired `pending_inputs` table
-   into the [inbox](inbox.md)
-10. effort-name, where
+7. [prompt frames](../apps/albedo/src/albedo/records/storage/migrations/session_prompt_frames.gleam),
+   which compress instructions and context when smaller, keeping pinned contexts
+   that may name images readable by SQL
+8. titles
+9. usage-hour
+10. waiting-input, which moves inputs from the retired `pending_inputs` table
+    into the [inbox](inbox.md)
+11. effort-name, where
     [`effort_names`](../apps/albedo/src/albedo/records/storage/migrations/effort_names.gleam)
     renames sessions' saved `extra-low` effort to `minimal` (the name
     [`types.Effort`](../packages/albedo_model/src/albedo_model.gleam) gives
     Antigravity's lowest tier)
-11. transcript text, which creates the
+12. transcript text, which creates the
     [text index](agent-sessions.md#messages-and-resources) with every row
     waiting for it
-12. stats-hour, which installs the triggers that keep the
+13. [transcript compression](../apps/albedo/src/albedo/records/storage/transcript/transcript_payloads.gleam),
+    which packs eligible rows and shares identical frames from old forks. Each
+    compression batch suspends the rewrite, text-index and cell detachment
+    triggers and restores them in the same transaction. The logical rows have
+    not changed.
+14. stats-hour, which installs the triggers that keep the
     [hourly activity counts](stats.md) and marks the existing rows as waiting. A
     background drainer counts them after startup in short transactions that
     record how far they got (see [backfill](stats.md#backfill)), so a long
@@ -224,11 +232,14 @@ that rewrote rows.
 
 After the core upgrades, `prepare_storage` runs the kernel's
 [`cell_images`](../apps/albedo/src/albedo/kernel/migrations/cell_images.gleam)
-upgrade and then the installed extensions' data migrations. `session_titles`,
-`effort_names`, and `cell_images` record their completion in the `migrations`
-table so homes that already ran them skip them on later startups. Keep that name
-if a migration moves again. The [runtime](kernel.md#ownership), not an
-extension, creates the kernel's schema.
+upgrade and then
+[`cell_packing`](../apps/albedo/src/albedo/kernel/migrations/cell_packing.gleam),
+which packs sources and links [matching outputs](kernel.md#core-modules).
+Installed extensions' data migrations follow. `session_titles`, `effort_names`,
+`session_prompt_frames`, `cell_images` and `cell_packing` record their
+completion in the `migrations` table so homes that already ran them skip them on
+later startups. Keep that name if a migration moves again. The
+[runtime](kernel.md#ownership), not an extension, creates the kernel's schema.
 
 [Paperclips extension](../extensions/paperclips/src/albedo_ext_paperclips/extension.gleam)
 contributes schema migrations alongside its table initializer. Extension-owned
@@ -446,34 +457,39 @@ refusal protects only rollbacks to builds that include it.
 
 ### Classification
 
-| Migration                                                                              | Owner      | Compatibility | Reason                                                                                           |
-| -------------------------------------------------------------------------------------- | ---------- | ------------- | ------------------------------------------------------------------------------------------------ |
-| `image_store`                                                                          | core       | Breaking      | Transcript rows keep references to images moved into `images`.                                   |
-| `transcript_classes`                                                                   | core       | Additive      | Fills the new `row_class` column and adds indexes over it.                                       |
-| `transcript_kinds`                                                                     | core       | Additive      | Fills `row_kind` while rows retain text older builds read.                                       |
-| `session_profiles`                                                                     | core       | Additive      | A new table, filled once and kept by triggers on rows every build writes.                        |
-| `session_prompts`                                                                      | core       | Breaking      | Moves the prompt columns out of `sessions` and drops them.                                       |
-| `session_context_blocks`                                                               | core       | Breaking      | Rewrites saved prompt context from rendered inputs to blocks.                                    |
-| `session_titles`                                                                       | core       | Additive      | Sets `auto_title_attempted`, which every build with the column reads the same way.               |
-| `usage_hours`                                                                          | core       | Additive      | A new table, filled once and kept by a trigger on rows every build writes.                       |
-| `pending_inputs_inbox`                                                                 | core       | Breaking      | Moves waiting inputs out of `pending_inputs`, and later inputs never go there.                   |
-| `effort_names`                                                                         | core       | Breaking      | Rewrites saved `extra-low` effort names to `minimal`.                                            |
-| `transcript_text`                                                                      | core       | Additive      | A new index, kept by triggers on rows every build writes.                                        |
-| `stats_hours`                                                                          | core       | Additive      | A new table kept by triggers; an older build reads it, but leaves the waiting rows uncounted.    |
-| `cell_images`                                                                          | kernel     | Breaking      | Cell outputs keep references to images moved into `images`.                                      |
-| `coding_lcm_name`                                                                      | coding-lcm | Breaking      | Renames the `lcm` extension in settings and session choices.                                     |
-| `lcm_row_references`                                                                   | lcm-memory | Additive      | Moves a range's foreign first row to the session's next own row; older builds read it as before. |
-| `paperclips_title`, `paperclips_reply`, `paperclips_resolution`, `paperclips_revision` | paperclips | Additive      | Defaulted columns.                                                                               |
-| `paperclips_scope`                                                                     | paperclips | Additive      | Drops an index that a build which wants it creates again.                                        |
-| `paperclips_session`                                                                   | paperclips | Additive      | An index over `session`, which older builds ignore.                                              |
-| `work_cwd`                                                                             | work       | Additive      | A defaulted column and an index.                                                                 |
-| `rolling_observation`                                                                  | rolling    | Additive      | Drops a table that cached each request's observation. An older build creates it again, empty.    |
-| `schedule_revision`                                                                    | schedule   | Additive      | Defaulted columns.                                                                               |
-| `webhooks_secret_ref`                                                                  | webhooks   | Breaking      | An older build reads a staged reference or a moved hook's unusable one as the HMAC key.          |
-| `discord_token_ref`                                                                    | discord    | Breaking      | An older build reads a staged reference as the bot token, so those bots cannot log in.           |
-| `discord_message_deleted`                                                              | discord    | Additive      | A defaulted column.                                                                              |
-| `questions_settled_via`                                                                | questions  | Additive      | A defaulted column.                                                                              |
-| `mcp_event_filters`                                                                    | mcp        | Additive      | Defaulted columns.                                                                               |
+| Migration                                                                              | Owner       | Compatibility | Reason                                                                                           |
+| -------------------------------------------------------------------------------------- | ----------- | ------------- | ------------------------------------------------------------------------------------------------ |
+| `image_store`                                                                          | core        | Breaking      | Transcript rows keep references to images moved into `images`.                                   |
+| `transcript_classes`                                                                   | core        | Additive      | Fills the new `row_class` column and adds indexes over it.                                       |
+| `transcript_kinds`                                                                     | core        | Additive      | Fills `row_kind` while rows retain text older builds read.                                       |
+| `session_profiles`                                                                     | core        | Additive      | A new table, filled once and kept by triggers on rows every build writes.                        |
+| `session_prompts`                                                                      | core        | Breaking      | Moves the prompt columns out of `sessions` and drops them.                                       |
+| `session_context_blocks`                                                               | core        | Breaking      | Rewrites saved prompt context from rendered inputs to blocks.                                    |
+| `session_prompt_frames`                                                                | core        | Breaking      | Moves prompt values out of the columns older builds read.                                        |
+| `session_titles`                                                                       | core        | Additive      | Sets `auto_title_attempted`, which every build with the column reads the same way.               |
+| `usage_hours`                                                                          | core        | Additive      | A new table, filled once and kept by a trigger on rows every build writes.                       |
+| `pending_inputs_inbox`                                                                 | core        | Breaking      | Moves waiting inputs out of `pending_inputs`, and later inputs never go there.                   |
+| `effort_names`                                                                         | core        | Breaking      | Rewrites saved `extra-low` effort names to `minimal`.                                            |
+| `transcript_text`                                                                      | core        | Additive      | A new index, kept by triggers on rows every build writes.                                        |
+| `transcript_sharing`                                                                   | core        | Breaking      | Dictionary frames, shared bodies and expired reasoning replace older inline values.              |
+| `stats_hours`                                                                          | core        | Additive      | A new table kept by triggers; an older build reads it, but leaves the waiting rows uncounted.    |
+| `cell_images`                                                                          | kernel      | Breaking      | Cell outputs keep references to images moved into `images`.                                      |
+| `cell_packing`                                                                         | kernel      | Breaking      | Stores compressed source and shares output with transcript rows.                                 |
+| `snapcompact_binary_columns`                                                           | snapcompact | Additive      | Adds nullable columns for PNGs and compressed text.                                              |
+| `snapcompact_binary`                                                                   | snapcompact | Breaking      | Moves frame and archive values out of text columns.                                              |
+| `coding_lcm_name`                                                                      | coding-lcm  | Breaking      | Renames the `lcm` extension in settings and session choices.                                     |
+| `lcm_row_references`                                                                   | lcm-memory  | Additive      | Moves a range's foreign first row to the session's next own row; older builds read it as before. |
+| `paperclips_title`, `paperclips_reply`, `paperclips_resolution`, `paperclips_revision` | paperclips  | Additive      | Defaulted columns.                                                                               |
+| `paperclips_scope`                                                                     | paperclips  | Additive      | Drops an index that a build which wants it creates again.                                        |
+| `paperclips_session`                                                                   | paperclips  | Additive      | An index over `session`, which older builds ignore.                                              |
+| `work_cwd`                                                                             | work        | Additive      | A defaulted column and an index.                                                                 |
+| `rolling_observation`                                                                  | rolling     | Additive      | Drops a table that cached each request's observation. An older build creates it again, empty.    |
+| `schedule_revision`                                                                    | schedule    | Additive      | Defaulted columns.                                                                               |
+| `webhooks_secret_ref`                                                                  | webhooks    | Breaking      | An older build reads a staged reference or a moved hook's unusable one as the HMAC key.          |
+| `discord_token_ref`                                                                    | discord     | Breaking      | An older build reads a staged reference as the bot token, so those bots cannot log in.           |
+| `discord_message_deleted`                                                              | discord     | Additive      | A defaulted column.                                                                              |
+| `questions_settled_via`                                                                | questions   | Additive      | A defaulted column.                                                                              |
+| `mcp_event_filters`                                                                    | mcp         | Additive      | Defaulted columns.                                                                               |
 
 Two older rewrites run inside table initialisers and are not recorded. Every
 build with the check includes both.
@@ -508,6 +524,18 @@ extension tables as well as core tables. A table keyed by session declares
 [database access](contributing.md#use-marmot-for-database-access).
 
 ## Persisted terms
+
+The
+[transcript codec](../packages/albedo_sdk/src/albedo_sdk/transcript_codec.gleam)
+keeps `pack` stable. Only a database write wraps its bytes in a
+[checked frame](../packages/albedo_bytes/src/albedo_bytes/packed.gleam) when it
+saves at least 16 bytes. `transcript_sharing` supersedes the retired
+`transcript_payloads` migration. Read
+[shared bodies](sessions.md#compressed-payloads) through
+`transcript_contents.body`, including on a resumed upgrade. `raw_bytes` holds
+the original length, or NULL for an uncompressed row. Use the original length
+for paging, search and inline limits. Image and upload scans depend on raw tags,
+so a row with such a tag in either representation stays uncompressed.
 
 Some stored values are Erlang external terms rather than JSON or columns. Gleam
 encodes a record as a tuple tagged with its constructor's name, never its
