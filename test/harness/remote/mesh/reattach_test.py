@@ -2,6 +2,7 @@
 
 import asyncio
 import socket
+from pathlib import Path
 from typing import override
 
 import pytest
@@ -22,14 +23,67 @@ async def pair() -> tuple[Stream, Stream]:
     return first, await asyncio.open_unix_connection(sock=right)
 
 
+def test_only_the_visiting_peer_can_promote_its_kernel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("ALBEDO_HOME", str(tmp_path))
+    host = VisitHost("box", tmp_path, ["run", "remote"])
+    header = {"version": 1, "bundle": host.bundle}
+    directory = tmp_path / ".albedo-remote/run" / ("f" * 16)
+    directory.mkdir(parents=True)
+
+    async def run() -> None:
+        (reader, writer), peer = await pair()
+        host.accept(*peer, CLIENT)
+        send(
+            writer, {**header, "op": "kernel", "parent": "session", "modules": ["run"]}
+        )
+        visit = await receive(reader)
+        body = {
+            "visit": visit["visit"],
+            "parent": "session",
+            "cwd": visit["cwd"],
+            "modules": ["remote", "run"],
+            "run_dir": str(directory),
+            "token": "example",
+        }
+
+        async def promote(identity: str, **changes: object) -> object:
+            (reply, request), incoming = await pair()
+            host.accept(*incoming, identity)
+            action = {**header, "op": "session", "action": "promote"}
+            send(request, {**action, "body": {**body, **changes}})
+            response = await receive(reply)
+            request.close()
+            return response["error"]
+
+        try:
+            mismatch = "visit does not match child session"
+            assert await promote(HOST) == mismatch
+            assert await promote(CLIENT, parent="other") == mismatch
+            assert await promote(CLIENT, cwd="/") == mismatch
+            assert await promote(CLIENT, modules=["remote"]) == mismatch
+            assert await promote(CLIENT) == "visiting kernel busy"
+        finally:
+            writer.close()
+            await host.stop()
+
+    asyncio.run(run())
+
+
 class Kernels(VisitHost):
     def __init__(self) -> None:
         self.opened: asyncio.Queue[Stream] = asyncio.Queue()
 
     @override
     def accept(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        identity: str = "",
     ) -> None:
+        assert identity == CLIENT
         self.opened.put_nowait((reader, writer))
 
 

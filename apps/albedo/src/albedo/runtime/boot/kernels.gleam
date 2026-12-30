@@ -13,6 +13,7 @@ import albedo/kernel/resources as kernel_resources
 import albedo/platform/bus/bus
 import albedo/platform/refusal
 import albedo/records/commands/shell_commands
+import albedo/records/history/conversation
 import albedo/records/storage/inbox
 import albedo/records/storage/mail
 import albedo/records/storage/sessions/family as daemon_family
@@ -141,6 +142,14 @@ pub fn open_with_spare(
   cached: runtime_state.Cached,
   spare: Option(python.Spare),
 ) -> Result(runtime_state.Session, python.Error) {
+  use _ <- result.try(case cached.cwd {
+    "iroh://" <> _ ->
+      case conversation.handoff_pending(owner, id) {
+        Ok(False) -> Ok(Nil)
+        _ -> Error(python.Unavailable("the kernel handoff is not confirmed"))
+      }
+    _ -> Ok(Nil)
+  })
   python.open_with_spare(
     owner,
     id,

@@ -10,7 +10,9 @@ import json
 import os
 import platform
 import re
+import secrets
 import shutil
+import socket
 import stat
 import sys
 import tempfile
@@ -95,10 +97,59 @@ def _snapshot(original: str) -> Path:
     return path
 
 
+class _Offer:
+    def __init__(self, cwd: Path, modules: list[str]) -> None:
+        self.id = secrets.token_hex(32)
+        self.cwd = str(cwd)
+        self.modules = modules
+        self.control, self.kernel = socket.socketpair()
+        self.pending: asyncio.Task[bool] | None = None
+        self.closed = False
+
+    def _exchange(self, directory: Path, token: str) -> bool:
+        directory.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.control.settimeout(10)
+        albedo_link.write_frame(
+            self.control.send,
+            albedo_link.encode({"run_dir": str(directory), "token": token}),
+        )
+        match albedo_link.read_frame(self.control.recv):
+            case {"accepted": True}:
+                return True
+            case {"busy": True}:
+                return False
+            case _:
+                raise ValueError("invalid kernel transfer reply")
+
+    async def promote(self, directory: Path, token: str) -> None:
+        if self.closed or self.pending is not None:
+            raise ValueError("visit already claimed")
+        self.pending = asyncio.create_task(
+            asyncio.to_thread(self._exchange, directory, token)
+        )
+        try:
+            accepted = await asyncio.shield(self.pending)
+        except EOFError as error:
+            raise ValueError("visit ended") from error
+        if not accepted:
+            self.pending = None
+            raise ValueError("visiting kernel busy")
+
+    async def accepted(self) -> bool:
+        self.closed = True
+        # stdout can close before the supervisor gets the reply
+        if self.pending is not None:
+            with contextlib.suppress(OSError, ValueError, EOFError):
+                return await asyncio.shield(self.pending)
+        return False
+
+
 class _Visit:
     def __init__(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, identity: str
     ) -> None:
+        self.identity = identity
+        self.offer: _Offer | None = None
         self.reader = reader
         self.writer = writer
         self.answered = False
@@ -169,18 +220,24 @@ class _Visit:
         *,
         bridge: list[object] | None = None,
     ) -> None:
+        offer = self.offer
+        fd = offer.kernel.fileno() if offer else None
         child = await asyncio.create_subprocess_exec(
             sys.executable,
             "-E",
             "-u",
             str(ROOT / script),
+            *(["--visit", str(fd)] if fd is not None else []),
             argument,
+            pass_fds=(fd,) if fd is not None else (),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             cwd=cwd,
             env={**os.environ, "ALBEDO_REMOTE_TARGET": name},
         )
         try:
+            if offer:
+                offer.kernel.close()
             if child.stdin is None or child.stdout is None:
                 raise RuntimeError("kernel pipes missing")
             first = b""
@@ -199,7 +256,7 @@ class _Visit:
                             error="kernel bridge exited",
                         )
                         return
-            self.reply(ok=True, cwd=str(cwd))
+            self.reply(ok=True, cwd=str(cwd), **({"visit": offer.id} if offer else {}))
             self.writer.write(first)
             async with asyncio.TaskGroup() as group:
                 outgoing = group.create_task(_copy(self.reader, child.stdin))
@@ -210,7 +267,8 @@ class _Visit:
                 for task in pending:
                     task.cancel()
         finally:
-            await _reap(child)
+            if not offer or not await offer.accepted():
+                await _reap(child)
 
 
 class VisitHost:
@@ -221,6 +279,7 @@ class VisitHost:
         self.workspace = workspace.resolve(strict=True)
         self.modules = frozenset(modules)
         self.bundle = albedo_ssh.staged_name()
+        self._offers: dict[tuple[str, str, str], _Offer] = {}
         self._visits: set[asyncio.Task[None]] = set()
 
     def _path(self, value: object) -> Path:
@@ -244,6 +303,51 @@ class VisitHost:
         ):
             raise ValueError("kernel module unavailable")
         return names
+
+    async def _kernel(self, visit: _Visit, request: dict[str, object]) -> None:
+        cwd = request.get("cwd")
+        directory = (
+            self.workspace if cwd is None else await asyncio.to_thread(self._path, cwd)
+        )
+        modules = self._modules(
+            request.get("bundle"), request.get("modules"), visiting=True
+        )
+        parent = request.get("parent")
+        if not isinstance(parent, str) or not parent or "remote" not in self.modules:
+            await visit.kernel(directory, modules, self.name)
+            return
+        offer = visit.offer = _Offer(directory, modules)
+        key = visit.identity, parent, offer.id
+        with offer.control, offer.kernel:
+            self._offers[key] = offer
+            try:
+                await visit.kernel(directory, modules, self.name)
+            finally:
+                del self._offers[key]
+
+    async def _promote(self, visit: _Visit, body: object, bundle: object) -> None:
+        match body:
+            case {
+                "parent": str(parent),
+                "visit": str(handle),
+                "cwd": cwd,
+                "modules": names,
+                "run_dir": run,
+                "token": str(token),
+            } if token:
+                offer = self._offers.get((visit.identity, parent, handle))
+                modules = self._modules(bundle, names)
+                if (
+                    offer is None
+                    or cwd != offer.cwd
+                    or modules.count("remote") != 1
+                    or [m for m in modules if m != "remote"] != offer.modules
+                ):
+                    raise ValueError("visit does not match child session")
+                await offer.promote(_run_dir(run), token)
+                visit.reply(ok=True)
+            case _:
+                raise ValueError("invalid visit promotion")
 
     async def _bridge(self, visit: _Visit, body: object, bundle: object) -> None:
         match body:
@@ -311,20 +415,13 @@ class VisitHost:
             raise ValueError("unsupported visit version")
         op = request.get("op")
         if op == "kernel":
-            cwd = request.get("cwd")
-            directory = (
-                self.workspace
-                if cwd is None
-                else await asyncio.to_thread(self._path, cwd)
-            )
-            modules = self._modules(
-                request.get("bundle"), request.get("modules"), visiting=True
-            )
-            await visit.kernel(directory, modules, self.name)
+            await self._kernel(visit, request)
             return
         if op == "session":
             action, body = request.get("action"), request.get("body")
-            if action == "bridge":
+            if action == "promote":
+                await self._promote(visit, body, request.get("bundle"))
+            elif action == "bridge":
                 await self._bridge(visit, body, request.get("bundle"))
             else:
                 async with asyncio.timeout(120):
@@ -354,12 +451,15 @@ class VisitHost:
             visit.writer.close()
 
     def accept(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        identity: str = "",
     ) -> None:
         if len(self._visits) >= 16:
             writer.close()
             return
-        task = asyncio.create_task(self._serve(_Visit(reader, writer)))
+        task = asyncio.create_task(self._serve(_Visit(reader, writer, identity)))
         self._visits.add(task)
         task.add_done_callback(self._visits.discard)
 

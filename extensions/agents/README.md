@@ -43,6 +43,11 @@ Otherwise, the daemon uses ordinary model fallback. `spawn` caps `verifier` at
 4,096 Unicode scalars and accepts `cyber_access` and `worktree`. Both, and
 `switch`, accept `tier`, refused unless the model offers it.
 
+Only `agents.self.spawn` accepts `kernel=rem`. It transfers an idle paired
+visit, including its Python objects, to the child. All aliases in the parent
+lose access. For a separate process use `cwd=rem.workspace` instead. See
+[handoff limits and recovery](../../robot-docs/agent-sessions.md#giving-a-visit-to-a-child).
+
 The RPCs reject non-string values for `role`, `verifier`, `cwd` and the
 `resources` target. For `set_role`, omit `id` or pass null to update the caller.
 A malformed ID leaves the role unchanged.

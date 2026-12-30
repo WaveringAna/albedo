@@ -1,7 +1,7 @@
 SELECT CAST(1 AS INTEGER) AS closed FROM sessions s
 LEFT JOIN session_family f ON f.session = s.id
 WHERE s.id = @recipient
-  AND (f.closed_at IS NOT NULL OR s.peer_closed_at IS NOT NULL)
+  AND (f.closed_at IS NOT NULL OR f.handoff_pending = 1 OR s.peer_closed_at IS NOT NULL)
   AND EXISTS (
     SELECT 1 FROM mail
     WHERE recipient = @recipient

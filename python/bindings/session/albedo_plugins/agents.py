@@ -19,6 +19,7 @@ import albedo_resources
 from albedo_api import (
     HostError,
     HostSlot,
+    KernelVisit,
     PythonApi,
     Record,
     nested_record,
@@ -101,6 +102,24 @@ def _session_matches(raw: object) -> list[SessionMatch] | None:
 async def _act(method: str, args: dict[str, object]) -> object:
     """A host call that changes another session, reported to the hooks."""
     return await hook.around(method, args, lambda given: _STATE(method, given))
+
+
+async def _handoff(kernel: KernelVisit, payload: dict[str, object]) -> object:
+    if not isinstance(kernel, KernelVisit):
+        raise TypeError("kernel must be a live remote connection")
+    if "cwd" in payload or "worktree" in payload:
+        raise ValueError("kernel cannot be combined with cwd or worktree")
+
+    async def dispatch(given: dict[str, object]) -> object:
+        async def spawn(workspace: str, visit: str) -> object:
+            return await _STATE(
+                "agents.spawn",
+                {**given, "kernel": {"workspace": workspace, "visit": visit}},
+            )
+
+        return await kernel._handoff(spawn)  # noqa: SLF001 -- private plugin seam
+
+    return await hook.around("agents.spawn", payload, dispatch)
 
 
 class MessagePage(Record):
@@ -188,16 +207,21 @@ class Agent:
         evidence_bar: str | None = None,
         falsifier: str | None = None,
         cwd: str | Path | None = None,
+        kernel: KernelVisit | None = None,
         verifier: str | None = None,
         cyber_access: str | None = None,
         worktree: Worktree | bool = False,
     ) -> Agent:
-        """Start a child with `task`. Returns at once; its answer comes as mail.
+        """Start a child with `task`. Its answer comes as mail.
         Choose an explicit model or prompts; prompts do not select model defaults.
         `tier` is one agents.models(tiers=True) lists for the model. It can cost
         more, so the child never takes yours: without it, the provider's default.
         `worktree=True` runs it in a fresh worktree of your repository, a
-        Worktree runs it in that one; see child.worktree."""
+        Worktree runs it in that one; see child.worktree.
+        `kernel=rem` transfers an idle paired visit with the same profile and
+        access. The child keeps the Python process, objects and current directory.
+        All parent handles to the visit close. Omit cwd, worktree and verifier.
+        Use `cwd=rem.workspace` instead for a fresh kernel on the same host."""
         if self.id != agents.self.id:
             raise PermissionError(
                 "only agents.self.spawn(...) starts children: you spawn your own"
@@ -238,9 +262,11 @@ class Agent:
             payload["cyber_access"] = checked_cyber
         if (wanted := _worktree_arg(worktree)) is not None:
             payload["worktree"] = wanted
-        return _agent(
-            reply_as(dict, await _act("agents.spawn", payload), "agents.spawn")
-        )
+        if kernel is None:
+            answer = await _act("agents.spawn", payload)
+        else:
+            answer = await _handoff(kernel, payload)
+        return _agent(reply_as(dict, answer, "agents.spawn"))
 
     async def children(self) -> list[Agent]:
         if self.id != agents.self.id:
@@ -819,9 +845,16 @@ class AgentsError(HostError):
     pass
 
 
+async def _identify() -> None:
+    agents.self = _agent(await _STATE.dict_reply("agents.self", {}))
+    _STATE.models_seen = False
+
+
 async def setup(api: PythonApi) -> dict[str, object]:
     _STATE.host = scoped_host(api.host, AgentsError)
-    agents.self = _agent(await _STATE.dict_reply("agents.self", {}))
+    await _identify()
+    if api.on_owner_change is not None:
+        api.on_owner_change(_identify)
     return {
         "agents": agents,
         "resources": resources,

@@ -645,7 +645,7 @@ CREATE TABLE session_family (
  name TEXT NOT NULL,
  depth INTEGER NOT NULL CHECK(depth >= 1),
  created_at INTEGER NOT NULL,
- closed_at INTEGER, verifier TEXT NOT NULL DEFAULT '',
+ closed_at INTEGER, verifier TEXT NOT NULL DEFAULT '', handoff_pending INTEGER NOT NULL DEFAULT 0 CHECK(handoff_pending IN (0,1)),
  UNIQUE(parent,name)
 );
 CREATE TABLE session_hooks (

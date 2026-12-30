@@ -7,10 +7,10 @@ The code that runs a hook loads with the first one that runs."""
 
 import builtins
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import albedo_hook
-from albedo_api import PythonApi, saved_source, scoped_host
+from albedo_api import PythonApi, resolved, saved_source, scoped_host
 from albedo_plugins.hooks_state import Hook, HooksError, matches, running, state
 from albedo_protocol import Event
 lazy from albedo_plugins import hooks_runtime
@@ -94,11 +94,19 @@ async def _answer(message: Event) -> None:
     await hooks_runtime.answer(message)
 
 
+def _forget_owner() -> Awaitable[None]:
+    state.saved = None
+    state.live.clear()
+    return resolved(None)
+
+
 def setup(api: PythonApi) -> dict[str, object]:
     state.host = scoped_host(api.host, HooksError)
     state.host_now = api.host_now
     state.bounded = api.bounded
     state.namespace = api.namespace
     api.on_event("session_hook", _answer)
+    if api.on_owner_change is not None:
+        api.on_owner_change(_forget_owner)
     albedo_hook.local = _local
     return {"hooks": Hooks()}

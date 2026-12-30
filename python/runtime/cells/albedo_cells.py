@@ -11,7 +11,6 @@ import faulthandler
 import functools
 import inspect
 import io
-import json
 import os
 import pathlib
 import secrets
@@ -70,7 +69,6 @@ LIMITS = {"cell": 16, "job": 64, "native": 1}  # retained captures per kind
 CELL: contextvars.ContextVar[Capture | None] = contextvars.ContextVar(
     "cell", default=None
 )
-WATCH_INTERVAL = 1.0  # seconds between a detached kernel's lifetime checks
 FIRST_ATTACH_GRACE = 60.0  # seconds a detached kernel waits for its first attach
 LOOP = asyncio.new_event_loop()
 asyncio.set_event_loop(LOOP)
@@ -157,6 +155,7 @@ class _State:
     )
     native_fd: int = -1
     death_fd: int | None = None
+    rebinding: bool = False
     shutting_down: bool = False
 
 
@@ -184,6 +183,8 @@ BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
 # Plugins' handlers for daemon events, by the event name they registered for.
 EVENT_HANDLERS: dict[str, list[albedo_api.EventHandler]] = {}
 HANDLES: list[type[object]] = [asyncio.Task]
+WITHHELD: dict[str, object] = {}
+OWNER_HOOKS: list[Callable[[], Awaitable[None]]] = []
 # Plugins' coroutines for each attach of a daemon (api.on_attach).
 ATTACH_HOOKS: list[Callable[[], Awaitable[None]]] = []
 NATIVE_LOCK = threading.RLock()
@@ -314,9 +315,12 @@ def receive(frame: object) -> None:
     except ValueError:
         die()
         return
-    if message["type"] == "shutdown":
+    if message["type"] == "shutdown" or (
+        STATE.rebinding and message["type"] != "reply"
+    ):
         die()
-    elif message["type"] == "hook_scope":
+        return
+    if message["type"] == "hook_scope":
         link = STATE.link
         ok = isinstance(link, albedo_link.SocketLink) and link.configure_hooks(
             message["epoch"], message["names"]
@@ -356,26 +360,59 @@ def answer_claim(message: albedo_protocol.CellClaim) -> None:
     send(reply)
 
 
+async def _rebind() -> None:
+    try:
+        async with asyncio.timeout(FIRST_ATTACH_GRACE):
+            for hook in OWNER_HOOKS:
+                await hook()
+            NAMESPACE.inject(WITHHELD)
+    except BaseException as error:  # noqa: BLE001 -- never serve partially rebound plugins
+        try:
+            send({"type": "startup_error", "message": str(error)})
+        finally:
+            threading.Thread(target=die, daemon=True).start()
+        return
+    STATE.rebinding = False
+    READY.set()
+    send({"type": "ready", **_identity()})
+    refresh_work()
+
+
+def _promote(directory: str, token: str) -> bool:
+    link = _link()
+    assert isinstance(link, albedo_link.StdioLink)
+    if not READY.is_set() or PENDING or WAITING or EXECUTING or _cells_busy():
+        return False
+    if WITHHELD.keys() & NAMESPACE.keys():
+        return False
+    if link.jobs.live() or STATE.quiescence is None or not STATE.quiescence.ready():
+        return False
+    detached = link.detach(directory, token, _socket_link)
+    if detached is None:
+        return False
+    READY.clear()
+    STATE.rebinding = True
+    STATE.link = detached
+    STATE.run_dir = directory
+    _invoker.cache_clear()
+    detached.watch(_cells_busy, die)
+    _spawn_task(_rebind())
+    return True
+
+
 def reader() -> None:
     with contextlib.suppress(Exception):  # noqa: AL010 -- any link serve failure exits through die()
-        _link().serve(receive)
+        link = _link()
+        if isinstance(link, albedo_link.StdioLink):
+            link.serve(receive, LOOP, _promote)
+            link = _link()
+            assert isinstance(link, albedo_link.SocketLink)
+        link.serve(receive)
     die()
 
 
-def watch() -> None:
-    """A detached kernel ends itself: when its run directory is gone (its home
-    was removed), or when nothing attached for the grace period and no job or
-    cell is still running."""
-    link = STATE.link
-    run_dir = STATE.run_dir
-    assert isinstance(link, albedo_link.SocketLink) and run_dir is not None
-    while True:
-        time.sleep(WATCH_INTERVAL)
-        if not pathlib.Path(run_dir).is_dir():
-            die()
-        busy = bool(CELL_TASKS) or not QUEUE.empty() or link.jobs.live() > 0
-        if not busy and link.idle_for() > link.grace:
-            die()
+def _cells_busy() -> bool:
+    return bool(CELL_TASKS) or not QUEUE.empty()
 
 
 def _link_descriptors() -> tuple[int, ...] | set[int]:
@@ -422,7 +459,7 @@ def hello() -> dict[str, object]:
 
 def _deliver_queued(message: albedo_protocol.Incoming) -> None:
     if message["type"] == "snapshot":
-        if bool(CELL_TASKS) or not QUEUE.empty():
+        if _cells_busy():
             # A namespace mid-cell is no state to carry: the owner tries again later.
             send(state_reply(message, {"error": "a cell is still running"}))
         else:
@@ -1703,35 +1740,21 @@ def flush(timeout: float) -> None:
             time.sleep(0.02)
 
 
-def _parse_modules(raw: str) -> list[str]:
-    parsed = json.loads(raw)
-    if not isinstance(parsed, list):
-        raise TypeError("kernel module list must be a JSON list of strings")
-    modules: list[str] = []
-    for item in parsed:
-        if not isinstance(item, str):
-            raise TypeError("kernel module list must be a JSON list of strings")
-        modules.append(item)
+def open_link(argv: list[str]) -> list[str]:
+    STATE.link, modules = albedo_link.open_link(argv, _socket_link)
+    STATE.run_dir = STATE.link.run_dir
     return modules
 
 
-def open_link(argv: list[str]) -> list[str]:
-    """Stdio for `kernel.py <modules>`; a socket for `kernel.py --run <dir> <modules>`,
-    whose bridge writes the attach token on our stdin. Returns the module list."""
-    if argv[1:2] != ["--run"]:
-        STATE.link = albedo_link.StdioLink()
-        return _parse_modules(argv[1])
-    STATE.run_dir = argv[2]
-    token = sys.stdin.buffer.readline().decode().strip()
-    STATE.link = albedo_link.SocketLink(
-        STATE.run_dir,
+def _socket_link(directory: str, token: str) -> albedo_link.SocketLink:
+    return albedo_link.SocketLink(
+        directory,
         token,
         hello,
         bundle=albedo_bundle.digest(),
         grace=FIRST_ATTACH_GRACE,
         attached=attached,
     )
-    return _parse_modules(argv[3])
 
 
 class CellMain(ModuleType):
@@ -1802,8 +1825,8 @@ def _configure_runtime() -> None:
     native = albedo_cell_tools.native_output
     threading.Thread(target=native, args=(read_fd, drain), daemon=True).start()
     threading.Thread(target=reader, daemon=True).start()
-    if STATE.run_dir is not None:
-        threading.Thread(target=watch, daemon=True).start()
+    if isinstance(link := _link(), albedo_link.SocketLink):
+        link.watch(_cells_busy, die)
     threading.Thread(target=MEMORY_GUARD.run, daemon=True).start()
     albedo_alarms.start()
     if STATE.run_dir is not None:
@@ -1853,6 +1876,7 @@ def _build_python_api(modules: Sequence[str]) -> albedo_api.PythonApi:
         bounded=bounded,
         namespace=NAMESPACE,
         on_attach=ATTACH_HOOKS.append,
+        on_owner_change=OWNER_HOOKS.append,
         on_state=lambda name, save, restore: STATE_HOOKS.update(
             {name: (save, restore)}
         ),
@@ -1916,6 +1940,24 @@ def _finalize_startup() -> None:
     READY.set()
 
 
+def _track_resources(link: albedo_link.StdioLink | albedo_link.SocketLink) -> None:
+    if isinstance(link, albedo_link.StdioLink) and link.supervisor is None:
+        return
+    STATE.quiescence = albedo_quiescence.Quiescence(
+        LOOP, RESOURCE_OWNERS, own_resources
+    )
+    if STATE.run_dir is not None:
+        LOOP.call_soon(refresh_work)
+
+
+async def _load_modules(modules: list[str], api: albedo_api.PythonApi) -> None:
+    await albedo_api.load_plugins(modules, api, NAMESPACE)
+    link = _link()
+    if isinstance(link, albedo_link.StdioLink) and link.supervisor is not None:
+        # load before the workspace enters sys.path. visits can't nest
+        await albedo_api.load_plugins(["remote"], api, WITHHELD)
+
+
 def main() -> None:
     if os.getpgrp() != os.getpid():
         os.setsid()
@@ -1933,7 +1975,7 @@ def main() -> None:
         no_reply=no_reply,
     )
     try:
-        LOOP.run_until_complete(albedo_api.load_plugins(modules, api, NAMESPACE))
+        LOOP.run_until_complete(_load_modules(modules, api))
     except Exception as error:  # noqa: BLE001 -- report plugin load failure as startup_error before exiting
         send({"type": "startup_error", "message": str(error)})
         flush(5.0)
@@ -1941,13 +1983,7 @@ def main() -> None:
         return
     _finalize_startup()
     task = LOOP.create_task(serve())
-    # Release eligibility is for the local owner; a remote kernel's stdio link
-    # has nobody reading it, and the timer would wake it every second.
-    if STATE.run_dir is not None:
-        STATE.quiescence = albedo_quiescence.Quiescence(
-            LOOP, RESOURCE_OWNERS, own_resources
-        )
-        LOOP.call_soon(refresh_work)
+    _track_resources(_link())
     while not task.done():
         try:
             LOOP.run_until_complete(task)

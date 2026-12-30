@@ -893,8 +893,33 @@ pub fn create_child(
   parent: String,
   name: String,
   verifier: String,
+  prompts: Option(prompts.PromptSet),
+  assistant: Option(String),
+) -> Result(#(Info, identity.Member), Refusal) {
+  new_child(ledger, info, parent, name, verifier, prompts, assistant, False)
+}
+
+pub fn reserve_child(
+  ledger: store.Store,
+  info: Info,
+  parent: String,
+  name: String,
+  verifier: String,
+  prompts: Option(prompts.PromptSet),
+  assistant: Option(String),
+) -> Result(#(Info, identity.Member), Refusal) {
+  new_child(ledger, info, parent, name, verifier, prompts, assistant, True)
+}
+
+fn new_child(
+  ledger: store.Store,
+  info: Info,
+  parent: String,
+  name: String,
+  verifier: String,
   prompts_value: Option(prompts.PromptSet),
   assistant_name: Option(String),
+  handoff: Bool,
 ) -> Result(#(Info, identity.Member), Refusal) {
   use limits <- result.try(family_limits.load() |> refusal.storage)
   store.query(ledger, fn(db) {
@@ -903,6 +928,16 @@ pub fn create_child(
         session_configuration.read_in(db, parent) |> refusal.storage,
       )
       use _ <- result.try(family.open_in(db, parent))
+      use _ <- result.try(case handoff {
+        True
+          if above.provider_profile != info.provider
+          || above.cyber_access != info.cyber_access
+        ->
+          Error(refusal.Unavailable(
+            "a kernel handoff must keep the parent's profile and access",
+          ))
+        _ -> Ok(Nil)
+      })
       let child_cwd = case string.trim(info.cwd) {
         "" -> above.workspace
         _ -> info.cwd
@@ -925,9 +960,52 @@ pub fn create_child(
           |> refusal.storage
         }
       })
+      use _ <- result.try(case handoff {
+        True ->
+          family_sql.reserve_handoff(db:, session: info.id) |> refusal.storage
+        False -> Ok(Nil)
+      })
       Ok(#(info, member))
     })
   })
+}
+
+pub fn pending_handoffs(ledger: store.Store) -> Result(List(String), String) {
+  store.reading(ledger, family_sql.pending_handoffs(db: _))
+}
+
+pub fn handoff_pending(
+  ledger: store.Store,
+  id: String,
+) -> Result(Bool, String) {
+  use rows <- result.map(
+    store.reading(ledger, family_sql.handoff_pending(db: _, session: id)),
+  )
+  rows != []
+}
+
+pub fn finish_handoff(
+  ledger: store.Store,
+  task: mail_value.Letter,
+) -> Result(Nil, String) {
+  use db <- store.writing(ledger)
+  use <- store.transaction(db)
+  use _ <- result.try(
+    family_sql.finish_handoff(db:, session: task.recipient)
+    |> albedo_sqlite.first(missing: "child is not waiting for a kernel"),
+  )
+  use inserted <- result.try(mail.insert(db, task))
+  case inserted {
+    True -> Ok(Nil)
+    False -> Error("child task inbox is full")
+  }
+}
+
+pub fn abort_handoff(ledger: store.Store, id: String) -> Result(Nil, String) {
+  use db <- store.writing(ledger)
+  use <- store.transaction(db)
+  use pending <- result.try(family_sql.abort_handoff(db:, session: id))
+  list.try_each(pending, family.close_in(db, _))
 }
 
 pub fn create(store: store.Store, info: Info) -> Result(Nil, String) {

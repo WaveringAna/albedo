@@ -19,7 +19,7 @@ import qcheck
 
 const schema =
   "CREATE TABLE sessions(id TEXT PRIMARY KEY, peer_closed_at INTEGER, stage TEXT);
-   CREATE TABLE session_family(session TEXT PRIMARY KEY, closed_at INTEGER);
+   CREATE TABLE session_family(session TEXT PRIMARY KEY, closed_at INTEGER, handoff_pending INTEGER);
    INSERT INTO sessions(id) VALUES('recipient'), ('another');"
 
 pub fn counts_committed_rows_not_attempts_or_batches_test() -> Nil {

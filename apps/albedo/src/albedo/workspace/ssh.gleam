@@ -356,6 +356,26 @@ fn gather_with(
   })
 }
 
+/// the request contains the kernel token. never put it in a command or log the reply
+pub fn promote(host: Host, request: Json) -> Result(Nil, String) {
+  case host.target {
+    "iroh://" <> _ ->
+      case
+        exec(
+          host.commands.argv,
+          "promote",
+          None,
+          json.to_string(request) <> "\n",
+          15_000,
+        )
+      {
+        Ok("accepted\n") -> Ok(Nil)
+        _ -> Error("the paired kernel did not confirm the handoff")
+      }
+    _ -> Error("handoff requires a paired kernel")
+  }
+}
+
 /// One remote command over ssh, `input` written to its stdin: its stdout
 /// once it exits 0 within `timeout_ms`, else why not.
 fn exec(

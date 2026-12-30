@@ -8,6 +8,7 @@ import linecache
 import os
 import pathlib
 import re
+import sys
 import traceback
 import warnings
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping
@@ -40,6 +41,17 @@ class Namespace(albedo_state.LazyNamespace):
         super().__init__(initial)
         self._protected: set[str] = set()
         self._injected: set[str] = injected if injected is not None else set()
+
+    def inject(self, tools: dict[str, object]) -> None:
+        self.update(tools)
+        self._injected.update(tools)
+        self.protect(tools)
+        bindings = sys.modules["albedo"]
+        assert isinstance(bindings, Bindings)
+        bindings.bindings.update(tools)
+        builtins = self["__builtins__"]
+        assert isinstance(builtins, dict)
+        builtins.update(tools)
 
     def protect(self, names: Iterable[str]) -> None:
         self._protected.update(names)

@@ -202,7 +202,7 @@ async def _visit(local: Stream, dial: Dial) -> None:
         stream = await _resume(pipe, dial, handle)
 
 
-async def _open(host: VisitHost) -> _Pipe:
+async def _open(host: VisitHost, identity: str) -> _Pipe:
     left, right = socket.socketpair()
     try:
         local = await asyncio.open_unix_connection(sock=left)
@@ -210,7 +210,7 @@ async def _open(host: VisitHost) -> _Pipe:
         right.close()
         raise
     try:
-        host.accept(*await asyncio.open_unix_connection(sock=right))
+        host.accept(*await asyncio.open_unix_connection(sock=right), identity)
     except BaseException:
         local[1].close()
         raise
@@ -279,7 +279,7 @@ class Visits:
                         send(stream[1], {"ok": False})
                         return
                     slot = identity, secrets.token_hex(32)
-                    pipe = await _open(self.host)
+                    pipe = await _open(self.host, identity)
                     self.slots[slot] = pipe
             else:
                 slot = identity, key(handle)

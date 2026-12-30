@@ -20,7 +20,7 @@ import os
 import secrets
 import shlex
 import struct
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -34,6 +34,7 @@ import albedo_ssh
 from albedo_api import (
     Host,
     HostError,
+    KernelVisit,
     PythonApi,
     ReadyList,
     check_timeout,
@@ -330,12 +331,19 @@ class _ShellRunner(Protocol):
     ) -> FallbackJob: ...
 
 
-class RemoteConnection:
+def _observe_admission(task: asyncio.Task[object]) -> None:
+    if not task.cancelled():
+        _ = task.exception()
+
+
+class RemoteConnection(KernelVisit):
     """One remote kernel channel, or an SSH host degraded to plain commands."""
 
     def __init__(self, target: dict[str, str | None]) -> None:
         self.target = target
         self._pool_key: _KernelKey | None = None
+        self._visit: str | None = None
+        self._admission: asyncio.Task[object] | None = None
         self._closing: asyncio.Task[None] | None = None
         self._process: asyncio.subprocess.Process | None = None
         self._stdin = None
@@ -386,6 +394,8 @@ class RemoteConnection:
             connections.remove(self)
 
     def _require_open(self) -> None:
+        if self._admission is not None:
+            raise RemoteError("kernel handoff in progress")
         if self.closed:
             raise RemoteLost(
                 self.lost or f"the connection to {self.host} is closed; connect again"
@@ -393,6 +403,7 @@ class RemoteConnection:
 
     def touch(self) -> None:
         """Record activity so the idle timer starts fresh from now."""
+        self._require_open()
         self._used_at = loop.time()
 
     def mirror_for(self, handle: str) -> MirrorState | None:
@@ -450,6 +461,7 @@ class RemoteConnection:
     def _idle_delay(self, now: float) -> float:
         busy = (
             self._calls
+            or self._admission
             or self._pending
             or self._unsent
             or self._live
@@ -536,11 +548,34 @@ class RemoteConnection:
 
     async def boot_iroh(self, path: str, modules: list[str], timeout: float) -> None:
         async with remote_iroh.visit(timeout):
-            self._stdout, self._stdin, cwd = await remote_iroh.kernel(
-                path, self.host, self.target.get("remote_cwd"), modules
+            agents = _STATE.api.namespace.get("agents")
+            parent = getattr(getattr(agents, "self", None), "id", None)
+            self._stdout, self._stdin, cwd, self._visit = await remote_iroh.kernel(
+                path, self.host, self.target.get("remote_cwd"), modules, parent
             )
             self.target["remote_cwd"] = cwd
             await self._ready(timeout)
+
+    @override
+    async def _handoff(self, spawn: Callable[[str, str], Awaitable[object]]) -> object:
+        self._require_open()
+        if not self._visit or self not in connections or self._closing:
+            raise RemoteError("handoff needs a live paired visit")
+        if self._calls or self._pending or self._unsent or self._live or self._views:
+            raise RemoteError("the remote kernel is busy")
+        workspace, claim = self.workspace, self._visit
+
+        async def admit() -> object:
+            try:
+                result = await spawn(workspace, claim)
+                await self.close()
+                return result
+            finally:
+                self._admission = None
+
+        self._admission = loop.create_task(admit())
+        self._admission.add_done_callback(_observe_admission)
+        return await asyncio.shield(self._admission)
 
     async def _ready(self, timeout: float) -> None:
         self._handshake = loop.create_future()
@@ -632,6 +667,7 @@ class RemoteConnection:
         elif frame["type"] == "ready" or frame["type"] == "startup_error":
             self._resolve(self._handshake, frame)
         elif frame["type"] == "call":
+            self._calls += 1
             _ = loop.create_task(self._relay(frame))
         elif frame["type"] == "mirror":
             self._record_mirror(frame["handle"], frame)
@@ -649,7 +685,6 @@ class RemoteConnection:
 
     async def _relay(self, frame: RemoteHostCall) -> None:
         """Answer one remote host-route call against this session's daemon."""
-        self._calls += 1
         try:
             await self._relay_call(frame)
         finally:
@@ -675,7 +710,8 @@ class RemoteConnection:
                 "code": "host",
                 "message": f"{type(error).__name__}: {error}",
             }
-        await self._send({"type": "reply", "id": frame["id"], "value": reply})
+        # freezing new requests mustn't block replies to calls already in flight
+        await self._write({"type": "reply", "id": frame["id"], "value": reply})
 
     async def _wake(self, args: Mapping[str, object]) -> object:
         """Pass on a remote job's wake unless a reference here already awaited

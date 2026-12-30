@@ -29,6 +29,19 @@ fn family_member_row_decoder() -> decode.Decoder(FamilyMemberRow) {
   decode.success(FamilyMemberRow(session:, parent:, name:, depth:, closed:))
 }
 
+/// Generated from src/albedo/records/storage/sessions/family/sql/abort_handoff.sql
+pub fn abort_handoff(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(List(String), String) {
+  albedo_sqlite.rows(
+    "UPDATE session_family SET handoff_pending = 0 WHERE session = @session AND handoff_pending = 1 RETURNING session AS session",
+    on: db,
+    with: [sqlight.text(session)],
+    expecting: decode.field(0, decode.string, decode.success),
+  )
+}
+
 /// Generated from src/albedo/records/storage/sessions/family/sql/add_session_family_verifier.sql
 pub fn add_session_family_verifier(
   db db: sqlight.Connection,
@@ -40,6 +53,10 @@ pub fn add_session_family_verifier(
         #(
           "verifier",
           "ALTER TABLE session_family ADD COLUMN verifier TEXT NOT NULL DEFAULT '';",
+        ),
+        #(
+          "handoff_pending",
+          "ALTER TABLE session_family ADD COLUMN handoff_pending INTEGER NOT NULL DEFAULT 0 CHECK(handoff_pending IN (0,1));",
         ),
       ]),
     )
@@ -274,6 +291,32 @@ pub fn deletion_page(
   )
 }
 
+/// Generated from src/albedo/records/storage/sessions/family/sql/finish_handoff.sql
+pub fn finish_handoff(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(List(String), String) {
+  albedo_sqlite.rows(
+    "UPDATE session_family SET handoff_pending = 0 WHERE session = @session AND handoff_pending = 1 AND closed_at IS NULL RETURNING session AS session",
+    on: db,
+    with: [sqlight.text(session)],
+    expecting: decode.field(0, decode.string, decode.success),
+  )
+}
+
+/// Generated from src/albedo/records/storage/sessions/family/sql/handoff_pending.sql
+pub fn handoff_pending(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(List(String), String) {
+  albedo_sqlite.rows(
+    "SELECT session AS session FROM session_family WHERE session = @session AND handoff_pending = 1",
+    on: db,
+    with: [sqlight.text(session)],
+    expecting: decode.field(0, decode.string, decode.success),
+  )
+}
+
 /// Generated from src/albedo/records/storage/sessions/family/sql/has_running_turn.sql
 pub fn has_running_turn(
   db db: sqlight.Connection,
@@ -386,6 +429,18 @@ pub fn peer_is_closed(
   )
 }
 
+/// Generated from src/albedo/records/storage/sessions/family/sql/pending_handoffs.sql
+pub fn pending_handoffs(
+  db db: sqlight.Connection,
+) -> Result(List(String), String) {
+  albedo_sqlite.rows(
+    "SELECT session AS session FROM session_family WHERE handoff_pending = 1",
+    on: db,
+    with: [],
+    expecting: decode.field(0, decode.string, decode.success),
+  )
+}
+
 /// Generated from src/albedo/records/storage/sessions/family/sql/record_stubs.sql
 pub fn record_stubs(
   db db: sqlight.Connection,
@@ -451,6 +506,18 @@ pub fn remote(
       use host <- decode.field(4, decode.string)
       decode.success(RemoteRow(member:, relation:, name:, peer:, host:))
     },
+  )
+}
+
+/// Generated from src/albedo/records/storage/sessions/family/sql/reserve_handoff.sql
+pub fn reserve_handoff(
+  db db: sqlight.Connection,
+  session session: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "UPDATE session_family SET handoff_pending = 1 WHERE session = @session",
+    on: db,
+    with: [sqlight.text(session)],
   )
 }
 

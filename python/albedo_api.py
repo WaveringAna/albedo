@@ -7,6 +7,7 @@ import importlib.util
 import inspect
 import keyword
 import textwrap
+from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, Self, TypedDict, TypeVar, overload
@@ -363,6 +364,13 @@ class Bounded(Protocol):
     ) -> Awaitable[T]: ...
 
 
+class KernelVisit(ABC):
+    @abstractmethod
+    async def _handoff(
+        self, spawn: Callable[[str, str], Awaitable[object]]
+    ) -> object: ...
+
+
 @dataclass(frozen=True)
 class PythonApi:
     loop: asyncio.AbstractEventLoop
@@ -416,6 +424,8 @@ class PythonApi:
     version: int = 1
     # Remote kernels boot the same binding selection as their owner.
     modules: Sequence[str] = ()
+    # the first cell must see the new owner even if a plugin takes time to switch
+    on_owner_change: Callable[[Callable[[], Awaitable[None]]], None] | None = None
 
 
 class _Ready[T]:

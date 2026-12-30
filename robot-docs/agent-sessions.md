@@ -40,11 +40,39 @@ workspace. `cwd="box:/srv/app"` prefers a paired machine over SSH.
 `iroh://box/srv/app` requires a pair. `ssh://user@box/srv/app` forces SSH. Use
 an SSH config alias for a custom port.
 
-The binding sends the [workspace](workspaces.md#locations), not a reference to
-the visiting kernel. A paired visit pins the machine ID at connection time. The
-child opens its own stream over the mesh, so either kernel can stop without
-closing the other. A closed or degraded visit cannot supply a workspace. Remote
-workspaces reject worktrees and verifier commands.
+`cwd=` passes the [workspace](workspaces.md#locations), not the visiting kernel.
+A paired visit pins the machine ID at connection time. The child opens its own
+stream over the mesh, so either kernel can stop without closing the other. A
+closed or degraded visit cannot supply a workspace. Remote workspaces reject
+worktrees and verifier commands.
+
+### Giving a visit to a child
+
+`agents.self.spawn(task, name=..., model=..., kernel=rem)` gives a child the
+running Python process of an idle paired visit. Its objects and current
+directory stay in place. The session workspace is the directory the visit
+opened. Every parent handle to that visit stops working. Use `cwd=rem.workspace`
+instead if the parent still needs the visit or the child should start with a
+clean namespace.
+
+The [binding](../python/bindings/session/albedo_plugins/agents.py) accepts a
+live connection, not a host name. Omit `cwd`, `worktree` and `verifier`. The
+profile and access must match the parent's. SSH visits cannot transfer. The
+[paired host](../python/runtime/services/albedo_visits.py) checks the peer,
+parent, visit, original workspace, bundle and module selection. The visiting
+kernel refuses to move with unfinished jobs, calls or other active resources.
+
+[Child admission](../apps/albedo/src/albedo/session/registry/handoff.gleam)
+reserves the child before switching owners. The daemon records the new link,
+reattaches to that instance and checks readiness before releasing the child for
+mail and its task. A refusal before the switch leaves the visit with the parent.
+After the switch the parent cannot reclaim it. If attachment fails, or the
+daemon restarts with a pending reservation, it closes the child and leaves any
+recorded kernel for the orphan sweep.
+
+If the call stops before you get an answer, check `await agents.self.children()`
+before retrying. A closed child frees its slot but keeps its name. Use a new
+name for the retry. See [kernel ownership](kernel.md#idle-remote-visits).
 
 ## Prompt values
 

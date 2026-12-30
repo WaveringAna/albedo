@@ -45,7 +45,11 @@ def run(target: str, action: str) -> None:
         body = sys.stdin.readline(LIMIT).removesuffix("\n")
     else:
         body = json.loads(sys.stdin.readline(LIMIT))
-    _request(target, action, body, sys.stdout.buffer)
+    if action == "promote":
+        _request(target, action, body)
+        print("accepted")
+    else:
+        _request(target, action, body, sys.stdout.buffer)
 
 
 def snapshot(target: str, original: str, out: BinaryIO) -> None:
@@ -57,7 +61,7 @@ def _request(
 ) -> Message:
     home = Path(os.environ.get("ALBEDO_HOME") or "~/.albedo").expanduser()
     request = {"version": 1, "op": "session", "action": action, "body": body}
-    if action == "bridge":
+    if action in ("bridge", "promote"):
         request["bundle"] = albedo_ssh.staged_name()
     header = albedo_link.encode(request) + b"\n"
     if len(header) > LIMIT:

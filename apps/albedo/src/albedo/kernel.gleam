@@ -1170,6 +1170,41 @@ fn fresh_place(
 
 const remote_runs = "/.albedo-remote/run"
 
+pub fn promote_visit(
+  store: store.Store,
+  session: String,
+  parent: String,
+  cwd: String,
+  visit: String,
+  modules: List(String),
+) -> Result(String, String) {
+  use #(target, path) <- result.try(case location.parse(cwd) {
+    Ok(location.Remote(None, "iroh://" <> _ as target, path)) ->
+      Ok(#(target, path))
+    _ -> Error("handoff requires a paired kernel")
+  })
+  use host <- result.try(
+    ssh.ready(target, ssh.boot_wait_ms)
+    |> result.map_error(hosts.describe(target, _)),
+  )
+  let encoded = json.array(modules, json.string)
+  let record =
+    link.fresh(session, cwd, json.to_string(encoded), host.home <> remote_runs)
+  use _ <- result.try(link.create(store, record))
+  use _ <- result.try(ssh.promote(
+    host,
+    json.object([
+      #("visit", json.string(visit)),
+      #("parent", json.string(parent)),
+      #("cwd", json.string(path)),
+      #("modules", encoded),
+      #("run_dir", json.string(record.run_dir)),
+      #("token", json.string(record.token)),
+    ]),
+  ))
+  Ok(record.kernel)
+}
+
 /// Whether the session has a kernel on record, which a turn may wait to
 /// attach to again even while its host is out of reach.
 pub fn recorded_for(store: store.Store, session: String) -> Bool {

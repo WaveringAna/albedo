@@ -245,6 +245,36 @@ async def _an_idle_connection_closes_its_channel_and_reader(fx: Kernel) -> None:
         connection.run("echo", "do not run")
 
 
+def test_cancelling_a_handoff_waits_for_the_owners_decision() -> None:
+    async def check() -> None:
+        visit = remote.RemoteConnection({"host": "box", "remote_cwd": "/work"})
+        visit._visit = "test"
+        remote.connections.append(visit)
+        deciding = asyncio.Event()
+        answer = asyncio.Event()
+
+        async def refuse(workspace: str, claim: str) -> None:
+            deciding.set()
+            await answer.wait()
+            raise remote.RemoteError("refused")
+
+        caller = asyncio.create_task(visit._handoff(refuse))
+        await deciding.wait()
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await caller
+        with pytest.raises(remote.RemoteError, match="handoff"):
+            visit.touch()
+        answer.set()
+        await asyncio.sleep(0)
+        visit.touch()
+        assert not visit.closed
+        await visit.close()
+
+    with Kernel() as fx:
+        fx.run(check())
+
+
 def test_an_idle_connection_closes_its_channel_and_reader() -> None:
     with Kernel() as fx:
         fx.run(_an_idle_connection_closes_its_channel_and_reader(fx))

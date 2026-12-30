@@ -322,7 +322,7 @@ pub fn close(db: store.Store, session: String) -> Result(Nil, String) {
   })
 }
 
-fn close_in(
+pub fn close_in(
   connection: sqlight.Connection,
   session: String,
 ) -> Result(Nil, String) {

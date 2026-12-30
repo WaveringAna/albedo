@@ -22,19 +22,24 @@ owner tells a kernel that native code is holding, or a stopped process, from
 one that is merely busy (robot-docs/kernel.md, "wedges").
 """
 
+import asyncio
 import collections
 import contextlib
 import hashlib
 import hmac
 import json
 import os
+import select
 import socket
 import struct
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import BinaryIO
+lazy import concurrent.futures
+lazy import shutil
 
 import albedo_identity
 from albedo_protocol import Blob
@@ -43,6 +48,7 @@ PROTOCOL = 1  # framing version; hello fields describe the current bundle
 MAX_FRAME = 8 * 1024 * 1024
 MAX_PART = 4 * 1024 * 1024
 SOCKET = albedo_identity.SOCKET
+WATCH_INTERVAL = 1.0
 ATTACH_TIMEOUT = 10.0  # seconds a fresh connection has to present its token
 OUTBOX_FRAMES = 4096
 OUTBOX_BYTES = 64 * 1024 * 1024
@@ -307,10 +313,36 @@ class JobBook:
         return len(self.started) + self.external
 
 
+def _parse_modules(raw: str) -> list[str]:
+    parsed = json.loads(raw)
+    if not isinstance(parsed, list):
+        raise TypeError("kernel module list must be a JSON list of strings")
+    modules: list[str] = []
+    for item in parsed:
+        if not isinstance(item, str):
+            raise TypeError("kernel module list must be a JSON list of strings")
+        modules.append(item)
+    return modules
+
+
+def open_link(
+    argv: list[str], detached: Callable[[str, str], SocketLink]
+) -> tuple[StdioLink | SocketLink, list[str]]:
+    if argv[1:2] == ["--visit"]:
+        return StdioLink(socket.socket(fileno=int(argv[2]))), _parse_modules(argv[3])
+    if argv[1:2] == ["--run"]:
+        token = sys.stdin.buffer.readline().decode().strip()
+        return detached(argv[2], token), _parse_modules(argv[3])
+    return StdioLink(), _parse_modules(argv[1])
+
+
 class StdioLink:
     """Raw frames over the inherited stdin/stdout; the pipe closing ends us."""
 
-    def __init__(self) -> None:
+    run_dir = None
+
+    def __init__(self, supervisor: socket.socket | None = None) -> None:
+        self.supervisor = supervisor
         self.control_in: BinaryIO = os.fdopen(os.dup(0), "rb", buffering=0)
         self.control_out: BinaryIO = os.fdopen(os.dup(1), "wb", buffering=0)
         self.lock = threading.Lock()
@@ -322,15 +354,69 @@ class StdioLink:
             self.jobs.observe(frame)
             write_frame(self.control_out.write, data)
 
-    def serve(self, dispatch: Callable[[object], None]) -> None:
-        """Deliver frames until the pipe closes; raises when it does."""
+    def serve(
+        self,
+        dispatch: Callable[[object], None],
+        loop: asyncio.AbstractEventLoop,
+        promote: Callable[[str, str], bool],
+    ) -> None:
+        """Only the inherited supervisor socket can end a visit in a transfer."""
         while True:
+            if self.supervisor is not None:
+                ready, _, _ = select.select([self.control_in, self.supervisor], [], [])
+                if self.supervisor in ready and self._offer(loop, promote):
+                    return
+                if self.control_in not in ready:
+                    continue
             frame = read_frame(self.control_in.read)
             if isinstance(frame, dict) and "ping" in frame:
                 with self.lock:
                     write_frame(self.control_out.write, encode({"pong": frame["ping"]}))
                 continue
             dispatch(frame)
+
+    def _offer(
+        self, loop: asyncio.AbstractEventLoop, promote: Callable[[str, str], bool]
+    ) -> bool:
+        supervisor = self.supervisor
+        assert supervisor is not None
+        offer = read_frame(supervisor.recv)
+        if not isinstance(offer, dict):
+            raise TypeError("expected a transfer offer")
+        directory, token = offer.get("run_dir"), offer.get("token")
+        if not isinstance(directory, str) or not isinstance(token, str) or not token:
+            raise ValueError("missing kernel address")
+        result: concurrent.futures.Future[bool] = concurrent.futures.Future()
+
+        def attempt() -> None:
+            try:
+                result.set_result(promote(directory, token))
+            except BaseException as error:  # noqa: BLE001 -- deliver the failure to the reader
+                result.set_exception(error)
+
+        loop.call_soon_threadsafe(attempt)
+        if not result.result():
+            write_frame(supervisor.send, encode({"busy": True}))
+            return False
+        with supervisor, contextlib.suppress(OSError):
+            write_frame(supervisor.send, encode({"accepted": True}))
+        return True
+
+    def detach(
+        self, directory: str, token: str, create: Callable[[str, str], SocketLink]
+    ) -> SocketLink | None:
+        try:
+            Path(directory).mkdir(mode=0o700)
+        except OSError:
+            return None
+        try:
+            detached = create(directory, token)
+        except OSError:
+            shutil.rmtree(directory, ignore_errors=True)
+            return None
+        self.control_in.close()
+        self.control_out.close()
+        return detached
 
     def attached(self) -> bool:
         return True
@@ -471,6 +557,23 @@ class SocketLink:
             self.inner_hooks = None if names is None else frozenset(names)
             return True
 
+    def watch(self, cells_busy: Callable[[], bool], die: Callable[[], None]) -> None:
+        def monitor() -> None:
+            while True:
+                time.sleep(WATCH_INTERVAL)
+                if not Path(self.run_dir).is_dir():
+                    die()
+                busy = cells_busy() or self.jobs.live() > 0
+                if not busy and self.idle_for() > self.grace:
+                    die()
+
+        self._start(threading.Thread(target=monitor, daemon=True))
+
+    def _start(self, thread: threading.Thread) -> None:
+        with self.lock:
+            self.threads.add(thread)
+        thread.start()
+
     def idle_for(self) -> float:
         """Seconds with nothing attached; zero while attached."""
         if self.connection is not None:
@@ -484,9 +587,7 @@ class SocketLink:
             thread = threading.Thread(
                 target=self._session, args=(connection, dispatch), daemon=True
             )
-            with self.lock:
-                self.threads.add(thread)
-            thread.start()
+            self._start(thread)
 
     def _write(self, data: bytes) -> None:
         connection = self.connection

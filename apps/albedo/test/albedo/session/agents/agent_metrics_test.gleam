@@ -56,6 +56,7 @@ pub fn isolated() -> Nil {
       tier: None,
       cwd: "",
       verifier: "",
+      visit: None,
       cyber_access: None,
       prompts: None,
       assistant_name: None,

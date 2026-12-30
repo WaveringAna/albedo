@@ -70,6 +70,11 @@ be under that workspace. File transfers accept at most 64 MiB. An interrupted
 upload leaves the old file intact. This is not a sandbox. A kernel grant lets
 the visitor run code as the host user.
 
+An idle paired visit can
+[pass to a child](../../robot-docs/agent-sessions.md#giving-a-visit-to-a-child).
+The host keeps the visit's control socket separate from its tool stream. It
+reaps the process on disconnect unless the kernel confirms the handoff.
+
 The [manual example](../../native/iroh/examples/kernel_link.rs) uses two
 loopback processes. `id` opens or creates a private state directory and prints
 the public endpoint ID. `host` takes its own state directory, the visitor ID and

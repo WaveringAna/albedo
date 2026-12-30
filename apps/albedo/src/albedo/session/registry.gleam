@@ -52,6 +52,7 @@ import albedo/session/history/session_provider
 import albedo/session/registry/child_models
 import albedo/session/registry/dispatcher
 import albedo/session/registry/drain
+import albedo/session/registry/handoff
 import albedo/session/registry/maintenance
 import albedo/session/registry/registry_creation
 import albedo/session/registry/session_preferences
@@ -388,9 +389,13 @@ fn handle_hold_agent(
 }
 
 fn handle_adopt(state: State, id: String) -> actor.Next(State, a) {
-  case stored_history.get(storage.host(runtime.ledger(state.host)), id) {
-    Ok(info) -> actor.continue(holding(state, id, #(info, None)))
-    Error(_) -> actor.continue(state)
+  let db = runtime.ledger(state.host)
+  case
+    stored_history.get(storage.host(db), id),
+    conversation.handoff_pending(db, id)
+  {
+    Ok(info), Ok(False) -> actor.continue(holding(state, id, #(info, None)))
+    _, _ -> actor.continue(state)
   }
 }
 
@@ -853,6 +858,7 @@ pub fn prepare_storage(
   use upgraded <- result.try(migrate_session_data(host, config))
   // Before anything reattaches: kernels another daemon booted stay its own.
   use disowned <- result.try(link.disown(runtime.ledger(host)))
+  use _ <- result.try(handoff.recover(ledger))
   use _ <- result.try(
     startup.measure("recover staged", fn() {
       python.recover_staged(runtime.ledger(host))
@@ -969,7 +975,11 @@ pub fn start(
       _ -> Nil
     }
     use saved <- result.try(case stage {
-      Open -> conversation.list(ledger)
+      Open -> {
+        use saved <- result.try(conversation.list(ledger))
+        use pending <- result.map(conversation.pending_handoffs(ledger))
+        list.filter(saved, fn(info) { !list.contains(pending, info.id) })
+      }
       _ -> Ok([])
     })
     use waiting <- result.try(mail.recipients(ledger))
@@ -1370,6 +1380,7 @@ fn create_child(
   task: String,
   cwd: String,
   verifier: String,
+  visit: Option(String),
   choice: child_models.Choice,
   requested_effort: Option(String),
   tier: Option(String),
@@ -1433,9 +1444,18 @@ fn create_child(
       prompts: option.map(prompts_value, prompts.metadata),
       assistant_name:,
     )
+  let create = case visit {
+    None -> conversation.create_child
+    Some(_) -> conversation.reserve_child
+  }
+  let host = state.host
   Ok(CreateAgent(
     commit: fn() {
-      conversation.create_child(
+      use _ <- result.try(case visit {
+        None -> Ok(Nil)
+        Some(_) -> mail.check(task, Some(parent), info.id) |> refusal.storage
+      })
+      use created <- result.try(create(
         db,
         info,
         parent,
@@ -1443,11 +1463,21 @@ fn create_child(
         verifier,
         prompts_value,
         assistant_name,
-      )
-      |> result.map(fn(created) { #(created.0, Some(created.1)) })
+      ))
+      use _ <- result.try(case visit {
+        None -> Ok(Nil)
+        Some(id) ->
+          handoff.adopt(host, created.0, parent, id, task) |> refusal.storage
+      })
+      Ok(#(created.0, Some(created.1)))
     },
     // The letter is durable, so a failed hand-off is the dispatcher's.
-    letter: fn(_) { post_task(db, info.id, parent, mail_value.Task, task) },
+    letter: fn(_) {
+      case visit {
+        None -> post_task(db, info.id, parent, mail_value.Task, task)
+        Some(_) -> Ok(Nil)
+      }
+    },
     reply: fn(member) {
       case member {
         Some(member) -> agents.Spawned(member)
@@ -1561,6 +1591,7 @@ fn agent_op(
       tier,
       cwd,
       verifier,
+      visit,
       intent,
       prompt_values,
       assistant_name,
@@ -1573,6 +1604,7 @@ fn agent_op(
         task,
         cwd,
         verifier,
+        visit,
         choice,
         effort,
         tier,

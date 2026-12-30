@@ -76,6 +76,7 @@ fn spawn(
       tier:,
       cwd: "",
       verifier: "",
+      visit: None,
       cyber_access: None,
       prompts: None,
       assistant_name: None,

@@ -418,6 +418,62 @@ pub fn conversation_text_follows_admissions_across_empty_pages_test() -> Nil {
   assert store.close(ledger) == Ok(Nil)
 }
 
+pub fn child_handoff_gates_mail_until_release_or_abort_test() -> Nil {
+  let path = scratch.database()
+  let assert Ok(host) = runtime.start(path)
+  let ledger = runtime.ledger(host)
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = family.initialise(ledger)
+  let assert Ok(_) = conversation.create(ledger, session("parent"))
+  list.each(["ready", "lost"], fn(id) {
+    let assert Ok(_) =
+      conversation.reserve_child(
+        ledger,
+        session(id),
+        "parent",
+        id,
+        "",
+        None,
+        None,
+      )
+    assert conversation.handoff_pending(ledger, id) == Ok(True)
+  })
+  let post = fn(ledger, id) {
+    mail.post(ledger, id, id, Some("parent"), "parent", letter.Task, "work")
+  }
+  let assert Error(_) = post(ledger, "ready")
+  let task =
+    letter.Letter(
+      "first",
+      "ready",
+      Some("parent"),
+      "parent",
+      letter.Task,
+      "work",
+      1,
+    )
+  let assert Ok(_) = conversation.finish_handoff(ledger, task)
+  let assert Error(_) =
+    conversation.finish_handoff(
+      ledger,
+      letter.Letter(..task, recipient: "lost"),
+    )
+  runtime.stop(host)
+
+  let assert Ok(host) = runtime.start(path)
+  let ledger = runtime.ledger(host)
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = family.initialise(ledger)
+  let assert Ok([queued]) = mail.queued(ledger, "ready")
+  assert queued.letter == task
+  assert conversation.pending_handoffs(ledger) == Ok(["lost"])
+  let assert Ok(_) = conversation.abort_handoff(ledger, "lost")
+  assert conversation.pending_handoffs(ledger) == Ok([])
+  let assert Error(_) = post(ledger, "lost")
+  let assert Ok(_) = post(ledger, "ready")
+  runtime.stop(host)
+}
+
 /// A transfer's staging session stays hidden until activation and remains
 /// discoverable by the daemon as an importing identity.
 pub fn importing_session_is_hidden_until_activation_test() -> Nil {

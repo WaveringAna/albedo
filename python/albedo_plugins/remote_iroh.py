@@ -133,13 +133,18 @@ async def _request(
 
 
 async def kernel(
-    path: str, host: str, cwd: str | None, modules: list[str]
-) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str]:
+    path: str,
+    host: str,
+    cwd: str | None,
+    modules: list[str],
+    parent: str | None = None,
+) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str, str | None]:
     reader, writer, reply = await _request(
         path,
         {
             "op": "kernel",
             "host": host,
+            "parent": parent,
             "cwd": cwd,
             "modules": modules,
             "bundle": albedo_ssh.staged_name(),
@@ -149,7 +154,13 @@ async def kernel(
     if not isinstance(resolved, str) or not resolved.startswith("/"):
         writer.close()
         raise RemoteError("peer did not report its working directory")
-    return reader, writer, resolved
+    handle = reply.get("visit")
+    if handle is not None and (
+        not isinstance(handle, str) or not re.fullmatch(r"[a-f0-9]{64}", handle)
+    ):
+        writer.close()
+        raise RemoteError("peer reported an invalid visit id")
+    return reader, writer, resolved, handle
 
 
 async def _contents(

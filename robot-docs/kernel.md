@@ -972,6 +972,14 @@ records it through the session link.
 
 ## Idle remote visits
 
+A [paired handoff](agent-sessions.md#giving-a-visit-to-a-child) replaces the
+visit's stdio channel with the ordinary detached socket in the same process.
+Only the paired supervisor's inherited socket can request that change.
+[The kernel](../python/runtime/cells/albedo_cells.py) closes the old channel
+before serving the new one. It waits for the owner-change hooks to refresh
+`agents.self` before accepting cells. An ordinary reattach does not change the
+owner or rerun those hooks.
+
 The [`remote` plugin](../python/bindings/execution/albedo_plugins/remote.py)
 closes a visiting `remote.connect()` channel after an hour without calls,
 pending or unsent requests, running remote jobs, or live remote references. Set

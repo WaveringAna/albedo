@@ -303,7 +303,7 @@ pub fn closed_label(
   session session: String,
 ) -> Result(List(String), String) {
   albedo_sqlite.rows(
-    "SELECT COALESCE(NULLIF(f.name, ''), NULLIF(s.name, ''), s.title) AS label FROM sessions s LEFT JOIN session_family f ON f.session = s.id WHERE s.id = @session AND (f.closed_at IS NOT NULL OR s.peer_closed_at IS NOT NULL) LIMIT 1",
+    "SELECT COALESCE(NULLIF(f.name, ''), NULLIF(s.name, ''), s.title) AS label FROM sessions s LEFT JOIN session_family f ON f.session = s.id WHERE s.id = @session AND (f.closed_at IS NOT NULL OR f.handoff_pending = 1 OR s.peer_closed_at IS NOT NULL) LIMIT 1",
     on: db,
     with: [sqlight.text(session)],
     expecting: decode.field(0, decode.string, decode.success),
@@ -317,7 +317,7 @@ pub fn closed_receive(
   ids ids: String,
 ) -> Result(List(Int), String) {
   albedo_sqlite.rows(
-    "SELECT CAST(1 AS INTEGER) AS closed FROM sessions s LEFT JOIN session_family f ON f.session = s.id WHERE s.id = @recipient AND (f.closed_at IS NOT NULL OR s.peer_closed_at IS NOT NULL) AND EXISTS ( SELECT 1 FROM mail WHERE recipient = @recipient AND kind IN ('task', 'request', 'message', 'result', 'unreviewed', 'webhook', 'event', 'job') AND id IN (SELECT value FROM json_each(CAST(@ids AS TEXT))) )",
+    "SELECT CAST(1 AS INTEGER) AS closed FROM sessions s LEFT JOIN session_family f ON f.session = s.id WHERE s.id = @recipient AND (f.closed_at IS NOT NULL OR f.handoff_pending = 1 OR s.peer_closed_at IS NOT NULL) AND EXISTS ( SELECT 1 FROM mail WHERE recipient = @recipient AND kind IN ('task', 'request', 'message', 'result', 'unreviewed', 'webhook', 'event', 'job') AND id IN (SELECT value FROM json_each(CAST(@ids AS TEXT))) )",
     on: db,
     with: [sqlight.text(recipient), sqlight.text(ids)],
     expecting: decode.field(0, decode.int, decode.success),

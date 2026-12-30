@@ -447,7 +447,7 @@ class Controller:
                 if self.quorum:
                     await self.quorum.incoming(identity, reader, writer)
             else:
-                self.visits.accept(reader, writer)
+                self.visits.accept(reader, writer, identity)
                 await writer.wait_closed()
         finally:
             self._forget(identity, writer)
