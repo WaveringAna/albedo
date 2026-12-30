@@ -14,7 +14,8 @@ from mesh import api
 from mesh import directory as agent_directory
 from mesh.boards import Boards
 from mesh.browsers import Browsers
-from mesh.checkpoint import checkpoint
+from mesh.git.checkpoint import CLONE_SECONDS, checkpoint
+from mesh.git.copies import copies
 from mesh.membership import (
     LIFETIME,
     Invitations,
@@ -101,6 +102,8 @@ class Controller:
         """A short exchange or the preface of a stream. Never retry a write."""
         op = request.get("op")
         timeout = 90 if op in ("git-check", "git-restore", "snapshot") else 15
+        if op == "git-clone":
+            timeout = CLONE_SECONDS + 10
         async with asyncio.timeout(timeout):
             limit = DOCUMENT if op in ("board", "boards", "snapshot") else LIMIT
             reader, writer = await asyncio.open_unix_connection(
@@ -300,9 +303,18 @@ class Controller:
             return await self.replicas.handle(request)
         if isinstance(op, str) and op.startswith("quorum-"):
             return await self._journal(request)
+        if isinstance(op, str) and op.startswith("git-"):
+            return await self._git(request)
+        return await self._membership(request)
+
+    async def _git(self, request: Message) -> Message:
+        op = request.get("op")
+        if op == "git-copies":
+            peers = [p for p in self.book.peers.values() if p.id in self.online]
+            return await copies(request, self.home, peers, self.notify)
         if op in ("git-status", "git-checkpoint", "git-restore", "git-handoff"):
             return await checkpoint(request, self.book.lookup, self.notify)
-        return await self._membership(request)
+        raise ValueError("unknown local mesh operation")
 
     async def _journal(self, request: Message) -> Message:
         if request.get("op") == "quorum-enable":
@@ -368,7 +380,7 @@ class Controller:
         if op in ("snapshot", "standby-check", "standby-witness"):
             self.book.lookup(identity)
             return await self.recovery.incoming(identity, request)
-        if op in ("git-check", "git-restore"):
+        if op in ("git-check", "git-find", "git-restore", "git-clone"):
             self.book.lookup(identity)
             return await checkpoint(request)
         if op in ("board", "boards"):

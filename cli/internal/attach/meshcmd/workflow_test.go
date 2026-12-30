@@ -222,7 +222,7 @@ func TestPreparedMoveRequiresProfileChoice(t *testing.T) {
 
 func TestApprovedHandoffUsesPreparedIdentity(t *testing.T) {
 	const target = "iroh://" + testwire.PeerID + "/new"
-	status := protocol.MeshGitStatus{Head: strings.Repeat("a", 40), Cwd: "/src", Dirty: []string{"file,1"}, Untracked: []string{"excluded"}, Unpushed: 1, Remote: "origin", StatusID: "review"}
+	status := protocol.MeshGitStatus{Head: strings.Repeat("a", 40), Cwd: "/src", Dirty: []string{"file,1"}, Untracked: []string{"excluded"}, Kept: []string{}, Unpushed: 1, Remote: "origin", StatusID: "review"}
 	var ops []string
 	run := localCLI(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

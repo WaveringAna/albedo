@@ -23,7 +23,7 @@ import (
 var remoteName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$`)
 
 func handoff(local *app.Service) *cobra.Command {
-	req := protocol.MeshGitHandoffRequest{Remote: new(string)}
+	req := protocol.MeshGitHandoffRequest{Remote: new(string), Repo: new(string)}
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use: "handoff <session>", Short: "preview a Git checkpoint or push it and move the session",
@@ -67,7 +67,7 @@ descendants move. Review the checklist before finishing on this machine.`,
 	flags := cmd.Flags()
 	flags.StringVar(req.Remote, "remote", "origin", "configured Git remote name")
 	flags.StringVar(&req.Target, "to", "", "paired destination machine name or ID")
-	flags.StringVar(&req.Repo, "repo", "", "absolute path to an existing repository on the destination")
+	flags.StringVar(req.Repo, "repo", "", "absolute path to an existing repository on the destination")
 	flags.StringVar(&req.Cwd, "cwd", "", "new worktree path under an existing directory on the destination")
 	flags.StringVar(&req.Branch, "branch", "", "new remote branch under albedo/")
 	flags.StringArrayVar(&req.Paths, "path", []string{}, "include this repository-relative file (repeat for more)")
@@ -84,7 +84,7 @@ func validatePush(req protocol.MeshGitHandoffRequest) error {
 	if req.StatusID == "" || req.Target == "" {
 		return errors.New("supply --push STATUS_ID and --to MACHINE")
 	}
-	if !path.IsAbs(req.Cwd) || !path.IsAbs(req.Repo) {
+	if !path.IsAbs(req.Cwd) || !path.IsAbs(*req.Repo) {
 		return errors.New("supply absolute target paths for --repo and --cwd")
 	}
 	if !strings.HasPrefix(req.Branch, "albedo/") || len(req.Branch) <= len("albedo/") {

@@ -13,7 +13,9 @@
         ../../python/runtime/services/mesh/api.py
         ../../python/runtime/services/mesh/boards.py
         ../../python/runtime/services/mesh/browsers.py
-        ../../python/runtime/services/mesh/checkpoint.py
+        ../../python/runtime/services/mesh/git/__init__.py
+        ../../python/runtime/services/mesh/git/checkpoint.py
+        ../../python/runtime/services/mesh/git/copies.py
         ../../python/runtime/services/mesh/controller.py
         ../../python/runtime/services/mesh/directory.py
         ../../python/runtime/services/mesh/membership.py

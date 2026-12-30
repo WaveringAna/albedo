@@ -38,6 +38,7 @@ pub type Command {
   Replica(owner: String, session: String, offset: Int, view: View)
   Replicate(session: String, peers: List(String))
   GitStatus(source: String, request: wire.MeshGitStatusRequest)
+  GitCopies(source: String, request: wire.MeshGitCopiesRequest)
   GitHandoff(source: String, request: wire.MeshGitHandoffRequest)
   Boards
   Board(id: String)
@@ -79,6 +80,23 @@ fn git(
     #("session", json.string(session)),
     ..fields
   ])
+}
+
+fn handoff(req: wire.MeshGitHandoffRequest) -> List(#(String, json.Json)) {
+  let repo = case req.repo {
+    Some(repo) -> [#("repo", json.string(repo))]
+    None -> []
+  }
+  [
+    #("target", json.string(req.target)),
+    #("cwd", json.string(req.cwd)),
+    #("branch", json.string(req.branch)),
+    #("paths", json.array(req.paths, json.string)),
+    #("head", json.string(req.head)),
+    #("status_id", json.string(req.status_id)),
+    #("consent", json.bool(req.consent)),
+    ..repo
+  ]
 }
 
 fn member_change(op: String, field: String, value: String) -> json.Json {
@@ -138,19 +156,10 @@ fn payload(command: Command) -> Result(json.Json, Refusal) {
       )
     GitStatus(source, req) ->
       Ok(git("git-status", source, req.session, req.remote, []))
+    GitCopies(source, req) ->
+      Ok(git("git-copies", source, req.session, req.remote, []))
     GitHandoff(source, req) ->
-      Ok(
-        git("git-handoff", source, req.session, req.remote, [
-          #("target", json.string(req.target)),
-          #("repo", json.string(req.repo)),
-          #("cwd", json.string(req.cwd)),
-          #("branch", json.string(req.branch)),
-          #("paths", json.array(req.paths, json.string)),
-          #("head", json.string(req.head)),
-          #("status_id", json.string(req.status_id)),
-          #("consent", json.bool(req.consent)),
-        ]),
-      )
+      Ok(git("git-handoff", source, req.session, req.remote, handoff(req)))
     Boards -> Ok(json.object([#("op", json.string("boards"))]))
     Board(id) ->
       Ok(
@@ -312,6 +321,10 @@ pub fn exchange(home: String, command: Command) -> Result(BitArray, Refusal) {
   use data <- result.try(payload(command))
   let wait_ms = case command {
     GitStatus(..) -> 90_000
+    GitCopies(..) -> 30_000
+    // Without a repository the other computer clones one.
+    GitHandoff(request: wire.MeshGitHandoffRequest(repo: None, ..), ..) ->
+      660_000
     GitHandoff(..) -> 180_000
     // The other computer answers these over the network.
     Join(_) | Accept(_) -> 45_000

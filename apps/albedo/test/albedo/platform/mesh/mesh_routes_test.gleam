@@ -322,6 +322,22 @@ pub fn handoff_binds_the_source_and_reports_an_incomplete_checkout_test() -> Nil
   assert string.contains(text, "pushed abc")
 }
 
+pub fn copies_tell_no_copy_from_no_answer_test() -> Nil {
+  let ask = change(Post, "{\"session\":\"s\",\"op\":\"git-copies\"}")
+  let reply =
+    http_mesh.handoff(ask, fn(_) { Ok("/source") }, fn(command) {
+      let assert control.GitCopies("/source", _) = command
+      Ok(<<
+        "{\"ok\":true,\"remote\":\"origin\",\"computers\":[{\"id\":\"":utf8,
+        machine:utf8,
+        "\",\"copy\":null,\"parent\":\"/src\"}]}":utf8,
+      >>)
+    })
+  assert reply.status == 200
+  let assert Ok(text) = bit_array.to_string(body(reply))
+  assert string.contains(text, "\"copy\":null")
+}
+
 /// A code reaches the person comparing it, and a home that never linked one
 /// answers as such instead of failing.
 pub fn membership_shows_who_asks_to_join_test() -> Nil {

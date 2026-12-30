@@ -22,6 +22,8 @@ type Lookup = Callable[[str], Peer]
 type Notify = Callable[[str, Message], Awaitable[Message]]
 
 _MAX_BYTES = 256 * 1024 * 1024
+# A first clone downloads the whole repository.
+CLONE_SECONDS = 570
 _PRIVATE = re.compile(
     r"(?i)(?:^|/)(?:\.git|\.git-credentials|\.ssh|\.aws|\.gnupg|\.netrc|\.npmrc|"
     r"\.pypirc|\.env(?:\..*)?|id_(?:rsa|ed25519|ecdsa|dsa)|credentials(?:\..*)?|"
@@ -47,7 +49,13 @@ def _absolute(request: Message, key: str) -> Path:
     return path
 
 
-async def _git(repo: Path, command: str, *args: str, index: Path | None = None) -> str:
+async def _git(
+    repo: Path,
+    command: str,
+    *args: str,
+    index: Path | None = None,
+    seconds: float = 60,
+) -> str:
     # The controller may have inherited another checkout's index or object store.
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
@@ -69,7 +77,7 @@ async def _git(repo: Path, command: str, *args: str, index: Path | None = None) 
     )
     assert child.stdout is not None
     try:
-        async with asyncio.timeout(60):
+        async with asyncio.timeout(seconds):
             try:
                 await child.stdout.readexactly(LIMIT)
             except asyncio.IncompleteReadError as end:
@@ -220,6 +228,7 @@ async def _status(repo: Repository, session: str) -> Review:
         "head": head,
         "dirty": dirty,
         "untracked": untracked,
+        "kept": [name for name in dirty + untracked if name not in blobs],
         "unpushed": int(count),
         "cwd": str(repo.root),
         "remote": repo.remote,
@@ -328,6 +337,10 @@ def _destination(repo: Repository, request: Message) -> Path:
     verify = request.get("op") == "git-check" or "url_id" in request
     if verify and _text(request, "url_id") != _digest(repo.url):
         raise Refused("destination remote does not match the push destination")
+    return _new_path(request)
+
+
+def _new_path(request: Message) -> Path:
     cwd = _absolute(request, "cwd")
     if cwd.exists(follow_symlinks=False) or ".git" in cwd.parts:
         raise Refused("restore requires a new worktree path")
@@ -336,9 +349,14 @@ def _destination(repo: Repository, request: Message) -> Path:
     return cwd
 
 
-async def _restore(source: Repository, ref: str, cwd: Path, commit: str) -> Message:
+def _commit(request: Message) -> str:
+    commit = _text(request, "commit")
     if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
         raise Refused("expected a full commit id")
+    return commit
+
+
+async def _restore(source: Repository, branch: str, cwd: Path, commit: str) -> Message:
     repo = source.root
     # A private ref binds this fetch to this checkout even during concurrent fetches.
     fetched = f"refs/albedo/restore/{secrets.token_hex(16)}"
@@ -354,19 +372,105 @@ async def _restore(source: Repository, ref: str, cwd: Path, commit: str) -> Mess
             "--refmap=",
             "--",
             source.url,
-            f"{ref}:{fetched}",
+            f"refs/heads/{branch}:{fetched}",
         )
         if await _git(repo, "rev-parse", "--verify", fetched) != commit:
             raise Refused("remote branch does not match the requested commit")
         if await _git(repo, "cat-file", "-t", fetched) != "commit":
             raise Refused("remote branch does not point to a commit")
         await asyncio.to_thread(cwd.mkdir, mode=0o700)
-        await _git(repo, "worktree", "add", "--detach", "--", str(cwd), fetched)
+        await _git(repo, "worktree", "add", "-b", branch, "--", str(cwd), fetched)
         if await _git(cwd, "rev-parse", "--verify", "HEAD") != commit:
             raise Refused("restored worktree has the wrong commit")
+        await _git(repo, "config", f"branch.{branch}.remote", source.remote)
+        await _git(repo, "config", f"branch.{branch}.merge", f"refs/heads/{branch}")
     finally:
         await _git(repo, "update-ref", "-d", fetched)
     return {"commit": commit, "cwd": str(cwd)}
+
+
+async def _new_branch(repo: Path, branch: str) -> None:
+    if await _git(repo, "for-each-ref", f"refs/heads/{branch}"):
+        raise Refused("destination already has that branch")
+
+
+def _clone_url(request: Message, cwd: Path) -> str:
+    url = _url(cwd.parent, _text(request, "url"))
+    if _text(request, "url_id") != _digest(url):
+        raise Refused("clone URL does not match the push destination")
+    return url
+
+
+async def _clone(request: Message, op: str, branch: str, cwd: Path) -> Message:
+    """Make the destination's first copy of the repository, on the pushed branch."""
+    url, remote = _clone_url(request, cwd), _text(request, "remote")
+    if op == "git-check":
+        # Learn that this machine cannot read the remote before the source pushes.
+        await _git(cwd.parent, "ls-remote", "--quiet", "--", url, "HEAD", seconds=20)
+        return {"ok": True}
+    commit = _commit(request)
+    await _git(
+        cwd.parent,
+        "clone",
+        "--quiet",
+        "--no-recurse-submodules",
+        f"--origin={remote}",
+        f"--branch={branch}",
+        "--",
+        url,
+        str(cwd),
+        seconds=CLONE_SECONDS,
+    )
+    if await _git(cwd, "rev-parse", "--verify", "HEAD") != commit:
+        raise Refused("cloned branch has the wrong commit")
+    return {"ok": True, "commit": commit, "cwd": str(cwd)}
+
+
+async def _main_checkout(folder: object) -> Path | None:
+    """The repository `folder` is in, at its main checkout."""
+    if not isinstance(folder, str):
+        return None
+    flags = ("--path-format=absolute", "--git-common-dir")
+    try:
+        common = Path(await _git(Path(folder), "rev-parse", *flags))
+    except Refused, OSError, ValueError:
+        return None
+    return common.parent if common.name == ".git" else None
+
+
+async def _same_remote(root: Path, request: Message) -> bool:
+    try:
+        repo = await _repository({**request, "repo": str(root)}, destination=True)
+    except Refused, OSError, ValueError:
+        return False
+    return _digest(repo.url) == request.get("url_id")
+
+
+async def _find(request: Message) -> Message:
+    """The first of `folders` in a repository with the same remote."""
+    folders = request.get("folders")
+    if not isinstance(folders, list):
+        raise Refused("invalid folders")
+    seen: list[Path] = []
+    for folder in folders:
+        root = await _main_checkout(folder)
+        if root is None or root in seen:
+            continue
+        seen.append(root)
+        if await _same_remote(root, request):
+            branch = await _git(root, "branch", "--show-current")
+            copy = {"repo": str(root), "branch": branch or None}
+            return {"ok": True, "copy": copy, "parent": str(root.parent)}
+    # A first clone goes beside the repositories this machine works in most.
+    parent = seen[0].parent if seen else Path.home()
+    return {"ok": True, "copy": None, "parent": str(parent)}
+
+
+async def remote_id(request: Message) -> tuple[str, str]:
+    """The name of the source's remote, and a digest of its URL to match copies by."""
+    async with asyncio.timeout(10):
+        repo = await _repository(request, destination=False)
+    return repo.remote, _digest(repo.url)
 
 
 async def _peer(notify: Notify, target: str, request: Message) -> Message:
@@ -384,11 +488,11 @@ async def _peer(notify: Notify, target: str, request: Message) -> Message:
     return response
 
 
-async def _branch(repo: Repository, request: Message) -> str:
+async def _branch(folder: Path, request: Message) -> str:
     branch = _text(request, "branch")
     if not branch.startswith("albedo/") or len(branch) > 200:
         raise Refused("expected a checkpoint branch under albedo/ (max 200 characters)")
-    await _git(repo.root, "check-ref-format", f"refs/heads/{branch}")
+    await _git(folder, "check-ref-format", f"refs/heads/{branch}")
     return branch
 
 
@@ -399,12 +503,16 @@ async def _handoff(
         raise Refused("handoff requires a paired target")
     async with asyncio.timeout(25):
         repo = await _repository(request, destination=False)
-        branch = await _branch(repo, request)
+        branch = await _branch(repo.root, request)
         target = lookup(_text(request, "target")).id
         cwd = str(_absolute(request, "cwd"))
+        clone = "repo" not in request
+        there = (
+            {"url": repo.url} if clone else {"repo": str(_absolute(request, "repo"))}
+        )
         check: Message = {
             "op": "git-check",
-            "repo": str(_absolute(request, "repo")),
+            **there,
             "cwd": cwd,
             "branch": branch,
             "remote": repo.remote,
@@ -430,10 +538,11 @@ async def _handoff(
         raise Refused(
             f"push not confirmed; check {branch} for {commit} before retrying"
         ) from error
+    restore = "git-clone" if clone else "git-restore"
     try:
-        async with asyncio.timeout(85):
+        async with asyncio.timeout(CLONE_SECONDS + 15 if clone else 85):
             restored = await _peer(
-                notify, target, {**check, "op": "git-restore", "commit": commit}
+                notify, target, {**check, "op": restore, "commit": commit}
             )
         if restored.get("commit") != commit or restored.get("cwd") != cwd:
             raise Refused("unexpected worktree")
@@ -453,21 +562,26 @@ async def _handoff(
 
 
 async def _dispatch(request: Message, op: str) -> Message:
-    destination = op in ("git-check", "git-restore")
+    if op == "git-find":
+        return await _find(request)
+    destination = op in ("git-check", "git-restore", "git-clone")
+    if destination and "url" in request:
+        cwd = _new_path(request)
+        return await _clone(request, op, await _branch(cwd.parent, request), cwd)
     repo = await _repository(request, destination=destination)
     if op == "git-status":
         session = _text(request, "session") if "session" in request else ""
         return (await _status(repo, session)).report
-    branch = await _branch(repo, request)
-    ref = f"refs/heads/{branch}"
+    branch = await _branch(repo.root, request)
     if destination:
         cwd = _destination(repo, request)
+        await _new_branch(repo.root, branch)
         if op == "git-check":
             return {"ok": True}
-        result = await _restore(repo, ref, cwd, _text(request, "commit"))
+        result = await _restore(repo, branch, cwd, _commit(request))
     elif op == "git-checkpoint":
         commit = await _snapshot(repo, request)
-        await _publish(repo, ref, commit)
+        await _publish(repo, f"refs/heads/{branch}", commit)
         result = {"commit": commit}
     else:
         raise Refused("unknown git operation")
@@ -488,7 +602,7 @@ async def checkpoint(
         op = _operation(request)
         if op == "git-handoff":
             return await _handoff(request, lookup, notify)
-        async with asyncio.timeout(80):
+        async with asyncio.timeout(CLONE_SECONDS + 5 if op == "git-clone" else 80):
             return await _dispatch(request, op)
     except Refused as error:
         detail = str(error)

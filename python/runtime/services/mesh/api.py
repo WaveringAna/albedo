@@ -159,6 +159,11 @@ def sessions(home: Path, machine: str, data: bytes, limit: int) -> tuple[int, by
     )
 
 
+def workspaces(home: Path, machine: str) -> tuple[int, bytes]:
+    path = "/workspaces?limit=200"
+    return _request(home, machine, path, b"", timeout=8, limit=MAX_BODY)
+
+
 def _request(
     home: Path,
     machine: str | None,

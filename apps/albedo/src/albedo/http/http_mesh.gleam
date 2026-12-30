@@ -308,6 +308,7 @@ pub fn handoff(
     ))
     use session <- result.try(case request {
       wire.MeshHandoffRequestGitStatus(status) -> Ok(status.session)
+      wire.MeshHandoffRequestGitCopies(copies) -> Ok(copies.session)
       wire.MeshHandoffRequestGitHandoff(change) -> {
         use <- bool.guard(
           !change.consent,
@@ -330,6 +331,13 @@ pub fn handoff(
           control.GitStatus(source, status),
           status_decoder(),
           wire.encode_mesh_git_status,
+        )
+      wire.MeshHandoffRequestGitCopies(copies) ->
+        call(
+          exchange,
+          control.GitCopies(source, copies),
+          copies_decoder(),
+          wire.encode_mesh_git_copies,
         )
       wire.MeshHandoffRequestGitHandoff(change) ->
         call(
@@ -474,8 +482,10 @@ fn controller_failure(command: control.Command) -> decode.Decoder(sdk.Failure) {
   let failure = case command, status {
     // Only Git's explicit refusals carry a public diagnostic. It identifies
     // any push that completed before a failed checkout.
-    control.GitStatus(..), 400 | control.GitHandoff(..), 400 ->
-      sdk.invalid(sdk.scalar_prefix(detail, 4096))
+    control.GitStatus(..), 400
+    | control.GitCopies(..), 400
+    | control.GitHandoff(..), 400
+    -> sdk.invalid(sdk.scalar_prefix(detail, 4096))
     control.Invite, 0
     | control.Join(_), 0
     | control.Accept(_), 0
@@ -671,6 +681,7 @@ fn status_decoder() -> decode.Decoder(wire.MeshGitStatus) {
   use head <- decode.field("head", decode.string)
   use dirty <- decode.field("dirty", decode.list(decode.string))
   use untracked <- decode.field("untracked", decode.list(decode.string))
+  use kept <- decode.field("kept", decode.list(decode.string))
   use unpushed <- decode.field("unpushed", albedo_wire.integer(Some(0), None))
   use status_id <- decode.field("status_id", decode.string)
   use cwd <- decode.field("cwd", decode.string)
@@ -679,11 +690,29 @@ fn status_decoder() -> decode.Decoder(wire.MeshGitStatus) {
     head:,
     dirty:,
     untracked:,
+    kept:,
     unpushed:,
     status_id:,
     cwd:,
     remote:,
   ))
+}
+
+fn copies_decoder() -> decode.Decoder(wire.MeshGitCopies) {
+  let copy = {
+    use repo <- decode.field("repo", decode.string)
+    use branch <- decode.field("branch", decode.optional(decode.string))
+    decode.success(wire.MeshGitCopy(repo:, branch:))
+  }
+  let computer = {
+    use id <- decode.field("id", endpoint_decoder())
+    use copy <- decode.field("copy", decode.optional(copy))
+    use parent <- decode.field("parent", decode.string)
+    decode.success(wire.MeshGitComputer(id:, copy:, parent:))
+  }
+  use remote <- decode.field("remote", decode.string)
+  use computers <- decode.field("computers", decode.list(computer))
+  decode.success(wire.MeshGitCopies(remote:, computers:))
 }
 
 fn handoff_decoder() -> decode.Decoder(wire.MeshGitHandoff) {

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 import subproc
-from mesh.checkpoint import checkpoint
+from mesh.git.checkpoint import checkpoint, remote_id
 from mesh.membership import Peer
 from mesh.wire import Message
 
@@ -76,6 +76,7 @@ def test_restore_exact_worktree_snapshot(
         "head": head,
         "dirty": ["deleted", "file", "secret"],
         "untracked": ["*.txt", "private.txt"],
+        "kept": ["secret"],
         "unpushed": 1,
         "remote": "origin",
         "cwd": str(repo),
@@ -102,7 +103,8 @@ def test_restore_exact_worktree_snapshot(
     reply = asyncio.run(checkpoint(restore))
     assert reply == {**result, "cwd": str(dest)}
     assert git(dest, "rev-parse", "HEAD") == result["commit"]
-    assert git(dest, "branch", "--show-current") == ""
+    assert git(dest, "branch", "--show-current") == "albedo/s"
+    assert git(dest, "config", "branch.albedo/s.merge") == "refs/heads/albedo/s"
     assert git(dest, "ls-files") == "*.txt\nfile"
     assert (dest / "file").read_text() == "unstaged"
     assert (other / "file").read_text() == "original"
@@ -149,7 +151,7 @@ def lookup(label: str) -> Peer:
 
 async def notify(target: str, message: Message) -> Message:
     assert target == PEER.id
-    assert message["op"] in ("git-check", "git-restore")
+    assert message["op"] in ("git-check", "git-restore", "git-clone")
     assert "paths" not in message
     assert "source_cwd" not in message
     result = await checkpoint(message)
@@ -186,6 +188,8 @@ def test_handoff_only_publishes_reviewed_work(
     (repo / "link").symlink_to(".env")
     (repo / "alias").hardlink_to(repo / ".env")
     request = handoff(repo)
+    review = asyncio.run(checkpoint({**request, "op": "git-status"}))
+    assert review["kept"] == [".env", "alias", "link"]
     for change in [
         {"session": "another"},
         {"consent": False},
@@ -267,3 +271,53 @@ def test_credential_urls_are_rejected_without_echo(
     status = asyncio.run(checkpoint({"op": "git-status", "cwd": str(repo)}))
     assert not status["ok"]
     assert "private" not in str(status)
+
+
+def test_handoff_without_a_repository_clones_the_pushed_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path, monkeypatch)
+    (repo / "file").write_text("reviewed")
+    request = handoff(repo)
+    del request["repo"]
+    remote = tmp_path / "remote"
+
+    async def unreadable(target: str, message: Message) -> Message:
+        return await notify(target, {**message, "url": str(tmp_path / "home")})
+
+    refused = asyncio.run(checkpoint(request, lookup, unreadable))
+    assert "destination check failed" in str(refused["error"])
+    assert git(remote, "for-each-ref", "refs/heads/albedo/") == ""
+
+    result = asyncio.run(checkpoint(request, lookup, notify))
+    assert result["ok"], result
+    dest = tmp_path / "fresh"
+    assert git(dest, "rev-parse", "HEAD") == result["commit"]
+    assert git(dest, "branch", "--show-current") == "albedo/s"
+    assert git(dest, "remote", "get-url", "origin") == str(remote)
+    assert (dest / "file").read_text() == "reviewed"
+    # Moving there again needs a new folder.
+    assert not asyncio.run(
+        checkpoint({**request, "branch": "albedo/t"}, lookup, notify)
+    )["ok"]
+
+
+def test_find_answers_the_main_checkout_with_the_same_remote(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = repository(tmp_path, monkeypatch)
+    git(tmp_path, "clone", "remote", "other")
+    git(tmp_path / "other", "worktree", "add", "-b", "topic", str(tmp_path / "tree"))
+    git(tmp_path, "init", "-b", "main", "unrelated")
+    (tmp_path / "plain").mkdir()
+    source: Message = {"source_cwd": str(repo), "session": "s", "op": "git-copies"}
+    remote, url_id = asyncio.run(remote_id(source))
+    find: Message = {"op": "git-find", "remote": remote, "url_id": url_id}
+    elsewhere = [str(tmp_path / name) for name in ("missing", "plain", "unrelated")]
+
+    found = asyncio.run(
+        checkpoint({**find, "folders": [*elsewhere, str(tmp_path / "tree")]})
+    )
+    assert found["copy"] == {"repo": str(tmp_path / "other"), "branch": "main"}
+    absent = asyncio.run(checkpoint({**find, "folders": elsewhere}))
+    assert absent == {"ok": True, "copy": None, "parent": str(tmp_path)}

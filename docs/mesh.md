@@ -221,9 +221,15 @@ terminal state, the session stays blocked.
 
 Use this for an ordinary, unprotected session. The session workspace and the
 destination repository must be Git worktree roots. Both need the same configured
-remote URL. The default remote name is `origin`. In the web client, use
-`/cd iris:/src/review` and choose **prepare Git checkpoint** after the move
-check. Select files and approve the new branch before confirming the move.
+remote URL. The default remote name is `origin`.
+
+In the web client, pick the computer on the line above the composer. **Context
+and repo** pushes a new branch and checks it out there in a new worktree, or in
+a new clone when that computer has no copy. Unpushed commits and edited files
+go. New files stay unless you select them under **change**. **Just the context**
+moves the session into the copy already there. A session in the middle of a turn
+moves when the turn ends. For another remote or an existing folder, use
+`/cd iris:/src/review` and choose **prepare Git checkpoint**.
 
 In the CLI, preview the changes first:
 

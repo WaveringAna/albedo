@@ -1836,10 +1836,11 @@ paths:
       operationId: postMeshHandoff
       summary: Inspect Git status or prepare a remote worktree
       description: >-
-        The source is the session workspace. Handoff requires the reviewed HEAD,
-        status ID, explicit paths and push consent. It does not move the
-        session. Inspect the branch and destination before retrying after an
-        uncertain outcome.
+        The source is the session workspace. `git-copies` asks the linked
+        computers which of them have its repository. Handoff requires the
+        reviewed HEAD, status ID, explicit paths and push consent. It does not
+        move the session. Inspect the branch and destination before retrying
+        after an uncertain outcome.
       tags:
         - server
       requestBody:
@@ -13437,18 +13438,7 @@ components:
       type: object
       additionalProperties: false
       required:
-        [
-          op,
-          session,
-          target,
-          repo,
-          cwd,
-          branch,
-          paths,
-          consent,
-          head,
-          status_id,
-        ]
+        [op, session, target, cwd, branch, paths, consent, head, status_id]
       properties:
         op: { const: git-handoff }
         session:
@@ -13459,11 +13449,12 @@ components:
           type: string
           minLength: 1
           description:
-            Absolute path of an existing Git repository on the target.
+            Absolute path of an existing Git repository on the target. Without
+            it the target clones the remote to `cwd`.
         cwd:
           type: string
           minLength: 1
-          description: Absolute path of the new worktree on the target.
+          description: Absolute path of the new worktree or clone on the target.
         branch:
           type: string
           minLength: 8
@@ -13479,14 +13470,24 @@ components:
           description: Must be true to authorize the push and checkout.
         head: { type: string, minLength: 40, maxLength: 64 }
         status_id: { type: string, minLength: 1, maxLength: 128 }
+    MeshGitCopiesRequest:
+      type: object
+      additionalProperties: false
+      required: [op, session]
+      properties:
+        op: { const: git-copies }
+        session:
+          $ref: '#/components/schemas/ID'
+        remote: { type: string, minLength: 1, maxLength: 128 }
     MeshHandoffRequest:
       oneOf:
         - $ref: '#/components/schemas/MeshGitStatusRequest'
+        - $ref: '#/components/schemas/MeshGitCopiesRequest'
         - $ref: '#/components/schemas/MeshGitHandoffRequest'
     MeshGitStatus:
       type: object
       additionalProperties: false
-      required: [head, dirty, untracked, unpushed, status_id, cwd, remote]
+      required: [head, dirty, untracked, kept, unpushed, status_id, cwd, remote]
       properties:
         head: { type: string }
         dirty:
@@ -13495,6 +13496,12 @@ components:
         untracked:
           type: array
           items: { type: string }
+        kept:
+          type: array
+          items: { type: string }
+          description:
+            Dirty or untracked paths a handoff cannot select, such as private
+            files and links.
         unpushed: { type: integer, minimum: 0 }
         status_id: { type: string }
         cwd: { type: string }
@@ -13510,9 +13517,49 @@ components:
           $ref: '#/components/schemas/IrohEndpointId'
         cwd: { type: string }
         remote: { type: string }
+    MeshGitCopy:
+      type: object
+      additionalProperties: false
+      required: [repo, branch]
+      properties:
+        repo:
+          type: string
+          description: Absolute path of the repository's main checkout.
+        branch:
+          type: [string, 'null']
+          description: The branch it is on, null when detached.
+    MeshGitComputer:
+      type: object
+      additionalProperties: false
+      required: [id, copy, parent]
+      properties:
+        id:
+          $ref: '#/components/schemas/IrohEndpointId'
+        copy:
+          anyOf:
+            - $ref: '#/components/schemas/MeshGitCopy'
+            - type: 'null'
+        parent:
+          type: string
+          description:
+            The folder that holds the copy, or that a new clone suits.
+    MeshGitCopies:
+      type: object
+      additionalProperties: false
+      required: [remote, computers]
+      properties:
+        remote: { type: string }
+        computers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeshGitComputer'
+          description:
+            The linked computers that answered. One missing here did not, which
+            does not mean it lacks the repository.
     MeshHandoff:
       oneOf:
         - $ref: '#/components/schemas/MeshGitStatus'
+        - $ref: '#/components/schemas/MeshGitCopies'
         - $ref: '#/components/schemas/MeshGitHandoff'
     MeshCheckpointId:
       type: string

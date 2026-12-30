@@ -223,18 +223,29 @@ reports any storage error to the move.
 
 ### Preparing a Git handoff
 
-The CLI and the [move dialog](../web/src/lib/chat/move/GitHandoff.svelte)
-request a preview before publishing. The
+The CLI, the [`/cd` dialog](../web/src/lib/chat/move/GitHandoff.svelte) and the
+[composer's move](../web/src/lib/chat/move/move.svelte.ts) request a preview
+before publishing. The
 [HTTP handler](../apps/albedo/src/albedo/http/http_mesh.gleam) resolves the
 source workspace from the session. The
-[checkpoint service](../python/runtime/services/mesh/checkpoint.py) checks that
-the operator approved the current preview, the named remote and specific
+[checkpoint service](../python/runtime/services/mesh/git/checkpoint.py) checks
+that the operator approved the current preview, the named remote and specific
 worktree paths. It prepares a temporary Git index and creates a new branch only
 if the ref is absent. The destination must have the same configured remote. It
-checks the commit when creating the detached worktree. The move itself still
-uses the normal preflight and checklist. A failed move cannot roll back a Git
-push. See [handoff commands](../docs/mesh.md#moving-a-checkout) and the
+checks the commit when creating the worktree, which starts on a local branch of
+the pushed name that tracks it. Without a `repo` in the request the destination
+clones the remote to `cwd` instead, after checking that it can read the remote
+and before the source pushes. The move itself still uses the normal preflight
+and checklist. A failed move cannot roll back a Git push. See
+[handoff commands](../docs/mesh.md#moving-a-checkout) and the
 [two-daemon test](../test/manual/mesh/handoff.py).
+
+`git-copies` tells a client which linked computers already have the repository.
+The [source controller](../python/runtime/services/mesh/git/copies.py) reads
+each online peer's recent workspaces and asks that peer to compare remotes,
+matching a digest of the URL under the same remote name. A computer that did not
+answer is left out of the reply, which is different from one that answered
+without a copy.
 
 ### Move phases
 
