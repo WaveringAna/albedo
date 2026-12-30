@@ -1843,13 +1843,12 @@ applies. A picked level affects this session, while profile defaults live under
 **settings**, **providers**, **advanced**.
 
 During session creation, selecting a model advances to the task, and its
-reasoning word opens the same menu. Model lists and the composer prefer catalog
-display names, falling back to the model ID's last path segment (see
-[display names](models.md#display-names)); a list keeps the full ID for rows
-whose short ID another model of the same provider shares. Both pickers build a
-`modelNameIndex` for each provider list rather than scanning it once per row.
-The model names browser preference selects IDs, lowercase names, or catalog
-names everywhere through `modelName`, `effortName`, and `nameCase` in
+reasoning word opens the same menu. The pickers and the composer follow the
+[display name rules](models.md#display-names), including the host profile for
+models on an Albedo proxy. Both pickers build a `modelNameIndex` for each
+provider list rather than scanning it once per row. The model names browser
+preference selects IDs, lowercase names, or catalog names everywhere through
+`modelName`, `effortName`, and `nameCase` in
 [`modelEffort.ts`](../web/src/lib/ui/modelEffort.ts), with `shortModelId` in
 [`format.ts`](../web/src/lib/ui/format.ts) for usage rows, agent cards, and the
 yearly recap. Only IDs join the model and its level with a colon. IDs and

@@ -90,13 +90,18 @@ func filterCatalogModels(names NameStyle, catalog profileCatalog, words []string
 	var group []scoredModelRow
 	allowCyber := !catalog.loading && !catalog.failed
 	for _, model := range catalog.models {
-		label := names.ModelLabelAmong(model, catalog.models)
-		if rank, hits, ok := matchModel(words, catalog.name, model, label); ok {
-			group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, label: label, hits: hits}, rank})
+		label := catalog.label(names, model)
+		// Don't let "nem" join the ne in nexus to the m in minimax.
+		offset := 0
+		if catalog.proxied && strings.Contains(model.ID, "/") {
+			offset = strings.IndexByte(label, '/') + 1
+		}
+		if rank, hits, ok := matchModel(words, catalog.name, model, label[offset:]); ok {
+			group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, label: label, hits: shiftHits(hits, offset)}, rank})
 		}
 		if allowCyber && model.CyberStatus == "supported" {
-			if rank, hits, ok := pickersearch.Match(words, label, model.ID, catalog.name, "Daybreak Blue", model.Label); ok {
-				group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, label: label, hits: hits, cyberAccess: "daybreak_blue"}, rank})
+			if rank, hits, ok := pickersearch.Match(words, label[offset:], model.ID, catalog.name, "Daybreak Blue", model.Label); ok {
+				group = append(group, scoredModelRow{modelRow{profile: catalog.name, model: model, label: label, hits: shiftHits(hits, offset), cyberAccess: "daybreak_blue"}, rank})
 			}
 		}
 	}
@@ -104,6 +109,13 @@ func filterCatalogModels(names NameStyle, catalog profileCatalog, words []string
 		slices.SortStableFunc(group, func(a, b scoredModelRow) int { return b.rank.Compare(a.rank) })
 	}
 	return group
+}
+
+func shiftHits(hits []int, offset int) []int {
+	for i := range hits {
+		hits[i] += offset
+	}
+	return hits
 }
 
 func flattenScoredModelGroups(groups [][]scoredModelRow, typed []modelRow) []modelRow {

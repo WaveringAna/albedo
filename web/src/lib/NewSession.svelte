@@ -49,6 +49,8 @@
     choiceForLevel,
     modelName,
     modelNameIndex,
+    hostPrefix,
+    proxyProfiles,
     startingEffort,
   } from './ui/modelEffort';
   import {
@@ -177,6 +179,7 @@
     profiles(machine)
       .then((found) => {
         all = found.profiles;
+        const proxies = proxyProfiles(all);
         fallback = found.fallback ?? found.profiles[0]?.id ?? null;
         awaited = found.profiles.map((p) => p.id);
         eachCatalogue(
@@ -189,7 +192,7 @@
               [profile]: {
                 items,
                 byId: new Map(items.map((m) => [m.id, m])),
-                names: modelNameIndex(items),
+                names: modelNameIndex(items, proxies.has(profile)),
               },
             };
             if (error)
@@ -612,7 +615,10 @@
   const modelRows = $derived(
     filter.trim()
       ? rank(everyModel, filter, (row) => [
-          row.label,
+          row.label.slice(
+            hostPrefix(row.model, catalog[row.profile]?.names.proxy ?? false)
+              .length,
+          ),
           row.model,
           row.cyberAccess
             ? 'Daybreak Blue'

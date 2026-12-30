@@ -238,6 +238,11 @@ opens or when its model or provider changes. Late replies must match the chat
 generation, session, provider, and model before changing the displayed name, and
 missing names or failed reads fall back to the short ID.
 
+The [model picker](../cli/internal/tui/screens/pickers/model/picker.go) keeps
+the [host profile](models.md#display-names) in rows and the title. Search
+matches the model name and full ID, so `nem` doesn't match across the slash in
+the short label `nexus/minimax`. The chat header keeps the short name.
+
 The same catalog read retains model and profile reasoning defaults so inherited
 chat headers show the effective level. Unknown levels display
 `Provider default`, and unsupported profile levels remain visible in the

@@ -12,6 +12,8 @@
     effortName,
     effectiveEffort,
     modelName,
+    modelNameIndex,
+    proxyProfiles,
     profileOverride,
   } from '../ui/modelEffort';
   import { pairedTransport, sessionTarget } from '../api/transport';
@@ -113,8 +115,8 @@
   let catalog = $state<{
     session: string;
     profile: string;
-    models: Model[];
     byModel: Map<string, Model>;
+    names: ReturnType<typeof modelNameIndex>;
     profileEffort: string | null;
     icon: string;
     revision: string;
@@ -144,8 +146,8 @@
           icon: provider ? iconFor(provider) : '',
           profile: prof,
           revision,
-          models: list,
           byModel: new Map(list.map((m) => [m.id, m])),
+          names: modelNameIndex(list, proxyProfiles(found.profiles).has(prof)),
           profileEffort: provider?.effort ?? null,
         };
       })
@@ -212,12 +214,12 @@
 
   const modelLabel = $derived.by(() => {
     if (!shownModel) return 'model';
-    const list =
-      modelEfforts && modelEfforts.profile === shownProfile
-        ? modelEfforts.models
-        : undefined;
-    const found = list?.find((model) => model.id === shownModel);
-    return found ? modelName(found, list) : modelName({ id: shownModel });
+    const current =
+      modelEfforts?.profile === shownProfile ? modelEfforts : null;
+    return modelName(
+      current?.byModel.get(shownModel) ?? { id: shownModel },
+      current?.names,
+    );
   });
 
   const knownEfforts = $derived(

@@ -90,3 +90,36 @@ func TestPickerShowsShortModelIDAndSearchesTheFullID(t *testing.T) {
 		}
 	}
 }
+
+func TestProxiedCatalogLabelNamesTheHostOnce(t *testing.T) {
+	ids := func(s string) map[NameStyle]string {
+		return map[NameStyle]string{NamesIDs: s, NamesLowercase: s, NamesPretty: s}
+	}
+	model, router := "accounts/fireworks/models/foo", "accounts/fireworks/routers/foo"
+	colliding := []daemon.Model{{ID: "nexus/" + model}, {ID: "nexus/" + router}, {ID: "nexus-oai/" + model}}
+	for _, tc := range []struct {
+		model, label string
+		listed       []daemon.Model
+		want         map[NameStyle]string
+	}{
+		{"nexus/accounts/fireworks/models/nemotron-3-ultra-vfp4", "", nil, ids("nexus/nemotron-3-ultra-vfp4")},
+		{"nexus/accounts/fireworks/models/nemotron-3-ultra-vfp4", "nexus/accounts/fireworks/models/nemotron-3-ultra-vfp4", nil, ids("nexus/nemotron-3-ultra-vfp4")},
+		{"nexus/accounts/fireworks/models/nemotron-3-ultra-vfp4", "Nemotron 3 Ultra", nil, map[NameStyle]string{NamesIDs: "nexus/nemotron-3-ultra-vfp4", NamesLowercase: "nexus/nemotron 3 ultra", NamesPretty: "nexus/Nemotron 3 Ultra"}},
+		{"nexus/accounts/fireworks/models/nemotron-3-ultra-vfp4", "nexus/Nemotron 3 Ultra", nil, map[NameStyle]string{NamesIDs: "nexus/nemotron-3-ultra-vfp4", NamesLowercase: "nexus/nemotron 3 ultra", NamesPretty: "nexus/Nemotron 3 Ultra"}},
+		{"nemotron-bolt/nemotron-bolt", "", nil, ids("nemotron-bolt/nemotron-bolt")},
+		// Only one host's models compete for a short name.
+		{"nexus/" + model, "", colliding, ids("nexus/" + model)},
+		{"nexus-oai/" + model, "", colliding, ids("nexus-oai/foo")},
+		// An id without a host is an ordinary model.
+		{"gpt-5.4", "GPT-5.4", nil, map[NameStyle]string{NamesIDs: "gpt-5.4", NamesLowercase: "gpt-5.4", NamesPretty: "GPT-5.4"}},
+	} {
+		m := daemon.Model{ID: tc.model, Label: tc.label}
+		catalog := profileCatalog{proxied: true}
+		catalog.setModels(tc.listed)
+		for names, want := range tc.want {
+			if got := catalog.label(names, m); got != want {
+				t.Fatalf("%v %q: got %q, want %q", names, tc.model, got, want)
+			}
+		}
+	}
+}

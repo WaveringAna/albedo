@@ -103,11 +103,12 @@ returns it as `label`, falling back to the ID for absent or blank names. Names
 are presentation only, and clients send the original ID when selecting or
 invoking a model.
 
-Clients showing a model's ID, or falling back to it for a model with no display
-name, show only the segment after the last `/`. In a provider's model list, an
-ID whose short form another model of the same provider shares keeps the full ID
-so the rows read apart. The terminal and web clients each format this in their
-own presentation layer
+The terminal and web pickers normally shorten an ID to the part after its last
+`/`. For an Albedo proxy, they keep the host profile in front of the name or
+short ID. For example, `lab/accounts/fireworks/models/foo` becomes `lab/foo`.
+This also applies to profiles that point at the same endpoint as a configured
+Albedo proxy. If two IDs in a list still share a short form, the picker keeps
+the full IDs. Each client formats the names locally
 ([`format.go`](../cli/internal/tui/screens/pickers/model/format.go),
 [`modelEffort.ts`](../web/src/lib/ui/modelEffort.ts)).
 

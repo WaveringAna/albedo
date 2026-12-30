@@ -9,6 +9,7 @@ import (
 	"albedo/cli/internal/platform/config"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func TestModelPickerSourceSwitchPreservesSearchAndWaitsForApply(t *testing.T) {
@@ -81,5 +82,49 @@ func TestPickerStartsUnsupportedCarriedEffortAtMediumOrDefault(t *testing.T) {
 	picker.efforts[picker.rows[0].key()] = "high"
 	if got := picker.rowEffort(picker.rows[0]); got != "high" {
 		t.Fatalf("an explicit pick was replaced: %q", got)
+	}
+}
+
+func TestPickerKeepsProxyRoutesDistinct(t *testing.T) {
+	const proxy = "http://lab:4318"
+	const id = "nexus/accounts/fireworks/models/nemotron"
+	profiles := config.Profiles{Active: "lab", Providers: map[string]config.Settings{
+		"lab":      {Extension: "albedo-proxy", BaseURL: proxy},
+		"chat":     {Extension: "openai", BaseURL: proxy + "/v1"},
+		"messages": {Extension: "anthropic-api", BaseURL: proxy + "/"},
+		"other":    {Extension: "openai", BaseURL: proxy + "/other"},
+	}}
+	m := newPicker(nil, profiles, id, "lab", "high", NamesIDs)
+	defer m.Close()
+	for profile := range profiles.Providers {
+		m, _ = m.Update(modelCatalogLoadedMsg{
+			Generation: m.generation, Profile: profile,
+			Models: []daemon.Model{{ID: id}, {ID: "nexus/accounts/fireworks/models/minimax-m2.7"}},
+		})
+	}
+	m.search.SetValue("nem")
+	m.refilter(true)
+	got := map[string]string{}
+	for i, row := range m.rows {
+		if row.typed {
+			continue
+		}
+		if row.model.ID != id {
+			t.Fatalf("nem matched %s", row.model.ID)
+		}
+		got[row.profile] = row.label
+		if row.profile == "chat" {
+			m.cursor = i
+		}
+	}
+	if got["other"] != "nemotron" || got["lab"] != "nexus/nemotron" || got["chat"] != got["lab"] || got["messages"] != got["lab"] {
+		t.Fatalf("labels: %v", got)
+	}
+	if !strings.Contains(ansi.Strip(m.Page().Meta), "nexus/nemotron") {
+		t.Fatal("title lost the host")
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if selected, ok := cmd().(SelectMsg); !ok || selected.Model != id || selected.Provider != "chat" {
+		t.Fatalf("enter sent %#v", selected)
 	}
 }

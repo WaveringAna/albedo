@@ -3,28 +3,53 @@ import { prefs } from './prefs.svelte';
 
 type ModelRef = { id: string; label?: string | null };
 
-/** Index a whole list once. A null owner means distinct IDs share this suffix. */
-export function modelNameIndex(provider: readonly ModelRef[]) {
+type ProfileRef = { id: string; extension: string; endpoint?: string | null };
+
+/** Chat and Messages profiles can point at the same Albedo proxy. */
+export function proxyProfiles(profiles: readonly ProfileRef[]) {
+  const root = (p: ProfileRef) => p.endpoint?.replace(/(?:\/v1)?\/?$/, '');
+  const endpoints = new Set(
+    profiles.filter((p) => p.extension === 'albedo-proxy').map(root),
+  );
+  return new Set(
+    profiles
+      .filter(
+        (p) =>
+          p.extension === 'albedo-proxy' ||
+          (p.endpoint && endpoints.has(root(p))),
+      )
+      .map((p) => p.id),
+  );
+}
+
+export function hostPrefix(id: string, proxy: boolean) {
+  return proxy ? id.slice(0, id.indexOf('/') + 1) : '';
+}
+
+/** Index a whole list once. A null owner means distinct IDs share this name. */
+export function modelNameIndex(provider: readonly ModelRef[], proxy = false) {
   const owners = new Map<string, string | null>();
   for (const { id } of provider) {
-    const short = shortModelId(id);
+    const short = hostPrefix(id, proxy) + shortModelId(id);
     if (!owners.has(short)) owners.set(short, id);
     else if (owners.get(short) !== id) owners.set(short, null);
   }
-  return owners;
+  return { owners, proxy };
 }
 
 export function modelName(
   model: ModelRef,
-  provider?: readonly ModelRef[] | Map<string, string | null>,
+  provider?: readonly ModelRef[] | ReturnType<typeof modelNameIndex>,
 ): string {
+  const index = provider && 'owners' in provider ? provider : undefined;
+  const prefix = hostPrefix(model.id, index?.proxy ?? false);
   const label = model.label?.trim();
   if (prefs.modelNames !== 'ids' && label && label !== model.id)
-    return nameCase(label);
-  const short = shortModelId(model.id);
+    return nameCase(label.startsWith(prefix) ? label : prefix + label);
+  const short = prefix + shortModelId(model.id);
   const shared =
-    provider instanceof Map
-      ? provider.has(short) && provider.get(short) !== model.id
+    provider && 'owners' in provider
+      ? provider.owners.has(short) && provider.owners.get(short) !== model.id
       : provider?.some(
           (other) => other.id !== model.id && shortModelId(other.id) === short,
         );

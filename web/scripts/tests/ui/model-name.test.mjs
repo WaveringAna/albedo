@@ -14,7 +14,7 @@ const read = async (path) =>
   );
 const prefs = moduleURL('export const prefs = { modelNames: "names" };');
 const format = moduleURL(await read('ui/format.ts'));
-const { modelName, modelNameIndex } = await import(
+const { modelName, modelNameIndex, proxyProfiles } = await import(
   moduleURL(
     (await read('ui/modelEffort.ts'))
       .replace("'./prefs.svelte'", `'${prefs}'`)
@@ -88,4 +88,42 @@ test('indexed names preserve collisions, duplicate IDs and missing defaults', ()
         assert.equal(modelName(row, index), modelName(row, provider));
     });
   }
+});
+
+test('proxy models keep the host profile, including on alternate routes', () => {
+  const profiles = proxyProfiles([
+    { id: 'lab', extension: 'albedo-proxy', endpoint: 'http://lab/v1/' },
+    { id: 'messages', extension: 'anthropic-api', endpoint: 'http://lab' },
+    { id: 'chat', extension: 'openai', endpoint: 'http://lab/v1' },
+    { id: 'other', extension: 'openai', endpoint: 'http://lab/other' },
+    { id: 'default', extension: 'openai' },
+  ]);
+  assert.deepEqual([...profiles], ['lab', 'messages', 'chat']);
+  const rows = [{ id: `nexus/${router}` }, { id: `other/${short}` }];
+  const index = modelNameIndex(rows, true);
+  assert.equal(modelName(rows[0], index), `nexus/${short}`);
+  assert.equal(modelName(rows[1], index), `other/${short}`);
+  withNames('ids', () => {
+    assert.equal(
+      modelName({ ...rows[0], label: 'DeepSeek' }, index),
+      `nexus/${short}`,
+    );
+  });
+  assert.equal(
+    modelName({ ...rows[0], label: 'DeepSeek' }, index),
+    'nexus/DeepSeek',
+  );
+  withNames('lowercase', () => {
+    assert.equal(
+      modelName({ ...rows[0], label: 'nexus/DeepSeek' }, index),
+      'nexus/deepseek',
+    );
+  });
+  assert.equal(modelName({ id: 'bare' }, index), 'bare');
+});
+
+test('two paths on one host profile still need their full ids', () => {
+  const rows = [{ id: 'a/models/foo' }, { id: 'a/routers/foo' }];
+  const index = modelNameIndex(rows, true);
+  for (const row of rows) assert.equal(modelName(row, index), row.id);
 });

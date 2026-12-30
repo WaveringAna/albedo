@@ -20,7 +20,13 @@
     type MatchRank,
   } from './ui/format';
   import EffortBar from './EffortBar.svelte';
-  import { modelName, modelNameIndex, startingEffort } from './ui/modelEffort';
+  import {
+    modelName,
+    modelNameIndex,
+    hostPrefix,
+    proxyProfiles,
+    startingEffort,
+  } from './ui/modelEffort';
   import SearchCard from './SearchCard.svelte';
   import Loading from './ui/parts/Loading.svelte';
   import ProviderIcon, { iconFor } from './settings/ProviderIcon.svelte';
@@ -181,9 +187,11 @@
     blue: boolean,
     catalogName = '',
   ): { rank: MatchRank; hits: number[] } | null {
+    const offset = hostPrefix(mId, proxies.has(pId)).length;
+    const name = label.slice(offset);
     const res = matchFields(
       words,
-      blue ? `${label} Daybreak Blue` : label,
+      blue ? `${name} Daybreak Blue` : name,
       mId,
       pId,
       catalogName,
@@ -193,9 +201,15 @@
     if (whole && whole === searchKey(pId + mId)) {
       res.rank[0] = 1;
     }
-    return { ...res, hits: res.hits.filter((index) => index < label.length) };
+    return {
+      ...res,
+      hits: res.hits
+        .filter((index) => index < name.length)
+        .map((index) => index + offset),
+    };
   }
 
+  const proxies = $derived(proxyProfiles(all));
   const groups = $derived.by(() => {
     const words = searchWords(query);
 
@@ -222,7 +236,7 @@
         blue: boolean;
       }[] = [];
       const rows = rowsOf(p);
-      const names = modelNameIndex(rows);
+      const names = modelNameIndex(rows, proxies.has(p.id));
       for (const m of rows) {
         const name = modelName(m, names);
         for (const blue of [

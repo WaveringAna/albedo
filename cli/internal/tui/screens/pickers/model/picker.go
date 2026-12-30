@@ -71,6 +71,54 @@ type profileCatalog struct {
 	settings config.Settings
 	loading  bool
 	failed   bool
+	proxied  bool
+	// For a proxied catalog, how many of its models keep each
+	// "host profile/short id".
+	shared map[string]int
+}
+
+const albedoProxy = "albedo-proxy"
+
+func proxiedRoots(profiles config.Profiles) []string {
+	var roots []string
+	for _, settings := range profiles.Providers {
+		if settings.Extension == albedoProxy && settings.BaseURL != "" {
+			roots = append(roots, proxyRoot(settings.BaseURL))
+		}
+	}
+	return roots
+}
+
+func overProxy(settings config.Settings, roots []string) bool {
+	return settings.Extension == albedoProxy || slices.Contains(roots, proxyRoot(settings.BaseURL))
+}
+
+// A trailing slash or /v1 does not tell two addresses of one proxy apart.
+func proxyRoot(endpoint string) string {
+	return strings.TrimSuffix(strings.TrimRight(endpoint, "/"), "/v1")
+}
+
+func (c *profileCatalog) setModels(models []daemon.Model) {
+	c.models, c.shared = models, nil
+	if !c.proxied {
+		return
+	}
+	c.shared = make(map[string]int, len(models))
+	for _, model := range models {
+		if host, _, ok := strings.Cut(model.ID, "/"); ok {
+			c.shared[host+"/"+chrome.ShortModelID(model.ID)]++
+		}
+	}
+}
+
+func (c *profileCatalog) label(names NameStyle, model daemon.Model) string {
+	host, id, ok := strings.Cut(model.ID, "/")
+	if !c.proxied || !ok {
+		return names.ModelLabelAmong(model, c.models)
+	}
+	prefix := host + "/"
+	model = daemon.Model{ID: id, Label: strings.TrimPrefix(model.Label, prefix)}
+	return prefix + names.modelLabel(model, c.shared[prefix+chrome.ShortModelID(id)] > 1)
 }
 
 // modelRow is a row you can pick: a profile's model, or the search text sent
@@ -134,6 +182,7 @@ func newPicker(conn *daemon.Connection, profiles config.Profiles, model, profile
 		profile = profiles.Active
 	}
 	profileNames := config.Profiles{Providers: profiles.Providers, Active: profile}.ChatNames()
+	roots := proxiedRoots(profiles)
 
 	catalogs := make([]profileCatalog, 0, len(profileNames))
 	for _, name := range profileNames {
@@ -142,12 +191,9 @@ func newPicker(conn *daemon.Connection, profiles config.Profiles, model, profile
 		if name == profile {
 			seeds = []string{model, settings.Model}
 		}
-		catalogs = append(catalogs, profileCatalog{
-			name:     name,
-			settings: settings,
-			loading:  true,
-			models:   mergeModels(seeds, nil),
-		})
+		catalog := profileCatalog{name: name, settings: settings, loading: true, proxied: overProxy(settings, roots)}
+		catalog.setModels(mergeModels(seeds, nil))
+		catalogs = append(catalogs, catalog)
 	}
 
 	search := widgets.NewFilter("find a model or type a model ID")
@@ -401,8 +447,7 @@ func (m *Picker) handleWindowLoaded(msg modelWindowLoadedMsg) (Picker, tea.Cmd) 
 	i := slices.IndexFunc(m.catalogs, func(c profileCatalog) bool { return c.name == r.profile })
 	m.catalogs = slices.Clone(m.catalogs)
 	c := &m.catalogs[i]
-	c.models = slices.DeleteFunc(slices.Clone(c.models), func(model daemon.Model) bool { return model.ID == msg.id })
-	c.models = append(c.models, msg.model)
+	c.setModels(append(slices.DeleteFunc(slices.Clone(c.models), func(model daemon.Model) bool { return model.ID == msg.id }), msg.model))
 	r.typed, r.model = false, msg.model
 	m.refilter(false)
 	m.cursor = max(0, slices.IndexFunc(m.rows, func(row modelRow) bool { return row.key() == r.key() }))
@@ -428,7 +473,7 @@ func (m *Picker) handleCatalogLoaded(msg modelCatalogLoadedMsg) (Picker, tea.Cmd
 	if msg.Err != nil {
 		listed = nil
 	}
-	c.models = mergeModels(seeds, listed)
+	c.setModels(mergeModels(seeds, listed))
 	m.refilter(false)
 	return *m, nil
 }

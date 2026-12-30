@@ -111,12 +111,12 @@ func (m *Picker) PageWithFooter(render chrome.FooterRenderer) terminalui.Page {
 
 // selection is the session's profile, model and effort for the title.
 func (m *Picker) selection() string {
-	label := m.names.ModelLabel(daemon.Model{ID: m.model})
+	current := m.catalog(m.profile)
+	label := current.label(m.names, daemon.Model{ID: m.model})
 	modelDefault := ""
-	models := m.catalog(m.profile).models
-	for _, model := range models {
+	for _, model := range current.models {
 		if model.ID == m.model {
-			label = m.names.ModelLabelAmong(model, models)
+			label = current.label(m.names, model)
 			modelDefault = model.DefaultEffort
 			break
 		}

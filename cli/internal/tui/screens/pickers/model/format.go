@@ -24,12 +24,15 @@ func (s NameStyle) ModelLabel(model daemon.Model) string {
 }
 
 func (s NameStyle) ModelLabelAmong(model daemon.Model, provider []daemon.Model) string {
+	return s.modelLabel(model, sharedShortID(chrome.ShortModelID(model.ID), model.ID, provider))
+}
+
+func (s NameStyle) modelLabel(model daemon.Model, shared bool) string {
 	if label := strings.TrimSpace(model.Label); label != "" && label != model.ID && s != NamesIDs {
 		return s.nameCase(label)
 	}
-	short := chrome.ShortModelID(model.ID)
-	name := short
-	if sharedShortID(short, model.ID, provider) {
+	name := chrome.ShortModelID(model.ID)
+	if shared {
 		name = model.ID
 	}
 	if s == NamesIDs {
