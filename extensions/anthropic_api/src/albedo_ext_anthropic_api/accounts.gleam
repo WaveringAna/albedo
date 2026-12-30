@@ -2,6 +2,7 @@
 
 import albedo_ext_anthropic_api/wire
 import albedo_http/buffered
+import albedo_models_dev/endpoint_models
 import albedo_openai/catalog
 import albedo_sdk/credentials
 import albedo_sdk/extension
@@ -37,7 +38,7 @@ pub fn listing(
             !wire.valid_endpoint(endpoint) || !configuration.valid_api_key(key),
             Error("Anthropic API endpoint or discovery key is invalid"),
           )
-          models(endpoint <> "/models", key)
+          models(home, endpoint, key)
         },
         [],
       )
@@ -116,13 +117,17 @@ fn matches(profile: Dynamic, endpoint: String) -> Bool {
   decode.run(profile, decoder) |> result.unwrap(False)
 }
 
-fn models(url: String, key: String) -> Result(List(String), String) {
+fn models(
+  home: String,
+  endpoint: String,
+  key: String,
+) -> Result(List(String), String) {
   let headers = case key {
     "" -> []
     _ -> [#("authorization", "Bearer " <> key)]
   }
   use #(status, body) <- result.try(http.get_no_redirect(
-    url,
+    endpoint <> "/models",
     list.append(headers, [
       #("anthropic-version", "2023-06-01"),
       #("accept", "application/json"),
@@ -131,8 +136,32 @@ fn models(url: String, key: String) -> Result(List(String), String) {
     buffered.Timeouts(45_000, 5000),
   ))
   case status {
-    // Anthropic-style endpoints serve other families too (GLM, Kimi, MiniMax).
-    200 -> catalog.ids(body, fn(_) { True })
+    200 -> listed(home, endpoint, body)
     _ -> Error("endpoint returned HTTP " <> int.to_string(status))
   }
+}
+
+pub fn listed(
+  home: String,
+  endpoint: String,
+  body: BitArray,
+) -> Result(List(String), String) {
+  // Gateways can list chat models under any name, even without modalities.
+  let produces = dict.from_list(catalog.output_modalities(body))
+  use ids <- result.map(
+    catalog.ids(body, fn(id) {
+      case dict.get(produces, id) {
+        Ok(outputs) -> list.contains(outputs, "text")
+        Error(_) -> True
+      }
+    }),
+  )
+  endpoint_models.save_facts(
+    home,
+    endpoint,
+    catalog.input_modalities(body),
+    catalog.efforts(body),
+    catalog.limits(body),
+  )
+  ids
 }

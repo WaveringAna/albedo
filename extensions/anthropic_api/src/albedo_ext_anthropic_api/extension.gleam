@@ -6,6 +6,7 @@ import albedo_ext_anthropic_api/thinking
 import albedo_ext_anthropic_api/wire
 import albedo_model as types
 import albedo_models_dev as models
+import albedo_models_dev/endpoint_models
 import albedo_openai
 import albedo_openai/headers
 import albedo_openai/request_coding
@@ -52,11 +53,19 @@ fn lookup(
 ) -> Option(extension.ModelInfo) {
   use url <- option.then(endpoint)
   let id = thinking.claude_id(model)
-  use <- bool.guard(
-    !string.starts_with(id, "claude-") || !wire.valid_endpoint(url),
-    None,
-  )
+  use <- bool.guard(!wire.valid_endpoint(url), None)
   use <- bool.guard(!accounts.owns_endpoint(settings.home(), url), None)
+  case string.starts_with(id, "claude-") {
+    False -> endpoint_models.lookup("anthropic-api", model, Some(url))
+    True -> claude(model, id, url)
+  }
+}
+
+fn claude(
+  model: String,
+  id: String,
+  url: String,
+) -> Option(extension.ModelInfo) {
   let raw = models.lookup_provider("anthropic", id)
   case raw {
     Some(info) -> {

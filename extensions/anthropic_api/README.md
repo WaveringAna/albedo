@@ -18,8 +18,11 @@ profile-bound key accounts.
 to `<baseUrl>/messages` and posts token counts to
 `<baseUrl>/messages/count_tokens` with `anthropic-version: 2023-06-01`, never
 sending gateway tokens as `x-api-key`. Include `/v1` in `baseUrl` when the
-gateway expects that prefix. Discovery hits `<baseUrl>/models` without following
-redirects and lists all returned models.
+gateway expects that prefix. Discovery reads `<baseUrl>/models` without
+following redirects. It skips models whose listed outputs exclude text. Models
+without an output list stay in the picker. Claude uses the thinking policy
+below. For other models, the gateway’s advertised effort levels take precedence
+over catalog defaults.
 
 For gateways that support Anthropic's message-threads beta, a caller can opt in
 while still supplying the full history. The wire sends only messages after the

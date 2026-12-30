@@ -11,11 +11,15 @@ import albedo/session/session_fixture
 import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo_env
+import albedo_ext_anthropic_api/accounts
+import albedo_ext_anthropic_api/extension as anthropic_api
 import albedo_ext_models/extension as models_ext
+import albedo_ext_nexus/extension as nexus
 import albedo_ext_openai/extension as openai_ext
 import albedo_model as types
 import albedo_property
 import albedo_protect
+import albedo_sdk/extension
 import albedo_sdk/oauth_flows
 import gleam/bit_array
 import gleam/bytes_tree
@@ -205,4 +209,77 @@ pub fn isolated_models_facts_flow() -> Nil {
       None,
     )
   assert !types.takes_pictures(text_upstream.images)
+}
+
+const endpoint = "http://gateway.example/v1"
+
+const listed = "nemotron-3-ultra-nvfp4"
+
+const listing =
+  "{\"data\":[
+  {\"id\":\"nemotron-embed\",\"architecture\":{\"output_modalities\":[\"embedding\"]}},
+  {\"id\":\"nemotron-3-ultra-nvfp4\",\"efforts\":[\"low\"],
+   \"architecture\":{\"input_modalities\":[\"text\",\"image\"],\"output_modalities\":[\"text\"]}},
+  {\"id\":\"glm-4.6\"}, {\"id\":\"gpt-4o-audio-preview\"},
+  {\"id\":\"claude-sonnet-4-5\",\"efforts\":[\"low\",\"high\"]}
+]}"
+
+pub fn a_gateway_list_gives_other_families_their_own_efforts_test_() -> albedo_property.Timed {
+  use <- albedo_property.within(30)
+  fresh_vm.run(
+    "'albedo@assembly@composition@providers@model_facts_http_test':isolated_gateway()",
+    [],
+  )
+}
+
+pub fn isolated_gateway() -> Nil {
+  use home <- fresh_vm.with_home
+  let _ =
+    scratch.write(
+      home,
+      "config.json",
+      "{\"accountsVersion\":2,\"providers\":{\"gateway\":{\"extension\":\"anthropic-api\",\"baseUrl\":\""
+        <> endpoint
+        <> "\",\"apiKey\":\"fixture-key\",\"model\":\"claude-sonnet-4-5\"}}}",
+    )
+  let installed = [anthropic_api.extension(), nexus.extension()]
+
+  let assert Ok(ids) =
+    accounts.listed(home, endpoint, bit_array.from_string(listing))
+  assert ids
+    == [
+      "claude-sonnet-4-5",
+      "glm-4.6",
+      "gpt-4o-audio-preview",
+      listed,
+    ]
+
+  let assert Some(info) =
+    extension.model_info(installed, "anthropic-api", listed, Some(endpoint))
+  assert info.provider == "anthropic-api"
+  assert info.efforts == [types.Low]
+  assert info.input_modalities == ["text", "image"]
+
+  let assert Some(other) =
+    extension.model_info(installed, "anthropic-api", "glm-4.6", Some(endpoint))
+  assert other.provider == "nexus"
+
+  let assert Some(claude) =
+    extension.model_info(
+      installed,
+      "anthropic-api",
+      "claude-sonnet-4-5",
+      Some(endpoint),
+    )
+  assert claude.provider == "anthropic"
+  assert claude.source == "Anthropic API thinking policy"
+
+  let assert Some(elsewhere) =
+    extension.model_info(
+      installed,
+      "anthropic-api",
+      listed,
+      Some("http://other.example/v1"),
+    )
+  assert elsewhere.provider == "nexus"
 }

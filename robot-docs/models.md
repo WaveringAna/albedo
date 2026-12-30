@@ -535,14 +535,13 @@ listed id. Both read the same cached fetch.
 
 ### Custom Anthropic, Google AI Studio, and OpenAI-compatible lists
 
-The custom `anthropic-api` provider keeps its own model-list namespace, separate
-from Claude's catalog and credentials, while still reading model metadata from
-the Anthropic catalog. It lists models from its configured API root's `/models`
-route, returning every sorted, unique ID from that route without model limits or
-thinking capabilities because the Anthropic catalog supplies those facts for
-Claude models (prefixed aliases included). The selected ID remains the request's
-model ID. See [custom Anthropic gateways](auth.md#custom-anthropic-gateways) for
-credentials.
+The custom `anthropic-api` provider keeps its model list and credentials
+separate from Claude’s. It reads `/models` from the configured API root and
+skips models whose listed outputs exclude text. Claude models (including
+prefixed aliases) use the Anthropic catalog and thinking policy. For other
+models, the endpoint’s input modalities, efforts and limits override catalog
+defaults. Requests keep the selected ID. See
+[custom Anthropic gateways](auth.md#custom-anthropic-gateways).
 
 The
 [`Google AI Studio catalog`](../extensions/google_ai_studio/src/albedo_ext_google_ai_studio/catalog.gleam)
