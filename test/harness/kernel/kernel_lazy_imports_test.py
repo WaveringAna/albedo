@@ -83,6 +83,7 @@ FORBIDDEN_AT_PRELOAD = (
     "compression.zstd",
     "difflib",
     "dill",
+    "getopt",
     "lzma",
     "pydantic",
     "shutil",

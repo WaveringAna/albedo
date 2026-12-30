@@ -1,11 +1,11 @@
 """Translate refused commands into calls to the active run binding."""
 
-import getopt
 import os
 import re
 import shlex
 from collections.abc import Sequence
 from pathlib import Path
+lazy import getopt
 
 from albedo_shell import Refused, shell_script
 
