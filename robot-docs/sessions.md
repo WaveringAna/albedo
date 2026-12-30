@@ -228,9 +228,17 @@ drops the map before returning. Rollback also removes the map.
 A turn's commit inserts each row with `calls_indexed` and `summary_indexed`
 already set, and writes the row's call and preview metadata in the same
 transaction. Setting the marks in a later update would write a page of the
-`transcript_entries_pending` index on every commit. Other writers insert
-unmarked rows, and `index_entry_in` writes a row's metadata and then sets its
-marks. Startup indexes the rows still unmarked.
+`transcript_entries_pending` index on every commit. A fork also inserts marked
+rows. Other writers insert unmarked rows, and `index_entry_in` writes a row's
+metadata and then sets its marks. Startup indexes the rows still unmarked.
+
+[Forks and rewinds](../apps/albedo/src/albedo/records/history/history.gleam)
+scan the transcript in pages. A rewind saves the preview and pending calls at
+the cut, then continues the scan to the end for the archive. The fork uses the
+same temporary position map as settlement to copy indexed calls, submission
+events and continuation markers in bulk. It rebuilds missing call indexes for
+unmarked rows and copies cell traces in batches through the public trace filter.
+The archive retains every image reference, so a rewind skips image collection.
 
 Extensions that index transcript rows by position follow a fork or a cut through
 [`FollowPlugin`](plugins.md#daemon-contributions) inside that transaction. A

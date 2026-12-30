@@ -1,12 +1,13 @@
 //// Durable prefix forks and rewinds. These operations never start a session
 //// actor; a rewind runs inside the actor of the session it cuts.
 
+import albedo/generated/sql/records/history/conversation/move_map_sql
 import albedo/generated/sql/records/history/history_sql
 import albedo/generated/sql/records/storage/sessions/agent_conversations_sql
 import albedo/platform/refusal.{type Refusal}
 import albedo/records/commands/shell_commands
 import albedo/records/history/conversation
-import albedo/records/storage/images
+import albedo/records/history/settlement
 import albedo/records/storage/operations
 import albedo/records/storage/sessions/session_configuration
 import albedo/records/storage/sessions/session_prompts
@@ -21,6 +22,7 @@ import albedo_sdk/store
 import albedo_sdk/transcript
 import albedo_sdk/transcript_codec
 import albedo_sqlite
+import gleam/dict.{type Dict}
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -31,13 +33,24 @@ import sqlight
 
 const incomplete_tool_result = "not executed after branch checkpoint"
 
-type Row {
-  Row(
-    seq: Int,
-    input: types.Input,
-    timestamp: Option(Int),
-    kind: Option(transcript.Kind),
+// Positions and cell ids accumulate in reverse order. A rewind resumes the
+// scan at the cut, keeping the preview and pending calls for both branches.
+type Prefix {
+  Prefix(
+    positions: List(Int),
+    latest: Option(#(Int, String)),
+    pending: List(String),
+    cells: List(String),
+    unindexed: Dict(Int, types.Input),
   )
+}
+
+fn empty_prefix() -> Prefix {
+  Prefix([], None, [], [], dict.new())
+}
+
+fn through(prefix: Prefix) -> Int {
+  list.first(prefix.positions) |> result.unwrap(0)
 }
 
 /// Create a durable, idle session containing exactly the selected prefix plus
@@ -81,12 +94,13 @@ fn admit_fork_in(
   followers: List(follow.Follower),
   request: ForkCreation,
 ) -> Result(Nil, Refusal) {
-  use info <- result.try(fork_in(
+  use #(info, _) <- result.try(fork_in(
     db,
     followers,
     request.source_id,
     request.branch_id,
     request.checkpoint,
+    empty_prefix(),
   ))
   use _ <- result.try(
     list.try_each(request.tail, fn(input) {
@@ -141,21 +155,23 @@ pub fn fork(
 ) -> Result(conversation.Info, String) {
   store.query(ledger, fn(db) {
     store.transaction_with(db, refusal.Unavailable, fn() {
-      fork_in(db, followers, source_id, branch_id, checkpoint)
+      fork_in(db, followers, source_id, branch_id, checkpoint, empty_prefix())
+      |> result.map(fn(fork) { fork.0 })
     })
   })
   |> result.map_error(refusal.explain)
 }
 
-/// Every declared extension's `follow.Forked` runs right after the prefix is
-/// copied, before the selection and completing results are added.
+/// Copy through `checkpoint`, reusing the rows already scanned in `kept`.
+/// Return the new session and the cell ids from the rest of the scan.
 fn fork_in(
   db: sqlight.Connection,
   followers: List(follow.Follower),
   source_id: String,
   branch_id: String,
   checkpoint: Int,
-) -> Result(conversation.Info, Refusal) {
+  kept: Prefix,
+) -> Result(#(conversation.Info, List(String)), Refusal) {
   use _ <- result.try(
     case
       source_id != branch_id
@@ -174,20 +190,30 @@ fn fork_in(
     session_configuration.read_in(db, source_id) |> refusal.storage,
   )
   let source = session_info.Info(..source, cwd: desired.workspace)
-  use rows <- result.try(
-    read_prefix(db, source_id, checkpoint) |> refusal.storage,
-  )
-  use _ <- result.try(case list.last(rows) {
-    Ok(row) if row.seq == checkpoint -> Ok(Nil)
-    _ -> Error(refusal.CheckpointNotFound)
+  use prefix <- result.try(read_prefix(
+    db,
+    source_id,
+    checkpoint,
+    Prefix(..kept, cells: []),
+  ))
+  use _ <- result.try(case through(prefix) == checkpoint {
+    True -> Ok(Nil)
+    False -> Error(refusal.CheckpointNotFound)
   })
-  use pending <- result.try(unmatched_calls(rows))
-  let title = prefix_title(rows)
+  let title =
+    conversation.title_or_default(
+      option.map(prefix.latest, fn(user) { user.1 }),
+    )
+  let positions = list.reverse(prefix.positions)
   use _ <- result.try(
     insert_session(db, source, branch_id, title) |> refusal.storage,
   )
   use copies <- result.try(
-    copy_prefix(db, source_id, branch_id, checkpoint, rows)
+    copy_prefix(db, source_id, branch_id, checkpoint, positions, prefix)
+    |> refusal.storage,
+  )
+  use _ <- result.try(
+    copy_traces(db, source_id, branch_id, list.append(kept.cells, prefix.cells))
     |> refusal.storage,
   )
   use _ <- result.try(
@@ -198,13 +224,7 @@ fn fork_in(
     follow.apply(
       followers,
       follow.Context(db, worktree.origins()),
-      follow.Forked(
-        source_id,
-        branch_id,
-        checkpoint,
-        list.map(rows, fn(row) { row.seq }),
-        copies,
-      ),
+      follow.Forked(source_id, branch_id, checkpoint, positions, copies),
     )
     |> refusal.storage,
   )
@@ -212,25 +232,27 @@ fn fork_in(
     copy_selection(db, source_id, branch_id) |> refusal.storage,
   )
   use _ <- result.try(
-    append_incomplete_results(db, branch_id, source.provider, pending)
+    append_incomplete_results(db, branch_id, source.provider, prefix.pending)
     |> refusal.storage,
   )
-  Ok(session_info.Info(
-    branch_id,
-    title,
-    source.cwd,
-    source.provider,
-    source.model,
-    source.protocol,
-    session_info.Idle,
-    None,
-    source.effort,
-    source.tier,
-    source.fast,
-    source.cyber_access,
-    source.prompts,
-    source.assistant_name,
-  ))
+  let info =
+    session_info.Info(
+      branch_id,
+      title,
+      source.cwd,
+      source.provider,
+      source.model,
+      source.protocol,
+      session_info.Idle,
+      None,
+      source.effort,
+      source.tier,
+      source.fast,
+      source.cyber_access,
+      source.prompts,
+      source.assistant_name,
+    )
+  Ok(#(info, prefix.cells))
 }
 
 /// What a rewind leaves: the archived copy of the whole session, and the text
@@ -289,7 +311,15 @@ fn rewind_in(
     _ -> Ok(Nil)
   })
   use source <- result.try(session_rows.read_info(db, id) |> refusal.storage)
-  use _ <- result.try(fork_in(db, followers, id, archive_id, last))
+  use kept <- result.try(read_prefix(db, id, checkpoint - 1, empty_prefix()))
+  use #(_, tail_cells) <- result.try(fork_in(
+    db,
+    followers,
+    id,
+    archive_id,
+    last,
+    kept,
+  ))
   use _ <- result.try(
     history_sql.archive_rewound_session(
       db: db,
@@ -298,14 +328,7 @@ fn rewind_in(
     )
     |> refusal.storage,
   )
-  use kept <- result.try(read_prefix(db, id, checkpoint - 1) |> refusal.storage)
-  use pending <- result.try(unmatched_calls(kept))
-  use tail <- result.try(read_tail(db, id, checkpoint) |> refusal.storage)
-  use hashes <- result.try(images.session_hashes(db, id) |> refusal.storage)
-  let through = case list.last(kept) {
-    Ok(row) -> row.seq
-    Error(_) -> 0
-  }
+  let through = through(kept)
   use persona_changed <- result.try(
     session_prompts.rewind_in(db, id, through) |> refusal.storage,
   )
@@ -316,22 +339,22 @@ fn rewind_in(
     }
     |> refusal.storage,
   )
+  // No image collection is needed: the archive references every removed image.
   use _ <- result.try(
-    remove_tail(db, followers, id, checkpoint, through, tail) |> refusal.storage,
+    remove_tail(db, followers, id, checkpoint, through, tail_cells)
+    |> refusal.storage,
   )
   use _ <- result.try(
     conversation.reset_preview_in(
       db,
       id,
-      conversation.latest_user(
-        list.map(kept, fn(row) { #(row.input, row.kind) }),
-      ),
+      option.map(kept.latest, fn(user) { user.1 }),
       through,
     )
     |> refusal.storage,
   )
   use _ <- result.try(
-    append_incomplete_results(db, id, source.provider, pending)
+    append_incomplete_results(db, id, source.provider, kept.pending)
     |> refusal.storage,
   )
   use _ <- result.try(
@@ -342,8 +365,7 @@ fn rewind_in(
     }
     |> refusal.storage,
   )
-  use _ <- result.try(images.release(db, hashes) |> refusal.storage)
-  Ok(Rewound(archive_id, conversation.latest_user([#(cut.input, cut.kind)])))
+  Ok(Rewound(archive_id, cut))
 }
 
 /// What the model is told after a rewind that kept a summary.
@@ -357,28 +379,18 @@ fn read_cut(
   db: sqlight.Connection,
   id: String,
   checkpoint: Int,
-) -> Result(Row, Refusal) {
+) -> Result(Option(String), Refusal) {
   use rows <- result.try(
     history_sql.read_cut(db: db, session: id, position: checkpoint)
     |> refusal.storage,
   )
   case rows {
-    [row] -> decode_row(row) |> refusal.storage
+    [row] -> {
+      use input <- result.try(decode_row(row))
+      Ok(user_text(row, input))
+    }
     _ -> Error(refusal.CheckpointNotFound)
   }
-}
-
-fn read_tail(
-  db: sqlight.Connection,
-  id: String,
-  from: Int,
-) -> Result(List(Row), String) {
-  use rows <- result.try(history_sql.read_tail(
-    db: db,
-    session: id,
-    position: from,
-  ))
-  list.try_map(rows, decode_row)
 }
 
 /// Delete the rows from `cut` on and everything indexed by their positions.
@@ -393,14 +405,13 @@ fn remove_tail(
   id: String,
   cut: Int,
   through: Int,
-  tail: List(Row),
+  tail_cells: List(String),
 ) -> Result(Nil, String) {
-  use _ <- result.try(
-    list.filter_map(tail, fn(row) { cell_id(row.input) })
-    |> list.try_each(fn(cell_id) {
-      history_sql.remove_tail(db: db, session: id, cell_id: cell_id)
-    }),
-  )
+  use _ <- result.try(history_sql.remove_tail(
+    db:,
+    session: id,
+    cells: json.to_string(json.array(tail_cells, json.string)),
+  ))
   let changes = [
     history_sql.detach_shell_commands,
     history_sql.delete_side_questions,
@@ -428,63 +439,91 @@ fn remove_tail(
   )
 }
 
-fn decode_row(row: history_sql.TranscriptRow) -> Result(Row, String) {
-  use input <- result.try(
-    transcript_codec.unpack(row.payload, unread)
-    |> result.replace_error("invalid saved transcript item"),
-  )
-  Ok(Row(
-    row.seq,
-    input,
-    row.timestamp,
-    conversation.parse_saved_kind(row.row_kind),
-  ))
+fn decode_row(row: history_sql.TranscriptRow) -> Result(types.Input, Refusal) {
+  transcript_codec.unpack(row.payload, unread)
+  |> result.replace_error(refusal.Unavailable("invalid saved transcript item"))
+}
+
+fn user_text(
+  row: history_sql.TranscriptRow,
+  input: types.Input,
+) -> Option(String) {
+  conversation.latest_user([
+    #(input, conversation.parse_saved_kind(row.row_kind)),
+  ])
 }
 
 fn read_prefix(
   db: sqlight.Connection,
   id: String,
   checkpoint: Int,
-) -> Result(List(Row), String) {
-  use rows <- result.try(history_sql.read_prefix(
-    db: db,
-    session: id,
-    position: checkpoint,
-  ))
-  list.try_map(rows, decode_row)
+  prefix: Prefix,
+) -> Result(Prefix, Refusal) {
+  use rows <- result.try(
+    history_sql.read_prefix(
+      db:,
+      session: id,
+      after: through(prefix),
+      position: checkpoint,
+      limit: 512,
+    )
+    |> refusal.storage,
+  )
+  use scanned <- result.try(list.try_fold(rows, prefix, scan_row))
+  case rows == [] || through(scanned) == checkpoint {
+    True -> Ok(scanned)
+    False -> read_prefix(db, id, checkpoint, scanned)
+  }
 }
 
-fn prefix_title(rows: List(Row)) -> String {
-  rows
-  |> list.map(fn(row) { #(row.input, row.kind) })
-  |> conversation.latest_user
-  |> conversation.title_or_default
+fn scan_row(
+  prefix: Prefix,
+  row: history_sql.TranscriptRow,
+) -> Result(Prefix, Refusal) {
+  use input <- result.try(decode_row(row))
+  let calls = events.calls(input)
+  use pending <- result.try(unmatched_calls(input, calls, prefix.pending))
+  let latest = case user_text(row, input) {
+    Some(text) -> Some(#(row.seq, text))
+    None -> prefix.latest
+  }
+  let cells = case cell_id(input) {
+    Ok(id) -> [id, ..prefix.cells]
+    Error(_) -> prefix.cells
+  }
+  let unindexed = case row.calls_indexed == 0 && calls != [] {
+    True -> dict.insert(prefix.unindexed, row.seq, input)
+    False -> prefix.unindexed
+  }
+  Ok(Prefix([row.seq, ..prefix.positions], latest, pending, cells, unindexed))
 }
 
-fn unmatched_calls(rows: List(Row)) -> Result(List(String), Refusal) {
-  list.try_fold(rows, [], fn(pending, row) {
-    case row.input {
-      types.Replay(_) ->
-        list.try_fold(events.calls(row.input), pending, fn(pending, call) {
-          case list.contains(pending, call.id) {
-            True ->
-              Error(refusal.CheckpointIncomplete(
-                "duplicate tool call id before checkpoint",
-              ))
-            False -> Ok(list.append(pending, [call.id]))
-          }
-        })
-      types.ToolOutput(id, _, _) ->
-        case list.contains(pending, id) {
-          True -> Ok(list.filter(pending, fn(value) { value != id }))
-          False ->
+fn unmatched_calls(
+  input: types.Input,
+  calls: List(types.ToolCall),
+  pending: List(String),
+) -> Result(List(String), Refusal) {
+  case input {
+    types.Replay(_) ->
+      list.try_fold(calls, pending, fn(pending, call) {
+        case list.contains(pending, call.id) {
+          True ->
             Error(refusal.CheckpointIncomplete(
-              "checkpoint contains a tool result without its call",
+              "duplicate tool call id before checkpoint",
             ))
+          False -> Ok(list.append(pending, [call.id]))
         }
-      _ -> Ok(pending)
-    }
-  })
+      })
+    types.ToolOutput(id, _, _) ->
+      case list.contains(pending, id) {
+        True -> Ok(list.filter(pending, fn(value) { value != id }))
+        False ->
+          Error(refusal.CheckpointIncomplete(
+            "checkpoint contains a tool result without its call",
+          ))
+      }
+    _ -> Ok(pending)
+  }
 }
 
 fn insert_session(
@@ -515,62 +554,92 @@ fn insert_session(
 
 fn copy_prefix(
   db: sqlight.Connection,
-  source_id: String,
-  branch_id: String,
+  source: String,
+  branch: String,
   checkpoint: Int,
-  rows: List(Row),
+  positions: List(Int),
+  prefix: Prefix,
 ) -> Result(List(Int), String) {
   // The branch has no rename notes. Copy the current provider spelling.
   use _ <- result.try(history_sql.copy_transcript(
-    db: db,
-    branch: branch_id,
-    source: source_id,
-    checkpoint: checkpoint,
+    db:,
+    branch:,
+    source:,
+    checkpoint:,
   ))
-  use positions <- result.try(history_sql.copy_prefix(
-    db: db,
-    session: branch_id,
-  ))
-  list.try_each(list.zip(rows, positions), fn(pair) {
-    use _ <- result.try(conversation.index_entry_in(
-      db,
-      branch_id,
-      pair.1,
-      pair.0.input,
-      pair.0.kind,
-    ))
-    use _ <- result.try(shell_commands.copy_in(
-      db,
-      source_id,
-      branch_id,
-      pair.0.seq,
-      pair.1,
-    ))
-    use _ <- result.try(copy_input_metadata(
-      db,
-      source_id,
-      branch_id,
-      #(pair.0.seq, pair.1),
-      checkpoint,
-    ))
-    case cell_id(pair.0.input) {
-      Error(_) -> Ok(Nil)
-      Ok(cell_id) -> {
-        use traces <- result.try(
-          conversation.traces_in(db, source_id, [cell_id]),
-        )
-        list.try_each(traces, fn(trace) {
-          history_sql.copy_captured_trace(
-            db: db,
-            session: branch_id,
-            cell_id: trace.0,
-            payload: json.to_string(types.encode_value(trace.1)),
-          )
-        })
-      }
+  use copies <- result.try(history_sql.copy_prefix(db:, session: branch))
+  use moves <- result.try(
+    list.strict_zip(positions, copies)
+    |> result.replace_error("fork transcript copy changed its source row count"),
+  )
+  use _ <- result.try(copy_metadata(db, source, branch, checkpoint, moves))
+  use _ <- result.try(case dict.size(prefix.unindexed) {
+    0 -> Ok(Nil)
+    _ ->
+      list.try_each(moves, fn(pair) {
+        case dict.get(prefix.unindexed, pair.0) {
+          Error(_) -> Ok(Nil)
+          Ok(input) ->
+            conversation.index_entry_in(db, branch, pair.1, input, None)
+        }
+      })
+  })
+  use _ <- result.try(case prefix.latest {
+    None -> Ok(Nil)
+    Some(#(seq, text)) -> {
+      use pair <- result.try(
+        list.find(moves, fn(pair) { pair.0 == seq })
+        |> result.replace_error("fork preview position is missing"),
+      )
+      conversation.reset_preview_in(db, branch, Some(text), pair.1)
     }
   })
-  |> result.replace(positions)
+  Ok(copies)
+}
+
+fn copy_metadata(
+  db: sqlight.Connection,
+  source: String,
+  branch: String,
+  checkpoint: Int,
+  moves: List(#(Int, Int)),
+) -> Result(Nil, String) {
+  use <- settlement.with_positions(db, moves)
+  use _ <- result.try(move_map_sql.copy_calls(db:, source:, branch:))
+  use _ <- result.try(move_map_sql.copy_submission_events(db:, source:, branch:))
+  // A marker at the checkpoint belongs to the following input.
+  use _ <- result.try(move_map_sql.copy_continuation_markers(
+    db:,
+    source:,
+    branch:,
+    checkpoint:,
+  ))
+  use shells <- result.try(move_map_sql.shell_positions(db:, source:))
+  list.try_each(shells, fn(row) {
+    shell_commands.copy_in(db, source, branch, row.old_seq, row.new_seq)
+  })
+}
+
+fn copy_traces(
+  db: sqlight.Connection,
+  source: String,
+  branch: String,
+  cells: List(String),
+) -> Result(Nil, String) {
+  cells
+  |> list.sized_chunk(128)
+  |> list.try_each(fn(batch) {
+    use traces <- result.try(conversation.traces_in(db, source, batch))
+    let entries =
+      list.map(traces, fn(trace) {
+        #(trace.0, json.string(json.to_string(types.encode_value(trace.1))))
+      })
+    history_sql.copy_captured_trace(
+      db:,
+      branch:,
+      traces: json.to_string(json.object(entries)),
+    )
+  })
 }
 
 /// The cell a tool result reports, when it is a cell's.
@@ -581,33 +650,6 @@ fn cell_id(input: types.Input) -> Result(String, Nil) {
       |> result.replace_error(Nil)
     _ -> Error(Nil)
   }
-}
-
-fn copy_input_metadata(
-  db: sqlight.Connection,
-  source_id: String,
-  branch_id: String,
-  positions: #(Int, Int),
-  checkpoint: Int,
-) -> Result(Nil, String) {
-  let #(source_seq, target_seq) = positions
-  use _ <- result.try(history_sql.copy_submission_events(
-    db:,
-    branch: branch_id,
-    target_seq:,
-    source: source_id,
-    source_seq:,
-  ))
-  // A marker follows its anchor row. Markers at the checkpoint itself are
-  // later inputs and do not belong to that inclusive transcript prefix.
-  history_sql.copy_continuation_markers(
-    db:,
-    branch: branch_id,
-    target_seq:,
-    source: source_id,
-    source_seq:,
-    checkpoint:,
-  )
 }
 
 fn copy_selection(

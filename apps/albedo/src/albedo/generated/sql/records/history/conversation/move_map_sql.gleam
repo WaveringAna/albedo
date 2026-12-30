@@ -4,6 +4,46 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import sqlight
 
+/// Generated from src/albedo/records/history/conversation/move_map/sql/copy_calls.sql
+pub fn copy_calls(
+  db db: sqlight.Connection,
+  branch branch: String,
+  source source: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "INSERT INTO transcript_calls(session,call_id,seq,name,call_index,arguments_bytes) SELECT @branch,c.call_id,m.new_seq,c.name,c.call_index,c.arguments_bytes FROM transcript_calls c JOIN transcript_move_map m ON m.old_seq=c.seq WHERE c.session=@source",
+    on: db,
+    with: [sqlight.text(branch), sqlight.text(source)],
+  )
+}
+
+/// Generated from src/albedo/records/history/conversation/move_map/sql/copy_continuation_markers.sql
+pub fn copy_continuation_markers(
+  db db: sqlight.Connection,
+  branch branch: String,
+  source source: String,
+  checkpoint checkpoint: Int,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "INSERT INTO continuation_markers(operation_id,session,seq,payload,timestamp,turn_id) SELECT c.operation_id,@branch,m.new_seq,c.payload,c.timestamp,c.turn_id FROM continuation_markers c JOIN transcript_move_map m ON m.old_seq=c.seq WHERE c.session=@source AND c.seq<@checkpoint ORDER BY c.seq,c.rowid",
+    on: db,
+    with: [sqlight.text(branch), sqlight.text(source), sqlight.int(checkpoint)],
+  )
+}
+
+/// Generated from src/albedo/records/history/conversation/move_map/sql/copy_submission_events.sql
+pub fn copy_submission_events(
+  db db: sqlight.Connection,
+  branch branch: String,
+  source source: String,
+) -> Result(Nil, String) {
+  albedo_sqlite.run(
+    "INSERT INTO submission_events(session,seq,operation_id,payload) SELECT @branch,m.new_seq,e.operation_id,e.payload FROM submission_events e JOIN transcript_move_map m ON m.old_seq=e.seq WHERE e.session=@source ORDER BY e.seq,e.rowid",
+    on: db,
+    with: [sqlight.text(branch), sqlight.text(source)],
+  )
+}
+
 /// Generated from src/albedo/records/history/conversation/move_map/sql/create.sql
 pub fn create(db db: sqlight.Connection) -> Result(Nil, String) {
   albedo_sqlite.exec(
@@ -163,6 +203,28 @@ pub fn rows_to_move(
         stamped:,
         row_kind:,
       ))
+    },
+  )
+}
+
+/// Generated from src/albedo/records/history/conversation/move_map/sql/shell_positions.sql
+pub type ShellPositionsRow {
+  ShellPositionsRow(old_seq: Int, new_seq: Int)
+}
+
+/// Generated from src/albedo/records/history/conversation/move_map/sql/shell_positions.sql
+pub fn shell_positions(
+  db db: sqlight.Connection,
+  source source: String,
+) -> Result(List(ShellPositionsRow), String) {
+  albedo_sqlite.rows(
+    "SELECT DISTINCT m.old_seq,m.new_seq FROM shell_commands c JOIN transcript_move_map m ON m.old_seq=c.history_seq WHERE c.session=@source",
+    on: db,
+    with: [sqlight.text(source)],
+    expecting: {
+      use old_seq <- decode.field(0, decode.int)
+      use new_seq <- decode.field(1, decode.int)
+      decode.success(ShellPositionsRow(old_seq:, new_seq:))
     },
   )
 }

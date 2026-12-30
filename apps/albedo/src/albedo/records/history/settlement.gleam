@@ -26,10 +26,7 @@ pub fn move_in(
   moves: List(#(Int, Int)),
 ) -> Result(Nil, String) {
   use <- bool.guard(moves == [], Ok(Nil))
-  // The caller's transaction drops the worktable on rollback. A successful
-  // move drops it before returning, so a later move can use this connection.
-  use _ <- result.try(move_map_sql.create(db:))
-  use _ <- result.try(move_map_sql.stage(db:, moves: encode_moves(moves)))
+  use <- with_positions(db, moves)
   use rows <- result.try(move_map_sql.rows_to_move(db:, session:))
   let by_seq =
     list.fold(rows, dict.new(), fn(by_seq, row) {
@@ -69,7 +66,25 @@ pub fn move_in(
   use _ <- result.try(move_map_sql.remap_operation_positions(db:))
   // A quarantined row is keyed by its seq, so moved ones step aside first.
   use _ <- result.try(move_map_sql.park_quarantine_positions(db:, session:))
-  use _ <- result.try(move_map_sql.restore_quarantine_positions(db:, session:))
+  move_map_sql.restore_quarantine_positions(db:, session:)
+}
+
+/// Stage a transcript position map until the operation succeeds or its
+/// caller rolls back the transaction.
+pub fn with_positions(
+  db: sqlight.Connection,
+  moves: List(#(Int, Int)),
+  run: fn() -> Result(Nil, String),
+) -> Result(Nil, String) {
+  use _ <- result.try(move_map_sql.create(db:))
+  use _ <- result.try(
+    moves
+    |> list.sized_chunk(2048)
+    |> list.try_each(fn(batch) {
+      move_map_sql.stage(db:, moves: encode_moves(batch))
+    }),
+  )
+  use _ <- result.try(run())
   move_map_sql.drop(db:)
 }
 

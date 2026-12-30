@@ -6,22 +6,21 @@ import sqlight
 /// Shared return type for queries in this directory:
 ///   src/albedo/records/history/history/sql/read_cut.sql
 ///   src/albedo/records/history/history/sql/read_prefix.sql
-///   src/albedo/records/history/history/sql/read_tail.sql
 pub type TranscriptRow {
   TranscriptRow(
     seq: Int,
     payload: BitArray,
-    timestamp: Option(Int),
     row_kind: Option(String),
+    calls_indexed: Int,
   )
 }
 
 fn transcript_row_decoder() -> decode.Decoder(TranscriptRow) {
   use seq <- decode.field(0, decode.int)
   use payload <- decode.field(1, decode.bit_array)
-  use timestamp <- decode.field(2, decode.optional(decode.int))
-  use row_kind <- decode.field(3, decode.optional(decode.string))
-  decode.success(TranscriptRow(seq:, payload:, timestamp:, row_kind:))
+  use row_kind <- decode.field(2, decode.optional(decode.string))
+  use calls_indexed <- decode.field(3, decode.int)
+  decode.success(TranscriptRow(seq:, payload:, row_kind:, calls_indexed:))
 }
 
 /// Generated from src/albedo/records/history/history/sql/append_incomplete_results.sql
@@ -85,36 +84,13 @@ pub fn archive_rewound_session(
 /// Generated from src/albedo/records/history/history/sql/copy_captured_trace.sql
 pub fn copy_captured_trace(
   db db: sqlight.Connection,
-  session session: String,
-  cell_id cell_id: String,
-  payload payload: String,
-) -> Result(Nil, String) {
-  albedo_sqlite.run(
-    "INSERT OR IGNORE INTO transcript_traces(session,cell_id,payload) VALUES(?,?,?)",
-    on: db,
-    with: [sqlight.text(session), sqlight.text(cell_id), sqlight.text(payload)],
-  )
-}
-
-/// Generated from src/albedo/records/history/history/sql/copy_continuation_markers.sql
-pub fn copy_continuation_markers(
-  db db: sqlight.Connection,
   branch branch: String,
-  target_seq target_seq: Int,
-  source source: String,
-  source_seq source_seq: Int,
-  checkpoint checkpoint: Int,
+  traces traces: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO continuation_markers(operation_id,session,seq,payload,timestamp,turn_id) SELECT operation_id,@branch,@target_seq,payload,timestamp,turn_id FROM continuation_markers WHERE session=@source AND seq=@source_seq AND seq<@checkpoint ORDER BY rowid",
+    "INSERT OR IGNORE INTO transcript_traces(session,cell_id,payload) SELECT @branch,key,value FROM json_each(@traces)",
     on: db,
-    with: [
-      sqlight.text(branch),
-      sqlight.int(target_seq),
-      sqlight.text(source),
-      sqlight.int(source_seq),
-      sqlight.int(checkpoint),
-    ],
+    with: [sqlight.text(branch), sqlight.text(traces)],
   )
 }
 
@@ -157,26 +133,6 @@ pub fn copy_selection(
   )
 }
 
-/// Generated from src/albedo/records/history/history/sql/copy_submission_events.sql
-pub fn copy_submission_events(
-  db db: sqlight.Connection,
-  branch branch: String,
-  target_seq target_seq: Int,
-  source source: String,
-  source_seq source_seq: Int,
-) -> Result(Nil, String) {
-  albedo_sqlite.run(
-    "INSERT INTO submission_events(session,seq,operation_id,payload) SELECT @branch,@target_seq,operation_id,payload FROM submission_events WHERE session=@source AND seq=@source_seq ORDER BY rowid",
-    on: db,
-    with: [
-      sqlight.text(branch),
-      sqlight.int(target_seq),
-      sqlight.text(source),
-      sqlight.int(source_seq),
-    ],
-  )
-}
-
 /// Generated from src/albedo/records/history/history/sql/copy_transcript.sql
 pub fn copy_transcript(
   db db: sqlight.Connection,
@@ -185,7 +141,7 @@ pub fn copy_transcript(
   checkpoint checkpoint: Int,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "INSERT INTO transcript(session,payload,timestamp,provider,thought_ms,row_class,turn_id,phase,row_kind,stamped) SELECT @branch,payload,timestamp,COALESCE((SELECT r.to_name FROM session_profile_renames r WHERE r.session=t.session AND r.from_name=t.provider AND t.seq<=r.through_seq ORDER BY r.through_seq LIMIT 1),provider),thought_ms,row_class,turn_id,phase,row_kind,stamped FROM transcript t WHERE session=@source AND seq<=@checkpoint ORDER BY seq",
+    "INSERT INTO transcript(session,payload,timestamp,provider,thought_ms,row_class,turn_id,phase,row_kind,stamped,calls_indexed,summary_indexed) SELECT @branch,payload,timestamp,COALESCE(( SELECT r.to_name FROM session_profile_renames r WHERE r.session=t.session AND r.from_name=t.provider AND t.seq<=r.through_seq ORDER BY r.through_seq LIMIT 1 ),provider),thought_ms,row_class,turn_id,phase,row_kind,stamped,1,1 FROM transcript t WHERE session=@source AND seq<=@checkpoint ORDER BY seq",
     on: db,
     with: [sqlight.text(branch), sqlight.text(source), sqlight.int(checkpoint)],
   )
@@ -350,7 +306,7 @@ pub fn read_cut(
   position position: Int,
 ) -> Result(List(TranscriptRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,timestamp,row_kind FROM transcript WHERE session=@session AND seq=@position AND row_class='user'",
+    "SELECT seq,payload,row_kind,calls_indexed FROM transcript WHERE session=@session AND seq=@position AND row_class='user'",
     on: db,
     with: [sqlight.text(session), sqlight.int(position)],
     expecting: transcript_row_decoder(),
@@ -361,26 +317,19 @@ pub fn read_cut(
 pub fn read_prefix(
   db db: sqlight.Connection,
   session session: String,
+  after after: Int,
   position position: Int,
+  limit limit: Int,
 ) -> Result(List(TranscriptRow), String) {
   albedo_sqlite.rows(
-    "SELECT seq,payload,timestamp,row_kind FROM transcript WHERE session=@session AND seq<=@position ORDER BY seq",
+    "SELECT seq,payload,row_kind,calls_indexed FROM transcript WHERE session=@session AND seq>@after AND seq<=@position ORDER BY seq LIMIT @limit",
     on: db,
-    with: [sqlight.text(session), sqlight.int(position)],
-    expecting: transcript_row_decoder(),
-  )
-}
-
-/// Generated from src/albedo/records/history/history/sql/read_tail.sql
-pub fn read_tail(
-  db db: sqlight.Connection,
-  session session: String,
-  position position: Int,
-) -> Result(List(TranscriptRow), String) {
-  albedo_sqlite.rows(
-    "SELECT seq,payload,timestamp,row_kind FROM transcript WHERE session=@session AND seq>=@position ORDER BY seq",
-    on: db,
-    with: [sqlight.text(session), sqlight.int(position)],
+    with: [
+      sqlight.text(session),
+      sqlight.int(after),
+      sqlight.int(position),
+      sqlight.int(limit),
+    ],
     expecting: transcript_row_decoder(),
   )
 }
@@ -389,12 +338,12 @@ pub fn read_tail(
 pub fn remove_tail(
   db db: sqlight.Connection,
   session session: String,
-  cell_id cell_id: String,
+  cells cells: String,
 ) -> Result(Nil, String) {
   albedo_sqlite.run(
-    "DELETE FROM transcript_traces WHERE session=? AND cell_id=?",
+    "DELETE FROM transcript_traces WHERE session=@session AND cell_id IN (SELECT value FROM json_each(@cells))",
     on: db,
-    with: [sqlight.text(session), sqlight.text(cell_id)],
+    with: [sqlight.text(session), sqlight.text(cells)],
   )
 }
 

@@ -9,6 +9,7 @@ import albedo/kernel as python
 import albedo/kernel/cell_codec
 import albedo/kernel/journal
 import albedo/records/history/conversation
+import albedo/records/history/history as branches
 import albedo/records/history/projection
 import albedo/records/history/source_pages
 import albedo/records/storage/inbox
@@ -290,9 +291,8 @@ pub fn delivery_observations_never_enter_the_cell_journal_test() -> Nil {
   let assert Ok(_) =
     store.writing(ledger, history_sql.copy_captured_trace(
       db: _,
-      session: "s",
-      cell_id: "copy",
-      payload: raw,
+      branch: "s",
+      traces: json.to_string(json.object([#("copy", json.string(raw))])),
     ))
   let assert Ok(rows) =
     store.snapshot(ledger, conversation.traces_in(_, "s", ["live", "copy"]))
@@ -696,6 +696,64 @@ pub fn committed_rows_are_marked_indexed_once_test() -> Nil {
     ))
   let assert Ok(_) = conversation.initialise(ledger)
   assert indexed(ledger) == #(["first"], "question", 0)
+  assert store.close(ledger) == Ok(Nil)
+}
+
+/// The first result crosses a page boundary. Another session takes the
+/// next position, and the second call has not been indexed yet.
+pub fn a_fork_indexes_both_calls_at_their_new_positions_test() -> Nil {
+  let assert Ok(ledger) = store_fixture.start(":memory:", core_store.tables())
+  let assert Ok(_) = conversation.initialise(ledger)
+  let assert Ok(_) = family.initialise(ledger)
+  let assert Ok(_) = store_fixture.publish_defaults(ledger, [])
+  let assert Ok(_) = conversation.create(ledger, session("source"))
+  let assert Ok(_) = conversation.create(ledger, session("other"))
+  let rows = list.repeat(types.Assistant("context"), 511)
+  let assert Ok(_) =
+    conversation.commit(
+      ledger,
+      "source",
+      list.append(rows, [
+        tool_call("first"),
+        types.ToolOutput("first", "ok", []),
+      ]),
+      session_info.Idle,
+    )
+  let assert Ok(_) =
+    conversation.commit(ledger, "other", [types.User("gap")], session_info.Idle)
+  let assert Ok(_) =
+    conversation.commit(
+      ledger,
+      "source",
+      [
+        types.User("question"),
+        tool_call("second"),
+        types.ToolOutput("second", "ok", []),
+      ],
+      session_info.Idle,
+    )
+  let assert Ok(_) =
+    store.query(ledger, sqlight.exec(
+      "UPDATE transcript SET calls_indexed=0 WHERE seq IN (SELECT seq FROM transcript_calls WHERE call_id='second');
+     DELETE FROM transcript_calls WHERE call_id='second'",
+      _,
+    ))
+  let assert Ok(_) = branches.fork(ledger, [], "source", "branch", 517)
+  let assert Ok(calls) =
+    store_fixture.read(
+      ledger,
+      "SELECT c.call_id, c.seq-s.preview_position FROM transcript_calls c
+     JOIN transcript t ON t.seq=c.seq AND t.session=c.session
+     JOIN sessions s ON s.id=t.session WHERE c.session='branch'
+     AND t.calls_indexed=1 AND s.preview_text='question' ORDER BY c.seq",
+      [],
+      {
+        use id <- decode.field(0, decode.string)
+        use offset <- decode.field(1, decode.int)
+        decode.success(#(id, offset))
+      },
+    )
+  assert calls == [#("first", -2), #("second", 1)]
   assert store.close(ledger) == Ok(Nil)
 }
 
