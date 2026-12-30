@@ -853,7 +853,7 @@ def test_paired_name_and_uri_share_one_kernel_and_do_not_use_ssh() -> None:
             with pytest.raises(remote.RemoteError, match="live remote kernel"):
                 _ = rem.workspace
             await asyncio.wait_for(peer.stopped.wait(), 5)
-        with pytest.raises(remote.RemoteError, match="iroh visit failed"):
+        with pytest.raises(remote.RemoteError, match="visit failed"):
             await connect("box")
         with pytest.raises(remote.RemoteError, match="no paired machine"):
             await connect("iroh://unknown")

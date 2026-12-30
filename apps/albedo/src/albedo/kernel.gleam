@@ -1179,8 +1179,8 @@ pub fn promote_visit(
   modules: List(String),
 ) -> Result(String, String) {
   use #(target, path) <- result.try(case location.parse(cwd) {
-    Ok(location.Remote(user, host, path)) ->
-      location.ssh_target(location.Remote(user, host, path))
+    Ok(location.Remote(path:, ..) as at) ->
+      location.ssh_target(at)
       |> result.map(fn(target) { #(target, path) })
       |> result.replace_error("handoff requires a remote kernel")
     _ -> Error("handoff requires a remote kernel")

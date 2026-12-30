@@ -422,6 +422,35 @@ class StdioLink:
         return True
 
 
+def bind_short(
+    directory: Path | str, name: str, *, replace: bool = False
+) -> socket.socket:
+    """Long run directories can exceed the Unix socket path limit."""
+    listener = socket.socket(socket.AF_UNIX)
+    try:
+        with contextlib.chdir(directory):
+            if replace and Path(name).exists():
+                Path(name).unlink()
+            listener.bind(name)
+            Path(name).chmod(0o600)
+    except BaseException:
+        listener.close()
+        raise
+    return listener
+
+
+def connect_short(
+    directory: Path | str, name: str, connection: socket.socket
+) -> socket.socket:
+    try:
+        with contextlib.chdir(directory):
+            connection.connect(name)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
 class SocketLink:
     """The session layer over a unix socket in the kernel's run directory."""
 
@@ -453,24 +482,7 @@ class SocketLink:
         self.connection: socket.socket | None = None
         self.threads: set[threading.Thread] = set()
         self.detached_at = time.monotonic()
-        self.listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        try:
-            self._bind_listener(run_dir)
-        except BaseException:
-            self.listener.close()
-            raise
-
-    def _bind_listener(self, run_dir: str) -> None:
-        # Bind relative to the run directory because sun_path is short.
-        previous = Path.cwd()
-        os.chdir(run_dir)
-        try:
-            if Path(SOCKET).exists():
-                Path(SOCKET).unlink()
-            self.listener.bind(SOCKET)
-            Path(SOCKET).chmod(0o600)
-        finally:
-            os.chdir(previous)
+        self.listener = bind_short(run_dir, SOCKET, replace=True)
         self.listener.listen(4)
         albedo_identity.write(run_dir)
 

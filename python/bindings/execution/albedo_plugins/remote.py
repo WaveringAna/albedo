@@ -537,7 +537,7 @@ class RemoteConnection(KernelVisit):
         self._stdin, self._stdout = stdin, stdout
         self._drain = loop.create_task(self._drain_stderr())
         try:
-            async with asyncio.timeout(timeout):
+            async with remote_iroh.visit(timeout):
                 await self._write({"bridge": {"argv": ["visit", self.host]}})
                 reply = await remote_iroh.ask(
                     stdin,
@@ -546,17 +546,8 @@ class RemoteConnection(KernelVisit):
                         modules if modules is not None else default_modules()
                     ),
                 )
-        except (
-            RemoteError,
-            OSError,
-            ValueError,
-            asyncio.IncompleteReadError,
-            asyncio.LimitOverrunError,
-            TimeoutError,
-        ) as error:
-            raise RemoteBootError(
-                f"the visit to {self.host} failed: {error}"
-            ) from error
+        except RemoteError as error:
+            raise RemoteBootError(f"{self.host}: {error}") from error
         await self._booted(reply, timeout)
 
     async def boot_iroh(self, path: str, modules: list[str], timeout: float) -> None:

@@ -96,14 +96,14 @@ async def visit(timeout: float) -> AsyncGenerator[None]:
         async with asyncio.timeout(timeout):
             yield
     except TimeoutError as error:
-        raise RemoteTimeout(f"iroh visit exceeded {timeout:g}s") from error
+        raise RemoteTimeout(f"visit exceeded {timeout:g}s") from error
     except (
         OSError,
         ValueError,
         asyncio.IncompleteReadError,
         asyncio.LimitOverrunError,
     ) as error:
-        raise RemoteError(f"iroh visit failed: {error}") from error
+        raise RemoteError(f"visit failed: {error}") from error
 
 
 async def _reply(reader: asyncio.StreamReader) -> dict[str, object]:

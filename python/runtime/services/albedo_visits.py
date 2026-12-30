@@ -54,12 +54,7 @@ def control_dial(handle: object) -> Dial:
     directory = visits_root() / handle[:16]
 
     def dial(stream: socket.socket) -> None:
-        previous = Path.cwd()
-        try:
-            os.chdir(directory)
-            stream.connect(CONTROL)
-        finally:
-            os.chdir(previous)
+        albedo_link.connect_short(directory, CONTROL, stream)
 
     return dial
 
@@ -140,23 +135,6 @@ def _reap(child: subprocess.Popen[bytes]) -> None:
         with contextlib.suppress(ProcessLookupError):
             child.kill()
         child.wait()
-
-
-def _bound(path: Path) -> socket.socket:
-    """Bind by the socket's name from inside its directory: sun_path is short.
-    An existing socket is never replaced."""
-    listener = socket.socket(socket.AF_UNIX)
-    previous = Path.cwd()
-    try:
-        os.chdir(path.parent)
-        listener.bind(path.name)
-        Path(path.name).chmod(0o600)
-    except BaseException:
-        listener.close()
-        raise
-    finally:
-        os.chdir(previous)
-    return listener
 
 
 def request(
@@ -501,11 +479,12 @@ class VisitHost:
             yield
             return
         directory = self.control / offer.id[:16]
-        path = directory / CONTROL
         await asyncio.to_thread(directory.mkdir, mode=0o700, parents=True)
         try:
-            await asyncio.to_thread(self._private, path)
-            listener = await asyncio.to_thread(_bound, path)
+            await asyncio.to_thread(self._private, directory / CONTROL)
+            listener = await asyncio.to_thread(
+                albedo_link.bind_short, directory, CONTROL
+            )
             async with await asyncio.start_unix_server(
                 self.accept, sock=listener, limit=CHUNK
             ):
