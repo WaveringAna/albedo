@@ -28,7 +28,8 @@ lazy import concurrent.futures.thread as pools
 
 from albedo_shell import CELL_PREFIX
 
-LIMIT = int(os.environ.get("ALBEDO_KERNEL_MEMORY_BYTES", str(256 * 1024 * 1024)))
+_cap = os.environ.get("ALBEDO_KERNEL_MEMORY_BYTES")
+LIMIT = int(_cap) if _cap is not None else 128 << 20
 INTERVAL = 0.1  # seconds between samples while a cell runs
 # A cell that starts with the kernel already past the cap (a large variable
 # left behind) may still grow this much, so `del big` and gc.collect() run.
@@ -36,11 +37,11 @@ SLACK = 8 * 1024 * 1024
 # A cell that ends with the kernel holding this much is told it is near the cap.
 WARN = LIMIT * 4 // 5
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
-# What the soft limit allows above the cap. Linux counts private writable
-# mappings only (thread stacks included); Darwin counts the whole address
-# space, file mappings too, and its allocator keeps freed regions mapped, so
-# it gets room for those and the limit is a fuse, not a soft cap.
-MARGIN = LIMIT // 2 if sys.platform == "linux" else LIMIT * 2
+# Reserved thread stacks count against this limit even when the pages are unused.
+_allocation = LIMIT if _cap is not None else 256 << 20
+ALLOCATION_LIMIT = (
+    _allocation + _allocation // 2 if sys.platform == "linux" else _allocation * 3
+)
 # Extra room while a cell that hit the limit is reported.
 HEADROOM = 64 * 1024 * 1024
 # How long a cell the cap interrupted waits for the threads it started to stop.
@@ -331,8 +332,7 @@ def unblock_cell_threads(seen: set[int], own: Collection[int]) -> int:
 
 
 def enforce() -> int | None:
-    """Sets the soft limit at the current address space plus the cap and
-    MARGIN, so an allocation past it raises MemoryError in the cell. Returns
+    """An allocation past the soft limit raises MemoryError in the cell. Returns
     the limit, or None where the platform or the environment refuses one."""
     base = address_space()
     if base is None or LIMIT <= 0:
@@ -340,7 +340,7 @@ def enforce() -> int | None:
     res = limit_resource()
     assert res is not None
     _, hard = resource.getrlimit(res)
-    target = base + LIMIT + MARGIN
+    target = base + ALLOCATION_LIMIT
     if hard != resource.RLIM_INFINITY and target > hard:
         return None
     try:

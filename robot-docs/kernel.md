@@ -299,7 +299,7 @@ keeps its kernel while it waits for the model. Under memory pressure it can
 release an idle kernel after three seconds. The next tool call restores it.
 
 [`albedo_memory`](../python/runtime/cells/albedo_memory.py) reads
-`ALBEDO_KERNEL_MEMORY_BYTES`, which defaults to 256 MiB. On Linux, its preferred
+`ALBEDO_KERNEL_MEMORY_BYTES`, which defaults to 128 MiB. On Linux, its preferred
 measurement sums `RssAnon`, `RssShmem`, and `VmSwap` from `/proc/self/status`.
 This counts resident anonymous and shared memory plus private anonymous swap. It
 excludes swapped shared memory and resident regular-file mappings. When the
@@ -328,14 +328,16 @@ values moved to disk, gets those notes instead. The note is written when the
 cell ends, so it helps a later cell. A single cell that grows from below the
 mark to the cap gets only the interrupt.
 
-`albedo_memory.enforce` also sets a soft allocation limit above the starting
-allocation size plus the cap and a platform margin, when supported. It uses
-`RLIMIT_DATA` on Linux and `RLIMIT_AS` on Darwin. This backstop and the sampled
-measurement cover different memory, and neither is a sandbox. The kernel
-installs that limit after its plugins have loaded, so the baseline matches the
-loaded kernel. Because imports brought in by a plugin or the first frame grow
-the address space, measuring the limit before loading them would leave a cell no
-room for its own allocations on top.
+For files larger than the cap, read at most an eighth of the cap at a time (16
+MiB by default). `albedo_memory.enforce` also limits allocations above the
+starting size. By default it allows another 384 MiB under `RLIMIT_DATA` on Linux
+and 768 MiB under `RLIMIT_AS` on Darwin. Reserved thread stacks count toward
+this limit even when their pages are unused. An explicit cap sets the allowance
+to 1.5 times that cap on Linux and 3 times on Darwin. The kernel installs that
+limit after its plugins have loaded, so the baseline matches the loaded kernel.
+Because imports brought in by a plugin or the first frame grow the address
+space, measuring the limit before loading them would leave a cell no room for
+its own allocations on top.
 
 Thread interruption is best-effort. A thread blocked in a C call receives the
 exception only when that call returns, and a thread can catch `BaseException`.
