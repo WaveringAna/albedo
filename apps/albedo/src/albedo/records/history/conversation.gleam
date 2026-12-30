@@ -1721,10 +1721,7 @@ fn commit_with_letters(
         conversation_sql.commit_with_letters(db: db)
         |> albedo_sqlite.first(missing: "transcript boundary"),
       )
-      let advances_assistant = case has_visible_assistant(inputs) {
-        True -> 1
-        False -> 0
-      }
+      let advances_assistant = has_visible_assistant(inputs)
       // The first assistant row of the commit, so a caller that recorded the
       // provider call behind it can link to the transcript row it produced.
       use #(linked, entries) <- result.try(write_response_entries(
@@ -1763,16 +1760,15 @@ fn commit_with_letters(
       // COALESCE keeps the old title when no new user message suggests one,
       // and a title the model chose is kept whatever the person says next.
       let user = latest_user(titled_inputs)
-      let stage = session_info.stage_name(stage)
-      let activity_at = case option.is_some(user) || advances_assistant == 1 {
-        True -> Some(timestamp)
-        False -> None
+      let #(activity_at, advance) = case advances_assistant, user {
+        True, _ -> #(Some(timestamp), Some(1))
+        False, Some(_) -> #(Some(timestamp), Some(0))
+        False, None -> #(None, Some(0))
       }
-      let advance = Some(advances_assistant)
       use _ <- result.try(conversation_sql.update_turn_activity(
         db:,
         id:,
-        stage:,
+        stage: session_info.stage_name(stage),
         title: option.map(user, title),
         activity_at:,
         advance:,
