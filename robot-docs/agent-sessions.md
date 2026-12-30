@@ -49,18 +49,20 @@ worktrees and verifier commands.
 ### Giving a visit to a child
 
 `agents.self.spawn(task, name=..., model=..., kernel=rem)` gives a child the
-running Python process of an idle paired visit. Its objects and current
-directory stay in place. The session workspace is the directory the visit
-opened. Every parent handle to that visit stops working. Use `cwd=rem.workspace`
-instead if the parent still needs the visit or the child should start with a
-clean namespace.
+running Python process of an idle remote visit, paired or over SSH. Its objects
+and current directory stay in place. The session workspace is the directory the
+visit opened, spelled `[user@]host:/path` for an SSH visit. Every parent handle
+to that visit stops working. Use `cwd=rem.workspace` instead if the parent still
+needs the visit or the child should start with a clean namespace.
 
 The [binding](../python/bindings/session/albedo_plugins/agents.py) accepts a
 live connection, not a host name. Omit `cwd`, `worktree` and `verifier`. The
-profile and access must match the parent's. SSH visits cannot transfer. The
-[paired host](../python/runtime/services/albedo_visits.py) checks the peer,
-parent, visit, original workspace, bundle and module selection. The visiting
-kernel refuses to move with unfinished jobs, calls or other active resources.
+profile and access must match the parent's. The
+[visit host](../python/runtime/services/albedo_visits.py) serves paired visits
+from the companion and SSH visits from the staged bridge. It checks the parent,
+visit, original folder, bundle and module selection, and on a paired host the
+peer and the shared workspace. The visiting kernel refuses to move with
+unfinished jobs, calls or other active resources.
 
 [Child admission](../apps/albedo/src/albedo/session/registry/handoff.gleam)
 reserves the child before switching owners. The daemon records the new link,

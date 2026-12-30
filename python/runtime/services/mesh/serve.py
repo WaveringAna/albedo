@@ -23,18 +23,6 @@ from mesh.wire import DOCUMENT, receive
 DEFAULT_RELAY = "https://use1-1.relay.n0.iroh.link/"
 
 
-def _modules() -> list[str]:
-    roots = [albedo_layout.ROOT, *albedo_layout.import_roots("bindings")]
-    # The hook binding ships as albedo_hook, outside albedo_plugins.
-    return ["hook"] + [
-        p.stem
-        for root in roots
-        for p in (root / "albedo_plugins").glob("*")
-        if p.stem.isidentifier()
-        and (p.suffix == ".py" or (p / "__init__.py").is_file())
-    ]
-
-
 async def _shutdown() -> None:
     loop = asyncio.get_running_loop()
     stopped = asyncio.Event()
@@ -137,7 +125,9 @@ async def run(home: Path, binary: str) -> None:
             local = relay == "local"
             me = Peer.parse({**address, "name": alias}, local=local)
             workspace = Path(setup.get("workspace") or Path.home())
-            controller = Controller(home, me, workspace, _modules(), local=local)
+            controller = Controller(
+                home, me, workspace, albedo_layout.bundled_modules(), local=local
+            )
             await _run(controller, process)
         finally:
             await _stop(process)

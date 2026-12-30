@@ -519,20 +519,10 @@ class RemoteConnection(KernelVisit):
         python = prepared.get("executable")
         if prepared["state"] != "ready" or not isinstance(python, str):
             raise RemoteBootError(str(prepared["detail"]))
-        script_path = f"{prepared['bundle']}/albedo_kernel.py"
-        # The stamp reaches the remote kernel's plugins, so a finished remote
-        # job's wake notice names the machine it ran on.
-        encoded_modules = json.dumps(
-            modules if modules is not None else default_modules()
+        script_path = f"{prepared['bundle']}/albedo_bridge.py"
+        script = in_login_shell(
+            albedo_shell.sh(t"exec {python} -E -u {script_path} --frame")
         )
-        inner = albedo_shell.sh(
-            t"ALBEDO_REMOTE_TARGET={self.host} exec "
-            t"{python} -E -u {script_path} {encoded_modules}"
-        )
-        remote_cwd = self.target.get("remote_cwd")
-        if remote_cwd:
-            inner = albedo_shell.sh(t"CDPATH= cd -- {remote_cwd} && {inner:raw}")
-        script = in_login_shell(inner)
         self._process = await asyncio.create_subprocess_exec(
             *ssh_base(self.host),
             self.host,
@@ -542,25 +532,60 @@ class RemoteConnection(KernelVisit):
             stderr=asyncio.subprocess.PIPE,
             env=ssh_env(self.host),
         )
-        self._stdin, self._stdout = self._process.stdin, self._process.stdout
+        stdin, stdout = self._process.stdin, self._process.stdout
+        assert stdin is not None and stdout is not None
+        self._stdin, self._stdout = stdin, stdout
         self._drain = loop.create_task(self._drain_stderr())
-        await self._ready(timeout)
+        try:
+            async with asyncio.timeout(timeout):
+                await self._write({"bridge": {"argv": ["visit", self.host]}})
+                reply = await remote_iroh.ask(
+                    stdin,
+                    stdout,
+                    self._visit_request(
+                        modules if modules is not None else default_modules()
+                    ),
+                )
+        except (
+            RemoteError,
+            OSError,
+            ValueError,
+            asyncio.IncompleteReadError,
+            asyncio.LimitOverrunError,
+            TimeoutError,
+        ) as error:
+            raise RemoteBootError(
+                f"the visit to {self.host} failed: {error}"
+            ) from error
+        await self._booted(reply, timeout)
 
     async def boot_iroh(self, path: str, modules: list[str], timeout: float) -> None:
         async with remote_iroh.visit(timeout):
-            agents = _STATE.api.namespace.get("agents")
-            parent = getattr(getattr(agents, "self", None), "id", None)
-            self._stdout, self._stdin, cwd, self._visit = await remote_iroh.kernel(
-                path, self.host, self.target.get("remote_cwd"), modules, parent
+            self._stdout, self._stdin, reply = await remote_iroh.open_visit(
+                path, self._visit_request(modules)
             )
-            self.target["remote_cwd"] = cwd
-            await self._ready(timeout)
+            await self._booted(reply, timeout)
+
+    def _visit_request(self, modules: list[str]) -> dict[str, object]:
+        """What every visitor asks for: the folder and modules of a kernel,
+        and the parent a later promotion is bound to."""
+        agents = _STATE.api.namespace.get("agents")
+        parent = getattr(getattr(agents, "self", None), "id", None)
+        return remote_iroh.kernel_request(
+            self.host, self.target.get("remote_cwd"), modules, parent
+        )
+
+    async def _booted(self, reply: dict[str, object], timeout: float) -> None:
+        """A visit the transport opened: keep what its reply named, then wait
+        for the kernel."""
+        self.target["remote_cwd"], self._visit = remote_iroh.kernel_answer(reply)
+        await self._ready(timeout)
 
     @override
     async def _handoff(self, spawn: Callable[[str, str], Awaitable[object]]) -> object:
         self._require_open()
         if not self._visit or self not in connections or self._closing:
-            raise RemoteError("handoff needs a live paired visit")
+            raise RemoteError("handoff needs a live remote kernel")
         if self._calls or self._pending or self._unsent or self._live or self._views:
             raise RemoteError("the remote kernel is busy")
         workspace, claim = self.workspace, self._visit

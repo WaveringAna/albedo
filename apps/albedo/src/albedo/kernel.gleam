@@ -1179,9 +1179,11 @@ pub fn promote_visit(
   modules: List(String),
 ) -> Result(String, String) {
   use #(target, path) <- result.try(case location.parse(cwd) {
-    Ok(location.Remote(None, "iroh://" <> _ as target, path)) ->
-      Ok(#(target, path))
-    _ -> Error("handoff requires a paired kernel")
+    Ok(location.Remote(user, host, path)) ->
+      location.ssh_target(location.Remote(user, host, path))
+      |> result.map(fn(target) { #(target, path) })
+      |> result.replace_error("handoff requires a remote kernel")
+    _ -> Error("handoff requires a remote kernel")
   })
   use host <- result.try(
     ssh.ready(target, ssh.boot_wait_ms)
@@ -1193,6 +1195,7 @@ pub fn promote_visit(
   use _ <- result.try(link.create(store, record))
   use _ <- result.try(ssh.promote(
     host,
+    visit,
     json.object([
       #("visit", json.string(visit)),
       #("parent", json.string(parent)),

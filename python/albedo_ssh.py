@@ -256,6 +256,7 @@ def commands(
         "remove": in_login_shell('IFS= read -r run && rm -rf -- "$run"'),
         "gather": launch("albedo_gather.py"),
         "relay": launch("albedo_transfer_relay.py"),
+        "promote": launch("albedo_bridge.py", "promote"),
     }
     if bundle is not None:
         answer["bundle"] = bundle

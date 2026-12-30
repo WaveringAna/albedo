@@ -143,6 +143,7 @@ pub fn expired_remote_grace_settles_waiter_without_a_new_connection_test() -> Ni
           remove: "",
           gather: "",
           relay: "",
+          promote: "",
           auth_sock: None,
         )
       driver.State(

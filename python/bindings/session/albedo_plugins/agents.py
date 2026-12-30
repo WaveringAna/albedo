@@ -114,7 +114,13 @@ async def _handoff(kernel: KernelVisit, payload: dict[str, object]) -> object:
         async def spawn(workspace: str, visit: str) -> object:
             return await _STATE(
                 "agents.spawn",
-                {**given, "kernel": {"workspace": workspace, "visit": visit}},
+                {
+                    **given,
+                    "kernel": {
+                        "workspace": remote_iroh.workspace(workspace) or workspace,
+                        "visit": visit,
+                    },
+                },
             )
 
         return await kernel._handoff(spawn)  # noqa: SLF001 -- private plugin seam
@@ -218,8 +224,9 @@ class Agent:
         more, so the child never takes yours: without it, the provider's default.
         `worktree=True` runs it in a fresh worktree of your repository, a
         Worktree runs it in that one; see child.worktree.
-        `kernel=rem` transfers an idle paired visit with the same profile and
-        access. The child keeps the Python process, objects and current directory.
+        `kernel=rem` transfers an idle remote visit, paired or over SSH, with
+        the same profile and access. The child keeps the Python process,
+        objects and current directory.
         All parent handles to the visit close. Omit cwd, worktree and verifier.
         Use `cwd=rem.workspace` instead for a fresh kernel on the same host."""
         if self.id != agents.self.id:

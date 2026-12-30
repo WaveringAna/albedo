@@ -19,6 +19,7 @@ import shlex
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -27,10 +28,12 @@ from harness import (
     Albedo,
     Provider,
     Reply,
+    fresh_prompt,
     operation_id,
     python,
     text,
 )
+from scenario_support.kernel_support import ModelCells, hand_off, prepare_handoff
 
 FAKE_SSH = """#!/bin/sh
 query=
@@ -76,11 +79,12 @@ class Remote:
         self.project = Path()
         self.provider: Provider
         self.app: Albedo
+        self.answer: Callable[[dict[str, Any]], Reply] = lambda _request: text("ok")
 
     def __call__(self, request: dict[str, Any]) -> Reply:
         if request["input"][-1].get("role") == "user" and self.cells:
             return python(self.cells.pop(0))
-        return text("ok")
+        return self.answer(request)
 
     def prepare(self, app: Albedo) -> None:
         self.remote_home = app.root / "remote-home"
@@ -169,3 +173,43 @@ def test_a_remote_kernel_runs_in_the_remote_folder_from_the_staged_bundle() -> N
         log = (app.home / "daemon.log").read_text(errors="replace")
         assert "welcome to the fake host" not in log
         assert "you have no mail" not in log
+
+
+def test_a_child_keeps_a_kernel_handed_over_ssh() -> None:
+    """The handoff the paired mesh gives, over the staged ssh bridge: the same
+    process, folder, hooks and mail through the parent's close and restart."""
+    remote = Remote()
+    model = ModelCells()
+
+    def answer(request: dict[str, Any]) -> Reply:
+        if "check in" in fresh_prompt(request):
+            return python(
+                "import os\n"
+                "started = os.getpid()\n"
+                "cwd = (await run('pwd').text()).strip()\n"
+                "os.chdir('..')\n"
+                "await mail.submit('parent', 'ready')"
+            )
+        return text("done")
+
+    remote.answer, remote.cells = answer, model.cells
+
+    def prepare(app: Albedo) -> None:
+        remote.prepare(app)
+        prepare_handoff(app)
+
+    with (
+        Provider(remote) as provider,
+        Albedo(provider, protocol="responses", prepare=prepare) as app,
+    ):
+        remote.provider, remote.app = provider, app
+        project = Path(remote.remote_home) / "project"
+        project.mkdir()
+        hand_off(
+            model,
+            app,
+            first=f"ssh://fakehost{project}",
+            again=f"fakehost:{project}",
+            project=project,
+            home=Path(remote.remote_home),
+        )

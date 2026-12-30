@@ -28,6 +28,7 @@ import albedo_env/log
 import albedo_sdk/extension
 import albedo_sdk/hook
 import albedo_sdk/host
+import albedo_sdk/location
 import albedo_sdk/store
 import gleam/bool
 import gleam/dict
@@ -142,8 +143,8 @@ pub fn open_with_spare(
   cached: runtime_state.Cached,
   spare: Option(python.Spare),
 ) -> Result(runtime_state.Session, python.Error) {
-  use _ <- result.try(case cached.cwd {
-    "iroh://" <> _ ->
+  use _ <- result.try(case location.parse(cached.cwd) {
+    Ok(location.Remote(..)) ->
       case conversation.handoff_pending(owner, id) {
         Ok(False) -> Ok(Nil)
         _ -> Error(python.Unavailable("the kernel handoff is not confirmed"))

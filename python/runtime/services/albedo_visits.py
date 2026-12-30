@@ -1,11 +1,16 @@
-"""Serve kernel visits on a private Unix socket behind an authenticated peer link.
+"""Serve kernel visits: one implementation behind a paired peer link or ssh.
 
-The caller grants the peer execution as this user. A workspace limits file
-transfer paths, not what a running kernel can do. No network listener here.
+A paired companion serves them on a private Unix socket; the staged bridge
+serves one on the stdio of an ssh command and publishes a socket of its own
+for the promotion. The caller grants the visitor execution as this user. A
+workspace limits file transfer paths, not what a running kernel can do. No
+network listener here.
 """
 
 import asyncio
+import asyncio.streams
 import contextlib
+import functools
 import json
 import os
 import platform
@@ -14,11 +19,15 @@ import secrets
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncGenerator, Collection
+import threading
+from collections.abc import AsyncGenerator, Callable, Collection
 from pathlib import Path
+from typing import BinaryIO
 
+import albedo_api
 import albedo_bridge
 import albedo_link
 import albedo_ssh
@@ -26,6 +35,54 @@ from albedo_layout import ROOT
 
 CHUNK = 64 * 1024
 MAX_FILE = 64 * 1024 * 1024
+CONTROL = "control.sock"
+type Dial = Callable[[socket.socket], None]
+
+
+def visits_root() -> Path:
+    """Where the supervisor of each single visit publishes its socket, beside
+    the kernel run directories."""
+    return Path.home() / albedo_ssh.STAGED_DIR / "visits"
+
+
+def control_dial(handle: object) -> Dial:
+    """Reach the supervisor of visit `handle` for its promotion: by the
+    socket's name from inside its directory, as sun_path is short. The offer
+    id names it, so the daemon needs nothing the reply did not carry."""
+    if not isinstance(handle, str) or not re.fullmatch(r"[a-f0-9]{64}", handle):
+        raise ValueError("invalid visit id")
+    directory = visits_root() / handle[:16]
+
+    def dial(stream: socket.socket) -> None:
+        previous = Path.cwd()
+        try:
+            os.chdir(directory)
+            stream.connect(CONTROL)
+        finally:
+            os.chdir(previous)
+
+    return dial
+
+
+async def _stdio() -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    """The bridge's stdio as a stream, once its first frame was read raw."""
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=CHUNK)
+    await loop.connect_read_pipe(
+        lambda: asyncio.streams.StreamReaderProtocol(reader), sys.stdin.buffer
+    )
+    sink, flow = await loop.connect_write_pipe(
+        lambda: asyncio.streams.FlowControlMixin(loop=loop), sys.stdout.buffer
+    )
+    return reader, asyncio.streams.StreamWriter(sink, flow, None, loop)
+
+
+async def supervise(name: str) -> None:
+    """The supervisor of one visit, as the staged bridge runs it over ssh: the
+    visitor's kernel streams through this process's stdio, and the promotion
+    reaches the socket the offer publishes."""
+    host = VisitHost.account(name, Path.cwd(), visits_root())
+    await host.visit(*await _stdio())
 
 
 def _size(value: object) -> int:
@@ -57,7 +114,8 @@ async def _copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
         writer.close()
 
 
-async def _reap(child: asyncio.subprocess.Process) -> None:
+async def _settle(child: asyncio.subprocess.Process) -> None:
+    """Collect a helper its visit stopped waiting for."""
     if child.returncode is not None:
         return
     with contextlib.suppress(ProcessLookupError):
@@ -68,6 +126,77 @@ async def _reap(child: asyncio.subprocess.Process) -> None:
         with contextlib.suppress(ProcessLookupError):
             child.kill()
         await child.wait()
+
+
+def _reap(child: subprocess.Popen[bytes]) -> None:
+    """Stop a kernel whose visit ended, and collect it."""
+    if child.poll() is not None:
+        return
+    with contextlib.suppress(ProcessLookupError):
+        child.terminate()
+    try:
+        child.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(ProcessLookupError):
+            child.kill()
+        child.wait()
+
+
+def _bound(path: Path) -> socket.socket:
+    """Bind by the socket's name from inside its directory: sun_path is short.
+    An existing socket is never replaced."""
+    listener = socket.socket(socket.AF_UNIX)
+    previous = Path.cwd()
+    try:
+        os.chdir(path.parent)
+        listener.bind(path.name)
+        Path(path.name).chmod(0o600)
+    except BaseException:
+        listener.close()
+        raise
+    finally:
+        os.chdir(previous)
+    return listener
+
+
+def request(
+    action: str, body: object, out: BinaryIO | None, dial: Dial
+) -> dict[str, object]:
+    """One session request to a visit host `dial` reaches: over the paired
+    link, or a supervisor's own socket. Its reply once the request is read;
+    a bridge streams on instead, and the session action copies to `out`."""
+    visit = {"version": 1, "op": "session", "action": action, "body": body}
+    if action in ("bridge", "promote"):
+        visit["bundle"] = albedo_ssh.staged_name()
+    header = albedo_link.encode(visit) + b"\n"
+    if len(header) > CHUNK:
+        raise ValueError("oversized session request")
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(albedo_ssh.STAGE_TIMEOUT)
+        dial(stream)
+        stream.sendall(header)
+        with stream.makefile("rb") as source:
+            line = source.readline(CHUNK)
+            if not line.endswith(b"\n"):
+                raise OSError("missing visit reply")
+            reply = json.loads(line)
+            if not isinstance(reply, dict):
+                raise OSError("invalid visit reply")
+            if reply.get("ok") is not True:
+                if reply.get("code") in (albedo_bridge.GONE, albedo_bridge.NO_FOLDER):
+                    sys.exit(reply["code"])
+                raise OSError(str(reply.get("error", "visit refused")))
+            if action == "bridge":
+                stream.settimeout(None)
+                threading.Thread(
+                    target=albedo_bridge.pump,
+                    args=(albedo_bridge.stdin, stream.send),
+                    daemon=True,
+                ).start()
+                albedo_bridge.pump(source.read1, albedo_bridge.stdout)
+            elif out is not None:
+                shutil.copyfileobj(source, out)
+            return reply
 
 
 def _run_dir(value: object) -> Path:
@@ -115,6 +244,7 @@ class _Offer:
         )
         match albedo_link.read_frame(self.control.recv):
             case {"accepted": True}:
+                albedo_bridge.record_launch(directory)
                 return True
             case {"busy": True}:
                 return False
@@ -206,10 +336,36 @@ class _Visit:
             self.writer.write(data)
             await self.writer.drain()
         finally:
-            await _reap(child)
+            await _settle(child)
 
     async def kernel(self, cwd: Path, modules: list[str], name: str) -> None:
         await self.stream(cwd, name, "albedo_kernel.py", json.dumps(modules))
+
+    async def _opened(
+        self,
+        link: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        child: subprocess.Popen[bytes],
+        bridge: list[object],
+    ) -> bytes | None:
+        """Start a bridge for this visit and read its first bytes; None once
+        its exit is reported. A failed attach reports GONE, not a lost link."""
+        try:
+            for frame in bridge:
+                albedo_link.write_frame(writer.write, albedo_link.encode(frame))
+            await writer.drain()
+            async with asyncio.timeout(albedo_bridge.START_TIMEOUT + 5):
+                first = await link.read(CHUNK)
+        except ConnectionError:
+            first = b""  # a bridge that left our frames unread
+        if first:
+            return first
+        self.reply(
+            ok=False,
+            code=await asyncio.to_thread(child.wait),
+            error="kernel bridge exited",
+        )
+        return None
 
     async def stream(
         self,
@@ -222,86 +378,158 @@ class _Visit:
     ) -> None:
         offer = self.offer
         fd = offer.kernel.fileno() if offer else None
-        child = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-E",
-            "-u",
-            str(ROOT / script),
-            *(["--visit", str(fd)] if fd is not None else []),
-            argument,
-            pass_fds=(fd,) if fd is not None else (),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            cwd=cwd,
-            env={**os.environ, "ALBEDO_REMOTE_TARGET": name},
-        )
+        # Closing an asyncio subprocess transport would kill the child's kernel.
+        # Give asyncio just the socket.
+        visitor, kernel = socket.socketpair()
         try:
-            if offer:
-                offer.kernel.close()
-            if child.stdin is None or child.stdout is None:
-                raise RuntimeError("kernel pipes missing")
+            child = await asyncio.to_thread(
+                functools.partial(
+                    subprocess.Popen,
+                    [
+                        sys.executable,
+                        "-E",
+                        "-u",
+                        str(ROOT / script),
+                        *(["--visit", str(fd)] if fd is not None else []),
+                        argument,
+                    ],
+                    stdin=kernel,
+                    stdout=kernel,
+                    pass_fds=(fd,) if fd is not None else (),
+                    cwd=cwd,
+                    env={**os.environ, "ALBEDO_REMOTE_TARGET": name},
+                )
+            )
+        finally:
+            kernel.close()
+        if offer:
+            offer.kernel.close()
+        link, writer = await asyncio.open_unix_connection(sock=visitor, limit=CHUNK)
+        try:
             first = b""
             if bridge is not None:
-                for frame in bridge:
-                    albedo_link.write_frame(
-                        child.stdin.write, albedo_link.encode(frame)
-                    )
-                # A failed attach must report GONE rather than a dropped connection.
-                async with asyncio.timeout(albedo_bridge.START_TIMEOUT + 5):
-                    first = await child.stdout.read(CHUNK)
-                    if not first:
-                        self.reply(
-                            ok=False,
-                            code=await child.wait(),
-                            error="kernel bridge exited",
-                        )
-                        return
+                first = await self._opened(link, writer, child, bridge)
+                if first is None:
+                    return
             self.reply(ok=True, cwd=str(cwd), **({"visit": offer.id} if offer else {}))
             self.writer.write(first)
             async with asyncio.TaskGroup() as group:
-                outgoing = group.create_task(_copy(self.reader, child.stdin))
-                incoming = group.create_task(_copy(child.stdout, self.writer))
+                outgoing = group.create_task(_copy(self.reader, writer))
+                incoming = group.create_task(_copy(link, self.writer))
                 _, pending = await asyncio.wait(
                     (incoming, outgoing), return_when=asyncio.FIRST_COMPLETED
                 )
                 for task in pending:
                     task.cancel()
         finally:
-            if not offer or not await offer.accepted():
-                await _reap(child)
+            writer.close()
+            if offer is not None and await offer.accepted():
+                # The kernel is its daemon's now. It outlives this supervisor,
+                # which only collects it once it ends.
+                threading.Thread(target=child.wait, daemon=True).start()
+            else:
+                await asyncio.to_thread(_reap, child)
 
 
 class VisitHost:
-    """One pre-authorized peer. No request may select an interpreter or bundle."""
+    """A paired peer's visits: no request may select an interpreter or bundle,
+    a folder outside the shared workspace, or a module the peer's own daemon
+    does not run. `control` is where a supervisor of single visits, the staged
+    bridge, publishes each offer's promotion socket; a companion is reached on
+    its one socket instead."""
 
-    def __init__(self, name: str, workspace: Path, modules: Collection[str]) -> None:
+    def __init__(
+        self,
+        name: str,
+        workspace: Path,
+        modules: Collection[str],
+        *,
+        control: Path | None = None,
+    ) -> None:
         self.name = name
         self.workspace = workspace.resolve(strict=True)
         self.modules = frozenset(modules)
+        self.peer = True
+        self.control = control
         self.bundle = albedo_ssh.staged_name()
         self._offers: dict[tuple[str, str, str], _Offer] = {}
         self._visits: set[asyncio.Task[None]] = set()
 
+    @classmethod
+    def account(cls, name: str, directory: Path, control: Path) -> VisitHost:
+        """The visits of an ssh account, as the staged bridge serves them: any
+        folder in it may be visited and any plugin its kernel could import
+        loaded, as before a bridge supervised the visit."""
+        host = cls(name, directory, (), control=control)
+        host.peer = False
+        return host
+
+    @property
+    def offers(self) -> bool:
+        """Whether a visit may be promoted to a child of its visitor's daemon:
+        an account's always, a peer's when its own daemon runs the remote
+        plugin."""
+        return not self.peer or "remote" in self.modules
+
     def _path(self, value: object) -> Path:
         if not isinstance(value, str) or not value.startswith("/"):
             raise ValueError("expected an absolute path")
-        resolved = Path(value).resolve()
+        path = Path(value)
+        if not self.peer:
+            return path
+        resolved = path.resolve()
         if not resolved.is_relative_to(self.workspace):
             raise ValueError("outside the shared workspace")
         return resolved
+
+    @staticmethod
+    def _private(path: Path) -> None:
+        info = path.parent.lstat()
+        if (
+            not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+        ):
+            raise ValueError("expected a private visit directory")
+
+    @contextlib.asynccontextmanager
+    async def _published(self, offer: _Offer) -> AsyncGenerator[None]:
+        """A supervisor of single visits serves the offer's promotion socket
+        under the run directories, bound by its short name from inside its own
+        directory: sun_path is short, and this process serves nothing else."""
+        if self.control is None:
+            yield
+            return
+        directory = self.control / offer.id[:16]
+        path = directory / CONTROL
+        await asyncio.to_thread(directory.mkdir, mode=0o700, parents=True)
+        try:
+            await asyncio.to_thread(self._private, path)
+            listener = await asyncio.to_thread(_bound, path)
+            async with await asyncio.start_unix_server(
+                self.accept, sock=listener, limit=CHUNK
+            ):
+                yield
+        finally:
+            await asyncio.to_thread(shutil.rmtree, directory, ignore_errors=True)
 
     def _modules(
         self, bundle: object, names: object, *, visiting: bool = False
     ) -> list[str]:
         if bundle != self.bundle:
             raise ValueError("incompatible kernel bundle")
-        if not isinstance(names, list) or not all(
-            isinstance(n, str)
-            and n in self.modules
-            and not (visiting and n == "remote")
-            for n in names
-        ):
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
             raise ValueError("kernel module unavailable")
+        for name in names:
+            try:
+                albedo_api.plugin_module(name)
+            except ValueError:
+                raise ValueError("kernel module unavailable") from None
+            # No visit nests a remote plugin: the child's daemon supplies it.
+            if (self.peer and name not in self.modules) or (
+                visiting and name == "remote"
+            ):
+                raise ValueError("kernel module unavailable")
         return names
 
     async def _kernel(self, visit: _Visit, request: dict[str, object]) -> None:
@@ -313,17 +541,18 @@ class VisitHost:
             request.get("bundle"), request.get("modules"), visiting=True
         )
         parent = request.get("parent")
-        if not isinstance(parent, str) or not parent or "remote" not in self.modules:
+        if not isinstance(parent, str) or not parent or not self.offers:
             await visit.kernel(directory, modules, self.name)
             return
         offer = visit.offer = _Offer(directory, modules)
         key = visit.identity, parent, offer.id
         with offer.control, offer.kernel:
-            self._offers[key] = offer
-            try:
-                await visit.kernel(directory, modules, self.name)
-            finally:
-                del self._offers[key]
+            async with self._published(offer):
+                self._offers[key] = offer
+                try:
+                    await visit.kernel(directory, modules, self.name)
+                finally:
+                    del self._offers[key]
 
     async def _promote(self, visit: _Visit, body: object, bundle: object) -> None:
         match body:
@@ -465,13 +694,8 @@ class VisitHost:
 
     @contextlib.asynccontextmanager
     async def listen(self, socket: Path) -> AsyncGenerator[None]:
-        info = await asyncio.to_thread(socket.parent.lstat)
-        if (
-            not stat.S_ISDIR(info.st_mode)
-            or info.st_uid != os.getuid()
-            or info.st_mode & 0o077
-        ):
-            raise ValueError("expected a private visit directory")
+        """Serve visits on the companion's `socket` until stopped."""
+        await asyncio.to_thread(self._private, socket)
         try:
             async with await asyncio.start_unix_server(
                 self.accept, socket, limit=CHUNK
@@ -479,6 +703,12 @@ class VisitHost:
                 yield
         finally:
             await self.stop()
+
+    async def visit(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        """Serve the one visit a supervisor of single visits was started for."""
+        await self._serve(_Visit(reader, writer, ""))
 
     async def stop(self) -> None:
         pending = list(self._visits)

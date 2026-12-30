@@ -131,7 +131,7 @@ fn prober(hosts: Subject(Hosts)) -> ssh.Prober {
 }
 
 fn ready_answer() -> String {
-  "{\"state\":\"ready\",\"host\":\"box\",\"os\":\"linux\",\"arch\":\"x86_64\",\"home\":\"/home/u\",\"cpus\":2,\"argv\":[\"ssh\",\"box\"],\"bridge\":\"b\",\"signal\":\"s\",\"remove\":\"r\",\"gather\":\"g\",\"relay\":\"albedo relay\"}"
+  "{\"state\":\"ready\",\"host\":\"box\",\"os\":\"linux\",\"arch\":\"x86_64\",\"home\":\"/home/u\",\"cpus\":2,\"argv\":[\"ssh\",\"box\"],\"bridge\":\"b\",\"signal\":\"s\",\"remove\":\"r\",\"gather\":\"g\",\"relay\":\"albedo relay\",\"promote\":\"p\"}"
 }
 
 /// The hosts' state the fake prober reads, and how many probes ran.

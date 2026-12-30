@@ -114,53 +114,61 @@ async def _reply(reader: asyncio.StreamReader) -> dict[str, object]:
     return reply
 
 
-async def _request(
+async def open_visit(
     path: str, request: dict[str, object], body: bytes = b""
 ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, dict[str, object]]:
-    header = json.dumps({"version": 1, **request}).encode() + b"\n"
-    if len(header) > 65536:
-        raise RemoteError("the iroh visit header exceeds 64 KiB")
+    """Open one visit on the companion's socket and read its reply."""
     reader, writer = await asyncio.open_unix_connection(path)
     try:
-        writer.write(header)
-        writer.write(body)
-        await writer.drain()
-        reply = await _reply(reader)
+        return reader, writer, await ask(writer, reader, request, body)
     except BaseException:
         writer.close()
         raise
-    return reader, writer, reply
 
 
-async def kernel(
-    path: str,
-    host: str,
-    cwd: str | None,
-    modules: list[str],
-    parent: str | None = None,
-) -> tuple[asyncio.StreamReader, asyncio.StreamWriter, str, str | None]:
-    reader, writer, reply = await _request(
-        path,
-        {
-            "op": "kernel",
-            "host": host,
-            "parent": parent,
-            "cwd": cwd,
-            "modules": modules,
-            "bundle": albedo_ssh.staged_name(),
-        },
-    )
+def kernel_request(
+    host: str, cwd: str | None, modules: list[str], parent: str | None
+) -> dict[str, object]:
+    """What a visitor asks of the host for a new kernel. `parent` lets the
+    daemon later promote that kernel to a child of the same parent."""
+    return {
+        "op": "kernel",
+        "host": host,
+        "parent": parent,
+        "cwd": cwd,
+        "modules": modules,
+        "bundle": albedo_ssh.staged_name(),
+    }
+
+
+async def ask(
+    writer: asyncio.StreamWriter,
+    reader: asyncio.StreamReader,
+    request: dict[str, object],
+    body: bytes = b"",
+) -> dict[str, object]:
+    """Send a visit header and read the reply: the stream is a paired socket
+    or the stdio of the bridge an ssh command runs."""
+    header = json.dumps({"version": 1, **request}).encode() + b"\n"
+    if len(header) > 65536:
+        raise RemoteError("the visit header exceeds 64 KiB")
+    writer.write(header + body)
+    await writer.drain()
+    return await _reply(reader)
+
+
+def kernel_answer(reply: dict[str, object]) -> tuple[str, str | None]:
+    """The folder the kernel runs in, and the visit a promotion names when
+    the host offers one."""
     resolved = reply.get("cwd")
     if not isinstance(resolved, str) or not resolved.startswith("/"):
-        writer.close()
         raise RemoteError("peer did not report its working directory")
     handle = reply.get("visit")
     if handle is not None and (
         not isinstance(handle, str) or not re.fullmatch(r"[a-f0-9]{64}", handle)
     ):
-        writer.close()
         raise RemoteError("peer reported an invalid visit id")
-    return reader, writer, resolved, handle
+    return resolved, handle
 
 
 async def _contents(
@@ -185,7 +193,7 @@ async def transfer(
     if data is not None:
         request = {"op": "write", "path": remote, "size": len(data)}
     async with visit(timeout):
-        reader, writer, reply = await _request(path, request, data or b"")
+        reader, writer, reply = await open_visit(path, request, data or b"")
         try:
             if data is not None:
                 return b""

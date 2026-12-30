@@ -16,6 +16,20 @@ def import_roots(under: str, *, namespace: str = "") -> tuple[Path, ...]:
     )
 
 
+def bundled_modules() -> list[str]:
+    """Every Python plugin this bundle holds, for a host with no composition
+    of its own: a paired companion, or the staged bundle an ssh command runs."""
+    roots = [ROOT, *import_roots("bindings")]
+    # The hook binding ships as albedo_hook, outside albedo_plugins.
+    return ["hook"] + [
+        p.stem
+        for root in roots
+        for p in (root / "albedo_plugins").glob("*")
+        if p.stem.isidentifier()
+        and (p.suffix == ".py" or (p / "__init__.py").is_file())
+    ]
+
+
 def add_import_roots(roots: tuple[Path, ...]) -> None:
     """Keep the interpreter's entry directory ahead of the shipped libraries."""
     sys.path[1:1] = [name for root in roots if (name := str(root)) not in sys.path]

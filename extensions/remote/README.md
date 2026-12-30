@@ -70,10 +70,16 @@ be under that workspace. File transfers accept at most 64 MiB. An interrupted
 upload leaves the old file intact. This is not a sandbox. A kernel grant lets
 the visitor run code as the host user.
 
-An idle paired visit can
+An SSH visit runs the same service inside the staged bridge, on the stdio of the
+ssh command. The account may visit any folder and load any plugin its kernel
+could import, as before the bridge supervised it. The daemon's promotion reaches
+the bridge on a socket it publishes under `~/.albedo-remote/visits/` and removes
+with the visit.
+
+An idle visit, paired or over SSH, can
 [pass to a child](../../robot-docs/agent-sessions.md#giving-a-visit-to-a-child).
-The host keeps the visit's control socket separate from its tool stream. It
-reaps the process on disconnect unless the kernel confirms the handoff.
+The supervisor keeps the visit's control socket separate from its tool stream.
+It reaps the process on disconnect unless the kernel confirms the handoff.
 
 The [manual example](../../native/iroh/examples/kernel_link.rs) uses two
 loopback processes. `id` opens or creates a private state directory and prints

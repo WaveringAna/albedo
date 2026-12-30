@@ -63,6 +63,8 @@ pub type Commands {
     gather: String,
     /// `albedo_transfer_relay.py`: framed calls to the host's own daemon.
     relay: String,
+    /// `albedo_bridge.py promote`: a visiting kernel's promotion, its id first on stdin.
+    promote: String,
     auth_sock: Option(String),
   )
 }
@@ -266,6 +268,7 @@ fn commands_decoder() -> decode.Decoder(Commands) {
   use remove <- decode.field("remove", decode.string)
   use gather <- decode.field("gather", decode.string)
   use relay <- decode.field("relay", decode.string)
+  use promote <- decode.field("promote", decode.string)
   use auth_sock <- decode.optional_field(
     "auth_sock",
     None,
@@ -278,6 +281,7 @@ fn commands_decoder() -> decode.Decoder(Commands) {
     remove,
     gather,
     relay,
+    promote,
     auth_sock,
   ))
 }
@@ -357,22 +361,22 @@ fn gather_with(
 }
 
 /// the request contains the kernel token. never put it in a command or log the reply
-pub fn promote(host: Host, request: Json) -> Result(Nil, String) {
-  case host.target {
-    "iroh://" <> _ ->
-      case
-        exec(
-          host.commands.argv,
-          "promote",
-          None,
-          json.to_string(request) <> "\n",
-          15_000,
-        )
-      {
-        Ok("accepted\n") -> Ok(Nil)
-        _ -> Error("the paired kernel did not confirm the handoff")
-      }
-    _ -> Error("handoff requires a paired kernel")
+pub fn promote(
+  host: Host,
+  visit: String,
+  request: Json,
+) -> Result(Nil, String) {
+  let #(command, auth_sock, input) = case host.target {
+    "iroh://" <> _ -> #("promote", None, json.to_string(request) <> "\n")
+    _ -> #(
+      host.commands.promote,
+      host.commands.auth_sock,
+      visit <> "\n" <> json.to_string(request) <> "\n",
+    )
+  }
+  case exec(host.commands.argv, command, auth_sock, input, 15_000) {
+    Ok("accepted\n") -> Ok(Nil)
+    _ -> Error("the visiting kernel did not confirm the handoff")
   }
 }
 

@@ -3,11 +3,15 @@
     albedo_bridge.py start <run_dir> <modules-json>
     albedo_bridge.py attach <run_dir>
     albedo_bridge.py --frame
+    albedo_bridge.py promote
 
 `--frame` takes the same arguments from its first stdin frame instead,
 `{"bridge": {"argv": [...], "cwd": dir}}`, and starts in `cwd` (exit status 4
 when it is no directory): the remote form, so the daemon's ssh command line
-never carries a path or the module list.
+never carries a path or the module list. `--frame` with `visit <host>` serves
+a visiting kernel on the stdio instead: this process is then the supervisor a
+paired companion is on a mesh peer, and the daemon's `promote` reaches it on
+the socket the visit published.
 
 The daemon talks to this process as it once talked to the kernel itself, over
 4-byte-length-framed stdio, and writes the attach frame first. `start` reads
@@ -25,8 +29,10 @@ Exit status 3 means no kernel is there to attach to, so the daemon can tell a
 kernel that is gone from a connection that merely dropped.
 """
 
+import asyncio
 import contextlib
 import errno
+import json
 import os
 import socket
 import subprocess
@@ -40,6 +46,7 @@ from albedo_layout import ROOT
 lazy import albedo_bundle
 lazy import albedo_link
 lazy import albedo_proc
+lazy import albedo_visits
 
 GONE = 3
 NO_FOLDER = 4
@@ -70,18 +77,22 @@ def connect(run_dir: str) -> socket.socket | None:
 KERNEL = str(ROOT / "albedo_kernel.py")
 
 
+def record_launch(run_path: Path) -> None:
+    # Recovery starts this same interpreter and bridge after daemon
+    # upgrades. Record both before the kernel can start owning jobs.
+    path = run_path / "bridge-launch"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as launch:
+        launch.write(f"{sys.executable}\n{Path(KERNEL).parent}\n")
+
+
 def start(
     run_dir: str, modules: str, token: str, *, remote: bool = False
 ) -> socket.socket:
     run_path = Path(run_dir)
     run_path.mkdir(mode=0o700, exist_ok=True, parents=True)
     if remote:
-        # Recovery starts this same interpreter and bridge after daemon
-        # upgrades. Record both before the kernel can start owning jobs.
-        path = run_path / "bridge-launch"
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w") as launch:
-            launch.write(f"{sys.executable}\n{Path(KERNEL).parent}\n")
+        record_launch(run_path)
     log_path = run_path / "kernel.log"
     with log_path.open("ab") as log:
         kernel = subprocess.Popen(  # noqa: S603 -- vetted argv list launches kernel interpreter
@@ -163,11 +174,30 @@ def framed() -> list[str]:
     return [sys.argv[0], *argv]
 
 
+def promote() -> None:
+    """Carry the daemon's promotion to its supervisor: the visit id, then the
+    request, one JSON line each on stdin."""
+    handle = sys.stdin.readline(albedo_visits.CHUNK).strip()
+    body = json.loads(sys.stdin.readline(albedo_visits.CHUNK))
+    try:
+        albedo_visits.request("promote", body, None, albedo_visits.control_dial(handle))
+    except (OSError, ValueError) as error:
+        sys.stderr.write(f"albedo_bridge: promotion refused: {error}\n")
+        sys.exit(1)
+    print("accepted")
+
+
 def main(argv: list[str]) -> None:
     remote = argv[1:] == ["--frame"]
     if remote:
         argv = framed()
-    mode, run_dir = argv[1], argv[2]
+    mode, run_dir = argv[1], argv[2] if len(argv) > 2 else ""
+    if mode == "visit":
+        asyncio.run(albedo_visits.supervise(run_dir))
+        return
+    if mode == "promote":
+        promote()
+        return
     if mode == "start":
         attach = albedo_link.read_frame(stdin)
         fields = albedo_link.attach_fields(attach)
