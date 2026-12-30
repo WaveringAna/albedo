@@ -2712,12 +2712,14 @@ WebKit skips that blur when the topmost box at the center of the top edge is
 fixed or sticky, nearly full width, taller than 10px, and has a background
 colour.
 
-`.top-edge` in [index.html](../web/index.html) and [app.css](../web/src/app.css)
-provides that box without painting anything, so the status bar takes the
-declared strip colour matching the bar beneath it in each layout. Do not add
+`.topbar` in [App.svelte](../web/src/App.svelte) is sticky in standalone mode so
+WebKit can sample the painted toolbar directly. During startup and on screens
+without that toolbar, `.top-edge` in [index.html](../web/index.html) and
+[app.css](../web/src/app.css) supplies the colour without covering the controls.
+Keep the strip hidden when the sticky toolbar is present. Do not add
 `apple-mobile-web-app-status-bar-style` with `black-translucent` (which keeps
-the blur), and do not place a narrow fixed element over the top center of the
-page above `--z-top-edge`.
+the blur). Keep narrow fixed elements away from the top center above the sticky
+toolbar or, when the fallback strip is visible, above `--z-top-edge`.
 
 ## Font families
 
