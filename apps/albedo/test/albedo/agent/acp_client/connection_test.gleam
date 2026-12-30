@@ -4,6 +4,7 @@
 import albedo/agent/acp_client/connection
 import albedo/agent/acp_client/jsonrpc
 import albedo_ports/subprocess
+import albedo_sdk/local_agent
 import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
@@ -80,7 +81,7 @@ pub fn calls_notifications_and_agent_requests_cross_one_pipe_test() -> Nil {
   assert decode.run(place, decode.at(["cwd"], decode.string)) == Ok("/")
 
   let assert Ok(_) = ask(agent, "announce", json.object([#("k", json.int(2))]))
-  let assert Ok(connection.Notified("session/update", params)) =
+  let assert Ok(local_agent.Notified("session/update", params)) =
     process.receive(events, 10_000)
   assert decode.run(params, decode.at(["k"], decode.int)) == Ok(2)
 
@@ -88,21 +89,22 @@ pub fn calls_notifications_and_agent_requests_cross_one_pipe_test() -> Nil {
   let later = process.new_subject()
   connection.listen(agent, later)
   let assert Ok(_) = ask(agent, "announce", json.object([#("k", json.int(3))]))
-  let assert Ok(connection.Notified(_, params)) = process.receive(later, 10_000)
+  let assert Ok(local_agent.Notified(_, params)) =
+    process.receive(later, 10_000)
   assert decode.run(params, decode.at(["k"], decode.int)) == Ok(3)
   connection.listen(agent, events)
 
   // The agent asks back mid-call, and the call ends with what it was told.
   let asking = connection.call(agent, "ask", json.null())
-  let assert Ok(connection.Requested(id, "session/request_permission", _)) =
+  let assert Ok(local_agent.Requested(id, "session/request_permission", _)) =
     process.receive(events, 10_000)
-  assert id == jsonrpc.TextId("q1")
+  assert id == local_agent.TextId("q1")
   connection.answer(agent, id, json.string("granted"))
   let assert Ok(told) = connection.await(asking, 10_000)
   assert decode.run(told, decode.string) == Ok("granted")
 
   let asking = connection.call(agent, "ask", json.null())
-  let assert Ok(connection.Requested(id, _, _)) =
+  let assert Ok(local_agent.Requested(id, _, _)) =
     process.receive(events, 10_000)
   connection.refuse(agent, id, jsonrpc.method_not_found, "no")
   let assert Ok(told) = connection.await(asking, 10_000)
@@ -115,7 +117,7 @@ pub fn calls_notifications_and_agent_requests_cross_one_pipe_test() -> Nil {
   let assert Ok(big) = ask(agent, "big", json.null())
   assert decode.run(big, decode.string) |> result_length == 3_000_000
 
-  let assert Error(connection.Refused(jsonrpc.Rejection(-32_000, "nope", _))) =
+  let assert Error(local_agent.Refused(-32_000, "nope")) =
     ask(agent, "fail", json.null())
   connection.notify(agent, "ignored", json.null())
   connection.close(agent)
@@ -129,9 +131,9 @@ fn result_length(text: Result(String, List(decode.DecodeError))) -> Int {
 
 pub fn an_agent_that_exits_fails_its_waiting_call_test() -> Nil {
   let #(agent, events) = start()
-  let assert Error(connection.Gone(reason)) = ask(agent, "exit", json.null())
+  let assert Error(local_agent.Gone(reason)) = ask(agent, "exit", json.null())
   assert string.contains(reason, "exited")
-  let assert Ok(connection.Ended(_)) = process.receive(events, 10_000)
+  let assert Ok(local_agent.Ended(_)) = process.receive(events, 10_000)
   assert gone(agent)
 }
 

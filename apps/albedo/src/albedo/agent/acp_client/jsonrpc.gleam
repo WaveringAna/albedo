@@ -3,18 +3,13 @@
 //// are `acp_client.openapi.yaml`'s.
 
 import albedo/agent/acp_client/generated/wire/rpc
+import albedo_sdk/local_agent
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/json.{type Json}
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string_tree.{type StringTree}
-
-/// The id of a request the agent sent: a number or a string.
-pub type Id {
-  NumberId(Int)
-  TextId(String)
-}
 
 /// A JSON-RPC error object; `data` is JSON null when it had none.
 pub type Rejection {
@@ -27,7 +22,7 @@ pub type Incoming {
   /// The answer to one of the client's requests, which use integer ids.
   Response(id: Int, outcome: Result(Dynamic, Rejection))
   /// A request the agent sent, which needs an answer.
-  Request(id: Id, method: String, params: Dynamic)
+  Request(id: local_agent.Id, method: String, params: Dynamic)
   Notification(method: String, params: Dynamic)
 }
 
@@ -45,22 +40,22 @@ pub fn notification(method: String, params: Json) -> StringTree {
   |> json.to_string_tree
 }
 
-pub fn result(id: Id, value: Json) -> StringTree {
+pub fn result(id: local_agent.Id, value: Json) -> StringTree {
   rpc.ResultFrame(id: encode_id(id), result: value)
   |> rpc.encode_result_frame
   |> json.to_string_tree
 }
 
-pub fn error(id: Id, code: Int, message: String) -> StringTree {
+pub fn error(id: local_agent.Id, code: Int, message: String) -> StringTree {
   rpc.ErrorFrame(id: encode_id(id), error: rpc.ErrorObject(code:, message:))
   |> rpc.encode_error_frame
   |> json.to_string_tree
 }
 
-fn encode_id(id: Id) -> Json {
+fn encode_id(id: local_agent.Id) -> Json {
   case id {
-    NumberId(n) -> json.int(n)
-    TextId(text) -> json.string(text)
+    local_agent.NumberId(n) -> json.int(n)
+    local_agent.TextId(text) -> json.string(text)
   }
 }
 
@@ -79,8 +74,10 @@ fn incoming() -> decode.Decoder(Option(Incoming)) {
       let params = option.unwrap(envelope.params, dynamic.nil())
       decode.success(
         Some(case id {
-          Some(rpc.RequestIdInt(id)) -> Request(NumberId(id), method, params)
-          Some(rpc.RequestIdString(id)) -> Request(TextId(id), method, params)
+          Some(rpc.RequestIdInt(id)) ->
+            Request(local_agent.NumberId(id), method, params)
+          Some(rpc.RequestIdString(id)) ->
+            Request(local_agent.TextId(id), method, params)
           None -> Notification(method, params)
         }),
       )

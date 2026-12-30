@@ -8,7 +8,6 @@
 import albedo/agent/acp_client/agent_file
 import albedo/agent/acp_client/bridge
 import albedo/agent/acp_client/connection.{type Connection}
-import albedo/agent/acp_client/jsonrpc
 import albedo/agent/acp_client/options
 import albedo/agent/acp_client/sign_in.{type SignIn}
 import albedo/agent/acp_client/wire
@@ -19,6 +18,7 @@ import albedo/records/storage/sessions/agent_conversations.{
 import albedo/records/turn
 import albedo_bytes/ids
 import albedo_clock
+import albedo_sdk/local_agent
 import albedo_sdk/store
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
@@ -505,7 +505,7 @@ fn ended(state: State) -> Nil {
 /// that turn's worker, until the next `open` takes them back.
 fn heard(state: State, event: connection.Event) -> Nil {
   case event, state.running {
-    connection.Requested(id, method, _), Some(running) ->
+    local_agent.Requested(id, method, _), Some(running) ->
       connection.refuse(
         running.agent,
         id,
@@ -658,7 +658,7 @@ fn hushed_until(
     ))
   case received {
     Ok(Hushed) -> True
-    Ok(Stirred(connection.Ended(_))) | Ok(Lost) | Error(Nil) -> False
+    Ok(Stirred(local_agent.Ended(_))) | Ok(Lost) | Error(Nil) -> False
     Ok(Stirred(event)) -> {
       heard(State(..state, running: Some(running)), event)
       hushed_until(state, running, quiet, deadline_ms)
@@ -863,7 +863,7 @@ fn resumed(
       spec.offered(options)
       Ok(Some(Held(conversation, options, spec.ledger, spec.session, True)))
     }
-    Error(Unanswered(connection.Refused(_))) -> Ok(None)
+    Error(Unanswered(local_agent.Refused(_, _))) -> Ok(None)
     Error(other) ->
       Error(unadmitted("resuming the agent's conversation", other))
   }
@@ -988,12 +988,10 @@ fn admitted(
     |> await(state, running.agent, _, conversation_wait_ms)
   }
   case send() {
-    Error(connection.Refused(jsonrpc.Rejection(code:, ..)))
-      if code == wire.auth_required
-    -> {
+    Error(local_agent.Refused(code, _)) if code == wire.auth_required -> {
       use _ <- result.try(signed_in(state, running, spec.sign_in, asker))
       case send() {
-        Error(connection.Refused(jsonrpc.Rejection(code:, message:, ..)))
+        Error(local_agent.Refused(code, message))
           if code == wire.auth_required
         ->
           Error(SignedOut(
@@ -1042,17 +1040,17 @@ fn signed_in(
         )
       case answer {
         Ok(_) -> Ok(Nil)
-        Error(connection.Refused(rejection)) ->
+        Error(local_agent.Refused(_, message)) ->
           Error(SignedOut(
-            advised("the agent's sign-in failed", advice, rejection.message),
+            advised("the agent's sign-in failed", advice, message),
             False,
           ))
-        Error(connection.TimedOut) ->
+        Error(local_agent.TimedOut) ->
           Error(SignedOut(
             "nobody finished the agent's sign-in in time. " <> advice,
             True,
           ))
-        Error(connection.Gone(why)) -> Error(SignedOut(why, True))
+        Error(local_agent.Gone(why)) -> Error(SignedOut(why, True))
       }
     }
   }
@@ -1141,14 +1139,14 @@ fn await_until(
   }
   let again = fn() { await_until(state, agent, reply, deadline_ms, quitter) }
   case received {
-    Error(Nil) -> Error(connection.TimedOut)
+    Error(Nil) -> Error(local_agent.TimedOut)
     Ok(Answered(outcome)) -> outcome
-    Ok(OwnerGone) -> Error(connection.Gone("the session ended"))
+    Ok(OwnerGone) -> Error(local_agent.Gone("the session ended"))
     Ok(AskerGone(worker)) if Some(worker) == quitter ->
-      Error(connection.Gone("the agent's sign-in was given up"))
+      Error(local_agent.Gone("the agent's sign-in was given up"))
     // Another worker's stop, of a request answered long ago.
     Ok(AskerGone(_)) -> again()
-    Ok(Heard(connection.Requested(id, method, _))) -> {
+    Ok(Heard(local_agent.Requested(id, method, _))) -> {
       connection.refuse(agent, id, -32_601, "albedo does not serve " <> method)
       again()
     }
@@ -1158,9 +1156,8 @@ fn await_until(
 
 fn explain(what: String, failure: connection.Failure) -> String {
   case failure {
-    connection.Refused(rejection) ->
-      what <> " was refused: " <> rejection.message
-    connection.Gone(why) -> why
-    connection.TimedOut -> what <> " went unanswered"
+    local_agent.Refused(_, message) -> what <> " was refused: " <> message
+    local_agent.Gone(why) -> why
+    local_agent.TimedOut -> what <> " went unanswered"
   }
 }

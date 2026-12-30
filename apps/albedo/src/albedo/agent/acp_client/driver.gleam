@@ -5,7 +5,6 @@
 
 import albedo/agent/acp_client/bridge
 import albedo/agent/acp_client/connection.{type Connection}
-import albedo/agent/acp_client/jsonrpc
 import albedo/agent/acp_client/prompt
 import albedo/agent/acp_client/wire
 import albedo/agent/model_loop/loop.{type Failure, ModelStopped, RunFailed}
@@ -20,6 +19,7 @@ import albedo_bytes/ids
 import albedo_clock
 import albedo_model as types
 import albedo_model/size
+import albedo_sdk/local_agent
 import albedo_sdk/projection
 import albedo_sdk/session_info
 import albedo_sdk/transcript
@@ -342,7 +342,7 @@ fn next(state: State) -> Result(Next, Failure) {
     process.new_selector()
     |> process.select_map(state.events, FromAgent)
     |> process.select_specific_monitor(state.down, fn(_) {
-      FromAgent(connection.Ended("the agent disconnected"))
+      FromAgent(local_agent.Ended("the agent disconnected"))
     })
     |> process.select_map(state.latest, Answered)
     |> process.select_map(state.calls, Python)
@@ -424,14 +424,14 @@ fn reopened(state: State) -> State {
 fn received_message(state: State, message: Message) -> Result(Next, Failure) {
   case message {
     // An agent holds other conversations too, and reports on each.
-    FromAgent(connection.Notified(method, params)) ->
+    FromAgent(local_agent.Notified(method, params)) ->
       case method == wire.update_method, decode.run(params, wire.update()) {
         True, Ok(#(conversation, update))
           if conversation == state.turn.conversation
         -> updated(took(state), update)
         _, _ -> Ok(Continue(state))
       }
-    FromAgent(connection.Requested(id, method, params)) -> {
+    FromAgent(local_agent.Requested(id, method, params)) -> {
       case
         method == wire.permission_method,
         decode.run(params, wire.permission())
@@ -447,7 +447,7 @@ fn received_message(state: State, message: Message) -> Result(Next, Failure) {
       }
       Ok(Continue(state))
     }
-    FromAgent(connection.Ended(why)) -> {
+    FromAgent(local_agent.Ended(why)) -> {
       use _ <- result.try(flush(state, session_info.Interrupted, None, None))
       Error(RunFailed(why))
     }
@@ -868,7 +868,11 @@ pub fn allow_once(permission: wire.Permission) -> Option(String) {
   }
 }
 
-fn permit(state: State, id: jsonrpc.Id, permission: wire.Permission) -> Nil {
+fn permit(
+  state: State,
+  id: local_agent.Id,
+  permission: wire.Permission,
+) -> Nil {
   connection.answer(state.turn.agent, id, case state.turn.permit(permission) {
     Some(option) -> wire.selected(option)
     None -> wire.cancelled()
@@ -1143,7 +1147,7 @@ fn answered(
       })
     }
     Ok(Error(_)) -> Error(RunFailed("the agent's answer could not be read"))
-    Error(connection.Refused(rejection)) ->
+    Error(local_agent.Refused(_, message)) ->
       case state.superseded {
         // An agent that takes one prompt at a time, as Mistral Vibe does,
         // refuses one sent while it works. The earlier prompt is still the
@@ -1159,14 +1163,13 @@ fn answered(
               held_back: list.append(state.held_back, state.asking),
             ),
           ))
-        [] ->
-          Error(RunFailed("the agent refused the prompt: " <> rejection.message))
+        [] -> Error(RunFailed("the agent refused the prompt: " <> message))
       }
-    Error(connection.Gone(why)) -> {
+    Error(local_agent.Gone(why)) -> {
       use _ <- result.try(flush(state, session_info.Interrupted, None, None))
       Error(RunFailed(why))
     }
-    Error(connection.TimedOut) -> Error(RunFailed("the agent went silent"))
+    Error(local_agent.TimedOut) -> Error(RunFailed("the agent went silent"))
   }
 }
 
@@ -1250,7 +1253,7 @@ fn stop(state: State) -> Result(Next, Failure) {
 fn settled(state: State) -> State {
   case process.receive(state.events, 0) {
     Error(Nil) -> state
-    Ok(connection.Notified(_, params)) ->
+    Ok(local_agent.Notified(_, params)) ->
       case decode.run(params, wire.update()) {
         Ok(#(_, wire.MessageChunk(text))) ->
           settled(State(..state, text: state.text <> text))

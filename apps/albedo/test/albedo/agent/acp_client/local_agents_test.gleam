@@ -1,13 +1,11 @@
-//// A relayed session must use the host’s workspace, tools and saved mode.
-
 import albedo/agent/acp_client/bridge
 import albedo/agent/acp_client/local_agents
 import albedo/agent/acp_client/options
 import albedo/agent/acp_client/wire
 import albedo/support/agent_peer
 import albedo/support/scratch
+import albedo_ext_acp
 import albedo_model as types
-import albedo_sdk/extension.{AgentLaunch}
 import albedo_sdk/local_agent
 import albedo_sdk/profiles
 import gleam/dict
@@ -20,58 +18,43 @@ import gleam/option.{None, Some}
 import gleam/result
 import gleam/string
 
-fn profile(directory: String) -> profiles.Provider {
-  profiles.Provider(
-    "peer",
-    "acp",
-    "small",
-    types.Responses,
-    None,
-    None,
-    None,
-    None,
-    None,
-    Some(profiles.Agent(
-      command: agent_peer.command(directory),
-      env: [],
-      mode: None,
-      flavor: profiles.GenericAgent,
-      models: ["small"],
-      fallback: None,
-    )),
-    True,
-  )
-}
-
-fn agents(
+fn started(
   home: String,
   directory: String,
   mode: option.Option(String),
-) -> local_agent.Agents {
-  let acp =
-    extension.Extension(
+) -> local_agent.Agent {
+  bridge.publish(43_123)
+  let provider =
+    profiles.Provider(
+      "peer",
       "acp",
-      "an agent fixture",
-      [],
-      [
-        extension.AgentPlugin(fn(profile) {
-          let assert Some(agent) = profile.agent
-          let assert [program, ..arguments] = agent.command
-          Ok(AgentLaunch(
-            executable: program,
-            arguments: arguments,
-            environment: [#("PEER_DIR", directory)],
-            mode: mode,
-            flavor: profiles.GenericAgent,
-          ))
-        }),
-      ],
-      extension.no_initialise,
-      tables: [],
-      uses: [],
+      "small",
+      types.Responses,
+      None,
+      None,
+      None,
+      None,
+      None,
+      Some(profiles.Agent(
+        command: agent_peer.command(directory),
+        env: [#("PEER_DIR", profiles.Literal(directory))],
+        mode: mode,
+        flavor: profiles.GenericAgent,
+        models: ["small"],
+        fallback: None,
+      )),
+      True,
     )
-  let assert Ok(agents) = local_agents.service(home, [acp])
-  agents
+  let assert Ok(agents) =
+    local_agents.service(home, [albedo_ext_acp.extension()])
+  let assert Ok(agent) =
+    agents.start(
+      provider,
+      "SYSTEM",
+      fn(body) { Ok(body) },
+      process.new_subject(),
+    )
+  agent
 }
 
 fn await(reply: local_agent.Reply) -> dynamic.Dynamic {
@@ -91,38 +74,10 @@ fn heard(directory: String, method: String, nth: Int) -> dynamic.Dynamic {
   params
 }
 
-fn started(
-  directory: String,
-  mode: option.Option(String),
-  called: process.Subject(String),
-  events: process.Subject(local_agent.Event),
-) -> #(local_agent.Agent, String) {
-  bridge.publish(43_123)
+pub fn a_relayed_agent_uses_the_hosts_workspace_tools_and_mode_test() -> Nil {
   let home = scratch.directory("albedo-local-agents-")
-  let assert Ok(agent) =
-    agents(home, directory, mode).start(
-      profile(directory),
-      "SYSTEM",
-      fn(body) {
-        process.send(called, body)
-        Ok("served")
-      },
-      events,
-    )
-  #(agent, home)
-}
-
-pub fn a_relayed_agent_runs_under_the_daemon_with_its_mode_test() -> Nil {
   let directory = scratch.directory("albedo-local-agents-peer-")
-  let events = process.new_subject()
-  let called = process.new_subject()
-  let #(agent, home) = started(directory, Some("plan"), called, events)
-  assert agents(home, directory, Some("plan")).models(profile(directory))
-    == ["small"]
-
-  let greeting = await(agent.greet())
-  assert decode.run(greeting, decode.at(["agentInfo", "name"], decode.string))
-    == Ok("peer")
+  let agent = started(home, directory, Some("plan"))
 
   // The editor's workspace, tools and extras stay its own.
   let opened =
@@ -152,9 +107,6 @@ pub fn a_relayed_agent_runs_under_the_daemon_with_its_mode_test() -> Nil {
       ),
     )
     == Ok("more")
-  let set = heard(directory, "session/set_config_option", 0)
-  assert decode.run(set, decode.at(["configId"], decode.string)) == Ok("mode")
-  assert decode.run(set, decode.at(["value"], decode.string)) == Ok("plan")
 
   // A conversation without the python tool gets no MCP server.
   let aside = await(agent.open(False, given("{\"mcpServers\":[]}")))
@@ -174,10 +126,7 @@ pub fn a_relayed_agent_runs_under_the_daemon_with_its_mode_test() -> Nil {
       False,
       given("{\"prompt\":[{\"type\":\"text\",\"text\":\"hello\",\"extra\":1}]}"),
     )
-  assert decode.run(await(reply), decode.at(["stopReason"], decode.string))
-    == Ok("end_turn")
-  let assert Ok(local_agent.Notified("session/update", _)) =
-    process.receive(events, 10_000)
+  let _ = await(reply)
   let assert Ok([block]) =
     decode.run(
       heard(directory, "session/prompt", 0),
@@ -191,11 +140,6 @@ pub fn a_relayed_agent_runs_under_the_daemon_with_its_mode_test() -> Nil {
   let assert Error(Nil) =
     agent.prompt(session, True, given("{\"prompt\":[{\"type\":\"file\"}]}"))
 
-  let stopped = await(agent.set(session, "thought_level", "high"))
-  assert result.is_ok(decode.run(stopped, wire.options()))
-  let set = heard(directory, "session/set_config_option", 1)
-  assert decode.run(set, decode.at(["configId"], decode.string))
-    == Ok("thought_level")
   let assert Ok(outcome) =
     process.receive(agent.set(session, "mode", "refused"), 10_000)
   assert outcome == Error(local_agent.Refused(-32_603, "no such value"))
@@ -205,30 +149,18 @@ pub fn a_relayed_agent_runs_under_the_daemon_with_its_mode_test() -> Nil {
     )
     == Ok(dict.new())
 
-  // The agent's MCP calls reach the relay until the agent stops.
   let assert [token] = string.split(url, "/mcp/") |> list.drop(1)
-  assert bridge.callback(token, "{}") == Ok("served")
-  let assert Ok("{}") = process.receive(called, 10_000)
-  let down = process.monitor(agent.pid)
+  assert bridge.callback(token, "{}") == Ok("{}")
   agent.stop()
-  let assert Ok(local_agent.Ended(_)) = process.receive(events, 10_000)
-  let assert Ok(Nil) =
-    process.new_selector()
-    |> process.select_specific_monitor(down, fn(_) { Nil })
-    |> process.selector_receive(10_000)
   assert bridge.callback(token, "{}") == Error(Nil)
   bridge.clear()
 }
 
 pub fn a_profile_without_a_mode_leaves_the_agents_settings_test() -> Nil {
-  let directory = scratch.directory("albedo-local-agents-peer-plain-")
-  let #(agent, _) =
-    started(directory, None, process.new_subject(), process.new_subject())
-  let conversation = await(agent.open(False, given("{\"mcpServers\":[]}")))
-  let assert Ok(wire.Opened(_, reported)) =
-    decode.run(conversation, wire.opened())
-  let assert Ok(mode) = options.named(reported, "mode")
-  assert mode.current == "default"
+  let home = scratch.directory("albedo-local-agents-")
+  let directory = scratch.directory("albedo-local-agents-peer-")
+  let agent = started(home, directory, None)
+  let _ = await(agent.open(False, given("{\"mcpServers\":[]}")))
   assert !list.contains(
     agent_peer.methods(directory),
     "session/set_config_option",

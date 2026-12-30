@@ -8,6 +8,7 @@
 import albedo/agent/acp_client/connection.{type Connection, type Event}
 import albedo/agent/acp_client/wire
 import albedo_ports
+import albedo_sdk/local_agent
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -64,18 +65,18 @@ fn watch(
     Error(Nil) -> io.println("no word from the agent for two minutes")
     Ok(Error(outcome)) ->
       io.println("stopped: " <> string.inspect(result_of(outcome)))
-    Ok(Ok(connection.Notified(method, params))) -> {
+    Ok(Ok(local_agent.Notified(method, params))) -> {
       io.println(
         method <> ": " <> string.inspect(decode.run(params, wire.update())),
       )
       watch(agent, events, stopped)
     }
-    Ok(Ok(connection.Requested(id, method, _))) -> {
+    Ok(Ok(local_agent.Requested(id, method, _))) -> {
       io.println("refusing agent request " <> method)
       connection.refuse(agent, id, -32_601, "not supported by this probe")
       watch(agent, events, stopped)
     }
-    Ok(Ok(connection.Ended(reason))) -> io.println("ended: " <> reason)
+    Ok(Ok(local_agent.Ended(reason))) -> io.println("ended: " <> reason)
   }
 }
 

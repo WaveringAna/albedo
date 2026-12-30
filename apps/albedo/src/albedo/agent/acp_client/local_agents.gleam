@@ -18,7 +18,6 @@ import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/erlang/process
-import gleam/json.{type Json}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
@@ -88,13 +87,11 @@ fn start(
     local.arguments,
     instructions,
   ))
-  use link <- result.try(
-    connection.start_reported(
-      connection.Launch(local.executable, arguments, local.environment, cwd),
-      process.self(),
-      fn(event) { process.send(events, told(event)) },
-    ),
-  )
+  use link <- result.try(connection.start(
+    connection.Launch(local.executable, arguments, local.environment, cwd),
+    process.self(),
+    events,
+  ))
   bridge.forward(token, callbacks)
   // A relay that dies without `stop` must not keep its address.
   let owner = process.self()
@@ -111,17 +108,19 @@ fn start(
   Ok(
     local_agent.Agent(
       pid: connection.pid(link),
-      greet: fn() { ask(running, wire.initialize_method, wire.initialize("1")) },
+      greet: fn() {
+        connection.call(link, wire.initialize_method, wire.initialize("1"))
+      },
       open: fn(python, params) { open(running, python, params) },
       close: fn(session) {
-        ask(running, wire.close_method, wire.close_session(session))
+        connection.call(link, wire.close_method, wire.close_session(session))
       },
       prompt: fn(session, steering, params) {
         prompt(running, session, steering, params)
       },
       set: fn(session, option, value) {
-        ask(
-          running,
+        connection.call(
+          link,
           wire.set_option_method,
           wire.set_option(session, option, value),
         )
@@ -136,44 +135,6 @@ fn start(
       },
     ),
   )
-}
-
-fn told(event: connection.Event) -> local_agent.Event {
-  case event {
-    connection.Notified(method, params) -> local_agent.Notified(method, params)
-    connection.Requested(jsonrpc.NumberId(id), method, params) ->
-      local_agent.Requested(local_agent.NumberId(id), method, params)
-    connection.Requested(jsonrpc.TextId(id), method, params) ->
-      local_agent.Requested(local_agent.TextId(id), method, params)
-    connection.Ended(reason) -> local_agent.Ended(reason)
-  }
-}
-
-fn lost(failure: connection.Failure) -> local_agent.Failure {
-  case failure {
-    connection.Refused(rejection) ->
-      local_agent.Refused(rejection.code, rejection.message)
-    connection.Gone(reason) -> local_agent.Gone(reason)
-    connection.TimedOut -> local_agent.TimedOut
-  }
-}
-
-fn ask(running: Running, method: String, params: Json) -> local_agent.Reply {
-  let reply = process.new_subject()
-  connection.call_answered(running.link, method, params, fn(outcome) {
-    process.send(reply, result.map_error(outcome, lost))
-  })
-  reply
-}
-
-fn wait(
-  reply: local_agent.Reply,
-  timeout_ms: Int,
-) -> Result(Dynamic, local_agent.Failure) {
-  case process.receive(reply, timeout_ms) {
-    Ok(outcome) -> outcome
-    Error(Nil) -> Error(local_agent.TimedOut)
-  }
 }
 
 /// A process of its own waits for the reply, as the caller reads events.
@@ -204,9 +165,9 @@ fn opened(
     True -> [wire.HttpMcp(agent_file.server, running.url, [])]
     False -> []
   }
-  use value <- result.try(wait(
-    ask(
-      running,
+  use value <- result.try(connection.await(
+    connection.call(
+      running.link,
       wire.new_session_method,
       wire.new_session(running.cwd, servers, append),
     ),
@@ -230,9 +191,9 @@ fn held(
       case options.changes(reported, [options.Wanted("mode", mode, True)]) {
         [] -> Ok(value)
         [#(key, name), ..] -> {
-          use set <- result.try(wait(
-            ask(
-              running,
+          use set <- result.try(connection.await(
+            connection.call(
+              running.link,
               wire.set_option_method,
               wire.set_option(session, key, name),
             ),
@@ -273,7 +234,7 @@ fn prompt(
     True -> wire.steering_method
     False -> wire.prompt_method
   }
-  Ok(ask(running, method, wire.prompt(session, blocks)))
+  Ok(connection.call(running.link, method, wire.prompt(session, blocks)))
 }
 
 fn block() -> decode.Decoder(wire.Block) {
@@ -312,10 +273,6 @@ fn answer(
   id: local_agent.Id,
   choice: local_agent.Choice,
 ) -> Nil {
-  let id = case id {
-    local_agent.NumberId(number) -> jsonrpc.NumberId(number)
-    local_agent.TextId(text) -> jsonrpc.TextId(text)
-  }
   case choice {
     local_agent.Chosen(option) ->
       connection.answer(link, id, wire.selected(option))

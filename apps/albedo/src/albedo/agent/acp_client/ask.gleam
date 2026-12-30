@@ -9,6 +9,7 @@ import albedo/agent/acp_client/prompt
 import albedo/agent/acp_client/wire
 import albedo/records/turn
 import albedo_clock
+import albedo_sdk/local_agent
 import gleam/dynamic/decode
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -102,13 +103,13 @@ fn collect(
       cancel(agent, conversation)
       Error(Stopped)
     }
-    Ok(Heard(connection.Notified(method, params))) ->
+    Ok(Heard(local_agent.Notified(method, params))) ->
       case method == wire.update_method, decode.run(params, wire.update()) {
         True, Ok(#(about, wire.MessageChunk(more))) if about == conversation ->
           again(text <> more)
         _, _ -> again(text)
       }
-    Ok(Heard(connection.Requested(id, method, _))) -> {
+    Ok(Heard(local_agent.Requested(id, method, _))) -> {
       case method == wire.permission_method {
         True -> connection.answer(agent, id, wire.cancelled())
         False ->
@@ -121,7 +122,7 @@ fn collect(
       }
       again(text)
     }
-    Ok(Heard(connection.Ended(why))) -> Error(Failed(why))
+    Ok(Heard(local_agent.Ended(why))) -> Error(Failed(why))
     Ok(Answered(outcome)) -> answered(outcome, text)
   }
 }
@@ -133,10 +134,10 @@ fn answered(
   case outcome |> result.map(decode.run(_, wire.stopped())) {
     Ok(Ok(wire.Stopped(stop, usage))) -> Ok(Answer(text, stop, usage))
     Ok(Error(_)) -> Error(Failed("the agent's answer could not be read"))
-    Error(connection.Refused(rejection)) ->
-      Error(Refused("the agent refused the prompt: " <> rejection.message))
-    Error(connection.Gone(why)) -> Error(Failed(why))
-    Error(connection.TimedOut) -> Error(Failed("the agent went silent"))
+    Error(local_agent.Refused(_, message)) ->
+      Error(Refused("the agent refused the prompt: " <> message))
+    Error(local_agent.Gone(why)) -> Error(Failed(why))
+    Error(local_agent.TimedOut) -> Error(Failed("the agent went silent"))
   }
 }
 

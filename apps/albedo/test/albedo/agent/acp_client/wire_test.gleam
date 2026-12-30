@@ -3,6 +3,7 @@
 
 import albedo/agent/acp_client/jsonrpc
 import albedo/agent/acp_client/wire
+import albedo_sdk/local_agent
 import gleam/dict
 import gleam/dynamic
 import gleam/dynamic/decode
@@ -224,7 +225,7 @@ pub fn bookkeeping_updates_read_as_what_they_change_test() -> Nil {
 // No permission request arrived in the recorded session, so this one follows
 // the ACP v1 schema.
 pub fn a_permission_request_lists_its_options_test() -> Nil {
-  let assert Ok(jsonrpc.Request(jsonrpc.NumberId(7), method, params)) =
+  let assert Ok(jsonrpc.Request(local_agent.NumberId(7), method, params)) =
     jsonrpc.decode(
       "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"c1\",\"title\":\"Run ls\",\"kind\":\"execute\"},\"options\":[{\"optionId\":\"once\",\"name\":\"Allow once\",\"kind\":\"allow_once\"},{\"optionId\":\"no\",\"name\":\"Reject\",\"kind\":\"reject_once\"}]}}",
     )
@@ -293,15 +294,19 @@ fn result_keys(
 
 pub fn frames_round_trip_through_the_line_decoder_test() -> Nil {
   let line = fn(frame) { string_tree.to_string(frame) }
-  let assert Ok(jsonrpc.Request(jsonrpc.NumberId(3), "session/prompt", _)) =
+  let assert Ok(jsonrpc.Request(local_agent.NumberId(3), "session/prompt", _)) =
     jsonrpc.decode(line(jsonrpc.request(3, "session/prompt", json.null())))
   let assert Ok(jsonrpc.Notification("session/cancel", _)) =
     jsonrpc.decode(line(jsonrpc.notification("session/cancel", json.null())))
   let assert Ok(jsonrpc.Response(3, Ok(_))) =
-    jsonrpc.decode(line(jsonrpc.result(jsonrpc.NumberId(3), json.null())))
+    jsonrpc.decode(line(jsonrpc.result(local_agent.NumberId(3), json.null())))
   let assert Ok(jsonrpc.Response(3, Error(jsonrpc.Rejection(code, "no", _)))) =
     jsonrpc.decode(
-      line(jsonrpc.error(jsonrpc.NumberId(3), jsonrpc.method_not_found, "no")),
+      line(jsonrpc.error(
+        local_agent.NumberId(3),
+        jsonrpc.method_not_found,
+        "no",
+      )),
     )
   assert code == jsonrpc.method_not_found
   assert jsonrpc.decode("not json") == Error(Nil)

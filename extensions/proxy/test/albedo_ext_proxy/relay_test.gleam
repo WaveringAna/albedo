@@ -1,7 +1,6 @@
 import albedo_ext_proxy/relay_wire as relay
 import albedo_sdk/local_agent
 import gleam/dict
-import gleam/dynamic
 import gleam/dynamic/decode
 import gleam/json
 import gleam/list
@@ -89,29 +88,24 @@ pub fn greeting_offers_no_login_or_resume_test() -> Nil {
       "{\"protocolVersion\":1,\"authMethods\":[{\"id\":\"login\"}],\"agentCapabilities\":{\"loadSession\":{},\"sessionCapabilities\":{\"close\":{},\"resume\":{},\"fork\":{}}}}",
       decode.dynamic,
     )
-  let shown = fn() {
-    json.parse(json.to_string(relay.greeting(value)), fields())
-    |> result.unwrap(dict.new())
-  }
-  let capabilities =
-    shown()
-    |> dict.get("agentCapabilities")
-    |> result.unwrap(dynamic.nil())
-    |> decode.run(fields())
-    |> result.unwrap(dict.new())
-  assert !dict.has_key(shown(), "authMethods")
-  assert !dict.has_key(capabilities, "loadSession")
-  let assert ["close"] =
-    capabilities
-    |> dict.get("sessionCapabilities")
-    |> result.unwrap(dynamic.nil())
-    |> decode.run(fields())
-    |> result.unwrap(dict.new())
-    |> dict.to_list
-    |> list.map(fn(entry) { entry.0 })
+  let assert Ok(shown) =
+    json.parse(json.to_string(relay.greeting(value)), decode.dynamic)
+  assert result.is_error(decode.run(
+    shown,
+    decode.at(["authMethods"], decode.dynamic),
+  ))
+  assert result.is_error(decode.run(
+    shown,
+    decode.at(["agentCapabilities", "loadSession"], decode.dynamic),
+  ))
+  let assert Ok(sessions) =
+    decode.run(
+      shown,
+      decode.at(
+        ["agentCapabilities", "sessionCapabilities"],
+        decode.dict(decode.string, decode.dynamic),
+      ),
+    )
+  assert dict.keys(sessions) == ["close"]
   Nil
-}
-
-fn fields() -> decode.Decoder(dict.Dict(String, dynamic.Dynamic)) {
-  decode.dict(decode.string, decode.dynamic)
 }

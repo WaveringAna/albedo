@@ -25,6 +25,7 @@ import albedo/support/fresh_vm
 import albedo/support/scratch
 import albedo_file
 import albedo_property
+import albedo_sdk/local_agent
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -496,7 +497,7 @@ fn said(
 ) -> List(String) {
   case process.receive(events, 0) {
     Error(Nil) -> list.reverse(seen)
-    Ok(connection.Notified(_, params)) ->
+    Ok(local_agent.Notified(_, params)) ->
       case decode.run(params, wire.update()) {
         Ok(#(_, wire.MessageChunk(text))) -> said(events, [text, ..seen])
         _ -> said(events, seen)

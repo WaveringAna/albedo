@@ -50,36 +50,21 @@ pub type Launch {
   )
 }
 
-/// What the agent sent that answers no request. `params` is untrusted.
-pub type Event {
-  Notified(method: String, params: Dynamic)
-  /// A request the agent waits on: `answer` or `refuse` it by `id`.
-  Requested(id: jsonrpc.Id, method: String, params: Dynamic)
-  /// The agent is gone. Nothing follows, and every waiting call has failed.
-  Ended(reason: String)
-}
+pub type Event =
+  local_agent.Event
 
-pub type Failure {
-  Refused(jsonrpc.Rejection)
-  Gone(reason: String)
-  TimedOut
-}
+pub type Failure =
+  local_agent.Failure
 
 pub opaque type Connection {
   Connection(subject: Subject(Message), pid: Pid)
 }
 
-/// A reply that arrives on its own subject, so a caller can wait for it
-/// while it also reads events.
 pub type Reply =
-  Subject(Result(Dynamic, Failure))
+  local_agent.Reply
 
 type Message {
-  Call(
-    method: String,
-    params: Json,
-    answer: fn(Result(Dynamic, Failure)) -> Nil,
-  )
+  Call(method: String, params: Json, reply: Reply)
   Notify(method: String, params: Json)
   Answer(frame: StringTree)
   Listen(events: Subject(Event))
@@ -96,9 +81,9 @@ type State {
     port: Port,
     helped: Bool,
     owner: Monitor,
-    report: fn(Event) -> Nil,
+    events: Subject(Event),
     next_id: Int,
-    pending: Dict(Int, fn(Result(Dynamic, Failure)) -> Nil),
+    pending: Dict(Int, Reply),
     /// Who waits for `pending` to empty (`quiet`).
     waiting: List(Subject(Nil)),
     line: BytesTree,
@@ -113,18 +98,8 @@ pub fn start(
   owner: Pid,
   events: Subject(Event),
 ) -> Result(Connection, String) {
-  start_reported(launch, owner, fn(event) { process.send(events, event) })
-}
-
-/// Starts the agent. It ends when `owner` exits. `report` receives what the
-/// agent sends until `listen` names another subject.
-pub fn start_reported(
-  launch: Launch,
-  owner: Pid,
-  report: fn(Event) -> Nil,
-) -> Result(Connection, String) {
   let started = process.new_subject()
-  let pid = process.spawn_unlinked(fn() { run(launch, owner, report, started) })
+  let pid = process.spawn_unlinked(fn() { run(launch, owner, events, started) })
   case process.receive(started, start_wait_ms) {
     Ok(Ok(subject)) -> Ok(Connection(subject, pid))
     Ok(Error(reason)) -> Error(reason)
@@ -139,18 +114,8 @@ pub fn start_reported(
 /// calling process owns.
 pub fn call(connection: Connection, method: String, params: Json) -> Reply {
   let reply = process.new_subject()
-  call_answered(connection, method, params, process.send(reply, _))
+  process.send(connection.subject, Call(method, params, reply))
   reply
-}
-
-/// Sends a request, handing its answer to `answer` when it arrives.
-pub fn call_answered(
-  connection: Connection,
-  method: String,
-  params: Json,
-  answer: fn(Result(Dynamic, Failure)) -> Nil,
-) -> Nil {
-  process.send(connection.subject, Call(method, params, answer))
 }
 
 /// Waits `timeout_ms` for `reply`. A connection that ends first answers
@@ -158,7 +123,7 @@ pub fn call_answered(
 pub fn await(reply: Reply, timeout_ms: Int) -> Result(Dynamic, Failure) {
   case process.receive(reply, timeout_ms) {
     Ok(outcome) -> outcome
-    Error(Nil) -> Error(TimedOut)
+    Error(Nil) -> Error(local_agent.TimedOut)
   }
 }
 
@@ -167,14 +132,14 @@ pub fn notify(connection: Connection, method: String, params: Json) -> Nil {
 }
 
 /// Answers a request the agent sent.
-pub fn answer(connection: Connection, id: jsonrpc.Id, result: Json) -> Nil {
+pub fn answer(connection: Connection, id: local_agent.Id, result: Json) -> Nil {
   process.send(connection.subject, Answer(jsonrpc.result(id, result)))
 }
 
 /// Answers a request the agent sent with an error.
 pub fn refuse(
   connection: Connection,
-  id: jsonrpc.Id,
+  id: local_agent.Id,
   code: Int,
   message: String,
 ) -> Nil {
@@ -209,7 +174,7 @@ pub fn pid(connection: Connection) -> Pid {
 fn run(
   launch: Launch,
   owner: Pid,
-  report: fn(Event) -> Nil,
+  events: Subject(Event),
   started: Subject(Result(Subject(Message), String)),
 ) -> Nil {
   let owner_monitor = process.monitor(owner)
@@ -236,7 +201,7 @@ fn run(
           _ -> False
         },
         owner: owner_monitor,
-        report: report,
+        events:,
         next_id: 1,
         pending: dict.new(),
         waiting: [],
@@ -318,17 +283,16 @@ fn loop(state: State) -> Nil {
     Close -> stop(state, "the agent was closed")
     OwnerDown -> stop(state, "the agent's owner exited")
     Stray -> loop(state)
-    Listen(events) ->
-      loop(State(..state, report: fn(event) { process.send(events, event) }))
+    Listen(events) -> loop(State(..state, events:))
     Quiet(told) ->
       loop(settled(State(..state, waiting: [told, ..state.waiting])))
-    Call(method, params, answer) -> {
+    Call(method, params, reply) -> {
       let id = state.next_id
       let state =
         State(
           ..state,
           next_id: id + 1,
-          pending: dict.insert(state.pending, id, answer),
+          pending: dict.insert(state.pending, id, reply),
         )
       write(state, jsonrpc.request(id, method, params))
     }
@@ -386,20 +350,21 @@ fn received(state: State, line: BitArray) -> Nil {
         _, _ -> loop(state)
       }
     Ok(jsonrpc.Notification(method, params)) -> {
-      state.report(Notified(method, params))
+      process.send(state.events, local_agent.Notified(method, params))
       loop(state)
     }
     Ok(jsonrpc.Request(id, method, params)) -> {
-      state.report(Requested(id, method, params))
+      process.send(state.events, local_agent.Requested(id, method, params))
       loop(state)
     }
     Ok(jsonrpc.Response(id, outcome)) ->
       case dict.get(state.pending, id) {
         Error(Nil) -> loop(state)
-        Ok(answer) -> {
-          answer(case outcome {
+        Ok(reply) -> {
+          process.send(reply, case outcome {
             Ok(value) -> Ok(value)
-            Error(rejection) -> Error(Refused(rejection))
+            Error(rejection) ->
+              Error(local_agent.Refused(rejection.code, rejection.message))
           })
           loop(settled(State(..state, pending: dict.delete(state.pending, id))))
         }
@@ -425,6 +390,8 @@ fn settled(state: State) -> State {
 
 fn stop(state: State, reason: String) -> Nil {
   albedo_ports.kill(state.port)
-  dict.each(state.pending, fn(_id, answer) { answer(Error(Gone(reason))) })
-  state.report(Ended(reason))
+  dict.each(state.pending, fn(_id, reply) {
+    process.send(reply, Error(local_agent.Gone(reason)))
+  })
+  process.send(state.events, local_agent.Ended(reason))
 }
