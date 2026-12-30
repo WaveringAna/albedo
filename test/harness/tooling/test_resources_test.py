@@ -97,8 +97,26 @@ def test_cgroup_headroom_includes_parent_usage() -> None:
         (parent / "memory.max").write_text(str(1000 * resources.MIB))
         (parent / "memory.current").write_text(str(900 * resources.MIB))
         (child / "memory.max").write_text("max")
+        stat = parent / "memory.stat"
         with mock.patch.object(resources, "cgroups", return_value=[child, parent]):
             assert resources.available_memory() == 100 * resources.MIB
+            for fields, credit in (
+                ({"inactive_file": 50, "file_dirty": 0, "file_writeback": 0}, 50),
+                ({"inactive_file": 80, "file_dirty": 30, "file_writeback": 10}, 40),
+                ({"inactive_file": 80, "file_dirty": 50, "file_writeback": 40}, 0),
+                ({"inactive_file": 80, "file_dirty": 30}, 0),
+            ):
+                stat.write_text("".join(f"{k} {v * MIB}\n" for k, v in fields.items()))
+                assert resources.available_memory() == (100 + credit) * MIB
+            stat.write_text("inactive_file many\n")
+            assert resources.available_memory() == 100 * MIB
+            stat.unlink()
+            (child / "memory.max").write_text(str(2000 * MIB))
+            (child / "memory.current").write_text(str(1950 * MIB))
+            (child / "memory.stat").write_text(
+                f"inactive_file {500 * MIB}\nfile_dirty 0\nfile_writeback 0\n"
+            )
+            assert resources.available_memory() == 100 * MIB
 
 
 def test_cpu_quota_limits_builds_but_not_waiting_scenarios() -> None:

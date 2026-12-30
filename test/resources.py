@@ -64,6 +64,21 @@ def cgroups() -> list[Path]:
     ]
 
 
+def _reclaimable_file_cache(cgroup: Path) -> int:
+    """Return file pages a cgroup drops under pressure, or zero when unknown."""
+    try:
+        text = (cgroup / "memory.stat").read_text(encoding="utf-8")
+        fields = dict(line.split() for line in text.splitlines())
+        return max(
+            0,
+            int(fields["inactive_file"])
+            - int(fields["file_dirty"])
+            - int(fields["file_writeback"]),
+        )
+    except KeyError, OSError, ValueError:
+        return 0
+
+
 def available_memory() -> int:
     """Return reclaimable host memory limited by cgroup headroom."""
     available = None
@@ -94,7 +109,8 @@ def available_memory() -> int:
             limit = (directory / "memory.max").read_text(encoding="utf-8").strip()
             if limit != "max":
                 used = int((directory / "memory.current").read_text(encoding="utf-8"))
-                available = min(available, max(0, int(limit) - used))
+                spare = _reclaimable_file_cache(directory)
+                available = min(available, max(0, int(limit) - used + spare))
         except OSError, ValueError:
             pass
     return available

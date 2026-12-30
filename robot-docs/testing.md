@@ -509,7 +509,10 @@ not rebuild a renderer that is already installed.
 and available memory. It reserves one quarter of memory and gives half of the
 rest to end-to-end lanes. A lane is two Python scenarios, each on its own
 daemon, and one Go scenario. `E2E_LANE_MEMORY` is what one lane adds to the
-gate's peak, and the plan rejects a host where one lane does not fit.
+gate's peak, and the plan rejects a host where one lane does not fit. For each
+cgroup with a memory limit, the gate counts inactive file pages as available
+after subtracting dirty pages and pages in writeback. Missing or malformed
+`memory.stat` data gives no credit.
 
 End-to-end lanes follow the host's processor count because they mostly wait on
 daemons. Gleam modules and builds follow the cgroup's CPU quota, because many
