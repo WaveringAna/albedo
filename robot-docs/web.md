@@ -1749,6 +1749,10 @@ call, keeps that prose out of the fold too.
 [`transcript.test.mjs`](../web/scripts/tests/transcript/transcript.test.mjs)
 covers these cases.
 
+[`WorkSteps.svelte`](../web/src/lib/chat/WorkSteps.svelte) leaves tool failures
+off the work line so an earlier error cannot appear beside a later action.
+Expand the line to see which call failed and open that call to read its output.
+
 In an open trace, [`ToolStep.svelte`](../web/src/lib/chat/ToolStep.svelte) names
 a Python cell by its intent, the title comment on its first line, beside an icon
 for its main work. Opening it shows one row per kind of work, then the code

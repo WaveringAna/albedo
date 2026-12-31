@@ -101,7 +101,6 @@ export type Block =
       entry: HistoryEntry;
       done: boolean;
       trace?: Trace;
-      failed: boolean;
     }
   | {
       kind: 'note';
@@ -1724,7 +1723,6 @@ export class Transcript {
                 name: entry.tool.name,
                 entry,
                 done: false,
-                failed: false,
               });
             break;
           }
@@ -1743,7 +1741,6 @@ export class Transcript {
             entry,
             done: true,
             trace: traceOf(entry),
-            failed: entry.tool.status === 'failed' || failedTool(entry),
           });
           break;
         case 'note':

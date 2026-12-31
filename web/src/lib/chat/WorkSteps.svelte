@@ -117,7 +117,6 @@
               args: jsonField(step.entry, 'arguments') as
                 Record<string, unknown> | undefined,
               trace: step.trace,
-              failed: step.failed,
             },
           ];
         return [];
@@ -277,9 +276,6 @@
       {#if live && prefs.collapseTraces}<LiveFace {session} />{/if}
       {#if live && !open}<span class="text">{current}</span>
       {:else}<span class="text">{summary.text || 'worked'}</span>{/if}
-      {#if summary.failed}<span class="failed">
-          {summary.failed} failed
-        </span>{/if}
     </button>
     {#if onreview && (summary.added || summary.removed)}
       <button
@@ -500,10 +496,6 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-  }
-  .failed {
-    flex: none;
-    color: var(--danger);
   }
   .head {
     display: flex;
