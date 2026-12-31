@@ -30,11 +30,12 @@ fn secret_with_oauth(scope: String, step_up: String) -> dynamic.Dynamic {
 }
 
 fn auth_field(view: dynamic.Dynamic, key: String) -> String {
-  let assert Ok(value) = decode.run(view, decode.at(["auth", key], decode.string))
+  let assert Ok(value) =
+    decode.run(view, decode.at(["auth", key], decode.string))
   value
 }
 
-pub fn short_scope_is_preserved_test() {
+pub fn short_scope_is_preserved_test() -> Nil {
   let scope = "offline_access user:read account:read"
   let assert Ok(view) =
     settings_view.server(http_server(), secret_with_oauth(scope, "admin:write"))
@@ -43,8 +44,9 @@ pub fn short_scope_is_preserved_test() {
   assert auth_field(view, "step_up") == "admin:write"
 }
 
-pub fn oversized_scope_is_bounded_on_word_boundary_test() {
-  let scope = list.repeat("account-firewall-access-rules.read", 200) |> string.join(" ")
+pub fn oversized_scope_is_bounded_on_word_boundary_test() -> Nil {
+  let scope =
+    list.repeat("account-firewall-access-rules.read", 200) |> string.join(" ")
   assert string.length(scope) > 4096
 
   let assert Ok(view) =
@@ -57,7 +59,17 @@ pub fn oversized_scope_is_bounded_on_word_boundary_test() {
   assert string.ends_with(rendered_scope, "account-firewall-access-rules.read")
 }
 
-pub fn oversized_scope_without_spaces_is_clipped_test() {
+pub fn a_scope_ending_at_the_limit_is_kept_test() -> Nil {
+  let kept = string.repeat("a", 4000) <> " " <> string.repeat("b", 95)
+  let scope = kept <> " c"
+  let assert Ok(view) =
+    settings_view.server(http_server(), secret_with_oauth(scope, scope))
+
+  assert auth_field(view, "scope") == kept
+  assert auth_field(view, "step_up") == kept
+}
+
+pub fn oversized_scope_without_spaces_is_clipped_test() -> Nil {
   let scope = string.repeat("a", 5000)
   let assert Ok(view) =
     settings_view.server(http_server(), secret_with_oauth(scope, scope))

@@ -1,8 +1,10 @@
 //// Redacted server settings for the HTTP group and composition discovery.
 
+import albedo_bytes/scalars
 import albedo_clock
 import albedo_sdk/settings
 import albedo_sdk/settings/view.{type Error, InvalidValue}
+import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
@@ -100,27 +102,29 @@ pub fn server(raw: Dynamic, secret: Dynamic) -> Result(Dynamic, Error) {
   )
 }
 
-/// OpenAPI caps `scope` and `step_up` on McpServerAuth at 4096 characters.
-/// Bound the redacted display values so verbose OAuth providers (e.g.
-/// Cloudflare's 250+ scopes) cannot make GET /api/settings/mcp fail with 503.
-const max_auth_scope_length = 4096
+/// The most Unicode scalars the OpenAPI document allows in `scope` and
+/// `step_up` of MCPAuth.
+const max_scope_scalars = 4096
 
-fn bounded_text(record: Dynamic, key: String, max_length: Int) -> Dynamic {
-  case decode.run(record, decode.at([key], decode.string)) {
-    Ok(value) ->
-      case string.length(value) <= max_length {
-        True -> dynamic.string(value)
-        False -> {
-          let clipped = string.slice(value, 0, max_length)
-          let trimmed = case string.split(clipped, " ") |> list.reverse {
-            [_, ..rest] if rest != [] ->
-              rest |> list.reverse |> string.join(" ")
-            _ -> clipped
-          }
-          dynamic.string(trimmed)
-        }
-      }
-    Error(_) -> view.null()
+/// The scope at `key`, cut after the last whole scope token that fits. Some
+/// servers, such as Cloudflare's, grant hundreds of scopes, and a longer value
+/// would fail the whole settings response.
+fn bounded_scope(record: Dynamic, key: String) -> Dynamic {
+  decode.run(record, decode.at([key], decode.string))
+  |> result.map(fn(scope) { dynamic.string(clip_scope(scope)) })
+  |> result.unwrap(view.null())
+}
+
+fn clip_scope(scope: String) -> String {
+  // One scalar past the limit shows whether the last token ends at it.
+  let read = scalars.take(scope, max_scope_scalars + 1)
+  use <- bool.guard(
+    when: scalars.length(read) <= max_scope_scalars,
+    return: scope,
+  )
+  case string.split(read, " ") |> list.reverse {
+    [_, ..whole] if whole != [] -> list.reverse(whole) |> string.join(" ")
+    _ -> scalars.take(scope, max_scope_scalars)
   }
 }
 
@@ -180,8 +184,8 @@ fn auth_view(secret: Dict(String, Dynamic)) -> Dynamic {
           _ -> view.null()
         }),
         #("expires_at", expires),
-        #("scope", bounded_text(record, "scope", max_auth_scope_length)),
-        #("step_up", bounded_text(record, "stepUp", max_auth_scope_length)),
+        #("scope", bounded_scope(record, "scope")),
+        #("step_up", bounded_scope(record, "stepUp")),
         #("reason", text(record, "reason")),
         #("client", client),
         #("client_issuer", client_issuer),
