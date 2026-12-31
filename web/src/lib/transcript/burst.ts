@@ -14,12 +14,10 @@ export interface Step {
   title?: string | null;
   args?: Record<string, unknown>;
   trace?: Trace;
-  failed?: boolean;
 }
 
 export interface Summary {
   text: string;
-  failed: number;
   added: number;
   removed: number;
 }
@@ -179,7 +177,6 @@ export function summarize(steps: Step[], workspace: string): Summary {
     used = new Tally();
   let thoughts = 0,
     thoughtMs = 0,
-    failed = 0,
     added = 0,
     removed = 0;
   for (const step of steps) {
@@ -188,7 +185,6 @@ export function summarize(steps: Step[], workspace: string): Summary {
       thoughtMs += step.ms ?? 0;
       continue;
     }
-    if (step.failed) failed++;
     const { activities = [], changes = [] } = step.trace ?? {};
     if (changes.length || activities.length) {
       for (const change of changes) {
@@ -241,5 +237,5 @@ export function summarize(steps: Step[], workspace: string): Summary {
     clause('loaded', loaded.keys),
     clause('used', used.counted()),
   ].filter(Boolean);
-  return { text: parts.join(' · '), failed, added, removed };
+  return { text: parts.join(' · '), added, removed };
 }
